@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use datum_view_proto::{
-    AgentLink, Answer, BuildStatus, Camera, ColorBy, Layout, MessageRecord, NamedView, ParamChange,
-    Params, Query, QueryError, Scene, SectionPlane, SourceRef, ViewerMessage,
+    AgentLink, Answer, BuildStatus, Camera, ChunkId, ColorBy, Layout, MessageRecord, NamedView,
+    ParamChange, Params, Query, QueryError, Scene, SectionPlane, SourceRef, ViewerMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -476,9 +476,9 @@ impl SessionHandle {
         let _ = self.ask(|reply| Cmd::Shutdown { reply }).await;
     }
 
-    /// A browser tab connected.
-    pub(super) async fn attach(&self) -> Result<Tab, SessionError> {
-        self.ask(|reply| Cmd::Attach { reply }).await
+    /// A browser tab connected, which holds these chunks of scenes.
+    pub(super) async fn attach(&self, holds: Vec<ChunkId>) -> Result<Tab, SessionError> {
+        self.ask(|reply| Cmd::Attach { holds, reply }).await
     }
 
     /// The user pressed Send. A message sent before is returned as it is now.

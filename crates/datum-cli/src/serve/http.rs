@@ -11,9 +11,10 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use axum::Router;
 use datum_view_proto::{
-    AgentLink, ClientMsg, Query, QueryError, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
+    AgentLink, ChunkId, ClientMsg, Query, QueryError, ServerMsg, MAX_CLIENT_FRAME, PROTO_VERSION,
 };
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -52,6 +53,13 @@ impl HttpServer {
             .route("/ws", get(upgrade))
             .fallback(asset)
             .with_state((session, alive));
+        // A scene is many frames in a row, most of them small. Each would wait for the browser's
+        // system to confirm the one before.
+        let listener = listener.tap_io(|tcp| {
+            if let Err(e) = tcp.set_nodelay(true) {
+                tracing::warn!(error = %e, "small frames will be slow");
+            }
+        });
         let server = axum::serve(listener, app).with_graceful_shutdown(async {
             let _ = stopped.await;
         });
@@ -149,14 +157,17 @@ async fn upgrade(
 /// One connection, until the tab or the session is gone.
 async fn tab(socket: WebSocket, session: SessionHandle) {
     let (mut sink, mut stream) = socket.split();
-    if let Err(farewell) = greet(&mut stream).await {
-        for msg in farewell {
-            let _ = send(&mut sink, Frame::Text(Box::new(msg))).await;
+    let holds = match greet(&mut stream).await {
+        Ok(holds) => holds,
+        Err(farewell) => {
+            for msg in farewell {
+                let _ = send(&mut sink, Frame::Text(Box::new(msg))).await;
+            }
+            let _ = sink.close().await;
+            return;
         }
-        let _ = sink.close().await;
-        return;
-    }
-    let Ok(tab) = session.attach().await else {
+    };
+    let Ok(tab) = session.attach(holds).await else {
         let link = AgentLink::Ended;
         let _ = send(&mut sink, Frame::Text(Box::new(ServerMsg::Agent { link }))).await;
         let _ = sink.close().await;
@@ -182,8 +193,9 @@ async fn tab(socket: WebSocket, session: SessionHandle) {
     }
 }
 
-/// The first frame must be a `Hello` of our protocol. `Err`: what to say before hanging up.
-async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>> {
+/// The first frame must be a `Hello` of our protocol. The chunks the tab holds, or what to say
+/// before hanging up.
+async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<Vec<ChunkId>, Vec<ServerMsg>> {
     let first = loop {
         match stream.next().await {
             Some(Ok(Message::Text(text))) => break serde_json::from_str(&text),
@@ -192,10 +204,10 @@ async fn greet(stream: &mut SplitStream<WebSocket>) -> Result<(), Vec<ServerMsg>
         }
     };
     match first {
-        Ok(ClientMsg::Hello { proto }) if proto == PROTO_VERSION => Ok(()),
+        Ok(ClientMsg::Hello { proto, holds }) if proto == PROTO_VERSION => Ok(holds),
         // Another version may spell everything but `Hello` differently, so it gets only that
         // and shows "reload the page".
-        Ok(ClientMsg::Hello { proto }) => {
+        Ok(ClientMsg::Hello { proto, .. }) => {
             tracing::warn!(theirs = proto, ours = PROTO_VERSION, "protocol mismatch");
             Err(vec![hello(String::new(), 0)])
         }
@@ -341,7 +353,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
 
 async fn send(sink: &mut SplitSink<WebSocket, Message>, frame: Frame) -> Result<(), ()> {
     let message = match frame {
-        Frame::Scene(bytes) => Message::Binary(bytes),
+        Frame::Binary(bytes) => Message::Binary(bytes),
         Frame::Text(msg) => match serde_json::to_string(&msg) {
             Ok(text) => Message::Text(text.into()),
             Err(e) => {

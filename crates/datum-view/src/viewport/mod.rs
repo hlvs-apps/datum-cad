@@ -1,7 +1,7 @@
 //! The 3D view as an egui widget.
 //!
 //! ```text
-//! Scene ─► model   (once per scene: triangles by face, BVHs, bodies)
+//! Scene ─► model   (once per scene: triangles by face, bodies; a BVH per body, when needed)
 //! Look  ─► Shown   (hidden and cut away) ─► Section (outline per body)
 //!            │                                 │
 //! pointer ─► pick ◄────────────────────────────┤   on the CPU, against what is drawn
@@ -58,6 +58,8 @@ pub mod snap;
 #[path = "../../examples/viewport/demo.rs"]
 mod demo;
 #[cfg(test)]
+mod model_tests;
+#[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
 mod tests;
@@ -79,7 +81,7 @@ use math::Vec3;
 use model::{Model, Shown};
 use pick::Picker;
 use plane::Plane;
-use render::{Renderer, Shot, Theme};
+use render::{Layer, Renderer, Shot, Theme};
 use section::Section;
 use snap::{Aim, Aimed, Keys, Spot};
 
@@ -259,6 +261,20 @@ pub struct ViewportOutput {
     pub side: Option<NamedView>,
     /// The user has hold of the arrow on the cut plane. Then there is no hover and no click.
     pub pull: Option<Pull>,
+    /// The pointer is on this node of the [`EarlyBodies`], and whether it was clicked. Then there
+    /// is no hover, no spot and no click.
+    pub early: Option<(u32, bool)>,
+}
+
+/// Bodies of a build that still runs, drawn in the place of older ones until its scene is there.
+/// They hide what is behind them, but nothing can be picked from them: they belong to no scene yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EarlyBodies {
+    /// Nothing but these bodies, each a node of its own.
+    pub scene: Arc<Scene>,
+    /// By its nodes: the node of the shown scene that the body takes the place of, and the colour.
+    /// `None`: a body the shown scene does not have.
+    pub instead_of: Vec<Option<u32>>,
 }
 
 /// Zoom per point of scrolling. A notch of a wheel arrives as about 40 points natively and
@@ -278,6 +294,7 @@ pub struct Viewport {
     /// Shown instead of the picture.
     trouble: Option<String>,
     model: Option<Model>,
+    early: Option<Early>,
     /// Counts scenes, so nothing computed for one is used for the next.
     scene_count: u64,
     camera: View,
@@ -374,6 +391,13 @@ struct Seen {
     section: Option<Section>,
 }
 
+struct Early {
+    model: Model,
+    instead_of: Vec<Option<u32>>,
+    /// Of its own model, once [`Viewport::seen`] is there.
+    seen: Option<(Shown, Option<Section>)>,
+}
+
 struct Hovered {
     pos: Pos2,
     size: [f64; 2],
@@ -405,6 +429,7 @@ impl Viewport {
             gpu: None,
             trouble: None,
             model: None,
+            early: None,
             scene_count: 0,
             camera: View::default(),
             motion: None,
@@ -438,7 +463,10 @@ impl Viewport {
     pub fn attach_gpu(&mut self, state: egui_wgpu::RenderState) {
         let mut renderer = Renderer::new(&state.device, &state.queue);
         if let Some(model) = &self.model {
-            self.trouble = renderer.set_model(model).err();
+            self.trouble = renderer.set_model(Layer::Scene, model).err();
+        }
+        if let Some(early) = &self.early {
+            let _ = renderer.set_model(Layer::Early, &early.model);
         }
         self.seen = None;
         self.drawn = None;
@@ -452,10 +480,21 @@ impl Viewport {
     /// Show another scene. The camera stays where it is, except for the first scene, which
     /// is framed.
     pub fn set_scene(&mut self, scene: Arc<Scene>) {
-        let model = Model::new(scene);
-        if let Some(gpu) = &mut self.gpu {
-            self.trouble = gpu.renderer.set_model(&model).err();
-        }
+        let same = |model: &mut Model| model.renamed(&scene);
+        let model = match self.model.take_if(same) {
+            // The graphics device has all of it.
+            Some(model) => model,
+            None => {
+                let model = Model::after(scene, self.model.as_ref());
+                // Not both in memory while the new one goes to the graphics device.
+                self.model = None;
+                if let Some(gpu) = &mut self.gpu {
+                    self.trouble = gpu.renderer.set_model(Layer::Scene, &model).err();
+                }
+                model
+            }
+        };
+        self.set_early(None);
         self.scene_count += 1;
         // The next build is where the last one was. Another model may be somewhere else, and must
         // not swing around a point outside of it.
@@ -470,6 +509,34 @@ impl Viewport {
             self.framing = Framing::Wanted(self.camera, corners(&model, None, None));
         }
         self.model = Some(model);
+    }
+
+    /// Show finished bodies of the build that runs, in place of all that were shown before. The
+    /// scene stays what it is, and so does the camera; the next scene ends this.
+    pub fn set_early(&mut self, bodies: Option<EarlyBodies>) {
+        if bodies.is_none() && self.early.is_none() {
+            return;
+        }
+        let before = self.early.take();
+        self.early = bodies.map(|b| Early {
+            model: Model::after(b.scene, before.as_ref().map(|e| &e.model)),
+            instead_of: b.instead_of,
+            seen: None,
+        });
+        if let Some(gpu) = &mut self.gpu {
+            match &self.early {
+                // A layer that does not fit the device stays empty, and the old bodies with it.
+                Some(early) => {
+                    let set = gpu.renderer.set_model(Layer::Early, &early.model);
+                    self.early = self.early.take().filter(|_| set.is_ok());
+                }
+                None => gpu.renderer.clear(Layer::Early),
+            }
+        }
+        self.seen = None;
+        self.hover = None;
+        self.aimed = None;
+        self.drawn = None;
     }
 
     /// Draw into the rest of `ui` and report what the pointer did.
@@ -589,6 +656,9 @@ impl Viewport {
         let held = response.long_touched() && look.pointing.is_none();
         let click = (response.clicked_by(PointerButton::Primary) || held) && !several;
         if click && !self.ctrl_press && !on_arrow {
+            out.early = clicked.and_then(|p| Some((self.early_at(p, size)?, true)));
+        }
+        if click && !self.ctrl_press && !on_arrow && out.early.is_none() {
             let modifiers = ui.input(|i| i.modifiers);
             let hit = clicked.and_then(|p| self.pick(p, size));
             let label = (response.interact_pointer_pos()).and_then(|p| self.label_at(p, look));
@@ -614,8 +684,12 @@ impl Viewport {
         let pointer = response.hover_pos().filter(|_| zone.is_none() && !moving);
         let over_arrow = pointer.is_some_and(|p| self.stand.grabs(at(p)));
         let pointer = pointer.filter(|_| !over_arrow && !pulling);
-        let pointer_at = pointer;
         out.label = pointer.and_then(|p| self.label_at(p, look));
+        if let Some(on) = pointer.and_then(|p| self.early_at(at(p), size)) {
+            out.early.get_or_insert((on, false));
+        }
+        let pointer = pointer.filter(|_| out.early.is_none());
+        let pointer_at = pointer;
         let free = pointer.filter(|_| out.label.is_none());
         self.aim(free, moving, at, size, look, keys(ui));
         out.spot = free.and_then(|_| self.aimed.as_ref()?.found.spot);
@@ -677,7 +751,34 @@ impl Viewport {
             painter.multiply_opacity(egui::lerp(0.5..=1.0, t));
             gizmo::paint(&painter, &self.camera, area, dark, zone);
         }
+        // The picture is there. What the pointer will need is made a little at a time, about a
+        // hundredth of a second each, while nothing moves.
+        let moves = moving || pulling || out.camera_moved;
+        let some = 20_000;
+        if !moves && self.model.as_ref().is_some_and(|m| m.prepare(some)) {
+            ui.ctx().request_repaint();
+        }
         out
+    }
+
+    /// The early body that is the first thing at a position of the view.
+    fn early_at(&self, pos: [f64; 2], size: [f64; 2]) -> Option<u32> {
+        let early = self.early.as_ref()?;
+        let (shown, section) = early.seen.as_ref()?;
+        let on = Picker {
+            model: &early.model,
+            shown,
+            section: section.as_ref(),
+            view: &self.camera,
+            size,
+        };
+        let ray = self.camera.ray(pos, size);
+        let deep = on.depth(&ray);
+        let behind = self.picker(size).map_or(f64::INFINITY, |p| p.depth(&ray));
+        let hit = on
+            .pick(pos)
+            .filter(|_| deep.is_finite() && deep <= behind)?;
+        Some(hit.node)
     }
 
     /// The text of a dimension at a place of the window. While a measurement is open a text is
@@ -924,7 +1025,21 @@ impl Viewport {
         let (shown, section) = match self.seen.take() {
             Some(s) if same_geometry => (s.shown, s.section),
             _ => {
-                let shown = Shown::new(model, &look.hidden, look.section.as_ref());
+                let mut hidden = look.hidden.clone();
+                if let Some(early) = &mut self.early {
+                    let gone = model.at_or_below(|n| look.hidden.contains(&n));
+                    let is_gone = |old: &Option<u32>| old.is_some_and(|n| gone[n as usize]);
+                    let nodes = (0u32..).zip(&early.instead_of);
+                    let nodes = nodes
+                        .filter(|(_, old)| is_gone(old))
+                        .map(|(n, _)| n)
+                        .collect();
+                    let shown = Shown::new(&early.model, &nodes, look.section.as_ref());
+                    let section = Section::new(&early.model, &shown);
+                    early.seen = Some((shown, section));
+                    hidden.extend(early.instead_of.iter().flatten());
+                }
+                let shown = Shown::new(model, &hidden, look.section.as_ref());
                 let section = Section::new(model, &shown);
                 self.hover = None;
                 self.aimed = None;
@@ -932,7 +1047,37 @@ impl Viewport {
             }
         };
         if let Some(gpu) = &mut self.gpu {
-            upload_look(&mut gpu.renderer, model, &shown, section.as_ref(), look);
+            let renderer = &mut gpu.renderer;
+            let paint = Paint {
+                colors: &|by| node_colors(&model.scene, by),
+                flips: &marks::flips(model),
+            };
+            let seen = (&shown, section.as_ref());
+            upload_look(renderer, Layer::Scene, model, seen, look, &paint);
+            let early = self.early.as_ref();
+            if let Some((early, (shown, section))) = early.and_then(|e| Some((e, e.seen.as_ref()?)))
+            {
+                let paint = Paint {
+                    // A body is one thing here, whatever its steps are coloured like otherwise.
+                    colors: &|by| {
+                        let by = if by == ColorBy::Plain {
+                            by
+                        } else {
+                            ColorBy::Part
+                        };
+                        early
+                            .like_the_old(&(paint.colors)(by), &node_colors(&early.model.scene, by))
+                    },
+                    flips: &early.like_the_old(paint.flips, &marks::flips(&early.model)),
+                };
+                // The marks are about nodes of the scene.
+                let plain = Look {
+                    color_by: look.color_by,
+                    ..Look::default()
+                };
+                let seen = (shown, section.as_ref());
+                upload_look(renderer, Layer::Early, &early.model, seen, &plain, &paint);
+            }
         }
         self.drawn = None;
         self.seen = Some(Seen {
@@ -1357,13 +1502,32 @@ fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec
         .collect()
 }
 
+impl Early {
+    /// By its nodes: what the body it takes the place of has, or its own.
+    fn like_the_old<T: Copy>(&self, old: &[T], own: &[T]) -> Vec<T> {
+        let of = |(instead, own): (&Option<u32>, &T)| {
+            let old = instead.and_then(|n| old.get(n as usize));
+            *old.unwrap_or(own)
+        };
+        self.instead_of.iter().zip(own).map(of).collect()
+    }
+}
+
+/// How the nodes of a layer look.
+struct Paint<'a> {
+    colors: &'a dyn Fn(ColorBy) -> Vec<[u8; 3]>,
+    /// [`marks::flips`]
+    flips: &'a [bool],
+}
+
 /// Send the colours, marks and caps of a look to the renderer.
 fn upload_look(
     renderer: &mut Renderer,
+    layer: Layer,
     model: &Model,
-    shown: &Shown,
-    section: Option<&Section>,
+    (shown, section): (&Shown, Option<&Section>),
     look: &Look,
+    paint: &Paint<'_>,
 ) {
     let mut nodes = [Vec::new(), Vec::new()];
     let mut faces = [Vec::new(), Vec::new()];
@@ -1388,8 +1552,8 @@ fn upload_look(
         selected_edges: &edges[1],
         marked_nodes: &marked,
     };
-    let colors = node_colors(&model.scene, look.color_by);
-    renderer.set_states(model, &marks::states(model, shown, &colors, &marks));
+    let states = marks::states(model, shown, &(paint.colors)(look.color_by), &marks);
+    renderer.set_states(layer, model, &states);
 
     let caps: Vec<CapColor> = section.map_or_else(Vec::new, |s| {
         // By part even when the faces are coloured by step: a cap belongs to no step.
@@ -1397,7 +1561,7 @@ fn upload_look(
             ColorBy::Plain => ColorBy::Plain,
             ColorBy::Part | ColorBy::Feature => ColorBy::Part,
         };
-        marks::cap_colors(model, s, &node_colors(&model.scene, by), &marks)
+        marks::cap_colors(model, s, &(paint.colors)(by), paint.flips, &marks)
     });
-    renderer.set_caps(section, &caps);
+    renderer.set_caps(layer, section, &caps);
 }

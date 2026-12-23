@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use datum_view_proto::{
-    decode_scene, AgentLink, Answer, BuildState, BuildStatus, ClientMsg, Query, Scene, ServerMsg,
-    Surface, Target, PROTO_VERSION,
+    AgentLink, Answer, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, Query, Scene,
+    ServerMsg, Surface, Target, PROTO_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -98,16 +98,23 @@ enum Got {
     Scene(Box<Scene>),
 }
 
-struct Tab(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
+struct Tab {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    scenes: Assembler,
+}
 
 impl Tab {
     async fn connect(url: &str) -> Self {
         let url = format!("{}ws", url.replace("http", "ws"));
-        let mut tab = Tab(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        let mut tab = Tab {
+            socket: tokio_tungstenite::connect_async(url).await.unwrap().0,
+            scenes: Assembler::default(),
+        };
         tab.say(ClientMsg::Hello {
             proto: PROTO_VERSION,
+            holds: vec![],
         })
         .await;
         tab
@@ -115,18 +122,19 @@ impl Tab {
 
     async fn say(&mut self, msg: ClientMsg) {
         let text = serde_json::to_string(&msg).unwrap();
-        self.0.send(Message::text(text)).await.unwrap();
+        self.socket.send(Message::text(text)).await.unwrap();
     }
 
-    /// The next frame.
+    /// The next message or scene.
     async fn next(&mut self) -> Got {
         let limit = Duration::from_secs(120);
         loop {
-            let next = tokio::time::timeout(limit, self.0.next()).await;
+            let next = tokio::time::timeout(limit, self.socket.next()).await;
             let text = match next.expect("nothing came").expect("hung up").unwrap() {
-                Message::Binary(bytes) => {
-                    return Got::Scene(Box::new(decode_scene(&bytes).unwrap()))
-                }
+                Message::Binary(bytes) => match self.scenes.take(bytes.to_vec()).unwrap() {
+                    Some(Arrived::Scene(scene)) => return Got::Scene(Box::new((*scene).clone())),
+                    _ => continue,
+                },
                 Message::Text(text) => text,
                 _ => continue,
             };

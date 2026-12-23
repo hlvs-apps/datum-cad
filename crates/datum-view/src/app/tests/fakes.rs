@@ -9,7 +9,9 @@ use crate::app::link::{Dial, Wire, WireEvent};
 use crate::app::view::View3d;
 use crate::scroll::Scrolling;
 use crate::viewport::palette;
-use crate::viewport::{Click, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput};
+use crate::viewport::{
+    Click, EarlyBodies, Hit, Look, Marked, Pull, PullStep, Snap, ViewportOutput,
+};
 
 // ---- the server ------------------------------------------------------------------------
 
@@ -123,7 +125,7 @@ impl FakeServer {
     pub fn rebuilt(&mut self, scene: Scene) {
         self.build = done(scene.generation);
         self.say(ServerMsg::Build(self.build.clone()));
-        self.push(WireEvent::Binary(encode_scene(&scene).unwrap()));
+        self.send_scene(&scene);
         self.scene = Some(scene);
     }
 
@@ -151,6 +153,30 @@ impl FakeServer {
             finished: Some(self.build.generation),
             ..self.build.clone()
         });
+    }
+
+    /// All of it, as to a page that holds nothing.
+    fn send_scene(&mut self, scene: &Scene) {
+        let file = encode_scene(scene).unwrap();
+        for frame in frames(&file).unwrap() {
+            self.push(WireEvent::Binary(frame.to_vec()));
+        }
+    }
+
+    /// A finished body of the build that runs.
+    pub fn early(&mut self, part: &str, shape: &Shape) {
+        let Packed { id, bytes } = shape.pack().unwrap();
+        let word = SceneWord::Early {
+            generation: self.build.generation,
+            body: Early {
+                part: part.into(),
+                chunk: id,
+                placement: Placement::HERE,
+            },
+        };
+        for frame in [Frame::Chunk(id, &bytes), Frame::Word(word)] {
+            self.push(WireEvent::Binary(frame.bytes().unwrap()));
+        }
     }
 
     /// The agent opens another design in the running session.
@@ -207,8 +233,7 @@ impl FakeServer {
         });
         self.say(ServerMsg::Build(self.build.clone()));
         if let Some(s) = &self.scene {
-            let frame = encode_scene(s).unwrap();
-            self.push(WireEvent::Binary(frame));
+            self.send_scene(&s.clone());
         }
         if let Some(l) = self.layout.clone() {
             self.say(ServerMsg::Layout(l));
@@ -341,7 +366,8 @@ impl Drop for FakeWire {
 
 #[derive(Default)]
 pub struct Seen {
-    scene: Option<Arc<Scene>>,
+    pub scene: Option<Arc<Scene>>,
+    pub early: Option<EarlyBodies>,
     /// What the pointer does in the next frame.
     next: Option<ViewportOutput>,
     /// What they do with the arrow of the cut, until they let go.
@@ -404,6 +430,14 @@ impl View {
 }
 
 impl View {
+    /// The pointer is on this one of the early bodies, or clicks it.
+    pub fn on_early(&self, node: u32, clicked: bool) {
+        self.get().next = Some(ViewportOutput {
+            early: Some((node, clicked)),
+            ..Default::default()
+        });
+    }
+
     /// The user does this with the arrow of the cut.
     pub fn pull(&self, pull: Pull) {
         self.get().pull = Some(pull);
@@ -428,6 +462,11 @@ impl View3d for FakeView {
             });
         }
         v.scene = Some(scene);
+        v.early = None;
+    }
+
+    fn set_early(&mut self, bodies: Option<EarlyBodies>) {
+        self.0.get().early = bodies;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, look: &Look) -> ViewportOutput {

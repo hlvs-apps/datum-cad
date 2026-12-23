@@ -4715,6 +4715,14 @@ impl GeometryBackend for OcctBackend {
         viewer::display_meshes(&self.ctx, shapes)
     }
 
+    fn display_meshes_as_made(
+        &mut self,
+        shapes: &[(Handle, f64)],
+        made: &(dyn Fn(usize, GeometryResult<datum_core::geom::display::DisplayMesh>) + Sync),
+    ) {
+        viewer::display_meshes_as_made(&self.ctx, shapes, made)
+    }
+
     fn closest_points(
         &mut self,
         a: datum_core::geom::display::SubShape,

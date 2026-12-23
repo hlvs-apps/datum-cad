@@ -115,7 +115,7 @@ impl Picker<'_> {
         let same = self.model.size() * 1e-7;
         let shear = Shear::new(ray.dir);
         let mut best: Option<(f64, bool, u32, u32)> = None;
-        self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
+        self.model.cast(ray, &mut reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
             if !self.shown.faces[face as usize] {
                 return;
@@ -213,9 +213,7 @@ impl Picker<'_> {
             let reach = if smooth { SMOOTH_REACH } else { EDGE_REACH };
             consider(nearest_on(a, b, ray), reach, false);
         };
-        for bvh in &self.model.piece_bvhs {
-            bvh.around(ray, radius, &mut look);
-        }
+        self.model.pieces_around(ray, |b, _| radius(b), &mut look);
         // Corners first, then what is nearest to the pointer, then to the viewer.
         found.sort_by(|x, y| {
             (y.snapped.corner)
@@ -270,7 +268,7 @@ impl Picker<'_> {
     fn is_blocked(&self, ray: &Ray, mut reach: f64) -> bool {
         let shear = Shear::new(ray.dir);
         let mut blocked = false;
-        self.model.triangle_bvh.cast(ray, &mut reach, |i, reach| {
+        self.model.cast(ray, &mut reach, |i, reach| {
             let face = self.model.triangle_face[i as usize];
             if blocked || !self.shown.faces[face as usize] {
                 return;

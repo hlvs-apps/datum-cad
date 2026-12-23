@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
 use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
@@ -18,7 +19,7 @@ use datum_core::diag::SourceMap;
 use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface};
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{
-    face_origins, lower_standard_part, GeometryBackend, GeometryResult, Handle,
+    face_origins, lower_standard_part, GeometryBackend, GeometryError, GeometryResult, Handle,
 };
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
 use datum_core::module::LoadedModule;
@@ -27,8 +28,12 @@ use datum_core::ride_assembly::note;
 use datum_core::units::Quantity;
 use datum_core::{Severity, Span};
 use datum_occt::OcctBackend;
-use datum_view_proto::{BBox, Curve, Diagnostic, Edge, Face, NodeRole, Scene, Surface};
+use datum_view_proto::{
+    BBox, ChunkId, Curve, Diagnostic, Edge, FaceRun, FaceShape, NodeRole, Placed, Placement, Scene,
+    Shape, Surface,
+};
 
+use super::packing::Packing;
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, joined, Tree};
@@ -85,7 +90,7 @@ fn deflection(diagonal: f64) -> f64 {
 
 /// Build `design` for display.
 pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
-    construct(design, args, compile(design, args))
+    construct(design, args, compile(design, args), None)
 }
 
 /// The first half: read and check the source.
@@ -117,8 +122,14 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
     compiled
 }
 
-/// The second half: the geometry and the scene.
-pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> Outcome {
+/// The second half: the geometry and the scene. With `packing` every body is packed for the
+/// browser as soon as it is meshed; without, the scene's bodies have no names.
+pub(crate) fn construct(
+    design: &Path,
+    args: &BuildArgs,
+    compiled: Compiled,
+    packing: Option<&Packing>,
+) -> Outcome {
     let mut places = Places::new(&compiled.source, design);
     let is_error = |d: &&datum_core::Diagnostic| d.severity == Severity::Error;
     let title = design
@@ -176,6 +187,7 @@ pub(crate) fn construct(design: &Path, args: &BuildArgs, compiled: Compiled) -> 
         backend: OcctBackend::new(),
         own_boxes: BTreeMap::new(),
         deflection: args.deflection,
+        packing,
         missing: Vec::new(),
         unmeshed: Vec::new(),
     };
@@ -497,13 +509,14 @@ fn gone(function: &str) -> String {
 }
 
 /// The scene being put together.
-struct Assembling {
+struct Assembling<'a> {
     scene: Scene,
     bodies: Vec<Body>,
     backend: OcctBackend,
     /// The box of each node's own faces.
     own_boxes: BTreeMap<u32, BBox>,
     deflection: Option<f64>,
+    packing: Option<&'a Packing>,
     missing: Vec<Missing>,
     /// Why each [`Missing::Part`] is.
     unmeshed: Diagnostics,
@@ -511,7 +524,7 @@ struct Assembling {
 
 type Diagnostics = Vec<datum_core::Diagnostic>;
 
-impl Assembling {
+impl Assembling<'_> {
     /// Adds one `emit` as a root; returns its warnings.
     fn add_deliverable(
         &mut self,
@@ -720,11 +733,23 @@ impl Assembling {
             jobs.push((b.handle, tolerance));
         }
         let started = Stamp::now();
-        let meshes = self.backend.display_meshes(&jobs);
+        let made: Vec<_> = jobs.iter().map(|_| Mutex::new(None)).collect();
+        let (packing, nodes) = (self.packing, &tree.nodes);
+        self.backend.display_meshes_as_made(&jobs, &|i, mesh| {
+            let shape = mesh.and_then(|mesh| {
+                let shape = shape(mesh);
+                let part = &nodes[new[i].node as usize].name;
+                let chunk = packing.map(|p| p.add(part, &shape, MESHED_AT)).transpose();
+                let chunk = chunk.map_err(GeometryError::new)?;
+                Ok((shape, chunk.unwrap_or_default()))
+            });
+            *made[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(shape);
+        });
         note("display: mesh every body", started);
-        for ((body, mesh), span) in new.into_iter().zip(meshes).zip(spans) {
-            match mesh {
-                Ok(mesh) => self.add_body(tree, body, mesh, span)?,
+        for ((body, made), span) in new.into_iter().zip(made).zip(spans) {
+            let made = made.into_inner().unwrap_or_else(PoisonError::into_inner);
+            match made.unwrap_or_else(|| Err(GeometryError::new("it was not meshed"))) {
+                Ok((shape, chunk)) => self.add_body(tree, body, shape, chunk, span)?,
                 Err(e) => {
                     let name = &tree.nodes[body.node as usize].name;
                     self.missing.push(Missing::Part(body.node));
@@ -745,7 +770,8 @@ impl Assembling {
         &mut self,
         tree: &mut Tree,
         body: NewBody,
-        mesh: DisplayMesh,
+        shape: Shape,
+        chunk: ChunkId,
         span: Span,
     ) -> Result<(), Diagnostics> {
         let NewBody {
@@ -753,51 +779,52 @@ impl Assembling {
             made_from,
             handle,
         } = body;
-        let fail = |e: datum_core::geom::GeometryError| vec![e.into_diagnostic(span)];
+        let fail = |e: GeometryError| vec![e.into_diagnostic(span)];
+        let count = shape.faces.len();
         let origins = match made_from {
             Some(shape) => {
                 let found =
                     face_origins(tree.design(), &mut self.backend, shape, handle).map_err(fail)?;
                 // A table that does not fit names wrong faces; the part itself is certain.
-                if found.len() == mesh.faces.len() {
+                if found.len() == count {
                     found
                 } else {
-                    vec![FaceOrigin::approximate(shape); mesh.faces.len()]
+                    vec![FaceOrigin::approximate(shape); count]
                 }
             }
             None => Vec::new(),
         };
-        let first_face = self.scene.faces.len() as u32;
-        for (i, f) in mesh.faces.iter().enumerate() {
-            let (at, exact) = match origins.get(i) {
+        let nodes: Vec<(u32, bool)> = (0..count)
+            .map(|i| match origins.get(i) {
                 Some(o) => (tree.face_node(node, o), o.exact),
                 None => (node, true),
-            };
-            let bbox = BBox {
-                min: f.bbox_min,
-                max: f.bbox_max,
-            };
+            })
+            .collect();
+        let placed = Placed {
+            chunk,
+            node,
+            placement: MESHED_AT,
+            faces: FaceRun::of(nodes),
+            boxes: Vec::new(),
+        };
+        (self.scene.add(shape, &placed)).map_err(|e| {
+            vec![datum_core::Diagnostic::error(e.to_string(), span).with_code("E0471")]
+        })?;
+        let Some(added) = self.scene.bodies.last() else {
+            return Ok(());
+        };
+        let (faces, edges) = (added.faces.clone(), added.edges.clone());
+        for f in &self.scene.faces[faces.start as usize..] {
             self.own_boxes
-                .entry(at)
-                .and_modify(|b| *b = joined(*b, bbox))
-                .or_insert(bbox);
-            self.scene.faces.push(Face {
-                node: at,
-                exact,
-                surface: surface(&f.surface),
-                area: f.area,
-                centroid: f.centroid,
-                bbox,
-            });
+                .entry(f.node)
+                .and_modify(|b| *b = joined(*b, f.bbox))
+                .or_insert(f.bbox);
         }
-        let first_edge = self.scene.edges.len() as u32;
-        self.add_mesh(&mesh, first_face)
-            .map_err(|why| vec![datum_core::Diagnostic::error(why, span).with_code("E0471")])?;
         self.bodies.push(Body {
             node,
             handle,
-            faces: first_face..self.scene.faces.len() as u32,
-            edges: first_edge..self.scene.edges.len() as u32,
+            faces,
+            edges,
         });
         Ok(())
     }
@@ -810,29 +837,42 @@ impl Assembling {
         let size: [f64; 3] = std::array::from_fn(|i| b.max[i] - b.min[i]);
         Ok(deflection(super::math::norm(size)))
     }
+}
 
-    fn add_mesh(&mut self, mesh: &DisplayMesh, first_face: u32) -> Result<(), String> {
-        let out = &mut self.scene.mesh;
-        let single = |p: &[f64; 3]| p.map(|v| v as f32);
-        let base = out.positions.len();
-        if u32::try_from(base + mesh.positions.len()).is_err() {
-            return Err("the design has more mesh vertices than the viewer can draw".into());
-        }
-        let base = base as u32;
-        out.positions.extend(mesh.positions.iter().map(single));
-        out.normals.extend(mesh.normals.iter().map(single));
-        out.triangles
-            .extend(mesh.tris.iter().map(|t| t.map(|v| v + base)));
-        out.triangle_face
-            .extend(mesh.tri_face.iter().map(|f| f + first_face));
-        for e in &mesh.edges {
-            let points = out.edge_points.len() as u32;
-            out.edge_points.extend(e.points.iter().map(single));
-            out.edge_ends.push(e.ends);
-            self.scene.edges.push(edge(e, points, first_face));
-        }
-        Ok(())
+/// The kernel meshes a body where it stands, so its shape is there already.
+const MESHED_AT: Placement = Placement::HERE;
+
+/// What a browser gets of a mesh.
+fn shape(mesh: DisplayMesh) -> Shape {
+    let single = |p: &[f64; 3]| p.map(|v| v as f32);
+    let mut out = Shape {
+        faces: (mesh.faces.iter())
+            .map(|f| FaceShape {
+                surface: surface(&f.surface),
+                area: f.area,
+                centroid: f.centroid,
+                bbox: BBox {
+                    min: f.bbox_min,
+                    max: f.bbox_max,
+                },
+            })
+            .collect(),
+        mesh: datum_view_proto::Mesh {
+            positions: mesh.positions.iter().map(single).collect(),
+            normals: mesh.normals.iter().map(single).collect(),
+            triangles: mesh.tris,
+            triangle_face: mesh.tri_face,
+            ..Default::default()
+        },
+        edges: Vec::with_capacity(mesh.edges.len()),
+    };
+    for e in mesh.edges {
+        let points = out.mesh.edge_points.len() as u32;
+        out.mesh.edge_points.extend(e.points.iter().map(single));
+        out.mesh.edge_ends.push(e.ends);
+        out.edges.push(edge(e, points));
     }
+    out
 }
 
 /// A body on its way into the scene.
@@ -861,29 +901,27 @@ struct Members {
     members: BTreeMap<ShapeId, u32>,
 }
 
-fn edge(e: &DisplayEdge, points: u32, first_face: u32) -> Edge {
+fn edge(e: DisplayEdge, points: u32) -> Edge {
     Edge {
-        curve: match &e.curve {
-            EdgeCurve::Line { direction } => Curve::Line {
-                direction: *direction,
-            },
+        curve: match e.curve {
+            EdgeCurve::Line { direction } => Curve::Line { direction },
             EdgeCurve::Circle {
                 center,
                 axis,
                 radius,
                 full,
             } => Curve::Circle {
-                center: *center,
-                axis: *axis,
-                radius: *radius,
-                full: *full,
+                center,
+                axis,
+                radius,
+                full,
             },
-            EdgeCurve::Other { kind } => Curve::Other { name: kind.clone() },
+            EdgeCurve::Other { kind } => Curve::Other { name: kind },
         },
         length: e.length,
         points,
         count: e.points.len() as u32,
-        faces: e.faces.iter().map(|f| f + first_face).collect(),
+        faces: e.faces,
         smooth: e.smooth,
     }
 }
