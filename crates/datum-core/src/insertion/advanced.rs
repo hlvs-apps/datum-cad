@@ -346,7 +346,7 @@ impl RigidAssembly<'_, '_> {
 
     /// How the group (`unit`: its members and the hardware between them) comes apart on the
     /// bench, its `base` last.
-    fn bench_order(
+    pub(super) fn bench_order(
         &self,
         backend: &mut impl GeometryBackend,
         group: &[usize],

@@ -25,6 +25,10 @@
 //!   by its tool room alone, never against its own parts or other hardware, and only its head
 //!   is in the way of later parts.
 //!
+//! What a link of a ride's chain carries is bolted to it on the bench, each piece past the others
+//! that are there; in the closed chain such a bolt has to be clear of the other links too. A bolt
+//! of the structure that is in the way of the chain goes in after it.
+//!
 //! What cannot be placed or measured is left out of the search and leaves a found order
 //! INDETERMINATE. An assembly without located connectors has its own, simpler search
 //! ([`super::stack`]).
@@ -784,6 +788,14 @@ impl LocatedGeom<'_> {
         };
         let spec = self.in_place((body, bounds), m);
         self.swept(backend, &spec) == Status::Fail
+    }
+
+    /// The verdict of item `h` where it sits against `o`, which it is not fixed to.
+    pub(super) fn seated(&self, backend: &mut impl GeometryBackend, h: usize, o: usize) -> Status {
+        self.swept(
+            backend,
+            &self.in_place((self.handles[h], self.sboxes[h]), o),
+        )
     }
 
     /// `body` where it is against `o`, as a sweep of no length.

@@ -7,16 +7,20 @@
 //! bit-reproducible across platforms).
 
 use datum_core::accessibility::check_accessibility;
-use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind, LooseReason};
+use datum_core::assembly::{
+    build_graph, loose_parts, member_display_names, solve, ClaimKind, LooseReason,
+};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
 use datum_core::geom::GeometryBackend;
 use datum_core::insertion::{
-    solve_order, solve_order_with_search, InsertionOrder, OrderOutcome, OrderSearch,
+    solve_order, solve_order_with_search, HardwareStep, InsertionOrder, OrderOutcome, OrderSearch,
 };
 use datum_core::ir::Design;
+use datum_core::mounting::instructions;
 use datum_core::pipeline::{compile, compile_path};
 use datum_core::retention::{apply_retention, prove_retention, retention_diagnostics};
+use datum_core::ride_motion::check_rides;
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
 
@@ -669,4 +673,113 @@ fn both_searches_agree_on_the_hardware() {
         );
         assert_eq!(order.is_ordered(), stuck == 0, "{}", order.detail);
     }
+}
+
+// Value: protects=the bolts of a design with a ride: what a link carries is bolted on the bench,
+// before the cap over the bolt; a bolt in the way of the chain goes in after it; and there is no
+// order when a bolt has no room of its own, hits another link of the closed chain, or is all that
+// tells its link from one that fits through; fails_when=bolts are judged past their own link
+// alone, or with everything a link ever carries already on it, or links alike but for their bolts
+// share one verdict, or the circulation moves the chain without its bolts; why_new=no design had
+// both a ride and a bolt; seam=none; no_claim=how a carried part without a bolt gets onto its
+// link.
+#[test]
+fn bolts_on_and_beside_a_rides_chain() {
+    let good = include_str!("../../datum-cli/tests/fixtures/mounting/bolted_chain.datum");
+    let edited = |edits: &[(&str, &str)]| {
+        edits.iter().fold(good.to_string(), |src, (from, to)| {
+            assert!(src.contains(from), "the fixture changed: {from}");
+            src.replace(from, to)
+        })
+    };
+    // Two links alike, a roof just over their bolts, and a washer under one of these.
+    let one_washer = edited(&[
+        ("b1, arm1, pad1, a2", "b1, a2"),
+        ("tag5, cap5, a6", "tag5, a6"),
+        ("    glue(b1.pin, arm1.pin);\n", ""),
+        ("    glue(arm1.end, pad1.end);\n", ""),
+        ("    bolt(arm1.hole, pad1.hole, cap_screw(M3, 6));\n", ""),
+        ("    glue(tag5.rim, cap5.rim);\n", ""),
+        ("roof(top + 11mm", "roof(top + 6.2mm"),
+        (
+            "bolt(b5.hole, tag5.hole, cap_screw(M3, 8)",
+            "bolt(b5.hole, tag5.hole, cap_screw(M3, 8), plain_washer(M3)",
+        ),
+    ]);
+    let no_order = [
+        (
+            edited(&[("cylinder(2.5mm, 4mm", "cylinder(2.5mm, 1mm")]),
+            "`b7` (part #15) has no hole for its shank there",
+        ),
+        (
+            edited(&[(
+                "pad1.hole, cap_screw(M3, 6)",
+                "pad1.hole, cap_screw(M3, 10)",
+            )]),
+            "`ISO 4762 M3x10` runs into `b3` (part #9) in the closed chain",
+        ),
+        (
+            one_washer.clone(),
+            "link 5's tag5 collides with cover while threaded along the path",
+        ),
+    ];
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let order = order_both_searches(good);
+            assert!(order.is_ordered(), "{}", order.detail);
+            let design = design_of(good);
+            let names = member_display_names(&design, &build_graph(&design));
+            let after = |h: &HardwareStep| names[order.order[h.after - 1]].as_str();
+            let bolts = order.hardware.iter().map(|h| (after(h), h.bench));
+            let wanted = [
+                ("pad1", true),
+                ("tag5", true),
+                ("tag7", true),
+                ("tag7", false),
+            ];
+            assert_eq!(bolts.collect::<Vec<_>>(), wanted);
+            // And so it is told: the cap has a step of its own after the bolt it covers.
+            let solved = solve(&design, &build_graph(&design));
+            let steps = instructions(&design, &build_graph(&design), &solved, &order).steps;
+            let at = |what: &str| {
+                let step = steps.iter().position(|s| s.text.contains(what));
+                step.unwrap_or_else(|| panic!("no {what:?}: {steps:#?}"))
+            };
+            let sequence = [
+                "Snap the 8 links",
+                "Bond `tag5` to `b5`",
+                "holds `tag5` to `b5`",
+                "Bond `cap5` to `tag5`",
+                "Put the open chain into its track",
+                "holds `guard1` to `track`",
+            ];
+            for pair in sequence.windows(2) {
+                assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {steps:#?}");
+            }
+        });
+        for (src, why) in &no_order {
+            s.spawn(move || {
+                let design = design_of(src);
+                let graph = build_graph(&design);
+                let solved = solve(&design, &graph);
+                let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+                assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+                assert!(order.detail.contains(why), "{}", order.detail);
+            });
+        }
+        // Round and round, only the higher bolt meets the roof.
+        s.spawn(|| {
+            let design = design_of(&one_washer);
+            let graph = build_graph(&design);
+            let names = member_display_names(&design, &graph);
+            let motion = check_rides(&design, &graph, &mut OcctBackend::new()).remove(0);
+            let pairs = motion.expect("a ride").clearance.expect("measured").pairs;
+            let hit: Vec<_> = pairs
+                .iter()
+                .filter(|p| p.status != Status::Pass)
+                .map(|p| (names[p.a].as_str(), names[p.b].as_str()))
+                .collect();
+            assert_eq!(hit, [("tag5", "cover")]);
+        });
+    });
 }

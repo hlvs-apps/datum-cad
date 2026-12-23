@@ -161,6 +161,16 @@ impl<'a> Writer<'a> {
         for (at, &m) in self.order.order.iter().enumerate().skip(1) {
             if !self.chained.contains(&m) {
                 self.member(at, m);
+            } else if self.put_on_a_link(m) {
+                let step = Step {
+                    place: Place::Bench,
+                    ..self.part(at, m, None)
+                };
+                self.lines.push(Line {
+                    at,
+                    kind: LineKind::Part,
+                    step,
+                });
             }
         }
         self.chain_lines();
@@ -188,6 +198,12 @@ impl<'a> Writer<'a> {
 
     fn group(&self, m: usize) -> Option<usize> {
         self.group_of.get(m).copied().flatten()
+    }
+
+    /// Whether `m`, a part of a chain, has a step of its own before the chain goes in: it is
+    /// known how it goes onto its link, before or after the link's bolts.
+    fn put_on_a_link(&self, m: usize) -> bool {
+        self.order.withdrawals.get(m).is_some_and(Option::is_some)
     }
 
     /// Parts besides the base.

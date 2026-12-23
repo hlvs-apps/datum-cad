@@ -570,22 +570,26 @@ fn thread_diagnostics(
 /// Every chain member (each ride's links in chain order, each followed by the parts it
 /// carries) — the members the insertion-order search leaves to [`check`].
 pub fn chain_members(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    chain_links(design, graph).concat()
+}
+
+/// [`chain_members`], link by link: the link, then the parts it carries.
+pub(crate) fn chain_links(design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
     if design.rides.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Vec<usize>> = Vec::new();
     for s in crate::ride::setups(design, graph).into_iter().flatten() {
         let carriers = crate::ride_motion::carriers(design, graph, &s);
         for (k, &l) in s.links.iter().enumerate() {
-            if l == 0 || out.contains(&l) {
+            let known = |m: usize| m == 0 || out.iter().flatten().any(|&x| x == m);
+            if known(l) {
                 continue;
             }
-            out.push(l);
-            for (m, c) in carriers.iter().enumerate() {
-                if *c == Carrier::Link(k) && m != l && m != 0 && !out.contains(&m) {
-                    out.push(m);
-                }
-            }
+            let carried = (0..carriers.len())
+                .filter(|&m| carriers[m] == Carrier::Link(k) && m != l && !known(m));
+            let link = std::iter::once(l).chain(carried).collect();
+            out.push(link);
         }
     }
     out

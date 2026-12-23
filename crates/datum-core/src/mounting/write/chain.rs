@@ -32,7 +32,8 @@ impl Writer<'_> {
                 Some(Carrier::Link(k)) => setup.links.get(*k).copied(),
                 _ => None,
             };
-            let brings = members.iter().map(|&(_, m)| {
+            let with_its_link = members.iter().filter(|(_, m)| !self.put_on_a_link(*m));
+            let brings = with_its_link.map(|&(_, m)| {
                 let onto = link_of(m).filter(|&l| l != m);
                 Come::onto(Item::Member(m), onto.or(Some(setup.track_member)))
             });

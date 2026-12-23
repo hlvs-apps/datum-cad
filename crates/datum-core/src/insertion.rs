@@ -197,7 +197,7 @@ pub(crate) mod hardware;
 mod rigid_path;
 mod stack;
 pub mod threading;
-use dismantle::{hardware_status, stuck_hardware, Dismantling, Judge, Pruned};
+use dismantle::{hardware_status, hits_the_chain, stuck_hardware, Dismantling, Judge, Pruned};
 pub use fastener_path::{FastenerPath, FastenerPose};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
@@ -1113,7 +1113,8 @@ fn solve_order_located_on(
     // the joint's two parts cannot be withdrawn (the fingers cannot spread).
     // W6b: a ride's chain is never withdrawn part by part here (`ride_assembly` proves its
     // open assembly): its members' joint motions, snaps and collar slides are not built.
-    let chain = crate::ride_assembly::chain_members(design, graph);
+    let links = crate::ride_assembly::chain_links(design, graph);
+    let chain = links.concat();
     let mut skip = vec![false; n];
     for &m in &chain {
         if let Some(x) = skip.get_mut(m) {
@@ -1229,10 +1230,12 @@ fn solve_order_located_on(
     // ([`both_ways_axes`]) — so neither a connector's operand order nor which connector
     // reached it first decides its axis; every other member keeps its one parent axis
     // (a retained joint's motion, a lock collar's slide, a legacy `+Z` drop).
+    // (Of a chain only what a link carries is taken off it, on the bench.)
     let mut both_ways = vec![false; n];
+    let on_a_link = |m: usize| links.iter().any(|link| link[1..].contains(&m));
     let cands: Vec<Vec<Candidate>> = (0..n)
         .map(|m| {
-            let dirs = (m > 0 && !skip[m] && !slid[m])
+            let dirs = (m > 0 && (!skip[m] || on_a_link(m)) && !slid[m])
                 .then(|| both_ways_axes(design, graph, solved, &boxes, m))
                 .flatten();
             match dirs {
@@ -1491,37 +1494,59 @@ fn solve_order_located_on(
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
     // search orders the structure without them. What is bolted to a link goes on with its
     // bolts while the link is still on the bench.
-    let mut chain_stuck = Vec::new();
-    for &m in chain.iter().rev() {
-        if m == 0 || m >= n || !state.present[m] {
+    let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
+    for link in links.iter().rev() {
+        let on_it: Vec<usize> = link
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&m| state.present[m])
+            .collect();
+        let Some(&base) = on_it.last() else { continue };
+        let unit = geom.with_hardware(&on_it, &state.present);
+        let Some(hardware) = unit.get(on_it.len()..).filter(|h| !h.is_empty()) else {
+            on_it.into_iter().for_each(|m| state.take(m, None));
+            continue;
+        };
+        for &h in hardware {
+            chain_stuck.extend(hits_the_chain(&geom, backend, h, &unit, &chain));
+        }
+        let taken_apart = advanced::RigidAssembly {
+            geom: &geom,
+            solved,
+            present: &state.present,
+            moved: &vec![false; n],
+        }
+        .bench_order(backend, &on_it, base, &unit);
+        if let Some(pieces) = taken_apart {
+            take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
+            state.take(base, None);
             continue;
         }
-        for h in geom.fittings(m, &state.present) {
-            let bench: Vec<usize> = (0..n)
-                .filter(|o| chain.contains(o) && clusters[*o] == clusters[m])
-                .chain(geom.item(h).map(|i| i.mounted.clone()).unwrap_or_default())
-                .collect();
-            let on_bench = geom.with_hardware(&bench, &state.present);
-            let bench: Vec<bool> = (0..state.present.len())
-                .map(|x| on_bench.contains(&x))
-                .collect();
-            match judge.first_clear(&geom, backend, h, &bench) {
-                Some(way) => state.take_bench_hardware(&geom, h, way, 0),
-                None => {
-                    let st = judge.status(&geom, backend, h, &bench);
-                    let alone = stuck_hardware(&geom, &mut judge, backend, &bench);
-                    let own = geom.item(h).map(|i| i.connector);
-                    chain_stuck.extend(
-                        alone
-                            .into_iter()
-                            .filter(|s| Some(s.connector) == own)
-                            .map(|s| (st, s)),
-                    );
-                    state.present[h] = false;
+        // (Whether what it carries can be put onto a link is not judged; a bolt has to go in with
+        // all of that there.)
+        let bench: Vec<bool> = (0..state.present.len())
+            .map(|x| unit.contains(&x))
+            .collect();
+        for m in on_it {
+            for h in geom.fittings(m, &state.present) {
+                if let Some(way) = judge.first_clear(&geom, backend, h, &bench) {
+                    state.take_bench_hardware(&geom, h, way, 0);
+                    continue;
                 }
+                let st = judge.status(&geom, backend, h, &bench);
+                let own = geom.item(h).map(|i| i.connector);
+                let alone = stuck_hardware(&geom, &mut judge, backend, &bench);
+                chain_stuck.extend(
+                    alone
+                        .into_iter()
+                        .filter(|s| Some(s.connector) == own)
+                        .map(|s| (st, s)),
+                );
+                state.present[h] = false;
             }
+            state.take(m, None);
         }
-        state.take(m, None);
     }
     loop {
         // A panel nut whose part is out lies loose in its room: it follows at once, so that in
@@ -1870,18 +1895,15 @@ fn solve_order_located_on(
                     });
                 }
                 rigid_paths.insert(base, path);
-                for piece in bench {
-                    match piece {
-                        advanced::Bench::Member(m, way) => {
-                            chosen[m] = Some(geom.cands[m][way].axis);
-                            chosen_pre[m] = geom.cands[m][way].pre;
-                            state.take(m, None);
-                        }
-                        advanced::Bench::Hardware(h, way) => {
-                            state.take_bench_hardware(&geom, h, way, maneuvers.len());
-                        }
-                    }
-                }
+                let displaced = maneuvers.len();
+                take_off_the_bench(
+                    &geom,
+                    &mut state,
+                    bench,
+                    displaced,
+                    &mut chosen,
+                    &mut chosen_pre,
+                );
                 state.take(base, None);
                 continue;
             }
@@ -2029,6 +2051,29 @@ fn take_out(
     way.map(|k| geom.cands[m][k])
 }
 
+/// Take the pieces of a group on the bench off it, in this order, each along its way.
+fn take_off_the_bench(
+    geom: &LocatedGeom<'_>,
+    state: &mut Dismantling<'_>,
+    pieces: Vec<advanced::Bench>,
+    displaced: usize,
+    chosen: &mut [Option<[f64; 3]>],
+    chosen_pre: &mut [Option<([f64; 3], f64)>],
+) {
+    for piece in pieces {
+        match piece {
+            advanced::Bench::Member(m, way) => {
+                chosen[m] = Some(geom.cands[m][way].axis);
+                chosen_pre[m] = geom.cands[m][way].pre;
+                state.take(m, None);
+            }
+            advanced::Bench::Hardware(h, way) => {
+                state.take_bench_hardware(geom, h, way, displaced);
+            }
+        }
+    }
+}
+
 /// Take out the hardware member `m` waits for ([`Judge::leave`]).
 fn take_off_hardware(
     geom: &LocatedGeom<'_>,
@@ -2098,12 +2143,9 @@ fn chain_assemblies(
     if passes(&first.0) || geom.hardware().is_empty() {
         return Ok(first);
     }
+    // (Less is in the way then: what is still wrong is what keeps the chain out.)
     let second = check(Some(judge), backend)?;
-    Ok(if !second.1.is_empty() && passes(&second.0) {
-        second
-    } else {
-        first
-    })
+    Ok(if second.1.is_empty() { first } else { second })
 }
 
 /// `detail`, and that hardware `h` could not be measured, so nothing is proven about it.
