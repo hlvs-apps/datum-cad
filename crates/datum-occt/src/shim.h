@@ -130,6 +130,7 @@ struct CheckedBoolean;
 struct ShapeShares {
   std::vector<FaceShare> faces;
   Integral volume;
+  bool upright = false;  // each solid of the shape has a positive one, beyond doubt
 };
 
 struct OcctCtx {
