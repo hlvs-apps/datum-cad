@@ -8,6 +8,7 @@
 
 #include "src/shim.h"
 #include "src/bounds.h"
+#include "src/near_filler.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -9203,6 +9204,12 @@ static thread_local std::uint64_t t_common_checks_skipped = 0;
 
 std::uint64_t common_checks_skipped() { return t_common_checks_skipped; }
 
+// How many pairs of sub-shapes the commons on this thread left out as apart (`NearFiller`; tests: there
+// were some).
+static thread_local std::uint64_t t_common_pairs_left_out = 0;
+
+std::uint64_t common_pairs_left_out() { return t_common_pairs_left_out; }
+
 // How many shapes the facts last dropped on this thread held (tests: a batch's facts hold the
 // shapes its queries share, not one per query).
 static thread_local std::uint64_t t_last_facts_shapes = 0;
@@ -9325,10 +9332,25 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         const SolidFacts* facts_b) {
   wrong = false;
   const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
-  BRepAlgoAPI_Common common;
-  TopTools_ListOfShape args, tools;
+  TopTools_ListOfShape args, tools, both;
   args.Append(shapes[0]);
   tools.Append(shapes[1]);
+  both.Append(shapes[0]);
+  both.Append(shapes[1]);
+  // The faces and edges of the two that may meet (`NearFiller`), or in a reference all whose boxes do.
+  NearFiller near;
+  std::optional<BRepAlgoAPI_Common> made;
+  if (t_common_reference) {
+    made.emplace();
+  } else {
+    near.SetArguments(both);
+    near.SetNonDestructive(Standard_True);
+    near.SetFuzzyValue(fuzzy);
+    near.Perform();
+    t_common_pairs_left_out += near.left_out();
+    made.emplace(near);
+  }
+  BRepAlgoAPI_Common& common = *made;
   common.SetArguments(args);
   common.SetTools(tools);
   // Never touch the operands: a fuzzy (or a hard exact) common bumps tolerances in place,
@@ -9344,7 +9366,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
     ++t_common_checks_skipped;
   }
   common.Build();
-  if (!common.IsDone()) {
+  if (near.HasErrors() || !common.IsDone()) {
     throw std::runtime_error("common (intersection) boolean failed");
   }
   result = common.Shape();

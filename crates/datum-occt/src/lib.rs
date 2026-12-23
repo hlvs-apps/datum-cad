@@ -55,9 +55,10 @@ pub fn measure_gaps_by_reference(on: bool) {
 /// TESTS: `true` measures this thread's common volumes (`common_volume`, `interference`, the
 /// batch queries answered on this thread) WITHOUT the shim's operand facts: every boolean
 /// checks its argument solids for inversion itself and every operand volume is measured anew,
-/// where the facts check each solid and measure each operand once per call or batch —
-/// `tests/common_facts.rs` compares the two bit for bit. `false` (the default) restores the
-/// facts.
+/// where the facts check each solid and measure each operand once per call or batch; and with
+/// every pair of faces and edges whose boxes meet, also those proven apart (`near_filler.cpp`).
+/// `tests/common_facts.rs` and `tests/near_pairs.rs` compare the two bit for bit. `false` (the
+/// default) restores the facts.
 #[doc(hidden)]
 pub fn measure_commons_by_reference(on: bool) {
     ffi::set_common_reference(on);
@@ -89,6 +90,13 @@ pub fn check_boolean_volume(
 #[doc(hidden)]
 pub fn common_checks_skipped() -> u64 {
     ffi::common_checks_skipped()
+}
+
+/// TESTS: how many pairs of faces, edges and corners the common booleans on this thread did not
+/// intersect because they are proven apart (`near_filler.cpp`).
+#[doc(hidden)]
+pub fn common_pairs_left_out() -> u64 {
+    ffi::common_pairs_left_out()
 }
 
 /// TESTS: how many pairs of faces, edges and corners `separation_exceeds` measured on this thread.
@@ -220,7 +228,8 @@ mod ffi {
         fn gap_engine_queries() -> u64;
 
         /// TESTS: `true` measures this thread's common volumes without operand facts (every
-        /// boolean checks its solids itself, every operand volume is measured anew).
+        /// boolean checks its solids itself, every operand volume is measured anew) and
+        /// intersects also the faces and edges that are proven apart.
         fn set_common_reference(on: bool);
 
         /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
@@ -231,6 +240,9 @@ mod ffi {
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
         fn common_checks_skipped() -> u64;
+
+        /// TESTS: how many pairs of sub-shapes the commons on this thread left out as apart.
+        fn common_pairs_left_out() -> u64;
 
         /// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
         fn separation_pairs_measured() -> u64;

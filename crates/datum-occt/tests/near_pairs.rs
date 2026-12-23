@@ -1,0 +1,302 @@
+//! Faces and edges that are proven apart are left out of a common volume (`near_filler.cpp`) and of
+//! the separation (`Pieces::apart`): on a part that stands on a long swept floor, each small face and
+//! edge of the part lies in the box around the whole floor, and the kernel followed every one of them
+//! along it. What is left out must change no answer. Held here against:
+//!
+//! - the exact answer: a stop swept along the SAME path as the track it stands on, a given depth
+//!   into the floor, on it or above it, with small pockets, some right through the bottom. What the
+//!   two share is itself a sweep along that path, whose volume needs no boolean;
+//! - the kernel's own answer with every pair whose boxes meet
+//!   (`measure_commons_by_reference`), bit for bit;
+//! - the measured `separation`.
+
+use datum_core::geom::{
+    GeometryBackend, GeometryResult, Handle, PathUp, PointPathSpec, ProfileAxis,
+};
+use datum_core::route::Route;
+use datum_occt::{
+    common_pairs_left_out, measure_commons_by_reference, separation_pairs_measured, OcctBackend,
+};
+
+/// xorshift64*.
+struct Dice(u64);
+
+impl Dice {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    /// In `[lo, hi)`.
+    fn within(&mut self, lo: f64, hi: f64) -> f64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        let x = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
+        lo + (hi - lo) * x as f64 / (1_u64 << 53) as f64
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.within(0.0, n as f64) as usize
+    }
+}
+
+/// A curved, climbing path of 120 mm as a design writes it: 12 to 40 points.
+fn path(dice: &mut Dice) -> PointPathSpec {
+    let n = 12 + dice.below(29);
+    let (side, climb, bow) = (
+        dice.within(-30.0, 30.0),
+        dice.within(-20.0, 20.0),
+        dice.within(-6.0, 6.0),
+    );
+    let points = (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let s = t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+            let wave = bow * (std::f64::consts::PI * t).sin();
+            (120.0 * t, side * s + wave, climb * s - 0.4 * wave)
+        })
+        .collect();
+    PointPathSpec {
+        points,
+        closed: false,
+        up: PathUp::Fixed((0.0, 0.0, 1.0)),
+    }
+}
+
+/// The rectangle `[x0, x1] x [y0, y1]` (x to the left of travel, y up) swept over `[s0, s1]` mm.
+fn bar(
+    b: &mut OcctBackend,
+    path: &PointPathSpec,
+    [x0, x1, y0, y1]: [f64; 4],
+    [s0, s1]: [f64; 2],
+) -> Handle {
+    let route = Route::from_point_path(path).expect("route");
+    let face = b
+        .profile(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        .expect("profile");
+    b.sweep_point_path_range(face, path, route.param_at_arc(s0), route.param_at_arc(s1))
+        .expect("swept")
+}
+
+/// A track, a stop on it, and what they share.
+struct Stand {
+    track: Handle,
+    stop: Handle,
+    shared: f64,
+    /// How much (mm³) that is off where the swept walls are 1e-4 mm off.
+    unsure: f64,
+}
+
+/// A stop whose bottom lies `above` the track's floor, `pockets` small ones cut into it.
+fn stand(b: &mut OcctBackend, dice: &mut Dice, above: f64, pockets: usize) -> Stand {
+    let path = path(dice);
+    let track = bar(b, &path, [-14.0, 14.0, -8.0, 0.0], [0.5, 118.0]);
+    let from = dice.within(4.0, 100.0);
+    let long = dice.within(5.0, 9.0);
+    let half = dice.within(5.0, 12.0);
+    let mut stop = bar(b, &path, [-half, half, above, 4.0], [from, from + long]);
+    let volume = |b: &mut OcctBackend, x: [f64; 2], s: [f64; 2]| {
+        if above < 0.0 {
+            let shared = bar(b, &path, [x[0], x[1], above, 0.0], s);
+            b.volume(shared).expect("volume")
+        } else {
+            0.0
+        }
+    };
+    let mut shared = volume(b, [-half, half], [from, from + long]);
+    let step = 2.0 * half / pockets as f64;
+    for k in 0..pockets {
+        let x = -half + step * (k as f64 + 0.2);
+        let x = [x, x + step * dice.within(0.3, 0.6)];
+        let s = from + dice.within(0.5, long - 2.0);
+        let s = [s, s + dice.within(0.4, 1.4)];
+        let through = dice.below(3) == 0;
+        let bottom = if through {
+            above - 0.5
+        } else {
+            dice.within(1.5, 3.5)
+        };
+        let pocket = bar(b, &path, [x[0], x[1], bottom, 5.0], s);
+        stop = b.cut(stop, pocket).expect("pocket");
+        if through {
+            shared -= volume(b, x, s);
+        }
+    }
+    // Both lie anywhere, as an assembly places its parts.
+    let axis = [
+        dice.within(-1.0, 1.0),
+        dice.within(-1.0, 1.0),
+        dice.within(0.2, 1.0),
+    ];
+    let angle = dice.within(-3.0, 3.0);
+    let to = [dice.within(-50.0, 50.0), dice.within(-50.0, 50.0), 7.0];
+    Stand {
+        track: b.locate(track, axis, angle, to).expect("placed"),
+        stop: b.locate(stop, axis, angle, to).expect("placed"),
+        shared,
+        unsure: 2.0 * half * long * 1e-4,
+    }
+}
+
+fn by_reference(b: &mut OcctBackend, one: Handle, other: Handle) -> GeometryResult<f64> {
+    measure_commons_by_reference(true);
+    let v = b.common_volume(one, other);
+    measure_commons_by_reference(false);
+    v
+}
+
+fn bits(v: &GeometryResult<f64>) -> Result<u64, String> {
+    v.as_ref().map(|v| v.to_bits()).map_err(|e| e.to_string())
+}
+
+/// How far the bottom of the stop lies above the floor.
+const ABOVE: [f64; 6] = [-0.6, -0.03, 0.0, 0.004, 0.05, 0.7];
+
+// Value: protects=a common volume and a separation in which the faces and edges proven apart are left out are the exact ones, whether the bodies overlap, touch or stand apart, on curved swept faces with many small faces beside and in the contact, and take little work; fails_when=a pair that meets is left out (an overlap reads less or 0: a false pass), one more or less changes any bit of the kernel's result, or every small face is followed along the whole floor again; why_new=no test held a common of swept faces against an answer that needs no boolean; seam=measure_commons_by_reference, common_pairs_left_out, separation_pairs_measured; no_claim=the time itself.
+fn a_stop_on_a_curved_track(seeds: std::ops::Range<usize>) {
+    let mut left_out = 0;
+    for seed in seeds {
+        let mut b = OcctBackend::new();
+        let above = ABOVE[seed % ABOVE.len()];
+        let mut dice = Dice::new(seed as u64 + 1);
+        let s = stand(&mut b, &mut dice, above, 3);
+        let case = format!("seed {seed}, {above} mm above the floor");
+
+        let before = common_pairs_left_out();
+        let got = b.common_volume(s.track, s.stop);
+        left_out += common_pairs_left_out() - before;
+        let want = by_reference(&mut b, s.track, s.stop);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{case}: {got:?}, the kernel {want:?}"
+        );
+        let got = got.expect("measured");
+        assert!(
+            (got - s.shared).abs() <= s.unsure,
+            "{case}: {got} mm³, exactly {}",
+            s.shared
+        );
+        assert!(
+            above >= 0.0 || got > 0.0,
+            "{case}: an overlap reads as clear"
+        );
+
+        let before = separation_pairs_measured();
+        let apart = b
+            .separation_exceeds(s.track, s.stop, 1e-6)
+            .expect("decided");
+        let measured = separation_pairs_measured() - before;
+        assert!(
+            measured < 40,
+            "{case}: the kernel measured {measured} pairs"
+        );
+        let gap = b.separation(s.track, s.stop).expect("measured");
+        assert_eq!(apart, gap > 1e-6, "{case}: {gap} mm apart");
+        if above != 0.0 {
+            assert_eq!(apart, above > 0.0, "{case}: {gap} mm apart");
+        }
+    }
+    assert!(left_out > 500, "only {left_out} pairs were left out");
+}
+
+#[test]
+fn what_a_stop_shares_with_a_curved_track_is_exact() {
+    a_stop_on_a_curved_track(0..6);
+}
+
+#[test]
+fn what_a_stop_shares_with_another_curved_track_is_exact() {
+    a_stop_on_a_curved_track(6..12);
+}
+
+/// A closed smooth outline round (`x`, 0), some `radius` mm from there.
+fn ring(dice: &mut Dice, x: f64, radius: f64) -> Vec<(f64, f64)> {
+    let n = 6 + dice.below(5);
+    (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            let r = radius * dice.within(0.75, 1.25);
+            (x + r * a.cos(), r * a.sin())
+        })
+        .collect()
+}
+
+/// A body with a curved wall round the origin: extruded, turned about the Y axis, or swept.
+fn curved(b: &mut OcctBackend, dice: &mut Dice, kind: usize) -> Handle {
+    match kind {
+        0 => {
+            let face = b.profile_spline(&ring(dice, 0.0, 30.0)).expect("outline");
+            let solid = b.extrude(face, 40.0).expect("extruded");
+            b.translate(solid, 0.0, 0.0, -20.0).expect("moved")
+        }
+        1 => {
+            let face = b.profile_spline(&ring(dice, 40.0, 10.0)).expect("outline");
+            let turn = dice.within(2.0, std::f64::consts::TAU);
+            b.revolve_profile(face, ProfileAxis::Y, turn)
+                .expect("turned")
+        }
+        _ => {
+            let path = path(dice);
+            let solid = bar(b, &path, [-14.0, 14.0, -8.0, 0.0], [0.5, 118.0]);
+            b.translate(solid, -60.0, 0.0, 0.0).expect("moved")
+        }
+    }
+}
+
+// Value: protects=`separation_exceeds` decides as the measured separation on curved walls that are extruded, turned or swept from splines, closed ones too, from any side and down to near contact; fails_when=a box of a piece of a curve or face does not hold it (two bodies nearer than `eps` are proven apart: a false pass) or a pair that is apart is taken for a contact; why_new=the other tests decide at one gap, along one axis; seam=none; no_claim=the kernel's own distance is the smallest there is.
+#[test]
+fn a_block_nearing_a_curved_wall_is_apart_until_it_is_near() {
+    let mut nearest = f64::INFINITY;
+    for seed in 0..12 {
+        let mut b = OcctBackend::new();
+        let mut dice = Dice::new(seed as u64 + 77);
+        let wall = curved(&mut b, &mut dice, seed % 3);
+        let mut block = b.box3(6.0, 4.0, 3.0).expect("block");
+        for x in [1.0, 2.5, 4.0] {
+            let hole = b.cylinder(0.8, 2.0).expect("pocket");
+            let hole = b.translate(hole, x, 2.0, 2.5).expect("moved");
+            block = b.cut(block, hole).expect("drilled");
+        }
+        let block = b
+            .rotate(
+                block,
+                dice.within(-1.0, 1.0),
+                dice.within(-1.0, 1.0),
+                0.3,
+                dice.within(-3.0, 3.0),
+            )
+            .expect("turned");
+        // Straight at a place near the middle, each time by almost the gap that is left.
+        let way = [
+            dice.within(-1.0, 1.0),
+            dice.within(-1.0, 1.0),
+            dice.within(-1.0, 1.0),
+        ];
+        let length = way.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-3);
+        let aim = [dice.within(-20.0, 20.0), dice.within(-5.0, 5.0), 0.0];
+        let mut far = 120.0;
+        for step in 0..7 {
+            let at = |k: usize| aim[k] + way[k] / length * far;
+            let placed = b
+                .locate(block, [0.0, 0.0, 1.0], 0.0, [at(0), at(1), at(2)])
+                .expect("placed");
+            let gap = b.separation(wall, placed).expect("measured");
+            let case = format!("seed {seed}, step {step}, {gap} mm apart");
+            let exceeds = |b: &mut OcctBackend, eps: f64| {
+                let one = b.separation_exceeds(wall, placed, eps).expect("decided");
+                let other = b.separation_exceeds(placed, wall, eps).expect("decided");
+                assert_eq!(one, other, "{case}: at {eps}");
+                one
+            };
+            assert!(!exceeds(&mut b, gap + 1e-6), "{case}: proven farther");
+            if gap < 1e-5 {
+                break;
+            }
+            assert!(exceeds(&mut b, 0.95 * gap), "{case}: taken for nearer");
+            nearest = nearest.min(gap);
+            far -= gap * dice.within(0.9, 1.0);
+        }
+    }
+    assert!(nearest < 0.05, "the nearest was {nearest} mm away");
+}
