@@ -10526,6 +10526,19 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
     about->error = 0.5 * (high - low);
     return {0.5 * (low + high), 0.0};
   }
+  if (seen != nullptr && about != nullptr) {
+    // No boolean is right: what is measured without one, from where the lines are seen best.
+    SharedByTwo again(lines);
+    const Overlap& without = again.measured();
+    if (without.told() && close(without.measured()) &&
+        (lines.cross() || shared.in_both() || without.can_be(0.0))) {
+      if (centre != nullptr) {
+        *centre = gp_Pnt(without.centre());
+      }
+      about->error = without.measured().error;
+      return {without.measured().value, 0.0};
+    }
+  }
   if (vague && seen == nullptr && close(*vague)) {
     return *vague;
   }

@@ -749,6 +749,19 @@ fn a_result_whose_faces_do_not_meet_their_edges_is_wrong() {
     for (name, x, y) in &pairs {
         check_not_nothing(name, x, y);
         check_honest(name, x, y);
+        // And the volume of the two together counts it once.
+        let mut b = backend();
+        let (want, off) = shared(x, y);
+        let (p, q) = (x.build(&mut b), y.build(&mut b));
+        let both = b.compound(&[p, q]).expect(name);
+        let twice: Vec<_> = b.volume_overlaps(both).expect(name);
+        let (got, error) = twice
+            .iter()
+            .fold((0.0, 0.0), |(v, e), o| (v + o.volume, e + o.error));
+        assert!(
+            twice.iter().all(|o| o.unknown.is_none()) && (got - want).abs() <= error + off + 1e-4,
+            "{name}: {got} +- {error} counts twice, and it is {want}\n{twice:?}"
+        );
     }
 }
 
