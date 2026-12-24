@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_thin.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2578 bytes, sha256 cfb7d2a576cae299f4ec336fe79b6b5a1e925894077636cc691c82dbe8b7b68c
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0543] Error: a stroke of 0.004mm is too thin: the dots of the letters get lost. For this text 5mm high it is 0.005mm to 1mm
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_thin.datum:1:64 ]
+   │
+ 1 │ fn main() { process fdm; require(text_width("M6", 5mm, stroke: 0.004mm) < 40mm); emit box(1mm, 1mm, 1mm); }
+   │                                                                ───┬───  
+   │                                                                   ╰───── a stroke of 0.004mm is too thin: the dots of the letters get lost. For this text 5mm high it is 0.005mm to 1mm
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_thin.datum` rejected with 1 error
+----- end -----

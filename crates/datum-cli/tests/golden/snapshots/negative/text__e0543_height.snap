@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0543_height.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2312 bytes, sha256 052776314e32b543995dedac223aca996fefbcb9dcff2fb65dca61ed02480634
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0543] Error: letters are 0.1mm to 10000mm high, not 0mm
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0543_height.datum:1:72 ]
+   │
+ 1 │ fn plate(h: Length = 5mm) -> Solid { return extrude(text_profile("M6", h - 5mm), 1mm, datum_z()); }
+   │                                                                        ───┬───  
+   │                                                                           ╰───── letters are 0.1mm to 10000mm high, not 0mm
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0543_height.datum` rejected with 1 error
+----- end -----

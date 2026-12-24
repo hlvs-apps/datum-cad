@@ -19,7 +19,7 @@ use datum_core::geom::{
 use datum_param::model::*;
 use datum_param::target::{EmitOptions, Scope};
 use datum_param::targets::fusion::stages::mark_hashes;
-use datum_param::targets::fusion::writer::{DocumentCalls, DocumentWriter};
+use datum_param::targets::fusion::writer::{DocumentCalls, DocumentWriter, Stamps};
 use datum_param::targets::fusion::{brep, documents, sync};
 use models::mm;
 
@@ -198,6 +198,11 @@ fn calls(m: &ParamModel) -> DocumentCalls {
         .expect("the part's scripts")
 }
 
+/// The stamps of the frozen bodies of `c`.
+fn frozen(c: &DocumentCalls) -> &[String] {
+    c.stamps.frozen.as_deref().unwrap_or_default()
+}
+
 const HOLE: (f64, f64) = (20.0, 20.0);
 
 /// Numbers of a frozen body, a motion, and their stamps without and with it.
@@ -226,7 +231,7 @@ fn a_hole_moved_inside_a_frozen_plate_changes_its_stamp_and_the_marks_after_it()
     let base = calls(&part(HOLE, "8mm", "12mm"));
     let marks = |c: &DocumentCalls| mark_hashes(&c.resume);
     let structure = |c: &DocumentCalls| sync::structure(&[&c.resume], &[&c.identity]);
-    assert_eq!(base.frozen.len(), 1, "{:?}", base.frozen);
+    assert_eq!(frozen(&base).len(), 1, "{:?}", base.stamps);
     // The mark of the group that builds the plate (a mark's hash is the build BEFORE it): the last
     // one a rebuild may resume at when the plate changed.
     let build = base.resume.find("= [datumFrozen_platte(root, [");
@@ -238,7 +243,7 @@ fn a_hole_moved_inside_a_frozen_plate_changes_its_stamp_and_the_marks_after_it()
         ("pose", part(HOLE, "9mm", "12mm")),
     ] {
         let c = calls(&changed);
-        assert_ne!(c.frozen, base.frozen, "{what}");
+        assert_ne!(c.stamps, base.stamps, "{what}");
         assert_ne!(structure(&c), structure(&base), "{what}");
         let (a, b) = (marks(&base), marks(&c));
         assert_eq!(a.len(), b.len(), "{what}");
@@ -247,7 +252,7 @@ fn a_hole_moved_inside_a_frozen_plate_changes_its_stamp_and_the_marks_after_it()
     }
     let other = calls(&part(HOLE, "8mm", "14mm"));
     assert_ne!(structure(&other), structure(&base), "the nose changed");
-    assert_eq!(other.frozen, base.frozen);
+    assert_eq!(other.stamps, base.stamps);
     assert_eq!(marks(&other)[..=own + 1], marks(&base)[..=own + 1]);
 }
 
@@ -299,8 +304,8 @@ fn the_edit_and_the_update_compare_the_exact_geometry_of_a_frozen_body() {
     at("[ok, ...data] = g.getData()");
     let marks = mark_hashes(&c.resume);
     let update =
-        sync::part_update_script(&m, ComponentId(0), "teil", &c.identity, &marks, &c.frozen);
-    let check = format!("checkFrozen('teil', ['{}']);", c.frozen[0]);
+        sync::part_update_script(&m, ComponentId(0), "teil", &c.identity, &marks, &c.stamps);
+    let check = format!("checkFrozen('teil', ['{}']);", frozen(&c)[0]);
     let run = &update[update.find("function run()").expect("run")..];
     assert!(
         run.find(&check).expect("the check") < run.find("DESIGN.computeAll();").expect("computed"),
@@ -308,7 +313,14 @@ fn the_edit_and_the_update_compare_the_exact_geometry_of_a_frozen_body() {
     );
     assert!(update.contains("function checkFrozen("), "{update}");
     // A part without a frozen body has nothing to check.
-    let none = sync::part_update_script(&m, ComponentId(0), "teil", &c.identity, &marks, &[]);
+    let none = sync::part_update_script(
+        &m,
+        ComponentId(0),
+        "teil",
+        &c.identity,
+        &marks,
+        &Stamps::default(),
+    );
     assert!(!none.contains("checkFrozen"), "{none}");
 }
 
@@ -358,7 +370,7 @@ fn param_check(m: &ParamModel, there: &ParamModel, param: &str) -> Vec<(String, 
 fn a_parameter_check_compares_a_frozen_body_that_does_not_follow() {
     let base = part(HOLE, "8mm", "12mm");
     let moved = part((40.0, 20.0), "8mm", "12mm");
-    let stamp = calls(&moved).frozen.remove(0);
+    let stamp = frozen(&calls(&moved))[0].clone();
     let steps = param_check(&base, &moved, "hx");
     let of = |label: &str| {
         let step = steps.iter().find(|(l, _)| l == label);
@@ -406,14 +418,20 @@ fn node_runs_the_edit_and_the_update_against_a_fake_fusion() {
     ] {
         let c = calls(&m);
         write(&format!("{name}.ts"), &c.resume);
-        write(&format!("{name}.stamp"), &c.frozen[0]);
+        write(&format!("{name}.stamp"), &frozen(&c)[0]);
         if name == "base" {
             let id = ComponentId(0);
             let edit = sync::part_edit_script(&m, id, "teil", &c.identity).expect("an edit");
             write("edit.ts", &edit);
             let marks = mark_hashes(&c.resume);
-            let update = sync::part_update_script(&m, id, "teil", &c.identity, &marks, &c.frozen);
+            let update = sync::part_update_script(&m, id, "teil", &c.identity, &marks, &c.stamps);
             write("update.ts", &update);
+            let stamps = Stamps {
+                letters: Some(vec!["d1".to_string()]),
+                ..Stamps::default()
+            };
+            let update = sync::part_update_script(&m, id, "teil", &c.identity, &marks, &stamps);
+            write("letters.ts", &update);
         }
     }
     let steps = param_check(

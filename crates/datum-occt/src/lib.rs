@@ -20,6 +20,7 @@ use datum_core::geom::{
     PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
     Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
 };
+use datum_core::text::Edge;
 use shared_meshes::MeshOf;
 
 mod brep;
@@ -57,9 +58,10 @@ pub fn measure_gaps_by_reference(on: bool) {
 /// TESTS: `true` measures this thread's common volumes (`common_volume`, `interference`, the
 /// batch queries answered on this thread) WITHOUT the shim's operand facts: every boolean
 /// checks its argument solids for inversion itself and every operand volume is measured anew,
-/// where the facts check each solid and measure each operand once per call or batch —
-/// `tests/common_facts.rs` compares the two bit for bit. `false` (the default) restores the
-/// facts.
+/// where the facts check each solid and measure each operand once per call or batch; and with
+/// every pair of faces and edges whose boxes meet, also those proven apart (`near_filler.cpp`).
+/// `tests/common_facts.rs` and `tests/near_pairs.rs` compare the two bit for bit. `false` (the
+/// default) restores the facts.
 #[doc(hidden)]
 pub fn measure_commons_by_reference(on: bool) {
     ffi::set_common_reference(on);
@@ -113,6 +115,66 @@ pub fn boolean_witnesses() -> u64 {
 #[doc(hidden)]
 pub fn common_checks_skipped() -> u64 {
     ffi::common_checks_skipped()
+}
+
+/// TESTS: how many pairs of faces, edges and corners the common booleans on this thread did not
+/// intersect because they are proven apart (`near_filler.cpp`).
+#[doc(hidden)]
+pub fn common_pairs_left_out() -> u64 {
+    ffi::common_pairs_left_out()
+}
+
+/// TESTS: how many pairs of faces, edges and corners `separation_exceeds` measured on this thread,
+/// without those of a corner and an edge or another corner.
+#[doc(hidden)]
+pub fn separation_pairs_measured() -> u64 {
+    ffi::separation_pairs_measured()
+}
+
+/// TESTS: how many looks at pairs of pieces the search for what is apart took on this thread
+/// (`LongShapes`).
+#[doc(hidden)]
+pub fn piece_looks() -> u64 {
+    ffi::piece_looks()
+}
+
+/// TESTS: a spline over `[0, 1]`, a curve or a surface, for [`spline_outside`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TestSpline {
+    /// x, y, z (mm) and weight, row by row (along u).
+    pub poles: Vec<[f64; 4]>,
+    /// How many poles a row has: 1 for a curve.
+    pub columns: usize,
+    /// Its single knots between 0 and 1 along u and v. Without any it is a Bézier one.
+    pub inner: [Vec<f64>; 2],
+    /// The range of u and of v that is cut out of it.
+    pub part: [[f64; 2]; 2],
+    /// Of a curve: 0 the edge, 1 the face that it makes extruded along Z, 2 turned about Z, by
+    /// the v range (1) or the u range (2) of `part`.
+    pub form: u8,
+}
+
+/// TESTS: how far (mm) samples of `spline` lie outside the boxes that are proven to hold its pieces
+/// (`src/bounds.cpp`), up to `most` pieces; infinite where it has none.
+#[doc(hidden)]
+pub fn spline_outside(spline: &TestSpline, most: i32) -> GeometryResult<f64> {
+    let whole = spline.columns > 0 && spline.poles.len().is_multiple_of(spline.columns);
+    if !whole || i32::try_from(spline.poles.len()).is_err() {
+        return Err(GeometryError::new(
+            "the poles of a test spline make no rows",
+        ));
+    }
+    ffi::spline_outside(
+        spline.poles.as_flattened(),
+        spline.columns,
+        &spline.inner[0],
+        &spline.inner[1],
+        spline.part.as_flattened(),
+        spline.form,
+        most,
+    )
+    .map_err(err)
 }
 
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
@@ -216,6 +278,7 @@ mod ffi {
 
     unsafe extern "C++" {
         include!("src/shim.h");
+        include!("src/bounds.h");
         include!("src/boolean.h");
 
         type OcctCtx;
@@ -239,7 +302,8 @@ mod ffi {
         fn gap_engine_queries() -> u64;
 
         /// TESTS: `true` measures this thread's common volumes without operand facts (every
-        /// boolean checks its solids itself, every operand volume is measured anew).
+        /// boolean checks its solids itself, every operand volume is measured anew) and
+        /// intersects also the faces and edges that are proven apart.
         fn set_common_reference(on: bool);
 
         /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
@@ -253,6 +317,26 @@ mod ffi {
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
         /// operand facts.
         fn common_checks_skipped() -> u64;
+
+        /// TESTS: how many pairs of sub-shapes the commons on this thread left out as apart.
+        fn common_pairs_left_out() -> u64;
+
+        /// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
+        fn separation_pairs_measured() -> u64;
+
+        /// TESTS: how many looks at pairs of pieces were taken on this thread.
+        fn piece_looks() -> u64;
+
+        /// TESTS: how far samples of a spline lie outside the boxes of its pieces.
+        fn spline_outside(
+            poles: &[f64],
+            columns: usize,
+            inner_u: &[f64],
+            inner_v: &[f64],
+            part: &[f64],
+            form: u8,
+            most: i32,
+        ) -> Result<f64>;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
         fn last_facts_shapes() -> u64;
@@ -332,6 +416,7 @@ mod ffi {
         fn profile_ellipse(self: Pin<&mut OcctCtx>, rx: f64, ry: f64) -> Result<usize>;
         fn profile_spline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
+        fn profile_area(self: Pin<&mut OcctCtx>, pts: &[f64], loops: &[usize]) -> Result<usize>;
         fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn fillet_profile(
@@ -3119,6 +3204,17 @@ mod replace {
     }
 }
 
+/// A vertex of an exact outline and the edge that leaves it, as the shim's `outline_wire` reads it.
+fn outline_record(at: (f64, f64), edge: Edge) -> [f64; 7] {
+    let (kind, a, b) = match edge {
+        Edge::Line => (0.0, (0.0, 0.0), (0.0, 0.0)),
+        Edge::Arc { through } => (1.0, through, (0.0, 0.0)),
+        Edge::Quad { control } => (2.0, control, (0.0, 0.0)),
+        Edge::Cubic { first, second } => (3.0, first, second),
+    };
+    [at.0, at.1, kind, a.0, a.1, b.0, b.1]
+}
+
 impl GeometryBackend for OcctBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         self.ctx
@@ -3376,19 +3472,32 @@ impl GeometryBackend for OcctBackend {
         &mut self,
         outline: &[datum_core::geom::OutlinePoint],
     ) -> GeometryResult<Handle> {
-        // Interleaved [x, y, arc, tx, ty] per vertex (arc = 1: the edge to the next vertex
-        // is the exact circular arc through (tx, ty)); the shim builds true circle edges.
-        let mut flat = Vec::with_capacity(outline.len() * 5);
-        for v in outline {
-            let (arc, t) = match v.arc_through {
-                Some(t) => (1.0, t),
-                None => (0.0, (0.0, 0.0)),
-            };
-            flat.extend_from_slice(&[v.at.0, v.at.1, arc, t.0, t.1]);
-        }
+        let records: Vec<f64> = outline
+            .iter()
+            .flat_map(|v| {
+                let edge = v
+                    .arc_through
+                    .map_or(Edge::Line, |through| Edge::Arc { through });
+                outline_record(v.at, edge)
+            })
+            .collect();
         self.ctx
             .pin_mut()
-            .profile_outline(&flat)
+            .profile_outline(&records)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn profile_area(&mut self, area: &datum_core::text::Area) -> GeometryResult<Handle> {
+        let loops: Vec<usize> = area.loops().map(|l| l.vertices.len()).collect();
+        let records: Vec<f64> = area
+            .loops()
+            .flat_map(|l| &l.vertices)
+            .flat_map(|v| outline_record(v.at, v.edge))
+            .collect();
+        self.ctx
+            .pin_mut()
+            .profile_area(&records, &loops)
             .map(Handle)
             .map_err(err)
     }

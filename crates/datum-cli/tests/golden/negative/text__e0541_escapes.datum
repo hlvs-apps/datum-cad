@@ -1,0 +1,17 @@
+// Every wrong escape has its caret on the backslash (E0541); a path has no new line and no tab.
+import "lib\teil";
+import "parts\plate";
+import_geometry cube "C:\new\cube.step";
+import_font brand "fonts\times.ttf";
+
+fn main() {
+    let right = "a \"quote\", a \\ backslash,\na line and a\ttab";
+    let one = "Maß \x Größe";
+    let two = "it\'s";
+    let three = "ü\ä\q";
+    let four = "a\";
+    let five = "no end;
+    let six = label("a\", "b");
+    let seven = "after // it";
+    emit box(1mm, 1mm, 1mm);
+}

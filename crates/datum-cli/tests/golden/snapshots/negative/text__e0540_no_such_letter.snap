@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0540_no_such_letter.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2770 bytes, sha256 bb342f52f7a8e1e93be5676020789d967cd5cbaa3f10d1a257910c64cd0408af
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0540] Error: the technical lettering has no letter for `€` (U+20AC), character 7 of "M6\n\t5 €"
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0540_no_such_letter.datum:1:51 ]
+   │
+ 1 │ fn plate() -> Solid { return extrude(text_profile(label("M", 6, "\n\t", 5, " €"), 5mm), 1mm, datum_z()); }
+   │                                                   ───────────────┬──────────────  
+   │                                                                  ╰──────────────── the technical lettering has no letter for `€` (U+20AC), character 7 of "M6\n\t5 €"
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0540_no_such_letter.datum` rejected with 1 error
+----- end -----

@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0540_empty.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2201 bytes, sha256 6be53aca5f883f912be7534eee9eb3e3964e626aeec4d70307c2ad0f7757c725
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0540] Error: the text is empty: it needs at least one letter
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0540_empty.datum:1:66 ]
+   │
+ 1 │ fn plate(name: Text = "") -> Solid { return extrude(text_profile(name, 5mm), 1mm, datum_z()); }
+   │                                                                  ──┬─  
+   │                                                                    ╰─── the text is empty: it needs at least one letter
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0540_empty.datum` rejected with 1 error
+----- end -----

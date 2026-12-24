@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.42.0.0] - 2026-12-24
+
+### Added
+
+- **Text on parts.** `text_profile("M6", 5mm)` gives the letters as a profile: `extrude` it, then `cut` it into a
+  part or `fuse` it on. The built-in technical lettering looks like engraved machine labels, drawn from exact
+  lines and arcs, with `ä ö ü ß Ø µ ± × °` and every keyboard character. `stroke:` sets the width of the
+  lines, `align:` places several lines (`\n`) `left`, `center` or `right`, and `\t` makes columns.
+- **Your own fonts.** `import_font brand "fonts/Brand.ttf";` loads a TrueType or OpenType font of the project, used
+  as `text_profile("ACME", 8mm, font: brand)`. datum never takes a font of the system and never swaps one in.
+- **Text is a value.** A `Text` can be stored, passed to functions and kept in lists and structs, so one
+  function labels ten parts. `label("Ø", d, " x ", 20mm)` joins text and numbers: lengths with `mm`,
+  angles with `°`, at most three decimals. `text_width(…)` tells how wide a text is, for a `require`.
+- **Three warnings for texts.** `W0540`: the letters come out mirrored. `W0541`: a text is cut right through and
+  the centres of its `O` or `A` fall out. `W0542` says when a number in a label prints as `0` but is not.
+- **Labels in Fusion.** The technical lettering arrives as sketches of exact lines and arcs; place and depth
+  follow the parameters. `W0910` names the parameters a text was made from: a new text needs a new push.
+  Letters of a font file arrive as a fixed body.
+
+### Changed
+
+- **Escapes in strings.** `\"`, `\\`, `\n` and `\t` work in every string; any other character after a backslash is
+  `E0541`. Write paths with `/`.
+- `Text` and `Font` are names of the language now: a struct cannot be called that any more. `import_font` is a reserved word.
+- **`datum configure` never overwrites a text you changed in its file** (`E0479`).
+- **Checks of jointed machines are a little faster.** Pairs of faces and edges that are proven apart stay out of the
+  kernel's intersection, and a joint's free motion is proven from the mesh first. `stand_in_chain` takes 10 % less
+  CPU time, `bolted_chain` 11 %; all 133 example and test designs together 1.7 % less, none clearly more. A label of
+  12 letters costs some 0.5 to 0.8 s per part in the assembly check.
+
+### Fixed
+
+- **Fusion: a size with a calculated default moves everything made from it.** With `h: Length = five() + 2mm` only
+  some uses followed `h` in Fusion and the others kept the exported number, without a warning.
+- **`--documents --strict` no longer refuses a part** because of a file that `fusion-push` cuts up itself (`W0923`).
+- `fuse(a, b)` stays a native feature in Fusion when only `b` is a single solid.
+- **STL and 3MF of large curved walls.** An extruded ellipse, spline or font letter of some 100 mm could end in `E0510`
+  or run for minutes. It now takes a few seconds; files that worked before keep their bytes.
+- **Laser plates take sharp corners.** A cut-out with a corner under 60°, a triangle for one, was refused as "kerf collapses
+  … a cut feature" (`E0512`). The corner stays rounded by the beam, as every corner does.
+- **No import leaves the project behind a missing folder.** `import_geometry a "gone/../link.step"`, with `link.step` a
+  link out of the project, passed `datum check` and was refused only by the build. It is `E0389` now. A file inside
+  the project is found on such a path also when the design is given by a relative path.
+- **The viewer sees when a link of an import leads to another file.** The picture stayed "current" before.
+- **`datum configure --headless` says which values it drops** because the part has no parameter for them any more.
+
 ## [0.41.1.0] - 2026-12-24
 
 ### Fixed

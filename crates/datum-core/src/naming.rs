@@ -60,6 +60,11 @@ pub fn check_plain(name: &str) -> Result<(), String> {
         .chars()
         .find(|c| !(c.is_ascii_alphanumeric() || *c == '_' || *c == '-'))
     {
+        let found = if c.is_control() {
+            c.escape_default().to_string()
+        } else {
+            c.to_string()
+        };
         let hint = match c {
             'ä' | 'ö' | 'ü' | 'Ä' | 'Ö' | 'Ü' | 'ß' => " (write umlauts as ae, oe, ue, ss)",
             ' ' => " (join words with `_`)",
@@ -67,7 +72,7 @@ pub fn check_plain(name: &str) -> Result<(), String> {
         };
         return Err(format!(
             "a part name may hold only letters A-Z / a-z, digits, `_` and `-` (it is a file \
-             name, a STEP product and a Fusion document name), found `{c}`{hint}"
+             name, a STEP product and a Fusion document name), found `{found}`{hint}"
         ));
     }
     if name.starts_with('-') {

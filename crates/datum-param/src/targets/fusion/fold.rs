@@ -434,10 +434,13 @@ impl Prism {
 /// drives (two dimensions each).
 const MAX_DIMENSIONED: usize = 16;
 
-/// Whether `curves` can be drawn moved by (`du`, `dv`) in their plane.
-fn drawable(curves: &[Curve], du: &Sum, dv: &Sum) -> bool {
+/// Whether `sketch` can be drawn moved by (`du`, `dv`) in its plane.
+fn drawable(sketch: &Sketch, du: &Sum, dv: &Sum) -> bool {
     let fixed = du.fixed().is_some() && dv.fixed().is_some();
-    curves.iter().all(|c| match c {
+    if sketch.letters.is_some() {
+        return fixed;
+    }
+    sketch.curves.iter().all(|c| match c {
         Curve::Circle { .. } | Curve::Rect { .. } => true,
         Curve::Polygon { vertices } => fixed || vertices.len() <= MAX_DIMENSIONED,
         Curve::Ellipse { .. } | Curve::Outline { .. } => fixed,
@@ -487,10 +490,10 @@ fn own_profile(feats: &[Feature], i: usize, profile: FeatureId) -> Option<&Sketc
 /// it cannot be (its moves stay).
 fn seat(feats: &[Feature], i: usize, m: &Placed, n: &Numbers) -> Option<Placed> {
     // A shape drawn on a base plane, taken to another one: where its sketch then lies.
-    let drawn = |plane: BasePlane, curves: &[Curve]| -> Option<Placed> {
+    let drawn = |plane: BasePlane, sketch: &Sketch| -> Option<Placed> {
         let q = m.squared()?;
         let (u, v) = base_axes(plane);
-        drawable(curves, &q.along(q.dir(u)), &q.along(q.dir(v))).then_some(q)
+        drawable(sketch, &q.along(q.dir(u)), &q.along(q.dir(v))).then_some(q)
     };
     let out = match &feats[i].kind {
         FeatureKind::Primitive {
@@ -510,8 +513,8 @@ fn seat(feats: &[Feature], i: usize, m: &Placed, n: &Numbers) -> Option<Placed> 
         } => {
             let s = own_profile(feats, i, *profile)?;
             match s.plane {
-                SketchPlane::Base(b) => drawn(b, &s.curves)?,
-                SketchPlane::Offset { base, .. } if !m.turns() => drawn(base, &s.curves)?,
+                SketchPlane::Base(b) => drawn(b, s)?,
+                SketchPlane::Offset { base, .. } if !m.turns() => drawn(base, s)?,
                 _ => return None,
             }
         }
@@ -525,7 +528,7 @@ fn seat(feats: &[Feature], i: usize, m: &Placed, n: &Numbers) -> Option<Placed> 
             let SketchPlane::Base(b) = s.plane else {
                 return None;
             };
-            let q = drawn(b, &s.curves)?;
+            let q = drawn(b, s)?;
             // Only along its axis: a revolve turns about a coordinate axis.
             let a = q.dir(match axis {
                 Axis::X => [1.0, 0.0, 0.0],

@@ -1,0 +1,2 @@
+fn plate(h: Length = 5mm) -> Solid { return extrude(text_profile("M6", h - 5mm), 1mm, datum_z()); }
+fn main() { process fdm; emit plate(); }

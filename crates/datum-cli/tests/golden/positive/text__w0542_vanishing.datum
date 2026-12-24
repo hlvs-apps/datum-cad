@@ -1,0 +1,19 @@
+// A value that is not zero and prints as `0` warns once per place (W0542); the exit code stays 0.
+// Each advice in the messages compiles as it is written.
+fn main() {
+    process fdm;
+    let a = 0.0002mm;
+    let w = 0.0001deg;
+    let short = label("A", a);
+    let tiny = label(a / 1000 - 0mm);
+    let angle = label(w);
+    let ratio = label(1 / 10000, " and ", a / 1mm);
+    let rest = label(0.1mm + 0.2mm - 0.3mm);
+    let list = [label(x) for x in [a, 2 * a, 1mm]];
+    let spread = label(..[a, 1mm]);
+
+    let zero = label(0mm, " ", 0, " ", 0deg, " ", 1mm - 1mm);
+    let rounded = label(0.0005mm);
+    let better = label(a / 1mm * 1000, "µm");
+    emit box(1mm, 1mm, 1mm);
+}

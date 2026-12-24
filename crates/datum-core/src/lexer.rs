@@ -8,9 +8,11 @@
 //! `Number`/`Int` distinction. `logos` longest-match means `17` matches the
 //! `Number` regex (with an empty unit), so we re-classify a unit-less,
 //! dot-less numeric slice as [`Token::Int`] to keep `Count` literals distinct.
+//! It also resolves the escapes of a string (`string_lit.rs`).
 
 use crate::diag::Diagnostic;
 use crate::span::{Span, Spanned};
+use crate::string_lit::{last_escaped_quote, unclosed};
 use crate::token::Token;
 use logos::Logos;
 
@@ -126,6 +128,8 @@ pub fn lex(source: &str) -> LexResult {
     // The end of the previous token (or lex error): the text between it and the next one
     // is whitespace and comments.
     let mut prev_end: Option<usize> = None;
+    // The last escaped quote of a string so far.
+    let mut escaped_quote: Option<usize> = None;
 
     let mut lexer = Token::lexer(source);
     while let Some(result) = lexer.next() {
@@ -145,6 +149,13 @@ pub fn lex(source: &str) -> LexResult {
                 // though it also matches the Number regex.
                 let token = match token {
                     Token::Number(text) => classify_number(text),
+                    Token::Str(body) => {
+                        let start = range.start + 1;
+                        escaped_quote = last_escaped_quote(&body, start).or(escaped_quote);
+                        let (text, wrong) = crate::string_lit::read(&body, start, &tokens);
+                        errors.extend(wrong);
+                        Token::Str(text)
+                    }
                     other => other,
                 };
                 // Reject out-of-range numeric literals with a localized
@@ -156,6 +167,15 @@ pub fn lex(source: &str) -> LexResult {
                     errors.push(Diagnostic::error(message, span).with_code("E0004"));
                 }
                 tokens.push(Spanned::new(token, span));
+            }
+            // A string without its closing quote: the rest of the line is its text.
+            Err(()) if source[range.start..].starts_with('"') => {
+                let line_end = |at: usize| source[at..].find('\n').map_or(source.len(), |n| at + n);
+                let (start, end) = (range.start + 1, line_end(range.start));
+                lexer.bump(end.saturating_sub(range.end));
+                prev_end = Some(end.max(range.end));
+                let earlier = escaped_quote.filter(|&q| line_end(q) == end);
+                errors.push(unclosed(&source[start..end], start, earlier));
             }
             Err(()) => {
                 // An unrecognized byte / lex failure. Localize it.
@@ -262,6 +282,27 @@ mod tests {
                 Token::Ident("c".into()),
             ]
         );
+    }
+
+    // Value: protects=the reference lists every word that cannot be a name; fails_when=a new keyword is
+    // not in LANGUAGE.md §1.2, or a listed one is none; why_new=nothing held the two together
+    #[test]
+    fn the_reference_lists_every_reserved_word() {
+        let language = include_str!("../../../LANGUAGE.md");
+        let listed = language
+            .split("### 1.2 Reserved words")
+            .nth(1)
+            .and_then(|section| section.split("```").nth(1))
+            .expect("the list");
+        let mut listed: Vec<&str> = listed.split_whitespace().collect();
+        let mut words: Vec<&str> = include_str!("token.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("#[token(\"")?.strip_suffix("\")]"))
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
+            .collect();
+        listed.sort_unstable();
+        words.sort_unstable();
+        assert_eq!(listed, words);
     }
 
     #[test]

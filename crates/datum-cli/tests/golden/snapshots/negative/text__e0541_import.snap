@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0541_import.datum
+exit: 1
+stdout: 0 bytes
+stderr: 859 bytes, sha256 917b49c0fc2f44271541fdce1a59d062c76f06bba6421d20f330406f93ab7aa9
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0541] Error: `\t` is a tab here, and a path has none: write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_import.datum:2:12 ]
+   │
+ 2 │ import "lib\teil";
+   │            ┬  
+   │            ╰── `\t` is a tab here, and a path has none: write paths with `/`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0541_import.datum` rejected with 1 error
+----- end -----

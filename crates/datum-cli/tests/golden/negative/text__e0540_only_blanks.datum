@@ -1,0 +1,1 @@
+fn main() { process fdm; require(text_width(" \n\t ", 5mm) < 40mm); emit box(1mm, 1mm, 1mm); }

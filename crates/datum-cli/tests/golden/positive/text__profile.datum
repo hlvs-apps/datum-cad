@@ -1,0 +1,24 @@
+// The words behind `align:` are no names, also where something is called like them.
+context center: Length = 3mm;
+
+fn left() -> Length { return center; }
+
+fn label_of(right: Length, name: Text) -> Profile {
+    return text_profile(label(name, " ", right), right, align: right, stroke: right / 8);
+}
+
+fn plate(i: Count, wide: Length = 60mm) -> Solid {
+    let mark = text_profile(label("P", i, "\nM6\t× 20\n\tM8"), 5mm, align: left);
+    require(text_width(label("P", i), 5mm) < wide);
+    return cut(box(wide, 40mm, 4mm), move(extrude(mark, 1mm, datum_z()), wide / 2, 20mm, 3.4mm));
+}
+
+fn main() {
+    process fdm;
+    require(text_width("I", 5mm, stroke: 1mm) == 1mm);
+    // The widest line; blanks at both ends of a line have no ink.
+    require(text_width("I\nII", 5mm) == text_width(" II ", 5mm));
+    emit union(..[move(plate(i), 0mm, 50mm * i, 0mm) for i in 0..3]);
+    emit extrude(label_of(left(), "Ä"), 1mm, datum_z());
+    emit extrude(text_profile("Gr. \\ 7\n\"", 5mm, align: center), 1mm, datum_z());
+}
