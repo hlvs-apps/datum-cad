@@ -47,7 +47,7 @@ class Grower {
     if (tangled && faces_.size() > 1000)
       throw Unusable("it has a sharp inner edge, and too many faces to cut them all along it");
     corners();
-    findSides();
+    if (close_ >= 1e-6) findSides();  // the patches of a scan are told apart from other faces
     parallel(faces_.size(), threads_, [&](size_t i, int) { choose(faces_[i]); });
     for (auto& f : faces_)
       for (int k = 0; k < 4; k++)
@@ -406,18 +406,16 @@ class Grower {
   // the curve between them exactly.
   void choose(Face& f) const {
     if (f.side[0] < 0) return;
-    // (They share their borders exactly, so what they are off by inside does no harm.)
-    const double close = std::max(close_, 1e-7);
     for (f.parts = 8; f.parts < 32; f.parts *= 2) {
       const auto u = even(f.u0, f.u1, f.parts), v = even(f.v0, f.v1, f.parts);
       const auto r = through(u, v, [&](double a, double b) { return away(f, a, b); });
       double off = 0;
-      for (int i = 0; i < f.parts && off <= close; i++)
+      for (int i = 0; i < f.parts && off <= close_; i++)
         for (int j = 0; j < f.parts; j++) {
           const double a = (u[i] + u[i + 1]) / 2, b = (v[j] + v[j + 1]) / 2;
           off = std::max(off, r->Value(a, b).Distance(away(f, a, b)));
         }
-      if (off <= close) return;
+      if (off <= close_) return;
     }
   }
   // A place on the border of a whole patch, from the curve of the edge there.
@@ -666,6 +664,8 @@ class Grower {
     // The faces round a corner agree on where it goes. The edge gets there: it leaves its own way
     // over the last quarter.
     std::vector<double> along;  // the places the finer of its curves is fitted through
+    // (the roundings are fitted the same way: their borders are these curves)
+    const int degree = close_ < 1e-6 && kinks.empty() ? 5 : 3;
     gp_Vec change[2][2];
     for (int side = 0; side < 2; side++)
       for (int k = 0; k < 2; k++) {
@@ -692,11 +692,11 @@ class Grower {
           const gp_Pnt x = e.curve->Value(t).Translated(n(side, t) * by_);
           for (int c = 1; c <= 3; c++) d.push_back(x.Coord(c));
         }
-        const Knots kn = spline(p, kinks, 3, d);
+        const Knots kn = spline(p, kinks, 3, d, degree);
         TColgp_Array1OfPnt poles(1, k);
         for (int i = 0; i < k; i++) poles(i + 1) = gp_Pnt(d[3 * i], d[3 * i + 1], d[3 * i + 2]);
         const Handle(Geom_BSplineCurve) c =
-            new Geom_BSplineCurve(poles, kn.reals(), kn.counts(), 3);
+            new Geom_BSplineCurve(poles, kn.reals(), kn.counts(), degree);
         double off = 0;
 
         for (int i = 0; i <= 2 * (k - 1); i++) {
@@ -705,7 +705,13 @@ class Grower {
           off = std::max(off, x.Distance(e.curve->Value(t).Translated(n(side, t) * by_)));
         }
         // What the kernel itself fitted has noise of its own: more places only follow that.
-        if (before < 1e-6 && off > before / 4) break;
+        if (before < 1e-6 && off > before / 4) {
+          if (off < before) {
+            e.moved[side] = c;
+            along = p.size() > along.size() ? p : along;
+          }
+          break;
+        }
         before = off;
         e.moved[side] = c;
         if (p.size() > along.size()) along = p;
@@ -737,7 +743,7 @@ class Grower {
           for (int k = 1; k <= 3; k++) d.push_back(q.Coord(k));
         d.push_back(w);
       }
-      const Knots kn = spline(u, kinks, 10, d);
+      const Knots kn = spline(u, kinks, 10, d, degree);
       const int m = (int)u.size();
       TColgp_Array2OfPnt poles(1, m, 1, 3);
       TColStd_Array2OfReal weights(1, m, 1, 3);
@@ -757,8 +763,8 @@ class Grower {
         across(2) = 1;
         TColStd_Array1OfInteger times(1, 2);
         times.Init(3);
-        e.round =
-            new Geom_BSplineSurface(poles, weights, kn.reals(), across, kn.counts(), times, 3, 2);
+        e.round = new Geom_BSplineSurface(poles, weights, kn.reals(), across, kn.counts(), times,
+                                          degree, 2);
         e.rational = true;
         return;
       }

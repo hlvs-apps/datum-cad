@@ -303,13 +303,32 @@ struct Arrangement : Source {
                      std::max({2 * options_.snap, 2 * turn * std::max(std::abs(g0), std::abs(g1)),
                                std::min(.05 * least,
                                         .1 * apart * least / (8 * std::max(p.stray, q.stray)))});
+    // The place of a curve that lies `at` along: false position, which on a short piece of a curve
+    // is there in a few steps.
     auto foot = [&](const Curve& x, const Chord& on, double at) {
-      return root(
-          [&](double t) {
-            const gp_Pnt y = curvePoint(x, t);
-            return along({y.X(), y.Y()}) - at;
-          },
-          on.ta, on.tb);
+      auto off = [&](double t) {
+        const gp_Pnt y = curvePoint(x, t);
+        return along({y.X(), y.Y()}) - at;
+      };
+      double a = on.ta, b = on.tb, fa = off(a), fb = off(b);
+      if (fa * fb >= 0) return std::abs(fa) < std::abs(fb) ? a : b;
+      int kept = 0;
+      for (int i = 0; i < 60; i++) {
+        const double t = a - fa * (b - a) / (fb - fa), f = off(t);
+        if (std::abs(f) < 1e-12 || t == a || t == b) return t;
+        if (f * fa < 0) {
+          b = t;
+          fb = f;
+          if (kept == 1) fa /= 2;
+          kept = 1;
+        } else {
+          a = t;
+          fa = f;
+          if (kept == 2) fb /= 2;
+          kept = 2;
+        }
+      }
+      return (a + b) / 2;
     };
     const size_t before = cuts.size();
     for (const double t : {c0, d0})
@@ -387,6 +406,21 @@ struct Arrangement : Source {
     int pass = 0;
     // A scan has hardly any curves that run together, and too many chords to match them all.
     const bool match = n <= 5000;
+    // Pairs of chords that lie to each other as their curves do stay that way while they last.
+    std::unordered_set<uint64_t> settled;
+    auto name = [&](const std::pair<int, int>& i, const std::pair<int, int>& j) {
+      uint64_t h = 1469598103934665603ULL;
+      auto mix = [&](const void* data, size_t size) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        for (size_t k = 0; k < size; k++) h = (h ^ b[k]) * 1099511628211ULL;
+      };
+      for (auto& c : {i, j}) {
+        mix(&c.first, sizeof c.first);
+        mix(&ts[c.first][c.second], sizeof(double));
+        mix(&ts[c.first][c.second + 1], sizeof(double));
+      }
+      return h;
+    };
     for (; pass < (match ? 60 : 24); pass++) {
       std::vector<std::pair<int, int>> id;
       double al = 0;
@@ -446,7 +480,10 @@ struct Arrangement : Source {
       std::sort(pairs.begin(), pairs.end());
       pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
       std::vector<std::vector<std::pair<int, double>>> cuts(pairs.size());
+      std::vector<uint64_t> names(pairs.size());
       parallel(pairs.size(), options_.threads, [&](size_t i, int) {
+        names[i] = name(id[pairs[i].first], id[pairs[i].second]);
+        if (settled.count(names[i])) return;
         auto chord = [&](int p) {
           auto [k, j] = id[p];
           return Chord{ts[k][j], ts[k][j + 1], xy[k][j], xy[k][j + 1], er[k][j]};
@@ -454,6 +491,8 @@ struct Arrangement : Source {
         auto [p, q] = pairs[i];
         sideBySide(curves_[id[p].first], chord(p), curves_[id[q].first], chord(q), cuts[i]);
       });
+      for (size_t i = 0; i < pairs.size(); i++)
+        if (cuts[i].empty()) settled.insert(names[i]);
       std::vector<std::vector<double>> more(match ? tot : 0);  // per chord: where else to cut it
       for (size_t i = 0; i < pairs.size(); i++)
         for (auto& c : cuts[i])
