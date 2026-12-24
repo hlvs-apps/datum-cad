@@ -2199,6 +2199,14 @@ does where a part is printed with sparse infill and only its solid mass is over 
 mass, to the one part in a million of an `==`, is kept; one that is negative or no finite number is a
 usage error (exit `2`).
 
+`--minimize mass` and `--maximize mass` weigh the design at 16 evenly spaced values of the range, those of
+them that are feasible, and at both ends of the feasible part of it, and then closer and closer beside the
+best of these, to 0.0001 mm or until the mass is the same to one part in a million. If an end is the best,
+it is the answer, unless the design is lighter a sixteenth of the way to the next value. The output says at
+how many values the design was weighed: a lighter place that lies between two of the 16, neither of them the
+best one, is not found, nor is one nearer than that to an end. Where the masses are known only between
+two bounds, a value inside the range is the answer only if it is the best at either of them.
+
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
 and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.

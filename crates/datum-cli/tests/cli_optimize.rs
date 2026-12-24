@@ -228,6 +228,63 @@ fn a_negative_optimum_is_told_with_its_unit() {
     assert!(!said.contains("between") && !said.contains(" g"), "{said}");
 }
 
+// Value: protects=the value at which a design is the lightest or the heaviest is found between the ends
+// of the range, with the mass there and among how many values it is the best; and a mass that rises or
+// falls all the way still has an end for its answer; fails_when=an end is called optimal although a
+// value between weighs less (issue #97: 1.56 g for 1.04 g); why_new=every other mass here only rises;
+// seam=optimize::mass, report_optimize_outcome; no_claim=every other shape of a mass (its unit tests)
+#[test]
+fn the_best_mass_may_lie_inside_the_range() {
+    let one = |part: &str| {
+        format!(
+            "fn main() {{ process fdm {{ infill: 1.0 }}; emit part(w: 8mm); }}
+             fn part(w: Length) -> Solid {{ return {part}; }}"
+        )
+    };
+    let bars = one("union(box(w, 10mm, 10mm), box(20mm - w, 10mm, 10mm))");
+    let two = "fn main() { process fdm { infill: 1.0 };
+                   let a = square(w: 8mm); let b = rest(w: 8mm); emit a; emit b; }
+        fn square(w: Length) -> Solid { return box(w, w, 10mm); }
+        fn rest(w: Length) -> Solid { return box(24mm - w, 24mm - w, 10mm); }";
+    let area = one("box(w, 24mm - w, 10mm)");
+    let block = one("box(w, 10mm, 10mm)");
+    let number = |said: &str, before: &str| -> f64 {
+        let told = said
+            .split_once(before)
+            .unwrap_or_else(|| panic!("{said}"))
+            .1;
+        let end = told
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap();
+        told[..end].parse().unwrap()
+    };
+    // (A box of 1 cm³ of ABS weighs 1.04 g.)
+    for (source, range, best, w, mass) in [
+        (bars.as_str(), "5..15", "--minimize", 10.0, 1.04),
+        (two, "5..20", "--minimize", 12.0, 2.88 * 1.04),
+        (&area, "5..20", "--maximize", 12.0, 1.44 * 1.04),
+        (&bars, "5..15", "--maximize", 5.0, 1.56),
+        (&block, "5..20", "--minimize", 5.0, 0.52),
+        (&block, "5..20", "--maximize", 20.0, 2.08),
+    ] {
+        let args = [
+            "--var",
+            "w",
+            "--range",
+            range,
+            best,
+            "mass",
+            "--material-name",
+            "ABS",
+        ];
+        let (code, said) = optimize(source, &args);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(number(&said, "optimal w = "), w, "{said}");
+        assert!((number(&said, "mass = ") - mass).abs() < 1e-6, "{said}");
+        assert!(said.contains("searched: 16 value(s) of w"), "{said}");
+    }
+}
+
 // Value: protects=a budget that no mass can be held against is a mistake in the command, not an answer;
 // fails_when=`-inf` g is met by every part, since it equals any mass, or `inf`, `nan` and a negative one
 // are judged; why_new=the budgets above are numbers of grams; seam=parse_mass_budget; no_claim=-

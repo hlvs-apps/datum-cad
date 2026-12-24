@@ -503,7 +503,7 @@ fn lightest(part: &str) -> OptimizeOutcome {
 // not at all where the bounds of the two ends overlap; fails_when=the mass objective adds up the
 // solids (the wider one seems heavier when its boxes overlap more: 6 mm was the answer below), or a
 // range is compared by one of its ends; why_new=the other mass test varies one solid; seam=
-// optimize_mass; no_claim=a mass that is not monotone in the parameter
+// optimize::mass; no_claim=a mass that is not monotone in the parameter (cli_optimize.rs)
 #[test]
 fn the_lightest_value_is_found_by_what_the_part_holds() {
     // A box of 30 x 10 x 10 in which another one of width `w` hides, and a third that shrinks as `w`
@@ -533,7 +533,7 @@ fn the_lightest_value_is_found_by_what_the_part_holds() {
 // Value: protects=two masses that are each known within a millionth are compared by their bounds, and
 // the lower value is the answer where `w` changes no mass; fails_when=the middles of the bounds are
 // compared, or the rounding of the kernel leaves open which of two equal masses is less; why_new=the
-// bounds above are far apart, and there every end has another mass; seam=optimize_mass, Figure::is_like;
+// bounds above are far apart, and there every end has another mass; seam=optimize::mass, Figure::is_like;
 // no_claim=as above
 #[test]
 fn near_bounds_are_compared_as_bounds() {

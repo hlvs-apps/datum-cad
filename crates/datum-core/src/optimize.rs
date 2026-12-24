@@ -55,6 +55,9 @@
 //! feasible). The whole search is float-deterministic: the same inputs always
 //! yield the same sample points, the same boundary, and the same answer.
 //!
+//! A MASS objective assumes nothing of how the mass depends on the variable: the design is weighed at
+//! every feasible point of the coarse sample, and closer beside the best one ([`mass`]).
+//!
 //! ## Kernel-agnostic
 //!
 //! The engine is generic over any [`crate::geom::GeometryBackend`]. With OCCT it
@@ -85,7 +88,9 @@ use crate::pipeline::CompileInput;
 use crate::units::{Dimension, Quantity};
 
 mod emitted;
+mod mass;
 use emitted::Emitted;
+use mass::{MassSearch, Masses};
 
 /// How many evenly-spaced points to probe in the initial COARSE SAMPLE of the
 /// range. Enough to find the feasible sub-interval for the monotone constraints
@@ -340,11 +345,23 @@ pub struct OptimumPoint {
     pub objective: Option<f64>,
     /// Those bounds.
     pub objective_between: Option<(f64, f64)>,
-    /// What the mass is of, where the design emits several things.
+    /// What the mass is of, where the design emits several things or `reference(…)` geometry.
     pub weighed: Option<String>,
+    /// For a mass: among how many values this is the best one.
+    pub searched: Option<Searched>,
     /// The feasibility verdict at `value` — always [`Feasibility::Feasible`] for a
     /// `Found` outcome (carried for an explicit, auditable report).
     pub feasibility: Feasibility,
+}
+
+/// At how many values of the variable a design was weighed to find the best mass. What lies between them
+/// is not known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Searched {
+    /// Over the feasible range, its ends included.
+    pub values: usize,
+    /// Closer beside the best one of these.
+    pub beside: usize,
 }
 
 impl OptimizeOutcome {
@@ -605,7 +622,8 @@ where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    let quick = search(config, false, make_backend);
+    let mut masses = Masses::new();
+    let quick = search(config, false, &mut masses, make_backend);
     let stands = match &quick {
         OptimizeOutcome::Found(p) => {
             feasibility_at(config, p.value, make_backend).is_feasible_for_search()
@@ -617,12 +635,17 @@ where
     if stands {
         quick
     } else {
-        search(config, true, make_backend)
+        search(config, true, &mut masses, make_backend)
     }
 }
 
 /// The search of [`optimize`], over the values of which [`feasibility`] says so, `built` or not.
-fn search<B, F>(config: &OptimizeConfig, built: bool, make_backend: &mut F) -> OptimizeOutcome
+fn search<B, F>(
+    config: &OptimizeConfig,
+    built: bool,
+    masses: &mut Masses,
+    make_backend: &mut F,
+) -> OptimizeOutcome
 where
     B: GeometryBackend,
     F: FnMut() -> B,
@@ -653,27 +676,23 @@ where
 
     // -- (1) Coarse sample of the range -----------------------------------
     // A fixed number of evenly-spaced probe points, deterministic. We record each
-    // point's feasibility so we can (a) find the feasible end of the interval and
-    // (b) report whether any probe was indeterminate (the "unknown, not violated"
-    // distinction the stub backend needs).
+    // point's feasibility so we can (a) find the feasible end of the interval, or weigh
+    // the feasible ones, and (b) report whether any probe was indeterminate (the
+    // "unknown, not violated" distinction the stub backend needs).
     let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
     let mut any_indeterminate = false;
-    let mut first_feasible: Option<usize> = None;
-    let mut last_feasible: Option<usize> = None;
+    let mut feasible: Vec<usize> = Vec::new();
     for (i, &v) in samples.iter().enumerate() {
         let f = feasibility(config, v, built, make_backend);
         if f == Feasibility::Indeterminate {
             any_indeterminate = true;
         }
         if f.is_feasible_for_search() {
-            if first_feasible.is_none() {
-                first_feasible = Some(i);
-            }
-            last_feasible = Some(i);
+            feasible.push(i);
         }
     }
 
-    let (Some(first_idx), Some(last_idx)) = (first_feasible, last_feasible) else {
+    let (Some(&first_idx), Some(&last_idx)) = (feasible.first(), feasible.last()) else {
         // No feasible probe at all.
         return OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate });
     };
@@ -697,24 +716,15 @@ where
         (Direction::Maximize, ObjectiveKind::ParamValue) => {
             refine_upper_boundary(config, built, &samples, last_idx, make_backend)
         }
-        // A mass objective: mass is monotone in a wall-thickness-like param
-        // (more material with a bigger value), but we do not assume which way the
-        // param drives mass. We evaluate the mass at BOTH feasible ends and pick the
-        // end optimizing the direction, refining that end's boundary so the reported
-        // optimum is the tightest feasible value at the chosen end. This keeps the
-        // "thinnest feasible wall that also minimizes material" behavior the
-        // milestone wants while staying honest about the monotonicity assumption.
-        (dir, ObjectiveKind::Mass(material)) => {
-            return optimize_mass(
+        (_, ObjectiveKind::Mass(material)) => {
+            let mut search = MassSearch {
                 config,
-                built,
-                &samples,
-                first_idx,
-                last_idx,
-                dir,
                 material,
+                built,
+                masses,
                 make_backend,
-            );
+            };
+            return search.best(&samples, &feasible);
         }
     };
 
@@ -722,135 +732,24 @@ where
     finalize(config, built, optimum_value, make_backend)
 }
 
-/// Optimize a MASS objective: measure the mass at both feasible ends, pick the end
-/// optimizing `direction`, refine that end's boundary, and return the (confirmed
-/// feasible) optimum with its measured mass. If the mass cannot be measured at all
-/// (the stub backend), report no feasible value with a clear reason rather than a
-/// fabricated mass.
-#[allow(clippy::too_many_arguments)]
-fn optimize_mass<B, F>(
-    config: &OptimizeConfig,
-    built: bool,
-    samples: &[f64],
-    first_idx: usize,
-    last_idx: usize,
-    direction: Direction,
-    material: &Material,
-    make_backend: &mut F,
-) -> OptimizeOutcome
-where
-    B: GeometryBackend,
-    F: FnMut() -> B,
-{
-    let lo_value = refine_lower_boundary(config, built, samples, first_idx, make_backend);
-    let hi_value = refine_upper_boundary(config, built, samples, last_idx, make_backend);
-
-    let ends = [lo_value, hi_value].map(|v| (v, mass_at(config, v, material, make_backend)));
-    let [(_, Ok(lm)), (_, Ok(hm))] = ends else {
-        return OptimizeOutcome::NoFeasible(no_mass(config, &ends));
-    };
-    // Pick the end optimizing the direction: it has to be the best wherever between their bounds the
-    // masses lie. The lower one if both are as good.
-    let (lo, hi) = (lm.figure, hm.figure);
-    let (lo_wins, hi_wins) = match direction {
-        Direction::Minimize => (lo.high <= hi.low, hi.high < lo.low),
-        Direction::Maximize => (lo.low >= hi.high, hi.low > lo.high),
-    };
-    let (value, mass) = if lo_wins || lo_value == hi_value {
-        (lo_value, lm)
-    } else if hi_wins {
-        (hi_value, hm)
-    } else if lo.is_like(hi) {
-        (lo_value, lm)
-    } else {
-        let show = crate::ir::format_value;
-        return OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(format!(
-            "the mass at {} = {} is {}, at {} it is {}{}",
-            config.variable,
-            show(lo_value),
-            lo.describe_exactly("g"),
-            show(hi_value),
-            hi.describe_exactly("g"),
-            also(&lm.weighed),
-        )));
-    };
-
-    // Confirm the chosen point is still feasible (it came from a refined feasible
-    // boundary, but we re-confirm so we NEVER return an infeasible answer).
-    let f = feasibility(config, value, built, make_backend);
-    if f.is_feasible_for_search() {
-        found(value, Some(mass), f)
-    } else {
-        // The refined boundary value was not itself feasible (a degenerate interval
-        // narrower than a sample step). Fall back to the confirmed-feasible sample.
-        let fallback = samples[if direction_prefers_low(direction) {
-            first_idx
-        } else {
-            last_idx
-        }];
-        let mass = mass_at(config, fallback, material, make_backend);
-        let f = feasibility(config, fallback, built, make_backend);
-        found(fallback, mass.ok(), f)
-    }
-}
-
-/// Why the masses at the `ends` of the feasible range tell no best value: one of them could not be
-/// measured. That leaves it open, unless there is no kernel.
-fn no_mass(
-    config: &OptimizeConfig,
-    ends: &[(f64, Result<Score, NoVolume>); 2],
-) -> NoFeasibleReason {
-    let failed: Vec<(f64, &NoVolume)> = ends
-        .iter()
-        .filter_map(|(at, mass)| Some((*at, mass.as_ref().err()?)))
-        .collect();
-    let why = failed.first().map_or(String::new(), |(at, why)| {
-        let at = crate::ir::format_value(*at);
-        format!(
-            "at {} = {at} {}",
-            config.variable,
-            match why {
-                NoVolume::BuildFailed(why) => format!("the design could not be built: {why}"),
-                NoVolume::Unmeasured(why) => format!("the mass could not be measured: {why}"),
-                NoVolume::Unavailable =>
-                    "the geometry backend could not measure a volume (build without OCCT). Mass \
-                     is never fabricated."
-                        .to_string(),
-            }
-        )
-    });
-    if failed.iter().any(|f| matches!(f.1, NoVolume::Unavailable)) {
-        // Report no feasible MASS optimum rather than a fabricated one.
-        NoFeasibleReason::InvalidConfig(format!("the mass objective is unavailable: {why}"))
-    } else {
-        NoFeasibleReason::Undecided(why)
-    }
-}
-
 /// The optimum `value` with its measured `objective`.
-fn found(value: f64, objective: Option<Score>, feasibility: Feasibility) -> OptimizeOutcome {
+fn optimum(value: f64, objective: Option<Score>, feasibility: Feasibility) -> OptimumPoint {
     let shown = objective.as_ref().map(|o| o.figure.shown());
     let (objective_one, objective_between) = shown.unwrap_or((None, None));
-    OptimizeOutcome::Found(OptimumPoint {
+    OptimumPoint {
         value,
         objective: objective_one,
         objective_between,
         weighed: objective.and_then(|o| o.weighed),
+        searched: None,
         feasibility,
-    })
+    }
 }
 
 /// What was weighed, at the end of a reason.
 fn also(weighed: &Option<String>) -> String {
     let said = weighed.as_ref().map(|w| format!("; {w}"));
     said.unwrap_or_default()
-}
-
-/// Whether a direction prefers the LOW feasible end (used by the mass fallback).
-/// Minimizing prefers low; maximizing prefers high. (For a mass objective this is
-/// a heuristic fallback only; the primary path measures both ends.)
-fn direction_prefers_low(direction: Direction) -> bool {
-    matches!(direction, Direction::Minimize)
 }
 
 /// Finalize a refined param-value optimum: CONFIRM it is feasible (re-running the
@@ -869,7 +768,7 @@ where
     let f = feasibility(config, value, built, make_backend);
     if f.is_feasible_for_search() {
         let objective = objective_at(config, value, make_backend);
-        return found(value, objective.ok(), f);
+        return OptimizeOutcome::Found(optimum(value, objective.ok(), f));
     }
     // The refined value landed just on the infeasible side of the boundary (within
     // tolerance). Re-sample the range and return the best CONFIRMED-feasible point
@@ -891,11 +790,8 @@ where
     match best {
         Some(v) => {
             let objective = objective_at(config, v, make_backend);
-            found(
-                v,
-                objective.ok(),
-                feasibility(config, v, built, make_backend),
-            )
+            let f = feasibility(config, v, built, make_backend);
+            OptimizeOutcome::Found(optimum(v, objective.ok(), f))
         }
         None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate }),
     }

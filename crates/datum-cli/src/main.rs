@@ -5176,6 +5176,12 @@ fn report_optimize_outcome(
             if let Some(weighed) = &p.weighed {
                 println!("{weighed}");
             }
+            if let Some(searched) = &p.searched {
+                println!(
+                    "searched: {} value(s) of {} over the feasible range and {} beside the best one",
+                    searched.values, config.variable, searched.beside
+                );
+            }
             ExitCode::SUCCESS
         }
         OptimizeOutcome::NoFeasible(reason) => {
