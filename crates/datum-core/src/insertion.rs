@@ -2092,12 +2092,16 @@ fn solve_order_located_on(
                 ),
             )
         } else if any_indeterminate {
+            let measured = (stuck.iter()).any(|s| s.why.ends_with(dismantle::WASHER_FIRST));
+            let why = match measured {
+                true => "",
+                false => " (some sample overlap could not be measured — e.g. no kernel)",
+            };
             (
                 OrderOutcome::Indeterminate,
                 format!(
                     "insertion order is indeterminate: parts {} could not be confidently \
-                     withdrawn (some sample overlap could not be measured — e.g. no kernel); \
-                     not silently reported as assemblable",
+                     withdrawn{why}; not silently reported as assemblable",
                     member_list(&remaining)
                 ),
             )

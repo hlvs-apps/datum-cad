@@ -16,6 +16,9 @@
 //!   bolt moves with a shank as thick as its thread's core, so it needs a hole, deep enough,
 //!   and a nut with its bore opened to the panel hole's width. The part under a bolt's head has
 //!   to let the whole shank through;
+//! - a bolt goes in together with its washer. Where only the one after the other gets in (a washer slid
+//!   under a roof from the side, then the bolt through a hole in that) no order is found, but none is
+//!   ruled out either ([`LocatedGeom::one_after_the_other`]);
 //! - a bolt also needs its TOOL there and then ([`crate::accessibility::ToolRoom`]): the
 //!   conservative room against other parts, a tool as wide as the head against its own two
 //!   parts and other hardware (the key works inside the head, whose counterbore is no
@@ -49,8 +52,8 @@ use super::aboard::Aboard;
 use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
-    retraction_along, shifted_box, trusted_box, Candidate, InsertionOrder, LocatedGeom, RigidPath,
-    SweepFrom, SweepSpec, DIAGONALS, WORLD,
+    better, retraction_along, shifted_box, trusted_box, worst, Candidate, InsertionOrder,
+    LocatedGeom, RigidPath, SweepFrom, SweepSpec, DIAGONALS, WORLD,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
@@ -411,6 +414,8 @@ pub(super) struct Item {
     threaded: Option<(usize, Boxed)>,
     /// A located bolt's shank in the part under its head.
     shank: Option<Shank>,
+    /// A located bolt and its washer, each on its own.
+    apart: Option<Apart>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
     /// [`HardwareStep::engaged`] and [`HardwareStep::turning`].
@@ -431,6 +436,15 @@ struct Shank {
     foot: Transform,
     length: f64,
     diameter: f64,
+}
+
+/// A bolt and its washer as two bodies.
+#[derive(Clone, Copy)]
+struct Apart {
+    bolt: Boxed,
+    /// The bolt as [`Item::threaded`] has the two.
+    slim: Boxed,
+    washer: Boxed,
 }
 
 impl Item {
@@ -501,6 +515,7 @@ pub(super) fn items(
                 solid,
                 threaded,
                 shank,
+                apart,
                 tool,
                 engaged,
                 off_thread,
@@ -523,6 +538,7 @@ pub(super) fn items(
                 legacy: !h.located,
                 threaded,
                 shank,
+                apart,
                 tool,
                 engaged,
                 off_thread,
@@ -545,6 +561,7 @@ struct Body {
     solid: Solid,
     threaded: Option<(usize, Boxed)>,
     shank: Option<Shank>,
+    apart: Option<Apart>,
     tool: Option<[Boxed; 2]>,
     engaged: [f64; 2],
     off_thread: f64,
@@ -625,6 +642,9 @@ const LINE_MM: f64 = 0.01;
 /// little play above and below first, a nut that slides along the panel last.
 const NUT_DROPS_MM: [f64; 4] = [1.0, 0.5, 2.0, 0.0];
 
+/// How far off its seat (mm) a washer is lifted before it goes sideways, in the order tried.
+const WASHER_LIFTS_MM: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
+
 fn bolt(
     design: &Design,
     graph: &AssemblyGraph,
@@ -670,6 +690,7 @@ fn bolt(
             solid: (solid, member_box(backend, solid)?),
             threaded: None,
             shank: None,
+            apart: None,
             tool,
             engaged,
             off_thread: 0.0,
@@ -683,7 +704,15 @@ fn bolt(
     let washer = h.pieces.get(1).map(|p| p.solid.map(|s| s.0));
     let mut whole = vec![h.pieces.first()?.solid?.0];
     let mut slim = vec![stand(backend, &[(core, length), (head, height)], -length)?];
+    let mut apart = None;
     if let Some(ring) = washer {
+        let [bolt, slim_bolt, washer] =
+            [whole[0], slim[0], ring?].map(|solid| boxed(backend, solid));
+        apart = Some(Apart {
+            bolt,
+            slim: slim_bolt,
+            washer,
+        });
         whole.push(ring?);
         slim.push(ring?);
     }
@@ -718,6 +747,7 @@ fn bolt(
             length: clamped,
             diameter: nominal,
         }),
+        apart,
         tool,
         engaged,
         off_thread: length,
@@ -773,6 +803,7 @@ fn nut(
         solid,
         threaded,
         shank: None,
+        apart: None,
         tool: None,
         engaged: [off_thread; 2],
         off_thread,
@@ -991,6 +1022,82 @@ impl LocatedGeom<'_> {
         Some(self.in_place(if near { own } else { wide }, o))
     }
 
+    /// The verdict of bolt `h`, which does not get in together with its washer, for the one after the other: the
+    /// washer alone sideways to its place in the state `present`, then the bolt along its axis, its tool behind it.
+    pub(super) fn one_after_the_other(
+        &self,
+        backend: &mut impl GeometryBackend,
+        h: usize,
+        present: &[bool],
+    ) -> Status {
+        let Some(item) = self.item(h) else {
+            return Status::Fail;
+        };
+        let (Some(apart), Some(foot)) = (item.apart, item.shank.map(|s| s.foot)) else {
+            return Status::Fail;
+        };
+        let off = item.off;
+        let [Some(bolt), Some(washer)] = [apart.bolt.1, apart.washer.1] else {
+            return Status::Indeterminate;
+        };
+        let present = self.to_pass(h, present);
+        let others = (0..present.len()).filter(|&o| o != h && present[o]);
+        let others: Vec<usize> = others.collect();
+        // One body along one leg, from where the leg before it ended.
+        let leg = |(body, bounds): (Handle, BBox), before: f64, way: ([f64; 3], f64), o: usize| {
+            let mbox = trusted_box(&shifted_box(&bounds, off, before));
+            SweepSpec {
+                from: match before > 0.0 {
+                    true => SweepFrom::corner(body, off, before),
+                    false => SweepFrom::Seat(body),
+                },
+                axis: way.0,
+                travel: way.1,
+                samples: super::sample_count(way.1),
+                ..self.in_place((body, mbox), o)
+            }
+        };
+        // (Up to the first that fails.)
+        let mut past = |specs: &mut dyn Iterator<Item = SweepSpec>| -> Status {
+            let mut found = Status::Pass;
+            while let (true, Some(spec)) = (found != Status::Fail, specs.next()) {
+                found = worst(found, self.swept(backend, &spec));
+            }
+            found
+        };
+        let tool = past(&mut others.iter().filter_map(|&o| self.tool_spec(h, o)));
+        if tool == Status::Fail {
+            return tool;
+        }
+        let out = retraction_along(&self.boxes, &bolt, off);
+        let after = past(&mut others.iter().map(|&o| {
+            let body = match item.threaded {
+                Some((into, _)) if into == o => apart.slim.0,
+                _ => apart.bolt.0,
+            };
+            leg((body, bolt), 0.0, (off, out), o)
+        }));
+        if after == Status::Fail {
+            return after;
+        }
+        let washer = (apart.washer.0, washer);
+        let lifts = WASHER_LIFTS_MM.map(|l| (off, Some(l)));
+        let mut first = Status::Fail;
+        for way in ways(&lifts, &washer.1, &self.boxes, Some(foot)) {
+            let lift = way.pre.map_or(0.0, |(_, l)| l);
+            let legs = |&o: &usize| {
+                let up = (lift > 0.0).then(|| leg(washer, 0.0, (off, lift), o));
+                up.into_iter()
+                    .chain([leg(washer, lift, (way.axis, way.retraction), o)])
+            };
+            first = better(first, past(&mut others.iter().flat_map(legs)));
+            if first == Status::Pass {
+                break;
+            }
+        }
+        worst(first, worst(tool, after))
+    }
+
     /// Whether bolt `h`, in its place, runs into the material of its own part `m`.
     pub(super) fn shank_hits(
         &self,
@@ -1144,7 +1251,8 @@ impl LocatedGeom<'_> {
             .threaded
             .iter_mut()
             .map(|(_, b)| b)
-            .chain(item.tool.iter_mut().flatten());
+            .chain(item.tool.iter_mut().flatten())
+            .chain((item.apart.iter_mut()).flat_map(|a| [&mut a.bolt, &mut a.slim, &mut a.washer]));
         for (body, bounds) in bodies {
             *body = backend.locate(*body, [0.0; 3], 0.0, t)?;
             *bounds = bounds.and_then(|b| trusted_box(&shifted_box(&b, t, 1.0)));

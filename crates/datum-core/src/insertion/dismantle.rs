@@ -47,7 +47,7 @@ impl Judge {
         present: &[bool],
     ) -> Status {
         let present = &geom.with_own_reference(m, present);
-        match &mut self.pruned {
+        let status = match &mut self.pruned {
             None => geom.status_exhaustive(backend, m, present),
             Some(p) => geom.status_pruned(
                 backend,
@@ -57,7 +57,12 @@ impl Judge {
                 m,
                 present,
             ),
+        };
+        // (None of its ways has a bolt after its washer: what may get in so is not ruled out.)
+        if status == Status::Fail && geom.one_after_the_other(backend, m, present) != status {
+            return Status::Indeterminate;
         }
+        status
     }
 
     /// The first of `m`'s ways out of the state `present` that is clear.
@@ -432,6 +437,11 @@ impl Dismantling {
     }
 }
 
+/// What is said of a bolt that goes in only after its washer.
+pub(super) const WASHER_FIRST: &str =
+    "bolt and washer are only tried as one piece, which does not fit; \
+     the washer alone gets to its place from the side, and the bolt alone after it";
+
 /// Why each piece of hardware still in the state `present` cannot leave it, along its
 /// straight way: what its tool or itself runs into. (Read in the mounting order: what keeps
 /// it out.)
@@ -456,7 +466,21 @@ pub(super) fn stuck_hardware(
             });
             continue;
         }
-        if judge.status(geom, backend, h, present) == Status::Pass {
+        let status = judge.status(geom, backend, h, present);
+        if status == Status::Pass {
+            continue;
+        }
+        let apart = match status {
+            Status::Indeterminate => geom.one_after_the_other(backend, h, present),
+            _ => Status::Fail,
+        };
+        if apart == Status::Pass {
+            out.push(StuckHardware {
+                connector: item.connector,
+                kind: item.kind,
+                blocker: None,
+                why: format!("`{}` is not shown to go in: {WASHER_FIRST}", item.name),
+            });
             continue;
         }
         // The parts first: hardware in its way could often leave before it.
@@ -483,7 +507,13 @@ pub(super) fn stuck_hardware(
             connector: item.connector,
             kind: item.kind,
             blocker,
-            why: if let Some([hole, thick]) = narrow {
+            why: if !unsure && apart == Status::Indeterminate {
+                format!(
+                    "`{}` is not shown to go in: it does not fit as one piece with its washer, and whether \
+                     it gets in after that could not be measured",
+                    item.name
+                )
+            } else if let Some([hole, thick]) = narrow {
                 format!(
                     "`{}` cannot be put in: its shank is {} mm thick, and {who} leaves it a hole \
                      of only {} mm",
