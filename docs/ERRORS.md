@@ -4532,8 +4532,10 @@ instead. **Fix:** a depth less than the thickness, or a bar put back across the 
 `label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
 same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
 smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
-exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
-what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+exact zero gives no warning. **Fix:** take the call from the message. Where the argument is divided by a
+name or in several steps (`label(d / inch, "in")`), the message cannot tell the unit and shows only how
+such a call looks. A value like `5.55112e-17mm` is what floating-point arithmetic leaves of a sum that
+should be zero: print the zero itself.
 
 ### E0544 — a font file that cannot be used
 

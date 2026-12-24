@@ -10,7 +10,7 @@ use crate::param::{ExprId, Sym};
 use crate::span::Span;
 use crate::text::call::TextCall;
 use crate::text::kept::Kept;
-use crate::text::label::{in_full, in_smaller_unit, print};
+use crate::text::label::{advice, in_full, print};
 use crate::text::{
     content, layout, needs_one_outline, size, FontLetters, LetterSource, TextProfile,
     FUEL_PER_CHARACTER, MAX_TEXT_CHARS,
@@ -302,11 +302,7 @@ fn vanished(q: Quantity, shown: &str, arg: Option<&Expr>, at: Span) -> Diagnosti
         name: "x".to_string(),
         span: at,
     };
-    let fix = match in_smaller_unit(arg.unwrap_or(&x), q) {
-        Some(call) => format!("print it in a smaller unit, `{call}`"),
-        None => "no unit is small enough for it (a sum that should be zero leaves such a rest)"
-            .to_string(),
-    };
+    let fix = advice(arg.unwrap_or(&x), q);
     Diagnostic::warning(
         format!(
             "{} is not zero, but a label shows it as `{shown}` (three decimals): {fix}",
@@ -428,6 +424,11 @@ mod tests {
             ("label(a / 1mm)", "let a = 0.0004mm;", "0.4µm"),
             ("label(a / 1deg)", "let a = 0.0004deg;", "1.44arcsec"),
             ("label(1 / 4000)", "", "250ppm"),
+            // The unit it is divided by is not the one it is shown in.
+            ("label(a / 25.4mm)", "let a = 0.01mm;", "10µm"),
+            ("label(a / 1000mm)", "let a = -0.0004mm;", "-0.4µm"),
+            ("label(2 * a / 90deg)", "let a = 0.0001deg;", "0.72arcsec"),
+            ("label(a * a / 1mm)", "let a = 0.02mm;", "0.4µm"),
         ] {
             let source = |e: &str| format!("fn probe() -> Text {{ {arg_scope} return {e}; }}");
             let (t, diagnostics) = text(&source(body));
@@ -448,6 +449,24 @@ mod tests {
                 (t.content.as_str(), diagnostics.len()),
                 (shown, 0),
                 "{advice}"
+            );
+        }
+        // What the number counts cannot be told: no unit is made up.
+        for body in [
+            "label(a / inch)",
+            "label(a / 25.4mm * 2)",
+            "label(-(a / 1mm / 1000))",
+            "label(20N * 0.00001 / 1N)",
+        ] {
+            let source = format!(
+                "fn probe() -> Text {{ let a = 0.0001mm; let inch = 25.4mm; return {body}; }}"
+            );
+            let (t, diagnostics) = text(&source);
+            assert_eq!((t.content.as_str(), diagnostics.len()), ("0", 1), "{body}");
+            let said = &diagnostics[0].message;
+            assert!(
+                !said.contains("ppm") && said.contains("a smaller unit"),
+                "{said}"
             );
         }
         let looped =
