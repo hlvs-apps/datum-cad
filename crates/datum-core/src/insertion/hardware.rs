@@ -417,6 +417,8 @@ pub(super) struct Item {
     off_thread: f64,
     /// The unit direction off along its axis.
     off: [f64; 3],
+    /// What is wrong with a bolt that does not reach its thread: it has no way in.
+    pub(super) short: Option<reach::Wrong>,
 }
 
 /// The stretch of a bolt's shank from the mating plane to its seat.
@@ -435,7 +437,7 @@ impl Item {
     }
 
     /// Read off what is `aboard` which parts it joins.
-    fn bind(&mut self, aboard: &Aboard) {
+    pub(super) fn bind(&mut self, aboard: &Aboard) {
         let members = self.members;
         self.mounted = aboard.joins(members);
         let stands = members.into_iter().find(|&m| aboard.stands(m));
@@ -475,6 +477,7 @@ pub(super) fn items(
         )
         .collect();
     let all: Vec<_> = hardware.iter().map(|h| (h.kind, h.members)).collect();
+    let names = crate::assembly::member_display_names(design, graph);
     hardware
         .iter()
         .zip(ranks(design, &all))
@@ -521,9 +524,14 @@ pub(super) fn items(
                 engaged,
                 off_thread,
                 off: legs.first().map_or([0.0; 3], |l| l.0),
+                short: (h.reach.as_ref()).and_then(|r| r.refused(h.name(), h.members, &names)),
             };
             item.bind(aboard);
-            Some((item, solid, ways(&legs, &solid.1, &reach, h.axis)))
+            let ways = match item.short {
+                Some(_) => Vec::new(),
+                None => ways(&legs, &solid.1, &reach, h.axis),
+            };
+            Some((item, solid, ways))
         })
         .collect()
 }
@@ -789,17 +797,30 @@ impl LocatedGeom<'_> {
             .and_then(Option::as_ref)
     }
 
-    /// Read again which parts the hardware joins, for what is aboard now.
-    pub(super) fn rebind_hardware(&mut self) {
-        for item in self.items.iter_mut().flatten() {
-            item.bind(&self.aboard);
-        }
-    }
-
-    /// The indices of the hardware among the search's bodies.
-    pub(super) fn hardware(&self) -> std::ops::Range<usize> {
+    /// The indices of all hardware among the search's bodies.
+    pub(super) fn pieces(&self) -> std::ops::Range<usize> {
         let n = self.graph.parts.len();
         n..n + self.items.len()
+    }
+
+    /// The hardware that somebody puts in: all but what goes along with a part, a piece of what was
+    /// bought ([`super::aboard`]).
+    pub(super) fn hardware(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pieces().filter(|&h| !self.aboard.goes_along(h))
+    }
+
+    /// Whether hardware `h` is there in the finished machine: measured, and on a part of it.
+    pub(super) fn is_in(&self, h: usize) -> bool {
+        let on_a_part = |i: &Item| !i.mounted.is_empty() || self.aboard.goes_along(h);
+        self.item(h).is_some_and(on_a_part)
+    }
+
+    /// The parts the hardware `h` is on: those it joins, or the one it goes along with.
+    pub(super) fn is_on(&self, h: usize) -> Vec<usize> {
+        match self.aboard.part(h).filter(|_| self.aboard.goes_along(h)) {
+            Some(part) => vec![part],
+            None => self.item(h).map(|i| i.mounted.clone()).unwrap_or_default(),
+        }
     }
 
     /// The hardware about which something is not known, and what: a found order is undecided for it.
@@ -885,9 +906,9 @@ impl LocatedGeom<'_> {
     /// The hardware in, as solids where the assembly was solved, each with the members it is
     /// fixed to.
     pub(super) fn standing_fittings(&self, present: &[bool]) -> Vec<(Vec<usize>, Handle)> {
-        self.hardware()
+        self.pieces()
             .filter(|&h| present[h])
-            .filter_map(|h| self.item(h).map(|i| (i.mounted.clone(), i.home)))
+            .filter_map(|h| self.item(h).map(|i| (self.is_on(h), i.home)))
             .collect()
     }
 
@@ -939,6 +960,10 @@ impl LocatedGeom<'_> {
 
     /// Whether `x` is a legacy bolt: judged by its tool room alone, past other parts.
     pub(super) fn by_tool_alone(&self, x: usize) -> bool {
+        self.is_legacy(x) && !self.aboard.goes_along(x)
+    }
+
+    fn is_legacy(&self, x: usize) -> bool {
         self.item(x).is_some_and(|i| i.legacy)
     }
 
@@ -947,7 +972,7 @@ impl LocatedGeom<'_> {
     /// other hardware.
     pub(super) fn unjudged(&self, x: usize, o: usize) -> bool {
         let legacy_pair = |h: usize, y: usize| {
-            self.by_tool_alone(h)
+            self.is_legacy(h)
                 && (self.item(y).is_some() || self.item(h).is_some_and(|i| i.members.contains(&y)))
         };
         legacy_pair(x, o) || legacy_pair(o, x)
@@ -955,7 +980,9 @@ impl LocatedGeom<'_> {
 
     /// The tool room of `x` against `o`, when it is judged ([`Self::unjudged`]).
     pub(super) fn tool_spec(&self, x: usize, o: usize) -> Option<SweepSpec> {
-        let i = self.item(x).filter(|_| !self.unjudged(x, o))?;
+        // (What goes along with a part is in: it needs none.)
+        let judged = !self.unjudged(x, o) && !self.aboard.goes_along(x);
+        let i = self.item(x).filter(|_| judged)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
         Some(self.in_place(if near { own } else { wide }, o))

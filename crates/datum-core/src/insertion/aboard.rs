@@ -15,24 +15,32 @@
 //!
 //! What stands without being fixed to a part is left out of the search: a workpiece that rests
 //! somewhere, and the place the machine stands in with what is drawn there for one pose (the field, a
-//! string). A design `attach`es that to the GROUND part, or mounts the ground part through it like
-//! through a panel. A bought part on the ground part is glued, nested or bolted there, and counts.
-//! Where the ground part is screwed to it, nothing tells a motor with tapped holes from a table under
-//! the machine: it counts, and where the machine goes together without it alone, that is said, and
-//! the order stays undecided ([`Aboard::without_the_place`]).
+//! string). A design `attach`es that to the GROUND part. A bought part on the ground part is glued,
+//! nested or bolted there, and counts. Where the ground part goes INTO it (is screwed into it, sits in
+//! its recess, goes through it like through a panel), nothing tells a motor with tapped holes from a
+//! table under the machine: it counts, and where the machine goes together without it alone, that is
+//! said, and the order stays undecided ([`Aboard::without_the_place`]).
 //!
 //! The search with springs leaves out a plate that several parts stand on as well, fixed to them by
 //! anything but `attach`: it would have to get every part of the machine past that.
 //!
+//! A bolt between two bought bodies on one part is a piece of them: nobody puts it in, and it is aboard
+//! like them.
+//!
 //! Where nothing gets out with all of it aboard, a bought part may still go on later than its part,
 //! or the part be led out from under it: it is taken for a part like the others then
-//! ([`set_apart_where_it_helps`]) and has a step of its own. A bought part that turns with a printed
-//! screw is not followed round, so such a step is INDETERMINATE.
+//! ([`set_apart_where_it_helps`]) and has a step of its own, first with what is fixed to it, and in
+//! the end every body by itself: then the bolts between them are put in like any other, and have to
+//! reach their thread. That changes what goes along with what, and with it the ways, the hardware and
+//! what an earlier maneuver moved: all of it is brought up to date in one place
+//! ([`LocatedGeom::reload`]). A bought part that turns with a printed screw is not followed round, so
+//! such a step is INDETERMINATE.
 
 use super::hardware::Hardware;
 use super::threading::{fixes, joined};
 use super::{
-    box_union, worst, Handle, InsertionOrder, Judge, LocatedGeom, OrderOutcome, PairMemo, SweepSpec,
+    box_union, retraction_along, shifted_box, worst, Handle, InsertionOrder, Judge, LocatedGeom,
+    Maneuver, OrderOutcome, PairMemo, SweepSpec,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph};
 use crate::discharge::Status;
@@ -40,13 +48,15 @@ use crate::geom::{BBox, GeometryBackend, GeometryResult};
 use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeSet;
 
-/// Which environment geometry is aboard which part. One entry per body, the hardware included.
+/// Which environment geometry is aboard which part.
 #[derive(Clone, Default)]
 pub(super) struct Aboard {
     /// What goes along with a member, by member.
     on: Vec<Vec<usize>>,
-    /// The part a body goes along with, by body.
+    /// The part a body goes along with: by member, then by piece of hardware.
     of: Vec<Option<usize>>,
+    /// The two members of every piece of hardware the search knows (`None`: not measured).
+    hardware: Vec<Option<[usize; 2]>>,
     /// Whether a member is left out of the search: environment geometry that is not aboard.
     stands: Vec<bool>,
     /// The printed screws: `(the part that turns, the other one)`.
@@ -58,21 +68,15 @@ pub(super) struct Aboard {
     under_the_ground: Vec<usize>,
 }
 
-/// Whether the member `x` of `e` stays where it is on the other one: `e` holds it, or it sits in a
-/// pocket of that. (What only lies there, turns or slides does not.)
-fn stays_on(design: &Design, e: &AssemblyEdge, x: usize) -> bool {
+/// Whether `e` keeps two bodies in one place to each other: it holds them, or one sits in a pocket of
+/// the other. (What only lies there, turns or slides does not stay.)
+fn stays_on(design: &Design, e: &AssemblyEdge) -> bool {
     let kind = design.connectors.get(e.connector).map(|c| c.kind);
-    fixes(design, e)
-        || match kind {
-            Some(ConnectorKind::Nested) => x == e.b,
-            Some(ConnectorKind::Dovetail { .. }) => true,
-            _ => false,
-        }
-}
-
-/// Whether `e` keeps two bodies in one place to each other ([`stays_on`]).
-fn as_one(design: &Design, e: &AssemblyEdge) -> bool {
-    stays_on(design, e, e.a) || stays_on(design, e, e.b)
+    let nested = matches!(
+        kind,
+        Some(ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
+    );
+    fixes(design, e) || nested
 }
 
 /// The bought bodies counted in one search.
@@ -80,8 +84,10 @@ fn as_one(design: &Design, e: &AssemblyEdge) -> bool {
 pub(super) enum Count {
     /// On their parts.
     Aboard,
-    /// Every one with a step of its own ([`Aboard::all_apart`]).
+    /// Every one with a step of its own, together with what is fixed to it.
     Apart,
+    /// Every body with a step of its own.
+    Each,
     /// [`Aboard::without_the_place`].
     WithoutThePlace,
 }
@@ -92,7 +98,8 @@ impl Aboard {
         let read = Aboard::read(design, graph);
         match count {
             Count::Aboard => read,
-            Count::Apart => read.all_apart(design, graph),
+            Count::Apart => read.all_apart(design, graph, false),
+            Count::Each => read.all_apart(design, graph, true),
             Count::WithoutThePlace => read.without_the_place(),
         }
     }
@@ -104,6 +111,7 @@ impl Aboard {
         let mut read = Aboard {
             on: vec![Vec::new(); n],
             of: vec![None; n],
+            hardware: Vec::new(),
             stands: vec![false; n],
             turning: Vec::new(),
             depth: depths(graph),
@@ -114,35 +122,42 @@ impl Aboard {
             if seen[start] {
                 continue;
             }
-            let body = joined(graph, &[start], &env, &|e, _| as_one(design, e));
-            let ties = graph.edges.iter();
+            let body = joined(graph, &[start], &env, &|e, _| stays_on(design, e));
+            // (A part it only holds itself, a horn on a servo, says nothing about where it is.)
+            let held = joined(graph, &[0], &|k| !body[k], &|_, _| true);
+            let ties = graph.edges.iter().filter(|e| stays_on(design, e));
             let ties = ties.flat_map(|e| [(e, e.a, e.b), (e, e.b, e.a)]);
-            let ties = ties.filter(|(e, from, _)| stays_on(design, e, *from));
             let mut attached: Vec<usize> = Vec::new();
             let mut is_the_place = false;
             let mut under_the_ground = false;
             let mut holders: Vec<usize> = Vec::new();
             let mut fixed_to: BTreeSet<usize> = BTreeSet::new();
             for (e, _, to) in ties.filter(|(_, from, to)| body[*from] && !body[*to]) {
+                let kind = design.connectors.get(e.connector).map(|c| c.kind);
+                // (Nor does what lies in a pocket of its own, in a tray.)
+                if kind == Some(ConnectorKind::Nested) && to == e.b && !held[to] {
+                    continue;
+                }
                 holders.push(to);
                 if fixes(design, e) {
                     fixed_to.insert(to);
                 }
-                match design.connectors.get(e.connector).map(|c| c.kind) {
+                match kind {
                     Some(ConnectorKind::Attach) => {
                         attached.push(to);
                         is_the_place |= to == 0;
                     }
-                    // (The first one is the panel, or has the thread: the other goes onto it.)
-                    Some(ConnectorKind::PanelMount) => is_the_place |= to == 0 && e.b == 0,
-                    Some(ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }) => {
-                        under_the_ground |= to == 0 && e.b == 0
-                    }
+                    // (The first one is the panel, or has the thread or the pocket: the other goes
+                    // into it.)
+                    Some(
+                        ConnectorKind::PanelMount
+                        | ConnectorKind::Nested
+                        | ConnectorKind::Bolted { .. }
+                        | ConnectorKind::BoltedWithWasher { .. },
+                    ) => under_the_ground |= to == 0 && e.b == 0,
                     _ => {}
                 }
             }
-            // (A part it only holds itself, a horn on a servo, says nothing about where it is.)
-            let held = joined(graph, &[0], &|k| !body[k], &|_, _| true);
             holders.sort_unstable();
             holders.dedup();
             let between = holders.iter().filter(|&&h| held[h]).count() > 1;
@@ -166,7 +181,7 @@ impl Aboard {
             }
             if between && !stands {
                 let body: Vec<usize> = (start..n).filter(|&m| body[m]).collect();
-                read.set_apart(&body);
+                read.set_apart(&body, false);
             }
         }
         for (turns, _, connector) in crate::mechanism::screwed_members(design, graph) {
@@ -209,13 +224,13 @@ impl Aboard {
     /// What is aboard, by the bodies that go along together.
     fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
         let mut out = Vec::new();
-        let mut seen = vec![false; self.of.len()];
-        for m in 0..self.of.len() {
+        let mut seen = vec![false; self.on.len()];
+        for m in 0..self.on.len() {
             if self.of[m].is_none() || seen[m] {
                 continue;
             }
             let aboard = |k: usize| self.of[k] == self.of[m];
-            let body = joined(graph, &[m], &aboard, &|e, _| as_one(design, e));
+            let body = joined(graph, &[m], &aboard, &|e, _| stays_on(design, e));
             let body: Vec<usize> = (0..body.len()).filter(|&k| body[k]).collect();
             body.iter().for_each(|&k| seen[k] = true);
             out.push(body);
@@ -223,8 +238,30 @@ impl Aboard {
         out
     }
 
-    /// The hardware between two bodies that go along together goes along as well: each piece is
-    /// made one body with the first of them.
+    /// The part that the hardware between `members` goes along with, a piece of the two: both are
+    /// aboard that.
+    fn carries(&self, [a, b]: [usize; 2]) -> Option<usize> {
+        let both = self.goes_along(a) && self.goes_along(b) && self.part(a) == self.part(b);
+        self.part(a).filter(|_| both)
+    }
+
+    /// Read again which hardware is aboard.
+    fn load_hardware(&mut self) {
+        let n = self.on.len();
+        self.of.truncate(n);
+        self.on.iter_mut().for_each(|on| on.retain(|&k| k < n));
+        for (i, members) in std::mem::take(&mut self.hardware).into_iter().enumerate() {
+            let part = members.and_then(|members| self.carries(members));
+            self.of.push(part);
+            if let Some(part) = part {
+                self.on[part].push(n + i);
+            }
+            self.hardware.push(members);
+        }
+    }
+
+    /// For the search with springs, which takes no bought part off its part while it runs: each piece
+    /// of the hardware that is aboard is made one body with the first of its members.
     pub(super) fn bolt_together(
         &self,
         hardware: &[Hardware],
@@ -232,10 +269,10 @@ impl Aboard {
         backend: &mut impl GeometryBackend,
     ) -> GeometryResult<()> {
         for h in hardware {
-            let [a, b] = h.members;
-            if !(self.goes_along(a) && self.goes_along(b) && self.part(a) == self.part(b)) {
+            if self.carries(h.members).is_none() {
                 continue;
             }
+            let a = h.members[0];
             // (One that could not be measured leaves the whole order undecided.)
             for (solid, bounds) in h.pieces.iter().filter_map(|p| p.solid) {
                 handles[a] = backend.compound(&[handles[a], solid])?;
@@ -249,7 +286,7 @@ impl Aboard {
     pub(super) fn part(&self, m: usize) -> Option<usize> {
         match self.of.get(m)? {
             Some(owner) => Some(*owner),
-            None => (!self.stands[m]).then_some(m),
+            None => (!self.stands(m)).then_some(m),
         }
     }
 
@@ -292,28 +329,64 @@ impl Aboard {
         self.of.iter().any(Option::is_some)
     }
 
+    /// Whether some of it is of several bodies that go along together.
+    pub(super) fn of_several_bodies(&self, design: &Design, graph: &AssemblyGraph) -> bool {
+        let aboard = self.clusters(design, graph);
+        let own = (0..self.on.len()).any(|m| {
+            let part = &graph.parts[m];
+            m != 0 && design.is_environment(part.shape) && !self.on[m].is_empty()
+        });
+        own || aboard.iter().any(|c| c.len() > 1)
+    }
+
     /// Take the bodies of a cluster for a part like the others: the one nearest to the ground, and
-    /// the others go along with that. Which one it is.
-    fn set_apart(&mut self, cluster: &[usize]) -> Option<usize> {
-        let first = self.nearest(cluster)?;
+    /// the others go along with that. Or, with `each`, every one of them. Which ones have a step then.
+    fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
+        let Some(first) = self.nearest(cluster) else {
+            return Vec::new();
+        };
         for &m in cluster {
             if let Some(owner) = self.of[m].take() {
                 self.on[owner].retain(|&k| k != m);
             }
-            if m != first {
+            if m != first && !each {
                 self.of[m] = Some(first);
                 self.on[first].push(m);
             }
         }
-        Some(first)
+        match each {
+            true => cluster.to_vec(),
+            false => vec![first],
+        }
     }
 
-    /// Every bought part with a step of its own.
-    fn all_apart(mut self, design: &Design, graph: &AssemblyGraph) -> Aboard {
+    /// Every bought part with a step of its own, or, with `each`, every body of them.
+    fn all_apart(mut self, design: &Design, graph: &AssemblyGraph, each: bool) -> Aboard {
         for cluster in self.clusters(design, graph) {
-            self.set_apart(&cluster);
+            self.set_apart(&cluster, each);
+        }
+        if each {
+            // (What was a part like the others from the start, with what is fixed to it.)
+            for cluster in self.clusters(design, graph) {
+                self.set_apart(&cluster, each);
+            }
         }
         self
+    }
+
+    /// Which members stay in one place to each other (`clusters`: a number for each), with what is
+    /// aboard: that stays on its part, whatever holds it there.
+    pub(super) fn with_what_is_on_them(&self, mut clusters: Vec<usize>) -> Vec<usize> {
+        for m in 0..clusters.len() {
+            let Some(part) = self.of[m] else { continue };
+            let (own, its) = (clusters[m], clusters[part]);
+            let (keep, gone) = (own.min(its), own.max(its));
+            clusters
+                .iter_mut()
+                .filter(|c| **c == gone)
+                .for_each(|c| *c = keep);
+        }
+        clusters
     }
 
     /// Every member's box with what goes along with it.
@@ -351,15 +424,16 @@ pub(crate) fn on_the_parts(
     let mut aboard = Aboard::read(design, graph);
     for cluster in aboard.clusters(design, graph) {
         if cluster.iter().any(|&m| mounted(m)) {
-            aboard.set_apart(&cluster);
+            aboard.set_apart(&cluster, false);
         }
     }
     let fastened = |k: usize| {
         let mut ties = graph.edges.iter().filter(|e| e.a == k || e.b == k);
-        ties.any(|e| {
-            let kind = design.connectors.get(e.connector).map(|c| c.kind);
-            kind != Some(ConnectorKind::Attach) && stays_on(design, e, k)
-        })
+        !mounted(k)
+            && ties.any(|e| {
+                let kind = design.connectors.get(e.connector).map(|c| c.kind);
+                kind != Some(ConnectorKind::Attach) && stays_on(design, e)
+            })
     };
     let each = aboard.on.iter_mut();
     each.for_each(|on| on.retain(|&k| fastened(k)));
@@ -386,15 +460,16 @@ fn depths(graph: &AssemblyGraph) -> Vec<usize> {
 }
 
 impl InsertionOrder {
-    /// This verdict of a machine that would go together if `place`, which the ground part is screwed
-    /// to, were not there: undecided, as it may be the place that stands in.
+    /// This verdict of a machine that would go together if `place`, which the ground part goes into,
+    /// were not there: undecided, as it may be the place that stands in.
     pub(super) fn but_for(self, place: &str) -> InsertionOrder {
         InsertionOrder {
             outcome: OrderOutcome::Indeterminate,
             detail: format!(
                 "insertion order is indeterminate: there is one only without {place}, which the \
-                 ground part is screwed to: as a part of the machine it is in the way. If it is the \
-                 place the machine stands in, `attach` it to the ground part ({})",
+                 ground part is screwed to, sits in or goes through: as a part of the machine it is \
+                 in the way. If it is the place the machine stands in, `attach` it to the ground part \
+                 ({})",
                 self.detail
             ),
             chain_diagnostics: Vec::new(),
@@ -616,74 +691,162 @@ impl LocatedGeom<'_> {
     }
 }
 
-/// Take every bought part in the state `present` for a part like the others, and the hardware on it
-/// for that part's: which ones have a step of their own now. (What `judge` knew of their ways was
-/// about their part's.)
+impl LocatedGeom<'_> {
+    /// Read off the measured hardware which of it is a piece of two bought bodies.
+    pub(super) fn reload_hardware(&mut self) {
+        let members = |i: &Option<super::hardware::Item>| i.as_ref().map(|i| i.members);
+        let hardware = self.items.iter().map(members).collect();
+        self.reload(|aboard| aboard.hardware = hardware);
+    }
+
+    /// Change what is aboard, and bring up to date what depends on that: which hardware is a piece of
+    /// two bought bodies and which is put in, and the ways of every part whose load is another one now
+    /// (how far it has to go to be past everything with all that goes along, and how far out of its
+    /// seat before it turns aside). The bodies whose ways, or whose part's ways, are others now.
+    pub(super) fn reload(&mut self, change: impl FnOnce(&mut Aboard)) -> Vec<usize> {
+        let (of, reach) = (self.aboard.of.clone(), self.aboard.reach(&self.boxes));
+        change(&mut self.aboard);
+        self.aboard.load_hardware();
+        for item in self.items.iter_mut().flatten() {
+            item.bind(&self.aboard);
+        }
+        let now = self.aboard.reach(&self.boxes);
+        let other: Vec<bool> = (0..now.len()).map(|m| now[m] != reach[m]).collect();
+        for m in (0..now.len()).filter(|&m| other[m]) {
+            self.lead_past_everything(m, &now[m], true);
+        }
+        let stale = |&x: &usize| {
+            let lead = self.aboard.part(x).unwrap_or(x);
+            self.aboard.of.get(x) != of.get(x) || other[x] || other[lead]
+        };
+        (0..now.len()).filter(stale).collect()
+    }
+
+    /// How far each way of `m`, which reaches as far as `reach` with what goes along, has to lead to
+    /// be past everything, as it all stands now; and, with `legs`, how far its first leg. (A lock
+    /// collar's slide is what it is.)
+    pub(super) fn lead_past_everything(&mut self, m: usize, reach: &BBox, legs: bool) {
+        if self.slid.get(m).copied().unwrap_or(false) {
+            return;
+        }
+        for c in &mut self.cands[m] {
+            if let Some((axis, length)) = c.pre.as_mut().filter(|_| legs) {
+                *length = super::first_leg_length(reach, *axis);
+            }
+            let from = match c.pre {
+                Some((axis, length)) => shifted_box(reach, axis, length),
+                None => *reach,
+            };
+            c.retraction = retraction_along(&self.boxes, &from, c.axis);
+        }
+    }
+
+    /// Take the bodies `cluster`, which are aboard, for parts like the others ([`Aboard::set_apart`]):
+    /// which have a step of their own now.
+    fn set_apart(&mut self, judge: &mut Judge, cluster: &[usize], each: bool) -> Vec<usize> {
+        let mut steps = Vec::new();
+        let stale = self.reload(|aboard| steps = aboard.set_apart(cluster, each));
+        judge.forget(&stale);
+        steps
+    }
+}
+
+/// What was on a part and has a step of its own now: `(the part, those bodies)`.
+type SetApart = (usize, Vec<usize>);
+
+/// `steps` were on `part` when the `maneuvers` moved it, and moved along.
+fn were_moved_along(maneuvers: &mut [Maneuver], (part, steps): &SetApart) {
+    for mv in maneuvers.iter_mut().filter(|mv| mv.members.contains(part)) {
+        mv.members.extend(steps);
+    }
+}
+
+/// Take every bought part in the state `present` for a part like the others: which ones have a step
+/// of their own now. First each with what is fixed to it, then, asked again, every body of it.
+/// `maneuvers`: those made so far.
 pub(super) fn set_all_apart(
     geom: &mut LocatedGeom<'_>,
     judge: &mut Judge,
     present: &[bool],
+    maneuvers: &mut [Maneuver],
 ) -> Vec<usize> {
     let clusters = geom.aboard.clusters(geom.design, geom.graph).into_iter();
     let clusters: Vec<Vec<usize>> = clusters.filter(|c| present[c[0]]).collect();
-    let mut steps = Vec::new();
+    let mut all = Vec::new();
     for cluster in clusters {
-        steps.extend(geom.aboard.set_apart(&cluster));
-        judge.forget(&cluster);
+        let Some(part) = geom.aboard.part(cluster[0]) else {
+            continue;
+        };
+        let rest_of_one = geom.bought(part);
+        let apart = (part, geom.set_apart(judge, &cluster, rest_of_one));
+        were_moved_along(maneuvers, &apart);
+        all.extend(apart.1);
     }
-    geom.rebind_hardware();
-    steps
+    all
 }
 
 /// Nothing leaves the state `present`, in which the member `stays` does whatever happens. Where that
 /// is for a bought part that goes along with its part, and either of the two could leave without the
-/// other, it is a part like the others from here on: which one.
+/// other, it is a part like the others from here on, whole or in its bodies: which ones.
+/// `maneuvers`: those made so far.
 pub(super) fn set_apart_where_it_helps(
     geom: &mut LocatedGeom<'_>,
     judge: &mut Judge,
     backend: &mut impl GeometryBackend,
     (stays, present): (usize, &[bool]),
-) -> Option<usize> {
+    maneuvers: &mut [Maneuver],
+) -> Vec<usize> {
     for cluster in geom.aboard.clusters(geom.design, geom.graph) {
         let part = geom.aboard.part(cluster[0]);
         let Some(part) = part.filter(|_| present[cluster[0]]) else {
             continue;
         };
-        let before = (geom.aboard.clone(), geom.items.clone());
-        let Some(bought) = geom.aboard.set_apart(&cluster) else {
-            continue;
-        };
-        geom.rebind_hardware();
-        judge.forget(&cluster);
-        if frees(geom, judge, backend, (stays, present), (part, bought)) {
-            return Some(bought);
+        for each in [false, true] {
+            if each && cluster.len() == 1 {
+                continue;
+            }
+            let before = (geom.aboard.clone(), geom.items.clone(), geom.cands.clone());
+            let apart = (part, geom.set_apart(judge, &cluster, each));
+            if frees(geom, judge, backend, (stays, present), &apart) {
+                were_moved_along(maneuvers, &apart);
+                return apart.1;
+            }
+            // (What was asked meanwhile is about other ways.)
+            let stale = geom.reload(|aboard| *aboard = before.0);
+            (geom.items, geom.cands) = (before.1, before.2);
+            judge.forget(&stale);
         }
-        (geom.aboard, geom.items) = before;
-        judge.forget(&cluster);
     }
-    None
+    Vec::new()
 }
 
-/// Whether `part` gets out from under the `bought` one that was on it, or something gets out once
-/// that is off.
+/// Whether the part gets out from under the bought bodies that were on it, or something gets out once
+/// those of them are off that can leave.
 fn frees(
     geom: &LocatedGeom<'_>,
     judge: &mut Judge,
     backend: &mut impl GeometryBackend,
     (stays, present): (usize, &[bool]),
-    (part, bought): (usize, usize),
+    (part, bought): &SetApart,
 ) -> bool {
     let mut out = |m: usize, state: &[bool]| {
         let leave = judge.leave(geom, backend, m, state);
         (leave.status == Status::Pass).then(|| geom.without(m, &leave.left))
     };
-    if part != stays && out(part, present).is_some() {
+    if *part != stays && out(*part, present).is_some() {
         return true;
     }
-    out(bought, present).is_some_and(|left| {
-        let mut others = geom.steps(&left).into_iter().filter(|&m| m != stays);
-        others.any(|m| out(m, &left).is_some())
-    })
+    let mut left = present.to_vec();
+    let mut waiting = bought.clone();
+    while let Some((at, now)) =
+        (waiting.iter().enumerate()).find_map(|(i, &m)| Some((i, out(m, &left)?)))
+    {
+        waiting.remove(at);
+        left = now;
+    }
+    let others = geom.steps(&left).into_iter();
+    let mut others = others.filter(|m| *m != stays && !waiting.contains(m));
+    waiting.len() < bought.len() && others.any(|m| out(m, &left).is_some())
 }
 
 #[cfg(test)]
@@ -744,9 +907,11 @@ mod tests {
             ("attach(base.s, servo.s);", None),
             ("attach(base.s, servo.s); glue(arm.s, servo.s);", None),
             ("bolt(servo.s, base.s, cap_screw(M3, 8));", Some(0)),
+            // (Whichever of the two has the pocket.)
             ("nest(arm.s, servo.s);", Some(1)),
-            // (The base goes through it like through a panel.)
-            ("panel_mount(servo.s, base.s);", None),
+            ("nest(servo.s, arm.s);", Some(1)),
+            ("nest(servo.s, base.s);", Some(0)),
+            ("panel_mount(servo.s, base.s);", Some(0)),
             ("panel_mount(base.s, servo.s);", Some(0)),
             // (A bought tray with a horn in it is on no part.)
             ("nest(servo.s, horn.s);", None),
@@ -765,9 +930,10 @@ mod tests {
         }
     }
 
-    // Value: protects=what the ground part is screwed to counts, and is named as what may be the place the
-    // machine stands in; left out on request, it is no obstacle; fails_when=a bought motor with tapped holes
-    // is taken for the field without a word, or the field for a part of the machine; why_new=nothing in a
+    // Value: protects=what the ground part is screwed into, sits in or goes through counts, and is named as
+    // what may be the place the machine stands in; left out on request, it is no obstacle; fails_when=a
+    // bought motor with tapped holes, or a bought panel on the ground part's neck, is taken for the field
+    // without a word, or the field for a part of the machine; why_new=nothing in a
     // design tells the two apart; seam=Aboard::read, no kernel; no_claim=the verdict (bought_parts.rs)
     #[test]
     fn what_the_ground_part_is_screwed_to_may_be_the_place() {
@@ -786,6 +952,10 @@ mod tests {
             Some("`servo` (part #3)"),
             "its own threads"
         );
+        for into in ["panel_mount(servo.s, base.s);", "nest(servo.s, base.s);"] {
+            assert!(maybe("", into).is_some(), "{into}");
+        }
+        assert_eq!(maybe("", "panel_mount(base.s, servo.s);"), None);
         assert_eq!(maybe("", "bolt(base.s, servo.s, cap_screw(M3, 8));"), None);
         assert_eq!(maybe("", "glue(base.s, servo.s);"), None);
         assert_eq!(maybe("reference", screwed), None, "the base is the field");

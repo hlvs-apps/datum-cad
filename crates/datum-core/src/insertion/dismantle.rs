@@ -446,6 +446,15 @@ pub(super) fn stuck_hardware(
     for h in fitted {
         let present = &geom.with_own_reference(h, present);
         let Some(item) = geom.item(h) else { continue };
+        if let Some((blocker, why)) = item.short.clone() {
+            out.push(StuckHardware {
+                connector: item.connector,
+                kind: item.kind,
+                blocker,
+                why,
+            });
+            continue;
+        }
         if judge.status(geom, backend, h, present) == Status::Pass {
             continue;
         }
@@ -562,7 +571,7 @@ pub(super) fn hits_the_chain(
 ) -> Option<(Status, StuckHardware)> {
     let item = geom.item(h)?;
     let on_the_chain = |o: &usize| match geom.item(*o) {
-        Some(other) => other.mounted.iter().any(|m| chain.contains(m)),
+        Some(_) => geom.is_on(*o).iter().any(|m| chain.contains(m)),
         None => chain.contains(o),
     };
     let (_, st, o) = (0..geom.handles.len())

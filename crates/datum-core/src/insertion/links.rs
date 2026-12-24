@@ -84,8 +84,12 @@ pub(super) fn take_apart(
         let more = match found.stuck.is_empty() && found.shut_in.is_empty() {
             true => Vec::new(),
             false => {
-                let one = aboard::set_apart_where_it_helps(geom, judge, backend, (link.0, &there));
-                one.map_or_else(|| aboard::set_all_apart(geom, judge, &there), |m| vec![m])
+                let on_it = (link.0, &there[..]);
+                let some = aboard::set_apart_where_it_helps(geom, judge, backend, on_it, &mut []);
+                match some.is_empty() {
+                    true => aboard::set_all_apart(geom, judge, &there, &mut []),
+                    false => some,
+                }
             }
         };
         if more.is_empty() {

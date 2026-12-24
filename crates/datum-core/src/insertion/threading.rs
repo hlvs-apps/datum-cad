@@ -690,7 +690,7 @@ impl State<'_, '_> {
         let there = |k: usize| self.on(k) || with.contains(&k);
         let mut out = Fittings::default();
         // (One that could not be measured leaves the whole order undecided.)
-        for (h, item) in geom.hardware().filter_map(|h| Some((h, geom.item(h)?))) {
+        for (h, item) in geom.pieces().filter_map(|h| Some((h, geom.item(h)?))) {
             let on = self.present[h];
             let leaves = item.members.map(|k| group[k]);
             if on && item.mounted.iter().any(|&k| group[k]) {
@@ -738,7 +738,7 @@ impl State<'_, '_> {
             body: k,
             holders: on_unit(k),
         });
-        let fastening = geom.hardware().filter_map(|h| {
+        let fastening = geom.pieces().filter_map(|h| {
             let [a, b] = geom.item(h)?.members;
             let on_it = group[a] && group[b] && (env(a) || env(b)) && !inside.contains(&h);
             on_it.then(|| Bought {

@@ -340,6 +340,7 @@ impl RigidAssembly<'_, '_> {
         let joints = crate::mechanism::joint_values(geom.design, geom.graph, self.solved);
         let clusters =
             crate::retention::rigid_clusters_present(geom.design, geom.graph, self.present);
+        let clusters = geom.aboard.with_what_is_on_them(clusters);
         let mut seen = Vec::new();
         let mut result = Vec::new();
         let in_place = &self.present[..self.members()];
