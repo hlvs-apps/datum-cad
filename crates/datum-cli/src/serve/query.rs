@@ -36,6 +36,9 @@ pub(crate) const SEARCH_TIMES: u32 = 6;
 pub(super) enum Work {
     /// It has the exact shapes loaded and stays for the next question.
     Measure,
+    /// The same for volumes. What solids share can take minutes to measure: nobody who measures
+    /// something else waits for that, and what was measured once the child remembers.
+    Volume,
     /// It looks for the mounting order, which can take minutes: nobody who measures waits for
     /// that. There is one answer about a scene, so it is kept and the child goes.
     Mounting,
@@ -45,13 +48,14 @@ impl Work {
     pub fn on(query: &Query) -> Self {
         match query {
             Query::Mounting => Work::Mounting,
+            Query::Volume { .. } => Work::Volume,
             _ => Work::Measure,
         }
     }
 
     fn command(self) -> &'static str {
         match self {
-            Work::Measure => "__display-query",
+            Work::Measure | Work::Volume => "__display-query",
             Work::Mounting => "__display-mounting",
         }
     }
@@ -60,6 +64,7 @@ impl Work {
     fn child(self) -> &'static str {
         match self {
             Work::Measure => "the query process",
+            Work::Volume => "the measuring of volumes",
             Work::Mounting => "the search for the mounting order",
         }
     }
@@ -67,6 +72,7 @@ impl Work {
     fn log(self, dir: &GenDir) -> PathBuf {
         match self {
             Work::Measure => dir.query_log(),
+            Work::Volume => dir.volume_log(),
             Work::Mounting => dir.mounting_log(),
         }
     }
@@ -74,7 +80,7 @@ impl Work {
     /// How long an answer may take where a build may take `build`.
     pub fn limit(self, build: Duration) -> Duration {
         match self {
-            Work::Measure => build,
+            Work::Measure | Work::Volume => build,
             Work::Mounting => build.saturating_mul(SEARCH_TIMES),
         }
     }
@@ -85,7 +91,7 @@ impl Work {
             Work::Measure => QueryError::Kernel {
                 why: format!("no answer within {seconds} s, {} was stopped", self.child()),
             },
-            Work::Mounting => QueryError::TimeLimit { seconds },
+            Work::Volume | Work::Mounting => QueryError::TimeLimit { seconds },
         }
     }
 }

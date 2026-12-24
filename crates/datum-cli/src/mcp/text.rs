@@ -493,6 +493,9 @@ pub fn measurement(m: &Measurement) -> String {
             num(high)
         ));
     }
+    if m.volume_open {
+        lines.push("volume: not measured, because solids may overlap".to_string());
+    }
     if let Some(b) = &m.bbox {
         lines.push(format!("box: {}", bbox(b)));
     }

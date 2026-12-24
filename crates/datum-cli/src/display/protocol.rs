@@ -16,7 +16,8 @@
 //!   else     it crashed (so does exit 1 without diagnostics.json)
 //!
 //! datum __display-query <dir>
-//!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin
+//!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin. The viewer has
+//!   two of them: one works on volumes, which can take minutes
 //!
 //! datum __display-mounting <dir>
 //!   the same, for the one question how the scene is mounted

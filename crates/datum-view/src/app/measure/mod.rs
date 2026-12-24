@@ -501,10 +501,10 @@ impl Measure {
         let mut number = self.requests;
         for e in &mut self.entries {
             if let Entry::Things(e) = e {
-                if e.request.is_none() && e.exact.is_none() {
+                if let Some(query) = e.query().filter(|_| e.request.is_none()) {
                     number += 1;
                     e.request = Some(number);
-                    out.push((number, e.query()));
+                    out.push((number, query));
                 }
             }
         }
@@ -526,9 +526,7 @@ impl Measure {
     pub fn forget_asked(&mut self) {
         for e in &mut self.entries {
             if let Entry::Things(e) = e {
-                if e.exact.is_none() {
-                    e.request = None;
-                }
+                e.request = None;
             }
         }
         self.runs().for_each(Run::forget_asked);
@@ -549,7 +547,7 @@ impl Measure {
             _ => None,
         });
         if let Some(e) = thing {
-            e.exact = Some(result.and_then(|a| match a {
+            e.answered(result.and_then(|a| match a {
                 Answer::Measure(m) => Ok(m),
                 _ => Err(OTHER.into()),
             }));

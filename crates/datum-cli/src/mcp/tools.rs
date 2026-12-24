@@ -761,7 +761,23 @@ impl Tools {
         if let Some(b) = &b {
             head.push_str(&format!("\nb: {}", target_text(&scene, &b.target)));
         }
-        let text = format!("{head}\n{}", text::measurement(m));
+        let (mut m, mut unknown) = (m.clone(), String::new());
+        if let (true, Target::Node { node }) = (m.volume_open, a.target) {
+            // What solids share. A client that gives up waiting ends this call and not the measuring,
+            // whose result the next call gets at once.
+            let query = Query::Volume { node };
+            let asked = session.handle.query(Some(scene.generation), query);
+            let known = tokio::spawn(asked).await;
+            match known.map(|known| known.map(|a| a.answer)) {
+                Ok(Ok(Answer::Measure(whole))) => m = whole,
+                Ok(Ok(_)) => return Err(wrong_answer()),
+                Ok(Err(QueryError::StaleRef { .. })) => return Err(rebuilt("measure")),
+                Ok(Err(e)) => unknown = format!("\nThe volume could not be measured: {e}"),
+                Err(e) => unknown = format!("\nThe volume could not be measured: internal: {e}"),
+            }
+        }
+        let m = &m;
+        let text = format!("{head}\n{}{unknown}", text::measurement(m));
         // Absent means "has no meaning here", so it is left out instead of sent as null.
         let mut data = serde_json::to_value(m).unwrap_or(Value::Null);
         if let Some(fields) = data.as_object_mut() {

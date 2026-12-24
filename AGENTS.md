@@ -1003,7 +1003,10 @@ Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs
 `union` below a `move`, an import). A volume that is held against another measurement, or shown, comes
 from `discharge::body_volume` (a body that is built already) or `discharge::part_volume` (a part of the design):
 two bounds, which are one number unless three solids may share a place. A check that lies between
-them is undecided. Tests: `datum-occt/tests/shared_volume.rs`.
+them is undecided. Whether a body still fills its own place after a motion, `discharge::fills_own_place`
+says. What solids share can take minutes to measure (printed threads): the viewer has a child of its own
+for that (`Query::Volume`), so that nobody who measures something else waits. Tests:
+`datum-occt/tests/shared_volume.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
 its own `OcctBackend`, so every OCCT entry point that touches process-global kernel

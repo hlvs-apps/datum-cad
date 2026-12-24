@@ -187,6 +187,52 @@ fn a_name_in_the_tree_is_a_target_too() {
     assert!(rig.selected().is_empty(), "{leg}");
 }
 
+// Value: protects=the size of a part is there at once, and its volume, when that takes longer, later or
+// with the reason why not; fails_when=the question for the volume is not asked, asked again and again, or
+// its failure takes the area away; why_new=no size came in two answers; seam=none; no_claim=how long
+// the kernel takes (cli_display.rs)
+#[test]
+fn a_volume_that_takes_long_comes_after_the_rest() {
+    let size = |volume: Option<f64>| Measurement {
+        area: Some(800.0),
+        volume,
+        volume_open: volume.is_none(),
+        ..Default::default()
+    };
+    let late = "it took longer than 300 s";
+    for (result, said) in [
+        (Ok(Answer::Measure(size(Some(1500.0)))), "1500.00 mm³"),
+        (
+            Err(QueryError::TimeLimit { seconds: 300.0 }),
+            "not known: it took longer than 300 s",
+        ),
+    ] {
+        let mut rig = Rig::ready();
+        let say = |rig: &mut Rig, result| {
+            let (request, _, _) = query(rig);
+            let answer = ServerMsg::Answer { request, result };
+            rig.server.get().say(answer);
+            rig.settle();
+        };
+        things(&mut rig);
+        rig.click("M6x20_ISO4762, part");
+        let node = rig.node("M6x20_ISO4762", 0);
+        say(&mut rig, Ok(Answer::Measure(size(None))));
+        rig.must_say("800.00 mm²");
+        rig.must_say("exact");
+        rig.must_say("is being measured");
+        assert_eq!(query(&rig).2, Query::Volume { node });
+
+        say(&mut rig, result);
+        rig.must_say("800.00 mm²");
+        rig.must_say(said);
+        assert!(!rig.says("is being measured"));
+        // Nothing more is asked.
+        assert_eq!(query(&rig).2, Query::Volume { node });
+        assert_eq!(rig.says(late), said.contains(late));
+    }
+}
+
 #[test]
 fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
     let mut rig = Rig::ready();
