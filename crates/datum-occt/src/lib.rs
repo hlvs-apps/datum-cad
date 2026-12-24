@@ -786,9 +786,14 @@ mod ffi {
         // (assembly-motion inference M0), returning their arena handles in canonical order
         // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
         // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
-        // cannot be ordered -> Err (E0466); a malformed read -> Err.
-        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8])
-            -> Result<Vec<usize>>;
+        // cannot be ordered -> Err (E0466); a malformed read -> Err. `left_out` gets the
+        // products with a surface beside the solids.
+        fn import_assembly(
+            self: Pin<&mut OcctCtx>,
+            path: &str,
+            bytes: &[u8],
+            left_out: &mut Vec<String>,
+        ) -> Result<Vec<usize>>;
         // Every shape of a STEP file, read from its bytes (see shim.h).
         fn import_step(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8]) -> Result<usize>;
         // `datum inspect`: measurements only (see shim.h).
@@ -4607,7 +4612,11 @@ impl GeometryBackend for OcctBackend {
         Ok((Handle(r.handle), r.hash))
     }
 
-    fn import_assembly(&mut self, path: &Path) -> GeometryResult<(Vec<Handle>, String)> {
+    fn import_members(
+        &mut self,
+        path: &Path,
+        left_out: &mut Vec<String>,
+    ) -> GeometryResult<(Vec<Handle>, String)> {
         let bytes = read_import(path)?;
         // Explode the multi-body STEP into canonically-ordered member handles (E0448 on no
         // separable solid, E0466 on un-orderable symmetric twins — surfaced by
@@ -4615,7 +4624,7 @@ impl GeometryBackend for OcctBackend {
         let handles = self
             .ctx
             .pin_mut()
-            .import_assembly(path_str(path)?, &bytes)
+            .import_assembly(path_str(path)?, &bytes, left_out)
             .map_err(assembly_err)?;
         Ok((
             handles.into_iter().map(Handle).collect(),

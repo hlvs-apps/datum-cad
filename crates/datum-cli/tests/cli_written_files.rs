@@ -245,6 +245,40 @@ fn a_file_of_curves_is_no_part_and_leaves_no_file() {
     assert!(said.contains("[E0448]"), "{said}");
 }
 
+// Value: protects=a supplier's assembly with a surface left over beside its solid is read, and every command that reads it says that the surface is left out and is no obstacle; fails_when=the surface is an error, or goes without a word, as it did; why_new=files of other programs often hold such surfaces; seam=none; no_claim=what the surface is there for.
+#[test]
+fn a_surface_beside_the_solids_of_an_assembly_is_left_out_and_named() {
+    let dir = design("import_assembly a \"a.step\";\nfn main() { process fdm; emit a; }\n");
+    let file = include_str!("../../datum-occt/tests/fixtures/solid_and_sheet.step");
+    let product = "Open CASCADE STEP translator 7.9 1.2";
+    assert!(file.contains(product));
+    std::fs::write(dir.path().join("a.step"), file).expect("write the file");
+    for (args, exit) in [
+        (vec!["build", "d.datum", "-o", "new.step"], 0),
+        (vec!["export", "d.datum", "-o", "parts"], 0),
+        (vec!["inspect", "d.datum"], 0),
+        (vec!["assembly", "d.datum"], 0),
+        // (It needs two solids, and there is one.)
+        (vec!["robot-plan", "d.datum", "-o", "plan", "--infer"], 3),
+    ] {
+        let (code, said) = datum(dir.path(), &args);
+        assert_eq!(code, Some(exit), "{args:?}:\n{said}");
+        let once = said.matches("[W0448]").count() == 1;
+        assert!(
+            once && said.contains(&format!("in `{product}`")),
+            "{args:?}:\n{said}"
+        );
+        assert!(
+            said.contains("d.datum:1:1"),
+            "{args:?}: not at the import:\n{said}"
+        );
+    }
+    assert_eq!(bodies(&dir.path().join("new.step")), (1, 6));
+    // This one reads no file.
+    let (code, said) = datum(dir.path(), &["check", "d.datum"]);
+    assert_eq!((code, said.contains("W0448")), (Some(0), false), "{said}");
+}
+
 fn no_part_and_no_file(source: &str, machine: bool) {
     let dir = design(source);
     std::fs::write(dir.path().join("line.step"), ONLY_A_LINE).expect("write the line");

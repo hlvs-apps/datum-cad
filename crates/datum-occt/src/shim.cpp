@@ -13875,10 +13875,11 @@ static std::istringstream stream_of(rust::Slice<const std::uint8_t> bytes) {
 // Everything in a STEP file whose bytes are `bytes` (`path` only names it): the bytes the caller
 // hashed are the ones the kernel reads, whatever happens to the file meanwhile. This reader
 // follows no reference to another file. Throws on a malformed file and on one without a shape,
-// never returns a half or null one; for `members` also (E0448) on a file with bodies that are no
-// solids. The caller holds `exchange_mutex`.
+// never returns a half or null one. Who takes only the solids of it gives `left_out`: a body that the
+// file calls a solid and that is none is then an error too (E0448), and `left_out` receives the products
+// with surfaces beside the solids. The caller holds `exchange_mutex`.
 static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> bytes,
-                              bool members = false) {
+                              rust::Vec<rust::String>* left_out = nullptr) {
   std::istringstream input = stream_of(bytes);
   STEPControl_Reader reader;
   if (reader.ReadStream(to_std(path).c_str(), input) != IFSelect_RetDone) {
@@ -13895,9 +13896,11 @@ static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> by
   }
   Facets facets;
   const TopoDS_Shape made = facets.of(shape);
-  if (members) {
+  if (left_out != nullptr) {
     require_solids(shape, facets, reader, "E0448: ");
-    require_no_surface(shape, reader, "E0448: ");
+    for (const std::string& name : products_with_surfaces(shape, reader)) {
+      left_out->push_back(rust::String::lossy(name));
+    }
   }
   require_bodies(shape, facets, reader, "");
   return made;
@@ -14175,10 +14178,11 @@ static bool solid_key_equal(const SolidKey& a, const SolidKey& b) {
 }
 
 rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path,
-                                                rust::Slice<const std::uint8_t> bytes) {
+                                                rust::Slice<const std::uint8_t> bytes,
+                                                rust::Vec<rust::String>& left_out) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    const TopoDS_Shape shape = read_step(path, bytes, /*members=*/true);
+    const TopoDS_Shape shape = read_step(path, bytes, &left_out);
     // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
     // mesh) is E0448 — nothing to split into assembly members.
     std::vector<TopoDS_Shape> solids = explode_solids(shape);

@@ -3671,6 +3671,7 @@ disambiguation.
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
+| W0448 | — | (**warning**) `the imported assembly … holds surfaces that are no part of a solid, in …` — the STEP file of an `import_assembly` has surfaces beside its solids: they are left out, and no check sees them as an obstacle (exit code unaffected) |
 | E0469 | the same | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -3858,11 +3859,20 @@ disambiguation.
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
   of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
   M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
-  STEP that reads but contains **no solid**, or a body beside its solids that is none: a surface, or
-  triangles that do not close, run through one another or have no thickness (the message names the
-  product). It would be missing among the members. **Fix:** mend or leave out such a body in the program
-  it comes from; import the part as a **STEP** B-rep (with real solids)
-  when you need a named mate feature or separable assembly members; STL is import + measure + boolean only.
+  STEP that reads but contains **no solid**, or one with a body that it calls a solid and that is none: its
+  triangles do not close, run through one another or have no thickness (the message names the
+  product). It would be missing among the members. (A surface beside the solids is only left out, `W0448`.)
+  **Fix:** mend or leave out such a body in the program it comes from; import the part as a **STEP** B-rep
+  (with real solids) when you need a named mate feature or separable assembly members; STL is import +
+  measure + boolean only.
+- **`W0448` (geom, warning): surfaces of an imported assembly are left out.** The STEP file of an
+  `import_assembly` holds surfaces that are no part of a solid, usually left over from the construction in the
+  program it comes from. The message names their products (the first five). They are no members of the
+  assembly, and **no check sees them as an obstacle**: a collision with one is not found. The exit code is
+  unaffected. Printed by every command that reads the file (`build -o`, `export`, `draw`, `inspect`, `assembly`,
+  `robot-plan`, `verify` with obligations to measure) and shown in the viewer and the answers of `datum
+  mcp`; `check` reads no file. **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
+  membrane), export that part as a solid with its thickness.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
   **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,

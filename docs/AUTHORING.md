@@ -281,6 +281,8 @@ fn main() {
   yields the same order across kernels and re-exports. Indistinguishable **symmetric twins** (equal
   centroid *and* volume) are refused, not guessed (`E0466`). An STL (or a solid-free STEP) has
   nothing to separate → `E0448`.
+- **Surfaces beside the solids are left out**, with the warning `W0448` that names their product: they
+  are no members and no obstacle to any check. If one stands for a part, export that part as a solid.
 
 **Why import a multi-body STEP: inferring the assembly motion.** Run
 

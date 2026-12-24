@@ -2432,20 +2432,30 @@ pub trait GeometryBackend {
     /// the inter-part clearance gap intact.
     ///
     /// A STEP that reads but contains NO separable `TopAbs_SOLID` (or an STL mesh), or a body
-    /// beside its solids that is none and would be missing here, is an `Err` with code `E0448`; a pair of symmetric twins that share an equal canonical key
-    /// (so they cannot be deterministically ordered) is `E0466`; a malformed read is
-    /// E0446 upstream. The lowerer maps each to its localized diagnostic.
+    /// that the file calls a solid and that is none, is an `Err` with code `E0448`; a pair of
+    /// symmetric twins that share an equal canonical key (so they cannot be deterministically
+    /// ordered) is `E0466`; a malformed read is E0446 upstream. The lowerer maps each to its
+    /// localized diagnostic.
+    ///
+    /// A surface beside the solids is no member. `left_out` receives the name of each product that
+    /// has one, in quotes, so that the lowerer can say so (`W0448`).
     ///
     /// The default errors so a backend that imports nothing need not provide it. The real
     /// backends ([`StubBackend`] and the OCCT backend) implement it.
-    fn import_assembly(
+    fn import_members(
         &mut self,
         _path: &std::path::Path,
+        _left_out: &mut Vec<String>,
     ) -> GeometryResult<(Vec<Handle>, String)> {
         Err(GeometryError::new(
             "this backend does not support importing a multi-body assembly \
-             (import_assembly unimplemented)",
+             (import_members unimplemented)",
         ))
+    }
+
+    /// [`Self::import_members`], for who does not ask what was left out.
+    fn import_assembly(&mut self, path: &std::path::Path) -> GeometryResult<(Vec<Handle>, String)> {
+        self.import_members(path, &mut Vec::new())
     }
 
     /// Resolve + MEASURE the dominant MATE feature of imported solid `h` (Pillar 5
@@ -4151,7 +4161,11 @@ impl GeometryBackend for StubBackend {
         Ok(self.import_stub(path))
     }
 
-    fn import_assembly(&mut self, path: &std::path::Path) -> GeometryResult<(Vec<Handle>, String)> {
+    fn import_members(
+        &mut self,
+        path: &std::path::Path,
+        _left_out: &mut Vec<String>,
+    ) -> GeometryResult<(Vec<Handle>, String)> {
         // The dependency-free stub does NO file read, so it cannot know the assembly's
         // member arity (the count is a kernel measurement). It records ONE opaque
         // placeholder member so the no-OCCT `build` path still lowers to *a* handle
@@ -6246,7 +6260,7 @@ pub fn build_channel(
 /// read (the no-I/O-in-eval rule), reusing `import_assembly`'s exact read gate
 /// (E0402/E0445/E0448/E0457/E0458/E0466).
 ///
-/// Returns a localized diagnostic if `root` is not an `ImportedAssembly` shape, or its asset
+/// The import's warnings (`W0448`) come with the members. Returns a localized diagnostic if `root` is not an `ImportedAssembly` shape, or its asset
 /// cannot be read / exploded. Generic over any [`GeometryBackend`]; with the dependency-free
 /// [`StubBackend`] the explode errors (it cannot open a file), so the inference is
 /// Indeterminate — never a fabricated member set.
@@ -6254,7 +6268,7 @@ pub fn explode_imported_assembly(
     design: &Design,
     backend: &mut impl GeometryBackend,
     root: ShapeId,
-) -> Result<Vec<Handle>, Diagnostic> {
+) -> Result<(Vec<Handle>, Vec<Diagnostic>), Diagnostic> {
     let shape = design.shapes.get(root.0).ok_or_else(|| {
         Diagnostic::error(
             format!("internal error: dangling assembly shape id {}", root.0),
@@ -6272,7 +6286,33 @@ pub fn explode_imported_assembly(
     };
     let mut lowerer = Lowerer::new(design, backend);
     let (members, _) = lowerer.explode_assembly_members(asset, shape.span)?;
-    Ok(members)
+    Ok((members, lowerer.warnings))
+}
+
+/// The warning (`W0448`) that the surfaces of `products`, the names of those that have one beside the
+/// solids, are no members of the imported assembly `file`; none where there is no such product.
+fn surfaces_left_out(file: &str, products: &[String], span: Span) -> Option<Diagnostic> {
+    const SHOWN: usize = 5;
+    let mut names = products
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if products.len() > SHOWN {
+        names += &format!(" and {} more", products.len() - SHOWN);
+    }
+    (!products.is_empty()).then(|| {
+        Diagnostic::warning(
+            format!(
+                "the imported assembly `{file}` holds surfaces that are no part of a solid, in \
+                 {names}. They are left out: they are no members, and no check sees them as an \
+                 obstacle (if one stands for a part, export that part as a solid)"
+            ),
+            span,
+        )
+        .with_code("W0448")
+    })
 }
 
 /// Look up the placed handle recorded for `id` in a [`Placements`] list. Linear
@@ -6749,8 +6789,8 @@ pub struct Lowered {
     /// The placed handle of each top-level assembly member (see [`Placements`]).
     pub placements: Placements,
     /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
-    /// removed nothing; `W0771` — a screwed part an assembly view could not turn), in
-    /// lowering order. The geometry is valid; callers print these.
+    /// removed nothing; `W0448` — a surface that an imported assembly left out; `W0771` — a
+    /// screwed part an assembly view could not turn), in lowering order. The geometry is valid; callers print these.
     pub warnings: Vec<Diagnostic>,
     /// On an assembly view ([`crate::mechanism::check_view`] / `retention_view`): the
     /// screwed parts left at their modeled angle (each one's `W0771` is in `warnings`).
@@ -8407,21 +8447,27 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             )
             .with_code("E0448"));
         }
-        let (handles, hash) = self.backend.import_assembly(&path).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            // The backend tags a no-separable-solid explode with E0448 and an
-            // un-orderable symmetric-twin pair with E0466; a plain malformed read has no
-            // code and falls back to E0446 (the read-failure class).
-            let code = e.code.clone().unwrap_or_else(|| "E0446".to_string());
-            Diagnostic::error(
-                format!(
-                    "could not explode imported assembly `{}` into distinct members (kernel: {})",
-                    desc_path, e.message
-                ),
-                span,
-            )
-            .with_code(code)
-        })?;
+        let mut left_out = Vec::new();
+        let (handles, hash) = self
+            .backend
+            .import_members(&path, &mut left_out)
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                // The backend tags a no-separable-solid explode with E0448 and an
+                // un-orderable symmetric-twin pair with E0466; a plain malformed read has no
+                // code and falls back to E0446 (the read-failure class).
+                let code = e.code.clone().unwrap_or_else(|| "E0446".to_string());
+                Diagnostic::error(
+                    format!(
+                        "could not explode imported assembly `{}` into distinct members (kernel: {})",
+                        desc_path, e.message
+                    ),
+                    span,
+                )
+                .with_code(code)
+            })?;
+        self.warnings
+            .extend(surfaces_left_out(&desc_path, &left_out, span));
         // The per-build DETERMINISM GUARD (§4.2), identical to `lower_imported_solid`.
         if hash.is_empty() {
             return Err(hash_guard_diag(&desc_path, span));

@@ -325,7 +325,7 @@ fn body(kind: Kind, at: [f64; 3], r: &mut Numbers) -> Triangles {
     }
 }
 
-// Value: protects=every body of a file is there after the import, in whichever way it is read, or an error names it; fails_when=a body the file calls a solid is a surface afterwards, or nothing, and is passed over by who looks for solids; why_new=`import_assembly` left an open box out of the machine, and a label with a front and a back was gone from the file; seam=none; no_claim=bodies with surfaces.
+// Value: protects=every body of a file is there after the import, in whichever way it is read, or is named: a solid that is none any more in an error, a surface beside the solids of an assembly in what was left out; fails_when=a body the file calls a solid is a surface afterwards, or nothing, and is passed over by who looks for solids, or a leftover surface stops a supplier's assembly; why_new=`import_assembly` left an open box out of the machine, and a label with a front and a back was gone from the file; seam=none; no_claim=bodies with surfaces.
 #[test]
 fn no_body_of_a_file_is_left_out_without_a_word() {
     let mut r = Numbers(11);
@@ -403,13 +403,19 @@ fn no_body_of_a_file_is_left_out_without_a_word() {
             }
         }
 
-        // The members of an assembly are all of its bodies.
-        let members = b.import_assembly(&file).map(|x| x.0.len());
-        if (0..n).all(solid) {
-            assert_eq!(members.expect(&what), n, "{what}");
+        // The members of an assembly are all of its solids, and what else it has is named.
+        let mut left_out = Vec::new();
+        let members = b.import_members(&file, &mut left_out).map(|x| x.0.len());
+        let (solids, rest): (Vec<_>, Vec<_>) = (0..n).partition(|&k| solid(k));
+        let is_surface =
+            |&k: &usize| bodies[k].1 == "TESSELLATED_SHELL" && bodies[k].0 != Kind::Tiny;
+        if !solids.is_empty() && rest.iter().all(is_surface) {
+            assert_eq!(members.expect(&what), solids.len(), "{what}");
+            let named: Vec<_> = rest.iter().map(|&k| format!("`{}`", names[k])).collect();
+            assert_eq!(left_out, named, "{what}");
         } else {
             let e = members.map(drop).expect_err(&what);
-            let of_it = (0..n).any(|k| !solid(k) && e.message.contains(&format!("`{}`", names[k])));
+            let of_it = (rest.iter()).any(|&k| e.message.contains(&format!("`{}`", names[k])));
             // (Of nothing but surfaces it says that there is no solid.)
             let none = bodies.iter().all(|x| x.1 == "TESSELLATED_SHELL");
             assert!(of_it || none, "{what}: {e:?}");

@@ -546,8 +546,8 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   the triangles make no solid: they do not close, two of its surfaces run through one another (a hollow
   that crosses the wall), or a part of it has no thickness (a sheet with a front and a back, a hollow
   that touches the wall). What such a body shares with another cannot be measured, but how far it is
-  from it can. By its name (`"file.stp#name"`) or as a member of an `import_assembly` it is an error,
-  as solids are asked for there.
+  from it can. By its name (`"file.stp#name"`) or as a member of an `import_assembly` such a solid is an
+  error, as solids are asked for there.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
@@ -611,8 +611,13 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
   kernel's raw explorer order). Two members whose centroid *and* volume coincide within tolerance
   are **symmetric twins** the sort cannot deterministically distinguish, so it refuses rather than
   guess (`E0466`).
-- **Nothing is left out.** The members are all bodies of the file. One that is no solid, a surface
-  beside the solids or a body whose triangles make none, is `E0448`, and the message names its product.
+- **Every solid of the file is a member.** One that is none, because its triangles do not make a solid
+  (§3.5), is `E0448`, and the message names its product.
+- **A surface is no member.** Files of other programs often hold surfaces left over from the
+  construction. Such a surface beside the solids is left out, and no check sees it as an obstacle: the
+  warning `W0448` names its product, at every command that reads the file (`build`, `export`, `draw`,
+  `inspect`, `assembly`, `robot-plan`, `verify` when it has something to measure, and the viewer). `check` reads
+  no file and cannot say so.
 - **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
   `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
   `E0457`, a build-time path escape `E0458`.
