@@ -37,13 +37,10 @@ use crate::assembly::Transform;
 use crate::assembly::{member_display_names, world_interface_frame, AssemblyGraph, SolveResult};
 use crate::diag::Diagnostic;
 use crate::geom::{
-    lower_envelope, lower_shape_to, lower_standard_part, lower_with_placements_with_warnings,
-    placement_of, AssemblyStepItem, BBox, GeometryBackend, GeometryError, GeometryResult, Handle,
-    Lowered,
+    lower_shape_to, lower_standard_part, lower_with_placements_with_warnings, placement_of,
+    AssemblyStepItem, GeometryBackend, GeometryResult, Handle, Lowered,
 };
-use crate::ir::{
-    ConnectorKind, Design, Envelope, NutRef, PanelNut, Quantity, ShapeId, StandardPartKind,
-};
+use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, ShapeId, StandardPartKind};
 use crate::span::Span;
 use crate::spring::SpringBindings;
 use crate::spring_pose::{pose_geometry, resolve_finished_poses, ElementPose, GeneralPose};
@@ -677,10 +674,10 @@ fn plan_placed(
 /// head) with its head bearing on the clamped part or the washer. The bearing height is
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
-/// wall, sits where the material under it ends, not on the part's highest point. (On a part
-/// with an STL in it a head without a washer sits on the highest point.) A legacy (un-located) bolt sits on the `+Z`
-/// stack axis with its head on top of the stack. The one pose both assembled STEPs and the
-/// parametric export place a fastener at. `Err` carries the reason (the caller localizes it, `E0504`).
+/// wall, sits where the material under it ends, not on the part's highest point. A legacy
+/// (un-located) bolt sits on the `+Z` stack axis with its head on top of the stack. The one pose
+/// both assembled STEPs and the parametric export place a fastener at. `Err` carries the reason
+/// (the caller localizes it, `E0504`).
 pub fn fastener_pose(
     design: &Design,
     graph: &AssemblyGraph,
@@ -713,7 +710,7 @@ pub fn fastener_pose(
         let Some(b_handle) = clamped else {
             return Err("the clamped part did not build".into());
         };
-        let seat = bearing_face(design, conn, &w, b_handle, backend)?;
+        let seat = crate::bearing::bearing_face(design, conn, &w, b_handle, backend)?;
         let d = w.z_axis();
         let off = seat - shank_offset;
         Transform {
@@ -742,110 +739,6 @@ pub fn fastener_pose(
         Transform::translation(0.0, 0.0, head_z - shank_offset)
     };
     Ok(pose)
-}
-
-/// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
-/// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
-/// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
-/// material under it (a hole wider than the head) keeps the part's outermost face, and so does
-/// one on a part with a mesh (an STL) in it.
-pub(crate) fn bearing_face(
-    design: &Design,
-    conn: &crate::ir::Connector,
-    w: &Transform,
-    clamped: Handle,
-    backend: &mut impl GeometryBackend,
-) -> Result<f64, String> {
-    let local = place(backend, clamped, &w.inverse()).map_err(|e| e.message)?;
-    let bounds = backend.measure_bbox(local).map_err(|e| e.message)?;
-    let seat = if let Some(washer) = conn.washer() {
-        let ring = design
-            .standard_parts
-            .get(washer)
-            .ok_or("its washer is missing")?;
-        annulus_seat(backend, local, &bounds, &ring.envelope)
-            .map_err(|e| e.message)?
-            .ok_or("no clamped material under the washer's bearing annulus")?
-    } else {
-        let top = bounds.max[2];
-        let ring = conn
-            .fastener()
-            .and_then(|i| design.standard_parts.get(i))
-            .and_then(|p| {
-                let dimension = |k: &str| p.dimensions.get(k).copied();
-                let outer_diameter = dimension("head_diameter")?;
-                Some(Envelope::AnnularRing {
-                    outer_diameter,
-                    bore: dimension("nominal")?,
-                    width: outer_diameter,
-                })
-            });
-        let under_head = match ring.map(|r| annulus_seat(backend, local, &bounds, &r)) {
-            // (A mesh is no solid the kernel could cut.)
-            Some(Err(_)) if has_mesh(backend, local) => None,
-            seat => seat.transpose().map_err(|e| e.message)?.flatten(),
-        };
-        // (The two measures of a plain outer face agree to the kernel's tolerance.)
-        under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
-    };
-    if seat.is_finite() {
-        Ok(seat)
-    } else {
-        Err("the clamped part's extent is not finite".into())
-    }
-}
-
-/// Whether faces of `h` belong to no solid, as those of an STL. (`false` where that is not known.)
-fn has_mesh(backend: &mut impl GeometryBackend, h: Handle) -> bool {
-    let mut count = || -> GeometryResult<bool> {
-        let all = backend.survey(h)?;
-        let mut of_solids = 0;
-        for solid in backend.solids_of(h)? {
-            of_solids += backend.face_count(solid)?;
-        }
-        Ok(all.solids == 0 || all.faces > of_solids)
-    };
-    count().unwrap_or(false)
-}
-
-/// Height of the clamped material under a bearing annulus (a washer's, a screw head's) in the
-/// mate frame; `None`: there is none. What the kernel cannot measure is an error, never `None`.
-fn annulus_seat(
-    backend: &mut impl GeometryBackend,
-    clamped: Handle,
-    bounds: &BBox,
-    bearing: &Envelope,
-) -> GeometryResult<Option<f64>> {
-    let Envelope::AnnularRing {
-        outer_diameter,
-        bore,
-        ..
-    } = bearing
-    else {
-        return Err(GeometryError::new(
-            "the head washer has no annular envelope",
-        ));
-    };
-    // Extend the tool beyond both ends so the boolean's end planes cannot set the seat.
-    let bottom = bounds.min[2] - 1.;
-    let footprint = Envelope::AnnularRing {
-        outer_diameter: *outer_diameter,
-        bore: *bore,
-        width: Quantity::mm(bounds.max[2] + 1. - bottom),
-    };
-    let column = lower_envelope(&footprint, backend)?;
-    let column = backend.translate(column, 0., 0., bottom)?;
-    let support = backend.intersect(clamped, column)?;
-    let volume = backend.volume(support)?;
-    if !volume.is_finite() {
-        return Err(GeometryError::new(
-            "the clamped material under a bearing annulus has no finite volume",
-        ));
-    }
-    if volume <= 0. {
-        return Ok(None);
-    }
-    Ok(Some(backend.measure_bbox_tight(support)?.max[2]))
 }
 
 /// Build a bolt's standard part (screw or head washer) at its seated pose.

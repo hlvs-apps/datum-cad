@@ -244,10 +244,7 @@ impl AccessibilityReport {
         order: &crate::insertion::InsertionOrder,
     ) -> Vec<crate::diag::Diagnostic> {
         let names = crate::assembly::member_display_names(design, graph);
-        let part = |m: usize| match names.get(m) {
-            Some(name) => format!("`{name}` (part #{m})"),
-            None => format!("part #{m}"),
-        };
+        let part = |m: usize| crate::assembly::member_in_words(&names, m);
         // (bolt, the part over it, how that part came to be there, where)
         let mut covered: Vec<(String, usize, Cover, Vec<crate::span::Span>)> = Vec::new();
         for f in &mut self.fasteners {
@@ -636,7 +633,7 @@ pub(crate) fn tool_room(
             .ok_or("the located bolt's mate frame could not be derived; left indeterminate")?;
         let (diameter, length) = dims()?;
         let under_head = clamped
-            .and_then(|h| crate::assembly_export::bearing_face(design, conn, &w, h, backend).ok())
+            .and_then(|h| crate::bearing::bearing_face(design, conn, &w, h, backend).ok())
             .map_or(0.0, |z| z + washer);
         let axis = w.z_axis();
         return Ok(ToolRoom {

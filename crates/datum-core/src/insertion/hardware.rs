@@ -38,15 +38,19 @@
 //! that are there; in the closed chain such a bolt has to be clear of the other links too. A bolt
 //! of the structure that is in the way of the chain goes in after it.
 //!
+//! A bolt that ends before the part it is screwed into begins ([`super::reach`]) holds nothing
+//! together: no order helps, and none is searched ([`out_of_reach`]).
+//!
 //! What cannot be placed or measured is left out of the search and leaves a found order
 //! INDETERMINATE. An assembly without located connectors has its own, simpler search
 //! ([`super::stack`]).
 
 use super::aboard::Aboard;
+use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
-    retraction_along, shifted_box, trusted_box, Candidate, LocatedGeom, RigidPath, SweepFrom,
-    SweepSpec, DIAGONALS, WORLD,
+    retraction_along, shifted_box, trusted_box, Candidate, InsertionOrder, LocatedGeom, RigidPath,
+    SweepFrom, SweepSpec, DIAGONALS, WORLD,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
@@ -192,11 +196,27 @@ pub(crate) struct Hardware {
     pub located: bool,
     /// A bolt, then its washer; a nut.
     pub pieces: Vec<Piece>,
+    /// How far a bolt gets into the part it is screwed into (`None`: a nut).
+    pub reach: Option<Reach>,
 }
 
 impl Hardware {
     pub(crate) fn name(&self) -> &str {
         self.pieces.first().map_or("the hardware", |p| &p.name)
+    }
+
+    /// Why nothing is known about its way in.
+    pub(super) fn unknown(&self) -> String {
+        let placed = self.pieces.iter().all(|p| p.solid.is_some());
+        let reach = self.reach.as_ref().filter(|_| placed);
+        reach
+            .and_then(|r| r.unknown(self.name()))
+            .unwrap_or_else(|| {
+                format!(
+                    "`{}` could not be placed or measured, so its way in is not shown",
+                    self.name()
+                )
+            })
     }
 
     /// Whether it is in, in the state `present`: what its entry after the `members` ones
@@ -237,14 +257,30 @@ pub(crate) fn hardware(
         };
         let frame =
             crate::assembly::world_interface_frame(design, graph, solved, conn.a, h.members[0]);
-        let (kind, axis) = match conn.fastener() {
-            Some(screw) => (
-                HardwareKind::Bolt {
+        let located = crate::assembly::connector_is_located(design, conn);
+        let (kind, axis, reach) = match conn.fastener() {
+            Some(screw) => {
+                let solids = h.members.map(|m| handles.get(m).copied().flatten());
+                let part = design.standard_parts.get(screw);
+                let reach = match (part, solids, frame, h.pose) {
+                    (Some(part), solids, _, _) if !located => {
+                        let parts = [0, 1].map(|k| {
+                            let (m, solid) = (h.members[k], solids[k]);
+                            reach::level(design, graph, solved, m, solid, backend)
+                        });
+                        reach::stacked(part, conn.washer_thickness(design), parts, backend)
+                    }
+                    (Some(part), [Some(into), Some(clamped)], Some(w), Some(pose)) => {
+                        reach::located(part, &w, pose.trans, (into, clamped), backend)
+                    }
+                    _ => Reach::Unknown("it could not be placed".into()),
+                };
+                let kind = HardwareKind::Bolt {
                     screw,
                     washer: conn.washer(),
-                },
-                frame,
-            ),
+                };
+                (kind, frame, Some(reach))
+            }
             // Only the axis line and its outwards direction matter.
             None => (
                 HardwareKind::PanelNut,
@@ -255,6 +291,7 @@ pub(crate) fn hardware(
                     }
                     f
                 }),
+                None,
             ),
         };
         out.push(Hardware {
@@ -262,11 +299,37 @@ pub(crate) fn hardware(
             kind,
             members: h.members,
             axis,
-            located: crate::assembly::connector_is_located(design, conn),
+            located,
             pieces: vec![piece],
+            reach,
         });
     }
     out
+}
+
+/// The verdict on an assembly with bolts that do not reach the part they are screwed into: no
+/// order. One that joins no part ([`Aboard::joins`]) is not asked.
+pub(super) fn out_of_reach(
+    design: &Design,
+    graph: &AssemblyGraph,
+    hardware: &[Hardware],
+    aboard: &Aboard,
+) -> Option<InsertionOrder> {
+    let names = crate::assembly::member_display_names(design, graph);
+    let stuck: Vec<StuckHardware> = hardware
+        .iter()
+        .filter(|h| !aboard.joins(h.members).is_empty())
+        .filter_map(|h| {
+            let (blocker, why) = h.reach.as_ref()?.refused(h.name(), h.members, &names)?;
+            Some(StuckHardware {
+                connector: h.connector,
+                kind: h.kind,
+                blocker,
+                why,
+            })
+        })
+        .collect();
+    (!stuck.is_empty()).then(|| reach::no_order(stuck))
 }
 
 /// `placements` with `hardware` on them, each piece (the members it is fixed to, its solid) one
@@ -374,20 +437,13 @@ impl Item {
     /// Read off what is `aboard` which parts it joins.
     fn bind(&mut self, aboard: &Aboard) {
         let members = self.members;
-        let parts = members.map(|m| aboard.part(m));
-        let bought = |m: &usize| aboard.goes_along(*m) || aboard.stands(*m);
-        // (Between two that are bought and go together it is a piece of them.)
-        self.mounted = match parts[0] == parts[1] && members.iter().all(bought) {
-            true => Vec::new(),
-            false => parts.into_iter().flatten().collect(),
-        };
-        self.mounted.dedup();
+        self.mounted = aboard.joins(members);
         let stands = members.into_iter().find(|&m| aboard.stands(m));
         let bought = stands.or_else(|| members.into_iter().find(|&m| aboard.goes_along(m)));
         self.reference = bought.filter(|_| self.mounted.len() == 1);
         self.holds = match self.kind {
             HardwareKind::Bolt { .. } => self.mounted.clone(),
-            HardwareKind::PanelNut => vec![parts[0].unwrap_or(members[0])],
+            HardwareKind::PanelNut => vec![aboard.part(members[0]).unwrap_or(members[0])],
         };
     }
 
@@ -424,8 +480,15 @@ pub(super) fn items(
         .zip(ranks(design, &all))
         .map(|(h, rank)| {
             let mark = backend.arena_mark();
+            // (How far a bolt gets that nobody puts in is nobody's concern.)
+            let deep = match h.reach {
+                Some(Reach::Engaged(deep)) => Some(deep),
+                _ => aboard.joins(h.members).is_empty().then_some(0.0),
+            };
             let built = match h.kind {
-                HardwareKind::Bolt { .. } => bolt(design, graph, solved, h, handles, backend),
+                HardwareKind::Bolt { .. } => {
+                    deep.and_then(|deep| bolt(design, graph, solved, (h, deep), handles, backend))
+                }
                 HardwareKind::PanelNut => nut(design, h, handles, backend),
             };
             let Some(Body {
@@ -555,7 +618,7 @@ fn bolt(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    h: &Hardware,
+    (h, engaged): (&Hardware, f64),
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
 ) -> Option<Body> {
@@ -590,17 +653,14 @@ fn bolt(
         let (x, y, z, angle) = crate::insertion::align_z_to(room.axis);
         GeometryBackend::locate(backend, solid, [x, y, z], angle, at(from)).ok()
     };
-    let under_head = dot(room.origin, room.axis);
     if !h.located {
         let solid = stand(backend, &[(head, height)], 0.0)?;
-        let base = member_box(backend, *handles.get(h.members[0])?);
-        let mating = base.map_or(under_head, |b| span(&b, room.axis)[1]);
         return Some(Body {
             solid: (solid, member_box(backend, solid)?),
             threaded: None,
             shank: None,
             tool,
-            engaged: engaged(design, h.kind, under_head - mating),
+            engaged,
             off_thread: 0.0,
             legs: vec![(room.axis, None)],
         });
@@ -636,6 +696,7 @@ fn bolt(
     if clear > off + 1e-6 {
         legs.push((room.axis, Some(clear)));
     }
+    let under_head = dot(room.origin, room.axis);
     let clamped = h.axis.map_or(0.0, |w| under_head - dot(w.trans, room.axis));
     Some(Body {
         solid: (whole, bounds),
@@ -647,24 +708,10 @@ fn bolt(
             diameter: nominal,
         }),
         tool,
-        engaged: engaged(design, h.kind, clamped),
+        engaged,
         off_thread: length,
         legs,
     })
-}
-
-/// How much of the bolt `kind` is in its thread: its shank past what it clamps, whose bearing
-/// face is `clamped` mm over the mating plane.
-pub(super) fn engaged(design: &Design, kind: HardwareKind, clamped: f64) -> f64 {
-    let HardwareKind::Bolt { screw, .. } = kind else {
-        return 0.0;
-    };
-    let length = design
-        .standard_parts
-        .get(screw)
-        .and_then(|p| p.dimensions.get("length"))
-        .map_or(0.0, |q| q.value);
-    (length - clamped).clamp(0.0, length)
 }
 
 fn nut(

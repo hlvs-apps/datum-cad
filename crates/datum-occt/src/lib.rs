@@ -217,6 +217,8 @@ mod ffi {
     unsafe extern "C++" {
         include!("src/shim.h");
         include!("src/boolean.h");
+        include!("src/facets.h");
+        include!("src/overlap.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -743,6 +745,8 @@ mod ffi {
             other_lens: &mut Vec<u64>,
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
+        fn mesh_triangles(ctx: &OcctCtx, h: usize) -> Result<Vec<f64>>;
+        fn least_shared(ctx: &OcctCtx, a: usize, b: usize, most: &mut f64) -> Result<f64>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
         // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
         // = outer cylinder, 1 = bore cylinder, 2 = seating face — matching
@@ -1254,6 +1258,15 @@ impl OcctBackend {
         let mut error = 0.0;
         let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
         Ok((volume, error))
+    }
+
+    /// TESTS: between which volumes (mm³) lies what `a` and `b` share, told by their triangles
+    /// alone, as for a pair that no boolean can take.
+    #[doc(hidden)]
+    pub fn shared_bounds(&self, a: Handle, b: Handle) -> GeometryResult<[f64; 2]> {
+        let mut most = 0.0;
+        let least = ffi::least_shared(&self.ctx, a.0, b.0, &mut most).map_err(err)?;
+        Ok([least, most])
     }
 
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1
@@ -4652,6 +4665,12 @@ impl GeometryBackend for OcctBackend {
 
     fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
         self.brep_rebuild(desc)
+    }
+
+    fn mesh_triangles(&mut self, h: Handle) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+        let flat = ffi::mesh_triangles(&self.ctx, h.0).map_err(err)?;
+        let (corners, _) = flat.as_chunks::<3>();
+        Ok(corners.as_chunks::<3>().0.to_vec())
     }
 
     fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {

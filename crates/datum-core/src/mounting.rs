@@ -946,6 +946,42 @@ fn main() {
         );
     }
 
+    /// The line that begins the unit of parts 1 and 2 of `src`, which is run onto its track with the
+    /// bought part `bought` there, in the hand-made `order`.
+    fn unit_begins(src: &str, order: &[usize], bought: usize) -> String {
+        let d = design_of(src);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let up = Some([0.0, 0.0, 1.0]);
+        let withdrawals = (0..g.parts.len()).map(|m| up.filter(|_| (2..bought).contains(&m)));
+        let order = InsertionOrder {
+            order: order.to_vec(),
+            withdrawals: withdrawals.collect(),
+            withdrawal_pre: vec![None; g.parts.len()],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: [0.0; 3],
+            }],
+            threadings: std::collections::BTreeMap::from([(
+                1,
+                crate::insertion::threading::Threading {
+                    connector: 0,
+                    entry: 0.0,
+                    seat: 30.0,
+                    clear: 30.0,
+                    samples: 2,
+                    with: vec![bought],
+                    along: vec![2],
+                },
+            )]),
+            ..Default::default()
+        };
+        let text = instructions(&d, &g, &solved, &order).render();
+        let mut lines = text.lines();
+        let first = lines.find(|l| l.contains("Pre-assemble")).map(String::from);
+        first.unwrap_or_else(|| panic!("no unit in {text}"))
+    }
+
     // Value: protects=the line that begins a unit says where a bought part is by what is there: one
     // that hangs on a part outside the unit names that only once it is in; fails_when=the first step
     // of the unit sends the reader to a part that comes later ("`tag` (on `post`)" before the post);
@@ -974,45 +1010,56 @@ fn main() {
     emit assembly(track, carriage, plate, post, tag);
 }
 "#;
-        let d = design_of(src);
-        let g = build_graph(&d);
-        let solved = crate::assembly::solve(&d, &g);
-        let begins = |order: [usize; 4]| {
-            let up = Some([0.0, 0.0, 1.0]);
-            let order = InsertionOrder {
-                order: order.to_vec(),
-                withdrawals: vec![None, None, up, up, None],
-                withdrawal_pre: vec![None; 5],
-                subassemblies: vec![crate::insertion::Subassembly {
-                    members: vec![1, 2],
-                    axis: [0.0; 3],
-                }],
-                threadings: std::collections::BTreeMap::from([(
-                    1,
-                    crate::insertion::threading::Threading {
-                        connector: 0,
-                        entry: 0.0,
-                        seat: 30.0,
-                        clear: 30.0,
-                        samples: 2,
-                        with: vec![4],
-                        along: vec![2],
-                    },
-                )]),
-                ..Default::default()
-            };
-            let text = instructions(&d, &g, &solved, &order).render();
-            let mut lines = text.lines();
-            let first = lines.find(|l| l.contains("Pre-assemble")).map(String::from);
-            first.unwrap_or_else(|| panic!("no unit in {text}"))
-        };
-        let there = begins([0, 3, 1, 2]);
+        let there = unit_begins(src, &[0, 3, 1, 2], 4);
         assert!(
             there.contains("checked with `tag` (on `post`) in place"),
             "{there}"
         );
-        let later = begins([0, 1, 2, 3]);
+        let later = unit_begins(src, &[0, 1, 2, 3], 4);
         assert!(later.contains("checked with `tag` in place"), "{later}");
+    }
+
+    // Value: protects=of two parts outside the unit that a bought one hangs on, the line that begins
+    // the unit names the one that is in by then, whichever the design lists first; fails_when=the first
+    // one listed is taken and its place not asked for ("`tag` (on `mast`)" before the mast); why_new=the
+    // tag above hangs on one part (#75); seam=a hand-made order (kernel-free, the words alone);
+    // no_claim=that a real design reaches it
+    #[test]
+    fn a_bought_part_on_two_others_is_named_on_the_one_that_is_in() {
+        let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let path = point_path([(0mm, 0mm, 0mm), (60mm, 0mm, 0mm)], (0, 0, 1));
+    let track = move(box(60mm, 10mm, 2mm), 0mm, -5mm, -4mm);
+    let carriage = move(box(20mm, 10mm, 4mm), 20mm, -5mm, 0mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let plate = move(box(4mm, 4mm, 4mm), 28mm, -2mm, 4mm);
+    let a = move(m, 30mm, 0mm, 4mm);
+    glue(provide(carriage.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let mast = move(box(4mm, 4mm, 20mm), 4mm, 8mm, -4mm);
+    let post = move(box(4mm, 4mm, 20mm), 0mm, 8mm, -4mm);
+    let b = move(m, 2mm, 6mm, -3mm);
+    glue(provide(track.b, Seat { d: 1mm }, b), provide(post.b, Seat { d: 1mm }, b));
+    let e = move(m, 6mm, 6mm, -3mm);
+    glue(provide(track.e, Seat { d: 1mm }, e), provide(mast.e, Seat { d: 1mm }, e));
+    let tag = reference(move(box(8mm, 4mm, 2mm), 0mm, 8mm, 16mm));
+    let c = move(m, 2mm, 10mm, 16mm);
+    glue(provide(post.c, Seat { d: 1mm }, c), provide(tag.c, Seat { d: 1mm }, c));
+    let f = move(m, 6mm, 10mm, 16mm);
+    glue(provide(mast.f, Seat { d: 1mm }, f), provide(tag.f, Seat { d: 1mm }, f));
+    emit assembly(track, carriage, plate, mast, post, tag);
+}
+"#;
+        for (order, named) in [
+            ([0, 4, 1, 2, 3], "checked with `tag` (on `post`) in place"),
+            ([0, 3, 1, 2, 4], "checked with `tag` (on `mast`) in place"),
+            ([0, 1, 2, 3, 4], "checked with `tag` in place"),
+        ] {
+            let line = unit_begins(src, &order, 5);
+            assert!(line.contains(named), "{order:?}: {line}");
+        }
     }
 
     // Value: protects=a bought part comes with the first step that names it, not before what it is on,

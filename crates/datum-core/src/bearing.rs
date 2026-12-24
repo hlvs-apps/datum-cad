@@ -1,0 +1,327 @@
+//! What a bolt meets of a part along its line: the material its head or washer comes to rest on,
+//! and where the part it is screwed into begins.
+//!
+//! Both are the highest material inside a round footprint about the bolt's line. A solid is asked
+//! by the kernel: what it shares with a column over that footprint. A mesh (an STL) is no solid a
+//! boolean could take; its highest point is read off its triangles, exactly.
+
+use crate::assembly::Transform;
+use crate::geom::{lower_envelope, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::ir::{Connector, Design, Envelope, Quantity};
+use crate::mechanism::place;
+
+/// How far (mm) the wall of a round hole may stand inside its circle in a mesh, whose facets are
+/// chords: a wall that reaches no farther under a head carries nothing.
+const CHORD_MM: f64 = 0.02;
+
+/// A mesh rises by more than this (mm) within [`CHORD_MM`] only at a wall.
+const WALL_MM: f64 = 0.1;
+
+/// A round footprint about the `+Z` axis: its inner (0: a full disc) and outer diameter (mm).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Footprint {
+    pub inner: f64,
+    pub outer: f64,
+}
+
+/// The highest material (mm) of `body` over the footprint, at most `below`. `None`: there is none.
+/// What cannot be measured is an error, never `None`.
+pub(crate) fn highest(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    footprint: Footprint,
+    below: f64,
+) -> GeometryResult<Option<f64>> {
+    let mesh = backend.mesh_triangles(body)?;
+    if mesh.is_empty() {
+        return highest_of_solids(backend, body, footprint, below);
+    }
+    let of_mesh = highest_of_mesh(&mesh, footprint, below);
+    if backend.face_count(body)? == mesh.len() {
+        return Ok(of_mesh);
+    }
+    let solids = backend.solids_of(body)?;
+    let solids = backend.compound(&solids)?;
+    let of_solids = highest_of_solids(backend, solids, footprint, below)?;
+    Ok(of_mesh.into_iter().chain(of_solids).reduce(f64::max))
+}
+
+fn highest_of_solids(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    Footprint { inner, outer }: Footprint,
+    below: f64,
+) -> GeometryResult<Option<f64>> {
+    let bounds = backend.measure_bbox(body)?;
+    // The column ends beyond the body, so that its own end planes cannot set the height.
+    let bottom = bounds.min[2] - 1.0;
+    let height = below.min(bounds.max[2] + 1.0) - bottom;
+    if height <= 0.0 {
+        return Ok(None);
+    }
+    let height = Quantity::mm(height);
+    let column = if inner > 0.0 {
+        Envelope::AnnularRing {
+            outer_diameter: Quantity::mm(outer),
+            bore: Quantity::mm(inner),
+            width: height,
+        }
+    } else {
+        Envelope::Cylinder {
+            diameter: Quantity::mm(outer),
+            height,
+        }
+    };
+    let column = lower_envelope(&column, backend)?;
+    let column = backend.translate(column, 0.0, 0.0, bottom)?;
+    let shared = backend.intersect(body, column)?;
+    let volume = backend.volume(shared)?;
+    if !volume.is_finite() {
+        return Err(GeometryError::new(
+            "the material round a bolt's line has no finite volume",
+        ));
+    }
+    if volume <= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some(backend.measure_bbox_tight(shared)?.max[2]))
+}
+
+/// [`highest`] of the triangles of a mesh. A round wall just outside the footprint does not count,
+/// though its chords stand a little inside ([`CHORD_MM`]).
+fn highest_of_mesh(mesh: &[[[f64; 3]; 3]], footprint: Footprint, below: f64) -> Option<f64> {
+    let over = |f: Footprint| {
+        let each = mesh.iter().filter_map(|t| highest_of_triangle(t, f, below));
+        each.map(|p| p[2]).reduce(f64::max)
+    };
+    let full = over(footprint)?;
+    let within = over(Footprint {
+        outer: footprint.outer - 2.0 * CHORD_MM,
+        ..footprint
+    });
+    match within {
+        Some(z) if full - z <= WALL_MM => Some(full),
+        within => within,
+    }
+}
+
+/// The highest point (mm) of triangle `t` over the footprint and not over `below`.
+fn highest_of_triangle(t: &[[f64; 3]; 3], footprint: Footprint, below: f64) -> Option<[f64; 3]> {
+    let [inner, outer] = [footprint.inner, footprint.outer].map(|d| 0.5 * d);
+    // What of it is not over `below`: up to four corners.
+    let mut part: Vec<[f64; 3]> = Vec::with_capacity(4);
+    for (k, &p) in t.iter().enumerate() {
+        let q = t[(k + 1) % 3];
+        if p[2] <= below {
+            part.push(p);
+        }
+        if (p[2] <= below) != (q[2] <= below) {
+            let s = (below - p[2]) / (q[2] - p[2]);
+            part.push([p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1]), below]);
+        }
+    }
+    let mut found: Option<[f64; 3]> = None;
+    let mut see = |p: [f64; 3]| {
+        if found.is_none_or(|f| p[2] > f[2]) {
+            found = Some(p);
+        }
+    };
+    // Along an edge the height is linear, so it is highest at an end or where the edge crosses
+    // one of the two circles.
+    for (k, &p) in part.iter().enumerate() {
+        let q = part[(k + 1) % part.len()];
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let (a, b) = (dot(d, d), dot([p[0], p[1]], d));
+        let from_axis = dot([p[0], p[1]], [p[0], p[1]]);
+        if (inner * inner..=outer * outer).contains(&from_axis) {
+            see(p);
+        }
+        for r in [inner, outer] {
+            let under_root = b * b - a * (from_axis - r * r);
+            if a <= 0.0 || r <= 0.0 || under_root < 0.0 {
+                continue;
+            }
+            for s in [-1.0, 1.0].map(|sign| (sign * under_root.sqrt() - b) / a) {
+                if (0.0..=1.0).contains(&s) {
+                    see(std::array::from_fn(|k| p[k] + s * (q[k] - p[k])));
+                }
+            }
+        }
+    }
+    // Inside the triangle it is highest where the outer circle lies farthest uphill.
+    let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
+    let area = u[0] * v[1] - u[1] * v[0];
+    if area != 0.0 {
+        let slope = [
+            (u[2] * v[1] - u[1] * v[2]) / area,
+            (u[0] * v[2] - u[2] * v[0]) / area,
+        ];
+        let steep = dot(slope, slope).sqrt();
+        let uphill = if steep > 0.0 {
+            slope.map(|x| x / steep)
+        } else {
+            [1.0, 0.0]
+        };
+        let at = uphill.map(|x| x * outer);
+        let z = t[0][2] + dot(slope, [at[0] - t[0][0], at[1] - t[0][1]]);
+        let inside = (0..3).all(|k| {
+            let (p, q) = (t[k], t[(k + 1) % 3]);
+            let side = (q[0] - p[0]) * (at[1] - p[1]) - (q[1] - p[1]) * (at[0] - p[0]);
+            side * area >= 0.0
+        });
+        if inside && z <= below {
+            see([at[0], at[1], z]);
+        }
+    }
+    found
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
+/// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
+/// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
+/// material under it (a hole wider than the head) keeps the part's outermost face.
+///
+/// A roof of the part over the bolt may let the head and its tool through, but not the washer.
+/// The washer lies under it, brought in from the side, when the bolt would be too short on top.
+pub(crate) fn bearing_face(
+    design: &Design,
+    conn: &Connector,
+    w: &Transform,
+    clamped: Handle,
+    backend: &mut impl GeometryBackend,
+) -> Result<f64, String> {
+    let part = |i: usize| design.standard_parts.get(i);
+    let local = place(backend, clamped, &w.inverse()).map_err(|e| e.message)?;
+    let top = backend.measure_bbox(local).map_err(|e| e.message)?.max[2];
+    let mut over = |f, below| highest(backend, local, f, below).map_err(|e| e.message);
+    let screw = conn.fastener().and_then(part);
+    let dimension = |k: &str| screw?.dimensions.get(k).map(|q| q.value);
+    let head = dimension("nominal").zip(dimension("head_diameter"));
+    let head = head.map(|(inner, outer)| Footprint { inner, outer });
+    let seat = if let Some(washer) = conn.washer() {
+        let washer = part(washer).ok_or("its washer is missing")?;
+        let Envelope::AnnularRing {
+            outer_diameter,
+            bore,
+            width,
+        } = &washer.envelope
+        else {
+            return Err("the head washer has no annular envelope".into());
+        };
+        let ring = Footprint {
+            inner: bore.value,
+            outer: outer_diameter.value,
+        };
+        let seat = over(ring, f64::INFINITY)?
+            .ok_or("no clamped material under the washer's bearing annulus")?;
+        // (The mate frame's plane is where the other part begins, as near as can be told here.)
+        let reaches = |seat: f64| dimension("length").is_none_or(|l| seat + width.value < l);
+        let under_roof = match head.filter(|_| !reaches(seat)) {
+            Some(head) => over(head, f64::INFINITY)?.filter(|&z| z < seat && reaches(z)),
+            None => None,
+        };
+        let room = width.value + dimension("head_height").unwrap_or(0.0);
+        match under_roof {
+            Some(z) if over(ring, z + room)?.is_none_or(|over| over <= z + 1e-6) => z,
+            _ => seat,
+        }
+    } else {
+        let under_head = head.map(|f| over(f, f64::INFINITY)).transpose()?.flatten();
+        // (The two measures of a plain outer face agree to the kernel's tolerance.)
+        under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
+    };
+    if seat.is_finite() {
+        Ok(seat)
+    } else {
+        Err("the clamped part's extent is not finite".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=the highest point of a triangle over a ring or a disc is exact: no point of
+    // it there is higher, and there is one as high, wherever the two circles cut it;
+    // fails_when=an edge's crossing, a corner or the outer circle's uphill point is left out, or one
+    // that does not lie on the triangle is taken; why_new=seats on an STL are read off its triangles;
+    // seam=none; no_claim=what the kernel does with a mesh.
+    #[test]
+    fn the_highest_point_of_a_triangle_is_exact() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |size: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 / (1_u64 << 53) as f64 - 0.5) * 2.0 * size
+        };
+        let footprint = Footprint {
+            inner: 3.0,
+            outer: 5.5,
+        };
+        let mut met = [0; 2];
+        for case in 0..1500 {
+            let size = [1.5, 4.0, 40.0][case % 3];
+            let middle = [random(3.0), random(3.0)];
+            let mut t = [[0.0; 3]; 3].map(|_| {
+                let [x, y] = middle.map(|m| m + random(size));
+                [x, y, random(2.0)]
+            });
+            // (Flat ones, upright ones and any.)
+            match case % 5 {
+                0 => t[1][2] = t[0][2],
+                1 => (t[0][2], t[1][2], t[2][2]) = (0.5, 0.5, 0.5),
+                2 => (0..2).for_each(|k| t[2][k] = 0.5 * (t[0][k] + t[1][k])),
+                _ => {}
+            }
+            let below = if case % 7 == 0 { 0.5 } else { f64::INFINITY };
+            let found = highest_of_triangle(&t, footprint, below);
+            // A fine net of its points.
+            let n = 80;
+            let mut seen: Option<f64> = None;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (a, b) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                    let p: [f64; 3] = std::array::from_fn(|k| {
+                        t[0][k] + a * (t[1][k] - t[0][k]) + b * (t[2][k] - t[0][k])
+                    });
+                    let r = p[0].hypot(p[1]);
+                    if (1.5..=2.75).contains(&r) && p[2] <= below {
+                        seen = Some(seen.map_or(p[2], |z: f64| z.max(p[2])));
+                    }
+                }
+            }
+            let Some(p) = found else {
+                assert_eq!(seen, None, "{t:?}: nothing found");
+                met[0] += 1;
+                continue;
+            };
+            assert!(
+                seen.is_none_or(|z| z <= p[2] + 1e-9),
+                "{t:?}: {p:?}, {seen:?}"
+            );
+            met[1] += 1;
+            // It is there: on the triangle, over the ring and not over `below`.
+            let r = p[0].hypot(p[1]);
+            let over = (1.5 - 1e-9..=2.75 + 1e-9).contains(&r) && p[2] <= below + 1e-9;
+            let [u, v, w] = [
+                std::array::from_fn(|k| t[1][k] - t[0][k]),
+                std::array::from_fn(|k| t[2][k] - t[0][k]),
+                std::array::from_fn(|k| p[k] - t[0][k]),
+            ];
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (uu, uv, vv) = (dot(u, u), dot(u, v), dot(v, v));
+            let whole = uu * vv - uv * uv;
+            let a = (vv * dot(u, w) - uv * dot(v, w)) / whole;
+            let b = (uu * dot(v, w) - uv * dot(u, w)) / whole;
+            let off: [f64; 3] = std::array::from_fn(|k| w[k] - a * u[k] - b * v[k]);
+            let on = a.min(b).min(1.0 - a - b) >= -1e-7 && dot(off, off).sqrt() < 1e-7;
+            assert!(over && on, "{t:?}: {p:?} is not there");
+        }
+        assert!(met.iter().all(|&n| n > 100), "{met:?}");
+    }
+}

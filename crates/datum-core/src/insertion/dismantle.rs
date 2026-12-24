@@ -534,11 +534,7 @@ pub(super) fn stuck_hardware(
                     crate::mounting::fmt(hole)
                 )
             } else if shank {
-                format!(
-                    "`{}` cannot be put in: {who} has no hole for its shank there, or not one \
-                     long and wide enough",
-                    item.name
-                )
+                super::reach::no_hole(&item.name, &who)
             } else if unsure {
                 format!(
                     "`{}` is not shown to go in: {what} past {who} could not be measured",
@@ -600,7 +596,7 @@ pub(super) fn called(
     o: usize,
 ) -> (Option<usize>, String) {
     match (names.get(o), geom.item(o)) {
-        (Some(name), _) => (Some(o), format!("`{name}` (part #{o})")),
+        (Some(_), _) => (Some(o), crate::assembly::member_in_words(names, o)),
         (None, Some(other)) => (None, format!("`{}`", other.name)),
         (None, None) => (None, "another part".to_string()),
     }

@@ -200,6 +200,8 @@ const SHIM_SOURCES: &[&str] = &[
     "build.rs",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/facets.cpp",
+    "src/facets.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
@@ -249,6 +251,7 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
+        .file("src/facets.cpp")
         .file("src/measure.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")

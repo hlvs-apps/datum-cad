@@ -174,6 +174,19 @@ impl Aboard {
         }
     }
 
+    /// The parts the hardware between `members` joins. None: nobody puts it in. (Between two that
+    /// are bought and go together it is a piece of them.)
+    pub(super) fn joins(&self, members: [usize; 2]) -> Vec<usize> {
+        let bought = |m: &usize| self.goes_along(*m) || self.stands(*m);
+        let [a, b] = members.map(|m| self.part(m));
+        if a == b && members.iter().all(bought) {
+            return Vec::new();
+        }
+        let mut parts: Vec<usize> = [a, b].into_iter().flatten().collect();
+        parts.dedup();
+        parts
+    }
+
     /// Whether member `m` is environment geometry that is left out of the search.
     pub(super) fn stands(&self, m: usize) -> bool {
         self.stands.get(m).copied().unwrap_or(false)
