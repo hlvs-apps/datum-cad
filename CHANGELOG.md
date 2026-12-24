@@ -39,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   some uses followed `h` in Fusion and the others kept the exported number, without a warning.
 - **`--documents --strict` no longer refuses a part** because of a file that `fusion-push` cuts up itself (`W0923`).
 - `fuse(a, b)` stays a native feature in Fusion when only `b` is a single solid.
+- **STL and 3MF of large curved walls.** An extruded ellipse, spline or font letter of some 100 mm could end in `E0510`
+  or run for minutes. It now takes a few seconds; files that worked before keep their bytes.
+- **Laser plates take sharp corners.** A cut-out with a corner under 60°, a triangle for one, was refused as "kerf collapses
+  … a cut feature" (`E0512`). The corner stays rounded by the beam, as every corner does.
 
 ## [0.40.0.1] - 2026-12-23
 
