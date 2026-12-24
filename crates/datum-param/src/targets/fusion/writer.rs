@@ -322,6 +322,8 @@ struct Writer<'m> {
     frozen_at: Option<super::fold::Rigid>,
     /// The letter shapes the sketches draw, by the name of their constant.
     letter_shapes: BTreeMap<String, String>,
+    /// The stamps of the sketches of letters, in timeline order ([`Stamps::letters`]).
+    letters: Vec<String>,
 }
 
 impl<'m> Writer<'m> {
@@ -733,8 +735,11 @@ impl<'m> Writer<'m> {
         if let Some(text) = &s.letters {
             // (no parameter moves letters in their plane: `fold::drawable`)
             let by = (off[0].c, off[1].c);
-            let drawn = super::letters::arguments(text, by, &mut self.letter_shapes);
-            self.line(&format!("const n{ci}_{fi} = letters({fv}, {drawn});"));
+            let (rows, stamp) = super::letters::drawn(text, by, &mut self.letter_shapes);
+            self.line(&format!(
+                "const n{ci}_{fi} = letters({fv}, {rows}, '{stamp}');"
+            ));
+            self.letters.push(stamp);
         }
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");
@@ -3107,6 +3112,8 @@ struct BuildScript {
     /// The numbers its frozen bodies and surface sheets are built from (their data, then the
     /// motion they are built at), in timeline order: what [`super::brep::frozen_stamp`] stamps.
     frozen: Vec<Vec<f64>>,
+    /// [`Stamps::letters`].
+    letters: Vec<String>,
 }
 
 /// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
@@ -3145,6 +3152,7 @@ fn build_script_mode(
         plan: super::fold::Plan::default(),
         frozen_at: None,
         letter_shapes: BTreeMap::new(),
+        letters: Vec::new(),
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -3310,7 +3318,34 @@ fn build_script_mode(
         text: s,
         data: w.frozen_data,
         frozen: w.frozen,
+        letters: w.letters,
     })
+}
+
+/// The stamps of what no parameter moves in a part, in timeline order: what a check of its saved
+/// document compares, because measures cannot tell a hole moved inside a frozen body, or "21" for
+/// "12". `None`: not compared.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stamps {
+    /// Of the frozen bodies ([`super::brep::frozen_stamp`]).
+    pub frozen: Option<Vec<String>>,
+    /// Of the letters each sketch of a text draws ([`super::letters::drawn`]).
+    pub letters: Option<Vec<String>>,
+}
+
+impl Stamps {
+    /// The statements that compare the open document of `part`.
+    pub(super) fn checks(&self, part: &str) -> Vec<String> {
+        let all = [
+            ("checkFrozen", &self.frozen),
+            ("checkLetters", &self.letters),
+        ];
+        let call = |(check, stamps): (&str, &Option<Vec<String>>)| {
+            let stamps: Vec<String> = stamps.as_ref()?.iter().map(|s| js(s)).collect();
+            Some(format!("{check}({}, [{}]);", js(part), stamps.join(", ")))
+        };
+        all.into_iter().filter_map(call).collect()
+    }
 }
 
 /// The default size limit of ONE script call (bytes): the Fusion MCP's transport takes
@@ -3373,9 +3408,8 @@ pub struct DocumentCalls {
     pub files: Vec<OutputFile>,
     pub resume: String,
     pub identity: String,
-    /// The stamps of the part's frozen bodies ([`super::brep::frozen_stamp`]), in timeline
-    /// order: what an update of the document checks ([`super::sync::part_update_script`]).
-    pub frozen: Vec<String>,
+    /// What an update of the document checks ([`super::sync::part_update_script`]).
+    pub stamps: Stamps,
 }
 
 /// Writer for a documents export. Each document's identity hashes the same model text
@@ -3408,6 +3442,7 @@ impl<'a> DocumentWriter<'a> {
         let BuildScript {
             text: resume,
             frozen,
+            letters,
             ..
         } = build_script_mode(self.model, options, None, library, Some(&identity), false)?;
         let files = calls_from_script(
@@ -3423,29 +3458,31 @@ impl<'a> DocumentWriter<'a> {
             files,
             resume,
             identity,
-            frozen: frozen
-                .iter()
-                .map(|n| super::brep::frozen_stamp(n, None))
-                .collect(),
+            stamps: Stamps {
+                frozen: (!frozen.is_empty()).then(|| {
+                    let stamp = |n: &Vec<f64>| super::brep::frozen_stamp(n, None);
+                    frozen.iter().map(stamp).collect()
+                }),
+                letters: (!letters.is_empty()).then_some(letters),
+            },
         })
     }
 }
 
 /// The numbers of the frozen bodies and surface sheets part `c`, built alone, is made with
-/// ([`BuildScript::frozen`]).
-pub(super) fn frozen_numbers(
+/// ([`BuildScript::frozen`]), and the stamps of its letters.
+pub(super) fn held_geometry(
     model: &ParamModel,
     c: ComponentId,
-) -> Result<Vec<Vec<f64>>, EmitError> {
-    let exact = |f: &Feature| {
-        matches!(
-            f.kind,
-            FeatureKind::Frozen(_) | FeatureKind::SurfacePatch { .. }
-        )
+) -> Result<(Vec<Vec<f64>>, Vec<String>), EmitError> {
+    let held = |f: &Feature| match &f.kind {
+        FeatureKind::Frozen(_) | FeatureKind::SurfacePatch { .. } => true,
+        FeatureKind::Sketch(s) => s.letters.is_some(),
+        _ => false,
     };
     let comp = model.components.get(c.0);
-    if !comp.is_some_and(|c| c.features.iter().any(exact)) {
-        return Ok(Vec::new());
+    if !comp.is_some_and(|c| c.features.iter().any(held)) {
+        return Ok(Default::default());
     }
     let options = EmitOptions {
         stem: String::new(),
@@ -3453,7 +3490,8 @@ pub(super) fn frozen_numbers(
         report: true,
         parameters: None,
     };
-    Ok(build_script_mode(model, &options, None, None, Some(""), false)?.frozen)
+    let made = build_script_mode(model, &options, None, None, Some(""), false)?;
+    Ok((made.frozen, made.letters))
 }
 
 fn calls_from_script(

@@ -41,6 +41,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
+use super::writer::Stamps;
 use crate::model::{ComponentId, ParamModel, ParamRole};
 
 /// The statement every first script of a document starts its document with.
@@ -809,9 +810,8 @@ pub fn part_reads(model: &ParamModel, c: ComponentId) -> Vec<(String, String, f6
 /// [`DOC_ID_MARK`]): its references brought to the latest PARAMETERS document (each parameter
 /// it reads must then have its value at `model`'s defaults — `datum: reference not updated`
 /// otherwise, the runner tries again), recomputed, checked against datum's build
-/// (`checkPart`, 1e-4 mm), its frozen bodies against the stamps `frozen` of the ones datum builds
-/// (`checkFrozen`, `writer::DocumentCalls::frozen`) and its joint origins against datum's frames
-/// (`checkJointOrigins`), stamped with `identity`. It is not saved: the runner stamps and saves it.
+/// (`checkPart`, 1e-4 mm), its frozen bodies and letters against the `stamps` of the ones datum
+/// makes ([`Stamps`]) and its joint origins against datum's frames (`checkJointOrigins`), stamped with `identity`. It is not saved: the runner stamps and saves it.
 /// A `datum check:` failure means the document does not follow by an update — the runner rebuilds
 /// it, edited in place first.
 pub fn part_update_script(
@@ -820,16 +820,12 @@ pub fn part_update_script(
     name: &str,
     identity: &str,
     marks: &[String],
-    frozen: &[String],
+    stamps: &Stamps,
 ) -> String {
     use super::writer::js;
     let marks_js: Vec<String> = marks.iter().map(|h| js(h)).collect();
-    let stamps: Vec<String> = frozen.iter().map(|h| js(h)).collect();
-    let stamps = if stamps.is_empty() {
-        String::new()
-    } else {
-        format!("  checkFrozen({}, [{}]);\n", js(name), stamps.join(", "))
-    };
+    let checks = stamps.checks(name);
+    let stamps: String = checks.iter().map(|c| format!("  {c}\n")).collect();
     let row = model
         .components
         .get(c.0)
@@ -1029,12 +1025,12 @@ function datumEdit(T: any, S: any): any {
   const bad = (why: string) => { throw new Error('datum: not editable: ' + why); };
   const a = datumTimeline(T), b = datumTimeline(S), n = a.length;
   if (n !== b.length) bad('the timeline has ' + n + ' items, the new build ' + b.length);
-  const letters = (s: any) => { const v = s.attributes.itemByName('datum', 'letters'); return v ? v.value : ''; };
+  const drawn = (s: any) => { const v = s.attributes.itemByName('datum', 'letters'); return v ? v.value : ''; };
   const SK = adsk.fusion.Sketch.classType(), MV = adsk.fusion.MoveFeature.classType(), BF = adsk.fusion.BaseFeature.classType();
   for (let i = 0; i < n; i++) {
     const x = a[i], y = b[i];
     if (!x || !y || x.objectType !== y.objectType) bad('timeline item ' + i + ' is of another kind');
-    if (x.objectType === SK && letters(x) !== letters(y)) bad('the letters of sketch ' + y.name + ' changed');
+    if (x.objectType === SK && drawn(x) !== drawn(y)) bad('the letters of sketch ' + y.name + ' changed');
     if (x.objectType === SK && datumSketchSig(x) !== datumSketchSig(y)) bad('sketch ' + y.name + ' has other curves');
     if (x.objectType === SK && x.name !== y.name) x.name = y.name;
     let nx = -1, ny = -1;
@@ -1600,7 +1596,7 @@ mod tests {
             "plate",
             "x",
             &["aa".into(), "bb".into()],
-            &[],
+            &Stamps::default(),
         );
         assert!(u.contains("checkJointOrigins(root, [['datum:achse'"), "{u}");
         assert!(u.contains("const H = ['aa', 'bb']"), "{u}");
@@ -1622,7 +1618,7 @@ mod tests {
             group: None,
             declared_at: None,
         });
-        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[], &[]);
+        let u = part_update_script(&m, ComponentId(0), "plate", "x", &[], &Stamps::default());
         assert!(u.contains(&format!("['{w}', 'Breite – neu")), "{u}");
         assert!(u.contains("setComments(DESIGN, COMMENTS)"), "{u}");
         assert!(

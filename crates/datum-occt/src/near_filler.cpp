@@ -8,8 +8,9 @@
 // more than `SURELY_APART` beyond all tolerances of the two: whatever may touch or nearly touches is
 // still looked at.
 //
-// Faces and edges that become less exact on the way are matched anew by OCCT itself
-// (`BOPDS_Iterator::IntersectExt`), and those pairs are all looked at.
+// Tolerances may grow on the way, and that is what the margin of `SURELY_APART` is for. Only corners whose
+// tolerance grew are matched anew by OCCT (`RepeatIntersection`, `BOPDS_Iterator::IntersectExt`), and
+// those pairs are all looked at.
 
 #include "src/near_filler.h"
 

@@ -473,11 +473,13 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
 - **Parameters** (`LowerCx::new`): each `ParamRecord` parameter becomes a `Parameter` — a
   free one its own leaf (declared dimension, the run's value as default; a value `fn main`
   computed for the emitted call says so in its comment, §3.1), a derived one its
-  formula's expression; `structural` = the record's flag OR the report's. A derived
+  formula's expression; `structural` = the record's flag OR the report's. One whose default
+  reads no parameter is free, however the default is written (`five() + 2mm`). A derived
   parameter whose formula is untracked has no model parameter (`W0911`). Every recorded
   decision with a condition is a `ModelGuard` (`structural` for range bounds / indices;
   `finish` derives the ranges); decisions made by untracked values cannot be checked
-  (`W0912`, once). A report of another function, or one with internal errors
+  (`W0912`, once). A decision on a `text_width` holds the width as a constant
+  (`Sym::WithLetters`): the model draws the letters as they are. A report of another function, or one with internal errors
   (`E0902` / `E0903`), is refused (`E0910`).
 - **Numbers** (`slot_expr`): `Tracked` → datum's expression carried node by node into the
   model's arena (its value at the default point checked bit for bit); `Const` / an
@@ -523,7 +525,7 @@ features is one frozen body.
 | `shell` | `FaceKey`s (`geom::resolve_box_face_tag`): the face CENTROID and outward normal | parametric |
 | `bore_hole(blank, d)` | `Hole` from the cutter's top (`z1 + m`) down `(z1 − z0) + 2m`, flat bottom, `m = max(1 mm, 0.1 (z1 − z0))`, `[z0, z1]` datum's on-axis interval (`history::shape_z_interval`) as expressions | parametric |
 | `union` | its members' bodies, separate | parametric; a member placed by a connector → the whole part is frozen |
-| `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
+| `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; a `fuse` joins its members to the first that is one body; an operand that must be one body but is a group (a pattern, a union, a text), or a `fuse` of groups alone → that shape is frozen |
 | `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
 | `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
 | `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `fillet_in` / `chamfer_in`, a joint's mover / receiver | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A helix sweep that is no printed thread: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1). A printed thread is built from its own IR (its helix sweep, Fusion's booleans — within the 1e-4 mm surface tolerance, FUSION.md §12) |

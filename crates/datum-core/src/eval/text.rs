@@ -1,5 +1,7 @@
 //! `Text` values: literals, `label`, and the numbers a text was made from.
 
+use std::collections::BTreeMap;
+
 use super::{unmangle_name, Abort, EvalOut, Evaluator, Scope, Value};
 use crate::ast::{Arg, Expr, FnDecl, FnParam};
 use crate::diag::Diagnostic;
@@ -8,7 +10,7 @@ use crate::param::{ExprId, Sym};
 use crate::span::Span;
 use crate::text::call::TextCall;
 use crate::text::kept::Kept;
-use crate::text::label::{in_full, in_smaller_unit, print};
+use crate::text::label::{advice, in_full, print};
 use crate::text::{
     content, layout, needs_one_outline, size, FontLetters, LetterSource, TextProfile,
     FUEL_PER_CHARACTER, MAX_TEXT_CHARS,
@@ -32,10 +34,23 @@ impl Text {
         &self.numbers
     }
 
+    pub(super) fn content(&self) -> &str {
+        &self.content
+    }
+
     /// How many characters it has.
     pub(super) fn chars(&self) -> u64 {
         self.content.chars().count() as u64
     }
+}
+
+/// The texts among the `fields` of a struct value, by name.
+pub(super) fn text_fields(fields: BTreeMap<String, Value>) -> BTreeMap<String, String> {
+    let text = |(name, value)| match value {
+        Value::Text(t) => Some((name, t.content)),
+        _ => None,
+    };
+    fields.into_iter().filter_map(text).collect()
 }
 
 impl Evaluator<'_> {
@@ -174,8 +189,18 @@ impl Evaluator<'_> {
             let moved = self.record_text(None, &text, &sizes, span);
             let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0) + moved;
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
-            let sym = if fixed { Sym::Const } else { Sym::Untracked };
-            return Ok(Value::Number(Quantity::mm(width), sym));
+            let width = Quantity::mm(width);
+            let sym = match self.param.as_mut() {
+                _ if fixed => Sym::Const,
+                None => Sym::Untracked,
+                Some(st) => {
+                    let (nodes, guards) = (st.nodes(), st.guard_count());
+                    let sym = st.width(width);
+                    self.charge_param(nodes, guards, span)?;
+                    sym
+                }
+            };
+            return Ok(Value::Number(width, sym));
         }
         let id = self.design.add_profile(Profile::Text(Box::new(made)));
         self.record_text(Some(id), &text, &sizes, span);
@@ -234,6 +259,9 @@ impl Evaluator<'_> {
         };
         content::check(text).map_err(|why| refused(self, why))?;
         self.spend_n(text.chars().count() as u64 * FUEL_PER_CHARACTER, span)?;
+        if let Some(why) = letters.refusal(text) {
+            return Err(refused(self, &why));
+        }
         self.spend_n(letters.cost(text), span)?;
         let made = layout::set(text, letters, height, call.align).map_err(|missing| {
             refused(self, &content::no_letter(text, missing, letters, source))
@@ -291,11 +319,7 @@ fn vanished(q: Quantity, shown: &str, arg: Option<&Expr>, at: Span) -> Diagnosti
         name: "x".to_string(),
         span: at,
     };
-    let fix = match in_smaller_unit(arg.unwrap_or(&x), q) {
-        Some(call) => format!("print it in a smaller unit, `{call}`"),
-        None => "no unit is small enough for it (a sum that should be zero leaves such a rest)"
-            .to_string(),
-    };
+    let fix = advice(arg.unwrap_or(&x), q);
     Diagnostic::warning(
         format!(
             "{} is not zero, but a label shows it as `{shown}` (three decimals): {fix}",
@@ -417,6 +441,11 @@ mod tests {
             ("label(a / 1mm)", "let a = 0.0004mm;", "0.4µm"),
             ("label(a / 1deg)", "let a = 0.0004deg;", "1.44arcsec"),
             ("label(1 / 4000)", "", "250ppm"),
+            // The unit it is divided by is not the one it is shown in.
+            ("label(a / 25.4mm)", "let a = 0.01mm;", "10µm"),
+            ("label(a / 1000mm)", "let a = -0.0004mm;", "-0.4µm"),
+            ("label(2 * a / 90deg)", "let a = 0.0001deg;", "0.72arcsec"),
+            ("label(a * a / 1mm)", "let a = 0.02mm;", "0.4µm"),
         ] {
             let source = |e: &str| format!("fn probe() -> Text {{ {arg_scope} return {e}; }}");
             let (t, diagnostics) = text(&source(body));
@@ -437,6 +466,24 @@ mod tests {
                 (t.content.as_str(), diagnostics.len()),
                 (shown, 0),
                 "{advice}"
+            );
+        }
+        // What the number counts cannot be told: no unit is made up.
+        for body in [
+            "label(a / inch)",
+            "label(a / 25.4mm * 2)",
+            "label(-(a / 1mm / 1000))",
+            "label(20N * 0.00001 / 1N)",
+        ] {
+            let source = format!(
+                "fn probe() -> Text {{ let a = 0.0001mm; let inch = 25.4mm; return {body}; }}"
+            );
+            let (t, diagnostics) = text(&source);
+            assert_eq!((t.content.as_str(), diagnostics.len()), ("0", 1), "{body}");
+            let said = &diagnostics[0].message;
+            assert!(
+                !said.contains("ppm") && said.contains("a smaller unit"),
+                "{said}"
             );
         }
         let looped =
@@ -619,7 +666,8 @@ mod tests {
             "text_width(\"M\", 5mm, stroke: s)",
         ] {
             let (texts, sym) = reads(&format!("return {width};"));
-            assert_eq!((texts.len(), texts[0].len(), sym), (1, 1, Sym::Untracked));
+            assert_eq!((texts.len(), texts[0].len()), (1, 1));
+            assert!(matches!(sym, Sym::WithLetters(_)), "{sym:?}");
         }
     }
 }

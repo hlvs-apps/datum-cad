@@ -16,8 +16,11 @@
 //!    surface: each connected piece of the part lies inside the body at every pose or at none.
 //!    One pose tells which ([`crate::collide::starts_outside`]).
 //!
-//! The real surface lies within the mesh's deviation of the mesh: a cell takes in the mesh that
-//! near to it, and its box is grown by as much. A proof that fails says nothing.
+//! The real surface lies about within the mesh's deviation of the mesh. That deviation is measured, not a
+//! bound: four samples in each triangle and the figure of the mesher. What it can miss (seen: under
+//! 0.0007 mm, on 1 of about 90 random curved bodies) is covered by [`TIGHT_BOX_INFLATE_MM`], 0.01 mm
+//! more. A cell takes in the mesh that near to it, and its box is grown by as much. A proof that fails
+//! says nothing.
 
 use std::cell::Cell as Count;
 
@@ -183,7 +186,8 @@ impl<'a> SurfaceProof<'a> {
 /// The surface of a body in the twist frame.
 struct Surface {
     tris: Vec<[[f64; 3]; 3]>,
-    /// The real surface is nearer than this (mm) to the triangles.
+    /// The real surface is nearer than this (mm) to the triangles: the measured deviation and what it
+    /// can miss.
     slack: f64,
 }
 

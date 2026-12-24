@@ -648,3 +648,22 @@ fn one_thread_on_two_printers_is_e0712() {
         e.labels
     );
 }
+
+// Value: protects=`datum check` ends soon however many copies a pattern has: a row of threads that
+// all point one way is looked at once; fails_when=every copy of a `linear_pattern` is followed;
+// why_new=the test above has few copies; seam=eval::settle_thread_orientations → tree_walk::walk;
+// no_claim=building so many copies (refused with E0431)
+#[test]
+fn a_long_row_of_threads_is_looked_at_once() {
+    let src = "fn main() {
+        process fdm;
+        let hole = rotate(printed_thread_hole(8mm, 1.25mm, 18mm), 1, 0, 0, -90deg);
+        emit assembly(..[linear_pattern(hole, 200000, 20mm, datum_z()) for i in 0..2000]);
+    }";
+    let start = std::time::Instant::now();
+    let r = compile_calibrated(src, &calibration(M8_BY_ORIENTATION));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    assert!(codes(&r).is_empty(), "{:?}", r.diagnostics);
+    assert_eq!(clearances(&r), [0.05]);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}

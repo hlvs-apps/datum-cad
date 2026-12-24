@@ -1623,3 +1623,72 @@ fn a_segment_path_exports_native_sweeps_and_a_transition_stays_frozen() {
         "{stderr}"
     );
 }
+
+// Value: protects=the note about the other emits tells the truth: `--set` reaches numbers, a call
+// that passes another text needs a function of its own (`--fn`), which exports that plate;
+// fails_when=the advice for our own example is a value `--set` refuses (E0477); seam=the binary;
+// no_claim=Fusion
+#[test]
+fn a_plate_with_another_text_is_exported_by_its_own_function() {
+    let dir = tmp("other_text");
+    let (code, stdout, stderr) = export(&example("text_label.datum"), &dir.join("out"), &[]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let note = stdout
+        .lines()
+        .find(|l| l.starts_with("note: `fn main` emits"));
+    let note = note.expect("the note");
+    assert!(
+        note.contains("`--set` moves the export to their numbers, but it sets no text: ")
+            && note.contains("text_label.datum:46 passes another `name` — for that, write"),
+        "{note}"
+    );
+    let source = std::fs::read_to_string(example("text_label.datum")).expect("the example");
+    let own = "\nfn plate_b(d: Length = 8mm) -> Solid { return plate(d: d, name: \"B\"); }\n";
+    let src = write(&dir, "own.datum", &(source + own));
+    let (code, stdout, stderr) = export(&src, &dir.join("own"), &["--fn", "plate_b"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let stderr = stderr.replace('\n', " ");
+    assert!(
+        stderr.contains("the text \"Plate B\\nØ 8\" is exported"),
+        "{stderr}"
+    );
+}
+
+// Value: protects=a parametric plate with a label and the width guard our docs recommend passes
+// `--documents --strict`: the RESUME script, over the size of one call, is no call; fails_when=it
+// is measured like one (W0923) or the guard is a decision nobody can check (W0912); seam=the
+// binary; no_claim=the calls `fusion-push` cuts it into (`stages::resume_stages`)
+#[test]
+fn a_labelled_plate_is_strictly_parametric_as_documents() {
+    let dir = tmp("strict_label");
+    let src = write(
+        &dir,
+        "plate.datum",
+        "/// A plate with its name and a hole.\n\
+         fn plate(\n    /// Its length\n    w: Length = 60mm,\n    /// Its thickness\n    t: Length = 4mm,\n    \
+         /// How deep the name is\n    depth: Length = 0.6mm,\n    /// The name\n    \
+         name: Text = \"Pump 3 / 12 bar\"\n) -> Solid {\n    \
+         require(text_width(name, 4mm) + 4mm <= w - 10mm);\n    \
+         let mark = extrude(text_profile(name, 4mm), depth + 1mm, datum_z());\n    \
+         let hole = move(cylinder(3mm, t + 2mm, datum_z()), w - 5mm, 6mm, -1mm);\n    \
+         return cut(cut(box(w, 12mm, t), hole), move(mark, w / 2 - 4mm, 6mm, t - depth));\n}\n\
+         fn main() { process fdm; emit plate(); }\n",
+    );
+    let out = dir.join("out");
+    let (code, stdout, stderr) = run(
+        &[
+            "export",
+            &src,
+            "--target",
+            "fusion",
+            "-o",
+            out.to_str().unwrap(),
+            "--documents",
+            "--strict",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let resume = read(&out.join("plate.plate.fusion.resume.ts"));
+    assert!(resume.len() > 30_000, "{}", resume.len());
+}

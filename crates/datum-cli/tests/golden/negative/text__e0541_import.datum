@@ -1,0 +1,7 @@
+// The path of the import is all that is wrong: no module is looked for under another name.
+import "lib\teil";
+
+fn main() {
+    process fdm;
+    emit teil::part();
+}

@@ -51,8 +51,10 @@ use crate::spring::{
 use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
+pub(crate) mod call_texts;
 mod font;
 mod outline;
+mod params;
 mod segments;
 mod text;
 
@@ -1269,6 +1271,8 @@ struct Evaluator<'a> {
     override_call: Option<Span>,
     /// The calls [`numbers_at_calls`] asks about. Empty on every other evaluation.
     watched_calls: CallNumbers,
+    /// The texts those calls pass ([`call_texts`]).
+    watched_texts: BTreeMap<(Span, String), call_texts::CallTexts>,
     /// How many of them are binding their parameters now: the default of one may run another.
     binding_watched: usize,
     /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
@@ -1425,6 +1429,7 @@ impl<'a> Evaluator<'a> {
             param_live: false,
             override_call: None,
             watched_calls: BTreeMap::new(),
+            watched_texts: BTreeMap::new(),
             binding_watched: 0,
             calibration: None,
             thread_hints: Vec::new(),
@@ -5462,29 +5467,18 @@ impl<'a> Evaluator<'a> {
             let (q, sym, kind) = match pinned.get(name).copied() {
                 Some(q) if hidden => (q, Sym::Const, ParamKind::Derived { expr: Sym::Const }),
                 Some(q) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let sym = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(name, q));
-                    if self.charge_param(n0, g0, p.name.span).is_err() {
-                        return None;
-                    }
-                    let kind = match sym {
-                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
-                        other => ParamKind::Derived { expr: other },
-                    };
-                    self.entry_bound.insert(name.to_string(), q);
+                    let (sym, kind) = self.free_param(name, q, p.name.span).ok()?;
                     (q, sym, kind)
                 }
                 // As in `run_configure`: the default, against the progressively-built
                 // scope (an earlier parameter's final value — and its expression).
                 None => match &p.default {
                     Some(default) => match self.eval_expr(default, &mut scope) {
-                        Ok(Value::Number(q, sym)) => (q, sym, ParamKind::Derived { expr: sym }),
+                        Ok(Value::Number(q, sym)) => {
+                            let bound = self.default_param(name, q, sym, hidden, p.name.span);
+                            let (sym, kind) = bound.ok()?;
+                            (q, sym, kind)
+                        }
                         _ => continue,
                     },
                     None => continue,
@@ -7367,6 +7361,8 @@ impl<'a> Evaluator<'a> {
                 if let Some(Some(seen)) = self.watched_calls.get_mut(key) {
                     seen.insert(param_name.clone(), *q);
                 }
+            } else if let Some(key) = &watched {
+                self.note_texts(key, &param_name, &v);
             }
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -7542,32 +7538,16 @@ impl<'a> Evaluator<'a> {
             let decision = decide(&key, role, src);
             let sym = match (&decision, self.param.is_some()) {
                 (FlatDecl::Free(origin), true) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let leaf = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(&key, qv));
-                    self.charge_param(n0, g0, q.name.span)?;
-                    let kind = match leaf {
-                        Sym::Tracked(l) => ParamKind::Free { leaf: l },
-                        other => ParamKind::Derived { expr: other },
-                    };
+                    let (leaf, kind) = self.free_param(&key, qv, q.name.span)?;
                     if let Some(st) = self.param.as_mut() {
                         st.declare(&key, qv, kind, origin.clone());
                     }
                     leaf
                 }
                 (FlatDecl::Derived, true) => {
+                    let (sym, kind) = self.default_param(&key, qv, sym, false, q.name.span)?;
                     if let Some(st) = self.param.as_mut() {
-                        st.declare(
-                            &key,
-                            qv,
-                            ParamKind::Derived { expr: sym },
-                            crate::param::ParamOrigin::Derived,
-                        );
+                        st.declare(&key, qv, kind, crate::param::ParamOrigin::Derived);
                     }
                     sym
                 }
@@ -7791,20 +7771,7 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 Some((q, origin)) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let sym = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(name, q));
-                    self.charge_param(n0, g0, p.name.span)?;
-                    let kind = match sym {
-                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
-                        other => ParamKind::Derived { expr: other },
-                    };
-                    self.entry_bound.insert(name.to_string(), q);
+                    let (sym, kind) = self.free_param(name, q, p.name.span)?;
                     (q, sym, kind, origin)
                 }
                 None => {
@@ -7817,12 +7784,11 @@ impl<'a> Evaluator<'a> {
                         return Err(Abort);
                     };
                     match self.in_callee(f, &call, |me| me.eval_expr(default, &mut callee_scope))? {
-                        Value::Number(q, sym) => (
-                            q,
-                            sym,
-                            ParamKind::Derived { expr: sym },
-                            ParamOrigin::Derived,
-                        ),
+                        Value::Number(q, sym) => {
+                            let bound = self.default_param(name, q, sym, hidden, p.name.span);
+                            let (sym, kind) = bound?;
+                            (q, sym, kind, ParamOrigin::Derived)
+                        }
                         other => {
                             self.fatal(
                                 format!(
@@ -9508,6 +9474,11 @@ impl<'a> Evaluator<'a> {
                 None => src.extend([None; 12]),
             }
         }
+        let idx = self.design.interfaces.len();
+        let texts = text::text_fields(sig_fields);
+        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
+            self.design.interface_texts.insert(idx, texts);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -9515,7 +9486,6 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        let idx = self.design.interfaces.len() - 1;
         self.bind_obj(IrObject::Interface(idx), &src, span);
         Ok(Value::Interface(idx))
     }

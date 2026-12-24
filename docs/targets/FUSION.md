@@ -1014,9 +1014,10 @@ build of every part and its solve of every occurrence there) and writes the step
 a part whose holes only MOVE keeps its volume and box, but its rims carry joints) or that datum
 builds differently there, by its measurements or in a frozen body (`checkPart` against datum's
 build at the value, 1e-4 mm surface tolerance; `checkFrozen` against the `frozen` stamps (§14.1) of
-the bodies datum builds there when one is another: no parameter moves a frozen body, so such a part
-is reported not to follow, also when it measures the same — a hole moved inside a frozen plate, or
-only a cutting tool that got longer; a part whose derived parameter has not caught up yet is
+the bodies datum builds there when one is another, `checkLetters` against the `letters` stamps (§14.3)
+of the texts: no parameter moves a frozen body or a letter, so such a part is reported not to follow,
+also when it measures the same — a hole moved inside a frozen plate, only a cutting tool that got
+longer, a label "21" for "12"; a part whose derived parameter has not caught up yet is
 `datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
 datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,
 `assembly back` (saved at the exported value). The steps are listed in the parameters script's
@@ -1277,7 +1278,7 @@ keeps):
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
-| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
+| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` and every text's `letters` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | a part whose link to the parameters document is lost (§13.7), whatever else is equal | `rebuild` | rebuilt whole (§14.3, 3.), the only way to a new link: no edit in place, no resumed rebuild, no waiting for a value that never comes. `--dry-run` names it (`its link to the parameters document is lost`). A joint outside datum on a raw face of it breaks, one on a `datum:<name>` joint origin stays (§14.4) |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |

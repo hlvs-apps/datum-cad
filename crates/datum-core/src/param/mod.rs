@@ -83,6 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::Program;
 use crate::configure::{ArgModel, ConfigureTarget};
 use crate::diag::{Diagnostic, SourceFile};
+use crate::eval::call_texts::CallTexts;
 use crate::ir::{Design, ProfileId, ShapeId};
 use crate::pipeline::CompileInput;
 use crate::span::Span;
@@ -104,6 +105,11 @@ pub enum Sym<T> {
     Const,
     /// Tracked: `T` reproduces the value from the parameters.
     Tracked(T),
+    /// Tracked as long as every text keeps the letters it has now: `T` holds the width of one
+    /// (`text_width`), which no expression gives, as a constant. Right for a decision in a model
+    /// that draws the letters as they are ([`Guard::text_width`]); a number of the design is
+    /// untracked with it.
+    WithLetters(T),
 }
 
 impl<T: Copy> Sym<T> {
@@ -112,6 +118,14 @@ impl<T: Copy> Sym<T> {
         match self {
             Sym::Tracked(t) => Some(t),
             _ => None,
+        }
+    }
+
+    /// The tracking of a number the design stores: its letters may change.
+    fn stored(self) -> Self {
+        match self {
+            Sym::WithLetters(_) => Sym::Untracked,
+            s => s,
         }
     }
 }
@@ -242,6 +256,8 @@ pub struct Guard {
     /// UNTRACKED, so the guard cannot be evaluated symbolically (it may or may not
     /// depend on a parameter; only a re-run tells).
     pub cond: Option<Cond>,
+    /// Whether the condition holds the width of a text as a constant ([`Sym::WithLetters`]).
+    pub text_width: bool,
     pub outcome: bool,
     /// The deciding expression in the source.
     pub span: Span,
@@ -253,8 +269,8 @@ pub enum ParamKind {
     /// Given a value (pinned, or its constant default): its own [`Node::Param`] leaf.
     Free { leaf: ExprId },
     /// Unpinned, computed by its default formula from EARLIER parameters; `expr` is that
-    /// formula's tracking (a tracked expression over the free parameters, a constant, or
-    /// untracked).
+    /// formula's tracking (a tracked expression over the free parameters, or untracked). A
+    /// parameter whose formula reads none (`five() + 2mm`) is [`Self::Free`].
     Derived { expr: Sym<ExprId> },
 }
 
@@ -269,7 +285,7 @@ pub enum ParamOrigin {
     /// text when it is not a number literal (`2 * base`) — evaluated in `main`, so the
     /// export holds its value at export.
     Emitted { computed: Option<String> },
-    /// Computed by its default formula from the earlier parameters.
+    /// Computed by its default formula, from the earlier parameters if it reads any.
     Derived,
 }
 
@@ -492,6 +508,7 @@ impl ParamState {
 
     /// Bind `slot` (recorded even when it is bound already — [`coverage`] reports it).
     pub(crate) fn bind(&mut self, slot: Slot, sym: Sym<ExprId>, span: Span) {
+        let sym = sym.stored();
         self.bound.insert(slot.clone());
         self.syms.entry(slot.clone()).or_insert(sym);
         self.bindings.push(Binding { slot, sym, span });
@@ -506,6 +523,7 @@ impl ParamState {
         span: Span,
     ) -> f64 {
         let moved = self.moved_widths.get(&self.texts.len()).copied();
+        let numbers = numbers.into_iter().map(|(q, s)| (q, s.stored())).collect();
         self.texts.push(TextNumbers {
             profile,
             numbers,
@@ -545,6 +563,13 @@ impl ParamState {
         }
     }
 
+    /// The width `q` of a text whose letters depend on a parameter.
+    pub(crate) fn width(&mut self, q: Quantity) -> Sym<ExprId> {
+        self.arena
+            .constant(q)
+            .map_or(Sym::Untracked, Sym::WithLetters)
+    }
+
     /// Record a parameter declaration (in declaration order).
     pub(crate) fn declare(
         &mut self,
@@ -553,6 +578,12 @@ impl ParamState {
         kind: ParamKind,
         origin: ParamOrigin,
     ) {
+        let kind = match kind {
+            ParamKind::Derived { expr } => ParamKind::Derived {
+                expr: expr.stored(),
+            },
+            free => free,
+        };
         self.params.push(ParamDecl {
             name: name.to_string(),
             dim: value.dim,
@@ -574,7 +605,7 @@ impl ParamState {
         match s {
             Sym::Untracked => None,
             Sym::Const => self.arena.constant(q).ok(),
-            Sym::Tracked(id) => match self.arena.value(id) {
+            Sym::Tracked(id) | Sym::WithLetters(id) => match self.arena.value(id) {
                 Some(v) if expr::same_quantity(v, q) => Some(id),
                 _ => {
                     self.dropped += 1;
@@ -586,7 +617,7 @@ impl ParamState {
 
     /// The tracking of `op(args)`, which the evaluator computed as `result`. Untracked
     /// if any operand is; constant if all are; otherwise the (interned) node — kept
-    /// only if its recomputed value is `result` exactly.
+    /// only if its recomputed value is `result` exactly — with letters if an operand is.
     pub(crate) fn combine(
         &mut self,
         op: Op,
@@ -621,7 +652,7 @@ impl ParamState {
                     .value(id)
                     .is_some_and(|v| expr::same_quantity(v, result)) =>
             {
-                Sym::Tracked(id)
+                tracked(id, args.iter().map(|a| a.1))
             }
             _ => {
                 self.dropped += 1;
@@ -650,7 +681,7 @@ impl ParamState {
         };
         let cond = Cond { op, lhs, rhs };
         if cond.holds_recorded(&self.arena) == Some(outcome) {
-            Sym::Tracked(cond)
+            tracked(cond, [a.1, b.1])
         } else {
             self.dropped += 1;
             Sym::Untracked
@@ -667,10 +698,11 @@ impl ParamState {
         outcome: bool,
         span: Span,
     ) -> bool {
+        let text_width = matches!(cond, Sym::WithLetters(_));
         let cond = match cond {
             Sym::Const => return false,
             Sym::Untracked => None,
-            Sym::Tracked(c) => Some(c),
+            Sym::Tracked(c) | Sym::WithLetters(c) => Some(c),
         };
         if !self.guard_keys.insert((kind, cond, outcome, span)) {
             return false;
@@ -678,6 +710,7 @@ impl ParamState {
         self.guards.push(Guard {
             kind,
             cond,
+            text_width,
             outcome,
             span,
         });
@@ -689,7 +722,7 @@ impl ParamState {
     pub(crate) fn pin(&mut self, kind: GuardKind, q: Quantity, s: Sym<ExprId>, span: Span) -> bool {
         let cond = match s {
             Sym::Const => return false,
-            Sym::Untracked => Sym::Untracked,
+            Sym::Untracked | Sym::WithLetters(_) => Sym::Untracked,
             Sym::Tracked(_) => match (self.operand(q, s), self.arena.constant(q).ok()) {
                 (Some(lhs), Some(rhs)) => Sym::Tracked(Cond {
                     op: CmpOp::Exact,
@@ -751,17 +784,26 @@ impl ParamState {
 
 /// The tracking of a value computed from operands tracked as `syms` when no node is
 /// needed: untracked if any is, constant if all are; `None` when a node is needed (some
-/// operand is tracked, none untracked).
+/// operand is tracked, none untracked; [`tracked`]).
 pub(crate) fn join<T>(syms: impl IntoIterator<Item = Sym<T>>) -> Option<Sym<T>> {
     let mut all_const = true;
     for s in syms {
         match s {
             Sym::Untracked => return Some(Sym::Untracked),
             Sym::Const => {}
-            Sym::Tracked(_) => all_const = false,
+            Sym::Tracked(_) | Sym::WithLetters(_) => all_const = false,
         }
     }
     all_const.then_some(Sym::Const)
+}
+
+/// What a node made from operands tracked as `syms` is.
+fn tracked<T, S>(node: T, syms: impl IntoIterator<Item = Sym<S>>) -> Sym<T> {
+    if syms.into_iter().any(|s| matches!(s, Sym::WithLetters(_))) {
+        Sym::WithLetters(node)
+    } else {
+        Sym::Tracked(node)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -781,7 +823,7 @@ pub struct ParametricCompile {
     /// Its tunable-argument model ([`crate::configure::discover_args`]).
     pub model: Option<ArgModel>,
     /// The values the FREE parameters were bound to — the effective point: every free
-    /// row's constant default, overlaid with the emitted call's arguments (when the
+    /// row's default, overlaid with the emitted call's arguments (when the
     /// function is `fn main`'s emitted deliverable, [`Self::entry`]), overlaid with the
     /// caller's pins. Re-running with these pins (moved) is how a caller checks the record.
     pub pinned: BTreeMap<String, Quantity>,
@@ -838,6 +880,32 @@ impl ParametricCompile {
     /// The parametric record of the design, if it compiled.
     pub fn record(&self) -> Option<&ParamRecord> {
         self.design.as_ref().and_then(|d| d.param.as_ref())
+    }
+
+    /// The later calls of the exported function ([`EmittedCall::others`]) that pass another text
+    /// than the exported one, each with the names of those parameters. No `--set` sets a text.
+    pub fn other_texts(&self) -> Vec<(Span, Vec<String>)> {
+        let (Some(entry), Some(target)) = (&self.entry, &self.target) else {
+            return Vec::new();
+        };
+        let calls: Vec<Span> = std::iter::once(entry.span)
+            .chain(entry.others.iter().copied())
+            .collect();
+        let texts = crate::eval::call_texts::texts_at_calls(&self.program, &target.symbol, &calls);
+        let mut calls = calls.into_iter().zip(texts);
+        let Some((_, Some(exported))) = calls.next() else {
+            return Vec::new();
+        };
+        let differ = |texts: CallTexts| -> Vec<String> {
+            let other = texts
+                .into_iter()
+                .filter(|(k, v)| exported.get(k) != Some(v));
+            other.map(|(name, _)| name).collect()
+        };
+        calls
+            .filter_map(|(at, texts)| Some((at, differ(texts?))))
+            .filter(|(_, names)| !names.is_empty())
+            .collect()
     }
 }
 
@@ -1156,11 +1224,12 @@ fn evaluate_resolved(
     out.root = ev.root;
     out.resolved_args = ev.resolved_args;
     out.returned = ev.returned;
-    out.pinned = if spec.call.is_some() {
-        ev.bound
-    } else {
-        spec.pinned.clone()
-    };
+    out.pinned = ev.bound;
+    if spec.call.is_none() {
+        for (name, q) in &spec.pinned {
+            out.pinned.entry(name.clone()).or_insert(*q);
+        }
+    }
     out.deliverables = if spec.call.is_some() {
         ev.emits.iter().filter_map(|e| e.shape).collect()
     } else {
