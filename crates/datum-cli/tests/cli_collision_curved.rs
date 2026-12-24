@@ -113,3 +113,28 @@ fn a_bar_pressed_into_a_curved_wall_reports_its_common_volume() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=two parts whose curved faces cross in lines that meet no edge collide, in every way
+// the check decides a pair; fails_when=the kernel's empty common is believed: it loses both lines in which
+// the rings cross, and the report says "common volume 0mm³ … no collision"; why_new=issue #66;
+// seam=none; no_claim=the volume itself (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn two_rings_one_a_little_tilted_collide() {
+    let dir = scratch();
+    let path = dir.join("rings.datum");
+    std::fs::write(
+        &path,
+        "fn ring() -> Solid { return revolve(circle_profile(6mm), 360deg, 8mm); }\n\
+         fn main() {\n    let a = ring();\n    \
+         let b = move(rotate(ring(), 1.0, 0.0, 0.0, 1deg), 0mm, 0mm, 4mm);\n    \
+         let demo = assembly(a, b);\n    emit demo;\n}\n",
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!((v - 311.646).abs() < 0.1, "meshes {meshes}: {v} mm³\n{out}");
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
