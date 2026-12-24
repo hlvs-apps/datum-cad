@@ -3314,6 +3314,73 @@ void OcctCtx::face_surface_types(std::size_t h, rust::Vec<std::uint8_t>& out) {
   }
 }
 
+void OcctCtx::face_leans(std::size_t h, double dx, double dy, double dz, rust::Vec<double>& out) {
+  try {
+    const TopoDS_Shape& shape = at(h);
+    if (shape.IsNull()) {
+      throw std::runtime_error("the shape is null");
+    }
+    const gp_Dir way(dx, dy, dz);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    for (Standard_Integer i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces(i));
+      const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+      const double side = face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
+      BRepTopAdaptor_FClass2d inside(face, 1e-9);
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      double least = 90.0, u = 0.0, v = 0.0;
+      auto look = [&](double x, double y) {  // whether it is the least so far
+        gp_Pnt p;
+        gp_Vec a, b;
+        surface->D1(x, y, p, a, b);
+        const gp_Vec n = a.Crossed(b);
+        if (n.Magnitude() < 1e-12) return false;  // a pole: it has no direction of its own
+        const double sine = side * n.Dot(gp_Vec(way)) / n.Magnitude();
+        const double lean = std::asin(std::min(1.0, std::max(-1.0, sine))) * 180.0 / M_PI;
+        if (lean >= least) return false;
+        least = lean;
+        u = x;
+        v = y;
+        return true;
+      };
+      constexpr int STEPS = 32;
+      for (int j = 0; j <= STEPS; ++j) {
+        for (int k = 0; k <= STEPS; ++k) {
+          const double x = u0 + (u1 - u0) * j / STEPS, y = v0 + (v1 - v0) * k / STEPS;
+          if (inside.Perform(gp_Pnt2d(x, y)) != TopAbs_OUT) look(x, y);
+        }
+      }
+      for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+        double a, b;
+        const Handle(Geom2d_Curve) c =
+            BRep_Tool::CurveOnSurface(TopoDS::Edge(e.Current()), face, a, b);
+        for (int j = 0; !c.IsNull() && j <= STEPS; ++j) {
+          const gp_Pnt2d q = c->Value(a + (b - a) * j / STEPS);
+          look(q.X(), q.Y());
+        }
+      }
+      for (double step = 1.0 / STEPS; step > 1e-9;) {
+        bool lower = false;
+        for (int j = 0; j < 8 && !lower; ++j) {
+          const double x = u + step * (u1 - u0) * std::cos(j * M_PI / 4),
+                       y = v + step * (v1 - v0) * std::sin(j * M_PI / 4);
+          lower = inside.Perform(gp_Pnt2d(x, y)) != TopAbs_OUT && look(x, y);
+        }
+        if (!lower) step /= 2;
+      }
+      out.push_back(least);
+    }
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT face_leans: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("face_leans: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT face_leans: unknown C++ exception");
+  }
+}
+
 namespace {
 
 // The tangent of edge `e` at its vertex `v` (the curve's first derivative there).
@@ -3827,10 +3894,12 @@ static TopoDS_Wire offset_curves_to_bsplines(const TopoDS_Wire& w) {
   return mkw.Wire();
 }
 
-std::size_t OcctCtx::swept_volume(std::size_t h, double dx, double dy, double dz, double travel) {
+std::size_t OcctCtx::swept_volume(std::size_t h, double dx, double dy, double dz, double travel,
+                                  double clearance) {
   try {
-    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) || !std::isfinite(travel)) {
-      throw std::runtime_error("the direction and the travel must be finite");
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) || !std::isfinite(travel) ||
+        !(clearance >= 0.0) || !std::isfinite(clearance)) {
+      throw std::runtime_error("the direction, the travel and the clearance must be finite");
     }
     if (std::sqrt(dx * dx + dy * dy + dz * dz) < 1e-12 || !(travel > 0.0)) {
       throw std::runtime_error("the direction must not be zero and the travel must be positive");
@@ -3839,7 +3908,7 @@ std::size_t OcctCtx::swept_volume(std::size_t h, double dx, double dy, double dz
     if (solid.IsNull() || !TopExp_Explorer(solid, TopAbs_SOLID).More()) {
       throw std::runtime_error("only a solid can be swept");
     }
-    return push(sweep_volume(solid, gp_Dir(dx, dy, dz), travel), FaceHist::made());
+    return push(sweep_volume(solid, gp_Dir(dx, dy, dz), travel, clearance), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT swept_volume: ") + e.GetMessageString());
   } catch (const std::exception& e) {

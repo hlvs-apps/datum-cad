@@ -76,18 +76,26 @@ struct Options {
   double gzero = 1e-7;  // a normal whose z is below this is horizontal
   double mesh = 0.02;   // deflection and angle of the mesh that says where to look for points
   double ang = 0.2;
-  double fit = 2e-5;    // how far a new curve may be from the surfaces it lies on
-  double zeps = 5e-4;   // sheets closer than this meet along their common border
-  double lax = 2e-2;    // a sheet that ends short of its border by less is taken to its end
-  double small = 2e-4;  // a shorter stretch becomes a point
-  double thin = 2e-5;   // and so does one that is narrower than this in the map
+  double fit = 2e-5;        // how far a new curve may be from the surfaces it lies on
+  double zeps = 5e-4;       // sheets closer than this meet along their common border
+  double lax = 2e-2;        // a sheet that ends short of its border by less is taken to its end
+  double small = 2e-4;      // a shorter stretch becomes a point
+  double thin = 2e-5;       // and so does one that is narrower than this in the map
+  size_t places = 6000000;  // more on all curves together are too many
+  bool spread = false;      // how curves that leave a place tangent to each other are kept in order
   int threads = 8;
+  bool sketch = false;  // only the layers are asked for, no border: any mesh will do
+  bool grown = false;   // the solid was grown: its faces can fold over themselves, and overlap
 };
 [[noreturn]] inline void fail(const std::string& m) {
   throw std::runtime_error(m);
 }
 // The solid itself cannot be swept: no other snapping distance helps.
 struct Unusable : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// Curves run so close to each other that telling them apart takes too many places.
+struct TooFine : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 // The solid has a gap along z that the travel does not close.
@@ -259,7 +267,36 @@ struct Source {
     mp.Relative = false;
     mp.MinSize = 1e-5;
     mp.AllowQualityDecrease = false;
-    BRepMesh_IncrementalMesh mesh(src, mp);
+    // which faces get a grid of their own
+    std::vector<char> laid;
+    if (options_.sketch) {
+      TopTools_IndexedMapOfShape all;
+      TopExp::MapShapes(src, TopAbs_FACE, all);
+      laid.assign(all.Extent(), 1);
+    } else if (options_.grown) {  // the kernel's mesher does not come back from a face that folds
+
+      TopoDS_Compound rest;
+      BRep_Builder B;
+      B.MakeCompound(rest);
+      TopTools_IndexedMapOfShape all;
+      TopExp::MapShapes(src, TopAbs_FACE, all);
+      laid.assign(all.Extent(), 1);
+      parallel(laid.size(), options_.threads, [&](size_t i, int) {
+        Surf S;
+        S.f = TopoDS::Face(all(i + 1));
+        BRepTools::UVBounds(S.f, S.u0, S.u1, S.v0, S.v1);
+        for (TopExp_Explorer q(S.f, TopAbs_EDGE); q.More() && laid[i]; q.Next()) {
+          double a, b;
+          const auto pc = BRep_Tool::CurveOnSurface(TopoDS::Edge(q.Current()), S.f, a, b);
+          laid[i] = !pc.IsNull() && sideOf(S, pc, a, b) >= 0;
+        }
+      });
+      for (size_t i = 0; i < laid.size(); i++)
+        if (!laid[i]) B.Add(rest, all(i + 1));
+      BRepMesh_IncrementalMesh mesh(rest, mp);
+    } else {
+      BRepMesh_IncrementalMesh mesh(src, mp);
+    }
     TopTools_IndexedMapOfShape fm, em, vm;
     TopExp::MapShapes(src, TopAbs_FACE, fm);
     faces_.resize(fm.Extent());
@@ -277,20 +314,34 @@ struct Source {
       S.vp = S.s->IsVPeriodic();
       TopLoc_Location l;
       auto T = BRep_Tool::Triangulation(S.f, l);
-      if (T.IsNull() || !T->HasUVNodes()) throw Unusable("a face could not be meshed");
-      int n = T->NbNodes();
-      S.uv.resize(n);
-      S.p.resize(n);
-      S.g.resize(n);
-      S.sn.assign(n, 0);
-      for (int k = 0; k < n; k++) {
-        S.uv[k] = T->UVNode(k + 1);
-        S.p[k] = T->Node(k + 1).Transformed(l.Transformation());
-      }
-      for (int k = 1; k <= T->NbTriangles(); k++) {
-        int a, b, c;
-        T->Triangle(k).Get(a, b, c);
-        S.t.push_back({a - 1, b - 1, c - 1});
+      // Now and then the mesher leaves out a sound face, and takes it with other settings.
+      if (laid.empty() || !laid[i])
+        for (double d : {2.5, .5, 5.}) {
+          if (!T.IsNull()) break;
+          IMeshTools_Parameters other = mp;
+          other.Deflection *= d;
+          other.InParallel = false;
+          BRepMesh_IncrementalMesh again(S.f, other);
+          T = BRep_Tool::Triangulation(S.f, l);
+        }
+      const bool own = T.IsNull() || !T->HasUVNodes() || (!laid.empty() && laid[i]);
+      std::vector<double> gu, gv;
+      if (own) layGrid(S, gu, gv);
+      int n = own ? 0 : T->NbNodes();
+      if (!own) {
+        S.uv.resize(n);
+        S.p.resize(n);
+        S.g.resize(n);
+        S.sn.assign(n, 0);
+        for (int k = 0; k < n; k++) {
+          S.uv[k] = T->UVNode(k + 1);
+          S.p[k] = T->Node(k + 1).Transformed(l.Transformation());
+        }
+        for (int k = 1; k <= T->NbTriangles(); k++) {
+          int a, b, c;
+          T->Triangle(k).Get(a, b, c);
+          S.t.push_back({a - 1, b - 1, c - 1});
+        }
       }
       for (TopExp_Explorer q(S.f, TopAbs_EDGE); q.More(); q.Next()) {
         auto e = TopoDS::Edge(q.Current());
@@ -330,6 +381,12 @@ struct Source {
         double a, b2;
         c.pc = BRep_Tool::CurveOnSurface(e, S.f, a, b2);
         if (c.pc.IsNull()) throw Unusable("an edge has no parameter curve");
+        edges_[ei - 1].ce.push_back((int)coedges_.size());
+        if (own) {
+          alongGrid(S, gu, gv, edges_[ei - 1], c);
+          coedges_.push_back(c);
+          continue;
+        }
         auto pg = BRep_Tool::PolygonOnTriangulation(e, T, l);
         if (pg.IsNull() || !pg->HasParameters()) throw Unusable("an edge has no mesh polygon");
         {  // a seam has two polygons: take the one whose nodes lie on this parameter curve
@@ -344,7 +401,6 @@ struct Source {
           c.nd.push_back(pg->Node(k) - 1);
           c.paramAt.push_back(pg->Parameter(k));
         }
-        edges_[ei - 1].ce.push_back((int)coedges_.size());
         coedges_.push_back(c);
       }
     }
@@ -358,6 +414,115 @@ struct Source {
       fine += resolve(faces_[i], fce[i]) > 0;
       signs(faces_[i]);
     });
+  }
+  // The mesher gives up on a face that folds over itself. The mesh only says where to look, so a
+  // plain grid over the patch does as well, if all its borders run along the sides of the patch.
+  static int sideOf(const Surf& S, const Handle(Geom2d_Curve) & pc, double a, double b) {
+    const double tu = 1e-7 * (S.u1 - S.u0), tv = 1e-7 * (S.v1 - S.v0);
+    for (int k = 0; k < 4; k++) {
+      bool on = true;
+      for (int i = 0; i <= 8 && on; i++) {
+        const auto q = pc->Value(a + (b - a) * i / 8);
+        on = k < 2 ? std::abs(q.X() - (k ? S.u1 : S.u0)) < tu
+                   : std::abs(q.Y() - (k == 3 ? S.v1 : S.v0)) < tv;
+      }
+      if (on) return k;
+    }
+    return -1;
+  }
+  void layGrid(Surf& S, std::vector<double>& gu, std::vector<double>& gv) const {
+    // As many steps as the turning of the surface asks for: over a few lines each way.
+    auto steps = [&](bool alongU) {
+      double most = 0;
+      const int n = 24;
+      for (double w : {.02, .27, .5, .73, .98}) {
+        double turn = 0, length = 0;
+        gp_Vec was;
+        gp_Pnt from;
+        for (int i = 0; i <= n; i++) {
+          const double t = (i + .01) / (n + .02);
+          const double u = S.u0 + (S.u1 - S.u0) * (alongU ? t : w);
+          const double v = S.v0 + (S.v1 - S.v0) * (alongU ? w : t);
+          gp_Pnt p;
+          gp_Vec a, b;
+          S.s->D1(u, v, p, a, b);
+          const gp_Vec m = a.Crossed(b);
+          if (i && m.Magnitude() > 1e-12 && was.Magnitude() > 1e-12) turn += m.Angle(was);
+          if (i) length += p.Distance(from);
+          was = m;
+          from = p;
+        }
+        most = std::max({most, turn / options_.ang, std::sqrt(length * turn / 8 / options_.mesh)});
+      }
+      return std::clamp((int)std::ceil(most), 2, options_.sketch ? 48 : 24);
+    };
+    const int nu = steps(true), nv = steps(false);
+    for (int i = 0; i <= nu; i++) gu.push_back(S.u0 + (S.u1 - S.u0) * i / nu);
+    for (int i = 0; i <= nv; i++) gv.push_back(S.v0 + (S.v1 - S.v0) * i / nv);
+    for (TopExp_Explorer q(S.f, TopAbs_EDGE); q.More(); q.Next()) {
+      double a, b;
+      const auto pc = BRep_Tool::CurveOnSurface(TopoDS::Edge(q.Current()), S.f, a, b);
+      const int k = pc.IsNull() ? -1 : sideOf(S, pc, a, b);
+      if (k < 0 && options_.sketch) continue;
+      if (k < 0) throw Unusable("a face could not be meshed");
+      for (double t : {a, b}) {
+        const auto x = pc->Value(t);
+        (k < 2 ? gv : gu).push_back(k < 2 ? x.Y() : x.X());
+      }
+    }
+    for (auto* g : {&gu, &gv}) {
+      std::sort(g->begin(), g->end());
+      const double same = 1e-7 * (g->back() - g->front());
+      g->erase(std::unique(g->begin(), g->end(), [&](double x, double y) { return y - x < same; }),
+               g->end());
+    }
+    const int m = (int)gv.size();
+    for (double u : gu)
+      for (double v : gv) {
+        S.uv.push_back(gp_Pnt2d(u, v));
+        S.p.push_back(S.s->Value(u, v));
+      }
+    S.g.resize(S.uv.size());
+    S.sn.assign(S.uv.size(), 0);
+    for (int i = 0; i + 1 < (int)gu.size(); i++)
+      for (int j = 0; j + 1 < m; j++) {
+        const int a = i * m + j, b = a + m;
+        S.t.push_back({a, b, b + 1});
+        S.t.push_back({a, b + 1, a + 1});
+      }
+  }
+  void alongGrid(const Surf& S, const std::vector<double>& gu, const std::vector<double>& gv,
+                 const SrcEdge& E, CoEdge& c) const {
+    const int k = sideOf(S, c.pc, E.f, E.l), m = (int)gv.size();
+    if (k < 0) {
+      c.nd = {0, 0};
+      c.paramAt = {E.f, E.l};
+      return;
+    }
+    const auto& g = k < 2 ? gv : gu;
+    auto along = [&](double t) {
+      const auto q = c.pc->Value(t);
+      return k < 2 ? q.Y() : q.X();
+    };
+    const double a = along(E.f), b = along(E.l), same = 1e-6 * (g.back() - g.front());
+    for (int i = 0; i < (int)g.size(); i++) {
+      if (g[i] < std::min(a, b) - same || g[i] > std::max(a, b) + same) continue;
+      double t0 = E.f, t1 = E.l;
+      for (int q = 0; q < 60; q++) {
+        const double t = (t0 + t1) / 2;
+        ((along(t) < g[i]) == (a < b) ? t0 : t1) = t;
+      }
+      double t = (t0 + t1) / 2;
+      if (std::abs(g[i] - a) <= same) t = E.f;
+      if (std::abs(g[i] - b) <= same) t = E.l;
+      const int last = (int)gu.size() - 1;
+      c.nd.push_back(k == 0 ? i : k == 1 ? last * m + i : k == 2 ? i * m : i * m + m - 1);
+      c.paramAt.push_back(t);
+    }
+    if (a > b) {
+      std::reverse(c.nd.begin(), c.nd.end());
+      std::reverse(c.paramAt.begin(), c.paramAt.end());
+    }
   }
   // Split a face's triangles until the normal's z runs nearly straight along every triangle edge
   // that could hide a sign change: a nearly vertical, nearly flat patch gets few triangles from the
@@ -486,6 +651,23 @@ struct Source {
     auto q = c.pc->Value(t);
     return faces_[c.face].normalZ(q.X(), q.Y());
   }
+  // A rounding that runs into a flat end stands upright all along that border. What its normal does
+  // there is what it does just inside: how much the normal's z changes per mm on the way in.
+  double inside(const CoEdge& c, double t) const {
+    gp_Pnt2d q;
+    gp_Vec2d d;
+    c.pc->D1(t, q, d);
+    const Surf& S = faces_[c.face];
+    double gu, gv, m;
+    S.G(q.X(), q.Y(), gu, gv, m);
+    gp_Pnt p;
+    gp_Vec a, b;
+    S.s->D1(q.X(), q.Y(), p, a, b);
+    const double far = (a * -d.Y() + b * d.X()).Magnitude();  // the step to the left, in mm
+    if (m * far < 1e-300) return 0;
+    const double g = (-gu * d.Y() + gv * d.X()) / (m * far);
+    return c.rev ? -g : g;  // seen from outside the face lies to the left of its border
+  }
   double root(const std::function<double(double)>& f, double a, double b) const {
     double fa = f(a), fb = f(b);
     if (std::abs(fa) < 1e-14) return a;
@@ -519,13 +701,29 @@ struct Source {
         auto& S = faces_[c[j]->face];
         return S.side ? 0 : (int)S.sn[c[j]->nd[k]];
       };
+      bool upright[2] = {false, false};
+      for (int j = 0; j < 2; j++) {
+        auto& S = faces_[c[j]->face];
+        const auto& nd = c[j]->nd;
+        if (S.side || !faces_[c[1 - j]->face].side || nd.size() < 3) continue;
+        upright[j] = std::all_of(nd.begin(), nd.end(),
+                                 [&](int k) { return std::abs(S.g[k]) < options_.gzero; });
+        // A patch of a scan that is nearly flat says nothing there but its noise.
+        double most = 0;
+        for (double t : c[j]->paramAt) most = std::max(most, std::abs(inside(*c[j], t)));
+        upright[j] &= most > 1e-2;
+        for (size_t k = 1; k + 1 < nd.size() && upright[j]; k++)
+          if (const double g = inside(*c[j], c[j]->paramAt[k]); g != 0)
+            S.sn[nd[k]] = g < 0 ? -1 : 1;
+      }
       std::vector<double> brk{E.f, E.l};
       std::vector<std::pair<int, double>> tr[2];
       for (int j = 0; j < 2; j++)
         for (size_t k = 0; k + 1 < c[j]->paramAt.size(); k++)
           if (sgn(j, k) * sgn(j, k + 1) < 0) {
-            double t = root([&](double x) { return edgeNormalZ(*c[j], x); }, c[j]->paramAt[k],
-                            c[j]->paramAt[k + 1]);
+            double t = root(
+                [&](double x) { return upright[j] ? inside(*c[j], x) : edgeNormalZ(*c[j], x); },
+                c[j]->paramAt[k], c[j]->paramAt[k + 1]);
             for (double b : {E.f, E.l})
               if (E.c->Value(b).Distance(E.c->Value(t)) < 1e-6 &&
                   std::abs(b - t) < 0.5 * (E.l - E.f))
@@ -587,7 +785,7 @@ struct Source {
             for (int z = 1; z <= bs->NbKnots(); z++)
               if (bs->Knot(z) > E.f && bs->Knot(z) < E.l) kn.push_back(bs->Knot(z));
           std::sort(kn.begin(), kn.end());
-          int d = Handle(Geom_Line)::DownCast(E.c).IsNull() ? 8 : 1;
+          int d = !Handle(Geom_Line)::DownCast(E.c).IsNull() ? 1 : options_.grown ? 2 : 8;
           for (size_t z = 0; z + 1 < kn.size(); z++)
             for (int y = z ? 0 : 1; y < d; y++) {
               double t = kn[z] + (kn[z + 1] - kn[z]) * y / d;
@@ -677,12 +875,22 @@ struct Source {
         R.t = t;
       } else {
         gp_XY A = S.uv[key.first].XY(), D = S.uv[key.second].XY() - A;
-        double t = root(
-            [&](double x) {
-              gp_XY r = A + D * x;
-              return S.normalZ(r.X(), r.Y());
-            },
-            0, 1);
+        auto g = [&](double x) {
+          gp_XY r = A + D * x;
+          return S.normalZ(r.X(), r.Y());
+        };
+        // A border the face stands upright along is no outline: that crosses beside it, inside.
+        double from = 0, to = 1;
+        for (int end = 0; end < 2; end++) {
+          const int k = end ? key.second : key.first;
+          if (std::abs(S.g[k]) >= options_.gzero) continue;
+          for (double in = 1e-2; in > 1e-8; in /= 4)
+            if (const double x = end ? 1 - in : in; g(x) * S.sn[k] > 0) {
+              (end ? to : from) = x;
+              break;
+            }
+        }
+        const double t = root(g, from, to);
         q = gp_Pnt2d(A + D * t);
       }
       int n = (int)pt.size();

@@ -611,7 +611,11 @@ struct ChainBuilder : Arrangement {
             o_.face = l.face;
             for (auto& t : map_.segments[e].tags) {
               const Curve& k = curves_[t.k];
+              // of two curves that run together in the map, the middles need not lie together
               double m = (t.t0 + t.t1) / 2;
+              if (t.k != lk)
+                m = std::clamp(closest(t.k, m, {C.X(), C.Y()}), std::min(t.t0, t.t1),
+                               std::max(t.t0, t.t1));
               gp_Pnt P = curvePoint(k, m);
               for (size_t j = 0; j < k.s.size(); j++) {
                 if (k.s[j].face != l.face || k.s[j].sgn != (s ? 1 : -1)) continue;
@@ -672,8 +676,13 @@ struct ChainBuilder : Arrangement {
       }
     });
     for (double d : nd) needed_ = std::max(needed_, d);
-    for (auto& h : layersIn_)
-      for (size_t i = 2; i < h.size(); i += 2) needed_ = std::max(needed_, h[i].z - h[i - 1].z);
+    for (auto& h : layersIn_) {
+      int in = 0;
+      for (size_t i = 0; i + 1 < h.size(); i++) {
+        in -= h[i].sgn;
+        if (in <= 0 && h[i + 1].sgn < 0) needed_ = std::max(needed_, h[i + 1].z - h[i].z);
+      }
+    }
     for (int s = 0; s < 2; s++) {
       auto& r = regionOf_[s];
       r.resize(map_.loops.size());

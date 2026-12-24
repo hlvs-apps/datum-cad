@@ -339,6 +339,12 @@ struct OcctCtx {
   // 6 B-spline, 7 revolution, 8 extrusion, 9 offset, 10 other).
   void face_surface_types(std::size_t h, rust::Vec<std::uint8_t>& out);
 
+  // For every face of `h`, in the same order, the smallest angle (degrees) of its surface against the
+  // direction `(dx, dy, dz)`: 90 where it faces along it, 0 where it stands upright, below 0 where it
+  // leans over what comes that way. Taken on the exact surface, at many places and from the lowest of
+  // them downhill.
+  void face_leans(std::size_t h, double dx, double dy, double dz, rust::Vec<double>& out);
+
   // Offset the planar profile FACE `h` by `distance` mm in its plane (outward for a
   // positive distance, with ROUND joins — BRepOffsetAPI_MakeOffset/GeomAbs_Arc).
   // REQUIRES exactly one closed result wire, a valid +Z face and a positive area: a
@@ -369,10 +375,12 @@ struct OcctCtx {
   std::size_t prism_solid(std::size_t h, double dx, double dy, double dz);
 
   // The volume the solid `h` passes through on a move of `travel` (mm, > 0) along the direction
-  // `(dx, dy, dz)` (any length but 0), with the solid's own surfaces: see sweep_volume.cpp. Throws
+  // `(dx, dy, dz)` (any length but 0), with the solid's own surfaces: see sweep_volume.cpp. With a
+  // `clearance` (mm, >= 0) the solid is grown by it on every side first. Throws
   // (-> a Rust Err) where the travel does not close a gap the solid has along the move, or where no
   // valid solid comes out.
-  std::size_t swept_volume(std::size_t h, double dx, double dy, double dz, double travel);
+  std::size_t swept_volume(std::size_t h, double dx, double dy, double dz, double travel,
+                           double clearance);
 
   // The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
   // grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel

@@ -873,6 +873,8 @@ pub enum ShapeKind {
         direction: [f64; 3],
         /// How far the solid moves (mm).
         travel: Quantity,
+        /// How much larger the solid is taken on every side (mm); none was asked for: nothing.
+        clearance: Option<Quantity>,
     },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,

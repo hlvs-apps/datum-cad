@@ -452,8 +452,8 @@ pub fn insertion_bevel(
     )
 }
 
-/// `swept_volume(solid, dx, dy, dz, travel)` — the volume `solid` passes through on a
-/// straight move of `travel` along `direction`. Returns the new shape's id, with
+/// `swept_volume(solid, dx, dy, dz, travel[, clearance])` — the volume `solid`, grown by
+/// `clearance` on every side, passes through on a straight move of `travel` along `direction`. Returns the new shape's id, with
 /// `inputs[0]` the moving solid. The direction and travel are validated at lowering
 /// (E0966).
 pub fn swept_volume(
@@ -461,10 +461,15 @@ pub fn swept_volume(
     solid: ShapeId,
     direction: [f64; 3],
     travel: Quantity,
+    clearance: Option<Quantity>,
     span: Span,
 ) -> ShapeId {
     design.add_shape(
-        ShapeKind::SweptVolume { direction, travel },
+        ShapeKind::SweptVolume {
+            direction,
+            travel,
+            clearance,
+        },
         span,
         vec![solid],
     )

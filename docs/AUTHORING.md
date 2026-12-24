@@ -259,9 +259,9 @@ the goal is to **slide it past path-blocking material** in a straight line — t
 the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
 
 **`swept_volume` for a freeform or scanned part.** `insertion_channel` carves the part's *outline*, as
-wide everywhere as the part is anywhere. `cut(block, swept_volume(part, dx, dy, dz, travel))` leaves the
+wide everywhere as the part is anywhere. `cut(block, swept_volume(part, dx, dy, dz, travel, clearance))` leaves the
 cavity the part really needs, on its own surfaces: where the part is narrower further in, the block
-supports it there. There is no clearance in it (LANGUAGE.md §8.1), and `datum assembly` does not check it.
+supports it there. The clearance is the play all round (LANGUAGE.md §8.1). `datum assembly` does not check it.
 
 ### Importing a MULTI-BODY assembly (`import_assembly`) + inferring its motion
 

@@ -8,17 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
-- **Cut the exact cavity a part slides into.** `swept_volume(solid, dx, dy, dz, travel)` is the space a
-  part passes through on a straight move, in any direction: `cut(block, swept_volume(part, 0, 0, 1, 80mm))`
-  leaves a cavity the part goes into from above, undercuts and all.
+- **Cut the exact cavity a part slides into.** `swept_volume(solid, dx, dy, dz, travel[, clearance])` is the
+  space a part passes through on a straight move, in any direction:
+  `cut(block, swept_volume(part, 0, 0, 1, 80mm, 0.3mm))` leaves a cavity the part goes into from above,
+  undercuts and all, with 0.3 mm of play on every side.
   - The part's own surfaces stay: a NURBS face stays that NURBS face with a new border, a sphere a
     sphere. Nothing becomes a mesh. The walls between are planes, cylinders and ruled splines.
   - It works on scans. A camera of 15,917 faces becomes a solid of about 14,100 faces in about 40 s on a
-    calm computer, with 2 GB of memory. Along 2,078 lines through it, the result was off by 1e-12 mm.
-  - It has no clearance: add the play in the slicer.
+    calm computer, with 2 GB of memory. No surface of its cavity leans over the way in.
+  - Every result is checked against the part all over its surface before it is returned.
   - A travel that leaves a gap of the part open is refused with the travel that closes it (`E0967`), and so
     is a sweep that does not come out as a valid solid. That happens with a large scan when the move runs
-    nearly along one of its flat sides.
+    nearly along one of its flat sides, and can happen when a move runs along a flat end with a rounded edge.
 
 ## [0.40.0.1] - 2026-12-23
 

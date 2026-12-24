@@ -1709,8 +1709,10 @@ pub trait GeometryBackend {
     /// [`Self::swept_outline`], which extrudes one outline, a ledge under a wider part of
     /// `h` stays outside. The OCCT backend keeps the part's own surfaces: every face seen
     /// against the move, every face seen along it (moved by `travel`), and ruled walls at
-    /// the outline; nothing is triangulated. It fails when `travel` does not close a gap
-    /// that `h` has along the move (the message names the travel that does).
+    /// the outline; nothing is triangulated. With a `clearance` (mm, 0 for none) `h` is
+    /// grown by it on every side first: its faces move out and its sharp outer edges get
+    /// roundings. It fails when `travel` does not close a gap that `h` has along the move
+    /// (the message names the travel that does).
     ///
     /// The default errors so a focused test mock need not provide it.
     fn swept_volume(
@@ -1718,6 +1720,7 @@ pub trait GeometryBackend {
         _h: Handle,
         _direction: [f64; 3],
         _travel: f64,
+        _clearance: f64,
     ) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not build swept volumes (swept_volume unimplemented)",
@@ -3420,11 +3423,12 @@ pub enum StubNode {
         length: f64,
         clearance: f64,
     },
-    /// `swept_volume(h, direction, travel)` — the volume `inner` passes through.
+    /// `swept_volume(h, direction, travel, clearance)` — the volume `inner` passes through.
     SweptVolume {
         inner: Handle,
         direction: [f64; 3],
         travel: f64,
+        clearance: f64,
     },
     /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
     /// offset of `dist` (the fit clearance).
@@ -3895,12 +3899,14 @@ impl GeometryBackend for StubBackend {
         h: Handle,
         direction: [f64; 3],
         travel: f64,
+        clearance: f64,
     ) -> GeometryResult<Handle> {
         self.require(h)?;
         Ok(self.push(StubNode::SweptVolume {
             inner: h,
             direction,
             travel,
+            clearance,
         }))
     }
 
@@ -7892,8 +7898,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Mirror { nx, ny, nz } => {
                 self.lower_mirror(shape, nx.value, ny.value, nz.value, span)?
             }
-            ShapeKind::SweptVolume { direction, travel } => {
-                self.lower_swept_volume(shape, *direction, travel.value, span)?
+            ShapeKind::SweptVolume {
+                direction,
+                travel,
+                clearance,
+            } => {
+                let clearance = clearance.map_or(0.0, |c| c.value);
+                self.lower_swept_volume(shape, *direction, travel.value, clearance, span)?
             }
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
@@ -8702,26 +8713,35 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .map_err(|e| e.into_diagnostic(span))
     }
 
-    /// Lower a `swept_volume(solid, dx, dy, dz, travel)` ([`ShapeKind::SweptVolume`]) to a
-    /// [`GeometryBackend::swept_volume`]. A direction of no length or a travel that is not
-    /// positive is E0966 — checked HERE so the diagnostic is uniform across backends; a
+    /// Lower a `swept_volume(solid, dx, dy, dz, travel[, clearance])`
+    /// ([`ShapeKind::SweptVolume`]) to a [`GeometryBackend::swept_volume`]. A direction of no
+    /// length, a travel that is not positive or a negative clearance is E0966 — checked HERE so the diagnostic is uniform across backends; a
     /// sweep the kernel cannot build is E0967.
     fn lower_swept_volume(
         &mut self,
         shape: &crate::ir::Shape,
         direction: [f64; 3],
         travel: f64,
+        clearance: f64,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
         for (x, name) in direction.into_iter().zip(["x", "y", "z"]) {
             finite_param(x, &format!("swept_volume direction {name}"), span)?;
         }
         finite_param(travel, "swept_volume travel", span)?;
+        finite_param(clearance, "swept_volume clearance", span)?;
         let length2: f64 = direction.iter().map(|x| x * x).sum();
         if length2 <= f64::EPSILON || !length2.is_finite() || travel <= 0.0 {
             return Err(Diagnostic::error(
                 "a swept_volume needs a direction (dx, dy, dz) other than (0, 0, 0) and a \
                  travel greater than 0mm",
+                span,
+            )
+            .with_code("E0966"));
+        }
+        if clearance < 0.0 {
+            return Err(Diagnostic::error(
+                "a swept_volume's clearance must not be negative (leave it out for none)",
                 span,
             )
             .with_code("E0966"));
@@ -8737,7 +8757,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0407")
         })?;
         self.backend
-            .swept_volume(base, direction, travel)
+            .swept_volume(base, direction, travel, clearance)
             .map_err(|e| Diagnostic::error(e.message, span).with_code("E0967"))
     }
 

@@ -96,6 +96,61 @@ struct Arrangement : Source {
       rec(k.base[i], p, k.base[i + 1], q, 0);
     }
   }
+  // The round edges of one upright cylinder all lie on one circle in the map. Cut at the same
+  // angles they share their chords and need not be told apart, which would take 100,000 places a
+  // circle.
+  std::vector<int> ring_;  // curve -> its circle, or -1
+  void cutRingsAlike() {
+    ring_.assign(curves_.size(), -1);
+    std::map<std::array<long long, 3>, std::vector<int>> rings;
+    for (size_t i = 0; i < curves_.size(); i++) {
+      if (curves_[i].type != 0) continue;
+      auto c = Handle(Geom_Circle)::DownCast(curves_[i].c);
+      if (c.IsNull() || std::abs(c->Axis().Direction().Z()) < 1 - 1e-15) continue;
+      rings[{std::llround(c->Location().X() * 1e7), std::llround(c->Location().Y() * 1e7),
+             std::llround(c->Radius() * 1e7)}]
+          .push_back((int)i);
+    }
+    const double turn = 2 * M_PI;
+    int number = 0;
+    for (auto& r : rings) {
+      if (r.second.size() < 2) continue;
+      auto about = [&](int i, double& zero, double& way) {
+        const gp_Circ c = Handle(Geom_Circle)::DownCast(curves_[i].c)->Circ();
+        zero = std::atan2(c.XAxis().Direction().Y(), c.XAxis().Direction().X());
+        way = c.Axis().Direction().Z() > 0 ? 1 : -1;
+      };
+      std::vector<double> at;
+      for (int j = 0; j < 16; j++) at.push_back(turn * j / 16);
+      for (int i : r.second) {
+        double zero, way;
+        about(i, zero, way);
+        for (double t : {curves_[i].ta, curves_[i].tb}) {
+          const double a = zero + way * t;
+          at.push_back(a - turn * std::floor(a / turn));
+        }
+      }
+      std::sort(at.begin(), at.end());
+      at.erase(std::unique(at.begin(), at.end(), [](double a, double b) { return b - a < 1e-10; }),
+               at.end());
+      for (int i : r.second) {
+        Curve& k = curves_[i];
+        double zero, way;
+        about(i, zero, way);
+        k.base.clear();
+        for (double a : at) {
+          double t = way * (a - zero) - k.ta;
+          t -= turn * std::floor(t / turn);
+          if (t > 1e-9 && t < k.tb - k.ta - 1e-9) k.base.push_back(k.ta + t);
+        }
+        k.base.push_back(k.ta);
+        k.base.push_back(k.tb);
+        std::sort(k.base.begin(), k.base.end());
+        ring_[i] = number;
+      }
+      number++;
+    }
+  }
   // Halve the chords where another curve runs close beside them in nearly the same direction, until
   // the two are told apart or lie within the snapping distance. Crossings at a clear angle need no
   // refinement.
@@ -111,6 +166,21 @@ struct Arrangement : Source {
       for (size_t i = 0; i + 1 < ts[k].size(); i++)
         er[k].push_back(err(k, ts[k][i], xy[k][i], ts[k][i + 1], xy[k][i + 1]));
     });
+    // The same chord of the same circle, or the next one.
+    auto alike = [&](int k, int i, int l, int j) {
+      if (ring_[k] < 0 || ring_[k] != ring_[l]) return false;
+      const Vec2 a[2] = {xy[k][i], xy[k][i + 1]}, b[2] = {xy[l][j], xy[l][j + 1]};
+      auto same = [&](const Vec2& p, const Vec2& q) {
+        return std::abs(p[0] - q[0]) + std::abs(p[1] - q[1]) < options_.snap / 2;
+      };
+      for (int x = 0; x < 2; x++)
+        for (int y = 0; y < 2; y++) {
+          if (!same(a[x], b[y])) continue;
+          const Vec2 &o = a[x], &p = a[1 - x], &q = b[1 - y];
+          return same(p, q) || (p[0] - o[0]) * (q[0] - o[0]) + (p[1] - o[1]) * (q[1] - o[1]) < 0;
+        }
+      return false;
+    };
     double flo = options_.snap * .2;
     size_t tot = 0;
     int pass = 0;
@@ -123,7 +193,7 @@ struct Arrangement : Source {
           al += std::hypot(xy[k][i][0] - xy[k][i + 1][0], xy[k][i][1] - xy[k][i + 1][1]);
         }
       tot = id.size();
-      if (tot > 6000000) fail("the part's outline needs too many points");
+      if (tot > options_.places) throw TooFine("the part's outline needs too many points");
       al /= std::max<size_t>(1, tot);
       Grid g = grid(std::max(al * 1.5, 1e-3));
       g.build(tot, [&](size_t i, auto emit) {
@@ -144,6 +214,7 @@ struct Arrangement : Source {
               double e = er[k][i], f = er[l][j];
               if (e <= flo && f <= flo) continue;
               if ((mark[p] || e <= flo) && (mark[q] || f <= flo)) continue;
+              if (alike(k, i, l, j)) continue;
               const Vec2 &A = xy[k][i], &B = xy[k][i + 1], &C = xy[l][j], &D = xy[l][j + 1];
               double ux = B[0] - A[0], uy = B[1] - A[1], chainVertices_ = D[0] - C[0],
                      vy = D[1] - C[1], lu = std::hypot(ux, uy), lv = std::hypot(chainVertices_, vy);
@@ -195,12 +266,14 @@ struct Arrangement : Source {
             };
             for (int y = g.st[c]; y < g.st[c + 1]; y++) {
               int q = g.it[y];
-              if (q == p || id[q].first == k) continue;
+              if (q == p || id[q].first == k || alike(k, i, id[q].first, id[q].second)) continue;
               if (touches(q)) nb.push_back(q);
             }
             for (size_t u = 0; u < nb.size() && !mark[p]; u++)
               for (size_t v = u + 1; v < nb.size() && !mark[p]; v++) {
-                if (id[nb[u]].first == id[nb[v]].first) continue;
+                if (id[nb[u]].first == id[nb[v]].first ||
+                    alike(id[nb[u]].first, id[nb[u]].second, id[nb[v]].first, id[nb[v]].second))
+                  continue;
                 const Vec2 &C = xy[id[nb[u]].first][id[nb[u]].second],
                            &D = xy[id[nb[u]].first][id[nb[u]].second + 1],
                            &G = xy[id[nb[v]].first][id[nb[v]].second],
@@ -226,6 +299,18 @@ struct Arrangement : Source {
               }
           }
       });
+      // What is halved on one curve of a circle is halved on all of them.
+      std::map<std::array<long long, 3>, std::vector<int>> shared;
+      for (size_t p = 0; p < tot; p++) {
+        auto [k, i] = id[p];
+        if (ring_[k] < 0) continue;
+        const Vec2 &A = xy[k][i], &B = xy[k][i + 1];
+        shared[{ring_[k], std::llround((A[0] + B[0]) * 1e6), std::llround((A[1] + B[1]) * 1e6)}]
+            .push_back((int)p);
+      }
+      for (auto& c : shared)
+        if (std::any_of(c.second.begin(), c.second.end(), [&](int p) { return mark[p] != 0; }))
+          for (int p : c.second) mark[p] = 1;
       size_t base = 0, cnt = 0;
       std::vector<size_t> off(n);
       for (size_t k = 0; k < n; k++) {
@@ -421,10 +506,177 @@ struct Arrangement : Source {
         xy[h].insert(xy[h].begin() + i, q.second);
       }
   }
+  // The other way with curves that leave one place tangent to each other: none is joined to
+  // another. Each goes straight from there to where they are clearly apart, all equally far, and
+  // the places between, which would run together, are left out. So their order is never in doubt.
+  void spreadTangents(std::vector<std::vector<double>>& ts,
+                      std::vector<std::vector<Vec2>>& xy) const {
+    const double apart = options_.snap * 4, longest = 5e-2;
+    auto between = [](const Vec2& a, const Vec2& b) {
+      return std::hypot(a[0] - b[0], a[1] - b[1]);
+    };
+    auto place = [&](int k, double t) {
+      const gp_Pnt p = curvePoint(curves_[k], t);
+      return Vec2{p.X(), p.Y()};
+    };
+    // Where curve k, going on from its place i to one side, is r away from p.
+    struct Way {
+      double t = NAN;
+      int last = -1;  // the last of its places before that
+    };
+    auto away = [&](int k, int i, int step, const Vec2& p, double r) {
+      Way w;
+      const auto& x = xy[k];
+      for (int j = i + step; j >= 0 && j < (int)x.size(); j += step) {
+        if (between(x[j], p) <= r) continue;
+        double a = ts[k][j - step], b = ts[k][j];
+        for (int n = 0; n < 60 && a != b; n++) {
+          const double c = (a + b) / 2;
+          if (c == a || c == b) break;
+          (between(place(k, c), p) > r ? b : a) = c;
+        }
+        w.t = b;
+        w.last = j - step;
+        break;
+      }
+      return w;
+    };
+    std::vector<Vec2> at;
+    Snapper same(options_.snap, at);
+    std::vector<std::vector<std::pair<int, int>>> ends;  // place -> curve, end
+    for (size_t k = 0; k < curves_.size(); k++) {
+      if (xy[k].size() < 2) continue;
+      const int a = same.add(xy[k][0][0], xy[k][0][1]),
+                b = same.add(xy[k].back()[0], xy[k].back()[1]);
+      ends.resize(at.size());
+      ends[a].push_back({(int)k, 0});
+      ends[b].push_back({(int)k, 1});
+    }
+    struct Cut {
+      double from, to;  // on the curve
+      Vec2 p, q;
+    };
+    std::vector<std::vector<Cut>> cuts(curves_.size());
+    for (size_t v = 0; v < ends.size(); v++) {
+      const auto& m = ends[v];
+      const int n = (int)m.size();
+      if (n < 2) continue;
+      const Vec2 p = at[v];
+      auto from = [&](int i) { return m[i].second ? (int)xy[m[i].first].size() - 1 : 0; };
+      auto step = [&](int i) { return m[i].second ? -1 : 1; };
+      std::vector<double> reach(n, 0);
+      for (int i = 0; i < n; i++) {
+        for (const Vec2& x : xy[m[i].first]) reach[i] = std::max(reach[i], between(x, p));
+        reach[i] = std::min(reach[i] / 2, longest);
+      }
+      std::vector<int> group(n);
+      std::iota(group.begin(), group.end(), 0);
+      std::vector<double> far(n, 0);
+      for (int i = 0; i < n; i++)
+        for (int j = i + 1; j < n; j++) {
+          double r = 10 * options_.snap;
+          bool tangent = false, parted = false;
+          for (; r < std::min(reach[i], reach[j]); r *= 1.3) {
+            const Way a = away(m[i].first, from(i), step(i), p, r),
+                      b = away(m[j].first, from(j), step(j), p, r);
+            if (std::isnan(a.t + b.t)) break;
+            if (between(place(m[i].first, a.t), place(m[j].first, b.t)) > apart) {
+              parted = true;
+              break;
+            }
+            tangent = true;
+          }
+          if (!tangent || !parted) continue;
+          far[i] = std::max(far[i], r);
+          far[j] = std::max(far[j], r);
+          const int a = group[i], b = group[j];
+          for (int& g : group)
+            if (g == b) g = a;
+        }
+      for (int g = 0; g < n; g++) {
+        double r = 0;
+        for (int i = 0; i < n; i++)
+          if (group[i] == g) r = std::max(r, far[i]);
+        if (r == 0) continue;
+        std::vector<Vec2> out;
+        for (int i = 0; i < n; i++) {
+          if (group[i] != g) continue;
+          const int k = m[i].first;
+          const Way w = away(k, from(i), step(i), p, r);
+          if (std::isnan(w.t)) continue;
+          Vec2 q = place(k, w.t);
+          for (const Vec2& o : out)
+            if (between(o, q) < options_.snap / 2) q = o;
+          out.push_back(q);
+          cuts[k].push_back({ts[k][from(i)], w.t, p, q});
+        }
+        // A curve that only passes here, along one of them, takes the same way.
+        for (size_t k = 0; k < curves_.size(); k++) {
+          const auto& x = xy[k];
+          for (size_t j = 0; j + 1 < x.size(); j++) {
+            const double dx = x[j + 1][0] - x[j][0], dy = x[j + 1][1] - x[j][1],
+                         l2 = dx * dx + dy * dy;
+            if (l2 == 0) continue;
+            const double w = ((p[0] - x[j][0]) * dx + (p[1] - x[j][1]) * dy) / l2;
+            if (w <= 0 || w > 1 || (j + 2 == x.size() && w == 1)) continue;
+            if (std::abs((p[0] - x[j][0]) * dy - (p[1] - x[j][1]) * dx) > 1e-3 * std::sqrt(l2))
+              continue;
+            double a = ts[k][j], b = ts[k][j + 1];
+            auto ahead = [&](double t) {
+              const Vec2 c = place(k, t);
+              return (c[0] - p[0]) * dx + (c[1] - p[1]) * dy > 0;
+            };
+            for (int i = 0; i < 60; i++) {
+              const double c = (a + b) / 2;
+              if (c == a || c == b) break;
+              (ahead(c) ? b : a) = c;
+            }
+            if (between(place(k, b), p) > options_.snap / 2 || b == ts[k][0] || b == ts[k].back())
+              continue;
+            for (int side : {-1, 1}) {
+              const Way w2 = away((int)k, side < 0 ? (int)j + 1 : (int)j, side, p, r);
+              if (std::isnan(w2.t)) continue;
+              const Vec2 q = place(k, w2.t);
+              for (const Vec2& o : out)
+                if (between(o, q) < options_.snap / 2) {
+                  cuts[k].push_back({b, w2.t, p, o});
+                  break;
+                }
+            }
+          }
+        }
+      }
+    }
+    for (size_t k = 0; k < cuts.size(); k++)
+      for (const Cut& c : cuts[k]) {
+        const double a = std::min(c.from, c.to), b = std::max(c.from, c.to);
+        std::vector<double> t;
+        std::vector<Vec2> x;
+        bool done = false;
+        auto put = [&] {
+          if (done) return;
+          done = true;
+          t.push_back(a);
+          x.push_back(c.from < c.to ? c.p : c.q);
+          t.push_back(b);
+          x.push_back(c.from < c.to ? c.q : c.p);
+        };
+        for (size_t i = 0; i < ts[k].size(); i++) {
+          if (ts[k][i] >= a) put();
+          if (ts[k][i] >= a && ts[k][i] <= b) continue;
+          t.push_back(ts[k][i]);
+          x.push_back(xy[k][i]);
+        }
+        put();
+        ts[k].swap(t);
+        xy[k].swap(x);
+      }
+  }
   void arrange() {
     size_t n = curves_.size();
     std::vector<std::vector<double>> ts(n);
     std::vector<std::vector<Vec2>> xy(n);
+    cutRingsAlike();
     parallel(n, options_.threads, [&](size_t i, int) { sample(curves_[i], ts[i], xy[i]); });
     for (size_t i = 0; i < n; i++)
       for (int z = 0; z < 2; z++) {
@@ -432,7 +684,10 @@ struct Arrangement : Source {
         (z ? xy[i].back() : xy[i][0]) = Vec2{g.X(), g.Y()};
       }
     refine(ts, xy);
-    joinTangents(ts, xy);
+    if (options_.spread)
+      spreadTangents(ts, xy);
+    else
+      joinTangents(ts, xy);
     Snapper sn(options_.snap, map_.points);
     v0.assign(n, -1);
     v1.assign(n, -1);
@@ -827,7 +1082,8 @@ struct Arrangement : Source {
         }
         d = std::max(d, S.at(u).Distance(gp_Pnt(p)));
       }
-      bulge_[i] = (float)std::min(tm, 4 * d + 1e-4);
+      // The kernel's meshes keep to their deflection, a face's own grid need not.
+      bulge_[i] = (float)std::max(std::min(tm, 4 * d + 1e-4), std::min(1.2 * d, 25 * tm));
     });
     double al = 0;
     for (auto& t : tr) {
@@ -962,6 +1218,16 @@ struct Arrangement : Source {
     if (!cl) cl = std::make_unique<BRepTopAdaptor_FClass2d>(faces_[f].f, 0.);
     return cl->Perform(gp_Pnt2d(u, v), false) != TopAbs_OUT;
   }
+  // On the edge between two patches both answer: that is one layer.
+  static void joinNeighbours(std::vector<Hit>& h) {
+    size_t n = 0;
+    for (auto& q : h) {
+      if (n && h[n - 1].face != q.face && h[n - 1].sgn == q.sgn && q.z - h[n - 1].z < 1e-5)
+        continue;
+      h[n++] = q;
+    }
+    h.resize(n, Hit{-1, 0, 0, 0, 0});
+  }
   void hits(double x, double y, std::vector<Hit>& h, Ctx& c, int only = -1) const {
     h.clear();
     int cell = triangleGrid_.cy(y) * triangleGrid_.nx + triangleGrid_.cx(x);
@@ -1042,6 +1308,7 @@ struct Arrangement : Source {
     std::sort(h.begin(), h.end(), [](const Hit& a, const Hit& b) {
       return std::tie(a.z, a.face) < std::tie(b.z, b.face);
     });
+    if (options_.grown) joinNeighbours(h);
   }
   // every layer over a point, from many starts per face; for the few thin regions where the quick
   // search missed one
@@ -1089,8 +1356,18 @@ struct Arrangement : Source {
     std::sort(h.begin(), h.end(), [](const Hit& a, const Hit& b) {
       return std::tie(a.z, a.face) < std::tie(b.z, b.face);
     });
+    if (options_.grown) joinNeighbours(h);
   }
-  static bool sane(const std::vector<Hit>& h) {
+  // Whether these can be all layers over a point: a line enters the solid and leaves it in turn. A
+  // grown solid can reach into itself, then it only enters as often as it leaves, the first and the
+  // last way.
+  bool sane(const std::vector<Hit>& h) const {
+    if (h.empty()) return true;
+    if (options_.grown) {
+      int in = 0;
+      for (auto& i : h) in -= i.sgn;
+      return in == 0 && h.front().sgn < 0 && h.back().sgn > 0;
+    }
     if (h.size() % 2) return false;
     for (size_t i = 0; i < h.size(); i++)
       if (h[i].sgn != (i % 2 ? 1 : -1)) return false;
@@ -1100,7 +1377,8 @@ struct Arrangement : Source {
   // alternate
   void layers(double x, double y, std::vector<Hit>& h, Ctx& c) const {
     hits(x, y, h, c);
-    if (sane(h)) return;
+    // Nothing there can also be the splinter between a round border and the grid's straight one.
+    if (sane(h) && !h.empty()) return;
     std::vector<Hit> q;
     hitsAll(x, y, q, c);
     if (sane(q) || q.size() > h.size()) h.swap(q);
@@ -1116,7 +1394,7 @@ struct Arrangement : Source {
       if (!f) return;
       auto& h = layersIn_[f];
       hits(map_.inside[f][0], map_.inside[f][1], h, contexts_[t]);
-      if (!sane(h)) {
+      if (!sane(h) || h.empty()) {
         std::vector<Hit> q;
         hitsAll(map_.inside[f][0], map_.inside[f][1], q, contexts_[t]);
         if (sane(q) || q.size() > h.size()) h = q;

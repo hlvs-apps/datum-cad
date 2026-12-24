@@ -45,9 +45,34 @@ struct Sweeper : Fitter {
       }
     return n;
   }
+  // Stretches without a length join their two ends, and the walk along the borders goes on through
+  // them. Where they close a ring, one of them is one too many: it would hide what is attached
+  // inside.
+  void openRings(int s, std::vector<char>& used) {
+    std::map<int, int> to;
+    std::function<int(int)> root = [&](int x) {
+      if (!to.count(x)) to[x] = x;
+      return to[x] == x ? x : to[x] = root(to[x]);
+    };
+    for (size_t i = 0; i < chains_.size(); i++) {
+      if (dead_[i] != 1 || !side(i, s)) continue;
+      const int a = root(chains_[i].va), b = root(chains_[i].vb);
+      if (a != b) {
+        to[a] = b;
+        continue;
+      }
+      for (int v : {chains_[i].va, chains_[i].vb}) {
+        auto& l = around_[s][v];
+        l.erase(std::remove_if(l.begin(), l.end(), [&](int q) { return q / 2 == (int)i; }),
+                l.end());
+      }
+      used[2 * i] = used[2 * i + 1] = 1;
+    }
+  }
   void traceLoops() {
     for (int s = 0; s < 2; s++) {
       std::vector<char> used(2 * chains_.size(), 0);
+      openRings(s, used);
       for (size_t i = 0; i < 2 * chains_.size(); i++)
         if (!used[i] && side(i / 2, s) && dead_[i / 2] != 2) {
           std::vector<int> l;
@@ -230,6 +255,10 @@ struct Sweeper : Fitter {
         const Vec2 &p = line[i][j], &n = line[i][(j + 1) % line[i].size()];
         area[i] += ((p[0] - o[0]) * (n[1] - o[1]) - (n[0] - o[0]) * (p[1] - o[1])) / 2;
       }
+      // A slit is walked along both its sides: it has no area, whatever the sum says.
+      std::map<int, int> once;
+      for (int q : loops[s][ids[i]]) once[q / 2]++;
+      if (std::all_of(once.begin(), once.end(), [](auto& c) { return c.second == 2; })) area[i] = 0;
       round += area[i] > 0;
     }
     if (round < 2) return {ids};
@@ -319,6 +348,7 @@ struct Sweeper : Fitter {
         TopoDS_Face f;
         B.MakeFace(f, sf, BRep_Tool::Tolerance(S.f));
         bool rev = (S.sign * (s ? 1 : -1)) < 0;  // wire runs against the map direction
+        std::map<const TopoDS_TShape*, std::pair<Handle(Geom2d_Curve), bool>> along;
         for (int li : r) {
           std::vector<Use> u;
           for (int q : loops[s][li]) {
@@ -407,7 +437,17 @@ struct Sweeper : Fitter {
                   }
                   Handle(Geom2d_Curve) pc = new Geom2d_BSplineCurve(pl, kn, mu, 1);
                   if (d > BRep_Tool::Tolerance(e)) B.UpdateEdge(e, d * 1.05 + 1e-9);
-                  B.UpdateEdge(e, pc, sf, id, BRep_Tool::Tolerance(e));
+                  // A face that goes round a seam goes along it twice, on either side of its
+                  // surface's parameters.
+                  const bool forward = upw != rev;
+                  auto was = along.find(e.TShape().get());
+                  if (was == along.end()) {
+                    along[e.TShape().get()] = {pc, forward};
+                    B.UpdateEdge(e, pc, sf, id, BRep_Tool::Tolerance(e));
+                  } else if (was->second.second != forward) {
+                    B.UpdateEdge(e, forward ? pc : was->second.first,
+                                 forward ? was->second.first : pc, sf, id, BRep_Tool::Tolerance(e));
+                  }
                 }
                 es.push_back(e.Oriented(upw != rev ? TopAbs_FORWARD : TopAbs_REVERSED));
                 w0 = w1;

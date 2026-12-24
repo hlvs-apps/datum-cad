@@ -52,13 +52,26 @@ struct Fitter : ChainBuilder {
       int i0 = (int)std::ceil((tm - ta) / (tb - ta) * n0);
       i0 = std::clamp(i0, 0, n0);
       const Sample* p = &m;
+      // Into the ends in ever smaller steps: another sheet of the face may pass through the very
+      // end, and a long step cannot tell the two apart.
+      auto step = [&](int i) {
+        const double t = i == n0 ? tb : ta + (tb - ta) * i / n0;
+        if (i && i != n0) return ev(t, p, s[i]);
+        Sample near = *p;
+        for (int k = 0; k < 8 && near.t != t; k++) {
+          Sample next;
+          if (!ev(t + (near.t - t) / 4, &near, next)) break;
+          near = next;
+        }
+        return ev(t, &near, s[i]);
+      };
       for (int i = i0; i <= n0 && ok; i++) {
-        ok = ev(ta + (tb - ta) * i / n0, p, s[i]);
+        ok = step(i);
         p = &s[i];
       }
       p = &m;
       for (int i = i0 - 1; i >= 0 && ok; i--) {
-        ok = ev(ta + (tb - ta) * i / n0, p, s[i]);
+        ok = step(i);
         p = &s[i];
       }
       if (!ok) fail("a curve point could not be placed on a surface");
@@ -513,7 +526,10 @@ struct Fitter : ChainBuilder {
     double z0 = Z0 - 1, z1 = Z1 + travel_ + 1;
     Vec2 a = curveXy(c.curve, c.ta), b = curveXy(c.curve, c.tb);
     double len = std::hypot(b[0] - a[0], b[1] - a[1]);
-    bool st = len > 1e-9;
+    // A plane has no parameters of its own for the kernel to compare borders in: it takes their
+    // places in space. On a wall of a few hundredths, next to a steep border, a billionth of a mm
+    // is then a crossing. Such a wall is a ruled spline.
+    bool st = len > 5e-2;
     for (int i = 1; i < 16 && st; i++) {
       Vec2 p = curveXy(c.curve, c.ta + (c.tb - c.ta) * i / 16);
       if (std::abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / len > 1e-8)
@@ -614,6 +630,14 @@ struct Fitter : ChainBuilder {
       p.swap(x);
     }
     return r;
+  }
+
+  static bool standsOnItsHead(const Fitted& lo, const Fitted& hi) {
+    double rise = 0;
+    for (int i = 1; i < 8; i++)
+      rise += hi.c->Value(hi.t0 + (hi.t1 - hi.t0) * i / 8).Z() -
+              lo.c->Value(lo.t0 + (lo.t1 - lo.t0) * i / 8).Z();
+    return rise < -7 * 1e-2;
   }
 
   // Where the lower border of a wall rises above the upper one between their ends: the place, along
@@ -776,6 +800,7 @@ struct Fitter : ChainBuilder {
               return true;
             };
             Fitted g = fit(e2, c.ta, c.tb, {sf[1]}, true, true, q);
+            g.c = q;
             g.pc.insert(g.pc.begin(), Handle(Geom2d_Curve)());
             g.a = x.P;
             g.b = y.P;
@@ -856,6 +881,11 @@ struct Fitter : ChainBuilder {
             } else {
               c.hi = ge;
               c.lo = gf;
+            }
+            // Which side is the upper one was told by single places. The curves know.
+            if (standsOnItsHead(c.lo, c.hi)) {
+              std::swap(c.lo, c.hi);
+              c.insideLeft = !c.insideLeft;
             }
             {  // a wall without height is no wall
               double h = 0;

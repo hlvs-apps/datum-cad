@@ -83,7 +83,7 @@ impl Coord {
 /// | `CircularPattern` | `Count`, `Radius` |
 /// | `InsertionBevel` | `Clearance`, `LeadIn` |
 /// | `InsertionChannel` | `Depth`, then `Clearance` for a length clearance |
-/// | `SweptVolume` | `Travel` |
+/// | `SweptVolume` | `Travel`, then `Clearance` where one is given |
 ///
 /// Every other kind (`Axis`, the booleans, `Sweep`, `PocketToFit`, imports, …) has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -545,7 +545,14 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
             f(F::Clearance, clearance);
             f(F::LeadIn, lead_in);
         }
-        ShapeKind::SweptVolume { travel, .. } => f(F::Travel, travel),
+        ShapeKind::SweptVolume {
+            travel, clearance, ..
+        } => {
+            f(F::Travel, travel);
+            if let Some(clearance) = clearance {
+                f(F::Clearance, clearance);
+            }
+        }
         ShapeKind::InsertionChannel {
             depth, clearance, ..
         } => {

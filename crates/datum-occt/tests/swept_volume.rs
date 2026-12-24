@@ -118,7 +118,7 @@ fn swept(solid: &str, d: [f64; 3], travel: f64) -> (OcctBackend, Handle, Handle)
         &mut b,
         &format!("fn main() {{ process fdm; emit {solid}; }}"),
     );
-    let s = b.swept_volume(part, d, travel).expect("swept volume");
+    let s = b.swept_volume(part, d, travel, 0.0).expect("swept volume");
     let survey = b.survey(s).expect("survey");
     assert_eq!(survey.solids, 1);
     assert!(survey.open.is_empty(), "{:?}", survey.open);
@@ -155,7 +155,7 @@ fn spline_faces_stay_spline_faces() {
     for d in DIRECTIONS {
         let mut b = OcctBackend::new();
         let part = built(&mut b, duct);
-        let s = b.swept_volume(part, d, 60.0).expect("swept volume");
+        let s = b.swept_volume(part, d, 60.0, 0.0).expect("swept volume");
         assert!(exact(&mut b, part, s, d, 60.0, 90.0) > 20);
         let survey = b.survey(s).unwrap();
         assert!(survey.solids == 1 && survey.open.is_empty());
@@ -177,6 +177,10 @@ fn parts_that_cover_each_other_are_exact_along_every_line() {
          move(sphere(18mm), 20mm, 15mm, 30mm))",
         "rotate(fillet(box(30mm, 20mm, 14mm), 3mm), 1, 0, 0, 20deg)",
         "cone(20mm, 0mm, 25mm, datum_z())",
+        // An arc that stands over a flat face.
+        "fuse(box(40mm, 30mm, 6mm), move(cylinder(10mm, 20mm, datum_z()), 20mm, 15mm, 0mm), \
+         move(cylinder(20mm, 6mm, datum_z()), 36mm, 15mm, 20mm), \
+         move(box(20mm, 6mm, 6mm), 18mm, 12mm, 20mm))",
     ];
     std::thread::scope(|scope| {
         for part in parts {
@@ -189,7 +193,7 @@ fn parts_that_cover_each_other_are_exact_along_every_line() {
     });
 }
 
-// Value: protects=the builder in datum source: the swept volume cuts a cavity, leaves as STEP and comes back the same; fails_when=a later boolean or the export does not take the result for a solid; why_new=the tests above stay in the kernel; seam=swept_volume(solid, dx, dy, dz, travel); no_claim=nothing about clearance, it has none.
+// Value: protects=the builder in datum source: the swept volume cuts a cavity, leaves as STEP and comes back the same; fails_when=a later boolean or the export does not take the result for a solid; why_new=the tests above stay in the kernel; seam=swept_volume(solid, dx, dy, dz, travel); no_claim=nothing about clearance.
 #[test]
 fn a_cavity_in_datum_source_survives_step() {
     let mut b = OcctBackend::new();
@@ -229,7 +233,12 @@ fn a_gap_that_stays_open_is_refused() {
         let is = b.volume(s).unwrap();
         assert!((is - want).abs() < 1e-3, "{d}: {is}, not {want}");
     }
-    for d in ["0, 0, 0, 6mm", "0, 0, 1, 0mm", "0, 0, 1, -3mm"] {
+    for d in [
+        "0, 0, 0, 6mm",
+        "0, 0, 1, 0mm",
+        "0, 0, 1, -3mm",
+        "0, 0, 1, 12mm, -0.1mm",
+    ] {
         assert_eq!(refused(&source(d)).0, "E0966", "{d}");
     }
 }
@@ -241,8 +250,97 @@ fn the_same_solid_sweeps_to_the_same_bytes() {
     let bytes = || {
         let mut b = OcctBackend::new();
         let part = built(&mut b, duct);
-        let s = b.swept_volume(part, [1.0, 2.0, 3.0], 60.0).unwrap();
+        let s = b.swept_volume(part, [1.0, 2.0, 3.0], 60.0, 0.2).unwrap();
         b.exact_brep_bytes(s).unwrap()
     };
     assert!(bytes() == bytes());
+}
+
+// Value: protects=a disc with rounded edges sweeps in every direction along its flat ends, and nearly along them; fails_when=the outline of a rounding slides along the flat end it runs into, or the seam of its surface is joined to that end; why_new=the parts above have no torus seen from the side; seam=GeometryBackend::swept_volume; no_claim=directions within 0.05 degrees of a flat end.
+#[test]
+fn a_rounded_disc_sweeps_sideways() {
+    std::thread::scope(|scope| {
+        for d in [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [-5.0, 2.0, 0.0],
+            [1.0, 0.01, 0.0],
+            [1.0, 0.001, 0.001],
+        ] {
+            scope.spawn(move || {
+                swept("fillet(cylinder(20mm, 14mm, datum_z()), 3mm)", d, 40.0);
+            });
+        }
+    });
+}
+
+/// A post with a ball on it: sharp inner edges, and undercuts from above and from the side.
+const POST: &str =
+    "fuse(box(40mm, 30mm, 6mm), move(cylinder(10mm, 30mm, datum_z()), 20mm, 15mm, 0mm), \
+     move(sphere(18mm), 20mm, 15mm, 30mm))";
+
+// Value: protects=the cavity has no undercut, by the angle of every exact surface against the way in, which is how the owner checks a cavity; fails_when=a surface leans over the part, however small it is; why_new=lines only sample, this covers the whole surface; seam=OcctBackend::face_leans; no_claim=scans of many thousand patches (too slow here).
+#[test]
+fn nothing_in_a_cavity_leans_over_the_way_in() {
+    let duct = include_str!("fixtures/placed_duct.datum");
+    let post = format!("fn main() {{ process fdm; emit {POST}; }}");
+    for (source, clearance) in [
+        (duct, 0.0),
+        (duct, 0.3),
+        (post.as_str(), 0.0),
+        (post.as_str(), 0.3),
+    ] {
+        let mut b = OcctBackend::new();
+        let part = built(&mut b, source);
+        let block = b.box3(140.0, 140.0, 44.0).unwrap();
+        let block = b.translate(block, -60.0, -60.0, -8.0).unwrap();
+        // The outside of a block: its floor alone faces the other way.
+        let hooks = |b: &mut OcctBackend, tool: Handle| {
+            let cavity = b.cut(block, tool).expect("cut the cavity");
+            let mut leans = b.face_leans(cavity, [0.0, 0.0, 1.0]).expect("leans");
+            leans.sort_by(f64::total_cmp);
+            assert!(leans[0] < -89.9, "the floor");
+            leans[1..].iter().filter(|l| **l < -0.2).count()
+        };
+        assert!(hooks(&mut b, part) > 0, "the part as it is would hook");
+        let swept = b
+            .swept_volume(part, [0.0, 0.0, 1.0], 90.0, clearance)
+            .expect("swept volume");
+        assert_eq!(hooks(&mut b, swept), 0, "clearance {clearance}");
+    }
+}
+
+// Value: protects=the clearance is there on every side and is as wide as asked for, for flat, round and free-form parts; fails_when=the part is not grown, grown too little, or only sideways; why_new=the clearance is new; seam=swept_volume(.., clearance); no_claim=nothing about creases tighter than the clearance.
+#[test]
+fn the_clearance_is_as_wide_as_asked_for() {
+    let duct = include_str!("fixtures/placed_duct.datum");
+    let post = format!("fn main() {{ process fdm; emit {POST}; }}");
+    for source in [duct, post.as_str()] {
+        for way in [[0.0, 0.0, 1.0], [1.0, 2.0, 3.0]] {
+            let mut b = OcctBackend::new();
+            let part = built(&mut b, source);
+            let swept = b.swept_volume(part, way, 200.0, 0.3).expect("swept volume");
+            let block = b.box3(160.0, 160.0, 90.0).unwrap();
+            let block = b.translate(block, -70.0, -70.0, -20.0).unwrap();
+            let cavity = b.cut(block, swept).expect("cut the cavity");
+            let play = b.distance(cavity, part).expect("distance");
+            assert!((play - 0.3).abs() < 1e-3, "{way:?}: {play} mm of play");
+        }
+    }
+    // Closed forms: a ball grows to a ball, a box to a rounded box.
+    let mut b = OcctBackend::new();
+    let ball = b.sphere(20.0).unwrap();
+    let swept = b.swept_volume(ball, [1.0, 1.0, 0.0], 30.0, 0.5).unwrap();
+    let r = 10.5_f64;
+    let want = 4.0 / 3.0 * PI * r.powi(3) + PI * r * r * 30.0;
+    let is = b.volume(swept).unwrap();
+    assert!((is - want).abs() < 1e-2, "{is}, not {want}");
+    let (a, c) = (10.0_f64, 0.5_f64);
+    let cube = b.box3(a, a, a).unwrap();
+    let swept = b.swept_volume(cube, [0.0, 0.0, 1.0], 30.0, c).unwrap();
+    let grown = a.powi(3) + 6.0 * a * a * c + 3.0 * PI * a * c * c + 4.0 / 3.0 * PI * c.powi(3);
+    let want = grown + (a * a + 4.0 * a * c + PI * c * c) * 30.0;
+    let is = b.volume(swept).unwrap();
+    assert!((is - want).abs() < 1e-2, "{is}, not {want}");
 }
