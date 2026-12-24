@@ -7,6 +7,8 @@
 //! mesh must cover every face (`src/meshed.cpp`), and all its triangles must be in the file: the
 //! kernel does not look whether the last of them got there, on a full disk say.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader, Error};
 use std::path::Path;
 use std::pin::Pin;
 
@@ -22,15 +24,32 @@ pub fn not_written(mut e: GeometryError) -> GeometryError {
     e
 }
 
-fn read_again(staged: &Path) -> GeometryResult<Vec<u8>> {
-    std::fs::read(staged)
-        .map_err(|e| GeometryError::new(format!("could not read the written file again: {e}")))
+fn unread(e: Error) -> GeometryError {
+    GeometryError::new(format!("could not read the written file again: {e}"))
 }
 
-/// The triangles the ASCII STL `text` holds whole.
-fn triangles_in(text: &[u8]) -> usize {
-    let lines = text.split(|b| *b == b'\n');
-    lines.filter(|l| l.trim_ascii() == b"endfacet").count()
+fn read_again(staged: &Path) -> GeometryResult<BufReader<File>> {
+    File::open(staged).map(BufReader::new).map_err(unread)
+}
+
+/// The triangles the ASCII STL `file` holds, which has to end as one does.
+fn triangles_in(mut file: impl BufRead) -> GeometryResult<usize> {
+    let (mut triangles, mut ended) = (0, false);
+    let mut line = Vec::new();
+    while file.read_until(b'\n', &mut line).map_err(unread)? > 0 {
+        match line.trim_ascii() {
+            b"" => {}
+            b"endfacet" => (triangles, ended) = (triangles + 1, false),
+            text => ended = text == b"endsolid" || text.starts_with(b"endsolid "),
+        }
+        line.clear();
+    }
+    if !ended {
+        return Err(GeometryError::new(format!(
+            "the file would break off after {triangles} triangles"
+        )));
+    }
+    Ok(triangles)
 }
 
 impl OcctBackend {
@@ -47,8 +66,8 @@ impl OcctBackend {
         let written = self.step_contents(handles, names).and_then(|has| {
             write_atomically(path, |staged| {
                 write(self.ctx.pin_mut(), staged)?;
-                let holds = contents(&read_again(staged)?)
-                    .map_err(|e| GeometryError::new(e.to_string()))?;
+                let holds =
+                    contents(read_again(staged)?).map_err(|e| GeometryError::new(e.to_string()))?;
                 has.all_in(holds).map_err(GeometryError::new)
             })
         });
@@ -63,7 +82,7 @@ impl OcctBackend {
     ) -> GeometryResult<usize> {
         let written = write_atomically(path, |staged| {
             let triangles = write(self.ctx.pin_mut(), staged)?;
-            let held = triangles_in(&read_again(staged)?);
+            let held = triangles_in(read_again(staged)?)?;
             if held != triangles {
                 return Err(GeometryError::new(format!(
                     "the file would hold {held} of {triangles} triangles"
@@ -181,7 +200,9 @@ mod tests {
         let whole = b.write_stl(ball, &path, 0.1).expect("write");
         let bytes = std::fs::metadata(&path).expect("the file").len();
         std::fs::write(&path, "before").expect("write");
-        for left in [bytes - 30, bytes / 2, 0] {
+        // Within the last triangle, after it, in the middle, and at the start.
+        let end = "endsolid\n".len() as u64;
+        for left in [bytes - 30, bytes - end, bytes - 3, bytes / 2, 0] {
             let e = b
                 .write_whole_stl(&path, |ctx, staged| {
                     let n = ctx.write_stl(ball.0, crate::path_str(staged)?, 0.1);
@@ -191,10 +212,7 @@ mod tests {
                 })
                 .expect_err("the file is cut short");
             assert_eq!(e.code.as_deref(), Some("E0518"), "{e:?}");
-            assert!(
-                e.message.contains(&format!("of {whole} triangles")),
-                "{e:?}"
-            );
+            assert!(e.message.contains("would break off"), "{whole}: {e:?}");
             assert_eq!(std::fs::read_to_string(&path).expect("read"), "before");
         }
     }

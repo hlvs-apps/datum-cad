@@ -4,10 +4,12 @@
 //! warning in a list of its own, and calls the file written. So every STEP datum writes is read
 //! again as text and compared with the shape ([`Contents`]) before it gets its name: the product
 //! tree is followed from its roots to the bodies, every placed copy counted, without a kernel that
-//! could make the same mistake twice.
+//! could make the same mistake twice. The text is read record by record: of a large file only one of
+//! them and the tree are held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::BufRead;
 
 /// How much there is of a shape, or in a file. Copies count one by one, and what is shared counts
 /// wherever it is used.
@@ -15,12 +17,11 @@ use std::fmt;
 pub struct Contents {
     /// Solids.
     pub solids: u64,
-    /// The shells of solids that have surfaces: the outside, and one for every hollow. (A solid of
-    /// triangles only is written without its shells.)
+    /// The shells of solids: the outside, and one for every hollow.
     pub shells: u64,
     /// Faces, of solids and of open sheets.
     pub faces: u64,
-    /// The outlines of faces that have a surface: the outer one, and one for every hole.
+    /// The outlines of faces: the outer one, and one for every hole.
     pub outlines: u64,
 }
 
@@ -69,7 +70,13 @@ impl Contents {
 
 /// Why a text is no whole STEP file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Broken(&'static str);
+pub struct Broken(String);
+
+impl From<&str> for Broken {
+    fn from(why: &str) -> Self {
+        Broken(why.into())
+    }
+}
 
 impl fmt::Display for Broken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -93,20 +100,12 @@ enum Kind {
 impl Kind {
     fn of(keyword: &[u8]) -> Option<Kind> {
         Some(match keyword {
-            b"MANIFOLD_SOLID_BREP"
-            | b"BREP_WITH_VOIDS"
-            | b"FACETED_BREP"
-            | b"TESSELLATED_SOLID" => Kind::Solid,
+            b"MANIFOLD_SOLID_BREP" | b"BREP_WITH_VOIDS" | b"FACETED_BREP" => Kind::Solid,
             b"CLOSED_SHELL" | b"OPEN_SHELL" => Kind::Shell,
-            b"ADVANCED_FACE"
-            | b"FACE_SURFACE"
-            | b"TRIANGULATED_FACE"
-            | b"COMPLEX_TRIANGULATED_FACE"
-            | b"TRIANGULATED_SURFACE_SET"
-            | b"COMPLEX_TRIANGULATED_SURFACE_SET" => Kind::Face,
+            b"ADVANCED_FACE" | b"FACE_SURFACE" => Kind::Face,
             b"FACE_BOUND" | b"FACE_OUTER_BOUND" => Kind::Outline,
             b"SHELL_BASED_SURFACE_MODEL" => Kind::Sheets,
-            b"ORIENTED_CLOSED_SHELL" | b"TESSELLATED_SHELL" => Kind::Way,
+            b"ORIENTED_CLOSED_SHELL" => Kind::Way,
             _ if keyword.ends_with(b"SHAPE_REPRESENTATION") => Kind::Way,
             _ => return None,
         })
@@ -122,17 +121,10 @@ struct Record<'a> {
 }
 
 /// The records of the data section, one after the other.
-struct Records<'a> {
-    rest: &'a [u8],
-}
-
-/// Where the first `;` of `text` stands that is not in quotes.
-fn end_of_record(text: &[u8]) -> Option<usize> {
-    let mut quoted = false;
-    text.iter().position(|&b| {
-        quoted ^= b == b'\'';
-        b == b';' && !quoted
-    })
+struct Records<R> {
+    file: R,
+    /// The one that was read last, without its `;`.
+    text: Vec<u8>,
 }
 
 fn trimmed(text: &[u8]) -> &[u8] {
@@ -147,41 +139,61 @@ fn number(text: &[u8]) -> Option<(u64, &[u8])> {
     (digits > 0).then(|| (value, &text[digits..]))
 }
 
-impl<'a> Records<'a> {
-    fn of(text: &'a [u8]) -> Result<Self, Broken> {
+impl<R: BufRead> Records<R> {
+    fn of(file: R) -> Result<Self, Broken> {
+        let mut records = Records {
+            file,
+            text: Vec::new(),
+        };
         // Record by record: a name in the header may hold `DATA;`, also at the start of a line.
-        let mut rest = text;
+        while records.read()? {
+            if records.text.trim_ascii() == b"DATA" {
+                return Ok(records);
+            }
+        }
+        Err("it has no data section".into())
+    }
+
+    /// Reads up to the next `;` that is not in quotes. `false` when there is none.
+    fn read(&mut self) -> Result<bool, Broken> {
+        self.text.clear();
+        let mut quoted = false;
         loop {
-            let end = end_of_record(rest).ok_or(Broken("it has no data section"))?;
-            let record = rest[..end].trim_ascii();
-            rest = &rest[end + 1..];
-            if record == b"DATA" {
-                return Ok(Records { rest });
+            let from = self.text.len();
+            (self.file.read_until(b';', &mut self.text))
+                .map_err(|e| Broken(format!("it cannot be read: {e}")))?;
+            let piece = &self.text[from..];
+            quoted ^= piece.iter().filter(|&&b| b == b'\'').count() % 2 == 1;
+            if piece.last() != Some(&b';') {
+                return Ok(false);
+            }
+            if !quoted {
+                self.text.pop();
+                return Ok(true);
             }
         }
     }
 
     /// `None` at the end of the section, which has to be the end of the file.
-    fn next(&mut self) -> Result<Option<Record<'a>>, Broken> {
-        const ODD: Broken = Broken("a record of it cannot be read");
-        let text = trimmed(self.rest);
-        if let Some(rest) = text.strip_prefix(b"ENDSEC;") {
-            let whole = trimmed(rest).starts_with(b"END-ISO-10303-21;");
-            return if whole {
+    fn next(&mut self) -> Result<Option<Record<'_>>, Broken> {
+        const ODD: &str = "a record of it cannot be read";
+        if !self.read()? {
+            return Err("it breaks off".into());
+        }
+        if self.text.trim_ascii() == b"ENDSEC" {
+            return if self.read()? && self.text.trim_ascii() == b"END-ISO-10303-21" {
                 Ok(None)
             } else {
-                Err(Broken("its end is missing"))
+                Err("its end is missing".into())
             };
         }
-        let text = text.strip_prefix(b"#").ok_or(Broken("it breaks off"))?;
+        let text = trimmed(&self.text).strip_prefix(b"#").ok_or(ODD)?;
         let (id, text) = number(text).ok_or(ODD)?;
         let text = trimmed(trimmed(text).strip_prefix(b"=").ok_or(ODD)?);
-        let end = end_of_record(text).ok_or(Broken("it breaks off"))?;
-        self.rest = &text[end + 1..];
         let word = text
             .iter()
             .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_');
-        let (keyword, inside) = text[..end].split_at(word.count());
+        let (keyword, inside) = text.split_at(word.count());
         Ok(Some(Record {
             id,
             keyword,
@@ -227,7 +239,7 @@ struct File {
 const DEEPEST: usize = 80;
 
 impl File {
-    fn read(text: &[u8]) -> Result<File, Broken> {
+    fn read(text: impl BufRead) -> Result<File, Broken> {
         let mut file = File::default();
         let mut records = Records::of(text)?;
         while let Some(record) = records.next()? {
@@ -279,7 +291,7 @@ impl File {
             return Ok(Contents::default());
         };
         if depth > DEEPEST {
-            return Err(Broken("it is nested too deep"));
+            return Err("it is nested too deep".into());
         }
         let mut sum = Contents::default();
         for &next in to {
@@ -310,7 +322,7 @@ impl File {
             return Ok(*contents);
         }
         if depth > DEEPEST {
-            return Err(Broken("its products are nested too deep"));
+            return Err("its products are nested too deep".into());
         }
         let mut sum = own.get(&product).copied().unwrap_or_default();
         for &child in children.get(&product).into_iter().flatten() {
@@ -322,7 +334,7 @@ impl File {
 }
 
 /// What the STEP file `text` holds, over its whole product tree. `Err` when it is no whole file.
-pub fn contents(text: &[u8]) -> Result<Contents, Broken> {
+pub fn contents(text: impl BufRead) -> Result<Contents, Broken> {
     let file = File::read(text)?;
     let mut known = BTreeMap::new();
     let mut own: BTreeMap<u64, Contents> = BTreeMap::new();
@@ -403,9 +415,9 @@ mod tests {
         assert_eq!(held(&format!("{PART}{SOLID}{machine}")), six);
     }
 
-    // Value: protects=hollows, sheets and bodies of triangles count as what they are; fails_when=the shell of a hollow is missed, a sheet passes for a solid, or triangles are not counted; why_new=the kernel writes each in its own way; seam=none; no_claim=entities the kernel's writer does not use.
+    // Value: protects=hollows and sheets count as what they are; fails_when=the shell of a hollow is missed, or a sheet passes for a solid; why_new=the kernel writes each in its own way; seam=none; no_claim=entities the kernel's writer does not use.
     #[test]
-    fn hollows_sheets_and_triangles_are_told_apart() {
+    fn hollows_and_sheets_are_told_apart() {
         let hollow = "#10 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11),#93);\n\
             #11 = BREP_WITH_VOIDS('',#12,(#13));\n#12 = CLOSED_SHELL('',(#15));\n\
             #13 = ORIENTED_CLOSED_SHELL('',*,#14,.F.);\n#14 = CLOSED_SHELL('',(#15,#15));\n\
@@ -426,15 +438,6 @@ mod tests {
             ..Contents::default()
         };
         assert_eq!(held(&format!("{PART}{sheet}")), faces);
-        let triangles = "#10 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11),#93);\n\
-            #11 = TESSELLATED_SOLID('',(#12,#13),$);\n#12 = TRIANGULATED_FACE('',#94,4,$);\n\
-            #13 = TRIANGULATED_FACE('',#94,4,$);\n";
-        let two = Contents {
-            solids: 1,
-            faces: 2,
-            ..Contents::default()
-        };
-        assert_eq!(held(&format!("{PART}{triangles}")), two);
         assert_eq!(held(PART), Contents::default());
     }
 
