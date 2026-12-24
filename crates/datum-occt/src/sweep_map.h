@@ -314,9 +314,11 @@ struct Arrangement : Source {
       double a = on.ta, b = on.tb, fa = off(a), fb = off(b);
       if (fa * fb >= 0) return std::abs(fa) < std::abs(fb) ? a : b;
       int kept = 0;
-      for (int i = 0; i < 60; i++) {
+      // An outline is not known more exactly than some 1e-11 mm itself.
+      const double enough = std::max(1e-12, .01 * near);
+      for (int i = 0; i < 30; i++) {
         const double t = a - fa * (b - a) / (fb - fa), f = off(t);
-        if (std::abs(f) < 1e-12 || t == a || t == b) return t;
+        if (std::abs(f) < enough || t == a || t == b) return t;
         if (f * fa < 0) {
           b = t;
           fb = f;
@@ -481,6 +483,9 @@ struct Arrangement : Source {
       for (auto& f : found) pairs.insert(pairs.end(), f.begin(), f.end());
       std::sort(pairs.begin(), pairs.end());
       pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+      // A curve that runs to and fro in one place of the map meets itself everywhere.
+      if (match && pairs.size() > 100000 + 30 * tot)
+        throw TooFine("the part's outline runs over itself");
       std::vector<std::vector<std::pair<int, double>>> cuts(pairs.size());
       std::vector<uint64_t> names(pairs.size());
       parallel(pairs.size(), options_.threads, [&](size_t i, int) {
@@ -1143,7 +1148,12 @@ struct Arrangement : Source {
   // a search from the mesh misses both. The fold itself is known: this finds those near a place.
   static constexpr double BESIDE = 3e-4;
   Grid foldGrid_;
-  std::vector<int> foldSegments_;
+  struct FoldPiece {
+    int k;
+    double t0, t1;
+    Vec2 a, b;
+  };
+  std::vector<FoldPiece> foldPieces_;
   Grid borderGrid_;  // of all segments
   void layFolds() {
     double all = 0;
@@ -1156,21 +1166,25 @@ struct Arrangement : Source {
       const Segment& e = map_.segments[i];
       segcells(borderGrid_, map_.points[e.a], map_.points[e.b], options_.snap, emit);
     });
-    for (size_t e = 0; e < map_.segments.size(); e++)
-      for (const Tag& t : map_.segments[e].tags)
-        if (curves_[t.k].type) {
-          foldSegments_.push_back((int)e);
-          break;
-        }
+    for (const Segment& e : map_.segments)
+      for (const Tag& t : e.tags)
+        if (curves_[t.k].type)
+          foldPieces_.push_back({t.k, t.t0, t.t1, map_.points[e.a], map_.points[e.b]});
+    // Beside a fold that is never seen there are two sheets, too.
+    for (const Curve& k : gapFolds_) {
+      std::vector<double> t;
+      std::vector<Vec2> x;
+      sample(k, t, x);
+      for (size_t i = 0; i + 1 < t.size(); i++)
+        foldPieces_.push_back({(int)curves_.size(), t[i], t[i + 1], x[i], x[i + 1]});
+      curves_.push_back(k);
+    }
     double mean = 0;
-    for (int e : foldSegments_)
-      mean += std::hypot(map_.points[map_.segments[e].a][0] - map_.points[map_.segments[e].b][0],
-                         map_.points[map_.segments[e].a][1] - map_.points[map_.segments[e].b][1]);
-    foldGrid_ = grid(std::max(1.5 * mean / std::max<size_t>(1, foldSegments_.size()), 1e-3),
-                     foldSegments_.size());
-    foldGrid_.build(foldSegments_.size(), [&](size_t i, auto emit) {
-      const Segment& e = map_.segments[foldSegments_[i]];
-      segcells(foldGrid_, map_.points[e.a], map_.points[e.b], BESIDE, emit);
+    for (const FoldPiece& f : foldPieces_) mean += std::hypot(f.a[0] - f.b[0], f.a[1] - f.b[1]);
+    foldGrid_ = grid(std::max(1.5 * mean / std::max<size_t>(1, foldPieces_.size()), 1e-3),
+                     foldPieces_.size());
+    foldGrid_.build(foldPieces_.size(), [&](size_t i, auto emit) {
+      segcells(foldGrid_, foldPieces_[i].a, foldPieces_[i].b, BESIDE, emit);
     });
   }
   // Calls start(face, u, v) with places on both sheets of every fold beside (x, y).
@@ -1184,23 +1198,20 @@ struct Arrangement : Source {
     std::vector<Near> near;
     const int cell = foldGrid_.cy(y) * foldGrid_.nx + foldGrid_.cx(x);
     for (int i = foldGrid_.st[cell]; i < foldGrid_.st[cell + 1]; i++) {
-      const Segment& e = map_.segments[foldSegments_[foldGrid_.it[i]]];
-      const Vec2 &a = map_.points[e.a], &b = map_.points[e.b];
-      const double dx = b[0] - a[0], dy = b[1] - a[1],
-                   w = std::clamp(
-                       ((x - a[0]) * dx + (y - a[1]) * dy) / std::max(1e-300, dx * dx + dy * dy),
-                       0., 1.),
-                   d = std::hypot(a[0] + dx * w - x, a[1] + dy * w - y);
+      const FoldPiece& f = foldPieces_[foldGrid_.it[i]];
+      if (only >= 0 && curves_[f.k].s[0].face != only) continue;
+      const double dx = f.b[0] - f.a[0], dy = f.b[1] - f.a[1],
+                   w = std::clamp(((x - f.a[0]) * dx + (y - f.a[1]) * dy) /
+                                      std::max(1e-300, dx * dx + dy * dy),
+                                  0., 1.),
+                   d = std::hypot(f.a[0] + dx * w - x, f.a[1] + dy * w - y);
       if (d > BESIDE) continue;
-      for (const Tag& t : e.tags) {
-        if (!curves_[t.k].type || (only >= 0 && curves_[t.k].s[0].face != only)) continue;
-        const double at = t.t0 + (t.t1 - t.t0) * w;
-        auto q = std::find_if(near.begin(), near.end(), [&](const Near& n) { return n.k == t.k; });
-        if (q == near.end())
-          near.push_back({t.k, at, d});
-        else if (d < q->d)
-          *q = {t.k, at, d};
-      }
+      const double at = f.t0 + (f.t1 - f.t0) * w;
+      auto q = std::find_if(near.begin(), near.end(), [&](const Near& n) { return n.k == f.k; });
+      if (q == near.end())
+        near.push_back({f.k, at, d});
+      else if (d < q->d)
+        *q = {f.k, at, d};
     }
     for (const Near& n : near) {
       const Curve& k = curves_[n.k];

@@ -14,9 +14,15 @@ struct Sweeper : Fitter {
   std::vector<int> loopreg[2];  // half chains: 2c forward, 2c+1 backward
   // Two points of the map that become one move what ends there by as far as they were apart. On a
   // sheet that stands nearly upright a millionth of a mm sideways can be a hundredth in height. So
-  // per point: the z of the normal of the steepest sheet that meets there.
-  std::vector<double> steepest() {
-    std::vector<double> z(mergedInto_.size(), 1.);
+  // per point: the places of the sheets that meet there.
+  struct Sheet {
+    int face;
+    gp_Pnt2d q;
+  };
+  std::vector<std::vector<Sheet>> sheets() {
+    std::vector<std::vector<Sheet>> r(mergedInto_.size());
+    if (faces_.size() > 5000) return r;
+    std::vector<Hit> h;
     for (size_t i = 0; i < chains_.size(); i++) {
       if (dead_[i]) continue;
       const Chain& c = chains_[i];
@@ -24,28 +30,35 @@ struct Sweeper : Fitter {
         for (int side = 0; side < 2; side++) {
           const End& e = c.e[m][side];
           if ((c.kind != 2 && c.s != m) || e.h.face < 0) continue;
-          const Surf& S = faces_[e.h.face];
-          if (e.o.k >= 0 && curves_[e.o.k].type) continue;  // it ends in a fold: upright there
           for (int end = 0; end < 2; end++) {
-            gp_Pnt2d q(e.h.u, e.h.v);
-            if (e.o.k == c.curve && e.o.k >= 0)
-              q = curveUv(curves_[c.curve], e.o.ks, end ? c.tb : c.ta);
-            double& least = z[nodeOf(end ? c.vb : c.va)];
-            least = std::min(least, std::max(1e-7, std::abs(S.normalZ(q.X(), q.Y()))));
+            const double t = end ? c.tb : c.ta;
+            auto& here = r[nodeOf(end ? c.vb : c.va)];
+            if (e.o.k == c.curve && e.o.k >= 0) {
+              here.push_back({e.h.face, curveUv(curves_[c.curve], e.o.ks, t)});
+              continue;
+            }
+            const Vec2 p = curveXy(c.curve, t);
+            hits(p[0], p[1], h, contexts_[0], e.h.face);
+            for (const Hit& i : h)
+              if (i.sgn == (m ? 1 : -1)) here.push_back({e.h.face, {i.u, i.v}});
+            if (h.empty()) here.push_back({e.h.face, {e.h.u, e.h.v}});
           }
         }
     }
-    return z;
+    return r;
   }
   // Whether the two ends of a stretch that is this wide in the map can become one point.
   // (The edges of a scan are not that exact themselves: there it always may.)
-  bool mayMerge(const Chain& c, double wide, const std::vector<double>& steep) {
+  bool mayMerge(const Chain& c, double wide, const std::vector<std::vector<Sheet>>& at) {
     if (faces_.size() > 5000) return true;
-    return wide < options_.small * std::min(steep[nodeOf(c.va)], steep[nodeOf(c.vb)]);
+    for (int v : {nodeOf(c.va), nodeOf(c.vb)})
+      for (const Sheet& s : at[v])
+        if (rise(faces_[s.face], s.q, wide) > 2.5 * options_.small) return false;
+    return true;
   }
   int dropPoints() {
     int n = 0;
-    const auto steep = steepest();
+    const auto steep = sheets();
     for (size_t i = 0; i < chains_.size(); i++)
       if (!dead_[i]) {
         auto& c = chains_[i];
@@ -177,7 +190,8 @@ struct Sweeper : Fitter {
             const Fitted& g = (k & 2) ? c.hi : c.lo;
             return (k & 1) ? g.b : g.a;
           };
-          if (pq(a).Distance(pq(b)) < options_.small) un(a, b);
+          // (Seen edge on, two places of the map that are one can be further apart than that.)
+          if (pq(a).Distance(pq(b)) < (faces_.size() > 5000 ? 1 : 2.5) * options_.small) un(a, b);
         }
     auto pt = [&](int k) {
       const Chain& c = chains_[k / 4];
@@ -970,7 +984,7 @@ struct Sweeper : Fitter {
       }
       return l;
     };
-    const auto steep = steepest();
+    const auto steep = sheets();
     std::vector<double> sp(mergedInto_.size(), 0.);
     for (size_t i = 0; i < chains_.size(); i++)
       if (!dead_[i])

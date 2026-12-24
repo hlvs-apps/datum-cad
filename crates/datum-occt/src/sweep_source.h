@@ -188,9 +188,10 @@ struct Curve {
   // An edge of an upright cylinder lies on its circle in the map, also where the kernel's curve is
   // a hair beside it.
   bool held = false;
-  // A seam lies on its surface, which the kernel's curve for it is a hair beside: enough to come
-  // out on the wrong side of an outline that runs along it.
-  bool seam = false;
+  // An edge lies on its faces, but the kernel's curve for it is a hair beside them: enough for a
+  // seam to come out on the wrong side of an outline that runs along it, and on a steep face a
+  // millionth of a mm is much in height. This side's face says where such an edge is.
+  int on = -1;
   Vec2 middle{0, 0};
   double radius = 0;
 };
@@ -257,6 +258,7 @@ struct Source {
   std::vector<CoEdge> coedges_;
   std::vector<SrcEdge> edges_;
   std::vector<Curve> curves_;
+  std::vector<Curve> gapFolds_;  // folds that are never seen: where to look for sheets, no borders
   double X0, Y0, Z0, X1, Y1, Z1, maxlen;
   std::vector<gp_Pnt> ends_;
   std::map<std::pair<int, double>, int> gid;  // shared end points of the curves
@@ -710,6 +712,20 @@ struct Source {
     }
     return std::abs(fa) < std::abs(fb) ? a : b;
   }
+  // Which side of an edge has a face so steep all along that the edge must be exactly on it, or -1.
+  int steeper(const Curve& k) const {
+    double most[2] = {0, 0};
+    for (int j = 0; j < 2; j++) {
+      const Surf& S = faces_[k.s[j].face];
+      if (S.side) return -1;
+      for (int i = 0; i < 9; i++) {
+        const auto q = k.s[j].pc->Value(k.ta + (k.tb - k.ta) * (i + .5) / 9);
+        most[j] = std::max(most[j], std::abs(S.normalZ(q.X(), q.Y())));
+      }
+    }
+    const int j = most[1] < most[0];
+    return most[j] < .05 && most[j] < .25 * most[1 - j] ? j : -1;
+  }
   // ---------- candidate curves ----------
   void makeCurves() {
     for (size_t ei = 0; ei < edges_.size(); ei++) {
@@ -820,11 +836,13 @@ struct Source {
             }
         }
         k.base.push_back(k.tb);
-        k.seam = k.s[0].face == k.s[1].face;
+        if (k.s[0].face == k.s[1].face)
+          k.on = 0;
+        else if (faces_.size() <= 5000 && !k.held)
+          k.on = steeper(k);
         if (any) curves_.push_back(k);
       }
     }
-    size_t ne = curves_.size();
     std::vector<std::vector<Curve>> sil(faces_.size());
     std::vector<std::map<std::pair<int, int>, std::pair<int, int>>> bm(faces_.size());
     for (size_t i = 0; i < coedges_.size(); i++)
@@ -867,13 +885,14 @@ struct Source {
       std::vector<char> gap(curves_.size(), 0);
       parallel(curves_.size(), options_.threads,
                [&](size_t i, int) { gap[i] = hidden(curves_[i]); });
-      size_t w = 0, a0 = 0;
+      size_t w = 0;
       for (size_t i = 0; i < curves_.size(); i++)
         if (!gap[i]) {
           if (w != i) curves_[w] = std::move(curves_[i]);
           w++;
-        } else
-          a0 += i < ne;
+        } else if (curves_[i].type && faces_.size() <= 5000) {
+          gapFolds_.push_back(curves_[i]);
+        }
       curves_.resize(w);
     }
   }
@@ -1205,7 +1224,7 @@ struct Source {
   }
   gp_Pnt curvePoint(const Curve& k, double t) const {
     if (k.type) return faces_[k.s[0].face].at(silUV(k, t));
-    if (k.seam) return faces_[k.s[0].face].at(k.s[0].pc->Value(t));
+    if (k.on >= 0) return faces_[k.s[k.on].face].at(k.s[k.on].pc->Value(t));
     gp_Pnt p = k.c->Value(t);
     if (k.held) {
       const double x = p.X() - k.middle[0], y = p.Y() - k.middle[1],

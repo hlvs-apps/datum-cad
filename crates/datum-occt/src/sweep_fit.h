@@ -105,7 +105,9 @@ struct Fitter : ChainBuilder {
           }
         }
         Sample m;
-        if (!ev((r[w].t + r[w + 1].t) / 2, &r[w], m)) break;
+        const bool cusp = tips[0] && w == 0;
+        const double t = (r[w].t + r[w + 1].t) / 2;
+        if (!ev(t, &r[w + cusp], m) && !ev(t, &r[w + !cusp], m)) break;
         r.insert(r.begin() + w + 1, m);
       }
       s.swap(r);
@@ -270,7 +272,11 @@ struct Fitter : ChainBuilder {
         r.push_back(s[i]);
         if (sp[i] && s[i + 1].t - s[i].t > 1e-11 * (tb - ta)) {
           Sample m;
-          if (ev((s[i].t + s[i + 1].t) / 2, &s[i], m)) {
+          // A search from a cusp itself has no way to go: come from the other side there, or
+          // wherever the first does not get through.
+          const double t = (s[i].t + s[i + 1].t) / 2;
+          const bool cusp = tips && tips[0] && i == 0;
+          if (ev(t, &s[i + cusp], m) || ev(t, &s[i + !cusp], m)) {
             if (byT || (m.P.Distance(s[i].P) > 1e-8 && m.P.Distance(s[i + 1].P) > 1e-8))
               r.push_back(m);
           }

@@ -18,9 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     calm computer, with 2 GB of memory; with a clearance it takes some minutes.
   - Every result is checked against the part all over its surface before it is returned.
   - A travel that leaves a gap of the part open is refused with the travel that closes it (`E0967`), and so
-    is a sweep that does not come out as a valid solid. That happens with a large scan when the move runs
-    nearly along one of its flat sides. Smaller parts can take minutes, or be refused, when the move is off
-    a flat side by a fraction of a degree; exactly along it is fine.
+    is a sweep that does not come out as a valid solid, which can happen with a large scan seen edge on.
+  - Any direction works, also a fraction of a degree off a flat side. Most parts take a second or less; gears,
+    threads and coils with a clearance can take minutes.
 
 ## [0.42.0.0] - 2026-12-24
 

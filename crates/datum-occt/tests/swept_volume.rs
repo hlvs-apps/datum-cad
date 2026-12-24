@@ -372,6 +372,13 @@ fn a_hair_off_a_flat_side() {
             "fillet(cylinder(40mm, 6mm, datum_z()), 2mm)",
             [0.001, 0.002, 1.0],
         ),
+        // A ball in a plate, drilled through: seam, rim and outline meet in one place of the map.
+        (
+            "cut(fuse(box(40mm, 30mm, 10mm), move(sphere(20mm), 20mm, 15mm, 10mm)), \
+             move(cylinder(7mm, 60mm, datum_z()), 23mm, 15mm, -20mm), \
+             move(box(60mm, 4mm, 4mm), -5mm, 20mm, 4mm))",
+            [0.001, 0.002, 1.0],
+        ),
     ];
     std::thread::scope(|scope| {
         for (part, d) in cases {
@@ -404,6 +411,13 @@ fn hard_parts_get_their_clearance() {
                  move(cylinder(8mm, 40mm, datum_z()), 14mm, 12mm, -10mm))",
             ),
             [1.0, 0.001, 0.002],
+        ),
+        (
+            part(
+                "cut(fillet(cylinder(40mm, 10mm, datum_z()), 2mm), \
+                 move(cylinder(24mm, 30mm, datum_z()), 0mm, 0mm, -10mm))",
+            ),
+            [0.001, 0.002, 1.0],
         ),
     ];
     std::thread::scope(|scope| {

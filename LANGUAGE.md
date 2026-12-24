@@ -2146,13 +2146,17 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     surfaces they lie on; where a face stands nearly upright to the move, edges can be up to some 1e-3 mm loose.
   - **`clearance` is play on every side** (`0.3mm` for a printed cavity): the part is grown by it before it
     moves, sideways and underneath alike. A flat face moves out, a NURBS face becomes the NURBS face beside
-    it (within 1e-6 mm), and a sharp outer edge gets a rounding of that radius. Without it the part fits
-    without play. In a crease of the part tighter than the clearance the block just does not reach in as far.
+    it (within 1e-8 mm, 1e-6 mm with more than 1,000 faces), and a sharp outer edge gets a rounding of that
+    radius. Without it the part fits without play. In a crease of the part tighter than the clearance the
+    block just does not reach in as far.
   - **Every result is held against the part** before it is returned: at up to 40,000 places all over both it
     must begin where the part begins, end where the part ends plus the travel, and be solid in between.
   - **The travel must close every gap** the part has along the move (a slot across it, say): a shorter one is
     `E0967` and names the travel it needs. The solid has to be a closed one; an STL import is not.
-  - Large scans take time: 16,000 B-spline faces about half a minute to a few minutes, and 2 GB.
+  - **Any direction will do**, also a fraction of a degree off a flat side. Most parts take a second or
+    less. A part of thousands of faces takes longer: a gear of 600 faces with clearance about a minute,
+    16,000 B-spline faces of a scan half a minute to a few minutes, and 2 GB. Slowest are printed threads and
+    coils with a clearance that nearly closes their gaps.
   ```datum
   import_geometry camera "camera.step";
   fn main() {

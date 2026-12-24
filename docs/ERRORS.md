@@ -3098,9 +3098,9 @@ the move; it must travel at least that far`): then the space it passes through h
 `swept_volume` does not build. **Fix:** let it travel at least as far as the message says; for a cavity a
 part goes into from outside, the depth of the cavity is more than enough. Or the part is not a closed solid
 (an STL import, an open shell). Or no valid solid came out, however close points were taken as one: this
-happens with a scan of many thousand faces whose flat side the move runs nearly along, and now and then
-with a smaller part when the move is off a flat side by a fraction of a degree. datum refuses then
-instead of returning a shape that is not right. **Fix:** a direction exactly along that side, or further off.
+can happen with a scan of many thousand faces that is seen edge on along one of its sides, whose own edges
+are not exact enough there. datum refuses then instead of returning a shape that is not right. **Fix:** a
+direction a few degrees off that side.
 `the clearance cannot be added to this part` means the part could not be grown: it has an inner tip, or
 more than 1,000 faces and a sharp inner edge between them. **Fix:** round it, or leave the clearance out.
 

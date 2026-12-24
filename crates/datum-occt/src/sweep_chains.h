@@ -154,6 +154,22 @@ struct ChainBuilder : Arrangement {
     gp_Pnt Q = S.s->Value(u, v);
     return std::hypot(Q.X() - x, Q.Y() - y);
   }
+  // How far a sheet rises from one of its places over a step dx sideways: up its slope, or round a
+  // fold, where that is less.
+  double rise(const Surf& S, const gp_Pnt2d& q, double dx) const {
+    gp_Pnt P;
+    gp_Vec a, b, aa, bb, ab;
+    S.s->D2(q.X(), q.Y(), P, a, b, aa, bb, ab);
+    const double na = a.X() * a.X() + a.Y() * a.Y(), nb = b.X() * b.X() + b.Y() * b.Y(),
+                 d = a.X() * b.X() + a.Y() * b.Y();
+    const double w1 = na > nb ? -d / std::max(na, 1e-300) : 1,
+                 w2 = na > nb ? 1 : -d / std::max(nb, 1e-300);
+    const gp_Vec bend = aa * (w1 * w1) + ab * (2 * w1 * w2) + bb * (w2 * w2), n = a.Crossed(b);
+    const double nl = std::hypot(n.X(), n.Y()),
+                 m = nl > 1e-300 ? std::abs(bend.X() * n.X() + bend.Y() * n.Y()) / nl : 0,
+                 round = m > 1e-300 ? std::sqrt(2 * dx / m) * (a * w1 + b * w2).Magnitude() : 1e300;
+    return std::min(round, dx / std::max(1e-12, std::abs(S.normalZ(q.X(), q.Y()))));
+  }
   // how far one sheet can move in space over a step dx sideways: along its slope, or round a fold
   // like a square root
   double jump(const Surf& S, const gp_Pnt2d& q, double g1, double dx) const {
