@@ -111,15 +111,43 @@ ENDSEC;
 END-ISO-10303-21;
 ";
 
-// Value: protects=a part without a face or a triangle is an error at the part, in every format, with no file left behind and the old one unchanged; fails_when=an empty STEP or STL is reported OK, or the error has no code or no place in the source; why_new=the kernel's writer calls an empty file written; seam=none; no_claim=which imports hold no part.
-#[test]
-fn nothing_to_write_is_an_error_at_the_part_and_leaves_no_file() {
-    let source = "import_geometry line \"line.step\";
-fn main() { process fdm; emit wire(); }
-fn wire() -> Solid {
-    return move(line, 5mm, 0mm, 0mm);
+/// A machine of a plate and that line, joined by glue.
+const LINE_ON_PLATE: &str = "import_geometry line \"line.step\";
+struct Seat { d: Length }
+fn main() { process fdm; emit machine(); }
+fn marker(z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), 0mm, 0mm, z); }
+fn plate() -> Solid {
+    let p = box(20mm, 20mm, 5mm);
+    provide(p.top, Seat { d: 2mm }, marker(5mm));
+    return p;
+}
+fn lid() -> Solid {
+    let l = move(line, 0mm, 0mm, 0mm);
+    provide(l.under, Seat { d: 2mm }, marker(0mm));
+    return l;
+}
+fn machine() -> Part {
+    let plate = plate();
+    let lid = lid();
+    glue(plate.top, lid.under);
+    return assembly(plate, lid);
 }
 ";
+
+// Value: protects=a STEP of nothing but curves is no part, alone, beside others and in a machine, in every format, with no file left behind and the old one unchanged; fails_when=such a part is dropped without a word and the file reported OK; why_new=the kernel's writer passes over it; seam=none; no_claim=files that hold curves beside a solid.
+#[test]
+fn a_file_of_curves_is_no_part_and_leaves_no_file() {
+    let one = |body: &str| {
+        format!("import_geometry line \"line.step\";\nfn main() {{ process fdm; emit p(); }}\nfn p() -> Solid {{ return {body}; }}\n")
+    };
+    let alone = one("move(line, 5mm, 0mm, 0mm)");
+    let beside = one("union(line, box(10mm, 10mm, 10mm))");
+    for source in [&alone, &beside, LINE_ON_PLATE] {
+        no_part_and_no_file(source, source == LINE_ON_PLATE);
+    }
+}
+
+fn no_part_and_no_file(source: &str, machine: bool) {
     let dir = design(source);
     std::fs::write(dir.path().join("line.step"), ONLY_A_LINE).expect("write the line");
     std::fs::write(dir.path().join("old.step"), "before").expect("write the old file");
@@ -130,18 +158,22 @@ fn wire() -> Solid {
         names
     };
     let files = before();
-    for args in [
+    let mut runs = vec![
         ["build", "d.datum", "-o", "new.step"],
         ["build", "d.datum", "-o", "new.stl"],
         ["build", "d.datum", "-o", "old.step"],
         ["export", "d.datum", "-o", "parts"],
-    ] {
+    ];
+    if machine {
+        runs.push(["assembly", "d.datum", "-o", "new.step"]);
+    }
+    for args in runs {
         let (code, said) = datum(dir.path(), &args);
         assert_eq!(code, Some(1), "{args:?}:\n{said}");
-        assert!(said.contains("[E0518]"), "{args:?}:\n{said}");
+        assert!(said.contains("[E0446]"), "{args:?}:\n{said}");
         assert!(
-            said.contains("d.datum:4:12"),
-            "{args:?}: not at the part:\n{said}"
+            said.contains("d.datum:1:1"),
+            "{args:?}: not at the import:\n{said}"
         );
         assert_eq!(files, before(), "{args:?} left something behind");
     }

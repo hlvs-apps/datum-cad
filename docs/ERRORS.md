@@ -3780,9 +3780,9 @@ disambiguation.
   (which reads nothing — the no-I/O-in-eval rule). **Fix:** make sure the asset exists at the
   project-relative path (commit it inside the repo, e.g. under `examples/vendor/`), or fix the path.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
-  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
-  yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
-  or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
+  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — a read that
+  yields no/null solid, or a STEP with nothing but curves or points). **Fix:** re-export the asset from
+  its source CAD as a clean STEP/STL; a truncated or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
   product inside itself, or expands to more than 100000 product instances (a product instanced again
   and again — counted before the kernel transfers the file, which would expand every instance) is
   refused with the same code, the kernel message naming the bound (`datum inspect` of such a file is a
@@ -4448,11 +4448,9 @@ a partial directory.
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
-re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** a part without a
-face comes from an import that holds only curves, or from a cut that left nothing: import the file
-that has the solid, or keep some material. For a face that could not be meshed, try another
-`--deflection`. For one left out of a STEP, rebuild it another way (`datum inspect <design>` lists the
-faces by kind), or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** for a face that
+could not be meshed, try another `--deflection`. For one left out of a STEP, rebuild it another way
+(`datum inspect <design>` lists the faces by kind), or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
 `union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.

@@ -4244,7 +4244,7 @@ impl GeometryBackend for OcctBackend {
         let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
         path.to_str()
             .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
-        self.write_whole_step(&[h.0], path, |ctx, staged| {
+        self.write_whole_step(&[h.0], &[], path, |ctx, staged| {
             ctx.write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
                 .map_err(err)
         })
@@ -4780,7 +4780,7 @@ impl GeometryBackend for OcctBackend {
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         path_str(path)?;
-        self.write_whole_step(&[h.0], path, |ctx, staged| {
+        self.write_whole_step(&[h.0], &[], path, |ctx, staged| {
             ctx.write_step(h.0, path_str(staged)?).map_err(err)
         })
     }
@@ -4799,7 +4799,7 @@ impl GeometryBackend for OcctBackend {
             .map(|i| i.name.replace(['\n', '\r'], " "))
             .collect();
         let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
-        self.write_whole_step(&handles, path, |ctx, staged| {
+        self.write_whole_step(&handles, &names, path, |ctx, staged| {
             ctx.write_step_assembly(
                 &handles,
                 &names.join("\n"),

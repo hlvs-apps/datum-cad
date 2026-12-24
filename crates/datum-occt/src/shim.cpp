@@ -13853,6 +13853,9 @@ static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> by
   if (shape.IsNull()) {
     throw std::runtime_error("STEP read produced a null shape");
   }
+  if (!TopExp_Explorer(shape, TopAbs_FACE).More()) {
+    throw std::runtime_error("the STEP file holds no solid and no face");
+  }
   return shape;
 }
 
@@ -15248,6 +15251,10 @@ void OcctCtx::write_step_named(std::size_t h, rust::Slice<const std::uint32_t> c
         entry_of[i] = static_cast<long>(entries.size());
         entries.push_back({par, true, name_list[i], TopoDS_Shape()});
         continue;
+      }
+      if (!TopExp_Explorer(node_shape[i], TopAbs_FACE).More()) {
+        throw std::runtime_error("`" + name_list[i].substr(0, name_list[i].find('\t')) +
+                                 "`: the shape has no face, so there is nothing to write");
       }
       std::vector<TopoDS_Shape> subs;
       collect_step_leaves(node_shape[i], subs);

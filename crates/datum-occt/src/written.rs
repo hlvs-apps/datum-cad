@@ -36,14 +36,15 @@ fn triangles_in(text: &[u8]) -> usize {
 impl OcctBackend {
     /// Lets `write` make a STEP of the shapes `handles` under another name, and gives it the name
     /// `path` when it holds all of them. On an error there is no file, and one that was there before
-    /// is unchanged.
+    /// is unchanged. `names`: of the shapes, for the error, where there are several.
     pub(crate) fn write_whole_step(
         &mut self,
         handles: &[usize],
+        names: &[String],
         path: &Path,
         write: impl FnOnce(Pin<&mut ffi::OcctCtx>, &Path) -> GeometryResult<()>,
     ) -> GeometryResult<()> {
-        let written = self.step_contents(handles).and_then(|has| {
+        let written = self.step_contents(handles, names).and_then(|has| {
             write_atomically(path, |staged| {
                 write(self.ctx.pin_mut(), staged)?;
                 let holds = contents(&read_again(staged)?)
@@ -73,20 +74,28 @@ impl OcctBackend {
         written.map_err(not_written)
     }
 
-    /// What a STEP file of the shapes `handles` has to hold.
-    fn step_contents(&self, handles: &[usize]) -> GeometryResult<Contents> {
+    /// What a STEP file of the shapes `handles` has to hold. One without a face is an error, also
+    /// beside others: nothing of it would be in the file.
+    fn step_contents(&self, handles: &[usize], names: &[String]) -> GeometryResult<Contents> {
         let mut all = Contents::default();
-        for &h in handles {
+        for (k, &h) in handles.iter().enumerate() {
             let counts = self.ctx.step_contents(h).map_err(err)?;
             let [solids, shells, faces, outlines] = counts[..] else {
                 return Err(GeometryError::new("a shape was not counted"));
             };
-            all.add(Contents {
+            let one = Contents {
                 solids,
                 shells,
                 faces,
                 outlines,
-            });
+            };
+            one.not_empty().map_err(|why| {
+                // (`<part>\t<instance>` names both.)
+                let name = names.get(k).and_then(|n| n.split('\t').next());
+                let name = name.map(|n| format!("`{n}`: ")).unwrap_or_default();
+                GeometryError::new(name + &why)
+            })?;
+            all.add(one);
         }
         Ok(all)
     }
@@ -95,7 +104,8 @@ impl OcctBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datum_core::geom::GeometryBackend;
+    use datum_core::geom::{AssemblyStepItem, GeometryBackend};
+    use datum_core::step_names::NamedNode;
 
     // Value: protects=a STEP that lacks a body, a hole or a face of what it was written from gets no name, whatever the reason, and what stood there stays; fails_when=the count is left out, or made of the wrong shapes; why_new=the kernel reports a file it left things out of as written; seam=`write_whole_step`'s writer, here one that writes something else; no_claim=which shapes the kernel cannot write.
     #[test]
@@ -117,7 +127,7 @@ mod tests {
         ] {
             std::fs::write(&path, "before").expect("write");
             let e = b
-                .write_whole_step(&[has.0], &path, |ctx, staged| {
+                .write_whole_step(&[has.0], &[], &path, |ctx, staged| {
                     ctx.write_step(wrote.0, crate::path_str(staged)?)
                         .map_err(err)
                 })
@@ -127,6 +137,38 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).expect("read"), "before");
         }
         b.write_step(two, &path).expect("the whole of it");
+    }
+
+    // Value: protects=a part without a face is an error that names it, also beside others whose faces are all in the file; fails_when=only the sum over all parts is looked at; why_new=a machine with such a part was reported OK; seam=none; no_claim=how such a shape comes about (an import of one is refused).
+    #[test]
+    fn a_part_without_a_face_is_named() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("machine.step");
+        let mut b = OcctBackend::new();
+        let plate = b.box3(20.0, 20.0, 10.0).expect("plate");
+        let beside = b.translate(plate, 50.0, 0.0, 0.0).expect("beside");
+        let nothing = b.intersect(plate, beside).expect("what they share");
+        let item = |handle, name: &str| AssemblyStepItem {
+            handle,
+            name: name.into(),
+            rgb: [0.5; 3],
+        };
+        let items = [item(plate, "plate\tplate"), item(nothing, "lid\tlid 1")];
+        let both = b.compound(&[plate, nothing]).expect("both");
+        let node = |name: &str, children| NamedNode {
+            name: name.into(),
+            children,
+        };
+        let leaves = vec![node("plate", Vec::new()), node("lid", Vec::new())];
+        for written in [
+            b.write_step_assembly(&items, "machine", &path),
+            b.write_step_named(both, &node("machine", leaves), &path),
+        ] {
+            let e = written.expect_err("the lid has no face");
+            assert_eq!(e.code.as_deref(), Some("E0518"), "{e:?}");
+            assert!(e.message.contains("`lid`"), "{e:?}");
+            assert!(!path.exists());
+        }
     }
 
     // Value: protects=an STL that breaks off gets no name; fails_when=the triangles in the file are not counted; why_new=the kernel's writer does not look at the last write; seam=`write_whole_stl`'s writer, here one that cuts the file short; no_claim=where the triangles are.
