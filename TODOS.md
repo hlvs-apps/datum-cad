@@ -854,6 +854,8 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Context:** The check for constant thickness (`laser_difference_empty`, `crates/datum-occt/src/shim.cpp`) runs two more booleans on the finished plate. Whether they take the time is not measured.
 
 ### `datum draw` writes megabytes for letters of a font
+
+**Issue:** [#155](https://github.com/hlvs-apps/datum-cad/issues/155)
 **Priority:** P3
 **What:** Draw a Bézier curve as a path or with far fewer lines.
 **Why:** A plate with one word in a font is 6 MB of SVG; the plate alone is 4 kB.
