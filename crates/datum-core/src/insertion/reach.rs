@@ -17,7 +17,7 @@ use super::{InsertionOrder, OrderOutcome, StuckHardware};
 use crate::assembly::Transform;
 use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch};
 use crate::geom::display::FaceSurface;
-use crate::geom::{GeometryBackend, GeometryResult, Handle};
+use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{hole_from, places, upper_and_lower, Level, Shank};
 
@@ -300,7 +300,8 @@ impl Stacked {
 /// The [`Reach`] of the bolt of `conn`, which has no place of its own, its head on the upper one of
 /// its two `parts`. Where both have a hole for it, it is measured there. Where they have none, nobody
 /// knows how thick the upper part is at its hole, and it is only known to be long enough, or too short,
-/// when it is so wherever that is.
+/// when it is so wherever that is. Where not all of their holes were looked at, one of the others may be
+/// its own: then both have to say the same.
 fn stacked(
     design: &Design,
     conn: &Connector,
@@ -318,31 +319,36 @@ fn stacked(
     let (upper, lower) = (parts[on_top], parts[below]);
     let mark = backend.arena_mark();
     let found = in_their_holes(design, conn, bolt, [upper.solid, lower.solid], backend);
-    let _ = backend.arena_truncate(mark);
-    let known = match found {
-        Ok(Some((reach, true))) => Some(reach),
-        found => {
-            // (Not all of their holes are known: it says something where the parts' heights do too.)
-            let reach = found.ok().flatten().map(|(reach, _)| reach);
+    // (Of plain parts nothing depends on where it is, as far as their holes cannot be measured.)
+    let found = found.unwrap_or(InHoles {
+        complete: upper.plain && lower.plain,
+        ..Default::default()
+    });
+    let known = match found.reach {
+        Some(reach) if found.complete || reach.kind().is_none() => reach,
+        reach => {
             let anywhere = wherever_it_is(design, conn, bolt, (upper, lower), backend);
-            match reach {
-                Some(reach) if reach.kind() != anywhere.kind() => None,
-                Some(reach) => Some(reach),
-                None => Some(anywhere),
+            match (reach, anywhere.kind()) {
+                (None, _) if found.complete => anywhere,
+                (reach, Some(false)) => reach.filter(|r| r.kind() == Some(false)).unwrap_or(anywhere),
+                // (Any hole is one it may be in until one for its thread is found, also one that is wider
+                // than its head.)
+                (Some(reach), Some(true)) if found.threaded && reach.kind() == Some(true) => reach,
+                _ => not_known(
+                    "not every hole of the two parts was looked at (a mesh tells of none, and of many \
+                     only some are), and it may not be long enough at another one",
+                ),
             }
         }
     };
+    let _ = backend.arena_truncate(mark);
     match known {
-        Some(Reach::Short { length, needed, .. }) => Reach::Short {
+        Reach::Short { length, needed, .. } => Reach::Short {
             length,
             needed,
             to: below,
         },
-        Some(reach) => reach,
-        None => not_known(
-            "it is long enough at some place both parts have for it, or by their heights, and not at \
-             another",
-        ),
+        reach => reach,
     }
 }
 
@@ -353,15 +359,24 @@ fn not_known(why: &str) -> Reach {
     ))
 }
 
-/// The [`Reach`] of a bolt at the holes `upper` and `lower` both have for it, and whether these are all
-/// there are. `None`: they have none.
+/// What the holes that both parts have for a bolt say of it.
+#[derive(Default)]
+struct InHoles {
+    /// `None`: they have none.
+    reach: Option<Reach>,
+    /// [`crate::stacked_bolt::Places::complete`] and [`crate::stacked_bolt::Places::threaded`].
+    complete: bool,
+    threaded: bool,
+}
+
+/// The [`Reach`] of a bolt at the holes `upper` and `lower` both have for it.
 fn in_their_holes(
     design: &Design,
     conn: &Connector,
     bolt: Shank,
     [upper, lower]: [Handle; 2],
     backend: &mut impl GeometryBackend,
-) -> GeometryResult<Option<(Reach, bool)>> {
+) -> GeometryResult<InHoles> {
     let places = places(design, conn, bolt, [upper, lower], backend)?;
     let mut all: Vec<Reach> = Vec::new();
     for place in &places.all {
@@ -372,14 +387,14 @@ fn in_their_holes(
     }
     let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));
     let differ = all.iter().any(|r| r.kind() != all[0].kind());
-    let found = match undecided {
-        Some(_) if differ => {
-            not_known("it is not shown to be long enough at every hole both parts have for it")
-        }
-        Some(why) => why.clone(),
-        None if differ => {
-            not_known("it is long enough at one of the holes both parts have, and not at another")
-        }
+    let reach = match undecided {
+        Some(_) if differ => Some(not_known(
+            "it is not shown to be long enough at every hole both parts have for it",
+        )),
+        Some(why) => Some(why.clone()),
+        None if differ => Some(not_known(
+            "it is long enough at one of the holes both parts have, and not at another",
+        )),
         // (Of several alike: the one it goes into the least, or that it misses by the least.)
         None => {
             let by = |r: &Reach| match r {
@@ -387,17 +402,18 @@ fn in_their_holes(
                 Reach::Short { needed, .. } => needed.unwrap_or(f64::INFINITY),
                 _ => 0.0,
             };
-            let Some(first) = all.into_iter().min_by(|a, b| by(a).total_cmp(&by(b))) else {
-                return Ok(None);
-            };
-            first
+            all.into_iter().min_by(|a, b| by(a).total_cmp(&by(b)))
         }
     };
-    Ok(Some((found, places.complete)))
+    Ok(InHoles {
+        reach,
+        complete: places.complete,
+        threaded: places.threaded(),
+    })
 }
 
 /// The [`Reach`] of a bolt that may be anywhere on the two parts: it has to get out of the upper one,
-/// and to the other.
+/// and to the other, as low as that may begin.
 fn wherever_it_is(
     design: &Design,
     conn: &Connector,
@@ -406,36 +422,97 @@ fn wherever_it_is(
     backend: &mut impl GeometryBackend,
 ) -> Reach {
     let (length, washer) = (bolt.length, conn.washer_thickness(design));
-    let whole = upper.top - upper.bottom.min(lower.top) + washer;
-    if length - whole > LEAST_MM {
+    let to = |begins: f64| upper.top - upper.bottom.min(begins) + washer;
+    let farthest = lowest_beginning(backend, bolt, (upper, lower)).map(to);
+    if let Some(whole) = farthest.filter(|whole| length - whole > LEAST_MM) {
         return Reach::Engaged {
             deep: length - whole,
             turning: length - whole,
         };
     }
-    let Some(depth) = depth_of_recesses(backend, upper) else {
+    let faces = faces_up(backend, upper.solid).unwrap_or_default();
+    let Some(lowest) = faces.iter().map(|b| b.min[2]).reduce(f64::min) else {
         return Reach::Unknown("the part under its head could not be measured".into());
     };
     // (Its head sits no lower than the lowest face that carries one, and the other part begins no
     // higher than its top.)
-    if upper.top - depth + washer - lower.top - length >= -LEAST_MM {
+    if lowest.min(upper.top) + washer - lower.top - length >= -LEAST_MM {
         return Reach::Short {
             length,
-            needed: Some(whole),
+            needed: Some(to(lower.top)),
             to: 0,
         };
     }
+    let whole = farthest.unwrap_or_else(|| to(lower.top));
     let [length, whole] = [length, whole].map(crate::mounting::fmt);
     not_known(&format!(
         "it is {length} mm long, its head may sit up to {whole} mm from where the other part begins"
     ))
 }
 
-/// How far (mm) below its top a part has a face that looks up: a head may sit there.
-fn depth_of_recesses(
+/// So many faces of a part are held against each other at most.
+const MAX_FACES: usize = 4000;
+
+/// How low (mm) the lower part may begin where a bolt is that goes through the upper one: at the bottom
+/// of the deepest recess it has there. (What is no wider than the thread is the floor of a hole.)
+fn lowest_beginning(
     backend: &mut impl GeometryBackend,
-    Level { solid, top, .. }: Level,
+    bolt: Shank,
+    (upper, lower): (Level, Level),
 ) -> Option<f64> {
+    let Some(faces) = faces_up(backend, lower.solid) else {
+        return lower.plain.then_some(lower.top);
+    };
+    let there = backend.measure_bbox(upper.solid).ok()?;
+    if faces.len() > MAX_FACES {
+        return None;
+    }
+    // Those that touch are one floor.
+    let mut floors: Vec<BBox> = Vec::new();
+    for mut face in faces {
+        for k in 0..2 {
+            face.min[k] = face.min[k].max(there.min[k]);
+            face.max[k] = face.max[k].min(there.max[k]);
+        }
+        if (0..2).any(|k| face.min[k] > face.max[k]) {
+            continue;
+        }
+        let touches = |b: &BBox| {
+            (0..3).all(|k| b.min[k] - 1e-6 <= face.max[k] && face.min[k] - 1e-6 <= b.max[k])
+        };
+        let (mut own, others): (Vec<BBox>, Vec<BBox>) = floors.iter().partition(|b| touches(b));
+        own.push(face);
+        floors = others;
+        floors.push(super::box_union(&own, &Vec::from_iter(0..own.len())));
+    }
+    let wide = |b: &BBox| (0..2).all(|k| b.max[k] - b.min[k] > bolt.thread());
+    floors.retain(wide);
+    floors.sort_by(|a, b| a.min[2].total_cmp(&b.min[2]));
+    let lowest = floors.iter().find(|floor| !covered(backend, lower, floor));
+    Some(lowest.map_or(lower.top, |b| b.min[2].min(lower.top)))
+}
+
+/// Whether there is nothing but material of the part over this floor of it (a bore across it): no bolt
+/// gets there from above.
+fn covered(backend: &mut impl GeometryBackend, part: Level, floor: &BBox) -> bool {
+    let size: [f64; 3] = [
+        floor.max[0] - floor.min[0],
+        floor.max[1] - floor.min[1],
+        part.top - floor.max[2],
+    ];
+    let mut filled = || -> GeometryResult<f64> {
+        let over = backend.box3(size[0], size[1], size[2])?;
+        let over = backend.translate(over, floor.min[0], floor.min[1], floor.max[2])?;
+        let filled = backend.intersect(part.solid, over)?;
+        backend.volume(filled)
+    };
+    let all = size[0] * size[1] * size[2];
+    // (Of a mesh there is no volume.)
+    size[2] > LEAST_MM && filled().is_ok_and(|v| (all - v).abs() < 1e-6 * all)
+}
+
+/// The boxes of the faces of a part that look up: a head may sit there, or the part begin.
+fn faces_up(backend: &mut impl GeometryBackend, solid: Handle) -> Option<Vec<BBox>> {
     let shown = backend.display_meshes(&[solid], &|_| 0.1).pop()?.ok()?;
     let looks_up = |surface: &FaceSurface| match surface {
         FaceSurface::Plane { normal, .. } => shown.at.apply_dir(*normal)[2] > 1e-9,
@@ -454,6 +531,5 @@ fn depth_of_recesses(
     };
     let faces = shown.mesh.faces.iter().zip(&shown.boxes);
     let looking_up = faces.filter(|(face, _)| looks_up(&face.surface));
-    let lowest = looking_up.map(|(_, b)| b.min[2]).reduce(f64::min)?;
-    Some((top - lowest).max(0.0))
+    Some(looking_up.map(|(_, b)| *b).collect())
 }

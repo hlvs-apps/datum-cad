@@ -1067,6 +1067,257 @@ fn a_thread_is_as_deep_as_it_is_all_round_the_bolt() {
 
 const DEEP_CASES: usize = 18;
 
+// Value: protects=a bolt without a place of its own is measured in every hole both parts have in line, and
+// what was not looked at leaves it undecided: 64 tapped holes under a solid lid, and the one in line with
+// its hole at the bottom of a recess; as many in line as are not all looked at, with a recess under one of
+// them or none; fails_when=the first 64 holes are all there are, and the heights of the parts say the rest
+// (ORDERED for a bolt that ends 4 mm over its thread); why_new=one hole or two; seam=none; no_claim=how
+// many are looked at
+#[test]
+fn a_bolt_among_many_holes_is_measured_at_its_own() {
+    // A grid of `n` places, `d` wide, from and to these heights.
+    let grid = |n: usize, d: f64, from: i32, to: i32| {
+        let at = |i: usize| (6 * (i % 10) as i32 - 27, 6 * (i / 10) as i32 - 27);
+        let bars = (0..n).map(|i| {
+            let (x, y) = at(i);
+            format!("move(bar({d}mm, {from}mm, {to}mm), {x}mm, {y}mm, 0mm)")
+        });
+        bars.collect::<Vec<_>>().join(", ")
+    };
+    let made = |base: &str, lid: &str, length: u32| {
+        format!(
+            "    let base = cut(plate(90mm, -20mm, 0mm), fuse({base}));
+    let lid = cut(plate(90mm, 0mm, 4mm), {lid});
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+        )
+    };
+    let recess = |at: i32| format!(", move(bar(8mm, -8mm, 1mm), {at}mm, 40mm, 0mm)");
+    let own = |d: f64, at: i32| format!("move(bar({d}mm, -16mm, 5mm), {at}mm, 40mm, 0mm)");
+    let base = format!("{}, {}{}", grid(64, 2.5, -15, 1), own(2.5, 9), recess(9));
+    // Seventy in line: alike all over, or with a recess under the last one.
+    let many = grid(70, 2.5, -15, 1);
+    let lid = format!("fuse({}, {})", grid(70, 3.4, -1, 5), own(3.4, 9));
+    let one_deep = format!("{many}, {}{}", own(2.5, 9), recess(9));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let short = "on `lid` (part #1) 12 mm from where `base` (part #0) begins";
+            refused(&made(&base, &own(3.4, 9), 8), OrderOutcome::Blocked, short);
+            engaged(&made(&base, &own(3.4, 9), 16), 4.0);
+        });
+        s.spawn(|| engaged(&made(&many, &lid, 8), 4.0));
+        s.spawn(|| {
+            let unknown = "give both its interfaces a locator";
+            refused(
+                &made(&one_deep, &lid, 8),
+                OrderOutcome::Indeterminate,
+                unknown,
+            );
+        });
+    });
+}
+
+// Value: protects=where no hole says where a bolt is, it is long enough only when it would be at the bottom
+// of the deepest recess too, and two STLs, whose holes nobody can list, are decided only where all of them
+// must say the same; fails_when=the heights of the parts are enough (ORDERED for a bolt that ends in the
+// recess); why_new=the parts without holes were flat; seam=none; no_claim=holes read off an STL
+#[test]
+fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
+    let unknown = "where its hole is is not known: give both its interfaces a locator";
+    let bolt = |length: u32| {
+        format!(
+            "    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+        )
+    };
+    let bare = |length| {
+        format!(
+            "    let base = cut(plate(40mm, -20mm, 0mm), bar(20mm, -8mm, 1mm));
+    let lid = plate(40mm, 0mm, 4mm);\n{}",
+            bolt(length)
+        )
+    };
+    refused(&bare(8), OrderOutcome::Indeterminate, unknown);
+    engaged(&bare(16), 4.0);
+    // A bore across the base, 8 mm under its top, is none.
+    let bore = "move(rotate(cylinder(8mm, 60mm, datum_z()), 1, 0, 0, 90deg), 0mm, 30mm, -12mm)";
+    let across = format!(
+        "    let base = cut(plate(40mm, -30mm, 0mm), {bore});
+    let lid = plate(40mm, 0mm, 4mm);\n{}",
+        bolt(12)
+    );
+    engaged(&across, 8.0);
+
+    let dir = common::scratch("bolt_two_stls");
+    let aside = |bar: &str| format!("move({bar}, 12mm, 0mm, 0mm)");
+    let (thread, recess) = ("bar(2.5mm, -15mm, 1mm)", "bar(8mm, -8mm, 1mm)");
+    let through = "bar(3.4mm, -1mm, 9mm)";
+    let found = |[base, lid]: [String; 2], length: u32| {
+        let [base, lid] = [("base", -20, 0, base), ("lid", 0, 8, lid)].map(|(name, from, to, holes)| {
+            let alone = format!("fn main() {{ process fdm; emit cut(plate(40mm, {from}mm, {to}mm), {holes}); }}\n{SHAPES}");
+            let mut b = OcctBackend::new();
+            let alone = compile(&alone).design.expect("a part");
+            let h = datum_core::geom::lower(&alone, &mut b).unwrap();
+            let file = format!("{name}.stl");
+            b.write_stl(h, &dir.join(&file), 0.01).unwrap();
+            format!("import_geometry its_{name} \"{file}\";\n")
+        });
+        let body = format!(
+            "    let base = rotate(its_base, 0, 0, 1, 0deg);\n    let lid = rotate(its_lid, 0, 0, 1, 0deg);\n{}",
+            bolt(length)
+        );
+        let path = dir.join("design.datum");
+        std::fs::write(&path, base + &lid + &source(&body)).unwrap();
+        let d = compile_path(&path).design.expect("an IR");
+        let g = build_graph(&d);
+        solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
+    };
+    let on_the_axis = || [thread.to_string(), through.to_string()];
+    let both = |thread: &str| {
+        let lid = format!("fuse({through}, {})", aside(through));
+        [format!("fuse({}, {thread})", on_the_axis()[0]), lid]
+    };
+    let deep = format!("fuse({}, {})", aside(thread), aside(recess));
+    for (parts, length, outcome) in [
+        (on_the_axis(), 12, OrderOutcome::Ordered),
+        (on_the_axis(), 8, OrderOutcome::Blocked),
+        (both(&aside(thread)), 12, OrderOutcome::Ordered),
+        (both(&deep), 12, OrderOutcome::Indeterminate),
+        (both(&deep), 20, OrderOutcome::Ordered),
+        (both(&deep), 8, OrderOutcome::Blocked),
+        (
+            [aside(thread), aside(through)],
+            12,
+            OrderOutcome::Indeterminate,
+        ),
+    ] {
+        let order = found(parts.clone(), length);
+        assert_eq!(
+            order.outcome, outcome,
+            "{parts:?} {length}: {}",
+            order.detail
+        );
+        if outcome == OrderOutcome::Indeterminate {
+            assert!(order.detail.contains(unknown), "{}", order.detail);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a bolt finds at one of several holes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Engaged(f64),
+    Short,
+    Unknown,
+}
+
+// Value: protects=a bolt without a place of its own is ordered when it is long enough at every hole it may be
+// in, refused when it is too short at all of them, and else undecided, by plain arithmetic: threads and
+// through holes, recesses of the head's width or wider over them, openings that carry the head, only its
+// washer or neither; and where no two holes are in line, when that is so wherever it is; fails_when=a hole is
+// left out, or one that is no place for it counts, or the deepest recess is not asked; why_new=one hole or
+// two of a kind; seam=none; no_claim=holes that are not round
+#[test]
+fn a_bolt_without_a_place_against_several_holes() {
+    let mut r = Random(0x05e7_e4a1);
+    let mut met = std::collections::BTreeMap::new();
+    for _ in 0..SEVERAL_CASES {
+        let washer = r.below(2) == 0;
+        let (lid, bolt) = (r.halves(2.0, 6.0), r.of(&[6.0, 8.0, 10.0, 12.0]));
+        let over = lid + if washer { WASHER } else { 0.0 };
+        let mut into = vec!["bar(1mm, -50mm, -49mm)".to_string()];
+        let mut through = vec!["bar(1mm, -50mm, -49mm)".to_string()];
+        let mut at: Vec<(bool, At)> = Vec::new();
+        let mut deepest: f64 = 0.0;
+        for (x, y) in [(0, 0), (-14, -14), (14, -14), (-14, 14), (14, 14)] {
+            let put = |to: &mut Vec<String>, d: f64, from: f64, up: f64| {
+                to.push(format!(
+                    "move(bar({d}mm, {from}mm, {up}mm), {x}mm, {y}mm, 0mm)"
+                ));
+            };
+            let hole = r.of(&[0.0, 2.5, 2.5, 3.4]);
+            let opening = r.of(&[0.0, 3.4, 3.4, 6.0, 8.0]);
+            let (wide, deep) = (r.of(&[5.0, 8.0]), r.halves(1.0, 6.0));
+            let deep = r.of(&[0.0, deep]);
+            if opening > 0.0 {
+                put(&mut through, opening, -1.0, 9.0);
+            }
+            if hole == 0.0 {
+                continue;
+            }
+            let recess = if deep > 0.0 { wide } else { 0.0 };
+            put(&mut into, hole, if hole < 3.0 { -25.0 } else { -41.0 }, 1.0);
+            if deep > 0.0 {
+                put(&mut into, wide, -deep, 1.0);
+                deepest = deepest.max(deep);
+            }
+            let carried = opening > 0.0 && opening < if washer { 7.0 } else { HEAD };
+            if !carried {
+                continue;
+            }
+            let (to_base, to_hole) = (bolt - over, bolt - over - deep);
+            let found = if hole > 3.0 && recess < HEAD && to_base > 0.0 {
+                // (As wide as a nut or an insert may be, from its mouth on.)
+                At::Engaged(to_base)
+            } else if to_hole > 0.0 {
+                At::Engaged(to_hole)
+            } else if to_base <= 0.0 || (hole < 3.0 && recess > HEAD) {
+                At::Short
+            } else {
+                At::Unknown
+            };
+            at.push((hole < 3.0, found));
+        }
+        if at.iter().any(|a| a.0) {
+            at.retain(|a| a.0);
+        }
+        let least = |at: &[(bool, At)]| {
+            let deep = at.iter().map(|a| match a.1 {
+                At::Engaged(deep) => deep,
+                _ => 0.0,
+            });
+            deep.fold(f64::INFINITY, f64::min)
+        };
+        let expected = match at.as_slice() {
+            [] if bolt - over - deepest > 0.0 => At::Engaged(bolt - over - deepest),
+            [] if bolt - over <= 0.0 => At::Short,
+            [] => At::Unknown,
+            all if all.iter().all(|a| a.1 == At::Short) => At::Short,
+            all if least(all) > 0.0 => At::Engaged(least(all)),
+            _ => At::Unknown,
+        };
+        let body = format!(
+            "    let base = cut(plate(50mm, -40mm, 0mm), fuse({}));
+    let lid = cut(plate(50mm, 0mm, {lid}mm), fuse({}));
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {bolt}){});
+    return assembly(base, lid);",
+            into.join(", "),
+            through.join(", "),
+            if washer { ", plain_washer(M3)" } else { "" }
+        );
+        let kind = match expected {
+            At::Engaged(deep) => {
+                engaged(&body, deep);
+                "engaged"
+            }
+            At::Short => {
+                refused(&body, OrderOutcome::Blocked, "does not reach its thread");
+                "short"
+            }
+            At::Unknown => {
+                refused(&body, OrderOutcome::Indeterminate, "is not shown to reach");
+                "unknown"
+            }
+        };
+        *met.entry((kind, at.is_empty())).or_insert(0) += 1;
+    }
+    let kinds = met.keys().filter(|k| !k.1).count();
+    assert_eq!(kinds, 3, "{met:?}");
+}
+
+const SEVERAL_CASES: usize = 16;
+
 // Value: protects=a hole that lets the head through and carries the washer is one a bolt can be in;
 // fails_when=only what is under the head counts, so of two holes in line one is not looked at (ORDERED
 // where the bolt falls short at the other), and the one there is counts for none; why_new=the holes of the
@@ -1089,6 +1340,21 @@ fn a_hole_that_only_the_washer_covers_counts() {
         "fuse({}, {})",
         at(-12, "bar(3.4mm, -1mm, 5mm)"),
         at(12, wide)
+    );
+    refused(
+        &made(&base, &format!("plate(50mm, 0mm, 4mm), {holes}")),
+        OrderOutcome::Indeterminate,
+        "at one of the holes both parts have, and not at another",
+    );
+    // Nor does a hole with a draft under a slot look like the others.
+    let drafted =
+        "fuse(move(cone(2.4mm, 2.6mm, 12mm, datum_z()), 0mm, 0mm, -19mm), bar(8mm, -8mm, 1mm))";
+    let slot = "fuse(move(box(4mm, 3.4mm, 9mm), -2mm, -1.7mm, -1mm), bar(3.4mm, -1mm, 8mm))";
+    let base = format!("fuse({}, {})", at(-12, thread), at(12, drafted));
+    let holes = format!(
+        "fuse({}, {})",
+        at(-12, "bar(3.4mm, -1mm, 5mm)"),
+        at(12, slot)
     );
     refused(
         &made(&base, &format!("plate(50mm, 0mm, 4mm), {holes}")),
