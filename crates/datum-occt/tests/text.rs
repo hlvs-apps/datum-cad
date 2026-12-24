@@ -776,9 +776,10 @@ fn lines_stand_where_align_puts_them() {
     }
 }
 
-// Value: protects=columns: what stands behind the same number of tabs stands below each other, 4
-// heights from where the lines start; fails_when=a tab counts letters instead of going to a stop, or
-// a short word in front of it moves the column; why_new=as above; no_claim=center and right
+// Value: protects=columns: what stands behind the same number of tabs stands below each other, a
+// multiple of 4 heights from where the lines start; fails_when=a tab counts letters instead of going
+// to a stop, or a short word in front of it moves the column; why_new=as above; no_claim=center and
+// right
 #[test]
 fn tabs_make_columns() {
     let mut b = fresh();
@@ -787,13 +788,13 @@ fn tabs_make_columns() {
         panic!("{found:?}")
     };
     let one = letter_boxes(&mut b, "\"MM\", 5mm");
-    // MMMMM is longer than one step: what follows it stands at the second stop.
+    // MMMMM is longer than one step: what follows it stands at the second stop, in every line.
     assert!(m[0] + 20.0 < fifth[2]);
     // An M starts half a gap (0.1 heights) behind its pen.
     let stop = |k: f64| i[0] + k * 20.0 + 0.5;
     near(
         &[m[0], x1[0], x2[0], y2[0], x3[0]],
-        &[i[0], stop(1.0), stop(2.0), stop(3.0), stop(1.0)],
+        &[i[0], stop(2.0), stop(2.0), stop(3.0), stop(2.0)],
         "columns",
     );
     near(
