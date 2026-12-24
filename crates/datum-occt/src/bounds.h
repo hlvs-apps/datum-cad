@@ -53,7 +53,7 @@ class Pieces {
   int dim_ = 0;  // how many parameters it has
   GeomAdaptor_Curve curve_;
   GeomAdaptor_Surface surface_;
-  std::array<std::vector<double>, 2> knots_;
+  std::array<std::vector<double>, 2> knots_;  // between two of them the geometry is ONE polynomial
   std::vector<Piece> pieces_;  // the first is the whole
 
   bool read(const TopoDS_Shape& atom, int kind, Piece& whole);
@@ -88,7 +88,7 @@ class LongShapes {
 
  private:
   struct Known {
-    bool free_form;
+    bool free_form = false;
     std::optional<Pieces> pieces;
     double tolerance = 0.0;
   };

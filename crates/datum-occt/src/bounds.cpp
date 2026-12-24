@@ -753,8 +753,16 @@ std::uint64_t piece_looks() { return t_piece_looks; }
 
 LongShapes::Known& LongShapes::known(const Atom& x) {
   const auto it = known_.find(x.id);
-  return it != known_.end() ? it->second
-                            : known_.emplace(x.id, Known{free_form(x.shape), {}}).first->second;
+  if (it != known_.end()) {
+    return it->second;
+  }
+  Known k;
+  try {
+    k.free_form = free_form(x.shape);
+  } catch (const Standard_Failure&) {
+    // An edge without a curve is left to the kernel.
+  }
+  return known_.emplace(x.id, std::move(k)).first->second;
 }
 
 LongShapes::Known& LongShapes::cut(const Atom& x) {
