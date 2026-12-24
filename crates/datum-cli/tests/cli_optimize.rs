@@ -241,3 +241,67 @@ fn a_budget_that_is_no_mass_is_refused() {
     let (code, said) = optimize(&CUBE.replace("0.2", "1.0"), &["--material=0"]);
     assert_eq!(code, Some(1), "{said}");
 }
+
+// Value: protects=`reference(…)` geometry, which nobody makes, weighs nothing, and that is said, while a
+// part that is also made counts; fails_when=the field a part stands on is held against the budget of the
+// part, or the output does not name what it left out; why_new=no design here has any; seam=
+// Emitted::counted; no_claim=what counts as reference (part_plan.rs)
+#[test]
+fn reference_geometry_is_not_weighed() {
+    let design = |body: &str| {
+        format!(
+            "import_geometry sheet \"sheet.stl\";
+             fn main() {{ process fdm {{ infill: 1.0 }}; emit rig(w: 10mm); }}
+             fn rig(w: Length) -> Part {{ let part = box(w, 10mm, 10mm); {body} }}"
+        )
+    };
+    let field = "let field = reference(box(100mm, 100mm, 1mm));";
+    let not = "; not weighed: `field` (reference geometry)";
+    let rig = "weighed together: `rig`";
+    let cases = [
+        (format!("{field} return assembly(part, field);"), 1.04, not),
+        // It takes nothing from a part that it shares a place with.
+        (format!("{field} return union(part, field);"), 1.04, not),
+        (
+            "let field = reference(sheet); return assembly(part, move(field, 0mm, 0mm, -5mm));"
+                .into(),
+            1.04,
+            "; not weighed: `",
+        ),
+        // The part is made, wherever it stands as a reference, too.
+        (
+            "let both = reference(union(part, box(5mm, 5mm, 50mm)));
+             return assembly(part, both);"
+                .into(),
+            1.04,
+            "; not weighed: `",
+        ),
+    ];
+    for (body, mass, left) in &cases {
+        for (budget, exit) in [(*mass, 0), (*mass - 0.001, 1)] {
+            let (code, said) = optimize(&design(body), &["--material", &budget.to_string()]);
+            assert_eq!(code, Some(exit), "{budget}\n{body}\n{said}");
+            assert!(said.contains(&format!("{rig}{left}")), "{body}\n{said}");
+        }
+    }
+    let mass = ["--var", "w", "--range", "5..20", "--minimize", "mass"];
+    let (code, said) = optimize(&design(&cases[0].0), &mass);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("optimal w = 5mm") && said.contains(not),
+        "{said}"
+    );
+
+    // Nothing is made: that is no part of 0 g.
+    let alone = design(&format!("{field} return field;"));
+    let (code, said) = optimize(&alone, &["--material", "500"]);
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("reference(…)"), "{said}");
+    let beside = alone.replace("emit rig(w: 10mm);", "emit rig(w: 10mm); emit hex_nut(M8);");
+    let (code, said) = optimize(&beside, &["--material", "1.3"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("(bought); not weighed: `rig` (reference geometry)"),
+        "{said}"
+    );
+}

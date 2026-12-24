@@ -2202,7 +2202,9 @@ usage error (exit `2`).
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
 and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.
-Where there are several deliverables the output names the ones that were weighed.
+`reference(…)` geometry (§9.5) is not printed and never counts, nor does an import in a design with printed
+screws or mechanism joints; a design that emits nothing else has no mass (exit `3`). Where there are
+several deliverables, or reference geometry, the output names what was weighed and what was not.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

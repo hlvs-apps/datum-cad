@@ -3412,14 +3412,16 @@ struct Body {
 }
 
 impl PartSolids {
+    /// Every leaf member of the `parts` by itself, without those that are in `but`.
     fn measure(
         design: &Design,
         backend: &mut impl GeometryBackend,
         memo: &mut VolumeMemo,
         parts: &[ShapeId],
+        but: &std::collections::BTreeSet<ShapeId>,
     ) -> Result<Self, String> {
         let mut leaves: Vec<ShapeId> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = but.clone();
         for &part in parts {
             let of_part = crate::assembly::leaf_members(design, part);
             leaves.extend(of_part.into_iter().filter(|&leaf| seen.insert(leaf)));
@@ -3432,6 +3434,11 @@ impl PartSolids {
             }
             alone.insert(leaf, measured);
         }
+        let mut bodies = bodies(design, parts);
+        for members in &mut bodies {
+            members.retain(|member| !but.contains(member));
+        }
+        bodies.retain(|members| !members.is_empty());
         let body = |members| Body {
             members,
             shared: None,
@@ -3440,7 +3447,7 @@ impl PartSolids {
             parts: parts.to_vec(),
             leaves,
             alone,
-            bodies: bodies(design, parts).into_iter().map(body).collect(),
+            bodies: bodies.into_iter().map(body).collect(),
             unknown: None,
         })
     }
@@ -3550,16 +3557,17 @@ pub(crate) struct PartVolume {
     pub infill: Option<f64>,
 }
 
-/// The volume of the deliverables `parts` (one or more) together: what the solids of one body share
-/// counts once, as in a `volume` obligation, and so does a solid that several of them name. `Err` says
-/// why it cannot be measured.
+/// The volume of the deliverables `parts` (one or more) together, without the leaf members `but`: what
+/// the solids of one body share counts once, as in a `volume` obligation, and so does a solid that
+/// several of them name. `Err` says why it cannot be measured.
 pub(crate) fn part_volume(
     design: &Design,
     parts: &[ShapeId],
+    but: &std::collections::BTreeSet<ShapeId>,
     backend: &mut impl GeometryBackend,
 ) -> Result<PartVolume, String> {
     let mut memo = VolumeMemo::new(design, parts);
-    let mut solids = PartSolids::measure(design, backend, &mut memo, parts)?;
+    let mut solids = PartSolids::measure(design, backend, &mut memo, parts, but)?;
     solids.look_closer(design, backend, &mut memo);
     let resolver = design.manufacturing_resolver();
     let sparse = |leaf| sparse_infill(&resolver.part(leaf));
@@ -3669,10 +3677,11 @@ fn discharge_physical(
              not silently passed"
         ))
     };
-    let mut solids = match PartSolids::measure(design, backend, memo, &[pred.a]) {
-        Ok(solids) => solids,
-        Err(message) => return unmeasured(message),
-    };
+    let mut solids =
+        match PartSolids::measure(design, backend, memo, &[pred.a], &Default::default()) {
+            Ok(solids) => solids,
+            Err(message) => return unmeasured(message),
+        };
     // Of each leaf, at least and at most: the density is 1 where only the volume is asked for, and
     // what is printed with sparse infill holds something, but nobody knows how much.
     let mut densities: std::collections::BTreeMap<ShapeId, (f64, f64)> = Default::default();

@@ -529,7 +529,8 @@ impl Figure {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Score {
     pub figure: Figure,
-    /// What a mass is of, where the design emits several things.
+    /// What a mass is of, where the design emits several things or `reference(…)`
+    /// geometry.
     pub weighed: Option<String>,
 }
 
@@ -1074,7 +1075,8 @@ pub struct MaterialChoice {
     /// The relative material cost with this material (`mass * cost_factor`), when there is one
     /// mass.
     pub relative_cost: Option<f64>,
-    /// What the mass is of, where the design emits several things.
+    /// What the mass is of, where the design emits several things or `reference(…)`
+    /// geometry.
     pub weighed: Option<String>,
 }
 
@@ -1305,7 +1307,8 @@ struct DesignVolume {
     least_made: f64,
     /// The least infill, where one is sparse.
     infill: Option<f64>,
-    /// What was weighed, where the design emits several things.
+    /// What was weighed, where the design emits several things or `reference(…)`
+    /// geometry.
     weighed: Option<String>,
 }
 
