@@ -635,9 +635,9 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
   (§3.5), is `E0448`, and the message names its product.
 - **A surface is no member.** Files of other programs often hold surfaces left over from the
   construction. Such a surface beside the solids is left out, and no check sees it as an obstacle: the
-  warning `W0448` names its product, at every command that reads the file (`build`, `export`, `draw`,
-  `inspect`, `assembly`, `robot-plan`, `verify` when it has something to measure, and the viewer). `check` reads
-  no file and cannot say so.
+  warning `W0448` names its product. `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`,
+  `robot-plan`, `verify` when it has something to measure, and the viewer show it. `optimize` and the
+  pictures of `configure` leave the surface out without saying so, and `check` reads no file.
 - **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
   `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
   `E0457`, a build-time path escape `E0458`.
@@ -2288,8 +2288,10 @@ number, except where
   are thousands of long triangles where it meets such a body. Supply it as STEP then.
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
-INDETERMINATE. Only `volume`, `mass` and `weight` have that second measurement. `interference`,
-`clearance` and the collision, insertion and motion checks take the kernel's answer as it is.
+INDETERMINATE. `interference`, `clearance` and the collision, insertion and motion checks have that
+second measurement only where one of the two solids is made of triangles (§3.5) or of plane faces as
+small, like the flanks of a gear: where it contradicts the kernel, they are INDETERMINATE. For every
+other pair they take the kernel's answer as it is.
 (Solids that enter each other by less than about 0.001 mm may count as touching.)
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
@@ -2298,12 +2300,13 @@ never a number; so is one on
 - a part that holds a union below a `move`, whose members connectors place in one emitted deliverable
   and not, or elsewhere, in another;
 - an import with an open surface (a sheet, a mesh with a hole), which encloses no volume;
+- a mesh with a surface that runs through itself (§3.5);
 - a mesh with a surface that faces inwards and is no cavity, or with bodies that overlap beside a
   cavity or at an edge they share (bodies that only touch there are told apart): export them apart,
   or as STEP.
 
-One surface that passes through itself, of a solid or of a mesh, is not noticed: where it does, the
-volume counts twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
+A solid whose surface passes through itself is not noticed: where it does, the volume counts twice.
+The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
 of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
 an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
 report), never a pass on an overstated value. An upper bound that the solid part exceeds is
@@ -4876,7 +4879,9 @@ height or stroke that cannot be made, `E0545` a text where one closed outline is
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
 `E0445` an `import_geometry` asset missing/unreadable at build, `E0446` a malformed file / no
 solid (the reader's done-flag gate), `E0447` an unsupported asset extension (caught in eval, so
-even `check` reports it), `E0448` a `.mate_*` on a mesh with no clean analytic feature (an STL),
+even `check` reports it), `E0448` a `.mate_*` on a mesh with no clean analytic feature (an STL), or an
+`import_assembly` of a file without a solid or with a solid that is none (the warning `W0448`: with
+surfaces beside its solids),
 `E0449` an illegal in-place edit of an imported solid (no construction history — `shell` /
 selective `fillet_edges`/`chamfer_edges` of a bought part), `E0450`/`E0451` a `.mate_*` that
 names zero / ambiguous mate features, `E0452` an invalid `pocket_to_fit`/`insertion_bevel` fit
@@ -4964,7 +4969,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
 
 - `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
-  (An `.stl` of a single part is written in its print orientation, §7.4.)
+  (An `.stl` of a single part is written in its print orientation, §7.4.) A STEP or STL that would not
+  hold the whole part is not written: `E0518` (`export`: below an `E0510`; `assembly -o`: `E0502`).
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
   ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part, plus ONE
   `<deliverable>.3mf` per deliverable with 3-D printed parts: every printed part of it (not a

@@ -3689,7 +3689,7 @@ disambiguation.
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
 | E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`), or a `#product` selector on an STL asset / on `import_assembly` — caught in the evaluator before any file read |
-| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
+| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate); or an `import_assembly` of an STL, of a STEP without a solid, or of one with a body that it calls a solid and that is none |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
 | E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features at the same place tie after the canonical resolution (never a silent pick) |
@@ -3852,7 +3852,8 @@ disambiguation.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
   kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — a read that
   yields no/null solid, a STEP with nothing but curves or points, or a body of triangles that are all
-  smaller than 1e-6 mm or have corners nowhere). **Fix:** re-export the asset from
+  smaller than 1e-6 mm or have corners nowhere; with `"file.stp#name"` also a product with a body whose
+  triangles make no solid). **Fix:** re-export the asset from
   its source CAD as a clean STEP/STL; a truncated or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
   product inside itself, or expands to more than 100000 product instances (a product instanced again
   and again — counted before the kernel transfers the file, which would expand every instance) is
@@ -3927,9 +3928,10 @@ disambiguation.
   `import_assembly` holds surfaces that are no part of a solid, usually left over from the construction in the
   program it comes from. The message names their products (the first five). They are no members of the
   assembly, and **no check sees them as an obstacle**: a collision with one is not found. The exit code is
-  unaffected. Printed by every command that reads the file (`build -o`, `export`, `draw`, `inspect`, `assembly`,
-  `robot-plan`, `verify` with obligations to measure) and shown in the viewer and the answers of `datum
-  mcp`; `check` reads no file. **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
+  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan` and
+  `verify` with obligations to measure, and shown in the viewer and the answers of `datum mcp`. `optimize`
+  and the pictures of `configure` leave the surfaces out without the warning; `check` reads no file.
+  **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
   membrane), export that part as a solid with its thickness.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
@@ -4323,7 +4325,7 @@ disambiguation.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
+  The message names the boolean and the volume, or the operand and a point on the face. It has four causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
@@ -4645,7 +4647,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
-| E0518 | a STEP or STL (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
+| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4657,7 +4659,8 @@ is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still wr
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
 re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** for a face that
 could not be meshed, try another `--deflection`. For one left out of a STEP, rebuild it another way
-(`datum inspect <design>` lists the faces by kind), or report it. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+(`datum inspect <design>` lists the faces by kind), or report it. Where the file system refused, create the
+folder or make it writable. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
 `union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
