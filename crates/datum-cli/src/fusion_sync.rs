@@ -400,8 +400,9 @@ const LOST_LINK: &str = "its link to the parameters document is lost";
 
 /// Why a part is held against a new build although nothing, or only a value, changed
 /// ([`Found::is_compared`]).
-const NOT_COMPARED: &str = "never compared face by face since an older datum saved it: compared \
-                            with a new build once, rebuilt only where a face lies elsewhere";
+const NOT_COMPARED: &str = "never compared face by face (an older datum saved it, or its check \
+                            failed): compared with a new build once, rebuilt only where a face \
+                            lies elsewhere";
 
 /// Why a changed document whose structure an older datum stamped is rebuilt
 /// ([`Found::same_structure`]): its structure cannot be compared, and an update's checks

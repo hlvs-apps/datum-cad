@@ -4505,8 +4505,9 @@ fn incremental(
                 continue;
             }
         }
-        // (built whole, or from a mark on, which takes a part that was compared)
-        let attrs = part_attrs(&scope, w, true);
+        // (Built whole, or from a mark on, which takes a part that was compared: with a check that
+        // passes every face is datum's.)
+        let attrs = |checked: bool| part_attrs(&scope, w, checked);
         let to = match &existing {
             Some(_) => String::new(),
             None => dest(c, &mut tree, &tp, k, folder)?,
@@ -4523,7 +4524,7 @@ fn incremental(
         // --keep-going: a part whose check fails is saved then too).
         let ending = (c.mcp.desktop && !args.keep_going).then(|| {
             let (up, then) = desktop::save_and_close(&save);
-            let stamp = stamp_js(w, None, &attrs, &c.ours(save.target()), &then);
+            let stamp = stamp_js(w, None, &attrs(true), &c.ours(save.target()), &then);
             (up, desktop::after_build(&stamp))
         });
         let then = ending.as_ref().map_or("", |(_, js)| js.as_str());
@@ -4627,7 +4628,7 @@ fn incremental(
         }
         let v = match saved {
             Some(()) => ver_of(k) + 1,
-            None => finish(c, w, None, &attrs, save)?,
+            None => finish(c, w, None, &attrs(!failed.contains(name)), save)?,
         };
         match &existing {
             Some(_) => println!("saved part `{name}` v{v} (rebuilt)"),

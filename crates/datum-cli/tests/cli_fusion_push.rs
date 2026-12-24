@@ -49,6 +49,8 @@ enum Active {
 struct Fusion {
     docs: BTreeMap<String, Doc>,
     active: Active,
+    /// The part whose build comes out wrong, so that its check fails.
+    misbuilt: Option<&'static str>,
     /// What was done, one word and a document each.
     did: Vec<String>,
 }
@@ -193,6 +195,12 @@ impl Fusion {
                 self.doc().attributes.insert(key.into(), stamp);
             }
         }
+        if let Some(name) = self.misbuilt.filter(|n| has(&format!("checkPart('{n}',"))) {
+            self.doc().wrong = true;
+            return Err(format!(
+                "datum check: {name}: volume 3900 mm3, datum built 4000 mm3"
+            ));
+        }
         let (at, name) = match &self.active {
             Active::Saved(id) => (id.clone(), self.docs[id].name.clone()),
             _ => (String::new(), String::new()),
@@ -267,6 +275,13 @@ impl Bench {
     }
 
     fn datum(&self, args: &[&str]) -> String {
+        let (good, said, wrong) = self.run(args);
+        assert!(good, "{args:?}\n{said}\n{wrong}");
+        said
+    }
+
+    /// Whether it ended well, and its two outputs.
+    fn run(&self, args: &[&str]) -> (bool, String, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_datum"))
             .args(args)
             .current_dir(&self.dir)
@@ -278,8 +293,7 @@ impl Bench {
             .output()
             .expect("run datum");
         let [said, wrong] = [out.stdout, out.stderr].map(|b| String::from_utf8(b).unwrap());
-        assert!(out.status.success(), "{args:?}\n{said}\n{wrong}");
-        said
+        (out.status.success(), said, wrong)
     }
 
     fn export(&self, source: &str) {
@@ -413,4 +427,39 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     std::fs::write(&edit, older).unwrap();
     let (did, said) = push();
     assert_eq!(did, ["rebuild plate", "save plate", "save rig"], "{said}");
+}
+
+// Value: protects=a part that is saved although its check failed (`--keep-going`) does not count as
+// compared, so that the next push holds it against a new build and mends it; fails_when=it is stamped
+// like one that was built well: every later push calls the wrong part `unchanged`; why_new=no build of the
+// stand-in failed its check; seam=as above; no_claim=as above
+#[test]
+fn a_part_that_failed_its_check_does_not_count_as_compared() {
+    let bench = Bench::new("failed");
+    bench.export(RIG);
+    let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
+    let failing = |name| {
+        bench.fusion().misbuilt = Some(name);
+        let (good, said, wrong) = bench.run(&[&push[..], &["--keep-going"]].concat());
+        assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
+        bench.fusion().misbuilt = None;
+        let part = bench.fusion().named(name).clone();
+        assert!(part.wrong && !part.attributes.contains_key("compared"));
+        assert!(part.attributes.contains_key("fp"));
+    };
+    // New, and then rebuilt in its document.
+    failing("plate");
+    let mends = |rebuilt: &str| {
+        let (did, said) = bench.push(&[]);
+        assert_eq!(did[..2], ["compare plate", "rebuild plate"], "{said}");
+        assert!(did.contains(&"save rig".to_string()), "{rebuilt}: {did:?}");
+        assert!(!bench.fusion().named("plate").wrong);
+        assert_eq!(bench.push(&[]).0, [""; 0]);
+    };
+    mends("new");
+    bench.export(&RIG.replace("20mm, 5mm), 1mm", "20mm, 5mm), 2mm"));
+    // (Its edit in place is refused.)
+    bench.fusion().named("plate").wrong = true;
+    failing("plate");
+    mends("changed");
 }
