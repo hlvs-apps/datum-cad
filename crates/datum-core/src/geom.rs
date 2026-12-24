@@ -6945,6 +6945,13 @@ fn lower_root(
                 let Some(placed) = placement_of(&placements, part) else {
                     continue;
                 };
+                // (A centre is a solid of its own. Counting the pieces takes much longer.)
+                let mark = lowerer.backend.arena_mark();
+                let solids = lowerer.backend.solids_of(placed).map(|s| s.len());
+                let _ = lowerer.backend.arena_truncate(mark);
+                if solids.is_ok_and(|n| n < 2) {
+                    continue;
+                }
                 let pieces = lowerer.backend.connected_pieces(placed).ok();
                 if pieces.is_some_and(|n| n < 2) {
                     continue;
