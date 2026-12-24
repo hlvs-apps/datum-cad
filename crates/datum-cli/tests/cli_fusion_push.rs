@@ -655,9 +655,9 @@ fn a_part_that_failed_its_check_does_not_count_as_compared() {
 // `--keep-going`: the other parts and the assembly are pushed and it is named at the end, whether it was
 // saved so before (then it is left as it is), its values changed, or an older datum saved it; without
 // the option the push stops there; fails_when=the failed check of a scratch build ends the push (no
-// part after it is ever updated again), or each push makes a new version of the part; why_new=the
-// failed part above is mended before the next push; seam=edit_part, Found::failed_check; no_claim=as
-// above
+// part after it is ever updated again), each push makes a new version of the part, or leaves the failed
+// build open in the session; why_new=the failed part above is mended before the next push; seam=
+// edit_part, Found::failed_check; no_claim=as above
 #[test]
 fn a_part_that_fails_its_check_every_time_holds_nothing_up() {
     let bench = Bench::new("failing");
@@ -665,7 +665,9 @@ fn a_part_that_fails_its_check_every_time_holds_nothing_up() {
         let (good, said, wrong) = bench.try_push(more);
         assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
         assert!(wrong.contains("part `plate`") || more.is_empty(), "{wrong}");
-        (bench.fusion().did.clone(), said)
+        let fusion = bench.fusion();
+        assert_eq!(fusion.unsaved.len(), 0, "{:?}", fusion.unsaved);
+        (fusion.did.clone(), said)
     };
     let keep = &["--keep-going"][..];
     bench.fusion().misbuilt = Some("plate");

@@ -1959,7 +1959,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             String::new()
         };
         let (guard, then) = if marked && start_at > 1 {
-            ("", format!("\n{}", mark_js(&run)))
+            ("", format!("\n{}", mark_js("run", &run)))
         } else {
             (ours.as_str(), String::new())
         };
@@ -2134,15 +2134,16 @@ fn new_doc_js(desktop: bool, run: &str) -> String {
     if !desktop {
         return NEW_DOC.to_string();
     }
-    format!("{NEW_DOC} {}", mark_js(run))
+    format!("{NEW_DOC} {}", mark_js("run", run))
 }
 
-/// The active design marked as made by run `run` (JavaScript). The mark stays in the saved
-/// file, where it means nothing: only a document never saved is looked for by it.
-fn mark_js(run: &str) -> String {
+/// The active design marked `datum` / `name` = `value` (JavaScript): `run`, the push that made it, or
+/// `scratch` ([`edit_part`]). The mark stays in a saved file, where it means nothing: only a document
+/// never saved is looked for by it.
+fn mark_js(name: &str, value: &str) -> String {
     format!(
-        "(adsk.core.Application.get().activeProduct as any).attributes.add('datum', 'run', {});",
-        js_str(run)
+        "(adsk.core.Application.get().activeProduct as any).attributes.add('datum', '{name}', {});",
+        js_str(value)
     )
 }
 
@@ -3072,9 +3073,9 @@ fn close_active(c: &mut Conn) -> Result<(), PushError> {
 
 /// The in-place EDIT of part document `id` (FUSION.md §14.3): the part's scripts `order` build
 /// it afresh in a SCRATCH document (the parameters document `params` open for the derive;
-/// stamped `datum` / `scratch`), then — the parameters document closed — its `edit` script
-/// gives the existing document the scratch build's values where both timelines have the same
-/// structure, checks it and re-points its joint origins; the scratch document is closed.
+/// stamped `datum` / `scratch` as it is made), then — the parameters document closed — its `edit`
+/// script gives the existing document the scratch build's values where both timelines have the
+/// same structure, checks it and re-points its joint origins; the scratch document is closed.
 /// `Some(reply)`: edited (the document open, active, not saved); `None`: it does not follow
 /// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt. An error
 /// with [`CHECK_MARK`]: the scratch build fails the part's own check, and both are closed.
@@ -3085,7 +3086,7 @@ fn edit_part(
     edit: &Path,
     params: &Option<String>,
 ) -> Result<Option<Value>, PushError> {
-    use datum_param::targets::fusion::sync::{DOC_ID_MARK, SCRATCH_MARK};
+    use datum_param::targets::fusion::sync::{DOC_ID_MARK, NEW_DOC, SCRATCH_MARK};
     let token = format!("scratch {id}");
     close_scratch(c, &token)?;
     // The part is opened BEFORE the parameters document, which the scratch build then keeps
@@ -3102,7 +3103,9 @@ fn edit_part(
         open_by_id(c, pid)?;
         c.params_open = Some(pid.clone());
     }
-    if let Err(PushError(m)) = c.run(Ours::New, order, &[], "") {
+    // (marked at once: a build that fails is found by its mark, too)
+    let scratch = format!("{NEW_DOC} {}", mark_js("scratch", &token));
+    if let Err(PushError(m)) = c.run(Ours::New, order, &[(NEW_DOC, &scratch)], "") {
         if m.contains(CHECK_MARK) {
             // (`--keep-going` works on with this session)
             close_scratch(c, &token)?;
@@ -3110,16 +3113,6 @@ fn edit_part(
         }
         return Err(PushError(m));
     }
-    c.small(
-        "could not mark the scratch build",
-        &format!(
-            "{ours}function run() {{ const d: any = adsk.core.Application.get().activeProduct; \
-             d.attributes.add('datum', 'scratch', {t}); adsk.result = JSON.stringify({{ ok: true \
-             }}); }} run();",
-            ours = c.ours(Ours::New),
-            t = js_str(&token)
-        ),
-    )?;
     // A part reads a derived value only from the saved version of a CLOSED source (§13.6).
     if let Some(pid) = c.params_open.take() {
         close_marked(c, "parameters", &[pid])?;
@@ -3327,8 +3320,8 @@ fn resume_point(hashes: &[String], marks: &[(u64, String, u64)]) -> Option<(usiz
     marks.get(from).map(|&(_, _, pos)| (from, pos))
 }
 
-/// Close every open scratch build stamped `token` (unsaved), also one of this run that stopped
-/// before it was stamped.
+/// Close every open scratch build stamped `token` (unsaved), and what else this run made and did not
+/// save.
 fn close_scratch(c: &mut Conn, token: &str) -> Result<(), PushError> {
     c.small(
         "could not close the scratch build",
@@ -5557,7 +5550,7 @@ mod tests {
         )];
         let edit = file("edit.ts", "edit();".into());
         for (local, lost) in [(true, false), (true, true), (false, false), (false, true)] {
-            let mut replies = vec![json!({ "ok": true }); if lost { 4 } else { 11 }];
+            let mut replies = vec![json!({ "ok": true }); if lost { 4 } else { 10 }];
             replies[3]["lost"] = lost.into();
             // (how many requests a session starts with)
             let (first, (url, t)) = match local {
@@ -5582,8 +5575,11 @@ mod tests {
             assert_eq!(opened, Some(3), "local {local}, lost {lost}");
             assert!(seen[1].contains("shut") && seen[1].contains("parameters"));
             assert_eq!(at("scratch();"), (!lost).then_some(5));
-            assert_eq!(at("edit();"), (!lost).then_some(8));
+            assert_eq!(at("edit();"), (!lost).then_some(7));
             if !lost {
+                // (marked in the call that makes it, so that one that fails can be closed)
+                let mark = r#"'scratch', \"scratch urn:part\""#;
+                assert!(seen[5].contains(mark), "{}", seen[5]);
                 assert!(seen[4].contains("urn:params") && seen[4].contains("documents.open("));
             }
         }
