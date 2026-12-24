@@ -4256,6 +4256,9 @@ disambiguation.
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
+  - **What the operands share**, where one of them is made of triangles (a tessellated STEP) or of as small
+    plane faces (a gear). It is measured on the faces, without a boolean, and the volume of the result has to
+    be what follows from it.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
@@ -4266,12 +4269,15 @@ disambiguation.
     `fuse` first. A group of separate solids is fine.
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
+  - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose
+    all that they share. The message gives both volumes. **Fix:** bring the part as a STEP file with surfaces.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
     coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
-  A collision check that meets it is INDETERMINATE, never clear.
+  A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`
+  where what they find is not what the faces of a body made of triangles enclose.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the

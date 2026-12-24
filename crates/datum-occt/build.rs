@@ -225,6 +225,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/step_file.h",
     "src/step_solids.cpp",
     "src/step_solids.h",
+    "src/triangle_bodies.cpp",
+    "src/triangle_bodies.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -274,6 +276,7 @@ fn main() {
         .file("src/splines.cpp")
         .file("src/step_file.cpp")
         .file("src/step_solids.cpp")
+        .file("src/triangle_bodies.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")

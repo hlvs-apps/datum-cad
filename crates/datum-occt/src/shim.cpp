@@ -15,6 +15,7 @@
 #include "src/splines.h"
 #include "src/step_file.h"
 #include "src/step_solids.h"
+#include "src/triangle_bodies.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -2801,6 +2802,10 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
                                "the kernel cuts and does not close: import that part as STEP"
                              : ""));
   }
+  require_shared(kind == BooleanKind::Cut    ? Makes::Difference
+                 : kind == BooleanKind::Fuse ? Makes::Union
+                                             : Makes::Intersection,
+                 name, operands, out.shape);
   if (wanted == VolumeOf::Check && !bounded) {
     return out;
   }
@@ -8863,7 +8868,11 @@ static double boundary_gap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 // are cut by the size of OCCT's default thread pool, never by which threads are free, so
 // the value is the same when several run at once (`pair_query`) or one runs alone.
 static double distance_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  return extrema_distance(a, b, t_kernel_parallel);
+  const double v = extrema_distance(a, b, t_kernel_parallel);
+  if (v > 1.0e-7) {
+    require_apart(a, b);
+  }
+  return v;
 }
 
 // ---- boundaries apart: `boundary_gap(a, b) > eps` decided locally ----------------------
@@ -9782,6 +9791,9 @@ static double separation_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   if (v > 1.0e-7 && (holds_inside(a, b) || holds_inside(b, a))) {
     return 0.0;
   }
+  if (v > 1.0e-7) {
+    require_apart(a, b);
+  }
   return v;
 }
 
@@ -9794,8 +9806,12 @@ static bool separation_exceeds_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb
   }
   const std::shared_ptr<BoundaryIndex> ia = boundary_index(sa);
   const std::shared_ptr<BoundaryIndex> ib = boundary_index(sb);
-  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
-         !holds_inside(sb, sa, ib.get());
+  if (!boundaries_apart(sa, *ia, sb, *ib, eps) || holds_inside(sa, sb, ia.get()) ||
+      holds_inside(sb, sa, ib.get())) {
+    return false;
+  }
+  require_apart(sa, sb);
+  return true;
 }
 
 // The boundary index (`boundary_index`) of ONE operand of a batch, built once — by whichever
@@ -9844,8 +9860,12 @@ static bool separation_exceeds_shared(const TopoDS_Shape& sa, SharedIndex& slot_
   }
   const std::shared_ptr<BoundaryIndex> ia = shared_index(slot_a, sa);
   const std::shared_ptr<BoundaryIndex> ib = shared_index(slot_b, sb);
-  return boundaries_apart(sa, *ia, sb, *ib, eps) && !holds_inside(sa, sb, ia.get()) &&
-         !holds_inside(sb, sa, ib.get());
+  if (!boundaries_apart(sa, *ia, sb, *ib, eps) || holds_inside(sa, sb, ia.get()) ||
+      holds_inside(sb, sa, ib.get())) {
+    return false;
+  }
+  require_apart(sa, sb);
+  return true;
 }
 
 double OcctCtx::separation(std::size_t a, std::size_t b) {
@@ -10169,11 +10189,16 @@ static double in_tolerances(const TopoDS_Shape& s) {
 // For what the VOLUME of a part counts twice, the volume, also one of nothing, is held against
 // `seen`: what the two share when measured without a boolean. `about` then receives where the common
 // is and how far its volume may be off: where no attempt agrees with that measurement, it is between
-// the two. Every other question (interference, collision, insertion, motion) does without.
+// the two. Every other question (interference, collision, insertion, motion) does without, but where
+// one of the two is made of triangles: there no attempt that is not what `TriangleCheck` measures
+// counts.
 static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
                              const SolidFacts* facts_a, const SolidFacts* facts_b,
                              const Overlap* seen = nullptr, CommonAt* about = nullptr) {
-  const auto fits = [&](double volume) { return seen == nullptr || seen->can_be(volume); };
+  TriangleCheck own(sa, sb);
+  const auto fits = [&](double volume) {
+    return seen == nullptr ? own.allows(volume) : seen->can_be(volume);
+  };
   const auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
     if (centre == nullptr || r.IsNull()) {
       return;
@@ -10211,6 +10236,9 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
       return vol;
     }
   }
+  if (own.unknown()) {
+    throw std::runtime_error("common_volume: " + own.why(vol));
+  }
   for (double fuzzy : {1e-5, 1e-4}) {
     TopoDS_Shape retry;
     const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b);
@@ -10230,6 +10258,9 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
     }
     about->error = 0.5 * (high - low);
     return 0.5 * (low + high);
+  }
+  if (believed && seen == nullptr && !fits(vol)) {
+    throw std::runtime_error("common_volume: " + own.why(vol));
   }
   throw std::runtime_error(
       "common_volume: the boolean intersection is inconsistent with the point classifier "
@@ -10448,7 +10479,8 @@ static bool meshes_hold(const TopoDS_Shape& outer, const std::vector<gp_Pnt>& ne
 // such as the yoke against every small part near it). A touching or nested pair is never
 // "apart", so its common is measured.
 static bool provably_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  return boundaries_apart(a, b, 1.0e-6) && !holds_inside(a, b) && !holds_inside(b, a);
+  return boundaries_apart(a, b, 1.0e-6) && !holds_inside(a, b) && !holds_inside(b, a) &&
+         TriangleCheck(a, b).allows(0.0);
 }
 
 // `provably_apart` with the boundary indexes of the two solids kept in `slot_a` / `slot_b`
@@ -10462,7 +10494,7 @@ static bool provably_apart(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
     slot_b = boundary_index(b);
   }
   return boundaries_apart(a, *slot_a, b, *slot_b, 1.0e-6) && !holds_inside(a, b, slot_a.get()) &&
-         !holds_inside(b, a, slot_b.get());
+         !holds_inside(b, a, slot_b.get()) && TriangleCheck(a, b).allows(0.0);
 }
 
 // How much work the boolean of `a` and `b` is, `most` or more where it is no less: of the faces that

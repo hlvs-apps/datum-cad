@@ -534,7 +534,10 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
   measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
   closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
-  meets another body INDETERMINATE (exit `3`), never a pass.
+  meets another body INDETERMINATE (exit `3`), never a pass. What a body made of triangles (an STL, or a
+  STEP of triangles only) shares with another is measured twice, by the kernel's boolean and on the
+  faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
+  INDETERMINATE with the two numbers, and a `cut`, `fuse` or `intersect` with that body is `E0417`.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
   solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a

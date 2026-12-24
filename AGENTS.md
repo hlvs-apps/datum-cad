@@ -534,6 +534,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/nested.cpp             how closed surfaces of triangles stand to one another (apart, one inside the other, through one another): what is a hollow, what a body of its own, and what is no solid; for a tessellated STEP and for an STL (tests/facets_bodies.rs)
   src/step_solids.cpp        what a STEP file calls a solid is a body of the design, or an error that names its product: every way to read one asks here after `Facets`; and the products with surfaces beside the solids, which `import_assembly` leaves out (W0448)
   src/overlap.cpp            what two shapes share, measured on their triangles and with its error, without a boolean: what the kernel's answer is held against where a volume, mass or weight counts what solids share once (volume_overlaps()), and the answer itself for two large meshes without a curved face
+  src/triangle_bodies.cpp    a body made of triangles (or of plane faces as small: a gear) is held against overlap.cpp wherever the kernel says what it shares: distance, separation and common volume (an error where they differ), cut, fuse and intersect (E0417); tests/triangle_bodies.rs
   src/rays.cpp               where rays cross a shape (`ray_hits`): plane, cylinder, cone, sphere and torus faces by OCCT's closed forms, every other face by a complete search on its polynomial spans (halved until a piece is clear of the ray or provably crossed once), so no opening is too narrow for it; a ray along a face or through the unclosed tip of one is moved a few 1e-6 mm aside, one that still cannot be told is an error. `classify_points` checks OCCT's classifier with these rays in a solid with such a face
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
@@ -928,8 +929,8 @@ from reuse. This saves repeated kernel booleans during Fusion parameter checks.
 Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBackend::fuse_many`),
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
 every earlier operand) against each later one. The faces and the volume of every result are
-compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
-re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
+compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`, and `require_shared`
+in `triangle_bodies.cpp`), none is re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
 (`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
 and measure them where the bounds do not settle the check; `volume` measures when it is asked and
 returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). They also skip what
