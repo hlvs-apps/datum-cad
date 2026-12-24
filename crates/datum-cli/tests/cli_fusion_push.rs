@@ -1,7 +1,8 @@
 //! `datum fusion-push` into a folder that is there already, against a stand-in for the Fusion MCP
 //! server on this machine: which documents get a new version, and how. The stand-in keeps what the
 //! scripts stamp on each document and knows of each part whether a face lies elsewhere than the
-//! export has it. It runs no script, so what a script does in Fusion is not shown here.
+//! export has it. It runs no script, so what a script does in Fusion is not shown here. It also
+//! answers as the Fusion of a desktop does (`--local`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -32,6 +33,12 @@ struct Doc {
     attributes: BTreeMap<String, String>,
     /// A face lies elsewhere than datum's build has it, and no number datum reads tells.
     wrong: bool,
+    /// A value that an edit in place sets is another one than in the export.
+    off: bool,
+    /// What it uses has a newer version.
+    stale: bool,
+    /// One of its sketches is visible.
+    sketch: bool,
     /// What the saved versions say of themselves.
     said: Vec<String>,
 }
@@ -42,12 +49,15 @@ enum Active {
     #[default]
     None,
     Saved(String),
-    New(Doc),
+    /// The last one of [`Fusion::unsaved`].
+    New,
 }
 
 #[derive(Debug, Default)]
 struct Fusion {
     docs: BTreeMap<String, Doc>,
+    /// The open documents that were never saved.
+    unsaved: Vec<Doc>,
     active: Active,
     /// The part whose build comes out wrong, so that its check fails.
     misbuilt: Option<&'static str>,
@@ -74,7 +84,7 @@ impl Fusion {
     fn doc(&mut self) -> &mut Doc {
         match &mut self.active {
             Active::Saved(id) => self.docs.get_mut(id).expect("the active document"),
-            Active::New(doc) => doc,
+            Active::New => self.unsaved.last_mut().expect("the new document"),
             Active::None => panic!("no active document"),
         }
     }
@@ -82,6 +92,13 @@ impl Fusion {
     fn tool(&mut self, name: &str, args: &Value) -> Value {
         match (name, args["tool"].as_str()) {
             ("start_fusion", _) => json!({ "engine_session_id": "s" }),
+            ("fusion_mcp_execute", _) => {
+                let code = args["object"]["script"].as_str().expect("a script");
+                match self.script(code) {
+                    Ok(result) => json!({ "success": true, "result": result }),
+                    Err(why) => json!({ "success": false, "error": why }),
+                }
+            }
             (_, Some("MCP.ExecuteTypeScript")) => {
                 let code = args["arguments"]["code"].as_str().expect("a script");
                 match self.script(code) {
@@ -90,31 +107,52 @@ impl Fusion {
                 }
             }
             (_, Some("MCP.Documents")) => {
-                self.save(&args["arguments"]);
+                let word = |k: &str| args["arguments"][k].as_str();
+                self.save(word("name"), word("description"));
                 json!({ "ok": true })
             }
             _ => json!({ "ok": true }),
         }
     }
 
-    fn save(&mut self, how: &Value) {
-        if let Active::New(doc) = &self.active {
-            let mut doc = doc.clone();
-            doc.name = how["name"].as_str().expect("a name").to_string();
+    fn save(&mut self, name: Option<&str>, what: Option<&str>) {
+        if let Active::New = self.active {
+            let mut doc = self.unsaved.pop().expect("the new document");
+            doc.name = name.expect("a name").to_string();
             let id = format!("urn:{}", doc.name.replace(' ', "-"));
             self.docs.insert(id.clone(), doc);
             self.active = Active::Saved(id);
         }
         let doc = self.doc();
         doc.version += 1;
-        doc.said
-            .extend(how["description"].as_str().map(str::to_string));
+        doc.said.extend(what.map(str::to_string));
         let did = format!("save {}", doc.name);
         self.did.push(did);
     }
 
+    /// Close the documents that were never saved and are marked with one of these values.
+    fn close_unsaved(&mut self, marks: &[Option<String>]) {
+        let marked = |d: &Doc| {
+            let of = |k: &str| d.attributes.get(k);
+            let mut values = [of("scratch"), of("run")].into_iter().flatten();
+            values.any(|v| marks.iter().flatten().any(|m| m == v))
+        };
+        self.unsaved.retain(|d| !marked(d));
+        if let (Active::New, true) = (&self.active, self.unsaved.is_empty()) {
+            self.active = Active::None;
+        }
+    }
+
     /// What a script would answer, told by what is in it.
     fn script(&mut self, code: &str) -> Result<Value, String> {
+        // What a build does at its end, when the document is saved in the same call.
+        if let Some((build, ending)) = code.split_once("const datumBuilt = ") {
+            let built = self.script(build)?;
+            let saved = self.script(ending)?;
+            let save = self.did.pop().expect("the document is saved");
+            self.did.push(format!("build and {save}"));
+            return Ok(json!({ "ok": true, "built": built, "saved": saved }));
+        }
         // (Some are minified.)
         let code = &code.replace(", ", ",").replace(['"', '`'], "'");
         let has = |text: &str| code.contains(text);
@@ -132,8 +170,8 @@ impl Fusion {
             let rows: Vec<Value> = rows
                 .map(|(id, d)| {
                     let mut row = json!({ "id": id, "name": d.name, "version": d.version,
-                        "revision": format!("1|v{}", d.version), "vis": 0, "stale": false,
-                        "outdated": false, "lost": false, "refs": [] });
+                        "revision": format!("1|v{}", d.version), "vis": u8::from(d.sketch),
+                        "stale": d.stale, "outdated": false, "lost": false, "refs": [] });
                     for (k, v) in &d.attributes {
                         row[k] = json!(v);
                     }
@@ -143,10 +181,44 @@ impl Fusion {
                 .collect();
             return Ok(json!({ "ok": true, "rows": rows }));
         }
+        if has("const UPS:") {
+            let of = code.split_once("][] = ").expect("the uploads").1;
+            let of = of
+                .split_once(";const look")
+                .or(of.split_once("; const look"));
+            let list = of.expect("their end").0.replace('\'', "\"");
+            let ups: Vec<Value> = serde_json::from_str(&list).expect("a list");
+            let row = |up: &Value| {
+                let (name, id) = (up[0].as_str().unwrap(), up[1].as_str().unwrap());
+                let there =
+                    |(k, d): &(&String, &Doc)| d.name == name || name.is_empty() && *k == id;
+                let (id, doc) = self.docs.iter().find(there).expect("a saved document");
+                json!({ "id": id, "name": doc.name, "version": doc.version, "revision": "" })
+            };
+            let rows: Vec<Value> = ups.iter().map(row).collect();
+            return Ok(json!({ "ok": true, "rows": rows }));
+        }
+        if has("closed: ds.length") || has("closed: shut.length") {
+            self.close_unsaved(
+                &["a.value === ", "r.value === "].map(|m| literal(code, m).flatten()),
+            );
+            return Ok(json!({ "ok": true }));
+        }
+        if has("// Parameter check") {
+            self.did.push("check".into());
+            return Ok(json!({ "ok": true }));
+        }
         if has("datumEdit(DESIGN,S)") {
             let id = id.expect("the part that is edited");
             let name = self.docs[&id].name.clone();
             self.did.push(format!("compare {name}"));
+            let mut builds = self
+                .unsaved
+                .iter()
+                .filter_map(|d| d.attributes.get("scratch"));
+            if !builds.any(|token| has(&format!("'{token}'"))) {
+                return Err("datum: not editable: the new build is not open".into());
+            }
             self.active = Active::Saved(id);
             if self.doc().wrong {
                 return Err(
@@ -155,7 +227,8 @@ impl Fusion {
                         .into(),
                 );
             }
-            return Ok(json!({ "ok": true, "edit": { "changed": 0, "points": 0 } }));
+            let changed = u8::from(std::mem::take(&mut self.doc().off));
+            return Ok(json!({ "ok": true, "edit": { "changed": changed, "points": 0 } }));
         }
         if has("datumClear(d,0)") {
             self.active = Active::Saved(id.expect("the part that is cleared"));
@@ -174,6 +247,11 @@ impl Fusion {
             }
             let sig = "2:sig".to_string();
             self.doc().attributes.insert("sig".into(), sig);
+            self.doc().sketch = false;
+            let [new, version] = ["doc.saveAs(", "doc.save("].map(|m| literal(code, m).flatten());
+            if new.is_some() || version.is_some() {
+                self.save(new.as_deref(), version.as_deref());
+            }
             return Ok(json!({ "ok": true }));
         }
         let id_asked = id.clone();
@@ -182,14 +260,16 @@ impl Fusion {
                 self.active = Active::Saved(id);
             }
             if has("const READS") {
+                self.doc().stale = false;
                 let did = format!("update {}", self.doc().name);
                 self.did.push(did);
             }
         }
         if has("documents.add(") {
-            self.active = Active::New(Doc::default());
+            self.unsaved.push(Doc::default());
+            self.active = Active::New;
         }
-        for key in ["export", "parameters"] {
+        for key in ["export", "parameters", "scratch", "run"] {
             let stamp = literal(code, &format!("attributes.add('datum','{key}',"));
             if let Some(Some(stamp)) = stamp {
                 self.doc().attributes.insert(key.into(), stamp);
@@ -237,6 +317,7 @@ fn answer(fusion: &Mutex<Fusion>, stream: TcpStream) -> std::io::Result<()> {
                 let mut fusion = fusion.lock().unwrap();
                 json!({ "structuredContent": fusion.tool(name.as_str().unwrap(), args) })
             }
+            Some("tools/list") => json!({ "tools": [{ "name": "fusion_mcp_execute" }] }),
             _ => json!({}),
         };
         let reply = json!({ "jsonrpc": "2.0", "id": ask["id"], "result": result }).to_string();
@@ -253,6 +334,10 @@ struct Bench {
     dir: PathBuf,
     url: String,
     fusion: Arc<Mutex<Fusion>>,
+    /// The Fusion is one on this machine.
+    local: bool,
+    /// Where datum keeps what it read of the documents.
+    scans: PathBuf,
 }
 
 impl Bench {
@@ -271,7 +356,13 @@ impl Bench {
                 std::thread::spawn(move || answer(&fusion, stream));
             }
         });
-        Bench { dir, url, fusion }
+        Bench {
+            dir,
+            url,
+            fusion,
+            local: false,
+            scans: "off".into(),
+        }
     }
 
     fn datum(&self, args: &[&str]) -> String {
@@ -286,8 +377,9 @@ impl Bench {
             .args(args)
             .current_dir(&self.dir)
             .env("DATUM_FUSION_MCP_URL", &self.url)
+            .env("DATUM_FUSION_LOCAL_URL", &self.url)
             .env("DATUM_FUSION_TOKEN", "none")
-            .env("DATUM_FUSION_SCAN_CACHE", "off")
+            .env("DATUM_FUSION_SCAN_CACHE", &self.scans)
             .env("DATUM_GATE_CACHE", "off")
             .env("NO_COLOR", "1")
             .output()
@@ -297,26 +389,35 @@ impl Bench {
     }
 
     fn export(&self, source: &str) {
+        self.export_with(source, &[]);
+    }
+
+    fn export_with(&self, source: &str, more: &[&str]) {
         let _ = std::fs::remove_dir_all(self.dir.join("out"));
         std::fs::write(self.dir.join("rig.datum"), source).unwrap();
-        self.datum(&[
-            "export",
-            "rig.datum",
-            "--target",
-            "fusion",
-            "--documents",
-            "-o",
-            "out",
-        ]);
+        let args = ["export", "rig.datum", "--target", "fusion", "--documents"];
+        self.datum(&[&args[..], &["-o", "out"], more].concat());
+    }
+
+    fn try_push(&self, more: &[&str]) -> (bool, String, String) {
+        self.fusion().did.clear();
+        let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
+        let local: &[&str] = if self.local { &["--local"] } else { &[] };
+        self.run(&[&push[..], local, more].concat())
     }
 
     /// What a push of the export did.
     fn push(&self, more: &[&str]) -> (Vec<String>, String) {
-        self.fusion().did.clear();
-        let mut args = vec!["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
-        args.extend(more);
-        let said = self.datum(&args);
+        let (good, said, wrong) = self.try_push(more);
+        assert!(good, "{more:?}\n{said}\n{wrong}");
         (self.fusion().did.clone(), said)
+    }
+
+    /// Whether the part says of itself that each of its faces was compared.
+    fn is_compared(&self, name: &str) -> bool {
+        let fusion = &mut self.fusion();
+        let said = &fusion.named(name).attributes;
+        said.contains_key("fp") && said.get("parts") == said.get("fp")
     }
 
     fn fusion(&self) -> MutexGuard<'_, Fusion> {
@@ -432,10 +533,9 @@ fn a_value_updates_a_compared_part_and_compares_another() {
 fn a_part_that_failed_its_check_does_not_count_as_compared() {
     let bench = Bench::new("failed");
     bench.export(RIG);
-    let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
     let failing = |name| {
         bench.fusion().misbuilt = Some(name);
-        let (good, said, wrong) = bench.run(&[&push[..], &["--keep-going"]].concat());
+        let (good, said, wrong) = bench.try_push(&["--keep-going"]);
         assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
         bench.fusion().misbuilt = None;
         let part = bench.fusion().named(name).clone();
@@ -470,9 +570,7 @@ fn a_part_that_failed_its_check_does_not_count_as_compared() {
 fn a_part_that_fails_its_check_every_time_holds_nothing_up() {
     let bench = Bench::new("failing");
     let push = |more: &[&str]| {
-        bench.fusion().did.clear();
-        let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
-        let (good, said, wrong) = bench.run(&[&push[..], more].concat());
+        let (good, said, wrong) = bench.try_push(more);
         assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
         assert!(wrong.contains("part `plate`") || more.is_empty(), "{wrong}");
         (bench.fusion().did.clone(), said)
@@ -506,4 +604,99 @@ fn a_part_that_fails_its_check_every_time_holds_nothing_up() {
     let (did, said) = push(keep);
     assert_eq!(did, rebuilt, "{said}");
     assert_eq!(push(keep).0, [""; 0]);
+}
+
+// Value: protects=the last step of a push (stale references, a visible sketch) saves a part with what is
+// known of its faces: one that was compared stays so, one that was not becomes nothing better;
+// fails_when=it takes the stamp off (the next push compares the part again, for ever) or gives it to
+// a part whose faces nobody looked at; why_new=no document of the other tests is tidied; seam=
+// finalize; no_claim=as above
+#[test]
+fn the_last_step_changes_nothing_of_what_is_known_of_the_faces() {
+    let bench = Bench::new("last");
+    bench.export(RIG);
+    bench.push(&[]);
+    bench.fusion().named("block").attributes.remove("parts");
+    for stale in [true, false] {
+        for name in ["plate", "block"] {
+            let mut fusion = bench.fusion();
+            let part = fusion.named(name);
+            (part.stale, part.sketch) = (stale, !stale);
+        }
+        // (It goes to the last step at once.)
+        let (did, said) = bench.push(&["--checks-only"]);
+        let tidied: &[&str] = match stale {
+            true => &["update plate", "save plate", "update block", "save block"],
+            false => &["save plate", "save block"],
+        };
+        assert_eq!(did, [tidied, &["save rig"]].concat(), "{said}");
+        assert!(bench.is_compared("plate") && !bench.is_compared("block"));
+    }
+}
+
+// Value: protects=in the user's own Fusion a part is built, stamped and saved in one call, with the stamp
+// that its faces are known, and one whose check fails is neither saved nor left open; fails_when=the
+// stamp of that call is another one than that of a cloud session, so that the next push compares every
+// part again; why_new=the other pushes go to a cloud session; seam=desktop::after_build, stamp_js;
+// no_claim=as above
+#[test]
+fn a_fusion_on_this_machine_stamps_a_part_in_the_call_that_builds_it() {
+    let mut bench = Bench::new("local");
+    bench.local = true;
+    bench.export(RIG);
+    bench.fusion().misbuilt = Some("plate");
+    let (good, said, wrong) = bench.try_push(&[]);
+    assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
+    let mut fusion = bench.fusion();
+    assert_eq!(fusion.did, ["save rig parameters"]);
+    assert_eq!(fusion.unsaved.len(), 0, "{:?}", fusion.unsaved);
+    fusion.misbuilt = None;
+    drop(fusion);
+
+    let (did, said) = bench.push(&[]);
+    let built = ["build and save plate", "build and save block", "save rig"];
+    assert_eq!(did, built, "{said}");
+    assert!(bench.is_compared("plate") && bench.is_compared("block"));
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+
+    bench.fusion().named("block").attributes.remove("parts");
+    let (did, said) = bench.push(&[]);
+    assert_eq!(did, ["compare block", "save block", "save rig"], "{said}");
+    assert!(bench.is_compared("block"));
+    bench.export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    let (did, said) = bench.push(&[]);
+    let anew = ["rebuild block", "build and save block", "save rig"];
+    assert_eq!(did, anew, "{said}");
+    assert!(bench.is_compared("block"));
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+}
+
+// Value: protects=the parameter checks, which take minutes, run after a part was changed and not after
+// one was only compared and stamped; fails_when=the stamp that every part of an older datum gets once
+// starts them, or an edit that did change something counts as a stamp and they are left out;
+// why_new=no other export here has a parameter check; seam=only_stamped; no_claim=as above
+#[test]
+fn only_a_real_change_starts_the_parameter_checks() {
+    let bench = Bench::new("checks");
+    bench.export_with(RIG, &["--param-check", "w=45mm"]);
+    // What a push did, and how many steps of the checks ran.
+    let push = || {
+        let (mut did, said) = bench.push(&[]);
+        let all = did.len();
+        did.retain(|d| d != "check");
+        (all - did.len(), did, said)
+    };
+    let (every, _, said) = push();
+    assert!(every > 0, "{said}");
+    assert_eq!(push().0, 0);
+    for off in [false, true] {
+        let mut fusion = bench.fusion();
+        let block = fusion.named("block");
+        block.attributes.remove("parts");
+        block.off = off;
+        drop(fusion);
+        let (checks, did, said) = push();
+        assert_eq!(did, ["compare block", "save block", "save rig"], "{said}");
+        assert_eq!(checks, if off { every } else { 0 }, "{said}");
+    }
 }
