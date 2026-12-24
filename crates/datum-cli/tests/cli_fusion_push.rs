@@ -63,6 +63,9 @@ struct Fusion {
     misbuilt: Option<&'static str>,
     /// What was done, one word and a document each.
     did: Vec<String>,
+    /// The folder of the export that is pushed, and another one that takes its place as soon as
+    /// something was done (or nothing does, if there is no such folder).
+    meanwhile: Option<[PathBuf; 2]>,
 }
 
 /// The string after the first `mark` in `code`: `Some(None)` for a `null`.
@@ -90,6 +93,17 @@ impl Fusion {
     }
 
     fn tool(&mut self, name: &str, args: &Value) -> Value {
+        let reply = self.reply(name, args);
+        if let Some([pushed, other]) = self.meanwhile.take_if(|_| !self.did.is_empty()) {
+            std::fs::remove_dir_all(&pushed).unwrap();
+            if other.exists() {
+                std::fs::rename(other, pushed).unwrap();
+            }
+        }
+        reply
+    }
+
+    fn reply(&mut self, name: &str, args: &Value) -> Value {
         match (name, args["tool"].as_str()) {
             ("start_fusion", _) => json!({ "engine_session_id": "s" }),
             ("fusion_mcp_execute", _) => {
@@ -811,4 +825,66 @@ fn a_scan_opens_a_part_it_has_read_only_once() {
         said.contains("scan: reused 3 of 4 saved document(s)"),
         "{said}"
     );
+}
+
+// Value: protects=a push runs the files that it checked and stamps what it built, whatever happens to the
+// export's folder while it runs: another export is written there, or it is deleted; and a file it cannot
+// read ends it before it does anything; fails_when=a file is read again after a decision, so that a part
+// is built anew without `--force` since its edit now compares no face, or one that was only tidied gets
+// the stamp of the next export and stays as it is for ever; why_new=nothing touches the export in the
+// other tests; seam=fusion_push::files; no_claim=an export that is written while a push starts
+#[test]
+fn a_push_runs_the_files_that_it_checked() {
+    let bench = Bench::new("meanwhile");
+    let [out, other] = ["out", "other"].map(|d| bench.dir.join(d));
+    bench.export(RIG);
+    bench.push(&[]);
+
+    let compared = [
+        "compare plate",
+        "save plate",
+        "compare block",
+        "save block",
+        "save rig",
+    ];
+    for older in [true, false] {
+        if older {
+            bench.export_of_an_older_datum(RIG);
+            std::fs::rename(&out, &other).unwrap();
+        }
+        bench.export(RIG);
+        let mut fusion = bench.fusion();
+        for name in ["plate", "block"] {
+            fusion.named(name).attributes.remove("parts");
+        }
+        fusion.meanwhile = Some([out.clone(), other.clone()]);
+        drop(fusion);
+        let (did, said) = bench.push(&[]);
+        assert_eq!(did, compared, "{said}");
+        assert!(bench.fusion().meanwhile.is_none() && out.exists() == older);
+    }
+
+    // The next export has a thicker block. This push only hides a sketch of the block.
+    bench.export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    std::fs::rename(&out, &other).unwrap();
+    bench.export(RIG);
+    let mut fusion = bench.fusion();
+    fusion.named("plate").attributes.remove("parts");
+    fusion.named("block").sketch = true;
+    fusion.meanwhile = Some([out.clone(), other]);
+    drop(fusion);
+    let (did, said) = bench.push(&[]);
+    let hidden = [&compared[..2], &["save rig", "save block", "save rig"]].concat();
+    assert_eq!(did, hidden, "{said}");
+    let (did, said) = bench.push(&[]);
+    assert!(did.contains(&"save block".to_string()), "{did:?}\n{said}");
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+
+    std::fs::remove_file(out.join("rig.block.fusion.edit.ts")).unwrap();
+    let (good, said, wrong) = bench.try_push(&[]);
+    assert!(
+        !good && wrong.contains("[E0925]") && wrong.contains("cannot read"),
+        "{said}\n{wrong}"
+    );
+    assert_eq!(bench.fusion().did, [""; 0]);
 }

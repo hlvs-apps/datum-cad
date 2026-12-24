@@ -1141,6 +1141,11 @@ Every documents push is such an update: without `--folder` / `--into` it makes a
 login) is resumed by running the same command again — what is saved and stamped already is
 `unchanged` the second time. (`--start-at` applies only to `--checks-only`.)
 
+The files of the export are read once, all of them before Fusion is asked for anything
+(`fusion_push/files.rs`); one that cannot be read ends the push there (`E0925`). So the next export may
+be written into the same folder while a push runs: the push goes on with the files it checked, and
+stamps each document with what it was built from. The push after it brings the new export.
+
 `--dry-run` changes nothing in Fusion: it makes no project, no folder, no tree root and saves
 nothing (a missing `--project` of a `--tree` dry run is reported, the plan then all `new`). It
 is refused (`E0925`, before Fusion is reached) where it has no plan to print: a single-document

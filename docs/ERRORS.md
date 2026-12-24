@@ -2822,7 +2822,8 @@ build` — report it with the source (as any other cause: an internal error).
 (the data and stage scripts the main script's header lists, then the main script) to cloud Fusion
 over the Fusion MCP server, and with `--project` saves the result. It stops at the first problem,
 exit 1, with one line naming it: the file is no export script (its first line is not the
-`// datum export` mark) or a listed script is missing; no login (`DATUM_FUSION_TOKEN` unset) or
+`// datum export` mark) or a listed script is missing or cannot be read (every one is read
+before Fusion is reached); no login (`DATUM_FUSION_TOKEN` unset) or
 the server refused it (HTTP 401 / 403: expired, or for another server); the server answered
 another HTTP error or no reply; a tool call failed; a script reported a failure in Fusion (its
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
