@@ -130,6 +130,38 @@ fn x_section_keeps_x_below_the_plane_and_shows_the_hole_notch() {
     assert!(has_visible_edge(&sec, (10.0, 8.0), (20.0, 8.0)));
 }
 
+// Value: protects=a section that passes a hair beside the poles of a ball: either half, and the one round face
+// it cuts; fails_when=the section takes the kernel's first result, which loses the circle there, and is
+// refused (E0417) although a second one is right; why_new=the planes of the other tests meet no curved face
+// near a pole; seam=OcctCtx::section, LineSearch; no_claim=a ball that is only a part of a face
+#[test]
+fn a_ball_is_cut_a_hair_beside_its_middle() {
+    for (radius, axis, offset) in [
+        (5.985311222652662, 0, -1e-4),
+        (9.940965397839086, 0, -3e-4),
+        (7.631701660917003, 1, -1e-4),
+    ] {
+        let mut b = OcctBackend::new();
+        let ball = b.sphere(2.0 * radius).expect("ball");
+        for above in [false, true] {
+            let cut = b.section(ball, axis, offset, above).expect("section");
+            // The part of the ball up to the height `h` over its middle.
+            let h: f64 = if above { -offset } else { offset };
+            let want = std::f64::consts::PI
+                * (2.0 / 3.0 * radius.powi(3) + radius * radius * h - h.powi(3) / 3.0);
+            let got = b.volume(cut.remainder).expect("volume");
+            assert!((got - want).abs() < 1e-6 * want, "{got}, not {want}");
+            assert_eq!(cut.faces.len(), 1);
+            let round = (radius * radius - h * h).sqrt();
+            for p in cut.faces[0].iter().flatten() {
+                assert!((p[axis] - offset).abs() < 1e-6, "{p:?}");
+                let from_middle = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2] - h * h).sqrt();
+                assert!((from_middle - round).abs() < 1e-4, "{p:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn y_section_keeps_y_above_the_plane_seen_from_the_front() {
     let mut b = OcctBackend::new();

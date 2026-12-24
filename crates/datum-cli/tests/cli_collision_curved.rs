@@ -179,3 +179,30 @@ fn a_rounded_pin_that_stands_askew_collides() {
     assert!(text.contains("measured interference 16.279"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=two curved parts in one place collide, in every way the check decides a pair; fails_when=an
+// empty common is believed because no two of their faces cross: "common volume 0mm³ … no collision" for two
+// bars that share all of the 424 mm³ they have; why_new=issue #66; the parts above cross; seam=none;
+// no_claim=other shapes (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn two_equal_parts_in_one_place_collide() {
+    let dir = scratch();
+    let path = dir.join("bars.datum");
+    std::fs::write(
+        &path,
+        "fn bar() -> Solid { return extrude(ellipse_profile(6mm, 9mm), 10mm, datum_z()); }\n\
+         fn main() {\n    let a = bar();\n    let b = bar();\n    \
+         let demo = assembly(a, b);\n    emit demo;\n}\n",
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!(
+            (v - 424.115).abs() < 0.01,
+            "meshes {meshes}: {v} mm³\n{out}"
+        );
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

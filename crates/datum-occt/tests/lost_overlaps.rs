@@ -9,7 +9,9 @@
 
 use std::f64::consts::TAU;
 
-use datum_core::geom::{GeometryBackend, Handle, ProfileAxis};
+use datum_core::geom::{
+    GeometryBackend, Handle, OutlinePoint, PathSpec, PathSpecKind, ProfileAxis,
+};
 use datum_occt::OcctBackend;
 
 type V = [f64; 3];
@@ -49,6 +51,17 @@ enum Kind {
         r: f64,
         h: f64,
         round: f64,
+    },
+    /// The half of a ring where y > 0.
+    HalfRing {
+        r: f64,
+        tube: f64,
+    },
+    /// A bar of an elliptic section (half its width and depth).
+    Bar {
+        wide: f64,
+        deep: f64,
+        h: f64,
     },
 }
 
@@ -98,6 +111,7 @@ impl Body {
     fn heart(&self) -> V {
         let own = match self.kind {
             Kind::Ring { r, .. } | Kind::Oval { r, .. } => [r, 0.0, 0.0],
+            Kind::HalfRing { r, .. } => [0.0, r, 0.0],
             _ => [0.0; 3],
         };
         let p = turned(own, self.axis, self.angle);
@@ -114,6 +128,10 @@ impl Body {
             Kind::Ball { r } => out.hypot(z) - r,
             Kind::Cylinder { r, h } => both(out - r, z.abs() - h / 2.0),
             Kind::Ring { r, tube } => (out - r).hypot(z) - tube,
+            Kind::HalfRing { r, tube } => ((out - r).hypot(z) - tube).max(-y),
+            Kind::Bar { wide, deep, h } => {
+                (((x / wide).hypot(y / deep) - 1.0) * wide.min(deep)).max(z.abs() - h / 2.0)
+            }
             Kind::Oval { r, wide, high } => {
                 (((out - r) / wide).hypot(z / high) - 1.0) * wide.min(high)
             }
@@ -143,7 +161,8 @@ impl Body {
             Kind::Ball { r } => r,
             Kind::Cylinder { r, h } => r.hypot(h / 2.0),
             Kind::Cone { r0, r1, h } => r0.max(r1).hypot(h / 2.0),
-            Kind::Ring { r, tube } => r + tube,
+            Kind::Ring { r, tube } | Kind::HalfRing { r, tube } => r + tube,
+            Kind::Bar { wide, deep, h } => wide.max(deep).hypot(h / 2.0),
             Kind::Oval { r, wide, high } => (r + wide).hypot(high),
             Kind::Pin { r, h, .. } => r.hypot(h / 2.0),
             Kind::Block { half } => half[0].hypot(half[1]).hypot(half[2]),
@@ -157,7 +176,9 @@ impl Body {
             Kind::Cylinder { r, h } => PI * r * r * h,
             Kind::Cone { r0, r1, h } => PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1),
             Kind::Ring { r, tube } => 2.0 * PI * PI * r * tube * tube,
+            Kind::HalfRing { r, tube } => PI * PI * r * tube * tube,
             Kind::Oval { r, wide, high } => 2.0 * PI * PI * r * wide * high,
+            Kind::Bar { wide, deep, h } => PI * wide * deep * h,
             Kind::Pin { r, h, round } => {
                 // Discs between the two rounds, and a quarter circle turned about the axis at either.
                 let c = r - round;
@@ -184,6 +205,17 @@ impl Body {
                 let circle = datum_core::geom::circle_outline((r, 0.0), tube).to_vec();
                 let face = b.profile_outline(&circle).expect("circle");
                 b.revolve_profile(face, ProfileAxis::Y, TAU).expect("ring")
+            }
+            Kind::HalfRing { r, tube } => {
+                let circle = datum_core::geom::circle_outline((r, 0.0), tube).to_vec();
+                let face = b.profile_outline(&circle).expect("circle");
+                b.revolve_profile(face, ProfileAxis::Y, TAU / 2.0)
+                    .expect("arc")
+            }
+            Kind::Bar { wide, deep, h } => {
+                let face = b.profile_ellipse(wide, deep).expect("ellipse");
+                let bar = b.extrude(face, h).expect("bar");
+                b.translate(bar, 0.0, 0.0, -h / 2.0).expect("moved")
             }
             Kind::Oval { r, wide, high } => {
                 let face = b.profile_ellipse(wide, high).expect("ellipse");
@@ -645,6 +677,192 @@ fn check_honest(name: &str, x: &Body, y: &Body) {
     }
 }
 
+/// What `x` and `y` share is never told to be nothing.
+fn check_not_nothing(name: &str, x: &Body, y: &Body) {
+    let mut b = backend();
+    let (want, _) = shared(x, y);
+    assert!(want > 0.0, "{name}: they do not overlap");
+    let (p, q) = (x.build(&mut b), y.build(&mut b));
+    match b.common_volume(p, q) {
+        Ok(common) => assert!(
+            common > 0.5 * want,
+            "{name}: they share {common}, and it is {want}"
+        ),
+        Err(e) => assert!(
+            e.between.is_none_or(|[_, high]| high > 0.5 * want),
+            "{name}: they share no more than {:?}, and it is {want}",
+            e.between
+        ),
+    }
+}
+
+// Value: protects=a thin lens between two round solids is not told to be nothing, and no wrong solid is made
+// of the two; fails_when=a result is believed in which the kernel laid an edge onto the far side of a ring
+// and raised its tolerance to 12 mm: its volume read 0 where it could not be known, and the common of the
+// two pins 0.029 mm³, 134 times too much; why_new=the lines are all there, so nothing else shows it;
+// seam=require_ends, open_edges, checked_common; no_claim=whether the kernel can make these solids
+#[test]
+fn a_result_whose_faces_do_not_meet_their_edges_is_wrong() {
+    let ring = |r: f64, tube: f64| still(Kind::Ring { r, tube });
+    let ball = |r: f64, axis: V, degrees: f64, at: V| placed(Kind::Ball { r }, axis, degrees, at);
+    let pin = |r: f64, h: f64, round: f64| Kind::Pin { r, h, round };
+    let pairs = [
+        (
+            "a ball on a ring, 0.023 mm deep",
+            ring(7.85, 1.38),
+            ball(
+                11.3,
+                [0.581614192547, -0.057053196209, -0.811461560292],
+                175.925279744203,
+                [19.810822477, -1.070245736, -4.054066794],
+            ),
+        ),
+        (
+            "a ball on a ring, 0.0095 mm deep",
+            ring(4.5, 3.24),
+            ball(
+                9.49,
+                [0.433190508, -0.935495408, -1.286924068],
+                124.465572582,
+                [15.952715460, -0.639574806, -5.509373369],
+            ),
+        ),
+        (
+            "two pins, 0.005 mm deep",
+            Body {
+                at: [0.0, 0.0, 6.49],
+                ..still(pin(6.25, 12.98, 3.1))
+            },
+            {
+                // (Turned about its foot.)
+                let (axis, degrees) = (
+                    [0.935031638307, 0.136966221473, -0.327041418693],
+                    113.469469283096,
+                );
+                let middle = turned([0.0, 0.0, 7.285], axis, f64::to_radians(degrees));
+                let foot = [16.438186595, 7.557377713, 13.688827218];
+                let at = [0, 1, 2].map(|i| foot[i] + middle[i]);
+                placed(pin(7.88, 14.57, 6.1), axis, degrees, at)
+            },
+        ),
+    ];
+    for (name, x, y) in &pairs {
+        check_not_nothing(name, x, y);
+        check_honest(name, x, y);
+    }
+}
+
+// Value: protects=two bodies in one place, or a hair apart, share their volume, and no boolean of them holds
+// it twice or not at all; fails_when=a common is believed to be empty because no two faces cross: `no
+// collision` for two bars that share 424 mm³, and a fuse of both; why_new=the pairs above cross;
+// seam=require_points; no_claim=whether the kernel can make these solids
+#[test]
+fn two_bodies_in_one_place_share_their_volume() {
+    let bar = |wide: f64, deep: f64, h: f64| Kind::Bar { wide, deep, h };
+    let ring = |r: f64, tube: f64| Kind::Ring { r, tube };
+    let pin = |r: f64, h: f64, round: f64| Kind::Pin { r, h, round };
+    let kinds = [
+        (bar(3.0, 4.5, 10.0), [0.0; 3]),
+        (bar(2.0, 5.0, 7.0), [4e-4, -3e-4, 2e-4]),
+        (Kind::Cylinder { r: 3.35, h: 18.3 }, [3e-7, -6e-7, -7e-7]),
+        (pin(4.0, 11.0, 1.0), [8e-4, 6e-4, -1e-4]),
+        (pin(5.25, 11.0, 0.5), [0.0, 9e-4, 0.0]),
+        (ring(6.0, 1.5), [5e-4, 0.0, -6e-4]),
+        (Kind::Ball { r: 4.0 }, [1e-6, 0.0, 0.0]),
+        (
+            Kind::Cone {
+                r0: 5.0,
+                r1: 2.0,
+                h: 6.0,
+            },
+            [0.0, 1e-4, 1e-4],
+        ),
+    ];
+    for (k, (kind, at)) in kinds.into_iter().enumerate() {
+        let (x, y) = (still(kind), Body { at, ..still(kind) });
+        check_not_nothing(&format!("{k}"), &x, &y);
+        check_honest(&format!("{k}"), &x, &y);
+    }
+}
+
+// Value: protects=two half rings, one a little tilted, whose walls cross 0.07 mm beside an edge of their own;
+// fails_when=what is not told there is taken for right: 22.9 mm³ were left of a cut that leaves 4.0, and
+// 254 mm³ shared where it is 292; why_new=the lines above are clear of all edges; seam=beside_edges,
+// require_told; no_claim=whether the kernel can make these solids
+#[test]
+fn a_line_beside_an_edge_is_told_by_the_volume() {
+    let arc = Kind::HalfRing { r: 7.5, tube: 2.0 };
+    let tilted = placed(
+        arc,
+        [-0.2522999352775576, 0.7168144236054669, -0.6500167880678949],
+        0.5729577951308232,
+        [-0.0009752106052614447, 0.00019949376811686256, 0.0000957419],
+    );
+    check_honest("half rings", &still(arc), &tilted);
+}
+
+// Value: protects=the measurement that wrong booleans are held against sees a lens 0.02 mm thick, on whatever
+// side of a body it is; fails_when=it looks along a wall: 0 mm³, give or take 1e-12, of a lens of 0.006;
+// why_new=the overlaps above are thicker; seam=LineSearch::facing, Overlap; no_claim=how closely
+#[test]
+fn a_thin_lens_is_measured_without_a_boolean() {
+    let ring = |r: f64, tube: f64| still(Kind::Ring { r, tube });
+    let ball = |r: f64, axis: V, degrees: f64, at: V| placed(Kind::Ball { r }, axis, degrees, at);
+    let pin = Kind::Pin {
+        r: 7.05,
+        h: 18.65,
+        round: 2.3,
+    };
+    for (body, other) in [
+        (
+            ring(8.38, 5.4),
+            ball(
+                9.58,
+                [-0.197629502233, -0.107695275046, -0.974343013307],
+                176.492723899487,
+                [22.196367446, -1.076886075, -5.651960981],
+            ),
+        ),
+        (
+            ring(8.04, 5.03),
+            ball(
+                8.81,
+                [-0.701583336263, -0.705370344218, -0.101160762037],
+                136.625726997995,
+                [20.517125020, 0.879554386, -5.913352041],
+            ),
+        ),
+        (
+            ring(6.5, 5.0),
+            ball(
+                9.5,
+                [-0.047201218890, -0.998884774219, 0.001119271900],
+                149.734255423689,
+                [19.940496389, -0.859569468, -5.336362134],
+            ),
+        ),
+        (
+            still(pin),
+            ball(
+                8.09,
+                [0.136641399250, 0.724284564192, -0.675826159662],
+                140.068042542311,
+                [-12.922614558, -5.219984199, 21.143343547 - 18.65 / 2.0],
+            ),
+        ),
+    ] {
+        let (want, off) = shared(&body, &other);
+        let mut b = backend();
+        let (p, q) = (body.build(&mut b), other.build(&mut b));
+        let (got, error) = b.overlap(p, q).expect("measured");
+        assert!(
+            (got - want).abs() <= error + off + 0.02 * want,
+            "{got} +- {error}, and it is {want} +- {off}\n{body:?}\n{other:?}"
+        );
+        assert!(error < 0.6 * want, "{got} +- {error} says nothing");
+    }
+}
+
 // Value: protects=pairs the kernel does not get right even with edges drawn into them: what they share is
 // told or refused, a wrong solid never leaves, and no attempt runs on for ever; fails_when=the places where
 // two faces cross are looked for again on the faces with edges in them, which cannot be read, and an empty
@@ -734,6 +952,22 @@ fn a_search_that_gave_up_is_no_proof() {
     let ring = Kind::Ring { r: 8.0, tube: 3.0 };
     let up = placed(ring, [1.0, 0.0, 0.0], 1.0, [0.0, 0.0, 4.0]);
     check_honest("rings", &still(ring), &up);
+    // They share so little (0.00023 mm³) that the measurement is no surer of it than of nothing.
+    let small = still(Kind::Ring {
+        r: 8.78,
+        tube: 5.22,
+    });
+    let oval = placed(
+        Kind::Oval {
+            r: 11.05,
+            wide: 4.12,
+            high: 2.85,
+        },
+        [0.001220708688, -0.782440639377, 0.622723980366],
+        179.116335958243,
+        [29.162962953, -0.315638919, 0.0],
+    );
+    check_not_nothing("a ring on an oval one", &small, &oval);
     // Two that the kernel gets right stay right, also among three.
     let ball = |r: f64, at: V| Body {
         at,
@@ -968,6 +1202,212 @@ fn a_gap_of_half_a_thousandth_is_told_from_both_sides() {
                 want,
                 "{k}: {gap} apart, asked for {than}\n{x:?}\n{y:?}"
             );
+        }
+    }
+}
+
+/// The distance of `x` and `y` is `gap` (mm), whoever asks.
+fn check_gap(name: &str, b: &mut OcctBackend, p: Handle, q: Handle, gap: f64) {
+    for said in [b.distance(p, q), b.separation(p, q)] {
+        let said = said.expect(name);
+        assert!((said - gap).abs() < 1e-3, "{name}: {said}, and it is {gap}");
+    }
+    for (than, want) in [(gap - 2e-3, true), (gap + 2e-3, false)] {
+        assert_eq!(
+            b.separation_exceeds(p, q, than).expect(name),
+            want,
+            "{name}: {gap} apart, asked for {than}"
+        );
+    }
+}
+
+// Value: protects=the gap where one body is nearest at an edge, the rim of a pin beside a cone, a barrel or
+// another round body; fails_when=the kernel's nearest places are believed there: it goes from rim to rim and
+// misses the flank (9.01 mm for 8.93), or settles 0.16 mm too far, and `clearance(a, b) >= 9mm` passes;
+// why_new=the nearest places of the balls above lie within their faces; seam=edge_comes_near; no_claim=none
+#[test]
+fn the_nearest_places_on_an_edge_are_found() {
+    let mut b = backend();
+    let cone = still(Kind::Cone {
+        r0: 6.75,
+        r1: 1.0,
+        h: 8.0,
+    });
+    let post = Body {
+        at: [8.5, 9.8, 11.7],
+        ..still(Kind::Cylinder { r: 4.0, h: 7.0 })
+    };
+    // From the flank, a line in the plane of both axes, to the lower rim.
+    let (x, z) = (8.5f64.hypot(9.8) - 4.0 - 6.75, 11.7 - 3.5 + 4.0);
+    let gap = (x * 8.0 + z * 5.75) / 5.75f64.hypot(8.0);
+    let (p, q) = (cone.build(&mut b), post.build(&mut b));
+    check_gap("a post above a cone", &mut b, p, q, gap);
+
+    // A barrel, and a bar of an elliptic section askew beside it.
+    let (r0, r1, h) = (3.192676303772093, 5.635971521231353, 4.537761405815369);
+    let point = |x: f64, y: f64, arc_through| OutlinePoint {
+        at: (x, y),
+        arc_through,
+    };
+    let outline = [
+        point(r0, 0.0, None),
+        point(r1, 0.0, Some((r1 + 1.0, h / 2.0))),
+        point(r1, h, None),
+        point(r0, h, Some((r0 - 1.0, h / 2.0))),
+    ];
+    let face = b.profile_outline(&outline).expect("outline");
+    let barrel = b
+        .revolve_profile(face, ProfileAxis::Y, TAU)
+        .expect("barrel");
+    let bar = placed(
+        Kind::Bar {
+            wide: 7.028391324956613 / 2.0,
+            deep: 7.1033274455988025 / 2.0,
+            h: 4.739798070477381,
+        },
+        [-0.4704920988502297, 0.10604460647454446, 0.8760089761852698],
+        83.80703523769123,
+        [5.806620084879963, -13.92925094792515, -2.1644169311352286],
+    )
+    .build(&mut b);
+    // (Two points of the formulas are 5.59885 mm apart: on the bulge and on the rim.)
+    check_gap("a bar beside a barrel", &mut b, barrel, bar, 5.59885);
+
+    // Pins somewhere beside a round body: nearer than the nearest of many points of their rims to it never.
+    let mut r = Random(11);
+    for k in 0..40 {
+        let kind = match k % 4 {
+            0 => Kind::Cone {
+                r0: r.within(4.0, 8.0),
+                r1: r.within(0.5, 3.0),
+                h: r.within(3.0, 10.0),
+            },
+            1 => Kind::Ring {
+                r: r.within(5.0, 9.0),
+                tube: r.within(1.0, 4.0),
+            },
+            2 => Kind::Cylinder {
+                r: r.within(2.0, 8.0),
+                h: r.within(3.0, 12.0),
+            },
+            _ => Kind::Ball {
+                r: r.within(2.0, 8.0),
+            },
+        };
+        let body = placed(kind, r.direction(), r.within(0.0, 180.0), [0.0; 3]);
+        let (radius, h) = (r.within(1.0, 6.0), r.within(2.0, 10.0));
+        let way = r.direction();
+        let far = body.reach() + radius.hypot(h / 2.0) + r.within(0.2, 6.0);
+        let pin = placed(
+            Kind::Cylinder { r: radius, h },
+            r.direction(),
+            r.within(0.0, 180.0),
+            way.map(|c| c * far),
+        );
+        let on_rim = |f: f64, end: f64| {
+            let own = [radius * f.cos(), radius * f.sin(), end * h / 2.0];
+            let p = turned(own, pin.axis, pin.angle);
+            body.distance([0, 1, 2].map(|i| p[i] + pin.at[i]))
+        };
+        let mut near = f64::INFINITY;
+        for end in [-1.0, 1.0] {
+            let step = TAU / 720.0;
+            let best = (0..720)
+                .map(|i| f64::from(i) * step)
+                .min_by(|f, g| on_rim(*f, end).total_cmp(&on_rim(*g, end)))
+                .expect("a rim");
+            for i in -200..=200 {
+                near = near.min(on_rim(best + step * f64::from(i) / 200.0, end));
+            }
+        }
+        let (p, q) = (body.build(&mut b), pin.build(&mut b));
+        let said = b.separation(p, q).expect("told");
+        assert!(
+            said <= near + 1e-4,
+            "{k}: {said}, and a rim comes within {near}\n{body:?}\n{pin:?}"
+        );
+        assert!(
+            !b.separation_exceeds(p, q, near + 1e-3).expect("told"),
+            "{k}: further apart than {near}\n{body:?}\n{pin:?}"
+        );
+    }
+}
+
+/// A coil spring of `turns` turns along Z, its middle line `radius` from the axis and 5 mm higher a turn.
+fn coil(b: &mut OcctBackend, radius: f64, wire: f64, turns: f64) -> Handle {
+    let steps = (24.0 * turns) as u32;
+    let points = (0..=steps)
+        .map(|i| {
+            let f = TAU * turns * f64::from(i) / f64::from(steps);
+            (radius * (f.cos() - 1.0), radius * f.sin(), 5.0 / TAU * f)
+        })
+        .collect();
+    let circle = datum_core::geom::circle_outline((0.0, 0.0), wire).to_vec();
+    let face = b.profile_outline(&circle).expect("circle");
+    let kind = PathSpecKind::Helix {
+        radius,
+        pitch: 5.0,
+        turns,
+    };
+    let spring = b.sweep(face, &PathSpec { kind, points }).expect("coil");
+    b.translate(spring, radius, 0.0, 0.0).expect("moved")
+}
+
+// Value: protects=how long the gap between two nested springs takes to tell, which are as near all along;
+// fails_when=pieces are told apart along a few fixed axes, or cut where that does not help: four times the
+// looks, and seven times the time of the kernel; why_new=no other test counts them; seam=hulls_apart,
+// come_near; no_claim=seconds
+#[test]
+fn the_gap_of_nested_springs_takes_few_looks() {
+    struct Limit;
+    impl Drop for Limit {
+        fn drop(&mut self) {
+            datum_occt::limit_crossing_looks(0);
+        }
+    }
+    let _whole = Limit;
+    let mut b = backend();
+    let (outer, inner) = (coil(&mut b, 10.0, 1.0, 3.0), coil(&mut b, 6.0, 0.7, 3.0));
+    datum_occt::limit_crossing_looks(80_000);
+    let gap = b.separation(outer, inner).expect("told in time");
+    assert!((gap - 2.3).abs() < 2e-3, "{gap}");
+}
+
+// Value: protects=the box of a turned body is as large as the body, so that two that stand clear of each other
+// are not measured against each other; fails_when=it is that of the corners of the box of its outline: 40 %
+// of the outline too wide, and two vases 6 mm apart took 30 s; why_new=that a box holds its body does not
+// show it; seam=tight_face_box; no_claim=none
+#[test]
+fn the_box_of_a_turned_body_is_no_larger_than_it_is() {
+    let mut r = Random(3);
+    for k in 0..20 {
+        let (radius, wide, high) = (r.within(6.0, 20.0), r.within(1.0, 5.0), r.within(1.0, 8.0));
+        let oval = Kind::Oval {
+            r: radius,
+            wide,
+            high,
+        };
+        let (axis, degrees) = (r.direction(), r.within(0.0, 180.0));
+        let body = placed(oval, axis, degrees, [1.0, -2.0, 3.0]);
+        let mut b = backend();
+        let h = body.build(&mut b);
+        let seen = b.measure_bbox(h).expect("box");
+        for c in 0..3 {
+            // How far a ring reaches along a direction that leans by this much out of its axis.
+            let mut way = [0.0; 3];
+            way[c] = 1.0;
+            let up = turned(way, body.axis, -body.angle)[2];
+            let flat = (1.0 - up * up).sqrt();
+            let reach = radius * flat + (wide * flat).hypot(high * up);
+            for (got, want) in [
+                (-seen.min[c], reach - body.at[c]),
+                (seen.max[c], reach + body.at[c]),
+            ] {
+                assert!(
+                    got > want - 1e-6 && got < want + 0.001 * body.reach(),
+                    "{k}: it reaches {want}, and the box {got}\n{body:?}"
+                );
+            }
         }
     }
 }
