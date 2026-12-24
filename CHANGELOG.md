@@ -46,6 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **No import leaves the project behind a missing folder.** `import_geometry a "gone/../link.step"`, with `link.step` a
   link out of the project, passed `datum check` and was refused only by the build. It is `E0389` now. A file inside
   the project is found on such a path also when the design is given by a relative path.
+- **The viewer sees when a link of an import leads to another file.** The picture stayed "current" before.
 
 ## [0.40.0.1] - 2026-12-23
 

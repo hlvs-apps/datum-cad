@@ -95,6 +95,17 @@ pub struct LoadedModule {
     /// Every module `context` and the functions that read it
     /// ([`crate::context::lower`], already applied to [`LoadedModule::program`]).
     pub contexts: Vec<crate::context::ContextInfo>,
+    /// The files its `import_geometry`, `import_assembly` and `import_font` items name.
+    pub asset_paths: Vec<AssetPath>,
+}
+
+/// The way from an import to its file: a link on it can lead to another file later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetPath {
+    /// The path as written, from the folder of its module.
+    pub written: PathBuf,
+    /// Where [`canonicalize_existing_prefix`] says it led.
+    pub file: PathBuf,
 }
 
 /// One `import` of the ENTRY module, resolved (see [`LoadedModule::entry_imports`]).
@@ -753,6 +764,7 @@ impl Loader {
                 files,
                 entry_imports: Vec::new(),
                 contexts: Vec::new(),
+                asset_paths: Vec::new(),
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -767,6 +779,7 @@ impl Loader {
                 files,
                 entry_imports: Vec::new(),
                 contexts: Vec::new(),
+                asset_paths: Vec::new(),
             };
         }
 
@@ -775,6 +788,7 @@ impl Loader {
         let mut program: Program = Vec::new();
         let root = self.root.clone();
         let mut fonts = Fonts::new();
+        let mut asset_paths = Vec::new();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
             let dir = self.modules[mi].dir.clone();
@@ -803,6 +817,7 @@ impl Loader {
                     dir: &dir,
                     root: root.as_deref(),
                     fonts: &mut fonts,
+                    asset_paths: &mut asset_paths,
                     diagnostics: &mut self.diagnostics,
                     locals: Vec::new(),
                 };
@@ -827,6 +842,7 @@ impl Loader {
             files,
             entry_imports: self.entry_imports,
             contexts: Vec::new(),
+            asset_paths,
         };
         // Only a cleanly loaded program is lowered.
         if !loaded.has_errors() {
@@ -1345,6 +1361,7 @@ struct Rewriter<'a> {
     /// boundary `import` uses). `None` only for a not-yet-rooted loader.
     root: Option<&'a Path>,
     fonts: &'a mut Fonts,
+    asset_paths: &'a mut Vec<AssetPath>,
     diagnostics: &'a mut Vec<Diagnostic>,
     /// The LOCAL bindings in scope while a function body is rewritten (parameters,
     /// `let` / tuple names, loop and comprehension variables; block-scoped like the
@@ -1437,7 +1454,12 @@ impl Rewriter<'_> {
     /// the project: else `E0389` at `span`, about the `what` that is written as `written`.
     fn sandboxed(&mut self, what: &str, file: &str, written: &str, span: Span) -> Option<String> {
         let inside = resolve_asset_within_root(self.dir, self.root, file);
-        if inside.is_err() {
+        if let Ok(path) = &inside {
+            self.asset_paths.push(AssetPath {
+                written: self.dir.join(file),
+                file: path.into(),
+            });
+        } else {
             self.err(
                 format!(
                     "{what} `{written}` escapes the project root: an asset path must \

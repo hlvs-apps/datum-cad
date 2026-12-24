@@ -21,7 +21,7 @@ use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
-use datum_core::module::LoadedModule;
+use datum_core::module::{AssetPath, LoadedModule};
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
 use datum_core::units::Quantity;
@@ -39,7 +39,7 @@ use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
 use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
-use crate::sources::{name, Folder, LookedFor, Program, Source, Sources};
+use crate::sources::{name, Folder, Link, LookedFor, Program, Source, Sources};
 
 /// What to build.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -134,6 +134,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                 no_registry: (project.filter(|p| !p.registry_exists))
                     .map(|p| p.registry_path.clone()),
                 program: r.program,
+                asset_paths: r.asset_paths,
                 diagnostics: r.diagnostics,
                 design: r.design,
                 sought: Vec::new(),
@@ -268,6 +269,7 @@ pub(crate) fn construct(
 pub(crate) struct Compiled {
     source: SourceMap,
     program: ast::Program,
+    asset_paths: Vec<AssetPath>,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
@@ -342,17 +344,14 @@ impl Compiled {
         }
         // Whether the kernel follows what it names: only the reader that knows products does.
         let mut imported: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        let mut fonts = BTreeMap::new();
         for item in &self.program {
             let (path, follows) = match item {
                 Item::ImportGeometry(d) => (&d.path.node, d.product.is_some()),
                 Item::ImportAssembly(d) => (&d.path.node, false),
                 Item::ImportFont(d) => {
                     let path = absolute(Path::new(&d.path.node)).filter(|path| path.is_file());
-                    files.extend(path.map(|path| match &d.font {
-                        // As the loader read it.
-                        Some(font) => Source::hashed_as(&path, font.sha256()),
-                        None => Source::now(&path),
-                    }));
+                    fonts.extend(path.map(|path| (path, d.font.as_ref())));
                     continue;
                 }
                 _ => continue,
@@ -361,6 +360,12 @@ impl Compiled {
                 *imported.entry(path).or_default() |= follows;
             }
         }
+        files.extend(fonts.iter().map(|(path, font)| match font {
+            // As the loader read it.
+            Some(font) => Source::hashed_as(path, font.sha256()),
+            // The loader refused it, maybe for its size.
+            None => Source::unread(path),
+        }));
         let (followed, alone): (Vec<_>, Vec<_>) = imported.into_iter().partition(|i| i.1);
         files.extend(alone.iter().map(|(path, _)| Source::by_kernel(path)));
         let followed = followed.into_iter().map(|(path, _)| path);
@@ -368,6 +373,16 @@ impl Compiled {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // Read twice, with an edit in between: both stay, and one of them shows it.
         files.dedup();
+
+        let links = self.asset_paths.iter().filter_map(|asset| {
+            let written = std::path::absolute(&asset.written).ok()?;
+            // On the plain path the file itself says when another one is in its place.
+            (written != asset.file && asset.file.is_file()).then(|| Link {
+                written,
+                file: asset.file.clone(),
+            })
+        });
+        let links = links.collect::<BTreeSet<_>>().into_iter().collect();
 
         let looked_for = self.looked_for(design);
 
@@ -399,6 +414,7 @@ impl Compiled {
         };
         Sources {
             files,
+            links,
             looked_for,
             folders: read.into_iter().map(folder).collect(),
             printer: crate::printer_flag().map(str::to_string),
@@ -494,6 +510,7 @@ fn compile_function(
         source,
         diagnostics: loaded.diagnostics.clone(),
         program: loaded.program.clone(),
+        asset_paths: loaded.asset_paths.clone(),
         design: None,
         emits: Vec::new(),
         sought: Vec::new(),

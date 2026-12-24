@@ -2959,6 +2959,54 @@ async fn a_replaced_font_makes_the_picture_old() {
     agent.close().await;
 }
 
+// Value: protects=the picture is old when a link of an import leads to another file, though the
+// file it was made from is as it was; fails_when=only that file is watched; why_new=the loader
+// keeps the real path alone; seam=LoadedModule::asset_paths, Sources::links; no_claim=links on the
+// way to a module
+#[cfg(all(feature = "occt", unix))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_another_file_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let put = |name: &str, from: &str| {
+        agent.put(name, std::fs::read(fixtures.join(from)).unwrap());
+    };
+    let fonts = "datum-core/tests/fixtures/fonts";
+    put("a.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    put("b.ttf", &format!("{fonts}/NotoSans-subset.otf"));
+    put("a.step", "../examples/vendor/cube.step");
+    put("b.step", "../examples/vendor/plug.step");
+    let link = |name: &str, to: &str| {
+        let link = agent.dir.path().join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    };
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\nimport_geometry cube \"cube.step\";\n\
+         fn main() { process fdm; emit cube; }\n",
+    );
+    let at = json!({"point": [10, 10, 20]});
+    for (name, one, other) in [
+        ("brand.ttf", "a.ttf", "b.ttf"),
+        ("cube.step", "a.step", "b.step"),
+    ] {
+        link("brand.ttf", "a.ttf");
+        link("cube.step", "a.step");
+        agent.ok("open", json!({"design": agent.design()})).await;
+        link(name, one);
+        let (_, data) = agent.ok("lookup", at.clone()).await;
+        assert_eq!(data["stale"], false, "{name}");
+        link(name, other);
+        let (said, _) = agent.ok("lookup", at.clone()).await;
+        assert!(
+            said.starts_with(&format!("STALE: {name} was changed")),
+            "{said}"
+        );
+    }
+    agent.close().await;
+}
+
 /// What could not be meshed may lie right where the question points, so the answer says that it
 /// was not looked at.
 #[cfg(feature = "occt")]
