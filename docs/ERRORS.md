@@ -3629,7 +3629,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch, of a number or a `Text`: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |

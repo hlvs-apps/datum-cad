@@ -1,5 +1,7 @@
 //! `Text` values: literals, `label`, and the numbers a text was made from.
 
+use std::collections::BTreeMap;
+
 use super::{unmangle_name, Abort, EvalOut, Evaluator, Scope, Value};
 use crate::ast::{Arg, Expr, FnDecl, FnParam};
 use crate::diag::Diagnostic;
@@ -36,6 +38,15 @@ impl Text {
     pub(super) fn chars(&self) -> u64 {
         self.content.chars().count() as u64
     }
+}
+
+/// The texts among the `fields` of a struct value, by name.
+pub(super) fn text_fields(fields: BTreeMap<String, Value>) -> BTreeMap<String, String> {
+    let text = |(name, value)| match value {
+        Value::Text(t) => Some((name, t.content)),
+        _ => None,
+    };
+    fields.into_iter().filter_map(text).collect()
 }
 
 impl Evaluator<'_> {
