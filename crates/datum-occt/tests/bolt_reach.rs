@@ -1684,6 +1684,103 @@ fn a_bolt_has_play_in_the_lid_over_an_stl() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=what an STL has under a hole of the lid counts for what it is: over a slot, a window or a hole of
+// few facets, deep in a recess, a bolt is undecided, and slots that hold it do; the same wherever the part
+// stands; fails_when=the end of a slot, or four corners on one circle, are read as a round hole, the lid is
+// not open on its axis, and the place is dropped without a word (ORDERED for a bolt that ends 2 mm over its thread;
+// a right design over slots undecided); why_new=the holes of the other cases are round; seam=none; no_claim=that a
+// hole of few facets is decided
+#[test]
+fn a_slot_in_an_stl_is_no_round_hole() {
+    let dir = common::scratch("bolt_slots");
+    let slot = |low: i32| {
+        let h = 1 - low;
+        format!("fuse(move(bar(2.5mm, {low}mm, 1mm), -1mm, 0mm, 0mm), move(bar(2.5mm, {low}mm, 1mm), 1mm, 0mm, 0mm), move(box(2mm, 2.5mm, {h}mm), -1mm, -1.25mm, {low}mm))")
+    };
+    let window = "move(box(2.5mm, 4.6mm, 18mm), -1.25mm, -2.3mm, -17mm)";
+    // (Its eight corners are on a circle of 2.5 mm.)
+    let flat = "move(box(2.309699mm, 2.309699mm, 18mm), -1.1548495mm, -1.1548495mm, -17mm)";
+    let coarse = format!("intersect({flat}, rotate({flat}, 0, 0, 1, 45deg))");
+    let deep = |hole: &str| format!("fuse(bar(9mm, -8mm, 1mm), {hole})");
+    let good = "bar(2.5mm, -13mm, 1mm)";
+    let pocket = "plate(14mm, -16mm, 1mm)";
+    for (name, [left, right], more, holds) in [
+        ("slot", [good.to_string(), deep(&slot(-17))], "", false),
+        ("window", [good.to_string(), deep(window)], "", false),
+        ("coarse", [good.to_string(), deep(&coarse)], "", false),
+        ("slots", [slot(-13), slot(-13)], pocket, true),
+    ] {
+        for far in [0.0, 57.3, 133.7] {
+            let more = match more {
+                "" => String::new(),
+                more => format!(", {more}"),
+            };
+            let base = format!("move(cut(plate(80mm, -20mm, 0mm), fuse(move({left}, -20mm, 0mm, 0mm), move({right}, 20mm, 0mm, 0mm){more})), {far}mm, 0mm, 0mm)");
+            let file = format!("{name}_{far:.0}");
+            let import = as_stl(&dir, &file, &base);
+            let body = format!(
+                "    let base = rotate(its_{file}, 0, 0, 1, 0deg);
+    let lid = move(cut(plate(80mm, 0mm, 6mm), fuse(move(bar(3.4mm, -1mm, 7mm), -20mm, 0mm, 0mm), move(bar(3.4mm, -1mm, 7mm), 20mm, 0mm, 0mm))), {far}mm, 0mm, 0mm);
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, 12));
+    return assembly(base, lid);"
+            );
+            let order = ordered_in(&dir, &import, &body);
+            let told = format!("{name} at {far}: {}", order.detail);
+            if holds {
+                assert!(order.is_ordered(), "{told}");
+                assert!((order.hardware[0].engaged - 6.0).abs() < 1e-4, "{told}");
+            } else {
+                assert_eq!(order.outcome, OrderOutcome::Indeterminate, "{told}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a plain plate with many bolts and holes between them is ordered; fails_when=it is cut up along a
+// line that only touches the wall of a hole, and what fails with such a piece is taken for the part's
+// (INDETERMINATE for a right design); why_new=the holes of the other plates stand elsewhere; seam=near_each;
+// no_claim=how it is cut up
+#[test]
+fn a_plate_with_many_holes_may_be_cut_up_anywhere() {
+    // (Pitch, the hole between two bolts, the nominal width, the thread's and the clearance hole's.)
+    for (pitch, between, m, thread, clear) in [
+        (20, 4, 3, 2.5, 3.4),
+        (20, 10, 4, 3.3, 4.5),
+        (25, 5, 4, 3.3, 4.5),
+        (30, 6, 5, 4.2, 5.5),
+    ] {
+        let at = |i: usize| (pitch * (i % 8) as i32, pitch * (i / 8) as i32);
+        let all = |bar: &str, dx: i32| {
+            let each = (0..24).map(|i| {
+                let (x, y) = at(i);
+                format!("move({bar}, {}mm, {y}mm, 0mm)", x + dx)
+            });
+            each.collect::<Vec<_>>().join(", ")
+        };
+        let slab = |from: i32, to: i32| {
+            format!(
+                "move(box(400mm, 200mm, {}mm), -50mm, -50mm, {from}mm)",
+                to - from
+            )
+        };
+        engaged(
+            &format!(
+                "    let base = cut({}, fuse({}, {}));
+    let lid = cut({}, fuse({}));
+    bolt(provide(base.h, Hole {{ d: {m}mm }}), provide(lid.h, Hole {{ d: {m}mm }}), cap_screw(M{m}, 10));
+    return assembly(base, lid);",
+                slab(-20, 0),
+                all(&format!("bar({thread}mm, -13mm, 1mm)"), 0),
+                all(&format!("bar({between}mm, -6mm, 1mm)"), pitch / 2),
+                slab(0, 6),
+                all(&format!("bar({clear}mm, -1mm, 7mm)"), 0),
+            ),
+            4.0,
+        );
+    }
+}
+
 // Value: protects=the part under the head of a bolt without a place is the one that lies over the other where
 // the bolt is: a lid whose skirt ends under the base, one with pins into it, a plate in a tray, a post through
 // the plate; its head is drawn on that; fails_when=the parts' lowest points decide (the base for the upper

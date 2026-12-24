@@ -2655,7 +2655,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   also at the bottom of a recess of the lower part. Else, and where one of several holes would do and
   another not, the result is INDETERMINATE: a locator says where the hole is. The same where one of
   the holes that were not looked at may not do: of more than 64 only so many are, and an STL lists
-  none. Under a part that is no STL its round holes are read off its facets, not those with a draft. So
+  none. Under a part that is no STL its round holes are read off its facets, not those with a draft or of
+  few facets (fewer than about 9): under those and under slots the bolt may be left undecided. So
   two STLs mostly leave it open, and so does one on top of a part that has no thread for the
   bolt and is open somewhere under it, in a bore wider than its head, a slot or a window. A hole beside
   the other part is no place for the bolt.

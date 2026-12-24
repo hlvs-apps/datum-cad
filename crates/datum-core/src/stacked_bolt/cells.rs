@@ -4,14 +4,16 @@ use super::Shank;
 use crate::geom::{holds_nothing, BBox, GeometryBackend, GeometryResult, Handle};
 
 /// How far round a line a part is looked at, in widths of the bolt's head: all that a bolt meets, its
-/// washer too, is well within.
-const AROUND: f64 = 4.0;
+/// washer too, is well within. (No round number: a cut that only touches the wall of a hole can go wrong, and
+/// holes stand at round distances.)
+const AROUND: f64 = 4.0637;
 
 /// A piece with so many faces is as quick to measure as a smaller one.
 const FEW_FACES: usize = 40;
 
-/// How much farther (mm) a piece with several lines reaches than what is cut out of it.
-const MARGIN_MM: f64 = 1.0;
+/// How much farther (mm) a piece with several lines reaches than what is cut out of it. (No round number
+/// either.)
+const MARGIN_MM: f64 = 0.9173;
 
 /// `part` near the line along `+Z` through `at`. `None`: there is nothing of it. (Of a plate with many
 /// holes one is much quicker to measure. A mesh is no solid that could be cut, and quick as it is.)
@@ -41,16 +43,18 @@ pub(super) fn near_each(
     if backend.mesh_triangles(part)?.is_empty() {
         let bounds = backend.measure_bbox(part)?;
         let all = lines.iter().copied().enumerate().collect();
-        halve(backend, (part, bounds), all, AROUND * bolt.head, &mut out);
+        let whole = (part, bounds);
+        halve(backend, whole, whole.0, all, AROUND * bolt.head, &mut out);
     }
     Ok(out)
 }
 
-/// [`near_each`] of the `lines`, by where they are in `out`, off a piece of the part, which has the height of
-/// `bounds`.
+/// [`near_each`] of the `lines`, by where they are in `out`, off a `piece` of the `whole` part. Where a cut of
+/// the piece fails, the whole one is cut: the fault may be in the piece.
 fn halve(
     backend: &mut impl GeometryBackend,
-    (piece, bounds): (Handle, BBox),
+    whole: (Handle, BBox),
+    piece: Handle,
     mut lines: Vec<(usize, [f64; 2])>,
     across: f64,
     out: &mut [GeometryResult<Option<Handle>>],
@@ -60,7 +64,8 @@ fn halve(
         for (k, at) in lines {
             out[k] = match faces <= FEW_FACES {
                 true => Ok(Some(piece)),
-                false => within(backend, (piece, bounds), &[at], across),
+                false => within(backend, (piece, whole.1), &[at], across)
+                    .or_else(|_| within(backend, whole, &[at], across)),
             };
         }
         return;
@@ -74,13 +79,13 @@ fn halve(
     let others = lines.split_off(lines.len() / 2);
     for half in [lines, others] {
         let at: Vec<[f64; 2]> = half.iter().map(|l| l.1).collect();
-        match within(backend, (piece, bounds), &at, across + 2.0 * MARGIN_MM) {
-            Ok(Some(piece)) => halve(backend, (piece, bounds), half, across, out),
+        match within(backend, (piece, whole.1), &at, across + 2.0 * MARGIN_MM) {
+            Ok(Some(piece)) => halve(backend, whole, piece, half, across, out),
             Ok(None) => half.iter().for_each(|l| out[l.0] = Ok(None)),
             // (What fails for all of them may be measured at each.)
             Err(_) => {
                 for (k, at) in half {
-                    out[k] = within(backend, (piece, bounds), &[at], across);
+                    out[k] = within(backend, whole, &[at], across);
                 }
             }
         }

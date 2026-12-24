@@ -252,22 +252,31 @@ pub(crate) fn places(
     (parts, order): ([Level; 2], Order),
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Places> {
-    let (lines, complete) = lines(backend, (parts, order), bolt)?;
-    let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
-    let mut near = |k: usize| near_each(backend, parts[k].solid, &at, bolt);
-    let [a, b] = [near(0)?, near(1)?];
+    let (mut lines, complete) = lines(backend, (parts, order), bolt)?;
     let mut all = Vec::new();
     let mut unsure: Vec<[f64; 2]> = Vec::new();
-    for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
-        let found = place_on(design, conn, bolt, parts, (line, [a, b]), backend)?;
-        // (A hole all the same, and nobody knows where its thread is.)
-        if line.unread
-            && !found.as_ref().is_some_and(|p| p.threaded)
-            && opens(backend, parts[line.order[1]].solid, line.at, bolt)?
-        {
-            unsure.push(line.at);
+    while !lines.is_empty() {
+        let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
+        let mut near = |k: usize| near_each(backend, parts[k].solid, &at, bolt);
+        let [a, b] = [near(0)?, near(1)?];
+        // Those over a mesh that have no thread on the axis that was read there: they are looked at once
+        // more, on that of the upper part's own hole.
+        let mut again = Vec::new();
+        for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
+            let found = place_on(design, conn, bolt, parts, (line, [a, b]), backend)?;
+            let threaded = found.as_ref().is_some_and(|p| p.threaded);
+            all.extend(found);
+            let Some(own) = line.over_mesh.filter(|_| !threaded) else {
+                continue;
+            };
+            if !beside(&own, &line.at, 1e-3) {
+                again.push(Line { at: own, ..line });
+            } else if opens(backend, parts[line.order[1]].solid, own, bolt)? {
+                // (A hole all the same, and nobody knows where its thread is.)
+                unsure.push(own);
+            }
         }
-        all.extend(found);
+        lines = again;
     }
     let mut places = Places { all, complete };
     if places.threaded() {
@@ -301,8 +310,9 @@ fn beside(a: &[f64; 2], b: &[f64; 2], by: f64) -> bool {
 struct Line {
     at: [f64; 2],
     order: Order,
-    /// Only the upper part's hole tells of it: no round one was read off the lower part, a mesh.
-    unread: bool,
+    /// The axis of the upper part's hole, where the lower part is a mesh. `at` is that of the round hole that
+    /// was read there, which may be none (the end of a slot).
+    over_mesh: Option<[f64; 2]>,
 }
 
 /// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, and that
@@ -318,15 +328,16 @@ fn lines(
     let known = own.iter().any(Option::is_some);
     // (The lower part's hole is where the bolt stands: in the upper one it has play. Of an STL some may not
     // be read.)
-    let mut unread: Vec<[f64; 2]> = Vec::new();
+    let mut over_mesh: Vec<([f64; 2], [f64; 2])> = Vec::new();
     if let [of_lower @ None, Some(of_upper)] = &mut own {
         let mesh = backend.mesh_triangles(lower)?;
         let read = mesh_hole::all(&mesh, [bolt.core(), bolt.bears]);
         for at in of_upper {
-            match read.iter().find(|r| beside(r, at, 0.5 * bolt.nominal)) {
-                Some(hole) => *at = *hole,
-                None => unread.push(*at),
+            let own = *at;
+            if let Some(hole) = read.iter().find(|r| beside(r, &own, 0.5 * bolt.nominal)) {
+                *at = *hole;
             }
+            over_mesh.push((*at, own));
         }
         *of_lower = Some(read);
     }
@@ -349,7 +360,8 @@ fn lines(
         .map(|(at, order)| Line {
             at,
             order,
-            unread: unread.iter().any(|u| beside(u, &at, 1e-3)),
+            over_mesh: (over_mesh.iter().find(|(on, _)| beside(on, &at, 1e-3)))
+                .map(|(_, own)| *own),
         })
         .collect();
     for (k, part) in parts.iter().enumerate() {
@@ -359,7 +371,15 @@ fn lines(
         if under_it.is_empty() {
             continue;
         }
-        let open = open_in(backend, part.solid, under_it)?;
+        let mut open = open_in(backend, part.solid, under_it)?;
+        // (Where the axis that was read is under its material, that of its own hole counts.)
+        let closed = |l: &&mut Line| l.order[0] == k && !open.contains(&l.at);
+        let mut own = Vec::new();
+        for l in lines.iter_mut().filter(closed) {
+            l.at = l.over_mesh.unwrap_or(l.at);
+            own.push(l.at);
+        }
+        open.extend(open_in(backend, part.solid, own)?);
         lines.retain(|l| l.order[0] != k || open.contains(&l.at));
     }
     let complete = known && lines.len() <= MAX_PLACES;
@@ -665,7 +685,7 @@ fn head_on_the_axis(
         let here = Line {
             at: axis,
             order: over,
-            unread: false,
+            over_mesh: None,
         };
         let here = on(here, backend)??;
         let (lines, complete) = lines(backend, (parts, order), bolt).ok()?;
