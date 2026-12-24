@@ -166,6 +166,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/boolean.cpp",
         "src/boolean.h",
+        "src/cone_crossing.cpp",
+        "src/cone_crossing.h",
         "src/measure.cpp",
         "src/measure.h",
         "src/rays.cpp",
@@ -199,6 +201,8 @@ const SHIM_SOURCES: &[&str] = &[
     "build.rs",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/cone_crossing.cpp",
+    "src/cone_crossing.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
@@ -213,6 +217,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/rays.h",
     "src/shim.cpp",
     "src/shim.h",
+    "src/splines.cpp",
+    "src/splines.h",
     "src/step_file.cpp",
     "src/step_file.h",
     "src/viewer.h",
@@ -254,11 +260,13 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
+        .file("src/cone_crossing.cpp")
         .file("src/measure.cpp")
         .file("src/meshed.cpp")
         .file("src/moved.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
+        .file("src/splines.cpp")
         .file("src/step_file.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")

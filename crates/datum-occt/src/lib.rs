@@ -103,6 +103,13 @@ pub fn outer_shells_known() -> u64 {
     ffi::outer_shells_known()
 }
 
+/// TESTS: whether the kernel's libraries take the crossings of two cones from
+/// `src/cone_crossing.cpp`, without the pieces that a boolean never comes back from.
+#[doc(hidden)]
+pub fn cone_crossings_end() -> bool {
+    ffi::cone_crossings_end()
+}
+
 /// TESTS: how many times the check of a boolean on this thread had to ask the kernel's point
 /// classifier on which side of a solid a face lies.
 #[doc(hidden)]
@@ -219,6 +226,8 @@ mod ffi {
     unsafe extern "C++" {
         include!("src/shim.h");
         include!("src/boolean.h");
+        include!("src/cone_crossing.h");
+        include!("src/splines.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -250,6 +259,8 @@ mod ffi {
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
+        fn cone_crossings_end() -> bool;
+        fn spline_counts(ctx: &OcctCtx, h: usize) -> Result<Vec<usize>>;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
@@ -2481,6 +2492,14 @@ impl OcctBackend {
     /// bit. An error for a shape that does not read back exactly.
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
         self.ctx.brep_bytes(h.0).map_err(err)
+    }
+
+    /// TESTS: how many splines shape `h` holds, and how many of them would still write into
+    /// themselves when they are first used (`src/splines.cpp`).
+    #[doc(hidden)]
+    pub fn spline_counts(&self, h: Handle) -> GeometryResult<(usize, usize)> {
+        let counts = ffi::spline_counts(&self.ctx, h.0).map_err(err)?;
+        Ok((counts[0], counts[1]))
     }
 }
 

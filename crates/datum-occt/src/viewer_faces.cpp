@@ -9,6 +9,7 @@
 // of a local face (`face_part`) is a function of its bytes alone, and they are its key.
 
 #include "src/measure.h"
+#include "src/splines.h"
 #include "src/viewer.h"
 
 #include "datum-occt/src/viewer.rs.h"
@@ -666,6 +667,7 @@ std::unique_ptr<DisplayModel> new_display_model(const OcctCtx& ctx, std::size_t 
     if (faces.Extent() != m->faces.Extent() || edges.Extent() != m->edges.Extent()) {
       throw std::runtime_error("the copy to mesh lost a face or an edge");
     }
+    settle_splines(m->shape);
     m->model = new BRepMeshData_Model(m->shape);
     BRepMesh_ShapeVisitor visitor(m->model);
     for (int k = 1; k <= m->faces.Extent(); ++k) {

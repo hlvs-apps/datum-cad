@@ -512,6 +512,8 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
+  src/cone_crossing.cpp      the crossing of two cones without the pieces that have no length, along which OCCT walks for ever: a constructor of the kernel, which its libraries take from the program instead (ELF only, not on macOS; tests/cone_crossing.rs)
+  src/splines.cpp            the value every OCCT spline writes into itself when it is first used, without a lock: computed for each shape on its way into the arena (`OcctCtx::push`) and for each copy meshed on several threads (tests/splines.rs)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp `tessellate` (the pictures' meshes), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
   src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
   src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still OCCT's fixed rule: other last digits would renumber them)
@@ -561,6 +563,13 @@ picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, a 
 another executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
 names the install.
 
+Two threads that write to the same thing INSIDE the kernel show only in a kernel that was
+built with ThreadSanitizer: build OCCT 7.9 with `-fsanitize=thread`, point
+`DATUM_OCCT_PREFIX` / `DATUM_OCCT_LIBDIR` at it, build with `CXXFLAGS=-fsanitize=thread` and
+`RUSTFLAGS="-C link-arg=-ltsan -C link-arg=-fuse-ld=bfd"` into a target folder of its own, and run
+with `LD_PRELOAD=libtsan.so.2 setarch -R`. The Rust code is not instrumented, so a report counts only
+where both sides are kernel frames.
+
 `datum-cli` contains the browser viewer, compiled by its build script, so it needs Rust's
 wasm target: `rustup target add wasm32-unknown-unknown` (the build says so when it is
 missing). A clean build takes longer because of it; later builds compile the viewer again
@@ -576,6 +585,8 @@ Everything builds and tests **natively** — no container:
   headers in `/usr/include/opencascade` and the libraries in the multiarch dir
   (`/usr/lib/x86_64-linux-gnu`) on its own.
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
+  A boolean of two cones that are parallel along one line can still run for ever there
+  (`datum-occt/src/cone_crossing.cpp`).
 - **Anything else**: `DATUM_OCCT_PREFIX=<prefix>` (holds `include/opencascade`;
   `OPENCASCADE_ROOT` works too) and, when the libraries are not in `<prefix>/lib`,
   `<prefix>/lib/<multiarch>` or `<prefix>/lib64`, `DATUM_OCCT_LIBDIR=<dir>`. A lib
