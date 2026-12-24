@@ -539,10 +539,11 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
   solid: a `cut` or `intersect` that meets it leaves the surface open, which is `E0417`. Bring a
   part you want to cut as STEP.
-- **Triangles only** — a STEP may hold a tessellated body, triangles without surfaces. It is moved,
-  turned, mirrored, repeated and assembled like any other. The kernel cannot see such a body in a
-  boolean, a distance or a ray: a `cut`, `fuse` or `intersect` where its box meets that of the other
-  body is `E0418`, and an `interference` or collision check there, and any `clearance`, is INDETERMINATE.
+- **Triangles only** — a STEP may hold a tessellated body, triangles without surfaces. Each of them is
+  read as a plane face, and the body is a solid like any other: it is moved, cut, measured, checked and
+  assembled, and written as a STEP with plane faces. What was round is as round as its triangles, and
+  has no cylinder to mate to. Where the file calls it a surface, or the triangles do not close, it is
+  one, as an STL is.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and

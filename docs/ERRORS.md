@@ -3595,7 +3595,6 @@ disambiguation.
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
 | E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
-| E0418 | — | `…: a body has faces that are only triangles, without a surface (a tessellated STEP), and the geometry kernel cannot compute with them` |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | `a gear's helix angle must be at most 45°` | the same |
 | E0422 | `a box's x, y and z extents must all be positive` / `a cylinder's diameter and height must both be positive` / `a bore_hole's diameter must be positive` | the same |
@@ -4246,14 +4245,6 @@ disambiguation.
     the walls in the overlap truly the same.
 
   A collision check that meets it is INDETERMINATE, never clear.
-- **`E0418` (geom): a body has only triangles.** A STEP file may hold a tessellated body: triangles
-  without surfaces. The kernel's booleans, distances and rays look at surfaces and edges, and would pass
-  over such a body without a word. So a `cut`, `fuse` or `intersect` in which it comes near another
-  body (their boxes meet) is this error, and so is a `fillet_in` / `chamfer_in` region that has one.
-  `clearance`, and `interference` or a collision check where the boxes meet, are INDETERMINATE with this
-  text. Moves, unions, volume, area and export work. **Fix:** export the part as a STEP with exact
-  surfaces (a B-rep, not "tessellated"); or, where only checks are asked for, as an STL, which is
-  measured as the solid its mesh bounds.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the

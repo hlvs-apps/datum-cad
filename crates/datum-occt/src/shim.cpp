@@ -9,11 +9,10 @@
 #include "src/shim.h"
 
 #include "src/boolean.h"
+#include "src/facets.h"
 #include "src/meshed.h"
-#include "src/moved.h"
 #include "src/splines.h"
 #include "src/step_file.h"
-#include "src/triangles_only.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -2672,7 +2671,6 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
-  require_surfaces_where_they_meet(name, operands);
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
   if (SOLID_BOOLEAN_KNOWS_KERNEL && shares != nullptr) {
@@ -2938,20 +2936,19 @@ std::size_t OcctCtx::mirror(std::size_t h, double nx, double ny, double nz) {
     }
     gp_Trsf t;
     t.SetMirror(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(nx, ny, nz)));
-    // The arena original is untouched and the result owns its own surfaces.
-    TopoDS_Shape s = moved_copy(at(h), t);
+    // copy = true: the reflected geometry is rebuilt (BRepTools_TrsfModification),
+    // so the arena original is untouched and the result owns its own surfaces.
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, /*copy=*/true).Shape();
     if (s.IsNull()) {
       throw std::runtime_error("mirror: the reflection produced a null shape");
     }
     // A reflection reverses handedness: REQUIRE the result to be a proper solid
     // (positive volume, valid topology) — re-orient an inside-out one, reject an
     // invalid one, never hand a negative-volume shape to a later boolean.
-    // The kernel has no such check for faces of triangles; they keep their side as they are.
-    const bool triangles = has_faces_of_triangles_only(s);
-    if (!triangles && signed_volume(s) < 0.0) {
+    if (signed_volume(s) < 0.0) {
       s.Reverse();
     }
-    if (!triangles && !BRepCheck_Analyzer(s).IsValid()) {
+    if (!BRepCheck_Analyzer(s).IsValid()) {
       throw std::runtime_error("mirror: the reflected shape is not a valid solid");
     }
     return push_moved(s, h, t, FaceHist::same(h));
@@ -2976,8 +2973,8 @@ std::size_t OcctCtx::translate(std::size_t h, double dx, double dy, double dz) {
     }
     gp_Trsf t;
     t.SetTranslation(gp_Vec(dx, dy, dz));
-    // A copy, so the original shape in the arena is untouched.
-    TopoDS_Shape s = moved_copy(at(h), t);
+    // copy = true so the original shape in the arena is untouched.
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
     return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT translate: ") +
@@ -3045,7 +3042,7 @@ std::size_t OcctCtx::rotate_z(std::size_t h, double angle) {
     }
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), angle);
-    TopoDS_Shape s = moved_copy(at(h), t);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
     return push_moved(s, h, t, FaceHist::same(h));
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT rotate_z: ") +
@@ -3072,7 +3069,7 @@ std::size_t OcctCtx::rotate(std::size_t h, double ax, double ay, double az,
     }
     gp_Trsf t;
     t.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(ax, ay, az)), angle);
-    TopoDS_Shape s = moved_copy(at(h), t);
+    TopoDS_Shape s = BRepBuilderAPI_Transform(at(h), t, true).Shape();
     if (s.IsNull()) {
       throw std::runtime_error("rotate: the rotation produced a null shape");
     }
@@ -3728,7 +3725,7 @@ std::size_t OcctCtx::prism_solid(std::size_t h, double dx, double dy, double dz)
     // End cap: a copy of the original solid translated to the vector tip.
     gp_Trsf t;
     t.SetTranslation(vec);
-    TopoDS_Shape end_cap = moved_copy(solid, t);
+    TopoDS_Shape end_cap = BRepBuilderAPI_Transform(solid, t, true).Shape();
     if (end_cap.IsNull()) {
       throw std::runtime_error("prism_solid: the swept end cap is null");
     }
@@ -4721,7 +4718,6 @@ struct RegionSolid {
 // fillet_in/chamfer_in, whose region problems are that code; "" for the FEM queries).
 static std::vector<RegionSolid> load_region_solids(const TopoDS_Shape& region,
                                                    const std::string& tag, double tol) {
-  require_surfaces("region", region);
   std::vector<RegionSolid> rsolids;
   for (TopExp_Explorer ex(region, TopAbs_SOLID); ex.More(); ex.Next()) {
     const double vol = signed_volume(ex.Current());
@@ -5384,7 +5380,6 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     double area = 0.0, error = 0.0;
     Bnd_Box box;
     for (const TopoDS_Shape& rsolid : solids) {
-      require_surfaces_where_they_meet("region_overlap", {faces, rsolid});
       // Non-destructive: `faces` are the part's own faces.
       BRepAlgoAPI_Common common;
       {
@@ -6043,7 +6038,6 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
         continue;
       }
       // `boolean_of`'s steps, spelled out: the cut faces are read from the operation's history.
-      require_surfaces("section", solid);
       const std::vector<TopoDS_Shape> operands = imprint_crossings({solid, halfspace});
       BRepAlgoAPI_Common op;
       TopTools_ListOfShape args, tools;
@@ -8805,8 +8799,6 @@ static Gap perform(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel
 // BRepExtrema_DistShapeShape(s1, s2) (SetMultiThread(parallel)).Value(), or the exception it
 // throws when it finds no distance — through the gap engine where it applies.
 static double extrema_distance(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel) {
-  require_surfaces("distance", s1);
-  require_surfaces("distance", s2);
 #if DATUM_GAP_ENGINE
   if (!t_gap_reference && gap_engine::handles(s1, s2)) {
     bool measured = false;
@@ -10038,7 +10030,6 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         TopoDS_Shape& result, bool& wrong, const SolidFacts* facts_a,
                         const SolidFacts* facts_b) {
   wrong = false;
-  require_surfaces_where_they_meet("common_volume", {a, b});
   const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
   BRepAlgoAPI_Common common;
   TopTools_ListOfShape args, tools;
@@ -12331,6 +12322,7 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
     // Every instance is its own body at its own place, so nothing is memoized here: the
     // budget bounds the instances and bodies (`XcafWalkBounds`).
     XcafWalkBounds bounds;
+    Facets facets;
     std::function<void(const TDF_Label&, const TopLoc_Location&, const std::string&, int)> walk =
         [&](const TDF_Label& lab, const TopLoc_Location& loc, const std::string& prefix,
             int depth) {
@@ -12354,7 +12346,7 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
             }
             return;
           }
-          const TopoDS_Shape s = shapes->GetShape(ref);
+          const TopoDS_Shape s = facets.of(shapes->GetShape(ref));
           if (s.IsNull()) {
             return;
           }
@@ -13861,16 +13853,17 @@ static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> by
   if (shape.IsNull()) {
     throw std::runtime_error("STEP read produced a null shape");
   }
-  if (!TopExp_Explorer(shape, TopAbs_FACE).More()) {
-    throw std::runtime_error("the STEP file holds no solid and no face");
-  }
-  return shape;
+  return Facets().of(shape);
 }
 
 std::size_t OcctCtx::import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    return push(read_step(path, bytes));
+    const TopoDS_Shape shape = read_step(path, bytes);
+    if (!TopExp_Explorer(shape, TopAbs_FACE).More()) {
+      throw std::runtime_error("the STEP file holds no solid and no face");
+    }
+    return push(shape);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STEP import: ") +
                              e.GetMessageString());
@@ -13985,6 +13978,8 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
     if (!TopExp_Explorer(found, TopAbs_SOLID).More()) {
       throw std::runtime_error("the product `" + want + "` holds no solid");
     }
+    Facets facets;
+    found = facets.of(found);
     // The persistent B-rep representation omits triangulations. Preserve any
     // tessellation supplied by the STEP file by leaving its product uncached.
     const bool file_reusable = reusable && reader.ExternFiles().IsEmpty();
@@ -13998,7 +13993,7 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
         try {
           TopoDS_Shape o;
           if (file_reusable) {
-            o = find_step_product(shapes, other);
+            o = facets.of(find_step_product(shapes, other));
           }
           if (!o.IsNull() && TopExp_Explorer(o, TopAbs_SOLID).More() &&
               !carries_mesh(o)) {

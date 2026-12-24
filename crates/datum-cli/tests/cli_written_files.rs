@@ -144,30 +144,29 @@ fn triangles(body: &str) -> tempfile::TempDir {
     dir
 }
 
-// Value: protects=no check passes on a body of triangles the kernel does not see, and no boolean leaves it out without a word; fails_when=a part wholly inside such a body is clear of it, or a cut that misses it only in the kernel's eyes is written; why_new=each was a PASS with 0 mm³, or a file with W0491; seam=none; no_claim=which questions the kernel is asked (datum-occt's triangles_only).
+// Value: protects=checks, booleans and the mounting order see a body of triangles as they see the exact one; fails_when=a part wholly inside such a body is clear of it, a cut with it is not made, or a part beside it is trapped because nothing could be measured; why_new=each was a PASS with 0 mm³ or a file with W0491, and with the body refused instead a good machine had NO-ORDER; seam=none; no_claim=what else the kernel is asked (datum-occt's facets).
 #[test]
-fn a_part_inside_a_body_of_triangles_is_never_clear_of_it() {
+fn a_body_of_triangles_is_checked_and_cut_like_the_exact_one() {
     let inside = "move(box(4mm, 4mm, 4mm), 3mm, 5mm, 5mm)";
     let check = |of: &str, claim: &str| {
         format!("fn p() -> Solid {{ let a = {of}; let b = {inside}; obligation({claim}, fdm); return union(a, b); }}\n")
     };
     for (body, exit) in [
-        (check("t", "interference(a, b) <= 0.0"), 3),
+        (check("t", "interference(a, b) <= 0.0"), 1),
         (
             check(
                 "move(mirror(t, 1, 0, 0), 10mm, 0mm, 0mm)",
                 "interference(a, b) <= 0.0",
             ),
-            3,
+            1,
         ),
         (
             check(
                 "union(t, move(box(4mm, 4mm, 4mm), 100mm, 0mm, 0mm))",
                 "clearance(a, b) >= 5mm",
             ),
-            3,
+            1,
         ),
-        // Beside it there is nothing to see.
         (
             check("move(t, 40mm, 0mm, 0mm)", "interference(a, b) <= 0.0"),
             0,
@@ -176,17 +175,21 @@ fn a_part_inside_a_body_of_triangles_is_never_clear_of_it() {
         let (code, said) = datum(triangles(&body).path(), &["verify", "d.datum"]);
         assert_eq!(code, Some(exit), "{body}\n{said}");
     }
-    for made in [
-        format!("cut_opt({inside}, t)"),
-        format!("cut({inside}, move(t, 0mm, 0mm, 0mm))"),
-        format!("fuse({inside}, t)"),
-        format!("intersect(t, {inside})"),
+    for (made, volume) in [
+        (format!("cut(t, {inside})"), "5936.0000"),
+        (format!("fuse({inside}, t)"), "6000.0000"),
+        (format!("intersect(t, {inside})"), "64.0000"),
+        // (every edge of it is rounded, as those of `box(10mm, 20mm, 30mm)` are)
+        ("fillet(t, 1mm)".to_string(), "5949.8348"),
     ] {
         let dir = triangles(&format!("fn p() -> Solid {{ return {made}; }}\n"));
         let (code, said) = datum(dir.path(), &["build", "d.datum", "-o", "new.step"]);
-        assert_eq!(code, Some(1), "{made}\n{said}");
-        assert!(said.contains("[E0418]"), "{made}\n{said}");
-        assert!(!dir.path().join("new.step").exists(), "{made}");
+        assert_eq!(code, Some(0), "{made}\n{said}");
+        for file in ["d.datum", "new.step"] {
+            let (_, said) = datum(dir.path(), &["inspect", file]);
+            let volume = format!("volume {volume} mm³");
+            assert!(said.contains(&volume), "{made}, {file}\n{said}");
+        }
     }
     let machine = "struct Seat { d: Length }
 fn cube() -> Solid {
@@ -207,8 +210,20 @@ fn p() -> Part {
 }
 ";
     let (_, said) = datum(triangles(machine).path(), &["assembly", "d.datum"]);
-    assert!(said.contains("1 indeterminate"), "{said}");
-    assert!(!said.contains("PASS: parts"), "{said}");
+    assert!(said.contains("1 colliding"), "{said}");
+    // The box stands above the plate, which only comes out with a turn in its way.
+    let machine = "struct Seat { d: Length }
+fn seat() -> Solid { return move(cylinder(4mm, 1mm, datum_z()), 0mm, 0mm, -30mm); }
+fn p() -> Part {
+    let base = fuse(move(box(20mm, 20mm, 10mm), -10mm, -10mm, -40mm), t);
+    let plate = move(box(20mm, 20mm, 5mm), -10mm, -10mm, -30mm);
+    glue(provide(base.top, Seat { d: 4mm }, seat()), provide(plate.under, Seat { d: 4mm }, seat()));
+    return assembly(base, plate);
+}
+";
+    let (code, said) = datum(triangles(machine).path(), &["assembly", "d.datum"]);
+    assert!(said.contains("ORDERED: a collision-free"), "{said}");
+    assert_eq!(code, Some(0), "{said}");
 }
 
 // Value: protects=a STEP of nothing but curves is no part, alone, beside others and in a machine, in every format, with no file left behind and the old one unchanged; fails_when=such a part is dropped without a word and the file reported OK; why_new=the kernel's writer passes over it; seam=none; no_claim=files that hold curves beside a solid.
@@ -222,6 +237,12 @@ fn a_file_of_curves_is_no_part_and_leaves_no_file() {
     for source in [&alone, &beside, LINE_ON_PLATE] {
         no_part_and_no_file(source, source == LINE_ON_PLATE);
     }
+    // Taken apart into members, it is a file without any.
+    let dir = design("import_assembly a \"line.step\";\nfn main() { process fdm; emit a; }\n");
+    std::fs::write(dir.path().join("line.step"), ONLY_A_LINE).expect("write the line");
+    let (code, said) = datum(dir.path(), &["build", "d.datum", "-o", "new.step"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("[E0448]"), "{said}");
 }
 
 fn no_part_and_no_file(source: &str, machine: bool) {
