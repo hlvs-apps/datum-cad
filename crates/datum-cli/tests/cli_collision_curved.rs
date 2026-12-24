@@ -138,3 +138,44 @@ fn two_rings_one_a_little_tilted_collide() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a rounded pin that stands askew and dips into a plate collides, also where the boxes of
+// the two decide whether they are looked at at all; fails_when=the box of the round ends 0.96 mm too soon:
+// "bounding boxes 0.958mm apart … no collision", and interference(machine) <= 0 passes on 16.3 mm³;
+// why_new=issue #66; the rings above lie within their boxes; seam=none; no_claim=other shapes
+// (`lost_overlaps.rs` of the kernel crate)
+#[test]
+fn a_rounded_pin_that_stands_askew_collides() {
+    let dir = scratch();
+    let path = dir.join("pin.datum");
+    let parts = "    let pin = rotate(fillet(cylinder(20mm, 30mm, datum_z()), 6mm), 0.0, 1.0, 0.0, 45deg);\n    \
+                 let plate = move(box(40mm, 40mm, 10mm), -3mm, -20mm, 25mm);\n";
+    std::fs::write(
+        &path,
+        format!("fn main() {{\n{parts}    let demo = assembly(pin, plate);\n    emit demo;\n}}\n"),
+    )
+    .expect("write the design");
+    for meshes in [true, false] {
+        let out = assemble(&path, meshes);
+        let v = reported_volume(&out);
+        assert!((v - 16.279).abs() < 0.01, "meshes {meshes}: {v} mm³\n{out}");
+        assert!(out.contains("FAIL: parts #0 / #1"), "{out}");
+    }
+    std::fs::write(
+        &path,
+        format!(
+            "fn main() {{\n    process fdm;\n{parts}    let machine = union(pin, plate);\n    \
+             obligation(interference(machine) <= 0.0, fdm);\n    emit machine;\n}}\n"
+        ),
+    )
+    .expect("write the design");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .expect("run datum");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("measured interference 16.279"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
