@@ -4810,7 +4810,10 @@ pub fn cut_effect<B: GeometryBackend + ?Sized>(
 fn cut_refused(name: &str, effect: CutEffect, span: Span) -> Diagnostic {
     let (message, code) = match effect {
         CutEffect::Everything => (
-            format!("{name} removed all material: the tool fully contains the base (empty result)"),
+            format!(
+                "{name} removed all material: the tool contains the base, or the two lie nearly \
+                 in one place (empty result)"
+            ),
             "E0467",
         ),
         CutEffect::Missed => (

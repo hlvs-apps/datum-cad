@@ -623,6 +623,29 @@ fn a_shallow_ridge_the_kernel_would_decline_is_treated_as_smooth() {
     assert!(b.volume(rounded).unwrap() < b.volume(prism).unwrap());
 }
 
+// Value: protects=a round that the kernel cannot make is an error of ours, also where it has dropped the
+// chain that fails; fails_when=its status is asked for by the number 0: the program crashed while it wrote
+// the message; why_new=in the other failures the chain has a number; seam=kernel_fault_detail; no_claim=why
+// the kernel cannot round the bracket
+#[test]
+fn a_failed_round_whose_chain_the_kernel_dropped_is_an_error() {
+    let src = r#"
+        fn main() { process fdm; emit bracket(); }
+        fn bracket() -> Solid {
+            let u = cut(box(50mm, 30mm, 40mm), move(box(40mm, 32mm, 40mm), 5mm, -1mm, 5mm));
+            return fillet_in(u, 3mm, move(box(41mm, 31mm, 1mm), 4.5mm, -0.5mm, 4.5mm));
+        }
+    "#;
+    let result = compile(src);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let err = lower(result.design.as_ref().unwrap(), &mut backend).expect_err("no round");
+    assert!(
+        err.iter().any(|d| d.code.as_deref() == Some("E0430")),
+        "{err:?}"
+    );
+}
+
 /// A 60×30×20 block with a roomy slot (x 5..25, y 10..20, 10 deep) and a NARROW 2×1 slot
 /// (x 35..55, y 14..16, z 19..20), plus one region covering both mouths.
 fn two_slot_block(b: &mut OcctBackend) -> (Handle, Handle) {

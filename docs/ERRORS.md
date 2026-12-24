@@ -4035,7 +4035,8 @@ disambiguation.
   separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
   symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
 - **`E0467` (geom): cut removed all material (empty result).** A `cut(base, tool)` whose `tool` **fully
-  contains** the `base` removes everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
+  contains** the `base`, or lies nearly in one place with an equal one (closer than about 0.001 mm), removes
+  everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
   body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
   no-silent-failures invariant — mirroring the shim's `BRepAlgoAPI_Cut` `IsDone()` guard). **Fix:** shrink
   the `tool`, or `move`/`rotate` it so it only overlaps the part of the `base` you mean to remove. (A `tool`

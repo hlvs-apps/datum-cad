@@ -5616,6 +5616,9 @@ static std::string kernel_fault_detail(BRepFilletAPI_MakeFillet& mk) {
     const Standard_Integer nf = mk.NbFaultyContours();
     for (Standard_Integer i = 1; i <= nf && i <= 4; ++i) {
       const Standard_Integer ic = mk.FaultyContour(i);
+      if (ic < 1 || ic > nc) {
+        continue;  // (one the kernel has dropped: it has no number, and to ask for its status crashes)
+      }
       out += "; tangent chain " + std::to_string(ic) + " of " + std::to_string(nc) +
              " fails (" + stripe_status_text(mk.StripeStatus(ic)) + ")";
       if (nc > 1) {
@@ -10899,7 +10902,7 @@ static Integral pairwise_common(const std::vector<PathSolid>& as, const std::vec
                                         facts_of(y, facts_b, own));
       total.value += v.value;
       total.error += v.error;
-      if (v.value > 1e-6) {
+      if (v.value + v.error > 1e-6) {
         if (a_hits != nullptr) {
           (*a_hits)[j].push_back(i);
         }
@@ -10949,8 +10952,9 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
         if (x.box.IsOut(y.box) || provably_apart(x.solid, index[i], y.solid, index[j])) {
           continue;
         }
-        if (checked_common(x.solid, y.solid, nullptr, facts_of(x, facts, own),
-                           facts_of(y, facts, own)).value > 1e-6) {
+        const Integral v = checked_common(x.solid, y.solid, nullptr, facts_of(x, facts, own),
+                                          facts_of(y, facts, own));
+        if (v.value + v.error > 1e-6) {
           parent[group_root(parent, j)] = group_root(parent, i);
           grouped = true;
         }
@@ -11965,8 +11969,9 @@ static std::optional<double> flat_common(const PathSolid& a, const PathSolid& b,
 }
 
 // Every pair of the pieces `ss` (by compound path) that share volume, over the pairs whose boxes
-// overlap, each common verified like `common_volume`; of at most 1e-6 mm³ (a touching contact) is
-// none. Flat: per pair [volume, how far it may be off, centre x, y, z, its box (`CommonAt::box`),
+// overlap, each common verified like `common_volume`; one that is at most 1e-6 mm³ for certain (a
+// touching contact) is none.
+// Flat: per pair [volume, how far it may be off, centre x, y, z, its box (`CommonAt::box`),
 // the volumes of the two, |path a|, path a…, |path b|, path b…]. A pair that cannot be measured is an
 // error, or with `unknown` one that may share anything from nothing to all of the smaller one:
 // `unknown` receives for each pair why, or an empty text; and then a common that is only a sliver may
@@ -12013,7 +12018,7 @@ static rust::Vec<double> sharing_pairs(const std::vector<PathSolid>& ss, const c
         v = flat ? *flat
                  : solid_common(ss[i].solid, index[i], facts.get(), ss[j].solid, index[j],
                                 facts.get(), skins, centre, at);
-        if (!(v > (unknown != nullptr ? 0.0 : 1e-6))) {
+        if (!(v + at.error > (unknown != nullptr ? 0.0 : 1e-6))) {
           continue;
         }
         if (unknown != nullptr && at.thin) {
