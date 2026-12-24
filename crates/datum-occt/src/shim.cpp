@@ -5045,8 +5045,53 @@ static void add_crossings(const GeomAdaptor_Curve& curve, double t0, double t1,
   }
 }
 
-// The exact half of rule 3: intersect the edge's curve (against a region with a free-form face, the
-// chords within half of `REGION_TOL` of it) with the region solid's boundary and classify the midpoint
+// Adds to `ends` where the chords from `t0` to `t1` end that stand for `curve` there: the point of a chord at
+// some part of its way is as close to the point of the curve at that part of its parameter as half of
+// `REGION_TOL`. (A curve that bends one way and then the other can meet the middle of its chord, so its
+// quarters count too; and one that runs faster at one end lies beside its chord only in the parameter.)
+static void add_chords(const GeomAdaptor_Curve& curve, double t0, double t1, int depth,
+                       std::vector<double>& ends) {
+  const gp_XYZ from = curve.Value(t0).XYZ(), to = curve.Value(t1).XYZ();
+  bool straight = true;
+  for (const double part : {0.25, 0.5, 0.75}) {
+    const gp_XYZ on_chord = from * (1.0 - part) + to * part;
+    straight = straight && (curve.Value(t0 + part * (t1 - t0)).XYZ() - on_chord).Modulus() <=
+                               0.5 * REGION_TOL;
+  }
+  if (!straight && depth > 0) {
+    const double middle = 0.5 * (t0 + t1);
+    add_chords(curve, t0, middle, depth - 1, ends);
+    add_chords(curve, middle, t1, depth - 1, ends);
+    return;
+  }
+  if (!straight) {
+    throw std::runtime_error("E0483: an edge bends too sharply to tell whether it stays inside the region");
+  }
+  ends.push_back(t1);
+}
+
+// The ends of the chords of all of `curve`: no fewer than eight from knot to knot, so that none of its
+// bends is passed over.
+static std::vector<double> chords_of(const GeomAdaptor_Curve& curve) {
+  constexpr int LEAST = 8, DEPTH = 24;
+  if (curve.GetType() == GeomAbs_Line) {
+    return {curve.FirstParameter(), curve.LastParameter()};
+  }
+  TColStd_Array1OfReal knots(1, curve.NbIntervals(GeomAbs_CN) + 1);
+  curve.Intervals(knots, GeomAbs_CN);
+  std::vector<double> ends{knots(1)};
+  for (int i = 1; i < knots.Upper(); ++i) {
+    const double from = knots(i), step = (knots(i + 1) - from) / LEAST;
+    for (int k = 0; k < LEAST; ++k) {
+      add_chords(curve, from + k * step, k + 1 == LEAST ? knots(i + 1) : from + (k + 1) * step, DEPTH,
+                 ends);
+    }
+  }
+  return ends;
+}
+
+// The exact half of rule 3: intersect the edge's curve (against a region with a free-form face, its
+// chords) with the region solid's boundary and classify the midpoint
 // of every sub-interval between consecutive crossings — samples alone cannot see a short excursion out
 // of a non-convex region.
 static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
@@ -5060,14 +5105,10 @@ static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
   ts.push_back(f);
   ts.push_back(l);
   if (rs.side->free_form()) {
-    // (OCCT looks for crossings with a free-form face on a coarse mesh: `rays.h`. A place on a chord is as
-    // close to the one on the curve that has its parameter as the chord is to the curve.)
-    const GCPnts_QuasiUniformDeflection chords(gac, 0.5 * REGION_TOL, f, l);
-    if (!chords.IsDone()) {
-      return false;
-    }
-    for (int k = 1; k < chords.NbPoints(); ++k) {
-      add_crossings(gac, chords.Parameter(k), chords.Parameter(k + 1), rs, ts);
+    // (OCCT looks for crossings with a free-form face on a coarse mesh: `rays.h`.)
+    const std::vector<double> ends = chords_of(gac);
+    for (std::size_t k = 1; k < ends.size(); ++k) {
+      add_crossings(gac, ends[k - 1], ends[k], rs, ts);
       if (ts.size() > static_cast<std::size_t>(REGION_MAX_CROSSINGS)) {
         return false;
       }
