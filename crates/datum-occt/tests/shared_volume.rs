@@ -324,6 +324,47 @@ fn the_lightest_value_is_found_by_what_the_part_holds() {
     }
 }
 
+// Value: protects=a value at which the part cannot be built is no answer, with or without obligations, and
+// the mass at the other values is still compared; fails_when=a design without obligations, or with some on
+// another part, counts as feasible unbuilt (`optimal r = 0mm [FEASIBLE]` where nothing is left of the
+// part), or the mass there, which nobody can measure, leaves the best value open; why_new=the parts of the
+// other searches can always be built; seam=feasibility_at; no_claim=how close to the bound it gets
+#[test]
+fn a_value_that_cannot_be_built_is_no_answer() {
+    let block = "box(10mm, 10mm, 10mm)";
+    // The tool takes all but the first `r` of the block.
+    let left = format!("cut({block}, move(box(10mm, 10mm, 12mm), r, 0mm, -1mm))");
+    let other = format!(
+        "let stop = move({block}, 30mm, 0mm, 0mm);
+         obligation(volume(stop) >= 900 * 1mm * 1mm * 1mm, fdm);
+         return assembly({left}, stop);"
+    );
+    for body in [format!("return {left};"), other] {
+        let source = format!(
+            "fn main() {{ process fdm; emit part(r: 1mm); }}
+             fn part(r: Length) -> Part {{ {body} }}"
+        );
+        let best = |objective: Objective| {
+            let config = OptimizeConfig::new(&source, "r", 0.0, 8.0, objective);
+            let outcome = optimize(&config, &mut OcctBackend::new);
+            let point = outcome.point().unwrap_or_else(|| panic!("{outcome:?}"));
+            point.value
+        };
+        let heaviest = Objective {
+            direction: Direction::Maximize,
+            kind: ObjectiveKind::Mass(MATERIALS[0]),
+        };
+        assert_eq!(best(heaviest), 8.0, "{source}");
+        for least in [
+            Objective::minimize_param(),
+            Objective::minimize_mass(MATERIALS[0]),
+        ] {
+            let r = best(least);
+            assert!(r > 0.0 && r < 0.01, "{r}\n{source}");
+        }
+    }
+}
+
 // Value: protects=a mass that the kernel cannot measure leaves open which value is the best, and says why;
 // fails_when=that ends as a wrong configuration (exit 1, "build without OCCT") or the volume of an open
 // mesh counts; why_new=the other mass objectives can be measured; seam=mass_at, no_mass; no_claim=the

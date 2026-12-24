@@ -22,7 +22,8 @@
 //!     it (no static rejection: a `require(...)` that now fails, a dimension error,
 //!     a composition error all make the point infeasible), AND
 //!  2. every deferred obligation DISCHARGES to [`Status::Pass`] against the built
-//!     geometry.
+//!     geometry, AND
+//!  3. the whole design can be BUILT, also what no obligation asks for.
 //!
 //! The result lattice of the oracle is [`Feasibility`]:
 //!  - [`Feasibility::Feasible`] — compiled and every obligation PASSED.
@@ -31,9 +32,10 @@
 //!  - [`Feasibility::Indeterminate`] — compiled, no hard fail, but at least one
 //!    obligation is INDETERMINATE (a near-boundary measurement, an unsupported
 //!    predicate, or — with the dependency-free stub backend — every measurement is a
-//!    backend error). We treat indeterminate CONSERVATIVELY as NOT feasible for the
-//!    search (we must not ship an uncertain-thin wall), but report it DISTINCTLY so
-//!    the user knows the answer is "unknown", not "violated".
+//!    backend error), or the design could not be built. We treat indeterminate
+//!    CONSERVATIVELY as NOT feasible for the search (we must not ship an uncertain-thin
+//!    wall), but report it DISTINCTLY so the user knows the answer is "unknown", not
+//!    "violated".
 //!
 //! ## The search (deterministic)
 //!
@@ -289,8 +291,8 @@ impl NoFeasibleReason {
             NoFeasibleReason::NoneInRange { any_indeterminate } => {
                 if *any_indeterminate {
                     "no FEASIBLE value found in the range (some candidates were INDETERMINATE — \
-                     e.g. measured without a real geometry kernel; the answer is unknown, not a \
-                     confident violation)"
+                     e.g. they could not be built, or were measured without a real geometry \
+                     kernel; the answer is unknown, not a confident violation)"
                         .to_string()
                 } else {
                     "no feasible value found in the range (every candidate FAILED an obligation)"
@@ -364,12 +366,26 @@ impl OptimizeOutcome {
 /// This is the optimizer's oracle. It is the single source of truth for "is this
 /// value shippable", and it NEVER returns a fabricated verdict: a non-compiling
 /// override is [`Feasibility::Infeasible`], a hard-failing obligation is
-/// `Infeasible`, an indeterminate obligation is [`Feasibility::Indeterminate`]
-/// (conservatively not feasible), and only an all-PASS discharge is
-/// [`Feasibility::Feasible`].
+/// `Infeasible`, an indeterminate obligation or a design that the backend cannot build is
+/// [`Feasibility::Indeterminate`] (conservatively not feasible), and only an all-PASS
+/// discharge is [`Feasibility::Feasible`].
 pub fn feasibility_at<B, F>(
     config: &OptimizeConfig,
     value: f64,
+    make_backend: &mut F,
+) -> Feasibility
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
+    feasibility(config, value, true, make_backend)
+}
+
+/// [`feasibility_at`]; without `built`, a design is built only to discharge its obligations.
+fn feasibility<B, F>(
+    config: &OptimizeConfig,
+    value: f64,
+    built: bool,
     make_backend: &mut F,
 ) -> Feasibility
 where
@@ -395,16 +411,16 @@ where
         // indeterminate (we cannot confirm feasibility), never a silent feasible.
         return Feasibility::Indeterminate;
     };
-    // No obligations to discharge: the override is statically valid and there is
-    // nothing to measure — that is a confident feasible (nothing can be violated).
-    if design.obligations.is_empty() {
+    if !built && design.obligations.is_empty() {
         return Feasibility::Feasible;
     }
     let mut backend = make_backend();
     let report = discharge(design, &mut backend);
     if report.has_hard_failure() {
         Feasibility::Infeasible
-    } else if report.indeterminate() > 0 {
+    } else if report.indeterminate() > 0
+        || built && crate::geom::lower(design, &mut backend).is_err()
+    {
         Feasibility::Indeterminate
     } else {
         // Every obligation passed confidently.
@@ -550,7 +566,32 @@ where
 /// The result's optimum, when present, is ALWAYS feasible: the search bisects the
 /// feasibility boundary and returns a point it has CONFIRMED feasible, never an
 /// infeasible point.
+///
+/// Building a design that no obligation asks for can take most of the time, so that is done for the
+/// answer alone. Where it cannot be built, the search starts again and builds at every value.
 pub fn optimize<B, F>(config: &OptimizeConfig, make_backend: &mut F) -> OptimizeOutcome
+where
+    B: GeometryBackend,
+    F: FnMut() -> B,
+{
+    let quick = search(config, false, make_backend);
+    let stands = match &quick {
+        OptimizeOutcome::Found(p) => {
+            feasibility_at(config, p.value, make_backend).is_feasible_for_search()
+        }
+        // (Also where there is no mass because there is no part.)
+        OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(_)) => false,
+        OptimizeOutcome::NoFeasible(_) => true,
+    };
+    if stands {
+        quick
+    } else {
+        search(config, true, make_backend)
+    }
+}
+
+/// The search of [`optimize`], over the values of which [`feasibility`] says so, `built` or not.
+fn search<B, F>(config: &OptimizeConfig, built: bool, make_backend: &mut F) -> OptimizeOutcome
 where
     B: GeometryBackend,
     F: FnMut() -> B,
@@ -589,7 +630,7 @@ where
     let mut first_feasible: Option<usize> = None;
     let mut last_feasible: Option<usize> = None;
     for (i, &v) in samples.iter().enumerate() {
-        let f = feasibility_at(config, v, make_backend);
+        let f = feasibility(config, v, built, make_backend);
         if f == Feasibility::Indeterminate {
             any_indeterminate = true;
         }
@@ -618,12 +659,12 @@ where
         // i.e. push the lower boundary down toward the largest infeasible value
         // just below `first_idx`.
         (Direction::Minimize, ObjectiveKind::ParamValue) => {
-            refine_lower_boundary(config, &samples, first_idx, make_backend)
+            refine_lower_boundary(config, built, &samples, first_idx, make_backend)
         }
         // Maximizing the param value: the optimum is the LARGEST feasible value,
         // refining the upper boundary up from `last_idx`.
         (Direction::Maximize, ObjectiveKind::ParamValue) => {
-            refine_upper_boundary(config, &samples, last_idx, make_backend)
+            refine_upper_boundary(config, built, &samples, last_idx, make_backend)
         }
         // A mass objective: mass is monotone in a wall-thickness-like param
         // (more material with a bigger value), but we do not assume which way the
@@ -635,6 +676,7 @@ where
         (dir, ObjectiveKind::Mass(material)) => {
             return optimize_mass(
                 config,
+                built,
                 &samples,
                 first_idx,
                 last_idx,
@@ -646,7 +688,7 @@ where
     };
 
     // -- (3) Confirm the refined optimum is feasible (never ship infeasible) --
-    finalize(config, optimum_value, make_backend)
+    finalize(config, built, optimum_value, make_backend)
 }
 
 /// Optimize a MASS objective: measure the mass at both feasible ends, pick the end
@@ -657,6 +699,7 @@ where
 #[allow(clippy::too_many_arguments)]
 fn optimize_mass<B, F>(
     config: &OptimizeConfig,
+    built: bool,
     samples: &[f64],
     first_idx: usize,
     last_idx: usize,
@@ -668,8 +711,8 @@ where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    let lo_value = refine_lower_boundary(config, samples, first_idx, make_backend);
-    let hi_value = refine_upper_boundary(config, samples, last_idx, make_backend);
+    let lo_value = refine_lower_boundary(config, built, samples, first_idx, make_backend);
+    let hi_value = refine_upper_boundary(config, built, samples, last_idx, make_backend);
 
     let ends = [lo_value, hi_value].map(|v| (v, mass_at(config, v, material, make_backend)));
     let [(_, Ok(lm)), (_, Ok(hm))] = ends else {
@@ -699,7 +742,7 @@ where
 
     // Confirm the chosen point is still feasible (it came from a refined feasible
     // boundary, but we re-confirm so we NEVER return an infeasible answer).
-    let f = feasibility_at(config, value, make_backend);
+    let f = feasibility(config, value, built, make_backend);
     if f.is_feasible_for_search() {
         found(value, Some(mass), f)
     } else {
@@ -711,13 +754,13 @@ where
             last_idx
         }];
         let mass = mass_at(config, fallback, material, make_backend);
-        let f = feasibility_at(config, fallback, make_backend);
+        let f = feasibility(config, fallback, built, make_backend);
         found(fallback, mass.ok(), f)
     }
 }
 
 /// Why the masses at the `ends` of the feasible range tell no best value: one of them could not be
-/// measured. That leaves it open, unless there is no kernel or neither can be built.
+/// measured. That leaves it open, unless there is no kernel.
 fn no_mass(
     config: &OptimizeConfig,
     ends: &[(f64, Result<Figure, NoVolume>); 2],
@@ -741,14 +784,11 @@ fn no_mass(
             }
         )
     });
-    let open = |(_, why): &(f64, &NoVolume)| matches!(why, NoVolume::Unmeasured(_));
-    let built =
-        failed.len() < ends.len() && !failed.iter().any(|f| matches!(f.1, NoVolume::Unavailable));
-    if built || failed.iter().any(open) {
-        NoFeasibleReason::Undecided(why)
-    } else {
+    if failed.iter().any(|f| matches!(f.1, NoVolume::Unavailable)) {
         // Report no feasible MASS optimum rather than a fabricated one.
         NoFeasibleReason::InvalidConfig(format!("the mass objective is unavailable: {why}"))
+    } else {
+        NoFeasibleReason::Undecided(why)
     }
 }
 
@@ -773,12 +813,17 @@ fn direction_prefers_low(direction: Direction) -> bool {
 /// Finalize a refined param-value optimum: CONFIRM it is feasible (re-running the
 /// oracle), and if so return it; otherwise fall back to the nearest confirmed
 /// feasible sample so the answer is NEVER infeasible.
-fn finalize<B, F>(config: &OptimizeConfig, value: f64, make_backend: &mut F) -> OptimizeOutcome
+fn finalize<B, F>(
+    config: &OptimizeConfig,
+    built: bool,
+    value: f64,
+    make_backend: &mut F,
+) -> OptimizeOutcome
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
-    let f = feasibility_at(config, value, make_backend);
+    let f = feasibility(config, value, built, make_backend);
     if f.is_feasible_for_search() {
         let objective = objective_at(config, value, make_backend);
         return found(value, objective.ok(), f);
@@ -789,7 +834,7 @@ where
     let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
     let mut best: Option<f64> = None;
     for &v in &samples {
-        if feasibility_at(config, v, make_backend).is_feasible_for_search() {
+        if feasibility(config, v, built, make_backend).is_feasible_for_search() {
             best = Some(match (best, config.objective.direction) {
                 (None, _) => v,
                 (Some(b), Direction::Minimize) => b.min(v),
@@ -800,7 +845,11 @@ where
     match best {
         Some(v) => {
             let objective = objective_at(config, v, make_backend);
-            found(v, objective.ok(), feasibility_at(config, v, make_backend))
+            found(
+                v,
+                objective.ok(),
+                feasibility(config, v, built, make_backend),
+            )
         }
         None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange {
             any_indeterminate: false,
@@ -814,6 +863,7 @@ where
 /// [`DEFAULT_TOLERANCE`]. Returns the smallest CONFIRMED-feasible value found.
 fn refine_lower_boundary<B, F>(
     config: &OptimizeConfig,
+    built: bool,
     samples: &[f64],
     first_idx: usize,
     make_backend: &mut F,
@@ -831,7 +881,7 @@ where
     };
     // Bisect: `infeasible` is below (or at) the boundary, `feasible` above it. We
     // converge the two toward the boundary and return the feasible side.
-    bisect_boundary(config, infeasible, feasible, make_backend)
+    bisect_boundary(config, built, infeasible, feasible, make_backend)
 }
 
 /// Refine the UPPER feasibility boundary: symmetric to [`refine_lower_boundary`]
@@ -840,6 +890,7 @@ where
 /// feasible value.
 fn refine_upper_boundary<B, F>(
     config: &OptimizeConfig,
+    built: bool,
     samples: &[f64],
     last_idx: usize,
     make_backend: &mut F,
@@ -852,7 +903,7 @@ where
     let Some(infeasible) = samples.get(last_idx + 1).copied() else {
         return feasible;
     };
-    bisect_boundary(config, infeasible, feasible, make_backend)
+    bisect_boundary(config, built, infeasible, feasible, make_backend)
 }
 
 /// Bisect the feasibility boundary between an `infeasible` value and a `feasible`
@@ -863,6 +914,7 @@ where
 /// feasible value — the search never returns an infeasible point.
 fn bisect_boundary<B, F>(
     config: &OptimizeConfig,
+    built: bool,
     mut infeasible: f64,
     mut feasible: f64,
     make_backend: &mut F,
@@ -880,7 +932,7 @@ where
         if mid == feasible || mid == infeasible {
             break;
         }
-        if feasibility_at(config, mid, make_backend).is_feasible_for_search() {
+        if feasibility(config, mid, built, make_backend).is_feasible_for_search() {
             feasible = mid;
         } else {
             infeasible = mid;
@@ -1733,8 +1785,8 @@ mod tests {
 
     #[test]
     fn no_obligations_means_any_compiling_override_is_feasible() {
-        // A design with no obligations: an override that compiles is feasible
-        // (nothing can be violated). The bushing example has no obligation.
+        // A design with no obligations: an override that compiles and can be built is
+        // feasible (nothing can be violated). The bushing example has no obligation.
         let src = r#"
             fn main() {
                 process fdm;
