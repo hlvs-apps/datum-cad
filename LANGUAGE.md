@@ -2385,8 +2385,10 @@ variable called `center` changes nothing.
 - **`align`** places the lines of a block. With `left` all lines start flush, with their first letter's
   ink; `center` puts the middles of their ink below each other, `right` the ends. One line is the
   same with all three.
-- **Tabs.** `\t` goes on to the next multiple of 4 × `height`, counted from where its line starts. So
-  columns stand below each other with `left`; `center` and `right` move each line as a whole.
+- **Tabs.** `\t` goes on to the next column. A column starts at the same place in every line: at the first
+  multiple of 4 × `height` after the longest text before it, counted from where the lines start. So
+  columns stand below each other with `left`, however long the words are; `center` and `right` move
+  each line as a whole.
 - **Blanks.** Spaces and tabs before the first letter indent a line with `left`. For `center` and
   `right`, and at the end of a line, they do not count.
 - **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. It is

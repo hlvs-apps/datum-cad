@@ -20,8 +20,9 @@ pub enum Align {
 
 /// `text` set in the letters of `source`, which are `height` mm high, as one block.
 ///
-/// A line starts with the ink of its first letter, and its tab stops are counted from there. The
-/// block is centred: x on its ink, y between the top of the first line's capitals and the last
+/// A line starts with the ink of its first letter. A tab goes on to the next column. A column starts at
+/// the same place in every line: at the first multiple of `TAB` letter heights after the longest cell
+/// before it, counted from where the lines start. The block is centred: x on its ink, y between the top of the first line's capitals and the last
 /// baseline, so an empty line counts and a letter below the baseline does not. A missing letter is
 /// counted from the start of the text.
 pub(crate) fn set(
@@ -35,14 +36,19 @@ pub(crate) fn set(
         known: BTreeMap::new(),
         made: Vec::new(),
     };
+    let mut lines = Vec::new();
+    let mut before = 0;
+    for line in text.split('\n') {
+        lines.push(shapes.cells(line, before)?);
+        before += line.chars().count() + 1;
+    }
+    let columns = columns(&lines, TAB * height);
     let mut letters = Vec::new();
     let mut block: Option<Bounds> = None;
-    let mut before = 0;
     let mut baseline = 0.0;
-    for (k, line) in text.split('\n').enumerate() {
+    for (k, cells) in lines.iter().enumerate() {
         baseline = -(k as f64) * source.line_spacing();
-        let (mut line_letters, ink) = shapes.line(line, before, TAB * height)?;
-        before += line.chars().count() + 1;
+        let (mut line_letters, ink) = place(cells, &columns);
         let Some(ink) = ink else { continue };
         let x = match align {
             Align::Left => 0.0,
@@ -93,47 +99,74 @@ impl Shapes<'_> {
         found
     }
 
-    /// The letters of one line on the baseline y = 0 and the box of their ink. `before` characters of
-    /// the text come before it.
-    fn line(
-        &mut self,
-        line: &str,
-        mut before: usize,
-        tab: f64,
-    ) -> Result<(Vec<PlacedLetter>, Option<Bounds>), MissingLetter> {
-        let mut letters = Vec::new();
-        let mut ink: Option<Bounds> = None;
-        let mut pen = 0.0;
-        for (k, piece) in line.split('\t').enumerate() {
-            if k > 0 {
-                pen = next_stop(pen, tab);
-                before += 1;
-            }
+    /// What stands between the tabs of one line. `before` characters of the text come before it.
+    fn cells(&mut self, line: &str, mut before: usize) -> Result<Vec<Cell>, MissingLetter> {
+        let mut cells = Vec::new();
+        for piece in line.split('\t') {
             let run = self.source.run(piece).map_err(|m| MissingLetter {
                 index: before + m.index,
                 ..m
             })?;
-            before += piece.chars().count();
+            before += piece.chars().count() + 1;
+            let mut letters = Vec::new();
             for letter in &run.letters {
-                let Some((shape, bounds)) = self.shape(letter.key) else {
-                    continue;
-                };
-                if k == 0 && letters.is_empty() {
-                    pen -= bounds.min.0;
+                if let Some((shape, bounds)) = self.shape(letter.key) {
+                    let (ch, at) = (letter.ch, letter.at);
+                    letters.push((PlacedLetter { ch, shape, at }, bounds));
                 }
-                let at = (pen + letter.at.0, letter.at.1);
-                letters.push(PlacedLetter {
-                    ch: letter.ch,
-                    shape,
-                    at,
-                });
-                let here = bounds.moved(at);
-                ink = Some(ink.map_or(here, |i| i.union(here)));
             }
-            pen += run.advance;
+            // The line starts with the ink of its first letter, not with the pen.
+            let start = match letters.first() {
+                Some((_, bounds)) if cells.is_empty() => -bounds.min.0,
+                _ => 0.0,
+            };
+            cells.push(Cell {
+                letters,
+                start,
+                end: start + run.advance,
+            });
         }
-        Ok((letters, ink))
+        Ok(cells)
     }
+}
+
+/// A stretch of a line between two tabs, measured from where its column starts.
+struct Cell {
+    /// Each letter from the start of the cell's run, and the box of its shape.
+    letters: Vec<(PlacedLetter, Bounds)>,
+    /// Where the pen starts and where it ends.
+    start: f64,
+    end: f64,
+}
+
+/// Where each column starts, for all lines alike. The last cell of a line needs no room for a next one.
+fn columns(lines: &[Vec<Cell>], tab: f64) -> Vec<f64> {
+    let mut starts: Vec<f64> = vec![0.0];
+    let count = lines.iter().map(Vec::len).max().unwrap_or(0);
+    for k in 1..count {
+        let from = starts[k - 1];
+        let end = lines
+            .iter()
+            .filter(|cells| cells.len() > k)
+            .fold(from, |end, cells| end.max(from + cells[k - 1].end));
+        starts.push(next_stop(end, tab));
+    }
+    starts
+}
+
+/// The letters of one line on the baseline y = 0 and the box of their ink.
+fn place(cells: &[Cell], columns: &[f64]) -> (Vec<PlacedLetter>, Option<Bounds>) {
+    let mut letters = Vec::new();
+    let mut ink: Option<Bounds> = None;
+    for (cell, column) in cells.iter().zip(columns) {
+        for (letter, bounds) in &cell.letters {
+            let at = (column + cell.start + letter.at.0, letter.at.1);
+            letters.push(PlacedLetter { at, ..*letter });
+            let here = bounds.moved(at);
+            ink = Some(ink.map_or(here, |i| i.union(here)));
+        }
+    }
+    (letters, ink)
 }
 
 /// The first multiple of `tab` after `pen`. A pen that stands on one but for rounding goes on.
@@ -257,7 +290,7 @@ mod tests {
     fn lines_and_columns_stand_where_they_should() {
         use Align::{Center, Left, Right};
         type Case = (&'static str, Align, &'static [(f64, f64)], f64);
-        let cases: [Case; 14] = [
+        let cases: [Case; 16] = [
             // On the middle of the capitals, with a letter below the baseline too.
             ("x", Left, &[(-0.5, -1.5)], 1.0),
             ("g", Right, &[(-0.5, -2.5)], 1.0),
@@ -277,6 +310,39 @@ mod tests {
                 Left,
                 &[(-7.25, 1.0), (5.0, 1.0), (-7.25, -4.0), (5.25, -4.0)],
                 14.5,
+            ),
+            // A column starts after its longest cell, in the short lines too. The last cell of a line
+            // is in nobody's way.
+            (
+                "wwwwww\tx\nx\tx",
+                Left,
+                &[
+                    (-12.625, 1.0),
+                    (-9.875, 1.0),
+                    (-7.125, 1.0),
+                    (-4.375, 1.0),
+                    (-1.625, 1.0),
+                    (1.125, 1.0),
+                    (11.625, 1.0),
+                    (-12.625, -4.0),
+                    (11.625, -4.0),
+                ],
+                25.25,
+            ),
+            (
+                "wwwwww\nx\tx",
+                Left,
+                &[
+                    (-7.875, 1.0),
+                    (-5.125, 1.0),
+                    (-2.375, 1.0),
+                    (0.375, 1.0),
+                    (3.125, 1.0),
+                    (5.875, 1.0),
+                    (-7.875, -4.0),
+                    (4.375, -4.0),
+                ],
+                15.75,
             ),
             // Blanks before a line indent it, where lines start below each other.
             ("w\n x", Left, &[(-1.0, 1.0), (-0.5, -4.0)], 2.0),
