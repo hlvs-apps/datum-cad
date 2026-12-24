@@ -45,7 +45,8 @@
 //!   * `connector__<case>` — connector-graph cases: `E0368` a connector from an emitted
 //!     assembly's part to a shape in no emitted deliverable (issue #28: a second builder
 //!     call, screwed but fused into nothing).
-//!   * `text__<case>` — texts: the escapes of a string (`E0541`, `E0201` in a name), what a
+//!   * `text__<case>` — texts: the escapes of a string (`E0541`, `E0201` in a name), alone in the
+//!     path of an import too, two interfaces with different texts (`E0410`), what a
 //!     `Text` is not (`E0110`, `E0100`, `E0112`, `E0118`, `E0200`), what cannot be set on a part
 //!     (`E0540`), the options (`E0542`) and sizes (`E0543`) of `text_profile`, and a text where one
 //!     outline is needed (`E0545`).
