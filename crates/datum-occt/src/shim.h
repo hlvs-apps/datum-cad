@@ -684,7 +684,7 @@ struct OcctCtx {
   rust::Vec<double> section_curves(std::size_t h, std::uint8_t axis, double offset);
   // What casts rays at `s`. Preparing it takes a look at every face, and a proof asks the same few
   // bodies in turn, so the last ones are kept, the latest first.
-  std::shared_ptr<RayCaster> caster_of(const TopoDS_Shape& s);
+  RayCaster& caster_of(const TopoDS_Shape& s);
   std::vector<std::shared_ptr<RayCaster>> ray_casters;
 
   // Measurement (M2 detail checkers).
@@ -703,6 +703,8 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b) const;
   // TESTS: what `Overlap` measures of two shapes, and how far that may be off (infinite: not told).
   double overlap(std::size_t a, std::size_t b, double& error) const;
+  // TESTS: where their faces cross (`Crosser`), x, y and z one after the other.
+  rust::Vec<double> face_crossings(std::size_t a, std::size_t b) const;
   // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
   // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
   // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,
@@ -912,6 +914,7 @@ void set_common_reference(bool on);
 // TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
 // into twisted walls: the kernel's own, wrong, result then meets the consistency check.
 void set_imprint_crossings(bool on);
+void set_crossing_looks(std::size_t most);
 void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
                           rust::Slice<const double> errors);
 // TESTS: whether `construct` passes a result by bounds of the volumes given like that.

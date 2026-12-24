@@ -72,6 +72,7 @@ constexpr double NARROW = 0.6;
 // So many pairs of pieces are looked at for two shapes (some seconds): then nothing is told. (Two bodies
 // that touch along a line take some thousand.)
 constexpr std::size_t MOST_LOOKS = 2000000;
+thread_local std::size_t t_most_looks = MOST_LOOKS;
 
 // The poles of a piece along `d`.
 Range seen(const gp_XYZ* poles, int n, const gp_XYZ& d) {
@@ -464,7 +465,7 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
   RootPairs open(a, b);
   while (open.next(0.0)) {
     const auto [i, j] = open.take();
-    if (++looks > MOST_LOOKS) {
+    if (++looks > t_most_looks) {
       out.complete = false;
       return false;
     }
@@ -618,7 +619,7 @@ bool come_near(Sheet& a, Sheet& b, double& gap, double exact, std::size_t& looks
   RootPairs open(a, b);
   while (open.next(gap - exact)) {
     const auto [i, j] = open.take();
-    if (++looks > MOST_LOOKS) {
+    if (++looks > t_most_looks) {
       return false;
     }
     const Piece p = a.piece(i), q = b.piece(j);
@@ -824,6 +825,8 @@ struct Crosser::Faces {
     return out;
   }
 };
+
+void set_most_looks(std::size_t most) { t_most_looks = most > 0 ? most : MOST_LOOKS; }
 
 Crosser::Crosser() : faces_(std::make_unique<Faces>()) {}
 

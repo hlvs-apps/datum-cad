@@ -38,6 +38,18 @@ enum Kind {
     Block {
         half: V,
     },
+    /// A ring of an elliptic section, `wide` across its axis and `high` along it (half of each).
+    Oval {
+        r: f64,
+        wide: f64,
+        high: f64,
+    },
+    /// A cylinder whose two edges are rounded.
+    Pin {
+        r: f64,
+        h: f64,
+        round: f64,
+    },
 }
 
 /// A solid where it stands: turned by `angle` (rad) about `axis`, then moved.
@@ -85,14 +97,14 @@ impl Body {
     /// A point deep in its material.
     fn heart(&self) -> V {
         let own = match self.kind {
-            Kind::Ring { r, .. } => [r, 0.0, 0.0],
+            Kind::Ring { r, .. } | Kind::Oval { r, .. } => [r, 0.0, 0.0],
             _ => [0.0; 3],
         };
         let p = turned(own, self.axis, self.angle);
         [0, 1, 2].map(|i| p[i] + self.at[i])
     }
 
-    /// The distance of `p` from the surface, less than 0 inside.
+    /// The distance of `p` from the surface, less than 0 inside. (Of an elliptic section no more than it.)
     fn distance(&self, p: V) -> f64 {
         let [x, y, z] = self.own(p);
         let out = x.hypot(y);
@@ -102,6 +114,10 @@ impl Body {
             Kind::Ball { r } => out.hypot(z) - r,
             Kind::Cylinder { r, h } => both(out - r, z.abs() - h / 2.0),
             Kind::Ring { r, tube } => (out - r).hypot(z) - tube,
+            Kind::Oval { r, wide, high } => {
+                (((out - r) / wide).hypot(z / high) - 1.0) * wide.min(high)
+            }
+            Kind::Pin { r, h, round } => both(out - r + round, z.abs() - h / 2.0 + round) - round,
             Kind::Block { half } => {
                 let q = [x.abs() - half[0], y.abs() - half[1], z.abs() - half[2]];
                 q[0].max(q[1]).max(q[2]).min(0.0)
@@ -128,6 +144,8 @@ impl Body {
             Kind::Cylinder { r, h } => r.hypot(h / 2.0),
             Kind::Cone { r0, r1, h } => r0.max(r1).hypot(h / 2.0),
             Kind::Ring { r, tube } => r + tube,
+            Kind::Oval { r, wide, high } => (r + wide).hypot(high),
+            Kind::Pin { r, h, .. } => r.hypot(h / 2.0),
             Kind::Block { half } => half[0].hypot(half[1]).hypot(half[2]),
         }
     }
@@ -139,6 +157,14 @@ impl Body {
             Kind::Cylinder { r, h } => PI * r * r * h,
             Kind::Cone { r0, r1, h } => PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1),
             Kind::Ring { r, tube } => 2.0 * PI * PI * r * tube * tube,
+            Kind::Oval { r, wide, high } => 2.0 * PI * PI * r * wide * high,
+            Kind::Pin { r, h, round } => {
+                // Discs between the two rounds, and a quarter circle turned about the axis at either.
+                let c = r - round;
+                let turned =
+                    c * c * round + PI / 2.0 * c * round * round + 2.0 / 3.0 * round.powi(3);
+                PI * (r * r * (h - 2.0 * round) + 2.0 * turned)
+            }
             Kind::Block { half } => 8.0 * half[0] * half[1] * half[2],
         }
     }
@@ -159,6 +185,16 @@ impl Body {
                 let face = b.profile_outline(&circle).expect("circle");
                 b.revolve_profile(face, ProfileAxis::Y, TAU).expect("ring")
             }
+            Kind::Oval { r, wide, high } => {
+                let face = b.profile_ellipse(wide, high).expect("ellipse");
+                let face = b.translate(face, r, 0.0, 0.0).expect("moved");
+                b.revolve_profile(face, ProfileAxis::Y, TAU).expect("ring")
+            }
+            Kind::Pin { r, h, round } => {
+                let c = b.cylinder(2.0 * r, h).expect("cylinder");
+                let c = b.fillet(c, round).expect("rounded");
+                b.translate(c, 0.0, 0.0, -h / 2.0).expect("moved")
+            }
             Kind::Block { half: [x, y, z] } => {
                 let c = b.box3(2.0 * x, 2.0 * y, 2.0 * z).expect("block");
                 b.translate(c, -x, -y, -z).expect("moved")
@@ -169,12 +205,15 @@ impl Body {
 }
 
 /// The volume `x` and `y` share, and how far it may be off: cubes that lie in both or miss one are told
-/// by the distance of their middle, and of one that is cut the part below both surfaces is taken.
+/// by the distance of their middle, and of one that is cut the part below both surfaces is taken. (The
+/// cubes stand askew: along a flat face every one would be off by the same part.)
 fn shared(x: &Body, y: &Body) -> (f64, f64) {
+    const ASKEW: (V, f64) = ([0.31, 0.52, 0.79], 0.9);
     let small = if x.reach() < y.reach() { x } else { y };
-    let deep = |p: V| x.distance(p).max(y.distance(p));
+    let from = |b: &Body, p: V| b.distance(turned(p, ASKEW.0, ASKEW.1));
+    let deep = |p: V| from(x, p).max(from(y, p));
     // First the box of what they share, coarsely, so that the cubes are as small as that asks.
-    let (mut at, mut half) = (small.at, small.reach());
+    let (mut at, mut half) = (turned(small.at, ASKEW.0, -ASKEW.1), small.reach());
     let corner =
         |c: V, h: f64, k: usize| [0, 1, 2].map(|i| c[i] + if k >> i & 1 == 1 { h } else { -h });
     for _ in 0..6 {
@@ -221,10 +260,10 @@ fn shared(x: &Body, y: &Body) -> (f64, f64) {
                     let (mut p, mut q) = (c, c);
                     p[i] += e;
                     q[i] -= e;
-                    (b.distance(p) - b.distance(q)) / (2.0 * e)
+                    (from(b, p) - from(b, q)) / (2.0 * e)
                 })
             };
-            let planes = [(x.distance(c), slope(x)), (y.distance(c), slope(y))];
+            let planes = [(from(x, c), slope(x)), (from(y, c), slope(y))];
             let step = |k: usize| h * (k as f64 - 1.0) * 2.0 / 3.0;
             let inside = (0..27)
                 .filter(|k| {
@@ -493,6 +532,293 @@ fn round_solids_that_overlap_share_what_they_share() {
     }
 }
 
+/// A body turned by `degrees` about `axis`, then moved.
+fn placed(kind: Kind, axis: V, degrees: f64, at: V) -> Body {
+    Body {
+        kind,
+        axis,
+        angle: degrees.to_radians(),
+        at,
+    }
+}
+
+// Value: protects=a ring or a rounded pin that stands askew and dips into something: what they share, the
+// solids their booleans make; fails_when=the kernel's box of a face is believed, which ends up to 8 % of a
+// ring's thickness too soon, and a third of the round of a pin rounded by more than half its radius: the
+// pair is skipped, a piece is taken to lie outside, and `interference <= 0` passes on 16 mm³;
+// why_new=issue #66; the bodies above stand within their boxes; seam=add_box, Filler, FillIn3DParts;
+// no_claim=none
+#[test]
+fn a_body_that_stands_askew_is_not_skipped_for_its_box() {
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let pin = Kind::Pin {
+        r: 10.0,
+        h: 30.0,
+        round: 6.0,
+    };
+    let ring = |r: f64, tube: f64| Kind::Ring { r, tube };
+    let block = |half: V, at: V| Body {
+        at,
+        ..still(Kind::Block { half })
+    };
+    let pocket = Kind::Cylinder { r: 4.0, h: 6.0 };
+    let half = 7.5 * std::f64::consts::SQRT_2;
+    for (name, a, b) in [
+        (
+            "a rounded pin against a plate",
+            placed(pin, y, 45.0, [half, 0.0, half]),
+            block([20.0, 20.0, 5.0], [17.0, 0.0, 30.0]),
+        ),
+        (
+            "a pocket in a ring",
+            placed(ring(10.0, 5.0), x, 70.0, [0.0; 3]),
+            placed(pocket, x, 0.0, [-0.6, 3.4, 17.3]),
+        ),
+        (
+            "a ring on a ring, 0.04 mm deep",
+            placed(
+                ring(7.657, 2.609),
+                [0.283348999, -1.133801651, 0.677139457],
+                82.504,
+                [0.0; 3],
+            ),
+            placed(ring(9.904, 4.159), x, 0.1, [-7.558953, 5.182029, 13.903049]),
+        ),
+    ] {
+        check_overlap(name, &a, &b);
+        check_overlap(name, &b, &a);
+    }
+    // One corner of the pocket's round lies in a third body: nothing else may hide that.
+    let mut b = backend();
+    let part = placed(ring(10.0, 5.0), x, 70.0, [0.0; 3]).build(&mut b);
+    let chip = placed(pocket, x, 0.0, [-0.6, 3.4, 17.3]).build(&mut b);
+    let slot = block([2.0, 20.0, 20.0], [10.0, 0.0, 0.0]).build(&mut b);
+    let both = b.compound(&[chip, slot]).expect("tools");
+    let left = b.cut(part, both).expect("cut");
+    assert_eq!(b.common_volume(left, chip).expect("common"), 0.0);
+}
+
+/// Every answer about `x` and `y`, which overlap, is right, or it is an error: never another number.
+fn check_honest(name: &str, x: &Body, y: &Body) {
+    let mut b = backend();
+    let (want, off) = shared(x, y);
+    assert!(want > 0.0, "{name}: they do not overlap");
+    let near = off + 0.02 * want + 1e-4;
+    let (p, q) = (x.build(&mut b), y.build(&mut b));
+    match b.common_volume(p, q) {
+        Ok(common) => assert!(
+            (common - want).abs() <= near,
+            "{name}: they share {common}, and it is {want}"
+        ),
+        Err(e) => {
+            let [low, high] = e.between.unwrap_or([0.0, f64::INFINITY]);
+            assert!(
+                low - near <= want && want <= high + near && (e.between.is_none() || low > 0.0),
+                "{name}: they share {low} to {high}, and it is {want}"
+            );
+        }
+    }
+    let (vx, vy) = (x.volume(), y.volume());
+    for (made, volume) in [
+        (b.fuse(p, q), vx + vy - want),
+        (b.cut(p, q), vx - want),
+        (b.cut(q, p), vy - want),
+        (b.intersect(p, q), want),
+    ] {
+        match made {
+            Ok(h) => {
+                let got = b.volume(h).expect(name);
+                assert!(
+                    (got - volume).abs() <= near,
+                    "{name}: a boolean holds {got}, not {volume}"
+                );
+            }
+            Err(e) => assert_eq!(e.code.as_deref(), Some("E0417"), "{name}: {e}"),
+        }
+    }
+}
+
+// Value: protects=pairs the kernel does not get right even with edges drawn into them: what they share is
+// told or refused, a wrong solid never leaves, and no attempt runs on for ever; fails_when=the places where
+// two faces cross are looked for again on the faces with edges in them, which cannot be read, and an empty
+// common passes (105.6 mm³ read as 0), a fuse returns its first body alone, or a cut hangs on a piece whose
+// curves run to 1e25; why_new=rings of an elliptic section turn into surfaces the pairs above do not have;
+// seam=LineSearch::fault, checked_common, astray; no_claim=how many of them the kernel can be helped with
+#[test]
+fn what_the_kernel_cannot_do_is_an_error() {
+    let x = [1.0, 0.0, 0.0];
+    let oval = |r: f64, wide: f64, high: f64| Kind::Oval { r, wide, high };
+    for (name, a, b) in [
+        (
+            "an empty common",
+            still(oval(6.0, 2.5, 2.5)),
+            placed(oval(5.5, 2.0, 3.0), x, 0.0, [-3.0, -2.0, -3.0]),
+        ),
+        (
+            "a slender ring",
+            still(oval(5.0, 0.5, 3.5)),
+            placed(Kind::Ring { r: 4.0, tube: 1.5 }, x, 5.0, [0.0; 3]),
+        ),
+        (
+            "a fuse that lost a body",
+            still(oval(5.5, 1.5, 4.0)),
+            placed(Kind::Ring { r: 6.0, tube: 1.0 }, x, 60.0, [2.0, -0.5, 1.0]),
+        ),
+        (
+            "a cut that hangs",
+            still(oval(6.5, 4.5, 1.5)),
+            placed(oval(4.0, 3.0, 2.0), x, 1.0, [0.0, 0.0, 0.5]),
+        ),
+        (
+            "rings through each other",
+            still(oval(3.5, 1.0, 2.5)),
+            placed(
+                Kind::Ring { r: 3.0, tube: 0.5 },
+                [1.0, 1.0, 0.0],
+                10.0,
+                [0.0, 0.0, -1.0],
+            ),
+        ),
+    ] {
+        check_honest(name, &a, &b);
+    }
+}
+
+// Value: protects=a small ball or cone on a large ring is built; fails_when=a line that the kernel drew a
+// few hundredths of a millimetre beside the true one counts as lost, and a sound design is E0417;
+// why_new=the check for lost lines refused these three; seam=Crossing::room; no_claim=how exact the line is
+#[test]
+fn a_line_that_is_a_little_off_is_not_a_lost_one() {
+    let ring = |r: f64, tube: f64| still(Kind::Ring { r, tube });
+    let ball = |r: f64, at: V| Body {
+        at,
+        ..still(Kind::Ball { r })
+    };
+    let mut b = backend();
+    for (big, small) in [
+        (ring(89.0, 55.0), ball(2.0, [144.0, 0.0, 3.0])),
+        (ring(102.0, 51.0), ball(2.0, [153.0, 0.0, 5.0])),
+    ] {
+        let (both, _) = shared(&big, &small);
+        let (p, q) = (big.build(&mut b), small.build(&mut b));
+        let fused = b.fuse(p, q).expect("fused");
+        let (got, want) = (
+            b.volume(fused).expect("volume"),
+            big.volume() + small.volume() - both,
+        );
+        assert!((got - want).abs() < 0.2, "{got}, not {want}");
+    }
+}
+
+// Value: protects=what is not looked at is not taken for sound: with the search for crossings cut short,
+// overlaps are still told and wrong solids still refused; fails_when=a boolean or a common is believed
+// although the search gave up; why_new=no design is known to exhaust it; seam=LineSearch::complete,
+// require_told, checked_common; no_claim=when it gives up
+#[test]
+fn a_search_that_gave_up_is_no_proof() {
+    struct Limit;
+    impl Drop for Limit {
+        fn drop(&mut self) {
+            datum_occt::limit_crossing_looks(0);
+        }
+    }
+    let _whole = Limit;
+    datum_occt::limit_crossing_looks(1);
+    let ring = Kind::Ring { r: 8.0, tube: 3.0 };
+    let up = placed(ring, [1.0, 0.0, 0.0], 1.0, [0.0, 0.0, 4.0]);
+    check_honest("rings", &still(ring), &up);
+    // Two that the kernel gets right stay right, also among three.
+    let ball = |r: f64, at: V| Body {
+        at,
+        ..still(Kind::Ball { r })
+    };
+    let bodies = [
+        ball(5.0, [0.0; 3]),
+        ball(4.0, [6.0, 1.0, 0.0]),
+        ball(3.0, [40.0, 0.0, 0.0]),
+    ];
+    let (both, _) = shared(&bodies[0], &bodies[1]);
+    let mut b = backend();
+    let parts = bodies.map(|x| x.build(&mut b));
+    let fused = b.fuse_many(&parts).expect("fused");
+    let want = bodies.iter().map(Body::volume).sum::<f64>() - both;
+    let got = b.volume(fused).expect("volume");
+    assert!((got - want).abs() < 0.5, "{got}, not {want}");
+}
+
+// Value: protects=a plane that cuts a twisted wall in two separate lines is seen to cut both; fails_when=the
+// normals of a patch are taken from neighbouring poles alone: one flat-looking patch then counts as crossed
+// once; why_new=the pairs above are round; seam=Sheet::cone_about, cross; no_claim=what a boolean makes of it
+#[test]
+fn a_twisted_wall_is_crossed_twice() {
+    let mut b = backend();
+    for (twist, beside) in [(0.5f64, 0.05), (0.5, -0.05), (-0.8, 0.02), (1.0, 0.1)] {
+        let corner = |k: usize, turn: f64, z: f64| {
+            let a = turn + TAU * (k as f64 + 0.5) / 4.0;
+            [5.0 * a.cos(), 5.0 * a.sin(), z]
+        };
+        let mut square = |turn: f64, z: f64| {
+            let at: Vec<(f64, f64)> = (0..4)
+                .map(|k| {
+                    let p = corner(k, turn, z);
+                    (p[0], p[1])
+                })
+                .collect();
+            let face = b.profile(&at).expect("square");
+            b.translate(face, 0.0, 0.0, z).expect("moved")
+        };
+        let ends = [square(0.0, 0.0), square(twist, 6.0)];
+        let tower = b.loft(&ends).expect("tower");
+        // The wall between corners 0 and 1: P(u, v) = m + (u - 1/2) p + (v - 1/2) q + (u - 1/2)(v - 1/2) t.
+        let c = [
+            corner(0, 0.0, 0.0),
+            corner(1, 0.0, 0.0),
+            corner(0, twist, 6.0),
+            corner(1, twist, 6.0),
+        ];
+        let mix = |w: [f64; 4]| [0, 1, 2].map(|i| (0..4).map(|k| w[k] * c[k][i]).sum::<f64>());
+        let middle = mix([0.25; 4]);
+        let (p, q) = (mix([-0.5, 0.5, -0.5, 0.5]), mix([-0.5, -0.5, 0.5, 0.5]));
+        let cross = |a: V, b: V| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // A plane along the wall's middle, a little beside it, meets it in a hyperbola.
+        let n = unit(cross(p, q));
+        let (z, turn) = ([0.0, 0.0, 1.0], n[2].clamp(-1.0, 1.0).acos());
+        let half = [30.0, 30.0, 10.0];
+        let slab = Body {
+            kind: Kind::Block { half },
+            axis: cross(z, n),
+            angle: turn,
+            at: [0, 1, 2].map(|i| middle[i] + n[i] * (beside + half[2])),
+        };
+        let slab = slab.build(&mut b);
+        let mut sides = [0; 2];
+        for at in b.face_crossings(tower, slab).expect("looked") {
+            let from = [0, 1, 2].map(|i| at[i] - middle[i]);
+            // Where on the wall: the two lines lie in opposite quarters of it. (Other places are on the
+            // other sides of the slab, or on other walls.)
+            let whole = dot(cross(p, q), n);
+            let (u, v) = (
+                dot(cross(from, q), n) / whole,
+                dot(cross(p, from), n) / whole,
+            );
+            if (dot(from, n) - beside).abs() < 1e-6 && u.abs() < 0.5 && v.abs() < 0.5 {
+                sides[usize::from(u > 0.0)] += 1;
+            }
+        }
+        assert!(
+            sides.iter().all(|&n| n > 0),
+            "twist {twist}, {beside} beside: {sides:?}"
+        );
+    }
+}
+
 // Value: protects=bodies with a small gap between them stay apart, and the gap is the one there is;
 // fails_when=the search takes the bulge of a face for the face, or a crossing beside a face for one on
 // it (a pin 0.2 mm from a wall read a clearance of 0), or the kernel's nearest places are believed where
@@ -587,6 +913,36 @@ fn the_nearest_places_of_two_balls_are_found() {
     }
 }
 
+// Value: protects=whether two balls are further apart than some gap below 0.001 mm; fails_when=such a gap is
+// not told from nothing, or the kernel's nearest places are believed: two balls 0.0005 mm apart counted as
+// further apart than 0.0006 mm; why_new=the gaps above are larger; seam=Crosser::may_be_within;
+// no_claim=gaps below 0.0001 mm
+#[test]
+fn a_gap_of_half_a_thousandth_is_told_from_both_sides() {
+    let mut r = Random(77);
+    for k in 0..40 {
+        let gap = [5e-4, 2e-4][k % 2];
+        let (r0, r1, way) = (r.within(2.0, 9.0), r.within(2.0, 9.0), r.direction());
+        let mut ball = |r1: f64, at: V| Body {
+            kind: Kind::Ball { r: r1 },
+            axis: r.direction(),
+            angle: r.within(0.0, 6.0),
+            at,
+        };
+        let x = ball(r0, [0.0; 3]);
+        let y = ball(r1, way.map(|c| c * (r0 + r1 + gap)));
+        let mut b = backend();
+        let (p, q) = (x.build(&mut b), y.build(&mut b));
+        for (than, want) in [(0.8 * gap, true), (1.2 * gap, false)] {
+            assert_eq!(
+                b.separation_exceeds(p, q, than).expect("told"),
+                want,
+                "{k}: {gap} apart, asked for {than}\n{x:?}\n{y:?}"
+            );
+        }
+    }
+}
+
 /// The wavy plate `spline_profile` and `extrude` make: its walls lie on ONE closed curve.
 fn wave(b: &mut OcctBackend) -> Handle {
     let outline = [
@@ -619,11 +975,16 @@ fn a_plate_with_spline_walls_shares_what_it_shares() {
         // Measured on the triangles of the faces, without a boolean.
         let (seen, off) = b.overlap(askew, block).expect("seen");
         for (p, q) in [(askew, block), (block, askew)] {
-            let common = b.common_volume(p, q).expect("common");
+            // (Where no boolean of the two is right, the two values it lies between.)
+            let [low, high] = match b.common_volume(p, q) {
+                Ok(common) => [common; 2],
+                Err(e) => e.between.expect("common"),
+            };
             assert!(
-                (common - seen).abs() <= off + 1e-3,
-                "{k}: they share {common}, and it is {seen} (give or take {off})"
+                low <= seen + off + 1e-3 && high >= seen - off - 1e-3,
+                "{k}: they share {low} to {high}, and it is {seen} (give or take {off})"
             );
+            assert!(high - low <= 0.02 * seen + 0.02, "{k}: {low} to {high}");
         }
         met += usize::from(seen > 1.0);
     }

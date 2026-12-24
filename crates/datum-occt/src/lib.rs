@@ -74,6 +74,13 @@ pub fn imprint_boolean_crossings(on: bool) {
     ffi::set_imprint_crossings(on);
 }
 
+/// TESTS: after how many looks this thread's search for the places where two shapes cross gives up (0: as
+/// many as ever). What it did not see has to be told in another way then, or be an error.
+#[doc(hidden)]
+pub fn limit_crossing_looks(most: usize) {
+    ffi::set_crossing_looks(most);
+}
+
 /// TESTS: the volume check of every boolean (`kind`: 0 cut, 1 fuse, 2 intersect) on numbers: the
 /// volume (mm³) of each operand and of the result, each with how far it may be off.
 #[doc(hidden)]
@@ -245,6 +252,9 @@ mod ffi {
         /// TESTS: `false` runs this thread's booleans without the section lines the shim draws
         /// into twisted loft walls before a boolean.
         fn set_imprint_crossings(on: bool);
+
+        /// TESTS: after how many looks this thread's search for crossings gives up (0: as many as ever).
+        fn set_crossing_looks(most: usize);
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
@@ -597,6 +607,8 @@ mod ffi {
         fn common_volume(self: &OcctCtx, a: usize, b: usize) -> Result<f64>;
         /// TESTS: what the shim's `Overlap` measures of `a` and `b`.
         fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
+        /// TESTS: where faces of `a` and `b` cross, as the shim's own search finds them.
+        fn face_crossings(self: &OcctCtx, a: usize, b: usize) -> Result<Vec<f64>>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -1254,6 +1266,14 @@ impl OcctBackend {
         let mut error = 0.0;
         let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
         Ok((volume, error))
+    }
+
+    /// TESTS: the places (mm) where faces of `a` and `b` cross, found without the kernel: at least one on
+    /// every line in which they do.
+    #[doc(hidden)]
+    pub fn face_crossings(&self, a: Handle, b: Handle) -> GeometryResult<Vec<[f64; 3]>> {
+        let flat = self.ctx.face_crossings(a.0, b.0).map_err(err)?;
+        Ok(flat.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())
     }
 
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1

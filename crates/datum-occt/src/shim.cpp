@@ -1866,6 +1866,8 @@ static thread_local bool t_draw_lines = true;
 
 void set_imprint_crossings(bool on) { t_draw_lines = on; }
 
+void set_crossing_looks(std::size_t most) { set_most_looks(most); }
+
 // The corners of `face` when its surface is ONE bilinear patch (what a loft between two
 // polygons makes of a wall): S(0,0), S(1,0), S(1,1), S(0,1).
 static bool bilinear_corners(const TopoDS_Face& face, std::array<gp_Pnt, 4>& p) {
@@ -2083,17 +2085,68 @@ static std::vector<TopoDS_Shape> imprint_crossings(const std::vector<TopoDS_Shap
   return out;
 }
 
-// On which side of a solid `p` lies, `ON` within `tol` of its surface. The kernel's classifier searches
-// a free-form face on a coarse mesh and can miss an opening; `caster`, for a solid with such a face,
-// does not. (Null for any other.)
-static TopAbs_State state_of(BRepClass3d_SolidClassifier& classifier, RayCaster* caster,
-                             const gp_Pnt& p, double tol) {
-  classifier.Perform(p, tol);
-  const TopAbs_State state = classifier.State();
-  return caster != nullptr && (state == TopAbs_IN || state == TopAbs_OUT)
-             ? caster->side(p, tol, state)
-             : state;
+// The rays that are cast at `solid`, where that stands at the origin. Reading its faces takes a while, and
+// a body is asked about in many places, so the last few of this thread are kept, the latest first.
+static std::shared_ptr<RayCaster> caster_at_origin(const TopoDS_Shape& solid) {
+  static thread_local std::vector<std::shared_ptr<RayCaster>> kept;
+  const TopoDS_Shape own = solid.Located(TopLoc_Location());
+  const auto known = std::find_if(kept.begin(), kept.end(),
+                                  [&](const auto& caster) { return caster->casts_at(own); });
+  if (known != kept.end()) {
+    std::rotate(kept.begin(), known, known + 1);
+  } else {
+    kept.insert(kept.begin(), std::make_shared<RayCaster>(own));
+    if (kept.size() > 4) {
+      kept.pop_back();
+    }
+  }
+  return kept.front();
 }
+
+// On which side of one solid points lie. The kernel's classifier searches a free-form face on a coarse mesh
+// and can miss an opening; rays do not (`rays.h`), so for a solid with such a face they have to agree.
+class SolidSide {
+ public:
+  // (Where a face cannot be read for the rays, the classifier has to do; with `strict` that throws.)
+  explicit SolidSide(const TopoDS_Shape& s, bool strict = false)
+      : classifier_(s), to_origin_(s.Location().Transformation().Inverted()) {
+    TopExp_Explorer solid(s, TopAbs_SOLID);
+    if (!solid.More() || !has_free_form_face(s)) {
+      return;
+    }
+    solid.Next();
+    if (solid.More()) {
+      return;
+    }
+    try {
+      caster_ = caster_at_origin(s);
+    } catch (const std::runtime_error&) {
+      if (strict) {
+        throw;
+      }
+    }
+  }
+
+  // The side of `p`, `ON` within `tol` of the surface. Throws where what the rays see does not agree.
+  TopAbs_State of(const gp_Pnt& p, double tol) {
+    classifier_.Perform(p, tol);
+    const TopAbs_State state = classifier_.State();
+    return caster_ != nullptr && (state == TopAbs_IN || state == TopAbs_OUT)
+               ? caster_->side(p.Transformed(to_origin_), tol, state)
+               : state;
+  }
+
+  // Whether it has a free-form face, and then where `ray` crosses its surface (`RayCaster`).
+  bool free_form() const { return caster_ != nullptr; }
+  std::vector<double> crossings(const gp_Lin& ray) const {
+    return caster_->crossings(ray.Transformed(to_origin_));
+  }
+
+ private:
+  BRepClass3d_SolidClassifier classifier_;
+  gp_Trsf to_origin_;
+  std::shared_ptr<RayCaster> caster_;
+};
 
 // How often a boolean on this thread asked the kernel's classifier for the side of a point
 // (`BooleanOperand::certain`; tests).
@@ -2122,8 +2175,7 @@ struct BooleanOperand {
     TopoDS_Shape shape;
     Bnd_Box box;
     std::vector<Wall> walls;  // filled when a point asks
-    std::unique_ptr<BRepClass3d_SolidClassifier> classifier;  // made when one is needed
-    std::unique_ptr<RayCaster> caster;
+    std::unique_ptr<SolidSide> asked;  // made when one is needed
   };
   std::vector<Solid> solids;
 
@@ -2172,15 +2224,16 @@ struct BooleanOperand {
     return false;
   }
 
-  // Where the classifier of the kernel puts `p`; and rays, where that can be wrong (`rays.h`).
+  // Where the classifier of the kernel puts `p`; `ON`, which says nothing, where that is in doubt.
   static TopAbs_State classified(Solid& s, const gp_Pnt& p) {
-    if (!s.classifier) {
-      s.classifier = std::make_unique<BRepClass3d_SolidClassifier>(s.shape);
-      if (has_free_form_face(s.shape)) {
-        s.caster = std::make_unique<RayCaster>(s.shape);
-      }
+    if (!s.asked) {
+      s.asked = std::make_unique<SolidSide>(s.shape);
     }
-    return state_of(*s.classifier, s.caster.get(), p, BOOLEAN_SIDE_TOL);
+    try {
+      return s.asked->of(p, BOOLEAN_SIDE_TOL);
+    } catch (const std::runtime_error&) {
+      return TopAbs_ON;
+    }
   }
 
   static TopAbs_State side(Solid& s, const gp_Pnt& p) {
@@ -2530,6 +2583,30 @@ static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
   return nullptr;
 }
 
+// Throws unless `result`, a boolean of the two shapes of `lines` that shows nothing wrong, has the volume it
+// must have by what the two share when measured without a boolean: where not every face of theirs could be
+// looked at, a line may be lost that did not show.
+static void require_told(BooleanKind kind, const char* name, const LineSearch& lines,
+                         const TopoDS_Shape& result) {
+  if (lines.complete()) {
+    return;
+  }
+  const TopoDS_Shape &a = lines.operands()[0], &b = lines.operands()[1];
+  Skins skins;
+  const Overlap shared(a, b, skins);
+  const Integral made = volume_integral(result), va = volume_integral(a), vb = volume_integral(b);
+  const double both = kind == BooleanKind::Common ? made.value
+                      : kind == BooleanKind::Cut  ? va.value - made.value
+                                                  : va.value + vb.value - made.value;
+  const double error = made.error + va.error + vb.error;
+  if (!shared.told() || !std::isfinite(error) ||
+      std::fabs(both - shared.measured().value) > shared.measured().error + error + 1e-6) {
+    throw WrongBoolean(std::string("E0417: ") + name +
+                       ": the geometry kernel's solid could not be checked: not every place where "
+                       "the faces come close could be looked at, and its volume does not settle it");
+  }
+}
+
 // Whether the faces of `faces` bound a volume (defined with `edge_balance`).
 static bool bounds_volume(const TopoDS_Shape& faces);
 
@@ -2786,6 +2863,14 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   LineSearch lines(shapes);
+  if (!lines.complete() && operands.size() > 2) {
+    // What only two of them share can be measured: one after the other.
+    TopoDS_Shape so_far = operands.front();
+    for (std::size_t k = 1; k < operands.size(); ++k) {
+      so_far = boolean_of(kind, name, {so_far, operands[k]});
+    }
+    return so_far;
+  }
   std::unique_ptr<SolidBoolean> made = boolean_made(kind, name, operands, lines, shares);
   const std::exception_ptr wrong = what_is_wrong(kind, name, *made, lines);
   for (std::exception_ptr still = wrong; still;) {
@@ -2799,6 +2884,7 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
       std::rethrow_exception(wrong);  // the kernel gives up on these operands
     }
   }
+  require_told(kind, name, lines, made->Shape());
   if (lines.drawn()) {
     return lines.without_lines(*made, made->Shape());
   }
@@ -4803,15 +4889,14 @@ static bool edge_is_smooth(const TopoDS_Edge& edge, const TopoDS_Face& f1,
 // a cheap point rejection (a BRepBndLib box is never smaller than the shape).
 struct RegionSolid {
   TopoDS_Shape shape;
-  std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
-  std::shared_ptr<RayCaster> caster;  // of a solid with a free-form face (`state_of`)
+  std::unique_ptr<SolidSide> side;
   Bnd_Box box;
 };
 
 // Load every solid of `region` with its classifier and a bbox enlarged by `tol`. Each must
 // enclose a finite, positive volume. `tag` prefixes every error ("E0483: " for
 // fillet_in/chamfer_in, whose region problems are that code; "" for the FEM queries).
-static std::vector<RegionSolid> load_region_solids(OcctCtx& ctx, const TopoDS_Shape& region,
+static std::vector<RegionSolid> load_region_solids(const TopoDS_Shape& region,
                                                    const std::string& tag, double tol) {
   std::vector<RegionSolid> rsolids;
   for (TopExp_Explorer ex(region, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -4822,10 +4907,7 @@ static std::vector<RegionSolid> load_region_solids(OcctCtx& ctx, const TopoDS_Sh
     }
     RegionSolid rs;
     rs.shape = ex.Current();
-    rs.classifier.reset(new BRepClass3d_SolidClassifier(ex.Current()));
-    if (has_free_form_face(rs.shape)) {
-      rs.caster = ctx.caster_of(rs.shape);
-    }
+    rs.side = std::make_unique<SolidSide>(ex.Current(), true);
     add_box(ex.Current(), rs.box);
     rs.box.Enlarge(tol);
     rsolids.push_back(std::move(rs));
@@ -4842,7 +4924,7 @@ static TopAbs_State region_state(RegionSolid& rs, const gp_Pnt& p, double tol) {
   if (rs.box.IsOut(p)) {
     return TopAbs_OUT;
   }
-  return state_of(*rs.classifier, rs.caster.get(), p, tol);
+  return rs.side->of(p, tol);
 }
 
 // Classify `p` against one region solid: true for IN/ON, false for OUT; an undecidable
@@ -4855,6 +4937,60 @@ static bool region_contains(RegionSolid& rs, const gp_Pnt& p) {
         "is likely malformed)");
   }
   return st == TopAbs_IN || st == TopAbs_ON;
+}
+
+// Adds to `ts` where `curve` crosses the boundary of the region solid between the parameters `t0` and
+// `t1`, where it is as good as straight. Where a ray cannot tell, the part is cut in two, and in the end
+// it has to run along the boundary: then both its ends are added, for its own middle to tell. Else throws:
+// whether it stays inside cannot be told.
+static void add_crossings(const GeomAdaptor_Curve& curve, double t0, double t1, RegionSolid& rs,
+                          int cuts, std::vector<double>& ts) {
+  const gp_Pnt from = curve.Value(t0), to = curve.Value(t1);
+  const double length = from.Distance(to);
+  if (!(length > Precision::Confusion())) {
+    return;
+  }
+  const gp_Vec way = gp_Vec(from, to) / length;
+  try {
+    for (const double t : rs.side->crossings(gp_Lin(from, gp_Dir(way)))) {
+      if (!(t < length)) {
+        break;
+      }
+      // The place on the curve that lies there along the chord. (Its parameter need not run evenly.)
+      double low = t0, high = t1;
+      for (int step = 0; step < 50; ++step) {
+        const double middle = 0.5 * (low + high);
+        (gp_Vec(from, curve.Value(middle)).Dot(way) < t ? low : high) = middle;
+      }
+      ts.push_back(0.5 * (low + high));
+    }
+    return;
+  } catch (const std::runtime_error&) {
+    // it runs along a face, or touches one
+  }
+  const double middle = 0.5 * (t0 + t1);
+  constexpr int MOST_CUTS = 6;
+  if (cuts < MOST_CUTS) {
+    int along = 0;
+    for (const double at : {0.1, 0.3, 0.5, 0.7, 0.9}) {
+      along += region_state(rs, curve.Value(t0 + at * (t1 - t0)), REGION_TOL) == TopAbs_ON ? 1 : 0;
+    }
+    if (along < 5) {
+      add_crossings(curve, t0, middle, rs, cuts + 1, ts);
+      add_crossings(curve, middle, t1, rs, cuts + 1, ts);
+      return;
+    }
+  } else if (region_state(rs, curve.Value(middle), REGION_TOL) != TopAbs_ON) {
+    const gp_Pnt at = curve.Value(middle);
+    char buf[200];
+    std::snprintf(buf, sizeof(buf),
+                  "E0483: whether an edge stays inside the region near (%.3f, %.3f, %.3f) mm cannot be "
+                  "told",
+                  at.X(), at.Y(), at.Z());
+    throw std::runtime_error(buf);
+  }
+  ts.push_back(t0);
+  ts.push_back(t1);
 }
 
 // The exact half of rule 3: intersect the edge's curve (against a region with a free-form face, the
@@ -4871,29 +5007,14 @@ static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
   std::vector<double> ts;
   ts.push_back(f);
   ts.push_back(l);
-  if (rs.caster) {
+  if (rs.side->free_form()) {
     // (OCCT looks for crossings with a free-form face on a coarse mesh: `rays.h`.)
     const GCPnts_QuasiUniformDeflection chords(gac, 0.5 * REGION_TOL, f, l);
     if (!chords.IsDone()) {
       return false;
     }
     for (int k = 1; k < chords.NbPoints(); ++k) {
-      const gp_Pnt from = chords.Value(k), to = chords.Value(k + 1);
-      const double t0 = chords.Parameter(k), t1 = chords.Parameter(k + 1);
-      const double length = from.Distance(to);
-      if (!(length > Precision::Confusion())) {
-        continue;
-      }
-      try {
-        for (const double t : rs.caster->crossings(gp_Lin(from, gp_Dir(gp_Vec(from, to))))) {
-          if (t < length) {
-            ts.push_back(t0 + t / length * (t1 - t0));
-          }
-        }
-      } catch (const std::runtime_error&) {
-        ts.push_back(t0);  // it runs along a face: its own middle tells
-        ts.push_back(t1);
-      }
+      add_crossings(gac, chords.Parameter(k), chords.Parameter(k + 1), rs, 0, ts);
       if (ts.size() > static_cast<std::size_t>(REGION_MAX_CROSSINGS)) {
         return false;
       }
@@ -4929,9 +5050,9 @@ static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
 // sample IN/ON, but not the whole edge) — the diagnostic for an empty selection ("these
 // edges poke out of your region"); the selection itself is unchanged.
 static std::vector<TopoDS_Edge> select_edges_in_region(
-    OcctCtx& ctx, const TopoDS_Shape& solid, const TopoDS_Shape& region,
+    const TopoDS_Shape& solid, const TopoDS_Shape& region,
     std::vector<TopoDS_Edge>* partial = nullptr) {
-  std::vector<RegionSolid> rsolids = load_region_solids(ctx, region, "E0483: ", REGION_TOL);
+  std::vector<RegionSolid> rsolids = load_region_solids(region, "E0483: ", REGION_TOL);
 
   TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
   TopExp::MapShapesAndAncestors(solid, TopAbs_EDGE, TopAbs_FACE, edge_faces);
@@ -5274,7 +5395,7 @@ std::size_t OcctCtx::edges_in_region(std::size_t h, std::size_t region) {
     if (solid.IsNull() || reg.IsNull()) {
       throw std::runtime_error("the solid or the region is null");
     }
-    return select_edges_in_region(*this, solid, reg).size();
+    return select_edges_in_region(solid, reg).size();
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT edges_in_region: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -5305,7 +5426,7 @@ rust::Vec<std::uint8_t> OcctCtx::classify_points(std::size_t region,
     if ((pts.size() % 3) != 0) {
       throw std::runtime_error("malformed point buffer");
     }
-    std::vector<RegionSolid> rsolids = load_region_solids(*this, at(region), "", tol);
+    std::vector<RegionSolid> rsolids = load_region_solids(at(region), "", tol);
     rust::Vec<std::uint8_t> out;
     const std::size_t n = pts.size() / 3;
     out.reserve(n);
@@ -5493,7 +5614,7 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     if (nfaces == 0) {
       throw std::runtime_error("the part has no faces");
     }
-    const std::vector<RegionSolid> rsolids = load_region_solids(*this, reg, "", REGION_TOL);
+    const std::vector<RegionSolid> rsolids = load_region_solids(reg, "", REGION_TOL);
     // The area inside the region's UNION, solid by solid over solids that share no surface.
     const std::vector<TopoDS_Shape> solids = disjoint_region_solids(rsolids);
     double area = 0.0, error = 0.0;
@@ -5556,7 +5677,7 @@ void OcctCtx::faces_in_region(std::size_t h, std::size_t region, rust::Vec<doubl
     if (shape.IsNull()) {
       throw std::runtime_error("the shape is null");
     }
-    std::vector<RegionSolid> rsolids = load_region_solids(*this, at(region), "", REGION_TOL);
+    std::vector<RegionSolid> rsolids = load_region_solids(at(region), "", REGION_TOL);
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
     if (faces.Extent() == 0) {
@@ -5823,7 +5944,7 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
       throw std::runtime_error("the solid or the region is null");
     }
     const TopoDS_Shape solid = private_operand(at(h), op.c_str());
-    const std::vector<TopoDS_Edge> selected = select_edges_in_region(*this, solid, reg);
+    const std::vector<TopoDS_Edge> selected = select_edges_in_region(solid, reg);
     nsel = selected.size();
     if (selected.empty()) {
       // Coded for the Rust wrapper (lifted into GeometryError.code) — never a silent
@@ -5831,7 +5952,7 @@ std::size_t OcctCtx::round_in(std::size_t h, std::size_t region, double size,
       // rule, plus the sharp edges that poke out of the region (a second, diagnostic-only
       // pass — the empty case is already an error).
       std::vector<TopoDS_Edge> partial;
-      select_edges_in_region(*this, solid, reg, &partial);
+      select_edges_in_region(solid, reg, &partial);
       std::string near = partial.empty()
                              ? "; no sharp edge of the solid even touches the region"
                              : "; " + std::to_string(partial.size()) +
@@ -6179,6 +6300,7 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
               what_is_wrong(BooleanKind::Common, "section", op, lines)) {
         std::rethrow_exception(wrong);
       }
+      require_told(BooleanKind::Common, "section", lines, res);
       for (TopExp_Explorer ex(res, TopAbs_SOLID); ex.More(); ex.Next()) {
         builder.Add(kept, ex.Current());
         ++nkept;
@@ -6954,17 +7076,16 @@ static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_
   if (dss.Value() > PP_TOUCH_TOL) {
     return false;
   }
-  BRepClass3d_SolidClassifier in_a(a), in_b(b);
+  SolidSide in_a(a), in_b(b);
   for (Standard_Integer k = 1; k <= dss.NbSolution(); ++k) {
     const gp_Pnt pa = dss.PointOnShape1(k);
     const gp_Pnt pb = dss.PointOnShape2(k);
     if (pa.Distance(pb) > PP_TOUCH_TOL) {
       continue;
     }
-    in_b.Perform(pa, PP_TOUCH_TOL);
-    in_a.Perform(pb, PP_TOUCH_TOL);
-    const bool a_in_b = in_b.State() == TopAbs_IN || in_b.State() == TopAbs_ON;
-    const bool b_in_a = in_a.State() == TopAbs_IN || in_a.State() == TopAbs_ON;
+    const TopAbs_State at_a = in_b.of(pa, PP_TOUCH_TOL), at_b = in_a.of(pb, PP_TOUCH_TOL);
+    const bool a_in_b = at_a == TopAbs_IN || at_a == TopAbs_ON;
+    const bool b_in_a = at_b == TopAbs_IN || at_b == TopAbs_ON;
     if (a_in_b && b_in_a) {
       where = pa;
       return true;
@@ -8105,7 +8226,7 @@ bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner,
     std::array<double, 6> sb{};
     const bool boxed = outer_index != nullptr && solid_box(*outer_index, so.Current(), sb);
     int closed = -1;  // `shells_closed`, asked once a vertex needs it
-    std::unique_ptr<BRepClass3d_SolidClassifier> cls;
+    std::unique_ptr<SolidSide> side;
     for (std::size_t k = 0; k < near.size(); ++k) {
       const gp_Pnt& p = near[k];
       if (boxed && !(p.X() >= sb[0] && p.X() <= sb[3] && p.Y() >= sb[1] && p.Y() <= sb[4] &&
@@ -8125,11 +8246,11 @@ bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner,
           }
         }
       }
-      if (!cls) {
-        cls = std::make_unique<BRepClass3d_SolidClassifier>(so.Current());
+      if (!side) {
+        side = std::make_unique<SolidSide>(so.Current());
       }
-      cls->Perform(p, 1.0e-7);
-      if (cls->State() == TopAbs_IN || cls->State() == TopAbs_ON) {
+      const TopAbs_State at = side->of(p, 1.0e-7);
+      if (at == TopAbs_IN || at == TopAbs_ON) {
         return true;
       }
     }
@@ -8999,8 +9120,9 @@ static double boundary_gap(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 }
 
 // `distance` of two resolved shapes (its body; the caller translates the exceptions).
-// BRepExtrema_DistShapeShape computes the minimal distance between two shapes; Value() is
-// 0 when they touch or overlap (`extrema_distance`: through the gap engine). Its sub-shape
+// BRepExtrema_DistShapeShape computes the minimal distance between two shapes
+// (`extrema_distance`: through the gap engine); it is 0 when their surfaces touch or cross, but a body
+// wholly inside another can read how far it is from the walls (`separation_of` does not). Its sub-shape
 // pairs are measured in PARALLEL (unless this thread is a busy batch's worker:
 // `t_kernel_parallel`): the value is their minimum, the same whatever order the threads take
 // (a big curved track segment against a link: ~5 s on one thread, ~0.6 s on 24) — its tasks
@@ -10188,8 +10310,7 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
                                  const TopoDS_Shape& b) {
   const double tol = 1e-4;
   const int n = 5;
-  BRepClass3d_SolidClassifier in_a(a);
-  BRepClass3d_SolidClassifier in_b(b);
+  SolidSide in_a(a), in_b(b);
   for (TopExp_Explorer ex(result, TopAbs_SOLID); ex.More(); ex.Next()) {
     const TopoDS_Shape& solid = ex.Current();
     Bnd_Box box;
@@ -10199,21 +10320,18 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
     }
     double x0, y0, z0, x1, y1, z1;
     box.Get(x0, y0, z0, x1, y1, z1);
-    BRepClass3d_SolidClassifier in_r(solid);
+    SolidSide in_result(solid);
     int checked = 0;
     for (int i = 1; i <= n && checked < 8; ++i) {
       for (int j = 1; j <= n && checked < 8; ++j) {
         for (int k = 1; k <= n && checked < 8; ++k) {
           const gp_Pnt p(x0 + (x1 - x0) * i / (n + 1.0), y0 + (y1 - y0) * j / (n + 1.0),
                          z0 + (z1 - z0) * k / (n + 1.0));
-          in_r.Perform(p, tol);
-          if (in_r.State() != TopAbs_IN) {
+          if (in_result.of(p, tol) != TopAbs_IN) {
             continue;
           }
           ++checked;
-          in_a.Perform(p, tol);
-          in_b.Perform(p, tol);
-          if (in_a.State() == TopAbs_OUT || in_b.State() == TopAbs_OUT) {
+          if (in_a.of(p, tol) == TopAbs_OUT || in_b.of(p, tol) == TopAbs_OUT) {
             return false;
           }
         }
@@ -10578,17 +10696,17 @@ static bool meshes_hold(const TopoDS_Shape& outer, const std::vector<gp_Pnt>& ne
     if (!piece.mesh) {
       continue;  // a solid as built: `holds_inside` classified it
     }
-    std::unique_ptr<BRepClass3d_SolidClassifier> cls;
+    std::unique_ptr<SolidSide> side;
     for (const gp_Pnt& p : near) {
       if (piece.box.IsOut(p)) {
         continue;
       }
       require_solid(piece, "separation");
-      if (!cls) {
-        cls = std::make_unique<BRepClass3d_SolidClassifier>(piece.solid);
+      if (!side) {
+        side = std::make_unique<SolidSide>(piece.solid);
       }
-      cls->Perform(p, 1.0e-7);
-      if (cls->State() == TopAbs_IN || cls->State() == TopAbs_ON) {
+      const TopAbs_State at = side->of(p, 1.0e-7);
+      if (at == TopAbs_IN || at == TopAbs_ON) {
         return true;
       }
     }
@@ -11361,6 +11479,20 @@ double OcctCtx::common_volume(std::size_t a, std::size_t b) const {
     return common_volume_of(at(a), at(b), nullptr, nullptr);
   } catch (...) {
     throw std::runtime_error(kernel_error("common_volume"));
+  }
+}
+
+rust::Vec<double> OcctCtx::face_crossings(std::size_t a, std::size_t b) const {
+  try {
+    rust::Vec<double> out;
+    for (const Crossing& c : Crosser().between(at(a), at(b), false).found) {
+      for (const double x : {c.at.X(), c.at.Y(), c.at.Z()}) {
+        out.push_back(x);
+      }
+    }
+    return out;
+  } catch (...) {
+    throw std::runtime_error(kernel_error("face_crossings"));
   }
 }
 
@@ -13877,7 +14009,7 @@ bool OcctCtx::brep_check_valid(std::size_t h) {
   }
 }
 
-std::shared_ptr<RayCaster> OcctCtx::caster_of(const TopoDS_Shape& s) {
+RayCaster& OcctCtx::caster_of(const TopoDS_Shape& s) {
   const auto kept = std::find_if(ray_casters.begin(), ray_casters.end(),
                                  [&](const auto& caster) { return caster->casts_at(s); });
   if (kept != ray_casters.end()) {
@@ -13888,7 +14020,7 @@ std::shared_ptr<RayCaster> OcctCtx::caster_of(const TopoDS_Shape& s) {
       ray_casters.pop_back();
     }
   }
-  return ray_casters.front();
+  return *ray_casters.front();
 }
 
 rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> rays) {
@@ -13900,7 +14032,7 @@ rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> ray
     if (s.IsNull()) {
       throw std::runtime_error("ray_hits: the shape is null");
     }
-    const std::shared_ptr<RayCaster> caster = caster_of(s);
+    RayCaster& caster = caster_of(s);
     rust::Vec<double> out;
     for (std::size_t i = 0; i < rays.size(); i += 6) {
       const gp_Vec d(rays[i + 3], rays[i + 4], rays[i + 5]);
@@ -13912,7 +14044,7 @@ rust::Vec<double> OcctCtx::ray_hits(std::size_t h, rust::Slice<const double> ray
         throw std::runtime_error("ray_hits: a ray needs a finite origin and direction");
       }
       const gp_Lin line(gp_Pnt(rays[i], rays[i + 1], rays[i + 2]), gp_Dir(d));
-      const std::vector<double> crossings = caster->crossings(line);
+      const std::vector<double> crossings = caster.crossings(line);
       out.push_back(static_cast<double>(crossings.size()));
       for (double t : crossings) {
         out.push_back(t);

@@ -32,6 +32,9 @@ struct Crossings {
   bool complete = true;
 };
 
+// TESTS: after how many looks this thread gives up on two shapes. 0: as many as ever.
+void set_most_looks(std::size_t most);
+
 // Looks for crossings, and keeps what it read of the faces for the next look. Reads only the shapes.
 class Crosser {
  public:

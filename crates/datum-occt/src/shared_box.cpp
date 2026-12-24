@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include <TopoDS_Shape.hxx>
@@ -23,7 +25,8 @@
 namespace datum_occt {
 namespace {
 
-// So many pairs of triangles are looked at at most (some tenths of a second).
+// So many pairs of triangles, or of a corner and a triangle, are looked at at most (some tenths of a
+// second).
 constexpr std::size_t MOST_PAIRS = 20000000;
 
 struct Facet {
@@ -116,27 +119,92 @@ void add_meeting(const Facet& a, const Facet& b, double near, Box& box) {
   }
 }
 
-// Whether `p` may lie in the body of `skin`.
-bool may_hold(const std::vector<Facet>& skin, const gp_XYZ& p) {
-  static const std::array<gp_XYZ, 3> WAYS{gp_XYZ(0.8816, 0.2763, 0.3819), gp_XYZ(-0.3178, 0.9238, 0.2135),
-                                          gp_XYZ(0.2459, -0.4142, 0.8763)};
-  return std::any_of(WAYS.begin(), WAYS.end(), [&](const gp_XYZ& way) {
-    int in = 0;
-    for (const Facet& f : skin) {
-      const double toward = f.normal.Dot(way);
-      if (toward == 0.0 || f.normal.Dot(f.at[0] - p) / toward <= 0.0) {
-        continue;
-      }
-      const auto side = [&](int k) {
-        return (f.at[k] - p).Crossed(f.at[(k + 1) % 3] - p).Dot(way) * (toward > 0.0 ? 1.0 : -1.0);
+// Which bodies a point may lie in: how many facets lie above it, those that face up less those that face
+// down, seen along three ways. The facets are sorted into the cells of a grid across each way.
+class Inside {
+ public:
+  explicit Inside(const std::vector<Facet>& skin) : skin_(skin) {
+    static const std::array<gp_XYZ, 3> WAYS{gp_XYZ(0.8816, 0.2763, 0.3819),
+                                            gp_XYZ(-0.3178, 0.9238, 0.2135),
+                                            gp_XYZ(0.2459, -0.4142, 0.8763)};
+    for (std::size_t w = 0; w < WAYS.size(); ++w) {
+      View& view = views_[w];
+      view.way = WAYS[w];
+      view.along[0] = view.way.Crossed(gp_XYZ(0.0, 0.0, 1.0));
+      view.along[0].Normalize();
+      view.along[1] = view.way.Crossed(view.along[0]);
+      view.along[1].Normalize();
+      const auto reach = [&](const Facet& f, int c) {
+        const auto [lo, hi] = std::minmax({f.at[0].Dot(view.along[c]), f.at[1].Dot(view.along[c]),
+                                           f.at[2].Dot(view.along[c])});
+        return std::pair<double, double>(lo, hi);
       };
-      if (side(0) >= 0.0 && side(1) >= 0.0 && side(2) >= 0.0) {
-        in += toward > 0.0 ? 1 : -1;
+      std::array<double, 2> most{-HUGE_VAL, -HUGE_VAL};
+      for (const Facet& f : skin) {
+        for (const int c : {0, 1}) {
+          const auto [lo, hi] = reach(f, c);
+          view.least[c] = std::min(view.least[c], lo);
+          most[c] = std::max(most[c], hi);
+        }
+      }
+      view.n = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(skin.size()))), 1, 256);
+      for (const int c : {0, 1}) {
+        view.size[c] = std::max((most[c] - view.least[c]) / view.n, 1e-9);
+      }
+      view.cells.resize(static_cast<std::size_t>(view.n) * view.n);
+      for (std::size_t k = 0; k < skin.size(); ++k) {
+        const auto [u0, u1] = reach(skin[k], 0);
+        const auto [v0, v1] = reach(skin[k], 1);
+        for (int x = view.cell(u0, 0); x <= view.cell(u1, 0); ++x) {
+          for (int y = view.cell(v0, 1); y <= view.cell(v1, 1); ++y) {
+            view.cells[static_cast<std::size_t>(x) * view.n + y].push_back(static_cast<int>(k));
+          }
+        }
       }
     }
-    return in != 0;
-  });
-}
+  }
+
+  // Whether `p` may lie in it. `looks` grows by what that takes.
+  bool may_hold(const gp_XYZ& p, std::size_t& looks) const {
+    return std::any_of(views_.begin(), views_.end(), [&](const View& view) {
+      const std::vector<int>& cell =
+          view.cells[static_cast<std::size_t>(view.cell(p.Dot(view.along[0]), 0)) * view.n +
+                     view.cell(p.Dot(view.along[1]), 1)];
+      looks += cell.size();
+      int in = 0;
+      for (const int k : cell) {
+        const Facet& f = skin_[static_cast<std::size_t>(k)];
+        const double toward = f.normal.Dot(view.way);
+        if (toward == 0.0 || f.normal.Dot(f.at[0] - p) / toward <= 0.0) {
+          continue;
+        }
+        const auto side = [&](int e) {
+          return (f.at[e] - p).Crossed(f.at[(e + 1) % 3] - p).Dot(view.way) *
+                 (toward > 0.0 ? 1.0 : -1.0);
+        };
+        if (side(0) >= 0.0 && side(1) >= 0.0 && side(2) >= 0.0) {
+          in += toward > 0.0 ? 1 : -1;
+        }
+      }
+      return in != 0;
+    });
+  }
+
+ private:
+  struct View {
+    gp_XYZ way;
+    std::array<gp_XYZ, 2> along;
+    std::array<double, 2> least{HUGE_VAL, HUGE_VAL}, size{};
+    int n = 1;
+    std::vector<std::vector<int>> cells;
+
+    int cell(double x, int c) const {
+      return static_cast<int>(std::clamp((x - least[c]) / size[c], 0.0, n - 1.0));
+    }
+  };
+  const std::vector<Facet>& skin_;
+  std::array<View, 3> views_;
+};
 
 }  // namespace
 
@@ -181,18 +249,31 @@ std::optional<std::array<double, 6>> shared_box(const TopoDS_Shape& a, const Top
       }
     }
   }
+  // False when that would take too long.
   const auto add_corners = [&](const std::vector<Facet>& of, const std::vector<Facet>& in,
                                const Box& all) {
+    std::optional<Inside> inside;
     for (const Facet& f : of) {
       for (const gp_XYZ& x : f.at) {
-        if (holds(all, x) && !holds(out, x) && may_hold(in, x)) {
+        if (!holds(all, x) || holds(out, x)) {
+          continue;
+        }
+        if (!inside) {
+          inside.emplace(in);
+        }
+        if (inside->may_hold(x, looks)) {
           add(out, x, f.off);
+        }
+        if (looks > MOST_PAIRS) {
+          return false;
         }
       }
     }
+    return true;
   };
-  add_corners(near_a, bs, all_b);
-  add_corners(near_b, as, all_a);
+  if (!add_corners(near_a, bs, all_b) || !add_corners(near_b, as, all_a)) {
+    return std::nullopt;
+  }
   if (!(out[0] <= out[3])) {
     return std::nullopt;
   }
