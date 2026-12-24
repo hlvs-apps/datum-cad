@@ -9164,7 +9164,8 @@ static bool plane_face_clear(const TopoDS_Face& f, const gp_Pln& plane,
   return classifier.State() == TopAbs_OUT;
 }
 
-// How many pairs of sub-shapes `boundaries_apart_local` measured on this thread (tests: few).
+// How many pairs of sub-shapes, without those of a corner and an edge or another corner,
+// `boundaries_apart_local` measured on this thread (tests: few).
 static thread_local std::uint64_t t_separation_pairs_measured = 0;
 
 std::uint64_t separation_pairs_measured() { return t_separation_pairs_measured; }
@@ -9173,7 +9174,8 @@ std::uint64_t separation_pairs_measured() { return t_separation_pairs_measured; 
 // `boundary_gap(a, b) > eps` — measuring only the sub-shape pairs whose boxes come within
 // `eps` (BRepExtrema_DistanceSS, the measurement BRepExtrema_DistShapeShape makes of each
 // pair); a pair of a PLANAR face and the atoms near it is first tried by `plane_face_clear`,
-// and every pair by `Pieces::apart`: a long curved edge or face has everything beside it in its box.
+// and one with a long free-form edge or face, which has everything beside it in its box, by
+// `LongShapes`.
 // 1 = apart, 0 = not apart (some pair within `eps`), -1 = undecided (an atom without a usable
 // box, a failed measurement): the caller measures the whole distance instead.
 static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& ib, double eps) {
@@ -9222,37 +9224,28 @@ static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& 
     return x.j < y.j;
   });
   std::vector<char> done(near.size(), 0);
-  // The pieces of the atoms, cut where a pair asks (`Pieces::apart`).
-  std::map<std::pair<bool, int>, Pieces> cut;
-  const auto pieces = [&](bool of_a, int i) -> Pieces& {
-    const auto it = cut.find({of_a, i});
-    if (it != cut.end()) {
-      return it->second;
-    }
-    const std::size_t k = static_cast<std::size_t>(i);
-    return cut.emplace(std::pair{of_a, i}, Pieces((of_a ? A : B).atoms[k], (of_a ? A : B).kind[k], 0.0))
-        .first->second;
-  };
+  LongShapes longs(/*tolerances=*/false);  // (which the kernel's distance leaves out too)
   // 0 when pair `k` is within `eps`.
   auto measure = [&](std::size_t k) -> int {
     const Near& p = near[k];
-    if (p.order > 0 && Pieces::apart(pieces(true, p.i), pieces(false, p.j), eps)) {
+    const std::size_t i = static_cast<std::size_t>(p.i), j = static_cast<std::size_t>(p.j);
+    const std::array<double, 6>& ra = A.boxes[i];
+    const std::array<double, 6>& rb = B.boxes[j];
+    const LongShapes::Atom one{2 * p.i, A.atoms[i], A.kind[i], diagonal(ra)};
+    const LongShapes::Atom other{2 * p.j + 1, B.atoms[j], B.kind[j], diagonal(rb)};
+    if (longs.apart(one, other, eps)) {
       done[k] = 1;
       return 1;
     }
     Bnd_Box ba, bb;
-    const std::array<double, 6>& ra = A.boxes[static_cast<std::size_t>(p.i)];
-    const std::array<double, 6>& rb = B.boxes[static_cast<std::size_t>(p.j)];
     ba.Update(ra[0], ra[1], ra[2], ra[3], ra[4], ra[5]);
     bb.Update(rb[0], rb[1], rb[2], rb[3], rb[4], rb[5]);
     // The reference distance sits ABOVE `eps`: DistanceSS records a candidate within its 1e-7
     // of the reference without lowering the reference to it, so with `eps` itself a gap in
     // (eps, eps + 1e-7) would read as `eps`. From `eps + 2e-7` every candidate up to `eps`
     // lowers it, and one above `eps` leaves the value above `eps` too.
-    BRepExtrema_DistanceSS d(A.atoms[static_cast<std::size_t>(p.i)],
-                             B.atoms[static_cast<std::size_t>(p.j)], ba, bb,
-                             eps + 2.0 * Precision::Confusion());
-    ++t_separation_pairs_measured;
+    BRepExtrema_DistanceSS d(A.atoms[i], B.atoms[j], ba, bb, eps + 2.0 * Precision::Confusion());
+    t_separation_pairs_measured += p.order > 1 ? 1 : 0;
     done[k] = 1;
     return (d.IsDone() && d.DistValue() <= eps) ? 0 : 1;
   };

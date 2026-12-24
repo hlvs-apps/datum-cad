@@ -40,6 +40,7 @@
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
@@ -51,6 +52,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -476,28 +478,47 @@ static bool sound_surface_box(const GeomAdaptor_Surface& s, double u1, double u2
   }
 }
 
-// `box` grown by `grown`, into `r`; `false` when it has no bound.
-static bool grown_box(const Bnd_Box& box, double grown, BoxEnds& r) {
-  if (box.IsVoid() || box.IsOpen() || !std::isfinite(grown)) {
+// The bounds of `box`, if it has any, into `r`.
+static bool ends_of(const Bnd_Box& box, BoxEnds& r) {
+  if (box.IsVoid() || box.IsOpen()) {
     return false;
   }
   box.Get(r[0], r[1], r[2], r[3], r[4], r[5]);  // with BndLib's gap, if any
-  for (int k = 0; k < 3; ++k) {
-    r[k] -= grown;
-    r[k + 3] += grown;
-  }
   return std::all_of(r.begin(), r.end(), [](double x) { return std::isfinite(x); });
 }
 
 bool sound_atom_box(const TopoDS_Shape& x, int kind, BoxEnds& r) {
-  const double tolerance = kind == 0   ? BRep_Tool::Tolerance(TopoDS::Vertex(x))
-                           : kind == 1 ? BRep_Tool::Tolerance(TopoDS::Edge(x))
-                                       : BRep_Tool::Tolerance(TopoDS::Face(x));
-  const Pieces whole(x, kind, tolerance);
-  if (whole.box() == nullptr) {
+  Bnd_Box box;
+  double tolerance = 0.0;
+  if (kind == 0) {
+    const TopoDS_Vertex& v = TopoDS::Vertex(x);
+    box.Add(BRep_Tool::Pnt(v));
+    tolerance = BRep_Tool::Tolerance(v);
+  } else if (kind == 1) {
+    const TopoDS_Edge& e = TopoDS::Edge(x);
+    double from = 0.0, to = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(e, from, to);
+    if (curve.IsNull() ||  // (it is only a curve on a surface)
+        !sound_curve_box(GeomAdaptor_Curve(curve), from, to, box)) {
+      return false;
+    }
+    tolerance = BRep_Tool::Tolerance(e);
+  } else {
+    const TopoDS_Face& f = TopoDS::Face(x);
+    double u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
+    BRepTools::UVBounds(f, u1, u2, v1, v2);
+    if (!sound_surface_box(GeomAdaptor_Surface(BRep_Tool::Surface(f)), u1, u2, v1, v2, box)) {
+      return false;
+    }
+    tolerance = BRep_Tool::Tolerance(f);
+  }
+  if (!ends_of(box, r) || !std::isfinite(tolerance)) {
     return false;
   }
-  r = *whole.box();
+  for (int k = 0; k < 3; ++k) {
+    r[k] -= tolerance;
+    r[k + 3] += tolerance;
+  }
   return true;
 }
 
@@ -524,8 +545,9 @@ bool boxes_near(const BoxEnds& a, const BoxEnds& b, double eps) {
 // Two pieces this small (mm) that are near each other say that the two shapes are too.
 static constexpr double LEAST_PIECE = 1e-3;
 
-// The most pairs of pieces looked at for ONE pair of shapes.
-static constexpr int MOST_LOOKS = 4000;
+double diagonal(const BoxEnds& b) {
+  return std::sqrt(std::pow(b[3] - b[0], 2) + std::pow(b[4] - b[1], 2) + std::pow(b[5] - b[2], 2));
+}
 
 // `c` without what trims it, and cut open where it closes when it is a periodic spline and [from, to]
 // lies within one turn: then its spans can be told apart.
@@ -574,30 +596,25 @@ static Handle(Geom_Surface) opened(Handle(Geom_Surface) s, const std::array<doub
   return open;
 }
 
-Pieces::Pieces(const TopoDS_Shape& atom, int kind, double grown) : grown_(grown) {
+Pieces::Pieces(const TopoDS_Shape& atom, int kind) {
   Piece whole;
-  if (kind == 0) {
-    const gp_Pnt at = BRep_Tool::Pnt(TopoDS::Vertex(atom));
-    if (grown_box(Bnd_Box(at, at), grown_, whole.box)) {
+  try {
+    if (read(atom, kind, whole) && bound(whole)) {
       pieces_.push_back(whole);
     }
-    return;
-  }
-  try {
-    if (!read(atom, kind, whole)) {
-      return;
-    }
   } catch (const Standard_Failure&) {
-    return;
-  }
-  if (bound(whole)) {
-    pieces_.push_back(whole);
+    // It has no pieces.
   }
 }
 
-// The geometry of an edge or a face, and its parameters into `whole`.
+// The geometry of the atom, and its parameters into `whole`.
 bool Pieces::read(const TopoDS_Shape& atom, int kind, Piece& whole) {
   dim_ = kind;
+  if (kind == 0) {
+    const gp_Pnt at = BRep_Tool::Pnt(TopoDS::Vertex(atom));
+    curve_.Load(new Geom_Line(at, gp::DZ()), 0.0, 0.0);  // the point at 0
+    return true;
+  }
   if (kind == 1) {
     const Handle(Geom_Curve) curve =
         BRep_Tool::Curve(TopoDS::Edge(atom), whole.lo[0], whole.hi[0]);
@@ -642,19 +659,10 @@ bool Pieces::bound(Piece& p) const {
     Bnd_Box box;
     return (dim_ == 1 ? sound_curve_box(curve_, p.lo[0], p.hi[0], box)
                       : sound_surface_box(surface_, p.lo[0], p.hi[0], p.lo[1], p.hi[1], box)) &&
-           grown_box(box, grown_, p.box);
+           ends_of(box, p.box);
   } catch (const Standard_Failure&) {
     return false;
   }
-}
-
-static double diagonal(const BoxEnds& b) {
-  return std::sqrt(std::pow(b[3] - b[0], 2) + std::pow(b[4] - b[1], 2) + std::pow(b[5] - b[2], 2));
-}
-
-// The length of piece `i`, as long as its box without what it was grown by.
-double Pieces::size(int i) const {
-  return diagonal(pieces_[static_cast<std::size_t>(i)].box) - 2.0 * std::sqrt(3.0) * grown_;
 }
 
 // Halve piece `i` in the direction that leaves the smaller boxes: at the middle one of the knots in it,
@@ -696,23 +704,24 @@ bool Pieces::halve(int i) {
   return true;
 }
 
-bool Pieces::apart(Pieces& a, Pieces& b, double gap) {
+bool Pieces::apart(Pieces& a, Pieces& b, double gap, int most, int& looks) {
+  looks = 0;
   if (a.pieces_.empty() || b.pieces_.empty()) {
     return false;
   }
   const auto box = [](const Pieces& s, int i) -> const BoxEnds& {
     return s.pieces_[static_cast<std::size_t>(i)].box;
   };
-  // Pieces that may be nearer than `gap`: the nearest last.
-  std::vector<std::pair<int, int>> open{{0, 0}};
-  for (int looks = 0; !open.empty(); ++looks) {
+  std::vector<std::pair<int, int>> open{{0, 0}};  // that may be nearer than `gap`, the nearest last
+  while (!open.empty()) {
     const auto [i, j] = open.back();
     open.pop_back();
+    ++looks;
     if (!boxes_near(box(a, i), box(b, j), gap)) {
       continue;
     }
-    const double size_a = a.size(i), size_b = b.size(j);
-    if (looks >= MOST_LOOKS || std::max(size_a, size_b) < LEAST_PIECE) {
+    const double size_a = diagonal(box(a, i)), size_b = diagonal(box(b, j));
+    if (looks >= most || std::max(size_a, size_b) < LEAST_PIECE) {
       return false;
     }
     // The larger one is halved, and its nearer half looked at first: two that touch soon show it.
@@ -734,6 +743,58 @@ bool Pieces::apart(Pieces& a, Pieces& b, double gap) {
     open.push_back(pair(nearer));
   }
   return true;
+}
+
+// ---- long shapes -----------------------------------------------------------------------------
+
+static thread_local std::uint64_t t_piece_looks = 0;
+
+std::uint64_t piece_looks() { return t_piece_looks; }
+
+LongShapes::Known& LongShapes::known(const Atom& x) {
+  const auto it = known_.find(x.id);
+  if (it != known_.end()) {
+    return it->second;
+  }
+  Known k;
+  try {
+    k.free_form = free_form(x.shape);
+  } catch (const Standard_Failure&) {
+    // An edge without a curve is left to the kernel.
+  }
+  return known_.emplace(x.id, std::move(k)).first->second;
+}
+
+LongShapes::Known& LongShapes::cut(const Atom& x) {
+  Known& k = known(x);
+  if (!k.pieces) {
+    k.pieces.emplace(x.shape, x.kind);
+    if (tolerances_) {
+      for (const TopAbs_ShapeEnum type : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+        k.tolerance = std::max(k.tolerance, BRep_Tool::MaxTolerance(x.shape, type));
+      }
+    }
+  }
+  return k;
+}
+
+bool LongShapes::apart(const Atom& a, const Atom& b, double gap) {
+  // (The kernel measures a corner against an edge as fast as this.)
+  if (a.kind + b.kind < 2 || !known(a.size >= b.size ? a : b).free_form) {
+    return false;
+  }
+  left_ += 4;
+  if (left_ < 16) {  // too few to find anything
+    return false;
+  }
+  const int each = a.kind + b.kind == 4 ? 512 : 128;
+  Known &one = cut(a), &other = cut(b);
+  int looks = 0;
+  const bool apart = Pieces::apart(*one.pieces, *other.pieces, gap + one.tolerance + other.tolerance,
+                                   std::min(each, left_), looks);
+  t_piece_looks += static_cast<std::uint64_t>(looks);
+  left_ += (apart ? each : 0) - looks;
+  return apart;
 }
 
 }  // namespace datum_occt

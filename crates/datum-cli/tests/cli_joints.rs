@@ -89,7 +89,7 @@ fn a_proven_joint_builds_exports_and_assembles() {
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
 }
 
-// Value: protects=small detail on a joint's moving body (engraved letters, a grid of holes) does not slow its free-motion proof, and the report is the kernel's; fails_when=a body whose surface is proven clear is cut into pieces in the kernel again, or the surface proves what the kernel does not; why_new=twelve engraved letters made that proof eight times as slow; seam=DATUM_JOINT_PROFILE, DATUM_MESH_COLLISION; no_claim=the time itself
+// Value: protects=small detail on a joint's moving body (engraved letters, a grid of holes) does not slow its free-motion proof; fails_when=a body whose surface is proven clear is cut into pieces in the kernel again; why_new=twelve engraved letters made that proof eight times as slow; seam=DATUM_JOINT_PROFILE; no_claim=the time itself, and that the report is the kernel's (`cli_every_design.rs` compares the two on every design with a joint)
 #[test]
 fn detail_far_from_a_joint_needs_no_cut_of_the_body() {
     let dir = tmp("detail");
@@ -126,16 +126,11 @@ fn detail_far_from_a_joint_needs_no_cut_of_the_body() {
         ("hinge", hinge, "[true, false]"),
     ] {
         let src = write(&dir, &format!("{name}.datum"), &src);
-        let assembly = |env: &[(&str, &str)]| {
-            let env = [&[("DATUM_GATE_CACHE", "off")], env].concat();
-            run(&["assembly", &src], &env)
-        };
-        let (code, report, profile) = assembly(&[("DATUM_JOINT_PROFILE", "1")]);
+        let env = [("DATUM_GATE_CACHE", "off"), ("DATUM_JOINT_PROFILE", "1")];
+        let (code, report, profile) = run(&["assembly", &src], &env);
         assert_eq!(code, Some(0), "{name}: {report}\n{profile}");
         let line = format!("surface (below, above left: {left})");
         assert!(profile.contains(&line), "{name}: no `{line}` in\n{profile}");
-        let by_kernel = assembly(&[("DATUM_MESH_COLLISION", "off")]);
-        assert_eq!((code, report), (by_kernel.0, by_kernel.1), "{name}");
     }
 }
 

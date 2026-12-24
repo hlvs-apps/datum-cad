@@ -926,7 +926,8 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
 std::uint64_t common_checks_skipped();
 // TESTS: how many pairs of sub-shapes the commons on this thread left out as apart (`NearFiller`).
 std::uint64_t common_pairs_left_out();
-// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
+// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread, without those of
+// a corner and an edge or another corner.
 std::uint64_t separation_pairs_measured();
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();

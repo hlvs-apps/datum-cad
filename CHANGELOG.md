@@ -28,9 +28,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Escapes in strings.** `\"`, `\\`, `\n` and `\t` work in every string; any other character after a backslash is
   `E0541`. Write paths with `/`.
 - `Text` and `Font` are names of the language now: a struct cannot be called that any more.
-- **The assembly check is faster where small details lie near long curved faces.** Faces and edges that are proven
-  apart stay out of the kernel's intersection, and a joint's free motion is proven from the mesh first. A
-  machine on a swept track took 107 instead of 128 s of CPU time; labels on it cost 34 s instead of 119.
+- **Checks of jointed machines are a little faster.** Pairs of faces and edges that are proven apart stay out of the
+  kernel's intersection, and a joint's free motion is proven from the mesh first. `stand_in_chain` takes 10 % less
+  CPU time, `bolted_chain` 11 %; all 133 example and test designs together 1.7 % less, none clearly more. A label of
+  12 letters costs some 0.5 to 0.8 s per part in the assembly check.
+
+### Fixed
+
+- **Fusion: a size with a calculated default moves everything made from it.** With `h: Length = five() + 2mm` only
+  some uses followed `h` in Fusion and the others kept the exported number, without a warning.
+- **`--documents --strict` no longer refuses a part** because of a file that `fusion-push` cuts up itself (`W0923`).
+- `fuse(a, b)` stays a native feature in Fusion when only `b` is a single solid.
 
 ## [0.40.0.1] - 2026-12-23
 

@@ -22,6 +22,8 @@
 //! more. A cell takes in the mesh that near to it, and its box is grown by as much. A proof that fails
 //! says nothing.
 
+use std::cell::Cell as Count;
+
 use super::{
     clear_plane, halving_plane, reach_from, shell_radii, JointRange, JointSpec, Swept,
     ENVELOPE_SPLIT_DEPTH, TIGHT_BOX_INFLATE_MM,
@@ -36,6 +38,14 @@ const RESOLUTION_MM: f64 = 1.0e-3;
 
 /// After this many pieces a cell takes every further one that crosses its border as a whole.
 const MAX_CELL_PIECES: usize = 400_000;
+
+/// At most this many looks at boxes and triangles of the fixed part for one cell: a cell that is
+/// clear took up to 8,000 in every joint tried.
+const MAX_CELL_LOOKS: usize = 20_000;
+
+/// At most this many for all cells of a joint that are not proven clear: some 10 ms, where the
+/// kernel's cuts take 200 ms and more.
+const MAX_LOOKS_IN_VAIN: usize = 100_000;
 
 /// A part of the body, by the receiver's clear height ([`clear_plane`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +64,8 @@ pub(super) struct SurfaceProof<'a> {
     frame: &'a Transform,
     fixed: &'a MeshInstance,
     surface: Surface,
+    /// How many more looks at the fixed part may be taken for cells that are not proven clear.
+    in_vain: Count<usize>,
     /// The axis and the coordinate of the plane between the two sides, and whether the part
     /// above the clear height is the one with the larger coordinates.
     plane: Option<(usize, f64, bool)>,
@@ -89,6 +101,7 @@ impl<'a> SurfaceProof<'a> {
             frame,
             fixed,
             surface: Surface::of(body, frame)?,
+            in_vain: Count::new(MAX_LOOKS_IN_VAIN),
             plane: clear_plane(spec).map(|z| (axis, z * up[axis].signum(), up[axis] > 0.0)),
         })
     }
@@ -141,11 +154,19 @@ impl<'a> SurfaceProof<'a> {
     /// Whether what `cell` holds of the surface is clear of the part at every pose: its own
     /// envelopes prove it, or those of its halves (up to [`ENVELOPE_SPLIT_DEPTH`] times).
     fn cell_clear(&self, mut cell: Cell, depth: usize) -> bool {
+        if self.in_vain.get() == 0 {
+            return false;
+        }
         let Some(bb) = self.surface.box_in(&mut cell) else {
             return true; // no surface in it
         };
         let swept = Swept::of(self.spec, cell.r, &bb);
-        let clear = swept.clear_by_mesh(self.frame, self.fixed);
+        let most = self.in_vain.get().min(MAX_CELL_LOOKS);
+        let looks = Count::new(most);
+        let clear = swept.clear_by_mesh(self.frame, self.fixed, &looks);
+        if !clear {
+            self.in_vain.set(self.in_vain.get() - (most - looks.get()));
+        }
         swept.note("surface cell", clear, clear);
         clear
             || depth < ENVELOPE_SPLIT_DEPTH
@@ -537,6 +558,7 @@ mod tests {
                 frame: &frame,
                 fixed: &fixed,
                 surface: Surface::of(&body, &frame).expect("finite"),
+                in_vain: Count::new(MAX_LOOKS_IN_VAIN),
                 plane: None,
             };
             let proven = clear(&spec, &body);

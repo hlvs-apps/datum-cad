@@ -251,7 +251,6 @@ fn main() {
 
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
-        .file("src/bounds.cpp")
         .file("src/boolean.cpp")
         .file("src/measure.cpp")
         .file("src/near_filler.cpp")
@@ -267,6 +266,21 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
+
+    // Loops over the poles of splines, 25 times as slow where they are not optimised: then more than
+    // half the time of a test of a design with a coil. The numbers are the same.
+    let mut bounds = cc::Build::new();
+    bounds
+        .cpp(true)
+        .file("src/bounds.cpp")
+        .std("c++17")
+        .include(&include)
+        .include(&manifest)
+        .warnings(false);
+    if env::var("OPT_LEVEL").as_deref() == Ok("0") {
+        bounds.opt_level(2);
+    }
+    bounds.compile("datum_occt_bounds"); // after the shim, which needs it
 
     println!("cargo:rustc-link-search=native={libdir}");
     for tk in TK_LIBS {
