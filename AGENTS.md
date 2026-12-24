@@ -908,7 +908,7 @@ compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.
 lines in which its operands' faces cross (`LineSearch`, `src/lost_lines.cpp`): OCCT loses one that
 meets no edge, says nothing, and keeps or drops too much of both faces. Where they cross is found
 without it (`Crosser`, `src/crossings.cpp`). A boolean that lost a line, or a piece of a face, is made
-again with an edge drawn across the faces there, up to 5 times; only then it is `E0417`
+again with an edge drawn across the faces there, up to 7 times; only then it is `E0417`
 (`datum-occt/tests/lost_overlaps.rs`, against known answers). The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
 (`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
 and measure them where the bounds do not settle the check; `volume` measures when it is asked and

@@ -69,10 +69,10 @@ constexpr double THIN = 2e-3;
 constexpr double INEXACT = 1e-3;
 
 // Of the places where two operands lost a line, one gets an edge first, in the one operand: every edge
-// makes the next boolean longer. After that so many get one, in both, and so often. (Of 392 pairs of
-// rings, balls and pins the kernel got wrong, 348 were right after one round and 389 after five.)
+// makes the next boolean longer. After that so many get one, in both, and so often. (Of 715 pairs of
+// rings, balls and pins the kernel got wrong, 642 were right after one round and 708 after seven.)
 constexpr std::size_t LINES = 4;
-constexpr int MOST_ROUNDS = 5;
+constexpr int MOST_ROUNDS = 7;
 
 // After so many rounds that lost no less than one before, the kernel will not get it right.
 constexpr int PATIENCE = 2;

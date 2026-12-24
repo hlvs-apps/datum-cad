@@ -4235,7 +4235,7 @@ disambiguation.
   A result that is an open surface is no solid either, unless an operand was one.
 
   A boolean that fails the test of its faces or its lines is made again with edges drawn across the faces
-  where they cross, up to 5 times. It is an error only when none of them is right.
+  where they cross, up to 7 times. It is an error only when none of them is right.
 
   The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
   It has three causes:
