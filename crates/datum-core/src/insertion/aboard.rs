@@ -15,10 +15,9 @@
 //!
 //! What stands without being fixed to a part is left out of the search: a workpiece that rests
 //! somewhere, and the place the machine stands in with what is drawn there for one pose (the field, a
-//! string), which a design `attach`es to the GROUND part: `attach` says nothing but where a body is,
-//! and there it goes nowhere. (A bought part on the ground part is glued or bolted to it, and
-//! counts.) The search with springs leaves out a plate that several parts stand on as well: it would
-//! have to get every one of a machine's parts past that.
+//! string). A design `attach`es that to the GROUND part, or bolts the ground part to it or mounts it
+//! through it. (A bought part on the ground part is glued or bolted to that, and counts.) The search with springs leaves out a plate that several parts stand on as well, fixed to
+//! them by anything but `attach`: it would have to get every part of the machine past that.
 //!
 //! Where nothing gets out with all of it aboard, a bought part may still go on later than its part,
 //! or the part be led out from under it: it is taken for a part like the others then
@@ -68,12 +67,25 @@ impl Aboard {
             let body = joined(graph, &[start], &env, &|e, _| fixes(design, e));
             let ties = graph.edges.iter().filter(|e| fixes(design, e));
             let ties = ties.flat_map(|e| [(e, e.a, e.b), (e, e.b, e.a)]);
-            let mut to_the_ground = false;
+            let mut attached: Vec<usize> = Vec::new();
+            let mut is_the_place = false;
             let mut holders: Vec<usize> = Vec::new();
             for (e, _, to) in ties.filter(|(_, from, to)| body[*from] && !body[*to]) {
                 let kind = design.connectors.get(e.connector).map(|c| c.kind);
-                to_the_ground |= to == 0 && kind == Some(ConnectorKind::Attach);
                 holders.push(to);
+                match kind {
+                    Some(ConnectorKind::Attach) => {
+                        attached.push(to);
+                        is_the_place |= to == 0;
+                    }
+                    // (The first one has the thread, or is the panel: the other goes onto it.)
+                    Some(
+                        ConnectorKind::Bolted { .. }
+                        | ConnectorKind::BoltedWithWasher { .. }
+                        | ConnectorKind::PanelMount,
+                    ) => is_the_place |= to == 0 && e.b == 0,
+                    _ => {}
+                }
             }
             // (A part it only holds itself, a horn on a servo, says nothing about where it is.)
             let held = joined(graph, &[0], &|k| !body[k], &|_, _| true);
@@ -82,9 +94,9 @@ impl Aboard {
             let between = holders.iter().filter(|&&h| held[h]).count() > 1;
             // (On the field it is a piece of the field.)
             let on_the_field = design.is_environment(graph.parts[0].shape);
-            let stands = to_the_ground
+            let stands = is_the_place
                 || holders.iter().all(|&h| h == 0) && (on_the_field || holders.is_empty())
-                || between && with_springs;
+                || between && with_springs && attached.is_empty();
             let owner = read.nearest(&holders).filter(|_| !stands);
             for m in (start..n).filter(|&m| body[m]) {
                 seen[m] = true;
@@ -499,4 +511,65 @@ fn frees(
         let mut others = geom.steps(&left).into_iter().filter(|&m| m != stays);
         others.any(|m| out(m, &left).is_some())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which part the servo (member 3) goes along with, itself where it has a step of its own:
+    /// `None` where it is left out. Member 1 is an arm that stands on the base by itself, 2 a horn.
+    fn servo_is_on(joins: &str) -> Option<usize> {
+        let src = format!(
+            "struct S {{ d: Length }}
+             fn main() {{
+                 process fdm;
+                 let m = cylinder(3mm, 1mm, datum_z());
+                 let base = box(40mm, 40mm, 4mm);
+                 let arm = move(box(10mm, 10mm, 20mm), 0mm, 0mm, 4mm);
+                 let horn = move(box(4mm, 4mm, 4mm), 20mm, 20mm, 14mm);
+                 let servo = reference(move(box(10mm, 10mm, 10mm), 20mm, 20mm, 4mm));
+                 provide(base.s, S {{ d: 3mm }}, m);
+                 provide(arm.s, S {{ d: 3mm }}, m);
+                 provide(horn.s, S {{ d: 3mm }}, m);
+                 provide(servo.s, S {{ d: 3mm }}, m);
+                 glue(provide(base.arm, S {{ d: 3mm }}, m), provide(arm.base, S {{ d: 3mm }}, m));
+                 {joins}
+                 emit assembly(base, arm, horn, servo);
+             }}"
+        );
+        let compiled = crate::pipeline::compile(&src);
+        assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+        let design = compiled.design.expect("a design");
+        let graph = crate::assembly::build_graph(&design);
+        let aboard = Aboard::read(&design, &graph);
+        assert_eq!(aboard.stands(3), aboard.part(3).is_none());
+        aboard.part(3)
+    }
+
+    // Value: protects=which bought parts count in the insertion order, and with which part they go: fixed
+    // to one they are on it, whatever else is fixed to them alone; between two that hold without them they
+    // are parts of their own; what is attached to the ground part, carries it by a bolt or merely rests
+    // somewhere is the place and is left out; fails_when=a servo screwed to the base is taken for the field
+    // (parts go through it), or the table a machine is screwed to for a part of the machine; why_new=the
+    // rule was new; seam=Aboard::read, no kernel
+    #[test]
+    fn a_bought_part_is_on_the_part_it_is_fixed_to() {
+        let on = [
+            ("glue(base.s, servo.s);", Some(0)),
+            ("bolt(base.s, servo.s, cap_screw(M3, 8));", Some(0)),
+            ("attach(arm.s, servo.s);", Some(1)),
+            ("bolt(servo.s, arm.s, cap_screw(M3, 8));", Some(1)),
+            ("glue(arm.s, servo.s); glue(servo.s, horn.s);", Some(1)),
+            ("glue(base.s, servo.s); glue(arm.s, servo.s);", Some(3)),
+            ("attach(base.s, servo.s);", None),
+            ("attach(base.s, servo.s); glue(arm.s, servo.s);", None),
+            ("bolt(servo.s, base.s, cap_screw(M3, 8));", None),
+            ("rest(arm.s, servo.s);", None),
+            ("", None),
+        ];
+        for (joins, wanted) in on {
+            assert_eq!(servo_is_on(joins), wanted, "{joins}");
+        }
+    }
 }

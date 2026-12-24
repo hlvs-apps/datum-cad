@@ -444,6 +444,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/bench.rs       a group put together on its own before it goes in as one unit: how each part and each bolt comes off it there, past what else is on it (bought parts included)
     insertion/links.rs       a link of a ride's chain put together with what it carries, on the bench
     insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end, or the track off its carriage(s), alone or as one unit with what it still carries (put together on the bench first), the bolts between and the environment geometry on them included; only what leaves moves, posed without the solver (certified by motion_check::travel_clearance); `Replay`, the same run for the mounting steps
+    insertion/pieces.rs      pieces of a body without a collision mesh (an import with a face the mesher cannot follow), cut out once for all sweeps in one place
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
     insertion/advanced.rs    that search on an assembly state: single parts, pre-assembled groups, and up to two ranged joints opened and closed again within the step
     insertion/fastener_path.rs  a printed screw tilted out after its threads are clear

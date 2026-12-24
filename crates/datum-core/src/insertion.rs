@@ -212,6 +212,7 @@ mod dismantle;
 mod fastener_path;
 pub(crate) mod hardware;
 mod links;
+mod pieces;
 mod rigid_path;
 mod stack;
 pub mod threading;
@@ -1532,6 +1533,7 @@ fn solve_order_located_on(
         plans: PlanMemo::default(),
         resolves: ResolveMemo::default(),
         corner_meshes: CornerMeshes::default(),
+        pieces: Default::default(),
     };
     if with_springs {
         return solve_spring_order(&mut geom, solved, spring_poses, hardware, backend);
@@ -7519,6 +7521,8 @@ struct LocatedGeom<'a> {
     resolves: ResolveMemo,
     /// The corners' collision meshes ([`CornerMeshes`]).
     corner_meshes: CornerMeshes,
+    /// What was cut out of bodies without a collision mesh ([`pieces`]).
+    pieces: pieces::Pieces,
 }
 
 /// Where a memoized sweep's moving body starts ([`LocatedGeom::swept`]): a shape itself, or
@@ -9451,20 +9455,48 @@ impl LocatedGeom<'_> {
                 spec.allowance,
                 Some((spec.from, &self.resolves)),
             ),
-            None => sweep_pair_from(
-                backend,
-                moving,
-                Some((spec.from, &self.resolves)),
-                spec.mbox.as_ref(),
-                spec.axis,
-                spec.travel,
-                spec.samples,
-                spec.stat,
-                spec.sbox.as_ref(),
-                spec.excused,
-                spec.allowance,
-            ),
+            None => {
+                // (Nothing of it where the moving body goes: clear.)
+                let Some(stat) = self.piece_of(backend, spec).unwrap_or(Some(spec.stat)) else {
+                    return Status::Pass;
+                };
+                sweep_pair_from(
+                    backend,
+                    moving,
+                    (stat == spec.stat).then_some((spec.from, &self.resolves)),
+                    spec.mbox.as_ref(),
+                    spec.axis,
+                    spec.travel,
+                    spec.samples,
+                    stat,
+                    spec.sbox.as_ref(),
+                    spec.excused,
+                    spec.allowance,
+                )
+            }
         }
+    }
+
+    /// The part of `spec`'s static body that its moving one can meet at a sample, where the static
+    /// one has no collision mesh ([`pieces`]). `None`: the whole of it is measured.
+    fn piece_of(
+        &self,
+        backend: &mut impl GeometryBackend,
+        spec: &SweepSpec,
+    ) -> Option<Option<Handle>> {
+        let (from, whole) = (spec.mbox?, spec.sbox?);
+        let sound = spec.travel.is_finite() && spec.axis.iter().all(|x| x.is_finite());
+        if !crate::collide::enabled() || !sound || backend.collision_mesh(spec.stat).is_some() {
+            return None;
+        }
+        let window = sweep_window(&from, &whole, spec.axis, spec.travel, spec.samples)?;
+        let at = |s| {
+            let offset = sample_offset(spec.travel, spec.samples, s);
+            shifted_box(&from, spec.axis, offset)
+        };
+        let ends = [at(window.start), at(window.end.saturating_sub(1))];
+        let space = box_union(&ends, &[0, 1]);
+        self.pieces.within(backend, spec.stat, &whole, &space)
     }
 
     /// The static body `m` meets as `o` along the `way` ([`Self::specs_along`]) and its box (a snap
@@ -10687,6 +10719,21 @@ fn sweep_pair_from(
                     _ => {}
                 }
             }
+        }
+    }
+    // What is left of a body without a collision mesh (a bought plate with one face the mesher cannot
+    // follow) mostly has one, and its common volumes are the whole body's.
+    if clip_margin.is_finite() && crate::collide::enabled() {
+        let meshes = (backend.collision_mesh(moving), backend.collision_mesh(stat));
+        if let (Some(mi), Some(si)) = meshes {
+            let plan = mesh_sweep_plan(
+                &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance, 1,
+            );
+            let st = settle(backend, plan, moving, axis, stat, allowance, None);
+            if let Some(mk) = mark {
+                let _ = backend.arena_truncate(mk);
+            }
+            return st;
         }
     }
     // Offsets certified clear by a measured DISTANCE: a translation by Δ along the unit axis
@@ -13954,6 +14001,7 @@ mod tests {
             plans: PlanMemo::default(),
             resolves: ResolveMemo::default(),
             corner_meshes: CornerMeshes::default(),
+            pieces: Default::default(),
         }
     }
 

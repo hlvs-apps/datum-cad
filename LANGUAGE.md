@@ -3605,7 +3605,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   its path" above) what hangs on the carriage, track or unit that is run — by any connector but a
   `rest`, directly or through other parts — goes along, with the bolts that hold it. In the way is
   what hangs on a carriage that stands, and what is RIGIDLY fixed (glue, `attach`, a bolt, a screw)
-  to any other part that is in (not what is `attach`ed to the ground part, below). One that does
+  to any other part that is in (not the place the machine stands in, below). One that does
   not pass is INDETERMINATE and named; one on the carriage or the unit that does pass has to be on
   before, and the instructions say so ("The way in was checked with `servo` in place: put it there
   first"). Ignored is what only RESTS on a part (a workpiece: it is put on once the machine
@@ -3636,12 +3636,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   asked. Where nothing gets in that way, the search takes it for a part like the others: the servo
   is put on when the sled is through, and the order and the instructions have a step for it. Left
   out is what is not fixed to a part (what only rests somewhere, turns or slides: a workpiece) and
-  what is `attach`ed to the GROUND part, the first one: that is where the machine stands, and what
-  is drawn there for one pose (the field, a string). **A bought part on the ground part therefore
-  has to be glued or bolted there to be counted.** A design with springs also leaves out what is
-  fixed between parts that are held without it (a plate the machine's legs stand on). Reference
-  geometry fixed to a part that is screwed in by turning is not followed round: the order is
-  INDETERMINATE, unless it can go on later.
+  the place the machine stands in, with what is drawn there for one pose (the field, a string):
+  what is `attach`ed to the GROUND part (the first one), or what that part is itself bolted to or
+  mounted through (`bolt(plate, base)`, `panel_mount(plate, base)`: the first one has the thread or
+  is the panel). **A bought part ON the ground part is therefore glued or bolted to it (`bolt(base,
+  servo)`) to be counted.** A design with springs also leaves out what is fixed between parts that
+  are held without it (a plate the machine's legs stand on). Reference geometry fixed to a part
+  that is screwed in by turning is not followed round: the order is INDETERMINATE, unless it can go
+  on later.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the

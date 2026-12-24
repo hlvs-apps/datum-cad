@@ -270,8 +270,8 @@ fn portal(draw: &mut Draw, room: f64) -> Machine {
 #[test]
 fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
     let mut draw = Draw(67);
-    let kinds: [(&str, fn(&mut Draw, f64) -> Machine); 3] =
-        [("tunnel", tunnel), ("lid", lid), ("portal", portal)];
+    type Made = fn(&mut Draw, f64) -> Machine;
+    let kinds: [(&str, Made); 3] = [("tunnel", tunnel), ("lid", lid), ("portal", portal)];
     let mut cases = Vec::new();
     for round in 0..4 {
         for (kind, machine) in kinds {
