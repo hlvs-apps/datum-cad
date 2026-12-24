@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 
 use datum_core::ir::Profile;
 use datum_core::text::Edge;
+use datum_core::units::Quantity;
 
 use super::cx::LowerCx;
 use super::part::lower_part;
 use super::tests::{codes, compiled, constructs, documents_part, part, Describing};
 use crate::model::*;
 use crate::target::{EmitOptions, Scope};
-use crate::targets::fusion::{emit_calls, sync, MAX_CALL_BYTES};
+use crate::targets::fusion::writer::{DocumentWriter, Stamps};
+use crate::targets::fusion::{documents, emit_calls, sync, MAX_CALL_BYTES};
 
 /// The letters of every sketch of the part that holds some.
 fn letters(m: &ParamModel) -> Vec<&TextProfile> {
@@ -228,4 +230,81 @@ fn a_place_that_follows_a_parameter_stays_a_move() {
     };
     let (a, b) = (place(&fixed), place(&moved));
     assert!((a[0] - b[0] - 20.0).abs() < 1e-9 && (a[1] - b[1] - 10.0).abs() < 1e-9);
+}
+
+/// A plate as wide as `w` with the number `n` in it. Every one measures the same.
+fn numbered(n: u32, w: &str) -> ParamModel {
+    let params = format!("n: Count = {n}, w: Length = {w}");
+    let body = "return cut(box(w, 12mm, 3mm), move(extrude(text_profile(label(n), 6mm), 2mm, z), \
+                w / 2, 6mm, 2.4mm));";
+    let mut m = part(&params, body).0;
+    m.components[0].expect = Some(PartExpect {
+        solids: 1,
+        volume: 1070.0,
+        area: 990.0,
+        min: [0.0; 3],
+        max: [30.0, 12.0, 3.0],
+        turning: 0.0,
+        threads: 0,
+    });
+    m
+}
+
+/// The stamps of the letters the document of the part of `m` is built with.
+fn stamps(m: &ParamModel) -> Vec<String> {
+    let options = EmitOptions {
+        scope: Scope::Component(ComponentId(0)),
+        ..EmitOptions::default()
+    };
+    let calls = DocumentWriter::new(m).part_calls(&options, 1 << 20, None, false);
+    let stamps = calls.expect("the part's scripts").stamps;
+    stamps.letters.expect("letters")
+}
+
+// Value: protects=a parameter check reports a part whose letters stay while datum sets others, and
+// an update compares its letters, though "12" and "21" measure the same; fails_when=letters are
+// compared by solids, volume, area and box; seam=documents::parameter_check_scripts,
+// sync::part_update_script; no_claim=the comparison run (fusion_frozen_edit.rs, `--ignored`)
+#[test]
+fn a_check_of_a_saved_part_compares_its_letters() {
+    let (base, there) = (numbered(12, "30mm"), numbered(21, "30mm"));
+    let steps = |moved: &ParamModel, param: &str, value: Quantity| {
+        let parts = [(ComponentId(0), "p".to_string())];
+        documents::parameter_check_scripts(&base, moved, &parts, param, value).expect("the steps")
+    };
+    let of = |steps: &[(String, String)], label: &str| -> String {
+        let step = steps.iter().find(|(l, _)| l == label);
+        step.unwrap_or_else(|| panic!("no step `{label}`"))
+            .1
+            .clone()
+    };
+    let check = |m: &ParamModel| format!("checkLetters('p', ['{}']);", stamps(m).join("', '"));
+    assert_ne!(check(&base), check(&there));
+    // (no feature reads `n`, and both parts measure the same)
+    let turned = steps(&there, "n", Quantity::count(21.0));
+    let moved = of(&turned, "part p");
+    let inside = format!("{} }} catch (err) {{ followed = false;", check(&there));
+    assert!(moved.contains(&inside), "{moved}");
+    assert!(moved.contains("function checkLetters("), "{moved}");
+    assert!(!of(&turned, "part p back").contains("checkLetters"));
+    // The same letters follow the width of the plate.
+    let wider = steps(&numbered(12, "40mm"), "w", Quantity::mm(40.0));
+    assert!(!of(&wider, "part p").contains("checkLetters"));
+
+    let own = Stamps {
+        letters: Some(stamps(&base)),
+        ..Stamps::default()
+    };
+    let update = sync::part_update_script(&base, ComponentId(0), "p", "x", &[], &own);
+    assert!(update.contains(&check(&base)), "{update}");
+}
+
+// Value: protects=a script carries the runtime's `letters` only where it draws some; fails_when=a
+// name of its own is taken for the runtime's (`prelude_for` goes by words); seam=
+// sync::part_edit_script; no_claim=other helpers
+#[test]
+fn the_edit_of_a_part_carries_no_letters() {
+    let (m, _) = part("w: Length = 30mm", "return box(w, 12mm, 3mm);");
+    let edit = sync::part_edit_script(&m, ComponentId(0), "p", "x").expect("an edit");
+    assert!(!edit.contains("function letters("), "{edit}");
 }

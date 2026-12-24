@@ -1010,6 +1010,17 @@ function checkFrozen(part: string, want: string[]) {
     if (a.value !== want[i]) throw new Error('datum check: part ' + part + ': its frozen body ' + e.name + ' has another geometry than datum\'s');
   });
 }
+// The letters of a saved part are the ones datum sets now, where it sets them: the stamps `letters`
+// put on its sketches, in timeline order. checkPart cannot tell "12" from "21".
+function checkLetters(part: string, want: string[]) {
+  const tl: any = DESIGN.timeline, got: string[] = [];
+  for (let i = 0; i < tl.count; i++) {
+    const e: any = tl.item(i).entity;
+    const a = e && e.objectType === adsk.fusion.Sketch.classType() ? e.attributes.itemByName('datum', 'letters') : null;
+    if (a) got.push(a.value);
+  }
+  if (got.join() !== want.join()) throw new Error('datum check: part ' + part + ': its text has other letters than datum\'s: no parameter moves a letter');
+}
 
 // ---- components and measuring ------------------------------------------------------
 // A placement: rotation basis columns (x, y, z axes) and a translation (mm).

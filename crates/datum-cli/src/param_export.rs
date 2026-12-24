@@ -893,7 +893,7 @@ fn documents_files(
             files,
             resume,
             identity: part_identity,
-            frozen,
+            stamps,
         } = writer
             .part_calls(
                 &EmitOptions {
@@ -959,7 +959,7 @@ fn documents_files(
             out.push((rs_name, resume));
         }
         // Its UPDATE script (only its parameters moved): refresh, check, stamp.
-        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks, &frozen);
+        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks, &stamps);
         if target.minify {
             up = datum_param::targets::fusion::minify::minify(&up);
         }
