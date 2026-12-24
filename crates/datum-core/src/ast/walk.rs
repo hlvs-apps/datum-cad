@@ -17,6 +17,7 @@ macro_rules! walker {
                     Item::Import(_)
                     | Item::ImportGeometry(_)
                     | Item::ImportAssembly(_)
+                    | Item::ImportFont(_)
                     | Item::Struct(_) => {}
                     Item::Context(d) => {
                         let crate::ast::ContextDecl { default, .. } = d;
@@ -106,6 +107,7 @@ macro_rules! walker {
                 match e {
                     Expr::Number { .. }
                     | Expr::Int { .. }
+                    | Expr::Str { .. }
                     | Expr::Path { .. }
                     | Expr::Ident { .. } => {}
                     Expr::Field { base: e, .. }

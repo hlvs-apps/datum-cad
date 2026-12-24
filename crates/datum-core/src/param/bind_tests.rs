@@ -477,3 +477,133 @@ fn probe(l: Length = 20mm, r: Length = 50mm, a: Angle = 40deg, t: Length = 5mm, 
     // The start's x and z, the heading, two lines, the turn's three numbers and the bend's two.
     assert_eq!(r.tracked, 10);
 }
+
+// Value: protects=a text names every parameter behind its letters, also where the printed number
+// hides a small step, and none of them turns structural for it; fails_when=the dependence is read
+// from the letters, or their outline counts as the design's structure; seam=check_bindings;
+// no_claim=the W0910 of the export
+#[test]
+fn a_text_names_the_parameters_behind_its_letters() {
+    let behind = |text: &str| -> Vec<Vec<String>> {
+        let src = format!(
+            "fn probe(d: Length = 8mm, h: Length = 5mm, w: Length = 40mm) -> Solid {{
+                 return cut(box(w, d, h), extrude({text}, 1mm, datum_z()));
+             }}"
+        );
+        let r = report(&src, "probe");
+        assert!(r.structural.is_empty(), "{text}: {:?}", r.structural);
+        assert!(r.frozen.is_empty(), "{text}: {:?}", r.frozen);
+        r.texts.into_iter().map(|t| t.depends_on).collect()
+    };
+    assert_eq!(behind(r#"text_profile(label("M", 6), 5mm)"#), [[""; 0]; 0]);
+    // `0.315in` before the step and after it.
+    let inch = r#"text_profile(label(d / 25.4mm, "in"), 5mm)"#;
+    assert_eq!(behind(inch), [["d"]]);
+    let sizes = r#"text_profile(label("w", w), h, stroke: d / 16)"#;
+    assert_eq!(behind(sizes), [["d", "h", "w"]]);
+    // No expression records `atan2`: its value tells, unrounded.
+    let angle = r#"text_profile(label(atan2(w, 1mm) / 100rad), 5mm)"#;
+    assert_eq!(behind(angle), [["w"]]);
+}
+
+// Value: protects=a number made from a `text_width` names every parameter behind the text, also where
+// the printed number hides a small step, and only the numbers that hold a width do; fails_when=the
+// dependence is read from the width, which stays the same, and an export keeps an old size without a
+// word; why_new=a width goes on through any arithmetic; seam=check_bindings; no_claim=the lowering
+#[test]
+fn a_number_made_from_a_width_names_the_parameters_behind_the_text() {
+    let check = |body: &str| {
+        let src = format!(
+            "fn probe(d: Length = 8mm, h: Length = 5mm, w: Length = 40mm) -> Solid {{
+                 // `0.315in` before a step of `d` and after it.
+                 let inch = label(d / 25.4mm, \"in\");
+                 {body}
+             }}"
+        );
+        report(&src, "probe")
+    };
+    let codes = |r: &DependencyReport| -> Vec<String> {
+        let codes = r.diagnostics.iter().filter_map(|d| d.code.clone());
+        codes.collect()
+    };
+    let r = check("return box(2 * text_width(inch, 5mm) + 4mm, w, d);");
+    assert_eq!(frozen(&r), [("#0 dx".to_string(), names(&["d"]))]);
+    assert!(r.frozen[0].text_width && r.structural.is_empty());
+    assert_eq!(codes(&r), ["W0910"]);
+    let message = &r.diagnostics[0].message;
+    assert!(
+        message.starts_with("value box #0 dx (= ")
+            && message.ends_with(
+                "holds the width of a text with the letters it has now: it does not follow \
+                 parameter `d` — a change of it needs a re-export"
+            ),
+        "{message}"
+    );
+    // The size of the letters counts too, and one that shows in the width is said the same way.
+    let r = check("let a = text_width(inch, h); return box(a, a + w, text_width(label(w), 5mm));");
+    let want = [
+        ("#0 dx", &["d", "h"][..]),
+        ("#0 dy", &["d", "h", "w"]),
+        ("#0 dz", &["w"]),
+    ];
+    let want: Vec<_> = want
+        .iter()
+        .map(|(s, n)| (s.to_string(), names(n)))
+        .collect();
+    assert_eq!(frozen(&r), want);
+    assert_eq!(codes(&r), ["W0910"]);
+    assert!(r.diagnostics[0].message.starts_with("3 values of box #0: "));
+
+    // A width that no number holds says nothing, and is known to be measured.
+    let r = check("require(text_width(inch, 5mm) <= w); return box(w, d, h);");
+    assert_eq!((codes(&r).len(), r.structural.len()), (0, 0), "{r:?}");
+    assert_eq!(r.measured, ["d"]);
+    // The width of a text printed in another text.
+    let r = check(
+        "let size = label(text_width(inch, 5mm));
+         return cut(box(w, d, h), extrude(text_profile(size, 5mm), 1mm, datum_z()));",
+    );
+    let behind: Vec<_> = r.texts.into_iter().map(|t| t.depends_on).collect();
+    assert_eq!(behind, [["d"]]);
+    // A decision that no width near this one takes: the parameter is held at its value.
+    let r = check(
+        "require(text_width(inch, 5mm) == text_width(\"0.315in\", 5mm)); return box(w, d, h);",
+    );
+    assert_eq!(r.structural.len(), 1);
+    assert_eq!(r.structural[0].name, "d");
+    assert_eq!(
+        r.structural[0].reasons,
+        [check::StructuralReason::GuardFlip]
+    );
+}
+
+// Value: protects=a condition on the width of a text is kept with that width as a constant and
+// marked, while a number made from the same width stays untracked; fails_when=the condition is lost
+// (a W0912 for every label with a guard) or a number of the design holds an old width as if it
+// followed; seam=compile_parametric; no_claim=Fusion's check of it
+#[test]
+fn a_condition_on_the_width_of_a_text_holds_the_width() {
+    let src = "fn probe(d: Length = 8mm, w: Length = 40mm) -> Solid {
+        let wide = text_width(label(d), 5mm) + 4mm;
+        require(wide <= w - 6mm);
+        require(d <= w);
+        return box(wide + w, d, 3mm);
+    }";
+    let none = BTreeMap::new();
+    let r = super::compile_parametric(CompileInput::Source(src), Some("probe"), &none);
+    let rec = r.record().expect("a record");
+    let shown = |g: &super::Guard| {
+        (
+            g.cond.expect("a condition").display(&rec.arena),
+            g.text_width,
+        )
+    };
+    let guards: Vec<(String, bool)> = rec.guards.iter().map(shown).collect();
+    let [(text, true), (plain, false)] = &guards[..] else {
+        panic!("{guards:?}")
+    };
+    assert!(text.ends_with("mm + 4mm <= w - 6mm"), "{text}");
+    assert_eq!(plain, "d <= w");
+    let dx = rec.bindings.iter().find(|b| b.slot.to_string() == "#0 dx");
+    assert_eq!(dx.expect("the box").sym, Sym::Untracked);
+}

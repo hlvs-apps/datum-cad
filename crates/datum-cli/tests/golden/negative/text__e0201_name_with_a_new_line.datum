@@ -1,0 +1,7 @@
+// The escapes hold in a part name too, where a new line is refused.
+fn main() {
+    process fdm;
+    let p = box(1mm, 1mm, 1mm);
+    p.name = "Kopf\nUnten";
+    emit p;
+}

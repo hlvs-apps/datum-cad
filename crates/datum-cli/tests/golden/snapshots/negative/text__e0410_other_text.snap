@@ -1,0 +1,615 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2813 bytes, sha256 b09da27b41e584be9dfef9c7fa7fa1a386b7ab10441ba0ffa7f6acd89c2fade2
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0410] Error: `Seat` interfaces do not unify: field `name` is `"left \"A\""` ≠ `"B"`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum:15:5 ]
+    │
+ 12 │     provide(b.axis, Seat { name: "B", d: 10mm });
+    │     ──────────────────────┬─────────────────────  
+    │                           ╰─────────────────────── second interface declared here
+    │ 
+ 15 │     connect(a.axis, b.axis);
+    │     ───────────┬───────────  
+    │                ╰───────────── `Seat` interfaces do not unify: field `name` is `"left \"A\""` ≠ `"B"`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum` rejected with 1 error
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "assembly",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                2,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                5,
+            ),
+        ),
+        span: 619..639,
+    },
+    EmittedDeliverable {
+        name: "assembly",
+        process: Some(
+            "fdm",
+        ),
+        part: Some(
+            PartId(
+                5,
+            ),
+        ),
+        shape: Some(
+            ShapeId(
+                6,
+            ),
+        ),
+        span: 644..664,
+    },
+]
+args of `assembly`: Err(
+    FnNotFound {
+        name: "assembly",
+    },
+)
+args of `assembly`: Err(
+    FnNotFound {
+        name: "assembly",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                3,
+            ),
+            index: 0,
+        },
+        SubPart {
+            shape: ShapeId(
+                4,
+            ),
+            index: 1,
+        },
+    ],
+    edges: [
+        AssemblyEdge {
+            a: 0,
+            b: 1,
+            connector: 1,
+        },
+    ],
+    dangling: [
+        0,
+    ],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    5.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 170..179,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 193..218,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 232..257,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 271..296,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 10.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 5.0,
+                    dim: Length,
+                },
+            },
+            span: 310..335,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Union,
+            span: 624..638,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Union,
+            span: 649..663,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+    ],
+    profiles: [],
+    paths: [],
+    imported_assets: [],
+    interfaces: [
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    1,
+                ),
+                name: "axis",
+            },
+            signature: Generic {
+                struct_name: "Seat",
+                fields: {
+                    "d": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 341..394,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    2,
+                ),
+                name: "axis",
+            },
+            signature: Generic {
+                struct_name: "Seat",
+                fields: {
+                    "d": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 400..444,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    3,
+                ),
+                name: "axis",
+            },
+            signature: Generic {
+                struct_name: "Seat",
+                fields: {
+                    "d": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 450..495,
+            frame: None,
+            locator: None,
+        },
+        Interface {
+            face: FaceRef {
+                shape: ShapeId(
+                    4,
+                ),
+                name: "axis",
+            },
+            signature: Generic {
+                struct_name: "Seat",
+                fields: {
+                    "d": Quantity {
+                        value: 10.0,
+                        dim: Length,
+                    },
+                },
+            },
+            span: 501..555,
+            frame: None,
+            locator: None,
+        },
+    ],
+    connections: [
+        Connection {
+            lhs: 0,
+            rhs: 1,
+            span: 561..584,
+        },
+        Connection {
+            lhs: 2,
+            rhs: 3,
+            span: 590..613,
+        },
+    ],
+    connectors: [
+        Connector {
+            kind: FaceMate,
+            a: 0,
+            b: 1,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 561..584,
+        },
+        Connector {
+            kind: FaceMate,
+            a: 2,
+            b: 3,
+            intended_free: DofSet {
+                bits: 0,
+            },
+            cd_override: None,
+            panel_nut: None,
+            span: 590..613,
+        },
+    ],
+    parts: [
+        Part {
+            id: PartId(
+                0,
+            ),
+            kind: Solid(
+                ShapeId(
+                    1,
+                ),
+            ),
+            process: None,
+            span: 633..634,
+        },
+        Part {
+            id: PartId(
+                1,
+            ),
+            kind: Solid(
+                ShapeId(
+                    2,
+                ),
+            ),
+            process: None,
+            span: 636..637,
+        },
+        Part {
+            id: PartId(
+                2,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        0,
+                    ),
+                    PartId(
+                        1,
+                    ),
+                ],
+                connectors: [
+                    0,
+                ],
+            },
+            process: None,
+            span: 624..638,
+        },
+        Part {
+            id: PartId(
+                3,
+            ),
+            kind: Solid(
+                ShapeId(
+                    3,
+                ),
+            ),
+            process: None,
+            span: 658..659,
+        },
+        Part {
+            id: PartId(
+                4,
+            ),
+            kind: Solid(
+                ShapeId(
+                    4,
+                ),
+            ),
+            process: None,
+            span: 661..662,
+        },
+        Part {
+            id: PartId(
+                5,
+            ),
+            kind: Assembly {
+                children: [
+                    PartId(
+                        3,
+                    ),
+                    PartId(
+                        4,
+                    ),
+                ],
+                connectors: [
+                    1,
+                ],
+            },
+            process: None,
+            span: 649..663,
+        },
+    ],
+    requirements: [],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [
+        (
+            ShapeId(
+                1,
+            ),
+            "a",
+        ),
+        (
+            ShapeId(
+                2,
+            ),
+            "b",
+        ),
+        (
+            ShapeId(
+                3,
+            ),
+            "c",
+        ),
+        (
+            ShapeId(
+                4,
+            ),
+            "d",
+        ),
+    ],
+    interface_texts: {
+        0: {
+            "name": "left \"A\"",
+        },
+        1: {
+            "name": "B",
+        },
+        2: {
+            "name": "C1",
+        },
+        3: {
+            "name": "C1",
+        },
+    },
+}
+----- end -----

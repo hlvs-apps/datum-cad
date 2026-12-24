@@ -98,7 +98,7 @@ fn eligible(f: &Found, row: &Value) -> bool {
         && row["name"] == f.name
         && row["revision"].as_str().is_some_and(|s| !s.is_empty())
         && row["key"].is_string()
-        && (row["saved"] == true || (row["key"] != "assembly" && row["parts"].is_null()))
+        && (row["saved"] == true || row["key"] != "assembly")
         && row["sig"].as_str().is_some_and(|s| s.starts_with("2:"))
         && row["sig"] == row["sig_now"]
         && row["stale"] == false
@@ -123,13 +123,15 @@ mod tests {
             ..Found::default()
         };
         let row = json!({"id":"id","name":"plate","key":"part:plate","version":3,"revision":"v3",
+            "fp":"f","parts":"f",
             "sig":"2:abc","sig_now":"2:abc","vis":0,"stale":false,"outdated":false,"lost":false});
         cache.store(&f, &row).unwrap();
         assert_eq!(cache.load(&f), Some(row.clone()));
         for (k, v) in [
             ("revision", Value::Null),
             ("sig_now", json!("2:edited")),
-            ("parts", json!("parts")),
+            // (read by a scan)
+            ("key", json!("assembly")),
             ("outdated", json!(true)),
             ("stale", json!(true)),
             ("lost", json!(true)),

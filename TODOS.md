@@ -19,6 +19,7 @@
 
 - **[P3] The stack height of a member with no IR-readable height is read as 0 mm**  
   **Priority:** P3  
+  **Issue:** [#148](https://github.com/hlvs-apps/datum-cad/issues/148) (bolted plates with a `cut`, a label for one)  
   The insertion search measures such a member (an imported part, a `union`) or ends INDETERMINATE
   (`member_axial_height` in `insertion.rs`). Three other readers still take
   `shape_height(..).unwrap_or(0.0)`: the solver's stack offset of a bolted joint or face mate
@@ -294,20 +295,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   Two concurrent `datum names register` runs governed by the same `datum.toml` can both read the old
   registry and the last writer drops the other's registration (`names.rs`, atomic replace only).  
   _Fix: take an advisory file lock on `datum-names.toml` (or a sibling `.lock`) for the whole command._  
-  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
-
-- **[P3] `fusion-push`: resume stage files beside the export can overwrite a user file**  
-  **Priority:** P3  
-  A resumed rebuild writes `<design>.<part>.fusion.resume-NN.ts` next to the export with a
-  predictable name (`fusion_push.rs`, `std::fs::write`).  
-  _Fix: write resume stages into a unique temporary directory._  
-  _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
-
-- **[P3] `fusion-push --keep-going`: a part saved after a failed check is stamped up to date**  
-  **Priority:** P3  
-  The part gets the export's fingerprint, so the next push plans it `unchanged` and the `E0926`
-  is reported only once.  
-  _Fix: stamp a marker fingerprint (`failed:<fp>`) so the next push rebuilds and re-checks it._  
   _Source: v0.18.0.0 /ship pre-landing review (2026-12-04)._
 
 - **[P3] `fusion-push`: a flat push's rename is not checked against other document names**  
@@ -736,15 +723,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
-### Other places add up the volumes of overlapping solids
-
-**What:** `datum optimize` (mass budget and objective), the viewer's size of a node, `probe_spin` (`retention.rs`) and the reseat check (`motion_infer.rs`). Also: `weight <= x` on a part with sparse infill is a hard FAIL although the printed part is lighter.
-
-**Effort:** S
-**Issue:** #69
-**Priority:** P2
-**Depends on:** None
-
 ### `move` does nothing to a STEP import that has only triangles
 
 **What:** Move it, or refuse it with an error.
@@ -774,19 +752,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Depends on:** None
 
 ## Deferred from the first five backlog fixes (2026-12-23)
-
-### A part without a frozen body that an older push left wrong stays "unchanged"
-
-**What:** After the update, compare every part once that a datum up to v0.36.0.0 may have edited in place, not only those with a frozen body.
-
-**Why:** The edit in place kept a fillet at its old corner and stamped the part current (measured in a desktop Fusion). v0.36.1.0 refuses that, but a part already saved so has the same scripts as the export, so every later push calls it `unchanged`. The user's CAD is wrong and nothing says so.
-
-**Context:** `fusion_sync.rs` plans `unchanged` where `fp` is equal. A part with a frozen body is found because its document has no `frozen` stamp. A stamp "every face compared" on each part document would do the same for all; the price is one scratch build per part, once. The in-place edit then compares and rebuilds by itself (`datumFaces` in `sync.rs`).
-
-**Effort:** S
-**Issue:** #62
-**Priority:** P2
-**Depends on:** None
 
 ### `datum build` writes a STEP file without a solid and says OK
 
@@ -826,13 +791,31 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
-## Deferred from the exploded views and mounting steps (2026-12-23)
+## Deferred from text on parts (2026-12-24)
 
-### The viewer's build does not know `--printer`
-**Priority:** P2
-**What:** Pass the `--printer` of `datum configure` on to the build child of the viewer.
-**Why:** `datum configure --printer x` shows the threads of the project's default printer, not those `datum export --printer x` prints.
-**Context:** `command` in `crates/datum-cli/src/serve/build.rs` starts `__display-build` without it. Issue #78.
+### `W0541` misses a loose piece that several letters enclose together
+
+**Issue:** [#153](https://github.com/hlvs-apps/datum-cad/issues/153)
+**Priority:** P3
+**What:** Warn about every piece that a cut text leaves loose, not only about one in the hole of a single letter.
+**Why:** `"┌┐\n└┘"` in a font with box-drawing characters, cut right through a plate, cuts the middle out and nothing is told.
+**Context:** `holes_of` in `crates/datum-core/src/text/centres.rs` takes the holes of each letter shape. The holes of all letters of a text united (`text/union.rs`) would have this one too.
+
+### A laser export of letters of a font is slow
+
+**Issue:** [#154](https://github.com/hlvs-apps/datum-cad/issues/154)
+**Priority:** P3
+**What:** Profile the laser export of a plate with letters of a font cut out, then make it faster.
+**Why:** Nine letters take 9.4 s of CPU time in every run.
+**Context:** The check for constant thickness (`laser_difference_empty`, `crates/datum-occt/src/shim.cpp`) runs two more booleans on the finished plate. Whether they take the time is not measured.
+
+### `datum draw` writes megabytes for letters of a font
+
+**Issue:** [#155](https://github.com/hlvs-apps/datum-cad/issues/155)
+**Priority:** P3
+**What:** Draw a Bézier curve as a path or with far fewer lines.
+**Why:** A plate with one word in a font is 6 MB of SVG; the plate alone is 4 kB.
+**Context:** Every curve of a letter becomes many short `<line>` elements, in each view. An ellipse and a spline profile have the same.
 
 ## Deferred from the live parameters (2026-12-23)
 
@@ -930,7 +913,18 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Old bugs found by the tests of the bug sweep (2026-12-24)
+
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
+#115 to #147 and #158 to #171. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164), builds that never end (#118, #158, #159), crashes (#115, #117).
+
 ## Completed
+
+- **[P2] Fusion push: parts an older datum edited wrong in place (#62)** — **Completed:** v0.41.1.0 (2026-12-24). Every part is compared with a new build once, face by face; its document carries the stamp of that.
+- **[P2] Other places add up the volumes of overlapping solids (#69)** — **Completed:** v0.41.1.0 (2026-12-24). `optimize`, the viewer, the spin check and the reseat check ask for the volume in one place, with two bounds; a mesh that faces inwards has none.
+- **[P2] `datum configure --printer x` shows the threads of the default printer (#78)** — **Completed:** v0.41.1.0 (2026-12-24). Every child of the viewer gets its command line from one function.
+- **[P3] `fusion-push`: resume stage files beside the export, and a failed part stamped up to date** — **Completed:** v0.41.1.0 (2026-12-24). The scripts of a resumed part are written nowhere, and a part that fails its check is named in every push.
+- **[P1] `datum optimize` weighs what is emitted, finds a best mass between the ends, and says when it does not know (#93, #97, #100, #107)** — **Completed:** v0.41.1.0 (2026-12-24).
 
 - **[P1] `volume`, `mass` and `weight` count overlapping solids of a union twice (#49)** — **Completed:** v0.37.0.0 (2026-12-23). What the solids of one part share counts once; it is held against a second measurement that needs no boolean (`overlap.cpp`), and decided only where the range decides.
 - **[P2] Thread a carriage together with what it still carries (#47)** — **Completed:** v0.37.0.0 (2026-12-23). A loaded carriage, or a track with its load, goes together on the bench and is threaded in as one unit (`insertion/threading.rs`), every part, bolt and bought part of it swept along the path. A blocked run is INDETERMINATE.
@@ -1041,9 +1035,10 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   accepted (E0488), because the kernel's vertex order is not an authored order. _Fix: carry the
   authored corner ids through the offset (the convex corners become arcs, the concave ones keep
   their index) so a list can address them._
-- **[P3] `W0491` is not surfaced by every consumer**
+- **[P3] `W0491` and `W0541` are not surfaced by every consumer**
   **Priority:** P3
-  `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491;
+  `build -o`, `draw` and `verify` (when it has obligations) print a no-op `cut_opt`'s W0491 and the
+  letter centres that fall out of a part (W0541);
   `robot-plan`, `assembly` and `configure --render` lower through the warning-dropping entry points
   (the geometry is the intended base, so nothing is wrong — but the author is not told).
   _Fix: switch those callers to `geom::lower_shape_to_with_warnings` and render the warnings._

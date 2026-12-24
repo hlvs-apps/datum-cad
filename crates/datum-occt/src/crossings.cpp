@@ -37,13 +37,10 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 
+#include "src/bounds.h"
 #include "src/sheet.h"
 
 namespace datum_occt {
-
-// The proven box of a vertex, an edge or a face (`kind` 0, 1, 2), in shim.cpp.
-bool sound_atom_box(const TopoDS_Shape& x, int kind, std::array<double, 6>& r);
-double box_distance(const std::array<double, 6>& a, const std::array<double, 6>& b);
 
 namespace {
 

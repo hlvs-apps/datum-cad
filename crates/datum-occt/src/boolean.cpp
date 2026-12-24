@@ -61,6 +61,7 @@
 #include <TopoDS_Solid.hxx>
 
 #include "src/boxes.h"
+#include "src/near_filler.h"
 
 namespace datum_occt {
 namespace {
@@ -119,41 +120,6 @@ class OuterShells : public BOPAlgo_BuilderSolid {
 
   const OutwardShell& outward_;
   bool known_ = false;
-};
-
-// The kernel's search for what meets in two shapes, which looks only at faces whose boxes meet: with
-// boxes that hold the faces.
-class Filler : public BOPAlgo_PaveFiller {
- public:
-  using BOPAlgo_PaveFiller::BOPAlgo_PaveFiller;
-
- protected:
-  void Init(const Message_ProgressRange& range) override {
-    BOPAlgo_PaveFiller::Init(range);
-    if (HasErrors()) {
-      return;
-    }
-    bool grown = false;
-    for (Standard_Integer i = 0; i < myDS->NbSourceShapes(); ++i) {
-      BOPDS_ShapeInfo& info = myDS->ChangeShapeInfo(i);
-      if (info.ShapeType() == TopAbs_FACE) {
-        const Bnd_Box before = info.Box();
-        add_missing(info.Shape(), info.ChangeBox());
-        grown = grown || !same(before, info.Box());
-      }
-    }
-    if (grown) {
-      myIterator->Prepare(myContext, myUseOBB, myFuzzyValue);
-    }
-  }
-
- private:
-  static bool same(const Bnd_Box& a, const Bnd_Box& b) {
-    if (a.IsVoid() || b.IsVoid() || a.IsOpen() || b.IsOpen()) {
-      return a.IsVoid() == b.IsVoid() && a.IsOpen() == b.IsOpen();
-    }
-    return a.CornerMin().IsEqual(b.CornerMin(), 0.0) && a.CornerMax().IsEqual(b.CornerMax(), 0.0);
-  }
 };
 
 class BooleanBuilder : public BOPAlgo_BOP {
@@ -503,9 +469,10 @@ void SolidBoolean::Build(const Message_ProgressRange& range) {
   for (TopTools_ListOfShape::Iterator it(myTools); it.More(); it.Next()) {
     all.Append(it.Value());
   }
-  // (`IntersectShapes`, with a `Filler`.)
+  // (`IntersectShapes`, with a `NearFiller`.)
   delete myDSFiller;
-  myDSFiller = new Filler(myAllocator);
+  auto* const near = new NearFiller(myAllocator, sparing_);
+  myDSFiller = near;
   myDSFiller->SetArguments(all);
   myDSFiller->SetRunParallel(myRunParallel);
   myDSFiller->SetFuzzyValue(myFuzzyValue);
@@ -514,6 +481,7 @@ void SolidBoolean::Build(const Message_ProgressRange& range) {
   myDSFiller->SetUseOBB(myUseOBB);
   SetAttributes();
   myDSFiller->Perform(Message_ProgressRange());
+  left_out_ = near->left_out();
   GetReport()->Merge(myDSFiller->GetReport());
   if (HasErrors()) {
     return;

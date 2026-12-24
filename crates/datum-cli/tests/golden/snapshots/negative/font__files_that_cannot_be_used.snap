@@ -1,0 +1,43 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum
+exit: 1
+stdout: 0 bytes
+stderr: 6003 bytes, sha256 f0c094b08c16416bcab052c8ea08df701d777d94db65910900c98e282b54ada0
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0544] Error: cannot use the font `fonts/gone.ttf`: there is no such file
+   ╭─[ crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum:2:18 ]
+   │
+ 2 │ import_font gone "fonts/gone.ttf";
+   │                  ────────┬───────  
+   │                          ╰───────── cannot use the font `fonts/gone.ttf`: there is no such file
+───╯
+
+[E0389] Error: import_font file `../../../../Cargo.toml` escapes the project root: an asset path must resolve to a file INSIDE the project tree (no absolute paths, no `..` that climbs out, no symlink out of the tree)
+   ╭─[ crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum:3:21 ]
+   │
+ 3 │ import_font outside "../../../../Cargo.toml";
+   │                     ────────────┬───────────  
+   │                                 ╰───────────── import_font file `../../../../Cargo.toml` escapes the project root: an asset path must resolve to a file INSIDE the project tree (no absolute paths, no `..` that climbs out, no symlink out of the tree)
+───╯
+
+[E0544] Error: cannot use the font `.`: it is not a file
+   ╭─[ crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum:4:20 ]
+   │
+ 4 │ import_font folder ".";
+   │                    ─┬─  
+   │                     ╰─── cannot use the font `.`: it is not a file
+───╯
+
+[E0544] Error: cannot use the font `font__files_that_cannot_be_used.datum`: it is not a TrueType or OpenType font (.ttf, .otf)
+   ╭─[ crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum:5:20 ]
+   │
+ 5 │ import_font source "font__files_that_cannot_be_used.datum";
+   │                    ───────────────────┬───────────────────  
+   │                                       ╰───────────────────── cannot use the font `font__files_that_cannot_be_used.datum`: it is not a TrueType or OpenType font (.ttf, .otf)
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/font__files_that_cannot_be_used.datum` rejected with 4 errors
+----- end -----

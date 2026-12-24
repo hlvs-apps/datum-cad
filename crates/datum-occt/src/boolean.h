@@ -2,6 +2,7 @@
 // boolean.cpp).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -27,10 +28,17 @@ class SolidBoolean : public BRepAlgoAPI_BooleanOperation {
   SolidBoolean() = default;
   explicit SolidBoolean(OutwardShell outward) : outward_(std::move(outward)) {}
 
+  // Whether pairs of faces and edges that are proven apart are not intersected (`NearFiller`), and how
+  // many were left out.
+  void SetSparing(bool sparing) { sparing_ = sparing; }
+  std::size_t left_out() const { return left_out_; }
+
   void Build(const Message_ProgressRange& range = Message_ProgressRange()) override;
 
  private:
   OutwardShell outward_;
+  bool sparing_ = false;
+  std::size_t left_out_ = 0;
 };
 
 // `BRepAlgoAPI_Common`, by the same way.

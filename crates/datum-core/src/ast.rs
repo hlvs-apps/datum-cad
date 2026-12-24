@@ -65,6 +65,8 @@ pub enum Item {
     /// measure/lower time into N distinct, non-fused members (assembly-motion inference
     /// M0). The sibling of [`Item::ImportGeometry`]: one solid vs many.
     ImportAssembly(ImportAssemblyDecl),
+    /// `import_font <name> "relative/path.ttf";`: bind a font file of the project.
+    ImportFont(ImportFontDecl),
     /// `pub? struct Name { field: Type, ... }`
     Struct(StructDecl),
     /// `pub? fn name(args) -> Ret { body }`
@@ -85,6 +87,7 @@ impl Item {
             Item::Import(d) => d.span,
             Item::ImportGeometry(d) => d.span,
             Item::ImportAssembly(d) => d.span,
+            Item::ImportFont(d) => d.span,
             Item::Struct(d) => d.span,
             Item::Fn(d) => d.span,
             Item::Context(d) => d.span,
@@ -98,6 +101,7 @@ impl Item {
             Item::Import(_) => None,
             Item::ImportGeometry(d) => Some(&d.name.node),
             Item::ImportAssembly(d) => Some(&d.name.node),
+            Item::ImportFont(d) => Some(&d.name.node),
             Item::Struct(d) => Some(&d.name.node),
             Item::Fn(d) => Some(&d.name.node),
             Item::Context(d) => Some(&d.name.node),
@@ -112,6 +116,7 @@ impl Item {
             Item::Import(_)
             | Item::ImportGeometry(_)
             | Item::ImportAssembly(_)
+            | Item::ImportFont(_)
             | Item::Context(_) => Visibility::Private,
             Item::Struct(d) => d.vis,
             Item::Fn(d) => d.vis,
@@ -138,7 +143,7 @@ pub struct ImportDecl {
 ///
 /// Reference an externally-supplied B-rep (STEP/STL) as an IMMUTABLE, module-scoped
 /// reference `Solid` (Pillar 5 Approach A). The path reuses the same [`Token::Str`]
-/// (the only legal string literal) and passes through the same E0389 project-root
+/// and passes through the same E0389 project-root
 /// sandbox as `import`; the bound `name` is a full first-class `Solid` (measurable,
 /// boolean-able, connectable) that no in-place editor may mutate.
 ///
@@ -223,6 +228,23 @@ impl ImportAssemblyDecl {
     pub fn written(&self) -> String {
         written_asset(&self.path.node, self.product.as_deref())
     }
+}
+
+/// `import_font <name> "relative/path.ttf";`
+///
+/// A TrueType or OpenType font file of the project, bound to a module-scoped `Font`. The path
+/// passes the same E0389 project-root sandbox as `import`. The module loader reads the file, as it
+/// reads the sources, so the evaluator stays without I/O.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportFontDecl {
+    /// The module-scoped name the font binds to.
+    pub name: Spanned<String>,
+    /// The path as written; the module loader rewrites it to the canonical (absolute) one.
+    pub path: Spanned<String>,
+    /// The font, from the module loader. `None` in a program that did not come through the
+    /// loader, or when the loader could not use the file and said so (`E0544`).
+    pub font: Option<crate::text::Font>,
+    pub span: Span,
 }
 
 /// `context name: Type = default;` — a module-level context parameter.
@@ -376,8 +398,8 @@ pub enum Stmt {
         span: Span,
     },
     /// `target.name = "3-BS-A-2001_Kopf";` — a part's NAME (LANGUAGE.md §7.5): the one
-    /// assignment whose value is a string literal (the second legal place for one, after
-    /// an `import` path). The parser accepts any target; typeck / eval require
+    /// assignment whose value is a string literal (never a text that is bound or
+    /// computed). The parser accepts any target; typeck / eval require
     /// `<part>.name` (or `<list of parts>.name`).
     Name {
         target: Expr,
@@ -449,6 +471,8 @@ pub enum Expr {
     },
     /// A bare integer literal (a `Count`): `17`.
     Int { value: i64, span: Span },
+    /// A text: `"M6"` (its escapes resolved).
+    Str { value: String, span: Span },
     /// An identifier reference: a variable, fn argument, fn, struct, fit class
     /// (`H7`), or process ident (`fdm`).
     Ident { name: String, span: Span },
@@ -532,6 +556,7 @@ impl Expr {
         match self {
             Expr::Number { span, .. } => *span,
             Expr::Int { span, .. } => *span,
+            Expr::Str { span, .. } => *span,
             Expr::Ident { span, .. } => *span,
             Expr::Path { span, .. } => *span,
             Expr::Binary { span, .. } => *span,

@@ -21,7 +21,7 @@ use datum_core::geom::display::{DisplayEdge, DisplayMesh, EdgeCurve, FaceSurface
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
-use datum_core::module::LoadedModule;
+use datum_core::module::{AssetPath, LoadedModule};
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
 use datum_core::units::Quantity;
@@ -39,7 +39,7 @@ use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
 use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
-use crate::sources::{name, Folder, LookedFor, Program, Source, Sources};
+use crate::sources::{name, Folder, Link, LookedFor, Program, Source, Sources};
 
 /// What to build.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -78,6 +78,9 @@ pub(crate) struct Built {
 pub(crate) struct Body {
     /// The part it is.
     pub node: u32,
+    /// The first part of the body it is a piece of: the members of a `union` are parts of their own
+    /// here, and still what they share is there once ([`datum_core::discharge::bodies`]).
+    pub piece_of: u32,
     pub handle: Handle,
     pub faces: Range<u32>,
     pub edges: Range<u32>,
@@ -109,10 +112,25 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
 
 /// The first half: read and check the source.
 pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
+    compile_with(design, args, crate::load_calibration(design))
+}
+
+/// [`compile`] in a child of the viewer: a `--printer` that the design does not have (any more) is an
+/// error of the design like any other. It is no fault of datum, as which the viewer shows a child
+/// that ends in another way.
+pub(crate) fn compile_for_viewer(design: &Path, args: &BuildArgs) -> Compiled {
+    let mut printers = crate::read_calibration(design);
+    if let Some(why) = printers.flag_error.take() {
+        let missing = datum_core::Diagnostic::error(why, Span::new(0, 0));
+        printers.diagnostics.push(missing.with_code("E0713"));
+    }
+    compile_with(design, args, printers)
+}
+
+fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
     // Its printed threads are built with the printer calibration (LANGUAGE.md §11.4).
-    let mut printers = crate::load_calibration(design);
     let sought = std::mem::take(&mut printers.sought);
     let mut compiled = match &args.function {
         None => {
@@ -134,6 +152,7 @@ pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
                 no_registry: (project.filter(|p| !p.registry_exists))
                     .map(|p| p.registry_path.clone()),
                 program: r.program,
+                asset_paths: r.asset_paths,
                 diagnostics: r.diagnostics,
                 design: r.design,
                 sought: Vec::new(),
@@ -268,6 +287,7 @@ pub(crate) fn construct(
 pub(crate) struct Compiled {
     source: SourceMap,
     program: ast::Program,
+    asset_paths: Vec<AssetPath>,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
@@ -299,8 +319,9 @@ impl Compiled {
         Places::new(&self.source, design).diagnostics(found)
     }
 
-    /// Everything the build depends on, its files absolute: what the loader read, and the STEP and
-    /// STL files the kernel will, with those that a STEP file names. Ask before the kernel runs.
+    /// Everything the build depends on, its files absolute: what the loader read, fonts
+    /// included, and the STEP and STL files the kernel will, with those that a STEP file names. Ask
+    /// before the kernel runs.
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
@@ -341,16 +362,28 @@ impl Compiled {
         }
         // Whether the kernel follows what it names: only the reader that knows products does.
         let mut imported: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        let mut fonts = BTreeMap::new();
         for item in &self.program {
             let (path, follows) = match item {
                 Item::ImportGeometry(d) => (&d.path.node, d.product.is_some()),
                 Item::ImportAssembly(d) => (&d.path.node, false),
+                Item::ImportFont(d) => {
+                    let path = absolute(Path::new(&d.path.node)).filter(|path| path.is_file());
+                    fonts.extend(path.map(|path| (path, d.font.as_ref())));
+                    continue;
+                }
                 _ => continue,
             };
             if let Some(path) = absolute(Path::new(path)).filter(|path| path.is_file()) {
                 *imported.entry(path).or_default() |= follows;
             }
         }
+        files.extend(fonts.iter().map(|(path, font)| match font {
+            // As the loader read it.
+            Some(font) => Source::hashed_as(path, font.sha256()),
+            // The loader refused it, maybe for its size.
+            None => Source::unread(path),
+        }));
         let (followed, alone): (Vec<_>, Vec<_>) = imported.into_iter().partition(|i| i.1);
         files.extend(alone.iter().map(|(path, _)| Source::by_kernel(path)));
         let followed = followed.into_iter().map(|(path, _)| path);
@@ -358,6 +391,15 @@ impl Compiled {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // Read twice, with an edit in between: both stay, and one of them shows it.
         files.dedup();
+
+        let links = self.asset_paths.iter().filter_map(|asset| {
+            let written = std::path::absolute(&asset.written).ok()?;
+            asset.file.is_file().then(|| Link {
+                written,
+                file: asset.file.clone(),
+            })
+        });
+        let links = links.collect::<BTreeSet<_>>().into_iter().collect();
 
         let looked_for = self.looked_for(design);
 
@@ -389,6 +431,7 @@ impl Compiled {
         };
         Sources {
             files,
+            links,
             looked_for,
             folders: read.into_iter().map(folder).collect(),
             printer: crate::printer_flag().map(str::to_string),
@@ -484,6 +527,7 @@ fn compile_function(
         source,
         diagnostics: loaded.diagnostics.clone(),
         program: loaded.program.clone(),
+        asset_paths: loaded.asset_paths.clone(),
         design: None,
         emits: Vec::new(),
         sought: Vec::new(),
@@ -670,11 +714,21 @@ impl Assembling<'_> {
         }
         let mut new = Vec::with_capacity(plan.items.len());
         let mut placed = Placed::default();
+        let mut first_of: BTreeMap<ShapeId, u32> = BTreeMap::new();
+        for members in datum_core::discharge::bodies(tree.design(), &[root]) {
+            let nodes = members.iter().filter_map(|m| top.members.get(m));
+            if let Some(&first) = nodes.min() {
+                first_of.extend(members.into_iter().map(|m| (m, first)));
+            }
+        }
         for (part, item) in graph.parts.iter().zip(&plan.items) {
             let node = top.members.get(&part.shape).copied();
             placed.members.push(node);
             if let Some(node) = node {
-                new.push(NewBody::of(node, Some(part.shape), item.handle));
+                new.push(NewBody {
+                    piece_of: first_of.get(&part.shape).copied().unwrap_or(node),
+                    ..NewBody::of(node, Some(part.shape), item.handle)
+                });
             }
         }
         let named = hardware(tree.design(), &graph, display);
@@ -913,6 +967,7 @@ impl Assembling<'_> {
     ) -> Result<(), Diagnostics> {
         let NewBody {
             node,
+            piece_of,
             made_from,
             handle,
         } = body;
@@ -959,6 +1014,7 @@ impl Assembling<'_> {
         }
         self.bodies.push(Body {
             node,
+            piece_of,
             handle,
             faces,
             edges,
@@ -1035,6 +1091,8 @@ fn shape(mesh: &DisplayMesh) -> Shape {
 /// A body on its way into the scene.
 struct NewBody {
     node: u32,
+    /// [`Body::piece_of`].
+    piece_of: u32,
     /// The shape it was lowered from; `None` for a purchased part or a spring, which is one
     /// thing whole.
     made_from: Option<ShapeId>,
@@ -1045,6 +1103,7 @@ impl NewBody {
     fn of(node: u32, made_from: Option<ShapeId>, handle: Handle) -> Self {
         NewBody {
             node,
+            piece_of: node,
             made_from,
             handle,
         }

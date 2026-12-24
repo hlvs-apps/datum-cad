@@ -331,6 +331,31 @@ async fn a_file_of_the_user_is_never_overwritten() {
         other => panic!("{other:?}"),
     }
     assert_eq!(bench.read("tuned.gen.datum"), "fn mine() {}\n");
+
+    // Nor is a text that somebody changed in a wrapper, though the numbers around it are taken over.
+    let part = "struct Tag { t: Length, mark: Text }\n\
+                fn tag(t: Length = 2mm, mark: Text = \"-\") -> Tag { return Tag { t: t, mark: mark }; }\n\
+                fn plate(w: Length = 9mm, c: Tag = tag(mark: \"A\")) -> Solid { return box(w, w, c.t); }\n\
+                fn main() { process fdm; emit plate(); }\n";
+    bench.put("design.datum", part.as_bytes());
+    std::fs::remove_file(bench.path("tuned.gen.datum")).unwrap();
+    bench.open_panel(BTreeMap::new()).await.unwrap();
+    soon(bench.session.save_params()).await.unwrap();
+    let edited = bench.read("tuned.gen.datum").replace("\"A\"", "\"B\"");
+    assert!(edited.contains("mark: \"B\""), "{edited}");
+    bench.put("tuned.gen.datum", edited.as_bytes());
+    let saved = soon(bench.session.save_params()).await.map(|_| ());
+    let opened = bench.open_panel(BTreeMap::new()).await;
+    for refused in [saved, opened] {
+        match refused {
+            Err(SessionError::Refused(why)) => assert!(
+                why.starts_with("[E0479]") && why.contains("`c.mark = \"B\"`"),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(bench.read("tuned.gen.datum"), edited);
 }
 
 // Value: protects=the panel's Save writes no wrapper for pins that break the part's own require;

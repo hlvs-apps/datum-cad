@@ -1,0 +1,947 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check examples/text_label.datum
+exit: 0
+stdout: 188 bytes, sha256 8bf70ac26ae42214b81ea4c6916c30aa6ada360f2057a3e76bfc3b2940ae390e
+stderr: 0 bytes
+----- stdout (ANSI styling stripped) -----
+OK: compiled 3 deliverables: plate [fdm], plate [fdm], tag [fdm]; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for plate (fdm), tag (fdm)
+----- stderr (ANSI styling stripped) -----
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "plate",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                8,
+            ),
+        ),
+        span: 1647..1660,
+    },
+    EmittedDeliverable {
+        name: "plate",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                17,
+            ),
+        ),
+        span: 1665..1695,
+    },
+    EmittedDeliverable {
+        name: "tag",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                22,
+            ),
+        ),
+        span: 1700..1752,
+    },
+]
+args of `plate`: Ok(
+    ArgModel {
+        fn_name: "plate",
+        callee: "plate",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Hole diameter",
+                ),
+                group: None,
+                declared_at: Some(
+                    340..355,
+                ),
+                set_at: Some(
+                    352..355,
+                ),
+            },
+            ArgRow {
+                name: "w",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 50.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Length of the plate",
+                ),
+                group: None,
+                declared_at: Some(
+                    437..453,
+                ),
+                set_at: Some(
+                    449..453,
+                ),
+            },
+            ArgRow {
+                name: "h",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 24.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Width of the plate, and of the square around the hole",
+                ),
+                group: None,
+                declared_at: Some(
+                    521..537,
+                ),
+                set_at: Some(
+                    533..537,
+                ),
+            },
+            ArgRow {
+                name: "t",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 4.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Thickness of the plate",
+                ),
+                group: None,
+                declared_at: Some(
+                    574..589,
+                ),
+                set_at: Some(
+                    586..589,
+                ),
+            },
+        ],
+        structs: [],
+        texts: [
+            TextArg {
+                name: "name",
+                required: false,
+                written: Some(
+                    "A",
+                ),
+            },
+        ],
+    },
+)
+args of `plate`: Ok(
+    ArgModel {
+        fn_name: "plate",
+        callee: "plate",
+        import: None,
+        ret: Some(
+            "Solid",
+        ),
+        rows: [
+            ArgRow {
+                name: "d",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 6.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Hole diameter",
+                ),
+                group: None,
+                declared_at: Some(
+                    340..355,
+                ),
+                set_at: Some(
+                    352..355,
+                ),
+            },
+            ArgRow {
+                name: "w",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 50.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Length of the plate",
+                ),
+                group: None,
+                declared_at: Some(
+                    437..453,
+                ),
+                set_at: Some(
+                    449..453,
+                ),
+            },
+            ArgRow {
+                name: "h",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 24.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Width of the plate, and of the square around the hole",
+                ),
+                group: None,
+                declared_at: Some(
+                    521..537,
+                ),
+                set_at: Some(
+                    533..537,
+                ),
+            },
+            ArgRow {
+                name: "t",
+                dim: Length,
+                default: Some(
+                    Quantity {
+                        value: 4.0,
+                        dim: Length,
+                    },
+                ),
+                derived: false,
+                formula: None,
+                description: Some(
+                    "Thickness of the plate",
+                ),
+                group: None,
+                declared_at: Some(
+                    574..589,
+                ),
+                set_at: Some(
+                    586..589,
+                ),
+            },
+        ],
+        structs: [],
+        texts: [
+            TextArg {
+                name: "name",
+                required: false,
+                written: Some(
+                    "A",
+                ),
+            },
+        ],
+    },
+)
+args of `tag`: Err(
+    NonTunableParam {
+        param: "rows",
+        ty: "[..]",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                22,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Axis,
+            span: 846..855,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 825..856,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 820..881,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Axis,
+            span: 1045..1054,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    0,
+                ),
+                height: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+            },
+            span: 997..1055,
+            inputs: [
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 24.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 1076..1088,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Cut,
+            span: 1072..1095,
+            inputs: [
+                ShapeId(
+                    5,
+                ),
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 14.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 1097..1144,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Cut,
+            span: 1068..1145,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Axis,
+            span: 846..855,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Cylinder {
+                diameter: Quantity {
+                    value: 8.0,
+                    dim: Length,
+                },
+                height: Quantity {
+                    value: 6.0,
+                    dim: Length,
+                },
+            },
+            span: 825..856,
+            inputs: [
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 38.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: -1.0,
+                    dim: Length,
+                },
+            },
+            span: 820..881,
+            inputs: [
+                ShapeId(
+                    10,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Axis,
+            span: 1045..1054,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                13,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    1,
+                ),
+                height: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+            },
+            span: 997..1055,
+            inputs: [
+                ShapeId(
+                    12,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 24.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 1076..1088,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                15,
+            ),
+            kind: Cut,
+            span: 1072..1095,
+            inputs: [
+                ShapeId(
+                    14,
+                ),
+                ShapeId(
+                    11,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                16,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 14.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 1097..1144,
+            inputs: [
+                ShapeId(
+                    13,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                17,
+            ),
+            kind: Cut,
+            span: 1068..1145,
+            inputs: [
+                ShapeId(
+                    15,
+                ),
+                ShapeId(
+                    16,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                18,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 40.72,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 24.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 2.0,
+                    dim: Length,
+                },
+            },
+            span: 1536..1550,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                19,
+            ),
+            kind: Axis,
+            span: 1576..1585,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                20,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    2,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 1557..1586,
+            inputs: [
+                ShapeId(
+                    19,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                21,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 20.36,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 12.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 1.6,
+                    dim: Length,
+                },
+            },
+            span: 1552..1608,
+            inputs: [
+                ShapeId(
+                    20,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                22,
+            ),
+            kind: Fuse,
+            span: 1531..1609,
+            inputs: [
+                ShapeId(
+                    18,
+                ),
+                ShapeId(
+                    21,
+                ),
+            ],
+        },
+    ],
+    profiles: [
+        Text(
+            TextProfile {
+                content: "Plate A\nØ 6",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 7.546516357 mm², (0.5, 0) to (3.714285714, 5),
+                    1 areas, 0 holes, 6 edges, 3.837973718 mm², (0.5, 0) to (2.084010308, 5),
+                    1 areas, 1 holes, 14 edges, 6.472971572 mm², (0.35, 0) to (3.164285714, 3.5),
+                    1 areas, 0 holes, 14 edges, 4.564063821 mm², (0.35, 0) to (2.603204256, 4.7),
+                    1 areas, 1 holes, 11 edges, 6.203766512 mm², (0.35, 0) to (3.164285714, 3.5),
+                    1 areas, 1 holes, 11 edges, 7.795956792 mm², (0.15, 0) to (3.964285714, 5),
+                    1 areas, 2 holes, 20 edges, 11.983242731 mm², (0.25, 0) to (4.364285714, 5),
+                    1 areas, 1 holes, 11 edges, 8.028723205 mm², (0.5, 0) to (3.606028348, 5),
+                ],
+                letters: [
+                    'P' is shape 0 at (-11.017857143, 1.875),
+                    'l' is shape 1 at (-6.953571429, 1.875),
+                    'a' is shape 2 at (-4.639285714, 1.875),
+                    't' is shape 3 at (-0.975, 1.875),
+                    'e' is shape 4 at (1.789285714, 1.875),
+                    'A' is shape 5 at (6.553571429, 1.875),
+                    'Ø' is shape 6 at (-10.767857143, -6.875),
+                    '6' is shape 7 at (-4.903571429, -6.875),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "Plate B\nØ 8",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 7.546516357 mm², (0.5, 0) to (3.714285714, 5),
+                    1 areas, 0 holes, 6 edges, 3.837973718 mm², (0.5, 0) to (2.084010308, 5),
+                    1 areas, 1 holes, 14 edges, 6.472971572 mm², (0.35, 0) to (3.164285714, 3.5),
+                    1 areas, 0 holes, 14 edges, 4.564063821 mm², (0.35, 0) to (2.603204256, 4.7),
+                    1 areas, 1 holes, 11 edges, 6.203766512 mm², (0.35, 0) to (3.164285714, 3.5),
+                    1 areas, 2 holes, 15 edges, 9.937318293 mm², (0.5, 0) to (3.675, 5),
+                    1 areas, 2 holes, 20 edges, 11.983242731 mm², (0.25, 0) to (4.364285714, 5),
+                    1 areas, 2 holes, 11 edges, 8.693310993 mm², (0.464285714, 0) to (3.45, 5),
+                ],
+                letters: [
+                    'P' is shape 0 at (-10.873214286, 1.875),
+                    'l' is shape 1 at (-6.808928571, 1.875),
+                    'a' is shape 2 at (-4.494642857, 1.875),
+                    't' is shape 3 at (-0.830357143, 1.875),
+                    'e' is shape 4 at (1.933928571, 1.875),
+                    'B' is shape 5 at (6.698214286, 1.875),
+                    'Ø' is shape 6 at (-10.623214286, -6.875),
+                    '8' is shape 7 at (-4.758928571, -6.875),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "Part\tLength\nRail\t120mm\nPost\t87.5mm",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 5.046464429 mm², (0.4, 0) to (3, 4),
+                    1 areas, 1 holes, 14 edges, 4.306716579 mm², (0.28, 0) to (2.56, 2.8),
+                    1 areas, 0 holes, 7 edges, 2.377592299 mm², (0.4, 0) to (2.273312912, 2.8),
+                    1 areas, 0 holes, 14 edges, 3.05969311 mm², (0.28, 0) to (2.111134834, 3.76),
+                    1 areas, 0 holes, 7 edges, 3.311429174 mm², (0.4, 0) to (2.68, 4),
+                    1 areas, 1 holes, 11 edges, 4.139867514 mm², (0.28, 0) to (2.56, 2.8),
+                    1 areas, 0 holes, 11 edges, 3.756101628 mm², (0.4, 0) to (2.68, 2.8),
+                    1 areas, 1 holes, 17 edges, 5.797456198 mm², (0.28, -1.2) to (2.56, 2.8),
+                    1 areas, 0 holes, 12 edges, 4.47535463 mm², (0.4, 0) to (2.68, 4),
+                    1 areas, 1 holes, 14 edges, 6.098875143 mm², (0.4, 0) to (3.08, 4),
+                    2 areas, 0 holes, 6 edges, 1.885486678 mm², (0.4, 0) to (1, 4),
+                    1 areas, 0 holes, 6 edges, 2.57543945 mm², (0.4, 0) to (1.695779675, 4),
+                    1 areas, 0 holes, 7 edges, 2.89031538 mm², (0.76, 0) to (2.16, 4),
+                    1 areas, 0 holes, 9 edges, 4.615930366 mm², (0.4, 0) to (2.76, 4),
+                    1 areas, 1 holes, 8 edges, 5.285521842 mm², (0.4, 0) to (2.76, 4),
+                    1 areas, 0 holes, 18 edges, 5.713313125 mm², (0.4, 0) to (3.88, 2.8),
+                    1 areas, 1 holes, 8 edges, 3.845521842 mm², (0.28, 0) to (2.64, 2.8),
+                    1 areas, 0 holes, 16 edges, 3.766232703 mm², (0.324, 0) to (2.4, 2.8),
+                    1 areas, 2 holes, 11 edges, 5.771857868 mm², (0.379, 0) to (2.781, 4),
+                    1 areas, 0 holes, 7 edges, 3.467980559 mm², (0.4, 0) to (2.76, 4),
+                    1 areas, 0 holes, 2 edges, 0.282743339 mm², (0.24, 0) to (0.84, 0.6),
+                    1 areas, 0 holes, 16 edges, 4.944586482 mm², (0.444322992, 0) to (2.76, 4),
+                ],
+                letters: [
+                    'P' is shape 0 at (-17.76, 5),
+                    'a' is shape 1 at (-14.48, 5),
+                    'r' is shape 2 at (-11.52, 5),
+                    't' is shape 3 at (-9.16, 5),
+                    'L' is shape 4 at (-1.36, 5),
+                    'e' is shape 5 at (1.52, 5),
+                    'n' is shape 6 at (4.36, 5),
+                    'g' is shape 7 at (7.44, 5),
+                    't' is shape 3 at (10.4, 5),
+                    'h' is shape 8 at (12.64, 5),
+                    'R' is shape 9 at (-17.76, -2),
+                    'a' is shape 1 at (-14.44, -2),
+                    'i' is shape 10 at (-11.48, -2),
+                    'l' is shape 11 at (-10.08, -2),
+                    '1' is shape 12 at (-1.36, -2),
+                    '2' is shape 13 at (1.8, -2),
+                    '0' is shape 14 at (4.96, -2),
+                    'm' is shape 15 at (8.12, -2),
+                    'm' is shape 15 at (12.4, -2),
+                    'P' is shape 0 at (-17.76, -9),
+                    'o' is shape 16 at (-14.48, -9),
+                    's' is shape 17 at (-11.56, -9),
+                    't' is shape 3 at (-8.88, -9),
+                    '8' is shape 18 at (-1.36, -9),
+                    '7' is shape 19 at (1.8, -9),
+                    '.' is shape 20 at (4.96, -9),
+                    '5' is shape 21 at (6.04, -9),
+                    'm' is shape 15 at (9.2, -9),
+                    'm' is shape 15 at (13.48, -9),
+                ],
+            },
+        ),
+    ],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "text_width(words, size) + 4mm <= w - h",
+            span: 763..801,
+        },
+        Requirement {
+            holds: true,
+            description: "text_width(words, size) + 4mm <= w - h",
+            span: 763..801,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

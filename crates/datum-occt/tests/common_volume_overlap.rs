@@ -12,6 +12,9 @@
 use datum_core::geom::{GeometryBackend, GeometryError, Handle, ProfileAxis};
 use datum_occt::OcctBackend;
 
+mod common;
+use common::{quads_of_boxes, stl_of_quads, Quad};
+
 fn block(b: &mut OcctBackend, at: [f64; 3], size: [f64; 3]) -> Handle {
     let h = b.box3(size[0], size[1], size[2]).expect("box");
     b.translate(h, at[0], at[1], at[2]).expect("move")
@@ -225,42 +228,14 @@ fn a_hollow_stl_is_never_measured_with_its_cavity_as_material() {
 }
 
 /// Four-sided faces, counterclockwise seen from outside, as one STL, read back.
-fn mesh_of_quads(b: &mut OcctBackend, name: &str, quads: &[[[f64; 3]; 4]]) -> Handle {
-    let mut text = String::from("solid s\n");
-    for [p, q, r, s] in quads {
-        for t in [[p, q, r], [p, r, s]] {
-            text += "facet normal 0 0 0\nouter loop\n";
-            for [x, y, z] in t {
-                text += &format!("vertex {x} {y} {z}\n");
-            }
-            text += "endloop\nendfacet\n";
-        }
-    }
-    text += "endsolid s\n";
+fn mesh_of_quads(b: &mut OcctBackend, name: &str, quads: &[Quad]) -> Handle {
     let any = block(b, [0.0; 3], [1.0; 3]);
-    as_stl(b, name, any, |_| text)
+    as_stl(b, name, any, |_| stl_of_quads(quads))
 }
 
 /// Boxes (corner, size, whether they face inwards) as one STL, read back.
 fn mesh_of(b: &mut OcctBackend, name: &str, boxes: &[([f64; 3], [f64; 3], bool)]) -> Handle {
-    let mut quads = Vec::new();
-    for (at, size, inwards) in boxes {
-        let corner = |k: usize| [0, 1, 2].map(|c| at[c] + size[c] * f64::from(k as u8 >> c & 1));
-        for mut quad in [
-            [0, 2, 3, 1],
-            [4, 5, 7, 6],
-            [0, 1, 5, 4],
-            [2, 6, 7, 3],
-            [0, 4, 6, 2],
-            [1, 3, 7, 5],
-        ] {
-            if *inwards {
-                quad.reverse();
-            }
-            quads.push(quad.map(corner));
-        }
-    }
-    mesh_of_quads(b, name, &quads)
+    mesh_of_quads(b, name, &quads_of_boxes(boxes))
 }
 
 // Value: protects=what the volume of a mesh counts twice is found among its own surfaces, bodies that

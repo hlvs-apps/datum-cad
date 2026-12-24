@@ -1,0 +1,299 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum
+exit: 1
+stdout: 0 bytes
+stderr: 36492 bytes, sha256 f485dff55ad759dfaad4e4dc65d1780b5fc79f120efd144fe1de77479bfd70b7
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0120] Error: struct `Text` has the name of a built-in type; rename the struct (every `: Text` annotation means the built-in type)
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:2:8 ]
+   │
+ 2 │ struct Text { a: Length }
+   │        ──┬─  
+   │          ╰─── struct `Text` has the name of a built-in type; rename the struct (every `: Text` annotation means the built-in type)
+───╯
+
+[E0100] Error: type mismatch in parameter default: expected `Text`, found `Length`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:5:21 ]
+   │
+ 5 │ fn tag(text: Text = 5mm) -> Tag { return Tag { text: 3, d: "M6" }; }
+   │                     ─┬─  
+   │                      ╰─── type mismatch in parameter default: expected `Text`, found `Length`
+───╯
+
+[E0100] Error: field `text` of `Tag` expects `Text`, found `Count`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:5:54 ]
+   │
+ 5 │ fn tag(text: Text = 5mm) -> Tag { return Tag { text: 3, d: "M6" }; }
+   │                                                      ┬  
+   │                                                      ╰── field `text` of `Tag` expects `Text`, found `Count`
+───╯
+
+[E0100] Error: field `d` of `Tag` expects `Length`, found `Text`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:5:60 ]
+   │
+ 5 │ fn tag(text: Text = 5mm) -> Tag { return Tag { text: 3, d: "M6" }; }
+   │                                                            ──┬─  
+   │                                                              ╰─── field `d` of `Tag` expects `Length`, found `Text`
+───╯
+
+[E0110] Error: `+` does not join texts: write `label(a, b)`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:8:18 ]
+   │
+ 8 │     let joined = t + "b";
+   │                  ───┬───  
+   │                     ╰───── `+` does not join texts: write `label(a, b)`
+───╯
+
+[E0110] Error: a Text is not a number: calculate first, then print the result with `label`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:9:16 ]
+   │
+ 9 │     let less = t - 1;
+   │                ──┬──  
+   │                  ╰──── a Text is not a number: calculate first, then print the result with `label`
+───╯
+
+[E0110] Error: a Text is not a number: calculate first, then print the result with `label`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:10:17 ]
+    │
+ 10 │     let twice = 2 * t;
+    │                 ──┬──  
+    │                   ╰──── a Text is not a number: calculate first, then print the result with `label`
+────╯
+
+[E0110] Error: a Text is not a number: calculate first, then print the result with `label`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:11:17 ]
+    │
+ 11 │     let minus = -t;
+    │                 ─┬  
+    │                  ╰── a Text is not a number: calculate first, then print the result with `label`
+────╯
+
+[E0110] Error: a Text cannot be compared: compare the number or the choice it was made from
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:12:16 ]
+    │
+ 12 │     let same = t == "M6";
+    │                ────┬────  
+    │                    ╰────── a Text cannot be compared: compare the number or the choice it was made from
+────╯
+
+[E0110] Error: a Text cannot be compared: compare the number or the choice it was made from
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:13:18 ]
+    │
+ 13 │     let before = "a" < "b";
+    │                  ────┬────  
+    │                      ╰────── a Text cannot be compared: compare the number or the choice it was made from
+────╯
+
+[E0118] Error: cannot index a value of type `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:14:17 ]
+    │
+ 14 │     let first = t[0];
+    │                 ┬  
+    │                 ╰── cannot index a value of type `Text`
+────╯
+
+[E0118] Error: `len` expects a list, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:15:17 ]
+    │
+ 15 │     let count = len(t);
+    │                 ───┬──  
+    │                    ╰──── `len` expects a list, found `Text`
+────╯
+
+[E0112] Error: `for` can only iterate a list or an integer range, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:16:14 ]
+    │
+ 16 │     for c in t { }
+    │              ┬  
+    │              ╰── `for` can only iterate a list or an integer range, found `Text`
+────╯
+
+[E0110] Error: `if` condition must be a Bool, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:17:8 ]
+    │
+ 17 │     if t { }
+    │        ┬  
+    │        ╰── `if` condition must be a Bool, found `Text`
+────╯
+
+[E0114] Error: list elements disagree: `Text` vs `Length`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:18:23 ]
+    │
+ 18 │     let mixed = ["a", 1mm];
+    │                       ─┬─  
+    │                        ╰─── list elements disagree: `Text` vs `Length`
+────╯
+
+[E0100] Error: type mismatch in let binding: expected `Length`, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:19:26 ]
+    │
+ 19 │     let length: Length = "8mm";
+    │                          ──┬──  
+    │                            ╰──── type mismatch in let binding: expected `Length`, found `Text`
+────╯
+
+[E0100] Error: type mismatch in let binding: expected `Text`, found `Count`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:20:24 ]
+    │
+ 20 │     let number: Text = 8;
+    │                        ┬  
+    │                        ╰── type mismatch in let binding: expected `Text`, found `Count`
+────╯
+
+[E0100] Error: argument 1 of `box` expects `Length`, found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:21:20 ]
+    │
+ 21 │     let size = box("a", 1mm, 1mm);
+    │                    ─┬─  
+    │                     ╰─── argument 1 of `box` expects `Length`, found `Text`
+────╯
+
+[E0100] Error: type mismatch in return value: expected `Text`, found `Count`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:22:12 ]
+    │
+ 22 │     return 1;
+    │            ┬  
+    │            ╰── type mismatch in return value: expected `Text`, found `Count`
+────╯
+
+[E0100] Error: `label` takes at least 1 argument(s), found 0
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:26:19 ]
+    │
+ 26 │     let nothing = label();
+    │                   ───┬───  
+    │                      ╰───── `label` takes at least 1 argument(s), found 0
+────╯
+
+[E0100] Error: built-in `label` does not take named arguments
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:27:23 ]
+    │
+ 27 │     let named = label(text: "a");
+    │                       ──┬─  
+    │                         ╰─── built-in `label` does not take named arguments
+────╯
+
+[E0110] Error: `label` cannot print `Solid`: it prints a Text, a number, a Length or an Angle
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:28:23 ]
+    │
+ 28 │     let solid = label(s);
+    │                       ┬  
+    │                       ╰── `label` cannot print `Solid`: it prints a Text, a number, a Length or an Angle
+────╯
+
+[E0110] Error: `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:29:31 ]
+    │
+ 29 │     let force = label("F = ", f);
+    │                               ┬  
+    │                               ╰── `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")`
+────╯
+
+[E0110] Error: `label` cannot print `Stress`: divide it by its unit and name the unit, `label(x / 1MPa, "MPa")`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:30:24 ]
+    │
+ 30 │     let stress = label(f / (a * a));
+    │                        ─────┬────  
+    │                             ╰────── `label` cannot print `Stress`: divide it by its unit and name the unit, `label(x / 1MPa, "MPa")`
+────╯
+
+[E0110] Error: `label` cannot print `Area`: divide it by its unit and name the unit
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:31:22 ]
+    │
+ 31 │     let area = label(a * a);
+    │                      ──┬──  
+    │                        ╰──── `label` cannot print `Area`: divide it by its unit and name the unit
+────╯
+
+[E0110] Error: `label` cannot print `Bool`: it prints a Text, a number, a Length or an Angle
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:32:23 ]
+    │
+ 32 │     let truth = label(a > 1mm);
+    │                       ───┬───  
+    │                          ╰───── `label` cannot print `Bool`: it prints a Text, a number, a Length or an Angle
+────╯
+
+[E0110] Error: `label` cannot print `[Length]`: spread the list, `label(..xs)`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:33:22 ]
+    │
+ 33 │     let list = label(xs);
+    │                      ─┬  
+    │                       ╰── `label` cannot print `[Length]`: spread the list, `label(..xs)`
+────╯
+
+[E0110] Error: `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:34:24 ]
+    │
+ 34 │     let spread = label(..ys);
+    │                        ──┬─  
+    │                          ╰─── `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")`
+────╯
+
+[E0119] Error: `..` can only spread a list, found `Length`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:35:21 ]
+    │
+ 35 │     let one = label(..a);
+    │                     ─┬─  
+    │                      ╰─── `..` can only spread a list, found `Length`
+────╯
+
+[E0100] Error: unknown name `unknown`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:36:23 ]
+    │
+ 36 │     return label("a", unknown);
+    │                       ───┬───  
+    │                          ╰───── unknown name `unknown`
+────╯
+
+[E0200] Error: `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:43:14 ]
+    │
+ 43 │     p.name = s;
+    │              ┬  
+    │              ╰── `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+────╯
+
+[E0200] Error: `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:44:14 ]
+    │
+ 44 │     p.name = label("Kopf_", 1);
+    │              ────────┬────────  
+    │                      ╰────────── `part.name` must be a string literal (`part.name = "3-BS-A-2001_Kopf";`)
+────╯
+
+[E0200] Error: a string is assigned only to a part's name (`part.name = "…";`): `part.process` does not take a string
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:45:17 ]
+    │
+ 45 │     p.process = "fdm";
+    │                 ──┬──  
+    │                   ╰──── a string is assigned only to a part's name (`part.name = "…";`): `part.process` does not take a string
+────╯
+
+[E0200] Error: a string is assigned only to a part's name (`part.name = "…";`): `part.material` does not take a string
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:46:18 ]
+    │
+ 46 │     p.material = "pla";
+    │                  ──┬──  
+    │                    ╰──── a string is assigned only to a part's name (`part.name = "…";`): `part.material` does not take a string
+────╯
+
+[E0200] Error: a string is assigned only to a part's name (`part.name = "…";`)
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:47:9 ]
+    │
+ 47 │     p = "a";
+    │         ─┬─  
+    │          ╰─── a string is assigned only to a part's name (`part.name = "…";`)
+────╯
+
+[E0100] Error: `emit` expects a deliverable (a Solid or Part), found `Text`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum:48:10 ]
+    │
+ 48 │     emit "a";
+    │          ─┬─  
+    │           ╰─── `emit` expects a deliverable (a Solid or Part), found `Text`
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0110_what_a_text_is_not.datum` rejected with 36 errors
+----- end -----

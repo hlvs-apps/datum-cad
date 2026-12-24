@@ -1,0 +1,777 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/positive/text__profile.datum
+exit: 0
+stdout: 198 bytes, sha256 56bf0f47b72c0eff66b91635430c544c56253dd6233fdf335ed7f489039b083f
+stderr: 2244 bytes, sha256 29aa2268e7447b69fce7f52027cc426070e09520385d393d0954a7d4d6b0bb48
+----- stdout (ANSI styling stripped) -----
+OK: compiled 3 deliverables: union [fdm], extrude [fdm], extrude [fdm]; 0 obligations deferred to post-build; default process fdm
+DFM: manufacturability checks passed for extrude (fdm), union (fdm)
+----- stderr (ANSI styling stripped) -----
+[N0002] Advice: `left` reads the context `center: Length` of the entry module: not set here, so it is the default `3mm`
+    ╭─[ crates/datum-cli/tests/golden/positive/text__profile.datum:22:27 ]
+    │
+  2 │ context center: Length = 3mm;
+    │         ───┬──  
+    │            ╰──── the context
+    │ 
+ 22 │     emit extrude(label_of(left(), "Ä"), 1mm, datum_z());
+    │                           ───┬──  
+    │                              ╰──── `left` reads the context `center: Length` of the entry module: not set here, so it is the default `3mm`
+────╯
+
+----- evaluated values (in-process compile_path, {:#?}) -----
+default_process: Some("fdm")
+deferred_obligations: 0
+emits: [
+    EmittedDeliverable {
+        name: "union",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                18,
+            ),
+        ),
+        span: 809..874,
+    },
+    EmittedDeliverable {
+        name: "extrude",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                20,
+            ),
+        ),
+        span: 879..932,
+    },
+    EmittedDeliverable {
+        name: "extrude",
+        process: Some(
+            "fdm",
+        ),
+        part: None,
+        shape: Some(
+            ShapeId(
+                22,
+            ),
+        ),
+        span: 937..1016,
+    },
+]
+args of `union`: Err(
+    FnNotFound {
+        name: "union",
+    },
+)
+args of `extrude`: Err(
+    FnNotFound {
+        name: "extrude",
+    },
+)
+args of `extrude`: Err(
+    FnNotFound {
+        name: "extrude",
+    },
+)
+assembly_graph: AssemblyGraph {
+    parts: [
+        SubPart {
+            shape: ShapeId(
+                22,
+            ),
+            index: 0,
+        },
+    ],
+    edges: [],
+    dangling: [],
+}
+assembly_solve: SolveResult {
+    placements: [
+        Some(
+            Transform {
+                rot: [
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        1.0,
+                        0.0,
+                    ],
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                    ],
+                ],
+                trans: [
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            },
+        ),
+    ],
+    disconnected: [],
+    redundant_connectors: [],
+}
+design: Design {
+    shapes: [
+        Shape {
+            id: ShapeId(
+                0,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 502..522,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                1,
+            ),
+            kind: Axis,
+            span: 548..557,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                2,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    0,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 529..558,
+            inputs: [
+                ShapeId(
+                    1,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                3,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 524..582,
+            inputs: [
+                ShapeId(
+                    2,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                4,
+            ),
+            kind: Cut,
+            span: 498..583,
+            inputs: [
+                ShapeId(
+                    0,
+                ),
+                ShapeId(
+                    3,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                5,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 823..857,
+            inputs: [
+                ShapeId(
+                    4,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                6,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 502..522,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                7,
+            ),
+            kind: Axis,
+            span: 548..557,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                8,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    1,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 529..558,
+            inputs: [
+                ShapeId(
+                    7,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                9,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 524..582,
+            inputs: [
+                ShapeId(
+                    8,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                10,
+            ),
+            kind: Cut,
+            span: 498..583,
+            inputs: [
+                ShapeId(
+                    6,
+                ),
+                ShapeId(
+                    9,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                11,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 50.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 823..857,
+            inputs: [
+                ShapeId(
+                    10,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                12,
+            ),
+            kind: Box {
+                dx: Quantity {
+                    value: 60.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 40.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 4.0,
+                    dim: Length,
+                },
+            },
+            span: 502..522,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                13,
+            ),
+            kind: Axis,
+            span: 548..557,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                14,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    2,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 529..558,
+            inputs: [
+                ShapeId(
+                    13,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                15,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 30.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 20.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 3.4,
+                    dim: Length,
+                },
+            },
+            span: 524..582,
+            inputs: [
+                ShapeId(
+                    14,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                16,
+            ),
+            kind: Cut,
+            span: 498..583,
+            inputs: [
+                ShapeId(
+                    12,
+                ),
+                ShapeId(
+                    15,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                17,
+            ),
+            kind: Translate {
+                dx: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+                dy: Quantity {
+                    value: 100.0,
+                    dim: Length,
+                },
+                dz: Quantity {
+                    value: 0.0,
+                    dim: Length,
+                },
+            },
+            span: 823..857,
+            inputs: [
+                ShapeId(
+                    16,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                18,
+            ),
+            kind: Union,
+            span: 814..873,
+            inputs: [
+                ShapeId(
+                    5,
+                ),
+                ShapeId(
+                    11,
+                ),
+                ShapeId(
+                    17,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                19,
+            ),
+            kind: Axis,
+            span: 921..930,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                20,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    3,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 884..931,
+            inputs: [
+                ShapeId(
+                    19,
+                ),
+            ],
+        },
+        Shape {
+            id: ShapeId(
+                21,
+            ),
+            kind: Axis,
+            span: 1005..1014,
+            inputs: [],
+        },
+        Shape {
+            id: ShapeId(
+                22,
+            ),
+            kind: Extrude {
+                profile: ProfileId(
+                    4,
+                ),
+                height: Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 942..1015,
+            inputs: [
+                ShapeId(
+                    21,
+                ),
+            ],
+        },
+    ],
+    profiles: [
+        Text(
+            TextProfile {
+                content: "P0\nM6\t× 20\n\tM8",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 7.546516357 mm², (0.5, 0) to (3.714285714, 5),
+                    1 areas, 1 holes, 8 edges, 7.916380292 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 0 holes, 13 edges, 10.701540636 mm², (0.5, 0) to (4.514285714, 5),
+                    1 areas, 1 holes, 11 edges, 8.028723205 mm², (0.5, 0) to (3.606028348, 5),
+                    1 areas, 0 holes, 12 edges, 3.725741267 mm², (0.4, 1.042857143) to (2.814285714, 3.457142857),
+                    1 areas, 0 holes, 9 edges, 6.876839148 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 2 holes, 11 edges, 8.693310993 mm², (0.464285714, 0) to (3.45, 5),
+                ],
+                letters: [
+                    'P' is shape 0 at (-16.396428571, 6.25),
+                    '0' is shape 1 at (-12.332142857, 6.25),
+                    'M' is shape 2 at (-16.396428571, -2.5),
+                    '6' is shape 3 at (-11.382142857, -2.5),
+                    '×' is shape 4 at (4.103571429, -2.5),
+                    '2' is shape 5 at (8.567857143, -2.5),
+                    '0' is shape 1 at (12.482142857, -2.5),
+                    'M' is shape 2 at (4.103571429, -11.25),
+                    '8' is shape 6 at (9.117857143, -11.25),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "P1\nM6\t× 20\n\tM8",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 7.546516357 mm², (0.5, 0) to (3.714285714, 5),
+                    1 areas, 0 holes, 7 edges, 4.314422485 mm², (0.95, 0) to (2.664285714, 5),
+                    1 areas, 0 holes, 13 edges, 10.701540636 mm², (0.5, 0) to (4.514285714, 5),
+                    1 areas, 1 holes, 11 edges, 8.028723205 mm², (0.5, 0) to (3.606028348, 5),
+                    1 areas, 0 holes, 12 edges, 3.725741267 mm², (0.4, 1.042857143) to (2.814285714, 3.457142857),
+                    1 areas, 0 holes, 9 edges, 6.876839148 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 1 holes, 8 edges, 7.916380292 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 2 holes, 11 edges, 8.693310993 mm², (0.464285714, 0) to (3.45, 5),
+                ],
+                letters: [
+                    'P' is shape 0 at (-16.396428571, 6.25),
+                    '1' is shape 1 at (-12.332142857, 6.25),
+                    'M' is shape 2 at (-16.396428571, -2.5),
+                    '6' is shape 3 at (-11.382142857, -2.5),
+                    '×' is shape 4 at (4.103571429, -2.5),
+                    '2' is shape 5 at (8.567857143, -2.5),
+                    '0' is shape 6 at (12.482142857, -2.5),
+                    'M' is shape 2 at (4.103571429, -11.25),
+                    '8' is shape 7 at (9.117857143, -11.25),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "P2\nM6\t× 20\n\tM8",
+                shapes: [
+                    1 areas, 1 holes, 11 edges, 7.546516357 mm², (0.5, 0) to (3.714285714, 5),
+                    1 areas, 0 holes, 9 edges, 6.876839148 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 0 holes, 13 edges, 10.701540636 mm², (0.5, 0) to (4.514285714, 5),
+                    1 areas, 1 holes, 11 edges, 8.028723205 mm², (0.5, 0) to (3.606028348, 5),
+                    1 areas, 0 holes, 12 edges, 3.725741267 mm², (0.4, 1.042857143) to (2.814285714, 3.457142857),
+                    1 areas, 1 holes, 8 edges, 7.916380292 mm², (0.5, 0) to (3.414285714, 5),
+                    1 areas, 2 holes, 11 edges, 8.693310993 mm², (0.464285714, 0) to (3.45, 5),
+                ],
+                letters: [
+                    'P' is shape 0 at (-16.396428571, 6.25),
+                    '2' is shape 1 at (-12.332142857, 6.25),
+                    'M' is shape 2 at (-16.396428571, -2.5),
+                    '6' is shape 3 at (-11.382142857, -2.5),
+                    '×' is shape 4 at (4.103571429, -2.5),
+                    '2' is shape 1 at (8.567857143, -2.5),
+                    '0' is shape 5 at (12.482142857, -2.5),
+                    'M' is shape 2 at (4.103571429, -11.25),
+                    '8' is shape 6 at (9.117857143, -11.25),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "Ä 3mm",
+                shapes: [
+                    3 areas, 1 holes, 15 edges, 2.723006155 mm², (0.09, 0) to (2.325, 3.765),
+                    1 areas, 0 holes, 9 edges, 2.193213442 mm², (0.299549646, 0) to (2.000625, 3),
+                    1 areas, 0 holes, 18 edges, 2.750050624 mm², (0.3, 0) to (2.835, 2.1),
+                ],
+                letters: [
+                    'Ä' is shape 0 at (-5.76, -1.5),
+                    '3' is shape 1 at (-2.595, -1.5),
+                    'm' is shape 2 at (-0.3, -1.5),
+                    'm' is shape 2 at (2.835, -1.5),
+                ],
+            },
+        ),
+        Text(
+            TextProfile {
+                content: "Gr. \\ 7\n\"",
+                shapes: [
+                    1 areas, 0 holes, 13 edges, 8.524042263 mm², (0.35, 0) to (3.914285714, 5),
+                    1 areas, 0 holes, 7 edges, 3.550281284 mm², (0.5, 0) to (2.805926854, 3.5),
+                    1 areas, 0 holes, 2 edges, 0.400713349 mm², (0.3, 0) to (1.014285714, 0.714285714),
+                    1 areas, 0 holes, 4 edges, 4.105581989 mm², (0.15, -0.4) to (2.864285714, 5.1),
+                    1 areas, 0 holes, 7 edges, 5.167966554 mm², (0.5, 0) to (3.414285714, 5),
+                    2 areas, 0 holes, 8 edges, 2.229998126 mm², (0.4, 3.285714286) to (2.364285714, 5),
+                ],
+                letters: [
+                    'G' is shape 0 at (-8.835714286, 1.875),
+                    'r' is shape 1 at (-4.421428571, 1.875),
+                    '.' is shape 2 at (-1.757142857, 1.875),
+                    '\\' is shape 3 at (0.807142857, 1.875),
+                    '7' is shape 4 at (5.071428571, 1.875),
+                    '"' is shape 5 at (-1.382142857, -6.875),
+                ],
+            },
+        ),
+    ],
+    paths: [],
+    imported_assets: [],
+    interfaces: [],
+    connections: [],
+    connectors: [],
+    parts: [],
+    requirements: [
+        Requirement {
+            holds: true,
+            description: "text_width(\"I\", 5mm, stroke: 1mm) == 1mm",
+            span: 629..669,
+        },
+        Requirement {
+            holds: true,
+            description: "text_width(\"I\\nII\", 5mm) == text_width(\" II \", 5mm)",
+            span: 751..802,
+        },
+        Requirement {
+            holds: true,
+            description: "text_width(label(\"P\", i), 5mm) < wide",
+            span: 447..484,
+        },
+        Requirement {
+            holds: true,
+            description: "text_width(label(\"P\", i), 5mm) < wide",
+            span: 447..484,
+        },
+        Requirement {
+            holds: true,
+            description: "text_width(label(\"P\", i), 5mm) < wide",
+            span: 447..484,
+        },
+    ],
+    ensures: [],
+    obligations: [],
+    standard_parts: [],
+    targets: {
+        "casting": TargetInfo {
+            kind: "CASTING",
+            fields: {
+                "draft": Quantity {
+                    value: 0.03490658503988659,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 3.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "cnc_mill": TargetInfo {
+            kind: "CNC_MILL",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 1.0,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "fdm": TargetInfo {
+            kind: "FDM",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.7853981633974483,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 1.2,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "laser_cut": TargetInfo {
+            kind: "LASER_CUT",
+            fields: {},
+            span: 0..0,
+        },
+        "sla": TargetInfo {
+            kind: "SLA",
+            fields: {
+                "max_overhang": Quantity {
+                    value: 0.5235987755982988,
+                    dim: Angle,
+                },
+                "min_wall": Quantity {
+                    value: 0.6,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+        "turning": TargetInfo {
+            kind: "TURNING",
+            fields: {
+                "min_wall": Quantity {
+                    value: 0.8,
+                    dim: Length,
+                },
+                "tool_radius": Quantity {
+                    value: 0.4,
+                    dim: Length,
+                },
+            },
+            span: 0..0,
+        },
+    },
+    dim_provenance: [],
+    member_names: [],
+}
+----- end -----

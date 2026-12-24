@@ -51,7 +51,7 @@ fn tracked(r: &ParametricCompile) -> Vec<String> {
                 rec.arena.display(*e)
             }
             Sym::Const => "const".to_string(),
-            Sym::Untracked => "untracked".to_string(),
+            Sym::Untracked | Sym::WithLetters(_) => "untracked".to_string(),
         })
         .collect()
 }
@@ -90,7 +90,7 @@ fn predicts(src: &str, f: &str, base: &[(&str, Quantity)], moved: &[(&str, Quant
                 assert!(!same(*q0, *q1), "the moved point should move this value");
             }
             Sym::Const => assert!(same(*q0, *q1)),
-            Sym::Untracked => {}
+            Sym::Untracked | Sym::WithLetters(_) => {}
         }
     }
 }
@@ -543,6 +543,75 @@ fn usage_errors_are_the_configure_codes() {
         .filter_map(|d| d.code.clone())
         .collect();
     assert_eq!(c, ["E0475"]);
+}
+
+#[test]
+fn a_text_argument_keeps_its_value() {
+    let src = r#"
+        struct Cfg { d: Length, name: Text }
+        fn cfg(d: Length = 3mm, name: Text) -> Cfg { return Cfg { d: d, name: name }; }
+        fn lines(s: Text) -> Count { if 1 > 2 { return 0; } return 2; }
+        fn post(w: Length = 10mm, name: Text = "A", size: Text = label(w), c: Cfg = cfg(name: "B"))
+            -> (Length, Text) {
+            return (w * lines(name), label(name, size, c.name, c.d));
+        }
+    "#;
+    let r = run(src, "post", &[("w", Quantity::mm(12.5))]);
+    // The numbers of the returned text follow: `w` through a default, `d` through a struct.
+    assert_eq!(tracked(&r), ["w * 2", "w", "c.d"]);
+    let names: Vec<&str> = r
+        .record()
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["w", "c.d"]);
+
+    let refused = |target: &str, src: &str, p: &[(&str, Quantity)], only: Option<&str>| {
+        let only = only.map(|n| BTreeSet::from([n.to_string()]));
+        let input = CompileInput::Source(src);
+        let r = compile_parametric_only(input, Some(target), &pins(p), only.as_ref());
+        let d = r.diagnostics.into_iter().next().expect("an error");
+        format!("{} {}", d.code.unwrap_or_default(), d.message)
+    };
+    for message in [
+        refused("post", src, &[("name", Quantity::count(1.0))], None),
+        refused("post", src, &[], Some("name")),
+    ] {
+        assert!(
+            message.starts_with("E0477 `name` of `post` is a Text"),
+            "{message}"
+        );
+    }
+    let required = src.replace("name: Text = \"A\"", "name: Text");
+    let message = refused("post", &required, &[], None);
+    assert!(
+        message.starts_with("E0478 required parameter `name` of `post`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_text_of_the_exported_call_is_held() {
+    // `name` has no default: the call passes it, as it passes `w`.
+    let src = r#"
+        fn post(name: Text, w: Length = 10mm, note: Text = label("w", w)) -> Solid {
+            return box(w, 1mm, 1mm);
+        }
+        fn main() { process fdm; let n = 7; emit post(label("P", n), w: 20mm); }
+    "#;
+    let r = compile_parametric(CompileInput::Source(src), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    assert!(r.entry.is_some());
+    assert_eq!(r.pinned, pins(&[("w", Quantity::mm(20.0))]));
+    let (design, root) = reference_build(&r).expect("the reference builds");
+    let mut ours = r.design.clone().unwrap();
+    ours.param = None;
+    assert!(
+        (ours, r.root) == (design, root),
+        "the shadow changed the design"
+    );
 }
 
 #[test]
@@ -1340,4 +1409,85 @@ fn rack_mesh_keeps_the_checked_pinion_phase_when_parameters_move() {
         cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
         Ok(false)
     );
+}
+
+// Value: protects=a parameter whose default reads no other one is free however the default is
+// written, and every number made from it follows; fails_when=its formula's constant stands for it:
+// Fusion then changes the box and leaves the hole; why_new=only literal defaults were free;
+// seam=compile_parametric + check_compiled_bindings; no_claim=the scripts
+#[test]
+fn a_default_that_reads_no_parameter_is_a_free_one() {
+    let body = "-> Solid {
+        return cut(box(w, 12mm, 3mm), move(cylinder(2mm, 3mm, datum_z()), w - 4mm, 6mm, 0mm)); }";
+    let helper = "fn five() -> Length { return 5mm; }\n";
+    let given = "w: Length = five() + 25mm";
+    let text = "name: Text = \"Pump 3\", w: Length = text_width(name, 5mm) + 14mm";
+    let main = "fn main() { process fdm; emit p(); }\n";
+    let config = "struct Cfg { w: Length }
+        fn cfg(w: Length = five() + 25mm) -> Cfg { return Cfg { w: w }; }
+        context c: Cfg = cfg();\n";
+    let in_context = body.replace("(w", "(c.w").replace(" w ", " c.w ");
+    for (src, name) in [
+        (format!("{helper}{main}fn p({given}) {body}"), "w"),
+        (format!("{helper}fn p({given}) {body}"), "w"),
+        (format!("{main}fn p({text}) {body}"), "w"),
+        (format!("{helper}{config}{main}fn p() {in_context}"), "c.w"),
+    ] {
+        let r = compile_parametric(CompileInput::Source(&src), Some("p"), &BTreeMap::new());
+        assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
+        let rec = r.record().unwrap();
+        let w = rec.param(name).expect("the parameter");
+        assert!(matches!(w.kind, ParamKind::Free { .. }), "{src}\n{w:?}");
+        assert_eq!(r.pinned.get(name), Some(&w.value), "{src}");
+        let shown: Vec<String> = (rec.bindings.iter())
+            .filter_map(|b| b.sym.tracked())
+            .map(|e| rec.arena.display(e))
+            .collect();
+        assert_eq!(shown, [name.to_string(), format!("{name} - 4mm")], "{src}");
+        // Moved, the re-run is what the expressions say.
+        let report = check::check_compiled_bindings(&r, None);
+        assert_eq!(report.params.len(), 1);
+        assert!(report.params[0].step.is_some() && report.frozen.is_empty());
+        assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+        check_against_build(&r).expect("datum's build");
+        // Not exported, it stays a constant.
+        let none = BTreeSet::new();
+        let r = r.at_pins(&BTreeMap::new(), Some(&none));
+        let rec = r.record().unwrap();
+        assert!(rec.params.is_empty() && rec.arena.is_empty(), "{src}");
+    }
+}
+
+// Value: protects=calls that pass another text are told from calls that differ in numbers, by the
+// text itself; fails_when=the call as written is compared, or a text in a struct is missed;
+// seam=ParametricCompile::other_texts; no_claim=the note of the export
+#[test]
+fn a_call_with_another_text_is_known() {
+    let src = r#"
+struct Look { name: Text, h: Length }
+fn look(name: Text = "A", h: Length = 5mm) -> Look { return Look { name: name, h: h }; }
+fn main() {
+    process fdm;
+    let a = "A";
+    emit plate();
+    emit plate(30mm, a);
+    emit plate(30mm, "B");
+    emit plate(c: look("B", 6mm));
+}
+fn plate(d: Length = 6mm, name: Text = "A", c: Look = look()) -> Solid {
+    return extrude(text_profile(label(name, c.name), c.h), d, datum_z());
+}
+"#;
+    let r = compile_parametric(CompileInput::Source(src), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let texts = r.other_texts();
+    let shown: Vec<(&str, String)> = texts
+        .iter()
+        .map(|(at, names)| (&src[at.start..at.end], names.join(", ")))
+        .collect();
+    let want = [
+        (r#"plate(30mm, "B")"#, "name".to_string()),
+        (r#"plate(c: look("B", 6mm))"#, "c.name".to_string()),
+    ];
+    assert_eq!(shown, want);
 }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use datum_core::assembly::Transform;
 use datum_core::param::ExprEval;
 
+use super::loops::area_issues;
 use super::*;
 
 /// The numbers of one feature (or occurrence / connector) at the evaluated point.
@@ -90,7 +91,8 @@ impl ParamModel {
     /// Every number of every feature, occurrence and connector with the FREE parameters
     /// bound to `point` (a missing one takes its default). An entry of `point` that names
     /// no free parameter — an unknown or a DERIVED one — is an issue (a derived
-    /// parameter is computed, never set). Never panics: what fails is an issue.
+    /// parameter is computed, never set), and so are areas of one sketch that touch or overlap
+    /// there. Never panics: what fails is an issue.
     pub fn evaluate(&self, point: &BTreeMap<String, Quantity>) -> EvaluatedModel {
         let mut issues = Vec::new();
         let mut bound: BTreeMap<String, Quantity> = BTreeMap::new();
@@ -199,6 +201,10 @@ impl ParamModel {
                 &mut issues,
             );
         }
+        // Of numbers that evaluate: what does not is reported above.
+        if issues.is_empty() {
+            issues = area_issues(self, &mut ev);
+        }
         let poses = if issues.is_empty() {
             match self.poses_with(&mut ev) {
                 Ok(p) => p,
@@ -290,7 +296,7 @@ impl ParamModel {
 }
 
 /// A value of `ev` as an `f64` (an error message when it fails or is not finite).
-fn num(ev: &mut ExprEval<'_>, id: ExprId) -> Result<f64, String> {
+pub(super) fn num(ev: &mut ExprEval<'_>, id: ExprId) -> Result<f64, String> {
     let q = ev
         .value(id)
         .map_err(|e| format!("expression #{}: {e}", id.index()))?;

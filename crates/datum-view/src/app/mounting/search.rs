@@ -2,9 +2,12 @@
 
 use datum_view_proto::{Answer, ClientMsg, Mountings, Query, QueryError, Scene};
 
+use super::super::long::Long;
+
 #[derive(Debug, Default)]
 pub struct Search {
-    asked: Option<Asked>,
+    /// One at most.
+    asked: Long<Asked>,
     found: Option<Result<Mountings, QueryError>>,
     /// The ways that were found for an earlier build, as far as they are for bodies of this one.
     earlier: Option<Mountings>,
@@ -12,7 +15,6 @@ pub struct Search {
 
 #[derive(Debug)]
 struct Asked {
-    request: u64,
     generation: u64,
     since: f64,
 }
@@ -40,7 +42,7 @@ impl Search {
 
     /// Since when the server works on it.
     pub fn since(&self) -> Option<f64> {
-        Some(self.asked.as_ref()?.since)
+        Some(self.asked.about().next()?.since)
     }
 
     /// What the server has to be told by now. `build`: the one somebody looks at who wants to
@@ -53,23 +55,16 @@ impl Search {
         now: f64,
         number: impl FnOnce() -> u64,
     ) -> Vec<ClientMsg> {
-        let mut out = Vec::new();
-        let vain = |a: &mut Asked| build != Some(a.generation);
-        if let Some(Asked { request, .. }) = self.asked.take_if(vain) {
-            out.push(ClientMsg::Cancel { request });
-        }
+        let mut out = self.asked.take_back(|_, a| build == Some(a.generation));
         if build.is_none() {
             // Whoever comes back after it went wrong wants it tried again.
             self.found.take_if(|f| f.is_err());
         }
         let build = build.filter(|_| settled);
-        if let (Some(generation), None, None) = (build, &self.asked, &self.found) {
+        if let (Some(generation), None, None) = (build, self.since(), &self.found) {
             let request = number();
-            self.asked = Some(Asked {
-                request,
-                generation,
-                since: now,
-            });
+            let since = now;
+            self.asked.add(request, Asked { generation, since });
             out.push(ClientMsg::Query {
                 request,
                 generation,
@@ -81,7 +76,7 @@ impl Search {
 
     /// The connection was lost, and the question with it.
     pub fn forget_asked(&mut self) {
-        self.asked = None;
+        self.asked.forget();
     }
 
     /// `now` is shown, and `before` was until then: what was found is about that one.
@@ -104,7 +99,7 @@ impl Search {
         request: u64,
         result: &Result<Answer, QueryError>,
     ) -> bool {
-        let Some(asked) = self.asked.take_if(|a| a.request == request) else {
+        let Some(asked) = self.asked.answered(request) else {
             return false;
         };
         if asked.generation != scene.generation {

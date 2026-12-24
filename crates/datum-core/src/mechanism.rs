@@ -2683,6 +2683,12 @@ fn trace_envelope(
                         let (a, b, r) = corner_band(&g, &corners);
                         push_band(a, b, r);
                     }
+                    crate::ir::Profile::Text(text) => {
+                        let b = text.bounds().ok_or("a text without letters")?;
+                        let corners = box_corners([b.min.0, b.min.1, 0.0], [b.max.0, b.max.1, h]);
+                        let (a, b, r) = corner_band(&g, &corners);
+                        push_band(a, b, r);
+                    }
                     _ => return Err("an extrude of a profile whose outline is not traced".into()),
                 }
             }

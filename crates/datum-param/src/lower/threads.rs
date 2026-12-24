@@ -7,21 +7,40 @@
 //!
 //! A thread reached through a `mirror` (a mirrored right-hand thread is left-hand, which an
 //! ISO metric thread feature is not) or past the walk's budget keeps its plain cylinder /
-//! bore and is named in a `W0914`. Deterministic: an explicit stack in source order,
-//! `BTreeSet` dedup.
+//! bore and is named in a `W0914`. The walk is [`datum_core::tree_walk`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::assembly::Transform;
 use datum_core::diag::Diagnostic;
 use datum_core::geom::GeometryBackend;
-use datum_core::ir::{Design, ShapeId, ShapeKind, ThreadKind};
+use datum_core::ir::{Design, Shape, ShapeId, ShapeKind, ThreadKind};
+use datum_core::tree_walk::{self, Frame};
 
 use super::cx::LowerCx;
 use crate::model::{ComponentId, FeatureKind, Thread};
 
 /// The most steps the placement walk of one part takes.
 const WALK_BUDGET: usize = 200_000;
+
+/// Where a thread stands in its part. A `mirror` loses it: the threads below one are untraced.
+#[derive(Clone, Copy)]
+struct Unmirrored(Option<Transform>);
+
+impl Frame for Unmirrored {
+    type Key = <Option<Transform> as Frame>::Key;
+
+    fn key(&self) -> Self::Key {
+        self.0.key()
+    }
+
+    fn below(&self, shape: &Shape, step: Option<Transform>) -> Self {
+        match shape.kind {
+            ShapeKind::Mirror { .. } => Unmirrored(None),
+            _ => Unmirrored(self.0.below(shape, step)),
+        }
+    }
+}
 
 /// The threads of the part rooted at `root`: each placed copy (its index in
 /// [`Design::threads`] and its builder frame in the part's frame), in walk order, and the
@@ -41,99 +60,31 @@ pub(crate) fn placed_threads(
     if by_shape.is_empty() {
         return (placed, Vec::new());
     }
-    let bits = |t: &Transform| -> Vec<u64> {
-        t.rot
-            .iter()
-            .flatten()
-            .chain(t.trans.iter())
-            .map(|v| v.to_bits())
-            .collect()
-    };
-    let mut seen: BTreeSet<(usize, Vec<u64>)> = BTreeSet::new();
-    let mut found: BTreeSet<(usize, Vec<u64>)> = BTreeSet::new();
-    // `None`: the frame is lost (a mirror) — threads below are untraced.
-    let mut stack: Vec<(ShapeId, Option<Transform>)> = vec![(root, Some(Transform::IDENTITY))];
+    let mut found: BTreeSet<(usize, <Unmirrored as Frame>::Key)> = BTreeSet::new();
+    let start = Unmirrored(Some(Transform::IDENTITY));
     let mut budget = WALK_BUDGET;
-    while let Some((id, frame)) = stack.pop() {
-        if budget == 0 {
-            // Spent: every thread not yet placed is untraced.
-            for k in by_shape.values() {
-                if !placed.iter().any(|(p, _)| p == k) {
-                    untraced.insert(*k);
-                }
-            }
-            break;
-        }
-        budget -= 1;
-        let key = (id.0, frame.as_ref().map(bits).unwrap_or_default());
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        if let Some(&k) = by_shape.get(&id) {
-            match frame {
-                Some(f) => {
-                    if found.insert((k, bits(&f))) {
-                        placed.push((k, f));
-                    }
-                }
-                None => {
-                    untraced.insert(k);
-                }
-            }
-            continue;
-        }
-        let Some(shape) = design.shapes.get(id.0) else {
-            continue;
+    let whole = tree_walk::walk(design, root, start, &mut budget, |id, at| {
+        let Some(&k) = by_shape.get(&id) else {
+            return true;
         };
-        let first = shape.inputs.first().copied();
-        let compose = |b: Option<Transform>| frame.zip(b).map(|(a, b)| a.compose(&b));
-        match &shape.kind {
-            ShapeKind::Translate { dx, dy, dz } => {
-                if let Some(i) = first {
-                    let t = Transform::translation(dx.value, dy.value, dz.value);
-                    stack.push((i, compose(Some(t))));
+        match at.0 {
+            Some(f) => {
+                if found.insert((k, at.key())) {
+                    placed.push((k, f));
                 }
             }
-            ShapeKind::Rotate { ax, ay, az, angle } => {
-                if let Some(i) = first {
-                    let r = Transform::rotation(ax.value, ay.value, az.value, angle.value);
-                    stack.push((i, compose(r)));
-                }
+            None => {
+                untraced.insert(k);
             }
-            ShapeKind::Mirror { .. } => {
-                if let Some(i) = first {
-                    stack.push((i, None));
-                }
+        }
+        false
+    });
+    if !whole {
+        // Every thread not yet placed is untraced.
+        for k in by_shape.values() {
+            if !placed.iter().any(|(p, _)| p == k) {
+                untraced.insert(*k);
             }
-            ShapeKind::LinearPattern { count, spacing } => {
-                let Some(i) = first else { continue };
-                let n = count.value.round();
-                if !(n.is_finite() && n >= 1.0 && n <= WALK_BUDGET as f64) {
-                    stack.push((i, None));
-                    continue;
-                }
-                for k in (0..n as usize).rev() {
-                    let dz = k as f64 * spacing.value;
-                    stack.push((i, compose(Some(Transform::translation(0.0, 0.0, dz)))));
-                }
-            }
-            ShapeKind::CircularPattern { count, radius } => {
-                let Some(i) = first else { continue };
-                let n = count.value.round();
-                if !(n.is_finite() && n >= 1.0 && n <= WALK_BUDGET as f64) {
-                    stack.push((i, None));
-                    continue;
-                }
-                // Copy `k`: out by `radius` along +X, then turned `k · 2π / n` about Z.
-                for k in (0..n as usize).rev() {
-                    let a = std::f64::consts::TAU * k as f64 / n;
-                    let t = Transform::rotation(0.0, 0.0, 1.0, a)
-                        .map(|r| r.compose(&Transform::translation(radius.value, 0.0, 0.0)));
-                    stack.push((i, compose(t)));
-                }
-            }
-            // Every other kind keeps its inputs' frame (booleans, unions, rounds, shells, …).
-            _ => stack.extend(shape.inputs.iter().rev().map(|&i| (i, frame))),
         }
     }
     (placed, untraced.into_iter().collect())

@@ -244,15 +244,6 @@ impl Rig {
         self.stands().marked.iter().map(name).collect()
     }
 
-    fn cancelled(&self) -> Vec<u64> {
-        let server = self.server.get();
-        let request = |m: &ClientMsg| match m {
-            ClientMsg::Cancel { request } => Some(*request),
-            _ => None,
-        };
-        server.heard.iter().filter_map(request).collect()
-    }
-
     /// Frames until nothing plays any more; how many.
     fn play_out(&mut self) -> usize {
         for n in 0..200 {

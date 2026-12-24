@@ -45,7 +45,8 @@ Severity legend: **E** error (rejects the program), **W** warning (non-fatal), *
 ### E0001 — unexpected character
 A byte/slice matches no lexer rule. The operator set is exactly `+ - * / >= > <= < == =` plus
 `( ) { } [ ] , : ; . ..` — anything else (`! % & | ^ ~ @ # ? $ \`) is illegal.
-Message: `` unexpected character `X` ``.
+Message: `` unexpected character `X` ``. A string without its closing quote on the same line is this
+code too: `` the string is not closed: … ``, marked at its opening quote.
 
 Fires:
 ```
@@ -54,6 +55,20 @@ fn main() { let x = 1 != 2; emit x; }   // the `!` is not a token → [E0001]
 **Fix:** there is no `!=`, `&&`, `||`, `!`, `%`. The only equality is `==` (a tolerance band, never
 exact). Booleans come only from comparisons. Rewrite the predicate using `== > >= < <=`. For "not
 equal" you must restructure the logic (e.g. assert the equality you want with `ensure(a == b)`).
+
+### E0541 — a wrong escape in a string
+In a string a backslash starts one of four escapes: `\"` (a quote), `\\` (a backslash), `\n` (a new
+line), `\t` (a tab). The caret is on the backslash of
+- any other pair: `` `\q` is no escape: in a string only … ``;
+- a `\n` or `\t` in the path of an `import`, `import_geometry`, `import_assembly` or `import_font`:
+  `` `\t` is a tab here, and a path has none: write paths with `/` ``;
+- a quote that was meant to close the string: `"a\"` reads as an open string that holds `a"`.
+```
+import "lib\teil";                // [E0541] — write "lib/teil"
+fn main() { let s = "it\'s"; }    // [E0541] — write "it's"
+fn main() { let s = "a\"; }       // [E0541] — a backslash at the end is written "a\\"
+```
+**Fix:** write a backslash as `\\` and a path with `/`.
 
 ### E0004 — numeric literal out of range
 A `Number` magnitude overflows `f64` — or its conversion to the canonical unit does (`kN` and
@@ -90,7 +105,8 @@ fn main() { let (a) = foo(); emit a; }
 - No `while`, `loop`, `match`. The only loop is the bounded `for` (§5).
 - No maps/dicts/sets. Collections are homogeneous lists `[T]` and fixed tuples `(T, U, …)`.
 - No user types beyond `struct`. No enums, type aliases, or generics.
-- No general strings. The only string literal is an `import "…";` path.
+- No comparing, adding, indexing or measuring of a `Text`; join texts with `label(a, b)`.
+  A part name and an `import "…";` path are string literals, never a text that is computed.
 - No `true`/`false` literals (they lex as identifiers → "unknown name"). Booleans come from `==
   > >= < <=` only.
 - `let (a) = …` needs ≥ 2 names; for one binding write `let a = …`.
@@ -152,14 +168,26 @@ dimension (`*` and `/` derive a new one: `Force / Area` is a `Stress`); `Length`
 `Solid`→`Part` and `StandardPart`→`Part` auto-cast but **not** the reverse (so an `assembly(...)`
 `Part` cannot be returned from a `-> Solid` fn).
 
-### E0110 — `if` condition is not `Bool`
-The condition of an `if` statement must type as `Bool` (i.e. be a comparison).
+### E0110 — a value that is no `Bool`, or a `Text` that is no number
+**An `if` condition** must type as `Bool` (i.e. be a comparison).
 Message: `` `if` condition must be a Bool, found `T` ``.
 ```
 fn main() { if 1mm { } emit datum_z(); }   // [E0110]
 ```
 **Fix:** make the condition a comparison: `if 1mm > 0mm { }`. There are no boolean literals or
 boolean variables other than comparison results.
+
+**A `Text` is neither compared nor calculated with** (LANGUAGE.md §6.4). Messages: `` `+` does not join
+texts: write `label(a, b)` ``, `a Text cannot be compared: …`, `a Text is not a number: …`.
+```
+fn f(t: Text) -> Text { return t + "!"; }                       // [E0110]
+fn g(t: Text) -> Text { if t == "A" { return "B"; } return t; } // [E0110]
+```
+**Fix:** join with `label(t, "!")`. To decide, pass a `Count` or a `Bool` and choose the text by it.
+
+**`label` prints** a `Text`, a number (`Count`, `Dimensionless`), a `Length` and an `Angle`. Message:
+`` `label` cannot print `Force`: divide it by its unit and name the unit, `label(x / 1N, "N")` ``.
+**Fix:** divide by the unit; spread a list, `label(..xs)`.
 
 ### E0111 — `for` range bound is not an integer `Count`
 A `for` range `lo..hi` requires both bounds to be `Count` (a bare integer).
@@ -246,8 +274,9 @@ element `E` not assignable to variadic param `P` `` / `` `..` can only spread a 
 fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119] cylinder is not variadic
 ```
 **Fix:** `..list` is valid **only** in a call-argument slot of a **variadic** builtin — that means
-`union(..solids)` or `assembly(..parts)` only. The spread element type must match the variadic param
-(`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
+`union(..solids)`, `fuse(first, ..solids)`, `assembly(..parts)` or `label(..values)` only. The spread
+element type must match the variadic param (`[Solid]` for `union` and `fuse`, `[Part]` for `assembly`;
+`label` takes what it prints, else `E0110`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
 
 ### E0120 — a struct named like a built-in type or process
@@ -366,14 +395,14 @@ project files (`E0204`, `E0205`, `E0207` — their caret points INTO `datum.toml
 
 ### E0200 — a string literal where only a part name takes one
 A string literal assigned to anything but `x.name` (`part.process = "fdm";`), or `x.name`
-assigned a non-literal (`part.name = other;`). Messages: `` a string literal is only a part's
-name (`part.name = "…";`): `part.process` does not take a string ``, `` `part.name` must be a
-string literal ``. **Fix:** a part name is a literal written at the assignment; every other field
-takes its own kind of value. (`let s = "x";` anywhere else is the parse error `E0002`.)
+assigned a non-literal (`part.name = other;`, `part.name = label("Kopf_", 1);`). Messages: `` a
+string is assigned only to a part's name (`part.name = "…";`): `part.process` does not take a
+string ``, `` `part.name` must be a string literal ``. **Fix:** a part name is a literal written at
+the assignment, not a `Text` that is bound or computed; every other field takes its own kind of value.
 
 ### E0201 — not a plain part name
 The literal is empty, longer than 96 characters, holds a character outside `[A-Za-z0-9_-]`
-(a space, an umlaut, `/`, `.`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
+(a space, an umlaut, `/`, `.`, a `\n`), starts with `-`, or is a Windows device name (`con`, `nul`, …).
 The name is used unchanged as a file name, a STEP product and a Fusion document name. Message:
 `` a part name may hold only letters A-Z / a-z, digits, `_` and `-` (…), found `ü` (write umlauts
 as ae, oe, ue, ss) ``. **Fix:** `Fadenfuehrung`, words joined by `_`.
@@ -1245,7 +1274,8 @@ on the id) / `` `printer: neu` names a printer, but no printer calibration (`dat
 governs this design … `` / `` `[printer] default`: `datum-printer.toml` has no printer `alt` (it has
 `neu`) — name one of them `` (caret into datum.toml) / `` `datum.toml` names the default printer
 `neu`, but no printer calibration `datum-printer.toml` was found … ``. (`--printer <id>` naming no
-printer is a usage error, exit `2`.)
+printer is a usage error, exit `2`. A viewer that was started with one shows it as this error at a design
+that does not have the printer, or no longer.)
 ```
 let b = cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));
 b.process = fdm { printer: prusa };   // [E0713] when datum-printer.toml has only `neu`, `alt`
@@ -1429,7 +1459,8 @@ body (or its joint feature) overlaps the other part at some pose of the operatin
 (certified over the WHOLE set: a swept-envelope test, else Lipschitz-bounded kernel
 distances — one certification per piece of the body, searched best-first so a collision is
 found within the pose budget rather than after everything before it). The parts' collision
-meshes can prove an envelope clear; a collision is only ever the kernel's finding. The builder's own
+meshes can prove an envelope clear, and so most of the body without cutting it into pieces; a
+collision is only ever the kernel's finding. The builder's own
 mating pair is decided analytically: the moving part's material above the receiver feature's
 clear height (`j.mover_top` sits `2 × running_clearance` above it — the designed clearance
 between the mover's body and the socket rim / barrel) cannot meet the receiver feature at any
@@ -2608,6 +2639,19 @@ geometry at export): it does not follow parameters `m`, `w` — a change of them
 re-export``. **Fix:** none needed to export. Re-export after changing those parameters, or build
 the shape from parametric constructs (boxes, profiles, extrudes, cuts …).
 
+A text says the same of its letters: no expression drives them, whatever they are made from (a
+number printed by `label`, the height, the stroke). Where the text stands and how deep it is follow
+the parameters. Message: ``the text "Ø8mm" is exported with the letters it has now: they do not follow
+parameter `d` — a change of it needs a re-export``. It comes also where rounding hides a small change
+(`label(d / 25.4mm, "in")`). A text in the letters of a font file, or whose letters touch, is a frozen
+body.
+
+A number made from a `text_width` is held at its value in the same way, because it measures the same
+letters: ``value box #0 dx (= 26.9mm) holds the width of a text with the letters it has now: it does not
+follow parameter `d` — a change of it needs a re-export``. A width that only a `require` compares is no
+number of the part: the condition is exported with the width the letters have there, which is right as
+long as they are the same (`W0912` where nothing else says that a parameter changes the text).
+
 Every installed spring element always emits `W0910`: a purchased spring of any form
 (compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
 living-hinge web are each frozen at their operating pose (length, angle or squeeze) and
@@ -2621,7 +2665,8 @@ A parameter's default formula reads other parameters but is computed by somethin
 records (an `atan2`, a builtin's derived value). The exported model has no such parameter; the
 numbers computed from it are held at their values at export (each a `W0901`). **Fix:** compute
 the default from the parameters with `+ - * /`, `sin` / `cos` / `tan` / `asin` / `acos` /
-`sqrt` / `min` / `max`.
+`sqrt` / `min` / `max`, or give it a value (`--set`): it is then a parameter of its own. A formula
+that reads no parameter (`five() + 2mm`, the `text_width` of a fixed text) makes one of its own too.
 
 #### W0912 — decisions the model cannot check (warning)
 An `if`, a range bound, an index or a `require` / `ensure` was decided by a value no expression
@@ -2629,6 +2674,12 @@ over the parameters records. The exported model describes the design only where 
 decisions stay the same, and cannot test that at another parameter point: a change that flips
 one needs a re-export. **Fix:** decide on values computed from the parameters with tracked
 operations (see `W0911`).
+
+A condition on the `text_width` of a text is exported, with the width at export: the letters stay the
+same there. Where a parameter changes the text, its `W0910` says so. Only when no such text is on the part
+(and no size is made from it), nothing would say that the condition is an old one: ``a condition compares
+the width of a text, which is fixed at the export: it does not follow parameter `d` — a change of it needs
+a re-export``.
 
 #### W0913 — a feature is exported in its form at export (warning)
 The lowering holds a FEATURE as it is at the export values although it depends on a parameter:
@@ -2739,7 +2790,8 @@ state the condition over lengths / angles / counts (`require(w > 5mm)`).
 #### W0923 — a script is larger than one Fusion call (warning)
 A written file is larger than one `MCP.ExecuteTypeScript` call carries (~30 KB, or
 `DATUM_FUSION_CALL_BYTES`): a script with no frozen data to move out, a split main script that
-is still over the limit, or a parameters script. It is written, but may not run as one call.
+is still over the limit, or a parameters script. It is written, but may not run as one call. (A
+`….resume.ts` of a documents export is no call: `datum fusion-push` cuts it.)
 Message: ``` `glued_assembly.fusion.ts` is 34403 bytes, more than one Fusion MCP call carries
 (30000 bytes; `DATUM_FUSION_CALL_BYTES`): … ```. **Fix:** none needed to export; run the script
 another way (a larger transport limit) or export parts of the design (`--part`).
@@ -2821,7 +2873,9 @@ build` — report it with the source (as any other cause: an internal error).
 (the data and stage scripts the main script's header lists, then the main script) to cloud Fusion
 over the Fusion MCP server, and with `--project` saves the result. It stops at the first problem,
 exit 1, with one line naming it: the file is no export script (its first line is not the
-`// datum export` mark) or a listed script is missing; no login (`DATUM_FUSION_TOKEN` unset) or
+`// datum export` mark) or a listed script is missing or cannot be read (every one is read
+before Fusion is reached), or the next export was written there while they were read (`the export was
+written anew while it was read; push again`); no login (`DATUM_FUSION_TOKEN` unset) or
 the server refused it (HTTP 401 / 403: expired, or for another server); the server answered
 another HTTP error or no reply; a tool call failed; a script reported a failure in Fusion (its
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
@@ -2858,8 +2912,9 @@ where datum's solved pose puts it (its transform to 1e-4 mm, rotation entries to
 box along the pose's axes to 1e-4 mm), and every MOTION script that, with its driving joints
 moved, each occurrence is where datum's solve at that parameter value puts it. A difference
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
-a part that differs is saved anyway, the run goes on, and it ends with this code naming every
-such part (`… part(s) do not match datum's geometry (saved anyway, --keep-going): <parts>`).
+a part that differs is saved anyway (left as it is where the folder holds that very build already), the
+run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
+geometry (saved anyway, --keep-going): <parts>`).
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
@@ -2920,6 +2975,11 @@ refuses before changing anything (exit 1) when:
   it in Fusion, then run the same command again … ``): datum closes it to let the parts read its
   saved version, but never discards changes; what the run saved so far stays. Another export's
   parameters document open in the session is never touched;
+- the export was written by a datum of v0.36.0.0 or older, whose edit in place compares no face, and an
+  existing part needs that comparison: nobody ever compared it, or it was changed (`` the export was
+  written by an older datum, whose edit in place of `kopf`, `joch` compares no face … ``). Built anew
+  instead, the part would lose every face that a joint outside datum holds. Where the update of a
+  part does not follow, that is known only then: the push stops there, and the part stays as it is;
 - the FINAL step (docs/targets/FUSION.md §15.7 — also of `--checks-only`) would bring a document
   edited in Fusion up to date (its references, its sketches): it is left as it is — never
   re-signed as datum's work — and the assembly waits for it (`` `kopf` was edited in Fusion since
@@ -2929,8 +2989,9 @@ refuses before changing anything (exit 1) when:
 or pass `--force` — the document is rebuilt from the export and the edit stays in its version
 history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
 Another export's document: push into another folder, or rename one of them. A document without
-an export stamp that IS this export's: `--force` adopts it. Unsaved changes: save the document
-(or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
+an export stamp that IS this export's: `--force` adopts it. An export of an older datum: export the
+design again with this one and push that (`--force` builds the parts anew). Unsaved changes: save
+the document (or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
 close (do not save) a half-done copy datum did not recognise as its own. `--dry-run` prints the
 plan without changing anything (it does close datum's own unfinished copies: the plan reads the
 saved versions).
@@ -3061,7 +3122,8 @@ changes; put background in an ordinary `//` comment.
 #### W0962 — an exported parameter changes no Fusion document (warning, `datum export --target fusion`)
 No part's features or joint origins and no occurrence placement or joint of the export reads the
 parameter: everything it drives is held at its value at export — a pose its joint does not follow
-(`W0920`), a number no expression records (`W0901`). Set in Fusion it moves nothing; its comment
+(`W0920`), a number no expression records (`W0901`), the letters of a text (`W0910`). Set in Fusion
+it moves nothing; its comment
 ends `→ –` to say so. The caret is on its declaration. The export is written; the exit code is
 unchanged. (The Verschalung's `hub`: the yoke's lift poses are solved, not expressions — the
 motion checks `--motion hub=…` show the lifted machine instead.) **Fix:** re-export at the value
@@ -3379,6 +3441,8 @@ guide, or clearance against an obstacle at the reported pose. A tilted bearing o
 several candidate bearing heights also prevent measurement of a single finished gap.
 A measured gap that shifts the settled placement beyond the pose tolerance also remains
 indeterminate. Align the bearing locators to the finished planes in that case.
+A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
+between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
 
@@ -3557,7 +3621,9 @@ two imports resolve to this same alias but DIFFERENT modules; rename one import 
 An import resolves outside the project tree — an absolute path, a `..` that climbs out, or a symlink
 out. The module is **not** loaded and the edge is **not** recorded. Message: `` import `X` escapes the
 project root: imports must resolve to a file or directory INSIDE the project tree (no absolute paths,
-no `..` that climbs out, no symlink out of the tree) ``.
+no `..` that climbs out, no symlink out of the tree) ``. The file of an `import_geometry`,
+`import_assembly` or `import_font` is held to the same rule at `datum check`, also when it is missing.
+Symlinks are followed behind a missing folder too: `"gone/../link.step"` is `link.step`.
 ```
 import "../outside";
 fn main() { emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0389]
@@ -3587,7 +3653,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch, of a number or a `Text`: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
@@ -3618,7 +3684,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) |
+| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
@@ -3769,6 +3835,9 @@ disambiguation.
   along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
+  For a text, `could not build the letter "Ä" of the text "…"` names the letters: an outline that encloses
+  nothing, outlines that touch or cross in a way that leaves no closed one, or too many edges close to each
+  other. **Fix:** another font or another character; for two letters, a little more or less space between them.
 - **`E0444` (geom): `edge_between` does not name exactly one edge.** An `edge_between(a, b)` whose two
   FACE sets share **zero** edges (they are opposite faces, e.g. `top` + `bottom`) or **more than one**, or
   whose two faces are on **different solids**. An edge is the intersection of exactly two ADJACENT faces.
@@ -4033,10 +4102,10 @@ disambiguation.
   `Count`, `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
   `Density` are all tunable) — a `Solid`/`Profile`/`Axis`/`Bool` arg, a list, a tuple or a struct the parameter panel
   cannot tune. `configure` pins **every** argument to a value, so such a parameter makes the function
-  non-configurable. **`E0476`**: the generated wrapper does not compile against the original — the
+  non-configurable. (A `Text` argument does not: it keeps its default and is not offered.) **`E0476`**: the generated wrapper does not compile against the original — the
   Go-style private sibling needs the part to live in a clean **single-module directory** so sibling
   visibility resolves it; move the part into its own folder. **`E0477`**: a malformed `--set name=value`
-  override (unknown argument, a value whose unit does not match the argument's dimension, or a
+  override (unknown argument, a `Text` argument, which is written in the source, a value whose unit does not match the argument's dimension, or a
   **non-finite** value such as `inf`/`nan`). The units of each dimension: `mm` (or a bare number) for a
   `Length`, `deg`/`rad`, a bare number for a `Count`/ratio, `N`/`kN`, `MPa`/`GPa`, `mm²`, `mm³`,
   `N·mm`/`N·m`, `N/mm`, `kg`/`g`/`t`, `s`/`ms`, `g/cm³`/`kg/m³`/`t/mm³` (`²`/`³`/`·` also as `2`/`3`/`*`);
@@ -4047,6 +4116,7 @@ disambiguation.
   **Fix:** pass `--set <name>=<value>` or set it in the parameter panel. For example, a part `fn tiny(w: Length) -> Solid`
   with no default for `w`, run headless with no `--set`, reports
   `error: [E0478] required parameter `w` of `tiny` has no value — pass `--set w=<value>` or set it in the parameter panel`.
+  A `Text` parameter without a default is `E0478` too, and only the source can give it one.
   **`E0474`**: a STRUCT parameter or module `context` (LANGUAGE.md §3.7) is tunable only through
   its default CONSTRUCTOR call — `c: Cfg = cfg()` with `pub fn cfg(tb: Length = 3mm, …) -> Cfg` —
   flattened into one row per constructor parameter (`c.tb`); `E0474` names why this one cannot:
@@ -4055,8 +4125,8 @@ disambiguation.
   the function (or is private to an imported one), or — at export — the emitted call passes it a
   value that is not a call of its constructor. **Fix:** give the struct a constructor with number
   parameters and default arguments and use `cfg(…)` as the default (and as the value passed).
-  **`E0491`**: the constructor of such a parameter takes a parameter that is not a number of a
-  named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
+  **`E0491`**: the constructor of such a parameter takes a parameter that is neither a `Text` nor a
+  number of a named dimension (`b: Solid`, a list, a struct) — message `` `c.b` cannot be a parameter: the
   constructor `mk` of `c` takes `b: Solid` … ``. **Fix:** build that value INSIDE the constructor
   from number parameters. (Both are configure / export usage errors, exit `2`.)
   **`E0479`**: the file at `-o` already exists and holds what a Save in the panel (or `--headless`) would
@@ -4067,10 +4137,12 @@ disambiguation.
   there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
   only record of that function's values. The message names the function. It is refused too when the function **may**
   still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
-  the file. (The existing wrapper of the *same* function is instead re-read to
-  re-seed the panel's pins, so a returning user's tuned values survive. An edit of the source never blocks: values
+  the file. And so is a wrapper with a text that `configure` would not write there: `--set` and the panel set only numbers,
+  so somebody wrote it into the file, or the source has another text since. **Fix:** write the text you want in the
+  source and take it out of the file. (The existing wrapper of the *same* function is instead re-read to
+  re-seed the panel's pins, so a returning user's tuned values survive. Any other edit of the source never blocks: values
   the part has no parameter for any more are dropped with a note, and the wrapper of a function that is certainly
-  gone, one that was renamed for example, is replaced with a note. While the wrapper of another function is in the way the
+  gone, one that was renamed for example, is replaced with a note that names its texts. While the wrapper of another function is in the way the
   viewer still shows the part; only Save is refused, and the panel says why.) **Fix:** point `-o` at a fresh path or the previously-generated
   wrapper, or rename or move the file that is in the way. **Fix (all):** correct the invocation; none of these is a source bug. (While the viewer is open, a
   part function that is renamed or gets an untunable parameter is an edit like any other: the build is rejected with
@@ -4423,6 +4495,119 @@ No line or arc may be shorter than 0.0001 mm, no transition shorter than 0.0004 
 transitions leave a shorter arc between them, make them take up the whole curve. Shorten the segment list if it has over
 2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
 
+### Text on parts (`text_profile`, `label`, `import_font`)
+
+### E0540 — a text that cannot be set
+
+- **Too long.** A `Text` has at most **256** characters: `a text has at most 256 characters, this one has
+  N`. **Fix:** a part takes several short texts; shorten this one or split it.
+- **Nothing to set.** `the text is empty: it needs at least one letter`, or `the text has only blanks: …`.
+  **Fix:** leave the text away where there is nothing to write: `if` around the `cut`.
+- **A character without a letter.** `` the technical lettering has no letter for `€` (U+20AC), character 4
+  of "M6 €" ``. It has the letters and digits, `ÄÖÜäöüß`, printable ASCII and `×±°Øµ`
+  ([LANGUAGE §8.5](../LANGUAGE.md#85-text-on-parts)). With `font:` the message names the font file, and
+  why a letter it has cannot be used. **Fix:** write it another way (`EUR`), or take a font that has it.
+- **A mark of its own.** Some keyboards and files hold `ü` as a `u` and a mark: `… no letter for U+0308,
+  character 3 of "Tu\u{308}r": it is a mark over the letter before it, type `ü` as one character`.
+- **Letters that run both ways.** `` the letters of "אב 25" run from right to left, but `25` in it from left
+  to right: datum sets a text one way only ``. With `font:`, a stretch between tabs and line breaks has
+  Hebrew or Arabic letters, or Latin ones and digits, not both; signs and brackets go with either.
+  **Fix:** a text of its own for each, placed beside each other with `text_width`.
+
+### E0542 — an option of `text_profile` or `text_width` written wrong
+
+The text and the letter height come first, without names. Everything else goes by name: `stroke:`,
+`font:`, and for `text_profile` `align:` with one of the words `left`, `center`, `right`.
+```
+text_profile("M6", 5mm, 0.8mm)                     // [E0542] — write text_profile("M6", 5mm, stroke: 0.8mm)
+text_profile("M6", height: 5mm)                    // [E0542] — the height has no name
+text_profile("M6", 5mm, size: 1mm)                 // [E0542] — no such option
+text_profile("M6", 5mm, stroke: 1mm, stroke: 2mm)  // [E0542] — twice
+text_profile("M6", 5mm, align: middle)             // [E0542] — left, center or right
+text_width("M6", 5mm, align: center)               // [E0542] — the width is the same with every align
+```
+`font` with `stroke` is refused as well, because the letters of a font have their own stroke. **Fix:** take
+the call from the message where it shows one.
+
+### E0543 — a letter height or stroke that cannot be made
+
+- `letters are 0.1mm to 10000mm high, not 0mm`: the height is not positive, or absurdly small or large.
+- `a stroke of 1.5mm is too wide: the openings of the letters close. For this text 5mm high it is 0.005mm
+  to 1mm`. The largest stroke depends on the letters: a fifth of the height, less for `e`, `s` and `@`.
+- `a stroke of 0.001mm is too thin: the dots of the letters get lost. …`: under a thousandth of the
+  height, or under 0.001 mm.
+
+**Fix:** take a stroke between the two numbers, or none: `height / 7` fits every text.
+
+### W0540 — a text comes out mirrored (warning, non-fatal)
+
+Between the text and the finished part there is an odd number of `mirror`s, so its letters cannot be
+read. Message: `the text "LEFT" comes out mirrored: put it on the part after the mirror, or mirror the
+text once more`; a second caret shows the `mirror`. It is told by `datum check` and by every command
+that compiles the design, once for each text, also where the same text is in another part the right way
+round. Turning a text, onto the underside too, does not mirror it, and two mirrors cancel out. A mirror
+along the axis the letters are extruded on, `mirror(text, 0, 0, 1)`, gives the same letters and does not
+count before the text is on a part. The exit code stays the same: a stamp or a mould wants its text
+mirrored. In a design with over a million places to look at, one `W0540` names the part from which on it is
+not known.
+
+```datum
+fn tag(t: Text) -> Solid { … }                      // a plate with the text t on it
+let left = mirror(tag("LEFT"), 1, 0, 0);            // [W0540]
+```
+
+**Fix:** mirror the part first and put the text on the result.
+
+### W0541 — the centres of letters fall out (warning, non-fatal)
+
+A text is cut right through a part, and the centres of letters such as `O`, `A` or `8` are loose pieces.
+Message: ``the centres of `O`, `A` fall out of part `tag`: the text "OK A" is cut right through it. Cut
+the text less deep, or leave a bar across these letters``; a second caret shows the part. The finished
+part is measured, from a cache too: a blind pocket, a centre that something holds again, a part that was
+in several pieces before, and a raised text or an inlay give no warning. It comes from every command that
+builds the part and prints the warnings of the build (`build -o`, `export`, `draw`, `inspect`, the viewer,
+`verify` when it has obligations), not from `check`. The exit code stays the same. A laser-cut plate is refused with `E0512`
+instead. **Fix:** a depth less than the thickness, or a bar put back across the letters:
+`fuse(cut(plate, text), bar)`.
+
+### W0542 — a value that is not zero prints as `0` (warning, non-fatal)
+
+`label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
+same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
+smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
+exact zero gives no warning. **Fix:** take the call from the message. Where the argument is divided by a
+name or in several steps (`label(d / inch, "in")`), the message cannot tell the unit and shows only how
+such a call looks. A value like `5.55112e-17mm` is what floating-point arithmetic leaves of a sum that
+should be zero: print the zero itself.
+
+### E0544 — a font file that cannot be used
+
+The file of an `import_font` was read and refused. Message: `` cannot use the font `X`: … ``, then the
+reason:
+
+| reason | fix |
+|---|---|
+| there is no such file | the path is relative to the file with the `import_font` |
+| it is not a file, or the file cannot be read | the path names a folder, or a file you may not read |
+| the file was replaced by a link while the design was loaded | run the command again |
+| it is larger than 16 MiB | make a subset of the font with the characters you need |
+| with it the font files of this design are larger than 64 MiB together | import fewer fonts, or subsets of them; every file counts, also a copy or a second name (hard link) of one |
+| the file is cut off | copy or download it again |
+| it is not a TrueType or OpenType font | use the `.ttf` or `.otf` file of the font |
+| it is a web font (WOFF) | convert it to `.ttf` or `.otf`, or take that file of the font |
+| it is a collection of fonts | save the font you want as a file of its own |
+| its letters have no outlines | a bitmap or colour font (emoji) has none: take another font |
+| it does not say which character each letter shows, or how wide its letters are; it has no `H` and states no capital height, or states no distance between lines | the font lacks data that a text needs: take another font |
+
+A path outside the project is `E0389`. "This source came without one" means that the source was
+compiled as a bare string: a font is read when a design file or folder is loaded.
+
+### E0545 — a text where one closed outline is needed
+
+`offset_profile`, `fillet_profile`, `revolve`, `sweep`, `sweep_sections`, `loft` and `loft_sections`
+need one closed outline. A `text_profile` has one or more for each letter. **Fix:**
+`extrude` the text first and go on with the solid: `extrude(text_profile("M6", 5mm), 1mm, datum_z())`.
+
 ### The assembled-STEP export band (`datum assembly <path> -o out.step`)
 
 | code | meaning | exit |
@@ -4452,7 +4637,7 @@ a partial directory.
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
-| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf collapses a cut feature. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
+| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
@@ -4684,13 +4869,19 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
-  outcome.
+- **`datum optimize …`** — **0** a value or a material was found; **2** on argument-spec errors; **3** when
+  the answer is not known: no value of the range is feasible for sure and some were INDETERMINATE (an
+  obligation that could not be decided, a design that could not be built), or the best value or material
+  cannot be told, because a mass is known only between two bounds or up to an unknown infill
+  (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
+  range violates an obligation, every material is over the budget), for a design that is rejected or, with
+  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
+  the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
   **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
-  `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
+  `E0479` a file at `-o` that is no generated wrapper, one with a text changed by hand, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
   **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
   the part fails its own checks at the given values with `--headless` or the viewer's Save (a
   `require`: `E0402`, an `ensure`: `E0403`, a primitive's dimension such as `E0422`, a connection — each
@@ -4762,7 +4953,9 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `xs[1mm]` | E0116 | index with a bare integer |
 | `tuple[0]` | E0117 | destructure: `let (a,b) = tuple;` |
 | `len(5)` | E0118 | `len` takes a list |
-| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly` |
+| `cylinder(..xs, …)` | E0119 | spread only into `union`/`fuse`/`assembly`/`label` |
+| `"M" + "6"`, `t == "A"` | E0110 | join with `label("M", 6)`; decide by a `Count` or a `Bool` |
+| `import "lib\teil";`, `"it\'s"` | E0541 | paths with `/`; only `\"` `\\` `\n` `\t` follow a backslash |
 | `mesh(g)` with no provided GearMesh | E0311 | `provide(g.axis, GearMesh{…})` first |
 | `clearance(a,b)` bound to a `let` | E0313 | use it only inside `obligation(pred, proc)` |
 | `assembly(a, screw)` | E0314 | join purchased parts via `bolt(…)`, not directly |
@@ -4782,6 +4975,7 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | no `fn main` | E0390 | add `fn main() { … emit …; }` |
 | `fn main` with no `emit` | E0391 | add at least one `emit <deliverable>;` |
 | `import "../x"` / absolute path | E0389 | import only inside the project tree |
+| `import_font f "f.woff2";` / a missing file | E0544 | a `.ttf` or `.otf` file of the project |
 | `require(teeth >= 8)` with too few teeth | E0402 (check) | satisfy the requirement |
 | `ensure(a == b)` that doesn't hold | E0403 (check) | make the equality hold |
 | connect mismatched interfaces | E0404 (check) | connect matching interface kinds/params |

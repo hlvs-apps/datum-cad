@@ -321,17 +321,21 @@ struct OcctCtx {
   // a fixed polygon) is done in datum-core; this only builds the face.
   std::size_t profile(rust::Slice<const double> pts);
 
-  // Build a planar FACE from a closed builder OUTLINE of straight segments and EXACT
-  // circular arcs — interleaved [x, y, arc, tx, ty] per vertex in the z = 0 plane, CCW,
-  // the first vertex NOT repeated: the edge leaving a vertex is a straight segment to the
-  // next one (arc = 0) or the circular arc from it through (tx, ty) to the next one
-  // (arc = 1, one GC_MakeArcOfCircle edge — a true circle, so a revolve of it is a true
-  // torus / sphere and an extrude a true cylinder). Adjacent edges share their vertex.
-  // REQUIRES a closed wire, a valid planar face and a positive area, else it throws.
   std::size_t surface_patch(std::size_t cols, rust::Slice<const double> poles);
   std::size_t profile_ellipse(double rx, double ry);
   std::size_t profile_spline(rust::Slice<const double> pts);
+
+  // Build a planar FACE in the z = 0 plane from a closed outline, CCW, the first vertex NOT
+  // repeated. Per vertex [x, y, kind, ax, ay, bx, by]: the edge leaving it is a straight
+  // segment (kind 0), the circular arc through a (1, one GC_MakeArcOfCircle edge — a true
+  // circle, so a revolve of it is a true torus / sphere and an extrude a true cylinder), or
+  // the Bezier curve with the control points a (2) or a and b (3). Adjacent edges share their
+  // vertex. REQUIRES a closed wire, a valid planar face and a positive area, else it throws.
   std::size_t profile_outline(rust::Slice<const double> pts);
+
+  // The same with holes: the vertices of all loops one after the other, and how many each
+  // loop has. The first loop is the outer one, CCW; the holes are CW.
+  std::size_t profile_area(rust::Slice<const double> pts, rust::Slice<const std::size_t> loops);
 
   // The surface type of every face of `h` in its canonical face map
   // (TopExp::MapShapes(FACE) order — the index of `faces_in_region`): the
@@ -780,6 +784,8 @@ struct OcctCtx {
   bool open_surface(std::size_t h) const;
   // TESTS: how far (mm^3) `volume` may be off (infinite: not known).
   double volume_error(std::size_t h) const;
+  // An error where `volume` of `h` is no sum over its bodies (one of `volume_overlaps`, by itself).
+  void volume_adds_up(std::size_t h) const;
   // Total face area of shape `h` (mm^2, on the exact geometry: no triangulation, so the
   // shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).
@@ -908,8 +914,9 @@ std::uint64_t gap_engine_queries();
 // TESTS: how many times the check of a boolean on this thread asked the kernel's point classifier.
 std::uint64_t boolean_witnesses();
 // TESTS: `true` measures this thread's commons without operand facts (`SolidFacts`): every
-// boolean checks its solids for inversion itself, every operand volume is measured anew (the
-// same values, bit for bit).
+// boolean checks its solids for inversion itself, every operand volume is measured anew; and
+// also intersects the faces and edges that are proven apart (`NearFiller`). The same values, bit
+// for bit.
 void set_common_reference(bool on);
 // TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
 // into twisted walls: the kernel's own, wrong, result then meets the consistency check.
@@ -922,6 +929,19 @@ bool boolean_volume_allowed(std::uint8_t kind, rust::Slice<const double> values,
                             rust::Slice<const double> errors);
 // TESTS: how many booleans on this thread left their inverted-solid check to the facts.
 std::uint64_t common_checks_skipped();
+// TESTS: how many pairs of sub-shapes the commons on this thread left out as apart (`NearFiller`).
+std::uint64_t common_pairs_left_out();
+// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread, without those of
+// a corner and an edge or another corner.
+std::uint64_t separation_pairs_measured();
+// TESTS: how far (mm) samples of a spline lie outside the boxes of its pieces, up to `most` of them
+// (`Pieces::outside`). `poles` are x, y, z and weight each, row by row with `columns` in a row: 1 for a
+// curve. It runs over [0, 1] with single knots at `inner_u` and `inner_v` (none: a Bezier one), and
+// `part` cuts [u1, u2] x [v1, v2] out of it. A curve is measured as an edge (`form` 0), or as the face
+// it makes extruded along Z (1) or turned about it (2), `part` telling how far.
+double spline_outside(rust::Slice<const double> poles, std::size_t columns,
+                      rust::Slice<const double> inner_u, rust::Slice<const double> inner_v,
+                      rust::Slice<const double> part, std::uint8_t form, std::int32_t most);
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();
 rust::String occt_version();

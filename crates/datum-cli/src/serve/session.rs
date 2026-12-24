@@ -281,8 +281,10 @@ struct Shows {
     parcel: Arc<Parcel>,
     sources: Arc<Sources>,
     dir: Arc<GenDir>,
-    /// Who measures, and who looks for the mounting order; each once somebody asked.
+    /// Who measures, who measures volumes, and who looks for the mounting order; each once somebody
+    /// asked.
     measuring: Option<Desk>,
+    volumes: Option<Desk>,
     mounting: Option<Desk>,
 }
 
@@ -884,6 +886,7 @@ impl Session {
                     sources: sources.clone(),
                     dir: built.dir,
                     measuring: None,
+                    volumes: None,
                     mounting: None,
                 });
                 self.status.shown = Some(ended.generation);
@@ -1019,7 +1022,8 @@ impl Session {
         let counts = shows.counts();
         self.kept.insert(shows.generation, (shows.dir, counts));
         self.forget();
-        let desks = [shows.measuring, shows.mounting].into_iter().flatten();
+        let desks = [shows.measuring, shows.volumes, shows.mounting];
+        let desks = desks.into_iter().flatten();
         self.reaping
             .extend(desks.map(|desk| desk.retire(why.clone())));
     }
@@ -1070,6 +1074,7 @@ impl Session {
         }
         let desk = match work {
             Work::Measure => &mut shows.measuring,
+            Work::Volume => &mut shows.volumes,
             Work::Mounting => &mut shows.mounting,
         };
         let desk = desk.get_or_insert_with(|| {

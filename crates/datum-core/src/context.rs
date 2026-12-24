@@ -207,6 +207,7 @@ pub fn lower_with_entries(program: &mut Program, entries: &BTreeSet<String>) -> 
             Item::Struct(s) => (s.name.node.as_str(), s.name.span),
             Item::ImportGeometry(d) => (d.name.node.as_str(), d.name.span),
             Item::ImportAssembly(d) => (d.name.node.as_str(), d.name.span),
+            Item::ImportFont(d) => (d.name.node.as_str(), d.name.span),
             _ => continue,
         };
         let (m, n) = match sym.split_once(SEP) {
@@ -847,7 +848,7 @@ fn scan_expr(
     binds: &mut Vec<Spanned<String>>,
 ) {
     match e {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Path { .. } => {}
+        Expr::Number { .. } | Expr::Int { .. } | Expr::Str { .. } | Expr::Path { .. } => {}
         Expr::Ident { name, span } => {
             if mine.contains_key(name) {
                 note_read(fx, name, None, *span);
@@ -886,7 +887,11 @@ fn scan_expr(
                 other => scan_expr(other, mine, index, fx, binds),
             }
             for a in args {
-                scan_expr(&a.value, mine, index, fx, binds);
+                let word = matches!(callee.as_ref(), Expr::Ident { name, .. }
+                    if !index.contains_key(name.as_str()) && crate::text::call::is_word(name, a));
+                if !word {
+                    scan_expr(&a.value, mine, index, fx, binds);
+                }
             }
         }
         Expr::StructLit { fields, .. } => {

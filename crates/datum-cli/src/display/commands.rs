@@ -9,7 +9,7 @@ use datum_core::draw::SheetFormat;
 use datum_core::geom::GeometryError;
 use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
 
-use super::build::{build, compile, construct, BuildArgs, Built, Outcome};
+use super::build::{build, compile, compile_for_viewer, construct, BuildArgs, Built, Outcome};
 use super::mounting::{self, Made, Members};
 use super::packing::Packing;
 use super::protocol::{
@@ -116,7 +116,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
     };
-    let compiled = compile(&a.design, &args);
+    let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
     let mut sources = compiled.sources(&a.design, a.wrapper.as_deref());
     let list = a.out.join(SOURCES_FILE);
@@ -156,6 +156,7 @@ fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(
         saved.push(SavedBody {
             file,
             node: b.node,
+            piece_of: b.piece_of,
             faces: [b.faces.start, b.faces.end],
             edges: [b.edges.start, b.edges.end],
         });

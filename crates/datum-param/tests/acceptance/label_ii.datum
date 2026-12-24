@@ -1,0 +1,15 @@
+// Fusion acceptance (datum-param): `II` engraved in a plate, two bars with round ends.
+fn main() {
+    process fdm;
+    emit label_ii();
+}
+
+fn bar(x: Length, h: Length) -> Solid {
+    let ends = fuse(move(cylinder(1mm, h, datum_z()), 0mm, -3mm, 0mm), move(cylinder(1mm, h, datum_z()), 0mm, 3mm, 0mm));
+    return move(fuse(move(box(1mm, 6mm, h), -0.5mm, -3mm, 0mm), ends), x, 0mm, 0mm);
+}
+
+fn label_ii(w: Length = 40mm, d: Length = 20mm, t: Length = 3mm, depth: Length = 0.6mm) -> Solid {
+    let text = fuse(bar(-1.25mm, depth), bar(1.25mm, depth));
+    return cut(box(w, d, t), move(text, w / 2, d / 2, t - depth));
+}

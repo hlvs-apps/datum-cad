@@ -49,6 +49,20 @@ impl Spawner {
     }
 }
 
+/// The command line of a child that does `work` (`__display-…`), for the caller to add to. Every
+/// child of the viewer is started with it: what this run was started with and decides about the
+/// geometry, a child has to be told, since it compiles the design on its own. That is `--printer`;
+/// the environment it inherits.
+pub(super) fn datum(exe: &Path, work: &str) -> Command {
+    let mut command = Command::new(exe);
+    command.arg(work);
+    if let Some(printer) = crate::printer_flag() {
+        // (One argument: an id with a dash in front is no option of the child.)
+        command.arg(format!("--printer={printer}"));
+    }
+    command
+}
+
 /// A running child. Dropping it kills the group without waiting; [`Child::kill`] waits too.
 pub(super) struct Child(tokio::process::Child);
 

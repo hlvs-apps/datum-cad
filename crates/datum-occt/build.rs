@@ -1,10 +1,7 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`,
-//! `src/viewer_*.cpp`) together with the cxx bridges
-//! (`src/lib.rs`, `src/viewer.rs`), and the searches it uses (`src/boxes.cpp`,
-//! `src/crossings.cpp`, `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`,
-//! `src/sheet.cpp`), and links against an installed OpenCascade.
+//! Compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
+//! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -208,6 +205,9 @@ fn fem_source_hash(manifest: &str) -> String {
 /// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
 const SHIM_SOURCES: &[&str] = &[
     "build.rs",
+    "src/bounds.cpp",
+    "src/bounds.h",
+    "src/bounds_samples.cpp",
     "src/boolean.cpp",
     "src/boolean.h",
     "src/boxes.cpp",
@@ -220,6 +220,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/lost_lines.h",
     "src/measure.cpp",
     "src/measure.h",
+    "src/near_filler.cpp",
+    "src/near_filler.h",
     "src/overlap.cpp",
     "src/overlap.h",
     "src/rays.cpp",
@@ -269,7 +271,9 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
+        .file("src/bounds_samples.cpp")
         .file("src/measure.cpp")
+        .file("src/near_filler.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")
@@ -280,9 +284,11 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
-    // What searches and measures by itself, without the kernel, is optimised in a debug build too:
-    // the tests spend their time in it.
+    // What searches and measures by itself, without the kernel, is optimised in a debug build too: the
+    // tests spend their time in it (loops over the poles of splines are 25 times as slow otherwise).
+    // After the shim, which needs it.
     cxx_build::bridges(Vec::<&str>::new())
+        .file("src/bounds.cpp")
         .file("src/boxes.cpp")
         .file("src/crossings.cpp")
         .file("src/lost_lines.cpp")
