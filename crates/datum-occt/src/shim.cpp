@@ -2703,40 +2703,71 @@ static void require_told(BooleanKind kind, const char* name, const LineSearch& l
   }
 }
 
-// How far (mm) `face` ends beside its `edge` at most, and how long that is.
-struct Beside {
-  double far = 0.0, length = 0.0;
-  Beside(const TopoDS_Face& face, const TopoDS_Edge& edge) {
+// What lies open between the faces that meet at an edge, where they end beside each other. The kernel can lay
+// an edge onto the wrong part of one of the surfaces, half a turn of a ring away, and raise the tolerance of
+// the edge until it holds that: then it finds nothing wrong, and the faces bound nothing. (Where two surfaces
+// nearly lie in one another nobody knows where they cross, and the edge can lie 1 mm beside where both
+// end. That opens nothing.)
+struct Open {
+  double away = 0.0;    // how far (mm) the way from the one end to the other leads from the first face
+  double volume = 0.0;  // how much material (mm³) may be missing or too much there
+  gp_Pnt at;            // where the edge begins
+
+  // `sides`: each face at the edge, and the edge as it stands in it.
+  explicit Open(const std::vector<std::pair<TopoDS_Face, TopoDS_Edge>>& sides) {
     constexpr int N = 32;
-    // (No further than the tolerance of the edge.)
-    if (BRep_Tool::Degenerated(edge) || !(BRep_Tool::Tolerance(edge) > BOOLEAN_SIDE_TOL)) {
-      return;
+    std::vector<BRepAdaptor_Curve> ends;
+    for (const auto& [face, edge] : sides) {
+      ends.emplace_back(edge, face);
     }
-    const BRepAdaptor_Curve line(edge), on_face(edge, face);
-    const double from = line.FirstParameter(), step = (line.LastParameter() - from) / N;
+    const double from = ends.front().FirstParameter(), step = (ends.front().LastParameter() - from) / N;
+    ShapeAnalysis_Surface surface(BRep_Tool::Surface(sides.front().first));
+    at = BRepAdaptor_Curve(sides.front().second).Value(from);
+    gp_Pnt last = ends.front().Value(from);
     for (int k = 0; k <= N; ++k) {
-      const gp_Pnt at = line.Value(from + k * step);
-      far = std::max(far, at.Distance(on_face.Value(from + k * step)));
-      length += k > 0 ? at.Distance(line.Value(from + (k - 1) * step)) : 0.0;
+      const gp_Pnt here = ends.front().Value(from + k * step);
+      double far = 0.0, off = 0.0;
+      for (std::size_t j = 1; j < ends.size(); ++j) {
+        const gp_Pnt there = ends[j].Value(from + k * step);
+        if (here.Distance(there) > std::max(far, BOOLEAN_SIDE_TOL)) {
+          far = here.Distance(there);
+          surface.ValueOfUV(gp_Pnt((here.XYZ() + there.XYZ()) * 0.5), Precision::Confusion());
+          off = surface.Gap();
+        }
+      }
+      away = std::max(away, off);
+      volume += 2.0 / 3.0 * off * far * here.Distance(last);
+      last = here;
     }
   }
 };
 
-// How much material (mm³) may be missing or too much where the faces of `s` end beside their edges.
-static double beside_edges(const TopoDS_Shape& s) {
-  double open = 0.0;
+// Every edge of `s` but for those in `given` whose tolerance can hide such a gap.
+static std::vector<Open> open_edges(const TopoDS_Shape& s, const TopTools_IndexedMapOfShape& given) {
+  NCollection_IndexedDataMap<TopoDS_Shape, std::vector<std::pair<TopoDS_Face, TopoDS_Edge>>,
+                             TopTools_ShapeMapHasher>
+      loose;
   for (TopExp_Explorer face(s, TopAbs_FACE); face.More(); face.Next()) {
-    for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
-      const Beside beside(TopoDS::Face(face.Current()), TopoDS::Edge(edge.Current()));
-      open += M_PI * beside.far * beside.far * beside.length;
+    for (TopExp_Explorer ex(face.Current(), TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::Tolerance(edge) > BOOLEAN_SIDE_TOL && !BRep_Tool::Degenerated(edge) &&
+          !given.Contains(edge)) {
+        if (!loose.Contains(edge)) {
+          loose.Add(edge, {});
+        }
+        loose.ChangeFromKey(edge).emplace_back(TopoDS::Face(face.Current()), edge);
+      }
     }
   }
-  return open;
+  std::vector<Open> out;
+  for (int k = 1; k <= loose.Extent(); ++k) {
+    out.emplace_back(loose(k));
+  }
+  return out;
 }
 
-// Throw `WrongBoolean` when a face of `result` ends far beside an edge that the boolean of `operands` made.
-// The kernel can lay an edge onto the wrong part of a surface, half a turn of a ring away, and raise the
-// tolerance of the edge until it holds that: then it finds nothing wrong, and the faces bound nothing.
+// Throw `WrongBoolean` when the faces of `result`, a boolean of the `operands`, end far beside each other at
+// an edge that it made.
 static void require_ends(const char* name, const std::vector<TopoDS_Shape>& operands,
                          const TopoDS_Shape& result) {
   constexpr double FAR = 0.1;  // (mm)
@@ -2744,27 +2775,21 @@ static void require_ends(const char* name, const std::vector<TopoDS_Shape>& oper
   for (const TopoDS_Shape& s : operands) {
     TopExp::MapShapes(s, TopAbs_EDGE, given);
   }
-  for (TopExp_Explorer face(result, TopAbs_FACE); face.More(); face.Next()) {
-    for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
-      const TopoDS_Edge& e = TopoDS::Edge(edge.Current());
-      if (BRep_Tool::Tolerance(e) > FAR && !given.Contains(e) &&
-          Beside(TopoDS::Face(face.Current()), e).far > FAR) {
-        const BRepAdaptor_Curve line(e);
-        const gp_Pnt at = line.Value(line.FirstParameter());
-        char buf[320];
-        std::snprintf(buf, sizeof(buf),
-                      "E0417: %s: the geometry kernel returned a wrong solid: a face ends beside its edge "
-                      "near (%.3f, %.3f, %.3f) mm",
-                      name, at.X(), at.Y(), at.Z());
-        throw WrongBoolean(buf);
-      }
+  for (const Open& open : open_edges(result, given)) {
+    if (open.away > FAR) {
+      char buf[320];
+      std::snprintf(buf, sizeof(buf),
+                    "E0417: %s: the geometry kernel returned a wrong solid: two faces end beside each other "
+                    "near (%.3f, %.3f, %.3f) mm",
+                    name, open.at.X(), open.at.Y(), open.at.Z());
+      throw WrongBoolean(buf);
     }
   }
 }
 
 // What is wrong with the shape of the boolean `op` of the operands of `lines`: a face contradicts them
 // (`require_faces`) or a point beside one (`require_points`), a line is lost in which two of their faces
-// cross, or a piece of a face, a face ends beside its edge (`require_ends`), or its volume is not what the
+// cross, or a piece of a face, two faces do not meet at an edge (`require_ends`), or its volume is not what the
 // two of them allow (`require_told`). Where a
 // line is lost, neither face was split, so a piece of each lies on both sides of the other, and one
 // point of it does not show that. Null when nothing is wrong. Operands that are not solids are only looked
@@ -3052,7 +3077,8 @@ static std::unique_ptr<SolidBoolean> boolean_made(
 // copy, the geometry cache — see it exactly as built. Throws when the kernel reports a
 // failure, returns no shape, or returns a wrong one (`WrongBoolean`); an un-checked `.Shape()`
 // would hand a null or half-built shape to the next operation. A wrong one is made again with lines
-// drawn into the operands (`LineSearch`) before it counts. Reads only its operands, so
+// drawn into the operands (`LineSearch`) before it counts, one of many operands with one after the other:
+// what two share can be measured. Reads only its operands, so
 // `booleans` and `cut_measures` run it on many pairs at once. With `hist`, records where the
 // result's faces come from, `handles` naming the operands in the arena; that history is
 // unknown when an operand's walls had to be split first.
@@ -3062,7 +3088,6 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   LineSearch lines(shapes);
-  // What only two of them share can be measured: then one after the other.
   const auto in_turn = [&] {
     TopoDS_Shape so_far = operands.front();
     for (std::size_t k = 1; k < operands.size(); ++k) {
@@ -3078,11 +3103,11 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
   std::unique_ptr<SolidBoolean> made = boolean_made(kind, name, operands, lines, shares);
   const std::exception_ptr wrong = what_is_wrong(kind, name, *made, lines, shared);
   for (std::exception_ptr still = wrong; still;) {
+    if (t_draw_lines && operands.size() > 2 && lines.cross()) {
+      return in_turn();
+    }
     if (!t_draw_lines || !lines.draw()) {
       std::rethrow_exception(wrong);
-    }
-    if (operands.size() > 2) {
-      return in_turn();
     }
     try {
       made = boolean_made(kind, name, operands, lines, shares);
@@ -6587,7 +6612,7 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
         made = boolean_made(BooleanKind::Common, "section", operands, lines, nullptr);
         wrong = what_is_wrong(BooleanKind::Common, "section", *made, lines, &shared);
         first = first != nullptr ? first : wrong;
-        if (wrong != nullptr && !lines.draw()) {
+        if (wrong != nullptr && (!t_draw_lines || !lines.draw())) {
           std::rethrow_exception(first);
         }
       }
@@ -10246,7 +10271,9 @@ static Integral common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double f
   Integral vol;
   if (!result.IsNull()) {
     vol = volume_integral(result);
-    vol.error += beside_edges(result);
+    for (const Open& open : open_edges(result, {})) {
+      vol.error += open.volume;
+    }
   }
   // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
   // is false, so the clamp below would report NO interference — a caller (the channel
@@ -10363,11 +10390,12 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
   const auto known = [](const Integral& v) {
     return v.error <= std::max(1e-4, BOOLEAN_VOLUME_REL * v.value);
   };
-  // Of a volume that is right as far as can be seen: 0 where that is known. Where not everything could be
-  // looked at, what the two share lies between it and what is measured without a boolean.
+  // The answer from a volume that is known and right as far as can be seen. Where not everything could be
+  // looked at, what the two share lies between it and what is measured without a boolean. (With `seen`,
+  // `about` says so.)
   const auto believed = [&](const Integral& v) -> Integral {
-    if (lines.complete()) {
-      return {v.value, known(v) ? 0.0 : v.error};
+    if (lines.complete() || seen != nullptr) {
+      return {v.value, 0.0};
     }
     const Integral& other = shared.measured().measured();
     const double low = std::max(0.0, std::min(v.value, other.value - other.error));
@@ -10490,8 +10518,8 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
     // The two disagree, or the measurement is not close enough to say: what is shared is what the
     // one says, or the other, or lies between.
     const Integral& other = seen->measured();
-    const double low = std::max(0.0, std::min(vol, other.value - other.error));
-    const double high = std::max(vol, other.value + other.error);
+    const double low = std::max(0.0, std::min(vol - first.error, other.value - other.error));
+    const double high = std::max(vol + first.error, other.value + other.error);
     if (!std::isfinite(high)) {
       throw std::runtime_error(std::string("common_volume: ") + NOT_TOLD);
     }
@@ -11497,7 +11525,7 @@ rust::Vec<double> OcctCtx::face_crossings(std::size_t a, std::size_t b) const {
 double OcctCtx::overlap(std::size_t a, std::size_t b, double& error) const {
   try {
     Skins skins;
-    const Overlap shared(at(a), at(b), skins);
+    const Overlap shared(at(a), at(b), skins, LineSearch({at(a), at(b)}).facing());
     error = shared.told() ? shared.measured().error : HUGE_VAL;
     return shared.measured().value;
   } catch (...) {

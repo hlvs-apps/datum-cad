@@ -1346,7 +1346,8 @@ pub struct OcctBackend {
 
 impl OcctBackend {
     /// TESTS: the volume (mm³) that `a` and `b` share as the shim's `Overlap`, which uses no
-    /// boolean, measures it, and how far that may be off (infinite: it cannot tell).
+    /// boolean, measures it from where their crossings are seen best, and how far that may be off
+    /// (infinite: it cannot tell).
     #[doc(hidden)]
     pub fn overlap(&self, a: Handle, b: Handle) -> GeometryResult<(f64, f64)> {
         let mut error = 0.0;
