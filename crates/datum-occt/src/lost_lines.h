@@ -46,13 +46,19 @@ class LineSearch {
   // taken out.
   TopoDS_Shape without_lines(BRepAlgoAPI_BuilderAlgo& op, const TopoDS_Shape& result) const;
 
+  // A place where faces of two operands cross, and which two of the operands these are.
+  struct Place : Crossing {
+    int pair;
+  };
+
  private:
   std::vector<TopoDS_Shape> turn_balls() const;
+  std::vector<TopoDS_Shape> drawn_across(const std::vector<Crossing>& places, bool both);
 
   Crosser crosser_;
   std::vector<TopoDS_Shape> operands_;  // of the last boolean
-  std::vector<Crossing> all_;           // where they cross
-  std::vector<Crossing> lost_;          // and it lost a line
+  std::vector<Place> all_;              // where they cross
+  std::vector<Place> lost_;             // and it lost a line
   bool complete_ = true;
   int rounds_ = 0;  // of drawing
   int tries_ = 0;   // since the last one that lost less than any before

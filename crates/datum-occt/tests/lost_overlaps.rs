@@ -332,6 +332,44 @@ fn rings_that_overlap_share_what_they_share() {
         };
         check_overlap(&format!("rings {k}"), &still(ring), &up);
     }
+    // Two that dip into each other by 0.02 mm only.
+    let ring = |r: f64, tube: f64| still(Kind::Ring { r, tube });
+    let low = Body {
+        at: [1.1444, -0.3969, -3.9082],
+        ..ring(11.296, 2.3416)
+    };
+    check_overlap("a thin lens", &ring(13.587, 1.733), &low);
+}
+
+// Value: protects=a `fuse` of many solids of which every two lose a line: all of them are found; fails_when=
+// the lines are drawn for a few of the solids at a time, so that the kernel is asked too often and the
+// fuse is refused (E0417); why_new=the other tests give a boolean two solids; seam=LineSearch::draw;
+// no_claim=how often the kernel is asked
+#[test]
+fn a_fuse_of_many_rings_loses_none_of_their_lines() {
+    let ring = Kind::Ring { r: 8.0, tube: 3.0 };
+    let up = Body {
+        kind: ring,
+        axis: [1.0, 0.0, 0.0],
+        angle: 1f64.to_radians(),
+        at: [0.0, 0.0, 4.0],
+    };
+    let (both, _) = shared(&still(ring), &up);
+    let mut b = backend();
+    let mut rings = Vec::new();
+    const TWOS: usize = 18;
+    for k in 0..TWOS {
+        for mut body in [still(ring), up] {
+            body.at[0] += 30.0 * k as f64;
+            rings.push(body.build(&mut b));
+        }
+    }
+    let fused = b.fuse_many(&rings).expect("fused");
+    let (got, want) = (
+        b.volume(fused).expect("volume"),
+        TWOS as f64 * (still(ring).volume() + up.volume() - both),
+    );
+    assert!((got - want).abs() < 0.002 * want, "{got}, not {want}");
 }
 
 // Value: protects=the same for solids nearly in one place and for thin lenses, which touch a face far

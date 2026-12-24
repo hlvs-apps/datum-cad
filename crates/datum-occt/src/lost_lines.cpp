@@ -68,13 +68,14 @@ constexpr double THIN = 2e-3;
 // How inexact (mm) a line of the kernel may be.
 constexpr double INEXACT = 1e-3;
 
-// So many edges are drawn into an operand at a time, and so often. (Of 250 pairs of rings the kernel
-// got wrong, most were right after one round, and all after eight.)
+// Of the places where two operands lost a line, one gets an edge first, in the one operand: every edge
+// makes the next boolean longer. After that so many get one, in both, and so often. (Of 392 pairs of
+// rings, balls and pins the kernel got wrong, 348 were right after one round and 389 after five.)
 constexpr std::size_t LINES = 4;
-constexpr int MOST_ROUNDS = 12;
+constexpr int MOST_ROUNDS = 5;
 
 // After so many rounds that lost no less than one before, the kernel will not get it right.
-constexpr int PATIENCE = 3;
+constexpr int PATIENCE = 2;
 
 using Images = TopTools_DataMapOfShapeListOfShape;
 
@@ -186,9 +187,19 @@ bool run_through(const std::vector<Edge>& edges, const Crossing& c) {
   });
 }
 
-// The line of the parameters of `face` through `at` that runs the most across `line`: from border to
-// border of the rectangle the face lies in.
-TopoDS_Edge line_across(const TopoDS_Face& face, const gp_Pnt& at, const gp_Vec& line) {
+// A line that meets another at this angle (its sine) or more cuts it well enough.
+constexpr double ASKEW = 0.5;
+
+// A line across a face that is so many times as long as the face is wide there is cut off: along the wall
+// of a rail of 1 m the kernel takes seconds to draw it.
+constexpr double LONG = 4.0;
+
+// Adds the edges to `out` that cut `face` at the place `at` across `line`: one of the two lines of its
+// parameters through there, from border to border of the rectangle the face lies in. It is the one that
+// runs the most across, or where both run across it the shorter. A long one ends at two lines of the
+// other kind, one on either side: a piece of the face about as long as wide is cut in two then.
+void draw_across(const TopoDS_Face& face, const gp_Pnt& at, const gp_Vec& line,
+                 TopTools_ListOfShape& out) {
   const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
   Handle(ShapeAnalysis_Surface) places = new ShapeAnalysis_Surface(surface);
   gp_Pnt2d uv = places->ValueOfUV(at, 1e-7);
@@ -202,14 +213,49 @@ TopoDS_Edge line_across(const TopoDS_Face& face, const gp_Pnt& at, const gp_Vec&
   gp_Pnt p;
   gp_Vec du, dv;
   surface->D1(u, v, p, du, dv);
-  const auto across = [&](const gp_Vec& d) {
-    const double size = d.Magnitude() * line.Magnitude();
-    return size > 0.0 ? d.Crossed(line).Magnitude() / size : 0.0;
+  struct Way {
+    bool along_u;
+    double at, from, to;
+    gp_Vec d;
+    double across = 0.0, length = 0.0;
   };
-  const bool along_v = across(dv) >= across(du);
-  const Handle(Geom_Curve) curve = along_v ? surface->UIso(u) : surface->VIso(v);
-  BRepBuilderAPI_MakeEdge edge(curve, along_v ? v0 : u0, along_v ? v1 : u1);
-  return edge.IsDone() ? edge.Edge() : TopoDS_Edge();
+  const auto curve = [&](bool along_u, double where) {
+    return along_u ? surface->VIso(where) : surface->UIso(where);
+  };
+  const auto add = [&](bool along_u, double where, double from, double to) {
+    BRepBuilderAPI_MakeEdge edge(curve(along_u, where), from, to);
+    if (edge.IsDone()) {
+      out.Append(edge.Edge());
+    }
+  };
+  Way along_u{true, u, u0, u1, du}, along_v{false, v, v0, v1, dv};
+  for (Way* way : {&along_u, &along_v}) {
+    const double size = way->d.Magnitude() * line.Magnitude();
+    way->across = size > 0.0 ? way->d.Crossed(line).Magnitude() / size : 0.0;
+    const Handle(Geom_Curve) c = curve(way->along_u, way->along_u ? v : u);
+    constexpr int N = 16;
+    gp_Pnt last = c->Value(way->from);
+    for (int k = 1; k <= N; ++k) {
+      const gp_Pnt next = c->Value(way->from + (way->to - way->from) * k / N);
+      way->length += next.Distance(last);
+      last = next;
+    }
+  }
+  const bool either = std::min(along_u.across, along_v.across) >= ASKEW;
+  const bool take_v = either ? along_v.length <= along_u.length : along_v.across >= along_u.across;
+  Way &best = take_v ? along_v : along_u, &other = take_v ? along_u : along_v;
+  if (best.length > LONG * other.length && other.length > 0.0 && best.d.Magnitude() > 0.0) {
+    const double reach = other.length / best.d.Magnitude();
+    if (best.at - best.from > 1.5 * reach) {
+      best.from = best.at - reach;
+      add(other.along_u, best.from, other.from, other.to);
+    }
+    if (best.to - best.at > 1.5 * reach) {
+      best.to = best.at + reach;
+      add(other.along_u, best.to, other.from, other.to);
+    }
+  }
+  add(best.along_u, other.at, best.from, best.to);
 }
 
 // Whether `face` is all of a ball: its edges are the seam and the poles.
@@ -227,7 +273,7 @@ bool whole_ball(const TopoDS_Face& face) {
 }
 
 // The ball of `face` with its poles as far as can be from the `places` where something crosses it.
-TopoDS_Face turned_ball(const TopoDS_Face& face, const std::vector<Crossing>& places) {
+TopoDS_Face turned_ball(const TopoDS_Face& face, const std::vector<LineSearch::Place>& places) {
   const gp_Sphere ball = BRepAdaptor_Surface(face, Standard_False).Sphere();
   gp_Dir best = ball.Position().Direction();
   double farthest = -1.0;
@@ -272,14 +318,17 @@ void add_images(BRepAlgoAPI_BuilderAlgo& op, TopTools_IndexedMapOfShape& edges) 
   }
 }
 
-// `most` of `places`, from all over them.
-std::vector<Crossing> spread(const std::vector<Crossing>& places, std::size_t most) {
-  if (places.size() <= most) {
-    return places;
-  }
+// `most` of `places` for every two operands (those stand next to each other), from all over them.
+std::vector<Crossing> spread(const std::vector<LineSearch::Place>& places, std::size_t most) {
   std::vector<Crossing> out;
-  for (std::size_t k = 0; k < most; ++k) {
-    out.push_back(places[k * places.size() / most]);
+  for (std::size_t from = 0, to = 0; from < places.size(); from = to) {
+    while (to < places.size() && places[to].pair == places[from].pair) {
+      ++to;
+    }
+    const std::size_t n = std::min(most, to - from);
+    for (std::size_t k = 0; k < n; ++k) {
+      out.push_back(places[from + k * (to - from) / n]);
+    }
   }
   return out;
 }
@@ -298,17 +347,18 @@ const Crossing* LineSearch::lost(BRepAlgoAPI_BuilderAlgo& op,
   all_.clear();
   lost_.clear();
   complete_ = true;
+  int pair = 0;
   for (std::size_t i = 0; i < operands.size(); ++i) {
-    for (std::size_t j = i + 1; j < operands.size(); ++j) {
+    for (std::size_t j = i + 1; j < operands.size(); ++j, ++pair) {
       const Crossings seen = crosser_.between(operands[i], operands[j], false);
       complete_ = complete_ && seen.complete;
       for (const Crossing& c : seen.found) {
-        all_.push_back(c);
+        all_.push_back({c, pair});
         // (At the edge of the one the two may only touch.)
         const Borders &a = borders(c.a), &b = borders(c.b);
         if (!run_through(a.own, c) && !run_through(b.own, c) &&
             !(run_through(a.drawn, c) && run_through(b.drawn, c))) {
-          lost_.push_back(c);
+          lost_.push_back({c, pair});
         }
       }
     }
@@ -344,8 +394,8 @@ std::optional<TopoDS_Face> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
 }
 
 std::vector<TopoDS_Shape> LineSearch::draw() {
-  // (The less is lost, the nearer it is to being right.)
-  if (lost_.size() < least_) {
+  // (The less is lost, the nearer it is to being right. Where nothing is, it is wrong in another way.)
+  if (!lost_.empty() && lost_.size() < least_) {
     least_ = lost_.size();
     tries_ = 0;
   }
@@ -360,9 +410,19 @@ std::vector<TopoDS_Shape> LineSearch::draw() {
       return turned;
     }
   }
-  // (Where no line is missing, at other places each time.)
-  const std::vector<Crossing> places =
-      lost_.empty() ? spread(all_, LINES + rounds_) : spread(lost_, LINES);
+  if (!lost_.empty() && !drawn()) {
+    std::vector<TopoDS_Shape> out = drawn_across(spread(lost_, 1), false);
+    if (!out.empty()) {
+      return out;
+    }
+  }
+  // (Where no line is missing, at a few other places each time.)
+  return drawn_across(lost_.empty() ? spread(all_, 1 + rounds_) : spread(lost_, LINES), true);
+}
+
+// The operands with an edge at each of `places`, across the face of the first of the two that cross
+// there, and with `both` across the other. Empty when none could be drawn.
+std::vector<TopoDS_Shape> LineSearch::drawn_across(const std::vector<Crossing>& places, bool both) {
   std::vector<TopoDS_Shape> out = operands_;
   bool drew = false;
   for (TopoDS_Shape& operand : out) {
@@ -370,12 +430,11 @@ std::vector<TopoDS_Shape> LineSearch::draw() {
     TopExp::MapShapes(operand, TopAbs_FACE, faces);
     TopTools_ListOfShape lines;
     for (const Crossing& c : places) {
-      for (const TopoDS_Face* face : {&c.a, &c.b}) {
-        const TopoDS_Edge line =
-            faces.Contains(*face) ? line_across(*face, c.at, c.along) : TopoDS_Edge();
-        if (!line.IsNull()) {
-          lines.Append(line);
-        }
+      if (faces.Contains(c.a)) {
+        draw_across(c.a, c.at, c.along, lines);
+      }
+      if (both && faces.Contains(c.b)) {
+        draw_across(c.b, c.at, c.along, lines);
       }
     }
     if (lines.IsEmpty()) {
@@ -419,7 +478,7 @@ std::vector<TopoDS_Shape> LineSearch::turn_balls() const {
     bool here = false;
     for (int k = 1; k <= faces.Extent(); ++k) {
       const TopoDS_Face& face = TopoDS::Face(faces(k));
-      const std::vector<Crossing>& of = lost_.empty() ? all_ : lost_;
+      const std::vector<Place>& of = lost_.empty() ? all_ : lost_;
       if (whole_ball(face) && std::any_of(of.begin(), of.end(), [&](const Crossing& c) {
             return c.a.IsSame(face) || c.b.IsSame(face);
           })) {

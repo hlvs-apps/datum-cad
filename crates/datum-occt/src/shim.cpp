@@ -6181,7 +6181,11 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
       if (res.IsNull()) {
         continue;
       }
-      require_faces(BooleanKind::Common, "section", op, operands, res);
+      LineSearch lines;
+      if (const std::exception_ptr wrong =
+              what_is_wrong(BooleanKind::Common, "section", op, operands, res, lines)) {
+        std::rethrow_exception(wrong);
+      }
       for (TopExp_Explorer ex(res, TopAbs_SOLID); ex.More(); ex.Next()) {
         builder.Add(kept, ex.Current());
         ++nkept;
