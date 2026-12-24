@@ -245,6 +245,34 @@ fn a_file_of_curves_is_no_part_and_leaves_no_file() {
     assert!(said.contains("[E0448]"), "{said}");
 }
 
+// Value: protects=letters are cut into a body of triangles, and onto it, like into the exact one, and the file holds each; fails_when=the check of a boolean with such a body, or the count of what is written, takes a group of small solids for a wrong one; why_new=each came from a branch of its own; seam=none; no_claim=letters on a round body.
+#[test]
+fn letters_are_cut_into_a_body_of_triangles() {
+    let letters = "move(extrude(text_profile(\"M6:i\", 4mm), 2mm, datum_z()), 5mm, 10mm, 29mm)";
+    let volume = |body: &str| {
+        let dir = triangles(body);
+        let (code, said) = datum(dir.path(), &["build", "d.datum", "-o", "new.step"]);
+        assert_eq!(code, Some(0), "{body}:\n{said}");
+        let (_, said) = datum(dir.path(), &["inspect", "new.step"]);
+        let sizes = said
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("volume "));
+        sizes
+            .map(|l| l.split(' ').next().unwrap().parse::<f64>().unwrap())
+            .sum::<f64>()
+    };
+    for join in ["cut", "fuse", "intersect"] {
+        let of = |t: &str| {
+            volume(&format!(
+                "fn p() -> Solid {{ return {join}({t}, {letters}); }}"
+            ))
+        };
+        let (is, should) = (of("t"), of("box(10mm, 20mm, 30mm)"));
+        assert!((is - should).abs() < 1e-3, "{join}: {is}, not {should}");
+        assert!((should - 6000.0).abs() > 5.0, "{join}: {should}");
+    }
+}
+
 // Value: protects=a supplier's assembly with a surface left over beside its solid is read, and every command that reads it says that the surface is left out and is no obstacle; fails_when=the surface is an error, or goes without a word, as it did; why_new=files of other programs often hold such surfaces; seam=none; no_claim=what the surface is there for.
 #[test]
 fn a_surface_beside_the_solids_of_an_assembly_is_left_out_and_named() {

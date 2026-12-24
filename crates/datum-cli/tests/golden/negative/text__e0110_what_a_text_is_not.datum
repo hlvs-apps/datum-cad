@@ -1,0 +1,49 @@
+// A text is passed on and printed, never compared, calculated with or taken apart.
+struct Text { a: Length }
+struct Tag { text: Text, d: Length }
+
+fn tag(text: Text = 5mm) -> Tag { return Tag { text: 3, d: "M6" }; }
+
+fn wrong(t: Text, xs: [Text]) -> Text {
+    let joined = t + "b";
+    let less = t - 1;
+    let twice = 2 * t;
+    let minus = -t;
+    let same = t == "M6";
+    let before = "a" < "b";
+    let first = t[0];
+    let count = len(t);
+    for c in t { }
+    if t { }
+    let mixed = ["a", 1mm];
+    let length: Length = "8mm";
+    let number: Text = 8;
+    let size = box("a", 1mm, 1mm);
+    return 1;
+}
+
+fn labels(s: Solid, f: Force, a: Length, xs: [Length], ys: [Force]) -> Text {
+    let nothing = label();
+    let named = label(text: "a");
+    let solid = label(s);
+    let force = label("F = ", f);
+    let stress = label(f / (a * a));
+    let area = label(a * a);
+    let truth = label(a > 1mm);
+    let list = label(xs);
+    let spread = label(..ys);
+    let one = label(..a);
+    return label("a", unknown);
+}
+
+fn main() {
+    process fdm;
+    let p = box(1mm, 1mm, 1mm);
+    let s = "Kopf";
+    p.name = s;
+    p.name = label("Kopf_", 1);
+    p.process = "fdm";
+    p.material = "pla";
+    p = "a";
+    emit "a";
+}

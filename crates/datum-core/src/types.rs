@@ -27,6 +27,9 @@ pub enum Type {
     Part,
     /// A datum axis (`datum_z()`).
     Axis,
+    /// A text (`"M6"`, `label("M", 6)`). It is bound, passed on and put on a part; it is never
+    /// compared, taken apart or calculated with.
+    Text,
     /// An opaque, inherently-closed 2D section in its own local `Z = 0` plane,
     /// produced ONLY by a profile-builder builtin (`rect_profile`,
     /// `circle_profile`, `regular_profile`, `rounded_rect_profile`). Follows the
@@ -139,6 +142,8 @@ pub enum Type {
     /// Which part(s) of a `screw` turn: `turning(hole)`, `turning(hole, thread)`.
     /// Annotatable as `Turning`; consumed by `screw(...)` as its third argument.
     Turning,
+    /// A font file of the project, bound by `import_font`. Annotatable as `Font`.
+    Font,
     /// A homogeneous list `[T]`. An eval-time-only collection; never reaches IR.
     List(Box<Type>),
     /// A heterogeneous, fixed-arity tuple `(T1, T2, ...)`. Eval-time only;
@@ -192,6 +197,7 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
+            "Text" => Some(Type::Text),
             // A 2D section, annotatable like `Solid` (a helper may return one).
             "Profile" => Some(Type::Profile),
             // A sweep path, annotatable like `Solid`/`Profile`.
@@ -221,6 +227,7 @@ impl Type {
             "Wheel" => Some(Type::Wheel),
             "RideAssembly" => Some(Type::RideAssembly),
             "Turning" => Some(Type::Turning),
+            "Font" => Some(Type::Font),
             _ => None,
         }
     }
@@ -280,6 +287,7 @@ impl Type {
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),
             Type::Axis => "Axis".to_string(),
+            Type::Text => "Text".to_string(),
             Type::Profile => "Profile".to_string(),
             Type::Path => "Path".to_string(),
             Type::Surface => "Surface".to_string(),
@@ -307,6 +315,7 @@ impl Type {
             Type::Wheel => "Wheel".to_string(),
             Type::RideAssembly => "RideAssembly".to_string(),
             Type::Turning => "Turning".to_string(),
+            Type::Font => "Font".to_string(),
             Type::List(t) => format!("[{}]", t.display()),
             Type::Tuple(ts) => format!(
                 "({})",

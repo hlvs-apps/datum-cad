@@ -48,6 +48,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
+| a sketch of several filled areas | one extrude of all of them, found by `areasOf` (§4.3) | **works**, exact |
+| `extrude(text_profile(…), h)` | the letters drawn as they are at export, without dimensions, in one or more sketches (§4.3) | **works**, exact; place and depth parametric, the letters not (`W0910`); a font file's letters **freeze** |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
 | `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
@@ -289,6 +291,55 @@ are found, and stamped on their next update).
   baked in at export (changing the count needs a re-export).
 - `sketch.isFullyConstrained` is readable — assert it in debug output.
 - Profiles: `sketch.profiles.item(i)`; `profile.areaProperties()` for checks.
+
+### 4.3 Several filled areas in one sketch
+
+Fusion makes a profile of the inside of EVERY closed loop, what lies in it cut out: an `Ä` gives
+four (the letter, its two dots, and the inside of the letter's hole), and lists them in an order
+of its own. For one area the writer takes the largest profile with its number of loops
+(`profileOf`); for a sketch of several (MODEL.md §2) that would drop letters or fill holes, so
+`areasOf(s, [loops of each area])` reads which profile lies in which: a loop is the OUTER one of
+the profile inside it (`ProfileLoop.isOuter`) and an inner one of the profile round it, and both
+name the same sketch curve (`ProfileCurve.sketchEntity`, compared by `entityToken`). The filled
+profiles are an even number of loops deep. Their loops must be the ones the model has, else the
+script stops. All of them go into one `ObjectCollection` for `extrudeFeatures.createInput`: a new
+body per area, or one join / cut.
+
+The loops per area are part of the document's structure (§14.1): a hole that goes to another area
+is a rebuild, a letter that only moves an update. The parameters script is not written for values
+at which areas touch.
+
+**Letters** (`extrude(text_profile(…), h)` in the technical lettering, MODEL.md §2): no parameter moves a
+letter's points, so `letters(s, rows, stamp)` draws them AT their places, without dimensions. A shape
+is a constant of the script named by the hash of its outline (`G_…`), sent once, and a row gives the
+places of all its letters. A long text is several sketches (at most 10 000 characters of numbers
+each), all on the base plane: a sketch with its extrude is one step of a script split over calls (§7.1),
+where one on an offset plane would keep every step that uses the plane in one call. The extrude starts
+where a move by constants (along the plane's normal also by a parameter) takes the letters; a move in
+the plane by a parameter is one `Move` of all of them. One combine then cuts or joins them. Letters of
+a font file are Bézier curves and stay a frozen body (§7).
+
+**Measured** (cloud `Latest`, 2026-12-23): `II`, `8`, `Ä`, an `@`-like nesting and `OTTO Ä8` equal datum's
+build before and after a change of parameters (MODEL.md §6). `examples/text_label.datum` likewise: the
+plate (volume and area to the 1e-6 the report prints, at `w` 50 → 60, `t` 4 → 5 too) and the tag. A plate
+with 256 letters of 79 shapes comes in 3 calls and is exact too, also at another place and depth:
+
+| 256 letters of 79 shapes, 5 sketches | ms |
+| --- | --- |
+| drawn from end point to end point (a sketch point of its own per vertex: 11 400; each shape once and then `Sketch.copy`: 38 000) | 5200 |
+| the 5 extrudes | 3900 |
+| named, moved and cut | 3400 |
+| the datum check and the report | 5800 |
+| three parameters changed, recomputed and measured | 14 400 |
+
+A `chain`, which pins every point by dimensions (12 for an `I`), took 90 s for 55 letters.
+
+A text changed in datum and pushed into the saved documents (`datum push test`) is a new version of the
+part: the timeline is kept up to the group that draws the letters (§14.3, 2.). A changed depth is an
+update of the parameters.
+
+`cargo test -p datum-param --test fusion_areas -- --ignored` (needs node) runs `areasOf` against
+2000 random nestings, listed in random order.
 
 ## 5. References by geometric key
 
@@ -963,9 +1014,10 @@ build of every part and its solve of every occurrence there) and writes the step
 a part whose holes only MOVE keeps its volume and box, but its rims carry joints) or that datum
 builds differently there, by its measurements or in a frozen body (`checkPart` against datum's
 build at the value, 1e-4 mm surface tolerance; `checkFrozen` against the `frozen` stamps (§14.1) of
-the bodies datum builds there when one is another: no parameter moves a frozen body, so such a part
-is reported not to follow, also when it measures the same — a hole moved inside a frozen plate, or
-only a cutting tool that got longer; a part whose derived parameter has not caught up yet is
+the bodies datum builds there when one is another, `checkLetters` against the `letters` stamps (§14.3)
+of the texts: no parameter moves a frozen body or a letter, so such a part is reported not to follow,
+also when it measures the same — a hole moved inside a frozen plate, only a cutting tool that got
+longer, a label "21" for "12"; a part whose derived parameter has not caught up yet is
 `datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
 datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,
 `assembly back` (saved at the exported value). The steps are listed in the parameters script's
@@ -1235,7 +1287,7 @@ keeps):
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
 | a part, `fp` or `structure` equal, but not known to have every face in place (its `parts` stamp is not its `fp`: a datum before this check saved it, or its own check failed) | `rebuild` | ONCE: held against a scratch build (§14.3). Every face the same: stamped and saved as a new version (`compared face by face`), the assembly then updated. Else rebuilt whole. The scratch build fails the part's check: the push stops, `E0926`; with `--keep-going` the part is rebuilt whole, saved and named at the end, or left as it is when it holds that very build already (`failed <fp>`) |
 | a part that is to be rebuilt and could be edited in place or compared, and the export has no EDIT script that compares its faces (an export by datum v0.36.0.0 or older) | refused | `E0929` before anything changes, naming the parts: export again. `--force`: resumed or rebuilt whole. A part whose update turns out not to follow stops the push there, itself untouched |
-| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved with `parts` = `failed <fp>` and named at the end; the next push compares it again) |
+| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` and every text's `letters` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved with `parts` = `failed <fp>` and named at the end; the next push compares it again) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | a part whose link to the parameters document is lost (§13.7), whatever else is equal | `rebuild` | rebuilt whole (§14.3, 3.), the only way to a new link: no edit in place, no resumed rebuild, no waiting for a value that never comes. `--dry-run` names it (`its link to the parameters document is lost`). A joint outside datum on a raw face of it breaks, one on a `datum:<name>` joint origin stays (§14.4) |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
@@ -1327,7 +1379,10 @@ structure, a check that fails, an error) closes the document unsaved and goes on
 A FROZEN body has no values to set, so before anything is set its exact geometry must be the new
 build's already: the `frozen` stamp (§14.1) of each base feature equal in both timelines, else
 `datum: not editable: frozen body … changed`. An unchanged one does not stop the edit of another
-feature.
+feature. Nor have the letters of a text (§4.3): the sketch that holds them is stamped with their
+hash (`datum` / `letters`), and other letters, or the same ones elsewhere, are
+`datum: not editable: the letters of sketch … changed`. The part is then rebuilt from the group that
+draws them on (2.).
 
 A document saved by datum v0.36.0.0 or older has no such stamp, and its frozen bodies may be old
 ones although the document is stamped current (the edit compared their volume and area only). An

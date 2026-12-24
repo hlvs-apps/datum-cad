@@ -20,6 +20,7 @@ use super::names::fusion_names;
 use super::prelude::prelude_for;
 use crate::model::*;
 use crate::target::*;
+use datum_core::param::ExprEval;
 use datum_core::span::Span;
 
 /// The Fusion 360 target (TypeScript for `MCP.ExecuteTypeScript`).
@@ -319,6 +320,10 @@ struct Writer<'m> {
     plan: super::fold::Plan,
     /// The pose the next frozen body is built at (a fold).
     frozen_at: Option<super::fold::Rigid>,
+    /// The letter shapes the sketches draw, by the name of their constant.
+    letter_shapes: BTreeMap<String, String>,
+    /// The stamps of the sketches of letters, in timeline order ([`Stamps::letters`]).
+    letters: Vec<String>,
 }
 
 impl<'m> Writer<'m> {
@@ -727,6 +732,15 @@ impl<'m> Writer<'m> {
             nums(&f3.v)
         );
         self.line(&l);
+        if let Some(text) = &s.letters {
+            // (no parameter moves letters in their plane: `fold::drawable`)
+            let by = (off[0].c, off[1].c);
+            let (rows, stamp) = super::letters::drawn(text, by, &mut self.letter_shapes);
+            self.line(&format!(
+                "const n{ci}_{fi} = letters({fv}, {rows}, '{stamp}');"
+            ));
+            self.letters.push(stamp);
+        }
         for (k, c) in s.curves.iter().enumerate() {
             let cs = format!("{site}.curves[{k}]");
             match c {
@@ -883,17 +897,33 @@ impl<'m> Writer<'m> {
         }
     }
 
-    /// `profileOf(s…, loops)` for profile sketch `fid`.
+    /// What a feature takes of profile sketch `fid`: `profileOf(s…, loops)`, or for a sketch of
+    /// several areas `areasOf(s…, [loops of each])` (letters: what drew them says how many).
     fn profile(&self, ci: usize, fid: FeatureId) -> String {
-        let loops = match self.model.components[ci]
+        let sketch = match self.model.components[ci]
             .features
             .get(fid.0)
             .map(|f| &f.kind)
         {
-            Some(FeatureKind::Sketch(s)) => s.curves.len(),
-            _ => 1,
+            Some(FeatureKind::Sketch(s)) => Some(s),
+            _ => None,
         };
-        format!("profileOf(s{ci}_{}, {loops})", fid.0)
+        match sketch {
+            Some(s) if s.letters.is_some() => format!("areasOf(s{ci}_{f}, n{ci}_{f})", f = fid.0),
+            Some(s) if !s.area_starts.is_empty() => {
+                let loops: Vec<String> = s
+                    .by_area(&s.curves)
+                    .iter()
+                    .map(|a| a.len().to_string())
+                    .collect();
+                format!("areasOf(s{ci}_{}, [{}])", fid.0, loops.join(", "))
+            }
+            _ => format!(
+                "profileOf(s{ci}_{}, {})",
+                fid.0,
+                sketch.map_or(1, |s| s.curves.len())
+            ),
+        }
     }
 
     /// The flip-aware frame variable of a sketch (for extrude directions).
@@ -3082,6 +3112,8 @@ struct BuildScript {
     /// The numbers its frozen bodies and surface sheets are built from (their data, then the
     /// motion they are built at), in timeline order: what [`super::brep::frozen_stamp`] stamps.
     frozen: Vec<Vec<f64>>,
+    /// [`Stamps::letters`].
+    letters: Vec<String>,
 }
 
 /// The script, inline ([`build_script`]) or in SPLIT mode (`data_mode = Some(max)`): the
@@ -3119,6 +3151,8 @@ fn build_script_mode(
         library: library.map(str::to_string),
         plan: super::fold::Plan::default(),
         frozen_at: None,
+        letter_shapes: BTreeMap::new(),
+        letters: Vec::new(),
     };
     w.line("const t0 = Date.now();");
     w.line("const app = adsk.core.Application.get();");
@@ -3276,12 +3310,42 @@ fn build_script_mode(
             s.push('\n');
         }
     }
+    for (name, shape) in &w.letter_shapes {
+        let _ = writeln!(s, "const {name} = {shape};");
+    }
     s.push_str(&body);
     Ok(BuildScript {
         text: s,
         data: w.frozen_data,
         frozen: w.frozen,
+        letters: w.letters,
     })
+}
+
+/// The stamps of what no parameter moves in a part, in timeline order: what a check of its saved
+/// document compares, because measures cannot tell a hole moved inside a frozen body, or "21" for
+/// "12". `None`: not compared.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stamps {
+    /// Of the frozen bodies ([`super::brep::frozen_stamp`]).
+    pub frozen: Option<Vec<String>>,
+    /// Of the letters each sketch of a text draws ([`super::letters::drawn`]).
+    pub letters: Option<Vec<String>>,
+}
+
+impl Stamps {
+    /// The statements that compare the open document of `part`.
+    pub(super) fn checks(&self, part: &str) -> Vec<String> {
+        let all = [
+            ("checkFrozen", &self.frozen),
+            ("checkLetters", &self.letters),
+        ];
+        let call = |(check, stamps): (&str, &Option<Vec<String>>)| {
+            let stamps: Vec<String> = stamps.as_ref()?.iter().map(|s| js(s)).collect();
+            Some(format!("{check}({}, [{}]);", js(part), stamps.join(", ")))
+        };
+        all.into_iter().filter_map(call).collect()
+    }
 }
 
 /// The default size limit of ONE script call (bytes): the Fusion MCP's transport takes
@@ -3344,9 +3408,8 @@ pub struct DocumentCalls {
     pub files: Vec<OutputFile>,
     pub resume: String,
     pub identity: String,
-    /// The stamps of the part's frozen bodies ([`super::brep::frozen_stamp`]), in timeline
-    /// order: what an update of the document checks ([`super::sync::part_update_script`]).
-    pub frozen: Vec<String>,
+    /// What an update of the document checks ([`super::sync::part_update_script`]).
+    pub stamps: Stamps,
 }
 
 /// Writer for a documents export. Each document's identity hashes the same model text
@@ -3379,6 +3442,7 @@ impl<'a> DocumentWriter<'a> {
         let BuildScript {
             text: resume,
             frozen,
+            letters,
             ..
         } = build_script_mode(self.model, options, None, library, Some(&identity), false)?;
         let files = calls_from_script(
@@ -3394,29 +3458,31 @@ impl<'a> DocumentWriter<'a> {
             files,
             resume,
             identity,
-            frozen: frozen
-                .iter()
-                .map(|n| super::brep::frozen_stamp(n, None))
-                .collect(),
+            stamps: Stamps {
+                frozen: (!frozen.is_empty()).then(|| {
+                    let stamp = |n: &Vec<f64>| super::brep::frozen_stamp(n, None);
+                    frozen.iter().map(stamp).collect()
+                }),
+                letters: (!letters.is_empty()).then_some(letters),
+            },
         })
     }
 }
 
 /// The numbers of the frozen bodies and surface sheets part `c`, built alone, is made with
-/// ([`BuildScript::frozen`]).
-pub(super) fn frozen_numbers(
+/// ([`BuildScript::frozen`]), and the stamps of its letters.
+pub(super) fn held_geometry(
     model: &ParamModel,
     c: ComponentId,
-) -> Result<Vec<Vec<f64>>, EmitError> {
-    let exact = |f: &Feature| {
-        matches!(
-            f.kind,
-            FeatureKind::Frozen(_) | FeatureKind::SurfacePatch { .. }
-        )
+) -> Result<(Vec<Vec<f64>>, Vec<String>), EmitError> {
+    let held = |f: &Feature| match &f.kind {
+        FeatureKind::Frozen(_) | FeatureKind::SurfacePatch { .. } => true,
+        FeatureKind::Sketch(s) => s.letters.is_some(),
+        _ => false,
     };
     let comp = model.components.get(c.0);
-    if !comp.is_some_and(|c| c.features.iter().any(exact)) {
-        return Ok(Vec::new());
+    if !comp.is_some_and(|c| c.features.iter().any(held)) {
+        return Ok(Default::default());
     }
     let options = EmitOptions {
         stem: String::new(),
@@ -3424,7 +3490,8 @@ pub(super) fn frozen_numbers(
         report: true,
         parameters: None,
     };
-    Ok(build_script_mode(model, &options, None, None, Some(""), false)?.frozen)
+    let made = build_script_mode(model, &options, None, None, Some(""), false)?;
+    Ok((made.frozen, made.letters))
 }
 
 fn calls_from_script(
@@ -3698,6 +3765,11 @@ pub fn set_parameters_script(
         };
         let (text, _) = literal(*q).map_err(|e| EmitError::Options(e.message()))?;
         rows.push(format!("[{}, {}, {}]", js(name), js(&text), js(unit)));
+    }
+    let mut point = model.default_point();
+    point.extend(values.iter().map(|(n, q)| (n.clone(), *q)));
+    if let Some(i) = area_issues(model, &mut ExprEval::new(&model.arena, &point)).first() {
+        return Err(EmitError::Options(format!("{}: {}", i.site, i.error)));
     }
     let (guard_rows, unchecked) = guard_table(model, flatten);
     let mut s = String::from(

@@ -449,8 +449,8 @@ impl Checker<'_> {
             (l, r) if l.fit_symbol().is_some() && r.fit_symbol().is_some() => {
                 self.unify_press_fit(conn, lhs, rhs);
             }
-            // A generic interface pair: unify field-by-field on the numeric
-            // fields they share (no special semantics).
+            // A generic interface pair: unify field-by-field on the numbers and
+            // texts they share (no special semantics).
             (Signature::Generic { .. }, Signature::Generic { .. }) => {
                 self.unify_generic(conn, lhs, rhs);
             }
@@ -589,17 +589,28 @@ impl Checker<'_> {
             );
             return;
         }
-        for (key, lv) in lf {
-            match rf.get(key) {
-                Some(rv) if quantity_eq(*lv, *rv) => {}
+        // The fields that are not the same: what is on the first side, and on the other.
+        let number = crate::ir::format_quantity;
+        let mut differing: Vec<(&String, String, Option<String>)> = lf
+            .iter()
+            .filter(|(key, lv)| !rf.get(*key).is_some_and(|rv| quantity_eq(**lv, *rv)))
+            .map(|(key, lv)| (key, number(lv), rf.get(key).map(number)))
+            .collect();
+        let quote = |t: &String| crate::string_lit::quote(t);
+        let texts = |i: usize| self.design.interface_texts.get(&i);
+        for (key, lt) in texts(conn.lhs).into_iter().flatten() {
+            let rt = texts(conn.rhs).and_then(|t| t.get(key));
+            if rt != Some(lt) {
+                differing.push((key, quote(lt), rt.map(quote)));
+            }
+        }
+        for (key, lv, rv) in differing {
+            match rv {
                 Some(rv) => {
                     self.error_labeled(
                         format!(
                             "`{}` interfaces do not unify: field `{}` is `{}` ≠ `{}`",
-                            ln,
-                            key,
-                            crate::ir::format_quantity(lv),
-                            crate::ir::format_quantity(rv)
+                            ln, key, lv, rv
                         ),
                         conn.span,
                         Label::new(rhs.span, "second interface declared here"),
@@ -754,6 +765,35 @@ mod tests {
         assert!(notes[0]
             .message
             .contains("1 obligation deferred to post-build"));
+    }
+
+    // Value: protects=two interfaces fit together only when their texts are the same too, however
+    // they were made; fails_when=a `Text` field is dropped on the way to the check; why_new=a
+    // struct can hold a text now; no_claim=lists in an interface
+    #[test]
+    fn a_text_of_an_interface_is_compared() {
+        let said = |a: &str, b: &str| {
+            let r = check(&format!(
+                "struct Seat {{ d: Length, name: Text }}
+                 fn main() {{
+                     process fdm;
+                     let (a, b) = (cylinder(9mm, 9mm, datum_z()), cylinder(9mm, 9mm, datum_z()));
+                     provide(a.axis, Seat {{ name: {a}, d: 9mm }});
+                     provide(b.axis, Seat {{ name: {b}, d: 9mm }});
+                     connect(a.axis, b.axis);
+                     emit assembly(a, b);
+                 }}"
+            ));
+            let codes = r.diagnostics.iter().filter_map(|d| d.code.as_deref());
+            (codes.collect::<Vec<_>>().join(" "), error_messages(&r))
+        };
+        assert_eq!(said("\"M6\"", "label(\"M\", 6)"), (String::new(), vec![]));
+        let (code, message) = said("\"A\"", "\"2\\\"\"");
+        assert_eq!(code, "E0410");
+        assert_eq!(
+            message,
+            ["`Seat` interfaces do not unify: field `name` is `\"A\"` ≠ `\"2\\\"\"`"]
+        );
     }
 
     #[test]

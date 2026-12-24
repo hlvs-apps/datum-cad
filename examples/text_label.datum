@@ -1,0 +1,48 @@
+// Text on parts: two plates that differ only in their hole say which one they are, and a tag
+// carries a small table.
+//
+//   datum check examples/text_label.datum
+//   datum export examples/text_label.datum -o parts
+
+/// A plate with one hole. Its name and the hole size are engraved beside the hole.
+fn plate(
+    /// Hole diameter
+    d: Length = 6mm,
+    /// Name on the plate
+    name: Text = "A",
+    /// Length of the plate
+    w: Length = 50mm,
+    /// Width of the plate, and of the square around the hole
+    h: Length = 24mm,
+    /// Thickness of the plate
+    t: Length = 4mm
+) -> Solid {
+    let size = 5mm;
+    let depth = 0.6mm;
+    let words = label("Plate ", name, "\nØ ", d / 1mm);
+    // The label has 2 mm of plate at each end.
+    require(text_width(words, size) + 4mm <= w - h);
+
+    let hole = move(cylinder(d, t + 2mm, datum_z()), w - h / 2, h / 2, -1mm);
+    // A profile lies about the middle of its letters, so the label goes where its middle belongs.
+    let mark = extrude(text_profile(words, size), depth + 1mm, datum_z());
+    return cut(cut(box(w, h, t), hole), move(mark, (w - h) / 2 + 1mm, h / 2, t - depth));
+}
+
+fn row(part: Text, length: Length) -> Text { return label("\n", part, "\t", length); }
+
+/// A tag with raised letters. Tabs make the columns.
+fn tag(rows: [Text]) -> Solid {
+    let words = label("Part\tLength", ..rows);
+    let mark = text_profile(words, 4mm, stroke: 0.6mm);
+    let w = text_width(words, 4mm, stroke: 0.6mm) + 6mm;
+    let h = 7mm * len(rows) + 10mm;
+    return fuse(box(w, h, 2mm), move(extrude(mark, 1mm, datum_z()), w / 2, h / 2, 1.6mm));
+}
+
+fn main() {
+    process fdm;
+    emit plate();
+    emit plate(d: 8mm, name: "B");
+    emit tag([row("Rail", 120mm), row("Post", 87.5mm)]);
+}

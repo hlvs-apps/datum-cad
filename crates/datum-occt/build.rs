@@ -1,6 +1,6 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp` and the other `src/*.cpp`) together with the cxx bridges
+//! Compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -199,6 +199,9 @@ fn fem_source_hash(manifest: &str) -> String {
 /// embedded by `src/geom_cache.rs` (whose test checks every `src/` file is covered).
 const SHIM_SOURCES: &[&str] = &[
     "build.rs",
+    "src/bounds.cpp",
+    "src/bounds.h",
+    "src/bounds_samples.cpp",
     "src/boolean.cpp",
     "src/boolean.h",
     "src/cone_crossing.cpp",
@@ -211,6 +214,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/measure.h",
     "src/meshed.cpp",
     "src/meshed.h",
+    "src/near_filler.cpp",
+    "src/near_filler.h",
     "src/nested.cpp",
     "src/nested.h",
     "src/overlap.cpp",
@@ -266,10 +271,12 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
+        .file("src/bounds_samples.cpp")
         .file("src/cone_crossing.cpp")
         .file("src/facets.cpp")
         .file("src/measure.cpp")
         .file("src/meshed.cpp")
+        .file("src/near_filler.cpp")
         .file("src/nested.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
@@ -287,6 +294,21 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
+
+    // Loops over the poles of splines, 25 times as slow where they are not optimised: then more than
+    // half the time of a test of a design with a coil. The numbers are the same.
+    let mut bounds = cc::Build::new();
+    bounds
+        .cpp(true)
+        .file("src/bounds.cpp")
+        .std("c++17")
+        .include(&include)
+        .include(&manifest)
+        .warnings(false);
+    if env::var("OPT_LEVEL").as_deref() == Ok("0") {
+        bounds.opt_level(2);
+    }
+    bounds.compile("datum_occt_bounds"); // after the shim, which needs it
 
     println!("cargo:rustc-link-search=native={libdir}");
     for tk in TK_LIBS {

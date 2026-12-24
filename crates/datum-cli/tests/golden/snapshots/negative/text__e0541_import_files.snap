@@ -1,0 +1,35 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum
+exit: 1
+stdout: 0 bytes
+stderr: 3990 bytes, sha256 10aa3c2248cdc518758075c78d0cadbfa5b976ffabbd99d2f6c5d6227af81e35
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0541] Error: `\B` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:2:25 ]
+   │
+ 2 │ import_font brand "fonts\Brand.ttf";
+   │                         ┬  
+   │                         ╰── `\B` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+───╯
+
+[E0541] Error: `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:3:25 ]
+   │
+ 3 │ import_geometry cube "..\..\new.step";
+   │                         ┬  
+   │                         ╰── `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+───╯
+
+[E0541] Error: `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:4:25 ]
+   │
+ 4 │ import_assembly rail "..\..\track.step";
+   │                         ┬  
+   │                         ╰── `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum` rejected with 3 errors
+----- end -----

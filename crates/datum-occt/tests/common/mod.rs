@@ -3,6 +3,7 @@
 //! ways.
 #![allow(dead_code)]
 
+pub mod letters;
 pub mod observe;
 pub mod prefilter;
 pub mod tessellated;

@@ -1,0 +1,10 @@
+// Fusion acceptance (datum-param): a text engraved in the technical lettering: letters that come
+// again, with holes and with several areas.
+fn main() {
+    process fdm;
+    emit label_text();
+}
+
+fn label_text(w: Length = 40mm, d: Length = 20mm, t: Length = 3mm, depth: Length = 0.6mm) -> Solid {
+    return cut(box(w, d, t), move(extrude(text_profile("OTTO Ä8", 5mm), depth, datum_z()), 20mm, 10mm, t - depth));
+}

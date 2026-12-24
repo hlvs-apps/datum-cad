@@ -974,8 +974,8 @@ fn a_tried_value_that_does_not_fit_is_an_error_in_the_source() {
     assert_eq!(all[0].code.as_deref(), Some("E0381"), "{all:?}");
 }
 
-/// Which files make an answer old when they change: also an import that only holds numbers,
-/// and a STEP file the compiler itself never opens. Listed however the build ends.
+/// Which files make an answer old when they change: also an import that only holds numbers, a
+/// font, and a STEP file the compiler itself never opens. Listed however the build ends.
 #[test]
 fn a_build_lists_every_file_it_depends_on() {
     let dir = Dir::new("sources");
@@ -989,6 +989,12 @@ fn a_build_lists_every_file_it_depends_on() {
         project.join("vendor/cube.step"),
     )
     .expect("the cube");
+    let font = |name: &str| {
+        let fonts =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+        std::fs::copy(fonts.join(name), project.join("vendor/brand.ttf")).expect("the font");
+    };
+    font("NotoSans-subset.ttf");
     write("datum.toml", "");
     write(
         "lib/numbers.datum",
@@ -1000,6 +1006,7 @@ fn a_build_lists_every_file_it_depends_on() {
         "fn plate() -> Solid { return box(9mm, 9mm, lib::t()); }\nimport \"../lib\";\n",
     );
     let main = "import_geometry cube \"../vendor/cube.step\";\n\
+                import_font brand \"../vendor/brand.ttf\";\n\
                 fn main() { process fdm; emit plate(); emit cube; }\n";
     write("main/main.datum", main);
     // What a panel saved earlier, for a function that has another name by now.
@@ -1044,6 +1051,7 @@ fn a_build_lists_every_file_it_depends_on() {
         "lib/numbers.datum",
         "main/helper.datum",
         "main/main.datum",
+        "vendor/brand.ttf",
         "vendor/cube.step",
     ];
     // The panel's own file is no part of the design and cannot break it.
@@ -1053,6 +1061,38 @@ fn a_build_lists_every_file_it_depends_on() {
     assert_eq!(sources(&[], 0), all);
     write("main/main.datum", &main.replace("plate()", "plate(1mm)"));
     assert_eq!(sources(&[], 1), all);
+    // A font that cannot be used ends the build before the project file is read.
+    write("main/main.datum", main);
+    write("vendor/brand.ttf", "no font");
+    assert_eq!(sources(&[], 1), compiled);
+}
+
+// Value: protects=a font that the loader refused for its size is not read for the list of sources
+// either; fails_when=its content is hashed, which has no end for a large enough file; why_new=the
+// other files are of a size that somebody accepted; seam=Source::unread; no_claim=when it counts as
+// changed (serve/tests/builds.rs)
+#[test]
+fn a_font_that_was_refused_is_not_read_again() {
+    let dir = Dir::new("refused-font");
+    let huge = std::fs::File::create(dir.join("huge.ttf")).expect("a file");
+    huge.set_len(17 << 20).expect("a large file");
+    let design = dir.write(
+        "main.datum",
+        "import_font brand \"huge.ttf\";\nfn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n",
+    );
+    let out = dir.join("out");
+    let design = design.to_string_lossy().into_owned();
+    let r = run(&["__display-build", &design, "--out", &out.to_string_lossy()]);
+    assert_eq!(r.status.code(), Some(1), "{}", text(&r.stderr));
+    let sources = std::fs::read(out.join("sources.json")).expect("sources.json");
+    let sources: serde_json::Value = serde_json::from_slice(&sources).expect("sources");
+    let files = sources["files"].as_array().expect("a list");
+    let font = files
+        .iter()
+        .find(|f| f["path"].to_string().contains("huge.ttf"));
+    let font = font.expect("the font is a source");
+    assert_eq!(font["stamp"]["size"], 17 << 20);
+    assert!(font["content"].is_null(), "{font}");
 }
 
 #[test]
@@ -2538,4 +2578,35 @@ fn a_design_comes_all_apart_along_its_connectors() {
             s.spawn(move || check(design));
         }
     });
+}
+
+// Value: protects=the viewer says what the commands say about a text: that it is mirrored, and that
+// centres fall out; fails_when=the display build drops the warnings of its lowering or of the
+// evaluation; why_new=W0540 and W0541 are new; no_claim=how the page draws them
+#[test]
+fn a_mirrored_text_and_its_loose_centres_are_told() {
+    let s = show_source(
+        "\
+fn main() {
+    process fdm;
+    let letters = move(extrude(text_profile(\"OK\", 10mm), 5mm, datum_z()), 0mm, 0mm, -1mm);
+    let tag = cut(move(box(40mm, 20mm, 3mm), -20mm, -10mm, 0mm), mirror(letters, 1, 0, 0));
+    tag.name = \"tag\";
+    emit tag;
+}
+",
+    );
+    s.check();
+    for (code, says) in [
+        ("W0540", "the text \"OK\" comes out mirrored"),
+        ("W0541", "the centre of `O` falls out of part `tag`"),
+    ] {
+        let told: Vec<_> = (s.summary.warnings.iter())
+            .filter(|w| w.code.as_deref() == Some(code))
+            .collect();
+        assert!(
+            told.len() == 1 && told[0].message.contains(says),
+            "{told:?}"
+        );
+    }
 }

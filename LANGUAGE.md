@@ -39,12 +39,13 @@ Generating any of these is a compile error. They are called out here so you neve
   fixed tuple `(T, U, …)`.
 - **No user-defined types beyond `struct`.** No enums, type aliases, unions, traits, generics,
   or function types.
-- **No general string type.** A string literal is legal in exactly two places: an `import`
-  path (`import "lib/parts";`, also the asset path of `import_geometry` / `import_assembly`) and
-  the right-hand side of a part NAME, `part.name = "3-BS-A-2001_Kopf";`
-  ([§7.5](#75-part-names-the-project-file-and-the-name-registry)). A string is never a value: it
-  cannot be bound (`let s = "x";` is `E0002`), passed, returned or compared, and any other
-  assignment of one is `E0200`. There are no string escapes and no block comments (`/* */`).
+- **A `Text` is not taken apart.** `"M6"` is a value of type `Text`
+  ([§6.4](#64-texts-text)): bound, passed, returned, held in lists and structs, joined with
+  `label(…)`. There is no comparing (`==`), no `+`, no indexing and no `len` of one (`E0110`,
+  `E0118`). A part NAME (`part.name = "3-BS-A-2001_Kopf";`,
+  [§7.5](#75-part-names-the-project-file-and-the-name-registry)) and the path of an `import` stay
+  string literals, never a computed text (`E0200` / `E0002`).
+- **No block comments** (`/* */`).
 - **No boolean literals.** `true` / `false` are not keywords; they lex as identifiers and
   resolve to "unknown name" (`E0100`). Get a `Bool` from a comparison.
 - **Tuple arity is ≥ 2.** `(a)` is grouping (collapses to `a`), not a 1-tuple. `()` parses but
@@ -76,7 +77,7 @@ top-level header and no top-level statements or `let`.
 
 ```ebnf
 program := item*
-item    := import | import_geometry | import_assembly | struct | fn | context
+item    := import | import_geometry | import_assembly | import_font | struct | fn | context
 ```
 
 ### 1.1 Whitespace and comments
@@ -133,8 +134,8 @@ implementation notes, `≈ 25.5` reminders — out of a document a client or tea
 These cannot be used as identifiers:
 
 ```
-import   pub   struct   fn   let   return   process   emit   context
-if   else   for   in
+import   import_geometry   import_assembly   import_font   context
+pub   struct   fn   let   return   process   emit   if   else   for   in
 ```
 
 `process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
@@ -193,13 +194,24 @@ an integer Count).
 ### 1.5 String literals
 
 ```ebnf
-Str := "[^"\n]*"
+Str := '"' ( [^"\\\n] | '\"' | '\\' | '\n' | '\t' )* '"'
 ```
 
-Double-quoted, **no escapes**, may not contain `"` or a newline. Used **only** by
-`import "path";` (and the asset paths of `import_geometry` / `import_assembly`) and as the value
-of a part name, `part.name = "…";` ([§7.5](#75-part-names-the-project-file-and-the-name-registry)).
-There is no general string value in the language.
+Double-quoted, on one line. A backslash starts one of four **escapes**, the same in every string:
+
+| written | stands for |
+|---|---|
+| `\"` | `"` |
+| `\\` | `\` |
+| `\n` | a new line |
+| `\t` | a tab |
+
+Any other character after a backslash is `E0541`. So the two-inch mark is `"2\""`, and a string that
+ends in a backslash is `"a\\"`: in `"a\"` the quote is escaped and the string is not closed
+(`E0541`; one without its closing quote is `E0001`). A string is a `Text` value
+([§6.4](#64-texts-text)), a part name ([§7.5](#75-part-names-the-project-file-and-the-name-registry))
+or the path of an `import` / `import_geometry` / `import_assembly` / `import_font`. A path is written
+with `/`; a new line or a tab in it (`"lib\teil"`) is `E0541`, in a part name `E0201`.
 
 ### 1.6 Operators and punctuation (longest match)
 
@@ -244,6 +256,7 @@ type := Ident                              ; a named type
 | Density | `Density` | `Mass / Volume` (t/mm³; no literal suffix) |
 | RotationalStiffness | `RotationalStiffness` | `Torque / Angle` (N·mm/rad) |
 | *(derived)* | *(shown as its unit)* | other products or quotients such as `1 / Length` |
+| Text | `Text` | a string literal `"M6"`; `label(…)` ([§6.4](#64-texts-text)) |
 | Bool | `Bool` | a comparison result; arg to `require`/`ensure`/`obligation` |
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
@@ -268,6 +281,7 @@ type := Ident                              ; a named type
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
 | StopSite | `StopSite` | unilateral contact created by `spring_stop` ([§9.6](#96-springs)) |
+| Font | `Font` | a font file bound by `import_font` ([§3.8](#38-import_font)) |
 | Dovetail | `Dovetail` | `dovetail_joint(…)` / `lap_dovetail(…)` — a dovetail spec; fields `tail`/`socket` (`Solid`), its sizes (`Length`) and `angle` (§9.3) |
 | List | `[T]` | a list literal `[ … ]` |
 | Tuple | `(T1, T2, …)` | a tuple literal `( … )`; multi-value return |
@@ -275,9 +289,9 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
-`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, any declared struct name, plus
+`Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
 `struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
@@ -393,7 +407,8 @@ imported `pub` names with `::`. `import` binds nothing exportable (always privat
 
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
-`E0389`. Import cycles are `E0387`; an ambiguous alias is `E0388`.
+`E0389`. Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
+`E0387`; an ambiguous alias is `E0388`.
 
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
 see each other's top-level items with no import — the Go package model). The **entry module**
@@ -706,9 +721,9 @@ see [§14](#14-cli-and-exit-codes) and `docs/targets/MODEL.md`.
 
 **As parameters (configure / export).** A struct-typed context — or an ordinary struct argument —
 whose default is a CONSTRUCTOR call (`cfg()`, `cfg(n: 4)`: a user function whose parameters are
-all numbers of a named dimension, called with constant arguments, in the function's own module or
-the entry module, `pub` when imported) flattens into one parameter per constructor parameter,
-named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
+all numbers of a named dimension or texts, called with constant arguments, in the function's own
+module or the entry module, `pub` when imported) flattens into one parameter per number parameter of
+the constructor (a `Text` keeps its value, [§6.4](#64-texts-text)), named `<context>.<parameter>` — `c.tb`, `c.ll`. A field whose value is a constant (an argument of
 the default call, else the constructor's constant default) is FREE; one the constructor computes
 from its earlier parameters (`half: Length = tb / 2.0`) is DERIVED and follows them. So `--set
 c.tb=4mm` means `c: lib::cfg(tb: 4mm, …the default call's arguments…)`, the configure wrapper
@@ -717,8 +732,38 @@ emitted `fn main` passes REPLACES the default call (a field it leaves out is the
 default, as in the ordinary build), and the Fusion export names the user parameter `c_tb`. What
 cannot flatten is a usage error: `E0474` (the default is no constructor call, the call passes a
 non-constant, the constructor lives in another module or is private, or the exported call passes
-the context something other than a constructor call), `E0491` (a constructor parameter that is not
-a number of a named dimension).
+the context something other than a constructor call), `E0491` (a constructor parameter that is
+neither a number of a named dimension nor a `Text`).
+
+### 3.8 `import_font`
+
+```ebnf
+import_font := 'import_font' Ident Str ';'
+```
+
+```datum
+import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file
+```
+
+Bind a **font file of the project** as a module-scoped **`Font`**, for texts in its letters:
+`text_profile("M6", 5mm, font: brand)`. The path is relative to the folder of the module that has the
+`import_font`, and passes the same project-root sandbox (`E0389`) as `import`. datum never takes a font
+of the system, and never another font for a letter this one lacks.
+
+- **`.ttf` and `.otf`, up to 16 MiB each and 64 MiB together** for all fonts of a design. The
+  outlines are the font's own Bézier curves, exact and without hinting; pieces that overlap are one
+  letter. A variable font is used at its default. The text gets the font's kerning, ligatures and marks.
+- **The file is read when the design is loaded**, like the sources, at `check` too. `E0544` says why
+  a file cannot be used: it is missing, too large, cut off, no TrueType or OpenType font, a web font
+  (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
+- **The height of a text is the height of the font's `H`.** A font without an `H` (an Arabic one) is
+  scaled by the capital height it states. The distance between lines is the font's own, scaled with the
+  letters.
+- **A text runs one way.** Hebrew and Arabic letters stand from right to left, with their signs and
+  brackets. datum does not mix the ways: a stretch between tabs and line breaks that also has other
+  letters or digits is `E0540`. Make a text of its own for each and place them beside each other.
+- A `Font` can be passed, returned and held in lists and structs like any opaque value (annotation
+  `Font`). The binding is private to its module; two modules may use the same name.
 
 ---
 
@@ -742,8 +787,9 @@ arg  := '..' expr            ; spread (only here)
   gear(2.0mm, teeth: 17, bore: 8.0mm)   // mixed (positional first)
   ```
 - **Builtins and contract forms take positional arguments only**; a named argument to a builtin
-  is an error.
-- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`);
+  is an error. `text_profile` and `text_width` are the exception: their options go by name only
+  ([§8.5](#85-text-on-parts)).
+- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `fuse`, `assembly`, `label`);
   see [§6.3](#63-the--spread).
 
 ---
@@ -759,7 +805,7 @@ sum        := product ( ( '+' | '-' ) product )*
 product    := unary  ( ( '*' | '/' ) unary )*
 unary      := '-'* postfix
 postfix    := atom ( '.' field | '(' args ')' | '[' expr ']' )*
-atom       := number | int | list_lit | list_comp | paren_or_tuple | path | struct_lit | ident
+atom       := number | int | Str | list_lit | list_comp | paren_or_tuple | path | struct_lit | ident
 ```
 
 So `module*(z1+z2)/2` parses as `((module*(z1+z2))/2)`. Comparisons fold left but chaining
@@ -773,6 +819,7 @@ left-to-right: `xs[i].field`, `f(xs)[0]`, `m[i][j]`, `body.inner`.
 |---|---|---|
 | number | `2.0mm`, `20deg`, `3.14` | unit ∈ {``, `mm`, `deg`, `rad`} |
 | int | `17` | a `Count` literal |
+| text | `"M6"`, `"2\""` | a `Text` literal, see §1.5 and §6.4 |
 | ident | `bore`, `H7`, `fdm`, `petg` | variable / fn / fit class / process ident / material ident |
 | path | `drivetrain::gear` | qualified import reference (`lib::Seat { … }` is a struct literal, §5.2) |
 | struct literal | `Bore { d: 8.0mm, fit: H7 }` | see §5.2 |
@@ -966,7 +1013,8 @@ spread := '..' expr        ; ONLY inside a call's argument list
 ```
 
 `..xs` flattens a list's elements into a **variadic** builtin's argument vector, in order. The
-variadic builtins are `union` and `fuse` (over `Solid`) and `assembly` (over `Part`).
+variadic builtins are `union` and `fuse` (over `Solid`), `assembly` (over `Part`) and `label`
+(§6.4).
 
 ```datum
 return union(..solids);      // solids : [Solid]
@@ -976,6 +1024,53 @@ return assembly(..parts);    // parts  : [Part]
 - A spread outside an argument list (`let x = ..xs;`, `[..xs]`) is a parse error `E0002`.
 - A spread into a non-variadic builtin, or of a non-list, → `E0119` (typeck) / `E0395` (eval).
 - The spread element type must be assignable to the variadic parameter, else `E0119`.
+
+### 6.4 Texts (`Text`)
+
+A string literal is a value of type `Text`. It goes wherever a value goes: a `let`, an argument and
+its default, a `return`, a list, a tuple, a struct field, a `context`.
+
+```datum
+fn plate(w: Length = 40mm, name: Text = "A", size: Text = label(w)) -> Solid { … }
+
+let marks: [Text] = [label("P", i + 1) for i in 0..3];   // P1, P2, P3
+```
+
+A text is made and passed on, never looked into. Comparing or calculating with one is `E0110`,
+indexing it or taking its `len` is `E0118`: decide by a `Count` or a `Bool` and choose the text. It
+has at most **256** characters (`E0540`). Reading a text copies it: one step of fuel per character.
+
+**`label(a, b, …) -> Text`** joins one or more values into one text, without anything between them.
+Positional arguments only; a list is spread (`label(..parts)`).
+
+| Argument | Printed as | Example |
+|---|---|---|
+| `Text` | as it is | `label("M", 6)` → `M6` |
+| `Count`, `Dimensionless` | the bare number | `label(3)` → `3`, `label(1 / 4)` → `0.25` |
+| `Length` | in mm, with the unit | `label("Ø", 8mm)` → `Ø8mm` |
+| `Angle` | in degrees, with `°` | `label(20deg)` → `20°` |
+
+- Any other type is `E0110`. Divide a force by its unit: `label(f / 1N, "N")`.
+- A number has at most **three decimals**, trailing zeros dropped, with a `.` as the point:
+  `label(0.1 + 0.2)` is `0.3`. A half rounds away from zero (`0.0625` → `0.063`). `-0` prints `0`.
+- **Another unit, or none**, is a division: `label("Ø", 8mm / 1mm)` → `Ø8`,
+  `label(50.8mm / 25.4mm, "\"")` → `2"`, `label(1500mm / 1000mm, "m")` → `1.5m`.
+- A value that is **not zero but prints as `0`** gives the warning `W0542` with the call that shows it,
+  e.g. `label(a / 1mm * 1000, "µm")`. The text is made and the exit code stays the same.
+
+Two warnings look at the text on the **finished part**; the exit code stays the same.
+
+- **`W0540`**: it comes out mirrored, because there is an odd number of `mirror`s between the text and the
+  part. Mirror the part first, then put the text on it. Turning a text never mirrors it, so
+  `rotate(text, 1, 0, 0, 180deg)` is right for the underside. A `mirror` along the axis the letters are
+  extruded on gives the same letters: it does not count before the text is on a part.
+- **`W0541`**: it is cut right through, and the centres of letters like `O`, `A` or `8` fall out. Cut it
+  less deep, or `fuse` a bar across the letters. This one needs the built part, so `datum check` does not
+  give it (`build -o`, `export`, `draw`, `inspect`, the viewer and a `verify` with obligations do).
+
+`datum configure`, `--set` and the parametric export set numbers only. A `Text` argument keeps its
+value there: its default, or what the exported call passes. `--set name=…` on one is `E0477`, and one
+without a value is `E0478`.
 
 ---
 
@@ -1172,8 +1267,7 @@ fn main() {
 }
 ```
 
-- **The value is a string LITERAL** (the only other place one is legal is an `import` path,
-  [§0](#0-limits--forms-that-do-not-exist-read-this-first)) — never computed, so a name is always
+- **The value is a string LITERAL**, never a `Text` that is bound or computed, so a name is always
   greppable in the source. Any other field given a string, or `.name` given anything else, is
   `E0200`. Without a project file a name is 1–96 characters of `[A-Za-z0-9_-]`, not starting
   with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
@@ -1424,6 +1518,8 @@ All take **positional arguments only**.
 | `polygon_profile(points)` | `([(Length, Length)])` | `Profile` |
 | `offset_profile(profile, distance)` | `(Profile, Length)` | `Profile` |
 | `fillet_profile(profile, radius)` | `(Profile, Length \| [Length])` | `Profile` |
+| `text_profile(content, height[, stroke: \| font:][, align:])` | `(Text, Length[, Length \| Font][, left \| center \| right])` | `Profile` ([§8.5](#85-text-on-parts)) |
+| `text_width(content, height[, stroke: \| font:])` | `(Text, Length[, Length \| Font])` | `Length` ([§8.5](#85-text-on-parts)) |
 | `extrude(profile, height, axis)` | `(Profile, Length, Axis)` | `Solid` |
 | `arc_path(radius, angle)` | `(Length, Angle)` | `Path` |
 | `helix_path(radius, pitch, turns)` | `(Length, Length, Count)` | `Path` |
@@ -2293,15 +2389,85 @@ parameter **defaults** (`inset: Length = h * tan(draft)`), `require`/`ensure`, l
 | `asin(x)` / `acos(x)` | `(Dimensionless)` | `Angle` | the inverse of `sin`/`cos`: `acos(3.0mm / 5.0mm)` is an `Angle`. `x` outside `[-1, 1]` is `E0485` (a computed ratio within 1e-12 of ±1 reads as exactly ±1); a dimensioned argument (`asin(1.0mm)`) is `E0100` |
 | `hypot(a, b)` | two values of one dimension | that dimension | `sqrt(a² + b²)` without overflow: `hypot(3.0mm, 4.0mm) == 5.0mm` |
 | `min(a, b)` / `max(a, b)` | two values of one dimension | that dimension | the smaller / larger: `max(wall, 1.2mm)`. Mixed dimensions (`min(1mm, 2deg)`, `max(1mm, 2)`) are `E0100`; a `Count` and a ratio share the unit-less group (result `Count`, as for `+`) |
+| `label(a, b, …)` | `Text`, number, `Length` or `Angle`, one or more | `Text` | the values as one text, numbers with their unit: `label("M", 6, " x ", 20mm)` is `M6 x 20mm` ([§6.4](#64-texts-text)) |
 
 Results are plain `f64` std-library math (deterministic). A wrong dimension or arity is `E0100`.
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
-The exception is the forms added after user programs existed — `screw`, `turning`, `pivot`, `slide`,
+The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
 `rail`, `rest`, `attach`, `reference`, `line_to`, `arc_through`, `outline_profile` and
 `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
+
+### 8.5 Text on parts
+
+`text_profile` sets a text ([§6.4](#64-texts-text)) as a `Profile` of real letters with exact curves.
+`extrude` it, then `cut` it into a part (engraved) or `fuse` it onto one (raised).
+
+```datum
+let mark = extrude(text_profile("M6", 5mm), 1mm, datum_z());
+return cut(box(40mm, 20mm, 4mm), move(mark, 20mm, 10mm, 3.4mm));   // 0.6 mm deep
+```
+
+**`text_profile(content, height, …options) -> Profile`** and **`text_width(content, height,
+…options) -> Length`** take the text and the letter height by position, everything else by name, in
+any order:
+
+| Option | Value | Without it |
+|---|---|---|
+| `stroke:` | `Length`, the width of the strokes | `height / 7` |
+| `font:` | `Font`, a font file of the project ([§3.8](#38-import_font)); not with `stroke:` | the technical lettering |
+| `align:` | the word `left`, `center` or `right` (`text_width` has no `align`) | `left` |
+
+An unknown option, one given twice, `font:` with `stroke:`, one without its name
+(`text_profile("M6", 5mm, 0.8mm)`) or another word behind `align:` is `E0542`. The word is no name: a
+variable called `center` changes nothing.
+
+- **Letters.** The technical lettering has one stroke width and round ends, and the characters `A–Z a–z
+  0–9 Ä Ö Ü ä ö ü ß`, every other printable ASCII character and `× ± ° Ø µ`. A font has what its file
+  has: `text_profile("M6", 5mm, font: brand)`. A character without a letter is `E0540`, which names it
+  and its place; no other font stands in. A text that is empty or has only blanks is `E0540` too, and
+  so is `"אב 25"`, whose letters and digits run opposite ways ([§3.8](#38-import_font)).
+- **Size.** `height` is the height of a capital letter, 0.1 mm to 10 m. The stroke is a thousandth of the
+  height at least, and 0.001 mm; at most a fifth, and a little less for the letters whose openings close
+  first (`e` 0.19, `s` 0.18, `@` 0.17). Otherwise `E0543`, which names the limits for this text.
+- **Place.** The profile is centred: x on the ink, y on half the height of a capital. A letter below the
+  line (`g`) does not move the others, so labels of one size stand on one line. All letters are
+  upright in the profile's own plane, read from +Z.
+- **Lines.** `\n` starts a new line, 1.75 × `height` below, with a font as far below as the font says. An
+  empty line counts, also the last one. The block is centred as a whole: y halfway between the top of
+  the first line's capitals and the last baseline.
+- **`align`** places the lines of a block. With `left` all lines start flush, with their first letter's
+  ink; `center` puts the middles of their ink below each other, `right` the ends. One line is the
+  same with all three.
+- **Tabs.** `\t` goes on to the next column. A column starts at the same place in every line: at the first
+  multiple of 4 × `height` after the longest text before it, counted from where the lines start. A line
+  that ends before the column does not count, however long it is. So columns stand below each other with
+  `left`, however long the words are; `center` and `right` move each line as a whole.
+- **Blanks.** Spaces and tabs before the first letter indent a line with `left`. For `center` and
+  `right`, and at the end of a line, they do not count.
+- **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. It is
+  the same with every `align`, but where blanks indent the widest line: that counts here, and the profile
+  is narrower with `center` and `right`. `require(text_width(name, 5mm) <= w - 4mm)` makes sure that a
+  label fits.
+
+A text has one outline or more for each letter, so only `extrude` takes it. `offset_profile`,
+`fillet_profile`, `revolve`, `sweep`, `sweep_sections`, `loft` and `loft_sections` need one closed
+outline and refuse it (`E0545`). The extruded text is a group of separate solids, which every boolean
+takes. Every letter costs evaluation fuel, more where letters overlap (`E0300`).
+
+What a text looks like on the finished part is checked: `W0540` where it comes out mirrored, `W0541`
+where the centres of its letters fall out ([§6.4](#64-texts-text)). A number that `label` prints as `0`
+though it is not zero is `W0542`.
+
+**In the parametric export** the letters stay as they are at export, because no expression drives their
+outlines; the place and the depth of a text follow the parameters. Where a parameter is behind a number in
+the text, its height or its stroke, `W0910` names it: a change needs a re-export. The same holds for a
+size made from a `text_width`. A `require` that compares a width goes into the export with the width the
+letters have there.
+
+See `examples/text_label.datum`.
 
 ---
 
@@ -4319,11 +4485,17 @@ alongside its STEP and STL. For one emitted plate, `datum build <design> -o pane
 or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
 1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
 the waste by half the kerf, so additional CAM compensation should be zero when
-using an already compensated file. A round beam can leave material at a sharp
-inside corner. Verification allows up to one beam radius of corner rounding:
-the entire nominal boundary must lie within one full kerf of the cutter
-centerline. A detail shallower than this rounding allowance can disappear.
-A tapered slot that loses more than the allowance fails verification.
+using an already compensated file.
+
+A round beam leaves material in a sharp inside corner of a cut. It stops
+`(1 / sin(angle / 2) - 1) / 2` kerf widths before the tip: 0.2 at 90°, 0.5 at 60°,
+1.4 at 30°, 3.3 at 15°. Every corner of 15° or more is accepted and stays rounded like
+this, in the outline and in a hole. Where a mating part needs the tip, give the
+corner a relief hole. Away from such corners the nominal boundary must lie within one
+full kerf of the cutter centerline, so a shallower detail can disappear. A slot
+narrower than the kerf, also one at the tip of a corner, and a corner sharper than 15° fail with
+`E0512`. The message names the place in the coordinates of the DXF file.
+
 Lines and circular arcs remain vector primitives.
 Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
 carries physical dimensions and DXF uses closed R2000 lightweight polylines with
@@ -4603,7 +4775,8 @@ interface struct, e.g. `Bore { d: 8.0mm, fit: H7 }`.
 
 ## 13. Error codes
 
-**Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`); `E0004` lex (numeric literal out
+**Front-end.** `E0001` lex (illegal character, e.g. `!`, `@`, or a string that is not closed);
+`E0541` lex (a wrong escape in a string, §1.5); `E0004` lex (numeric literal out
 of range); `E0002` parse (generic syntax error, plus targeted messages like the one-name
 `let (a)`); `E0960` a parameter / field / context described twice by `///` doc comments (§1.1).
 `N0001` is an advisory note (obligations deferred — not an error). At export, `W0960` names an
@@ -4616,7 +4789,7 @@ collection / control-flow band carries precise codes:
 
 | code | meaning |
 |---|---|
-| `E0110` | non-`Bool` `if` condition |
+| `E0110` | non-`Bool` `if` condition; comparing or calculating with a `Text`, or a type `label` does not print (§6.4) |
 | `E0111` | non-`Count` range bound |
 | `E0112` | `for` over a non-list / non-range |
 | `E0113` | destructuring arity mismatch / non-tuple value or annotation |
@@ -4636,7 +4809,7 @@ collection / control-flow band carries precise codes:
 | `E0128` | a context default of the wrong type (§3.7) |
 
 **Part names and the project file (`E0200`–`E0210`, `W0200`–`W0202`, §7.5)** — `E0200` a string
-literal anywhere but a part name (or a `.name` given no literal), `E0201` not a plain part name,
+literal assigned to anything but a part name (or a `.name` given no literal), `E0201` not a plain part name,
 `E0202` one distinct part with two names, `E0203` one name on two distinct parts (or two names
 that differ only in case), `E0204` / `E0205` the project file `datum.toml` is no TOML / breaks its
 schema (its `[tree]`: `E0950`, its `[partlist]`: `E0965`), `E0206` a name off the convention,
@@ -4657,7 +4830,7 @@ deliverable, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,
-`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0390` no
+`E0387` import cycle, `E0388` ambiguous import alias, `E0389` import sandbox escape, `E0544` a font file that cannot be used, `E0390` no
 `fn main`, `E0391` `main` emits nothing, `E0392`/`E0393`/`E0394` `if`/`for` eval,
 `E0395` bad spread, `E0396`–`E0398` index/list eval, `E0399` empty tuple.
 
@@ -4689,7 +4862,13 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `E0493` a `revolve(profile, …)` whose profile crosses its axis (kernel), `E0494` a degenerate
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
-comprehension (or `concat`) longer than 100000 elements (eval, §6.1). `E0485` also covers
+comprehension (or `concat`) longer than 100000 elements (eval, §6.1). Texts (§6.4): `E0540` a
+`Text` over 256 characters, or one that cannot be set on a part: empty, a character without a letter, or
+letters that run both ways.
+On parts (§8.5): `E0542` an option of `text_profile` / `text_width` written wrong (typeck), `E0543` a letter
+height or stroke that cannot be made, `E0545` a text where one closed outline is needed, and the
+**warnings** `W0540` a text that comes out mirrored, `W0541` centres of letters that fall out of a part,
+`W0542` a value that is not zero and prints as `0`. `E0485` also covers
 `asin`/`acos` outside `[-1, 1]`.
 
 The **Pillar-5 import + design-around-bought-parts band** continues in the same `E04xx` range:
@@ -4968,6 +5147,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   the defaults and `--set` and opens nothing; `--render DIR` writes pictures of the part and its
   dimensioned plans instead. `--bind ADDR:PORT` serves the viewer to another machine. Usage errors
   (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
+  Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
   MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph

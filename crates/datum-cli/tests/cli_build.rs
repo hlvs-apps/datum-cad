@@ -3539,6 +3539,102 @@ fn configure_never_overwrites_what_somebody_wrote_into_a_wrapper() {
     assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
 }
 
+#[test]
+fn configure_leaves_a_text_argument_at_its_default() {
+    let part = "fn main() { process fdm; emit post(name: \"B\"); }\n\
+                struct Cfg { tb: Length, mark: Text }\n\
+                fn cfg(tb: Length = 3mm, mark: Text = \"-\") -> Cfg {\n\
+                    return Cfg { tb: tb, mark: mark };\n}\n\
+                fn post(w: Length = 5mm, name: Text = \"A\", c: Cfg = cfg(mark: \"a // \\\"b\\\"\")) -> Solid {\n\
+                    return box(w, w, c.tb);\n}\n";
+    let case = Configured::new("datum_cli_cfg_text", &[("part.datum", part)]);
+    let sets = ["--set", "w=6mm", "--set", "c.tb=4mm"];
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!(code, Some(0), "{stderr}");
+    let ours = case.out();
+    assert!(
+        ours.contains("w: 6mm,") && ours.contains(r#"c: cfg(tb: 4mm, mark: "a // \"b\""),"#),
+        "{ours}"
+    );
+    assert!(!ours.contains("name"), "{ours}");
+    // Its own file is still its own: the `//` in the text is no comment.
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!((code, case.out()), (Some(0), ours.clone()), "{stderr}");
+
+    // Another text can only be somebody's edit, wherever it stands.
+    let mark = r#"mark: "a // \"b\"""#;
+    for (from, to, said) in [
+        (mark, r#"mark: "B""#, r#"`c.mark = "B"`"#),
+        ("w: 6mm", r#"w: 6mm, name: "B""#, r#"`name = "B"`"#),
+        // Not one text: no wrapper of ours.
+        (mark, r#"mark: "B" + "C""#, "not a `datum configure`"),
+    ] {
+        let edited = ours.replacen(from, to, 1);
+        assert_ne!(edited, ours);
+        case.put("out.gen.datum", &edited);
+        let (code, stderr) = case.run("part.datum", &sets);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.contains("[E0479]") && stderr.contains(said),
+            "{stderr}"
+        );
+        assert_eq!(case.out(), edited);
+    }
+    // The text the source has is nobody's edit: the constructor may have another name since, or the
+    // default stands in it, or somebody wrote the default out.
+    let renamed = part.replace("cfg(", "make_cfg(");
+    let moved = (part.replace("mark: Text = \"-\"", "mark: Text = \"a // \\\"b\\\"\""))
+        .replace("cfg(mark: \"a // \\\"b\\\"\")", "cfg()");
+    let same = ours.replace("w: 6mm", r#"w: 6mm, name: "A""#);
+    for (source, file) in [
+        (&renamed, &ours),
+        (&moved, &ours),
+        (&part.to_string(), &same),
+    ] {
+        assert!(source != part || *file != ours, "nothing changed");
+        case.put("part.datum", source);
+        case.put("out.gen.datum", file);
+        let (code, stderr) = case.run("part.datum", &sets);
+        assert_eq!(code, Some(0), "{source}\n{stderr}");
+        // (A number under the constructor's old name is dropped with a note, as ever.)
+        assert!(
+            !stderr.contains("mark") && !stderr.contains("name ="),
+            "{stderr}"
+        );
+    }
+    // One for a parameter that the part does not have any more is lost with a note.
+    case.put(
+        "out.gen.datum",
+        &ours.replace("w: 6mm", r#"w: 6mm, old: "B""#),
+    );
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
+    assert!(
+        stderr.contains(r#"they were dropped: old = "B""#),
+        "{stderr}"
+    );
+
+    for set in ["name=B", "c.mark=B"] {
+        let (code, stderr) = case.run("part.datum", &["--set", set]);
+        let name = set.split_once('=').unwrap().0;
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!("[E0477] `{name}` of `post` is a Text")),
+            "{stderr}"
+        );
+    }
+    case.put(
+        "part.datum",
+        &part.replace("name: Text = \"A\"", "name: Text"),
+    );
+    let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("[E0478] required parameter `name` of `post` is a Text"),
+        "{stderr}"
+    );
+}
+
 /// The wrapper is the only record of a part's values, so a mistyped `-o` must not destroy it.
 #[test]
 fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
@@ -3570,10 +3666,21 @@ fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
     let (code, stderr) = case.run("plate.datum", &[]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
-        stderr.contains("another function, `bracket`, which is gone; it is replaced"),
+        stderr.contains("another function, `bracket`, which is gone; it is replaced\n"),
         "{stderr}"
     );
     assert!(case.out().contains("fn plate_configured"));
+
+    // Its texts are named, so nobody loses one that was changed by hand.
+    let mark = tuned.replace("w: 42mm", r#"w: 42mm, mark: "B""#);
+    assert_ne!(mark, tuned);
+    case.put("out.gen.datum", &mark);
+    let (code, stderr) = case.run("plate.datum", &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(r#"which is gone; it is replaced, and with it mark = "B""#),
+        "{stderr}"
+    );
 }
 
 /// Neither where the mistyped `-o` lies nor a design in the middle of an edit may hide that the

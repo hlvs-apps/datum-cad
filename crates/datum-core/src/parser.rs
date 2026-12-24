@@ -118,7 +118,7 @@ pub const MAX_PARSE_NESTING: usize = 4 * crate::eval::MAX_EXPR_DEPTH;
 /// by `,` / `;` are never on one path — so the depth is at most the sum of the token
 /// counts of a segment and all its enclosing segments. Sibling top-level items are never
 /// on one path either: an item keyword at the top level (`import`, `import_geometry`,
-/// `import_assembly`, `struct`, `fn`, `context`, with a `pub` before it) starts a new root
+/// `import_assembly`, `import_font`, `struct`, `fn`, `context`, with a `pub` before it) starts a new root
 /// segment. A closing brace does not: a struct literal can close inside a top-level
 /// `context` default, whose expression goes on around it.
 pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
@@ -133,6 +133,7 @@ pub fn nesting_bound(tokens: &[Spanned<Token>]) -> (usize, Span) {
                 | Token::Import
                 | Token::ImportGeometry
                 | Token::ImportAssembly
+                | Token::ImportFont
                 | Token::Struct
                 | Token::Fn
                 | Token::Context
@@ -376,6 +377,21 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
             })
         });
 
+    // import_font <name> "relative/path.ttf";
+    let import_font = just(Token::ImportFont)
+        .ignore_then(ident())
+        .then(string_lit())
+        .then_ignore(just(Token::Semi))
+        .map_with_span(|(name, path), span: std::ops::Range<usize>| {
+            Item::ImportFont(ImportFontDecl {
+                name,
+                path,
+                // Read by the module loader.
+                font: None,
+                span: span.into(),
+            })
+        });
+
     // pub? struct Name { field: Type, ... }
     let struct_field = ident()
         .then_ignore(just(Token::Colon))
@@ -470,6 +486,7 @@ fn item_parser() -> impl Parser<Token, Item, Error = PErr> + Clone {
     choice((
         import_assembly,
         import_geometry,
+        import_font,
         import,
         struct_decl,
         fn_decl,
@@ -664,22 +681,20 @@ fn stmt_parser() -> impl Parser<Token, Stmt, Error = PErr> + Clone {
         // `part.process = cnc_mill;` becomes a Stmt::Assign; `require(...);` (no
         // `=`) stays a Stmt::Expr. This keeps `=` out of the expression grammar
         // (assignment is a statement, not an expression).
-        // `part.name = "…";` (LANGUAGE.md §7.5): the right-hand side may be a STRING
-        // LITERAL — the only place outside an `import` path; typeck / eval accept it on
-        // `.name` alone.
-        let rhs = expr_parser().map(Ok).or(string_lit().map(Err));
+        // `part.name = "…";` (LANGUAGE.md §7.5): a string LITERAL on the right is a
+        // Stmt::Name; typeck / eval accept it on `.name` alone.
         let expr_or_assign = expr_parser()
-            .then(just(Token::Eq).ignore_then(rhs).or_not())
+            .then(just(Token::Eq).ignore_then(expr_parser()).or_not())
             .then_ignore(just(Token::Semi))
             .map_with_span(|(lhs, rhs), span: std::ops::Range<usize>| match rhs {
-                Some(Ok(value)) => Stmt::Assign {
+                Some(Expr::Str { value, span: at }) => Stmt::Name {
                     target: lhs,
-                    value,
+                    name: Spanned::new(value, at),
                     span: span.into(),
                 },
-                Some(Err(name)) => Stmt::Name {
+                Some(value) => Stmt::Assign {
                     target: lhs,
-                    name,
+                    value,
                     span: span.into(),
                 },
                 None => Stmt::Expr {
@@ -788,7 +803,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         } else {
             expr_parser().boxed()
         };
-        // atom: number | int | struct-literal | path | ident | ( expr )
+        // atom: number | int | text | struct-literal | path | ident | ( expr )
         let number = filter_map(|span: std::ops::Range<usize>, tok| match tok {
             Token::Number(text) => {
                 let (num, unit) = crate::units::split_unit(&text);
@@ -830,6 +845,11 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 std::iter::empty(),
                 Some(other),
             )),
+        });
+
+        let text = string_lit().map(|s| Expr::Str {
+            value: s.node,
+            span: s.span,
         });
 
         // struct literal: Name { field: expr, ... }
@@ -1000,6 +1020,7 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
         let atom = choice((
             number,
             int,
+            text,
             list_lit,
             paren_or_tuple,
             qualified_struct_lit_atom,

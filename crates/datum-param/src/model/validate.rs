@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use datum_core::param::ExprEval;
+
+use super::loops::check_sketch_areas;
 use super::*;
 
 /// One violated rule of the model, at a site (`component/feature.path`).
@@ -149,12 +152,59 @@ impl<'m> Check<'m> {
 
     fn profile(&mut self, comp: &Component, at: usize, id: FeatureId, site: &str) {
         if let Some(s) = self.sketch_of(comp, at, id, site) {
-            if s.curves.is_empty() || s.curves.iter().any(|c| !c.is_closed()) {
+            let open = s.curves.is_empty() || s.curves.iter().any(|c| !c.is_closed());
+            if open && s.letters.is_none() {
                 self.err(
                     site,
                     format!("sketch #{} is not a profile (closed curves only)", id.0),
                 );
             }
+        }
+    }
+
+    /// A profile of ONE filled area: what every feature but an extrude is made of.
+    fn profile_of_one(&mut self, comp: &Component, at: usize, id: FeatureId, site: &str) {
+        self.profile(comp, at, id, site);
+        if let Some(FeatureKind::Sketch(s)) = comp.features.get(id.0).map(|f| &f.kind) {
+            if s.letters.is_some() {
+                self.err(
+                    site,
+                    format!("sketch #{} holds letters: only an extrude takes them", id.0),
+                );
+            }
+            if !s.area_starts.is_empty() {
+                self.err(
+                    site,
+                    format!(
+                        "sketch #{} holds {} areas: only an extrude takes several",
+                        id.0,
+                        s.area_starts.len() + 1
+                    ),
+                );
+            }
+        }
+    }
+
+    /// A sketch of several areas: each starts at a curve of its own, all curves are closed, and
+    /// at the defaults the areas are clear of each other.
+    fn areas(&mut self, s: &Sketch, site: &str) {
+        let ascending = s.area_starts.windows(2).all(|w| w[0] < w[1]);
+        let within = s.area_starts.iter().all(|&k| 0 < k && k < s.curves.len());
+        if !ascending || !within {
+            self.err(site, "every area needs an outer boundary of its own");
+        } else if s.curves.iter().any(|c| !c.is_closed()) {
+            self.err(site, "a sketch of several areas holds closed curves only");
+        } else {
+            self.clear(s, site);
+        }
+    }
+
+    /// The areas of `s` are clear of each other at the defaults.
+    fn clear(&mut self, s: &Sketch, site: &str) {
+        let point = self.model.default_point();
+        let mut ev = ExprEval::new(&self.model.arena, &point);
+        if let Err(e) = check_sketch_areas(&mut ev, s) {
+            self.err(site, e);
         }
     }
 
@@ -174,6 +224,15 @@ impl<'m> Check<'m> {
     }
 
     fn curves(&mut self, comp: &Component, at: usize, s: &Sketch, site: &str) {
+        if s.letters.is_some() {
+            if !s.curves.is_empty() || matches!(s.plane, SketchPlane::PathStart { .. }) {
+                self.err(site, "a sketch of letters holds nothing else");
+            }
+            self.clear(s, site);
+        }
+        if !s.area_starts.is_empty() {
+            self.areas(s, site);
+        }
         if let SketchPlane::PathStart { path } = s.plane {
             self.path(comp, at, path, site);
             let ok = s.curves.len() == 1
@@ -280,7 +339,7 @@ impl<'m> Check<'m> {
                     op: o,
                     ..
                 } => {
-                    self.profile(comp, at, *profile, &site);
+                    self.profile_of_one(comp, at, *profile, &site);
                     if let Some(FeatureKind::Sketch(s)) =
                         comp.features.get(profile.0).map(|f| &f.kind)
                     {
@@ -304,7 +363,7 @@ impl<'m> Check<'m> {
                     path,
                     op: o,
                 } => {
-                    self.profile(comp, at, *profile, &site);
+                    self.profile_of_one(comp, at, *profile, &site);
                     self.path(comp, at, *path, &site);
                     let helix = matches!(comp.features.get(path.0).map(|f| &f.kind),
                         Some(FeatureKind::Sketch(Sketch { curves, .. })) if matches!(curves.as_slice(), [Curve::Helix { .. }]));
@@ -325,7 +384,7 @@ impl<'m> Check<'m> {
                         self.err(&site, "a loft needs at least two sections");
                     }
                     for s in sections {
-                        self.profile(comp, at, *s, &site);
+                        self.profile_of_one(comp, at, *s, &site);
                     }
                     op(*o, &mut uses, &mut defines);
                 }

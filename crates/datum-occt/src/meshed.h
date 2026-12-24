@@ -17,7 +17,10 @@ std::size_t faces_without_triangles(const TopoDS_Shape& shape);
 std::size_t missing_without_small_faces(const OcctCtx& ctx, std::size_t h, double deflection,
                                         double area);
 
-// How many triangles the faces of `shape`, which has been meshed, have. Throws when there is none,
+// How many triangles the faces of `shape` have.
+std::size_t triangle_count(const TopoDS_Shape& shape);
+
+// The same of a shape that has been meshed and is to be written. Throws when there is none,
 // or when a face got none: the mesh would have a hole there.
 std::size_t triangles_of(const TopoDS_Shape& shape);
 

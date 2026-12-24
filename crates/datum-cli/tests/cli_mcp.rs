@@ -3021,6 +3021,89 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
     agent.close().await;
 }
 
+/// The letters of a font are read when the design is loaded: another file under the same name
+/// makes the picture old, the same file written again does not.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_font_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    let font = |name: &str| agent.put("brand.ttf", std::fs::read(fonts.join(name)).unwrap());
+    font("NotoSans-subset.ttf");
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\n\
+         fn main() { process fdm; emit box(20mm, 20mm, 20mm); }\n",
+    );
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let at = json!({"point": [10, 10, 20]});
+    font("NotoSans-subset.ttf");
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    font("NotoSans-subset.otf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
+    agent.close().await;
+}
+
+// Value: protects=the picture is old when a link of an import leads to another file, though the
+// file it was made from is as it was; fails_when=only that file is watched; why_new=the loader
+// keeps the real path alone; seam=LoadedModule::asset_paths, Sources::links; no_claim=links on the
+// way to a module
+#[cfg(all(feature = "occt", unix))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_another_file_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let put = |name: &str, from: &str| {
+        agent.put(name, std::fs::read(fixtures.join(from)).unwrap());
+    };
+    let fonts = "datum-core/tests/fixtures/fonts";
+    put("a.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    put("b.ttf", &format!("{fonts}/NotoSans-subset.otf"));
+    put("a.step", "../examples/vendor/cube.step");
+    put("b.step", "../examples/vendor/plug.step");
+    let link = |name: &str, to: &str| {
+        let link = agent.dir.path().join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    };
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\nimport_geometry cube \"cube.step\";\n\
+         fn main() { process fdm; emit cube; }\n",
+    );
+    let at = json!({"point": [10, 10, 20]});
+    for (name, one, other) in [
+        ("brand.ttf", "a.ttf", "b.ttf"),
+        ("cube.step", "a.step", "b.step"),
+    ] {
+        link("brand.ttf", "a.ttf");
+        link("cube.step", "a.step");
+        agent.ok("open", json!({"design": agent.design()})).await;
+        link(name, one);
+        let (_, data) = agent.ok("lookup", at.clone()).await;
+        assert_eq!(data["stale"], false, "{name}");
+        link(name, other);
+        let (said, _) = agent.ok("lookup", at.clone()).await;
+        assert!(
+            said.starts_with(&format!("STALE: {name} was changed")),
+            "{said}"
+        );
+    }
+    // And when a link takes the place of the file itself, to one with the same in it.
+    std::fs::remove_file(agent.dir.path().join("brand.ttf")).unwrap();
+    put("brand.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    link("cube.step", "a.step");
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    link("brand.ttf", "a.ttf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
+    agent.close().await;
+}
+
 /// What could not be meshed may lie right where the question points, so the answer says that it
 /// was not looked at.
 #[cfg(feature = "occt")]

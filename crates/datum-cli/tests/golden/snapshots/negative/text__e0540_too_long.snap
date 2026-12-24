@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0540_too_long.datum
+exit: 1
+stdout: 0 bytes
+stderr: 1257 bytes, sha256 a7e03c18728294b925468be89b6f7565d78432b36815558e36018b0762266c94
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0540] Error: a text has at most 256 characters, this one has 257
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0540_too_long.datum:7:16 ]
+   │
+ 7 │     let more = label(most, "!");
+   │                ────────┬───────  
+   │                        ╰───────── a text has at most 256 characters, this one has 257
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0540_too_long.datum` rejected with 1 error
+----- end -----

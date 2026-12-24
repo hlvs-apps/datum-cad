@@ -196,10 +196,18 @@ std::size_t missing_without_small_faces(const OcctCtx& ctx, std::size_t h, doubl
   return faces_without_triangles(shape);
 }
 
-std::size_t triangles_of(const TopoDS_Shape& shape) {
-  std::size_t triangles = 0, faces = 0;
+std::size_t triangle_count(const TopoDS_Shape& shape) {
+  std::size_t triangles = 0;
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
     triangles += triangles_on(ex.Current());
+  }
+  return triangles;
+}
+
+std::size_t triangles_of(const TopoDS_Shape& shape) {
+  const std::size_t triangles = triangle_count(shape);
+  std::size_t faces = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
     ++faces;
   }
   if (triangles == 0) {

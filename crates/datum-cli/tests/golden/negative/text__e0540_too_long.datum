@@ -1,0 +1,9 @@
+// A text has at most 256 characters: 16 * 16 fit, one more does not.
+fn twice(t: Text) -> Text { return label(t, t); }
+
+fn main() {
+    let sixteen = "0123456789abcdef";
+    let most = twice(twice(twice(twice(sixteen))));
+    let more = label(most, "!");
+    emit box(1mm, 1mm, 1mm);
+}

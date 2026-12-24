@@ -1,0 +1,10 @@
+// Every font that cannot be used is reported, each at its path.
+import_font gone "fonts/gone.ttf";
+import_font outside "../../../../Cargo.toml";
+import_font folder ".";
+import_font source "font__files_that_cannot_be_used.datum";
+
+fn main() {
+    process fdm;
+    emit box(1mm, 1mm, 1mm);
+}

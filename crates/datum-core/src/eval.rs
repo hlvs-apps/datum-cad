@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, UnOp};
 use crate::build_chain::{Chain, Step};
+use crate::configure::is_text;
 use crate::context::module_of;
 use crate::diag::Diagnostic;
 use crate::geom_stub;
@@ -50,8 +51,12 @@ use crate::spring::{
 use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
+pub(crate) mod call_texts;
+mod font;
 mod outline;
+mod params;
 mod segments;
+mod text;
 
 /// The default step budget for evaluation.
 pub const DEFAULT_FUEL: u64 = 1_000_000;
@@ -504,6 +509,8 @@ pub(crate) struct EntrySpec {
     pub only: Option<std::collections::BTreeSet<String>>,
     /// The printer calibration the build uses (LANGUAGE.md §11.4); `None`: tested threads.
     pub calibration: crate::calibration::Calibration,
+    /// What to add to the width of some texts ([`crate::param::text_widths`]).
+    pub moved_widths: BTreeMap<usize, f64>,
 }
 
 /// The build default process (and its settings block) `fn main` ends with: an ordinary
@@ -567,7 +574,7 @@ pub(crate) fn evaluate_entry_point(
     let mut ev = settled(|hints| {
         let mut ev = Evaluator::new(program, fuel);
         if track {
-            ev.param = Some(ParamState::new(&spec.symbol));
+            ev.param = Some(ParamState::new(&spec.symbol).with_moved_widths(&spec.moved_widths));
         }
         ev.calibration = spec.calibration.clone();
         ev.thread_hints = hints;
@@ -615,6 +622,7 @@ pub(crate) fn evaluate_entry_point(
     while let Some(v) = stack.pop() {
         match v {
             Value::Number(q, sym) => returned.push((*q, *sym)),
+            Value::Text(t) => returned.extend_from_slice(t.numbers()),
             Value::List(xs) | Value::Tuple(xs) => stack.extend(xs.iter().rev()),
             Value::Signature(_, fields) => stack.extend(fields.values().rev()),
             _ => {}
@@ -772,6 +780,11 @@ fn material_along_axis(
                             hi = [hi[0].max(x), hi[1].max(y)];
                         }
                         boxed([lo[0], lo[1], 0.0], [hi[0], hi[1], h]);
+                    }
+                    crate::ir::Profile::Text(text) => {
+                        *budget = budget.checked_sub(text.edge_count() as u64)?;
+                        let b = text.bounds()?;
+                        boxed([b.min.0, b.min.1, 0.0], [b.max.0, b.max.1, h]);
                     }
                     _ => return None,
                 }
@@ -1063,11 +1076,15 @@ enum Value {
     /// `turning(part [, part])`: the `screw` operand(s) whose part turns (each with its
     /// argument's span), and the call site. Consumed by `screw(...)`; never reaches the IR.
     Turning(Vec<(ShapeId, Span)>, Span),
+    /// A font file of the project (`import_font`).
+    Font(crate::text::Font),
     /// A homogeneous, eval-time-only collection. NEVER reaches the IR.
     List(Vec<Value>),
     /// A fixed-arity heterogeneous tuple (multi-value return / destructuring).
     /// Eval-time only; NEVER reaches the IR.
     Tuple(Vec<Value>),
+    /// A text and the numbers printed in it.
+    Text(text::Text),
     /// The unit value.
     Unit,
 }
@@ -1108,8 +1125,10 @@ impl Value {
             Value::Wheel(_) => "wheel",
             Value::RideAssembly(_) => "ride assembly",
             Value::Turning(..) => "turning",
+            Value::Font(_) => "font",
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
+            Value::Text(_) => "text",
             Value::Unit => "()",
         }
     }
@@ -1155,6 +1174,8 @@ struct Evaluator<'a> {
     /// determinism. A free identifier matching one resolves to that solid — the
     /// imported binding is module-global, like a fn name.
     imports: BTreeMap<String, ShapeId>,
+    /// The fonts bound by `import_font`, by name.
+    fonts: BTreeMap<String, crate::text::Font>,
     /// The design graph being built.
     design: Design,
     /// Accumulated diagnostics.
@@ -1250,6 +1271,8 @@ struct Evaluator<'a> {
     override_call: Option<Span>,
     /// The calls [`numbers_at_calls`] asks about. Empty on every other evaluation.
     watched_calls: CallNumbers,
+    /// The texts those calls pass ([`call_texts`]).
+    watched_texts: BTreeMap<(Span, String), call_texts::CallTexts>,
     /// How many of them are binding their parameters now: the default of one may run another.
     binding_watched: usize,
     /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
@@ -1271,6 +1294,10 @@ struct Evaluator<'a> {
     /// The (printer, piece, size) triples already warned about as not calibrated (`W0711`,
     /// once each).
     uncalibrated_warned: std::collections::BTreeSet<(Option<usize>, u8, u64, u64)>,
+    /// The `label` arguments that got a W0542, once each, even inside a loop.
+    label_warned: std::collections::BTreeSet<Span>,
+    /// The letters of the technical lettering made so far.
+    letters: crate::text::kept::KeptLetters,
     /// Emit W0486 once per polygon call site, even inside a loop of loft sections.
     polygon_warned: std::collections::BTreeSet<Span>,
     /// The frames of every path a path query (`path_length`, `on_path`, …) read, built once
@@ -1280,6 +1307,25 @@ struct Evaluator<'a> {
     /// its path, its tooth form and how far its last tooth's centre lies past its first's
     /// (mm of the path's arc length), in build order.
     racks: Vec<(ShapeId, PathId, crate::path_frame::RackSpec, f64)>,
+}
+
+/// How a thread is turned in its part; where it is moved to does not matter.
+#[derive(Clone, Copy)]
+struct Turned(Option<crate::assembly::Transform>);
+
+impl crate::tree_walk::Frame for Turned {
+    type Key = Option<[[u64; 3]; 3]>;
+
+    fn key(&self) -> Self::Key {
+        self.0.map(|t| t.rot.map(|row| row.map(f64::to_bits)))
+    }
+
+    fn below(&self, shape: &crate::ir::Shape, step: Option<crate::assembly::Transform>) -> Self {
+        match shape.kind {
+            ShapeKind::Translate { .. } | ShapeKind::LinearPattern { .. } => *self,
+            _ => Turned(self.0.below(shape, step)),
+        }
+    }
 }
 
 /// What a printed thread without a clearance argument is built for (LANGUAGE.md §11.4): the
@@ -1351,6 +1397,7 @@ impl<'a> Evaluator<'a> {
             overrides: BTreeMap::new(),
             fns,
             imports: BTreeMap::new(),
+            fonts: BTreeMap::new(),
             design,
             diagnostics: Vec::new(),
             emits: Vec::new(),
@@ -1382,12 +1429,15 @@ impl<'a> Evaluator<'a> {
             param_live: false,
             override_call: None,
             watched_calls: BTreeMap::new(),
+            watched_texts: BTreeMap::new(),
             binding_watched: 0,
             calibration: None,
             thread_hints: Vec::new(),
             thread_uses: Vec::new(),
             thread_rerun: None,
             uncalibrated_warned: std::collections::BTreeSet::new(),
+            label_warned: std::collections::BTreeSet::new(),
+            letters: Default::default(),
             polygon_warned: std::collections::BTreeSet::new(),
             rails: BTreeMap::new(),
             racks: Vec::new(),
@@ -1449,6 +1499,10 @@ impl<'a> Evaluator<'a> {
                     "import_assembly",
                     true,
                 ),
+                Item::ImportFont(d) => {
+                    self.seed_font(d);
+                    continue;
+                }
                 _ => continue,
             };
             // `"file.stp#product"`: the asset is the file; the product (a STEP product or
@@ -1586,6 +1640,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -1632,7 +1688,8 @@ impl<'a> Evaluator<'a> {
         for name in unmatched {
             self.fatal(
                 format!(
-                    "argument override `{}` does not name any argument of `main`'s emitted calls",
+                    "argument override `{}` does not name any argument of `main`'s emitted \
+                         calls that takes a number",
                     name
                 ),
                 Span::new(0, 0),
@@ -1669,8 +1726,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Charge the COPY of `v` before it is made: one unit of fuel per list/tuple cell
-    /// it materializes ([`value_cells`]; a scalar or handle copies for free). W3a
-    /// review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
+    /// and character it materializes ([`value_cells`]; a scalar or handle copies for free).
+    /// W3a review: an uncharged copy on every read let `[xs for x in xs]` hold n² values
     /// at < 5 % of the budget. With every cell paid for — built by a literal or a
     /// comprehension (one step per element) or copied here — the live list memory of
     /// an evaluation is bounded by its fuel, and a runaway is E0300 at `span`, never
@@ -2662,6 +2719,8 @@ impl<'a> Evaluator<'a> {
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, &roots));
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -2869,13 +2928,12 @@ impl<'a> Evaluator<'a> {
     ///   walk's budget spent) while the two clearances differ keeps the one it was built
     ///   with: `W0713`.
     ///
-    /// The walk visits each (shape, rotation) once per part and stops after
-    /// [`ORIENTATION_WALK_BUDGET`] steps: bounded, deterministic (a `Vec` stack, `BTreeSet` /
-    /// `BTreeMap` lookups).
+    /// The walk ([`crate::tree_walk`]) visits each (shape, rotation) once per part and stops
+    /// after [`ORIENTATION_WALK_BUDGET`] steps.
     fn settle_thread_orientations(&mut self, roots: &[ShapeId]) {
         use crate::assembly::Transform;
         use crate::calibration::{describe_clearance, Clearances, Orientation};
-        use crate::ir::ShapeKind as K;
+        use crate::tree_walk::walk;
         let Some(cal) = self.calibration.clone() else {
             return;
         };
@@ -2912,14 +2970,14 @@ impl<'a> Evaluator<'a> {
                     })
             };
         // The calibrated threads whose clearance may depend on their part, by shape.
-        let mut watched: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut watched: BTreeMap<ShapeId, usize> = BTreeMap::new();
         for (k, t) in self.design.threads.iter().enumerate() {
             if !matches!(self.thread_uses.get(k), Some(ThreadUse::Calibrated { .. })) {
                 continue;
             }
             let c = measured(default.printer, t);
             if per_part || !(c.is_empty() || (c.standing.is_some() && c.standing == c.lying)) {
-                watched.insert(t.shape.0, k);
+                watched.insert(t.shape, k);
             }
         }
         if watched.is_empty() {
@@ -2927,127 +2985,47 @@ impl<'a> Evaluator<'a> {
         }
         // The deliverables' parts: every root's leaf members (through `union`s).
         let shapes = &self.design.shapes;
-        let mut parts: Vec<usize> = Vec::new();
-        let mut seen_part = vec![false; shapes.len()];
-        let mut stack: Vec<usize> = roots.iter().rev().map(|r| r.0).collect();
-        while let Some(i) = stack.pop() {
-            let Some(slot) = seen_part.get_mut(i) else {
-                continue;
-            };
-            if std::mem::replace(slot, true) {
-                continue;
-            }
-            match shapes.get(i) {
-                Some(s) if matches!(s.kind, K::Union) => {
-                    stack.extend(s.inputs.iter().rev().map(|x| x.0));
-                }
-                Some(_) => parts.push(i),
-                None => {}
-            }
-        }
+        let parts = crate::assembly::parts_of(&self.design, roots);
         let hint = |hints: &[ThreadHint], k: usize| hints.get(k).copied().unwrap_or(default);
         // Per thread: each (printer, orientation) it is printed with, the first part printing
         // it so, and whether that part names its printer; whether it was untraceable.
-        let mut found: Vec<Vec<(ThreadHint, usize, bool)>> = vec![Vec::new(); n];
+        let mut found: Vec<Vec<(ThreadHint, ShapeId, bool)>> = vec![Vec::new(); n];
         let mut unknown = vec![false; n];
         let resolver = self.design.manufacturing_resolver();
         let mut budget = ORIENTATION_WALK_BUDGET;
-        let bits = |t: &Transform| -> [u64; 9] {
-            let r = t.rot;
-            [
-                r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2],
-            ]
-            .map(f64::to_bits)
-        };
-        let compose =
-            |a: Option<Transform>, b: Option<Transform>| a.zip(b).map(|(a, b)| a.compose(&b));
-        'parts: for &part in &parts {
-            let up = resolver.part(ShapeId(part)).print_up;
-            let (printer, named) = self.part_printer(&resolver, ShapeId(part));
-            let mut seen: std::collections::BTreeSet<(usize, Option<[u64; 9]>)> =
-                std::collections::BTreeSet::new();
-            let mut stack: Vec<(usize, Option<Transform>)> =
-                vec![(part, Some(Transform::IDENTITY))];
-            while let Some((id, rot)) = stack.pop() {
-                if budget == 0 {
-                    break 'parts;
-                }
-                budget -= 1;
-                if !seen.insert((id, rot.as_ref().map(bits))) {
-                    continue;
-                }
-                if let Some(&k) = watched.get(&id) {
-                    let orientation = match rot.and_then(|r| Orientation::of(r.z_axis(), up)) {
-                        Some(o) => o,
-                        None => {
-                            // Untraceable: it keeps the orientation it was built for.
-                            unknown[k] = true;
-                            hint(&self.thread_hints, k).orientation
-                        }
-                    };
-                    let h = ThreadHint {
-                        printer,
-                        orientation,
-                    };
-                    if !found[k].iter().any(|(x, ..)| *x == h) {
-                        found[k].push((h, part, named));
-                    }
-                    // A thread's own construction holds no other thread.
-                    continue;
-                }
-                let Some(shape) = shapes.get(id) else {
-                    continue;
+        let mut whole = true;
+        for &part in &parts {
+            let up = resolver.part(part).print_up;
+            let (printer, named) = self.part_printer(&resolver, part);
+            let start = Turned(Some(Transform::IDENTITY));
+            whole = walk(&self.design, part, start, &mut budget, |id, at| {
+                let Some(&k) = watched.get(&id) else {
+                    return true;
                 };
-                let first = shape.inputs.first().map(|x| x.0);
-                match &shape.kind {
-                    K::Rotate { ax, ay, az, angle } => {
-                        let r = Transform::rotation(ax.value, ay.value, az.value, angle.value);
-                        if let Some(i) = first {
-                            stack.push((i, compose(rot, r)));
-                        }
+                let orientation = match at.0.and_then(|r| Orientation::of(r.z_axis(), up)) {
+                    Some(o) => o,
+                    None => {
+                        // Untraceable: it keeps the orientation it was built for.
+                        unknown[k] = true;
+                        hint(&self.thread_hints, k).orientation
                     }
-                    K::Mirror { nx, ny, nz } => {
-                        let v = [nx.value, ny.value, nz.value];
-                        let len2 = v.iter().map(|c| c * c).sum::<f64>();
-                        let m = (len2.is_finite() && len2 > 1e-24).then(|| {
-                            let mut m = [[0.0; 3]; 3];
-                            for (r, row) in m.iter_mut().enumerate() {
-                                for (c, cell) in row.iter_mut().enumerate() {
-                                    let unit = if r == c { 1.0 } else { 0.0 };
-                                    *cell = unit - 2.0 * v[r] * v[c] / len2;
-                                }
-                            }
-                            Transform {
-                                rot: m,
-                                trans: [0.0; 3],
-                            }
-                        });
-                        if let Some(i) = first {
-                            stack.push((i, compose(rot, m)));
-                        }
-                    }
-                    K::CircularPattern { count, .. } => {
-                        // Copy `j` is turned `j · 2π / count` about the Z axis.
-                        let Some(i) = first else { continue };
-                        let c = count.value;
-                        if !(c.is_finite() && (1.0..=ORIENTATION_WALK_BUDGET as f64).contains(&c)) {
-                            stack.push((i, None));
-                            continue;
-                        }
-                        let copies = c.round().max(1.0) as usize;
-                        for j in (0..copies).rev() {
-                            let a = std::f64::consts::TAU * j as f64 / copies as f64;
-                            stack.push((i, compose(rot, Transform::rotation(0.0, 0.0, 1.0, a))));
-                        }
-                    }
-                    // `move` / `linear_pattern` translate; every other kind keeps its inputs'
-                    // frame (booleans, fillets, …).
-                    _ => stack.extend(shape.inputs.iter().rev().map(|x| (x.0, rot))),
+                };
+                let h = ThreadHint {
+                    printer,
+                    orientation,
+                };
+                if !found[k].iter().any(|(x, ..)| *x == h) {
+                    found[k].push((h, part, named));
                 }
+                // A thread's own construction holds no other thread.
+                false
+            });
+            if !whole {
+                break;
             }
         }
-        if budget == 0 {
-            // Spent: a thread not reached cannot be told.
+        if !whole {
+            // The budget is spent: a thread not reached cannot be told.
             for &k in watched.values() {
                 if found[k].is_empty() {
                     unknown[k] = true;
@@ -3092,7 +3070,7 @@ impl<'a> Evaluator<'a> {
                         )
                         .with_code("E0714")
                         .with_label(crate::diag::Label::new(
-                            shapes[p].span,
+                            shapes[p.0].span,
                             "printed in this part, which names no printer",
                         )),
                     );
@@ -3136,7 +3114,7 @@ impl<'a> Evaluator<'a> {
                             format!(" on {}", printer_id(h.printer))
                         };
                         e = e.with_label(crate::diag::Label::new(
-                            shapes[p].span,
+                            shapes[p.0].span,
                             format!(
                                 "it prints {}{on} in this part ({})",
                                 h.orientation.word(),
@@ -3176,7 +3154,7 @@ impl<'a> Evaluator<'a> {
                     )
                     .with_code("W0712")
                     .with_label(crate::diag::Label::new(
-                        shapes[p].span,
+                        shapes[p.0].span,
                         format!("printed {} in this part", o.word()),
                     )),
                 );
@@ -3871,10 +3849,10 @@ impl<'a> Evaluator<'a> {
 
     /// `part.name = "…";` (LANGUAGE.md §7.5): record the NAME of the part bound to `name`
     /// — or of every part of a bound LIST of parts — in [`Design::part_names`], keyed by
-    /// its geometry (like `.material`). The value is a string literal (the parser admits
-    /// one only here); it must be a plain name (`E0201`). A shape named twice differently
-    /// is `E0202`. The project's convention, the uniqueness over the design's distinct
-    /// parts and the registry are checked after evaluation ([`crate::naming`]).
+    /// its geometry (like `.material`). The value is a string literal; it must be a plain
+    /// name (`E0201`). A shape named twice differently is `E0202`. The project's convention,
+    /// the uniqueness over the design's distinct parts and the registry are checked after
+    /// evaluation ([`crate::naming`]).
     fn eval_name_stmt(
         &mut self,
         target: &Expr,
@@ -3892,7 +3870,9 @@ impl<'a> Evaluator<'a> {
                 None => "this is no part field".to_string(),
             };
             self.fatal(
-                format!("a string literal is only a part's name (`part.name = \"…\";`): {what}"),
+                format!(
+                    "a string is assigned only to a part's name (`part.name = \"…\";`): {what}"
+                ),
                 name.span,
                 "E0200",
             );
@@ -4087,6 +4067,7 @@ impl<'a> Evaluator<'a> {
         let result = match expr {
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
             Expr::Int { value, .. } => Ok(Value::konst(Quantity::count(*value as f64))),
+            Expr::Str { value, span } => self.eval_str(value, *span),
             Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -4317,6 +4298,9 @@ impl<'a> Evaluator<'a> {
         // when not in the local `scope`.
         if let Some(&shape) = self.imports.get(name) {
             return Ok(Value::Shape(shape));
+        }
+        if let Some(font) = self.fonts.get(name) {
+            return Ok(Value::Font(font.clone()));
         }
         // A built-in process ident is a process target (the v1 `target` repl.).
         if is_process(name) {
@@ -5077,6 +5061,11 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
+            "label" => (Some(self.eval_label(args, span, scope)), untracked),
+            _ if crate::text::call::is_text_call(&name) => (
+                Some(self.eval_text_call(&name, args, span, scope)),
+                untracked,
+            ),
             "ride" => (Some(self.eval_ride(args, span, scope)), untracked),
             "tensioner" => (Some(self.eval_tensioner(args, span, scope)), untracked),
             "wheel" => (Some(self.eval_wheel(args, span, scope)), untracked),
@@ -5348,6 +5337,10 @@ impl<'a> Evaluator<'a> {
         self.module = module_of(&f.name.node);
         let mut scope = Scope::new();
         for p in &f.params {
+            if is_text(&p.ty) {
+                self.bind_text_default(f, p, &mut scope).ok()?;
+                continue;
+            }
             if dimension_of_type(&p.ty).is_none() {
                 // A struct argument / module context, flattened through its constructor
                 // (its pinned fields `c.tb`, the rest the constructor's defaults).
@@ -5424,6 +5417,10 @@ impl<'a> Evaluator<'a> {
         let mut scope = Scope::new();
         for p in &f.params {
             let name = p.name.node.as_str();
+            if is_text(&p.ty) {
+                self.bind_text_default(f, p, &mut scope).ok()?;
+                continue;
+            }
             if dimension_of_type(&p.ty).is_none() {
                 // A struct argument / module context, flattened (`c.tb`): every pinned
                 // field free, every other one its constructor's formula.
@@ -5470,29 +5467,18 @@ impl<'a> Evaluator<'a> {
             let (q, sym, kind) = match pinned.get(name).copied() {
                 Some(q) if hidden => (q, Sym::Const, ParamKind::Derived { expr: Sym::Const }),
                 Some(q) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let sym = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(name, q));
-                    if self.charge_param(n0, g0, p.name.span).is_err() {
-                        return None;
-                    }
-                    let kind = match sym {
-                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
-                        other => ParamKind::Derived { expr: other },
-                    };
-                    self.entry_bound.insert(name.to_string(), q);
+                    let (sym, kind) = self.free_param(name, q, p.name.span).ok()?;
                     (q, sym, kind)
                 }
                 // As in `run_configure`: the default, against the progressively-built
                 // scope (an earlier parameter's final value — and its expression).
                 None => match &p.default {
                     Some(default) => match self.eval_expr(default, &mut scope) {
-                        Ok(Value::Number(q, sym)) => (q, sym, ParamKind::Derived { expr: sym }),
+                        Ok(Value::Number(q, sym)) => {
+                            let bound = self.default_param(name, q, sym, hidden, p.name.span);
+                            let (sym, kind) = bound.ok()?;
+                            (q, sym, kind)
+                        }
                         _ => continue,
                     },
                     None => continue,
@@ -5629,7 +5615,7 @@ impl<'a> Evaluator<'a> {
             // `datum check` reports it; a profile crossing its axis needs the kernel
             // (E0493 at lowering).
             "revolve" if matches!(argv.first(), Some((Value::Profile(_), _))) => {
-                let profile = self.arg_profile(name, argv, 0, span)?;
+                let profile = self.arg_outline(name, argv, 0, span)?;
                 let angle = self.arg_number(name, argv, 1, span)?;
                 let axis_offset = if argv.len() > 2 {
                     self.arg_number(name, argv, 2, span)?
@@ -5969,7 +5955,7 @@ impl<'a> Evaluator<'a> {
             // profile with round joins. A collapsing/splitting inward offset is only
             // knowable by the kernel: E0487 at lowering.
             "offset_profile" => {
-                let base = self.arg_profile(name, argv, 0, span)?;
+                let base = self.arg_outline(name, argv, 0, span)?;
                 let distance = self.arg_number(name, argv, 1, span)?;
                 let id = geom_stub::offset_profile(&mut self.design, base, distance);
                 self.bind_args(IrObject::Profile(id), argv, &[1], span);
@@ -5981,7 +5967,7 @@ impl<'a> Evaluator<'a> {
             // degenerate BASE is its own lowering error (E0439), so only E0488 is
             // reported early.
             "fillet_profile" => {
-                let base = self.arg_profile(name, argv, 0, span)?;
+                let base = self.arg_outline(name, argv, 0, span)?;
                 let radii = self.arg_fillet_radii(name, argv, 1, span)?;
                 // The check walks the base's offset_profile chain: one unit of fuel per
                 // link (a deep chain filleted again and again stays bounded).
@@ -6070,7 +6056,7 @@ impl<'a> Evaluator<'a> {
             // degenerate profile (E0439), a degenerate path (E0440), or a kernel build
             // failure (E0443) is rejected at lowering.
             "sweep" => {
-                let profile = self.arg_profile(name, argv, 0, span)?;
+                let profile = self.arg_outline(name, argv, 0, span)?;
                 let path = self.arg_path(name, argv, 1, span)?;
                 let id = geom_stub::sweep(&mut self.design, profile, path, span);
                 Ok(Some(Value::Shape(id)))
@@ -6364,6 +6350,9 @@ impl<'a> Evaluator<'a> {
                         *aspan,
                     );
                 };
+                for section in &sections {
+                    self.one_outline(name, section.profile, *aspan)?;
+                }
                 let id = self
                     .design
                     .add_shape(ShapeKind::PlacedLoft { sections }, span, vec![]);
@@ -7298,7 +7287,8 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
             }
-            if apply_overrides {
+            // An override is a number, a Text argument takes none (E0360 names it).
+            if apply_overrides && !is_text(&p.ty) {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
                         self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
@@ -7371,6 +7361,8 @@ impl<'a> Evaluator<'a> {
                 if let Some(Some(seen)) = self.watched_calls.get_mut(key) {
                     seen.insert(param_name.clone(), *q);
                 }
+            } else if let Some(key) = &watched {
+                self.note_texts(key, &param_name, &v);
             }
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
@@ -7531,6 +7523,10 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             };
+            if is_text(&q.ty) {
+                ctor_scope.bind(qn.to_string(), v);
+                continue;
+            }
             let Value::Number(qv, sym) = v else {
                 self.fatal(
                     format!("`{key}` is a {}, not a number", v.kind_name()),
@@ -7542,32 +7538,16 @@ impl<'a> Evaluator<'a> {
             let decision = decide(&key, role, src);
             let sym = match (&decision, self.param.is_some()) {
                 (FlatDecl::Free(origin), true) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let leaf = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(&key, qv));
-                    self.charge_param(n0, g0, q.name.span)?;
-                    let kind = match leaf {
-                        Sym::Tracked(l) => ParamKind::Free { leaf: l },
-                        other => ParamKind::Derived { expr: other },
-                    };
+                    let (leaf, kind) = self.free_param(&key, qv, q.name.span)?;
                     if let Some(st) = self.param.as_mut() {
                         st.declare(&key, qv, kind, origin.clone());
                     }
                     leaf
                 }
                 (FlatDecl::Derived, true) => {
+                    let (sym, kind) = self.default_param(&key, qv, sym, false, q.name.span)?;
                     if let Some(st) = self.param.as_mut() {
-                        st.declare(
-                            &key,
-                            qv,
-                            ParamKind::Derived { expr: sym },
-                            crate::param::ParamOrigin::Derived,
-                        );
+                        st.declare(&key, qv, kind, crate::param::ParamOrigin::Derived);
                     }
                     sym
                 }
@@ -7649,6 +7629,18 @@ impl<'a> Evaluator<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let name = p.name.node.as_str();
             let bound = slot.get(i).copied().flatten();
+            // A text is no parameter of the export: it keeps the value of this call.
+            if is_text(&p.ty) {
+                match bound {
+                    Some(expr) => {
+                        let v = self.eval_expr(expr, scope)?;
+                        callee_scope.bind(name.to_string(), v);
+                    }
+                    None => self
+                        .in_callee(f, &call, |me| me.bind_text_default(f, p, &mut callee_scope))?,
+                }
+                continue;
+            }
             // A struct argument / module context: flattened through its constructor,
             // one parameter per field (`c.tb`).
             if dimension_of_type(&p.ty).is_none() {
@@ -7779,20 +7771,7 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 Some((q, origin)) => {
-                    let (n0, g0) = self
-                        .param
-                        .as_ref()
-                        .map_or((0, 0), |st| (st.nodes(), st.guard_count()));
-                    let sym = self
-                        .param
-                        .as_mut()
-                        .map_or(Sym::Const, |st| st.leaf(name, q));
-                    self.charge_param(n0, g0, p.name.span)?;
-                    let kind = match sym {
-                        Sym::Tracked(leaf) => ParamKind::Free { leaf },
-                        other => ParamKind::Derived { expr: other },
-                    };
-                    self.entry_bound.insert(name.to_string(), q);
+                    let (sym, kind) = self.free_param(name, q, p.name.span)?;
                     (q, sym, kind, origin)
                 }
                 None => {
@@ -7805,12 +7784,11 @@ impl<'a> Evaluator<'a> {
                         return Err(Abort);
                     };
                     match self.in_callee(f, &call, |me| me.eval_expr(default, &mut callee_scope))? {
-                        Value::Number(q, sym) => (
-                            q,
-                            sym,
-                            ParamKind::Derived { expr: sym },
-                            ParamOrigin::Derived,
-                        ),
+                        Value::Number(q, sym) => {
+                            let bound = self.default_param(name, q, sym, hidden, p.name.span);
+                            let (sym, kind) = bound?;
+                            (q, sym, kind, ParamOrigin::Derived)
+                        }
                         other => {
                             self.fatal(
                                 format!(
@@ -9496,6 +9474,11 @@ impl<'a> Evaluator<'a> {
                 None => src.extend([None; 12]),
             }
         }
+        let idx = self.design.interfaces.len();
+        let texts = text::text_fields(sig_fields);
+        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
+            self.design.interface_texts.insert(idx, texts);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -9503,7 +9486,6 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        let idx = self.design.interfaces.len() - 1;
         self.bind_obj(IrObject::Interface(idx), &src, span);
         Ok(Value::Interface(idx))
     }
@@ -13636,9 +13618,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Fetch argument `i` as a list of `Profile` ids — every element of a `[Profile]`
-    /// (`[rect_profile(...), circle_profile(...)]`). Used by `loft(profiles, …)`. The
-    /// ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
+    /// Fetch argument `i` as a list of `Profile` ids, each of one closed outline (`E0545`) —
+    /// every element of a `[Profile]` (`[rect_profile(...), circle_profile(...)]`). Used by
+    /// `loft(profiles, …)`. The ≥2-and-bounded count check is a LOWERING-time E0442; this only collects the
     /// ids (or rejects a non-profile/non-list at runtime). The static type checker
     /// already rejects a non-`[Profile]` in the slot; this is the runtime safety net
     /// (mirrors `arg_face_sets`).
@@ -13654,7 +13636,7 @@ impl<'a> Evaluator<'a> {
                 let mut out = Vec::with_capacity(items.len());
                 for v in items {
                     match v {
-                        Value::Profile(id) => out.push(*id),
+                        Value::Profile(id) => out.push(self.one_outline(fname, *id, *aspan)?),
                         other => {
                             self.fatal(
                                 format!(
@@ -15301,8 +15283,8 @@ fn arg_nums(argv: &[(Value, Span)], args: &[usize]) -> Vec<Option<(Quantity, Sym
 }
 
 /// The list/tuple CELLS a copy of `v` materializes: one per element, at every
-/// nesting level, through struct fields too (a scalar, shape or other handle is 0 — it
-/// copies in O(1)).
+/// nesting level, through struct fields too, and one per character of a text (a scalar,
+/// shape or other handle is 0 — it copies in O(1)).
 /// Iterative, and it visits only nested containers, so it is O(cells) with no
 /// recursion.
 fn value_cells(v: &Value) -> u64 {
@@ -15312,22 +15294,27 @@ fn value_cells(v: &Value) -> u64 {
         match v {
             Value::List(xs) | Value::Tuple(xs) => {
                 cells = cells.saturating_add(xs.len() as u64);
-                stack.extend(xs.iter().filter(|x| {
-                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
-                }));
+                stack.extend(xs.iter().filter(|x| holds_cells(x)));
             }
+            Value::Text(t) => cells = cells.saturating_add(t.chars()),
             // A struct value's fields are copied with it (W7 B6): its own fields are a
             // fixed, source-declared handful (O(1), like a scalar), but the lists they
             // hold are paid for cell by cell.
             Value::Signature(_, fields) => {
-                stack.extend(fields.values().filter(|x| {
-                    matches!(x, Value::List(_) | Value::Tuple(_) | Value::Signature(..))
-                }));
+                stack.extend(fields.values().filter(|x| holds_cells(x)));
             }
             _ => {}
         }
     }
     cells
+}
+
+/// Whether [`value_cells`] of `v` may be more than 0.
+fn holds_cells(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::List(_) | Value::Tuple(_) | Value::Signature(..) | Value::Text(_)
+    )
 }
 
 /// The sorted-unique top-level argument names a provenance reads.
