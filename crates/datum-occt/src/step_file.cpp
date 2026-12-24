@@ -176,14 +176,16 @@ void add_joints(Joints& u, Joints& v, const Handle(Geom_Surface)& surface,
   }
 }
 
-// The pieces of `first` to `last` between two joints.
-std::vector<std::pair<double, double>> pieces(Joints joints, double first, double last) {
+// The pieces of `first` to `last` between two joints, none of them shorter than `least`.
+std::vector<std::pair<double, double>> pieces(Joints joints, double first, double last,
+                                              double least = 0.0) {
   joints.insert(first);
   joints.insert(last);
   std::vector<std::pair<double, double>> out;
   double from = first;
   for (const double to : joints) {
-    if (to > first && to <= last) {
+    const bool apart = to - from >= least && last - to >= least;
+    if (to > first && to <= last && (apart || to == last)) {
       out.emplace_back(from, to);
       from = to;
     }
@@ -257,7 +259,9 @@ Handle(Geom_BSplineCurve) joined_spline(const Handle(Geom_Curve)& curve, double 
   std::vector<gp_Pnt> poles;
   std::vector<double> knots{first};
   std::vector<int> times{kDegree + 1};
-  for (const auto& [from, to] : pieces(joints, first, last)) {
+  // (The kernel makes no spline of less, and what is left out there is measured with the rest.)
+  const double least = 1e-8 * (last - first);
+  for (const auto& [from, to] : pieces(joints, first, last, least)) {
     GeomConvert_ApproxCurve made(new GeomAdaptor_Curve(curve, from, to), kAsked, GeomAbs_C1, 50,
                                  kDegree);
     if (!made.HasResult()) {

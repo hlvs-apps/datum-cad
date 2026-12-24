@@ -337,8 +337,8 @@ const SPAN: f64 = 60.0 / (POINTS - 5) as f64;
 
 /// A STEP sheet, 60 mm long and 10 mm high: the offset by 2 mm of a straight line that rises by
 /// `height` and falls again within six of its 295 spans, about its point number `at`. Between any two
-/// spans it is four times smooth.
-fn bumped_wall(at: usize, height: f64) -> String {
+/// spans it is four times smooth. It is there from one of `ends` to the other.
+fn bumped_wall(at: usize, height: f64, ends: [f64; 2]) -> String {
     use std::fmt::Write;
     let sheet = include_str!("fixtures/offset_spline_wall.step");
     let (head, rest) = sheet.split_once("#17 = ").expect("its face");
@@ -379,10 +379,10 @@ fn bumped_wall(at: usize, height: f64) -> String {
             let id = first + k;
             writeln!(out, "#{id} = CARTESIAN_POINT('',({x:.12},{y:.12},{z:.1}));").expect("write");
         }
-        for (m, x) in [(0, 0.0), (1, 60.0)] {
+        for (m, x) in ends.into_iter().enumerate() {
             let v = 40 + 2 * n + m;
             writeln!(out, "#{v} = VERTEX_POINT('',#{});", v + 4).expect("write");
-            writeln!(out, "#{} = CARTESIAN_POINT('',({x:.1},2.,{z:.1}));", v + 4).expect("write");
+            writeln!(out, "#{} = CARTESIAN_POINT('',({x:.15},2.,{z:.1}));", v + 4).expect("write");
         }
     }
     format!("{out}#141 = {units}ENDSEC;\nEND-ISO-10303-21;\n")
@@ -423,7 +423,7 @@ fn a_narrow_bump_in_an_offset_is_written() {
     let mut b = OcctBackend::new();
     for at in [20, 50, 80, 170, 230] {
         let (from, to) = (dir.join("wall.step"), dir.join("part.step"));
-        std::fs::write(&from, bumped_wall(at, 0.02)).expect("write the wall");
+        std::fs::write(&from, bumped_wall(at, 0.02, [0.0, 60.0])).expect("write the wall");
         let (h, _) = b.import_step(&from).expect("import");
         b.write_step(h, &to).expect("write");
         let (back, _) = b.import_step(&to).expect("read it back");
@@ -433,6 +433,32 @@ fn a_narrow_bump_in_an_offset_is_written() {
             "bump at {at}: {area} mm², not {}",
             10.0 * length
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=an offset curve that ends next to a knot is written, however near; fails_when=the stretch between the two is made a spline of its own, which the kernel cannot; why_new=such a wall was refused with E0518; seam=none; no_claim=a curve that is as short as such a stretch.
+#[test]
+fn an_offset_that_ends_beside_a_knot_is_written() {
+    let dir = common::scratch("beside");
+    let (from, to) = (dir.join("wall.step"), dir.join("part.step"));
+    let is = 10.0 * (287.0 * SPAN + length_of_the_bumped_wall(0.02) - 60.0);
+    let mut b = OcctBackend::new();
+    // (Without the bump, or with it elsewhere, the kernel needs no joint.)
+    for at in [80, 230] {
+        for off in [1e-7, 1e-9, 1e-10, 1e-12] {
+            for (before, after) in [(off, 0.0), (0.0, off)] {
+                let ends = [3.0 * SPAN - before, 290.0 * SPAN + after];
+                std::fs::write(&from, bumped_wall(at, 0.02, ends)).expect("write the wall");
+                let (h, _) = b.import_step(&from).expect("import");
+                let what = format!("{at}: {before} before a knot, {after} after one");
+                let written = b.write_step(h, &to);
+                written.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let (back, _) = b.import_step(&to).expect("read it back");
+                let area = b.surface_area(back).expect("area");
+                assert!((area - is).abs() < 2e-4, "{what}: {area} mm², not {is}");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
