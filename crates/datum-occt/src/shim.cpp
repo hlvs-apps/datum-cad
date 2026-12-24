@@ -4940,57 +4940,48 @@ static bool region_contains(RegionSolid& rs, const gp_Pnt& p) {
 }
 
 // Adds to `ts` where `curve` crosses the boundary of the region solid between the parameters `t0` and
-// `t1`, where it is as good as straight. Where a ray cannot tell, the part is cut in two, and in the end
-// it has to run along the boundary: then both its ends are added, for its own middle to tell. Else throws:
-// whether it stays inside cannot be told.
-static void add_crossings(const GeomAdaptor_Curve& curve, double t0, double t1, RegionSolid& rs,
-                          int cuts, std::vector<double>& ts) {
+// `t1`, where it is as good as straight. Where it runs along the boundary no ray can tell: then where the
+// lines beside it cross that, `REGION_TOL` away to four sides, one of them in the material. Throws when
+// none of these can tell either.
+static void add_crossings(const GeomAdaptor_Curve& curve, double t0, double t1,
+                          const RegionSolid& rs, std::vector<double>& ts) {
   const gp_Pnt from = curve.Value(t0), to = curve.Value(t1);
   const double length = from.Distance(to);
   if (!(length > Precision::Confusion())) {
     return;
   }
   const gp_Vec way = gp_Vec(from, to) / length;
-  try {
-    for (const double t : rs.side->crossings(gp_Lin(from, gp_Dir(way)))) {
-      if (!(t < length)) {
-        break;
+  const auto add = [&](const gp_Vec& beside) {
+    try {
+      for (const double t :
+           rs.side->crossings(gp_Lin(from.Translated(beside), gp_Dir(way)))) {
+        if (t < length) {
+          ts.push_back(t0 + t / length * (t1 - t0));
+        }
       }
-      // The place on the curve that lies there along the chord. (Its parameter need not run evenly.)
-      double low = t0, high = t1;
-      for (int step = 0; step < 50; ++step) {
-        const double middle = 0.5 * (low + high);
-        (gp_Vec(from, curve.Value(middle)).Dot(way) < t ? low : high) = middle;
-      }
-      ts.push_back(0.5 * (low + high));
+      return true;
+    } catch (const std::runtime_error&) {
+      return false;  // it runs along a face
     }
+  };
+  if (add(gp_Vec(0.0, 0.0, 0.0))) {
     return;
-  } catch (const std::runtime_error&) {
-    // it runs along a face, or touches one
   }
-  const double middle = 0.5 * (t0 + t1);
-  constexpr int MOST_CUTS = 6;
-  if (cuts < MOST_CUTS) {
-    int along = 0;
-    for (const double at : {0.1, 0.3, 0.5, 0.7, 0.9}) {
-      along += region_state(rs, curve.Value(t0 + at * (t1 - t0)), REGION_TOL) == TopAbs_ON ? 1 : 0;
+  const gp_Ax2 frame(from, gp_Dir(way));
+  bool told = false;
+  for (const gp_Vec& side : {gp_Vec(frame.XDirection()), gp_Vec(frame.YDirection())}) {
+    for (const double far : {REGION_TOL, -REGION_TOL}) {
+      told = add(side * far) || told;
     }
-    if (along < 5) {
-      add_crossings(curve, t0, middle, rs, cuts + 1, ts);
-      add_crossings(curve, middle, t1, rs, cuts + 1, ts);
-      return;
-    }
-  } else if (region_state(rs, curve.Value(middle), REGION_TOL) != TopAbs_ON) {
-    const gp_Pnt at = curve.Value(middle);
+  }
+  if (!told) {
     char buf[200];
     std::snprintf(buf, sizeof(buf),
                   "E0483: whether an edge stays inside the region near (%.3f, %.3f, %.3f) mm cannot be "
                   "told",
-                  at.X(), at.Y(), at.Z());
+                  from.X(), from.Y(), from.Z());
     throw std::runtime_error(buf);
   }
-  ts.push_back(t0);
-  ts.push_back(t1);
 }
 
 // The exact half of rule 3: intersect the edge's curve (against a region with a free-form face, the
@@ -5008,13 +4999,14 @@ static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
   ts.push_back(f);
   ts.push_back(l);
   if (rs.side->free_form()) {
-    // (OCCT looks for crossings with a free-form face on a coarse mesh: `rays.h`.)
+    // (OCCT looks for crossings with a free-form face on a coarse mesh: `rays.h`. A place on a chord is as
+    // close to the one on the curve that has its parameter as the chord is to the curve.)
     const GCPnts_QuasiUniformDeflection chords(gac, 0.5 * REGION_TOL, f, l);
     if (!chords.IsDone()) {
       return false;
     }
     for (int k = 1; k < chords.NbPoints(); ++k) {
-      add_crossings(gac, chords.Parameter(k), chords.Parameter(k + 1), rs, 0, ts);
+      add_crossings(gac, chords.Parameter(k), chords.Parameter(k + 1), rs, ts);
       if (ts.size() > static_cast<std::size_t>(REGION_MAX_CROSSINGS)) {
         return false;
       }
@@ -10489,17 +10481,18 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
     return {0.5 * (low + high), 0.0};
   }
   // No boolean of the two is right. What they share is what is seen without one, if that is known
-  // closely (to 1 %, or 0.01 mm³) and their faces do cross. (Of a solid turned inside out a boolean
-  // takes what lies around it.)
-  if (seen == nullptr && lines.cross() && operand_mass(facts_a, sa) > 0.0 &&
-      operand_mass(facts_b, sb) > 0.0) {
+  // closely (to 1 %, or 0.01 mm³), and it is nothing only where their faces do not cross. (Of a solid
+  // turned inside out a boolean takes what lies around it.)
+  const double mass_a = operand_mass(facts_a, sa), mass_b = operand_mass(facts_b, sb);
+  if (seen == nullptr && mass_a > 0.0 && mass_b > 0.0 && (lines.cross() || lines.complete())) {
     const Integral& volume = measured().measured();
-    if (measured().told() && !measured().can_be(0.0) &&
-        volume.error <= std::max(0.01 * volume.value, 0.01)) {
+    const bool nothing = measured().can_be(0.0);
+    if (measured().told() && nothing != lines.cross() &&
+        volume.error <= std::min(std::max(0.01 * volume.value, 0.01), 0.5 * std::min(mass_a, mass_b))) {
       if (centre != nullptr) {
         *centre = gp_Pnt(measured().centre());
       }
-      return volume;
+      return nothing ? Integral{0.0, 0.0} : volume;
     }
   }
   throw std::runtime_error(

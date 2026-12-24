@@ -358,6 +358,54 @@ fn points_beside_an_opening_are_told_inside_from_outside() {
 }
 
 #[test]
+fn a_notch_beside_an_edge_on_the_wall_is_seen() {
+    // Value: protects=an edge that lies ON a spline wall of the region and passes a notch in it is not in the
+    // region; fails_when=where no ray tells anything along the wall, the middle of the edge speaks for all of
+    // it; why_new=the edges below cross their openings, none runs along a wall; seam=add_crossings;
+    // no_claim=notches narrower than the tolerance of a region
+    let mut b = OcctBackend::new();
+    let outline = Outline::new(100, 1.7, -0.001, 0.6, 61.4..63.8);
+    let wall = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
+    let slot = b.box3(10.0, 0.78, 0.01).unwrap();
+    let slot = b.translate(slot, 20.0, 1.0, 6.955).unwrap();
+    let region = b.cut(wall, slot).unwrap();
+    // Two of its upright edges pass the notch, the one on the wall and the one 0.0003 mm behind it.
+    let bar = b.box3(0.3, 0.5, 1.0).unwrap();
+    let bar = b.translate(bar, 25.0, outline.at(25.0), 6.5).unwrap();
+    assert_eq!(b.edges_in_region(bar, wall).unwrap(), 12);
+    assert_eq!(b.edges_in_region(bar, region).unwrap(), 10);
+}
+
+#[test]
+fn a_ball_in_an_opening_is_clear_of_the_walls() {
+    // Value: protects=a small body in a narrow opening of a spline wall is not inside the material, and has
+    // the gap to the wall that it has; fails_when=the kernel's classifier alone says on which side of the
+    // wall it is: it steps over the opening, and the clearance reads 0; why_new=issue #63: `separation`
+    // still asked the kernel; seam=holds_inside, SolidSide; no_claim=how far the wall is
+    let mut b = OcctBackend::new();
+    let outline = Outline::new(100, 1.7, -0.001, 0.6, 61.4..63.8);
+    let wall = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
+    let ball = b.sphere(0.04).unwrap();
+    for x in [62.5, 62.7] {
+        let at = [x, 2.15, 6.9];
+        let near = (0..=100_000)
+            .map(|i| outline.at(LEN * f64::from(i) / 1e5))
+            .zip(0..=100_000)
+            .map(|(y, i)| (LEN * f64::from(i) / 1e5 - at[0]).hypot(y - at[1]))
+            .fold(f64::INFINITY, f64::min)
+            - 0.02;
+        let here = b.translate(ball, at[0], at[1], at[2]).unwrap();
+        let said = b.separation(here, wall).unwrap();
+        assert!(
+            (said - near).abs() < 1e-3,
+            "x = {x}: {said}, and it is {near}"
+        );
+        assert!(b.separation_exceeds(here, wall, 1e-6).unwrap(), "x = {x}");
+        assert!(b.common_volume(here, wall).unwrap() < 1e-9, "x = {x}");
+    }
+}
+
+#[test]
 fn an_edge_across_an_opening_is_not_in_the_region() {
     // Value: protects=the edges `fillet_in` and `chamfer_in` round, and the faces a load acts on, lie in
     // the region over their whole length; fails_when=where an edge leaves the region is asked of the

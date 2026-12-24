@@ -2518,6 +2518,8 @@ mod tests {
         boolean_errors: bool,
         /// The distance (so the separation) of every pair; `None`: the stub's (unmeasurable).
         separation: Option<f64>,
+        /// The two values `common_volume` lies between, when no more is known of it.
+        between: Option<[f64; 2]>,
     }
     impl FakeBackend {
         fn with_common_volume(v: f64) -> Self {
@@ -2529,6 +2531,7 @@ mod tests {
                 boxed: 0,
                 boolean_errors: false,
                 separation: None,
+                between: None,
             }
         }
         fn with_boxes(v: f64, boxes: Boxes) -> Self {
@@ -2570,6 +2573,9 @@ mod tests {
             self.booleans += 1;
             if self.boolean_errors {
                 return Err(crate::geom::GeometryError::new("scripted kernel failure"));
+            }
+            if let Some(between) = self.between {
+                return Err(GeometryError::new("no boolean tells").with_between(between));
             }
             Ok(self.common_volume)
         }
@@ -2647,6 +2653,26 @@ mod tests {
         let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
         let report = check_collisions(&d, &g, &mut b);
         assert_eq!(report.pairs[0].status, Status::Indeterminate);
+    }
+
+    // Value: protects=a pair whose shared volume is only known to lie between two values is clear or collides
+    // only where both say so; fails_when=their middle is held against the allowance; why_new=no measurement
+    // had a range before; seam=GeometryError::settled in finish_pair; no_claim=how it is measured
+    #[test]
+    fn a_volume_between_two_values_is_a_verdict_only_where_both_agree() {
+        for (program, between, want) in [
+            (GEAR_PAIR, [0.992, 1.004], Status::Indeterminate),
+            (GEAR_PAIR, [0.2, 0.21], Status::Pass),
+            (GEAR_PAIR, [1.5, 1.52], Status::Fail),
+            (COAXIAL_PRESS_FIT, [0.992, 1.004], Status::Pass),
+        ] {
+            let d = design_of(program);
+            let g = build_graph(&d);
+            let mut b = FakeBackend::with_common_volume(0.0);
+            b.between = Some(between);
+            let report = check_collisions(&d, &g, &mut b);
+            assert_eq!(report.pairs[0].status, want, "{between:?}");
+        }
     }
 
     #[test]

@@ -3884,6 +3884,8 @@ mod tests {
         inner: StubBackend,
         distance: Option<f64>,
         common_volume: Option<f64>,
+        /// The two values it lies between, when no more is known of it.
+        common_between: Option<[f64; 2]>,
         /// A scripted `volume` (B14) and how often it was asked.
         volume: Option<f64>,
         volume_calls: usize,
@@ -3903,6 +3905,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: Some(distance),
                 common_volume: None,
+                common_between: None,
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -3917,6 +3920,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: Some(volume),
+                common_between: None,
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -3931,6 +3935,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: None,
+                common_between: None,
                 volume: Some(volume),
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -3986,6 +3991,9 @@ mod tests {
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            if let Some(between) = self.common_between {
+                return Err(GeometryError::new("no boolean tells").with_between(between));
+            }
             self.common_volume
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
         }
@@ -4153,6 +4161,50 @@ mod tests {
         let report = discharge(&d, &mut b);
         assert_eq!(report.results[0].status, Status::Fail);
         assert!(report.has_hard_failure());
+    }
+
+    // Value: protects=an interference that is only known to lie between two values passes or fails only where
+    // both do; fails_when=the middle of the two is taken for the measurement: 0.992 to 1.004 mm³ passed an
+    // allowance of 1 mm³; why_new=no measurement had a range before; seam=GeometryError::settled, side_of,
+    // within_result; no_claim=how such a range is measured
+    #[test]
+    fn an_interference_between_two_values_decides_only_where_both_agree() {
+        for (allowed, between, want) in [
+            ("<= 1.0", [0.992, 1.004], Status::Indeterminate),
+            ("<= 1.0", [0.95, 0.97], Status::Pass),
+            ("<= 1.0", [1.2, 1.3], Status::Fail),
+            ("<= 0.0", [61.8, 61.94], Status::Fail),
+            ("== 1.0", [0.9, 1.1], Status::Indeterminate),
+            ("== 1.0", [1.1, 1.2], Status::Fail),
+        ] {
+            let d = design_of(&two_gear_program(&format!(
+                "interference(g1, g2) {allowed}"
+            )));
+            let mut b = FakeBackend::with_common_volume(1.0);
+            b.common_between = Some(between);
+            let result = &discharge(&d, &mut b).results[0];
+            assert_eq!(
+                result.status, want,
+                "{between:?} {allowed}: {}",
+                result.detail
+            );
+            // The pairs of one body, one of them known only so.
+            let pred = result_predicate(&d);
+            let pair = SolidOverlap {
+                error: 0.5 * (between[1] - between[0]),
+                ..shares(0, 1, 0.5 * (between[0] + between[1]))
+            };
+            let within = within_result(&d.obligations[0], &pred, &[pair], None, None);
+            assert_eq!(
+                within.status, want,
+                "{between:?} {allowed}: {}",
+                within.detail
+            );
+        }
+    }
+
+    fn result_predicate(d: &Design) -> ObligationPredicate {
+        d.obligations[0].predicate.clone().expect("a predicate")
     }
 
     #[test]

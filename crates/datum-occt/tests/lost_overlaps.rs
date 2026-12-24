@@ -778,7 +778,11 @@ fn a_twisted_wall_is_crossed_twice() {
         ];
         let mix = |w: [f64; 4]| [0, 1, 2].map(|i| (0..4).map(|k| w[k] * c[k][i]).sum::<f64>());
         let middle = mix([0.25; 4]);
-        let (p, q) = (mix([-0.5, 0.5, -0.5, 0.5]), mix([-0.5, -0.5, 0.5, 0.5]));
+        let (p, q, t) = (
+            mix([-0.5, 0.5, -0.5, 0.5]),
+            mix([-0.5, -0.5, 0.5, 0.5]),
+            mix([1.0, -1.0, -1.0, 1.0]),
+        );
         let cross = |a: V, b: V| {
             [
                 a[1] * b[2] - a[2] * b[1],
@@ -787,28 +791,36 @@ fn a_twisted_wall_is_crossed_twice() {
             ]
         };
         let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        // A plane along the wall's middle, a little beside it, meets it in a hyperbola.
-        let n = unit(cross(p, q));
+        // A plane along the wall at a place beside its middle, moved off it a little, meets it in a
+        // hyperbola about that place.
+        const AT: [f64; 2] = [0.12, 0.08];
+        let place =
+            [0, 1, 2].map(|i| middle[i] + AT[0] * p[i] + AT[1] * q[i] + AT[0] * AT[1] * t[i]);
+        let along = [
+            [0, 1, 2].map(|i| p[i] + AT[1] * t[i]),
+            [0, 1, 2].map(|i| q[i] + AT[0] * t[i]),
+        ];
+        let n = unit(cross(along[0], along[1]));
         let (z, turn) = ([0.0, 0.0, 1.0], n[2].clamp(-1.0, 1.0).acos());
-        let half = [30.0, 30.0, 10.0];
+        let half = [2.0, 2.0, 1.0];
         let slab = Body {
             kind: Kind::Block { half },
             axis: cross(z, n),
             angle: turn,
-            at: [0, 1, 2].map(|i| middle[i] + n[i] * (beside + half[2])),
+            at: [0, 1, 2].map(|i| place[i] + n[i] * (beside + half[2])),
         };
         let slab = slab.build(&mut b);
         let mut sides = [0; 2];
         for at in b.face_crossings(tower, slab).expect("looked") {
-            let from = [0, 1, 2].map(|i| at[i] - middle[i]);
-            // Where on the wall: the two lines lie in opposite quarters of it. (Other places are on the
-            // other sides of the slab, or on other walls.)
-            let whole = dot(cross(p, q), n);
+            let from = [0, 1, 2].map(|i| at[i] - place[i]);
+            // Where on the wall, seen from there: the two lines lie in opposite quarters. (Other places are
+            // on the other sides of the slab, or on other walls.)
+            let whole = dot(cross(along[0], along[1]), n);
             let (u, v) = (
-                dot(cross(from, q), n) / whole,
-                dot(cross(p, from), n) / whole,
+                dot(cross(from, along[1]), n) / whole,
+                dot(cross(along[0], from), n) / whole,
             );
-            if (dot(from, n) - beside).abs() < 1e-6 && u.abs() < 0.5 && v.abs() < 0.5 {
+            if (dot(from, n) - beside).abs() < 1e-6 && u.abs() < 0.6 && v.abs() < 0.6 {
                 sides[usize::from(u > 0.0)] += 1;
             }
         }
@@ -885,14 +897,10 @@ fn a_known_gap_is_kept() {
     }
 }
 
-// Value: protects=the gap between two balls is the one there is, whichever way they are turned;
-// fails_when=the kernel's nearest places are believed: it settles for 0.031 mm where the gap is 0.01, and
-// `clearance(a, b) >= 0.03mm` passes; why_new=sixteen of 4000 random pairs of balls read so;
-// seam=Crosser::nearer; no_claim=nearest places at an edge
-#[test]
-fn the_nearest_places_of_two_balls_are_found() {
+/// Two balls `gap` apart whose nearest places the kernel does not find.
+fn misjudged_balls(gap: f64) -> (Body, Body) {
     let (r0, r1) = (5.069977258758969, 7.3607832561929);
-    let at = [4.053997958688305, -5.638570292770375, -10.322022504313896];
+    let way = unit([4.053997958688305, -5.638570292770375, -10.322022504313896]);
     let x = Body {
         axis: [-0.1792668759485175, 0.2854789546699001, 0.9414696774874058],
         angle: -2.929822214529349,
@@ -901,10 +909,20 @@ fn the_nearest_places_of_two_balls_are_found() {
     let y = Body {
         axis: [0.859592406597266, -0.10128464583544368, 0.5008416067364108],
         angle: 1.514732282119177,
-        at,
+        at: way.map(|c| c * (r0 + r1 + gap)),
         kind: Kind::Ball { r: r1 },
     };
-    let gap = at.map(|c| c * c).iter().sum::<f64>().sqrt() - r0 - r1;
+    (x, y)
+}
+
+// Value: protects=the gap between two balls is the one there is, whichever way they are turned;
+// fails_when=the kernel's nearest places are believed: it settles for 0.031 mm where the gap is 0.01, and
+// `clearance(a, b) >= 0.03mm` passes; why_new=sixteen of 4000 random pairs of balls read so;
+// seam=Crosser::nearer; no_claim=nearest places at an edge
+#[test]
+fn the_nearest_places_of_two_balls_are_found() {
+    let gap = 0.01;
+    let (x, y) = misjudged_balls(gap);
     let mut b = backend();
     let (p, q) = (x.build(&mut b), y.build(&mut b));
     for said in [b.distance(p, q), b.separation(p, q)] {
@@ -929,8 +947,12 @@ fn a_gap_of_half_a_thousandth_is_told_from_both_sides() {
             angle: r.within(0.0, 6.0),
             at,
         };
-        let x = ball(r0, [0.0; 3]);
-        let y = ball(r1, way.map(|c| c * (r0 + r1 + gap)));
+        let (x, y) = if k < 2 {
+            misjudged_balls(gap)
+        } else {
+            let x = ball(r0, [0.0; 3]);
+            (x, ball(r1, way.map(|c| c * (r0 + r1 + gap))))
+        };
         let mut b = backend();
         let (p, q) = (x.build(&mut b), y.build(&mut b));
         for (than, want) in [(0.8 * gap, true), (1.2 * gap, false)] {

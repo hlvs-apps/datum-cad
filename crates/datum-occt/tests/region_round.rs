@@ -154,6 +154,23 @@ fn an_empty_selection_names_the_edges_poking_out_of_the_region() {
     );
 }
 
+// Value: protects=every edge of a part that lies in a region is found, also where the region is a pin rounded
+// by more than half its radius that stands askew; fails_when=what lies outside the kernel's box of the
+// region counts as outside of it: 4 of 12 edges were rounded, without a word; why_new=no other region
+// has a surface whose box the kernel makes too small; seam=add_box, load_region_solids; no_claim=none
+#[test]
+fn a_rounded_pin_that_stands_askew_holds_what_lies_in_it() {
+    let mut b = OcctBackend::new();
+    let part = b.box3(1.0, 1.0, 1.0).expect("part");
+    let part = b.translate(part, 16.5, -0.5, 23.6).expect("placed");
+    let pin = b.cylinder(20.0, 30.0).expect("pin");
+    let pin = b.fillet(pin, 6.0).expect("rounded");
+    let region = b
+        .locate(pin, [0.0, 1.0, 0.0], 45f64.to_radians(), [0.0; 3])
+        .expect("askew");
+    assert_eq!(b.edges_in_region(part, region).expect("told"), 12);
+}
+
 #[test]
 fn an_edge_only_partly_inside_the_region_is_not_selected() {
     // A region covering HALF of the mouth's long edges (x 8..20) contains only the short
