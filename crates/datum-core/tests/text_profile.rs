@@ -190,3 +190,26 @@ fn two_runs_and_every_order_of_the_options_are_equal() {
     assert_eq!(made(""), made(", align: left"));
     assert_ne!(made(""), made(", align: right"));
 }
+
+// Value: protects=a spread list in a `label` is looked at once, however deep labels stand in each
+// other's lists; fails_when=the type check doubles its time with every level, so 30 levels take
+// minutes; why_new=`label` checks the elements of its lists itself; no_claim=how long one level takes
+#[test]
+fn labels_in_the_lists_of_labels_are_checked_once() {
+    for (open, close) in [
+        ("label(..[", "])"),
+        ("label(..concat([", "], [\"b\"]))"),
+        ("label(..[text_width(", ", 1mm) / 1mm])"),
+    ] {
+        let nested = format!("{}\"a\"{}", open.repeat(40), close.repeat(40));
+        let source = format!(
+            "fn part() -> Solid {{ return box(text_width({nested}, 5mm), 1mm, 1mm); }}
+             fn main() {{ process fdm; emit part(); }}"
+        );
+        // On a thread of its own, so that the test ends also when the check does not.
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(codes(&compile(&source)).join(" ")));
+        let codes = result.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(codes.as_deref(), Ok(""), "{open}");
+    }
+}

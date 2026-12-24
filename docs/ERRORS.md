@@ -3629,7 +3629,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch, of a number or a `Text`: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
@@ -4539,8 +4539,10 @@ instead. **Fix:** a depth less than the thickness, or a bar put back across the 
 `label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
 same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
 smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
-exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
-what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+exact zero gives no warning. **Fix:** take the call from the message. Where the argument is divided by a
+name or in several steps (`label(d / inch, "in")`), the message cannot tell the unit and shows only how
+such a call looks. A value like `5.55112e-17mm` is what floating-point arithmetic leaves of a sum that
+should be zero: print the zero itself.
 
 ### E0544 — a font file that cannot be used
 

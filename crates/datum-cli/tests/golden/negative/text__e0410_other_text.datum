@@ -1,0 +1,19 @@
+// Two interfaces whose Text differs do not fit together; the second pair is the same.
+struct Seat { name: Text, d: Length }
+
+fn main() {
+    process fdm;
+    let axis = datum_z();
+    let a = cylinder(10mm, 5mm, axis);
+    let b = cylinder(10mm, 5mm, axis);
+    let c = cylinder(10mm, 5mm, axis);
+    let d = cylinder(10mm, 5mm, axis);
+    provide(a.axis, Seat { name: "left \"A\"", d: 10mm });
+    provide(b.axis, Seat { name: "B", d: 10mm });
+    provide(c.axis, Seat { name: "C1", d: 10mm });
+    provide(d.axis, Seat { name: label("C", 1), d: 10mm });
+    connect(a.axis, b.axis);
+    connect(c.axis, d.axis);
+    emit assembly(a, b);
+    emit assembly(c, d);
+}

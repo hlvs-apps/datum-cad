@@ -94,10 +94,9 @@ impl Font {
                 "it is a collection of fonts: save the one you want as a file of its own".into(),
             );
         }
-        let tables = tables(&bytes);
-        if tables.iter().any(|(_, end)| *end > bytes.len() as u64) {
-            return Err("the file is cut off".into());
-        }
+        let whole = tables(&bytes)
+            .filter(|tables| tables.iter().all(|(_, end)| *end <= bytes.len() as u64));
+        let tables = whole.ok_or("the file is cut off")?;
         let digest = Sha256::digest(&bytes).into();
         let face = harfrust::Font::new(bytes, 0).ok_or(NOT_A_FONT)?;
         if face.outline_glyphs().is_empty() {
@@ -154,22 +153,19 @@ impl Font {
     }
 }
 
-/// The tables a font file lists: their names, and where each ends.
-fn tables(bytes: &[u8]) -> Vec<([u8; 4], u64)> {
-    let count = match bytes.get(4..6) {
-        Some(&[high, low]) => usize::from(u16::from_be_bytes([high, low])),
-        _ => 0,
-    };
-    let (entries, _) = bytes.get(12..).unwrap_or_default().as_chunks::<16>();
+/// The tables a font file lists: their names, and where each ends. `None` if the list is cut off.
+fn tables(bytes: &[u8]) -> Option<Vec<([u8; 4], u64)>> {
+    let count = u16::from_be_bytes(*bytes.get(4..)?.first_chunk()?);
+    let (entries, _) = bytes.get(12..)?.as_chunks::<16>();
     let number = |bytes| u64::from(u32::from_be_bytes(bytes));
-    entries
+    let tables = entries
+        .get(..usize::from(count))?
         .iter()
-        .take(count)
         // The name, a checksum, where the table starts and how long it is.
         .map(|&[a, b, c, d, _, _, _, _, e, f, g, h, i, j, k, l]| {
             ([a, b, c, d], number([e, f, g, h]) + number([i, j, k, l]))
-        })
-        .collect()
+        });
+    Some(tables.collect())
 }
 
 impl Inner {
@@ -770,6 +766,14 @@ mod tests {
         ] {
             let said = Font::new("a font", bytes).expect_err(why);
             assert!(said.contains(why), "{said} / {why}");
+        }
+        // Cut anywhere in the list of tables, of which there are 16 bytes each after the first 12.
+        for font in [TTF, OTF] {
+            let list = 12 + 16 * usize::from(font[5]);
+            for end in 12..=list {
+                let said = Font::new("a font", font[..end].to_vec()).expect_err("cut");
+                assert!(said.contains("cut off"), "{end}: {said}");
+            }
         }
         for end in (0..TTF.len()).step_by(97) {
             assert!(Font::new("a font", TTF[..end].to_vec()).is_err(), "{end}");

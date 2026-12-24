@@ -9508,6 +9508,11 @@ impl<'a> Evaluator<'a> {
                 None => src.extend([None; 12]),
             }
         }
+        let idx = self.design.interfaces.len();
+        let texts = text::text_fields(sig_fields);
+        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
+            self.design.interface_texts.insert(idx, texts);
+        }
         self.design.interfaces.push(Interface {
             face,
             signature,
@@ -9515,7 +9520,6 @@ impl<'a> Evaluator<'a> {
             frame,
             locator,
         });
-        let idx = self.design.interfaces.len() - 1;
         self.bind_obj(IrObject::Interface(idx), &src, span);
         Ok(Value::Interface(idx))
     }

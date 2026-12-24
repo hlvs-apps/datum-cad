@@ -284,6 +284,27 @@ mod tests {
         );
     }
 
+    // Value: protects=the reference lists every word that cannot be a name; fails_when=a new keyword is
+    // not in LANGUAGE.md §1.2, or a listed one is none; why_new=nothing held the two together
+    #[test]
+    fn the_reference_lists_every_reserved_word() {
+        let language = include_str!("../../../LANGUAGE.md");
+        let listed = language
+            .split("### 1.2 Reserved words")
+            .nth(1)
+            .and_then(|section| section.split("```").nth(1))
+            .expect("the list");
+        let mut listed: Vec<&str> = listed.split_whitespace().collect();
+        let mut words: Vec<&str> = include_str!("token.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("#[token(\"")?.strip_suffix("\")]"))
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
+            .collect();
+        listed.sort_unstable();
+        words.sort_unstable();
+        assert_eq!(listed, words);
+    }
+
     #[test]
     fn string_literal_for_import_path() {
         // A double-quoted import path lexes as a single Str with quotes stripped.

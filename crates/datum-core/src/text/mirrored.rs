@@ -1,7 +1,7 @@
 //! `W0540`: a text whose letters come out mirrored, under an odd number of `mirror`s. One along the
 //! letters' own axis gives the same letters: it does not count while the text stands alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::raised;
 use crate::assembly::{parts_of, Transform};
@@ -128,18 +128,24 @@ fn within(design: &Design, roots: &[ShapeId], mut budget: usize) -> Vec<Diagnost
         return found;
     }
     let (alone, with_text) = (alone(design), with_text(design));
+    // What was looked at under which `mirror`, in all parts: copies of a part share their shapes.
+    let mut seen = BTreeSet::new();
+    let mut told = BTreeSet::new();
+    let span = |id: ShapeId| design.shapes[id.0].span;
     for part in parts_of(design, roots) {
         if design.is_reference(part) {
             continue;
         }
         let whole = walk(design, part, Reflected(None), &mut budget, |id, at| {
+            if !seen.insert((id, at.0.map(span))) {
+                return false;
+            }
             let Some(text) = alone.get(&id) else {
                 return with_text.get(id.0) == Some(&true);
             };
             if let Some(mirror) = at.0.xor(text.mirrored()) {
-                let warning = mirrored(design, text.text, text.content, mirror);
-                if !found.contains(&warning) {
-                    found.push(warning);
+                if told.insert((span(text.text), text.content, span(mirror))) {
+                    found.push(mirrored(design, text.text, text.content, mirror));
                 }
             }
             false
@@ -370,5 +376,34 @@ mod tests {
                 "{found:?}"
             );
         }
+    }
+
+    // Value: protects=the texts of a part are looked at once, not once for each of its mirrored copies;
+    // fails_when=the time grows with the number of copies: a sign with 1,800 texts in 20,000 copies
+    // took a minute; why_new=no other test has many copies; no_claim=copies that share no shapes
+    #[test]
+    fn many_mirrored_copies_take_no_longer_than_one() {
+        let told = |copies: usize| {
+            let source = format!(
+                "fn main() {{
+                     process fdm;
+                     let texts = [extrude(text_profile(label(i), 5mm), 1mm, datum_z()) for i in 0..800];
+                     let sign = cut(box(9mm, 9mm, 9mm), union(..texts));
+                     emit union(..[mirror(move(sign, 9mm * k, 0mm, 0mm), 1, 0, 0) for k in 0..{copies}]);
+                 }}"
+            );
+            let result = compile(&source);
+            let roots: Vec<_> = result.emits.iter().filter_map(|e| e.shape).collect();
+            let design = result.design.expect("a design");
+            // The shortest of five, on a machine that has other work too.
+            let times = (0..5).map(|_| {
+                let began = std::time::Instant::now();
+                assert_eq!(super::warnings(&design, &roots).len(), 800);
+                began.elapsed()
+            });
+            times.min().expect("five times")
+        };
+        let (one, many) = (told(1), told(100));
+        assert!(many < 10 * one, "{many:?}, one copy {one:?}");
     }
 }

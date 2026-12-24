@@ -134,8 +134,8 @@ implementation notes, `≈ 25.5` reminders — out of a document a client or tea
 These cannot be used as identifiers:
 
 ```
-import   pub   struct   fn   let   return   process   emit   context
-if   else   for   in
+import   import_geometry   import_assembly   import_font   context
+pub   struct   fn   let   return   process   emit   if   else   for   in
 ```
 
 `process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
@@ -722,12 +722,13 @@ import_font := 'import_font' Ident Str ';'
 ```
 
 ```datum
-import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file, project-relative
+import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file
 ```
 
 Bind a **font file of the project** as a module-scoped **`Font`**, for texts in its letters:
-`text_profile("M6", 5mm, font: brand)`. The path passes the same project-root sandbox (`E0389`) as
-`import`. datum never takes a font of the system, and never another font for a letter this one lacks.
+`text_profile("M6", 5mm, font: brand)`. The path is relative to the folder of the module that has the
+`import_font`, and passes the same project-root sandbox (`E0389`) as `import`. datum never takes a font
+of the system, and never another font for a letter this one lacks.
 
 - **`.ttf` and `.otf`, up to 16 MiB.** The outlines are the font's own Bézier curves, exact and
   without hinting; pieces that overlap are one letter. A variable font is used at its default. The

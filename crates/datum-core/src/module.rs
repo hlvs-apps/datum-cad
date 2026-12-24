@@ -679,7 +679,9 @@ impl Loader {
     /// Collect the `import "..."` paths declared anywhere in module `midx` (across
     /// all its files), each with the span of its `import` statement (for a localized
     /// "cannot load" error). Parses each file to find them; parse errors are
-    /// deferred to the flatten pass (which re-parses with rebased spans).
+    /// deferred to the flatten pass (which re-parses with rebased spans) — but those of a
+    /// file with a wrong escape in the path of an import are reported here, and that path,
+    /// which names no file, is left out.
     fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span, usize)> {
         let mut out = Vec::new();
         // Clone the file list so the borrow of `self.modules` is released before we
@@ -687,10 +689,24 @@ impl Loader {
         let files: Vec<(PathBuf, String)> = self.modules[midx].files.clone();
         for (fi, (_path, text)) in files.iter().enumerate() {
             let parsed = crate::parser::parse_source(text);
+            let mut misread = false;
             for item in &parsed.program {
-                if let Item::Import(d) = item {
+                let path = match item {
+                    Item::Import(d) => &d.path,
+                    Item::ImportGeometry(d) => &d.path,
+                    Item::ImportAssembly(d) => &d.path,
+                    Item::ImportFont(d) => &d.path,
+                    _ => continue,
+                };
+                if parsed.errors.iter().any(|e| is_wrong_escape(e, path.span)) {
+                    misread = true;
+                } else if let Item::Import(d) = item {
                     out.push((d.path.node.clone(), d.span, fi));
                 }
+            }
+            if misread {
+                let errors = parsed.errors.into_iter().map(|e| (midx, fi, e));
+                self.unrebased.extend(errors);
             }
         }
         out
@@ -993,6 +1009,12 @@ impl Loader {
         }
         all
     }
+}
+
+/// Whether `error` is a wrong escape in the string at `string`.
+fn is_wrong_escape(error: &Diagnostic, string: Span) -> bool {
+    let inside = string.start <= error.span.start && error.span.end <= string.end;
+    inside && error.code.as_deref() == Some("E0541")
 }
 
 /// One module's exported/declared symbol table.
