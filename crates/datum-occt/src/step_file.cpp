@@ -395,29 +395,45 @@ Splined spline_of(const Handle(Geom_Curve)& curve, double first, double last) {
 
 // Counted like the file is (`datum_core::step_count`): a solid of triangles only is written without
 // its shells, and a face of them has no outline.
+//
+// What bounds nothing is no part of the count, and the kernel leaves it out by design. Where a
+// cylinder touches a face from within, a boolean draws the line of contact into the face: an outline
+// of an INTERNAL edge, with the face on both sides of it. (A shell or a face can be INTERNAL too.)
 rust::Vec<std::uint64_t> OcctCtx::step_contents(std::size_t h) const {
   const TopoDS_Shape& shape = at(h);
   std::uint64_t solids = 0, shells = 0, faces = 0, outlines = 0;
+  const auto bounds = [](const TopoDS_Shape& s) {
+    return s.Orientation() == TopAbs_FORWARD || s.Orientation() == TopAbs_REVERSED;
+  };
   const auto has_surface = [](const TopoDS_Shape& face) {
     return BRep_Tool::IsGeometric(TopoDS::Face(face));
   };
+  const auto has = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind, const auto& such) {
+    TopExp_Explorer it(s, kind);
+    while (it.More() && !such(it.Current())) {
+      it.Next();
+    }
+    return it.More();
+  };
   for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
     ++solids;
-    TopExp_Explorer face(solid.Current(), TopAbs_FACE);
-    while (face.More() && !has_surface(face.Current())) {
-      face.Next();
-    }
-    if (face.More()) {
+    if (has(solid.Current(), TopAbs_FACE, has_surface)) {
       for (TopExp_Explorer it(solid.Current(), TopAbs_SHELL); it.More(); it.Next()) {
-        ++shells;
+        shells += has(it.Current(), TopAbs_FACE, bounds) ? 1 : 0;
       }
     }
   }
+  const auto edge_bounds = [&](const TopoDS_Shape& edge) {
+    return bounds(edge) && !BRep_Tool::Degenerated(TopoDS::Edge(edge));
+  };
   for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+    if (!bounds(face.Current())) {
+      continue;
+    }
     ++faces;
     if (has_surface(face.Current())) {
       for (TopExp_Explorer it(face.Current(), TopAbs_WIRE); it.More(); it.Next()) {
-        ++outlines;
+        outlines += has(it.Current(), TopAbs_EDGE, edge_bounds) ? 1 : 0;
       }
     }
   }

@@ -1,6 +1,9 @@
 //! A STEP file may hold nothing but triangles. Such a body is moved, turned, mirrored, repeated and
 //! assembled like any other: its triangles are where the matrix puts them.
 
+mod common;
+
+use common::Numbers;
 use datum_core::geom::{lower, GeometryBackend, Handle};
 use datum_core::pipeline::compile_path;
 use datum_occt::OcctBackend;
@@ -78,20 +81,6 @@ impl Matrix {
 fn unit(v: [f64; 3]) -> [f64; 3] {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     v.map(|c| c / length)
-}
-
-/// Numbers from -1 to 1 that are the same on every run.
-struct Numbers(u64);
-
-impl Numbers {
-    fn next(&mut self) -> f64 {
-        self.0 = (self.0.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
-        (self.0 >> 33) as f64 / (1u64 << 30) as f64 - 1.0
-    }
-
-    fn three(&mut self, size: f64) -> [f64; 3] {
-        [(); 3].map(|()| self.next() * size)
-    }
 }
 
 fn import(b: &mut OcctBackend) -> Handle {

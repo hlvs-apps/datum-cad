@@ -160,6 +160,66 @@ fn every_profile_offset_and_body_comes_back_from_step() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A round wall that touches a flat one from within. The kernel draws the line of contact into the
+/// flat face: an outline that bounds nothing, and the STEP writer leaves it out.
+const TOUCHING: [&str; 5] = [
+    "return fuse(box(30mm, 10mm, 5mm), move(cylinder(10mm, 10mm, datum_z()), 15mm, 5mm, 2mm));",
+    "return cut(box(20mm, 20mm, 10mm), move(cylinder(10mm, 6mm, datum_z()), 5mm, 10mm, 2mm));",
+    "return cut(box(40mm, 40mm, 10mm), move(rotate(cylinder(10mm, 20mm, datum_z()), 1, 0, 0, 90deg), 20mm, 30mm, 5mm));",
+    "return fuse(box(20mm, 20mm, 10mm), move(rotate(cylinder(6mm, 10mm, datum_z()), 1, 0, 0, 90deg), 10mm, 15mm, 13mm));",
+    "return union(box(5mm, 5mm, 5mm), move(fuse(box(30mm, 10mm, 5mm), move(cylinder(10mm, 10mm, datum_z()), 15mm, 5mm, 2mm)), 0mm, 20mm, 0mm));",
+];
+
+// Value: protects=a line of contact inside a face does not keep a part from being written; fails_when=the count of what a file has to hold takes an outline that bounds nothing for a missing one; why_new=a boss as wide as its plate was refused with E0518; seam=none; no_claim=the lines themselves, which are not in the file.
+#[test]
+fn a_line_that_bounds_nothing_is_not_missed() {
+    let dir = common::scratch("touching");
+    let mut left_out = 0;
+    for body in TOUCHING {
+        let mut b = OcctBackend::new();
+        let h = built(&mut b, body).expect(body);
+        let drawn = b.survey(h).expect("survey").edges;
+        assert_eq!(lost(&mut b, h, &dir), None, "{body}");
+        let (back, _) = b.import_step(&dir.join("part.step")).expect("read it back");
+        let written = b.survey(back).expect("survey").edges;
+        left_out += usize::from(written < drawn);
+    }
+    assert!(left_out >= 2, "no line was left out: the kernel draws none");
+    // Boxes and cylinders on whole millimetres, whose walls often touch.
+    let mut r = common::Numbers(13);
+    let mut compared = 0;
+    for _ in 0..60 {
+        let mut whole = |low: i32, high: i32| {
+            low + ((r.next() + 1.0) / 2.0 * f64::from(high - low + 1)).min(f64::from(high - low))
+                as i32
+        };
+        let mut piece = || {
+            let (x, y, z) = (2 * whole(2, 8), 2 * whole(2, 8), whole(2, 12));
+            let shape = match whole(0, 2) {
+                0 => format!("box({x}mm, {y}mm, {z}mm)"),
+                1 => format!("cylinder({x}mm, {z}mm, datum_z())"),
+                _ => format!("rotate(cylinder({x}mm, {z}mm, datum_z()), 1, 0, 0, 90deg)"),
+            };
+            let at = [whole(-6, 6), whole(-6, 6), whole(-6, 6)];
+            format!("move({shape}, {}mm, {}mm, {}mm)", at[0], at[1], at[2])
+        };
+        let mut body = piece();
+        for _ in 0..2 {
+            let next = piece();
+            let how = if body.len() % 2 == 0 { "fuse" } else { "cut" };
+            body = format!("{how}({body}, {next})");
+        }
+        let mut b = OcctBackend::new();
+        let Ok(h) = built(&mut b, &format!("return {body};")) else {
+            continue; // (a cut that misses)
+        };
+        compared += 1;
+        assert_eq!(lost(&mut b, h, &dir), None, "{body}");
+    }
+    assert!(compared >= 30, "only {compared} bodies were compared");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The sheet `offset_spline_wall.step`, extruded from the offset of a spline, and the same one as the
 /// offset (by nothing) of that surface.
 fn walls(dir: &Path) -> [std::path::PathBuf; 2] {

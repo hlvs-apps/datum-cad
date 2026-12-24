@@ -42,12 +42,17 @@ impl Contents {
         ]
     }
 
-    /// `Err` (what is missing) unless `written`, counted in a file, is what this shape has. A shape
-    /// without a face is an error as well: there is nothing to write.
-    pub fn all_in(&self, written: Contents) -> Result<(), String> {
+    /// `Err` for a shape without a face: there is nothing to write.
+    pub fn not_empty(&self) -> Result<(), String> {
         if self.faces == 0 {
             return Err("the shape has no face, so there is nothing to write".into());
         }
+        Ok(())
+    }
+
+    /// `Err` (what is missing) unless `written`, counted in a file, is what this shape has.
+    pub fn all_in(&self, written: Contents) -> Result<(), String> {
+        self.not_empty()?;
         if *self == written {
             return Ok(());
         }
@@ -121,6 +126,15 @@ struct Records<'a> {
     rest: &'a [u8],
 }
 
+/// Where the first `;` of `text` stands that is not in quotes.
+fn end_of_record(text: &[u8]) -> Option<usize> {
+    let mut quoted = false;
+    text.iter().position(|&b| {
+        quoted ^= b == b'\'';
+        b == b';' && !quoted
+    })
+}
+
 fn trimmed(text: &[u8]) -> &[u8] {
     text.trim_ascii_start()
 }
@@ -135,12 +149,16 @@ fn number(text: &[u8]) -> Option<(u64, &[u8])> {
 
 impl<'a> Records<'a> {
     fn of(text: &'a [u8]) -> Result<Self, Broken> {
-        const START: &[u8] = b"\nDATA;";
-        let at = text.windows(START.len()).position(|w| w == START);
-        let at = at.ok_or(Broken("it has no data section"))?;
-        Ok(Records {
-            rest: &text[at + START.len()..],
-        })
+        // Record by record: a name in the header may hold `DATA;`, also at the start of a line.
+        let mut rest = text;
+        loop {
+            let end = end_of_record(rest).ok_or(Broken("it has no data section"))?;
+            let record = rest[..end].trim_ascii();
+            rest = &rest[end + 1..];
+            if record == b"DATA" {
+                return Ok(Records { rest });
+            }
+        }
     }
 
     /// `None` at the end of the section, which has to be the end of the file.
@@ -158,12 +176,7 @@ impl<'a> Records<'a> {
         let text = text.strip_prefix(b"#").ok_or(Broken("it breaks off"))?;
         let (id, text) = number(text).ok_or(ODD)?;
         let text = trimmed(trimmed(text).strip_prefix(b"=").ok_or(ODD)?);
-        let mut quoted = false;
-        let end = text.iter().position(|&b| {
-            quoted ^= b == b'\'';
-            b == b';' && !quoted
-        });
-        let end = end.ok_or(Broken("it breaks off"))?;
+        let end = end_of_record(text).ok_or(Broken("it breaks off"))?;
         self.rest = &text[end + 1..];
         let word = text
             .iter()
@@ -339,7 +352,7 @@ mod tests {
 
     fn file(records: &str) -> String {
         format!(
-            "ISO-10303-21;\nHEADER;\nFILE_NAME('a;\''DATA;');\nENDSEC;\nDATA;\n{records}ENDSEC;\nEND-ISO-10303-21;\n"
+            "ISO-10303-21;\nHEADER;\nFILE_NAME('a;\''DATA;\nDATA; b;','it''s');\nENDSEC;\nDATA;\n{records}ENDSEC;\nEND-ISO-10303-21;\n"
         )
     }
 

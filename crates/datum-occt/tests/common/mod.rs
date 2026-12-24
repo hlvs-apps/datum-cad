@@ -145,3 +145,17 @@ pub fn nested_step(dir: &Path, depth: usize, copies: usize, shallow: bool) -> Pa
     std::fs::write(&path, all).expect("write the nested STEP");
     path
 }
+
+/// Numbers from -1 to 1 that are the same on every run.
+pub struct Numbers(pub u64);
+
+impl Numbers {
+    pub fn next(&mut self) -> f64 {
+        self.0 = (self.0.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as f64 / (1u64 << 30) as f64 - 1.0
+    }
+
+    pub fn three(&mut self, size: f64) -> [f64; 3] {
+        [(); 3].map(|()| self.next() * size)
+    }
+}
