@@ -16,7 +16,7 @@ use crate::assembly::Transform;
 use crate::bearing::{highest, lies, Footprint, Lies};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
-use crate::ir::{Connector, Design, StandardPart};
+use crate::ir::{Connector, Design, StandardPart, StandardPartKind};
 use crate::stacked_bolt::{places, upper_and_lower, Level, Shank};
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -261,11 +261,43 @@ fn measured(
     })
 }
 
+/// The [`Reach`] of bolts without a place of their own, by the solids they hold and what they are of:
+/// for many bolts between two plates it is measured once.
+#[derive(Default)]
+pub(super) struct Stacked(Vec<(Alike, Reach)>);
+
+/// Bolts that are alike: the two parts' solids, the screw and its washer.
+type Alike = ([Option<Handle>; 2], [Option<(StandardPartKind, String)>; 2]);
+
+impl Stacked {
+    /// [`stacked`].
+    pub(super) fn reach(
+        &mut self,
+        design: &Design,
+        conn: &Connector,
+        parts: [Option<Level>; 2],
+        backend: &mut impl GeometryBackend,
+    ) -> Reach {
+        let solids = parts.map(|p| p.map(|p| p.solid));
+        let bought = [conn.fastener(), conn.washer()].map(|i| {
+            let part = design.standard_parts.get(i?)?;
+            Some((part.kind, part.designation.clone()))
+        });
+        let alike = (solids, bought);
+        if let Some((_, known)) = self.0.iter().find(|(a, _)| *a == alike) {
+            return known.clone();
+        }
+        let reach = stacked(design, conn, parts, backend);
+        self.0.push((alike, reach.clone()));
+        reach
+    }
+}
+
 /// The [`Reach`] of the bolt of `conn`, which has no place of its own, its head on the upper one of
 /// its two `parts`. Where both have a hole for it, it is measured there. Where they have none, nobody
 /// knows how thick the upper part is at its hole, and it is only known to be long enough, or too short,
 /// when it is so wherever that is.
-pub(super) fn stacked(
+fn stacked(
     design: &Design,
     conn: &Connector,
     parts: [Option<Level>; 2],
@@ -332,6 +364,7 @@ fn in_their_holes(
     for place in &places.all {
         let w = Transform::translation(place.at[0], place.at[1], 0.0);
         let tip = place.seat + conn.washer_thickness(design) - bolt.length;
+        let [upper, lower] = place.parts;
         all.push(measured(bolt, &w, tip, [lower, upper], backend)?);
     }
     let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));

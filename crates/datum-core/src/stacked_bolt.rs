@@ -13,6 +13,7 @@ use crate::bearing::{highest, lies, Footprint, Lies};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPart};
+use crate::mechanism::place;
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.
@@ -105,6 +106,8 @@ pub(crate) struct Place {
     pub seat: f64,
     /// Whether the lower part has a hole of the thread's width there.
     threaded: bool,
+    /// What is measured there of the upper and the lower part: near the line, where that says all.
+    pub parts: [Handle; 2],
 }
 
 /// Where a bolt can be.
@@ -123,6 +126,24 @@ pub(crate) fn places(
     [upper, lower]: [Handle; 2],
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Places> {
+    let (lines, complete) = lines(backend, [upper, lower], bolt)?;
+    let mut all = Vec::new();
+    for at in lines {
+        all.extend(place_on(design, conn, bolt, [upper, lower], at, backend)?);
+    }
+    if all.iter().any(|p| p.threaded) {
+        all.retain(|p| p.threaded);
+    }
+    Ok(Places { all, complete })
+}
+
+/// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, the
+/// stack's axis first; and whether these are all ([`Places::complete`]).
+fn lines(
+    backend: &mut impl GeometryBackend,
+    [upper, lower]: [Handle; 2],
+    bolt: Shank,
+) -> GeometryResult<(Vec<[f64; 2]>, bool)> {
     let mut lines = vec![[0.0; 2]];
     let mut complete = false;
     for part in [lower, upper] {
@@ -137,18 +158,35 @@ pub(crate) fn places(
         }
     }
     complete &= lines.len() <= MAX_PLACES;
-    let mut all = Vec::new();
-    for at in lines.into_iter().take(MAX_PLACES) {
-        all.extend(place(design, conn, bolt, [upper, lower], at, backend)?);
+    lines.truncate(MAX_PLACES);
+    Ok((lines, complete))
+}
+
+/// How far round a line a part is looked at, in widths of the bolt's head: all that a bolt meets, its
+/// washer too, is well within.
+const AROUND: f64 = 4.0;
+
+/// `part` near the line along `+Z` through `at`. (Of a plate with many holes one is much quicker to
+/// measure. A mesh is no solid that could be cut, and quick as it is.)
+fn near(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+    at: [f64; 2],
+    bolt: Shank,
+) -> GeometryResult<Handle> {
+    if !backend.mesh_triangles(part)?.is_empty() {
+        return Ok(part);
     }
-    if all.iter().any(|p| p.threaded) {
-        all.retain(|p| p.threaded);
-    }
-    Ok(Places { all, complete })
+    let bounds = backend.measure_bbox(part)?;
+    let across = AROUND * bolt.head;
+    let around = backend.box3(across, across, bounds.max[2] - bounds.min[2] + 2.0)?;
+    let [x, y] = at.map(|x| x - 0.5 * across);
+    let around = backend.translate(around, x, y, bounds.min[2] - 1.0)?;
+    backend.intersect(part, around)
 }
 
 /// The [`Place`] on the line `at`, where there is one.
-fn place(
+fn place_on(
     design: &Design,
     conn: &Connector,
     bolt: Shank,
@@ -161,7 +199,16 @@ fn place(
         inner: 0.0,
         outer: bolt.core(),
     };
-    let upper = backend.translate(parts[0], -at[0], -at[1], 0.0)?;
+    // (Most lines go through material: a ray tells that at once.)
+    let below = backend.measure_bbox(parts[0])?.min[2] - 1.0;
+    let line = [at[0], at[1], below, 0.0, 0.0, 1.0];
+    let hits = backend.ray_hits(parts[0], &[line]).unwrap_or_default();
+    if hits.iter().any(|h| !h.is_empty()) {
+        return Ok(None);
+    }
+    let to_axis = Transform::translation(-at[0], -at[1], 0.0);
+    let upper_here = near(backend, parts[0], at, bolt)?;
+    let upper = place(backend, upper_here, &to_axis)?;
     if highest(backend, upper, core, f64::INFINITY)?.is_some()
         || lies(backend, upper, Some(bolt.head), everywhere)? != Some(Lies::Round)
     {
@@ -170,15 +217,31 @@ fn place(
     let seat = crate::bearing::bearing_face(design, conn, &Transform::IDENTITY, upper, backend);
     let seat = seat.map_err(GeometryError::new)?;
     let under = seat + conn.washer_thickness(design);
-    let lower = backend.translate(parts[1], -at[0], -at[1], 0.0)?;
+    let lower_here = near(backend, parts[1], at, bolt)?;
+    let lower = place(backend, lower_here, &to_axis)?;
     let floor = highest(backend, lower, core, under)?;
     let hole = [
         floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole()),
         under,
     ];
     let threaded = lies(backend, lower, Some(bolt.thread()), hole)? == Some(Lies::Round);
-    let open = threaded || lies(backend, lower, None, hole)? == Some(Lies::Round);
-    Ok(open.then_some(Place { at, seat, threaded }))
+    if threaded {
+        return Ok(Some(Place {
+            at,
+            seat,
+            threaded,
+            parts: [upper_here, lower_here],
+        }));
+    }
+    // (Its walls may stand farther off.)
+    let lower = place(backend, parts[1], &to_axis)?;
+    let open = lies(backend, lower, None, hole)? == Some(Lies::Round);
+    Ok(open.then_some(Place {
+        at,
+        seat,
+        threaded,
+        parts,
+    }))
 }
 
 /// The lines of the round holes along `+Z` in `part` that a bolt could be in. `None`: it is a mesh, and
@@ -269,13 +332,16 @@ fn head_on_the_axis(
         let mut at = |k: usize| level(design, graph, solved, members[k], solids[k], backend);
         let parts = [at(0)?, at(1)?];
         let solids = upper_and_lower(parts).map(|k| parts[k].solid);
-        // (Most have no hole there.)
-        place(design, conn, bolt, solids, [0.0; 2], backend).ok()??;
-        let places = places(design, conn, bolt, solids, backend).ok()?;
-        match places.all[..] {
-            [one] if places.complete && one.at == [0.0; 2] => Some(one.seat),
-            _ => None,
+        // (Most have no hole there. One is the place as [`places`] has it when no other is as good.)
+        let here = place_on(design, conn, bolt, solids, [0.0; 2], backend).ok()??;
+        let (lines, complete) = lines(backend, solids, bolt).ok()?;
+        for at in lines.into_iter().skip(1) {
+            let other = place_on(design, conn, bolt, solids, at, backend).ok()?;
+            if other.is_some_and(|p| p.threaded || !here.threaded) {
+                return None;
+            }
         }
+        complete.then_some(here.seat)
     };
     let seat = found();
     let _ = backend.arena_truncate(mark);

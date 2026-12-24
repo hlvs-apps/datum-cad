@@ -5,7 +5,7 @@
 //! own hole nor about another bolt, and it is judged by two things alone: its tool room, past
 //! every other part that is in when it goes in, and its head, which is in the way of the
 //! parts that come down after it. It also has to be long enough to get to the lower one of its two
-//! parts ([`reach::stacked`]).
+//! parts ([`reach::Stacked`]).
 
 use super::reach::{self, Reach};
 use super::{
@@ -56,6 +56,7 @@ impl Stack<'_> {
     fn bolts(&self, backend: &mut impl GeometryBackend) -> Vec<Bolt> {
         let named = crate::assembly_export::hardware(self.design, self.graph, vec![]);
         let mut bolts: Vec<Bolt> = Vec::new();
+        let mut stacked = reach::Stacked::default();
         for f in named.fasteners {
             let e = &self.graph.edges[f.edge];
             let conn = &self.design.connectors[e.connector];
@@ -74,7 +75,7 @@ impl Stack<'_> {
                 let solid = self.handles.get(m).copied().flatten();
                 crate::stacked_bolt::level(self.design, self.graph, self.solved, m, solid, backend)
             });
-            let reach = reach::stacked(self.design, conn, parts, backend);
+            let reach = stacked.reach(self.design, conn, parts, backend);
             bolts.push(Bolt {
                 connector: e.connector,
                 kind,

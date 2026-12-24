@@ -240,6 +240,7 @@ pub(crate) fn hardware(
     backend: &mut impl GeometryBackend,
 ) -> Vec<Hardware> {
     let mut out: Vec<Hardware> = Vec::new();
+    let mut stacked = reach::Stacked::default();
     for h in spring_hardware(design, graph, solved, handles, backend) {
         let piece = Piece {
             solid: h
@@ -268,7 +269,7 @@ pub(crate) fn hardware(
                             let (m, solid) = (h.members[k], solids[k]);
                             crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
                         });
-                        reach::stacked(design, conn, parts, backend)
+                        stacked.reach(design, conn, parts, backend)
                     }
                     (Some(part), [Some(into), Some(clamped)], Some(w), Some(pose)) => {
                         reach::located(part, &w, pose.trans, (into, clamped), backend)
