@@ -4676,7 +4676,8 @@ measured failure — not a false alarm.
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
 - **`datum optimize …`** — **2** on argument-spec errors; **3** when the best value or material cannot be
-  told, because a mass is known only between two bounds (LANGUAGE.md §8.2) or could not be measured;
+  told, because a mass is known only between two bounds or up to an unknown infill (LANGUAGE.md §8.2)
+  or could not be measured;
   otherwise success/failure per the search
   outcome.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a

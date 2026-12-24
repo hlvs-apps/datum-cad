@@ -1333,10 +1333,8 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         let mark = self.backend.arena_mark();
         let same = (|| {
             let moved = crate::joint::apply_transform(self.backend, h, d).ok()?;
-            // (The upper of its bounds: a body that may have changed is not unchanged.)
-            let (_, v) = crate::discharge::body_volume(self.backend, h).ok()?;
-            let c = self.backend.common_volume(h, moved).ok()?;
-            Some(v.is_finite() && c.is_finite() && v - c <= 1e-6 * v + 1e-3)
+            let same = |shared: f64, own: f64| own - shared <= 1e-6 * own + 1e-3;
+            crate::discharge::fills_own_place(self.backend, h, &[moved], same).ok()?
         })();
         let _ = self.backend.arena_truncate(mark);
         same.unwrap_or(false)

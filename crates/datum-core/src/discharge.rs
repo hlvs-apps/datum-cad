@@ -3167,14 +3167,7 @@ fn measure_leaf(
                 .to_string(),
         );
     }
-    let sum = backend.volume(h).map_err(kernel)?;
-    let error = backend.volume_error(h).map_err(kernel)?;
-    if !(sum.is_finite() && sum >= 0.0) {
-        return Err(format!("the kernel reported a volume of {sum}"));
-    }
-    if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
-        return Err("it could not be measured closely enough".to_string());
-    }
+    let (sum, error) = added_up(backend, h).map_err(kernel)?;
     let mut pairs = backend.volume_overlaps(h).map_err(kernel)?;
     for p in &mut pairs {
         p.a.insert(0, 0);
@@ -3185,6 +3178,24 @@ fn measure_leaf(
         error,
         pairs,
     })
+}
+
+/// The volume (mm³) of the solids of `h`, added up, and how far it may be off. An error where it is
+/// not known: of a mesh whose faces point inwards the kernel says 0.
+fn added_up(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    h: Handle,
+) -> crate::geom::GeometryResult<(f64, f64)> {
+    let sum = backend.volume(h)?;
+    let error = backend.volume_error(h)?;
+    let no = |why: String| Err(crate::geom::GeometryError::new(why));
+    if !(sum.is_finite() && sum >= 0.0) {
+        return no(format!("the kernel reported a volume of {sum}"));
+    }
+    if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
+        return no("it could not be measured closely enough".to_string());
+    }
+    Ok((sum, error))
 }
 
 fn measure_shared(
@@ -3495,39 +3506,93 @@ impl PartSolids {
     }
 }
 
-/// The volume (mm³) of `part`, a deliverable, at least and at most: what the solids of one body
-/// share counts once, as in a `volume` obligation. `Err` says why it cannot be measured.
+/// What [`part_volume`] knows of a part.
+pub(crate) struct PartVolume {
+    /// Its volume (mm³) where it is solid, at least and at most.
+    pub solid: (f64, f64),
+    /// What it holds as it is made, at least: of a member with sparse infill nothing is counted.
+    pub least_made: f64,
+    /// The least infill of its members, where one is sparse.
+    pub infill: Option<f64>,
+}
+
+/// The volume of `part`, a deliverable: what the solids of one body share counts once, as in a
+/// `volume` obligation. `Err` says why it cannot be measured.
 pub(crate) fn part_volume(
     design: &Design,
     part: ShapeId,
     backend: &mut impl GeometryBackend,
-) -> Result<(f64, f64), String> {
+) -> Result<PartVolume, String> {
     let mut memo = VolumeMemo::new(design, &[part]);
     let mut solids = PartSolids::measure(design, backend, &mut memo, part)?;
     solids.look_closer(design, backend, &mut memo);
-    Ok(solids.bounds(|_| 1.0))
+    let resolver = design.manufacturing_resolver();
+    let sparse = |leaf| sparse_infill(&resolver.part(leaf));
+    let made = |leaf| f64::from(u8::from(sparse(leaf).is_none()));
+    Ok(PartVolume {
+        solid: solids.bounds(|_| 1.0),
+        least_made: solids.bounds(made).0,
+        infill: (solids.leaves.iter().copied().filter_map(sparse)).reduce(f64::min),
+    })
+}
+
+/// The infill of a part that is printed with less than a full one. How much of its volume it then
+/// holds is not known.
+fn sparse_infill(part: &crate::ir::PartManufacturing) -> Option<f64> {
+    let infill = part.fdm.map(|fdm| fdm.infill.value);
+    infill.filter(|infill| *infill < 1.0)
 }
 
 /// The volume (mm³) that the solids of `h`, one body that is built already, hold together, at least
 /// and at most: a place in several of them counts once. [`GeometryBackend::volume`] adds them up;
-/// use this wherever a volume is held against another measurement, such as a common volume, or
-/// shown. Both ends are the same number where no two solids share anything.
+/// use this wherever a volume is held against another measurement, such as a common volume
+/// ([`fills_own_place`]), or shown. Both ends are the same number where no two solids share anything.
 pub fn body_volume(
     backend: &mut (impl GeometryBackend + ?Sized),
     h: Handle,
 ) -> crate::geom::GeometryResult<(f64, f64)> {
-    let sum = backend.volume(h)?;
+    let (sum, error) = added_up(backend, h)?;
     let pairs = backend.volume_overlaps(h)?;
     if pairs.is_empty() {
         return Ok((sum, sum));
     }
-    let error = backend.volume_error(h)?;
-    if !error.is_finite() {
-        let why = "how far the volume of its solids may be off is not known";
-        return Err(crate::geom::GeometryError::new(why));
-    }
     let (least, most) = counted_twice(&pairs, |_| 1.0);
     Ok(((sum - most - error).max(0.0), sum - least + error))
+}
+
+/// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
+/// holds: of the volume they share and that of the body. (`enough` may only become true as they share
+/// more, and false as the body holds more.) `None` where the volume of the body is not known closely
+/// enough to tell.
+pub(crate) fn fills_own_place(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    copies: &[Handle],
+    enough: impl Fn(f64, f64) -> bool,
+) -> crate::geom::GeometryResult<Option<bool>> {
+    let (sum, _) = added_up(backend, h)?;
+    let mut shared = f64::INFINITY;
+    for &copy in copies {
+        let v = backend.common_volume(h, copy)?;
+        if !(v.is_finite() && sum > 0.0) {
+            let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
+            return Err(crate::geom::GeometryError::new(why));
+        }
+        shared = shared.min(v);
+    }
+    // The solids together hold no more than one by one. (Looking for what they share takes long.)
+    if enough(shared, sum) {
+        return Ok(Some(true));
+    }
+    let (low, high) = body_volume(backend, h)?;
+    if enough(shared, low) == enough(shared, high) {
+        return Ok(Some(enough(shared, high)));
+    }
+    // What the body shares with itself is its volume, found in the way `shared` was: a copy that
+    // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
+    // it.)
+    let own = backend.common_volume(h, h)?;
+    Ok((own.is_finite() && !enough(shared, own)).then_some(false))
 }
 
 /// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
@@ -3590,12 +3655,12 @@ fn discharge_physical(
             ));
         };
         let solid = material.density().value;
-        let infill = pm.fdm.map_or(1.0, |fdm| fdm.infill.value);
-        let least = if infill < 1.0 {
-            sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
-            0.0
-        } else {
-            solid
+        let least = match sparse_infill(&pm) {
+            Some(infill) => {
+                sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
+                0.0
+            }
+            None => solid,
         };
         densities.insert(leaf, (least, solid));
     }

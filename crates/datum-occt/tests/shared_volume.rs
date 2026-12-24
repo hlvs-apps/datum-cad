@@ -221,6 +221,35 @@ fn the_lightest_value_is_found_by_what_the_part_holds() {
     }
 }
 
+// Value: protects=a mass that the kernel cannot measure leaves open which value is the best, and says why;
+// fails_when=that ends as a wrong configuration (exit 1, "build without OCCT") or the volume of an open
+// mesh counts; why_new=the other mass objectives can be measured; seam=mass_at, no_mass; no_claim=the
+// exit code (datum-cli cli_optimize.rs)
+#[test]
+fn a_mass_that_cannot_be_measured_leaves_the_best_value_open() {
+    let dir = tempfile::tempdir().unwrap();
+    // One triangle: a mesh that is open.
+    let sheet =
+        "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 9 0 0\nvertex 0 9 0\n\
+                 endloop\nendfacet\nendsolid s\n";
+    std::fs::write(dir.path().join("sheet.stl"), sheet).unwrap();
+    let path = dir.path().join("part.datum");
+    let source = "import_geometry c \"sheet.stl\";
+        fn part(w: Length) -> Solid { return union(c, move(box(w, 10mm, 10mm), 20mm, 0mm, 0mm)); }
+        fn main() { emit part(w: 10mm); }";
+    std::fs::write(&path, source).unwrap();
+    let input = CompileInput::Path(&path);
+    let objective = Objective::minimize_mass(MATERIALS[0]);
+    let config = OptimizeConfig::from_input(input, "w", 5.0, 20.0, objective);
+    match optimize(&config, &mut OcctBackend::new) {
+        OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(why)) => assert!(
+            why.contains("at w = 5 the mass could not be measured") && why.contains("open surface"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A turntable made of these solids about its axis, in a round pocket.
 fn turntable(solids: &str) -> String {
     format!(
@@ -270,7 +299,11 @@ fn a_round_part_of_overlapping_solids_is_round() {
     let lug = format!("{round}, move(box(4mm, 4mm, 2mm), 4mm, -2mm, 3mm)");
     assert_eq!(spin(turntable(&lug)), Status::Fail);
     // Three in one place: between which bounds the volume lies is known, so whether the turned copy
-    // fills it is not.
+    // fills it is not, unless it shares less than the disc shares with itself.
+    let lug = format!(
+        "{round}, cylinder(16mm, 3mm, datum_z()), move(box(3mm, 2mm, 2mm), 1mm, -1mm, 3mm)"
+    );
+    assert_eq!(spin(turntable(&lug)), Status::Fail);
     let three =
         "cylinder(19mm, 2mm, datum_z()), move(cylinder(12mm, 4mm, datum_z()), 0mm, 0mm, 1mm),
                  move(cylinder(16mm, 1.5mm, datum_z()), 0mm, 0mm, 1.5mm)";

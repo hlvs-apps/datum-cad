@@ -2193,7 +2193,9 @@ of an assembly without sparse infill exceed it alone. Masses report in grams, we
 
 `datum optimize` (`--material`, `--minimize mass`) and the size of a part in the viewer count what solids
 share in the same way. Where the volume lies between two bounds, the viewer gives both, and
-`optimize` chooses only what holds at either of them; else it says so and ends with exit `3`.
+`optimize` chooses only what holds at either of them; else it says so and ends with exit `3`. So it
+does where a part is printed with sparse infill and only its solid mass is over the budget of
+`--material`. `--minimize mass` compares the solid parts, whatever their infill.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 
