@@ -138,10 +138,10 @@ pub struct Found {
     /// The signature of its timeline / parameters when datum saved it, and now.
     pub sig: Option<String>,
     pub sig_now: Option<String>,
-    /// The assembly: the hash of the part and parameter fingerprints it was saved with.
+    /// The assembly: the hash of the part and parameter fingerprints it was saved with. A part:
+    /// what is known of its faces, its `fp` ([`Found::is_compared`]) or [`failed_check`] of it. It
+    /// stands here because a datum that knows nothing of it takes `parts` off every part it saves.
     pub parts: Option<String>,
-    /// A part: the `fp` it had when every face of it was datum's ([`Found::is_compared`]).
-    pub compared: Option<String>,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,
@@ -170,10 +170,16 @@ impl Found {
     /// Whether every face of a part is known to lie where datum's build has it: datum built it
     /// whole, or held each face against a new build. An edit in place by datum v0.36.0.0 or older
     /// could leave a fillet at its old corner (volume, area and box stay the same) and stamped the
-    /// part as current, marks included, so nothing else tells. The stamp names the `fp` it was
-    /// made at: a datum that does not know it changes `fp` and leaves the stamp behind.
+    /// part as current, marks included, so nothing else tells.
     pub fn is_compared(&self) -> bool {
-        self.fp.is_some() && self.compared == self.fp
+        self.fp.is_some() && self.parts == self.fp
+    }
+
+    /// Whether a part is datum's whole build of its `fp`, saved although its check failed
+    /// (`--keep-going`): another build of the same scripts is no better.
+    pub fn failed_check(&self) -> bool {
+        let failed = self.fp.as_deref().map(failed_check);
+        failed.is_some() && self.parts == failed
     }
 
     /// A mark hashes everything before it. With a different first mark
@@ -393,6 +399,11 @@ pub fn parts_hash(wanted: &[Wanted]) -> String {
         }
     }
     format!("{h:016x}")
+}
+
+/// The `parts` stamp of a part that was built at `fp` and failed its check ([`Found::parts`]).
+pub fn failed_check(fp: &str) -> String {
+    format!("failed {fp}")
 }
 
 /// Why a part is rebuilt whole although nothing in it changed ([`Found::lost`]).
@@ -1064,10 +1075,13 @@ mod tests {
                 structure: Some(w.structure.clone()),
                 sig: Some("2:sig".into()),
                 sig_now: Some("2:sig".into()),
-                parts: (w.kind == "assembly").then(|| hash.clone()),
+                parts: match w.kind.as_str() {
+                    "assembly" => Some(hash.clone()),
+                    "part" => Some(w.fp.clone()),
+                    _ => None,
+                },
                 export: (w.kind != "parameters").then(|| w.identity.clone()),
                 parameters: (w.kind == "parameters").then(|| w.identity.clone()),
-                compared: (w.kind == "part").then(|| w.fp.clone()),
                 outdated: false,
                 ..Found::default()
             })
@@ -1270,7 +1284,7 @@ mod tests {
     fn a_part_that_was_never_compared_is_held_against_a_new_build() {
         let w0 = base();
         let mut f = saved(&w0);
-        f[1].compared = None;
+        f[1].parts = None;
         let p = plan(&w0, &f, false);
         assert_eq!(
             actions(&p),
@@ -1285,8 +1299,9 @@ mod tests {
         w[1].fp = "fa2".into();
         w[2].fp = "fb2".into();
         assert_eq!(actions(&plan(&w, &f, false))[1..3], ["rebuild", "update"]);
-        // stamped at another fingerprint: a datum that does not know the stamp changed the part
-        f[1].compared = Some("older".into());
+        // built whole, but its check failed
+        f[1].parts = Some(failed_check("fa"));
+        assert!(f[1].failed_check() && !f[1].is_compared() && !f[2].failed_check());
         assert_eq!(actions(&plan(&w0, &f, false))[1], "rebuild");
         // somebody's edit is still not overwritten without --force
         f[1].sig_now = Some("2:manual".into());

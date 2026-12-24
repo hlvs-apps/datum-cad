@@ -165,7 +165,7 @@ impl Fusion {
             return Ok(json!({ "ok": true, "kept": 0, "removed": 0 }));
         }
         if has("set('key',") {
-            for key in ["key", "fp", "structure", "parts", "compared"] {
+            for key in ["key", "fp", "structure", "parts"] {
                 match literal(code, &format!("set('{key}',")) {
                     Some(Some(v)) => self.doc().attributes.insert(key.into(), v),
                     Some(None) => self.doc().attributes.remove(key),
@@ -338,7 +338,7 @@ fn a_part_an_older_datum_may_have_edited_is_compared_once() {
     assert_eq!(bench.push(&[]).0, [""; 0]);
 
     for name in ["plate", "block"] {
-        bench.fusion().named(name).attributes.remove("compared");
+        bench.fusion().named(name).attributes.remove("parts");
     }
     bench.fusion().named("plate").wrong = true;
     let (did, said) = bench.push(&["--dry-run"]);
@@ -363,17 +363,12 @@ fn a_part_an_older_datum_may_have_edited_is_compared_once() {
     assert_eq!(bench.fusion().named("plate").said, ["datum: rebuilt"]);
     let block = bench.fusion().named("block").clone();
     assert_eq!(block.said, ["datum: compared face by face"]);
-    assert_eq!(block.attributes["compared"], block.attributes["fp"]);
+    assert_eq!(block.attributes["parts"], block.attributes["fp"]);
     assert_eq!(bench.push(&[]).0, [""; 0]);
 
-    // The older datum changed it again: it left the stamp as it was.
-    let stamp = "0123456789abcdef".to_string();
-    let mut fusion = bench.fusion();
-    fusion
-        .named("block")
-        .attributes
-        .insert("compared".into(), stamp);
-    drop(fusion);
+    // The older datum saved it again, with other values and then with these: `fp` is what it was,
+    // but `parts` goes with every part it saves.
+    bench.fusion().named("block").attributes.remove("parts");
     let (did, said) = bench.push(&[]);
     assert_eq!(did, ["compare block", "save block", "save rig"], "{said}");
     assert_eq!(bench.push(&[]).0, [""; 0]);
@@ -407,7 +402,7 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     assert_eq!(did, updated, "{said}");
     assert_eq!(push().0, [""; 0]);
 
-    bench.fusion().named("plate").attributes.remove("compared");
+    bench.fusion().named("plate").attributes.remove("parts");
     bench.export(&RIG.replace("40mm", "50mm"));
     let (did, said) = push();
     let compared = [
@@ -419,7 +414,7 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     assert_eq!(did, compared, "{said}");
     assert_eq!(push().0, [""; 0]);
 
-    bench.fusion().named("plate").attributes.remove("compared");
+    bench.fusion().named("plate").attributes.remove("parts");
     let edit = bench.dir.join("out/rig.plate.fusion.edit.ts");
     let older = std::fs::read_to_string(&edit)
         .unwrap()
@@ -444,8 +439,8 @@ fn a_part_that_failed_its_check_does_not_count_as_compared() {
         assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
         bench.fusion().misbuilt = None;
         let part = bench.fusion().named(name).clone();
-        assert!(part.wrong && !part.attributes.contains_key("compared"));
-        assert!(part.attributes.contains_key("fp"));
+        assert!(part.wrong);
+        assert_ne!(part.attributes["parts"], part.attributes["fp"]);
     };
     // New, and then rebuilt in its document.
     failing("plate");
@@ -462,4 +457,53 @@ fn a_part_that_failed_its_check_does_not_count_as_compared() {
     bench.fusion().named("plate").wrong = true;
     failing("plate");
     mends("changed");
+}
+
+// Value: protects=a part whose check fails in Fusion every time holds nothing else up with
+// `--keep-going`: the other parts and the assembly are pushed and it is named at the end, whether it was
+// saved so before (then it is left as it is), its values changed, or an older datum saved it; without
+// the option the push stops there; fails_when=the failed check of a scratch build ends the push (no
+// part after it is ever updated again), or each push makes a new version of the part; why_new=the
+// failed part above is mended before the next push; seam=edit_part, Found::failed_check; no_claim=as
+// above
+#[test]
+fn a_part_that_fails_its_check_every_time_holds_nothing_up() {
+    let bench = Bench::new("failing");
+    let push = |more: &[&str]| {
+        bench.fusion().did.clear();
+        let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
+        let (good, said, wrong) = bench.run(&[&push[..], more].concat());
+        assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
+        assert!(wrong.contains("part `plate`") || more.is_empty(), "{wrong}");
+        (bench.fusion().did.clone(), said)
+    };
+    let keep = &["--keep-going"][..];
+    bench.fusion().misbuilt = Some("plate");
+    bench.export(RIG);
+    push(keep);
+    let failed = bench.fusion().named("plate").clone();
+
+    let thicker = RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)");
+    bench.export(&thicker);
+    let (did, said) = push(keep);
+    let others = ["rebuild block", "save block", "save rig"];
+    assert_eq!(did, others, "{said}");
+    assert!(said.contains("left as it is"), "{said}");
+    assert_eq!(bench.fusion().named("plate").version, failed.version);
+    assert_eq!(push(keep).0, [""; 0]);
+    assert_eq!(push(&[]).0, [""; 0]);
+
+    // Its values change (the block reads none of them, but it has the parameter in its document).
+    bench.export(&thicker.replace("40mm", "45mm"));
+    let (mut did, said) = push(keep);
+    did.retain(|d| !d.ends_with(" block") && d != "save rig parameters");
+    let rebuilt = ["rebuild plate", "save plate", "save rig"];
+    assert_eq!(did, rebuilt, "{said}");
+    assert_eq!(push(keep).0, [""; 0]);
+
+    // Saved by a datum that says nothing of its faces.
+    bench.fusion().named("plate").attributes.remove("parts");
+    let (did, said) = push(keep);
+    assert_eq!(did, rebuilt, "{said}");
+    assert_eq!(push(keep).0, [""; 0]);
 }

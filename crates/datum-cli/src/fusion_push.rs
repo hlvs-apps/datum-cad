@@ -2325,7 +2325,7 @@ const ROW_JS: &str = "function datumRow(d: any, sig?: string): any { const g = (
      d.attributes.itemByName('datum', n) : null; return a ? a.value : null; }; const row: any = { \
      key: g('key'), fp: g('fp'), structure: g('structure'), sig: g('sig'), parts: g('parts'), \
      export: g('export'), parameters: g('parameters'), scope: g('scope'), rule: g('folder'), \
-     folders: g('folders'), compared: g('compared') }; try { const marks = JSON.parse(g('marks') || 'null'); if \
+     folders: g('folders') }; try { const marks = JSON.parse(g('marks') || 'null'); if \
      (Array.isArray(marks) && marks.length && marks.every((m: any, i: number) => Array.isArray(m) \
      && m[0] === i && typeof m[1] === 'string' && Number.isInteger(m[2]))) { row.groups = \
      marks.length; row.first = marks[0][1]; } } catch (e) { /* no usable marks */ } row.vis = d ? \
@@ -2781,7 +2781,6 @@ fn read_row(f: &mut crate::fusion_sync::Found, row: &Value) {
     f.sig = s("sig");
     f.sig_now = s("sig_now");
     f.parts = s("parts");
-    f.compared = s("compared");
     f.export = s("export");
     f.parameters = s("parameters");
     f.scope = s("scope");
@@ -2852,7 +2851,8 @@ impl Save<'_> {
 }
 
 /// Stamp the ACTIVE document with its datum identity, fingerprints (`parts`: an assembly's
-/// parts hash) and its signature now, give its file `name`, save and close it: the new
+/// parts hash, or what is known of a part's faces, `Found::parts`) and its signature now, give its
+/// file `name`, save and close it: the new
 /// version's number. `extra`: more datum attributes (a `None` value removes one) — a tree
 /// push's `scope`, `folder` (the rule's folder) and the assembly's `folders` ledger
 /// (FUSION.md §15). A desktop Fusion does all of it in one call and uploads the document in
@@ -3076,7 +3076,8 @@ fn close_active(c: &mut Conn) -> Result<(), PushError> {
 /// gives the existing document the scratch build's values where both timelines have the same
 /// structure, checks it and re-points its joint origins; the scratch document is closed.
 /// `Some(reply)`: edited (the document open, active, not saved); `None`: it does not follow
-/// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt.
+/// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt. An error
+/// with [`CHECK_MARK`]: the scratch build fails the part's own check, and both are closed.
 fn edit_part(
     c: &mut Conn,
     id: &str,
@@ -3101,7 +3102,14 @@ fn edit_part(
         open_by_id(c, pid)?;
         c.params_open = Some(pid.clone());
     }
-    c.run(Ours::New, order, &[], "")?;
+    if let Err(PushError(m)) = c.run(Ours::New, order, &[], "") {
+        if m.contains(CHECK_MARK) {
+            // (`--keep-going` works on with this session)
+            close_scratch(c, &token)?;
+            close_by_id(c, id)?;
+        }
+        return Err(PushError(m));
+    }
     c.small(
         "could not mark the scratch build",
         &format!(
@@ -3929,18 +3937,6 @@ fn tree_attrs(
     }
 }
 
-/// [`tree_attrs`] of part `w`, and the stamp that every face of it is datum's
-/// (`Found::is_compared`), which only a part that was `compared` gets.
-fn part_attrs(
-    scope: &Option<String>,
-    w: &crate::fusion_sync::Wanted,
-    compared: bool,
-) -> Vec<(&'static str, Option<String>)> {
-    let mut attrs = tree_attrs(scope, w);
-    attrs.push(("compared", compared.then(|| w.fp.clone())));
-    attrs
-}
-
 /// Whether the EDIT script `text` of an export holds every face of the part it edits against the
 /// new build. One that datum v0.36.0.0 or older exported does not.
 fn compares_faces(text: &str) -> bool {
@@ -3998,7 +3994,7 @@ fn incremental(
     doc: &str,
     mut tree: Option<&mut TreeRun>,
 ) -> Result<(), PushError> {
-    use crate::fusion_sync::{plan_scoped, plan_tree, Action, TreeState, Wanted};
+    use crate::fusion_sync::{failed_check, plan_scoped, plan_tree, Action, TreeState, Wanted};
     use datum_param::targets::fusion::documents::FOLDER_MARK;
     use datum_param::targets::fusion::sync::{DOC_ID_MARK, NEW_DOC};
     let (lib, parts, asm, motion) = docs;
@@ -4361,7 +4357,8 @@ fn incremental(
                     what: "datum: updated",
                 };
                 let compared = st.found.is_some_and(|i| found[i].is_compared());
-                let v = finish(c, w, None, &part_attrs(&scope, w, compared), save)?;
+                let faces = compared.then_some(w.fp.as_str());
+                let v = finish(c, w, faces, &tree_attrs(&scope, w), save)?;
                 println!("saved part `{}` v{v} (updated)", w.name);
                 new_versions.push(w.name.clone());
             }
@@ -4473,7 +4470,22 @@ fn incremental(
             );
             let edited = retry(c, &format!("editing `{name}`"), |c| {
                 edit_part(c, id, &order, ed, &params)
-            })?;
+            });
+            let edited = match edited {
+                Err(PushError(m)) if args.keep_going && m.contains(CHECK_MARK) => {
+                    if same && saved.is_some_and(|f| f.failed_check()) {
+                        eprintln!("[E0926] Error: fusion-push: part `{name}`: {m}");
+                        println!("part `{name}`: fails its check as it did before: left as it is");
+                        failed.push(name.clone());
+                        continue;
+                    }
+                    println!(
+                        "  its new build fails its check, so there is nothing to compare with"
+                    );
+                    None
+                }
+                r => r?,
+            };
             if let Some(r) = edited {
                 print_checks(&r);
                 if let Some(e) = r.pointer("/result/edit") {
@@ -4499,15 +4511,13 @@ fn incremental(
                     before: ver_of(k),
                     what: &format!("datum: {done}"),
                 };
-                let v = finish(c, w, None, &part_attrs(&scope, w, true), save)?;
+                let v = finish(c, w, Some(&w.fp), &tree_attrs(&scope, w), save)?;
                 println!("saved part `{name}` v{v} ({done})");
                 new_versions.push(name.clone());
                 continue;
             }
         }
-        // (Built whole, or from a mark on, which takes a part that was compared: with a check that
-        // passes every face is datum's.)
-        let attrs = |checked: bool| part_attrs(&scope, w, checked);
+        let attrs = tree_attrs(&scope, w);
         let to = match &existing {
             Some(_) => String::new(),
             None => dest(c, &mut tree, &tp, k, folder)?,
@@ -4524,7 +4534,7 @@ fn incremental(
         // --keep-going: a part whose check fails is saved then too).
         let ending = (c.mcp.desktop && !args.keep_going).then(|| {
             let (up, then) = desktop::save_and_close(&save);
-            let stamp = stamp_js(w, None, &attrs(true), &c.ours(save.target()), &then);
+            let stamp = stamp_js(w, Some(&w.fp), &attrs, &c.ours(save.target()), &then);
             (up, desktop::after_build(&stamp))
         });
         let then = ending.as_ref().map_or("", |(_, js)| js.as_str());
@@ -4628,7 +4638,10 @@ fn incremental(
         }
         let v = match saved {
             Some(()) => ver_of(k) + 1,
-            None => finish(c, w, None, &attrs(!failed.contains(name)), save)?,
+            // (Built whole, or from a mark on, which takes a part that was compared: with a check
+            // that passes every face is datum's.)
+            None if !failed.contains(name) => finish(c, w, Some(&w.fp), &attrs, save)?,
+            None => finish(c, w, Some(&failed_check(&w.fp)), &attrs, save)?,
         };
         match &existing {
             Some(_) => println!("saved part `{name}` v{v} (rebuilt)"),
@@ -4948,10 +4961,8 @@ fn finalize(
     for &(k, fi, tidy) in &fin.docs {
         let w = &wanted[k];
         let f = &found[fi];
-        let extra = match w.kind.as_str() {
-            "part" => part_attrs(&scope, w, f.is_compared()),
-            _ => tree_attrs(&scope, w),
-        };
+        let extra = tree_attrs(&scope, w);
+        let faces = (w.kind == "part" && f.is_compared()).then_some(w.fp.as_str());
         if tidy == Tidy::Update {
             let Some(script) = updates
                 .iter()
@@ -4991,7 +5002,7 @@ fn finalize(
                 before: f.version,
                 what: "datum: references brought up to date",
             };
-            let v = finish(c, w, None, &extra, save)?;
+            let v = finish(c, w, faces, &extra, save)?;
             println!("saved part `{}` v{v} (references up to date)", w.name);
             touched.push(w.name.clone());
         } else {
@@ -5005,7 +5016,7 @@ fn finalize(
                 before: f.version,
                 what: "datum: sketches hidden",
             };
-            let v = finish(c, w, None, &extra, save)?;
+            let v = finish(c, w, faces, &extra, save)?;
             println!(
                 "saved `{}` v{v} ({} visible sketch(es) hidden)",
                 w.name, f.visible_sketches
