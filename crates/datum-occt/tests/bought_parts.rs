@@ -356,9 +356,8 @@ fn a_bought_body_is_on_its_part_whichever_of_the_two_has_the_pocket() {
 
 // Value: protects=a bought motor held on the ground part by its own tapped holes is no field: where a part
 // does not pass it the order is undecided and names it, where one does the machine is ordered; the table a
-// machine is screwed onto goes on last; and a bought panel that the ground part goes through is no wall
-// without a word either; fails_when=what the ground part goes into is left out without a word (ORDERED
-// through the motor or the panel), or is on the machine from the start (NO-ORDER for a cover under it);
+// machine is screwed onto goes on last; fails_when=what the ground part is screwed to is left out without a
+// word (ORDERED through the motor), or is on the machine from the start (NO-ORDER for a cover under it);
 // why_new=the first operand of a bolt has the thread, so a motor cannot be fixed any other way; seam=none;
 // no_claim=which of the two a design means
 #[test]
@@ -409,25 +408,6 @@ fn what_the_ground_part_is_screwed_to_is_not_left_out_without_a_word() {
     let (order, text) = mounted_by(&written(stands, true), OrderSearch::Pruned);
     assert_eq!(order.order, [0, 1, 2], "{}", order.detail);
     assert!(text.contains("3. Place `table` on `base`"), "{text}");
-    // The neck of the ground part goes through a panel, under a closed hood with a smaller opening.
-    let through = "    let base = fuse(box(100mm, 60mm, 5mm), move(cylinder(20mm, 6mm, z), 50mm, 30mm, 5mm), move(cylinder(8mm, 12mm, z), 50mm, 30mm, 11mm));
-    let panel = BODY(cut(move(box(30mm, 30mm, 4mm), 35mm, 15mm, 11mm), move(cylinder(8.4mm, 6mm, z), 50mm, 30mm, 10mm)));
-    let room = fuse(move(box(40mm, 40mm, 25mm), 30mm, 10mm, 9.5mm), move(cylinder(22mm, 10mm, z), 50mm, 30mm, 3mm));
-    let hood = fuse(cut(move(box(60mm, 50mm, 40mm), 20mm, 5mm, 7mm), room), move(box(5mm, 5mm, 2mm), 22mm, 7mm, 5mm));
-    let at = move(cylinder(8mm, 1mm, z), 50mm, 30mm, 11mm);
-    panel_mount(provide(panel.h, Panel { d: 8mm, t: 4mm }, at), provide(base.h, Panel { d: 8mm, t: 4mm }, at));
-    let leg = move(m, 24mm, 9mm, 5mm);
-    glue(provide(base.leg, Seat { d: 1mm }, leg), provide(hood.leg, Seat { d: 1mm }, leg));
-    emit assembly(base, panel, hood);
-";
-    let through = format!(
-        "struct Panel {{ d: Length, t: Length }}\n{}",
-        written(through, true)
-    );
-    let (order, _) = mounted_by(&through, OrderSearch::Pruned);
-    assert!(order.is_indeterminate(), "{}", order.detail);
-    let why = "there is one only without `panel` (part #1), which the ground part";
-    assert!(order.detail.contains(why), "{}", order.detail);
 }
 
 // Value: protects=two parts that are fixed to a bought block on the ground part, and to nothing else, are no

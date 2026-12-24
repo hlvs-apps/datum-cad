@@ -3470,8 +3470,9 @@ at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
 (`reference(…)`, imports) is not mounted. What is fixed to one part or nested with it goes along with that
 part and is in the way like it. The rest is neither ordered nor avoided: the place the machine stands in
-(`attach`ed to the ground part), a workpiece, a plate that several parts stand on; but a spring that bears
-on it keeps it there, and a bolt or panel nut that goes into it has to pass it.
+(`attach`ed to the ground part, or a panel that goes through), a workpiece, a plate that several parts
+stand on; but a spring that bears on it keeps it there, and a bolt or panel nut that goes into it has to
+pass it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

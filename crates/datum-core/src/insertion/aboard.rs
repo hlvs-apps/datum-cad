@@ -15,11 +15,12 @@
 //!
 //! What stands without being fixed to a part is left out of the search: a workpiece that rests
 //! somewhere, and the place the machine stands in with what is drawn there for one pose (the field, a
-//! string). A design `attach`es that to the GROUND part. A bought part on the ground part is glued,
-//! nested or bolted there, and counts. Where the ground part goes INTO it (is screwed into it, sits in
-//! its recess, goes through it like through a panel), nothing tells a motor with tapped holes from a
-//! table under the machine: it counts, and where the machine goes together without it alone, that is
-//! said, and the order stays undecided ([`Aboard::without_the_place`]).
+//! string). A design `attach`es that to the GROUND part, or mounts the ground part through it like
+//! through a panel (the plate a machine stands on, its feet screwed on from below). A bought part on
+//! the ground part is glued, nested or bolted there, and counts. Where the ground part goes INTO it
+//! (is screwed into it, sits in its recess), nothing tells a motor with tapped holes from a table under
+//! the machine: it counts, and where the machine goes together without it alone, that is said, and the
+//! order stays undecided ([`Aboard::without_the_place`]).
 //!
 //! The search with springs leaves out a plate that several parts stand on as well, fixed to them by
 //! anything but `attach`: it would have to get every part of the machine past that.
@@ -148,10 +149,10 @@ impl Aboard {
                         is_the_place |= to == 0;
                     }
                     // (The first one is the panel, or has the thread or the pocket: the other goes
-                    // into it.)
+                    // through it, or into it.)
+                    Some(ConnectorKind::PanelMount) => is_the_place |= to == 0 && e.b == 0,
                     Some(
-                        ConnectorKind::PanelMount
-                        | ConnectorKind::Nested
+                        ConnectorKind::Nested
                         | ConnectorKind::Bolted { .. }
                         | ConnectorKind::BoltedWithWasher { .. },
                     ) => under_the_ground |= to == 0 && e.b == 0,
@@ -467,9 +468,8 @@ impl InsertionOrder {
             outcome: OrderOutcome::Indeterminate,
             detail: format!(
                 "insertion order is indeterminate: there is one only without {place}, which the \
-                 ground part is screwed to, sits in or goes through: as a part of the machine it is \
-                 in the way. If it is the place the machine stands in, `attach` it to the ground part \
-                 ({})",
+                 ground part is screwed to or sits in: as a part of the machine it is in the way. If \
+                 it is the place the machine stands in, `attach` it to the ground part ({})",
                 self.detail
             ),
             chain_diagnostics: Vec::new(),
@@ -911,7 +911,8 @@ mod tests {
             ("nest(arm.s, servo.s);", Some(1)),
             ("nest(servo.s, arm.s);", Some(1)),
             ("nest(servo.s, base.s);", Some(0)),
-            ("panel_mount(servo.s, base.s);", Some(0)),
+            // (The base goes through it like through a panel.)
+            ("panel_mount(servo.s, base.s);", None),
             ("panel_mount(base.s, servo.s);", Some(0)),
             // (A bought tray with a horn in it is on no part.)
             ("nest(servo.s, horn.s);", None),
@@ -930,11 +931,11 @@ mod tests {
         }
     }
 
-    // Value: protects=what the ground part is screwed into, sits in or goes through counts, and is named as
-    // what may be the place the machine stands in; left out on request, it is no obstacle; fails_when=a
-    // bought motor with tapped holes, or a bought panel on the ground part's neck, is taken for the field
-    // without a word, or the field for a part of the machine; why_new=nothing in a
-    // design tells the two apart; seam=Aboard::read, no kernel; no_claim=the verdict (bought_parts.rs)
+    // Value: protects=what the ground part is screwed into or sits in counts, and is named as what may be the
+    // place the machine stands in; left out on request, it is no obstacle; the plate it is mounted through is
+    // that place; fails_when=a bought motor with tapped holes is taken for the field without a word, or the
+    // field for a part of the machine; why_new=nothing in a design tells the two apart; seam=Aboard::read, no
+    // kernel; no_claim=the verdict (bought_parts.rs)
     #[test]
     fn what_the_ground_part_is_screwed_to_may_be_the_place() {
         let maybe = |base: &str, joins: &str| {
@@ -952,10 +953,8 @@ mod tests {
             Some("`servo` (part #3)"),
             "its own threads"
         );
-        for into in ["panel_mount(servo.s, base.s);", "nest(servo.s, base.s);"] {
-            assert!(maybe("", into).is_some(), "{into}");
-        }
-        assert_eq!(maybe("", "panel_mount(base.s, servo.s);"), None);
+        assert!(maybe("", "nest(servo.s, base.s);").is_some());
+        assert_eq!(maybe("", "panel_mount(servo.s, base.s);"), None);
         assert_eq!(maybe("", "bolt(base.s, servo.s, cap_screw(M3, 8));"), None);
         assert_eq!(maybe("", "glue(base.s, servo.s);"), None);
         assert_eq!(maybe("reference", screwed), None, "the base is the field");

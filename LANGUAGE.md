@@ -3857,11 +3857,12 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
   may be the room a plug needs). Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
   workpiece) and the place the machine stands in, with what is drawn there for one pose (the field,
-  a string): what is `attach`ed to the GROUND part (the first one). **A bought part ON the ground part
-  is therefore glued, nested or bolted to it to be counted**, also where the ground part is a reference
-  itself. What the ground part goes into counts too: what it is screwed to (`bolt(motor, base)`: the
-  first one has the thread), sits in (`nest(table, base)`) or goes through (`panel_mount(plate, base)`)
-  may be a motor with tapped holes, or a table under the machine. Where the machine goes together
+  a string): what is `attach`ed to the GROUND part (the first one), or what that part goes through
+  like through a panel (`panel_mount(plate, base)`). **A bought part ON the ground part is therefore
+  glued, nested or bolted to it to be counted**, also where the ground part is a reference itself.
+  What the ground part is screwed to (`bolt(motor, base)`: the first one has the thread) or sits in
+  (`nest(table, base)`) counts too: it may be a motor with tapped holes, or a table under the machine.
+  Where the machine goes together
   only without it, the order is INDETERMINATE and names it: `attach` it if it is the place. A design
   with springs also leaves out what is fixed between parts that are held without it (a plate the
   machine's legs stand on). Reference geometry fixed to a part that is screwed in by turning is not
