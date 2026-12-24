@@ -15333,32 +15333,11 @@ double face_mesh_deviation(const TopoDS_Face& face, double limit, bool split_any
   }
 }
 
-// Whether `face` is a wall of a font letter: a Bezier piece of its outline, extruded
-// (`outline_wire`).
-static bool letter_wall(const TopoDS_Face& face) {
-  TopLoc_Location loc;
-  const auto wall = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(BRep_Tool::Surface(face, loc));
-  if (wall.IsNull()) {
-    return false;
-  }
-  Handle(Geom_Curve) outline = wall->BasisCurve();
-  if (const auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(outline); !trimmed.IsNull()) {
-    outline = trimmed->BasisCurve();
-  }
-  return outline->IsKind(STANDARD_TYPE(Geom_BezierCurve));
-}
-
-// `face_mesh_deviation` of the worst face of `shape`. `letters`: only letter walls are over
-// `limit`.
-static double export_mesh_deviation(const TopoDS_Shape& shape, double limit, bool split_any,
-                                    bool& letters) {
+// `face_mesh_deviation` of the worst face of `shape`.
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit, bool split_any) {
   double worst = 0.0;
-  letters = true;
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    const TopoDS_Face face = TopoDS::Face(ex.Current());
-    const double deviation = face_mesh_deviation(face, limit, split_any);
-    letters = letters && (deviation <= limit || letter_wall(face));
-    worst = std::max(worst, deviation);
+    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit, split_any));
   }
   return worst;
 }
@@ -15392,22 +15371,20 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
   return params;
 }
 
-// Whether the rounds of an export mesh only grow (`mesh_for_export`), by the triangles of each.
-// `letters`: only letter walls are over the bound. They are given up when the next round,
-// growing like the last one, would hold over 8 times the triangles of the first. Any other shape
-// gets more rounds, because some reach the bound late: until two rounds in a row each hold over 3
-// times the one before, or one holds more than 120,000 triangles and 8 times the first.
-static bool stuck_growing(const std::vector<double>& sizes, bool letters) {
+// Whether the rounds of an export mesh (`mesh_for_export`) only grow, by the triangles of each:
+// the next one, growing like the last, would hold more than 100,000 and 8 times those of the
+// first. Of random splines, ellipses and letters, those that reach the bound late stay below this
+// or have a round smaller than the one before.
+static bool stuck_growing(const std::vector<double>& sizes) {
   const std::size_t n = sizes.size();
   if (n < 2) {
     return false;
   }
-  const double first = sizes.front(), size = sizes[n - 1], before = sizes[n - 2];
-  if (letters) {
-    return size * size > 8.0 * first * before;
+  const double size = sizes[n - 1], before = sizes[n - 2];
+  if (size < before || (n > 2 && before < sizes[n - 3])) {
+    return false;
   }
-  return (n > 2 && size > 3.0 * before && before > 3.0 * sizes[n - 3]) ||
-         (size > 120000.0 && size > 8.0 * first);
+  return size * size > std::max(100000.0, 8.0 * sizes.front()) * before;
 }
 
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
@@ -15442,14 +15419,13 @@ double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parall
     std::vector<double> sizes;  // the triangles of each round
     for (int round = 0; round < 8; ++round) {
       BRepMesh_IncrementalMesh mesher(shape, params);
-      bool letters = false;
-      deviation = export_mesh_deviation(shape, deflection, split_any, letters);
+      deviation = export_mesh_deviation(shape, deflection, split_any);
       if (deviation <= deflection) {
         return deviation;
       }
       sizes.push_back(static_cast<double>(triangle_count(shape)));
       BRepTools::Clean(shape);
-      if (!split_any && deviation > 0.5 * strayed && stuck_growing(sizes, letters)) {
+      if (!split_any && deviation > 0.5 * strayed && stuck_growing(sizes)) {
         break;
       }
       strayed = deviation;

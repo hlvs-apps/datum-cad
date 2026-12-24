@@ -125,3 +125,16 @@ fn large_font_letters_keep_the_deflection() {
         }
     }
 }
+
+/// The rounds of this spline grow from 3,822 to 52,426 triangles before they reach the deflection.
+/// Such a shape keeps their mesh, so its exported files stay the same.
+#[test]
+fn a_spline_that_reaches_the_deflection_late_keeps_its_mesh() {
+    let mesh = mesh_of(
+        "extrude(spline_profile([(27.909mm,0mm),(15.087mm,19.909mm),(4.475mm,23.006mm),\
+         (-17.112mm,28.305mm),(-32.654mm,7.557mm),(-17.743mm,-6.752mm),(-12.961mm,-20.065mm),\
+         (4.284mm,-21.891mm),(20.644mm,-22.286mm)]),15mm,datum_z())",
+    );
+    assert_closed("spline", &mesh);
+    assert!(mesh.tris.len() > 50_000, "{} triangles", mesh.tris.len());
+}
