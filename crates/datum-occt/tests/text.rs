@@ -514,25 +514,13 @@ fn random_overlaps_have_the_exact_volume() {
 // no_claim=every font (all letters of 480 installed ones were compared by area, without a kernel)
 #[test]
 fn letters_of_font_files_can_be_used() {
-    use datum_core::text::{Font, FontLetters, LetterSource};
-    let fonts =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
     for (file, contents) in [
         ("NotoSans-subset.ttf", &["ŧä", "AV8ä", "ɆÇ", "fi gB"][..]),
         ("NotoSans-subset.otf", &["ŧä", "fi gB"]),
         ("NotoSans-wght-subset.ttf", &["ŧä", "ɆÇ"]),
     ] {
-        let bytes = std::fs::read(fonts.join(file)).expect("a font");
-        let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
         for &content in contents {
-            let run = source.run(content).expect("in the font");
-            let placed: Vec<_> = run
-                .letters
-                .iter()
-                .map(|l| (l.ch, source.shape(l.key).areas, l.at))
-                .filter(|l| !l.1.is_empty())
-                .collect();
-            let t = text(&placed);
+            let t = font_text(file, 5.0, content);
             letters(&mut fresh(), &t, 0.6, 0.0);
             if content == "ŧä" {
                 used(&mut fresh(), &t, 0.0);

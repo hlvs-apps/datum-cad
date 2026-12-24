@@ -929,6 +929,14 @@ std::uint64_t common_pairs_left_out();
 // TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread, without those of
 // a corner and an edge or another corner.
 std::uint64_t separation_pairs_measured();
+// TESTS: how far (mm) samples of a spline lie outside the boxes of its pieces, up to `most` of them
+// (`Pieces::outside`). `poles` are x, y, z and weight each, row by row with `columns` in a row: 1 for a
+// curve. It runs over [0, 1] with single knots at `inner_u` and `inner_v` (none: a Bezier one), and
+// `part` cuts [u1, u2] x [v1, v2] out of it. A curve is measured as an edge (`form` 0), or as the face
+// it makes extruded along Z (1) or turned about it (2), `part` telling how far.
+double spline_outside(rust::Slice<const double> poles, std::size_t columns,
+                      rust::Slice<const double> inner_u, rust::Slice<const double> inner_v,
+                      rust::Slice<const double> part, std::uint8_t form, std::int32_t most);
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();
 rust::String occt_version();

@@ -43,6 +43,10 @@ class Pieces {
   // `most` looks at a pair of them (`looks` receives how many). `false` says nothing.
   static bool apart(Pieces& a, Pieces& b, double gap, int most, int& looks);
 
+  // TESTS: how far (mm) samples of the atom lie outside the box of their piece: of the whole, and of
+  // all it is halved into until there are `most` pieces. Infinite for an atom without pieces.
+  double outside(int most);
+
  private:
   struct Piece {
     BoxEnds box;

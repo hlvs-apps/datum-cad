@@ -138,6 +138,39 @@ pub fn piece_looks() -> u64 {
     ffi::piece_looks()
 }
 
+/// TESTS: a spline over `[0, 1]`, a curve or a surface, for [`spline_outside`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TestSpline {
+    /// x, y, z (mm) and weight, row by row (along u).
+    pub poles: Vec<[f64; 4]>,
+    /// How many poles a row has: 1 for a curve.
+    pub columns: usize,
+    /// Its single knots between 0 and 1 along u and v. Without any it is a Bézier one.
+    pub inner: [Vec<f64>; 2],
+    /// The range of u and of v that is cut out of it.
+    pub part: [[f64; 2]; 2],
+    /// Of a curve: 0 the edge, 1 the face that it makes extruded along Z, 2 turned about Z, by
+    /// the v range (1) or the u range (2) of `part`.
+    pub form: u8,
+}
+
+/// TESTS: how far (mm) samples of `spline` lie outside the boxes that are proven to hold its pieces
+/// (`src/bounds.cpp`), up to `most` pieces; infinite where it has none.
+#[doc(hidden)]
+pub fn spline_outside(spline: &TestSpline, most: i32) -> GeometryResult<f64> {
+    ffi::spline_outside(
+        spline.poles.as_flattened(),
+        spline.columns,
+        &spline.inner[0],
+        &spline.inner[1],
+        spline.part.as_flattened(),
+        spline.form,
+        most,
+    )
+    .map_err(err)
+}
+
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
 /// of pair queries, the batch's own facts (dropped last, on the calling thread), which hold
 /// only the shapes its queries share, never one per query.
@@ -287,6 +320,17 @@ mod ffi {
 
         /// TESTS: how many looks at pairs of pieces were taken on this thread.
         fn piece_looks() -> u64;
+
+        /// TESTS: how far samples of a spline lie outside the boxes of its pieces.
+        fn spline_outside(
+            poles: &[f64],
+            columns: usize,
+            inner_u: &[f64],
+            inner_v: &[f64],
+            part: &[f64],
+            form: u8,
+            most: i32,
+        ) -> Result<f64>;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
         fn last_facts_shapes() -> u64;

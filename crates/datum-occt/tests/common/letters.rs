@@ -1,7 +1,12 @@
 //! Letter outlines for tests, and the area of a union of them, measured without the kernel.
 
 use datum_core::geom::arc_through;
-use datum_core::text::{Area, Edge, LetterShape, Loop, LoopVertex, PlacedLetter, TextProfile};
+use datum_core::ir::{Design, Profile, Quantity};
+use datum_core::text::{
+    Area, Edge, Font, FontLetters, LetterShape, LetterSource, Loop, LoopVertex, PlacedLetter,
+    TextProfile,
+};
+use datum_core::{geom_stub, Span};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub type Point = (f64, f64);
@@ -127,6 +132,32 @@ pub fn text(letters: &[(char, Vec<Area>, Point)]) -> TextProfile {
         shapes,
         letters: placed,
     }
+}
+
+/// `content` in a font file of the fixtures, its capitals `height` mm high.
+pub fn font_text(file: &str, height: f64, content: &str) -> TextProfile {
+    let fonts =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    let bytes = std::fs::read(fonts.join(file)).expect("a font");
+    let source = FontLetters::new(Font::new(file, bytes).expect("a font"), height);
+    let run = source.run(content).expect("in the font");
+    let placed: Vec<_> = run
+        .letters
+        .iter()
+        .map(|l| (l.ch, source.shape(l.key).areas, l.at))
+        .filter(|l| !l.1.is_empty())
+        .collect();
+    text(&placed)
+}
+
+/// The design of a text raised by `height` mm.
+pub fn raised(text: TextProfile, height: f64) -> Design {
+    let mut d = Design::default();
+    let span = Span::new(0, 0);
+    let z = geom_stub::datum_z(&mut d, span);
+    let profile = d.add_profile(Profile::Text(Box::new(text)));
+    geom_stub::extrude(&mut d, profile, Quantity::mm(height), z, span);
+    d
 }
 
 /// Every area of a text where it stands.

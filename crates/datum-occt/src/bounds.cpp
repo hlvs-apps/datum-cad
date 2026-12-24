@@ -745,6 +745,25 @@ bool Pieces::apart(Pieces& a, Pieces& b, double gap, int most, int& looks) {
   return true;
 }
 
+double Pieces::outside(int most) {
+  constexpr int STEPS = 8;
+  double worst = pieces_.empty() ? HUGE_VAL : 0.0;
+  for (std::size_t i = 0; i < pieces_.size(); ++i) {
+    if (pieces_.size() < static_cast<std::size_t>(most)) {
+      halve(static_cast<int>(i));
+    }
+    const Piece p = pieces_[i];
+    const auto at = [&](int k, int step) { return p.lo[k] + (p.hi[k] - p.lo[k]) * step / STEPS; };
+    for (int j = 0; j <= STEPS; ++j) {
+      for (int k = 0; k <= (dim_ == 2 ? STEPS : 0); ++k) {
+        const gp_Pnt s = dim_ == 2 ? surface_.Value(at(0, j), at(1, k)) : curve_.Value(at(0, j));
+        worst = std::max(worst, box_distance(p.box, {s.X(), s.Y(), s.Z(), s.X(), s.Y(), s.Z()}));
+      }
+    }
+  }
+  return worst;
+}
+
 // ---- long shapes -----------------------------------------------------------------------------
 
 static thread_local std::uint64_t t_piece_looks = 0;

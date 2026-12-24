@@ -9,19 +9,24 @@
 //!   two share is itself a sweep along that path, whose volume needs no boolean;
 //! - the kernel's own answer with every pair whose boxes meet
 //!   (`measure_commons_by_reference`), bit for bit;
-//! - the measured `separation`.
+//! - the measured `separation`;
+//! - points of the splines themselves (`spline_outside`).
 
+mod common;
+
+use common::letters::{font_text, raised};
 use datum_core::assembly::{build_graph_for, solve};
 use datum_core::geom::{
-    lower_shape_to, GeometryBackend, GeometryResult, Handle, PathUp, PointPathSpec, ProfileAxis,
+    lower, lower_shape_to, GeometryBackend, GeometryResult, Handle, PathUp, PointPathSpec,
+    ProfileAxis,
 };
 use datum_core::ir::Design;
 use datum_core::pipeline::compile;
 use datum_core::route::Route;
 use datum_core::spring_pose::{pose_geometry, resolve_poses};
 use datum_occt::{
-    common_pairs_left_out, measure_commons_by_reference, piece_looks, separation_pairs_measured,
-    OcctBackend,
+    common_pairs_left_out, measure_commons_by_reference, measure_gaps_by_reference, piece_looks,
+    separation_pairs_measured, spline_outside, OcctBackend, TestSpline,
 };
 
 /// xorshift64*.
@@ -356,4 +361,183 @@ fn a_coil_round_a_rod_needs_no_search() {
         let looks = piece_looks() - before;
         assert!(looks <= most, "letters {letters}: {looks} looks at pieces");
     }
+}
+
+// Value: protects=the box of every piece of a Bézier or B-spline curve and surface, with weights or
+// without, whole or a part of it, extruded and turned, holds the piece; fails_when=the poles of a part
+// (`part_poles`), the knots of a Bézier one (`bezier_knots`) or the weights are wrong: a pair that meets
+// is then proven apart; why_new=no other test has a curve or surface with weights, and an answer that is
+// wrong by a box is rare; seam=spline_outside; no_claim=that the boxes are tight.
+#[test]
+fn the_boxes_of_spline_pieces_hold_them() {
+    let mut dice = Dice::new(5);
+    let mut seen = [0; 4];
+    for case in 0..600 {
+        let rational = dice.below(2) == 1;
+        let bezier = dice.below(2) == 1;
+        let columns = [1, 2 + dice.below(4)][dice.below(2)];
+        let rows = 2 + dice.below(6);
+        let form = if columns == 1 { dice.below(3) as u8 } else { 0 };
+        // Beside the Z axis, where a curve can be turned about it.
+        let poles = (0..rows * columns)
+            .map(|k| {
+                let (i, j) = ((k / columns) as f64, (k % columns) as f64);
+                let weight = if rational { dice.within(0.1, 6.0) } else { 1.0 };
+                [
+                    20.0 + 5.0 * i + dice.within(-4.0, 4.0),
+                    8.0 * j + dice.within(-4.0, 4.0),
+                    dice.within(-10.0, 10.0),
+                    weight,
+                ]
+            })
+            .collect();
+        // Up to all but one of the poles there are knots inside, which leaves degree 1.
+        let mut inner = |poles: usize| -> Vec<f64> {
+            let n = if bezier { 0 } else { dice.below(poles - 1) };
+            (0..n)
+                .map(|i| (i as f64 + dice.within(0.1, 0.9)) / n as f64)
+                .collect()
+        };
+        let inner = [
+            inner(rows),
+            if columns == 1 {
+                Vec::new()
+            } else {
+                inner(columns)
+            },
+        ];
+        let mut part = |end: f64| {
+            let from = [0.0, dice.within(0.0, 0.6)][dice.below(2)];
+            let to = [1.0, dice.within(from + 0.05, 1.0)][dice.below(2)];
+            [end * from, end * to]
+        };
+        let part = match form {
+            1 => [part(1.0), part(30.0)],
+            2 => [part(6.0), part(1.0)],
+            _ => [part(1.0), part(1.0)],
+        };
+        seen[usize::from(rational) + 2 * usize::from(inner.iter().all(Vec::is_empty))] += 1;
+        let spline = TestSpline {
+            poles,
+            columns,
+            inner,
+            part,
+            form,
+        };
+        let outside = spline_outside(&spline, 40).expect("measured");
+        assert!(
+            outside < 1e-9,
+            "case {case}: {outside} mm outside: {spline:?}"
+        );
+    }
+    assert!(seen.iter().all(|n| *n > 50), "{seen:?}");
+}
+
+/// `body` walked up to `wall` from above until it nearly touches, and then pushed into it a little: what
+/// the two share and how far they are apart, bit for bit as the kernel says where no pair is left out.
+/// How many pairs were left out.
+fn as_by_reference(
+    b: &mut OcctBackend,
+    dice: &mut Dice,
+    [wall, body]: [Handle; 2],
+    aim: [f64; 3],
+    what: &str,
+) -> u64 {
+    let way = [dice.within(-0.3, 0.3), dice.within(-0.3, 0.3), 1.0];
+    let axis = [dice.within(-1.0, 1.0), dice.within(-1.0, 1.0), 0.3];
+    let angle = dice.within(-0.4, 0.4);
+    let place = |b: &mut OcctBackend, far: f64| {
+        let at = [0, 1, 2].map(|k| aim[k] + way[k] * far);
+        b.locate(body, axis, angle, at).expect("placed")
+    };
+    let mut far = 60.0;
+    for _ in 0..12 {
+        let placed = place(b, far);
+        let gap = b.separation(wall, placed).expect("measured");
+        if gap < 0.05 {
+            break;
+        }
+        far -= 0.97 * gap;
+    }
+    let mut left_out = 0;
+    for (into, meets) in [(0.0, false), (0.6, true)] {
+        let placed = place(b, far - into);
+        let case = format!("{what}, {into} mm on");
+        let before = common_pairs_left_out();
+        let got = b.common_volume(wall, placed);
+        left_out += common_pairs_left_out() - before;
+        let want = by_reference(b, wall, placed);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{case}: {got:?}, the kernel {want:?}"
+        );
+        assert_eq!(got.expect("measured") > 1e-3, meets, "{case}");
+
+        let got = b.separation(wall, placed);
+        measure_gaps_by_reference(true);
+        let want = b.separation(wall, placed);
+        measure_gaps_by_reference(false);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{case}: {got:?}, the kernel {want:?}"
+        );
+        let gap = got.expect("measured");
+        let mut exceeds = |eps| b.separation_exceeds(wall, placed, eps).expect("decided");
+        assert!(!exceeds(gap + 1e-6), "{case}: {gap} mm apart");
+        assert_eq!(meets, gap < 1e-9, "{case}: {gap} mm apart");
+        assert!(meets || exceeds(0.95 * gap), "{case}: {gap} mm apart");
+    }
+    left_out
+}
+
+// Value: protects=a letter of a font (walls over Bézier curves) on a long swept face, and small faces at
+// a surface with weights, have the volume and the distance that the kernel gives with every pair;
+// fails_when=a box of such a face does not hold it, so that a pair that meets is left out; why_new=the
+// other tests here have neither a Bézier curve nor a weight; seam=measure_commons_by_reference,
+// measure_gaps_by_reference, common_pairs_left_out; no_claim=the kernel's own answers.
+#[test]
+fn letters_and_rational_faces_are_measured_as_by_the_kernel() {
+    let dir = common::scratch("near_pairs");
+    let mut left_out = [0, 0];
+    for seed in 0..2 {
+        let mut b = OcctBackend::new();
+        let mut dice = Dice::new(seed + 31);
+        let path = path(&mut dice);
+        let track = bar(&mut b, &path, [-14.0, 14.0, -8.0, 0.0], [0.5, 118.0]);
+        let file = ["NotoSans-subset.ttf", "NotoSans-subset.otf"][seed as usize];
+        let letter = raised(font_text(file, 6.0, "O"), 2.0);
+        let letter = lower(&letter, &mut b).expect("a letter");
+        let on = path.points[path.points.len() / 2];
+        left_out[0] +=
+            as_by_reference(&mut b, &mut dice, [track, letter], [on.0, on.1, on.2], file);
+
+        // The rounds along the edges of this block have weights.
+        let face = b
+            .profile_spline(&ring(&mut dice, 0.0, 30.0))
+            .expect("outline");
+        let block = b.extrude(face, 20.0).expect("extruded");
+        let round = b.fillet(block, 3.0).expect("rounded");
+        let step = dir.join("round.step");
+        b.write_step(round, &step).expect("a STEP file");
+        let step = std::fs::read_to_string(&step).expect("read back");
+        assert!(step.contains("RATIONAL_B_SPLINE_SURFACE"));
+        let mut small = b.box3(6.0, 4.0, 3.0).expect("block");
+        for x in [1.0, 2.5, 4.0] {
+            let hole = b.cylinder(0.8, 4.0).expect("pocket");
+            let hole = b.translate(hole, x, 2.0, -0.5).expect("moved");
+            small = b.cut(small, hole).expect("drilled");
+        }
+        let edge = b.measure_bbox(round).expect("a box").max[0];
+        left_out[1] += as_by_reference(
+            &mut b,
+            &mut dice,
+            [round, small],
+            [edge - 4.0, -2.0, 16.0],
+            "rounded block",
+        );
+    }
+    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert!(left_out[0] > 300 && left_out[1] > 50, "{left_out:?}");
 }
