@@ -8,8 +8,8 @@
 //
 // So the shape is written with a spline in the place of each such curve and surface. The spline has
 // the parameter of the curve, so that every edge keeps its line on every face. How far the two are
-// apart is measured, not taken from the kernel, whose own figure says nothing about a spline that
-// joins two pieces more smoothly than the curve does.
+// apart is measured between every two knots of either, and not left to the kernel, whose own figure
+// says nothing about a spline that joins two pieces more smoothly than the curve does.
 
 #include "src/step_file.h"
 
@@ -21,6 +21,7 @@
 #include <initializer_list>
 #include <set>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <BRepTools.hxx>
@@ -48,6 +49,7 @@
 #include <Geom_Curve.hxx>
 #include <Geom_ElementarySurface.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_OffsetCurve.hxx>
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
@@ -58,7 +60,9 @@
 #include <Geom_TrimmedCurve.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeCustom.hxx>
+#include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
+#include <TColgp_Array1OfPnt.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -122,68 +126,167 @@ bool writes(const Handle(Geom_Surface)& surface) {
   throw std::runtime_error(text);
 }
 
-// The parameters a curve and its spline are compared at: `inside` in every piece between two of
-// `ends`, and the ends themselves.
-std::vector<double> compared_at(std::set<double> ends, double first, double last, int inside) {
-  ends.insert(first);
-  ends.insert(last);
-  std::vector<double> at;
+// The parameters between which something is one smooth formula.
+using Joints = std::set<double>;
+
+// The `count` knots `knot(1)`, ... of a spline, with every turn of a periodic one from `first` to
+// `last`. (The intervals the kernel gives are none of these where a spline is four times smooth.)
+template <class Knot>
+void add_knots(Joints& joints, int count, Knot knot, bool periodic, double first, double last) {
+  const double period = knot(count) - knot(1);
+  const double from = periodic ? std::floor((first - knot(1)) / period) : 0.0;
+  const double to = periodic ? std::floor((last - knot(1)) / period) : 0.0;
+  for (double turn = from; turn <= to; ++turn) {
+    for (int k = 1; k <= count; ++k) {
+      joints.insert(knot(k) + turn * period);
+    }
+  }
+}
+
+// The joints of a curve from `first` to `last`: the knots of the spline it is made of.
+void add_joints(Joints& joints, const Handle(Geom_Curve)& curve, double first, double last) {
+  if (const auto trimmed = Handle(Geom_TrimmedCurve)::DownCast(curve)) {
+    add_joints(joints, trimmed->BasisCurve(), first, last);
+  } else if (const auto offset = Handle(Geom_OffsetCurve)::DownCast(curve)) {
+    add_joints(joints, offset->BasisCurve(), first, last);
+  } else if (const auto spline = Handle(Geom_BSplineCurve)::DownCast(curve)) {
+    add_knots(joints, spline->NbKnots(), [&](int k) { return spline->Knot(k); },
+              spline->IsPeriodic(), first, last);
+  }
+}
+
+// Those of a surface over the parameters of `part`.
+void add_joints(Joints& u, Joints& v, const Handle(Geom_Surface)& surface,
+                const GeomAdaptor_Surface& part) {
+  const double u0 = part.FirstUParameter(), u1 = part.LastUParameter();
+  const double v0 = part.FirstVParameter(), v1 = part.LastVParameter();
+  if (const auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)) {
+    add_joints(u, v, trimmed->BasisSurface(), part);
+  } else if (const auto offset = Handle(Geom_OffsetSurface)::DownCast(surface)) {
+    add_joints(u, v, offset->BasisSurface(), part);
+  } else if (const auto extruded = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(surface)) {
+    add_joints(u, extruded->BasisCurve(), u0, u1);
+  } else if (const auto turned = Handle(Geom_SurfaceOfRevolution)::DownCast(surface)) {
+    add_joints(v, turned->BasisCurve(), v0, v1);
+  } else if (const auto spline = Handle(Geom_BSplineSurface)::DownCast(surface)) {
+    add_knots(u, spline->NbUKnots(), [&](int k) { return spline->UKnot(k); },
+              spline->IsUPeriodic(), u0, u1);
+    add_knots(v, spline->NbVKnots(), [&](int k) { return spline->VKnot(k); },
+              spline->IsVPeriodic(), v0, v1);
+  }
+}
+
+// The pieces of `first` to `last` between two joints.
+std::vector<std::pair<double, double>> pieces(Joints joints, double first, double last) {
+  joints.insert(first);
+  joints.insert(last);
+  std::vector<std::pair<double, double>> out;
   double from = first;
-  for (const double to : ends) {
-    if (to < first || to > last) {
-      continue;
+  for (const double to : joints) {
+    if (to > first && to <= last) {
+      out.emplace_back(from, to);
+      from = to;
     }
-    for (int k = 1; k <= inside; ++k) {
-      at.push_back(from + (to - from) * k / (inside + 1));
-    }
-    at.push_back(to);
-    from = to;
   }
-  return at;
+  return out;
 }
 
-template <class Intervals>
-void add_intervals(std::set<double>& ends, int count, Intervals intervals) {
-  TColStd_Array1OfReal at(1, count + 1);
-  intervals(at);
-  ends.insert(at.begin(), at.end());
+// The most that `at_most(n)` finds with ever more places to look at, 2 to the `n` in each direction:
+// until twice as many find little more. Where that never comes to rest nothing is known (infinite).
+template <class AtMost>
+double settled(int least, AtMost at_most) {
+  double off = at_most(least);
+  for (int n = least + 1; n < least + 5; ++n) {
+    const double closer = std::max(off, at_most(n));
+    if (closer <= kGood || closer <= 1.1 * off) {
+      return closer;
+    }
+    off = closer;
+  }
+  return INFINITY;
 }
 
-double farthest(const GeomAdaptor_Curve& curve, const Geom_BSplineCurve& spline) {
-  std::set<double> ends;
-  for (int k = 1; k <= spline.NbKnots(); ++k) {
-    ends.insert(spline.Knot(k));
-  }
-  add_intervals(ends, curve.NbIntervals(GeomAbs_C2),
-                [&](TColStd_Array1OfReal& at) { curve.Intervals(at, GeomAbs_C2); });
+double farthest(const GeomAdaptor_Curve& curve, const Handle(Geom_BSplineCurve)& spline) {
+  const double first = curve.FirstParameter(), last = curve.LastParameter();
+  Joints joints;
+  add_joints(joints, curve.Curve(), first, last);
+  add_joints(joints, spline, first, last);
   double off = 0.0;
-  for (const double t : compared_at(ends, curve.FirstParameter(), curve.LastParameter(), 11)) {
-    off = std::max(off, curve.Value(t).Distance(spline.Value(t)));
+  for (const auto& [from, to] : pieces(joints, first, last)) {
+    off = std::max(off, settled(3, [&, from = from, to = to](int n) {
+      double most = 0.0;
+      for (int k = 0; k <= 1 << n; ++k) {
+        const double t = from + (to - from) * k / (1 << n);
+        most = std::max(most, curve.Value(t).Distance(spline->Value(t)));
+      }
+      return most;
+    }));
   }
   return off;
 }
 
-double farthest(const GeomAdaptor_Surface& surface, const Geom_BSplineSurface& spline) {
-  std::set<double> u, v;
-  for (int k = 1; k <= spline.NbUKnots(); ++k) {
-    u.insert(spline.UKnot(k));
-  }
-  for (int k = 1; k <= spline.NbVKnots(); ++k) {
-    v.insert(spline.VKnot(k));
-  }
-  add_intervals(u, surface.NbUIntervals(GeomAbs_C2),
-                [&](TColStd_Array1OfReal& at) { surface.UIntervals(at, GeomAbs_C2); });
-  add_intervals(v, surface.NbVIntervals(GeomAbs_C2),
-                [&](TColStd_Array1OfReal& at) { surface.VIntervals(at, GeomAbs_C2); });
-  const auto us = compared_at(u, surface.FirstUParameter(), surface.LastUParameter(), 4);
-  const auto vs = compared_at(v, surface.FirstVParameter(), surface.LastVParameter(), 4);
+double farthest(const GeomAdaptor_Surface& part, const Handle(Geom_BSplineSurface)& spline) {
+  Joints u, v;
+  add_joints(u, v, part.Surface(), part);
+  add_joints(u, v, spline, part);
   double off = 0.0;
-  for (const double a : us) {
-    for (const double b : vs) {
-      off = std::max(off, surface.Value(a, b).Distance(spline.Value(a, b)));
+  for (const auto& [u0, u1] : pieces(u, part.FirstUParameter(), part.LastUParameter())) {
+    for (const auto& [v0, v1] : pieces(v, part.FirstVParameter(), part.LastVParameter())) {
+      off = std::max(off, settled(2, [&, u0 = u0, u1 = u1, v0 = v0, v1 = v1](int n) {
+        double most = 0.0;
+        for (int k = 0; k <= 1 << n; ++k) {
+          for (int m = 0; m <= 1 << n; ++m) {
+            const double a = u0 + (u1 - u0) * k / (1 << n), b = v0 + (v1 - v0) * m / (1 << n);
+            most = std::max(most, part.Value(a, b).Distance(spline->Value(a, b)));
+          }
+        }
+        return most;
+      }));
     }
   }
   return off;
+}
+
+// A spline that is made anew between every two joints of `curve`. The kernel looks at a curve only here
+// and there before it approximates it, and passes over a feature that is narrow against the whole.
+Handle(Geom_BSplineCurve) joined_spline(const Handle(Geom_Curve)& curve, double first,
+                                        double last) {
+  constexpr int kDegree = 8;
+  Joints joints;
+  add_joints(joints, curve, first, last);
+  std::vector<gp_Pnt> poles;
+  std::vector<double> knots{first};
+  std::vector<int> times{kDegree + 1};
+  for (const auto& [from, to] : pieces(joints, first, last)) {
+    GeomConvert_ApproxCurve made(new GeomAdaptor_Curve(curve, from, to), kAsked, GeomAbs_C1, 50,
+                                 kDegree);
+    if (!made.HasResult()) {
+      return nullptr;
+    }
+    const Handle(Geom_BSplineCurve) piece = made.Curve();
+    piece->IncreaseDegree(kDegree);
+    for (int k = poles.empty() ? 1 : 2; k <= piece->NbPoles(); ++k) {
+      poles.push_back(piece->Pole(k));
+    }
+    for (int k = 2; k <= piece->NbKnots(); ++k) {
+      knots.push_back(k == piece->NbKnots() ? to : piece->Knot(k));
+      times.push_back(std::min(piece->Multiplicity(k), kDegree));
+    }
+  }
+  times.back() = kDegree + 1;
+  TColgp_Array1OfPnt all(1, static_cast<int>(poles.size()));
+  std::copy(poles.begin(), poles.end(), all.begin());
+  TColStd_Array1OfReal at(1, static_cast<int>(knots.size()));
+  std::copy(knots.begin(), knots.end(), at.begin());
+  TColStd_Array1OfInteger multiplicity(1, static_cast<int>(times.size()));
+  std::copy(times.begin(), times.end(), multiplicity.begin());
+  const Handle(Geom_BSplineCurve) out = new Geom_BSplineCurve(all, at, multiplicity, kDegree);
+  // As smooth at the joints as the curve is.
+  for (int k = out->NbKnots() - 1; k > 1; --k) {
+    for (int m = kDegree - 3; m < out->Multiplicity(k) && !out->RemoveKnot(k, m, kAsked); ++m) {
+    }
+  }
+  return out;
 }
 
 struct SplinedSurface {
@@ -224,7 +327,7 @@ SplinedSurface on_splines(const Handle(Geom_Surface)& surface, double u0, double
     if (!made.HasResult()) {
       continue;
     }
-    const double off = farthest(*part, *made.Surface());
+    const double off = std::max(made.MaxError(), farthest(*part, made.Surface()));
     if (off < best.off) {
       best = {made.Surface(), off};
     }
@@ -373,19 +476,21 @@ Splined spline_of(const Handle(Geom_Curve)& curve, double first, double last) {
     int segments;
   };
   Splined best{nullptr, INFINITY};
+  const auto look_at = [&](const Handle(Geom_BSplineCurve)& spline, double known) {
+    const double off = spline.IsNull() ? INFINITY : std::max(known, farthest(*part, spline));
+    if (off < best.off) {
+      best = {spline, off};
+    }
+  };
   for (const Try t : {Try{GeomAbs_C2, 200}, Try{GeomAbs_C1, 200 + 8 * pieces},
                       Try{GeomAbs_C0, 200 + 8 * pieces}}) {
-    GeomConvert_ApproxCurve made(part, kAsked, t.smooth, t.segments, 8);
-    if (!made.HasResult()) {
-      continue;
+    if (best.off > kGood) {
+      GeomConvert_ApproxCurve made(part, kAsked, t.smooth, t.segments, 8);
+      look_at(made.HasResult() ? made.Curve() : nullptr, made.MaxError());
     }
-    const double off = farthest(*part, *made.Curve());
-    if (off < best.off) {
-      best = {made.Curve(), off};
-    }
-    if (best.off <= kGood) {
-      break;
-    }
+  }
+  if (best.off > kGood) {
+    look_at(joined_spline(curve, first, last), 0.0);
   }
   if (!(best.off <= kWithin)) {
     too_far("a curve", best.off);
@@ -393,8 +498,7 @@ Splined spline_of(const Handle(Geom_Curve)& curve, double first, double last) {
   return best;
 }
 
-// Counted like the file is (`datum_core::step_count`): a solid of triangles only is written without
-// its shells, and a face of them has no outline.
+// Counted like the file is (`datum_core::step_count`).
 //
 // What bounds nothing is no part of the count, and the kernel leaves it out by design. Where a
 // cylinder touches a face from within, a boolean draws the line of contact into the face: an outline
@@ -405,9 +509,6 @@ rust::Vec<std::uint64_t> OcctCtx::step_contents(std::size_t h) const {
   const auto bounds = [](const TopoDS_Shape& s) {
     return s.Orientation() == TopAbs_FORWARD || s.Orientation() == TopAbs_REVERSED;
   };
-  const auto has_surface = [](const TopoDS_Shape& face) {
-    return BRep_Tool::IsGeometric(TopoDS::Face(face));
-  };
   const auto has = [](const TopoDS_Shape& s, TopAbs_ShapeEnum kind, const auto& such) {
     TopExp_Explorer it(s, kind);
     while (it.More() && !such(it.Current())) {
@@ -417,10 +518,8 @@ rust::Vec<std::uint64_t> OcctCtx::step_contents(std::size_t h) const {
   };
   for (TopExp_Explorer solid(shape, TopAbs_SOLID); solid.More(); solid.Next()) {
     ++solids;
-    if (has(solid.Current(), TopAbs_FACE, has_surface)) {
-      for (TopExp_Explorer it(solid.Current(), TopAbs_SHELL); it.More(); it.Next()) {
-        shells += has(it.Current(), TopAbs_FACE, bounds) ? 1 : 0;
-      }
+    for (TopExp_Explorer it(solid.Current(), TopAbs_SHELL); it.More(); it.Next()) {
+      shells += has(it.Current(), TopAbs_FACE, bounds) ? 1 : 0;
     }
   }
   const auto edge_bounds = [&](const TopoDS_Shape& edge) {
@@ -431,10 +530,8 @@ rust::Vec<std::uint64_t> OcctCtx::step_contents(std::size_t h) const {
       continue;
     }
     ++faces;
-    if (has_surface(face.Current())) {
-      for (TopExp_Explorer it(face.Current(), TopAbs_WIRE); it.More(); it.Next()) {
-        outlines += has(it.Current(), TopAbs_EDGE, edge_bounds) ? 1 : 0;
-      }
+    for (TopExp_Explorer it(face.Current(), TopAbs_WIRE); it.More(); it.Next()) {
+      outlines += has(it.Current(), TopAbs_EDGE, edge_bounds) ? 1 : 0;
     }
   }
   rust::Vec<std::uint64_t> out;

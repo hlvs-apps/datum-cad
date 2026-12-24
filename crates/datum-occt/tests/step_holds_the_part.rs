@@ -330,3 +330,109 @@ fn a_mesh_has_no_hole_where_the_mesher_gave_up_at_first() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The points and the spans of the wall below.
+const POINTS: usize = 300;
+const SPAN: f64 = 60.0 / (POINTS - 5) as f64;
+
+/// A STEP sheet, 60 mm long and 10 mm high: the offset by 2 mm of a straight line that rises by
+/// `height` and falls again within six of its 295 spans, about its point number `at`. Between any two
+/// spans it is four times smooth.
+fn bumped_wall(at: usize, height: f64) -> String {
+    use std::fmt::Write;
+    let sheet = include_str!("fixtures/offset_spline_wall.step");
+    let (head, rest) = sheet.split_once("#17 = ").expect("its face");
+    let (_, units) = rest.split_once("#141 = ").expect("its units");
+    let (units, _) = units.split_once("#33 = ").expect("its curves");
+    let mut knots = vec![0.0; 6];
+    knots.extend((1..POINTS - 5).map(|k| SPAN * k as f64));
+    knots.extend([60.0; 6]);
+    let list = |of: &mut dyn Iterator<Item = String>| of.collect::<Vec<_>>().join(",");
+    let times = list(&mut (0..=POINTS - 5).map(|k| {
+        let end = k == 0 || k == POINTS - 5;
+        if end { "6" } else { "1" }.into()
+    }));
+    let values = list(&mut knots[5..=POINTS].iter().map(|k| format!("{k:.12}")));
+    let mut out = format!(
+        "{head}#17 = ADVANCED_FACE('',(#18),#32,.T.);\n#18 = FACE_BOUND('',#19,.T.);\n\
+         #19 = EDGE_LOOP('',(#20,#21,#22,#23));\n#20 = ORIENTED_EDGE('',*,*,#24,.T.);\n\
+         #21 = ORIENTED_EDGE('',*,*,#25,.T.);\n#22 = ORIENTED_EDGE('',*,*,#26,.F.);\n\
+         #23 = ORIENTED_EDGE('',*,*,#27,.F.);\n#24 = EDGE_CURVE('',#40,#41,#33,.T.);\n\
+         #25 = EDGE_CURVE('',#41,#43,#50,.T.);\n#26 = EDGE_CURVE('',#42,#43,#34,.T.);\n\
+         #27 = EDGE_CURVE('',#40,#42,#51,.T.);\n\
+         #32 = SURFACE_OF_LINEAR_EXTRUSION('',#33,#57);\n#57 = VECTOR('',#13,1.);\n\
+         #50 = LINE('',#45,#57);\n#51 = LINE('',#44,#57);\n"
+    );
+    for (n, z) in [(0, 0.0), (1, 10.0)] {
+        let first = 1000 * (n + 1);
+        let points = list(&mut (0..POINTS).map(|k| format!("#{}", first + k)));
+        writeln!(
+            out,
+            "#{} = OFFSET_CURVE_3D('',#{},2.,.F.,#13);\n\
+             #{} = B_SPLINE_CURVE_WITH_KNOTS('',5,({points}),.UNSPECIFIED.,.F.,.F.,({times}),({values}),.UNSPECIFIED.);",
+            33 + n, 35 + n, 35 + n
+        )
+        .expect("write");
+        for k in 0..POINTS {
+            let x = knots[k + 1..k + 6].iter().sum::<f64>() / 5.0;
+            let y = if k == at { height } else { 0.0 };
+            let id = first + k;
+            writeln!(out, "#{id} = CARTESIAN_POINT('',({x:.12},{y:.12},{z:.1}));").expect("write");
+        }
+        for (m, x) in [(0, 0.0), (1, 60.0)] {
+            let v = 40 + 2 * n + m;
+            writeln!(out, "#{v} = VERTEX_POINT('',#{});", v + 4).expect("write");
+            writeln!(out, "#{} = CARTESIAN_POINT('',({x:.1},2.,{z:.1}));", v + 4).expect("write");
+        }
+    }
+    format!("{out}#141 = {units}ENDSEC;\nEND-ISO-10303-21;\n")
+}
+
+/// How long that wall is.
+fn length_of_the_bumped_wall(height: f64) -> f64 {
+    // The bump is `height` times the uniform B-spline of degree 5, over spans of one.
+    let bump = |t: f64, power: i32| -> f64 {
+        let terms = [1.0, -6.0, 15.0, -20.0, 15.0, -6.0];
+        let terms = terms.iter().enumerate();
+        height
+            * terms
+                .map(|(j, c)| c * (t - j as f64).max(0.0).powi(power))
+                .sum::<f64>()
+    };
+    let at = |t: f64| {
+        let (y, slope) = (bump(t, 5) / 120.0, bump(t, 4) / 24.0 / SPAN);
+        let along = (1.0 + slope * slope).sqrt();
+        (t * SPAN - 2.0 * slope / along, y + 2.0 / along)
+    };
+    const STEPS: usize = 60000;
+    let places: Vec<_> = (0..=STEPS)
+        .map(|k| at(6.0 * k as f64 / STEPS as f64))
+        .collect();
+    let bump: f64 = (places.windows(2))
+        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+        .sum();
+    60.0 - 6.0 * SPAN + bump
+}
+
+// Value: protects=the spline that stands in for an offset curve follows it everywhere, also where a bump is a hundred times shorter than the curve; fails_when=the two are compared at places that the kernel picked, or only where the curve is not smooth; why_new=the wall was written flat and reported OK; seam=none; no_claim=what the design itself measures of such a wall.
+#[test]
+fn a_narrow_bump_in_an_offset_is_written() {
+    let dir = common::scratch("bump");
+    let length = length_of_the_bumped_wall(0.02);
+    assert!(length > 60.0003, "{length} mm: there is no bump");
+    let mut b = OcctBackend::new();
+    for at in [20, 50, 80, 170, 230] {
+        let (from, to) = (dir.join("wall.step"), dir.join("part.step"));
+        std::fs::write(&from, bumped_wall(at, 0.02)).expect("write the wall");
+        let (h, _) = b.import_step(&from).expect("import");
+        b.write_step(h, &to).expect("write");
+        let (back, _) = b.import_step(&to).expect("read it back");
+        let area = b.surface_area(back).expect("area");
+        assert!(
+            (area - 10.0 * length).abs() < 2e-4,
+            "bump at {at}: {area} mm², not {}",
+            10.0 * length
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
