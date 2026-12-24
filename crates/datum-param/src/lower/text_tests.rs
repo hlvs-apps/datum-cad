@@ -375,3 +375,27 @@ fn a_condition_on_the_width_of_a_text_is_exported() {
     let (_, d) = build("\"M6\"", hole);
     assert!(d.is_empty(), "{d:#?}");
 }
+
+// Value: protects=raised letters are native whichever operand of `fuse` they are, and a fuse of
+// texts alone says why it is frozen; fails_when=the order of a union decides whether its place and
+// depth follow; seam=lower_part; no_claim=the joined solid (datum-occt/tests/param_replay.rs)
+#[test]
+fn letters_join_a_plate_in_any_order() {
+    let mark = "move(extrude(text_profile(\"M6\", 5mm), h, z), 15mm, 6mm, 2mm)";
+    let plate = "box(30mm, 12mm, 3mm)";
+    for fused in [format!("{mark}, {plate}"), format!("{plate}, {mark}")] {
+        let (m, d) = part("h: Length = 2mm", &format!("return fuse({fused});"));
+        assert!(d.is_empty(), "{fused}: {d:#?}");
+        let last = &m.components[0].features.last().expect("features").kind;
+        let FeatureKind::Combine { target, op, .. } = last else {
+            panic!("{fused}: {last:?}")
+        };
+        assert_eq!(*op, CombineOp::Join);
+        assert_eq!(m.components[0].bodies[target.0], "p", "{fused}");
+    }
+    let above = format!("move({mark}, 0mm, 9mm, 0mm)");
+    let (m, d) = part("h: Length = 2mm", &format!("return fuse({mark}, {above});"));
+    assert_eq!(constructs(&m), ["frozen"]);
+    let why = &d[0].message;
+    assert!(why.contains("none of its members is one solid"), "{why}");
+}
