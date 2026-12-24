@@ -37,13 +37,13 @@ fn shape(s: &LetterShape) -> String {
 }
 
 /// What `letters` draws `text` by, with every letter moved by `by`: a row `[shape, u, v, u, v, …]`
-/// per distinct shape, and the hash of them. The constant of each shape goes to `shapes` by its
+/// per distinct shape, and its stamp, the hash of them. The constant of each shape goes to `shapes` by its
 /// name, the hash of its content: the statement that draws it is another one when the shape changes.
-pub(super) fn arguments(
+pub(super) fn drawn(
     text: &TextProfile,
     by: (f64, f64),
     shapes: &mut BTreeMap<String, String>,
-) -> String {
+) -> (String, String) {
     let rows = list(text.shapes.iter().enumerate().map(|(k, s)| {
         let outline = shape(s);
         let name = format!("G_{}", data_key(&outline));
@@ -54,7 +54,7 @@ pub(super) fn arguments(
         row
     }));
     let stamp = data_key(&rows);
-    format!("{rows}, '{stamp}'")
+    (rows, stamp)
 }
 
 #[cfg(test)]
@@ -65,7 +65,7 @@ mod tests {
     // Value: protects=the statement that draws a letter changes with its shape although the letter
     // stands where it stood, so an edit in place builds it again (`stages::with_marks` hashes
     // statements, not constants), and a shape used twice is one constant; fails_when=the constants
-    // are numbered; seam=arguments; no_claim=the edit itself
+    // are numbered; seam=drawn; no_claim=the edit itself
     #[test]
     fn a_shape_is_named_by_its_content() {
         let drawn = |stroke: f64, shapes: &mut BTreeMap<String, String>| {
@@ -83,11 +83,11 @@ mod tests {
                 shapes: vec![pen.shape(u32::from('I'))],
                 letters: vec![at(0.0), at(2.0000000000004)],
             };
-            arguments(&text, (1.0, 0.5), shapes)
+            super::drawn(&text, (1.0, 0.5), shapes)
         };
         let mut shapes = BTreeMap::new();
         let thin = drawn(0.5, &mut shapes);
-        assert!(thin.contains(", 1, 0.5, 3, 0.5]], 'd"), "{thin}");
+        assert!(thin.0.ends_with(", 1, 0.5, 3, 0.5]]"), "{thin:?}");
         assert_eq!(drawn(0.5, &mut shapes), thin);
         assert_eq!(shapes.len(), 1);
         assert_ne!(drawn(0.6, &mut shapes), thin);

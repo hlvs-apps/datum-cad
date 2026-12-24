@@ -194,6 +194,13 @@ test('other letters, as many curves: refused before a point is moved', () => {
   refused(design('base', '12 mm', 'd1'), design('base', '14 mm', 'd2'), /the letters of sketch nase changed$/);
   assert.equal(edit(design('base', '12 mm', 'd1'), design('base', '14 mm', 'd1')).changed, 1);
 });
+test('the letters of a saved document are compared', () => {
+  const source = text('letters.ts'), call = /checkLetters\('teil', \[.*?\]\);/.exec(source)[0];
+  const check = (T) => load(source)('DESIGN = T; ' + call, { T });
+  check(design('base', '12 mm', 'd1'));
+  for (const other of ['d2', undefined])
+    assert.throws(() => check(design('base', '12 mm', other)), /^Error: datum check: part teil: its text has other letters/);
+});
 test('no stamp, the same plate, another nose: compared, edited and stamped', () => {
   const T = older(design('base', '12 mm'));
   const r = edit(T, design('base', '14 mm'));

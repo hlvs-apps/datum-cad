@@ -554,9 +554,10 @@ fn a_number_made_from_a_width_names_the_parameters_behind_the_text() {
     assert_eq!(codes(&r), ["W0910"]);
     assert!(r.diagnostics[0].message.starts_with("3 values of box #0: "));
 
-    // A width that no number holds says nothing.
+    // A width that no number holds says nothing, and is known to be measured.
     let r = check("require(text_width(inch, 5mm) <= w); return box(w, d, h);");
     assert_eq!((codes(&r).len(), r.structural.len()), (0, 0), "{r:?}");
+    assert_eq!(r.measured, ["d"]);
     // The width of a text printed in another text.
     let r = check(
         "let size = label(text_width(inch, 5mm));
@@ -574,4 +575,35 @@ fn a_number_made_from_a_width_names_the_parameters_behind_the_text() {
         r.structural[0].reasons,
         [check::StructuralReason::GuardFlip]
     );
+}
+
+// Value: protects=a condition on the width of a text is kept with that width as a constant and
+// marked, while a number made from the same width stays untracked; fails_when=the condition is lost
+// (a W0912 for every label with a guard) or a number of the design holds an old width as if it
+// followed; seam=compile_parametric; no_claim=Fusion's check of it
+#[test]
+fn a_condition_on_the_width_of_a_text_holds_the_width() {
+    let src = "fn probe(d: Length = 8mm, w: Length = 40mm) -> Solid {
+        let wide = text_width(label(d), 5mm) + 4mm;
+        require(wide <= w - 6mm);
+        require(d <= w);
+        return box(wide + w, d, 3mm);
+    }";
+    let none = BTreeMap::new();
+    let r = super::compile_parametric(CompileInput::Source(src), Some("probe"), &none);
+    let rec = r.record().expect("a record");
+    let shown = |g: &super::Guard| {
+        (
+            g.cond.expect("a condition").display(&rec.arena),
+            g.text_width,
+        )
+    };
+    let guards: Vec<(String, bool)> = rec.guards.iter().map(shown).collect();
+    let [(text, true), (plain, false)] = &guards[..] else {
+        panic!("{guards:?}")
+    };
+    assert!(text.ends_with("mm + 4mm <= w - 6mm"), "{text}");
+    assert_eq!(plain, "d <= w");
+    let dx = rec.bindings.iter().find(|b| b.slot.to_string() == "#0 dx");
+    assert_eq!(dx.expect("the box").sym, Sym::Untracked);
 }

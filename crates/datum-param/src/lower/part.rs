@@ -738,16 +738,17 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 for &m in &shape.inputs {
                     all.extend(self.lower(m)?);
                 }
-                let Some((&target, tools)) = all.split_first() else {
-                    return Err(internal("a fuse without members", span).into());
-                };
-                if self.groups.contains(&target) {
+                // The others join the first body that is one solid: a union has no order.
+                let one = all.iter().position(|b| !self.groups.contains(b));
+                let Some(one) = one else {
                     return Err(Fail::Freeze(
-                        "its first member is a body group (a pattern, a text)".to_string(),
+                        "none of its members is one solid (each is a pattern or a text)"
+                            .to_string(),
                     ));
-                }
-                if !tools.is_empty() {
-                    self.combine(id, target, tools.to_vec(), CombineOp::Join);
+                };
+                let target = all.remove(one);
+                if !all.is_empty() {
+                    self.combine(id, target, all, CombineOp::Join);
                 }
                 Ok(vec![target])
             }
