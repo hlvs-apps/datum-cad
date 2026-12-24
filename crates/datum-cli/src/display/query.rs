@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use datum_core::discharge::{body_volume, PHYSICAL_RELATIVE_EPSILON};
+use datum_core::discharge::{body_volume, shown_as_one};
 use datum_core::geom::display::{self, ClosestPoints, SubShape};
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, PointClass};
 use datum_core::inspect::CurveKind;
@@ -339,11 +339,10 @@ impl Exact {
             None => Volume::None,
         };
         match volume {
-            // Bounds that are nearer to each other than a volume is told are one number.
-            Volume::Between(low, high) if high - low <= PHYSICAL_RELATIVE_EPSILON * high => {
-                size.volume = Some(0.5 * (low + high));
+            Volume::Between(low, high) => {
+                size.volume = shown_as_one((low, high));
+                size.volume_between = size.volume.is_none().then_some([low, high]);
             }
-            Volume::Between(low, high) => size.volume_between = Some([low, high]),
             Volume::Open => size.volume_open = true,
             Volume::None => {}
         }

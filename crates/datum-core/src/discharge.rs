@@ -2866,6 +2866,13 @@ fn measure(
 /// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
 pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
 
+/// The one number to SHOW for a volume or a mass that lies between two bounds, where they are nearer to
+/// each other than such a figure is told ([`PHYSICAL_RELATIVE_EPSILON`]). Whatever is decided is
+/// decided by both bounds.
+pub fn shown_as_one((low, high): (f64, f64)) -> Option<f64> {
+    (high - low <= PHYSICAL_RELATIVE_EPSILON * high).then_some(low + 0.5 * (high - low))
+}
+
 /// What one discharge has measured for its physical properties, each once. Deterministic
 /// (`BTreeMap`s).
 struct VolumeMemo {

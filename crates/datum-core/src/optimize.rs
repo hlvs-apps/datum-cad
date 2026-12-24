@@ -471,14 +471,6 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// Bounds that are nearer to each other than a volume is told count as one number.
-    fn between((low, high): (f64, f64)) -> Figure {
-        if low < high && high - low <= crate::discharge::PHYSICAL_RELATIVE_EPSILON * high {
-            return Figure::one(0.5 * (low + high));
-        }
-        Figure { low, high }
-    }
-
     fn one(value: f64) -> Figure {
         Figure {
             low: value,
@@ -486,13 +478,19 @@ impl Figure {
         }
     }
 
-    /// The figure where it is one number, else its bounds.
-    fn told(self) -> (Option<f64>, Option<(f64, f64)>) {
-        if self.low == self.high {
-            (Some(self.low), None)
-        } else {
-            (None, Some((self.low, self.high)))
+    /// To be shown: one number, or its bounds where that would say too much. (Never to decide by.)
+    fn shown(self) -> (Option<f64>, Option<(f64, f64)>) {
+        let bounds = (self.low, self.high);
+        match crate::discharge::shown_as_one(bounds) {
+            Some(one) => (Some(one), None),
+            None => (None, Some(bounds)),
         }
+    }
+
+    /// Whether the two are the same as `==` has it for a mass, wherever between its bounds each lies.
+    fn is_like(self, other: Figure) -> bool {
+        let apart = (self.high - other.low).max(other.high - self.low);
+        apart <= crate::discharge::PHYSICAL_RELATIVE_EPSILON * self.high.max(other.high)
     }
 
     /// Both ends through `f`, which must not fall.
@@ -504,10 +502,19 @@ impl Figure {
     }
 
     fn describe(self, unit: &str) -> String {
-        let show = crate::ir::format_value;
-        match self.told() {
-            (Some(v), _) => format!("{} {unit}", show(v)),
-            _ => format!("between {} and {} {unit}", show(self.low), show(self.high)),
+        match self.shown() {
+            (Some(one), _) => format!("{} {unit}", crate::ir::format_value(one)),
+            _ => self.describe_exactly(unit),
+        }
+    }
+
+    /// Both bounds with every digit: why something could not be decided.
+    fn describe_exactly(self, unit: &str) -> String {
+        let [low, high] = [self.low, self.high].map(crate::ir::format_value);
+        if low == high {
+            format!("{low} {unit}")
+        } else {
+            format!("between {low} and {high} {unit}")
         }
     }
 }
@@ -718,8 +725,8 @@ where
     let [(_, Ok(lm)), (_, Ok(hm))] = ends else {
         return OptimizeOutcome::NoFeasible(no_mass(config, &ends));
     };
-    // Pick the end optimizing the direction, the lower one if both are as good. Of two bounds it
-    // has to be the best whatever the masses really are.
+    // Pick the end optimizing the direction: it has to be the best wherever between their bounds the
+    // masses lie. The lower one if both are as good.
     let (lo_wins, hi_wins) = match direction {
         Direction::Minimize => (lm.high <= hm.low, hm.high < lm.low),
         Direction::Maximize => (lm.low >= hm.high, hm.low > lm.high),
@@ -728,15 +735,17 @@ where
         (lo_value, lm)
     } else if hi_wins {
         (hi_value, hm)
+    } else if lm.is_like(hm) {
+        (lo_value, lm)
     } else {
         let show = crate::ir::format_value;
         return OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(format!(
             "the mass at {} = {} is {}, at {} it is {}",
             config.variable,
             show(lo_value),
-            lm.describe("g"),
+            lm.describe_exactly("g"),
             show(hi_value),
-            hm.describe("g"),
+            hm.describe_exactly("g"),
         )));
     };
 
@@ -794,7 +803,7 @@ fn no_mass(
 
 /// The optimum `value` with its measured `objective`.
 fn found(value: f64, objective: Option<Figure>, feasibility: Feasibility) -> OptimizeOutcome {
-    let (objective, objective_between) = objective.map_or((None, None), Figure::told);
+    let (objective, objective_between) = objective.map_or((None, None), Figure::shown);
     OptimizeOutcome::Found(OptimumPoint {
         value,
         objective,
@@ -1186,7 +1195,7 @@ pub fn select_material(
                 open = Some((material, mass, score));
             }
         } else if best.as_ref().is_none_or(|(_, least)| score < *least) {
-            let (mass_grams, mass_between) = mass.told();
+            let (mass_grams, mass_between) = mass.shown();
             let choice = MaterialChoice {
                 material: *material,
                 mass_grams,
@@ -1212,7 +1221,7 @@ pub fn select_material(
                 ),
                 None => format!(
                     "the design would be {}, because what its solids share is known no closer",
-                    mass.describe("g"),
+                    mass.describe_exactly("g"),
                 ),
             };
             return MaterialOutcome::None(NoMaterialReason::Undecided(format!(
@@ -1275,13 +1284,13 @@ fn design_volume(
             .map_err(|e| e.message),
     };
     measured
-        .map(|v| {
-            let solid = Figure::between(v.solid);
-            DesignVolume {
-                solid,
-                least_made: v.infill.map_or(solid.low, |_| v.least_made),
-                infill: v.infill,
-            }
+        .map(|v| DesignVolume {
+            solid: Figure {
+                low: v.solid.0,
+                high: v.solid.1,
+            },
+            least_made: v.least_made,
+            infill: v.infill,
         })
         .map_err(|why| match backend.volume(handle) {
             Ok(_) => NoVolume::Unmeasured(why),

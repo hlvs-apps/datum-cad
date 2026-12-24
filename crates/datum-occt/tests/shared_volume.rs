@@ -282,6 +282,50 @@ fn a_mass_budget_is_held_against_what_the_part_holds() {
     );
 }
 
+// Value: protects=a budget between the two bounds of a mass is open, also where they are so near to each
+// other that the mass is shown as one number; fails_when=their middle stands for the mass (ABS was
+// chosen for 1000001.3 mm³, and the part holds 1000001.4); why_new=the bounds of the unions above are
+// far apart; seam=design_volume, select_material; no_claim=as above
+#[test]
+fn a_budget_between_two_near_bounds_is_open() {
+    let abs = MATERIALS.iter().find(|m| m.name == "ABS").unwrap();
+    // Three cubes in one place hold 1.4 mm³, and that it is 1 to 1.4 is known. A big one stands apart.
+    let source = "fn main() {
+        let part = union(box(100mm, 100mm, 100mm), move(box(1mm, 1mm, 1mm), 200mm, 0mm, 0mm),
+            move(box(1mm, 1mm, 1mm), 200.2mm, 0mm, 0mm), move(box(1mm, 1mm, 1mm), 200.4mm, 0mm, 0mm));
+        emit part;
+    }";
+    let select = |volume: f64| {
+        select_material(
+            CompileInput::Source(source),
+            MaterialConstraint::MassBudgetGrams(abs.mass_grams(volume).unwrap()),
+            MaterialObjective::MinCost,
+            &mut OcctBackend::new(),
+        )
+    };
+    let refused = select(1_000_000.9);
+    assert!(
+        matches!(
+            refused,
+            MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(_))
+        ),
+        "{refused:?}"
+    );
+    for volume in [1_000_001.1, 1_000_001.3] {
+        match select(volume) {
+            MaterialOutcome::None(NoMaterialReason::Undecided(why)) => {
+                assert!(why.contains("ABS") && why.contains("between"), "{why}");
+            }
+            other => panic!("{volume}: {other:?}"),
+        }
+    }
+    let chosen = select(1_000_001.5);
+    let choice = chosen.choice().unwrap_or_else(|| panic!("{chosen:?}"));
+    assert_eq!(choice.material.name, "ABS");
+    let mass = choice.mass_grams.expect("shown as one number");
+    assert!((mass - 1040.0).abs() < 0.01, "{mass}");
+}
+
 /// The mass of `part(w: 10mm)` made smallest over `w` from 6 mm to 20 mm.
 fn lightest(part: &str) -> OptimizeOutcome {
     let source = format!(
@@ -322,6 +366,33 @@ fn the_lightest_value_is_found_by_what_the_part_holds() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// Value: protects=two masses that are each known within a millionth are compared by their bounds, and
+// the lower value is the answer where `w` changes no mass; fails_when=the middles of the bounds are
+// compared, or the rounding of the kernel leaves open which of two equal masses is less; why_new=the
+// bounds above are far apart, and there every end has another mass; seam=optimize_mass, Figure::is_like;
+// no_claim=as above
+#[test]
+fn near_bounds_are_compared_as_bounds() {
+    // Three cubes in one place: 0.9 mm³ of them are not known. The box adds 0.3 to 1 mm³.
+    let cubes = "box(1.31mm, 1.31mm, 1.31mm)";
+    let part = format!(
+        "union(box(100mm, 100mm, 100mm), move(box(w / 20, 1mm, 1mm), 150mm, 0mm, 0mm), \
+         move({cubes}, 200mm, 0mm, 0mm), move({cubes}, 200.262mm, 0mm, 0mm), \
+         move({cubes}, 200.524mm, 0mm, 0mm))"
+    );
+    match lightest(&part) {
+        OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(why)) => {
+            assert!(why.contains("between"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A rib that moves along the plate it stands in.
+    let part = "union(box(40mm, 10mm, 3mm), move(cylinder(4mm, 9mm, datum_z()), w, 5mm, 0mm))";
+    let outcome = lightest(part);
+    let point = outcome.point().unwrap_or_else(|| panic!("{outcome:?}"));
+    assert_eq!(point.value, 6.0);
 }
 
 // Value: protects=a value at which the part cannot be built is no answer, with or without obligations, and
