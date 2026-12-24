@@ -168,8 +168,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/boolean.h",
         "src/bounds.cpp",
         "src/bounds.h",
-        "src/boxes.cpp",
-        "src/boxes.h",
+        "src/cone_crossing.cpp",
+        "src/cone_crossing.h",
         "src/crossings.cpp",
         "src/crossings.h",
         "src/hulls.cpp",
@@ -184,6 +184,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/overlap.h",
         "src/rays.cpp",
         "src/rays.h",
+        "src/shape_box.cpp",
+        "src/shape_box.h",
         "src/sheet.cpp",
         "src/sheet.h",
         "src/skin.h",
@@ -219,10 +221,15 @@ const SHIM_SOURCES: &[&str] = &[
     "src/bounds_samples.cpp",
     "src/boolean.cpp",
     "src/boolean.h",
-    "src/boxes.cpp",
     "src/boxes.h",
+    "src/cone_crossing.cpp",
+    "src/cone_crossing.h",
     "src/crossings.cpp",
     "src/crossings.h",
+    "src/doubts.cpp",
+    "src/doubts.h",
+    "src/facets.cpp",
+    "src/facets.h",
     "src/fem.rs",
     "src/hulls.cpp",
     "src/hulls.h",
@@ -231,18 +238,32 @@ const SHIM_SOURCES: &[&str] = &[
     "src/lost_lines.h",
     "src/measure.cpp",
     "src/measure.h",
+    "src/meshed.cpp",
+    "src/meshed.h",
     "src/near_filler.cpp",
     "src/near_filler.h",
+    "src/nested.cpp",
+    "src/nested.h",
     "src/overlap.cpp",
     "src/overlap.h",
     "src/rays.cpp",
     "src/rays.h",
+    "src/shape_box.cpp",
+    "src/shape_box.h",
     "src/shared_box.cpp",
     "src/sheet.cpp",
     "src/sheet.h",
     "src/shim.cpp",
     "src/shim.h",
     "src/skin.h",
+    "src/splines.cpp",
+    "src/splines.h",
+    "src/step_file.cpp",
+    "src/step_file.h",
+    "src/step_solids.cpp",
+    "src/step_solids.h",
+    "src/triangle_bodies.cpp",
+    "src/triangle_bodies.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -283,8 +304,17 @@ fn main() {
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
         .file("src/bounds_samples.cpp")
+        .file("src/cone_crossing.cpp")
+        .file("src/doubts.cpp")
+        .file("src/facets.cpp")
         .file("src/measure.cpp")
+        .file("src/meshed.cpp")
         .file("src/near_filler.cpp")
+        .file("src/nested.cpp")
+        .file("src/splines.cpp")
+        .file("src/step_file.cpp")
+        .file("src/step_solids.cpp")
+        .file("src/triangle_bodies.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")
@@ -300,12 +330,12 @@ fn main() {
     // After the shim, which needs it.
     cxx_build::bridges(Vec::<&str>::new())
         .file("src/bounds.cpp")
-        .file("src/boxes.cpp")
         .file("src/crossings.cpp")
         .file("src/hulls.cpp")
         .file("src/lost_lines.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
+        .file("src/shape_box.cpp")
         .file("src/shared_box.cpp")
         .file("src/sheet.cpp")
         .std("c++17")

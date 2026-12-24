@@ -1,7 +1,7 @@
 // The first half of a boolean: what meets in its operands.
 //
 // OCCT intersects every face, edge and corner of one operand with every one of the other whose boxes
-// meet. Its own box of a face can be too small (boxes.cpp), so here each holds its face.
+// meet. Its own box of a face can be too small (shape_box.cpp), so here each holds its face.
 //
 // And pairs of faces and edges that are apart can be left out. The box around the floor of a long curved track holds all that stands on the floor, and each
 // small face and edge in it is then followed along the whole floor: a stop with twelve engraved letters
@@ -31,7 +31,7 @@
 #include <TopoDS_Shape.hxx>
 
 #include "src/bounds.h"
-#include "src/boxes.h"
+#include "src/shape_box.h"
 
 namespace datum_occt {
 namespace {

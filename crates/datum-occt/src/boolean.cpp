@@ -60,7 +60,7 @@
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Solid.hxx>
 
-#include "src/boxes.h"
+#include "src/shape_box.h"
 #include "src/near_filler.h"
 
 namespace datum_occt {

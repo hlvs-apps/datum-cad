@@ -505,6 +505,8 @@ fn a_face_that_has_only_triangles_is_measured_by_them() {
     }
     let middle = b.survey(h).expect("survey").centroid;
     near(middle, [5.0, 10.0, 15.0], 1e-10);
+    let middle = b.survey(moved).expect("survey").centroid;
+    near(middle, [505.0, -290.0, 95.0], 1e-10);
 }
 
 // Value: protects=a kernel solid still reports its volume after the closed-shell rule; fails_when=the closed-shell test rejects a solid's own shell (a cut solid with a seam, a translated copy); why_new=the STL case above has no solid, curved face or seam edge; seam=none; no_claim=solids whose STEP shell is defective.
@@ -615,6 +617,7 @@ fn an_open_body_names_what_bounds_no_volume() {
             loose_faces: 0,
             free_edges: 4,
             unbalanced_edges: 0,
+            through_itself: false,
         },
         "{s:?}"
     );

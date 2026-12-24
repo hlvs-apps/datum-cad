@@ -6,6 +6,7 @@
 pub mod letters;
 pub mod observe;
 pub mod prefilter;
+pub mod tessellated;
 
 /// The examples (below `examples/`) that are no design: a library module and its directory. A
 /// loop over every example that finds another one without a design has compared nothing there.
@@ -145,6 +146,35 @@ pub fn nested_step(dir: &Path, depth: usize, copies: usize, shallow: bool) -> Pa
     all += &text[data_end..];
     std::fs::write(&path, all).expect("write the nested STEP");
     path
+}
+
+/// Numbers from -1 to 1 that are the same on every run.
+pub struct Numbers(pub u64);
+
+impl Numbers {
+    pub fn next(&mut self) -> f64 {
+        self.0 = (self.0.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as f64 / (1u64 << 30) as f64 - 1.0
+    }
+
+    pub fn three(&mut self, size: f64) -> [f64; 3] {
+        [(); 3].map(|()| self.next() * size)
+    }
+}
+
+/// The seconds that `work` takes this thread, whatever else the machine does (where that is told).
+pub fn seconds<T>(work: impl FnOnce() -> T) -> (f64, T) {
+    let on_cpu = || -> Option<f64> {
+        let told = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(told.split(' ').next()?.parse::<f64>().ok()? * 1e-9)
+    };
+    let (start, before) = (std::time::Instant::now(), on_cpu());
+    let out = work();
+    let took = match (before, on_cpu()) {
+        (Some(before), Some(after)) => after - before,
+        _ => start.elapsed().as_secs_f64(),
+    };
+    (took, out)
 }
 
 /// A face with four corners, counterclockwise seen from outside.

@@ -6,18 +6,31 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <vector>
 
 #include <TopoDS_Shape.hxx>
 #include <gp_XYZ.hxx>
 
 #include "src/measure.h"
 
+class Bnd_Box;
+class TopoDS_Face;
+
 namespace datum_occt {
 
 struct Skin;
 
-// The surfaces of the solids that one measurement looks at, each cut into triangles once.
+// The corners of a flat face with three straight edges (a facet of an STL), counterclockwise seen from
+// outside. False for any other face.
+bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at);
+
+// The bodies of a shape: each solid, and what the faces outside any solid bound together.
+std::vector<TopoDS_Shape> bodies_of(const TopoDS_Shape& s);
+
+// The surfaces of the solids that measurements look at, each cut into triangles once. Several threads
+// may ask at the same time.
 class Skins {
  public:
   std::shared_ptr<const Skin> of(const TopoDS_Shape& s);
@@ -29,22 +42,33 @@ class Skins {
  private:
   struct Entry {
     TopoDS_Shape shape;  // holds the TShape: no other gets its address
+    std::mutex making;
     std::shared_ptr<const Skin> skin;
+    std::size_t patches = 0;  // of it, as far as `patches_` counts them
   };
-  std::map<const void*, Entry> made_;
+  std::mutex lock_;  // of what follows
+  std::map<const void*, std::shared_ptr<Entry>> made_;
   std::size_t patches_ = 0;
 };
+
+// The direction along which two surfaces are looked at: three that stand nearly upright on each other.
+enum class Along { First, Second, Third };
 
 // What the closed surfaces of `a` and those of `b` hold together: what the kernel's booleans are held
 // against where a volume counts twice what solids share. Reads only the shapes.
 class Overlap {
  public:
-  // The direction it looks along: such that no wall of a usual part stands upright along it.
+  // The direction it looks along: such that no wall of a usual part stands upright along it (that of
+  // `Along::First`).
   static const gp_XYZ VIEW;
 
-  // (An open surface bounds nothing: then nothing can be told.) A thin lens between two faces is not seen
-  // well where they stand nearly along `view`.
-  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view = VIEW);
+  // (An open surface bounds nothing: then nothing can be told.) `a_box`, `b_box`: the box of a shape that
+  // is one body (`bodies_of`), from who holds it against many others.
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along = Along::First,
+          const Bnd_Box* a_box = nullptr, const Bnd_Box* b_box = nullptr);
+
+  // The same along `view`: a thin lens between two faces is not seen well where they stand nearly along it.
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view);
 
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }
@@ -61,11 +85,19 @@ class Overlap {
   // Whether the two can share `volume`, as far as can be seen. False when nothing is told.
   bool can_be(double volume) const;
 
+  // Whether one of those that meet is an open surface, which holds nothing: then nothing is told.
+  bool open() const { return open_; }
+
  private:
+  // Along the directions u, v and w.
+  void measure(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins,
+               const std::array<gp_XYZ, 3>& axes, const Bnd_Box* a_box, const Bnd_Box* b_box);
+
   Integral measured_;
   double surface_ = 0.0;
   gp_XYZ centre_;
   bool told_ = false;
+  bool open_ = false;
 };
 
 // A box (xmin, ymin, zmin, xmax, ymax, zmax) that holds what the bodies `a` and `b` share, tightly.

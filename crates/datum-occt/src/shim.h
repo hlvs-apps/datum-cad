@@ -657,8 +657,10 @@ struct OcctCtx {
   // throws "E0466: …" rather than an arbitrary order. A missing/malformed file throws
   // (-> a Rust Err), never a crash. Returns the member handles (a `rust::Vec`, which a
   // member method may return); the content hash is computed Rust-side.
-  // (`path` and `bytes` as in `import_step`.)
-  rust::Vec<std::size_t> import_assembly(rust::Str path, rust::Slice<const std::uint8_t> bytes);
+  // `left_out` receives the names of the products that have a surface beside the solids: that is no
+  // member. (`path` and `bytes` as in `import_step`.)
+  rust::Vec<std::size_t> import_assembly(rust::Str path, rust::Slice<const std::uint8_t> bytes,
+                                         rust::Vec<rust::String>& left_out);
 
   // `datum inspect` (measurements only, nothing is built).
   // Every solid of a STEP file at its place in the file, pushed in file order (free shapes,
@@ -815,6 +817,9 @@ struct OcctCtx {
 
   // Export.
   void write_step(std::size_t h, rust::Str path);
+  // How much a STEP file of shape `h` has to hold: its solids, their shells, faces and outlines of
+  // faces (`datum_core::step_count::Contents`), copies counted one by one (step_file.cpp).
+  rust::Vec<std::uint64_t> step_contents(std::size_t h) const;
   // Assembled multi-body STEP (XCAF): one named, coloured product per handle under a
   // top assembly product; header pinned for byte-determinism.
   void write_step_assembly(rust::Slice<const std::size_t> handles, rust::Str names,

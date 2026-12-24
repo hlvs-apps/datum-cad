@@ -11,7 +11,7 @@
 // takes long. So the proven box of such a face (bounds.cpp) is that of pieces of it, as small as they have
 // to be.
 
-#include "src/boxes.h"
+#include "src/shape_box.h"
 
 #include <algorithm>
 #include <stdexcept>

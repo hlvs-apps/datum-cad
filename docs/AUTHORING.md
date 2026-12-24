@@ -280,7 +280,9 @@ fn main() {
 - **Deterministic member order** — sorted by **centroid, then volume**, so the same file always
   yields the same order across kernels and re-exports. Indistinguishable **symmetric twins** (equal
   centroid *and* volume) are refused, not guessed (`E0466`). An STL (or a solid-free STEP) has
-  nothing to separate → `E0448`.
+  nothing to separate → `E0448`; so is a body that the file calls a solid and whose triangles make none.
+- **Surfaces beside the solids are left out**, with the warning `W0448` that names their product: they
+  are no members and no obstacle to any check. If one stands for a part, export that part as a solid.
 
 **Why import a multi-body STEP: inferring the assembly motion.** Run
 
@@ -1975,7 +1977,8 @@ robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501
 export (`datum export -o <dir>`): `E0508` `-o` not a directory, `E0509` nothing to fabricate,
 `E0510` a write failed (the export's files are removed) or a `<deliverable>.3mf` datum did not
 write (a slicer project) is in the way, `E0512` invalid laser stock or cut path, `W0516` a printed
-part's 3MF mesh is not one closed surface (written anyway). Parametric export (`datum export
+part's 3MF mesh is not one closed surface (written anyway). `E0518` (also `datum build -o`) a STEP, STL
+or 3MF that would not hold the whole part: it is not written. Parametric export (`datum export
 --target fusion -o <dir>`, §4e of ERRORS.md): `W0901` a value that moves with a parameter but no
 expression records (exported frozen), `W0910` a subtree exported as a frozen body, `W0911` a
 derived parameter no expression records, `W0912` a decision no expression records, `W0913` a

@@ -56,7 +56,7 @@
 #include <TopoDS_Edge.hxx>
 #include <gp_Vec.hxx>
 
-#include "src/boxes.h"
+#include "src/shape_box.h"
 #include "src/measure.h"
 #include "src/overlap.h"
 

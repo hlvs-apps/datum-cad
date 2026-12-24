@@ -119,10 +119,11 @@ fn open_parts_text(o: &datum_core::inspect::OpenParts) -> String {
         what.push(plural(o.shells, "open shell", "open shells"));
     }
     if o.loose_faces > 0 {
-        what.push(format!(
-            "an open surface of {}",
-            plural(o.loose_faces, "loose face", "loose faces")
-        ));
+        let faces = plural(o.loose_faces, "loose face", "loose faces");
+        what.push(match o.through_itself {
+            true => format!("a surface of {faces} that runs through itself"),
+            false => format!("an open surface of {faces}"),
+        });
     }
     let mut why = Vec::new();
     if o.free_edges > 0 {
@@ -1018,6 +1019,7 @@ mod tests {
             loose_faces: 0,
             free_edges: 1,
             unbalanced_edges: 2,
+            through_itself: false,
         };
         let open = survey_lines(&body(0.0, one_open));
         assert_eq!(
@@ -1026,6 +1028,17 @@ mod tests {
              edges)   area 6.0000 mm²   area centroid (0.5000, 0.5000, 0.5000)"
         );
         assert_eq!(open.len(), 3, "{open:?}");
+        let through_itself = OpenParts {
+            loose_faces: 14,
+            through_itself: true,
+            ..OpenParts::default()
+        };
+        let through_itself = survey_lines(&body(0.0, through_itself));
+        assert_eq!(
+            through_itself[0],
+            "  volume none — a surface of 14 loose faces that runs through itself   area 6.0000 mm²   \
+             area centroid (0.5000, 0.5000, 0.5000)"
+        );
         let partly = survey_lines(&body(1.0, one_open));
         assert_eq!(partly[0], closed[0]);
         assert_eq!(

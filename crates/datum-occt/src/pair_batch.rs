@@ -103,7 +103,7 @@ impl Shared<'_> {
             PairMeasure::CommonVolume => (2, 0.0),
             PairMeasure::SeparationThenCommon { apart_above } => (3, apart_above),
         };
-        let raw = self.0.pair_query(
+        decode(self.0.pair_query(
             q.a.0,
             q.b.0,
             &place,
@@ -111,19 +111,23 @@ impl Shared<'_> {
             apart_above,
             inner_parallel,
             self.1,
-        );
-        PairAnswer {
-            first: if raw.first_ok {
-                Ok(raw.first)
-            } else {
-                Err(crate::message_err(&raw.first_error))
-            },
-            then: match raw.then_state {
-                0 => None,
-                1 => Some(Ok(raw.then)),
-                _ => Some(Err(crate::message_err(&raw.then_error))),
-            },
-        }
+        ))
+    }
+}
+
+/// The shim's answer as the serial calls give it: a failure has its code apart from its text.
+fn decode(raw: ffi::PairAnswerRaw) -> PairAnswer {
+    PairAnswer {
+        first: if raw.first_ok {
+            Ok(raw.first)
+        } else {
+            Err(crate::message_err(&raw.first_error))
+        },
+        then: match raw.then_state {
+            0 => None,
+            1 => Some(Ok(raw.then)),
+            _ => Some(Err(crate::message_err(&raw.then_error))),
+        },
     }
 }
 
@@ -241,6 +245,28 @@ mod tests {
         let ops: Vec<Handle> = queries.iter().flat_map(|q| [q.a, q.b]).collect();
         let out = ops.into_iter().map(|h| bytes(&mut b, h)).collect();
         (out, bytes(&mut b, untouched))
+    }
+
+    // Value: protects=a query that fails in a batch has the error of the call of its own: the code apart from the text; fails_when=the kernel's text is handed on as it is, `E0417:` in the middle of it; why_new=it was, and only the other batches are compared with their calls; seam=decode, as no query is known to fail this way; no_claim=which queries fail.
+    #[test]
+    fn a_failure_in_a_batch_keeps_its_code() {
+        let raw = crate::ffi::PairAnswerRaw {
+            first_ok: false,
+            first: 0.0,
+            first_error: "common_volume: E0417: fuse: the kernel returned a wrong solid".into(),
+            then_state: 2,
+            then: 0.0,
+            then_error: "common_volume: E0417: cut: the kernel returned a wrong solid".into(),
+        };
+        let answer = super::decode(raw);
+        for (said, what) in [(Some(answer.first), "fuse"), (answer.then, "cut")] {
+            let e = said.expect("an answer").expect_err("a failure");
+            assert_eq!(e.code.as_deref(), Some("E0417"));
+            assert_eq!(
+                e.message,
+                format!("{what}: the kernel returned a wrong solid")
+            );
+        }
     }
 
     // Value: protects=determinism of the shapes a batch leaves behind (the bytes a later geometry-cache entry writes): with an early stop, WHICH queries after the stopping one still run depends on the schedule, and a query freezes the bare solids it measures (`TopoDS_Builder::Add` clears their `Free` flag); fails_when=the batch stops freezing its operands up front, so the operands of skipped queries stay free while a full batch freezes them; why_new=the batch is new; seam=none; no_claim=the serial path's state (it freezes only the operands of the queries it ran) and the flags of shapes built later.

@@ -22,7 +22,7 @@ using OutwardShell = std::function<bool(const TopoDS_Shape& shell)>;
 constexpr bool SOLID_BOOLEAN_KNOWS_KERNEL = OCC_VERSION_MAJOR == 7 && OCC_VERSION_MINOR == 9;
 
 // `BRepAlgoAPI_BooleanOperation` with the same result, but that no two faces are overlooked for the
-// kernel's boxes of them (boxes.h). Without `outward` the kernel tells shells apart itself.
+// kernel's boxes of them (shape_box.h). Without `outward` the kernel tells shells apart itself.
 class SolidBoolean : public BRepAlgoAPI_BooleanOperation {
  public:
   SolidBoolean() = default;
