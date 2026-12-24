@@ -4299,17 +4299,20 @@ disambiguation.
     (a sheet in an imported STEP file) has no volume to compare; the faces of its solids are still checked.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
-    so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
-    their surface.
+    so on. One point of every piece is compared with the other operands. Where it lies within 0.001 mm of
+    their surface, two points 0.005 mm beside the piece are looked up in the operands and in the result. At
+    an edge that the boolean made, the faces have to meet: a way from the one to the other that leads more
+    than 0.1 mm away from them is a gap.
   - **Lines.** Where two faces cross, one line has to cut both, and of the pieces on either side of it one
     bounds the result. The places are found without the kernel. What two faces hold between them beside a
     lost line counts from 0.002 mm; a line may run up to 0.1 mm beside the place. Where faces come so close
-    in so many places that not all could be looked at, the volume of the result has to be the one that the
-    operands' surfaces give without a boolean.
+    in so many places that not all could be looked at, where a line runs along an edge of a face and points
+    beside it do not tell, and where edges were drawn (below), the volume of the result has to be the one that
+    the operands' surfaces give without a boolean.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
-  A boolean that fails the test of its faces or its lines is made again with edges drawn across the faces
+  A boolean that fails any of these tests is made again with edges drawn across the faces
   where they cross, up to 7 times (fewer where hundreds of faces come near each other). It is an error only
   when none of them is right.
 
