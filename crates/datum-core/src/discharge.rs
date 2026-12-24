@@ -3091,14 +3091,14 @@ impl VolumeMemo {
         settled
     }
 
-    /// How the `members` (two or more) of one union of `part` stand to each other: as in the
+    /// How the `members` (two or more) of one body of `parts` stand to each other: as in the
     /// emitted deliverables that put all of them into one union, each arrangement once, and in
-    /// none as the part itself places them. (A deliverable that holds only some of them says
-    /// nothing about how they stand to the others.)
+    /// none as the part that holds them places them. (A deliverable that holds only some of them
+    /// says nothing about how they stand to the others.)
     fn arrangements(
         &mut self,
         design: &Design,
-        part: ShapeId,
+        parts: &[ShapeId],
         members: &[ShapeId],
     ) -> Result<Vec<Arrangement>, String> {
         let mut out: Vec<Arrangement> = Vec::new();
@@ -3113,7 +3113,9 @@ impl VolumeMemo {
             }
         }
         if out.is_empty() {
-            out.push(self.layout(design, part).arrangement(members)?);
+            let mut layouts = parts.iter().map(|&part| self.layout(design, part));
+            let holder = layouts.find(|l| members.iter().all(|m| l.built.contains(m)));
+            out.push(holder.ok_or(SPLIT_BODY)?.arrangement(members)?);
         }
         Ok(out)
     }
@@ -3124,10 +3126,10 @@ impl VolumeMemo {
         &mut self,
         design: &Design,
         backend: &mut impl GeometryBackend,
-        part: ShapeId,
+        parts: &[ShapeId],
         members: &[ShapeId],
     ) -> Result<Vec<Vec<SolidOverlap>>, String> {
-        self.arrangements(design, part, members)?
+        self.arrangements(design, parts, members)?
             .iter()
             .map(|at| self.shared(design, backend, members, at))
             .collect()
@@ -3166,6 +3168,11 @@ impl VolumeMemo {
 /// Why a part is not measured whose lowering by itself is not what a deliverable holds.
 const UNSETTLED_UNION: &str = "connectors place the members of a union inside it, and an emitted \
                                deliverable that holds it places them differently";
+
+/// Why it is not known what the unions of several deliverables share that have a solid in common.
+const SPLIT_BODY: &str =
+    "two emitted unions have a solid in common, and no deliverable holds all of \
+                          their solids";
 
 fn measure_leaf(
     design: &Design,
@@ -3241,20 +3248,20 @@ fn measure_shared(
 }
 
 /// The first message of a failed lowering.
-fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
+pub(crate) fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
     diags
         .first()
         .map(|d| d.message.clone())
         .unwrap_or_else(|| "the part could not be built".to_string())
 }
 
-/// The bodies of `part`, each as its leaf members: the parts of an `assembly` keep their whole
+/// The bodies of `parts`, each as its leaf members: the parts of an `assembly` keep their whole
 /// volume (whether they collide is what `interference` and the collision check answer), and
-/// anything else is one body. A solid counts once however often an assembly names it: at one place
-/// it is one part, as the assembled STEP and the exported files have it. So unions that share a
-/// solid are one body.
-pub fn bodies(design: &Design, part: ShapeId) -> Vec<Vec<ShapeId>> {
-    let mut open = std::collections::BTreeSet::from([part]);
+/// anything else is one body. A solid counts once however often an assembly, or several of the
+/// `parts`, name it: at one place it is one part, as the assembled STEP and the exported files have
+/// it. So unions that share a solid are one body.
+pub fn bodies(design: &Design, parts: &[ShapeId]) -> Vec<Vec<ShapeId>> {
+    let mut open: std::collections::BTreeSet<ShapeId> = parts.iter().copied().collect();
     let mut bodies: Vec<Vec<ShapeId>> = Vec::new();
     while let Some(id) = open.pop_last() {
         let parts = design.shapes.get(id.0).filter(|shape| {
@@ -3381,10 +3388,10 @@ fn counted_twice(pairs: &[SolidOverlap], density: impl Fn(&[u32]) -> f64) -> (f6
     })
 }
 
-/// The solids of a part, measured. What they hold together lies between two bounds
-/// ([`PartSolids::bounds`]).
+/// The solids of a part, or of several together, measured. What they hold together lies between two
+/// bounds ([`PartSolids::bounds`]).
 struct PartSolids {
-    part: ShapeId,
+    parts: Vec<ShapeId>,
     leaves: Vec<ShapeId>,
     /// Each leaf by itself. The paths of its pairs start with its place in `leaves`.
     alone: std::collections::BTreeMap<ShapeId, Leaf>,
@@ -3407,9 +3414,14 @@ impl PartSolids {
         design: &Design,
         backend: &mut impl GeometryBackend,
         memo: &mut VolumeMemo,
-        part: ShapeId,
+        parts: &[ShapeId],
     ) -> Result<Self, String> {
-        let leaves = crate::assembly::leaf_members(design, part);
+        let mut leaves: Vec<ShapeId> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &part in parts {
+            let of_part = crate::assembly::leaf_members(design, part);
+            leaves.extend(of_part.into_iter().filter(|&leaf| seen.insert(leaf)));
+        }
         let mut alone = std::collections::BTreeMap::new();
         for (i, &leaf) in leaves.iter().enumerate() {
             let mut measured = memo.leaf(design, backend, leaf)?;
@@ -3423,10 +3435,10 @@ impl PartSolids {
             shared: None,
         };
         Ok(PartSolids {
-            part,
+            parts: parts.to_vec(),
             leaves,
             alone,
-            bodies: bodies(design, part).into_iter().map(body).collect(),
+            bodies: bodies(design, parts).into_iter().map(body).collect(),
             unknown: None,
         })
     }
@@ -3445,7 +3457,7 @@ impl PartSolids {
                 body.shared = Some(vec![self.alone[&one].pairs.clone()]);
                 continue;
             }
-            match memo.shared_ways(design, backend, self.part, members) {
+            match memo.shared_ways(design, backend, &self.parts, members) {
                 Ok(mut ways) => {
                     let at = |m: u32| self.leaves.iter().position(|l| *l == members[m as usize]);
                     for p in ways.iter_mut().flatten() {
@@ -3526,7 +3538,7 @@ impl PartSolids {
     }
 }
 
-/// What [`part_volume`] knows of a part.
+/// What [`part_volume`] knows of a part, or of several together.
 pub(crate) struct PartVolume {
     /// Its volume (mm³) where it is solid, at least and at most.
     pub solid: (f64, f64),
@@ -3536,15 +3548,16 @@ pub(crate) struct PartVolume {
     pub infill: Option<f64>,
 }
 
-/// The volume of `part`, a deliverable: what the solids of one body share counts once, as in a
-/// `volume` obligation. `Err` says why it cannot be measured.
+/// The volume of the deliverables `parts` (one or more) together: what the solids of one body share
+/// counts once, as in a `volume` obligation, and so does a solid that several of them name. `Err` says
+/// why it cannot be measured.
 pub(crate) fn part_volume(
     design: &Design,
-    part: ShapeId,
+    parts: &[ShapeId],
     backend: &mut impl GeometryBackend,
 ) -> Result<PartVolume, String> {
-    let mut memo = VolumeMemo::new(design, &[part]);
-    let mut solids = PartSolids::measure(design, backend, &mut memo, part)?;
+    let mut memo = VolumeMemo::new(design, parts);
+    let mut solids = PartSolids::measure(design, backend, &mut memo, parts)?;
     solids.look_closer(design, backend, &mut memo);
     let resolver = design.manufacturing_resolver();
     let sparse = |leaf| sparse_infill(&resolver.part(leaf));
@@ -3654,7 +3667,7 @@ fn discharge_physical(
              not silently passed"
         ))
     };
-    let mut solids = match PartSolids::measure(design, backend, memo, pred.a) {
+    let mut solids = match PartSolids::measure(design, backend, memo, &[pred.a]) {
         Ok(solids) => solids,
         Err(message) => return unmeasured(message),
     };

@@ -689,7 +689,7 @@ impl Assembling<'_> {
         let mut new = Vec::with_capacity(plan.items.len());
         let mut placed = Placed::default();
         let mut first_of: BTreeMap<ShapeId, u32> = BTreeMap::new();
-        for members in datum_core::discharge::bodies(tree.design(), root) {
+        for members in datum_core::discharge::bodies(tree.design(), &[root]) {
             let nodes = members.iter().filter_map(|m| top.members.get(m));
             if let Some(&first) = nodes.min() {
                 first_of.extend(members.into_iter().map(|m| (m, first)));

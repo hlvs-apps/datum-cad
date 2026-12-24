@@ -464,6 +464,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     fem_run/springs.rs       the requested printed-spring FEM cross-check (`spring_fem`: deflection and root strain against the analytic law)
     optimize.rs              parameter + material optimizer
+    optimize/emitted.rs      what the optimizer checks, builds and weighs: every deliverable the compiler recorded, together
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
     check.rs diag.rs         static checks + ariadne diagnostics

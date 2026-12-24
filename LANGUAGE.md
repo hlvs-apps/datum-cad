@@ -2198,6 +2198,11 @@ does where a part is printed with sparse infill and only its solid mass is over 
 `--material`. `--minimize mass` compares the solid parts, whatever their infill. A budget that equals the
 mass, to the one part in a million of an `==`, is kept.
 
+`optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
+part that several of them hold once. A machine emitted in several poses counts once, as in the export
+and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.
+Where there are several deliverables the output names the ones that were weighed.
+
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 
 A `.face_<tag>` / `.edge_<tag>` access (§5.4) names a deterministic set of a solid's faces/edges

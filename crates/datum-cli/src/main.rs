@@ -5162,6 +5162,9 @@ fn report_optimize_outcome(
                     None => println!("objective: (not measured)"),
                 },
             }
+            if let Some(weighed) = &p.weighed {
+                println!("{weighed}");
+            }
             ExitCode::SUCCESS
         }
         OptimizeOutcome::NoFeasible(reason) => {
@@ -5230,6 +5233,9 @@ fn run_material_selection(
             }
             if let Some(cost) = choice.relative_cost {
                 println!("relative cost = {} (minimized)", fmt(cost));
+            }
+            if let Some(weighed) = &choice.weighed {
+                println!("{weighed}");
             }
             ExitCode::SUCCESS
         }

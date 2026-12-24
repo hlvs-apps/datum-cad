@@ -71,18 +71,21 @@ fn held(blocks: &[Block]) -> (f64, bool) {
     (times.len() as f64, times.values().any(|n| *n > 2))
 }
 
-/// The boxes as a design; `union` or `fuse`.
-fn source(blocks: &[Block], join: &str) -> String {
+/// The boxes as one part; `union` or `fuse`.
+fn joined(blocks: &[Block], join: &str) -> String {
     let parts: Vec<String> = blocks
         .iter()
         .map(|([x, y, z], [a, b, c])| {
             format!("move(box({a}mm, {b}mm, {c}mm), {x}mm, {y}mm, {z}mm)")
         })
         .collect();
-    format!(
-        "fn main() {{ let part = {join}({}); emit part; }}",
-        parts.join(", ")
-    )
+    format!("{join}({})", parts.join(", "))
+}
+
+/// The boxes as a design.
+fn source(blocks: &[Block], join: &str) -> String {
+    let part = joined(blocks, join);
+    format!("fn main() {{ let part = {part}; emit part; }}")
 }
 
 fn solids(b: &mut OcctBackend, blocks: &[Block]) -> Vec<Handle> {
@@ -286,7 +289,7 @@ fn a_mass_budget_is_held_against_what_the_part_holds() {
 // to each other that the mass is shown as one number: a budget that is alike (within a millionth) with
 // the low one alone is open; fails_when=their middle stands for the mass (ABS was chosen for
 // 1000000.3 mm³, and the part holds 1000001.4); why_new=the bounds of the unions above are far apart;
-// seam=design_volume, select_material; no_claim=as above
+// seam=Emitted::volume, select_material; no_claim=as above
 #[test]
 fn a_budget_between_two_near_bounds_is_open() {
     let abs = MATERIALS.iter().find(|m| m.name == "ABS").unwrap();
@@ -390,6 +393,99 @@ fn a_place_shared_with_a_sparse_print_counts_for_nothing() {
         ),
         "{refused:?}"
     );
+}
+
+// Value: protects=a design weighs what all of its deliverables hold together, each part once however often
+// it is emitted, and nothing that nobody emits, wherever that stands in the source; fails_when=the last
+// shape of the source is weighed (issue #93), one of several emits, or a part of an emitted assembly
+// twice; why_new=the other designs emit one part; seam=optimize::emitted, part_volume; no_claim=the
+// poses of a machine (below)
+#[test]
+fn what_a_design_emits_is_weighed_together() {
+    let mut kinds = BTreeSet::new();
+    for seed in 0..rounds() {
+        let mut d = Dice::of(seed + 9000);
+        let (mut early, mut late) = (String::new(), String::new());
+        let (mut exact, mut three, mut emits, mut unused) = (0.0, false, 0, 0);
+        let mut before: Option<usize> = None;
+        for i in 0..(1 + d.roll(4) as usize) {
+            let part = blocks(1000 + 10 * seed + i as u64);
+            early += &format!("let p{i} = {};\n", joined(&part, "union"));
+            let what = match (d.roll(6), before) {
+                (0 | 1, _) if i > 0 => {
+                    unused += 1;
+                    continue;
+                }
+                (2, _) => format!("emit p{i}; emit p{i};"),
+                (3, Some(b)) => format!("emit assembly(p{i}, p{b});"),
+                (4, _) => format!("emit assembly(p{i}, p{i}); emit p{i};"),
+                _ => format!("emit p{i};"),
+            };
+            before = Some(i);
+            emits += what.matches("emit").count();
+            // Right after the part or at the end of the source.
+            [&mut early, &mut late][d.roll(2) as usize].push_str(&what);
+            let (holds, any) = held(&part);
+            (exact, three) = (exact + holds, three || any);
+        }
+        kinds.insert((emits > 1, unused > 0, three));
+        let source = format!("fn main() {{ {early}{late} }}");
+        let outcome = select_material(
+            CompileInput::Source(&source),
+            MaterialConstraint::MassBudgetGrams(1e9),
+            MaterialObjective::MinMass,
+            &mut OcctBackend::new(),
+        );
+        let choice = outcome
+            .choice()
+            .unwrap_or_else(|| panic!("{outcome:?}\n{source}"));
+        assert_eq!(choice.weighed.is_some(), emits > 1, "{source}");
+        let mass = choice.material.mass_grams(exact).unwrap();
+        let told = (choice.mass_between).or(choice.mass_grams.map(|m| (m, m)));
+        let (low, high) = told.unwrap();
+        let near = 1e-6 * mass;
+        assert!(
+            low <= mass + near && mass <= high + near,
+            "{mass} is not between {low} and {high}\n{source}"
+        );
+        assert!(three || high - low <= near, "{low} to {high}\n{source}");
+    }
+    assert!(kinds.len() > 5, "{kinds:?}");
+}
+
+// Value: protects=a machine that is emitted in two poses weighs as much as in one, as it is bought and
+// printed once, and that is said; two machines weigh both; fails_when=each pose counts, or the second
+// machine counts as a pose; why_new=the parts above have no connectors; seam=optimize::emitted,
+// RepeatedPose; no_claim=when two machines are the same one (part_plan.rs)
+#[test]
+fn a_machine_in_two_poses_weighs_once() {
+    let poses = include_str!("../../../examples/compression_spring_travel.datum");
+    let mass = |source: &str| {
+        let outcome = select_material(
+            CompileInput::Source(source),
+            MaterialConstraint::MassBudgetGrams(1e6),
+            MaterialObjective::MinMass,
+            &mut OcctBackend::new(),
+        );
+        let choice = outcome.choice().unwrap_or_else(|| panic!("{outcome:?}"));
+        (choice.mass_grams.unwrap(), choice.weighed.clone())
+    };
+    let [pose, emit] = ["let pressed = plunger_fixture(28mm);", "emit pressed;"];
+    assert!(poses.contains(pose) && poses.contains(emit));
+    let single = poses.replace(pose, "").replace(emit, "");
+    let (one, said) = mass(&single);
+    assert_eq!(said, None);
+    let (both, said) = mass(poses);
+    assert!((both - one).abs() < 1e-6 * one, "{both} {one}");
+    let said = said.unwrap();
+    assert!(
+        said.contains("not weighed: `pressed` (the same machine in another pose)"),
+        "{said}"
+    );
+    let block = "emit extended;\n let other = box(10mm, 10mm, 10mm); emit other;";
+    let (more, said) = mass(&single.replace("emit extended;", block));
+    assert!((more - one - 1.04).abs() < 1e-6 * one, "{more} {one}");
+    assert!(said.unwrap().ends_with(", `other`"));
 }
 
 /// The mass of `part(w: 10mm)` made smallest over `w` from 6 mm to 20 mm.
@@ -500,6 +596,63 @@ fn a_value_that_cannot_be_built_is_no_answer() {
             assert!(r > 0.0 && r < 0.01, "{r}\n{source}");
         }
     }
+}
+
+// Value: protects=whether a value is feasible is asked of what the design emits, of every deliverable, and
+// of nothing else; fails_when=a shape after the `emit` that can be built hides that the emitted part
+// cannot (`FEASIBLE` for a part with nothing left), or one that cannot be built takes every value away;
+// why_new=the test above builds nothing else; seam=Emitted::build, Emitted::discharge; no_claim=as above
+#[test]
+fn a_shape_nobody_emits_decides_nothing() {
+    let block = "box(10mm, 10mm, 10mm)";
+    let left = format!("cut({block}, move(box(10mm, 10mm, 12mm), r, 0mm, -1mm))");
+    let nothing = "let _ = cut(box(1mm, 1mm, 1mm), box(9mm, 9mm, 9mm));";
+    let search = |main: &str, part: &str, objective: Objective| {
+        let source = format!(
+            "struct Bond {{ w: Length }}
+             fn main() {{ process fdm; {main} }}
+             fn part(r: Length) -> {part}"
+        );
+        let config = OptimizeConfig::new(&source, "r", 0.0, 8.0, objective);
+        let outcome = optimize(&config, &mut OcctBackend::new);
+        let point = outcome
+            .point()
+            .unwrap_or_else(|| panic!("{outcome:?}\n{source}"));
+        point.value
+    };
+    let least = [
+        Objective::minimize_param(),
+        Objective::minimize_mass(MATERIALS[0]),
+    ];
+    for main in [
+        format!("emit part(r: 1mm); let _ = {block};"),
+        format!("emit part(r: 1mm); let other = {block}; emit other;"),
+    ] {
+        for objective in least {
+            let r = search(&main, &format!("Solid {{ return {left}; }}"), objective);
+            assert!(r > 0.0 && r < 0.01, "{r}\n{main}");
+        }
+    }
+    // The gap is 9 mm less `r`: 5 mm at `r` = 4.
+    let gap = format!(
+        "Part {{ let a = {block}; let b = move({block}, 19mm - r, 0mm, 0mm);
+         obligation(clearance(a, b) >= 5mm, fdm); {nothing} return assembly(a, b); }}"
+    );
+    let main = format!("emit part(r: 1mm); {nothing}");
+    let r = search(&main, &gap, Objective::maximize_param());
+    assert!((r - 4.0).abs() < 0.01, "{r}");
+    // A post that stands beside the plate, 5 mm less `r` away, as an assembly has it that is emitted
+    // before the plate.
+    let main = format!(
+        "let plate = part(r: 1mm); let post = {block}; let pin = box(1mm, 1mm, 1mm);
+         glue(provide(plate.top, Bond {{ w: 5mm }}, move(pin, 5mm, 0mm, 0mm)),
+             provide(post.foot, Bond {{ w: 5mm }}, pin));
+         obligation(clearance(plate, post) <= 1mm, fdm);
+         emit assembly(plate, post); emit plate;"
+    );
+    let plate = "Solid { return box(r, 10mm, 10mm); }";
+    let r = search(&main, plate, Objective::minimize_param());
+    assert!((r - 4.0).abs() < 0.01, "{r}");
 }
 
 // Value: protects=a mass that the kernel cannot measure leaves open which value is the best, and says why;

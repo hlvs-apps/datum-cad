@@ -23,7 +23,7 @@
 //!     a composition error all make the point infeasible), AND
 //!  2. every deferred obligation DISCHARGES to [`Status::Pass`] against the built
 //!     geometry, AND
-//!  3. the whole design can be BUILT, also what no obligation asks for.
+//!  3. everything the design emits can be BUILT, also what no obligation asks for.
 //!
 //! The result lattice of the oracle is [`Feasibility`]:
 //!  - [`Feasibility::Feasible`] — compiled and every obligation PASSED.
@@ -65,6 +65,11 @@
 //! on the stub it is UNAVAILABLE. `datum-core` therefore builds and tests the
 //! optimizer with no OCCT; the OCCT-backed search lives in `datum-occt`.
 //!
+//! ## What is checked and weighed
+//!
+//! What the design EMITS, all deliverables together ([`emitted`]): a shape nobody emits is neither
+//! built nor weighed. Where there is more than one, the outcome says what was weighed.
+//!
 //! ## Scope note
 //!
 //! Per the milestone, there is NO new in-language `optimize` keyword: the optimizer
@@ -73,12 +78,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::discharge::{discharge, is_alike};
+use crate::discharge::is_alike;
 use crate::geom::GeometryBackend;
-use crate::ir::Design;
 use crate::material::Material;
 use crate::pipeline::CompileInput;
 use crate::units::{Dimension, Quantity};
+
+mod emitted;
+use emitted::Emitted;
 
 /// How many evenly-spaced points to probe in the initial COARSE SAMPLE of the
 /// range. Enough to find the feasible sub-interval for the monotone constraints
@@ -159,7 +166,7 @@ pub enum ObjectiveKind {
     /// The design's MASS in grams, `volume * density`, for the given [`Material`].
     /// Needs a real `volume` measurement; UNAVAILABLE on the stub backend (the
     /// optimizer never fabricates a mass). The volume is that of the `volume` obligation:
-    /// what the solids of one part share counts once.
+    /// what the solids of one part share counts once. Everything the design emits counts.
     Mass(Material),
 }
 
@@ -333,6 +340,8 @@ pub struct OptimumPoint {
     pub objective: Option<f64>,
     /// Those bounds.
     pub objective_between: Option<(f64, f64)>,
+    /// What the mass is of, where the design emits several things.
+    pub weighed: Option<String>,
     /// The feasibility verdict at `value` — always [`Feasibility::Feasible`] for a
     /// `Found` outcome (carried for an explicit, auditable report).
     pub feasibility: Feasibility,
@@ -406,21 +415,19 @@ where
         // error) makes this value infeasible — a confident "no", never a panic.
         return Feasibility::Infeasible;
     }
-    let Some(design) = result.design.as_ref() else {
+    let Some(emitted) = Emitted::of(&result) else {
         // Compiled clean but produced no IR: nothing to build/measure. Treat as
         // indeterminate (we cannot confirm feasibility), never a silent feasible.
         return Feasibility::Indeterminate;
     };
-    if !built && design.obligations.is_empty() {
+    if !built && !emitted.has_obligations() {
         return Feasibility::Feasible;
     }
     let mut backend = make_backend();
-    let report = discharge(design, &mut backend);
+    let report = emitted.discharge(&mut backend);
     if report.has_hard_failure() {
         Feasibility::Infeasible
-    } else if report.indeterminate() > 0
-        || built && crate::geom::lower(design, &mut backend).is_err()
-    {
+    } else if report.indeterminate() > 0 || built && emitted.build(&mut backend).is_err() {
         Feasibility::Indeterminate
     } else {
         // Every obligation passed confidently.
@@ -518,6 +525,14 @@ impl Figure {
     }
 }
 
+/// A measured objective.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Score {
+    pub figure: Figure,
+    /// What a mass is of, where the design emits several things.
+    pub weighed: Option<String>,
+}
+
 /// Measure the OBJECTIVE at a feasible param `value`: the param value itself, or
 /// the design mass (`volume * density`). Fails when the objective is a
 /// mass the backend cannot measure (the stub backend, or a build failure) — the
@@ -527,19 +542,22 @@ pub fn objective_at<B, F>(
     config: &OptimizeConfig,
     value: f64,
     make_backend: &mut F,
-) -> Result<Figure, NoVolume>
+) -> Result<Score, NoVolume>
 where
     B: GeometryBackend,
     F: FnMut() -> B,
 {
     match &config.objective.kind {
-        ObjectiveKind::ParamValue => Ok(Figure::one(value)),
+        ObjectiveKind::ParamValue => Ok(Score {
+            figure: Figure::one(value),
+            weighed: None,
+        }),
         ObjectiveKind::Mass(material) => mass_at(config, value, material, make_backend),
     }
 }
 
 /// Measure the design MASS (grams) at param `value` for `material`: recompile with
-/// the override, measure what its solids hold on a FRESH backend ([`design_volume`], mm³),
+/// the override, measure what its solids hold on a FRESH backend ([`DesignVolume`], mm³),
 /// and apply `mass = volume * density`. It is the mass of the solid part, whatever its infill.
 /// Fails if the override does not compile, the design does not build, or its volume cannot
 /// be measured — the optimizer never fabricates a mass.
@@ -548,7 +566,7 @@ pub fn mass_at<B, F>(
     value: f64,
     material: &Material,
     make_backend: &mut F,
-) -> Result<Figure, NoVolume>
+) -> Result<Score, NoVolume>
 where
     B: GeometryBackend,
     F: FnMut() -> B,
@@ -562,8 +580,14 @@ where
         Quantity::new(value, config.dimension),
     );
     let volume = measure_design_volume(config.input, &overrides, &mut make_backend())?;
-    let mass = volume.solid.map(|v| material.mass_grams(v));
-    mass.ok_or_else(|| NoVolume::Unmeasured("the kernel reported no usable volume".to_string()))
+    let Some(figure) = volume.solid.map(|v| material.mass_grams(v)) else {
+        let why = "the kernel reported no usable volume".to_string();
+        return Err(NoVolume::Unmeasured(why));
+    };
+    Ok(Score {
+        figure,
+        weighed: volume.weighed,
+    })
 }
 
 /// Run the constraint-driven 1-D search and return the OPTIMAL FEASIBLE value (or
@@ -726,25 +750,27 @@ where
     };
     // Pick the end optimizing the direction: it has to be the best wherever between their bounds the
     // masses lie. The lower one if both are as good.
+    let (lo, hi) = (lm.figure, hm.figure);
     let (lo_wins, hi_wins) = match direction {
-        Direction::Minimize => (lm.high <= hm.low, hm.high < lm.low),
-        Direction::Maximize => (lm.low >= hm.high, hm.low > lm.high),
+        Direction::Minimize => (lo.high <= hi.low, hi.high < lo.low),
+        Direction::Maximize => (lo.low >= hi.high, hi.low > lo.high),
     };
     let (value, mass) = if lo_wins || lo_value == hi_value {
         (lo_value, lm)
     } else if hi_wins {
         (hi_value, hm)
-    } else if lm.is_like(hm) {
+    } else if lo.is_like(hi) {
         (lo_value, lm)
     } else {
         let show = crate::ir::format_value;
         return OptimizeOutcome::NoFeasible(NoFeasibleReason::Undecided(format!(
-            "the mass at {} = {} is {}, at {} it is {}",
+            "the mass at {} = {} is {}, at {} it is {}{}",
             config.variable,
             show(lo_value),
-            lm.describe_exactly("g"),
+            lo.describe_exactly("g"),
             show(hi_value),
-            hm.describe_exactly("g"),
+            hi.describe_exactly("g"),
+            also(&lm.weighed),
         )));
     };
 
@@ -771,7 +797,7 @@ where
 /// measured. That leaves it open, unless there is no kernel.
 fn no_mass(
     config: &OptimizeConfig,
-    ends: &[(f64, Result<Figure, NoVolume>); 2],
+    ends: &[(f64, Result<Score, NoVolume>); 2],
 ) -> NoFeasibleReason {
     let failed: Vec<(f64, &NoVolume)> = ends
         .iter()
@@ -801,14 +827,22 @@ fn no_mass(
 }
 
 /// The optimum `value` with its measured `objective`.
-fn found(value: f64, objective: Option<Figure>, feasibility: Feasibility) -> OptimizeOutcome {
-    let (objective, objective_between) = objective.map_or((None, None), Figure::shown);
+fn found(value: f64, objective: Option<Score>, feasibility: Feasibility) -> OptimizeOutcome {
+    let shown = objective.as_ref().map(|o| o.figure.shown());
+    let (objective_one, objective_between) = shown.unwrap_or((None, None));
     OptimizeOutcome::Found(OptimumPoint {
         value,
-        objective,
+        objective: objective_one,
         objective_between,
+        weighed: objective.and_then(|o| o.weighed),
         feasibility,
     })
+}
+
+/// What was weighed, at the end of a reason.
+fn also(weighed: &Option<String>) -> String {
+    let said = weighed.as_ref().map(|w| format!("; {w}"));
+    said.unwrap_or_default()
 }
 
 /// Whether a direction prefers the LOW feasible end (used by the mass fallback).
@@ -1040,6 +1074,8 @@ pub struct MaterialChoice {
     /// The relative material cost with this material (`mass * cost_factor`), when there is one
     /// mass.
     pub relative_cost: Option<f64>,
+    /// What the mass is of, where the design emits several things.
+    pub weighed: Option<String>,
 }
 
 /// Why material selection returned no material.
@@ -1141,6 +1177,7 @@ pub fn select_material(
         Err(NoVolume::Unavailable) => None,
     };
     let volume = measured.as_ref().map(|m| m.solid);
+    let weighed = measured.as_ref().and_then(|m| m.weighed.clone());
 
     // If the constraint or objective needs a mass and there is no volume, we cannot
     // honestly select — report it distinctly.
@@ -1205,6 +1242,7 @@ pub fn select_material(
                 mass_grams,
                 mass_between,
                 relative_cost: mass_grams.map(|m| m * material.cost_factor),
+                weighed: weighed.clone(),
             };
             best = Some((choice, score));
         }
@@ -1229,15 +1267,20 @@ pub fn select_material(
                 ),
             };
             return MaterialOutcome::None(NoMaterialReason::Undecided(format!(
-                "whether {} meets the constraint ({}) is not known: {what}; {meets}",
+                "whether {} meets the constraint ({}) is not known: {what}; {meets}{}",
                 material.name,
                 constraint.describe(),
+                also(&weighed),
             )));
         }
     }
     match best {
         Some((choice, _)) => MaterialOutcome::Chosen(choice),
-        None => MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(constraint.describe())),
+        None => MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(format!(
+            "{}{}",
+            constraint.describe(),
+            also(&weighed)
+        ))),
     }
 }
 
@@ -1252,7 +1295,8 @@ pub enum NoVolume {
     Unmeasured(String),
 }
 
-/// What a design holds (mm³), a place in several of its solids once.
+/// What a design emits holds (mm³), a place in several solids of one part once, as the `volume`
+/// obligation has it ([`crate::discharge::part_volume`]).
 struct DesignVolume {
     /// Where every part is solid.
     solid: Figure,
@@ -1261,48 +1305,11 @@ struct DesignVolume {
     least_made: f64,
     /// The least infill, where one is sparse.
     infill: Option<f64>,
+    /// What was weighed, where the design emits several things.
+    weighed: Option<String>,
 }
 
-/// The volume of `design`, as the `volume` obligation has it ([`crate::discharge::part_volume`]).
-fn design_volume(
-    design: &Design,
-    backend: &mut impl GeometryBackend,
-) -> Result<DesignVolume, NoVolume> {
-    // Whether it can be built at all, and what a design of purchased parts alone holds.
-    let handle = crate::geom::lower(design, backend).map_err(|diags| {
-        NoVolume::BuildFailed(
-            diags
-                .first()
-                .map(|d| d.message.clone())
-                .unwrap_or_else(|| "geometry could not be built".to_string()),
-        )
-    })?;
-    let measured = match crate::history::assembly_root(design) {
-        Some(root) => crate::discharge::part_volume(design, root, backend),
-        None => crate::discharge::body_volume(backend, handle)
-            .map(|solid| crate::discharge::PartVolume {
-                solid,
-                least_made: solid.0,
-                infill: None,
-            })
-            .map_err(|e| e.message),
-    };
-    measured
-        .map(|v| DesignVolume {
-            solid: Figure {
-                low: v.solid.0,
-                high: v.solid.1,
-            },
-            least_made: v.least_made,
-            infill: v.infill,
-        })
-        .map_err(|why| match backend.volume(handle) {
-            Ok(_) => NoVolume::Unmeasured(why),
-            Err(_) => NoVolume::Unavailable,
-        })
-}
-
-/// Compile + lower `input` with `overrides` and measure its volume ([`design_volume`]).
+/// Compile + lower `input` with `overrides` and measure its volume ([`Emitted::volume`]).
 /// Distinguishes a BUILD failure (the design is wrong) from an UNAVAILABLE measurement (the backend
 /// has no kernel) so the caller can report each honestly.
 fn measure_design_volume(
@@ -1320,12 +1327,12 @@ fn measure_design_volume(
             .unwrap_or_else(|| "the source was rejected".to_string());
         return Err(NoVolume::BuildFailed(msg));
     }
-    let Some(design) = result.design.as_ref() else {
+    let Some(emitted) = Emitted::of(&result) else {
         return Err(NoVolume::BuildFailed(
             "the source produced no IR to build".to_string(),
         ));
     };
-    design_volume(design, backend)
+    emitted.volume(backend)
 }
 
 #[cfg(test)]

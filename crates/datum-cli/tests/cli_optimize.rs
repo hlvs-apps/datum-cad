@@ -140,6 +140,79 @@ fn candidates_that_are_not_known_end_with_exit_3() {
     }
 }
 
+// Value: protects=everything a design emits is weighed, and nothing else: two parts together, a part
+// whatever else the source or its function builds before or after the `emit`, an assembly with each part
+// once; and what was weighed is told where there are several; fails_when=the last shape of the source is
+// weighed (issue #93: 0.13 g for two parts of 1.17 g, a pass); why_new=the other designs build one shape;
+// seam=optimize::emitted; no_claim=what the parts of a union share (datum-occt shared_volume.rs)
+#[test]
+fn what_is_emitted_is_weighed() {
+    let main = |body: &str| format!("fn main() {{ process fdm {{ infill: 1.0 }}; {body} }}");
+    let cube = "box(10mm, 10mm, 10mm)";
+    let huge = "box(100mm, 100mm, 100mm)";
+    let two = main(&format!(
+        "let a = {cube}; emit a; let b = box(5mm, 5mm, 5mm); emit b;"
+    ));
+    let (code, said) = optimize(&two, &["--material", "0.5"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("weighed together: `a`, `b`"), "{said}");
+    let (code, said) = optimize(&two, &["--material", "1.17"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("weighed together: `a`, `b`\n"), "{said}");
+
+    let function = format!(
+        "{}\nfn part(w: Length) -> Solid {{ let p = box(w, 10mm, 10mm); let l = {huge}; return p; }}",
+        main("emit part(w: 10mm);")
+    );
+    for one in [
+        main(&format!("let b = {cube}; let extra = {huge}; emit b;")),
+        main(&format!("emit {cube}; let _ = {huge};")),
+        function.clone(),
+    ] {
+        // (Exactly its mass: issue #100.)
+        for (budget, exit) in [("1.04", 0), ("1.0399", 1)] {
+            let (code, said) = optimize(&one, &["--material", budget]);
+            assert_eq!(code, Some(exit), "{budget}\n{one}\n{said}");
+            assert!(!said.contains("weighed"), "{said}");
+        }
+    }
+    let mass = ["--var", "w", "--range", "5..20", "--minimize", "mass"];
+    let (code, said) = optimize(&function, &mass);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal w = 5mm"), "{said}");
+    assert!(said.contains("mass = 0.62"), "{said}");
+
+    let assembly = main(&format!(
+        "let a = {cube}; let b = move({cube}, 20mm, 0mm, 0mm); emit assembly(a, b, a); emit a;
+         let _ = box(1mm, 1mm, 1mm);"
+    ));
+    for (budget, exit) in [("2.08", 0), ("2.07", 1)] {
+        let (code, said) = optimize(&assembly, &["--material", budget]);
+        assert_eq!(code, Some(exit), "{said}");
+    }
+}
+
+// Value: protects=the bought parts of a design weigh nothing beside one that is made, which is said, and
+// their envelopes are weighed where there is nothing else; fails_when=a shape that nobody emits is weighed
+// for them, or a screw in the material of the print counts; why_new=no other design here emits a bought
+// part; seam=optimize::emitted; no_claim=what a screw weighs
+#[test]
+fn a_bought_part_counts_only_by_itself() {
+    let bought = "fn main() { process fdm { infill: 1.0 }; emit hex_nut(M8);";
+    let unused = "let unused = box(100mm, 100mm, 100mm); }";
+    let with_cube = format!("{bought} let b = box(10mm, 10mm, 10mm); emit b; {unused}");
+    let (code, said) = optimize(&with_cube, &["--material", "1.04"]);
+    assert_eq!(code, Some(0), "{said}");
+    let told = said.lines().last().unwrap_or_default();
+    assert!(
+        told.starts_with("weighed together: `b`; not weighed: `") && told.ends_with("(bought)"),
+        "{said}"
+    );
+    let (code, said) = optimize(&format!("{bought} {unused}"), &["--material", "1.3"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("mass = 1.25"), "{said}");
+}
+
 // Value: protects=the best value of a parameter is told as what it is, also below zero; fails_when=a
 // negative number is told as `between -5 and -5 g`, or a parameter in grams; why_new=every other
 // parameter is a length above zero; seam=report_optimize_outcome, shown_as_one; no_claim=-
