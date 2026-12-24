@@ -7,8 +7,8 @@
 //! - REMOVED: `param`, `target` keyword tokens (the v1 header is gone).
 //! - ADDED: `pub` (visibility), `import` (module declarations), `process` and
 //!   `emit` (entry-point statements), `::` ([`Token::ColonColon`], qualified
-//!   path access), and a double-quoted string literal ([`Token::Str`]: a text, a
-//!   part name, or the path of an `import`).
+//!   path access), and a double-quoted string literal (a text, a
+//!   part name, or the path of an `import`: [`Token::Str`]).
 //!
 //! Design notes on literals (these decisions are load-bearing for the parser):
 //! - A *unit-suffixed* numeric literal like `2.0mm`, `20deg`, `20N`, `30MPa` is a

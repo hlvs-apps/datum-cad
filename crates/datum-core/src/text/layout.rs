@@ -230,7 +230,7 @@ mod tests {
                 };
                 letters.push(RunLetter {
                     ch,
-                    key: u32::from(ch),
+                    key: ch.into(),
                     at: (pen, 0.0),
                 });
                 pen += wide;

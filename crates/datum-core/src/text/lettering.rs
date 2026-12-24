@@ -89,7 +89,7 @@ impl LetterSource for Technical {
             x -= closer(before, letter);
             letters.push(RunLetter {
                 ch,
-                key: u32::from(letter),
+                key: letter.into(),
                 at: (x * self.height, 0.0),
             });
             x += glyph.advance(self.pen());
