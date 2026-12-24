@@ -11,12 +11,15 @@
 // One surface may run through itself: a top that is drawn in below the bottom. Every edge of it still has
 // two triangles, but some places are in it twice, or in it the wrong way round. Those lie beside the lines
 // where triangles that are no neighbours cross, or where an edge of one lies on another. So those lines
-// are looked for, and the places around each are asked how often the surface goes round them.
+// are looked for, and the places around each are asked how often the surface goes round them. Most of
+// them need not be asked, however many there are: `Doubts` tells where nothing can be wrong.
 
 #include "src/nested.h"
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -26,6 +29,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include "src/boxes.h"
 #include "src/overlap.h"
 
 namespace datum_occt {
@@ -37,38 +41,11 @@ using Corners = std::array<gp_XYZ, 3>;
 // a wall that stands askew is then in two places.
 constexpr double TOUCH = 1e-4;
 
-BVH_Vec3d vec(const gp_XYZ& p) { return BVH_Vec3d(p.X(), p.Y(), p.Z()); }
+// How far (mm) beside a line where triangles meet the places are that are asked about: near enough that
+// nothing else is there, or far enough where two planes are nearly one.
+constexpr double NEAR = 50.0 * TOUCH, FAR = 1000.0 * TOUCH;
 
 gp_XYZ normal_of(const Corners& t) { return (t[1] - t[0]).Crossed(t[2] - t[0]); }
-
-// Visits the triangles in the boxes that `meets` takes.
-template <class Meets, class Use>
-class Visit : public BVH_Traverse<double, 3> {
- public:
-  Visit(Meets meets, Use use) : meets_(std::move(meets)), use_(std::move(use)) {}
-  Standard_Boolean RejectNode(const BVH_Vec3d& low, const BVH_Vec3d& high,
-                              double&) const override {
-    return !meets_(low, high);
-  }
-  Standard_Boolean Accept(const Standard_Integer i, const double&) override {
-    use_(i);
-    return Standard_True;
-  }
-
- private:
-  Meets meets_;
-  Use use_;
-};
-
-bool boxes_meet(const BVH_Vec3d& low, const BVH_Vec3d& high, const BVH_Vec3d& other_low,
-                const BVH_Vec3d& other_high, double room) {
-  for (int k = 0; k < 3; ++k) {
-    if (low[k] > other_high[k] + room || other_low[k] > high[k] + room) {
-      return false;
-    }
-  }
-  return true;
-}
 
 // Whether every corner of a triangle that lies at `heights` above a plane is on one side of it, or on it.
 bool on_one_side(const std::array<double, 3>& heights) {
@@ -162,9 +139,6 @@ std::optional<Line> edge_on(const gp_XYZ& p, const gp_XYZ& q, const Corners& t, 
   return Line{p + (q - p) * (0.5 * (from + to)), (q - p) / length};
 }
 
-// A direction in which no wall of a usual part stands.
-const gp_XYZ UP(0.38196601, 0.27639320, 0.88167787);
-
 }  // namespace
 
 ClosedMesh::ClosedMesh(const std::vector<gp_XYZ>& corners, const std::vector<Triangle>& triangles)
@@ -251,15 +225,19 @@ std::vector<int> ClosedMesh::close_to(const gp_XYZ& p) const {
   return out;
 }
 
-// How often the surface goes round `p`, which does not lie on it: so many more triangles above it face out
-// than in.
-int ClosedMesh::turns_round(const gp_XYZ& p) const {
+// How often the surface goes round `p`, which lies on none of its triangles but `on`: so many more triangles
+// above it face out than in. Nothing where the line up goes along a side of one.
+std::optional<int> ClosedMesh::turns_above(const gp_XYZ& p, int on) const {
   int turns = 0;
   bool told = true;
   // The sides of a triangle as seen from `p`, turned by `UP`: all to one side where it is above or
   // below. (Two triangles see their common side as the same number, so no gap is between them.)
   const auto look = [&](int i) {
-    Corners t = at(boxes_->Element(i));
+    const int triangle = boxes_->Element(i);
+    if (triangle == on) {
+      return;
+    }
+    Corners t = at(triangle);
     double size = 0.0;
     for (gp_XYZ& q : t) {
       q -= p;
@@ -279,21 +257,16 @@ int ClosedMesh::turns_round(const gp_XYZ& p) const {
       turns += facing > 0.0 ? 1 : -1;
     }
   };
-  const BVH_Vec3d q = vec(p);
-  Visit visit(
-      [&](const BVH_Vec3d& low, const BVH_Vec3d& high) {
-        double from = 0.0, to = HUGE_VAL;
-        for (int k = 0; k < 3; ++k) {
-          const double up = UP.Coord(k + 1), room = 1e-9 * (1.0 + std::fabs(q[k]));
-          from = std::max(from, (low[k] - room - q[k]) / up);
-          to = std::min(to, (high[k] + room - q[k]) / up);
-        }
-        return from <= to;
-      },
-      look);
+  Visit visit([&](const BVH_Vec3d& low, const BVH_Vec3d& high) { return is_above(p, low, high, 0.0); },
+              look);
   visit.Select(tree());
-  if (told) {
-    return turns;
+  return told ? std::optional<int>(turns) : std::nullopt;
+}
+
+// How often the surface goes round `p`, which does not lie on it.
+int ClosedMesh::turns_round(const gp_XYZ& p) const {
+  if (const std::optional<int> turns = turns_above(p, -1)) {
+    return *turns;
   }
   // By the angle that each triangle is seen under, then.
   double seen = 0.0;
@@ -313,12 +286,19 @@ int ClosedMesh::turns_round(const gp_XYZ& p) const {
 // Whether `p` shows that the surface runs through itself: it lies beside it, in it twice or in it the wrong
 // way round.
 bool ClosedMesh::is_double(const gp_XYZ& p) const {
+  if (doubts_ && !doubts_->above(p, 0.0)) {
+    return false;
+  }
+  ++asked_;
   const int turns = turns_round(p);
   return turns != 0 && turns != (volume_ < 0.0 ? -1 : 1) && close_to(p).empty();
 }
 
 // Whether a place around `line`, where triangles meet, shows that.
 bool ClosedMesh::is_double_around(const gp_XYZ& middle, const gp_XYZ& along) const {
+  if (doubts_ && !doubts_->above(middle, FAR)) {
+    return false;
+  }
   const gp_XYZ off = std::fabs(along.Z()) < 0.7 ? gp_XYZ(0.0, 0.0, 1.0) : gp_XYZ(1.0, 0.0, 0.0);
   const gp_XYZ x = along.Crossed(off) / along.Crossed(off).Modulus(), y = along.Crossed(x);
   // The planes of the triangles, by their angle round the line: between two of them it is one place.
@@ -335,8 +315,7 @@ bool ClosedMesh::is_double_around(const gp_XYZ& middle, const gp_XYZ& along) con
     const double next = k + 1 < planes.size() ? planes[k + 1] : planes[0] + M_PI;
     const double angle = 0.5 * (planes[k] + next), narrow = std::sin(0.5 * (next - planes[k]));
     const gp_XYZ to = x * std::cos(angle) + y * std::sin(angle);
-    // Near enough that nothing else is there, or far enough where two planes are nearly one.
-    for (const double far : {50.0 * TOUCH, 1000.0 * TOUCH}) {
+    for (const double far : {NEAR, FAR}) {
       if (far * narrow > TOUCH &&
           (is_double(middle + to * far) || is_double(middle - to * far))) {
         return true;
@@ -390,43 +369,9 @@ bool ClosedMesh::is_double_at(const Corners& a, const Corners& b, const gp_XYZ& 
 }
 
 bool ClosedMesh::runs_through_itself() const {
-  struct Flat {
-    Corners at;
-    gp_XYZ normal;  // of length 1, or 0 for a line
-  };
-  class Pairs : public BVH_PairTraverse<double, 3> {
-   public:
-    Pairs(const ClosedMesh& mesh, const std::vector<Flat>& flats) : mesh_(mesh), flats_(flats) {}
-    Standard_Boolean RejectNode(const BVH_Vec3d& low, const BVH_Vec3d& high,
-                                const BVH_Vec3d& other_low, const BVH_Vec3d& other_high,
-                                double&) const override {
-      return !boxes_meet(low, high, other_low, other_high, TOUCH);
-    }
-    Standard_Boolean Accept(const Standard_Integer i, const Standard_Integer j) override {
-      if (i >= j) {
-        return Standard_False;
-      }
-      // Most lie beside one another, or in one plane: where that ends, one that leaves it meets the other.
-      const Flat &a = flats_[static_cast<std::size_t>(i)], &b = flats_[static_cast<std::size_t>(j)];
-      const auto passes = [](const std::array<double, 3>& d) {
-        const auto [least, most] = std::minmax({d[0], d[1], d[2]});
-        return least <= TOUCH && most >= -TOUCH && (least < -TOUCH || most > TOUCH);
-      };
-      const std::array<double, 3> da = above(a.at, b.at[0], b.normal);
-      if (passes(da)) {
-        const std::array<double, 3> db = above(b.at, a.at[0], a.normal);
-        found = passes(db) && mesh_.is_double_at(a.at, b.at, a.normal, b.normal, da, db);
-      }
-      return found;
-    }
-    Standard_Boolean Stop() const override { return found; }
-    bool found = false;
-
-   private:
-    const ClosedMesh& mesh_;
-    const std::vector<Flat>& flats_;
-  };
-  const opencascade::handle<BVH_Tree<double, 3>>& boxes = tree();
+  doubts_.reset();
+  asked_ = 0;
+  const Boxes& boxes = tree();
   std::vector<Flat> flats;
   for (int i = 0; i < boxes_->Size(); ++i) {
     flats.push_back({at(boxes_->Element(i)), gp_XYZ()});
@@ -435,9 +380,52 @@ bool ClosedMesh::runs_through_itself() const {
       flats.back().normal = normal / normal.Modulus();
     }
   }
-  Pairs pairs(*this, flats);
-  pairs.Select(boxes, boxes);
-  return pairs.found;
+  const auto passes = [](const std::array<double, 3>& d) {
+    const auto [least, most] = std::minmax({d[0], d[1], d[2]});
+    return least <= TOUCH && most >= -TOUCH && (least < -TOUCH || most > TOUCH);
+  };
+  std::vector<char> quiet;  // no triangle in doubt is above places around this one
+  const auto look_for_doubts = [&] {
+    doubts_ = std::make_unique<Doubts>(
+        flats, boxes, volume_ < 0.0 ? -1 : 0, [&](int k, const gp_XYZ& p) -> std::optional<int> {
+          const std::optional<int> turns = turns_above(p, boxes_->Element(k));
+          const double up = UP.Dot(flats[static_cast<std::size_t>(k)].normal);
+          if (!turns || up == 0.0) {
+            return std::nullopt;
+          }
+          return up > 0.0 ? *turns : *turns - 1;  // (`UP` goes off behind it: there it is once more.)
+        });
+    for (const Flat& t : flats) {
+      const gp_XYZ middle = (t.at[0] + t.at[1] + t.at[2]) / 3.0;
+      double reach = 0.0;
+      for (const gp_XYZ& p : t.at) {
+        reach = std::max(reach, (p - middle).Modulus());
+      }
+      quiet.push_back(doubts_->above(middle, reach + FAR) ? 0 : 1);
+    }
+  };
+  return any_two(boxes, TOUCH, [&](int i, int j) {
+    const auto k = static_cast<std::size_t>(i), l = static_cast<std::size_t>(j);
+    // (Two that cross are both in doubt. Else the places are around an edge of one of them.)
+    if (doubts_ && quiet[k] != 0 && quiet[l] != 0) {
+      return false;
+    }
+    // Most lie beside one another, or in one plane: where that ends, one that leaves it meets the other.
+    const Flat &a = flats[k], &b = flats[l];
+    const std::array<double, 3> da = above(a.at, b.at[0], b.normal);
+    if (!passes(da)) {
+      return false;
+    }
+    const std::array<double, 3> db = above(b.at, a.at[0], a.normal);
+    if (!passes(db)) {
+      return false;
+    }
+    // (It takes as long as to ask about one or two places for each triangle.)
+    if (!doubts_ && 4 * asked_ > flats.size()) {
+      look_for_doubts();
+    }
+    return is_double_at(a.at, b.at, a.normal, b.normal, da, db);
+  });
 }
 
 ClosedMesh::Places ClosedMesh::places_in(const ClosedMesh& other) const {
@@ -525,8 +513,43 @@ std::unique_ptr<ClosedFacets> ClosedFacets::of(const TopoDS_Shape& closed) {
 }
 
 bool runs_through_itself(const TopoDS_Shape& closed) {
+  // The last large surfaces that were asked about: each measurement of an STL closes its triangles anew.
+  struct Asked {
+    std::vector<gp_XYZ> corners;
+    bool through;
+  };
+  static std::mutex lock;
+  static std::deque<Asked> last;
+  constexpr std::size_t LEAST = 3'000, MOST = 2'000'000;  // corners: of one, and of all (48 MB)
+
   const std::unique_ptr<ClosedFacets> facets = ClosedFacets::of(closed);
-  return facets && facets->mesh().runs_through_itself();
+  if (!facets) {
+    return false;
+  }
+  const std::vector<gp_XYZ>& corners = facets->corners();
+  if (corners.size() < LEAST || corners.size() > MOST) {
+    return facets->mesh().runs_through_itself();
+  }
+  {
+    const std::lock_guard<std::mutex> hold(lock);
+    for (const Asked& asked : last) {
+      if (asked.corners.size() == corners.size() &&
+          std::equal(corners.begin(), corners.end(), asked.corners.begin(),
+                     [](const gp_XYZ& p, const gp_XYZ& q) { return p.IsEqual(q, 0.0); })) {
+        return asked.through;
+      }
+    }
+  }
+  const bool through = facets->mesh().runs_through_itself();
+  const std::lock_guard<std::mutex> hold(lock);
+  last.push_front({corners, through});
+  std::size_t all = 0;
+  const auto over = std::find_if(last.begin(), last.end(), [&](const Asked& asked) {
+    all += asked.corners.size();
+    return all > MOST;
+  });
+  last.erase(over, last.end());
+  return through;
 }
 
 }  // namespace datum_occt

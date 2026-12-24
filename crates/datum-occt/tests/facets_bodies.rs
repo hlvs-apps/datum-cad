@@ -825,6 +825,71 @@ fn a_wall_with_many_holes_is_read_in_time() {
     assert!(took < 5.0 * usual, "{took} s, not {usual} s");
 }
 
+/// A bar with three flutes that turns as it rises, its walls cut at the heights `up`.
+fn fluted(up: &[f64]) -> Triangles {
+    const WALLS: usize = 6;
+    let mut out = Triangles::default();
+    for (&z, k) in up.iter().flat_map(|z| (0..WALLS).map(move |k| (z, k))) {
+        let round = std::f64::consts::TAU * k as f64 / WALLS as f64 + 0.05 * z;
+        let r = [8.0, 10.0][k % 2];
+        out.corners.push([r * round.cos(), r * round.sin(), z]);
+    }
+    let ends = [up[0], up[up.len() - 1]].map(|z| {
+        out.corners.push([0.0, 0.0, z]);
+        out.corners.len() as u32 - 1
+    });
+    let at = |i: usize, k: usize| (i * WALLS + k % WALLS) as u32;
+    let top = up.len() - 1;
+    for k in 0..WALLS {
+        out.faces.push(vec![[ends[0], at(0, k + 1), at(0, k)]]);
+        out.faces.push(vec![[ends[1], at(top, k), at(top, k + 1)]]);
+        let wall = (0..top).flat_map(|i| {
+            let four = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+            [[0, 1, 2], [0, 2, 3]].map(|t| t.map(|c: usize| four[c]))
+        });
+        out.faces.push(wall.collect());
+    }
+    out
+}
+
+// Value: protects=a wall cut into triangles thinner than 1e-4 mm, as the flank of a helical gear is, takes about as long to read as another body of as many triangles; fails_when=the places around each two that lie near one another are asked how often the surface goes round them, though nothing crosses (a gear of 87,000 triangles took 19 s, not 4 s); why_new=no test had such triangles; seam=none; no_claim=how long the kernel takes for its part.
+#[test]
+fn a_wall_of_slivers_is_read_in_time() {
+    let mut b = OcctBackend::new();
+    let up = |i: usize| (i / 10) as f64 * 0.05 + (i % 10) as f64 * 1e-5;
+    let bar = fluted(&(0..=800).map(up).collect::<Vec<_>>());
+    let triangles: usize = bar.faces.iter().map(Vec::len).sum();
+    let ball = ball((triangles as f64 / 4.0).sqrt() as usize);
+    let [took, usual] = [bar, ball].map(|body| {
+        let text = step(&[("body", "TESSELLATED_SOLID", &body)]);
+        let (took, h) = seconds(|| read(&mut b, &text));
+        assert_eq!(b.solids_of(h).expect("solids").len(), 1);
+        let volume = b.volume(h).expect("volume");
+        assert!((volume - body.volume()).abs() < 1e-4, "{volume} mm³");
+        took
+    });
+    println!("{took:.1} s, and {usual:.1} s");
+    assert!(took < 5.0 * usual, "{took} s, not {usual} s");
+}
+
+// Value: protects=whether a large mesh runs through itself is told for that mesh, each time it is asked; fails_when=what came out for one is taken for another with as many triangles, which differs in one corner; why_new=what came out is kept, and no test asked about two such bodies in turn; seam=none; no_claim=small meshes, for which nothing is kept.
+#[test]
+fn what_is_kept_of_one_mesh_is_not_told_of_another() {
+    let mut b = OcctBackend::new();
+    let bar = fluted(&(0..=100).map(|i| i as f64 * 0.1).collect::<Vec<_>>());
+    // The middle of its top is drawn in below its bottom.
+    let mut drawn = bar.clone();
+    drawn.corners.last_mut().expect("a corner")[2] = -1.0;
+    for _ in 0..2 {
+        for (body, twice) in [(&bar, false), (&drawn, true)] {
+            let h = read(&mut b, &stl(body));
+            let s = b.survey(h).expect("survey");
+            assert_eq!(s.open.is_empty(), !twice, "{s:?}");
+            assert_eq!(body_volume(&mut b, h).is_ok(), !twice);
+        }
+    }
+}
+
 // Value: protects=a file whose coordinates are no places is an error; fails_when=a number that does not fit is made a whole one, which may be any; why_new=1e16 was; seam=none; no_claim=what the kernel does with bodies that have surfaces.
 #[test]
 fn coordinates_that_are_no_place_are_an_error() {

@@ -204,8 +204,11 @@ const SHIM_SOURCES: &[&str] = &[
     "src/bounds_samples.cpp",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/boxes.h",
     "src/cone_crossing.cpp",
     "src/cone_crossing.h",
+    "src/doubts.cpp",
+    "src/doubts.h",
     "src/facets.cpp",
     "src/facets.h",
     "src/fem.rs",
@@ -273,6 +276,7 @@ fn main() {
         .file("src/boolean.cpp")
         .file("src/bounds_samples.cpp")
         .file("src/cone_crossing.cpp")
+        .file("src/doubts.cpp")
         .file("src/facets.cpp")
         .file("src/measure.cpp")
         .file("src/meshed.cpp")
