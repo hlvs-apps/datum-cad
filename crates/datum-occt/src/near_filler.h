@@ -1,4 +1,5 @@
-// The first half of a boolean, with only the faces and edges that may meet (see near_filler.cpp).
+// The first half of a boolean, without small faces and edges that are apart from a long one (see
+// near_filler.cpp).
 #pragma once
 
 #include <cstddef>

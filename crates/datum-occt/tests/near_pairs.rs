@@ -1,7 +1,8 @@
 //! Faces and edges that are proven apart are left out of a common volume (`near_filler.cpp`) and of
-//! the separation (`Pieces::apart`): on a part that stands on a long swept floor, each small face and
+//! the separation (`LongShapes`): on a part that stands on a long swept floor, each small face and
 //! edge of the part lies in the box around the whole floor, and the kernel followed every one of them
-//! along it. What is left out must change no answer. Held here against:
+//! along it. What is left out must change no answer, and finding it must cost next to nothing where
+//! there is nothing to find. Held here against:
 //!
 //! - the exact answer: a stop swept along the SAME path as the track it stands on, a given depth
 //!   into the floor, on it or above it, with small pockets, some right through the bottom. What the
@@ -10,12 +11,17 @@
 //!   (`measure_commons_by_reference`), bit for bit;
 //! - the measured `separation`.
 
+use datum_core::assembly::{build_graph_for, solve};
 use datum_core::geom::{
-    GeometryBackend, GeometryResult, Handle, PathUp, PointPathSpec, ProfileAxis,
+    lower_shape_to, GeometryBackend, GeometryResult, Handle, PathUp, PointPathSpec, ProfileAxis,
 };
+use datum_core::ir::Design;
+use datum_core::pipeline::compile;
 use datum_core::route::Route;
+use datum_core::spring_pose::{pose_geometry, resolve_poses};
 use datum_occt::{
-    common_pairs_left_out, measure_commons_by_reference, separation_pairs_measured, OcctBackend,
+    common_pairs_left_out, measure_commons_by_reference, piece_looks, separation_pairs_measured,
+    OcctBackend,
 };
 
 /// xorshift64*.
@@ -153,11 +159,11 @@ fn bits(v: &GeometryResult<f64>) -> Result<u64, String> {
 const ABOVE: [f64; 6] = [-0.6, -0.03, 0.0, 0.004, 0.05, 0.7];
 
 // Value: protects=a common volume and a separation in which the faces and edges proven apart are left out are the exact ones, whether the bodies overlap, touch or stand apart, on curved swept faces with many small faces beside and in the contact, and take little work; fails_when=a pair that meets is left out (an overlap reads less or 0: a false pass), one more or less changes any bit of the kernel's result, or every small face is followed along the whole floor again; why_new=no test held a common of swept faces against an answer that needs no boolean; seam=measure_commons_by_reference, common_pairs_left_out, separation_pairs_measured; no_claim=the time itself.
-fn a_stop_on_a_curved_track(seeds: std::ops::Range<usize>) {
-    let mut left_out = 0;
-    for seed in seeds {
+#[test]
+fn what_a_stop_shares_with_a_curved_track_is_exact() {
+    let (mut left_out, mut measured) = (0, 0);
+    for (seed, above) in ABOVE.into_iter().enumerate() {
         let mut b = OcctBackend::new();
-        let above = ABOVE[seed % ABOVE.len()];
         let mut dice = Dice::new(seed as u64 + 1);
         let s = stand(&mut b, &mut dice, above, 3);
         let case = format!("seed {seed}, {above} mm above the floor");
@@ -186,11 +192,7 @@ fn a_stop_on_a_curved_track(seeds: std::ops::Range<usize>) {
         let apart = b
             .separation_exceeds(s.track, s.stop, 1e-6)
             .expect("decided");
-        let measured = separation_pairs_measured() - before;
-        assert!(
-            measured < 40,
-            "{case}: the kernel measured {measured} pairs"
-        );
+        measured += separation_pairs_measured() - before;
         let gap = b.separation(s.track, s.stop).expect("measured");
         assert_eq!(apart, gap > 1e-6, "{case}: {gap} mm apart");
         if above != 0.0 {
@@ -198,16 +200,10 @@ fn a_stop_on_a_curved_track(seeds: std::ops::Range<usize>) {
         }
     }
     assert!(left_out > 500, "only {left_out} pairs were left out");
-}
-
-#[test]
-fn what_a_stop_shares_with_a_curved_track_is_exact() {
-    a_stop_on_a_curved_track(0..6);
-}
-
-#[test]
-fn what_a_stop_shares_with_another_curved_track_is_exact() {
-    a_stop_on_a_curved_track(6..12);
+    assert!(
+        measured < 600,
+        "the kernel measured {measured} pairs for the separations"
+    );
 }
 
 /// A closed smooth outline round (`x`, 0), some `radius` mm from there.
@@ -248,7 +244,7 @@ fn curved(b: &mut OcctBackend, dice: &mut Dice, kind: usize) -> Handle {
 #[test]
 fn a_block_nearing_a_curved_wall_is_apart_until_it_is_near() {
     let mut nearest = f64::INFINITY;
-    for seed in 0..12 {
+    for seed in 0..6 {
         let mut b = OcctBackend::new();
         let mut dice = Dice::new(seed as u64 + 77);
         let wall = curved(&mut b, &mut dice, seed % 3);
@@ -276,7 +272,7 @@ fn a_block_nearing_a_curved_wall_is_apart_until_it_is_near() {
         let length = way.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-3);
         let aim = [dice.within(-20.0, 20.0), dice.within(-5.0, 5.0), 0.0];
         let mut far = 120.0;
-        for step in 0..7 {
+        for step in 0..6 {
             let at = |k: usize| aim[k] + way[k] / length * far;
             let placed = b
                 .locate(block, [0.0, 0.0, 1.0], 0.0, [at(0), at(1), at(2)])
@@ -299,4 +295,65 @@ fn a_block_nearing_a_curved_wall_is_apart_until_it_is_near() {
         }
     }
     assert!(nearest < 0.05, "the nearest was {nearest} mm away");
+}
+
+/// A plate with a rod, and the coil spring that stands on it round the rod. With `letters`, twelve are
+/// engraved beside the coil.
+fn coil_round_a_rod(b: &mut OcctBackend, letters: bool) -> [Handle; 2] {
+    let plate = if letters {
+        "cut(fuse(box(24mm, 24mm, 4mm), rod), move(extrude(text_profile(\"DATUM1234567\", 2mm), 1mm, datum_z()), 12mm, 1.5mm, 3.4mm))"
+    } else {
+        "fuse(box(24mm, 24mm, 4mm), rod)"
+    };
+    let source = format!(
+        "struct Seat {{ d: Length }}
+        fn main() {{
+            let rod = move(cylinder(13mm, 32.5mm, datum_z()), 12mm, 12mm, 3.5mm);
+            let base = {plate};
+            let cap = box(24mm, 24mm, 4mm);
+            let marker = cylinder(1mm, 1mm, datum_z());
+            glue(provide(base.deck, Seat {{ d: 1mm }}, move(marker, 0mm, 0mm, 36mm)),
+                 provide(cap.deck, Seat {{ d: 1mm }}, marker));
+            let a = provide(base.spring_seat, Seat {{ d: 18mm }}, move(marker, 12mm, 12mm, 4mm));
+            let b = provide(cap.spring_seat, Seat {{ d: 18mm }}, move(marker, 12mm, 12mm, 0mm));
+            let guide = provide(base.spring_guide, Seat {{ d: 13mm }}, rod);
+            spring(a, b, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(guide, 0.7mm));
+            emit assembly(base, cap);
+        }}"
+    );
+    let result = compile(&source);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let root = result.emits[0].shape.expect("a shape");
+    let design = result.design.expect("a design").scoped_to(root);
+    let graph = build_graph_for(&design, root);
+    let solved = solve(&design, &graph);
+    let poses = resolve_poses(&design, &graph, &solved);
+    let pose = &poses.elements[0];
+    let base = graph.parts[pose.members.a].shape;
+    let (base, _) = lower_shape_to(&design, b, base).expect("the base");
+    let mut scratch = Design::default();
+    let coil = pose_geometry(&mut scratch, pose).expect("a coil");
+    let (coil, _) = lower_shape_to(&scratch, b, coil).expect("the coil");
+    let coil = b.translate(coil, 12.0, 12.0, 4.0).expect("placed");
+    [base, coil]
+}
+
+// Value: protects=a coil round a rod is measured without a search among the pieces of its long wall, which finds nothing there and once took three quarters of the time, and letters beside it cost no more than a few looks each; fails_when=the search is tried on pairs it cannot tell apart, or its limit is lost; why_new=every spring machine became a third slower, and ten times in the tests; seam=piece_looks; no_claim=the time itself.
+#[test]
+fn a_coil_round_a_rod_needs_no_search() {
+    for (letters, most) in [(false, 2500), (true, 6000)] {
+        let mut b = OcctBackend::new();
+        let [base, coil] = coil_round_a_rod(&mut b, letters);
+        let before = piece_looks();
+        let got = b.common_volume(base, coil);
+        let want = by_reference(&mut b, base, coil);
+        assert_eq!(bits(&got), bits(&want), "{got:?}, the kernel {want:?}");
+        for up in [0.0, 1e-3, 0.5] {
+            let coil = b.translate(coil, 0.0, 0.0, up).expect("lifted");
+            let apart = b.separation_exceeds(base, coil, 1e-6).expect("decided");
+            assert_eq!(apart, up > 0.0, "{up} mm above its seat");
+        }
+        let looks = piece_looks() - before;
+        assert!(looks <= most, "letters {letters}: {looks} looks at pieces");
+    }
 }

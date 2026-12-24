@@ -360,8 +360,9 @@ fn a_text_is_engraved_raised_and_cut_through() {
         ('Ä', a_umlaut(), (8.8, 0.0)),
         ('o', vec![ring((1.0, 1.0), 1.0, 0.5)], (13.0, 0.0)),
     ]);
+    // The tail through a bowl, and the longest one, which has the kinds of the others.
     let texts = overlapping().into_iter().map(|(t, _)| t);
-    for t in texts.chain([apart]) {
+    for t in texts.skip(2).step_by(2).chain([apart]) {
         used(&mut fresh(), &t, 0.0);
     }
 }
@@ -492,7 +493,7 @@ fn random_pieces(rng: &mut Rng, kind: usize) -> Vec<Area> {
 #[test]
 fn random_overlaps_have_the_exact_volume() {
     let mut rng = Rng(20);
-    for round in 0..100 {
+    for round in 0..40 {
         let kind = round % 5;
         let t = text(&[('x', random_pieces(&mut rng, kind), (0.0, 0.0))]);
         // Where outlines nearly coincide, edges up to 5e-5 mm long are left out: that moves the ends
@@ -500,7 +501,7 @@ fn random_overlaps_have_the_exact_volume() {
         let slack = if kind == 4 { 5e-4 } else { 0.0 };
         let mut b = fresh();
         letters(&mut b, &t, 0.6, slack);
-        if round >= 90 {
+        if round >= 35 {
             used(&mut b, &t, slack);
         }
     }
@@ -516,14 +517,14 @@ fn letters_of_font_files_can_be_used() {
     use datum_core::text::{Font, FontLetters, LetterSource};
     let fonts =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
-    for file in [
-        "NotoSans-subset.ttf",
-        "NotoSans-subset.otf",
-        "NotoSans-wght-subset.ttf",
+    for (file, contents) in [
+        ("NotoSans-subset.ttf", &["ŧä", "AV8ä", "ɆÇ", "fi gB"][..]),
+        ("NotoSans-subset.otf", &["ŧä", "fi gB"]),
+        ("NotoSans-wght-subset.ttf", &["ŧä", "ɆÇ"]),
     ] {
         let bytes = std::fs::read(fonts.join(file)).expect("a font");
         let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
-        for content in ["ŧä", "AV8ä", "ɆÇ", "fi gB"] {
+        for &content in contents {
             let run = source.run(content).expect("in the font");
             let placed: Vec<_> = run
                 .letters

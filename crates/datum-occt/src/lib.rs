@@ -124,10 +124,18 @@ pub fn common_pairs_left_out() -> u64 {
     ffi::common_pairs_left_out()
 }
 
-/// TESTS: how many pairs of faces, edges and corners `separation_exceeds` measured on this thread.
+/// TESTS: how many pairs of faces, edges and corners `separation_exceeds` measured on this thread,
+/// without those of a corner and an edge or another corner.
 #[doc(hidden)]
 pub fn separation_pairs_measured() -> u64 {
     ffi::separation_pairs_measured()
+}
+
+/// TESTS: how many looks at pairs of pieces the search for what is apart took on this thread
+/// (`LongShapes`).
+#[doc(hidden)]
+pub fn piece_looks() -> u64 {
+    ffi::piece_looks()
 }
 
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
@@ -231,6 +239,7 @@ mod ffi {
 
     unsafe extern "C++" {
         include!("src/shim.h");
+        include!("src/bounds.h");
         include!("src/boolean.h");
 
         type OcctCtx;
@@ -275,6 +284,9 @@ mod ffi {
 
         /// TESTS: how many pairs of sub-shapes `separation_exceeds` measured on this thread.
         fn separation_pairs_measured() -> u64;
+
+        /// TESTS: how many looks at pairs of pieces were taken on this thread.
+        fn piece_looks() -> u64;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
         fn last_facts_shapes() -> u64;

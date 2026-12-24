@@ -71,6 +71,8 @@
 //! Every failing proof is a localized E-code naming the margin (actual vs required)
 //! and a concrete fix; an unmeasurable one is an explicit INDETERMINATE (`W0721`).
 
+use std::cell::Cell;
+
 use crate::assembly::Transform;
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
@@ -6308,9 +6310,19 @@ trait Envelope {
 
     /// Whether `mesh` PROVES its body clear of the region ([`crate::collide::clear_of_region`]):
     /// arithmetic on its triangles, no boolean and no distance query. `false` proves nothing.
-    fn clear_by_mesh(&self, frame: &Transform, mesh: &crate::collide::MeshInstance) -> bool {
+    /// Every distance takes one of `looks`; where there are none left, nothing is proven.
+    fn clear_by_mesh(
+        &self,
+        frame: &Transform,
+        mesh: &crate::collide::MeshInstance,
+        looks: &Cell<usize>,
+    ) -> bool {
         let local = frame.inverse();
         crate::collide::clear_of_region(mesh, KERNEL_CONTACT_MM, frame.apply(self.witness()), |p| {
+            let Some(left) = looks.get().checked_sub(1) else {
+                return f64::NAN;
+            };
+            looks.set(left);
             self.distance(local.apply(p))
         })
     }
@@ -6688,9 +6700,14 @@ impl Swept {
     }
 
     /// [`Envelope::clear_by_mesh`].
-    fn clear_by_mesh(&self, frame: &Transform, mesh: &crate::collide::MeshInstance) -> bool {
-        (self.cap.as_ref()).is_some_and(|c| c.clear_by_mesh(frame, mesh))
-            || self.sector.clear_by_mesh(frame, mesh)
+    fn clear_by_mesh(
+        &self,
+        frame: &Transform,
+        mesh: &crate::collide::MeshInstance,
+        looks: &Cell<usize>,
+    ) -> bool {
+        (self.cap.as_ref()).is_some_and(|c| c.clear_by_mesh(frame, mesh, looks))
+            || self.sector.clear_by_mesh(frame, mesh, looks)
     }
 
     /// [`Envelope::clear_by_kernel`].
@@ -6736,7 +6753,9 @@ fn piece_clear(
     let _ = backend.arena_truncate(mark);
     let Some(bb) = bb else { return false };
     let swept = Swept::of(spec, [piece.r_lo, piece.r_hi], &bb);
-    let by_mesh = (fixed.mesh.as_ref()).is_some_and(|mesh| swept.clear_by_mesh(frame, mesh));
+    let looks = Cell::new(usize::MAX);
+    let by_mesh =
+        (fixed.mesh.as_ref()).is_some_and(|mesh| swept.clear_by_mesh(frame, mesh, &looks));
     let clear = by_mesh || swept.clear_by_kernel(backend, frame, fixed.h);
     swept.note("swept box", clear, by_mesh);
     clear
