@@ -116,12 +116,12 @@ impl Shared<'_> {
             first: if raw.first_ok {
                 Ok(raw.first)
             } else {
-                Err(GeometryError::new(raw.first_error))
+                Err(crate::message_err(&raw.first_error))
             },
             then: match raw.then_state {
                 0 => None,
                 1 => Some(Ok(raw.then)),
-                _ => Some(Err(GeometryError::new(raw.then_error))),
+                _ => Some(Err(crate::message_err(&raw.then_error))),
             },
         }
     }
