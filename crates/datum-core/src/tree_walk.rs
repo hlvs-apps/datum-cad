@@ -2,6 +2,7 @@
 //! `mirror` and every copy of a pattern.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::assembly::Transform;
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
@@ -19,6 +20,10 @@ pub trait Frame: Copy {
     /// The place of the input of `shape`, which a `move`, `rotate`, `mirror` or pattern `shape` puts
     /// at `step` (one copy of it); `None` where that cannot be told.
     fn below(&self, shape: &Shape, step: Option<Transform>) -> Self;
+    /// The place of input number `input` of a `shape` that leaves its inputs where they are.
+    fn within(&self, _shape: &Shape, _input: usize) -> Self {
+        *self
+    }
 }
 
 /// The whole transform into the frame of the root, `None` once a step cannot be told.
@@ -41,8 +46,15 @@ impl Frame for Option<Transform> {
     }
 }
 
+/// What a walk still has to do: a shape at its place, or the next copies of a pattern at its place.
+enum Next<'a, F> {
+    Shape(ShapeId, F),
+    Copies(&'a Shape, F, Range<usize>),
+}
+
 /// Walk the tree of `root`, which stands at `start`, in source order and each shape once per place.
-/// `visit` says whether to go on below a shape. `false` once `budget`, a step per shape, is spent.
+/// `visit` says whether to go on below a shape. `false` once `budget`, a step per shape and per copy of
+/// one, is spent: nothing is done that it does not count.
 pub fn walk<F: Frame>(
     design: &Design,
     root: ShapeId,
@@ -51,8 +63,19 @@ pub fn walk<F: Frame>(
     mut visit: impl FnMut(ShapeId, &F) -> bool,
 ) -> bool {
     let mut seen: BTreeSet<(ShapeId, F::Key)> = BTreeSet::new();
-    let mut stack = vec![(root, start)];
-    while let Some((id, at)) = stack.pop() {
+    let mut stack = vec![Next::Shape(root, start)];
+    while let Some(next) = stack.pop() {
+        let (id, at) = match next {
+            Next::Shape(id, at) => (id, at),
+            Next::Copies(shape, at, mut left) => {
+                let (Some(k), Some(&input)) = (left.next(), shape.inputs.first()) else {
+                    continue;
+                };
+                let below = at.below(shape, step(shape, k));
+                stack.push(Next::Copies(shape, at, left));
+                (input, below)
+            }
+        };
         if *budget == 0 {
             return false;
         }
@@ -63,62 +86,71 @@ pub fn walk<F: Frame>(
         let Some(shape) = design.shapes.get(id.0) else {
             continue;
         };
-        let steps = match &shape.kind {
-            ShapeKind::Translate { dx, dy, dz } => {
-                vec![Some(Transform::translation(dx.value, dy.value, dz.value))]
-            }
-            ShapeKind::Rotate { ax, ay, az, angle } => {
-                vec![Transform::rotation(
-                    ax.value,
-                    ay.value,
-                    az.value,
-                    angle.value,
-                )]
-            }
-            ShapeKind::Mirror { nx, ny, nz } => {
-                vec![Transform::mirror(nx.value, ny.value, nz.value)]
-            }
-            ShapeKind::LinearPattern { count, spacing } => copies(count.value, |k, _| {
-                Some(Transform::translation(0.0, 0.0, k * spacing.value))
-            }),
-            // Out by the radius along +X, then turned about Z.
-            ShapeKind::CircularPattern { count, radius } => copies(count.value, |k, n| {
-                Transform::rotation(0.0, 0.0, 1.0, std::f64::consts::TAU * k / n)
-                    .map(|turn| turn.compose(&Transform::translation(radius.value, 0.0, 0.0)))
-            }),
-            // Everything else leaves its inputs where they are.
-            _ => {
-                stack.extend(shape.inputs.iter().rev().map(|&i| (i, at)));
-                continue;
-            }
-        };
-        let Some(&input) = shape.inputs.first() else {
+        let Some(count) = copies(shape) else {
+            let inputs = shape.inputs.iter().enumerate().rev();
+            stack.extend(inputs.map(|(k, &input)| Next::Shape(input, at.within(shape, k))));
             continue;
         };
-        let mut last = None;
-        for step in steps.into_iter().rev() {
-            let below = at.below(shape, step);
-            let key = Some(below.key());
-            if key != last {
-                stack.push((input, below));
-                last = key;
-            }
-        }
+        // All copies are at one place if the first and the last are.
+        let key = |k| at.below(shape, step(shape, k)).key();
+        let count = if count > 1 && key(0) == key(count - 1) {
+            1
+        } else {
+            count
+        };
+        stack.push(Next::Copies(shape, at, 0..count));
     }
     true
 }
 
-/// The step of each of `count` copies; a count that is none has one copy at an unknown place.
-fn copies(count: f64, step: impl Fn(f64, f64) -> Option<Transform>) -> Vec<Option<Transform>> {
-    let n = count.round();
-    if !(1.0..=MAX_COPIES as f64).contains(&n) {
-        return vec![None];
+/// How many copies of its input `shape` puts somewhere (a `move` one); `None` for a shape that leaves
+/// its inputs where they are.
+pub(crate) fn copies(shape: &Shape) -> Option<usize> {
+    match &shape.kind {
+        ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. } => {
+            Some(1)
+        }
+        ShapeKind::LinearPattern { count, .. } | ShapeKind::CircularPattern { count, .. } => {
+            Some(followed(count.value).map_or(1, |n| n as usize))
+        }
+        _ => None,
     }
-    (0..n as usize).map(|k| step(k as f64, n)).collect()
+}
+
+/// Where `shape` puts copy `k` of its input, `None` where that cannot be told.
+pub(crate) fn step(shape: &Shape, k: usize) -> Option<Transform> {
+    let k = k as f64;
+    match &shape.kind {
+        ShapeKind::Translate { dx, dy, dz } => {
+            Some(Transform::translation(dx.value, dy.value, dz.value))
+        }
+        ShapeKind::Rotate { ax, ay, az, angle } => {
+            Transform::rotation(ax.value, ay.value, az.value, angle.value)
+        }
+        ShapeKind::Mirror { nx, ny, nz } => Transform::mirror(nx.value, ny.value, nz.value),
+        ShapeKind::LinearPattern { count, spacing } => {
+            followed(count.value).map(|_| Transform::translation(0.0, 0.0, k * spacing.value))
+        }
+        // Out by the radius along +X, then turned about Z.
+        ShapeKind::CircularPattern { count, radius } => {
+            let turn = std::f64::consts::TAU * k / followed(count.value)?;
+            let out = Transform::translation(radius.value, 0.0, 0.0);
+            Transform::rotation(0.0, 0.0, 1.0, turn).map(|turn| turn.compose(&out))
+        }
+        _ => None,
+    }
+}
+
+/// The `count` of a pattern whose copies are followed. Any other has one copy at an unknown place.
+fn followed(count: f64) -> Option<f64> {
+    let n = count.round();
+    (1.0..=MAX_COPIES as f64).contains(&n).then_some(n)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::pipeline::compile;
 
@@ -178,5 +210,61 @@ mod tests {
         }
         let (some, whole) = places("emit linear_pattern(b, 9, 3mm, datum_z());", 4);
         assert_eq!((some.len(), whole), (3, false));
+        // One step for the pattern and one for each copy.
+        assert!(!places("emit linear_pattern(b, 9, 3mm, datum_z());", 9).1);
+        assert!(places("emit linear_pattern(b, 9, 3mm, datum_z());", 10).1);
+    }
+
+    /// Counts how often a place is asked for. Every place is another one, or all are one.
+    #[derive(Clone, Copy)]
+    struct Counting<'a> {
+        asked: &'a Cell<usize>,
+        place: usize,
+        differ: bool,
+    }
+
+    impl Frame for Counting<'_> {
+        type Key = usize;
+
+        fn key(&self) -> usize {
+            self.place
+        }
+
+        fn below(&self, _shape: &Shape, _step: Option<Transform>) -> Self {
+            self.asked.set(self.asked.get() + 1);
+            let place = if self.differ { self.asked.get() } else { 0 };
+            Counting { place, ..*self }
+        }
+    }
+
+    // Value: protects=a walk does no work that its budget does not count, however large the patterns
+    // in it are; fails_when=the copies of a pattern are listed before the first is visited, or all are
+    // followed where they are one place; why_new=the budget counted visits only; seam=none; no_claim=
+    // what callers do when it is spent
+    #[test]
+    fn a_walk_does_what_its_budget_counts() {
+        let mut shape = "b".to_string();
+        for _ in 0..5 {
+            shape = format!("circular_pattern({shape}, 200000, 9mm, datum_z())");
+        }
+        let source = format!("fn main() {{ let b = box(1mm, 1mm, 1mm); emit {shape}; }}");
+        let result = compile(&source);
+        let root = result.emits[0].shape.expect("a shape");
+        let design = result.design.expect("a design");
+        for (differ, visits, ended) in [(true, 1000, false), (false, 6, true)] {
+            let asked = Cell::new(0);
+            let start = Counting {
+                asked: &asked,
+                place: 0,
+                differ,
+            };
+            let (mut budget, mut visited) = (1000, 0);
+            let whole = walk(&design, root, start, &mut budget, |_, _| {
+                visited += 1;
+                true
+            });
+            assert_eq!((visited, whole), (visits, ended));
+            assert!(asked.get() <= 3 * visits, "{} places", asked.get());
+        }
     }
 }

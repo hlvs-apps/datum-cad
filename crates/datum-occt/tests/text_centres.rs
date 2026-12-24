@@ -80,6 +80,29 @@ fn only_centres_that_fall_out_are_told() {
         ("emit cut(plate(), blind(\"OA8\"));", vec![]),
         // Raised letters are pieces, not centres.
         ("emit letters(\"OA8\", 2mm);", vec![]),
+        // Nor is a smaller text or a pin in the middle of a raised one.
+        (
+            "let i = extrude(text_profile(\"i\", 3mm), 2mm, datum_z());
+             emit move(union(letters(\"O\", 2mm), i), 1mm, 0mm, 0mm);",
+            vec![],
+        ),
+        (
+            "let ring = move(union(letters(\"O\", 2mm), cylinder(1mm, 2mm, datum_z())), 30mm, 10mm, 0mm);
+             emit cut(ring, move(box(60mm, 1mm, 1mm), 0mm, 9.5mm, 1.5mm));",
+            vec![],
+        ),
+        // What is cut out of a tool stays.
+        (
+            "let o = cut(plate(), cut(move(box(70mm, 30mm, 5mm), -5mm, -5mm, -1mm), through(\"O\")));
+             emit move(union(o, move(cylinder(1mm, 3mm, datum_z()), 30mm, 10mm, 0mm)), 1mm, 0mm, 0mm);",
+            vec![],
+        ),
+        // Every kind of tool.
+        ("emit cut_opt(plate(), through(\"O\"));", vec![one("O", part, "O")]),
+        (
+            "emit cut(plate(), fuse(through(\"O\"), move(box(9mm, 1mm, 9mm), 34mm, 9.5mm, -1mm)));",
+            vec![one("O", part, "O")],
+        ),
         // Held again by a bar, by a plate behind them, and one of two.
         (
             "emit fuse(cut(plate(), through(\"OQ\")), move(box(60mm, 1mm, 3mm), 0mm, 9.5mm, 0mm));",

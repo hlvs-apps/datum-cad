@@ -834,6 +834,26 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Why:** `datum configure --printer x` shows the threads of the project's default printer, not those `datum export --printer x` prints.
 **Context:** `command` in `crates/datum-cli/src/serve/build.rs` starts `__display-build` without it. Issue #78.
 
+## Deferred from text on parts (2026-12-24)
+
+### `W0541` misses a loose piece that several letters enclose together
+**Priority:** P3
+**What:** Warn about every piece that a cut text leaves loose, not only about one in the hole of a single letter.
+**Why:** `"┌┐\n└┘"` in a font with box-drawing characters, cut right through a plate, cuts the middle out and nothing is told.
+**Context:** `holes_of` in `crates/datum-core/src/text/centres.rs` takes the holes of each letter shape. The holes of all letters of a text united (`text/union.rs`) would have this one too.
+
+### A laser export of letters of a font is slow
+**Priority:** P3
+**What:** Profile the laser export of a plate with letters of a font cut out, then make it faster.
+**Why:** Nine letters take 9.4 s of CPU time in every run.
+**Context:** The check for constant thickness (`laser_difference_empty`, `crates/datum-occt/src/shim.cpp`) runs two more booleans on the finished plate. Whether they take the time is not measured.
+
+### `datum draw` writes megabytes for letters of a font
+**Priority:** P3
+**What:** Draw a Bézier curve as a path or with far fewer lines.
+**Why:** A plate with one word in a font is 6 MB of SVG; the plate alone is 4 kB.
+**Context:** Every curve of a letter becomes many short `<line>` elements, in each view. An ellipse and a spline profile have the same.
+
 ## Deferred from the live parameters (2026-12-23)
 
 ### An Apply button that writes tried values into the source, with version control
