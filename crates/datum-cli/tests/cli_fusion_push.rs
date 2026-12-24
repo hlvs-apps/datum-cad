@@ -792,3 +792,21 @@ fn only_a_real_change_starts_the_parameter_checks() {
         assert_eq!(checks, if off { every } else { 0 }, "{said}");
     }
 }
+
+// Value: protects=a scan opens no part again that it read at this version; fails_when=the stamp of a
+// part's faces keeps its record out of the store, as that of an assembly does, and every push opens
+// every part; why_new=the store is switched off in the other tests; seam=scan_cache::eligible;
+// no_claim=how long Fusion takes to open one
+#[test]
+fn a_scan_opens_a_part_it_has_read_only_once() {
+    let mut bench = Bench::new("scans");
+    bench.scans = bench.dir.join("scans");
+    bench.export(RIG);
+    bench.push(&[]);
+    // (The assembly is walked again.)
+    let (_, said) = bench.push(&["--dry-run"]);
+    assert!(
+        said.contains("scan: reused 3 of 4 saved document(s)"),
+        "{said}"
+    );
+}
