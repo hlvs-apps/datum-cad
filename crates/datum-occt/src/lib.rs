@@ -2555,15 +2555,17 @@ fn err(e: cxx::Exception) -> GeometryError {
     message_err(e.what())
 }
 
-/// A shim message as a [`GeometryError`]. One failure carries its code from wherever a boolean
-/// runs, and the operations around it may have put their own name in front: `E0417:`, the
-/// kernel returned a solid that contradicts its operands. What follows the tag names the
-/// boolean; any other message has no code.
+/// A shim message as a [`GeometryError`]. Two failures carry their code from wherever the kernel is
+/// asked, and the operations around it may have put their own name in front: `E0417:`, a boolean
+/// returned a solid that contradicts its operands, and `E0418:`, a body of triangles without
+/// surfaces. What follows the tag names the operation; any other message has no code.
 fn message_err(msg: &str) -> GeometryError {
-    match msg.split_once("E0417:") {
-        Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
-        None => GeometryError::new(msg),
+    for (tag, code) in [("E0417:", "E0417"), ("E0418:", "E0418")] {
+        if let Some((_, rest)) = msg.split_once(tag) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
     }
+    GeometryError::new(msg)
 }
 
 /// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
@@ -2633,7 +2635,9 @@ fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<Sol
             at,
             within,
             of,
-            unknown: unknown.next().filter(|why| !why.is_empty()),
+            unknown: (unknown.next())
+                .filter(|why| !why.is_empty())
+                .map(|why| message_err(&why).message),
             a,
             b,
         });

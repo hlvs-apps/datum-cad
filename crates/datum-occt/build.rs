@@ -172,6 +172,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/measure.h",
         "src/rays.cpp",
         "src/rays.h",
+        "src/triangles_only.cpp",
+        "src/triangles_only.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);
@@ -221,6 +223,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/splines.h",
     "src/step_file.cpp",
     "src/step_file.h",
+    "src/triangles_only.cpp",
+    "src/triangles_only.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -268,6 +272,7 @@ fn main() {
         .file("src/rays.cpp")
         .file("src/splines.cpp")
         .file("src/step_file.cpp")
+        .file("src/triangles_only.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")

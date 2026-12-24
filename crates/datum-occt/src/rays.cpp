@@ -28,6 +28,7 @@
 // the tolerance of the tip's vertex closes. A ray through such a hole is cast beside it too.
 
 #include "src/rays.h"
+#include "src/triangles_only.h"
 
 #include <algorithm>
 #include <array>
@@ -1017,6 +1018,7 @@ struct RayCaster::Faces {
 namespace {
 
 bool closed_form(const TopoDS_Face& face) {
+  require_surfaces("ray", face);
   return BRepAdaptor_Surface(face, Standard_False).GetType() <= GeomAbs_Torus;
 }
 

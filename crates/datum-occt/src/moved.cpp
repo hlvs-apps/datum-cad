@@ -15,12 +15,12 @@
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
-#include <TopExp_Explorer.hxx>
-#include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Trsf.hxx>
+
+#include "src/triangles_only.h"
 
 namespace datum_occt {
 namespace {
@@ -50,15 +50,6 @@ class MovedWithTriangles : public BRepTools_TrsfModification {
 };
 
 }  // namespace
-
-bool has_faces_of_triangles_only(const TopoDS_Shape& shape) {
-  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    if (!BRep_Tool::IsGeometric(TopoDS::Face(ex.Current()))) {
-      return true;
-    }
-  }
-  return false;
-}
 
 TopoDS_Shape moved_copy(const TopoDS_Shape& shape, const gp_Trsf& by) {
   if (shape.IsNull() || !has_faces_of_triangles_only(shape)) {

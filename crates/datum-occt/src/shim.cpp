@@ -13,6 +13,7 @@
 #include "src/moved.h"
 #include "src/splines.h"
 #include "src/step_file.h"
+#include "src/triangles_only.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -2671,6 +2672,7 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
+  require_surfaces_where_they_meet(name, operands);
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
   if (SOLID_BOOLEAN_KNOWS_KERNEL && shares != nullptr) {
@@ -4719,6 +4721,7 @@ struct RegionSolid {
 // fillet_in/chamfer_in, whose region problems are that code; "" for the FEM queries).
 static std::vector<RegionSolid> load_region_solids(const TopoDS_Shape& region,
                                                    const std::string& tag, double tol) {
+  require_surfaces("region", region);
   std::vector<RegionSolid> rsolids;
   for (TopExp_Explorer ex(region, TopAbs_SOLID); ex.More(); ex.Next()) {
     const double vol = signed_volume(ex.Current());
@@ -5381,6 +5384,7 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     double area = 0.0, error = 0.0;
     Bnd_Box box;
     for (const TopoDS_Shape& rsolid : solids) {
+      require_surfaces_where_they_meet("region_overlap", {faces, rsolid});
       // Non-destructive: `faces` are the part's own faces.
       BRepAlgoAPI_Common common;
       {
@@ -6039,6 +6043,7 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
         continue;
       }
       // `boolean_of`'s steps, spelled out: the cut faces are read from the operation's history.
+      require_surfaces("section", solid);
       const std::vector<TopoDS_Shape> operands = imprint_crossings({solid, halfspace});
       BRepAlgoAPI_Common op;
       TopTools_ListOfShape args, tools;
@@ -8800,6 +8805,8 @@ static Gap perform(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel
 // BRepExtrema_DistShapeShape(s1, s2) (SetMultiThread(parallel)).Value(), or the exception it
 // throws when it finds no distance — through the gap engine where it applies.
 static double extrema_distance(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel) {
+  require_surfaces("distance", s1);
+  require_surfaces("distance", s2);
 #if DATUM_GAP_ENGINE
   if (!t_gap_reference && gap_engine::handles(s1, s2)) {
     bool measured = false;
@@ -10031,6 +10038,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         TopoDS_Shape& result, bool& wrong, const SolidFacts* facts_a,
                         const SolidFacts* facts_b) {
   wrong = false;
+  require_surfaces_where_they_meet("common_volume", {a, b});
   const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
   BRepAlgoAPI_Common common;
   TopTools_ListOfShape args, tools;
