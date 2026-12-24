@@ -30,6 +30,7 @@
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <Geom_Curve.hxx>
 #include <NCollection_DataMap.hxx>
@@ -45,6 +46,7 @@
 
 #include "src/bounds.h"
 #include "src/hulls.h"
+#include "src/shape_box.h"
 #include "src/sheet.h"
 
 namespace datum_occt {
@@ -53,7 +55,11 @@ namespace {
 
 using namespace sheet;
 
-// Pieces that overlap by less than this (mm) along some axis are taken to be apart.
+// Pieces that are this far (mm) apart along some axis do not meet. (Two that end at one border both reach
+// a face that lies exactly there, but for rounding. Neither may leave it to the other.)
+constexpr double APART = 1e-9;
+
+// Pieces lead aside to each other by this much more (mm) than the lean of their normals says.
 constexpr double SLIVER = 1e-4;
 
 // A distance is known when it is not off by more (mm), and one that is asked for whether it is larger
@@ -80,6 +86,10 @@ constexpr double SMALLEST_BESIDE = 0.25;
 
 // A piece whose normals turn no further (rad) is flat enough to be judged.
 constexpr double NARROW = 0.6;
+
+// One whose normals turn so far (rad) faces no side: the wall round a drop has no mean normal, and how it
+// lies along one says nothing.
+constexpr double BLIND = 1.5;
 
 // So many pairs of pieces are looked at for two shapes (some seconds): then nothing is told. (Two bodies
 // that touch along a line take some thousand.)
@@ -471,6 +481,20 @@ class RootPairs {
   std::vector<std::pair<int, int>> open_;
 };
 
+// Which of two pieces has to be cut before anything can be said of them, as it is `BLIND`, and where: along u
+// or v of the one (0, 1) or of the other (2, 3), whichever way it turns more. -1: neither, or it is no larger
+// than `least` (mm).
+int blind(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, double least) {
+  const bool of_p = p.cone >= q.cone;
+  const Piece& x = of_p ? p : q;
+  if (x.cone < BLIND || x.reach <= least) {
+    return -1;
+  }
+  const Sheet& of = of_p ? a : b;
+  const double u = of.turning(x, 0), v = of.turning(x, 1);
+  return std::max(u, v) > 0.1 ? (of_p ? 0 : 2) + (v > u ? 1 : 0) : -1;
+}
+
 // The places where `a` and `b` cross, into `out`. False when only the first is wanted and found.
 bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
   const std::size_t before = out.found.size();
@@ -497,7 +521,7 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
       const Range x = c % 2 == 0 ? p.along[c / 2] : seen(a.poles(p), p.nu * p.nv, axis);
       const Range y = c % 2 == 1 ? q.along[c / 2] : seen(b.poles(q), q.nu * q.nv, axis);
       const double both = std::min(x.hi - y.lo, y.hi - x.lo);
-      done = both < SLIVER || (c < 2 && std::max(x.hi - y.lo, y.hi - x.lo) <= TOUCH);
+      done = both < -APART || (c < 2 && std::max(x.hi - y.lo, y.hi - x.lo) <= TOUCH);
       const double part = both / (x.hi - x.lo + y.hi - y.lo);
       if (part < closest) {
         closest = part;
@@ -585,8 +609,12 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
         spread[2 + k] = p_first ? 0.0 : b.spread(q, aim, k);
       }
     }
-    const int widest =
-        static_cast<int>(std::max_element(spread.begin(), spread.end()) - spread.begin());
+    int widest = blind(a, p, b, q, smallest);
+    if (widest >= 0) {
+      spread[widest] = INF;
+    } else {
+      widest = static_cast<int>(std::max_element(spread.begin(), spread.end()) - spread.begin());
+    }
     if (spread[widest] <= 0.25 * TOUCH || ((askew || missed) && spread[widest] <= smallest)) {
       continue;
     }
@@ -675,7 +703,10 @@ bool come_near(Sheet& a, Sheet& b, double& gap, double exact, std::size_t& looks
       }
     }
     const double most = std::max({bend(p), bend(q)});
-    const bool cut_p = most > 0.25 * exact ? bend(p) >= bend(q) : p.reach >= q.reach;
+    const int first = blind(a, p, b, q, exact);
+    const bool cut_p = first >= 0             ? first < 2
+                       : most > 0.25 * exact ? bend(p) >= bend(q)
+                                             : p.reach >= q.reach;
     std::array<double, 2> spread;
     for (const int k : {0, 1}) {
       const gp_XYZ& along = most > 0.25 * exact ? (cut_p ? p : q).axes[0] : aim;
@@ -688,8 +719,8 @@ bool come_near(Sheet& a, Sheet& b, double& gap, double exact, std::size_t& looks
         spread[k] = std::max(of.spread(x, x.axes[1], k), of.spread(x, x.axes[2], k));
       }
     }
-    const int widest = spread[1] > spread[0] ? 1 : 0;
-    if (spread[widest] <= 0.25 * exact) {
+    const int widest = first >= 0 ? first % 2 : spread[1] > spread[0] ? 1 : 0;
+    if (first < 0 && spread[widest] <= 0.25 * exact) {
       continue;
     }
     if (cut_p) {
@@ -776,8 +807,11 @@ bool edge_comes_near(Sheet& e, Sheet& o, double& gap, double exact, std::size_t&
     // the face may end between. So where it ends in a piece that is far larger than the other.
     const auto bend = [](const Piece& x) { return x.along[0].hi - x.along[0].lo; };
     const double bent = bend(p) + bend(q);
+    const int first = blind(e, p, o, q, exact);
     std::array<double, 3> spread{};
-    if (bent <= 0.25 * exact || met + bent < wanted || (q.side == 0 && q.reach > 2.0 * p.reach)) {
+    if (first >= 0) {
+      spread[first < 2 ? 0 : first - 1] = INF;
+    } else if (bent <= 0.25 * exact || met + bent < wanted || (q.side == 0 && q.reach > 2.0 * p.reach)) {
       if (p.reach + q.reach <= 0.5 * exact) {
         continue;
       }
@@ -827,8 +861,7 @@ struct Crosser::Faces {
         ruled = flat || type == GeomAbs_Cylinder || type == GeomAbs_Cone;
       }
       if (!(flat && !is_edge && box_of_edges()) && !sound_atom_box(shape, is_edge ? 1 : 2, box)) {
-        box = read() != nullptr ? read()->box()
-                                : std::array<double, 6>{-INF, -INF, -INF, INF, INF, INF};
+        box = read() != nullptr ? read()->box() : box_of_kernel();
       }
     }
     // Null: it is none that can be read (`rays.cpp`).
@@ -848,6 +881,19 @@ struct Crosser::Faces {
    private:
     bool asked_ = false;
     std::unique_ptr<Sheet> sheet_;
+
+    // Of what cannot be read, wider by a hundredth: nobody can say how good it is.
+    std::array<double, 6> box_of_kernel() const {
+      Bnd_Box all;
+      add_box(shape, all);
+      if (all.IsVoid() || all.IsOpen()) {
+        return {-INF, -INF, -INF, INF, INF, INF};
+      }
+      all.Enlarge(0.01 * std::sqrt(all.SquareExtent()));
+      std::array<double, 6> out;
+      all.Get(out[0], out[1], out[2], out[3], out[4], out[5]);
+      return out;
+    }
 
     // A flat face lies between its edges.
     bool box_of_edges() {
@@ -887,20 +933,25 @@ struct Crosser::Faces {
   // Whether the two faces of `edge` go on into each other there: what is nearest on it is nearest within
   // either of them.
   static bool smooth(const TopoDS_Edge& edge, const TopTools_ListOfShape& faces) {
-    if (faces.Extent() < 2) {
-      return !faces.IsEmpty() && BRep_Tool::IsClosed(edge, TopoDS::Face(faces.First()));  // a seam
+    if (faces.IsEmpty() || faces.Extent() > 2) {
+      return false;
     }
+    // (At a seam both sides are the one face, which is drawn up to it twice: there and back.)
+    const TopoDS_Face first = TopoDS::Face(faces.First()), last = TopoDS::Face(faces.Last());
+    const bool seam = first.IsSame(last);
+    if (seam && !BRep_Tool::IsClosed(edge, first)) {
+      return false;
+    }
+    const std::array<std::pair<TopoDS_Shape, TopoDS_Face>, 2> sides{
+        {{edge.Oriented(TopAbs_FORWARD), first},
+         {edge.Oriented(seam ? TopAbs_REVERSED : TopAbs_FORWARD), last}}};
     // (Where they meet at this angle, rad, a place beside the edge is not even 1e-5 of the way further.)
     constexpr double FLAT = 3e-3;
     constexpr int N = 6;
     std::array<std::array<gp_XYZ, N + 1>, 2> normals;
-    int side = 0;
-    for (const TopoDS_Shape& face : faces) {
-      if (side == 2) {
-        return false;
-      }
-      const BRepAdaptor_Curve2d line(edge, TopoDS::Face(face));
-      const BRepAdaptor_Surface surface(TopoDS::Face(face), Standard_False);
+    for (const int side : {0, 1}) {
+      const BRepAdaptor_Curve2d line(TopoDS::Edge(sides[side].first), sides[side].second);
+      const BRepAdaptor_Surface surface(sides[side].second, Standard_False);
       for (int k = 0; k <= N; ++k) {
         const gp_Pnt2d at = line.Value(line.FirstParameter() +
                                        (line.LastParameter() - line.FirstParameter()) * k / N);
@@ -913,7 +964,6 @@ struct Crosser::Faces {
         }
         normals[side][k] = normal.XYZ() / normal.Magnitude();
       }
-      ++side;
     }
     for (int k = 0; k <= N; ++k) {
       if (normals[0][k].Crossed(normals[1][k]).Modulus() > FLAT) {
@@ -961,14 +1011,15 @@ struct Crosser::Faces {
   }
 
   // The pairs of a part of `as` and one of `bs` whose boxes come within `gap`, but for those the kernel
-  // can be told by, and how near the boxes are. `nearest_first` sorts them.
+  // can be told by, and how near the boxes are. `nearest_first` sorts them. False: there are more than may
+  // be looked at (`t_most_looks`), and only so many of them are listed.
   struct Pair {
     Known *x, *y;
     double far;
   };
-  static void add_near(const Body& as, const Body& bs, double gap, std::vector<Pair>& out) {
+  static bool add_near(const Body& as, const Body& bs, double gap, std::vector<Pair>& out) {
     if (as.parts.empty() || bs.parts.empty() || box_distance(as.box, bs.box) > gap) {
-      return;
+      return true;
     }
     for (const std::shared_ptr<Known>& x : as.parts) {
       if (box_distance(x->box, bs.box) > gap) {
@@ -979,10 +1030,14 @@ struct Crosser::Faces {
       for (; at != bs.parts.end() && (*at)->box[0] <= x->box[3] + gap; ++at) {
         const double far = told(*x, **at) ? INF : box_distance(x->box, (*at)->box);
         if (far <= gap) {
+          if (out.size() >= t_most_looks) {
+            return false;
+          }
           out.push_back({x.get(), at->get(), far});
         }
       }
     }
+    return true;
   }
   static void nearest_first(std::vector<Pair>& pairs) {
     std::stable_sort(pairs.begin(), pairs.end(),
@@ -1000,7 +1055,7 @@ Crossings Crosser::between(const TopoDS_Shape& a, const TopoDS_Shape& b, bool fi
   Crossings out;
   std::size_t looks = 0;
   std::vector<Faces::Pair> pairs;
-  Faces::add_near(*faces_->of(a, false), *faces_->of(b, false), 0.0, pairs);
+  out.complete = Faces::add_near(*faces_->of(a, false), *faces_->of(b, false), 0.0, pairs);
   Faces::nearest_first(pairs);
   for (const Faces::Pair& pair : pairs) {
     ++out.pairs;
@@ -1032,7 +1087,10 @@ std::optional<double> Crosser::nearer(const TopoDS_Shape& a, const TopoDS_Shape&
     for (const bool edges_of_b : {false, true}) {
       // (Of one face alone its edges are none of its own.)
       if (!(edges_of_a && a.ShapeType() == TopAbs_FACE) && !(edges_of_b && b.ShapeType() == TopAbs_FACE)) {
-        Faces::add_near(*faces_->of(a, edges_of_a), *faces_->of(b, edges_of_b), gap - exact, pairs);
+        if (!Faces::add_near(*faces_->of(a, edges_of_a), *faces_->of(b, edges_of_b), gap - exact,
+                             pairs)) {
+          return std::nullopt;
+        }
       }
     }
   }

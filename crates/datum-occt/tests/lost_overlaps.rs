@@ -7,8 +7,12 @@
 //! lies in one of them has a formula, and a sum over that formula says what two of them share. No
 //! kernel is asked for it.
 
+mod common;
+
 use std::f64::consts::TAU;
 
+use common::splines::{drop, Spline};
+use common::tessellated::read;
 use datum_core::geom::{
     GeometryBackend, Handle, OutlinePoint, PathSpec, PathSpecKind, ProfileAxis,
 };
@@ -1082,6 +1086,120 @@ fn a_twisted_wall_is_crossed_twice() {
             sides.iter().all(|&n| n > 0),
             "twist {twist}, {beside} beside: {sides:?}"
         );
+    }
+}
+
+// Value: protects=a flat face that lies exactly where two patches of a round one meet is seen to cross it;
+// fails_when=pieces that only touch each other's end count as apart: each of the two leaves the face to the
+// other, and the boolean of a ring cut at its middle was vouched for unseen; why_new=the bodies of the other
+// tests meet beside such a border; seam=cross; no_claim=none
+#[test]
+fn a_face_on_the_border_of_two_patches_crosses_them() {
+    let mut b = backend();
+    let ring = Kind::Ring { r: 10.0, tube: 3.0 };
+    let half = [20.0, 20.0, 20.0];
+    for (kind, size) in [
+        (ring, 13.0),
+        (Kind::Ball { r: 7.0 }, 7.0),
+        (
+            Kind::Oval {
+                r: 10.0,
+                wide: 3.0,
+                high: 2.0,
+            },
+            13.0,
+        ),
+    ] {
+        // A block that ends at z = 0, and one that ends at x = 0.
+        for (axis, angle, at) in [
+            ([0.0, 0.0, 1.0], 0.0, [0.0, 0.0, 20.0]),
+            ([0.0, 1.0, 0.0], 0.25 * TAU, [20.0, 0.0, 0.0]),
+        ] {
+            let kind_of_block = Kind::Block { half };
+            let (round, block) = (
+                still(kind),
+                Body {
+                    kind: kind_of_block,
+                    axis,
+                    angle,
+                    at,
+                },
+            );
+            let (round, block) = (round.build(&mut b), block.build(&mut b));
+            let places = b.face_crossings(round, block).expect("looked");
+            let c = if at[2] > 0.0 { 2 } else { 0 };
+            assert!(!places.is_empty(), "{kind:?} at {at:?}");
+            assert!(places
+                .iter()
+                .all(|p| p[c].abs() < 1e-6 && p[(c + 1) % 3].abs() < size + 1e-6));
+        }
+    }
+}
+
+// Value: protects=the distance of a body whose edges are offset curves is told, and by the own search too;
+// fails_when=such an edge cannot be read: it stood everywhere, and every distance to the body was
+// INDETERMINATE; why_new=no other test asks the search for such edges; seam=bezier_spans; no_claim=none
+#[test]
+fn the_distance_of_an_offset_wall_is_told() {
+    let mut b = backend();
+    // An ellipse grown by 0.4 mm in a pocket of the same shape grown by 1.1 mm: 0.7 mm apart all round.
+    let ellipse = b.profile_ellipse(18.0, 12.0).expect("ellipse");
+    let lip = b.offset_profile(ellipse, 0.4).expect("offset");
+    let lip = b.extrude(lip, 4.0).expect("lip");
+    let hole = b.offset_profile(ellipse, 1.1).expect("offset");
+    let hole = b.extrude(hole, 10.0).expect("tool");
+    let hole = b.translate(hole, 0.0, 0.0, -3.0).expect("placed");
+    let frame = Kind::Block {
+        half: [30.0, 25.0, 3.0],
+    };
+    let frame = still(frame).build(&mut b);
+    let frame = b.cut(frame, hole).expect("frame");
+    for (x, y) in [(lip, frame), (frame, lip)] {
+        let gap = b.separation(x, y).expect("told");
+        assert!((gap - 0.7).abs() < 2e-3, "{gap}");
+        assert!(b.separation_exceeds(x, y, 0.69).expect("told"));
+        assert!(!b.separation_exceeds(x, y, 0.71).expect("told"));
+        assert_eq!(b.common_volume(x, y).expect("told"), 0.0);
+        let own = b.nearer_than(x, y, 1.0).expect("looked");
+        assert!(own.is_some_and(|own| (own - 0.7).abs() < 2e-3), "{own:?}");
+    }
+    // And one that is far away does not spoil what a fuse of the two holds.
+    let far = Body {
+        at: [60.0, 0.0, 2.0],
+        ..still(Kind::Ball { r: 3.0 })
+    }
+    .build(&mut b);
+    let both = b.fuse(lip, far).expect("both");
+    let want = b.volume(lip).expect("lip") + b.volume(far).expect("ball");
+    assert!((b.volume(both).expect("volume") - want).abs() < 1e-3);
+}
+
+// Value: protects=the distance of a wall round a drop, one patch that closes on itself, is told on its round
+// side and at the corner where it begins and ends; fails_when=a seam counts as smooth whatever its corner
+// (the search says 4 mm where it is 2), or the patch, which has no mean normal, is cut along the one it is
+// given: the search never ended, and the distance was INDETERMINATE; why_new=every other wall is cut at its
+// knots; seam=Crosser::Faces::smooth, blind; no_claim=none
+#[test]
+fn a_wall_that_closes_on_itself_is_measured_all_round() {
+    let mut b = backend();
+    // From the corner at (0, 0) round by (15, 0) and back.
+    let poles = [[0.0, 0.0], [20.0, -14.0], [20.0, 14.0], [0.0, 0.0]];
+    let outline = Spline {
+        poles: poles.map(|[x, y]| [x, y, 1.0]).to_vec(),
+        inner: Vec::new(),
+    };
+    let drop = read(&mut b, &drop(&outline, 10.0));
+    for (x, gap) in [(-3.0, 2.0), (20.0, 4.0)] {
+        let pin = Body {
+            kind: Kind::Cylinder { r: 1.0, h: 30.0 },
+            axis: [1.0, 0.0, 0.0],
+            angle: 0.25 * TAU,
+            at: [x, 0.0, 5.0],
+        };
+        let pin = pin.build(&mut b);
+        assert!((b.separation(drop, pin).expect("told") - gap).abs() < 1e-6);
+        let own = b.nearer_than(drop, pin, 2.0 * gap).expect("looked");
+        assert!(own.is_some_and(|own| (own - gap).abs() < 2e-3), "{own:?}");
     }
 }
 
