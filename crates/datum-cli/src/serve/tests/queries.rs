@@ -137,6 +137,43 @@ fn ended(pid: i32) -> bool {
     }
 }
 
+// Value: protects=whoever measures something else does not wait for a volume, which can take minutes, and
+// one process measures the volumes of a build; fails_when=both kinds of question stand in one queue, or
+// each volume loads the shapes anew; why_new=only the search for the order had a process of its own;
+// seam=the fake child; no_claim=how long the kernel takes
+#[tokio::test]
+async fn measuring_goes_on_while_a_volume_is_measured() {
+    let bench = Bench::new().await;
+    bench.show().await;
+    let gate = bench.pause_point("gate");
+    bench.query(
+        "long() { case \"$line\" in *volume*) meet gate ;; esac; }
+         answer long",
+    );
+    let volume = |node| tokio::spawn(bench.session.query(Some(1), Query::Volume { node }));
+    let child = |answered: Result<Answered, QueryError>| match answered.unwrap().answer {
+        Answer::Measure(m) => m.distance.unwrap() as i32,
+        other => panic!("{other:?}"),
+    };
+    let (first, second) = (volume(0), volume(1));
+    let held = gate.reached().await;
+    let measuring = ask(&bench, Some(1)).await.unwrap();
+    assert_eq!(ask(&bench, Some(1)).await, Ok(measuring));
+    held.release();
+    let first = child(soon(first).await.unwrap());
+    gate.reached().await.release();
+    assert_eq!(child(soon(second).await.unwrap()), first);
+    assert_ne!(first, measuring);
+    // Both are gone with their build.
+    bench.show().await;
+    soon(async {
+        while alive(first) || alive(measuring) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_question_over_the_limit_is_given_up() {
     // The limit is the builds' own, so the build before must be in time.
@@ -148,6 +185,9 @@ async fn a_question_over_the_limit_is_given_up() {
         Err(QueryError::Kernel { why }) => assert!(why.contains("no answer within 2 s"), "{why}"),
         other => panic!("{other:?}"),
     }
+    let volume = Query::Volume { node: 0 };
+    let volume = soon(bench.session.query(Some(1), volume)).await;
+    assert_eq!(volume.unwrap_err(), QueryError::TimeLimit { seconds: 2.0 });
 }
 
 /// The scene is replaced while one question is being worked on and another waits.

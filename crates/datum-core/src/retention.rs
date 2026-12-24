@@ -3012,27 +3012,13 @@ fn probe_spin(
         return probe;
     }
     // Axisymmetric: each turned copy still fills the part's own volume.
-    match backend.volume(h) {
-        Ok(v) if v.is_finite() && v > 0.0 => {
-            let mut symmetric = true;
-            for &t in &turned {
-                match backend.common_volume(h, t) {
-                    Ok(c) if c.is_finite() => {
-                        if c < v * (1.0 - 1e-6) - 1e-6 {
-                            symmetric = false;
-                        }
-                    }
-                    _ => {
-                        probe.tainted = true;
-                        symmetric = false;
-                    }
-                }
-            }
-            if symmetric {
-                probe.symmetric = true;
-                return probe;
-            }
+    let fills = |shared: f64, own: f64| shared >= own * (1.0 - 1e-6) - 1e-6;
+    match crate::discharge::fills_own_place(backend, h, &turned, fills) {
+        Ok(Some(true)) => {
+            probe.symmetric = true;
+            return probe;
         }
+        Ok(Some(false)) => {}
         _ => probe.tainted = true,
     }
     // Form-locked: turning either way GROWS the overlap with another member.

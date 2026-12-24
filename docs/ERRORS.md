@@ -1274,7 +1274,8 @@ on the id) / `` `printer: neu` names a printer, but no printer calibration (`dat
 governs this design … `` / `` `[printer] default`: `datum-printer.toml` has no printer `alt` (it has
 `neu`) — name one of them `` (caret into datum.toml) / `` `datum.toml` names the default printer
 `neu`, but no printer calibration `datum-printer.toml` was found … ``. (`--printer <id>` naming no
-printer is a usage error, exit `2`.)
+printer is a usage error, exit `2`. A viewer that was started with one shows it as this error at a design
+that does not have the printer, or no longer.)
 ```
 let b = cut(box(16mm, 16mm, 16mm), move(printed_thread_hole(8mm, 1.25mm, 18mm), 8mm, 8mm, -1mm));
 b.process = fdm { printer: prusa };   // [E0713] when datum-printer.toml has only `neu`, `alt`
@@ -2872,7 +2873,9 @@ build` — report it with the source (as any other cause: an internal error).
 (the data and stage scripts the main script's header lists, then the main script) to cloud Fusion
 over the Fusion MCP server, and with `--project` saves the result. It stops at the first problem,
 exit 1, with one line naming it: the file is no export script (its first line is not the
-`// datum export` mark) or a listed script is missing; no login (`DATUM_FUSION_TOKEN` unset) or
+`// datum export` mark) or a listed script is missing or cannot be read (every one is read
+before Fusion is reached), or the next export was written there while they were read (`the export was
+written anew while it was read; push again`); no login (`DATUM_FUSION_TOKEN` unset) or
 the server refused it (HTTP 401 / 403: expired, or for another server); the server answered
 another HTTP error or no reply; a tool call failed; a script reported a failure in Fusion (its
 error and logs are printed — `Ran out of stack space trying to match the regular expression` at
@@ -2909,8 +2912,9 @@ where datum's solved pose puts it (its transform to 1e-4 mm, rotation entries to
 box along the pose's axes to 1e-4 mm), and every MOTION script that, with its driving joints
 moved, each occurrence is where datum's solve at that parameter value puts it. A difference
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
-a part that differs is saved anyway, the run goes on, and it ends with this code naming every
-such part (`… part(s) do not match datum's geometry (saved anyway, --keep-going): <parts>`).
+a part that differs is saved anyway (left as it is where the folder holds that very build already), the
+run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
+geometry (saved anyway, --keep-going): <parts>`).
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
@@ -2971,6 +2975,11 @@ refuses before changing anything (exit 1) when:
   it in Fusion, then run the same command again … ``): datum closes it to let the parts read its
   saved version, but never discards changes; what the run saved so far stays. Another export's
   parameters document open in the session is never touched;
+- the export was written by a datum of v0.36.0.0 or older, whose edit in place compares no face, and an
+  existing part needs that comparison: nobody ever compared it, or it was changed (`` the export was
+  written by an older datum, whose edit in place of `kopf`, `joch` compares no face … ``). Built anew
+  instead, the part would lose every face that a joint outside datum holds. Where the update of a
+  part does not follow, that is known only then: the push stops there, and the part stays as it is;
 - the FINAL step (docs/targets/FUSION.md §15.7 — also of `--checks-only`) would bring a document
   edited in Fusion up to date (its references, its sketches): it is left as it is — never
   re-signed as datum's work — and the assembly waits for it (`` `kopf` was edited in Fusion since
@@ -2980,8 +2989,9 @@ refuses before changing anything (exit 1) when:
 or pass `--force` — the document is rebuilt from the export and the edit stays in its version
 history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
 Another export's document: push into another folder, or rename one of them. A document without
-an export stamp that IS this export's: `--force` adopts it. Unsaved changes: save the document
-(or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
+an export stamp that IS this export's: `--force` adopts it. An export of an older datum: export the
+design again with this one and push that (`--force` builds the parts anew). Unsaved changes: save
+the document (or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
 close (do not save) a half-done copy datum did not recognise as its own. `--dry-run` prints the
 plan without changing anything (it does close datum's own unfinished copies: the plan reads the
 saved versions).
@@ -3431,6 +3441,8 @@ guide, or clearance against an obstacle at the reported pose. A tilted bearing o
 several candidate bearing heights also prevent measurement of a single finished gap.
 A measured gap that shifts the settled placement beyond the pose tolerance also remains
 indeterminate. Align the bearing locators to the finished planes in that case.
+A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
+between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
 
@@ -4847,8 +4859,14 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **2** on argument-spec errors; otherwise success/failure per the search
-  outcome.
+- **`datum optimize …`** — **0** a value or a material was found; **2** on argument-spec errors; **3** when
+  the answer is not known: no value of the range is feasible for sure and some were INDETERMINATE (an
+  obligation that could not be decided, a design that could not be built), or the best value or material
+  cannot be told, because a mass is known only between two bounds or up to an unknown infill
+  (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
+  range violates an obligation, every material is over the budget), for a design that is rejected or, with
+  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
+  the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).

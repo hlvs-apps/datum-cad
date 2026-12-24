@@ -16,7 +16,8 @@
 //!   else     it crashed (so does exit 1 without diagnostics.json)
 //!
 //! datum __display-query <dir>
-//!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin
+//!   one Ask per stdin line, one Reply per stdout line, in order; ends with stdin. The viewer has
+//!   two of them: one works on volumes, which can take minutes
 //!
 //! datum __display-mounting <dir>
 //!   the same, for the one question how the scene is mounted
@@ -79,6 +80,8 @@ pub struct SavedBody {
     pub file: String,
     /// The scene node it is.
     pub node: u32,
+    /// The first node of the body it is a piece of: what the pieces of one body share is there once.
+    pub piece_of: u32,
     /// Its faces are the scene's `faces[0] .. faces[1]`, in the kernel's order.
     pub faces: [u32; 2],
     /// Likewise its edges.

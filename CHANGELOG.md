@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.41.0.0] - 2026-12-24
+## [0.42.0.0] - 2026-12-24
 
 ### Added
 
@@ -49,6 +49,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the project is found on such a path also when the design is given by a relative path.
 - **The viewer sees when a link of an import leads to another file.** The picture stayed "current" before.
 - **`datum configure --headless` says which values it drops** because the part has no parameter for them any more.
+
+## [0.41.1.0] - 2026-12-24
+
+### Fixed
+
+- **A Fusion push finds parts that an older datum changed wrongly.** Up to v0.36.0.0 an edit in place could
+  leave a face at its old place, and every later push called that part `unchanged`. Every part is now compared
+  with a new build once, face by face, and mended where a face lies elsewhere. The first push after the update
+  therefore takes longer and saves a new version of every part. Push the unchanged design once before you
+  change it (#62).
+- **A push never wipes a part it cannot compare.** An export written by an older datum ends the push with E0929
+  before anything is touched: export again, then push. `--force` still rebuilds.
+- `datum fusion-push --keep-going` goes on past a part whose check fails, in every push, and names it at the end.
+- A push reads every file of the export once, at the start, so an export written meanwhile cannot mix into it.
+- **What the solids of a part share counts once everywhere.** `datum optimize`, the size of a part in the viewer,
+  the spin check of a nested part and the way a plug is seated added overlapping solids up, as `volume`, `mass` and
+  `weight` did before v0.37.0.0 (#69).
+- **A volume that cannot be told is no longer told.** A mesh whose faces point inwards took its volume off the part
+  beside it, so `volume <= x` could pass falsely. Such a part is INDETERMINATE now, and the viewer shows no
+  volume for it.
+- **A limit on the weight of a print with sparse infill is INDETERMINATE** where only the solid part would break it; it
+  was a FAIL.
+- **`datum optimize` weighs and checks what the design emits, all of it.** It took the last shape of the source, so a
+  budget could pass for one of two parts, and a value could be called optimal although the part cannot be built
+  there (#93).
+- **`datum optimize --minimize mass` and `--maximize mass` look between the ends of the range, too.** Only the two ends
+  were compared, so a lighter design in the middle was missed. The search weighs up to 17 values and more beside the
+  best one, so it takes longer; it says how many (#97).
+- `datum optimize --material` accepts a budget that is exactly the mass (#100), refuses one that is negative or no
+  number, and does not count `reference(…)` geometry. A search ends with exit 3, not 1, where the answer is not known
+  (#107).
+- **`datum configure --printer x` shows the threads of printer x**, as `datum export --printer x` writes them. A printer
+  that is taken out of `datum.toml` while the viewer runs rejects the design with a message and no longer ends the
+  viewer (#78).
+
+### Changed
+
+- The viewer shows the size and area of a part at once and its volume as soon as it is measured; nothing else waits
+  for it. A viewer page that was open before the update asks to be reloaded.
 
 ## [0.40.0.1] - 2026-12-23
 

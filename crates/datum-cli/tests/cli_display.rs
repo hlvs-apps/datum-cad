@@ -211,11 +211,23 @@ impl Shown {
         })
     }
 
+    /// With the volume of a node also where that takes longer, as the viewer asks for it.
     fn measure(&self, a: Target, b: Option<Target>) -> Measurement {
-        match self.ask(&[Query::Measure { a, b }]).pop() {
-            Some(Ok(Answer::Measure(m))) => m,
-            other => panic!("not a measurement: {other:?}"),
+        let mut asked = vec![Query::Measure { a, b }];
+        if let (Target::Node { node }, None) = (a, b) {
+            asked.push(Query::Volume { node });
         }
+        let said: Vec<Measurement> = (self.ask(&asked).into_iter())
+            .map(|said| match said {
+                Ok(Answer::Measure(m)) => m,
+                other => panic!("not a measurement: {other:?}"),
+            })
+            .collect();
+        match &said[..] {
+            [at_once, m] if !at_once.volume_open => assert_eq!(at_once, m),
+            _ => {}
+        }
+        said.last().expect("an answer").clone()
     }
 
     fn lookup(&self, point: [f64; 3]) -> Found {
@@ -368,6 +380,148 @@ fn a_pattern_copy_has_its_own_node_and_volume() {
     assert!(m.volume.is_some_and(|v| (v - volume).abs() < 1e-3), "{m:?}");
     let pegs = s.scene.nodes.iter().filter(|n| n.name == "peg").count();
     assert_eq!(pegs, 5);
+}
+
+// Value: protects=the size of a node is what its solids hold together, as `datum verify` counts a
+// `volume`: what the members of a `union` or the solids of one part share is there once, the parts of
+// an `assembly` keep their own; fails_when=the solids are added up (issue #69: 2000 mm³ for the two
+// boxes below), an assembly loses what its parts share, or one bound stands for a volume that is
+// known only between two; why_new=every other node measured here holds solids that are apart;
+// seam=the real build and query children; no_claim=curved solids (datum-occt discharge.rs)
+#[test]
+fn what_the_solids_of_a_part_share_is_measured_once() {
+    let of = |parts: &str| {
+        let s = show_source(&format!(
+            "fn main() {{
+                 let a = box(10mm, 10mm, 10mm);
+                 let b = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm);
+                 let c = move(box(10mm, 10mm, 10mm), 2mm, 0mm, 5mm);
+                 let all = {parts};
+                 emit all;
+             }}"
+        ));
+        s.check();
+        let whole = s.measure(Target::Node { node: 0 }, None);
+        (s, whole)
+    };
+    let holds = |m: &Measurement, volume: f64| {
+        let told = m.volume.is_some_and(|v| (v - volume).abs() < 1e-3);
+        assert!(told && m.volume_between.is_none(), "{volume}: {m:?}");
+    };
+    let (s, whole) = of("union(a, b)");
+    holds(&whole, 1500.0);
+    // Each of them is a part of its own in the tree, and has its own size.
+    for name in ["a", "b"] {
+        let node = s.node(name);
+        holds(&s.measure(Target::Node { node }, None), 1000.0);
+    }
+    // One part of two solids, and that part in an assembly.
+    holds(&of("move(union(a, b), 0mm, 0mm, 3mm)").1, 1500.0);
+    holds(&of("assembly(a, b)").1, 2000.0);
+    holds(&of("assembly(union(a, b), c)").1, 2500.0);
+    // Three in one place.
+    let three = of("union(a, b, c)").1;
+    let [low, high] = three.volume_between.expect("two bounds");
+    assert!(
+        three.volume.is_none() && low < 2050.0 && 2050.0 < high,
+        "{three:?}"
+    );
+}
+
+// Value: protects=a click on a part is answered at once: where its solids may overlap the volume is left
+// open, is measured when it is asked for, and then known; a mesh whose faces point inwards has no
+// volume, and not 0; fails_when=the area waits for what the solids share (11 s to minutes with
+// printed threads), the same volume is measured for every question, or solids that are apart cost a
+// second question; why_new=the test above asks for the volumes; seam=the real build and query
+// children; no_claim=how long the kernel takes
+#[test]
+fn a_volume_that_takes_longer_is_left_open() {
+    let ask = |s: &Shown, queries: &[Query]| -> Vec<Measurement> {
+        let said = s.ask(queries).into_iter().map(|m| match m {
+            Ok(Answer::Measure(m)) => m,
+            other => panic!("{other:?}"),
+        });
+        said.collect()
+    };
+    let a = Target::Node { node: 0 };
+    let (size, volume) = (Query::Measure { a, b: None }, Query::Volume { node: 0 });
+    let two = |second: &str| {
+        show_source(&format!(
+            "fn main() {{ let u = move(union(box(10mm, 10mm, 10mm), {second}), 0mm, 0mm, 3mm); emit u; }}"
+        ))
+    };
+    let s = two("move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm)");
+    let [open, whole, known] = &ask(&s, &[size.clone(), volume.clone(), size.clone()])[..] else {
+        panic!("three answers");
+    };
+    assert!(open.volume_open && open.volume.is_none() && open.volume_between.is_none());
+    assert_eq!((open.area, open.bbox), (whole.area, whole.bbox));
+    assert!(open.area.is_some() && open.bbox.is_some());
+    assert!(near(whole.volume.expect("a volume"), 1500.0), "{whole:?}");
+    assert_eq!(known, whole);
+
+    let apart = two("move(box(10mm, 10mm, 10mm), 12mm, 0mm, 0mm)");
+    let at_once = &ask(&apart, std::slice::from_ref(&size))[0];
+    assert!(near(at_once.volume.expect("a volume"), 2000.0));
+
+    // A cube of 10 mm as a mesh, once with its faces outwards and once inwards.
+    let dir = Dir::new("inwards");
+    for (name, outwards) in [("out", true), ("in", false)] {
+        dir.write(&format!("{name}.stl"), &cube_mesh(outwards));
+        let source = format!("import_geometry c \"{name}.stl\";\nfn main() {{ emit c; }}");
+        let path = dir.write(&format!("{name}.datum"), &source);
+        let s = show(&path.to_string_lossy(), &[]);
+        let said = ask(&s, &[size.clone(), volume.clone()]);
+        assert!(said[0].volume_open, "{said:?}");
+        let m = &said[1];
+        assert!(!m.volume_open && m.volume_between.is_none(), "{m:?}");
+        match outwards {
+            true => assert!(near(m.volume.expect("a volume"), 1000.0), "{m:?}"),
+            false => assert_eq!(m.volume, None),
+        }
+    }
+    // The mesh beside a solid it reaches into, and the one that faces inwards beside one that is larger.
+    for (name, solid, held) in [
+        ("out", "box(10mm, 10mm, 5mm)", Some(1000.0)),
+        ("in", "move(box(20mm, 10mm, 10mm), 11mm, 0mm, 0mm)", None),
+    ] {
+        let source = format!(
+            "import_geometry c \"{name}.stl\";
+            fn main() {{ let u = move(union({solid}, c), 0mm, 0mm, 3mm); emit u; }}"
+        );
+        let path = dir.write(&format!("{name}_beside.datum"), &source);
+        let said = ask(
+            &show(&path.to_string_lossy(), &[]),
+            &[size.clone(), volume.clone()],
+        );
+        assert!(said[0].volume_open && !said[1].volume_open, "{said:?}");
+        assert_eq!(said[1].volume.is_some(), held.is_some(), "{said:?}");
+        assert!(said[1].volume.zip(held).is_none_or(|(v, w)| near(v, w)));
+        assert_eq!(said[1].volume_between, None);
+    }
+}
+
+/// A cube of 10 mm as the text of an STL file.
+fn cube_mesh(outwards: bool) -> String {
+    let mut out = "solid cube\n".to_string();
+    for axis in 0..3 {
+        for far in [0.0, 10.0] {
+            let corner = |a: f64, b: f64| {
+                let mut p = [0.0; 3];
+                (p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3]) = (far, a, b);
+                format!("vertex {} {} {}\n", p[0], p[1], p[2])
+            };
+            let mut square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+            if (far > 0.0) != outwards {
+                square.reverse();
+            }
+            for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
+                let [a, b, c] = [square[a], square[b], square[c]].map(|(a, b)| corner(a, b));
+                out += &format!("facet normal 0 0 0\nouter loop\n{a}{b}{c}endloop\nendfacet\n");
+            }
+        }
+    }
+    out + "endsolid cube\n"
 }
 
 #[test]

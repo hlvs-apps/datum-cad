@@ -2737,6 +2737,14 @@ pub trait GeometryBackend {
         Ok(0.0)
     }
 
+    /// An error where [`GeometryBackend::volume`] of `h` is no sum over its bodies: a mesh in it whose
+    /// surface faces inwards and is no cavity takes its volume off the others'.
+    /// [`GeometryBackend::volume_overlaps`] says the same; this is for who does not ask what the bodies
+    /// share. The default is for backends whose shapes are solids.
+    fn volume_adds_up(&mut self, _h: Handle) -> GeometryResult<()> {
+        Ok(())
+    }
+
     /// The total face area (mm²) of shape `h`, over the exact faces (as
     /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −

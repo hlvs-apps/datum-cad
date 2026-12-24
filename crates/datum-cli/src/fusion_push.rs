@@ -26,13 +26,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Duration;
 
 use datum_param::targets::fusion::sync::{LEFTOVER_FN, WORK_FN};
 use serde_json::{json, Value};
 
 mod desktop;
+mod files;
 mod scan_cache;
+
+use files::Files;
 
 const DEFAULT_URL: &str = "https://developer.api.autodesk.com/da/v3/mcp/fusion";
 const PROTOCOL: &str = "2025-06-18";
@@ -256,12 +260,13 @@ impl<T: std::fmt::Display> From<T> for PushError {
 }
 
 pub fn run(args: &PushArgs<'_>) -> ExitCode {
-    if let Err(msg) = check_threads(args) {
+    let files = Rc::new(Files::default());
+    if let Err(msg) = check_threads(args, &files) {
         eprintln!("error: fusion-push: {msg}");
         return ExitCode::from(2);
     }
     let start = std::time::Instant::now();
-    let result = push(args);
+    let result = push(args, &files);
     eprintln!(
         "fusion-push elapsed: {:.1} s",
         start.elapsed().as_secs_f64()
@@ -303,9 +308,9 @@ pub fn run(args: &PushArgs<'_>) -> ExitCode {
 /// `// threads: printed` (written when the design has a printed thread) must say what the flag
 /// says. An export without the line (no printed thread) is the same either way. `Err`: the
 /// refusal (a usage error, exit 2); an unreadable script is left to the push to report.
-fn check_threads(args: &PushArgs<'_>) -> Result<(), String> {
+fn check_threads(args: &PushArgs<'_>, files: &Files) -> Result<(), String> {
     use datum_param::targets::fusion::THREADS_LINE;
-    let Ok(text) = std::fs::read_to_string(args.script) else {
+    let Ok(text) = files.text(args.script) else {
         return Ok(());
     };
     let Some(mode) = text
@@ -334,9 +339,8 @@ fn check_threads(args: &PushArgs<'_>) -> Result<(), String> {
 }
 
 /// The scripts to run, in order: the data scripts the main script's header lists, then it.
-fn run_order(script: &Path) -> Result<Vec<PathBuf>, PushError> {
-    let text = std::fs::read_to_string(script)
-        .map_err(|e| PushError(format!("cannot read `{}`: {e}", script.display())))?;
+fn run_order(files: &Files, script: &Path) -> Result<Vec<PathBuf>, PushError> {
+    let text = files.text(script)?;
     let first = text.lines().next().unwrap_or("");
     if !first.starts_with("// datum export ") {
         return Err(PushError(format!(
@@ -364,13 +368,13 @@ fn run_order(script: &Path) -> Result<Vec<PathBuf>, PushError> {
                     out.push(dir.join(file.trim()));
                 }
                 // A range `a–b. <stem>.data-01.ts … <stem>.data-NN.ts`: every number.
-                Some((n, files)) if n.contains('–') => {
+                Some((n, range)) if n.contains('–') => {
                     let (a, b) = n.split_once('–').unwrap_or(("", ""));
                     let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) else {
                         in_list = false;
                         continue;
                     };
-                    let first = files.split(" … ").next().unwrap_or("").trim();
+                    let first = range.split(" … ").next().unwrap_or("").trim();
                     let Some((stem, _)) = first.rsplit_once('-') else {
                         in_list = false;
                         continue;
@@ -384,14 +388,7 @@ fn run_order(script: &Path) -> Result<Vec<PathBuf>, PushError> {
         }
     }
     out.push(script.to_path_buf());
-    for p in &out {
-        if !p.is_file() {
-            return Err(PushError(format!(
-                "`{}` (listed in the main script's run order) does not exist",
-                p.display()
-            )));
-        }
-    }
+    files.read(&out)?;
     Ok(out)
 }
 
@@ -864,11 +861,12 @@ fn fill_literals(code: &str, marks: &[(&str, &str)]) -> Result<String, String> {
 fn run_scripts(
     mcp: &mut Mcp,
     session: &str,
+    files: &Files,
     order: &[PathBuf],
     start_at: usize,
     subst: &[(&str, &str)],
 ) -> Result<Value, PushError> {
-    run_guarded(mcp, session, order, start_at, subst, "", "")
+    run_guarded(mcp, session, files, order, start_at, subst, ("", ""))
 }
 
 /// [`run_scripts`] with `ours` (JavaScript, [`Conn::ours`]) at the start of every script that
@@ -880,11 +878,11 @@ fn run_scripts(
 fn run_guarded(
     mcp: &mut Mcp,
     session: &str,
+    files: &Files,
     order: &[PathBuf],
     start_at: usize,
     subst: &[(&str, &str)],
-    ours: &str,
-    then: &str,
+    (ours, then): (&str, &str),
 ) -> Result<Value, PushError> {
     use datum_param::targets::fusion::sync::NEW_DOC;
     let n = order.len();
@@ -894,8 +892,8 @@ fn run_guarded(
         )));
     }
     let mut last = Value::Null;
-    let codes = order.iter().map(std::fs::read_to_string);
-    let codes = codes.collect::<Result<Vec<String>, _>>()?;
+    let codes = order.iter().map(|file| Ok(files.text(file)?.to_string()));
+    let codes = codes.collect::<Result<Vec<String>, PushError>>()?;
     let makes = codes.iter().position(|code| code.contains(NEW_DOC));
     for (k, (path, mut code)) in order.iter().zip(codes).enumerate() {
         if k + 1 < start_at {
@@ -1229,8 +1227,8 @@ struct Shared {
     checks: Vec<(String, PathBuf)>,
 }
 
-fn shared(script: &Path) -> Result<Shared, PushError> {
-    let text = std::fs::read_to_string(script)?;
+fn shared(files: &Files, script: &Path) -> Result<Shared, PushError> {
+    let text = files.text(script)?;
     let dir = script.parent().unwrap_or(Path::new("."));
     let mut out = Shared {
         parameters: None,
@@ -1251,22 +1249,9 @@ fn shared(script: &Path) -> Result<Shared, PushError> {
     };
     read(&text, &mut out);
     if let Some(p) = out.parameters.clone() {
-        if let Ok(t) = std::fs::read_to_string(&p) {
-            read(&t, &mut out);
-        }
+        read(&files.text(&p)?, &mut out);
     }
-    for p in out
-        .parameters
-        .iter()
-        .chain(out.checks.iter().map(|(_, p)| p))
-    {
-        if !p.is_file() {
-            return Err(PushError(format!(
-                "`{}` (listed) does not exist",
-                p.display()
-            )));
-        }
-    }
+    files.read(out.checks.iter().map(|(_, p)| p))?;
     Ok(out)
 }
 
@@ -1286,7 +1271,7 @@ fn run_checks(
     // Every script read and filled in first: a bad one stops the checks before any runs.
     let mut codes: Vec<String> = Vec::with_capacity(checks.len());
     for (what, path) in checks {
-        let code = std::fs::read_to_string(path)?;
+        let code = c.files.text(path)?;
         codes.push(fill_literals(&code, marks).map_err(|m| {
             PushError(format!(
                 "parameter check {what} (`{}`): {m}",
@@ -1653,8 +1638,8 @@ fn set_back(
     }
 }
 
-fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
-    let text = std::fs::read_to_string(script)?;
+fn documents(files: &Files, script: &Path) -> Result<Option<Documents>, PushError> {
+    let text = files.text(script)?;
     if !text.lines().any(|l| l.starts_with("// DOCUMENTS:")) {
         return Ok(None);
     }
@@ -1681,19 +1666,8 @@ fn documents(script: &Path) -> Result<Option<Documents>, PushError> {
             }
         }
     }
-    for p in lib
-        .iter()
-        .chain(parts.iter().map(|(_, p)| p))
-        .chain(&asm)
-        .chain(&motion)
-    {
-        if !p.is_file() {
-            return Err(PushError(format!(
-                "`{}` (listed) does not exist",
-                p.display()
-            )));
-        }
-    }
+    files.read(lib.iter().chain(&asm).chain(&motion))?;
+    files.read(parts.iter().map(|(_, p)| p))?;
     Ok(Some((lib, parts, asm, motion)))
 }
 
@@ -1763,10 +1737,11 @@ fn check_args(args: &PushArgs<'_>, docs: Option<&Documents>) -> Result<(), PushE
     Ok(())
 }
 
-fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
-    let docs = documents(args.script)?;
+fn push(args: &PushArgs<'_>, files: &Rc<Files>) -> Result<(), PushError> {
+    files.read_export(args.script)?;
+    let docs = documents(files, args.script)?;
     let order = if docs.is_none() {
-        run_order(args.script)?
+        run_order(files, args.script)?
     } else {
         Vec::new()
     };
@@ -1774,7 +1749,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
     // A push into a folder TREE: the export's placement checked before anything runs.
     let tree_header = match args.tree {
         None => None,
-        Some(_) => Some(tree_precheck(args.script)?),
+        Some(_) => Some(tree_precheck(files, args.script)?),
     };
     let design = args
         .script
@@ -1799,7 +1774,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                     "--checks-only needs a documents export and its --folder".into(),
                 ));
             };
-            let shared = shared(args.script)?;
+            let shared = shared(files, args.script)?;
             let params_doc = format!("{doc} parameters");
             let mut conn = Conn {
                 mcp: std::mem::replace(&mut mcp, Mcp::placeholder()),
@@ -1814,6 +1789,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 run: run_mark(),
                 dirty: Vec::new(),
                 temp: None,
+                files: files.clone(),
             };
             let r = run_checks(
                 &mut conn,
@@ -1879,6 +1855,7 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
                 run: run_mark(),
                 dirty: Vec::new(),
                 temp: None,
+                files: files.clone(),
             };
             let mut tree_run: Option<TreeRun> = None;
             let folder = match (args.folder, args.into, args.project) {
@@ -1959,11 +1936,12 @@ fn push(args: &PushArgs<'_>) -> Result<(), PushError> {
             String::new()
         };
         let (guard, then) = if marked && start_at > 1 {
-            ("", format!("\n{}", mark_js(&run)))
+            ("", format!("\n{}", mark_js("run", &run)))
         } else {
             (ours.as_str(), String::new())
         };
-        let last = run_guarded(&mut mcp, &session, &order, start_at, &new, guard, &then)?;
+        let around = (guard, then.as_str());
+        let last = run_guarded(&mut mcp, &session, files, &order, start_at, &new, around)?;
         print_checks(&last);
         if let Some(res) = last.get("result") {
             let summary = json!({
@@ -2033,6 +2011,8 @@ struct Conn {
     dirty: Vec<(String, String)>,
     /// Where scripts made during the push are written, never beside the user's files.
     temp: Option<tempfile::TempDir>,
+    /// The export.
+    files: Rc<Files>,
 }
 
 /// The mark of one run of `fusion-push`.
@@ -2085,7 +2065,7 @@ impl Conn {
             )?;
         }
         if self.lib_open {
-            run_scripts(&mut self.mcp, &self.session, &self.lib, 1, &[])?;
+            run_scripts(&mut self.mcp, &self.session, &self.files, &self.lib, 1, &[])?;
         }
         if let Some(id) = self.params_open.clone() {
             open_by_id(self, &id)?;
@@ -2116,7 +2096,8 @@ impl Conn {
         };
         let mut all = subst.to_vec();
         all.push((NEW_DOC, doc.as_str()));
-        run_guarded(&mut self.mcp, &self.session, order, 1, &all, &ours, then)
+        let (session, around) = (&self.session, (ours.as_str(), then));
+        run_guarded(&mut self.mcp, session, &self.files, order, 1, &all, around)
     }
 }
 
@@ -2134,15 +2115,16 @@ fn new_doc_js(desktop: bool, run: &str) -> String {
     if !desktop {
         return NEW_DOC.to_string();
     }
-    format!("{NEW_DOC} {}", mark_js(run))
+    format!("{NEW_DOC} {}", mark_js("run", run))
 }
 
-/// The active design marked as made by run `run` (JavaScript). The mark stays in the saved
-/// file, where it means nothing: only a document never saved is looked for by it.
-fn mark_js(run: &str) -> String {
+/// The active design marked `datum` / `name` = `value` (JavaScript): `run`, the push that made it, or
+/// `scratch` ([`edit_part`]). The mark stays in a saved file, where it means nothing: only a document
+/// never saved is looked for by it.
+fn mark_js(name: &str, value: &str) -> String {
     format!(
-        "(adsk.core.Application.get().activeProduct as any).attributes.add('datum', 'run', {});",
-        js_str(run)
+        "(adsk.core.Application.get().activeProduct as any).attributes.add('datum', '{name}', {});",
+        js_str(value)
     )
 }
 
@@ -2851,7 +2833,8 @@ impl Save<'_> {
 }
 
 /// Stamp the ACTIVE document with its datum identity, fingerprints (`parts`: an assembly's
-/// parts hash) and its signature now, give its file `name`, save and close it: the new
+/// parts hash, or what is known of a part's faces, `Found::parts`) and its signature now, give its
+/// file `name`, save and close it: the new
 /// version's number. `extra`: more datum attributes (a `None` value removes one) — a tree
 /// push's `scope`, `folder` (the rule's folder) and the assembly's `folders` ledger
 /// (FUSION.md §15). A desktop Fusion does all of it in one call and uploads the document in
@@ -3071,11 +3054,12 @@ fn close_active(c: &mut Conn) -> Result<(), PushError> {
 
 /// The in-place EDIT of part document `id` (FUSION.md §14.3): the part's scripts `order` build
 /// it afresh in a SCRATCH document (the parameters document `params` open for the derive;
-/// stamped `datum` / `scratch`), then — the parameters document closed — its `edit` script
-/// gives the existing document the scratch build's values where both timelines have the same
-/// structure, checks it and re-points its joint origins; the scratch document is closed.
+/// stamped `datum` / `scratch` as it is made), then — the parameters document closed — its `edit`
+/// script gives the existing document the scratch build's values where both timelines have the
+/// same structure, checks it and re-points its joint origins; the scratch document is closed.
 /// `Some(reply)`: edited (the document open, active, not saved); `None`: it does not follow
-/// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt.
+/// by an edit (another structure, or a datum check) — closed unsaved, to be rebuilt. An error
+/// with [`CHECK_MARK`]: the scratch build fails the part's own check, and both are closed.
 fn edit_part(
     c: &mut Conn,
     id: &str,
@@ -3083,7 +3067,7 @@ fn edit_part(
     edit: &Path,
     params: &Option<String>,
 ) -> Result<Option<Value>, PushError> {
-    use datum_param::targets::fusion::sync::{DOC_ID_MARK, SCRATCH_MARK};
+    use datum_param::targets::fusion::sync::{DOC_ID_MARK, NEW_DOC, SCRATCH_MARK};
     let token = format!("scratch {id}");
     close_scratch(c, &token)?;
     // The part is opened BEFORE the parameters document, which the scratch build then keeps
@@ -3100,17 +3084,16 @@ fn edit_part(
         open_by_id(c, pid)?;
         c.params_open = Some(pid.clone());
     }
-    c.run(Ours::New, order, &[], "")?;
-    c.small(
-        "could not mark the scratch build",
-        &format!(
-            "{ours}function run() {{ const d: any = adsk.core.Application.get().activeProduct; \
-             d.attributes.add('datum', 'scratch', {t}); adsk.result = JSON.stringify({{ ok: true \
-             }}); }} run();",
-            ours = c.ours(Ours::New),
-            t = js_str(&token)
-        ),
-    )?;
+    // (marked at once: a build that fails is found by its mark, too)
+    let scratch = format!("{NEW_DOC} {}", mark_js("scratch", &token));
+    if let Err(PushError(m)) = c.run(Ours::New, order, &[(NEW_DOC, &scratch)], "") {
+        if m.contains(CHECK_MARK) {
+            // (`--keep-going` works on with this session)
+            close_scratch(c, &token)?;
+            close_by_id(c, id)?;
+        }
+        return Err(PushError(m));
+    }
     // A part reads a derived value only from the saved version of a CLOSED source (§13.6).
     if let Some(pid) = c.params_open.take() {
         close_marked(c, "parameters", &[pid])?;
@@ -3118,6 +3101,7 @@ fn edit_part(
     let r = run_scripts(
         &mut c.mcp,
         &c.session,
+        &c.files,
         &[edit.to_path_buf()],
         1,
         &[(DOC_ID_MARK, id), (SCRATCH_MARK, token.as_str())],
@@ -3171,6 +3155,7 @@ fn call_bytes(desktop: bool) -> usize {
 /// `order` itself otherwise, or when it runs more than stages. Every call costs half a second
 /// before it starts.
 fn joined(
+    files: &Files,
     order: Vec<PathBuf>,
     readable: Option<&Path>,
     max: usize,
@@ -3184,7 +3169,7 @@ fn joined(
     let Some(main) = name(main).filter(|_| !stages.is_empty() && stages.iter().all(staged)) else {
         return Ok(order);
     };
-    let whole = datum_param::targets::fusion::minify::minify(&std::fs::read_to_string(readable)?);
+    let whole = datum_param::targets::fusion::minify::minify(&files.text(readable)?);
     if whole.len() > max {
         return Ok(order);
     }
@@ -3198,8 +3183,8 @@ fn joined(
 /// (`readable`, the part's marked build script): the timeline is kept up to the first group
 /// that changed — every face an unchanged group made stays the entity an outside joint holds —
 /// and everything after it deleted (the joint origins kept, detached), the document left open
-/// for the build's remaining groups. `Some(scripts)`: the stage scripts that build them (in
-/// the export's directory); `None`: nothing to keep (the first group changed, no marks, the
+/// for the build's remaining groups. `Some(scripts)`: the stage scripts that build them (kept in
+/// [`Files`], written nowhere); `None`: nothing to keep (the first group changed, no marks, the
 /// rest does not split) — the document untouched, to be rebuilt whole.
 fn resume_part(
     c: &mut Conn,
@@ -3208,7 +3193,7 @@ fn resume_part(
     identity: &str,
 ) -> Result<Option<Vec<PathBuf>>, PushError> {
     use datum_param::targets::fusion::{minify::minify, stages};
-    let text = std::fs::read_to_string(readable)?;
+    let text = c.files.text(readable)?;
     let hashes = stages::mark_hashes(&text);
     if hashes.len() < 2 {
         return Ok(None);
@@ -3279,7 +3264,8 @@ fn resume_part(
     let mut paths = Vec::new();
     for (k, sc) in scripts.iter().enumerate() {
         let p = readable.with_file_name(format!("{stem}-{:02}.ts", k + 1));
-        std::fs::write(&p, minify(sc))?;
+        // (Another try may resume elsewhere.)
+        c.files.put(p.clone(), minify(sc));
         paths.push(p);
     }
     Ok(Some(paths))
@@ -3318,8 +3304,8 @@ fn resume_point(hashes: &[String], marks: &[(u64, String, u64)]) -> Option<(usiz
     marks.get(from).map(|&(_, _, pos)| (from, pos))
 }
 
-/// Close every open scratch build stamped `token` (unsaved), also one of this run that stopped
-/// before it was stamped.
+/// Close every open scratch build stamped `token` (unsaved), and what else this run made and did not
+/// save.
 fn close_scratch(c: &mut Conn, token: &str) -> Result<(), PushError> {
     c.small(
         "could not close the scratch build",
@@ -3665,8 +3651,11 @@ impl TreeRun {
 
 /// The tree header of a documents export (`--tree`) and its check BEFORE anything runs: an
 /// export made without `[tree]` is `E0952`, a document its rules place nowhere `E0951`.
-fn tree_precheck(script: &Path) -> Result<crate::fusion_sync::TreeHeader, PushError> {
-    let text = std::fs::read_to_string(script)?;
+fn tree_precheck(
+    files: &Files,
+    script: &Path,
+) -> Result<crate::fusion_sync::TreeHeader, PushError> {
+    let text = files.text(script)?;
     let header = text
         .lines()
         .take_while(|l| l.starts_with("//"))
@@ -3678,14 +3667,14 @@ fn tree_precheck(script: &Path) -> Result<crate::fusion_sync::TreeHeader, PushEr
                 script.display()
             ))
         })?;
-    let mut files: Vec<PathBuf> = vec![script.to_path_buf()];
-    files.extend(shared(script)?.parameters);
-    if let Some((_, parts, _, _)) = documents(script)? {
-        files.extend(parts.into_iter().map(|(_, p)| p));
+    let mut placed: Vec<PathBuf> = vec![script.to_path_buf()];
+    placed.extend(shared(files, script)?.parameters);
+    if let Some((_, parts, _, _)) = documents(files, script)? {
+        placed.extend(parts.into_iter().map(|(_, p)| p));
     }
     let mut missing: Vec<String> = Vec::new();
-    for f in &files {
-        let w = manifest_of(f)?;
+    for f in &placed {
+        let w = manifest_of(files, f)?;
         if w.folder.is_none() {
             missing.push(w.folder_error.unwrap_or_else(|| format!("`{}`", w.name)));
         }
@@ -3871,8 +3860,8 @@ fn remove_folder(c: &mut Conn, id: &str) -> Result<bool, PushError> {
 }
 
 /// The manifest (`// DATUM-DOC`) of `script`'s header.
-fn manifest_of(script: &Path) -> Result<crate::fusion_sync::Wanted, PushError> {
-    let text = std::fs::read_to_string(script)?;
+fn manifest_of(files: &Files, script: &Path) -> Result<crate::fusion_sync::Wanted, PushError> {
+    let text = files.text(script)?;
     text.lines()
         .take_while(|l| l.starts_with("//"))
         .find_map(crate::fusion_sync::Wanted::parse)
@@ -3886,8 +3875,12 @@ fn manifest_of(script: &Path) -> Result<crate::fusion_sync::Wanted, PushError> {
 }
 
 /// The `//   <tag> <name>: <file>` lines of the main script's header, by name.
-fn header_files(script: &Path, tag: &str) -> Result<Vec<(String, PathBuf)>, PushError> {
-    let text = std::fs::read_to_string(script)?;
+fn header_files(
+    files: &Files,
+    script: &Path,
+    tag: &str,
+) -> Result<Vec<(String, PathBuf)>, PushError> {
+    let text = files.text(script)?;
     let dir = script.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
     for l in text.lines().take_while(|l| l.starts_with("//")) {
@@ -3898,6 +3891,7 @@ fn header_files(script: &Path, tag: &str) -> Result<Vec<(String, PathBuf)>, Push
             }
         }
     }
+    files.read(out.iter().map(|(_, p)| p))?;
     Ok(out)
 }
 
@@ -3926,6 +3920,41 @@ fn tree_attrs(
         Some(s) => vec![("scope", Some(s.clone())), ("folder", w.folder.clone())],
         None => Vec::new(),
     }
+}
+
+/// Whether the EDIT script `text` of an export holds every face of the part it edits against the
+/// new build. One that datum v0.36.0.0 or older exported does not.
+fn compares_faces(text: &str) -> bool {
+    text.contains("datumFaces(")
+}
+
+/// Refuse (`E0929`) an export that cannot compare one of these parts (its name and its EDIT script)
+/// face by face, for its script does not or it has none: nothing else tells whether an existing part is
+/// datum's build, and built anew it would lose every face that a joint outside datum holds (FUSION.md
+/// §14.4).
+fn refuse_blind_edits<'a>(
+    files: &Files,
+    parts: impl Iterator<Item = (&'a str, Option<&'a Path>)>,
+) -> Result<(), PushError> {
+    let mut blind: Vec<String> = Vec::new();
+    for (name, edit) in parts {
+        let compares = match edit {
+            Some(script) => compares_faces(&files.text(script)?),
+            None => false,
+        };
+        if !compares {
+            blind.push(format!("`{name}`"));
+        }
+    }
+    if blind.is_empty() {
+        return Ok(());
+    }
+    Err(PushError(format!(
+        "{SYNC_MARK}the export was written by an older datum, whose edit in place of {} compares no \
+         face — export the design again with this datum, then run the same command; or pass --force to \
+         build them anew, which breaks every joint on one of their faces",
+        blind.join(", ")
+    )))
 }
 
 /// The subsequence of timeline items made one-for-one by these builders.
@@ -3979,23 +4008,24 @@ fn incremental(
     doc: &str,
     mut tree: Option<&mut TreeRun>,
 ) -> Result<(), PushError> {
-    use crate::fusion_sync::{plan_scoped, plan_tree, Action, TreeState, Wanted};
+    use crate::fusion_sync::{failed_check, plan_scoped, plan_tree, Action, TreeState, Wanted};
     use datum_param::targets::fusion::documents::FOLDER_MARK;
     use datum_param::targets::fusion::sync::{DOC_ID_MARK, NEW_DOC};
     let (lib, parts, asm, motion) = docs;
-    let shared = shared(args.script)?;
+    let files = c.files.clone();
+    let shared = shared(&files, args.script)?;
     let params_doc = format!("{doc} parameters");
-    let updates = header_files(args.script, "UPDATE ")?;
-    let edits = header_files(args.script, "EDIT ")?;
-    let resumes = header_files(args.script, "RESUME ")?;
-    let params_update = header_files(args.script, "PARAMETERS-UPDATE")?
+    let updates = header_files(&files, args.script, "UPDATE ")?;
+    let edits = header_files(&files, args.script, "EDIT ")?;
+    let resumes = header_files(&files, args.script, "RESUME ")?;
+    let params_update = header_files(&files, args.script, "PARAMETERS-UPDATE")?
         .into_iter()
         .next()
         .map(|(_, p)| p);
     // What the export holds, each document with its manifest.
     let mut wanted: Vec<Wanted> = Vec::new();
     if let Some(p) = &shared.parameters {
-        let mut w = manifest_of(p)?;
+        let mut w = manifest_of(&files, p)?;
         w.name = params_doc.clone();
         wanted.push(w);
     }
@@ -4004,15 +4034,15 @@ fn incremental(
         if !(args.only.is_empty() || args.only.contains(name)) {
             continue;
         }
-        let mut w = manifest_of(main)?;
+        let mut w = manifest_of(&files, main)?;
         w.name = name.clone();
         if let Some((_, file)) = resumes.iter().find(|(n, _)| n == name) {
-            w.build = build_hints(&std::fs::read_to_string(file)?);
+            w.build = build_hints(&files.text(file)?);
         }
         wanted.push(w);
     }
     if args.only.is_empty() {
-        let mut w = manifest_of(args.script)?;
+        let mut w = manifest_of(&files, args.script)?;
         w.name = doc.to_string();
         wanted.push(w);
     }
@@ -4181,6 +4211,27 @@ fn incremental(
             )));
         }
     }
+    let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
+    // Whether an existing part may keep its faces: by an edit in place, held against a new build.
+    let may_edit = |k: usize| {
+        let found = step_of(k).and_then(|s| s.found).map(|i| &found[i]);
+        wanted[k].kind == "part" && found.is_some_and(|f| f.skip_edit(&wanted[k]).is_none())
+    };
+    let edit_of = |k: usize| {
+        let edit = edits.iter().find(|(n, _)| *n == wanted[k].name);
+        edit.map(|(_, p)| p.as_path())
+    };
+    let refuse_blind = |rebuilt: &[usize]| match args.force {
+        true => Ok(()),
+        false => {
+            let edited = rebuilt.iter().filter(|k| may_edit(**k));
+            let edited = edited.map(|&k| (wanted[k].name.as_str(), edit_of(k)));
+            refuse_blind_edits(&files, edited)
+        }
+    };
+    let planned = p.steps.iter().filter(|s| s.action == Action::Rebuild);
+    let planned: Vec<usize> = planned.map(|s| s.wanted).collect();
+    refuse_blind(&planned)?;
     if args.dry_run {
         println!("--dry-run: nothing changed");
         return Ok(());
@@ -4202,7 +4253,6 @@ fn incremental(
             moved += 1;
         }
     }
-    let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
     let id_of = |k: usize| {
         step_of(k)
             .and_then(|s| s.found)
@@ -4242,6 +4292,7 @@ fn incremental(
                     run_scripts(
                         &mut c.mcp,
                         &c.session,
+                        &c.files,
                         std::slice::from_ref(&script),
                         1,
                         &[(DOC_ID_MARK, id.as_str())],
@@ -4320,6 +4371,7 @@ fn incremental(
                 run_scripts(
                     &mut c.mcp,
                     &c.session,
+                    &c.files,
                     std::slice::from_ref(&script),
                     1,
                     &[(DOC_ID_MARK, id.as_str())],
@@ -4341,7 +4393,9 @@ fn incremental(
                     before: ver_of(k),
                     what: "datum: updated",
                 };
-                let v = finish(c, w, None, &tree_attrs(&scope, w), save)?;
+                let compared = st.found.is_some_and(|i| found[i].is_compared());
+                let faces = compared.then_some(w.fp.as_str());
+                let v = finish(c, w, faces, &tree_attrs(&scope, w), save)?;
                 println!("saved part `{}` v{v} (updated)", w.name);
                 new_versions.push(w.name.clone());
             }
@@ -4357,9 +4411,13 @@ fn incremental(
             Err(e) => return Err(e),
         }
     }
+    // (Also one whose update did not follow, which nobody knew before.)
+    refuse_blind(&rebuild)?;
     // 3. Changed and new parts: built — a changed one in its own document (a new version, its
     // joint origins kept) — with the library and the parameters document open.
     let mut failed: Vec<String> = Vec::new();
+    // Those that were compared with their new build and were it already.
+    let mut only_stamped: Vec<String> = Vec::new();
     if !lib.is_empty()
         && rebuild
             .iter()
@@ -4371,7 +4429,8 @@ fn incremental(
             close_library(&mut c.mcp, &c.session, desktop)?;
             c.lib_open = desktop;
             let ours = if desktop { ACTIVATE_LIBRARY_JS } else { "" };
-            run_guarded(&mut c.mcp, &c.session, &c.lib, 1, &[], ours, "").map(|_| ())
+            let around = (ours, "");
+            run_guarded(&mut c.mcp, &c.session, &c.files, &c.lib, 1, &[], around).map(|_| ())
         })?;
         c.lib_open = true;
         println!("library: {} script(s)", lib.len());
@@ -4400,7 +4459,7 @@ fn incremental(
         let Some((name, main)) = part_files(k) else {
             continue;
         };
-        let mut order = run_order(main)?;
+        let mut order = run_order(&files, main)?;
         if c.mcp.desktop {
             let whole = resumes.iter().find(|(n, _)| n == name);
             let whole = whole.map(|(_, p)| p.as_path());
@@ -4408,7 +4467,7 @@ fn incremental(
                 c.temp = Some(tempfile::tempdir()?);
             }
             if let Some(t) = &c.temp {
-                order = joined(order, whole, call_bytes(true), t.path())?;
+                order = joined(&c.files, order, whole, call_bytes(true), t.path())?;
             }
         }
         let existing = id_of(k);
@@ -4418,10 +4477,11 @@ fn incremental(
             .iter()
             .find(|(n, _)| n == name)
             .filter(|_| saved.is_some_and(|f| f.may_resume(w)));
-        let edit = edits
-            .iter()
-            .find(|(n, _)| n == name)
-            .filter(|_| skip.is_none());
+        // (One that compares no face is none: `--force`.)
+        let edit = match edit_of(k).filter(|_| may_edit(k)) {
+            Some(script) => compares_faces(&files.text(script)?).then_some(script),
+            None => None,
+        };
         if let Some(reason) = skip {
             println!("part `{name}`: skip scratch build ({reason})");
         } else if existing.is_none() || edit.is_none() {
@@ -4437,11 +4497,34 @@ fn incremental(
         let params = params_id.clone();
         // A changed part with the same timeline structure: its values set IN PLACE, so every
         // face stays the entity an outside joint holds (FUSION.md §14.3); else rebuilt.
-        if let (Some(id), Some((_, ed))) = (&existing, edit) {
-            println!("part `{name}`: edit in place");
+        if let (Some(id), Some(ed)) = (&existing, edit) {
+            let same = saved.is_some_and(|f| f.fp.as_deref() == Some(w.fp.as_str()));
+            println!(
+                "part `{name}`: {}",
+                if same {
+                    "compare face by face"
+                } else {
+                    "edit in place"
+                }
+            );
             let edited = retry(c, &format!("editing `{name}`"), |c| {
                 edit_part(c, id, &order, ed, &params)
-            })?;
+            });
+            let edited = match edited {
+                Err(PushError(m)) if args.keep_going && m.contains(CHECK_MARK) => {
+                    if same && saved.is_some_and(|f| f.failed_check()) {
+                        eprintln!("[E0926] Error: fusion-push: part `{name}`: {m}");
+                        println!("part `{name}`: fails its check as it did before: left as it is");
+                        failed.push(name.clone());
+                        continue;
+                    }
+                    println!(
+                        "  its new build fails its check, so there is nothing to compare with"
+                    );
+                    None
+                }
+                r => r?,
+            };
             if let Some(r) = edited {
                 print_checks(&r);
                 if let Some(e) = r.pointer("/result/edit") {
@@ -4453,13 +4536,22 @@ fn incremental(
                         jo.get("kept").and_then(Value::as_u64).unwrap_or(0)
                     );
                 }
+                let touched = |n: &str| r.pointer(n).and_then(Value::as_u64) != Some(0);
+                let stamped =
+                    same && !touched("/result/edit/changed") && !touched("/result/edit/points");
+                let done = if stamped {
+                    only_stamped.push(name.clone());
+                    "compared face by face"
+                } else {
+                    "edited in place"
+                };
                 let save = Save::Version {
                     id,
                     before: ver_of(k),
-                    what: "datum: edited in place",
+                    what: &format!("datum: {done}"),
                 };
-                let v = finish(c, w, None, &tree_attrs(&scope, w), save)?;
-                println!("saved part `{name}` v{v} (edited in place)");
+                let v = finish(c, w, Some(&w.fp), &tree_attrs(&scope, w), save)?;
+                println!("saved part `{name}` v{v} ({done})");
                 new_versions.push(name.clone());
                 continue;
             }
@@ -4481,7 +4573,7 @@ fn incremental(
         // --keep-going: a part whose check fails is saved then too).
         let ending = (c.mcp.desktop && !args.keep_going).then(|| {
             let (up, then) = desktop::save_and_close(&save);
-            let stamp = stamp_js(w, None, &attrs, &c.ours(save.target()), &then);
+            let stamp = stamp_js(w, Some(&w.fp), &attrs, &c.ours(save.target()), &then);
             (up, desktop::after_build(&stamp))
         });
         let then = ending.as_ref().map_or("", |(_, js)| js.as_str());
@@ -4536,7 +4628,7 @@ fn incremental(
                 Some(id) => {
                     let r = wiped.unwrap_or(Value::Null);
                     println!("  cleared: {}", r);
-                    let first = std::fs::read_to_string(&order[0])?;
+                    let first = files.text(&order[0])?;
                     if !first.contains(NEW_DOC) {
                         return Err(PushError(format!(
                             "`{}` does not open the part's document: re-export with this datum",
@@ -4585,7 +4677,10 @@ fn incremental(
         }
         let v = match saved {
             Some(()) => ver_of(k) + 1,
-            None => finish(c, w, None, &attrs, save)?,
+            // (Built whole, or from a mark on, which takes a part that was compared: with a check
+            // that passes every face is datum's.)
+            None if !failed.contains(name) => finish(c, w, Some(&w.fp), &attrs, save)?,
+            None => finish(c, w, Some(&failed_check(&w.fp)), &attrs, save)?,
         };
         match &existing {
             Some(_) => println!("saved part `{name}` v{v} (rebuilt)"),
@@ -4785,8 +4880,9 @@ fn incremental(
     report_failed(&failed, &new_versions)?;
     // The parameter checks, on the updated documents.
     // (only after a real change of a part or the parameters document: an assembly that only
-    // took its parts' latest versions changes no parameter's behaviour)
-    if !shared.checks.is_empty() && new_versions.iter().any(|n| n != doc) {
+    // took its parts' latest versions changes no parameter's behaviour, nor does a stamp)
+    let changed = |n: &&String| *n != doc && !only_stamped.contains(n);
+    if !shared.checks.is_empty() && new_versions.iter().any(|n| changed(&n)) {
         run_checks(
             c,
             &shared.checks,
@@ -4823,23 +4919,24 @@ enum Target {
 /// The wanted documents of a documents export (the parameters document, the parts, the
 /// assembly), each with its manifest and final name; `doc` is the assembly document's name.
 fn export_wanted(
+    files: &Files,
     args: &PushArgs<'_>,
     docs: &Documents,
     doc: &str,
 ) -> Result<Vec<crate::fusion_sync::Wanted>, PushError> {
     let (_, parts, _, _) = docs;
     let mut wanted = Vec::new();
-    if let Some(p) = &shared(args.script)?.parameters {
-        let mut w = manifest_of(p)?;
+    if let Some(p) = &shared(files, args.script)?.parameters {
+        let mut w = manifest_of(files, p)?;
         w.name = format!("{doc} parameters");
         wanted.push(w);
     }
     for (name, main) in parts {
-        let mut w = manifest_of(main)?;
+        let mut w = manifest_of(files, main)?;
         w.name = name.clone();
         wanted.push(w);
     }
-    let mut w = manifest_of(args.script)?;
+    let mut w = manifest_of(files, args.script)?;
     w.name = doc.to_string();
     wanted.push(w);
     Ok(wanted)
@@ -4873,13 +4970,14 @@ fn finalize(
     use datum_param::targets::fusion::documents::FOLDER_MARK;
     use datum_param::targets::fusion::sync::DOC_ID_MARK;
     let (_, _, asm, motion) = docs;
-    let wanted = export_wanted(args, docs, doc)?;
+    let files = c.files.clone();
+    let wanted = export_wanted(&files, args, docs, doc)?;
     let hash = crate::fusion_sync::parts_hash(&wanted);
     let identity = wanted
         .last()
         .map(|w| w.identity.clone())
         .unwrap_or_default();
-    let updates = header_files(args.script, "UPDATE ")?;
+    let updates = header_files(&files, args.script, "UPDATE ")?;
     // (read first: a copy with unsaved changes is refused, never closed)
     let (found, scope) = match target {
         Target::Flat(f) => (scan(c, f)?, None),
@@ -4905,6 +5003,7 @@ fn finalize(
         let w = &wanted[k];
         let f = &found[fi];
         let extra = tree_attrs(&scope, w);
+        let faces = (w.kind == "part" && f.is_compared()).then_some(w.fp.as_str());
         if tidy == Tidy::Update {
             let Some(script) = updates
                 .iter()
@@ -4925,6 +5024,7 @@ fn finalize(
                     run_scripts(
                         &mut c.mcp,
                         &c.session,
+                        &c.files,
                         std::slice::from_ref(&script),
                         1,
                         &[(DOC_ID_MARK, id.as_str())],
@@ -4944,7 +5044,7 @@ fn finalize(
                 before: f.version,
                 what: "datum: references brought up to date",
             };
-            let v = finish(c, w, None, &extra, save)?;
+            let v = finish(c, w, faces, &extra, save)?;
             println!("saved part `{}` v{v} (references up to date)", w.name);
             touched.push(w.name.clone());
         } else {
@@ -4958,7 +5058,7 @@ fn finalize(
                 before: f.version,
                 what: "datum: sketches hidden",
             };
-            let v = finish(c, w, None, &extra, save)?;
+            let v = finish(c, w, faces, &extra, save)?;
             println!(
                 "saved `{}` v{v} ({} visible sketch(es) hidden)",
                 w.name, f.visible_sketches
@@ -5285,9 +5385,18 @@ mod tests {
         let readable = file("a.fusion.resume.ts", whole);
         let stages = vec![file("a.fusion.stage-01.ts", ""), file("a.fusion.ts", "")];
         let same = |o: &[PathBuf], r: Option<&Path>, max: usize| {
-            super::joined(o.to_vec(), r, max, out.path()).ok().unwrap() == o
+            super::joined(&Files::default(), o.to_vec(), r, max, out.path())
+                .ok()
+                .unwrap()
+                == o
         };
-        let j = super::joined(stages.clone(), Some(&readable), 100_000, out.path());
+        let j = super::joined(
+            &Files::default(),
+            stages.clone(),
+            Some(&readable),
+            100_000,
+            out.path(),
+        );
         let j = j.ok().unwrap();
         assert_eq!(j.len(), 1);
         assert_eq!(j[0].parent(), Some(out.path()), "beside the user's export");
@@ -5452,7 +5561,7 @@ mod tests {
         )];
         let edit = file("edit.ts", "edit();".into());
         for (local, lost) in [(true, false), (true, true), (false, false), (false, true)] {
-            let mut replies = vec![json!({ "ok": true }); if lost { 4 } else { 11 }];
+            let mut replies = vec![json!({ "ok": true }); if lost { 4 } else { 10 }];
             replies[3]["lost"] = lost.into();
             // (how many requests a session starts with)
             let (first, (url, t)) = match local {
@@ -5477,8 +5586,11 @@ mod tests {
             assert_eq!(opened, Some(3), "local {local}, lost {lost}");
             assert!(seen[1].contains("shut") && seen[1].contains("parameters"));
             assert_eq!(at("scratch();"), (!lost).then_some(5));
-            assert_eq!(at("edit();"), (!lost).then_some(8));
+            assert_eq!(at("edit();"), (!lost).then_some(7));
             if !lost {
+                // (marked in the call that makes it, so that one that fails can be closed)
+                let mark = r#"'scratch', \"scratch urn:part\""#;
+                assert!(seen[5].contains(mark), "{}", seen[5]);
                 assert!(seen[4].contains("urn:params") && seen[4].contains("documents.open("));
             }
         }
@@ -5567,7 +5679,7 @@ mod tests {
         for f in ["m.fusion.data-01.ts", "m.fusion.data-02.ts"] {
             std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
         }
-        let names: Vec<String> = run_order(&main)
+        let names: Vec<String> = run_order(&Files::default(), &main)
             .ok()
             .unwrap()
             .iter()
@@ -5598,7 +5710,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
         }
-        let s = shared(&main).ok().unwrap();
+        let s = shared(&Files::default(), &main).ok().unwrap();
         assert_eq!(
             s.parameters.unwrap().file_name().unwrap(),
             "m.fusion.parameters.ts"
@@ -5607,7 +5719,7 @@ mod tests {
         assert_eq!(checks, ["1 c.tb=4mm set", "1 c.tb=4mm part a"]);
         std::fs::remove_file(dir.path().join("m.fusion.pcheck-01-02.ts")).unwrap();
         assert!(
-            shared(&main).is_err(),
+            shared(&Files::default(), &main).is_err(),
             "a listed script that is missing is refused"
         );
     }
@@ -5630,7 +5742,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(f), "// datum export m.fusion 0123\n").unwrap();
         }
-        let names: Vec<String> = run_order(&main)
+        let names: Vec<String> = run_order(&Files::default(), &main)
             .ok()
             .unwrap()
             .iter()
@@ -6122,6 +6234,7 @@ mod tests {
             run: "run-1".into(),
             dirty: Vec::new(),
             temp: None,
+            files: Rc::default(),
         }
     }
 
@@ -6372,7 +6485,10 @@ mod tests {
                     \"folder\":\"Subsysteme\"}\n";
         let index = "// DOCUMENTS: …\n//   PART a: m.a.fusion.ts\nfunction run() {}\n";
         std::fs::write(&main, format!("{head}{index}")).unwrap();
-        let e = super::tree_precheck(&main).err().unwrap().0;
+        let e = super::tree_precheck(&Files::default(), &main)
+            .err()
+            .unwrap()
+            .0;
         assert!(e.starts_with(super::NOTREE_MARK), "{e}");
         std::fs::write(
             &main,
@@ -6382,11 +6498,62 @@ mod tests {
             ),
         )
         .unwrap();
-        let e = super::tree_precheck(&main).err().unwrap().0;
+        let e = super::tree_precheck(&Files::default(), &main)
+            .err()
+            .unwrap()
+            .0;
         assert!(
             e.starts_with(super::NOFOLDER_MARK) && e.contains("`a`: an unnamed part"),
             "{e}"
         );
+    }
+
+    // Value: protects=a push runs one export, not the first files of one and the last of the next: where
+    // the next one is written, or the folder emptied, while the push still reads, it ends before it asks
+    // Fusion for anything; fails_when=a mix of two exports is built and stamped, and the next push finds
+    // nothing to do; why_new=the folder changes only after the reading in the other tests; seam=
+    // Files::read_export; no_claim=an export that has not gone on yet when all is read
+    #[test]
+    fn an_export_that_is_written_while_it_is_read_is_not_pushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let main = "m.fusion.ts";
+        let index =
+            "// DOCUMENTS: …\n//   PART a: m.a.fusion.ts\n//   EDIT a: m.a.fusion.edit.ts\n";
+        let export = |version: u8| {
+            let mark = format!("// datum export m.fusion {version}\n");
+            for (name, text) in [
+                (main, index),
+                ("m.a.fusion.ts", ""),
+                ("m.a.fusion.edit.ts", ""),
+            ] {
+                std::fs::write(at(name), format!("{mark}{text}function run() {{}}\n")).unwrap();
+            }
+        };
+        // Why nothing is pushed if this happens as soon as `first` is read. (There is no part `b`, which
+        // ends a push that has read everything before it asks for Fusion.)
+        let only = ["b".to_string()];
+        let push = |first: &str, then: &dyn Fn()| {
+            export(1);
+            let files = Rc::new(Files::default());
+            assert!(files.text(&at(first)).is_ok());
+            then();
+            let args = PushArgs {
+                script: &at(main),
+                only: &only,
+                ..push_args(false, false)
+            };
+            super::push(&args, &files).expect_err("no part `b`").0
+        };
+        for file in [main, "m.a.fusion.ts", "m.a.fusion.edit.ts"] {
+            assert!(push(file, &|| ()).contains("--only `b` is no part"));
+            let gone = || std::fs::remove_file(at(file)).unwrap();
+            for then in [&(|| export(2)) as &dyn Fn(), &gone] {
+                let why = push(file, then);
+                let told = "the export was written anew while it was read; push again";
+                assert!(why.starts_with(told) && why.contains(file), "{why}");
+            }
+        }
     }
 
     #[test]
@@ -6394,6 +6561,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x.fusion.ts");
         std::fs::write(&p, "function run() {}\n").unwrap();
-        assert!(run_order(&p).is_err());
+        assert!(run_order(&Files::default(), &p).is_err());
     }
 }

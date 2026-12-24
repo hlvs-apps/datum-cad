@@ -782,6 +782,8 @@ struct OcctCtx {
   bool open_surface(std::size_t h) const;
   // TESTS: how far (mm^3) `volume` may be off (infinite: not known).
   double volume_error(std::size_t h) const;
+  // An error where `volume` of `h` is no sum over its bodies (one of `volume_overlaps`, by itself).
+  void volume_adds_up(std::size_t h) const;
   // Total face area of shape `h` (mm^2, on the exact geometry: no triangulation, so the
   // shape is not touched). Finite and
   // non-negative; the FEM automatic mesh size uses volume / area (W4b).

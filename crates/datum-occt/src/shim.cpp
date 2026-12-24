@@ -9910,16 +9910,15 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
 // Whether the volume through the faces of `group` counts each place in it once: a place in two
 // bodies counts twice, one in a cavity in material not at all, and one in a surface that faces
 // inwards and is no cavity less than that. What the faces share with themselves counts it by the
-// square of the times: that is the same only where each is 0 or 1. (Or each 0 or -1: faces that all
-// face inwards.) Nothing where that could not be measured.
+// square of the times: that is the same only where each is 0 or 1. Nothing where that could not be
+// measured.
 static std::optional<bool> counts_once(const TopoDS_Shape& group, Skins& skins) {
   const Integral volume = volume_integral(group);
   Overlap itself(group, group, skins);
   if (!itself.told()) {
     return std::nullopt;
   }
-  return std::fabs(std::fabs(volume.value) - itself.measured().value) <=
-         volume.error + itself.measured().error;
+  return std::fabs(volume.value - itself.measured().value) <= volume.error + itself.measured().error;
 }
 
 // The measured PIECES of `s` with their compound paths (child indices from `s`), in
@@ -11255,8 +11254,7 @@ static std::optional<double> flat_common(const PathSolid& a, const PathSolid& b,
   if (seen.can_be(0.0)) {
     return 0.0;
   }
-  // (Less than nothing, where the faces of a mesh all face inwards.)
-  const double volume = std::fabs(seen.measured().value);
+  const double volume = seen.measured().value;
   at.error = seen.measured().error;
   at.thin = volume <= 0.5 * seen.surface() * BOOLEAN_SIDE_TOL;
   std::array<double, 6> p, q;
@@ -11410,6 +11408,17 @@ static Integral volume_of(const TopoDS_Shape& shape) {
 double OcctCtx::volume(std::size_t h) const { return measured_volume(h).value; }
 
 double OcctCtx::volume_error(std::size_t h) const { return measured_volume(h).error; }
+
+void OcctCtx::volume_adds_up(std::size_t h) const {
+  try {
+    if (TopExp_Explorer(at(h), TopAbs_FACE, TopAbs_SOLID).More()) {
+      Skins skins;
+      path_solids(at(h), &skins);  // (`add_mesh_pieces` throws)
+    }
+  } catch (...) {
+    throw std::runtime_error(kernel_error("volume"));
+  }
+}
 
 bool OcctCtx::open_surface(std::size_t h) const {
   try {
