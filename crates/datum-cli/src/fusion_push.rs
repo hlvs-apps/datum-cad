@@ -3183,8 +3183,8 @@ fn joined(
 /// (`readable`, the part's marked build script): the timeline is kept up to the first group
 /// that changed — every face an unchanged group made stays the entity an outside joint holds —
 /// and everything after it deleted (the joint origins kept, detached), the document left open
-/// for the build's remaining groups. `Some(scripts)`: the stage scripts that build them (in
-/// the export's directory); `None`: nothing to keep (the first group changed, no marks, the
+/// for the build's remaining groups. `Some(scripts)`: the stage scripts that build them (kept in
+/// [`Files`], written nowhere); `None`: nothing to keep (the first group changed, no marks, the
 /// rest does not split) — the document untouched, to be rebuilt whole.
 fn resume_part(
     c: &mut Conn,
@@ -3264,10 +3264,8 @@ fn resume_part(
     let mut paths = Vec::new();
     for (k, sc) in scripts.iter().enumerate() {
         let p = readable.with_file_name(format!("{stem}-{:02}.ts", k + 1));
-        let text = minify(sc);
-        std::fs::write(&p, &text)?;
         // (Another try may resume elsewhere.)
-        c.files.put(p.clone(), text);
+        c.files.put(p.clone(), minify(sc));
         paths.push(p);
     }
     Ok(Some(paths))

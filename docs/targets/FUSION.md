@@ -1388,7 +1388,7 @@ compares the document's marks with the export's hashes: the timeline is kept up 
 mark whose hash did not change (the joint origins
 detached), everything after it deleted, the marker set there, the document stamped with the
 export identity and `datum` / `stage` = `1`, and the build's remaining groups run as STAGE
-scripts (written next to the export, `<part>.resume-NN.ts`) that take back what they need of the
+scripts (the push makes them, names them `<part>.resume-NN.ts` and writes them nowhere) that take back what they need of the
 kept groups from the document — the body slots by their bodies' names, the parameter names from
 their `datum` / `name` attributes (an older document's `datum: <name>` comments) — exactly as a
 later stage of a split build does. (The parameters are declared in the first group, comments

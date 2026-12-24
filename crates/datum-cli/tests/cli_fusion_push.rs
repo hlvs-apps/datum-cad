@@ -39,6 +39,8 @@ struct Doc {
     stale: bool,
     /// One of its sketches is visible.
     sketch: bool,
+    /// The marks that its build set in the timeline: the group and the hash of what is before it.
+    marks: Vec<(u64, String)>,
     /// What the saved versions say of themselves.
     said: Vec<String>,
 }
@@ -66,6 +68,8 @@ struct Fusion {
     /// The folder of the export that is pushed, and another one that takes its place as soon as
     /// something was done (or nothing does, if there is no such folder).
     meanwhile: Option<[PathBuf; 2]>,
+    /// The parts tell their marks, so that a rebuild may go on after the groups that are the same.
+    resumes: bool,
 }
 
 /// The string after the first `mark` in `code`: `Some(None)` for a `null`.
@@ -76,6 +80,16 @@ fn literal(code: &str, mark: &str) -> Option<Option<String>> {
     }
     let rest = rest.strip_prefix('\'')?;
     Some(Some(rest[..rest.find('\'')?].to_string()))
+}
+
+/// The marks that a script sets.
+fn marks_in(code: &str) -> Vec<(u64, String)> {
+    let calls = code.split("TLM(").skip(1);
+    let mark = |call: &str| {
+        let (group, hash) = call.split_once(",'")?;
+        Some((group.parse().ok()?, hash.split_once('\'')?.0.to_string()))
+    };
+    calls.filter_map(mark).collect()
 }
 
 impl Fusion {
@@ -251,6 +265,11 @@ impl Fusion {
             self.did.push(did);
             return Ok(json!({ "ok": true, "kept": 0, "removed": 0 }));
         }
+        if has("datumClear(d,POS)") {
+            let did = format!("resume {}", self.doc().name);
+            self.did.push(did);
+            return Ok(json!({ "ok": true, "kept": 1, "removed": 1 }));
+        }
         if has("set('key',") {
             for key in ["key", "fp", "structure", "parts"] {
                 match literal(code, &format!("set('{key}',")) {
@@ -283,6 +302,11 @@ impl Fusion {
             self.unsaved.push(Doc::default());
             self.active = Active::New;
         }
+        for (group, hash) in marks_in(code) {
+            let marks = &mut self.doc().marks;
+            marks.retain(|(g, _)| *g < group);
+            marks.push((group, hash));
+        }
         for key in ["export", "parameters", "scratch", "run"] {
             let stamp = literal(code, &format!("attributes.add('datum','{key}',"));
             if let Some(Some(stamp)) = stamp {
@@ -300,7 +324,15 @@ impl Fusion {
             _ => (String::new(), String::new()),
         };
         let v = id_asked.map_or(0, |id| self.docs[&id].version);
-        Ok(json!({ "ok": true, "id": at, "name": name, "v": v, "marks": [], "stale": [] }))
+        let marks = match self.docs.get(&at).filter(|_| self.resumes) {
+            Some(doc) => doc
+                .marks
+                .iter()
+                .map(|(g, h)| json!([g, h, g + 1]))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(json!({ "ok": true, "id": at, "name": name, "v": v, "marks": marks, "stale": [] }))
     }
 }
 
@@ -887,4 +919,40 @@ fn a_push_runs_the_files_that_it_checked() {
         "{said}\n{wrong}"
     );
     assert_eq!(bench.fusion().did, [""; 0]);
+}
+
+// Value: protects=a rebuild that goes on after the groups which are the same needs no folder and leaves
+// nothing in the user's: the scripts for the rest are made and run; fails_when=they are written beside the
+// export, or the push fails there after it has cleared the open part; why_new=no part of the stand-in was
+// ever resumed; seam=resume_part, Files::put; no_claim=what the scripts do in Fusion
+#[test]
+fn a_resumed_part_writes_nothing_beside_the_export() {
+    let bench = Bench::new("resumed");
+    bench.fusion().resumes = true;
+    bench.export(RIG);
+    bench.push(&[]);
+    let out = bench.dir.join("out");
+    let files = || -> Vec<PathBuf> {
+        let listed = std::fs::read_dir(&out).unwrap();
+        let mut files: Vec<PathBuf> = listed.map(|f| f.unwrap().path()).collect();
+        files.sort();
+        files
+    };
+    let plate = "fillet(box(w, 20mm, 5mm), 1mm)";
+    for (hole, stays) in [("30mm", true), ("20mm", false)] {
+        let hole = format!("cut({plate}, move(box(4mm, 4mm, 20mm), {hole}, 8mm, -5mm))");
+        bench.export(&RIG.replace(plate, &hole));
+        let exported = files();
+        if !stays {
+            // The folder goes as soon as the part is cleared.
+            bench.fusion().meanwhile = Some([out.clone(), bench.dir.join("none")]);
+        }
+        let (did, said) = bench.push(&[]);
+        assert_eq!(did, ["resume plate", "save plate", "save rig"], "{said}");
+        assert!(said.contains("rig.plate.fusion.resume-01.ts"), "{said}");
+        assert_eq!(out.exists(), stays);
+        if stays {
+            assert_eq!(files(), exported);
+        }
+    }
 }
