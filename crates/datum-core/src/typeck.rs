@@ -1975,7 +1975,7 @@ impl Checker {
             let b = resolve_overload(&name, &inferred, b);
             let arg_types = self.check_builtin_args(&name, &b, args, inferred, span, scope);
             if name == "label" {
-                self.check_label_args(args, &arg_types, scope);
+                self.check_label_args(args, &arg_types);
             }
             // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
             // halves the argument's exponents. Any other arity/argument shape keeps
@@ -2248,7 +2248,8 @@ impl Checker {
     /// Check a call against a BUILTIN's fixed (optionally variadic) positional
     /// signature. Builtins take positional args only; a named argument to a
     /// builtin is an error.
-    /// Returns the inferred argument types (a spread argument as `Type::Error`).
+    /// Returns the inferred argument types (a spread argument as that of its list, `Type::Error`
+    /// where that is none).
     /// Infer a builtin call's argument types (each argument exactly once), for
     /// [`Self::check_builtin_args`]. A spread argument is NOT typed here — see below.
     fn infer_builtin_arg_types(&mut self, args: &[Arg], scope: &mut Scope) -> Vec<(Type, Span)> {
@@ -2289,7 +2290,8 @@ impl Checker {
         // already mapped each spread to `Type::Error` (so the generic per-index loop
         // ignores it); here we do the real variadic-element check, inferring the
         // spread's BODY (the list) so the defensive `Expr::Spread` arm is never hit.
-        for a in args {
+        let mut lists: BTreeMap<usize, Type> = BTreeMap::new();
+        for (i, a) in args.iter().enumerate() {
             if let Expr::Spread { list, span } = &a.value {
                 if b.variadic_min.is_none() {
                     self.error_code(
@@ -2314,6 +2316,7 @@ impl Checker {
                                 );
                             }
                         }
+                        lists.insert(i, Type::List(e));
                     }
                     Type::Error => {}
                     other => self.error_code(
@@ -2413,7 +2416,10 @@ impl Checker {
                 );
             }
         }
-        arg_types.into_iter().map(|(t, _)| t).collect()
+        let types = arg_types.into_iter().enumerate();
+        types
+            .map(|(i, (t, _))| lists.remove(&i).unwrap_or(t))
+            .collect()
     }
 
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
