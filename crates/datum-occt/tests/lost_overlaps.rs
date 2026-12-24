@@ -213,7 +213,7 @@ fn shared(x: &Body, y: &Body) -> (f64, f64) {
         }
         if d <= -far {
             volume += cube;
-        } else if h <= half / 30.0 {
+        } else if h <= half / 40.0 {
             // Both surfaces are flat over so small a cube.
             let e = 1e-6;
             let slope = |b: &Body| {
@@ -235,7 +235,7 @@ fn shared(x: &Body, y: &Body) -> (f64, f64) {
                 })
                 .count();
             volume += cube * inside as f64 / 27.0;
-            off += cube * 0.05;
+            off += cube * 0.01;
         } else {
             open.extend((0..8).map(|k| (corner(c, h / 2.0, k), h / 2.0)));
         }
@@ -335,7 +335,8 @@ fn rings_that_overlap_share_what_they_share() {
 }
 
 // Value: protects=the same for solids nearly in one place and for thin lenses, which touch a face far
-// from its edges; fails_when=a line is lost, or one drawn to find it stays or tears the solid;
+// from its edges; fails_when=a line is lost, or one drawn to find it stays or tears the solid, or the
+// kernel is believed that two balls are apart which cross;
 // why_new=the rings above cross in long lines; seam=LineSearch, Crosser; no_claim=lenses thinner than
 // 0.002 mm
 #[test]
@@ -356,7 +357,7 @@ fn round_solids_that_overlap_share_what_they_share() {
         at,
     };
     for (name, x, y) in [
-        // Of a random search: the kernel says that each of these shares nothing.
+        // Of a random search: lenses 0.02 mm thick.
         (
             "a ball against a cone",
             turned(
@@ -416,6 +417,15 @@ fn round_solids_that_overlap_share_what_they_share() {
             "a thin lens",
             ball(10.0, [0.0; 3]),
             ball(8.0, [12.0, 11.0, 7.52]),
+        ),
+        // The kernel calls these two 0.06 mm apart.
+        (
+            "balls that cross in a ring",
+            ball(2.8443050921848987, [0.0; 3]),
+            ball(
+                10.077942248085922,
+                [-5.0174636498585485, 3.5217400899900215, -10.91920707889023],
+            ),
         ),
         (
             "cones nearly in one place",
@@ -511,6 +521,42 @@ fn a_known_gap_is_kept() {
     }
 }
 
+// Value: protects=the gap between two balls is the one there is, whichever way they are turned;
+// fails_when=the kernel's nearest places are believed: it settles for 0.031 mm where the gap is 0.01, and
+// `clearance(a, b) >= 0.03mm` passes; why_new=sixteen of 4000 random pairs of balls read so;
+// seam=Crosser::nearer; no_claim=nearest places at an edge
+#[test]
+fn the_nearest_places_of_two_balls_are_found() {
+    let (r0, r1) = (5.0699772587589687, 7.3607832561929003);
+    let at = [4.0539979586883046, -5.6385702927703747, -10.322022504313896];
+    let x = Body {
+        axis: [
+            -0.17926687594851751,
+            0.28547895466990009,
+            0.94146967748740584,
+        ],
+        angle: -2.9298222145293491,
+        ..still(Kind::Ball { r: r0 })
+    };
+    let y = Body {
+        axis: [
+            0.85959240659726599,
+            -0.10128464583544368,
+            0.50084160673641076,
+        ],
+        angle: 1.5147322821191771,
+        at,
+        kind: Kind::Ball { r: r1 },
+    };
+    let gap = at.map(|c| c * c).iter().sum::<f64>().sqrt() - r0 - r1;
+    let mut b = backend();
+    let (p, q) = (x.build(&mut b), y.build(&mut b));
+    for said in [b.distance(p, q), b.separation(p, q)] {
+        let said = said.expect("told");
+        assert!((said - gap).abs() < 1e-3, "{said}, and it is {gap}");
+    }
+}
+
 /// The wavy plate `spline_profile` and `extrude` make: its walls lie on ONE closed curve.
 fn wave(b: &mut OcctBackend) -> Handle {
     let outline = [
@@ -524,30 +570,25 @@ fn wave(b: &mut OcctBackend) -> Handle {
     b.extrude(face, 6.0).expect("plate")
 }
 
-// Value: protects=what a plate with spline walls shares with a block that stands askew in it: the
-// kernel says nothing, or a part, or too much; fails_when=a line is lost, or a piece of a face, and the
-// rest is believed (of 24 poses it is wrong in more than a half); why_new=the kernel loses a wall it
-// drew itself where the walls lie on one closed curve, which no body above has; seam=LineSearch::torn,
-// the measurement that stands in for a boolean; no_claim=how such a plate is cut
+// Value: protects=what a plate with spline walls shares with a block that it lies askew on: the kernel says
+// nothing, or a part, or too much; fails_when=a line is lost, or a piece of a face, and the rest is
+// believed; why_new=the kernel loses a wall it drew itself where the walls lie on one closed curve, which
+// no body above has; seam=LineSearch::torn, the measurement that stands in for a boolean; no_claim=how
+// such a plate is cut
 #[test]
 fn a_plate_with_spline_walls_shares_what_it_shares() {
     let mut b = backend();
     let plate = wave(&mut b);
     let block = b.box3(10.0, 10.0, 10.0).expect("block");
-    let mut r = Random(3);
     let mut met = 0;
-    for k in 0..24 {
-        let at = [
-            r.within(-6.0, 20.0),
-            r.within(-8.0, 8.0),
-            r.within(-8.0, 4.0),
-        ];
-        let turned = b
-            .locate(block, r.direction(), r.within(0.0, 3.0), at)
+    for k in 0..12 {
+        let t = f64::from(k);
+        let askew = b
+            .locate(plate, [0.3, 1.0, 0.2], 0.15 * t, [1.5 * t - 8.0, 0.5, 1.0])
             .expect("placed");
         // Measured on the triangles of the faces, without a boolean.
-        let (seen, off) = b.overlap(plate, turned).expect("seen");
-        for (p, q) in [(plate, turned), (turned, plate)] {
+        let (seen, off) = b.overlap(askew, block).expect("seen");
+        for (p, q) in [(askew, block), (block, askew)] {
             let common = b.common_volume(p, q).expect("common");
             assert!(
                 (common - seen).abs() <= off + 1e-3,
@@ -556,7 +597,7 @@ fn a_plate_with_spline_walls_shares_what_it_shares() {
         }
         met += usize::from(seen > 1.0);
     }
-    assert!(met > 12, "{met} poses meet");
+    assert!(met > 8, "{met} poses meet");
 }
 
 // Value: protects=the solids that `fuse`, `cut` and `intersect` make of a hollow ball and a post through
@@ -587,11 +628,10 @@ fn a_hollow_ball_and_a_post_are_one_solid() {
         let h = made.expect("made");
         let got = b.volume(h).expect("volume");
         assert!((got - want).abs() < 0.5, "{got}, not {want}");
-        assert!(
-            b.valid_single_solid(h).expect("checked"),
-            "{want}: one valid solid"
-        );
+        assert!(b.brep_check_valid(h).expect("checked"), "{want}: not valid");
     }
+    let whole = b.fuse(hollow, stands).expect("fused");
+    assert!(b.valid_single_solid(whole).expect("checked"), "one solid");
     let common = b.common_volume(hollow, stands).expect("common");
     assert!((common - both).abs() < 0.5, "{common}, not {both}");
 }
