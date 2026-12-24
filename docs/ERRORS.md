@@ -2861,8 +2861,9 @@ where datum's solved pose puts it (its transform to 1e-4 mm, rotation entries to
 box along the pose's axes to 1e-4 mm), and every MOTION script that, with its driving joints
 moved, each occurrence is where datum's solve at that parameter value puts it. A difference
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
-a part that differs is saved anyway, the run goes on, and it ends with this code naming every
-such part (`… part(s) do not match datum's geometry (saved anyway, --keep-going): <parts>`).
+a part that differs is saved anyway (left as it is where the folder holds that very build already), the
+run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
+geometry (saved anyway, --keep-going): <parts>`).
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
@@ -3388,6 +3389,8 @@ guide, or clearance against an obstacle at the reported pose. A tilted bearing o
 several candidate bearing heights also prevent measurement of a single finished gap.
 A measured gap that shifts the settled placement beyond the pose tolerance also remains
 indeterminate. Align the bearing locators to the finished planes in that case.
+A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
+between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
 
 **Fix:** provide measurable finished solids and run with a geometry backend.
 
@@ -4688,7 +4691,9 @@ measured failure — not a false alarm.
   obligation that could not be decided, a design that could not be built), or the best value or material
   cannot be told, because a mass is known only between two bounds or up to an unknown infill
   (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
-  range violates an obligation, every material is over the budget), and for a design that is rejected.
+  range violates an obligation, every material is over the budget), for a design that is rejected or, with
+  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
+  the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).

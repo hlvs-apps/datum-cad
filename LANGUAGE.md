@@ -2205,7 +2205,9 @@ best of these, to 0.0001 mm or until the mass is the same to one part in a milli
 it is the answer, unless the design is lighter a sixteenth of the way to the next value. The output says at
 how many values the design was weighed: a lighter place that lies between two of the 16, neither of them the
 best one, is not found, nor is one nearer than that to an end. Where the masses are known only between
-two bounds, a value inside the range is the answer only if it is the best at either of them.
+two bounds, a value inside the range is the answer only if it is the best wherever between its bounds each
+mass lies. An end has to be that against the other end; against the values between them it is enough that it
+is the best at either bound.
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
