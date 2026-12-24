@@ -52,8 +52,10 @@ using namespace sheet;
 // Pieces that overlap by less than this (mm) along some axis are taken to be apart.
 constexpr double SLIVER = 1e-4;
 
-// A distance is known when it is not off by more (mm).
+// A distance is known when it is not off by more (mm), and one that is asked for whether it is larger
+// than some gap by a tenth of that, no less than `FINEST`.
 constexpr double EXACT = 1e-3;
+constexpr double FINEST = 1e-6;
 
 // A line of the kernel may be this far (mm) beside where two faces cross: a ball on a ring 200 mm wide
 // can leave one that is 0.05 mm off.
@@ -284,7 +286,8 @@ struct Heights {
   Meet at;  // where they are 0, about the middle of that line on the piece
 };
 
-Heights heights(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q) {
+// (No height is further from evenly than half of `exact`.)
+Heights heights(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, double exact) {
   constexpr int N = 4;
   double h[N][N], s[N][N], t[N][N];
   Heights out;
@@ -299,7 +302,7 @@ Heights heights(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q) 
       corners += 0.25 * h[i][j];
     }
   }
-  if (std::fabs(middle - corners) > 0.5 * TOUCH) {
+  if (std::fabs(middle - corners) > 0.5 * exact) {
     return out;
   }
   double mean = 0.0, along_x = 0.0, along_y = 0.0, squares = 0.0;
@@ -329,7 +332,7 @@ Heights heights(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q) 
       off = std::max(off, std::fabs(h[i][j] - mean - along_x * x - along_y * y));
     }
   }
-  out.even = off <= 0.5 * TOUCH;
+  out.even = off <= 0.5 * exact;
   if (out.even && out.lo < 0.0 && out.hi > 0.0) {
     // The part of the line mean + along_x x + along_y y = 0 in the square.
     const double g = along_x * along_x + along_y * along_y;
@@ -402,22 +405,65 @@ bool passes(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, cons
   return true;
 }
 
-// The places where `a` and `b` cross, into `out`. False when only the first is wanted and found.
-bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
-  std::vector<std::pair<int, int>> open;
-  for (const int i : a.roots()) {
+// The pairs of pieces that are still to be looked at: at first those of the roots of two faces that may
+// come within some gap, those of one root of `a` after the other, the nearest first. (Most of two faces of
+// many spans are nowhere near: a list of all pairs would be gigabytes.)
+class RootPairs {
+ public:
+  RootPairs(const Sheet& a, const Sheet& b) : a_(a), b_(b) {
     for (const int j : b.roots()) {
-      const Piece &p = a.piece(i), &q = b.piece(j);
-      const double far = p.reach + q.reach;
-      if ((p.middle - q.middle).SquareModulus() <= far * far) {
-        open.emplace_back(i, j);
+      roots_.push_back({b.piece(j).middle.X(), j});
+      widest_ = std::max(widest_, b.piece(j).reach);
+    }
+    std::sort(roots_.begin(), roots_.end());
+  }
+
+  // Whether there is one, of roots no further apart than `gap`.
+  bool next(double gap) {
+    for (; open_.empty() && at_ < a_.roots().size(); ++at_) {
+      const int i = a_.roots()[at_];
+      const Piece& p = a_.piece(i);
+      const double far = p.reach + widest_ + gap;
+      near_.clear();
+      for (auto root = std::lower_bound(roots_.begin(), roots_.end(),
+                                        std::pair(p.middle.X() - far, -1));
+           root != roots_.end() && root->first <= p.middle.X() + far; ++root) {
+        const Piece& q = b_.piece(root->second);
+        const double apart = (p.middle - q.middle).Modulus() - p.reach - q.reach;
+        if (apart <= gap) {
+          near_.emplace_back(apart, root->second);
+        }
+      }
+      std::sort(near_.rbegin(), near_.rend());
+      for (const auto& [apart, j] : near_) {
+        open_.emplace_back(i, j);
       }
     }
+    return !open_.empty();
   }
+
+  std::pair<int, int> take() {
+    const std::pair<int, int> out = open_.back();
+    open_.pop_back();
+    return out;
+  }
+  void add(int i, int j) { open_.emplace_back(i, j); }
+
+ private:
+  const Sheet &a_, &b_;
+  std::vector<std::pair<double, int>> roots_;  // of `b`: the middle along x, and which
+  std::vector<std::pair<double, int>> near_;
+  double widest_ = 0.0;  // of them
+  std::size_t at_ = 0;   // of the roots of `a`
+  std::vector<std::pair<int, int>> open_;
+};
+
+// The places where `a` and `b` cross, into `out`. False when only the first is wanted and found.
+bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
   const std::size_t before = out.found.size();
-  while (!open.empty()) {
-    const auto [i, j] = open.back();
-    open.pop_back();
+  RootPairs open(a, b);
+  while (open.next(0.0)) {
+    const auto [i, j] = open.take();
     if (++looks > MOST_LOOKS) {
       out.complete = false;
       return false;
@@ -460,7 +506,7 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
         // The heights of the smaller above the larger. Where they are spread evenly, what there is
         // to see is seen: they stay on one side, touch, or cross in one line.
         const bool p_first = p.reach <= q.reach;
-        const Heights h = p_first ? heights(a, p, b, q) : heights(b, q, a, p);
+        const Heights h = p_first ? heights(a, p, b, q, TOUCH) : heights(b, q, a, p, TOUCH);
         if (h.even && !(h.lo < -TOUCH && h.hi > TOUCH)) {
           continue;
         }
@@ -532,12 +578,12 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
     }
     if (widest < 2) {
       const int half = a.halve(i, widest);
-      open.emplace_back(half, j);
-      open.emplace_back(half + 1, j);
+      open.add(half, j);
+      open.add(half + 1, j);
     } else {
       const int half = b.halve(j, widest - 2);
-      open.emplace_back(i, half);
-      open.emplace_back(i, half + 1);
+      open.add(i, half);
+      open.add(i, half + 1);
     }
   }
   return true;
@@ -566,23 +612,17 @@ double apart(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, gp_
   return most;
 }
 
-// The distance of `a` and `b`, where that is less than `gap` by more than `EXACT` and the nearest
+// The distance of `a` and `b`, where that is less than `gap` by more than `exact` and the nearest
 // places lie within both; else `gap`. False: there was no time to look everywhere.
-bool come_near(Sheet& a, Sheet& b, double& gap, std::size_t& looks) {
-  std::vector<std::pair<int, int>> open;
-  for (const int i : a.roots()) {
-    for (const int j : b.roots()) {
-      open.emplace_back(i, j);
-    }
-  }
-  while (!open.empty()) {
-    const auto [i, j] = open.back();
-    open.pop_back();
+bool come_near(Sheet& a, Sheet& b, double& gap, double exact, std::size_t& looks) {
+  RootPairs open(a, b);
+  while (open.next(gap - exact)) {
+    const auto [i, j] = open.take();
     if (++looks > MOST_LOOKS) {
       return false;
     }
     const Piece p = a.piece(i), q = b.piece(j);
-    const double wanted = gap - EXACT;
+    const double wanted = gap - exact;
     if ((p.middle - q.middle).Modulus() - p.reach - q.reach >= wanted) {
       continue;
     }
@@ -590,6 +630,7 @@ bool come_near(Sheet& a, Sheet& b, double& gap, std::size_t& looks) {
     if (apart(a, p, b, q, aim) >= wanted || a.beside(i) || b.beside(j)) {
       continue;
     }
+    if (getenv("DBG_NEAR")) { static std::size_t n = 0; if (++n % atoi(getenv("DBG_NEAR")) == 0) { const Local lp = a.local(p,0.5,0.5), lq = b.local(q,0.5,0.5); fprintf(stderr, "NEAR looks %zu gap %.6f apart %.5f reach %.4g %.4g cone %.4g %.4g side %d %d P %.6f %.6f %.6f %.6f Q %.6f %.6f %.6f %.6f at %.4f %.4f %.4f | %.4f %.4f %.4f holds %d %d\n", looks, gap, apart(a, p, b, q, aim), p.reach, q.reach, p.cone, q.cone, a.piece(i).side, b.piece(j).side, p.over.u0, p.over.u1, p.over.v0, p.over.v1, q.over.u0, q.over.u1, q.over.v0, q.over.v1, lp.at.X(), lp.at.Y(), lp.at.Z(), lq.at.X(), lq.at.Y(), lq.at.Z(), a.holds(p,lp.at,0.5,0.5), b.holds(q,lq.at,0.5,0.5)); } } /*DBG*/
     const auto bend = [](const Piece& x) { return x.along[0].hi - x.along[0].lo; };
     // Where two faces are the nearest within both, their normals lie in the line between the places.
     const double angle = std::acos(std::min(1.0, std::fabs(p.axes[0].Dot(q.axes[0]))));
@@ -616,7 +657,7 @@ bool come_near(Sheet& a, Sheet& b, double& gap, std::size_t& looks) {
         t = std::clamp(t, 0.0, 1.0);
         const gp_XYZ to = d.local(large, s, t).at;
         const double here = (from - to).Modulus();
-        if (here < gap - EXACT && c.holds(small, from, x, y) && d.holds(large, to, s, t)) {
+        if (here < gap - exact && c.holds(small, from, x, y) && d.holds(large, to, s, t)) {
           gap = here;
         }
         if (here > gap + 2.0 * small.reach) {
@@ -626,19 +667,19 @@ bool come_near(Sheet& a, Sheet& b, double& gap, std::size_t& looks) {
         x = std::clamp(x, 0.0, 1.0);
         y = std::clamp(y, 0.0, 1.0);
       }
-      const Heights h = heights(c, small, d, large);
-      if (h.even && (h.lo >= gap - EXACT || h.hi <= EXACT - gap)) {
+      const Heights h = heights(c, small, d, large, exact);
+      if (h.even && (h.lo >= gap - exact || h.hi <= exact - gap)) {
         continue;
       }
     }
     const double most = std::max({bend(p), bend(q)});
-    const bool cut_p = most > 0.25 * EXACT ? bend(p) >= bend(q) : p.reach >= q.reach;
+    const bool cut_p = most > 0.25 * exact ? bend(p) >= bend(q) : p.reach >= q.reach;
     std::array<double, 2> spread;
     for (const int k : {0, 1}) {
-      const gp_XYZ& along = most > 0.25 * EXACT ? (cut_p ? p : q).axes[0] : aim;
+      const gp_XYZ& along = most > 0.25 * exact ? (cut_p ? p : q).axes[0] : aim;
       spread[k] = cut_p ? a.spread(p, along, k) : b.spread(q, along, k);
     }
-    if (most <= 0.25 * EXACT) {
+    if (most <= 0.25 * exact) {
       for (const int k : {0, 1}) {
         const Piece& x = cut_p ? p : q;
         const Sheet& of = cut_p ? a : b;
@@ -646,17 +687,17 @@ bool come_near(Sheet& a, Sheet& b, double& gap, std::size_t& looks) {
       }
     }
     const int widest = spread[1] > spread[0] ? 1 : 0;
-    if (spread[widest] <= 0.25 * EXACT) {
+    if (spread[widest] <= 0.25 * exact) {
       continue;
     }
     if (cut_p) {
       const int half = a.halve(i, widest);
-      open.emplace_back(half, j);
-      open.emplace_back(half + 1, j);
+      open.add(half, j);
+      open.add(half + 1, j);
     } else {
       const int half = b.halve(j, widest);
-      open.emplace_back(i, half);
-      open.emplace_back(i, half + 1);
+      open.add(i, half);
+      open.add(i, half + 1);
     }
   }
   return true;
@@ -803,13 +844,18 @@ Crossings Crosser::between(const TopoDS_Shape& a, const TopoDS_Shape& b, bool fi
 }
 
 std::optional<double> Crosser::nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap) {
+  return nearer(a, b, gap, EXACT);
+}
+
+std::optional<double> Crosser::nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap,
+                                      double exact) {
   std::size_t looks = 0;
-  for (const Faces::Pair& pair : faces_->near(a, b, gap - EXACT)) {
-    if (pair.far >= gap - EXACT) {
+  for (const Faces::Pair& pair : faces_->near(a, b, gap - exact)) {
+    if (pair.far >= gap - exact) {
       break;  // (a nearer place was found)
     }
     Sheet *x = pair.x->read(), *y = pair.y->read();
-    if (x == nullptr || y == nullptr || !come_near(*x, *y, gap, looks)) {
+    if (x == nullptr || y == nullptr || !come_near(*x, *y, gap, exact, looks)) {
       return std::nullopt;
     }
   }
@@ -821,8 +867,8 @@ bool Crosser::may_be_within(const TopoDS_Shape& a, const TopoDS_Shape& b, double
   if (!seen.found.empty() || !seen.complete) {
     return true;
   }
-  // (Nearer than `EXACT` cannot be told from crossing or touching.)
-  const std::optional<double> near = gap > EXACT ? nearer(a, b, gap + EXACT) : gap + EXACT;
+  const double exact = std::clamp(0.1 * gap, FINEST, EXACT);
+  const std::optional<double> near = nearer(a, b, gap + exact, exact);
   return !near || *near <= gap;
 }
 

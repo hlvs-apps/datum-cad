@@ -65,8 +65,16 @@ class FreeFormFace {
 
   std::vector<BezierPatch> patches() const;
 
-  // Whether the parameters of the patches are those of the face.
+  // Whether the face can be told from its edges, as they are drawn in the parameters of its surface: the
+  // patches cover it, but for whole turns of a surface that closes on itself. How long these are, along u
+  // and v (0: it does not close).
+  bool drawn() const;
+  std::array<double, 2> turns() const;
+
+  // Whether the patches have those parameters themselves. If not, `parameters` has them for a place of the
+  // patches; what is a rectangle there is one here.
   bool own_parameters() const;
+  std::array<double, 2> parameters(double u, double v) const;
 
   // Whether the point `p` at (u, v) of the patches lies on the face, its edges included.
   bool holds(const gp_Pnt& p, double u, double v);

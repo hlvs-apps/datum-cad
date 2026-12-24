@@ -49,11 +49,14 @@ class Crosser {
   // 0.001 mm, else less. For shapes that do not cross. Nothing: not everything could be looked at.
   std::optional<double> nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
 
-  // Whether two of their faces cross, or come within `gap` of each other as far as that can be told
-  // apart, or that could not be found out.
+  // Whether two of their faces cross, or come within `gap` of each other, or that could not be found
+  // out.
   bool may_be_within(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
 
  private:
+  std::optional<double> nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap,
+                               double exact);
+
   struct Faces;
   std::unique_ptr<Faces> faces_;
 };

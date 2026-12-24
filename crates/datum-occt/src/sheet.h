@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <TopoDS_Face.hxx>
@@ -37,7 +38,7 @@ struct Rect {
   double u0, u1, v0, v1;
 };
 
-// A part of an edge in the parameters of its face: within `off` of the line from `a` to `b`.
+// A part of a curve in the parameters of a face: within `off` of the line from `a` to `b`.
 struct Chord {
   gp_XY a, b;
   double off;
@@ -52,12 +53,12 @@ struct Chord {
 struct Piece {
   int nu, nv;      // its poles in either direction
   std::size_t at;  // where they begin, v running fastest
-  Rect over;       // its parameters
+  Rect over;       // its parameters, on a free-form surface those of its patches
   gp_XYZ middle;
   double reach;                       // all of it is this close to the middle
   std::array<gp_XYZ, 3> axes;         // the mean normal, and two along the piece
   std::array<Range, 3> along;         // its poles along them
-  double cone;                        // no normal is further from the mean one (rad), about
+  double cone;                        // no normal is further from the mean one (rad)
   std::array<int, 2> halves{-1, -1};  // cut along u, along v: the first of the two
   signed char side = -1;  // 1: all of it on the face, 0: the face ends in it, 2: beside the face
 };
@@ -88,10 +89,10 @@ class Sheet {
   // The surface at (x, y) of a piece, past its borders too.
   Local local(const Piece& piece, double x, double y) const;
 
-  // Whether the pieces have the parameters the edges of the face are drawn in.
+  // Whether the edges of the face, as they are drawn in the parameters of its surface, tell where it ends.
   bool drawn() const { return drawn_; }
 
-  // The parameters of the point `p` at (x, y) of a piece.
+  // The parameters of the point `p` at (x, y) of a piece: with `drawn` those the edges are drawn in.
   gp_XY place(const Piece& piece, const gp_XYZ& p, double x, double y) const;
 
   // Whether that point lies on the face, and whether the face comes within `TOUCH` of the place `at`.
@@ -120,18 +121,46 @@ class Sheet {
   std::vector<gp_XYZ> poles_;
   std::vector<double> weights_;
   std::vector<Piece> pieces_;
+  std::array<std::vector<gp_XYZ>, 2> steps_;  // of `cone_about`, kept so that they need not grow
   std::vector<int> roots_;
   bool drawn_ = false;
+  std::array<double, 2> turns_{0.0, 0.0};  // `FreeFormFace::turns`
   std::unique_ptr<BRepTopAdaptor_FClass2d> inside_;
-  std::vector<Chord> border_;
-  bool bordered_ = false;
 
-  const std::vector<Chord>& border();
+  // A part of an edge of the face: the curve `of` from one parameter to the other. `half`: the first of
+  // the two it is cut into, once somebody looks closer.
+  struct Border : Chord {
+    int of;
+    double from, to;
+    int half = -1;
+  };
+  // Where an edge ends, and how far from there the next one goes on.
+  struct End {
+    gp_XY at;
+    double open;
+  };
+  std::vector<BRepAdaptor_Curve2d> edges_;
+  std::vector<Border> border_;
+  std::size_t whole_borders_ = 0;  // those that make up the edges; their halves come after them
+  std::vector<End> ends_;
+  bool border_read_ = false;
+
+  void read_border();
+  Border part_of(int edge, double from, double to) const;
+  Rect drawn_over(const Rect& over) const;
+  template <class Use>
+  bool in_turns(const Rect& r, const Use& use) const;
+  template <class Shape>
+  bool bordered(const Shape& shape);
+  bool borders(int b, const Rect& r);
+  bool borders(int b, const Chord& c);
+  int halve_border(int b);
   void draw(const Rect& r);
   void find_roots();
   int trim(int i, int along, double end, bool before);
   void cut(const Piece& whole, int along, double t, const Rect& near, const Rect& far);
   void add(int nu, int nv, const Rect& over);
+  double cone_about(const gp_XYZ& axis, int nu, int nv, std::size_t at);
   void measure(int nu, int nv, std::size_t at, const Rect& over);
 };
 

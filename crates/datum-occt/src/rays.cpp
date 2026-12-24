@@ -51,7 +51,9 @@
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <Geom_Circle.hxx>
 #include <Geom_Conic.hxx>
+#include <Geom_Ellipse.hxx>
 #include <Geom_Line.hxx>
 #include <Geom_OffsetCurve.hxx>
 #include <Geom_OffsetSurface.hxx>
@@ -237,9 +239,12 @@ class SplineFace {
   // How far a ray has to move to be told from one that only touches this face.
   double shift() const { return 20.0 * off_; }
 
-  // Whether the polynomials have the parameters the edges of the face are drawn in. (On a surface that
-  // closes on itself the face may lie in another turn, or across two.)
-  bool own_parameters() const {
+  // Whether the polynomials have the parameters the edges of the face are drawn in.
+  bool own_parameters() const { return written_ == Written::Same; }
+
+  // Whether they cover the face as its edges are drawn, but for whole turns on a surface that closes on
+  // itself.
+  bool drawn() const {
     Range u, v;
     for (const Patch& p : patches_) {
       u.add(p.u0);
@@ -247,8 +252,26 @@ class SplineFace {
       v.add(p.v0);
       v.add(p.v1);
     }
-    return written_ == Written::Same && u.lo <= face_u0_ + TOUCH && u.hi >= face_u1_ - TOUCH &&
-           v.lo <= face_v0_ + TOUCH && v.hi >= face_v1_ - TOUCH;
+    return (surface_->IsUPeriodic() ||
+            (u.lo <= face_u0_ + TOUCH && u.hi >= face_u1_ - TOUCH)) &&
+           (surface_->IsVPeriodic() || (v.lo <= face_v0_ + TOUCH && v.hi >= face_v1_ - TOUCH));
+  }
+
+  // How long a turn is, along u and v: 0 where the surface does not close on itself.
+  std::array<double, 2> turns() const {
+    return {surface_->IsUPeriodic() ? surface_->UPeriod() : 0.0,
+            surface_->IsVPeriodic() ? surface_->VPeriod() : 0.0};
+  }
+
+  // The parameters the edges are drawn in at (u, v) of the polynomials. (Between two knots, where the two
+  // are the same, they are never a turn apart.)
+  std::array<double, 2> parameters(double u, double v) const {
+    const gp_Pnt2d at = in_face_parameters(exact_->Value(u, v), u, v);
+    const auto near = [](double x, double to, double turn) {
+      return turn > 0.0 ? x - turn * std::round((x - to) / turn) : x;
+    };
+    const std::array<double, 2> turn = turns();
+    return {near(at.X(), u, turn[0]), near(at.Y(), v, turn[1])};
   }
 
   // The polynomials the face is read as.
@@ -1006,6 +1029,12 @@ class SplineFace {
     if (curve->Value(guess).Distance(p) <= ON_RAY) {
       return guess;
     }
+    if (const auto ellipse = Handle(Geom_Ellipse)::DownCast(curve)) {
+      return ElCLib::Parameter(ellipse->Elips(), p);
+    }
+    if (const auto circle = Handle(Geom_Circle)::DownCast(curve)) {
+      return ElCLib::Parameter(circle->Circ(), p);
+    }
     const GeomAPI_ProjectPointOnCurve foot(p, curve);
     if (foot.NbPoints() == 0 || foot.LowerDistance() > TOUCH) {
       refuse("a crossing does not lie on the curve its face was swept from");
@@ -1127,7 +1156,15 @@ FreeFormFace::~FreeFormFace() = default;
 
 std::vector<BezierPatch> FreeFormFace::patches() const { return read_->face.patches(); }
 
+bool FreeFormFace::drawn() const { return read_->face.drawn(); }
+
+std::array<double, 2> FreeFormFace::turns() const { return read_->face.turns(); }
+
 bool FreeFormFace::own_parameters() const { return read_->face.own_parameters(); }
+
+std::array<double, 2> FreeFormFace::parameters(double u, double v) const {
+  return read_->face.parameters(u, v);
+}
 
 bool FreeFormFace::holds(const gp_Pnt& p, double u, double v) {
   return read_->face.on_face(p, u, v);

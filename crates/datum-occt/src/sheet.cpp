@@ -10,7 +10,6 @@
 #include <cmath>
 #include <utility>
 
-#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepTools.hxx>
 #include <ElSLib.hxx>
 #include <TopExp_Explorer.hxx>
@@ -122,7 +121,8 @@ Sheet::Sheet(const TopoDS_Face& face) : face_(face), surface_(face, Standard_Fal
         }
         add(patch.nu, patch.nv, {patch.u0, patch.u1, patch.v0, patch.v1});
       }
-      drawn_ = free_->own_parameters();
+      drawn_ = free_->drawn();
+      turns_ = free_->turns();
       find_roots();
       return;
   }
@@ -213,7 +213,12 @@ Local Sheet::local(const Piece& piece, double x, double y) const {
 gp_XY Sheet::place(const Piece& piece, const gp_XYZ& p, double x, double y) const {
   const Rect& r = piece.over;
   if (free_) {
-    return {r.u0 + x * (r.u1 - r.u0), r.v0 + y * (r.v1 - r.v0)};
+    const double u = r.u0 + x * (r.u1 - r.u0), v = r.v0 + y * (r.v1 - r.v0);
+    if (!drawn_ || free_->own_parameters()) {
+      return {u, v};
+    }
+    const std::array<double, 2> own = free_->parameters(u, v);
+    return {own[0], own[1]};
   }
   double u = 0.0, v = 0.0;
   switch (type_) {
@@ -251,51 +256,157 @@ bool Sheet::comes_near(const Piece& piece, const Local& at, double x, double y) 
   return false;
 }
 
-// The edges as they are drawn there tell. The kernel, which takes several times as long, is asked only
-// near one that is no straight line there.
+// The edges as they are drawn there tell: how many of them a line along u crosses past the point. The
+// kernel, which takes several times as long, is asked only near one that is no straight line there, and
+// where the line passes between the ends of two edges that go on from each other, which are not quite in one
+// place.
 bool Sheet::on(double u, double v) {
-  bool inside = false;
-  for (const Chord& c : border()) {
+  read_border();
+  const auto home = [](double x, double from, double turn) {
+    return turn > 0.0 ? x - turn * std::floor((x - from) / turn + 1e-9) : x;
+  };
+  u = home(u, whole_.u0, turns_[0]);
+  v = home(v, whole_.v0, turns_[1]);
+  bool inside = false, sure = true;
+  for (std::size_t k = 0; k < whole_borders_ && sure; ++k) {
+    const Border& c = border_[k];
     if (c.near(u, v)) {
-      if (!inside_) {
-        // (Of a face that stands elsewhere it would copy the surface for every point.)
-        inside_ = std::make_unique<BRepTopAdaptor_FClass2d>(
-            TopoDS::Face(face_.Located(TopLoc_Location())), 1e-7);
-      }
-      return inside_->Perform(gp_Pnt2d(u, v), Standard_False) != TopAbs_OUT;
-    }
-    if ((c.a.Y() > v) != (c.b.Y() > v) &&
-        u < c.a.X() + (v - c.a.Y()) / (c.b.Y() - c.a.Y()) * (c.b.X() - c.a.X())) {
+      sure = false;
+    } else if ((c.a.Y() > v) != (c.b.Y() > v) &&
+               u < c.a.X() + (v - c.a.Y()) / (c.b.Y() - c.a.Y()) * (c.b.X() - c.a.X())) {
       inside = !inside;
     }
   }
-  return inside;
+  sure = sure && std::none_of(ends_.begin(), ends_.end(), [&](const End& end) {
+           return std::fabs(end.at.Y() - v) <= end.open && end.at.X() + end.open >= u;
+         });
+  if (sure) {
+    return inside;
+  }
+  if (!inside_) {
+    // (Of a face that stands elsewhere it would copy the surface for every point.)
+    inside_ = std::make_unique<BRepTopAdaptor_FClass2d>(
+        TopoDS::Face(face_.Located(TopLoc_Location())), 1e-7);
+  }
+  return inside_->Perform(gp_Pnt2d(u, v), Standard_False) != TopAbs_OUT;
 }
 
 bool Sheet::clear(const Chord& c) {
-  const std::vector<Chord>& edges = border();
-  return std::none_of(edges.begin(), edges.end(), [&](const Chord& e) { return e.meets(c); });
+  const Rect r{std::min(c.a.X(), c.b.X()) - c.off, std::max(c.a.X(), c.b.X()) + c.off,
+               std::min(c.a.Y(), c.b.Y()) - c.off, std::max(c.a.Y(), c.b.Y()) + c.off};
+  return !in_turns(r, [&](double u, double v) {
+    const gp_XY by(u, v);
+    return bordered(Chord{c.a + by, c.b + by, c.off});
+  });
+}
+
+// Whether `use` holds of (u, v), whole turns, for any that take `r` to where the edges are drawn.
+template <class Use>
+bool Sheet::in_turns(const Rect& r, const Use& use) const {
+  const auto first = [](double hi, double from, double turn) {
+    return turn > 0.0 ? std::ceil((from - hi) / turn) * turn : 0.0;
+  };
+  for (double u = first(r.u1, whole_.u0, turns_[0]); r.u0 + u <= whole_.u1; u += turns_[0]) {
+    for (double v = first(r.v1, whole_.v0, turns_[1]); r.v0 + v <= whole_.v1; v += turns_[1]) {
+      if (use(u, v)) {
+        return true;
+      }
+      if (!(turns_[1] > 0.0)) {
+        break;
+      }
+    }
+    if (!(turns_[0] > 0.0)) {
+      break;
+    }
+  }
+  return false;
+}
+
+// Whether an edge of the face may run through `shape`, a `Rect` or a `Chord`.
+template <class Shape>
+bool Sheet::bordered(const Shape& shape) {
+  read_border();
+  for (std::size_t k = 0; k < whole_borders_; ++k) {
+    if (borders(static_cast<int>(k), shape)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool Sheet::beside(int i) {
-  Piece& piece = pieces_[i];
-  if (piece.side < 0) {
-    piece.side = 0;
+  if (pieces_[i].side < 0) {
+    pieces_[i].side = 0;
     if (drawn_) {
-      const Rect& r = piece.over;
-      bool ends = false;
-      for (const Chord& c : border()) {
-        if (c.meets(r)) {
-          ends = true;
-          break;
-        }
-      }
-      if (!ends) {
-        piece.side = on(0.5 * (r.u0 + r.u1), 0.5 * (r.v0 + r.v1)) ? 1 : 2;
+      const Rect r = drawn_over(pieces_[i].over);
+      if (!in_turns(r, [&](double u, double v) {
+            return bordered(Rect{r.u0 + u, r.u1 + u, r.v0 + v, r.v1 + v});
+          })) {
+        pieces_[i].side = on(0.5 * (r.u0 + r.u1), 0.5 * (r.v0 + r.v1)) ? 1 : 2;
       }
     }
   }
-  return piece.side == 2;
+  return pieces_[i].side == 2;
+}
+
+// `over`, a part of the patches, in the parameters the edges are drawn in.
+Rect Sheet::drawn_over(const Rect& over) const {
+  if (!free_ || free_->own_parameters()) {
+    return over;
+  }
+  const std::array<double, 2> from = free_->parameters(over.u0, over.v0),
+                              to = free_->parameters(over.u1, over.v1);
+  return {std::min(from[0], to[0]), std::max(from[0], to[0]), std::min(from[1], to[1]),
+          std::max(from[1], to[1])};
+}
+
+// Whether part `b` of the border may run through `r` (or through `c`), told more closely the smaller that
+// is: else all of a wide strip along a bent edge would count as its border.
+bool Sheet::borders(int b, const Rect& r) {
+  if (!border_[b].meets(r)) {
+    return false;
+  }
+  if (border_[b].off <= 0.1 * std::min(r.u1 - r.u0, r.v1 - r.v0) || border_[b].off <= 1e-8) {
+    return true;
+  }
+  const int half = halve_border(b);
+  return borders(half, r) || borders(half + 1, r);
+}
+
+bool Sheet::borders(int b, const Chord& c) {
+  if (!border_[b].meets(c)) {
+    return false;
+  }
+  if (border_[b].off <= 0.1 * std::max(c.off, (c.b - c.a).Modulus()) || border_[b].off <= 1e-8) {
+    return true;
+  }
+  const int half = halve_border(b);
+  return borders(half, c) || borders(half + 1, c);
+}
+
+int Sheet::halve_border(int b) {
+  if (border_[b].half < 0) {
+    const Border whole = border_[b];
+    const double middle = 0.5 * (whole.from + whole.to);
+    border_[b].half = static_cast<int>(border_.size());
+    border_.push_back(part_of(whole.of, whole.from, middle));
+    border_.push_back(part_of(whole.of, middle, whole.to));
+  }
+  return border_[b].half;
+}
+
+// (Between its ends and the middle a smooth curve is no further from the line than twice that.)
+Sheet::Border Sheet::part_of(int edge, double from, double to) const {
+  const BRepAdaptor_Curve2d& curve = edges_[static_cast<std::size_t>(edge)];
+  Border out;
+  out.a = curve.Value(from).XY();
+  out.b = curve.Value(to).XY();
+  const gp_XY middle = curve.Value(0.5 * (from + to)).XY();
+  out.off = 1e-9 + 2.0 * (middle - (out.a + out.b) * 0.5).Modulus();
+  out.of = edge;
+  out.from = from;
+  out.to = to;
+  return out;
 }
 
 double Sheet::spread(const Piece& piece, const gp_XYZ& d, int along) const {
@@ -313,26 +424,46 @@ double Sheet::spread(const Piece& piece, const gp_XYZ& d, int along) const {
 }
 
 // The edges of the face, in its parameters.
-const std::vector<Chord>& Sheet::border() {
-  if (!bordered_) {
-    bordered_ = true;
-    for (TopExp_Explorer ex(face_, TopAbs_EDGE); ex.More(); ex.Next()) {
-      if (ex.Current().Orientation() > TopAbs_REVERSED) {
-        continue;  // it runs within the face
-      }
-      const BRepAdaptor_Curve2d curve(TopoDS::Edge(ex.Current()), face_);
-      const double from = curve.FirstParameter(), to = curve.LastParameter();
-      const int n = curve.GetType() == GeomAbs_Line ? 1 : 64;
-      gp_XY last = curve.Value(from).XY();
-      for (int k = 1; k <= n; ++k) {
-        const gp_XY next = curve.Value(from + (to - from) * k / n).XY();
-        const gp_XY between = curve.Value(from + (to - from) * (k - 0.5) / n).XY();
-        border_.push_back({last, next, 1e-9 + 2.0 * (between - (last + next) * 0.5).Modulus()});
-        last = next;
-      }
-    }
+void Sheet::read_border() {
+  if (border_read_) {
+    return;
   }
-  return border_;
+  border_read_ = true;
+  for (TopExp_Explorer ex(face_, TopAbs_EDGE); ex.More(); ex.Next()) {
+    if (ex.Current().Orientation() > TopAbs_REVERSED) {
+      continue;  // it runs within the face
+    }
+    edges_.emplace_back(TopoDS::Edge(ex.Current()), face_);
+    const BRepAdaptor_Curve2d& curve = edges_.back();
+    const double from = curve.FirstParameter(), to = curve.LastParameter();
+    const int n = curve.GetType() == GeomAbs_Line ? 1 : 64;
+    for (int k = 0; k < n; ++k) {
+      border_.push_back(part_of(static_cast<int>(edges_.size()) - 1, from + (to - from) * k / n,
+                                from + (to - from) * (k + 1) / n));
+    }
+    ends_.push_back({border_[border_.size() - static_cast<std::size_t>(n)].a, 0.0});
+    ends_.push_back({border_.back().b, 0.0});
+  }
+  whole_borders_ = border_.size();
+  std::sort(ends_.begin(), ends_.end(), [](const End& x, const End& y) {
+    return std::pair(x.at.X(), x.at.Y()) < std::pair(y.at.X(), y.at.Y());
+  });
+  for (std::size_t k = 0; k < ends_.size(); ++k) {
+    double near = INF;
+    const auto look = [&](const End& other) {
+      near = std::min(near, (other.at - ends_[k].at).Modulus());
+      return std::fabs(other.at.X() - ends_[k].at.X()) <= near;
+    };
+    for (std::size_t l = k + 1; l < ends_.size() && look(ends_[l]); ++l) {
+    }
+    for (std::size_t l = k; l > 0 && look(ends_[l - 1]); --l) {
+    }
+    // (Where two of them are the same the count is right.)
+    ends_[k].open = near > 0.0 ? 1.01 * near : 0.0;
+  }
+  ends_.erase(std::remove_if(ends_.begin(), ends_.end(),
+                             [](const End& end) { return end.open == 0.0; }),
+              ends_.end());
 }
 
 // Adds the piece of a plane, cylinder, cone, sphere or torus over `r`, no more than a quarter turn: an
@@ -391,9 +522,20 @@ void Sheet::draw(const Rect& r) {
 // than a face on it.)
 void Sheet::find_roots() {
   const int n = static_cast<int>(pieces_.size());
+  Range u, v;
+  for (const Piece& piece : pieces_) {
+    u.add(piece.over.u0);
+    u.add(piece.over.u1);
+    v.add(piece.over.v0);
+    v.add(piece.over.v1);
+  }
+  // (Not where the patches lie in another turn.)
+  const bool same = free_ && free_->own_parameters() && u.lo <= whole_.u0 + 1e-7 &&
+                    u.hi >= whole_.u1 - 1e-7 && v.lo <= whole_.v0 + 1e-7 &&
+                    v.hi >= whole_.v1 - 1e-7;
   for (int i = 0; i < n; ++i) {
     int at = i;
-    if (free_ && drawn_) {
+    if (same) {
       const Rect& r = pieces_[i].over;
       if (r.u0 >= whole_.u1 || r.u1 <= whole_.u0 || r.v0 >= whole_.v1 || r.v1 <= whole_.v0) {
         continue;
@@ -460,6 +602,96 @@ void Sheet::add(int nu, int nv, const Rect& over) {
   measure(nu, nv, poles_.size() - static_cast<std::size_t>(nu * nv), over);
 }
 
+// How far a normal of the patch of these poles is from `axis` at most (rad).
+//
+// The derivative along u is a sum of the steps from pole to pole along u, none of them taken away, and so
+// is the one along v. So every normal is a sum of products of a step along u and one along v, whichever
+// two: not only of those that lie side by side, as a patch may twist. (That needs weights that are products
+// of one per row and one per column, as those of the surfaces drawn here are. Where they are not, a step
+// along u has a part of one along v in it, as large as they differ from that.)
+double Sheet::cone_about(const gp_XYZ& axis, int nu, int nv, std::size_t at) {
+  const gp_XYZ* p = poles_.data() + at;
+  const double* w = weights_.data() + at;
+  steps_[0].clear();
+  steps_[1].clear();
+  std::array<double, 2> longest{0.0, 0.0};
+  double uneven = 0.0;
+  for (int i = 0; i < nu; ++i) {
+    for (int j = 0; j < nv; ++j) {
+      const int k = i * nv + j;
+      if (i + 1 < nu) {
+        steps_[0].push_back(p[k + nv] - p[k]);
+      }
+      if (j + 1 < nv) {
+        steps_[1].push_back(p[k + 1] - p[k]);
+      }
+      uneven = std::max(uneven, std::fabs(w[k] * w[0] / (w[i * nv] * w[j]) - 1.0));
+    }
+  }
+  for (const int k : {0, 1}) {
+    for (const gp_XYZ& step : steps_[k]) {
+      longest[k] = std::max(longest[k], step.Modulus());
+    }
+  }
+  const double most = longest[0] * longest[1];
+  // A patch of many poles by the cones of either kind of steps.
+  constexpr std::size_t FEW = 1024;
+  double cone = 0.0;
+  if (steps_[0].size() * steps_[1].size() <= FEW) {
+    double least = 1.0;
+    for (const gp_XYZ& x : steps_[0]) {
+      for (const gp_XYZ& y : steps_[1]) {
+        const gp_XYZ n = x.Crossed(y);
+        const double one = n.Modulus();
+        if (one > 1e-9 * most) {
+          least = std::min(least, n.Dot(axis) / one);
+        }
+      }
+    }
+    cone = std::acos(std::clamp(least, -1.0, 1.0));
+  } else {
+    std::array<gp_XYZ, 2> mean;
+    std::array<double, 2> wide{0.0, 0.0};
+    for (const int k : {0, 1}) {
+      for (const gp_XYZ& step : steps_[k]) {
+        mean[k] += step;
+      }
+      const double length = mean[k].Modulus();
+      if (!(length > 0.0)) {
+        return M_PI;
+      }
+      mean[k] /= length;
+      for (const gp_XYZ& step : steps_[k]) {
+        const double one = step.Modulus();
+        if (one > 1e-9 * longest[k]) {
+          wide[k] = std::max(wide[k],
+                             std::acos(std::clamp(step.Dot(mean[k]) / one, -1.0, 1.0)));
+        }
+      }
+    }
+    // (Sederberg, Meyers: Loop detection in surface patch intersections.)
+    const gp_XYZ across = mean[0].Crossed(mean[1]);
+    const double turn = std::acos(std::clamp(mean[0].Dot(mean[1]), -1.0, 1.0));
+    const double a = std::sin(wide[0]), b = std::sin(wide[1]);
+    if (!(wide[0] + wide[1] < std::min(turn, M_PI - turn))) {
+      return M_PI;
+    }
+    const double s = std::sqrt(a * a + 2.0 * a * b * std::fabs(std::cos(turn)) + b * b) /
+                     across.Modulus();
+    if (!(s < 1.0)) {
+      return M_PI;
+    }
+    cone = std::asin(s) +
+           std::acos(std::clamp(axis.Dot(across) / across.Modulus(), -1.0, 1.0));
+  }
+  if (uneven > 1e-9) {
+    const double shift = 4.0 * uneven * (longest[0] + longest[1]) /
+                         std::max(std::min(longest[0], longest[1]), 1e-300);
+    cone += shift < 1.0 ? std::asin(shift) : M_PI;
+  }
+  return std::min(cone, M_PI);
+}
+
 void Sheet::measure(int nu, int nv, std::size_t at, const Rect& over) {
   Piece out;
   out.nu = nu;
@@ -476,26 +708,16 @@ void Sheet::measure(int nu, int nv, std::size_t at, const Rect& over) {
   }
   out.reach = std::sqrt(reach);
   // The mean normal, from the fields between the poles.
-  std::array<gp_XYZ, (MOST_POLES - 1) * (MOST_POLES - 1)> fields;
   gp_XYZ sum(0, 0, 0);
-  int count = 0;
   for (int i = 0; i + 1 < nu; ++i) {
     for (int j = 0; j + 1 < nv; ++j) {
-      fields[count] = (pole(i + 1, j + 1) - pole(i, j)).Crossed(pole(i, j + 1) - pole(i + 1, j));
-      sum += fields[count++];
+      sum += (pole(i + 1, j + 1) - pole(i, j)).Crossed(pole(i, j + 1) - pole(i + 1, j));
     }
   }
   const double size = sum.Modulus();
   gp_XYZ& normal = out.axes[0];
   normal = size > 0.0 ? sum / size : gp_XYZ(0, 0, 1);
-  double least = 1.0;
-  for (int k = 0; k < count; ++k) {
-    const double one = fields[k].Modulus();
-    if (one > 1e-9 * size) {
-      least = std::min(least, fields[k].Dot(normal) / one);
-    }
-  }
-  out.cone = size > 0.0 ? std::acos(std::clamp(least, -1.0, 1.0)) : M_PI;
+  out.cone = size > 0.0 ? cone_about(normal, nu, nv, at) : M_PI;
   gp_XYZ across = pole(nu - 1, 0) + pole(nu - 1, nv - 1) - pole(0, 0) - pole(0, nv - 1);
   across -= normal * across.Dot(normal);
   if (!(across.Modulus() > 1e-9 * out.reach) || !(across.Modulus() > 0.0)) {
