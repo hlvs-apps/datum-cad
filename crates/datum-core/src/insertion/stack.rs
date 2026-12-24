@@ -4,8 +4,8 @@
 //! parts it clamps ([`crate::accessibility::tool_room`]). So its place says nothing about its
 //! own hole nor about another bolt, and it is judged by two things alone: its tool room, past
 //! every other part that is in when it goes in, and its head, which is in the way of the
-//! parts that come down after it. On that place it has to be long enough to get to the lower one
-//! of its two parts ([`reach::stacked`]).
+//! parts that come down after it. It also has to be long enough to get to the lower one of its two
+//! parts ([`reach::stacked`]).
 
 use super::reach::{self, Reach};
 use super::{
@@ -74,12 +74,7 @@ impl Stack<'_> {
                 let solid = self.handles.get(m).copied().flatten();
                 reach::level(self.design, self.graph, self.solved, m, solid, backend)
             });
-            let reach = reach::stacked(
-                &self.design.standard_parts[screw],
-                conn.washer_thickness(self.design),
-                parts,
-                backend,
-            );
+            let reach = reach::stacked(self.design, conn, parts, backend);
             bolts.push(Bolt {
                 connector: e.connector,
                 kind,

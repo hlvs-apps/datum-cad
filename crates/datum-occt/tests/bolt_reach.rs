@@ -534,10 +534,12 @@ fn a_bolt_between_two_references_with_a_step_is_put_in() {
     );
 }
 
-// Value: protects=a bolt without a place of its own is refused when it is too short wherever its hole
-// is, and undecided when its head could sit in a recess of the part; fails_when=the stack's order of
-// the bolt's operands, a wall of the part below, or a recess is read wrong; why_new=only the tool
-// room of such a bolt was judged; seam=none; no_claim=where its hole is.
+// Value: protects=a bolt without a place of its own is measured on the stack's axis where both parts have
+// their hole there (a thin foot beside a high wall, a cap with a skirt, a sunk head), and where they have
+// not, it is refused when it is too short wherever its hole is and else undecided; fails_when=the full
+// height of the upper part is taken for its thickness at the bolt (NO-ORDER for a cap), or the stack's
+// order of the bolt's operands, a wall of the part below, or a recess is read wrong; why_new=only the
+// tool room of such a bolt was judged; seam=none; no_claim=where a hole off the axis is.
 #[test]
 fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     let bolted = |lid: &str, base: &str, [a, b]: [&str; 2], length: u32| {
@@ -554,7 +556,7 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     engaged(&bolted(drilled, plate, up, 12), 3.0);
     let short = "on `lid` (part #1) 9 mm from where `base` (part #0) begins";
     refused(&bolted(drilled, plate, up, 8), OrderOutcome::Blocked, short);
-    // Drawn in place, with holes elsewhere; the lid in a tray whose walls are higher.
+    // Drawn in place; the lid in a tray whose walls are higher.
     let lid = "cut(plate(20mm, 0mm, 9mm), bar(3.4mm, -1mm, 10mm))";
     let tray = "cut(plate(30mm, -10mm, 20mm), fuse(plate(22mm, 0mm, 21mm), bar(2.5mm, -9mm, 1mm)))";
     engaged(&bolted(lid, tray, up, 12), 3.0);
@@ -565,20 +567,73 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
         short,
     );
     let sunk = "cut(plate(20mm, 0mm, 9mm), fuse(bar(3.4mm, -1mm, 10mm), bar(6mm, 5mm, 10mm)))";
-    engaged(&bolted(sunk, tray, up, 12), 3.0);
-    let unknown = "Its head may sit up to 4 mm lower";
-    refused(
-        &bolted(sunk, tray, up, 8),
-        OrderOutcome::Indeterminate,
-        unknown,
-    );
+    engaged(&bolted(sunk, tray, up, 8), 3.0);
     // Too short from the bottom of the recess too.
     let deep = "cut(plate(20mm, 0mm, 12mm), fuse(bar(3.4mm, -1mm, 13mm), bar(6mm, 8mm, 13mm)))";
     refused(
         &bolted(deep, tray, up, 8),
         OrderOutcome::Blocked,
-        "on `lid` (part #1) 12 mm from where `base` (part #0) begins",
+        "on `lid` (part #1) 8 mm from where `base` (part #0) begins",
     );
+    // A foot 6 mm thick at the bolt beside a wall 40 mm high; a cap of 6 mm, its skirt round the base.
+    let block = "cut(plate(30mm, -30mm, 0mm), bar(2.5mm, -20mm, 1mm))";
+    let foot = "cut(fuse(plate(16mm, 0mm, 6mm), move(box(6mm, 16mm, 40mm), 8mm, -8mm, 0mm)), bar(3.4mm, -1mm, 7mm))";
+    let cap =
+        "cut(plate(36mm, -10mm, 6mm), fuse(plate(30.4mm, -11mm, 0mm), bar(3.4mm, -1mm, 7mm)))";
+    for thin in [foot, cap] {
+        engaged(&bolted(thin, block, up, 12), 6.0);
+        let short = "on `lid` (part #1) 6 mm from where `base` (part #0) begins";
+        refused(&bolted(thin, block, up, 6), OrderOutcome::Blocked, short);
+    }
+    // With the holes off the axis: long enough, or too short, wherever they are; or not known.
+    let aside =
+        |solid: &str, d: f64| format!("cut({solid}, move(bar({d}mm, -20mm, 50mm), 9mm, 0mm, 0mm))");
+    let block = aside("plate(30mm, -30mm, 0mm)", 2.5);
+    let flat = aside("plate(30mm, 0mm, 9mm)", 3.4);
+    engaged(&bolted(&flat, &block, up, 12), 3.0);
+    refused(&bolted(&flat, &block, up, 8), OrderOutcome::Blocked, short);
+    let unknown = "where its hole is is not known: give both its interfaces a locator";
+    for thin in [
+        "cut(plate(36mm, -10mm, 4mm), plate(30.4mm, -11mm, 0mm))",
+        "fuse(plate(30mm, 0mm, 4mm), plate(8mm, 0mm, 20mm))",
+    ] {
+        let thin = aside(thin, 3.4);
+        refused(
+            &bolted(&thin, &block, up, 12),
+            OrderOutcome::Indeterminate,
+            unknown,
+        );
+    }
+}
+
+// Value: protects=a bolt that meets nothing of the part it is screwed into within the width of its head is
+// never ordered: refused where it stands beside that part, undecided in a hole wider than its head;
+// fails_when=no material there is taken for a wide hole that begins at the mating plane (ORDERED for a bolt
+// in the air); why_new=the other cases have a hole; seam=none; no_claim=a hole between the thread's width
+// and the head's.
+#[test]
+fn a_bolt_that_meets_nothing_of_its_part_is_not_ordered() {
+    let at = |x: u32, hole: &str| {
+        format!(
+            "    let base = cut(plate(30mm, -20mm, 0mm), {hole});
+    let lid = cut(move(box(45mm, 30mm, 6mm), -15mm, -15mm, 0mm), move(bar(3.4mm, -1mm, 7mm), {x}mm, 0mm, 0mm));
+    let spot = move(at, {x}mm, 0mm, 0mm);
+    bolt(provide(base.h, Hole {{ d: 3mm }}, spot), provide(lid.h, Hole {{ d: 3mm }}, spot), cap_screw(M3, 12));
+    return assembly(base, lid);"
+        )
+    };
+    let elsewhere = "move(bar(2.5mm, -15mm, 1mm), 5mm, 0mm, 0mm)";
+    refused(
+        &at(20, elsewhere),
+        OrderOutcome::Blocked,
+        "`ISO 4762 M3x12` passes beside `base` (part #0), and meets no thread",
+    );
+    refused(
+        &at(0, "bar(8mm, -21mm, 1mm)"),
+        OrderOutcome::Indeterminate,
+        "no material within the width of its head",
+    );
+    engaged(&at(5, elsewhere), 6.0);
 }
 
 // Value: protects=a head over a part that is a mesh and a solid in one sits on the higher of the two;

@@ -928,8 +928,9 @@ there. The report names both lengths:
 (part #1) 16 mm from where `base` (part #0) begins
 ```
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
-that ends in a wide stretch of its hole, before the stretch of its own width, is INDETERMINATE (exit
-`3`): an insert may hold it there or nothing.
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
+its head, is INDETERMINATE (exit `3`): an insert may hold it there or nothing. One that stands beside the
+part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,

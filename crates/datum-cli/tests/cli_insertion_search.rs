@@ -232,6 +232,26 @@ fn a_bolt_its_own_parts_keep_out_is_rejected() {
     );
 }
 
+// Value: protects=a bolt that is too short is rejected with both lengths, and the closing line fits that;
+// fails_when=it is ordered, or the closing line blames the tool alone; why_new=the closing line was written
+// for the tool; seam=none; no_claim=how long it has to be
+#[test]
+fn a_bolt_that_is_too_short_is_rejected_for_its_length() {
+    // Counterbores only 1 mm deep: 7 mm of the plate are left under the heads.
+    let edits = [
+        ("17.5mm", "21mm"),
+        ("cap_screw(M4, 12)", "cap_screw(M4, 6)"),
+    ];
+    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &edits);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    let why = "`ISO 4762 M4x6` does not reach its thread: it is 6 mm long, and its head comes to rest on \
+               `plate` (part #1) 7 mm from where `base` (part #0) begins";
+    assert!(out.contains(why), "{out}");
+    let last = err.lines().last().unwrap_or_default();
+    assert!(last.contains("OBSTRUCTED fastener(s)"), "{err}");
+    assert!(last.contains("does not reach its thread"), "{err}");
+}
+
 // Value: protects=a hole has to be there, and deep enough, for the bolt's shank;
 // fails_when=everything inside the shank's cylinder counts as its thread (a bolt run through
 // solid material passes); why_new=only the threads may overlap; seam=none; no_claim=a wrong

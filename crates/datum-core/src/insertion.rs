@@ -12354,6 +12354,20 @@ mod tests {
         /// How much material is under its head (`None`: the kernel cannot measure it).
         under_head: Option<f64>,
     }
+    impl NoBolt {
+        /// Whether `h` is what a body shares with the ring under the head, and not with a full
+        /// disc about the bolt's line.
+        fn is_under_the_head(&self, h: Handle) -> bool {
+            match self.inner.inner.node(h) {
+                Some(crate::geom::StubNode::Intersect { b, .. }) => self.is_under_the_head(*b),
+                Some(crate::geom::StubNode::Translate { inner, .. }) => {
+                    self.is_under_the_head(*inner)
+                }
+                Some(crate::geom::StubNode::Cut { .. }) => true,
+                _ => false,
+            }
+        }
+    }
     impl GeometryBackend for NoBolt {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             if (self.fails)(d, h) {
@@ -12406,9 +12420,10 @@ mod tests {
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             match self.inner.inner.node(h) {
-                Some(crate::geom::StubNode::Intersect { .. }) => self
+                Some(crate::geom::StubNode::Intersect { .. }) if self.is_under_the_head(h) => self
                     .under_head
                     .ok_or_else(|| GeometryError::new("no volume")),
+                Some(crate::geom::StubNode::Intersect { .. }) => Ok(1.0),
                 _ => self.inner.volume(h),
             }
         }

@@ -263,12 +263,12 @@ pub(crate) fn hardware(
                 let solids = h.members.map(|m| handles.get(m).copied().flatten());
                 let part = design.standard_parts.get(screw);
                 let reach = match (part, solids, frame, h.pose) {
-                    (Some(part), solids, _, _) if !located => {
+                    (_, solids, _, _) if !located => {
                         let parts = [0, 1].map(|k| {
                             let (m, solid) = (h.members[k], solids[k]);
                             reach::level(design, graph, solved, m, solid, backend)
                         });
-                        reach::stacked(part, conn.washer_thickness(design), parts, backend)
+                        reach::stacked(design, conn, parts, backend)
                     }
                     (Some(part), [Some(into), Some(clamped)], Some(w), Some(pose)) => {
                         reach::located(part, &w, pose.trans, (into, clamped), backend)

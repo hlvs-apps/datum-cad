@@ -2405,7 +2405,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   well: the report names its length and the length it needs. Its thread is that part's material within
   the bolt's own width. A hole wider than that may hold a nut or an insert that is not modelled, so
   there the bolt only has to get into the hole. Where it ends in such a stretch and a hole of its own
-  width begins farther in, the result is INDETERMINATE. Parts that are put together on their own first
+  width begins farther in, or the hole is wider than its head, the result is INDETERMINATE. A bolt that
+  stands beside that part is `OBSTRUCTED`. Parts that are put together on their own first
   get the bolts between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes
   in when the part it holds is where it stays, past the reference as well. (A bolt between two
   references that have no step of their own, "Reference geometry in the insertion order", is a piece of
@@ -2413,8 +2414,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   size and count:
   "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
   stack's `+Z` axis; only its tool room, its head and its length are checked, never its hole or other
-  bolts. It has to be longer than the upper part is high. Where it is not, but its head could sit in a
-  recess of that part, the result is INDETERMINATE: a locator says where the hole is.
+  bolts. Where both parts have a hole for it on that axis, its length is measured there. Where they
+  have not, it is long enough when it is longer than the upper part is high, too short when it is so
+  wherever its hole is, and else INDETERMINATE: a locator says where the hole is.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
