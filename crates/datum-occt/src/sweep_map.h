@@ -1008,8 +1008,54 @@ struct Arrangement : Source {
     if (pass == 40) fail("the projected outline curves could not be separated");
     map_.segments = std::move(segs);
     traceRegions();
+    settlePlaces();
     settleCrossings();
     layFolds();
+  }
+  // Where a chord was cut, its curve's parameter was divided evenly. A curve that stands nearly
+  // upright there runs anything but evenly in the map: give each its own nearest place.
+  void settlePlaces() {
+    const size_t n = map_.segments.size();
+    std::vector<std::vector<std::array<double, 2>>> to(n);
+    parallel(n, options_.threads, [&](size_t e, int) {
+      const Segment& s = map_.segments[e];
+      for (const Tag& t : s.tags) {
+        std::array<double, 2> r{t.t0, t.t1};
+        const Curve& k = curves_[t.k];
+        for (int end = 0; end < 2; end++) {
+          if (r[end] == k.ta || r[end] == k.tb) continue;
+          const Vec2 &p = map_.points[end ? s.b : s.a], q = curveXy(t.k, r[end]);
+          const double off = std::hypot(q[0] - p[0], q[1] - p[1]);
+          if (off < 2 * options_.snap) continue;
+          const double at = closest(t.k, r[end], p);
+          const Vec2 x = curveXy(t.k, at);
+          if (std::hypot(x[0] - p[0], x[1] - p[1]) < off) r[end] = at;
+        }
+        to[e].push_back(r);
+      }
+    });
+    // Each stretch must go on running the way it did.
+    std::set<std::pair<int, int>> stay;  // curve, point
+    for (bool again = true; again;) {
+      again = false;
+      for (size_t e = 0; e < n; e++)
+        for (size_t i = 0; i < to[e].size(); i++) {
+          const Segment& s = map_.segments[e];
+          const Tag& t = s.tags[i];
+          auto& r = to[e][i];
+          for (int end = 0; end < 2; end++)
+            if (stay.count({t.k, end ? s.b : s.a})) r[end] = end ? t.t1 : t.t0;
+          if ((r[1] - r[0]) * (t.t1 - t.t0) > 0 || (r[0] == t.t0 && r[1] == t.t1)) continue;
+          stay.insert({t.k, s.a});
+          stay.insert({t.k, s.b});
+          again = true;
+        }
+    }
+    for (size_t e = 0; e < n; e++)
+      for (size_t i = 0; i < to[e].size(); i++) {
+        map_.segments[e].tags[i].t0 = to[e][i][0];
+        map_.segments[e].tags[i].t1 = to[e][i][1];
+      }
   }
   // Two curves that cross at a flat angle do so far from where their chords do: a millionth of a mm
   // aside is then a thousandth along. What lies beside a curve is asked between its crossings, so
@@ -1073,7 +1119,7 @@ struct Arrangement : Source {
                                      const double here = e.second ? t.t1 : t.t0,
                                                   next = e.second ? t.t0 : t.t1;
                                      if ((next - x.to[j]) * (next - here) <=
-                                         .05 * (next - here) * (next - here))
+                                         1e-9 * (next - here) * (next - here))
                                        return false;
                                    }
                                  for (int j = 0; j < 2; j++)

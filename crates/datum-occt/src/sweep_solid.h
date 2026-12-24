@@ -683,6 +683,7 @@ struct Sweeper : Fitter {
     }
     geometryLive();
     if (const auto w = joinEnds(); !w.empty()) computeAnew(w);
+    if (const auto w = trimOverlaps(); !w.empty()) computeAnew(w);
     for (int k = 0; k < 3; k++) {
       const auto w = divideCrossed();
       if (w.empty()) break;
@@ -818,6 +819,66 @@ struct Sweeper : Fitter {
     if (!any) return {};
     const auto moved = moveToNodes();
     for (size_t i = 0; i < w.size(); i++) w[i] |= moved[i];
+    return w;
+  }
+  // Edges that meet in a corner of the part do so no closer than the kernel says, and on a steep
+  // face a millionth of a mm is much in height: the border would go up or down to the end of the
+  // next edge and come back along that edge. Such an edge begins where the border meets it. Returns
+  // the chains to compute anew, nothing if there are none.
+  std::vector<char> trimOverlaps() {
+    std::vector<char> w(chains_.size(), 0);
+    bool any = false;
+    for (int m = 0; m < 2; m++)
+      for (auto& a : around_[m])
+        for (size_t j = 0; j < a.second.size(); j++) {
+          const int in = a.second[j] ^ 1,
+                    out = a.second[(j + a.second.size() - 1) % a.second.size()];
+          if (dead_[in / 2] || dead_[out / 2]) continue;
+          auto end = [&](int q, bool last) {
+            const Fitted& g = curve(q / 2, m, !(q & 1));
+            return (q & 1) != last ? g.b : g.a;
+          };
+          const gp_Pnt p[2] = {end(in, true), end(out, false)};
+          const double apart = p[0].Distance(p[1]);
+          if (apart < options_.small || apart > .2) continue;
+          for (int k = 0; k < 2; k++) {
+            const int q = k ? out : in;
+            Chain& c = chains_[q / 2];
+            const Curve& e = curves_[c.curve];
+            if (e.type || leftEnd(q, m).o.k != c.curve || w[q / 2]) continue;
+            // from the end of this one that lies at the corner, along it to the other's place
+            const bool upper = (q & 1) != (k == 0);
+            const double from = upper ? c.tb : c.ta, to = upper ? c.ta : c.tb;
+            if (from != (upper ? e.tb : e.ta)) continue;
+            double t = from, near = 1e300;
+            for (int i = 1; i <= 200; i++) {
+              const double x = from + (to - from) * std::pow(i / 200., 3);
+              const gp_Pnt y = curvePoint(e, x);
+              if (const double d = y.Distance(p[1 - k]); d < near) {
+                near = d;
+                t = x;
+              }
+              if (y.Distance(p[k]) > 2 * apart) break;
+            }
+            const double step = std::abs(to - from) * .02;
+            double lo = std::max(e.ta, t - step), hi = std::min(e.tb, t + step);
+            for (int i = 0; i < 60; i++) {
+              const double x = lo + (hi - lo) / 3, y = hi - (hi - lo) / 3;
+              (curvePoint(e, x).Distance(p[1 - k]) < curvePoint(e, y).Distance(p[1 - k]) ? hi
+                                                                                         : lo) =
+                  curvePoint(e, x).Distance(p[1 - k]) < curvePoint(e, y).Distance(p[1 - k]) ? y : x;
+            }
+            t = (lo + hi) / 2;
+            const double off = curvePoint(e, t).Distance(p[1 - k]);
+            if (off > 2e-5 + 3 * BRep_Tool::Tolerance(edges_[e.edge].e)) continue;
+            if ((t - from) * (to - t) <= 0) continue;
+            (upper ? c.tb : c.ta) = t;
+            w[q / 2] = 1;
+            any = true;
+            break;
+          }
+        }
+    if (!any) w.clear();
     return w;
   }
   // pieces of one curve that met at a point now merged go on from the same parameter

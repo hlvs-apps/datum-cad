@@ -11,11 +11,20 @@
 // is: the sweep takes only what is seen from outside, and `sweep_volume` checks that it did.
 //
 // Along a sharp inner edge they run through each other everywhere, and what is seen from outside
-// changes over at a new edge. So there all faces are cut where they cross. That leaves cells, and
-// the grown part is made of those that are no further from the part than the distance.
+// changes over at a new edge. So there the faces are cut where they cross, and of the pieces those
+// stay that lie at the distance from the part. Where that does not close, all faces are cut: that
+// leaves cells, and the grown part is made of those that are no further from the part than the
+// distance.
 #pragma once
 
+#include <BOPAlgo_Builder.hxx>
 #include <BOPAlgo_MakerVolume.hxx>
+#include <BOPAlgo_PaveFiller.hxx>
+#include <BOPDS_DS.hxx>
+#include <BOPDS_Iterator.hxx>
+#include <BOPDS_Pair.hxx>
+#include <BOPDS_ShapeInfo.hxx>
+#include <BOPDS_Tools.hxx>
 #include <BOPTools_AlgoTools.hxx>
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -29,6 +38,74 @@
 #include "src/sweep_fit.h"
 
 namespace datum_occt::sweep {
+
+// The crossings of faces that partly hang together, without looking for one where two of them share
+// an edge. There they run on into each other, smoothly at a rounding, and the kernel follows that
+// for seconds to find the edge they have anyway. (The pattern is that of near_filler.cpp.)
+class NeighbourFiller : public BOPAlgo_PaveFiller {
+ public:
+  explicit NeighbourFiller(const std::vector<TopoDS_Shape>& faces) {
+    TopTools_ListOfShape all;
+    for (const TopoDS_Shape& f : faces) {
+      all.Append(f);
+      const int k = faces_.Add(f);
+      for (TopExp_Explorer e(f, TopAbs_EDGE); e.More(); e.Next()) {
+        const int i = edges_.Add(e.Current());
+        if (i > (int)of_.size()) of_.emplace_back();
+        of_[i - 1].insert(k);
+      }
+    }
+    for (auto& f : of_)
+      for (int a : f)
+        for (int b : f) beside_.insert({a, b});
+    SetArguments(all);
+  }
+
+ protected:
+  void Init(const Message_ProgressRange& range) override {
+    BOPAlgo_PaveFiller::Init(range);
+    if (HasErrors()) return;
+    struct Given : BOPDS_Iterator {
+      using BOPDS_Iterator::BOPDS_Iterator;
+      void add(int list, const BOPDS_Pair& pair) { myLists.ChangeValue(list).Append(pair); }
+    };
+    auto facesOf = [&](int i) {
+      const TopoDS_Shape& x = myDS->ShapeInfo(i).Shape();
+      if (x.ShapeType() == TopAbs_FACE) return std::set<int>{faces_.FindIndex(x)};
+      const int e = x.ShapeType() == TopAbs_EDGE ? edges_.FindIndex(x) : 0;
+      return e ? of_[e - 1] : std::set<int>{};
+    };
+    Given* given = new Given(myAllocator);
+    given->SetRunParallel(myRunParallel);
+    given->SetDS(myDS);
+    const TopAbs_ShapeEnum types[4] = {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID};
+    for (int one = 0; one < 4; one++)
+      for (int other = one; other < 4; other++) {
+        const int list = BOPDS_Tools::TypeToInteger(types[one], types[other]);
+        for (myIterator->Initialize(types[one], types[other]); myIterator->More();
+             myIterator->Next()) {
+          int i = 0, j = 0;
+          myIterator->Value(i, j);
+          if (one > 0 && other < 3) {
+            const auto a = facesOf(i), b = facesOf(j);
+            if (!a.empty() && !b.empty() && std::all_of(a.begin(), a.end(), [&](int x) {
+                  return std::all_of(b.begin(), b.end(),
+                                     [&](int y) { return beside_.count({x, y}) > 0; });
+                }))
+              continue;
+          }
+          given->add(list, BOPDS_Pair(std::min(i, j), std::max(i, j)));
+        }
+      }
+    delete myIterator;
+    myIterator = given;  // which the filler owns
+  }
+
+ private:
+  TopTools_IndexedMapOfShape faces_, edges_;
+  std::vector<std::set<int>> of_;         // edge -> its faces
+  std::set<std::pair<int, int>> beside_;  // faces that share an edge, and each with itself
+};
 
 class Grower {
  public:
@@ -241,12 +318,23 @@ class Grower {
     return normal(faces_[e.uses[use].face], q.X(), q.Y());
   }
 
-  // How many parts of every span to begin with: at least eight in all. A scan needs four of each,
-  // and is not worth trying with fewer first. Between two kinks a spline has at least four
-  // places.
-  int firstCount(int spans, bool kinked) const {
-    if (close_ < 1e-6) return std::max(kinked ? 3 : 1, (8 + spans - 1) / spans);
-    return spans > 2 ? 4 : 8;
+  // How many parts of every span to begin with: at least eight in all, and between two kinks as
+  // many as a spline of degree five needs. A scan needs four of each, and is not worth trying with
+  // fewer.
+  int firstCount(const std::vector<double>& knots, const std::vector<double>& kinks) const {
+    const int spans = (int)knots.size() - 1;
+    if (close_ >= 1e-6) return spans > 2 ? 4 : 8;
+    int least = spans, run = 0;  // spans between two kinks
+    for (int i = 1; i <= spans; i++) {
+      run++;
+      if (i < spans &&
+          std::none_of(
+              kinks.begin(), kinks.end(), [&](double k) { return std::abs(knots[i] - k) < 1e-9; }))
+        continue;
+      least = std::min(least, run);
+      run = 0;
+    }
+    return std::max((5 + least - 1) / least, (8 + spans - 1) / spans);
   }
   // `count` parts of every span between two knots, so that the spline can follow what the surface
   // does
@@ -439,16 +527,14 @@ class Grower {
   Handle(Geom_BSplineSurface) beside(const Geom_BSplineSurface& s, const At& at) const {
     const std::vector<double> knots[2] = {knotsOf(s, true), knotsOf(s, false)},
                               kinks[2] = {kinksOf(s, true), kinksOf(s, false)};
-    // Degree five follows a smooth surface with far fewer places. Between kinks there are not
-    // enough of them.
-    const bool kinked = !kinks[0].empty() || !kinks[1].empty();
+    // Degree five follows a smooth surface with far fewer places than a cubic.
     int count[2];
-    for (int k = 0; k < 2; k++) count[k] = firstCount((int)knots[k].size() - 1, kinked);
+    for (int k = 0; k < 2; k++) count[k] = firstCount(knots[k], kinks[k]);
     Handle(Geom_BSplineSurface) best;
     double before = 1e300;
     for (;;) {
       const std::vector<double> p[2] = {divide(knots[0], count[0]), divide(knots[1], count[1])};
-      const auto r = through(p[0], p[1], at, kinks[0], kinks[1], kinked ? 3 : 5);
+      const auto r = through(p[0], p[1], at, kinks[0], kinks[1], 5);
       double off[2] = {0, 0};  // half way between its places one way and at them the other
       for (int k = 0; k < 2; k++)
         for (size_t i = 0; i + 1 < p[k].size(); i++)
@@ -665,7 +751,7 @@ class Grower {
     // over the last quarter.
     std::vector<double> along;  // the places the finer of its curves is fitted through
     // (the roundings are fitted the same way: their borders are these curves)
-    const int degree = close_ < 1e-6 && kinks.empty() ? 5 : 3;
+    const int degree = close_ < 1e-6 ? 5 : 3;
     gp_Vec change[2][2];
     for (int side = 0; side < 2; side++)
       for (int k = 0; k < 2; k++) {
@@ -684,7 +770,8 @@ class Grower {
     };
     for (int side = 0; side < (e.apart() ? 2 : 1); side++) {
       double before = 1e300;
-      for (int count = firstCount(spans, !kinks.empty());; count *= 2) {
+      for (int count = firstCount(knots, kinks);;
+           count += close_ < 1e-6 ? (count + 1) / 2 : count) {
         const auto p = e.parts ? even(e.from, e.to, e.parts) : divide(knots, count);
         const int k = (int)p.size();
         std::vector<double> d;
@@ -705,7 +792,7 @@ class Grower {
           off = std::max(off, x.Distance(e.curve->Value(t).Translated(n(side, t) * by_)));
         }
         // What the kernel itself fitted has noise of its own: more places only follow that.
-        if (before < 1e-6 && off > before / 4) {
+        if (before < 1e-6 && off > before / (degree == 5 ? 1.5 : 4)) {
           if (off < before) {
             e.moved[side] = c;
             along = p.size() > along.size() ? p : along;
@@ -1153,10 +1240,164 @@ class Grower {
     throw Unusable("a crease beside a sharp inner edge is too narrow");
   }
 
+  // What closes to a solid: every edge between two faces.
+  static TopoDS_Shape closed(const std::vector<TopoDS_Shape>& faces) {
+    BRep_Builder B;
+    TopoDS_Compound all;
+    B.MakeCompound(all);
+    TopTools_IndexedMapOfShape edges;
+    std::vector<int> sides;
+    for (auto& f : faces) {
+      B.Add(all, f);
+      for (TopExp_Explorer e(f, TopAbs_EDGE); e.More(); e.Next()) {
+        if (BRep_Tool::Degenerated(TopoDS::Edge(e.Current()))) continue;
+        const int k = edges.Add(e.Current());
+        if (k > (int)sides.size()) sides.push_back(0);
+        sides[k - 1]++;
+      }
+    }
+    if (sides.empty() || std::any_of(sides.begin(), sides.end(), [](int n) { return n != 2; }))
+      throw Unusable("its faces do not close beside a sharp inner edge");
+    TopTools_ListOfShape blocks;
+    BOPTools_AlgoTools::MakeConnexityBlocks(all, TopAbs_EDGE, TopAbs_FACE, blocks);
+    TopoDS_Solid r;
+    B.MakeSolid(r);
+    for (const TopoDS_Shape& b : blocks) {
+      TopoDS_Shell shell;
+      B.MakeShell(shell);
+      for (TopExp_Explorer f(b, TopAbs_FACE); f.More(); f.Next()) B.Add(shell, f.Current());
+      shell.Closed(true);
+      B.Add(r, shell);
+    }
+    return r;
+  }
+
+  // A place well inside a face, and the direction of its surface there. For a splinter the kernel
+  // may not find one: then the middle of its largest triangle.
+  static bool within(const TopoDS_Face& face, const Handle(IntTools_Context) & context, gp_Pnt& p,
+                     gp_Dir& n) {
+    const auto surface = BRep_Tool::Surface(face);
+    gp_Pnt2d q;
+    if (BOPTools_AlgoTools3D::PointInFace(face, p, q, context)) {
+      BRep_Builder B;
+      TopoDS_Face own = TopoDS::Face(face.EmptyCopied());
+      for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) B.Add(own, w.Current());
+      BRepMesh_IncrementalMesh mesh(own, .01, false, .1, false);
+      TopLoc_Location at;
+      const auto t = BRep_Tool::Triangulation(own, at);
+      if (t.IsNull() || !t->HasUVNodes()) return false;
+      double most = 0;
+      for (int i = 1; i <= t->NbTriangles(); i++) {
+        int a, b, c;
+        t->Triangle(i).Get(a, b, c);
+        const gp_Vec x(t->Node(a), t->Node(b)), y(t->Node(a), t->Node(c));
+        const double area = x.Crossed(y).Magnitude();
+        if (area <= most) continue;
+        most = area;
+        q = gp_Pnt2d((t->UVNode(a).XY() + t->UVNode(b).XY() + t->UVNode(c).XY()) / 3);
+      }
+      if (most == 0) return false;
+      p = surface->Value(q.X(), q.Y());
+    }
+    return BOPTools_AlgoTools3D::GetNormalToSurface(surface, q.X(), q.Y(), n);
+  }
+  // How far a place is from the part, and the part's place nearest to it. Faces further away than
+  // the distance the part grows by do not matter.
+  std::pair<double, gp_Pnt> nearest(const gp_Pnt& p, const std::vector<Bnd_Box>& boxes) const {
+    std::pair<double, gp_Pnt> r{1e300, p};
+    Bnd_Box here;
+    here.Add(p);
+    here.Enlarge(by_ * 1.01 + 1e-4);
+    const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(p).Vertex();
+    for (size_t i = 0; i < faces_.size(); i++) {
+      if (boxes[i].IsOut(here)) continue;
+      BRepExtrema_DistShapeShape d(v, faces_[i].was);
+      if (d.IsDone() && d.NbSolution() > 0 && d.Value() < r.first)
+        r = {d.Value(), d.PointOnShape2(1)};
+    }
+    return r;
+  }
+
+  // The grown faces run through each other only around the inner edges, so only those there are
+  // cut. Of what comes out, the grown part's own surface is what lies at the distance from the
+  // part: the rest is nearer. `wide`: how far round an edge to look, as a multiple of what two flat
+  // faces need.
+  TopoDS_Shape untangleNear(const TopoDS_Shape& tangled, double near, double wide) const {
+    std::vector<Bnd_Box> round;
+    for (auto& e : edges_) {
+      if (!e.inner) continue;
+      double turn = 0;
+      for (int i = 0; i <= 8; i++) {
+        const double t = e.from + (e.to - e.from) * i / 8;
+        turn = std::max(turn, normal(e, 0, t).Angle(normal(e, 1, t)));
+      }
+      const double reach = wide * by_ / std::max(.1, std::cos(turn / 2));
+      const int parts = e.curve->IsKind(STANDARD_TYPE(Geom_Line)) ? 1 : 16;
+      for (int i = 0; i < parts; i++) {
+        Bnd_Box b;
+        for (int j = 0; j <= 4; j++)
+          b.Add(e.curve->Value(e.from + (e.to - e.from) * (i + j / 4.) / parts));
+        b.Enlarge(reach);
+        round.push_back(b);
+      }
+    }
+    std::vector<Bnd_Box> boxes(faces_.size());
+    for (size_t i = 0; i < faces_.size(); i++) BRepBndLib::Add(faces_[i].was, boxes[i], false);
+    std::vector<TopoDS_Shape> kept, cut;
+    for (TopExp_Explorer f(tangled, TopAbs_FACE); f.More(); f.Next()) {
+      Bnd_Box b;
+      BRepBndLib::Add(f.Current(), b, false);
+      const bool there =
+          std::any_of(round.begin(), round.end(), [&](const Bnd_Box& r) { return !r.IsOut(b); });
+      (there ? cut : kept).push_back(f.Current());
+    }
+    NeighbourFiller crossings(cut);
+    crossings.SetRunParallel(false);
+    crossings.SetFuzzyValue(near);
+    crossings.Perform();
+    if (crossings.HasErrors()) throw Unusable("its faces cannot be cut along a sharp inner edge");
+    BOPAlgo_Builder fuse;
+    for (auto& f : cut) fuse.AddArgument(f);
+    fuse.SetRunParallel(false);
+    fuse.SetFuzzyValue(near);
+    fuse.PerformWithFiller(crossings);
+    if (fuse.HasErrors()) throw Unusable("its faces cannot be cut along a sharp inner edge");
+    Handle(IntTools_Context) context = new IntTools_Context;
+    TopTools_IndexedMapOfShape seen;
+    for (auto& f : cut) {
+      TopTools_ListOfShape pieces = fuse.Modified(f);
+      if (pieces.IsEmpty() && !fuse.IsDeleted(f)) pieces.Append(f);
+      for (const TopoDS_Shape& piece : pieces) {
+        if (seen.Contains(piece)) continue;
+        seen.Add(piece);
+        const TopoDS_Face face = TopoDS::Face(piece);
+        gp_Pnt p;
+        gp_Dir n;
+        if (!within(face, context, p, n))
+          throw Unusable("a crease beside a sharp inner edge is too narrow");
+        const auto [far, from] = nearest(p, boxes);
+        if (far < by_ - 5e-6) continue;
+        // seen from outside, away from the part
+        const bool out = gp_Vec(from, p).Dot(gp_Vec(n)) > 0;
+        kept.push_back(face.Oriented(out ? TopAbs_FORWARD : TopAbs_REVERSED));
+      }
+    }
+    return closed(kept);
+  }
+
   // Where two roundings touch before they cross, the kernel can miss how they do. Taking places a
   // little apart as one settles that.
   TopoDS_Shape untangle(const TopoDS_Shape& tangled) const {
     std::string why;
+    for (const double wide : {1.2, 4.})
+      for (const double near : {0.0, 2e-6}) {
+        try {
+          const TopoDS_Shape r = untangleNear(tangled, near, wide);
+          if (BRepCheck_Analyzer(r).IsValid()) return r;
+        } catch (const Unusable& e) {
+          why = e.what();
+        }
+      }
     for (const double near : {0.0, 2e-6, 1e-5, 1e-4}) {
       try {
         return untangle(tangled, near);
@@ -1187,35 +1428,10 @@ class Grower {
         uses[k - 1].second++;
       }
     }
-    BRep_Builder B;
-    TopoDS_Compound all;
-    B.MakeCompound(all);
-    TopTools_IndexedMapOfShape edges;
-    std::vector<int> sides;
-    for (auto& f : uses) {
-      if (f.second != 1) continue;
-      B.Add(all, f.first);
-      for (TopExp_Explorer e(f.first, TopAbs_EDGE); e.More(); e.Next()) {
-        if (BRep_Tool::Degenerated(TopoDS::Edge(e.Current()))) continue;
-        const int k = edges.Add(e.Current());
-        if (k > (int)sides.size()) sides.push_back(0);
-        sides[k - 1]++;
-      }
-    }
-    if (sides.empty() || std::any_of(sides.begin(), sides.end(), [](int n) { return n != 2; }))
-      throw Unusable("its faces do not close beside a sharp inner edge");
-    TopTools_ListOfShape blocks;
-    BOPTools_AlgoTools::MakeConnexityBlocks(all, TopAbs_EDGE, TopAbs_FACE, blocks);
-    TopoDS_Solid r;
-    B.MakeSolid(r);
-    for (const TopoDS_Shape& b : blocks) {
-      TopoDS_Shell shell;
-      B.MakeShell(shell);
-      for (TopExp_Explorer f(b, TopAbs_FACE); f.More(); f.Next()) B.Add(shell, f.Current());
-      shell.Closed(true);
-      B.Add(r, shell);
-    }
-    return r;
+    std::vector<TopoDS_Shape> faces;
+    for (auto& f : uses)
+      if (f.second == 1) faces.push_back(f.first);
+    return closed(faces);
   }
 };
 
