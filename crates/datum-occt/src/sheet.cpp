@@ -1,4 +1,4 @@
-// A face cut into pieces, each a Bezier patch.
+// A face or an edge cut into pieces, each a Bezier patch or curve.
 //
 // A Bezier patch lies in the hull of its poles, so a piece is where its poles are, and never bulges out
 // of what is said of it. Planes, cylinders, cones, spheres and tori are such patches exactly, up to a
@@ -8,14 +8,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 #include <BRepTools.hxx>
+#include <BRep_Tool.hxx>
 #include <ElSLib.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomConvert.hxx>
+#include <GeomConvert_BSplineCurveToBezierCurve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Pnt2d.hxx>
 
 namespace datum_occt::sheet {
@@ -23,6 +35,9 @@ namespace {
 
 // The most poles a patch has in one direction (`Geom_BSplineSurface::MaxDegree()` + 1).
 constexpr int MOST_POLES = 26;
+
+// A place this close to a part of the border, as it is drawn in the parameters, may lie on either side.
+constexpr double ON_BORDER = 2e-9;
 
 // The box of poles is this much larger (mm): an offset surface is followed to 1e-6 mm.
 constexpr double ROOM = 1e-4;
@@ -139,6 +154,77 @@ Sheet::Sheet(const TopoDS_Face& face) : face_(face), surface_(face, Standard_Fal
   find_roots();
 }
 
+Sheet::Sheet(const TopoDS_Edge& edge) : type_(GeomAbs_OtherSurface), is_edge_(true) {
+  double from = 0.0, to = 0.0;
+  Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, from, to);
+  if (curve.IsNull()) {
+    throw std::runtime_error("an edge without a curve of its own");
+  }
+  whole_ = {from, to, 0.0, 1.0};
+  const GeomAdaptor_Curve read(curve, from, to);
+  const auto arc = [&](const gp_Ax2& frame, double a, double b) {
+    // An affine image of an arc of the circle of radius 1: no more than a quarter turn at a time.
+    const int n = parts(from, to, true);
+    for (int k = 0; k < n; ++k) {
+      const double t0 = from + (to - from) * k / n, t1 = from + (to - from) * (k + 1) / n;
+      const double middle = 0.5 * (t0 + t1), c = std::cos(0.5 * (t1 - t0));
+      const auto at = [&](double t, double out) {
+        return frame.Location().XYZ() + frame.XDirection().XYZ() * (a * out * std::cos(t)) +
+               frame.YDirection().XYZ() * (b * out * std::sin(t));
+      };
+      add_curve({at(t0, 1.0), at(middle, 1.0 / c), at(t1, 1.0)}, {1.0, c, 1.0}, t0, t1);
+    }
+  };
+  switch (read.GetType()) {
+    case GeomAbs_Line:
+      add_curve({read.Value(from).XYZ(), read.Value(to).XYZ()}, {1.0, 1.0}, from, to);
+      break;
+    case GeomAbs_Circle:
+      arc(read.Circle().Position(), read.Circle().Radius(), read.Circle().Radius());
+      break;
+    case GeomAbs_Ellipse:
+      arc(read.Ellipse().Position(), read.Ellipse().MajorRadius(), read.Ellipse().MinorRadius());
+      break;
+    case GeomAbs_Hyperbola:
+    case GeomAbs_Parabola:
+    case GeomAbs_BezierCurve:
+    case GeomAbs_BSplineCurve: {
+      // (Of a conic this is the curve itself, with weights.)
+      GeomConvert_BSplineCurveToBezierCurve spans(
+          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, from, to)));
+      const int n = spans.NbArcs();
+      TColStd_Array1OfReal knots(1, n + 1);
+      spans.Knots(knots);
+      // (Its parameters may begin elsewhere; only where the edge ends matters.)
+      const double first = knots(1), scale = (to - from) / (knots(n + 1) - first);
+      for (int k = 1; k <= n; ++k) {
+        const Handle(Geom_BezierCurve) span = spans.Arc(k);
+        std::vector<gp_XYZ> poles;
+        std::vector<double> weights;
+        for (int i = 1; i <= span->NbPoles(); ++i) {
+          poles.push_back(span->Pole(i).XYZ());
+          weights.push_back(span->Weight(i));
+        }
+        add_curve(poles, weights, k == 1 ? from : from + (knots(k) - first) * scale,
+                  k == n ? to : from + (knots(k + 1) - first) * scale);
+      }
+      break;
+    }
+    default:
+      throw std::runtime_error("an edge that is no polynomial");
+  }
+  for (std::size_t i = 0; i < pieces_.size(); ++i) {
+    roots_.push_back(static_cast<int>(i));
+  }
+}
+
+void Sheet::add_curve(const std::vector<gp_XYZ>& poles, const std::vector<double>& weights,
+                      double from, double to) {
+  poles_.insert(poles_.end(), poles.begin(), poles.end());
+  weights_.insert(weights_.end(), weights.begin(), weights.end());
+  add(static_cast<int>(poles.size()), 1, {from, to, 0.0, 1.0});
+}
+
 std::array<double, 6> Sheet::box() const {
   std::array<double, 6> out{INF, INF, INF, -INF, -INF, -INF};
   for (const int i : roots_) {
@@ -164,7 +250,7 @@ int Sheet::halve(int i, int along) {
       near.v1 = far.v0 = 0.5 * (whole.over.v0 + whole.over.v1);
     }
     const int first = static_cast<int>(pieces_.size());
-    if (free_) {
+    if (free_ || is_edge_) {
       cut(whole, along, 0.5, near, far);
     } else {
       draw(near);
@@ -257,7 +343,7 @@ bool Sheet::comes_near(const Piece& piece, const Local& at, double x, double y) 
 }
 
 // The edges as they are drawn there tell: how many of them a line along u crosses past the point. The
-// kernel, which takes several times as long, is asked only near one that is no straight line there, and
+// kernel, which takes a hundred times as long, is asked only on an edge, and
 // where the line passes between the ends of two edges that go on from each other, which are not quite in one
 // place.
 bool Sheet::on(double u, double v) {
@@ -269,13 +355,7 @@ bool Sheet::on(double u, double v) {
   v = home(v, whole_.v0, turns_[1]);
   bool inside = false, sure = true;
   for (std::size_t k = 0; k < whole_borders_ && sure; ++k) {
-    const Border& c = border_[k];
-    if (c.near(u, v)) {
-      sure = false;
-    } else if ((c.a.Y() > v) != (c.b.Y() > v) &&
-               u < c.a.X() + (v - c.a.Y()) / (c.b.Y() - c.a.Y()) * (c.b.X() - c.a.X())) {
-      inside = !inside;
-    }
+    sure = passes(static_cast<int>(k), u, v, inside);
   }
   sure = sure && std::none_of(ends_.begin(), ends_.end(), [&](const End& end) {
            return std::fabs(end.at.Y() - v) <= end.open && end.at.X() + end.open >= u;
@@ -289,6 +369,24 @@ bool Sheet::on(double u, double v) {
         TopoDS::Face(face_.Located(TopLoc_Location())), 1e-7);
   }
   return inside_->Perform(gp_Pnt2d(u, v), Standard_False) != TopAbs_OUT;
+}
+
+// Turns `inside` over if the line along u from (u, v) crosses part `b` of the border. False on the border
+// itself: that cannot be told.
+bool Sheet::passes(int b, double u, double v, bool& inside) {
+  const Chord c = border_[b];
+  if (c.near(u, v)) {
+    if (c.off <= ON_BORDER) {
+      return false;
+    }
+    const int half = halve_border(b);
+    return passes(half, u, v, inside) && passes(half + 1, u, v, inside);
+  }
+  if ((c.a.Y() > v) != (c.b.Y() > v) &&
+      u < c.a.X() + (v - c.a.Y()) / (c.b.Y() - c.a.Y()) * (c.b.X() - c.a.X())) {
+    inside = !inside;
+  }
+  return true;
 }
 
 bool Sheet::clear(const Chord& c) {
@@ -692,6 +790,35 @@ double Sheet::cone_about(const gp_XYZ& axis, int nu, int nv, std::size_t at) {
   return std::min(cone, M_PI);
 }
 
+// The axes of the piece of an edge, and its poles along them.
+void Sheet::lay_along(Piece& piece) const {
+  const gp_XYZ* p = poles_.data() + piece.at;
+  const int n = piece.nu;
+  piece.side = 1;
+  gp_XYZ chord = p[n - 1] - p[0];
+  piece.cone = chord.Modulus() > 0.0 ? 0.0 : M_PI;
+  chord = chord.Modulus() > 0.0 ? chord / chord.Modulus() : gp_XYZ(0, 0, 1);
+  gp_XYZ bend;
+  for (int k = 0; k < n; ++k) {
+    const gp_XYZ off = p[k] - p[0], beside = off - chord * off.Dot(chord);
+    bend = beside.SquareModulus() > bend.SquareModulus() ? beside : bend;
+    if (k > 0 && (p[k] - p[k - 1]).Modulus() > 0.0) {
+      const gp_XYZ step = p[k] - p[k - 1];
+      piece.cone = std::max(
+          piece.cone, std::acos(std::clamp(step.Dot(chord) / step.Modulus(), -1.0, 1.0)));
+    }
+  }
+  if (!(bend.Modulus() > 1e-9 * piece.reach) || !(bend.Modulus() > 0.0)) {
+    bend = chord.Crossed(std::fabs(chord.X()) < 0.6 ? gp_XYZ(1, 0, 0) : gp_XYZ(0, 1, 0));
+  }
+  piece.axes = {bend / bend.Modulus(), chord, (bend / bend.Modulus()).Crossed(chord)};
+  for (int k = 0; k < n; ++k) {
+    for (int c = 0; c < 3; ++c) {
+      piece.along[c].add(p[k].Dot(piece.axes[c]));
+    }
+  }
+}
+
 void Sheet::measure(int nu, int nv, std::size_t at, const Rect& over) {
   Piece out;
   out.nu = nu;
@@ -707,6 +834,11 @@ void Sheet::measure(int nu, int nv, std::size_t at, const Rect& over) {
     reach = std::max(reach, (p[k] - out.middle).SquareModulus());
   }
   out.reach = std::sqrt(reach);
+  if (nv == 1) {
+    lay_along(out);
+    pieces_.push_back(out);
+    return;
+  }
   // The mean normal, from the fields between the poles.
   gp_XYZ sum(0, 0, 0);
   for (int i = 0; i + 1 < nu; ++i) {

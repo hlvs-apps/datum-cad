@@ -179,6 +179,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/sheet.cpp",
         "src/sheet.h",
         "src/fem.rs",
+        "src/hulls.cpp",
+        "src/hulls.h",
     ] {
         let path = Path::new(manifest).join(name);
         let bytes = std::fs::read(&path)
@@ -291,6 +293,7 @@ fn main() {
         .file("src/bounds.cpp")
         .file("src/boxes.cpp")
         .file("src/crossings.cpp")
+        .file("src/hulls.cpp")
         .file("src/lost_lines.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")

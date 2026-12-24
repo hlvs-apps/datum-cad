@@ -21,6 +21,7 @@ struct Crossing {
   TopoDS_Face a, b;
   double sine;   // of the angle between the two there
   gp_Vec along;  // the line in which they cross
+  gp_Vec normal_a, normal_b;  // of the two there, of length 1
   // This far beside it, no more than `LINE_OFF`, the two still draw apart, to either side: an edge of
   // both that runs closer is that line, however inexact.
   double room;
@@ -51,16 +52,17 @@ class Crosser {
   Crossings between(const TopoDS_Shape& a, const TopoDS_Shape& b, bool first);
 
   // The distance of `a` and `b`, given what the kernel says it is: `gap` where that is right to
-  // 0.001 mm, else less. For shapes that do not cross. Nothing: not everything could be looked at.
+  // 0.001 mm, else less. For shapes that do not cross. Of a single face only what lies within it counts.
+  // Nothing: not everything could be looked at.
   std::optional<double> nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
 
-  // Whether two of their faces cross, or come within `gap` of each other, or that could not be found
-  // out.
+  // Whether two of their faces cross, or two faces or edges come within `gap` of each other, or that could
+  // not be found out.
   bool may_be_within(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap);
 
  private:
   std::optional<double> nearer(const TopoDS_Shape& a, const TopoDS_Shape& b, double gap,
-                               double exact);
+                               double exact, std::size_t most);
 
   struct Faces;
   std::unique_ptr<Faces> faces_;

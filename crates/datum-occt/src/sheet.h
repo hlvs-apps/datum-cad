@@ -1,5 +1,5 @@
-// A face cut into pieces, each a Bezier patch in the hull of its poles, for the searches of
-// crossings.cpp.
+// A face or an edge cut into pieces, each a Bezier patch or curve in the hull of its poles, for the
+// searches of crossings.cpp.
 #pragma once
 
 #include <array>
@@ -11,6 +11,7 @@
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_XY.hxx>
@@ -49,7 +50,8 @@ struct Chord {
   bool near(double u, double v) const;
 };
 
-// A piece of a face, of its surface to be exact: the face may end in it.
+// A piece of a face, of its surface to be exact: the face may end in it. Of an edge: `nv` is 1, the first
+// axis is the way it bends and the second runs along it, and no tangent is further than `cone` from that.
 struct Piece {
   int nu, nv;      // its poles in either direction
   std::size_t at;  // where they begin, v running fastest
@@ -72,8 +74,15 @@ class Sheet {
  public:
   // Throws where the surface cannot be read exactly enough (`FreeFormFace`).
   explicit Sheet(const TopoDS_Face& face);
+  explicit Sheet(const TopoDS_Edge& edge);
 
   const TopoDS_Face& face() const { return face_; }
+  bool is_edge() const { return is_edge_; }
+
+  // Whether the edge ends at one end of the piece.
+  bool ends(const Piece& piece) const {
+    return piece.over.u0 <= whole_.u0 || piece.over.u1 >= whole_.u1;
+  }
 
   // A box that holds the face (xmin, ymin, zmin, xmax, ymax, zmax): that of its poles.
   std::array<double, 6> box() const;
@@ -117,6 +126,7 @@ class Sheet {
   GeomAbs_SurfaceType type_;
   gp_Ax3 frame_;  // of a surface that is no free form
   Rect whole_;    // the parameters of the face
+  bool is_edge_ = false;
   std::unique_ptr<FreeFormFace> free_;
   std::vector<gp_XYZ> poles_;
   std::vector<double> weights_;
@@ -155,12 +165,16 @@ class Sheet {
   bool borders(int b, const Rect& r);
   bool borders(int b, const Chord& c);
   int halve_border(int b);
+  bool passes(int b, double u, double v, bool& inside);
   void draw(const Rect& r);
   void find_roots();
   int trim(int i, int along, double end, bool before);
   void cut(const Piece& whole, int along, double t, const Rect& near, const Rect& far);
   void add(int nu, int nv, const Rect& over);
   double cone_about(const gp_XYZ& axis, int nu, int nv, std::size_t at);
+  void add_curve(const std::vector<gp_XYZ>& poles, const std::vector<double>& weights, double from,
+                 double to);
+  void lay_along(Piece& piece) const;
   void measure(int nu, int nv, std::size_t at, const Rect& over);
 };
 

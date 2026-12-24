@@ -9564,11 +9564,10 @@ static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& 
     if (d.IsDone() && d.DistValue() <= eps) {
       return 0;
     }
-    // (It can miss where two faces cross, or come the nearest: `extrema_distance`.)
-    return p.order == 4 && crosser.may_be_within(A.atoms[static_cast<std::size_t>(p.i)],
-                                                 B.atoms[static_cast<std::size_t>(p.j)], eps)
-               ? 0
-               : 1;
+    // (It can miss where two faces cross, or where they or their edges come the nearest:
+    // `extrema_distance`. Not so for a corner.)
+    return A.kind[i] > 0 && B.kind[j] > 0 && crosser.may_be_within(A.atoms[i], B.atoms[j], eps) ? 0
+                                                                                                : 1;
   };
   try {
     // The pairs without a face (cheap) first: a touching pair usually shows there.
