@@ -4,8 +4,8 @@ use crate::areas::{holes_fit, is_simple};
 use crate::geom::{GeometryError, GeometryResult};
 use cavalier_contours::core::math::{angle, delta_angle, Vector2};
 use cavalier_contours::polyline::{
-    seg_arc_radius_and_center, seg_closest_point, PlineContainsResult, PlineSource, PlineSourceMut,
-    PlineVertex, Polyline,
+    seg_arc_radius_and_center, seg_closest_point, seg_tangent_vector, PlineContainsResult,
+    PlineSource, PlineSourceMut, PlineVertex, Polyline,
 };
 use std::fmt::Write;
 
@@ -123,12 +123,17 @@ impl CutProfile {
     }
 }
 
+/// The sharpest corner of a cut the round beam may leave rounded, in degrees. It stops
+/// `(1 / sin(angle / 2) - 1) / 2` kerf widths before the tip: 3.3 at this angle.
+const SHARPEST_CORNER_DEG: f64 = 15.0;
+
 /// Positive offsets run left of the oriented contour. The outer path grows
 /// while holes shrink, regardless of the orientation supplied by the kernel.
 fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryResult<Polyline> {
     // Cavalier's intersection predicates have absolute tolerances. Use a
     // local frame with at least one unit per beam radius so a fine kerf
     // remains distinct from the original contour, including at a large origin.
+    let kerf = 2.0 * radius;
     let origin = boundary[0].pos();
     let unit = radius.min(1.0);
     let unresolved =
@@ -146,11 +151,22 @@ fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryRes
     let sign = boundary.area().signum();
     let offset = if outer { -sign * radius } else { sign * radius };
     let mut paths = boundary.parallel_offset(offset);
-    let fail = || GeometryError::new("kerf collapses, splits or obscures a cut feature");
-    if paths.len() != 1 {
-        return Err(fail());
+    let lost = |what: &str, at: Vector2<f64>| {
+        let [x, y] = [at.x * unit + origin.x, at.y * unit + origin.y];
+        GeometryError::new(format!(
+            "{what} at ({x:.3}, {y:.3}) mm of the cut plane, with a kerf of {kerf} mm"
+        ))
+    };
+    if let Some(at) = gap_between(&paths) {
+        return Err(lost("the cut is narrower than the kerf", at));
     }
-    let mut path = paths.pop().ok_or_else(fail)?;
+    let collapsed = || {
+        let at = boundary.extents().map_or(boundary[0].pos(), |e| {
+            Vector2::new((e.min_x + e.max_x) / 2.0, (e.min_y + e.max_y) / 2.0)
+        });
+        lost("the kerf is too wide for the contour around", at)
+    };
+    let mut path = paths.pop().ok_or_else(collapsed)?;
     let inside = if outer {
         PlineContainsResult::Pline1InsidePline2
     } else {
@@ -161,12 +177,16 @@ fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryRes
         || path.scan_for_self_intersect()
         || boundary.contains(&path) != inside
     {
-        return Err(fail());
+        return Err(collapsed());
     }
-    // The disk swept by the beam may round an inside corner by at most
-    // one beam radius: every nominal point must be within 2r of its centerline.
-    if !boundary_reachable(boundary, &path, 2.0 * radius) {
-        return Err(fail());
+    if let Some(at) = first_lost_point(boundary, &path, offset) {
+        return Err(lost(
+            &format!(
+                "the beam does not reach the edge (a slot narrower than the kerf, or a corner \
+                 sharper than {SHARPEST_CORNER_DEG} degrees)"
+            ),
+            at,
+        ));
     }
     for v in &mut path.vertex_data {
         v.x = v.x.mul_add(unit, origin.x);
@@ -175,11 +195,81 @@ fn offset_boundary(boundary: &Polyline, radius: f64, outer: bool) -> GeometryRes
     Ok(path)
 }
 
+/// The middle of the shortest way from the first of several `paths` to another one: the neck
+/// the beam cannot pass.
+fn gap_between(paths: &[Polyline]) -> Option<Vector2<f64>> {
+    let (first, others) = paths.split_first()?;
+    let ways = others.iter().flat_map(|other| {
+        [(first, other), (other, first)]
+            .into_iter()
+            .flat_map(|(from, to)| {
+                from.vertex_data.iter().flat_map(|v| {
+                    to.iter_segments()
+                        .map(|(c, d)| (v.pos(), seg_closest_point(c, d, v.pos(), f64::EPSILON)))
+                })
+            })
+    });
+    ways.min_by(|(a, b), (c, d)| (*a - *b).length().total_cmp(&(*c - *d).length()))
+        .map(|(a, b)| (a + b).scale(0.5))
+}
+
 type Vertex = PlineVertex<f64>;
 
-/// Prove coverage over complete source segments. The spatial index limits the
-/// candidates to cutter segments within reach of the interval midpoint.
-fn boundary_reachable(source: &Polyline, path: &Polyline, reach: f64) -> bool {
+/// The corner of the cut in which the beam turns at vertex `i` of its `path` (`offset` to the
+/// left of the boundary): the triangle in which the boundary may stay out of its reach.
+///
+/// The beam touches the boundary at two points there and leaves what lies between them. A corner
+/// narrows from these points to its tip, so it fits the triangle that stands on them with
+/// [`SHARPEST_CORNER_DEG`] at its own tip. A slot narrower than the beam does not narrow, so its
+/// sides leave the triangle. `None` for a turn whose triangle the beam reaches anyway, such as
+/// between two chords of a curve.
+fn corner_at(path: &Polyline, i: usize, offset: f64) -> Option<[Vector2<f64>; 3]> {
+    let before = path[path.prev_wrapping_index(i)];
+    let here = path[i];
+    let after = path[path.next_wrapping_index(i)];
+    let center = here.pos();
+    let arriving = seg_tangent_vector(before, here, center).normalize();
+    let leaving = seg_tangent_vector(here, after, center).normalize();
+    if arriving.perp_dot(leaving) * offset <= 0.0 {
+        return None; // round the outside of the material
+    }
+    let ahead = arriving - leaving;
+    let height = 0.5 * offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).tan();
+    let [first, second] = [arriving, leaving].map(|d| center - d.perp().scale(offset));
+    let tip = (first + second).scale(0.5) + ahead.scale(height);
+    ((tip - center).length() > 2.0 * offset.abs()).then_some([first, second, tip])
+}
+
+/// Whether the segment from `a` to `b` lies in the triangle `corner`: its ends and, for an arc,
+/// the point where the tangents of its ends meet.
+fn lies_in(corner: &[Vector2<f64>; 3], a: Vertex, b: Vertex) -> bool {
+    let chord = b.pos() - a.pos();
+    let tangents_meet =
+        (a.pos() + b.pos()).scale(0.5) - chord.perp().scale(a.bulge / (1.0 - a.bulge * a.bulge));
+    a.bulge.abs() < 1.0
+        && [a.pos(), b.pos(), tangents_meet]
+            .into_iter()
+            .all(|p| holds(corner, p))
+}
+
+fn holds(corner: &[Vector2<f64>; 3], p: Vector2<f64>) -> bool {
+    let side = |i: usize| {
+        let from = corner[i];
+        (corner[(i + 1) % 3] - from).perp_dot(p - from)
+    };
+    let sides = [side(0), side(1), side(2)];
+    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+}
+
+/// A point of `source` the beam on `path` (`offset` to its left) loses, `None` when it loses none.
+/// A round beam of radius r leaves up to r of an inside corner of 60 degrees or more, so every point
+/// within 2r of its centerline is cut. A point farther away has to lie in a corner of the
+/// path ([`corner_at`]). The proof covers complete source segments. The spatial index limits
+/// the candidates to cutter segments within reach of the interval midpoint.
+fn first_lost_point(source: &Polyline, path: &Polyline, offset: f64) -> Option<Vector2<f64>> {
+    let reach = 2.0 * offset.abs();
+    // The farthest tip of a corner from the path.
+    let corner_reach = offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).sin();
     let index = path.create_approx_aabb_index();
     let mut pending = Vec::new();
     for edge in source.iter_segments() {
@@ -227,8 +317,27 @@ fn boundary_reachable(source: &Polyline, path: &Polyline, reach: f64) -> bool {
             if covered {
                 continue;
             }
-            if !midpoint_reachable || mid == a.pos() || mid == b.pos() {
-                return false;
+            let last = mid == a.pos() || mid == b.pos();
+            if !midpoint_reachable || last {
+                // Out of reach, unless in a corner. `corner_reach` finds the turns whose
+                // triangle can hold the midpoint.
+                let corners: Vec<_> = index
+                    .query(
+                        mid.x - corner_reach,
+                        mid.y - corner_reach,
+                        mid.x + corner_reach,
+                        mid.y + corner_reach,
+                    )
+                    .into_iter()
+                    .filter_map(|i| corner_at(path, i, offset))
+                    .filter(|corner| holds(corner, mid))
+                    .collect();
+                if corners.iter().any(|corner| lies_in(corner, a, b)) {
+                    continue;
+                }
+                if last || corners.is_empty() {
+                    return Some(mid);
+                }
             }
             let half_bulge = (0.5 * a.bulge.atan()).tan();
             let middle = Vertex::from_vector2(mid, half_bulge);
@@ -236,7 +345,7 @@ fn boundary_reachable(source: &Polyline, path: &Polyline, reach: f64) -> bool {
             pending.push((middle, b));
         }
     }
-    true
+    None
 }
 
 /// Match source points to the same polar angle on the cutter arc, clamped
