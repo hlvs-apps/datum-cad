@@ -155,6 +155,8 @@ pub struct DependencyReport {
     /// The texts a parameter changes, in the order they were made. One that is only measured is in
     /// [`Self::frozen`], as the numbers its width went into.
     pub texts: Vec<TextDependence>,
+    /// The parameters behind the texts that are only measured (`text_width`), in declaration order.
+    pub measured: Vec<String>,
     /// Slots without exactly one binding — always complete unless a builtin forgot one.
     pub coverage: Coverage,
     /// The compile's errors when it failed; otherwise one `W0901` per IR object holding
@@ -501,7 +503,7 @@ pub fn check_compiled_bindings(
                 }
             }
             Some(Sym::Const) => rep.constant += 1,
-            Some(Sym::Untracked) | None => rep.untracked += 1,
+            Some(Sym::Untracked | Sym::WithLetters(_)) | None => rep.untracked += 1,
         }
     }
     let base_point = rec.point();
@@ -634,6 +636,7 @@ pub fn check_compiled_bindings(
             })
         })
         .collect();
+    rep.measured = declared(&run.widths().flat_map(|i| text_drivers[i].clone()).collect());
     let frozen: Vec<&Frozen> = rep.frozen.iter().collect();
     rep.diagnostics.extend(frozen_diagnostics(&frozen, design));
     rep.diagnostics

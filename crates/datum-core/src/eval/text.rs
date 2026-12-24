@@ -34,6 +34,10 @@ impl Text {
         &self.numbers
     }
 
+    pub(super) fn content(&self) -> &str {
+        &self.content
+    }
+
     /// How many characters it has.
     pub(super) fn chars(&self) -> u64 {
         self.content.chars().count() as u64
@@ -185,8 +189,18 @@ impl Evaluator<'_> {
             let moved = self.record_text(None, &text, &sizes, span);
             let width = made.bounds().map_or(0.0, |b| b.max.0 - b.min.0) + moved;
             let fixed = text.numbers.is_empty() && sizes.iter().all(|s| s.1 == Sym::Const);
-            let sym = if fixed { Sym::Const } else { Sym::Untracked };
-            return Ok(Value::Number(Quantity::mm(width), sym));
+            let width = Quantity::mm(width);
+            let sym = match self.param.as_mut() {
+                _ if fixed => Sym::Const,
+                None => Sym::Untracked,
+                Some(st) => {
+                    let (nodes, guards) = (st.nodes(), st.guard_count());
+                    let sym = st.width(width);
+                    self.charge_param(nodes, guards, span)?;
+                    sym
+                }
+            };
+            return Ok(Value::Number(width, sym));
         }
         let id = self.design.add_profile(Profile::Text(Box::new(made)));
         self.record_text(Some(id), &text, &sizes, span);
@@ -652,7 +666,8 @@ mod tests {
             "text_width(\"M\", 5mm, stroke: s)",
         ] {
             let (texts, sym) = reads(&format!("return {width};"));
-            assert_eq!((texts.len(), texts[0].len(), sym), (1, 1, Sym::Untracked));
+            assert_eq!((texts.len(), texts[0].len()), (1, 1));
+            assert!(matches!(sym, Sym::WithLetters(_)), "{sym:?}");
         }
     }
 }

@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::font::Format;
-use harfrust::{Buffer, BufferFlags, ClusterLevel, GlyphId, ShapeOptions, ShaperFont};
+use harfrust::{
+    unicode, Buffer, BufferFlags, ClusterLevel, Direction, GlyphId, Script, ShapeOptions,
+    ShaperFont,
+};
 use sha2::{Digest, Sha256};
 
 use super::direction;
@@ -345,6 +348,25 @@ impl PathSink for Pen {
     }
 }
 
+/// The characters of `text`, each with its place, in stretches of one script: a font sets the letters of
+/// each script by rules of their own. Blanks, digits and signs go with the letters before them.
+fn stretches(text: &str) -> Vec<Vec<(u32, char)>> {
+    let mut all: Vec<Vec<(u32, char)>> = Vec::new();
+    let mut current = None;
+    for (i, ch) in (0..).zip(text.chars()) {
+        let script = Some(unicode::script(u32::from(ch)))
+            .filter(|s| ![Script::COMMON, Script::INHERITED, Script::UNKNOWN].contains(s));
+        match all.last_mut() {
+            Some(stretch) if script.is_none() || current.is_none() || script == current => {
+                stretch.push((i, ch));
+            }
+            _ => all.push(vec![(i, ch)]),
+        }
+        current = script.or(current);
+    }
+    all
+}
+
 /// The letters of a font at one height.
 #[derive(Clone, Debug)]
 pub struct FontLetters {
@@ -360,21 +382,29 @@ impl FontLetters {
         FontLetters { font, scale }
     }
 
-    /// Set `text` in one run, with the font's kerning, marks and ligatures; `None` for a font whose
-    /// tables lead nowhere.
-    fn shaped(&self, text: &str) -> Option<Buffer> {
-        let mut buffer = Buffer::new();
-        for (i, ch) in text.chars().enumerate() {
-            buffer.push(u32::from(ch), u32::try_from(i).ok()?);
+    /// Set `text` with the font's kerning, marks and ligatures: its stretches of one script, from left to
+    /// right. `None` for a font whose tables lead nowhere.
+    fn shaped(&self, text: &str) -> Option<Vec<Buffer>> {
+        let way = direction::of(text);
+        let mut stretches = stretches(text);
+        if way == Direction::RightToLeft {
+            stretches.reverse();
         }
-        buffer.set_flags(BufferFlags::DO_NOT_INSERT_DOTTED_CIRCLE);
-        // Every character by its own number, a mark too.
-        buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
-        buffer.set_direction(direction::of(text));
-        buffer.guess_segment_properties();
         let font = ShaperFont::new(&self.font.0.face);
-        harfrust::shape(&font, &mut buffer, ShapeOptions::new()).ok()?;
-        buffer.allocation_successful().then_some(buffer)
+        let set = |stretch: Vec<(u32, char)>| {
+            let mut buffer = Buffer::new();
+            for (i, ch) in stretch {
+                buffer.push(u32::from(ch), i);
+            }
+            buffer.set_flags(BufferFlags::DO_NOT_INSERT_DOTTED_CIRCLE);
+            // Every character by its own number, a mark too.
+            buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
+            buffer.set_direction(way);
+            buffer.guess_segment_properties();
+            harfrust::shape(&font, &mut buffer, ShapeOptions::new()).ok()?;
+            buffer.allocation_successful().then_some(buffer)
+        };
+        stretches.into_iter().map(set).collect()
     }
 
     /// The first character of `cluster` (some characters that became one letter) that the font does
@@ -391,12 +421,12 @@ impl FontLetters {
 impl LetterSource for FontLetters {
     fn run(&self, text: &str) -> Result<Run, MissingLetter> {
         let chars: Vec<(usize, char)> = text.chars().enumerate().collect();
-        let Some(buffer) = self.shaped(text) else {
+        let Some(buffers) = self.shaped(text) else {
             return Err(self.missing(&chars));
         };
         let blank = self.font.0.face.charmap().map_unicode(' ');
-        let infos = buffer.glyph_infos();
-        let mut starts: Vec<usize> = infos.iter().map(|info| info.cluster as usize).collect();
+        let glyphs = || buffers.iter().flat_map(Buffer::glyph_infos);
+        let mut starts: Vec<usize> = glyphs().map(|info| info.cluster as usize).collect();
         starts.sort_unstable();
         starts.dedup();
         let cluster = |start: usize| {
@@ -409,7 +439,8 @@ impl LetterSource for FontLetters {
         let mut empty = Vec::new();
         let mut letters = Vec::new();
         let mut pen = (0.0, 0.0);
-        for (info, at) in infos.iter().zip(buffer.glyph_positions()) {
+        let places = buffers.iter().flat_map(Buffer::glyph_positions);
+        for (info, at) in glyphs().zip(places) {
             let start = info.cluster as usize;
             let (key, of) = (info.glyph_id, cluster(start));
             let Some(&(_, ch)) = of.first() else {
@@ -458,9 +489,7 @@ impl LetterSource for FontLetters {
     }
 
     fn cost(&self, text: &str) -> u64 {
-        let buffer = self.shaped(text);
-        let mut keys: Vec<u32> = buffer
-            .iter()
+        let mut keys: Vec<u32> = (self.shaped(text).iter().flatten())
             .flat_map(Buffer::glyph_infos)
             .map(|info| info.glyph_id)
             .collect();
@@ -512,6 +541,28 @@ mod tests {
     /// The letters of a font in its own units.
     fn units(bytes: &[u8]) -> FontLetters {
         FontLetters::new(Font::new("a font", bytes.to_vec()).expect("a font"), 714.0)
+    }
+
+    // Value: protects=each script of a text is set by its own rules; fails_when=the first letter decides
+    // for the whole text, or a sign starts a stretch of its own; why_new=no test font has two scripts that
+    // run the same way; no_claim=what a font makes of a stretch
+    #[test]
+    fn a_text_is_set_script_by_script() {
+        let parts = |text| -> Vec<String> {
+            let of = |s: &Vec<(u32, char)>| s.iter().map(|c| c.1).collect();
+            stretches(text).iter().map(of).collect()
+        };
+        for (text, want) in [
+            ("", vec![]),
+            ("M6 x 20 µm, Ä!", vec!["M6 x 20 µm, Ä!"]),
+            ("12 Ω", vec!["12 Ω"]),
+            ("A कि 3 B", vec!["A ", "कि 3 ", "B"]),
+            ("אב محمد", vec!["אב ", "محمد"]),
+        ] {
+            assert_eq!(parts(text), want, "{text:?}");
+        }
+        let places: Vec<u32> = stretches("A कि").concat().iter().map(|c| c.0).collect();
+        assert_eq!(places, [0, 1, 2, 3]);
     }
 
     /// The areas of the one letter that shows `text`.

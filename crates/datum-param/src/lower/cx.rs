@@ -270,12 +270,13 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     let id = self.translate(e)?;
                     self.builder.derived_expr(&decl.name, id).map(|_| ())
                 }
+                // (what a constant would drive are constants: `ParamKind::Derived`)
                 ParamKind::Derived { expr: Sym::Const } => {
-                    let id = self.constant(decl.value)?;
-                    self.builder.derived_expr(&decl.name, id).map(|_| ())
+                    let why = format!("the derived parameter `{}` follows nothing", decl.name);
+                    return Err(internal(why, Span::new(0, 0)));
                 }
                 ParamKind::Derived {
-                    expr: Sym::Untracked,
+                    expr: Sym::Untracked | Sym::WithLetters(_),
                 } => {
                     self.diagnostics.push(
                         Diagnostic::warning(
@@ -352,14 +353,20 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                 outcome: g.outcome,
                 structural: g.kind.is_structural(),
                 note: format!(
-                    "{}: {}{}",
+                    "{}: {}{}{}",
                     guard_kind_name(g.kind),
                     cond.display(&record.arena),
-                    if g.outcome { "" } else { " is false" }
+                    if g.outcome { "" } else { " is false" },
+                    if g.text_width {
+                        " (the text as wide as at export)"
+                    } else {
+                        ""
+                    }
                 ),
                 span: Some(g.span),
             });
         }
+        self.unsaid_widths();
         if let Some(first) = untracked.first() {
             self.diagnostics.push(
                 Diagnostic::warning(
@@ -383,6 +390,37 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             );
         }
         Ok(())
+    }
+
+    /// The `W0912` of a condition on the width of a text that a parameter changes. The model draws the
+    /// letters as they are, so the condition holds for them; but where nothing drawn or measured
+    /// into the part depends on that parameter, no `W0910` says that the text has changed.
+    fn unsaid_widths(&mut self) {
+        let Some(guard) = self.record.guards.iter().find(|g| g.text_width) else {
+            return;
+        };
+        let texts = self.report.texts.iter().map(|t| &t.depends_on);
+        let sizes = self.report.frozen.iter().filter(|f| f.text_width);
+        let said: BTreeSet<&String> = texts
+            .chain(sizes.map(|f| &f.depends_on))
+            .flatten()
+            .collect();
+        let unsaid = self.report.measured.iter().filter(|n| !said.contains(n));
+        let names: Vec<String> = unsaid.map(|n| format!("`{n}`")).collect();
+        if names.is_empty() {
+            return;
+        }
+        let (s, it) = match names.len() {
+            1 => ("", "it"),
+            _ => ("s", "them"),
+        };
+        let message = format!(
+            "a condition compares the width of a text, which is fixed at the export: it does not \
+             follow parameter{s} {} — a change of {it} needs a re-export",
+            names.join(", ")
+        );
+        let warning = Diagnostic::warning(message, guard.span).with_code("W0912");
+        self.diagnostics.push(warning);
     }
 
     /// A model constant.
@@ -542,7 +580,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         } else {
             match binding {
                 Some(Sym::Tracked(e)) => self.translate(e)?,
-                Some(Sym::Const) | Some(Sym::Untracked) => self.constant(value)?,
+                Some(Sym::Const | Sym::Untracked | Sym::WithLetters(_)) => self.constant(value)?,
                 None => {
                     return Err(internal(
                         format!("the number {} has no binding", slot.describe(self.design)),

@@ -420,6 +420,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     typeck.rs                dimensioned type checker (typeck/text.rs: what `label` prints, what a `Text` is not)
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
     eval/segments.rs         `segment_path` (`path_line` / `path_turn` / `path_bend`, optional clothoid transitions) kept as authored in `Path::Segments` (E0528)
+    eval/params.rs           the parameters of the exported function in a parametric run: free, or derived by a default formula
+    eval/call_texts.rs       the texts the calls of a function pass, by value (which emits differ in more than numbers)
     eval/text.rs             `Text` values: literals, `label`, the numbers printed in a text and their tracking (`ParamRecord::texts`)
     param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901)
     gear.rs                  involute gear geometry helpers

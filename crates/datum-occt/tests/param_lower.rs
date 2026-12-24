@@ -321,7 +321,7 @@ fn check_geometry(
 }
 
 /// How many parts certainly lower in some of the files.
-const PARTS_OF: [(&str, usize); 8] = [
+const PARTS_OF: [(&str, usize); 9] = [
     ("examples/bayonet_mount.datum", 5),
     ("examples/glued_assembly.datum", 3),
     ("examples/path_rail_drive.datum", 1),
@@ -333,6 +333,10 @@ const PARTS_OF: [(&str, usize); 8] = [
     ),
     ("crates/datum-param/tests/acceptance/loft.datum", 1),
     ("crates/datum-param/tests/acceptance/pegboard.datum", 1),
+    (
+        "crates/datum-param/tests/acceptance/raised_letters.datum",
+        1,
+    ),
 ];
 
 /// Every example, every accepted golden fixture, every Fusion acceptance source.
