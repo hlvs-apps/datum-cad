@@ -723,8 +723,14 @@ struct Source {
         most[j] = std::max(most[j], std::abs(S.normalZ(q.X(), q.Y())));
       }
     }
-    const int j = most[1] < most[0];
-    return most[j] < .05 && most[j] < .25 * most[1 - j] ? j : -1;
+    int j = most[1] < most[0];
+    if (most[j] >= .05) return -1;
+    // A rounding that runs into the face is as steep there: then the one that is no spline.
+    auto spline = [&](int i) {
+      return !Handle(Geom_BSplineSurface)::DownCast(faces_[k.s[i].face].s).IsNull();
+    };
+    if (most[1 - j] < 4 * most[j] && spline(j) && !spline(1 - j)) j = 1 - j;
+    return j;
   }
   // ---------- candidate curves ----------
   void makeCurves() {

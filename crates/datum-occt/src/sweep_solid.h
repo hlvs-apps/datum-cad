@@ -504,15 +504,21 @@ struct Sweeper : Fitter {
             if (S.plane) continue;
             double gap = u[i].b.Distance(y.a), rg = std::max(S.u1 - S.u0, S.v1 - S.v0);
             if (gap > 1e-3 * rg) {
-              gp_Pnt m = S.s->Value((u[i].b.X() + y.a.X()) / 2, (u[i].b.Y() + y.a.Y()) / 2),
-                     p = S.at(u[i].b);
-              if (m.Distance(p) < 1e-5) {  // degenerated point (pole, apex)
+              // A pole or an apex, or a place so near one that the two became one corner: without
+              // an edge for it the border is open in the face's own parameters, and the kernel
+              // takes the face for all of its surface.
+              const gp_Pnt p = S.at(u[i].b);
+              double far = 0;
+              for (double w : {.25, .5, .75, 1.})
+                far =
+                    std::max(far, p.Distance(S.at(gp_Pnt2d(u[i].b.XY() * (1 - w) + y.a.XY() * w))));
+              if (far < 1e-3) {
                 gp_Pnt2d a = u[i].b, b = y.a;
                 if (rev) std::swap(a, b);
                 gp_Vec2d d(a, b);
                 TopoDS_Edge de;
                 B.MakeEdge(de);
-                B.UpdateEdge(de, new Geom2d_Line(a, gp_Dir2d(d)), sf, id, 1e-7);
+                B.UpdateEdge(de, new Geom2d_Line(a, gp_Dir2d(d)), sf, id, far + 1e-7);
                 TopoDS_Vertex V =
                     TopExp::LastVertex(u[i].fwd ? u[i].e : TopoDS::Edge(u[i].e.Reversed()), true);
                 B.Add(de, V.Oriented(TopAbs_FORWARD));

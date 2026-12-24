@@ -374,8 +374,8 @@ fn a_hair_off_a_flat_side() {
         ),
         // A ball in a plate, drilled through: seam, rim and outline meet in one place of the map.
         (
-            "cut(fuse(box(40mm, 30mm, 10mm), move(sphere(20mm), 20mm, 15mm, 10mm)), \
-             move(cylinder(7mm, 60mm, datum_z()), 23mm, 15mm, -20mm), \
+            "cut(cut(fuse(box(40mm, 30mm, 10mm), move(sphere(20mm), 20mm, 15mm, 10mm)), \
+             move(cylinder(7mm, 60mm, datum_z()), 23mm, 15mm, -20mm)), \
              move(box(60mm, 4mm, 4mm), -5mm, 20mm, 4mm))",
             [0.001, 0.002, 1.0],
         ),
