@@ -3303,8 +3303,9 @@ one joint at a time, laid onto the track, and shut by ONE snap with the tensione
 slack end of its travel — and `datum assembly` (and every write) proves exactly that:
 
 1. **Open chain** — what a link carries is put onto it first, part by part and with room for the
-   tool of each bolt, with nothing but that link there; a part that a link closes in on all sides is
-   no order. Then link 0, and each next link added by the single snap of its joint onto
+   tool of each bolt, with nothing but that link there (straight on along its mates or where the
+   faces of the link lead it, or with turns); a part that finds no way onto its link is no order.
+   Then link 0, and each next link added by the single snap of its joint onto
    the free end, in the straight layout (every joint at its neutral pose): it approaches along
    the joint's axis and passes the receiver's certified interference region only, clear of the
    links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its

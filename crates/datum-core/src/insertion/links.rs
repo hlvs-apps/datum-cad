@@ -5,14 +5,47 @@
 //! part with a motion of its own (a snap, a keyed turn), one drawn without clearance, and in the
 //! end one that only goes in along a path with turns. The collar of a chain's joint is left on its
 //! link: how it gets there is part of the chain's own proof.
+//!
+//! A part goes on straight along its mates or where the faces of the link lead it ([`leads`]).
 
 use super::advanced::RigidAssembly;
 use super::bench::{Piece, Workbench};
 use super::dismantle::{called, cannot_leave};
-use super::{aboard, Judge, LocatedGeom, RigidPath, StuckHardware};
+use super::{aboard, fastener_path::dot, Judge, LocatedGeom, RigidPath, StuckHardware};
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
-use crate::geom::GeometryBackend;
+use crate::geom::display::FaceSurface;
+use crate::geom::{GeometryBackend, Handle};
+
+/// How many ways the faces of a link lead are tried, those of its largest faces first.
+const MAX_LEADS: usize = 48;
+
+/// Where the faces of the solid `link` lead a part in or out: along the normal of a flat one, and
+/// along the axis of a round one, either way. A link stands in its track at any angle, so a pocket
+/// in it is along no axis of the world, and the mate of what is in there need not say where it is
+/// open.
+pub(super) fn leads(backend: &mut impl GeometryBackend, link: Handle) -> Vec<[f64; 3]> {
+    let shown = backend.display_meshes(&[link], &|_| 0.1).pop();
+    let Some(Ok(shown)) = shown else {
+        return Vec::new();
+    };
+    let mut found: Vec<([f64; 3], f64)> = Vec::new();
+    for face in &shown.mesh.faces {
+        let (FaceSurface::Plane { normal: d, .. } | FaceSurface::Cylinder { axis: d, .. }) =
+            &face.surface
+        else {
+            continue;
+        };
+        let d = shown.at.apply_dir(*d);
+        match (found.iter_mut()).find(|(e, _)| dot(*e, d).abs() > 1.0 - 1e-9) {
+            Some((_, area)) => *area += face.area,
+            None => found.push((d, face.area)),
+        }
+    }
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let found = found.into_iter().take(MAX_LEADS / 2);
+    found.flat_map(|(d, _)| [d, d.map(|x| -x)]).collect()
+}
 
 /// How a link and what it carries go together.
 #[derive(Default)]
@@ -130,8 +163,9 @@ fn off_the_link(
         let named = |o: usize| called(geom, &names, o).1;
         for m in carried(&bench) {
             let what = match judge.in_the_way_of(geom, backend, m, &there) {
+                _ if unsure => "what is in its way could not all be measured".to_string(),
                 Some(o) if o != base => format!("{} is in its way", named(o)),
-                _ => "that is closed round it".to_string(),
+                _ => "no way was found past that, straight on or with turns".to_string(),
             };
             let (status, cannot) = match unsure {
                 true => (Status::Indeterminate, "is not shown to go"),

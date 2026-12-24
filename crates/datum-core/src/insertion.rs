@@ -1314,7 +1314,7 @@ fn solve_order_located_on(
     // (a retained joint's motion, a lock collar's slide, a legacy `+Z` drop).
     // (Of a chain only what a link carries is taken off it, on the bench.)
     let mut both_ways = vec![false; n];
-    let cands: Vec<Vec<Candidate>> = (0..n)
+    let mut cands: Vec<Vec<Candidate>> = (0..n)
         .map(|m| {
             let dirs = (m > 0 && !skip[m] && !slid[m])
                 .then(|| both_ways_axes(design, graph, solved, &boxes, m))
@@ -1345,6 +1345,39 @@ fn solve_order_located_on(
             }
         })
         .collect();
+    let retraction_from = |b: &BBox, w: [f64; 3]| {
+        let (lo, _) = project(b, w);
+        let far = boxes
+            .iter()
+            .map(|b| project(b, w).1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (far - lo).max(0.0) + RETRACTION_MARGIN_MM
+    };
+    let straight_on = |cands: &mut Vec<Candidate>, m: usize, w: [f64; 3]| {
+        let same = |c: &Candidate| c.pre.is_none() && fastener_path::dot(c.axis, w) > 1.0 - 1e-9;
+        if !cands.iter().any(same) {
+            cands.push(Candidate {
+                axis: w,
+                retraction: retraction_from(&reach[m], w),
+                pre: None,
+            });
+        }
+    };
+    // (What a link carries goes on where that leads it, however it stands in the track.)
+    for link in &links {
+        let Some((&base, carried)) = link.split_first() else {
+            continue;
+        };
+        let carried: Vec<usize> = carried.iter().copied().filter(|&m| both_ways[m]).collect();
+        if carried.is_empty() {
+            continue;
+        }
+        let leads = links::leads(backend, handles[base]);
+        for &m in &carried {
+            let ways = leads.iter();
+            ways.for_each(|&w| straight_on(&mut cands[m], m, w));
+        }
+    }
     // Printed screws: each hole part with the region its screw's THREAD engages cut away
     // (the thread turns in through it; the region is fixed to the hole part, so the same
     // cut serves either one moving). Only the thread: the region leaves out every place the
@@ -1425,17 +1458,8 @@ fn solve_order_located_on(
     // along one of its mate axes by its own extent + 2 mm (out of what it sits in), then
     // along any world axis across it, or along a horizontal diagonal. Existing designs keep
     // their straight candidates only.
-    let mut cands = cands;
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
     if crate::mounting::applies(design) {
-        let retraction_from = |b: &BBox, w: [f64; 3]| {
-            let (lo, _) = project(b, w);
-            let far = boxes
-                .iter()
-                .map(|b| project(b, w).1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            (far - lo).max(0.0) + RETRACTION_MARGIN_MM
-        };
         let spring_seats: std::collections::BTreeSet<_> = spring_poses
             .elements
             .iter()
@@ -1450,17 +1474,7 @@ fn solve_order_located_on(
             // The world axes as straight withdrawals too (a part whose connectors are all
             // gone still drops out downward).
             for w in WORLD {
-                let dup = cands[m].iter().any(|c| {
-                    c.pre.is_none()
-                        && c.axis[0] * w[0] + c.axis[1] * w[1] + c.axis[2] * w[2] > 1.0 - 1e-9
-                });
-                if !dup {
-                    cands[m].push(Candidate {
-                        axis: w,
-                        retraction: retraction_from(&reach[m], w),
-                        pre: None,
-                    });
-                }
+                straight_on(&mut cands[m], m, w);
             }
             // First legs: along every straight axis (mate axes and world axes) by the part's
             // own extent + 2 mm; second legs: the world axes across it — then the four
@@ -1613,12 +1627,11 @@ fn solve_order_located_on(
         for &h in &hardware {
             chain_stuck.extend(hits_the_chain(&geom, backend, h, &unit, &chain));
         }
-        // (One that cannot be put together says enough.)
+        // (One that cannot be put together says enough; one that is not decided does not.)
         let mut found = links::OnTheLink::default();
-        if shut_in.is_empty() {
+        if !shut_in.iter().any(|(st, _)| *st == Status::Fail) {
             let of_link = (base, &unit[..], &collars[..]);
             found = links::take_apart(&mut geom, solved, &mut judge, backend, of_link);
-            found.steps.iter().for_each(|&m| state.a_step(m));
         }
         // What only hangs on its link is told with the link: where nothing is bolted there, nor led
         // on round a corner, no step has to come before another.
@@ -1719,7 +1732,11 @@ fn solve_order_located_on(
             // says nothing about them.
             let stuck = chain_stuck.iter().map(|(st, stuck)| (st, &stuck.why));
             for (st, why) in stuck.chain(shut_in.iter().map(|(st, why)| (st, why))) {
-                detail = format!("no insertion order: {why} ({detail})");
+                let lead = match st {
+                    Status::Fail => "no insertion order",
+                    _ => "insertion order is indeterminate",
+                };
+                detail = format!("{lead}: {why} ({detail})");
                 outcome = match (st, outcome) {
                     (_, OrderOutcome::Blocked) | (Status::Fail, _) => OrderOutcome::Blocked,
                     _ => OrderOutcome::Indeterminate,
