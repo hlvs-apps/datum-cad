@@ -1398,3 +1398,61 @@ fn a_washer_lies_under_the_roof_whatever_the_parts_stand_on() {
         }
     }
 }
+
+// Value: protects=a hole that only one of the two parts has, however far from the other, is no place for a bolt
+// and changes nothing: a small lid on a large drilled base, the other way round, more holes beside the lid than
+// are looked at, one in the open corner of an angled lid; its head sits, and is drawn, in its counterbore;
+// fails_when=what is left of a part round such a line is measured though it is nothing, and the good holes are
+// thrown away with it (INDETERMINATE for a right design, the head on top of the stack); why_new=the parts of the
+// other cases are of one size; seam=none; no_claim=none
+#[test]
+fn a_hole_beside_the_other_part_is_no_place() {
+    let made = |base: &str, lid: &str, length: u32| {
+        format!(
+            "    let base = cut({base});
+    let lid = cut({lid});
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+        )
+    };
+    let at = |x: i32, y: i32, bar: &str| format!("move({bar}, {x}mm, {y}mm, 0mm)");
+    let two = |bar: &str| format!("{}, {}", at(-5, 0, bar), at(5, 0, bar));
+    let (thread, through) = ("bar(2.5mm, -15mm, 1mm)", "bar(3.4mm, -1mm, 9mm)");
+    let [small, large] = [20, 80].map(|w| {
+        move |from: i32, to: i32, holes: &str| {
+            format!("plate({w}mm, {from}mm, {to}mm), fuse({holes})")
+        }
+    });
+    let far = at(30, 0, "bar(3mm, -15mm, 1mm)");
+    let base = large(-20, 0, &format!("{}, {far}", two(thread)));
+    engaged(&made(&base, &small(0, 8, &two(through)), 12), 4.0);
+    refused(
+        &made(&base, &small(0, 8, &two(through)), 6),
+        OrderOutcome::Blocked,
+        "on `lid` (part #1) 8 mm from where `base` (part #0) begins",
+    );
+    let lid = large(0, 8, &format!("{}, {}", two(through), at(30, 0, through)));
+    engaged(&made(&small(-20, 0, &two(thread)), &lid, 12), 4.0);
+    // Sunk in the lid: 5 mm of it are under the head.
+    let sunk = "bar(3.4mm, -1mm, 10mm), bar(6mm, 5mm, 10mm)";
+    let grid = (0..95).map(|i| at(4 * (i % 19) - 36, 4 * (i / 19) + 12, thread));
+    let many = format!("{thread}, {}", grid.collect::<Vec<_>>().join(", "));
+    let angled = format!(
+        "fuse(move(box(60mm, 12mm, 9mm), -20mm, -6mm, 0mm), move(box(8mm, 60mm, 9mm), -20mm, -6mm, 0mm)), \
+         fuse({sunk})"
+    );
+    let far = format!("{thread}, {far}, {}", at(30, 30, thread));
+    for (holes, lid) in [
+        (&far, small(0, 9, sunk)),
+        (&many, small(0, 9, sunk)),
+        (&far, angled),
+    ] {
+        let body = made(&large(-20, 0, holes), &lid, 8);
+        engaged(&body, 3.0);
+        let [tip, top] = drawn(&body);
+        assert!(
+            (tip + 3.0).abs() < 1e-4 && (top - 5.0 - HEAD_HEIGHT).abs() < 1e-4,
+            "{body}: {tip} to {top}"
+        );
+    }
+}

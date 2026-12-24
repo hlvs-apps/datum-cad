@@ -11,7 +11,7 @@ use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
 use crate::bearing::{along, bearing_face, bears, lies, Footprint, Lies, Stretch};
 use crate::geom::display::FaceSurface;
-use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::geom::{holds_nothing, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Connector, Design};
 use crate::mechanism::place;
 
@@ -169,9 +169,24 @@ pub(crate) fn places(
     Ok(places)
 }
 
+/// Where both parts are, by their boxes: no bolt beside one of them is in a hole of it.
+fn common(backend: &mut impl GeometryBackend, parts: [Handle; 2]) -> GeometryResult<BBox> {
+    let [a, b] = parts.map(|p| backend.measure_bbox(p));
+    let (mut a, b) = (a?, b?);
+    for k in 0..3 {
+        a.min[k] = a.min[k].max(b.min[k]);
+        a.max[k] = a.max[k].min(b.max[k]);
+    }
+    Ok(a)
+}
+
+fn beside(a: &[f64; 2], b: &[f64; 2], by: f64) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < by
+}
+
 /// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, and that
-/// the upper one leaves open; and whether these are all ([`Places::complete`]). The stack's axis is the
-/// first, then those come on which both have a hole.
+/// the upper one leaves open; and whether these are all of them. The stack's axis is the first, then
+/// those come on which both have a hole.
 fn lines(
     backend: &mut impl GeometryBackend,
     [upper, lower]: [Handle; 2],
@@ -180,18 +195,19 @@ fn lines(
     let own = [holes(backend, lower, bolt)?, holes(backend, upper, bolt)?];
     let known = own.iter().any(Option::is_some);
     let [of_lower, of_upper] = own.map(Option::unwrap_or_default);
-    let near = |a: &[f64; 2], b: &[f64; 2], by: f64| (a[0] - b[0]).hypot(a[1] - b[1]) < by;
     let mut lines = vec![[0.0; 2]];
     for both in [true, false] {
         for (holes, others) in [(&of_lower, &of_upper), (&of_upper, &of_lower)] {
             for at in holes {
-                let in_line = others.iter().any(|o| near(o, at, 0.5 * bolt.nominal));
-                if in_line == both && !lines.iter().any(|l| near(l, at, 1e-3)) {
+                let in_line = others.iter().any(|o| beside(o, at, 0.5 * bolt.nominal));
+                if in_line == both && !lines.iter().any(|l| beside(l, at, 1e-3)) {
                     lines.push(*at);
                 }
             }
         }
     }
+    let there = common(backend, [upper, lower])?;
+    lines.retain(|at| (0..2).all(|k| (there.min[k]..=there.max[k]).contains(&at[k])));
     let mut lines = open_in(backend, upper, lines)?;
     let complete = known && lines.len() <= MAX_PLACES;
     lines.truncate(MAX_PLACES);
@@ -218,23 +234,24 @@ fn open_in(
 /// washer too, is well within.
 const AROUND: f64 = 4.0;
 
-/// `part` near the line along `+Z` through `at`. (Of a plate with many holes one is much quicker to
-/// measure. A mesh is no solid that could be cut, and quick as it is.)
+/// `part` near the line along `+Z` through `at`. `None`: there is nothing of it. (Of a plate with many
+/// holes one is much quicker to measure. A mesh is no solid that could be cut, and quick as it is.)
 fn near(
     backend: &mut impl GeometryBackend,
     part: Handle,
     at: [f64; 2],
     bolt: Shank,
-) -> GeometryResult<Handle> {
+) -> GeometryResult<Option<Handle>> {
     if !backend.mesh_triangles(part)?.is_empty() {
-        return Ok(part);
+        return Ok(Some(part));
     }
     let bounds = backend.measure_bbox(part)?;
     let across = AROUND * bolt.head;
     let around = backend.box3(across, across, bounds.max[2] - bounds.min[2] + 2.0)?;
     let [x, y] = at.map(|x| x - 0.5 * across);
     let around = backend.translate(around, x, y, bounds.min[2] - 1.0)?;
-    backend.intersect(part, around)
+    let there = backend.intersect(part, around)?;
+    Ok((!holds_nothing(backend, there)).then_some(there))
 }
 
 /// The [`Place`] on the line `at`, which the upper part leaves open, where there is one.
@@ -251,14 +268,17 @@ fn place_on(
         outer,
     };
     let to_axis = Transform::translation(-at[0], -at[1], 0.0);
-    let upper_here = near(backend, parts[0], at, bolt)?;
+    let Some(upper_here) = near(backend, parts[0], at, bolt)? else {
+        return Ok(None);
+    };
     let upper = place(backend, upper_here, &to_axis)?;
     let everywhere = [f64::NEG_INFINITY, f64::INFINITY];
     let over = along(backend, upper, round(bolt.bears), everywhere)?;
     if over.is_empty() || over.iter().any(|s| !s.free) {
         return Ok(None);
     }
-    let lower_here = near(backend, parts[1], at, bolt)?;
+    // (Where there is nothing of the lower one, it may still be all round it, farther off.)
+    let lower_here = near(backend, parts[1], at, bolt)?.unwrap_or(parts[1]);
     let lower = place(backend, lower_here, &to_axis)?;
     let solids = (Some(lower), upper);
     let seat = bearing_face(design, conn, &Transform::IDENTITY, solids, backend);
