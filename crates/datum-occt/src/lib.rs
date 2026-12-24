@@ -194,6 +194,20 @@ pub fn spline_outside(spline: &TestSpline, most: i32) -> GeometryResult<f64> {
     .map_err(err)
 }
 
+/// TESTS: how far (mm) the spline curve over `[0, 1]` with these `poles` (x, y, z and weight) and single
+/// knots at `inner`, or its offset by `aside` (mm) about Z, lies beside its chord between two parameters,
+/// at most, as the shim tells it (`src/chords.cpp`): the point at some part of the parameter's way from
+/// that at the same part of the way along the chord.
+#[doc(hidden)]
+pub fn beside_chord(
+    poles: &[[f64; 4]],
+    inner: &[f64],
+    [from, to]: [f64; 2],
+    aside: f64,
+) -> GeometryResult<f64> {
+    ffi::beside_chord(poles.as_flattened(), inner, from, to, aside).map_err(err)
+}
+
 /// TESTS: how many shapes the operand facts last dropped on this thread held — after a batch
 /// of pair queries, the batch's own facts (dropped last, on the calling thread), which hold
 /// only the shapes its queries share, never one per query.
@@ -367,6 +381,15 @@ mod ffi {
             part: &[f64],
             form: u8,
             most: i32,
+        ) -> Result<f64>;
+
+        /// TESTS: how far a spline lies beside its chord at most.
+        fn beside_chord(
+            poles: &[f64],
+            inner: &[f64],
+            from: f64,
+            to: f64,
+            aside: f64,
         ) -> Result<f64>;
 
         /// TESTS: how many shapes the operand facts last dropped on this thread held.
@@ -715,6 +738,8 @@ mod ffi {
         fn overlap(self: &OcctCtx, a: usize, b: usize, error: &mut f64) -> Result<f64>;
         /// TESTS: where faces of `a` and `b` cross, as the shim's own search finds them.
         fn face_crossings(self: &OcctCtx, a: usize, b: usize) -> Result<Vec<f64>>;
+        /// TESTS: how near `a` and `b` come, as the shim's own search finds it below `gap`.
+        fn nearer_than(self: &OcctCtx, a: usize, b: usize, gap: f64) -> Result<f64>;
         /// One independent pair query of a batch, READING the context only (safe to call
         /// on several threads at once while nothing mutates it; see `shim.h`).
         /// `inner_parallel`: whether its distances may also use OCCT's thread pool.
@@ -1381,6 +1406,14 @@ impl OcctBackend {
         let mut error = 0.0;
         let volume = self.ctx.overlap(a.0, b.0, &mut error).map_err(err)?;
         Ok((volume, error))
+    }
+
+    /// TESTS: how near (mm) `a` and `b`, which do not cross, come where that is less than `gap`, as the
+    /// shim's own search finds it; else `gap`. `None`: not everything could be looked at.
+    #[doc(hidden)]
+    pub fn nearer_than(&self, a: Handle, b: Handle, gap: f64) -> GeometryResult<Option<f64>> {
+        let near = self.ctx.nearer_than(a.0, b.0, gap).map_err(err)?;
+        Ok((near >= 0.0).then_some(near))
     }
 
     /// TESTS: the places (mm) where faces of `a` and `b` cross, found without the kernel: at least one on

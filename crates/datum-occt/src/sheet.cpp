@@ -15,12 +15,6 @@
 #include <BRep_Tool.hxx>
 #include <ElSLib.hxx>
 #include <GeomAdaptor_Curve.hxx>
-#include <GeomConvert.hxx>
-#include <GeomConvert_BSplineCurveToBezierCurve.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <Geom_BezierCurve.hxx>
-#include <Geom_TrimmedCurve.hxx>
-#include <TColStd_Array1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -185,33 +179,10 @@ Sheet::Sheet(const TopoDS_Edge& edge) : type_(GeomAbs_OtherSurface), is_edge_(tr
     case GeomAbs_Ellipse:
       arc(read.Ellipse().Position(), read.Ellipse().MajorRadius(), read.Ellipse().MinorRadius());
       break;
-    case GeomAbs_Hyperbola:
-    case GeomAbs_Parabola:
-    case GeomAbs_BezierCurve:
-    case GeomAbs_BSplineCurve: {
-      // (Of a conic this is the curve itself, with weights.)
-      GeomConvert_BSplineCurveToBezierCurve spans(
-          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, from, to)));
-      const int n = spans.NbArcs();
-      TColStd_Array1OfReal knots(1, n + 1);
-      spans.Knots(knots);
-      // (Its parameters may begin elsewhere; only where the edge ends matters.)
-      const double first = knots(1), scale = (to - from) / (knots(n + 1) - first);
-      for (int k = 1; k <= n; ++k) {
-        const Handle(Geom_BezierCurve) span = spans.Arc(k);
-        std::vector<gp_XYZ> poles;
-        std::vector<double> weights;
-        for (int i = 1; i <= span->NbPoles(); ++i) {
-          poles.push_back(span->Pole(i).XYZ());
-          weights.push_back(span->Weight(i));
-        }
-        add_curve(poles, weights, k == 1 ? from : from + (knots(k) - first) * scale,
-                  k == n ? to : from + (knots(k + 1) - first) * scale);
-      }
-      break;
-    }
     default:
-      throw std::runtime_error("an edge that is no polynomial");
+      for (const BezierSpan& span : bezier_spans(curve, from, to).all) {
+        add_curve(span.poles, span.weights, span.from, span.to);
+      }
   }
   for (std::size_t i = 0; i < pieces_.size(); ++i) {
     roots_.push_back(static_cast<int>(i));
@@ -376,7 +347,7 @@ bool Sheet::on(double u, double v) {
 bool Sheet::passes(int b, double u, double v, bool& inside) {
   const Chord c = border_[b];
   if (c.near(u, v)) {
-    if (c.off <= ON_BORDER) {
+    if (finest(border_[b], ON_BORDER)) {
       return false;
     }
     const int half = halve_border(b);
@@ -464,7 +435,7 @@ bool Sheet::borders(int b, const Rect& r) {
   if (!border_[b].meets(r)) {
     return false;
   }
-  if (border_[b].off <= 0.1 * std::min(r.u1 - r.u0, r.v1 - r.v0) || border_[b].off <= 1e-8) {
+  if (border_[b].off <= 0.1 * std::min(r.u1 - r.u0, r.v1 - r.v0) || finest(border_[b], 1e-8)) {
     return true;
   }
   const int half = halve_border(b);
@@ -475,7 +446,7 @@ bool Sheet::borders(int b, const Chord& c) {
   if (!border_[b].meets(c)) {
     return false;
   }
-  if (border_[b].off <= 0.1 * std::max(c.off, (c.b - c.a).Modulus()) || border_[b].off <= 1e-8) {
+  if (border_[b].off <= 0.1 * std::max(c.off, (c.b - c.a).Modulus()) || finest(border_[b], 1e-8)) {
     return true;
   }
   const int half = halve_border(b);
@@ -493,18 +464,21 @@ int Sheet::halve_border(int b) {
   return border_[b].half;
 }
 
-// (Between its ends and the middle a smooth curve is no further from the line than twice that.)
 Sheet::Border Sheet::part_of(int edge, double from, double to) const {
-  const BRepAdaptor_Curve2d& curve = edges_[static_cast<std::size_t>(edge)];
+  const Outline& whole = edges_[static_cast<std::size_t>(edge)];
   Border out;
-  out.a = curve.Value(from).XY();
-  out.b = curve.Value(to).XY();
-  const gp_XY middle = curve.Value(0.5 * (from + to)).XY();
-  out.off = 1e-9 + 2.0 * (middle - (out.a + out.b) * 0.5).Modulus();
+  out.a = whole.curve.Value(from).XY();
+  out.b = whole.curve.Value(to).XY();
+  out.off = 1e-9 + whole.chords.off(from, to);
   out.of = edge;
   out.from = from;
   out.to = to;
   return out;
+}
+
+// Whether a part of the border is told as closely as `off`, or as its curve can be.
+bool Sheet::finest(const Border& b, double off) const {
+  return b.off <= off + edges_[static_cast<std::size_t>(b.of)].chords.rest();
 }
 
 double Sheet::spread(const Piece& piece, const gp_XYZ& d, int along) const {
@@ -521,6 +495,26 @@ double Sheet::spread(const Piece& piece, const gp_XYZ& d, int along) const {
   return most;
 }
 
+double Sheet::turning(const Piece& piece, int along) const {
+  const int rows = along == 0 ? piece.nv : piece.nu, count = along == 0 ? piece.nu : piece.nv;
+  const int step = along == 0 ? piece.nv : 1, next = along == 0 ? 1 : piece.nv;
+  double most = 0.0;
+  for (int r = 0; r < rows; ++r) {
+    double turned = 0.0;
+    gp_XYZ before(0, 0, 0);
+    for (int k = 0; k + 1 < count; ++k) {
+      const gp_XYZ* pole = poles_.data() + piece.at + r * next + k * step;
+      const gp_XYZ way = pole[step] - pole[0];
+      if (way.Modulus() > 1e-9 * piece.reach) {
+        turned += before.Modulus() > 0.0 ? std::atan2(before.Crossed(way).Modulus(), before.Dot(way)) : 0.0;
+        before = way;
+      }
+    }
+    most = std::max(most, turned);
+  }
+  return most;
+}
+
 // The edges of the face, in its parameters.
 void Sheet::read_border() {
   if (border_read_) {
@@ -531,9 +525,9 @@ void Sheet::read_border() {
     if (ex.Current().Orientation() > TopAbs_REVERSED) {
       continue;  // it runs within the face
     }
-    edges_.emplace_back(TopoDS::Edge(ex.Current()), face_);
-    const BRepAdaptor_Curve2d& curve = edges_.back();
+    const BRepAdaptor_Curve2d curve(TopoDS::Edge(ex.Current()), face_);
     const double from = curve.FirstParameter(), to = curve.LastParameter();
+    edges_.push_back({curve, Chords(curve.Curve(), from, to)});
     const int n = curve.GetType() == GeomAbs_Line ? 1 : 64;
     for (int k = 0; k < n; ++k) {
       border_.push_back(part_of(static_cast<int>(edges_.size()) - 1, from + (to - from) * k / n,

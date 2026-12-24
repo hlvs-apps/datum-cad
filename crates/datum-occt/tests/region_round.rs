@@ -8,6 +8,10 @@
 //! mapping, and determinism. They assert measured geometry (edge counts, volumes), never
 //! bytes (OCCT geometry is not bit-reproducible across platforms).
 
+mod common;
+
+use common::splines::{plate, Spline};
+use common::tessellated::read;
 use datum_core::geom::{lower, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
 use datum_core::text::{Area, Edge, Loop, LoopVertex};
@@ -478,7 +482,7 @@ fn notched_bar(b: &mut OcctBackend, x: [f64; 2], y: [f64; 2]) -> Handle {
 // Value: protects=an edge that bends out of a region with a free-form face is not taken for one inside, nor
 // one inside for one that leaves; fails_when=the edge is replaced by chords that lie beside it: an S whose
 // middle is on its chord is one chord to the kernel, and the edge was rounded across a slot 2.9 mm away
-// from that; why_new=the notch above is met by a straight edge; seam=edge_stays_inside, add_chords;
+// from that; why_new=the notch above is met by a straight edge; seam=edge_stays_inside, Chords::ends;
 // no_claim=none
 #[test]
 fn a_bent_edge_that_leaves_a_free_form_region_is_not_selected() {
@@ -532,6 +536,52 @@ fn a_bent_edge_that_leaves_a_free_form_region_is_not_selected() {
         }) += 1;
     }
     assert!(inside >= 10 && outside >= 10, "{inside} and {outside}");
+}
+
+// Value: protects=an edge of high degree that winds between the places where it meets its chord is seen to
+// leave the region there; fails_when=the chord is taken for the edge where the ends, the middle and the
+// quarters of a piece lie on it: the edge was rounded across a notch 0.05 mm away from the chord; why_new=a
+// cubic edge has no such piece; seam=edge_stays_inside, Chords::off; no_claim=none
+#[test]
+fn an_edge_that_winds_about_its_chord_is_seen_to_leave_the_region() {
+    // y = 0.04 (1 - t)^12 (32t)(32t - 1)..(32t - 4) over x = 100t: on the chord at every 32nd up to an
+    // eighth, and nearly 0.1 mm beside it at t = 1/64. As a Bezier curve: products of its factors' poles.
+    let mut y = vec![0.04];
+    let times = |y: &[f64], [a, b]: [f64; 2]| -> Vec<f64> {
+        let n = y.len();
+        (0..=n)
+            .map(|k| {
+                let share = k as f64 / n as f64;
+                let old = if k < n { (1.0 - share) * a * y[k] } else { 0.0 };
+                old + if k > 0 { share * b * y[k - 1] } else { 0.0 }
+            })
+            .collect()
+    };
+    for k in 0..5 {
+        y = times(&y, [f64::from(-k), f64::from(32 - k)]);
+    }
+    for _ in 0..12 {
+        y = times(&y, [1.0, 0.0]);
+    }
+    let n = (y.len() - 1) as f64;
+    let poles = (y.iter().enumerate())
+        .map(|(i, y)| [100.0 * i as f64 / n, *y, 1.0])
+        .collect();
+    let edge = Spline {
+        poles,
+        inner: Vec::new(),
+    };
+    assert!((0..=4).all(|k| edge.at(f64::from(k) / 32.0)[1].abs() < 1e-9));
+    assert!(edge.at(1.0 / 64.0)[1] > 0.08);
+
+    let mut b = OcctBackend::new();
+    let body = read(&mut b, &plate(&edge, 40.0, 10.0));
+    // (Between the next two of those places it lies on the other side.)
+    for (x, leaves) in [([1.4, 1.7], true), ([4.5, 4.8], false)] {
+        let region = notched_bar(&mut b, x, [0.04, 3.0]);
+        let selected = b.edges_in_region(body, region).expect("told");
+        assert_eq!(selected, usize::from(!leaves), "a notch over {x:?}");
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@
 #include <gp_XY.hxx>
 #include <gp_XYZ.hxx>
 
+#include "src/chords.h"
 #include "src/rays.h"
 
 namespace datum_occt::sheet {
@@ -120,6 +121,9 @@ class Sheet {
   // How far the poles of a piece range along `d`, at most over one row that runs along u (0) or v.
   double spread(const Piece& piece, const gp_XYZ& d, int along) const;
 
+  // How far (rad) the steps from pole to pole turn over one such row, at most.
+  double turning(const Piece& piece, int along) const;
+
  private:
   TopoDS_Face face_;
   BRepAdaptor_Surface surface_;
@@ -149,7 +153,12 @@ class Sheet {
     gp_XY at;
     double open;
   };
-  std::vector<BRepAdaptor_Curve2d> edges_;
+  // An edge as it is drawn in the parameters.
+  struct Outline {
+    BRepAdaptor_Curve2d curve;
+    Chords chords;
+  };
+  std::vector<Outline> edges_;
   std::vector<Border> border_;
   std::size_t whole_borders_ = 0;  // those that make up the edges; their halves come after them
   std::vector<End> ends_;
@@ -157,6 +166,7 @@ class Sheet {
 
   void read_border();
   Border part_of(int edge, double from, double to) const;
+  bool finest(const Border& b, double off) const;
   Rect drawn_over(const Rect& over) const;
   template <class Use>
   bool in_turns(const Rect& r, const Use& use) const;

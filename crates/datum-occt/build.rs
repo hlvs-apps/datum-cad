@@ -168,6 +168,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/boolean.h",
         "src/bounds.cpp",
         "src/bounds.h",
+        "src/chords.cpp",
+        "src/chords.h",
         "src/cone_crossing.cpp",
         "src/cone_crossing.h",
         "src/crossings.cpp",
@@ -189,6 +191,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/sheet.cpp",
         "src/sheet.h",
         "src/skin.h",
+        "src/step_file.cpp",
+        "src/step_file.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);
@@ -222,6 +226,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/boolean.cpp",
     "src/boolean.h",
     "src/boxes.h",
+    "src/chords.cpp",
+    "src/chords.h",
     "src/cone_crossing.cpp",
     "src/cone_crossing.h",
     "src/crossings.cpp",
@@ -330,6 +336,7 @@ fn main() {
     // After the shim, which needs it.
     cxx_build::bridges(Vec::<&str>::new())
         .file("src/bounds.cpp")
+        .file("src/chords.cpp")
         .file("src/crossings.cpp")
         .file("src/hulls.cpp")
         .file("src/lost_lines.cpp")
