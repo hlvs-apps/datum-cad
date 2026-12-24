@@ -631,7 +631,6 @@ bool come_near(Sheet& a, Sheet& b, double& gap, double exact, std::size_t& looks
     if (apart(a, p, b, q, aim) >= wanted || a.beside(i) || b.beside(j)) {
       continue;
     }
-    if (getenv("DBG_NEAR")) { static std::size_t n = 0; if (++n % atoi(getenv("DBG_NEAR")) == 0) { const Local lp = a.local(p,0.5,0.5), lq = b.local(q,0.5,0.5); fprintf(stderr, "NEAR looks %zu gap %.6f apart %.5f reach %.4g %.4g cone %.4g %.4g side %d %d P %.6f %.6f %.6f %.6f Q %.6f %.6f %.6f %.6f at %.4f %.4f %.4f | %.4f %.4f %.4f holds %d %d\n", looks, gap, apart(a, p, b, q, aim), p.reach, q.reach, p.cone, q.cone, a.piece(i).side, b.piece(j).side, p.over.u0, p.over.u1, p.over.v0, p.over.v1, q.over.u0, q.over.u1, q.over.v0, q.over.v1, lp.at.X(), lp.at.Y(), lp.at.Z(), lq.at.X(), lq.at.Y(), lq.at.Z(), a.holds(p,lp.at,0.5,0.5), b.holds(q,lq.at,0.5,0.5)); } } /*DBG*/
     const auto bend = [](const Piece& x) { return x.along[0].hi - x.along[0].lo; };
     // Where two faces are the nearest within both, their normals lie in the line between the places.
     const double angle = std::acos(std::min(1.0, std::fabs(p.axes[0].Dot(q.axes[0]))));
@@ -836,6 +835,7 @@ Crossings Crosser::between(const TopoDS_Shape& a, const TopoDS_Shape& b, bool fi
   Crossings out;
   std::size_t looks = 0;
   for (const Faces::Pair& pair : faces_->near(a, b, 0.0)) {
+    ++out.pairs;
     Sheet *x = pair.x->read(), *y = pair.y->read();
     if (x == nullptr || y == nullptr) {
       out.complete = false;

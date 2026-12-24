@@ -30,6 +30,8 @@ struct Crossings {
   std::vector<Crossing> found;
   // Whether everything was looked at: there was time, and every surface could be read.
   bool complete = true;
+  // How many pairs of faces come near each other and were looked at.
+  std::size_t pairs = 0;
 };
 
 // TESTS: after how many looks this thread gives up on two shapes. 0: as many as ever.

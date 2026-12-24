@@ -78,6 +78,7 @@ class LineSearch {
   std::vector<Place> places_;
   std::vector<std::size_t> lost_;  // those of the last boolean with a fault
   bool complete_ = true;
+  std::size_t pairs_ = 0;  // of faces that come near each other
   int rounds_ = 0;  // of drawing
   int tries_ = 0;   // since the last one that lost less than any before
   std::size_t least_ = std::numeric_limits<std::size_t>::max();

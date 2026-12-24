@@ -77,6 +77,10 @@ constexpr double INEXACT = 1e-3;
 constexpr std::size_t LINES = 4;
 constexpr int MOST_ROUNDS = 7;
 
+// Nor so many that more pairs of faces than this come near each other in all of them (a hundred take the
+// kernel some seconds: two threads nearly in one place have a thousand).
+constexpr std::size_t MOST_PAIRS = 400;
+
 // After so many rounds that lost no less than one before, the kernel will not get it right.
 constexpr int PATIENCE = 2;
 
@@ -324,6 +328,7 @@ LineSearch::LineSearch(const std::vector<TopoDS_Shape>& operands) : now_(operand
     for (int j = i + 1; j < static_cast<int>(operands.size()); ++j) {
       const Crossings seen = crosser_.between(operands[i], operands[j], false);
       complete_ = complete_ && seen.complete;
+      pairs_ += seen.pairs;
       for (const Crossing& c : seen.found) {
         places_.push_back({c, i, j, false});
       }
@@ -491,7 +496,7 @@ bool LineSearch::draw() {
     least_ = lost_.size();
     tries_ = 0;
   }
-  if (rounds_ == MOST_ROUNDS || tries_ == PATIENCE) {
+  if (rounds_ == MOST_ROUNDS || tries_ == PATIENCE || pairs_ * rounds_ >= MOST_PAIRS) {
     return false;
   }
   ++rounds_;
