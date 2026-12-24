@@ -73,7 +73,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::discharge::discharge;
+use crate::discharge::{discharge, is_alike};
 use crate::geom::GeometryBackend;
 use crate::ir::Design;
 use crate::material::Material;
@@ -489,8 +489,7 @@ impl Figure {
 
     /// Whether the two are the same as `==` has it for a mass, wherever between its bounds each lies.
     fn is_like(self, other: Figure) -> bool {
-        let apart = (self.high - other.low).max(other.high - self.low);
-        apart <= crate::discharge::PHYSICAL_RELATIVE_EPSILON * self.high.max(other.high)
+        is_alike(self.high, other.low) && is_alike(other.high, self.low)
     }
 
     /// Both ends through `f`, which must not fall.
@@ -979,7 +978,8 @@ fn sample_points(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 /// A constraint a candidate material must satisfy, for [`select_material`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MaterialConstraint {
-    /// The design's mass (`volume * density`) must be `<= budget` grams. The
+    /// The design's mass (`volume * density`) must be `<= budget` grams, or alike
+    /// ([`is_alike`]): a budget that is exactly the mass is kept. The
     /// HONEST, geometry-grounded constraint: a real measured volume drives it.
     MassBudgetGrams(f64),
     /// A STUBBED minimum-strength proxy: the material's density must be `>= min`
@@ -1163,10 +1163,13 @@ pub fn select_material(
             .as_ref()
             .and_then(|m| material.mass_grams(m.least_made));
         let (meets, may_meet) = match constraint {
-            MaterialConstraint::MassBudgetGrams(budget) => (
-                mass.is_some_and(|m| m.high <= budget),
-                least.is_some_and(|m| m <= budget),
-            ),
+            MaterialConstraint::MassBudgetGrams(budget) => {
+                let keeps = |mass: f64| mass <= budget || is_alike(mass, budget);
+                (
+                    mass.is_some_and(|m| keeps(m.high)),
+                    least.is_some_and(keeps),
+                )
+            }
             MaterialConstraint::MinDensityGCm3(min) => {
                 let meets = material.density_g_cm3 >= min;
                 (meets, meets)
@@ -1348,8 +1351,9 @@ mod tests {
     /// mass/cost objective is driven solely by the scripted volume.
     struct ScriptBackend {
         inner: StubBackend,
-        /// The fixed volume `volume()` returns (mm³).
+        /// The fixed volume `volume()` returns (mm³), and how far it may be off.
         volume: f64,
+        error: f64,
     }
 
     impl ScriptBackend {
@@ -1357,6 +1361,7 @@ mod tests {
             ScriptBackend {
                 inner: StubBackend::new(),
                 volume,
+                error: 0.0,
             }
         }
     }
@@ -1391,6 +1396,9 @@ mod tests {
         }
         fn volume(&mut self, _h: Handle) -> GeometryResult<f64> {
             Ok(self.volume)
+        }
+        fn volume_error(&mut self, _h: Handle) -> GeometryResult<f64> {
+            Ok(self.error)
         }
         fn volume_overlaps(
             &mut self,
@@ -1934,6 +1942,39 @@ mod tests {
             select(&two, 1.0),
             MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(_))
         ));
+    }
+
+    // Value: protects=a budget is held against a mass as an `==` on a mass is: one that is the mass to a
+    // millionth is kept, whatever the kernel's own error in it, and one that is less is not; fails_when=
+    // rounding refuses a budget of exactly the mass (issue #100), or the error of a measurement decides
+    // about a budget; why_new=the budgets above are far from the mass; seam=is_alike; no_claim=-
+    #[test]
+    fn a_budget_that_is_exactly_the_mass_is_kept() {
+        let solid = material_fixture().replace("process fdm;", "process fdm { infill: 1.0 };");
+        for volume in [0.37, 1000.0, 1234.5678, 3.1e7] {
+            for error in [0.0, 5e-7 * volume, 1e-6 * volume] {
+                for (share, kept) in [
+                    (1.0 + 1e-3, true),
+                    (1.0, true),
+                    (1.0 - 9e-7, true),
+                    (1.0 - 1.1e-6, false),
+                    (1.0 - 1e-3, false),
+                ] {
+                    // The mass of the lightest material, ABS.
+                    let budget = 1.04 * volume / 1000.0 * share;
+                    let mut backend = ScriptBackend::with_volume(volume);
+                    backend.error = error;
+                    let outcome = select_material(
+                        CompileInput::Source(&solid),
+                        MaterialConstraint::MassBudgetGrams(budget),
+                        MaterialObjective::MinCost,
+                        &mut backend,
+                    );
+                    let chosen = outcome.choice().map(|c| c.material.name);
+                    assert_eq!(chosen, kept.then_some("ABS"), "{volume} {error} {share}");
+                }
+            }
+        }
     }
 
     #[test]

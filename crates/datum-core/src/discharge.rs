@@ -3497,8 +3497,12 @@ impl PartSolids {
             };
             (least, most) = (least + twice.0, most + twice.1);
         }
-        // (Where nothing is shared, the error is within the band of `evaluate_physical`.)
-        let error = if most > 0.0 { error } else { 0.0 };
+        // (An error within the band of [`is_alike`] decides nothing.)
+        let error = if most == 0.0 && is_alike(sum, sum + error) {
+            0.0
+        } else {
+            error
+        };
         ((sum - most - error).max(0.0), sum - least + error)
     }
 

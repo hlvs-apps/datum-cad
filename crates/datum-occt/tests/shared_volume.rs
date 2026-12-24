@@ -282,10 +282,11 @@ fn a_mass_budget_is_held_against_what_the_part_holds() {
     );
 }
 
-// Value: protects=a budget between the two bounds of a mass is open, also where they are so near to each
-// other that the mass is shown as one number; fails_when=their middle stands for the mass (ABS was
-// chosen for 1000001.3 mm³, and the part holds 1000001.4); why_new=the bounds of the unions above are
-// far apart; seam=design_volume, select_material; no_claim=as above
+// Value: protects=each of the two bounds of a mass is held against the budget, also where they are so near
+// to each other that the mass is shown as one number: a budget that is alike (within a millionth) with
+// the low one alone is open; fails_when=their middle stands for the mass (ABS was chosen for
+// 1000000.3 mm³, and the part holds 1000001.4); why_new=the bounds of the unions above are far apart;
+// seam=design_volume, select_material; no_claim=as above
 #[test]
 fn a_budget_between_two_near_bounds_is_open() {
     let abs = MATERIALS.iter().find(|m| m.name == "ABS").unwrap();
@@ -303,7 +304,8 @@ fn a_budget_between_two_near_bounds_is_open() {
             &mut OcctBackend::new(),
         )
     };
-    let refused = select(1_000_000.9);
+    // (A millionth is 1 mm³ here.)
+    let refused = select(999_999.9);
     assert!(
         matches!(
             refused,
@@ -311,7 +313,7 @@ fn a_budget_between_two_near_bounds_is_open() {
         ),
         "{refused:?}"
     );
-    for volume in [1_000_001.1, 1_000_001.3] {
+    for volume in [1_000_000.1, 1_000_000.3] {
         match select(volume) {
             MaterialOutcome::None(NoMaterialReason::Undecided(why)) => {
                 assert!(why.contains("ABS") && why.contains("between"), "{why}");
@@ -319,7 +321,7 @@ fn a_budget_between_two_near_bounds_is_open() {
             other => panic!("{volume}: {other:?}"),
         }
     }
-    let chosen = select(1_000_001.5);
+    let chosen = select(1_000_000.5);
     let choice = chosen.choice().unwrap_or_else(|| panic!("{chosen:?}"));
     assert_eq!(choice.material.name, "ABS");
     let mass = choice.mass_grams.expect("shown as one number");

@@ -2195,7 +2195,8 @@ of an assembly without sparse infill exceed it alone. Masses report in grams, we
 share in the same way. Where the volume lies between two bounds, the viewer gives both, and
 `optimize` chooses only what holds at either of them; else it says so and ends with exit `3`. So it
 does where a part is printed with sparse infill and only its solid mass is over the budget of
-`--material`. `--minimize mass` compares the solid parts, whatever their infill.
+`--material`. `--minimize mass` compares the solid parts, whatever their infill. A budget that equals the
+mass, to the one part in a million of an `==`, is kept.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 
