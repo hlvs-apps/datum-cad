@@ -959,9 +959,12 @@ there. The report names both lengths:
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
 that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
 its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
-nothing. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the interface to where
-the hole is. So is one that points away from that part: name the part with the thread first in `bolt`, and
-let the `+Z` of both markers point to the head.
+nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
+where the thread begins.) So is a bolt without a locator when one of the holes it may be in would do and
+another not, or not all of them could be looked at: give both its interfaces a locator. One that stands
+beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
+that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
+markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
