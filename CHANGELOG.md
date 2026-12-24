@@ -15,11 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - The part's own surfaces stay: a NURBS face stays that NURBS face with a new border, a sphere a
     sphere. Nothing becomes a mesh. The walls between are planes, cylinders and ruled splines.
   - It works on scans. A camera of 15,917 faces becomes a solid of about 14,100 faces in about 40 s on a
-    calm computer, with 2 GB of memory. No surface of its cavity leans over the way in.
+    calm computer, with 2 GB of memory; with a clearance it takes some minutes.
   - Every result is checked against the part all over its surface before it is returned.
   - A travel that leaves a gap of the part open is refused with the travel that closes it (`E0967`), and so
     is a sweep that does not come out as a valid solid. That happens with a large scan when the move runs
-    nearly along one of its flat sides, and can happen when a move runs along a flat end with a rounded edge.
+    nearly along one of its flat sides. Smaller parts can take minutes, or be refused, when the move is off
+    a flat side by a fraction of a degree; exactly along it is fine.
 
 ## [0.40.0.1] - 2026-12-23
 

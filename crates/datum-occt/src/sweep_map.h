@@ -74,7 +74,7 @@ struct Arrangement : Source {
     };
     std::function<void(double, Vec2, double, Vec2, int)> rec = [&](double a, Vec2 pa, double b,
                                                                    Vec2 pb, int d) {
-      double m = (a + b) / 2;
+      double m = halfway(k, a, b);
       Vec2 pm = at(m);
       double dx = pb[0] - pa[0], dy = pb[1] - pa[1], l = std::hypot(dx, dy);
       double dev = l > 1e-12 ? std::abs((pm[0] - pa[0]) * dy - (pm[1] - pa[1]) * dx) / l : 0;
@@ -99,56 +99,170 @@ struct Arrangement : Source {
   // The round edges of one upright cylinder all lie on one circle in the map. Cut at the same
   // angles they share their chords and need not be told apart, which would take 100,000 places a
   // circle.
-  std::vector<int> ring_;  // curve -> its circle, or -1
+  std::vector<int> ring_;           // curve -> its circle, or -1
+  static double turned(double a) {  // into one turn
+    const double turn = 2 * M_PI;
+    return a - turn * std::floor(a / turn);
+  }
+  double angleOn(const Curve& k, double t) const {
+    const gp_Pnt p = curvePoint(k, t);
+    return std::atan2(p.Y() - k.middle[1], p.X() - k.middle[0]);
+  }
+  // Between two of its places: half way round for an edge on a circle, whatever its parameter does.
+  double halfway(const Curve& k, double a, double b) const {
+    if (!k.held) return (a + b) / 2;
+    const double from = angleOn(k, a), way = std::remainder(angleOn(k, b) - from, 2 * M_PI);
+    return placeAt(k, a, b, from, way, way / 2);
+  }
+  // Where the edge has gone round by `by` of the `way` it goes from a to b.
+  double placeAt(const Curve& k, double a, double b, double from, double way, double by) const {
+    double lo = a, hi = b;
+    for (int i = 0; i < 60; i++) {
+      const double c = (lo + hi) / 2;
+      if (c == lo || c == hi) break;
+      const double g = std::remainder(angleOn(k, c) - from, 2 * M_PI);
+      ((way > 0 ? g < by : g > by) ? lo : hi) = c;
+    }
+    return (lo + hi) / 2;
+  }
   void cutRingsAlike() {
     ring_.assign(curves_.size(), -1);
     std::map<std::array<long long, 3>, std::vector<int>> rings;
     for (size_t i = 0; i < curves_.size(); i++) {
-      if (curves_[i].type != 0) continue;
-      auto c = Handle(Geom_Circle)::DownCast(curves_[i].c);
-      if (c.IsNull() || std::abs(c->Axis().Direction().Z()) < 1 - 1e-15) continue;
-      rings[{std::llround(c->Location().X() * 1e7), std::llround(c->Location().Y() * 1e7),
-             std::llround(c->Radius() * 1e7)}]
+      Curve& k = curves_[i];
+      if (k.type != 0) continue;
+      if (auto c = Handle(Geom_Circle)::DownCast(k.c);
+          !c.IsNull() && std::abs(c->Axis().Direction().Z()) >= 1 - 1e-15) {
+        k.held = false;
+        k.middle = {c->Location().X(), c->Location().Y()};
+        k.radius = c->Radius();
+      } else if (k.held) {
+        // It must go round one way only, in steps that are clear.
+        double way = 0;
+        for (size_t j = 0; j + 1 < k.base.size() && k.held; j++) {
+          const double d =
+              std::remainder(angleOn(k, k.base[j + 1]) - angleOn(k, k.base[j]), 2 * M_PI);
+          k.held = std::abs(d) < 2 && std::abs(d) > 1e-9 && d * way >= 0;
+          way = d;
+        }
+        if (!k.held) continue;
+      } else {
+        continue;
+      }
+      rings[{std::llround(k.middle[0] * 1e7), std::llround(k.middle[1] * 1e7),
+             std::llround(k.radius * 1e7)}]
           .push_back((int)i);
     }
-    const double turn = 2 * M_PI;
     int number = 0;
     for (auto& r : rings) {
       if (r.second.size() < 2) continue;
-      auto about = [&](int i, double& zero, double& way) {
-        const gp_Circ c = Handle(Geom_Circle)::DownCast(curves_[i].c)->Circ();
-        zero = std::atan2(c.XAxis().Direction().Y(), c.XAxis().Direction().X());
-        way = c.Axis().Direction().Z() > 0 ? 1 : -1;
-      };
       std::vector<double> at;
-      for (int j = 0; j < 16; j++) at.push_back(turn * j / 16);
-      for (int i : r.second) {
-        double zero, way;
-        about(i, zero, way);
-        for (double t : {curves_[i].ta, curves_[i].tb}) {
-          const double a = zero + way * t;
-          at.push_back(a - turn * std::floor(a / turn));
-        }
-      }
+      for (int j = 0; j < 16; j++) at.push_back(2 * M_PI * j / 16);
+      for (int i : r.second)
+        for (double t : {curves_[i].ta, curves_[i].tb})
+          at.push_back(turned(angleOn(curves_[i], t)));
       std::sort(at.begin(), at.end());
       at.erase(std::unique(at.begin(), at.end(), [](double a, double b) { return b - a < 1e-10; }),
                at.end());
       for (int i : r.second) {
         Curve& k = curves_[i];
-        double zero, way;
-        about(i, zero, way);
-        k.base.clear();
-        for (double a : at) {
-          double t = way * (a - zero) - k.ta;
-          t -= turn * std::floor(t / turn);
-          if (t > 1e-9 && t < k.tb - k.ta - 1e-9) k.base.push_back(k.ta + t);
+        std::vector<double> base{k.ta};
+        if (k.held) {
+          for (size_t j = 0; j + 1 < k.base.size(); j++) {
+            const double a = k.base[j], b = k.base[j + 1], from = angleOn(k, a),
+                         way = std::remainder(angleOn(k, b) - from, 2 * M_PI);
+            for (double x : at) {
+              const double by = way > 0 ? turned(x - from) : -turned(from - x);
+              if (std::abs(by) > 1e-9 && std::abs(by) <= std::abs(way) + 1e-10)
+                base.push_back(placeAt(k, a, b, from, way, by));
+            }
+          }
+        } else {
+          const gp_Circ c = Handle(Geom_Circle)::DownCast(k.c)->Circ();
+          const double zero = std::atan2(c.XAxis().Direction().Y(), c.XAxis().Direction().X()),
+                       way = c.Axis().Direction().Z() > 0 ? 1 : -1;
+          for (double x : at) {
+            const double t = turned(way * (x - zero) - k.ta);
+            if (t < k.tb - k.ta) base.push_back(k.ta + t);
+          }
         }
-        k.base.push_back(k.ta);
+        std::sort(base.begin(), base.end());
+        const double least = 1e-9 * (k.held ? k.tb - k.ta : 1);
+        k.base = {k.ta};
+        for (double t : base)
+          if (t > k.base.back() + least && t < k.tb - least) k.base.push_back(t);
         k.base.push_back(k.tb);
-        std::sort(k.base.begin(), k.base.end());
         ring_[i] = number;
       }
       number++;
+    }
+    if (curves_.size() <= 5000) cutCopiesAlike(number);  // a scan has none
+  }
+  // The same for any edge that stands above another one, such as the two rims of a wall.
+  void cutCopiesAlike(int number) {
+    auto place = [&](const Curve& k, double w) {
+      const gp_Pnt p = curvePoint(k, k.ta + (k.tb - k.ta) * w);
+      return Vec2{p.X(), p.Y()};
+    };
+    std::map<std::array<long long, 4>, std::vector<int>> pairs;  // by both ends
+    for (size_t i = 0; i < curves_.size(); i++) {
+      const Curve& k = curves_[i];
+      if (k.type != 0 || ring_[i] >= 0 || k.c->IsKind(STANDARD_TYPE(Geom_Line))) continue;
+      std::array<long long, 2> e[2];
+      for (int z = 0; z < 2; z++) {
+        const Vec2 p = place(k, z);
+        e[z] = {std::llround(p[0] * 1e6), std::llround(p[1] * 1e6)};
+      }
+      if (e[1] < e[0]) std::swap(e[0], e[1]);
+      pairs[{e[0][0], e[0][1], e[1][0], e[1][1]}].push_back((int)i);
+    }
+    for (auto& q : pairs) {
+      std::vector<int> left = q.second;
+      while (left.size() > 1) {
+        const Curve& first = curves_[left[0]];
+        std::vector<std::pair<int, bool>> same{{left[0], true}};  // and whether it runs alike
+        std::vector<int> rest;
+        for (size_t j = 1; j < left.size(); j++) {
+          bool fits[2] = {true, true};
+          for (int i = 0; i <= 32; i++) {
+            const Vec2 p = place(first, i / 32.);
+            for (int z = 0; z < 2; z++) {
+              const Vec2 x = place(curves_[left[j]], z ? 1 - i / 32. : i / 32.);
+              fits[z] = fits[z] && std::hypot(x[0] - p[0], x[1] - p[1]) < options_.snap / 4;
+            }
+          }
+          if (fits[0] || fits[1])
+            same.push_back({left[j], fits[0]});
+          else
+            rest.push_back(left[j]);
+        }
+        if (same.size() > 1) {
+          std::vector<double> at;
+          for (auto& c : same) {
+            const Curve& k = curves_[c.first];
+            for (double t : k.base) {
+              const double w = (t - k.ta) / (k.tb - k.ta);
+              at.push_back(c.second ? w : 1 - w);
+            }
+          }
+          std::sort(at.begin(), at.end());
+          at.erase(
+              std::unique(at.begin(), at.end(), [](double a, double b) { return b - a < 1e-9; }),
+              at.end());
+          for (auto& c : same) {
+            Curve& k = curves_[c.first];
+            k.base = {k.ta};
+            for (size_t i = 0; i < at.size(); i++) {
+              const double w = c.second ? at[i] : 1 - at[at.size() - 1 - i];
+              if (w > 1e-9 && w < 1 - 1e-9) k.base.push_back(k.ta + (k.tb - k.ta) * w);
+            }
+            k.base.push_back(k.tb);
+            ring_[c.first] = number;
+          }
+          number++;
+        }
+        left.swap(rest);
+      }
     }
   }
   // Halve the chords where another curve runs close beside them in nearly the same direction, until
@@ -158,7 +272,7 @@ struct Arrangement : Source {
     size_t n = curves_.size();
     std::vector<std::vector<double>> er(n);
     auto err = [&](size_t k, double a, const Vec2& p, double b, const Vec2& q) {
-      gp_Pnt m = curvePoint(curves_[k], (a + b) / 2);
+      gp_Pnt m = curvePoint(curves_[k], halfway(curves_[k], a, b));
       double dx = q[0] - p[0], dy = q[1] - p[1], l = std::hypot(dx, dy);
       return l > 0 ? std::abs((m.X() - p[0]) * dy - (m.Y() - p[1]) * dx) / l : 0.;
     };
@@ -327,7 +441,7 @@ struct Arrangement : Source {
         std::vector<Vec2> x{xy[k][0]};
         for (size_t i = 0; i < er[k].size(); i++) {
           if (mark[off[k] + i]) {
-            double m = (ts[k][i] + ts[k][i + 1]) / 2;
+            double m = halfway(curves_[k], ts[k][i], ts[k][i + 1]);
             gp_Pnt p = curvePoint(curves_[k], m);
             Vec2 q{p.X(), p.Y()};
             r.push_back(err(k, ts[k][i], xy[k][i], m, q));
@@ -1082,8 +1196,10 @@ struct Arrangement : Source {
         }
         d = std::max(d, S.at(u).Distance(gp_Pnt(p)));
       }
-      // The kernel's meshes keep to their deflection, a face's own grid need not.
-      bulge_[i] = (float)std::max(std::min(tm, 4 * d + 1e-4), std::min(1.2 * d, 25 * tm));
+      // The kernel's meshes keep to their deflection, a face's own grid need not. A border that is
+      // round reaches past the straight ones of its triangles by as much.
+      bulge_[i] = (float)std::max({std::min(tm, 4 * d + 1e-4), std::min(1.2 * d, 25 * tm),
+                                   S.rect ? 0. : 1.5 * options_.mesh});
     });
     double al = 0;
     for (auto& t : tr) {

@@ -177,6 +177,9 @@ fn parts_that_cover_each_other_are_exact_along_every_line() {
          move(sphere(18mm), 20mm, 15mm, 30mm))",
         "rotate(fillet(box(30mm, 20mm, 14mm), 3mm), 1, 0, 0, 20deg)",
         "cone(20mm, 0mm, 25mm, datum_z())",
+        // A hole through a ball: the kernel's edge weaves round the hole's own circle.
+        "cut(fuse(box(40mm, 30mm, 10mm), move(sphere(20mm), 20mm, 15mm, 10mm)), \
+         move(cylinder(7mm, 60mm, datum_z()), 23mm, 15mm, -20mm))",
         // An arc that stands over a flat face.
         "fuse(box(40mm, 30mm, 6mm), move(cylinder(10mm, 20mm, datum_z()), 20mm, 15mm, 0mm), \
          move(cylinder(20mm, 6mm, datum_z()), 36mm, 15mm, 20mm), \

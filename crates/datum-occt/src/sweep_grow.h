@@ -833,7 +833,7 @@ class Grower {
           TopoDS_Edge& x = e.is[e.apart() ? q.second : 0];
           const double tol = BRep_Tool::Tolerance(x);
           if (e.uses[0].face == e.uses[1].face) {  // a seam: its own curve on either side
-            const int fwd = e.uses[0].reversed ? 1 : 0;
+            const int fwd = e.uses[0].reversed != (f.sign < 0) ? 1 : 0;
             B.UpdateEdge(x, e.uses[fwd].at, e.uses[1 - fwd].at, f.moved, here, tol);
           } else {
             B.UpdateEdge(x, u.at, f.moved, here, tol);

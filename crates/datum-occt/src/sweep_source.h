@@ -183,6 +183,11 @@ struct Curve {
   EndRef r[2];
   int g[2] = {-1, -1};
   int lv = 0;
+  // An edge of an upright cylinder lies on its circle in the map, also where the kernel's curve is
+  // a hair beside it.
+  bool held = false;
+  Vec2 middle{0, 0};
+  double radius = 0;
 };
 
 struct Tag {
@@ -706,8 +711,9 @@ struct Source {
         auto& S = faces_[c[j]->face];
         const auto& nd = c[j]->nd;
         if (S.side || !faces_[c[1 - j]->face].side || nd.size() < 3) continue;
-        upright[j] = std::all_of(nd.begin(), nd.end(),
-                                 [&](int k) { return std::abs(S.g[k]) < options_.gzero; });
+        // (a spline that should be upright there is by some 1e-6)
+        upright[j] =
+            std::all_of(nd.begin(), nd.end(), [&](int k) { return std::abs(S.g[k]) < 1e-5; });
         // A patch of a scan that is nearly flat says nothing there but its noise.
         double most = 0;
         for (double t : c[j]->paramAt) most = std::max(most, std::abs(inside(*c[j], t)));
@@ -748,6 +754,13 @@ struct Source {
         Curve k;
         k.edge = (int)ei;
         k.c = E.c;
+        for (int j = 0; j < 2 && !k.held; j++) {
+          auto y = Handle(Geom_CylindricalSurface)::DownCast(faces_[c[j]->face].s);
+          if (y.IsNull() || std::abs(y->Axis().Direction().Z()) < 1 - 1e-15) continue;
+          k.held = !E.c->IsKind(STANDARD_TYPE(Geom_Line));
+          k.middle = {y->Location().X(), y->Location().Y()};
+          k.radius = y->Radius();
+        }
         k.ta = brk[q];
         k.tb = brk[q + 1];
         for (int z = 0; z < 2; z++) {
@@ -1177,7 +1190,14 @@ struct Source {
     k.base = k.ts;
   }
   gp_Pnt curvePoint(const Curve& k, double t) const {
-    return k.type ? faces_[k.s[0].face].at(silUV(k, t)) : k.c->Value(t);
+    if (k.type) return faces_[k.s[0].face].at(silUV(k, t));
+    gp_Pnt p = k.c->Value(t);
+    if (k.held) {
+      const double x = p.X() - k.middle[0], y = p.Y() - k.middle[1],
+                   f = k.radius / std::max(1e-300, std::hypot(x, y));
+      p.SetCoord(k.middle[0] + x * f, k.middle[1] + y * f, p.Z());
+    }
+    return p;
   }
   gp_Pnt2d curveUv(const Curve& k, int side, double t) const {
     return k.type ? silUV(k, t) : k.s[side].pc->Value(t);

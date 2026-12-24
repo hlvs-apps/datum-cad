@@ -49,7 +49,6 @@
 #include <thread>
 #include <vector>
 
-#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -71,6 +70,8 @@
 namespace datum_occt {
 
 namespace {
+
+constexpr size_t MANY = 6000000;  // places on the curves of a scan
 
 struct Source {
   TopoDS_Shape shape;
@@ -94,34 +95,47 @@ TopoDS_Shape offset(const TopoDS_Shape& solid, double by) {
 
 // Whether every face gets a mesh: splinters can be valid and still be of no use.
 bool meshes(const TopoDS_Shape& s) {
-  BRepMesh_IncrementalMesh mesh(s, 0.1, false, 0.5, false);
-  bool all = true;
-  for (TopExp_Explorer f(s, TopAbs_FACE); f.More() && all; f.Next()) {
-    TopLoc_Location at;
-    all = !BRep_Tool::Triangulation(TopoDS::Face(f.Current()), at).IsNull();
+  bool all = false;
+  for (const double angle : {0.5, 0.2}) {
+    BRepMesh_IncrementalMesh mesh(s, 0.05, false, angle, false);
+    all = true;
+    for (TopExp_Explorer f(s, TopAbs_FACE); f.More() && all; f.Next()) {
+      TopLoc_Location at;
+      all = !BRep_Tool::Triangulation(TopoDS::Face(f.Current()), at).IsNull();
+    }
+    BRepTools::Clean(s);
+    if (all) break;
   }
-  BRepTools::Clean(s);
   return all;
 }
 
-// `part` swept, or why it could not be.
-TopoDS_Shape sweep_part(const Source& part, const gp_Dir& direction, double travel, int threads,
-                        std::string& why) {
-  // Look along the move: turn it onto +z, and the result back.
-  gp_Trsf turn;
-  const bool turned = direction.Z() < 1.0 - 1e-15;
-  if (turned) turn.SetTransformation(gp_Ax3(gp::Origin(), direction));
-  const TopoDS_Shape source =
-      turned ? BRepBuilderAPI_Transform(part.shape, turn, true).Shape() : part.shape;
+struct Attempt {
+  double snap;    // how close is one place
+  bool spread;    // how tangent curves are kept in order
+  size_t places;  // give up beyond that many
+};
 
+// A part to sweep and what is left to try with it.
+struct Trial {
+  TopoDS_Shape source;  // seen along the move, which is +z
+  bool grown = false, few = false;
+  double loose = 0;
+  std::vector<Attempt> left;
+};
+
+// The part seen along the move.
+Trial trial(const Source& part, const gp_Trsf* turn) {
+  Trial t;
+  t.source = turn ? BRepBuilderAPI_Transform(part.shape, *turn, true).Shape() : part.shape;
+  t.grown = part.grown;
   // The kernel calls a solid valid however loose an edge says it is. What the source leaves loose
   // cannot be tighter here; beyond that a loose place is a wrong one.
-  const double loose = std::max(5e-3, 4 * sweep::loosest(source));
+  t.loose = std::max(5e-3, 4 * sweep::loosest(t.source));
   // Which way of keeping tangent curves in order goes first. Spreading them is the exact one, but
   // it looks for company along every curve: not first for a scan.
   int faces = 0;
-  for (TopExp_Explorer f(source, TopAbs_FACE); f.More(); f.Next()) faces++;
-  const bool few = faces <= 1000;
+  for (TopExp_Explorer f(t.source, TopAbs_FACE); f.More(); f.Next()) faces++;
+  t.few = faces <= 1000;
   // Grown patches meet only as exactly as they are fitted: there the finer distance does better.
   const std::array<double, 5> snaps = part.grown
                                           ? std::array<double, 5>{1e-9, 1e-8, 3e-8, 1e-7, 1e-6}
@@ -129,29 +143,30 @@ TopoDS_Shape sweep_part(const Source& part, const gp_Dir& direction, double trav
   // Two curves that nearly coincide, such as a rounding's edge and its outline, can take 100,000
   // places to tell apart at the finest distance and none at a coarser one. So all are tried with
   // few places first.
-  struct Attempt {
-    double snap;
-    bool spread;
-    size_t places;
-  };
-  std::vector<Attempt> attempts;
   for (const double snap : snaps)
-    for (const bool spread : {few, !few})
-      attempts.push_back({snap, spread, few ? 40000u : 6000000u});
-  for (size_t i = 0; i < attempts.size(); i++) {
+    for (const bool spread : {t.few, !t.few})
+      t.left.push_back({snap, spread, t.few ? 40000u : MANY});
+  return t;
+}
+
+// The next `count` attempts; nothing if none comes out, and `why`.
+TopoDS_Shape attempt(Trial& t, size_t count, double travel, int threads, std::string& why) {
+  for (; count > 0 && !t.left.empty(); count--) {
+    const Attempt now = t.left.front();
+    t.left.erase(t.left.begin());
     try {
       sweep::Sweeper sweeper;
-      sweeper.options_.snap = attempts[i].snap;
-      sweeper.options_.spread = attempts[i].spread;
-      sweeper.options_.places = attempts[i].places;
+      sweeper.options_.snap = now.snap;
+      sweeper.options_.spread = now.spread;
+      sweeper.options_.places = now.places;
       sweeper.options_.threads = threads;
-      sweeper.options_.grown = part.grown;
-      TopoDS_Shape result = sweeper.run(source, travel);
+      sweeper.options_.grown = t.grown;
+      TopoDS_Shape result = sweeper.run(t.source, travel);
       if (!sweep::settle(result)) {
         why = "the result is not a valid solid";
         continue;
       }
-      if (sweep::loosest(result) > loose) {
+      if (sweep::loosest(result) > t.loose) {
         why = "an edge of the result does not lie on its faces";
         continue;
       }
@@ -160,11 +175,10 @@ TopoDS_Shape sweep_part(const Source& part, const gp_Dir& direction, double trav
         continue;
       }
       BRepTools::Clean(result);
-      if (few && !meshes(result)) {
+      if (t.few && !meshes(result)) {
         why = "a face of the result cannot be meshed";
         continue;
       }
-      if (turned) result = BRepBuilderAPI_Transform(result, turn.Inverted(), true).Shape();
       return result;
     } catch (const sweep::Gap& gap) {
       char text[160];
@@ -175,13 +189,10 @@ TopoDS_Shape sweep_part(const Source& part, const gp_Dir& direction, double trav
       throw std::runtime_error(text);
     } catch (const sweep::TooFine& e) {
       why = e.what();
-      if (Attempt again = attempts[i]; again.places < 6000000) {
-        again.places = 6000000;
-        attempts.push_back(again);
-      }
+      if (now.places < MANY) t.left.push_back({now.snap, now.spread, MANY});
     } catch (const sweep::Unusable& e) {
       why = e.what();
-      break;
+      t.left.clear();
     } catch (const Standard_Failure& e) {
       why = e.GetMessageString();
     } catch (const std::exception& e) {
@@ -208,29 +219,34 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
       return Source{sweep::Grower(solid, clearance, threads, true).grow(), true};
     };
     int faces = 0;
-    bool simple = true;  // planes, cylinders and their like, for which the kernel is good
-    for (TopExp_Explorer f(solid, TopAbs_FACE); f.More(); f.Next(), faces++)
-      simple &= BRepAdaptor_Surface(TopoDS::Face(f.Current())).GetType() <= GeomAbs_Torus;
+    for (TopExp_Explorer f(solid, TopAbs_FACE); f.More(); f.Next()) faces++;
     ways.push_back(exact);
-    if (faces <= 300) ways.insert(simple ? ways.begin() : ways.end(), kernel);
+    if (faces <= 300) ways.push_back(kernel);
     if (faces <= 1000) ways.push_back(splines);
   }
+  // Look along the move: turn it onto +z, and the result back.
+  gp_Trsf turn;
+  const bool turned = direction.Z() < 1.0 - 1e-15;
+  if (turned) turn.SetTransformation(gp_Ax3(gp::Origin(), direction));
   std::string cannot, why;
-  for (auto& way : ways) {
-    Source part;
-    try {
-      part = way();
-    } catch (const std::runtime_error& e) {
-      cannot = e.what();
-    } catch (const Standard_Failure& e) {
-      cannot = e.GetMessageString();
+  std::vector<Trial> trials(ways.size());
+  // What fails with one distance mostly fails with the next: go through the ways before that.
+  for (const size_t count : {size_t(2), size_t(-1)})
+    for (size_t i = 0; i < ways.size(); i++) {
+      if (count == 2) try {
+          if (const Source part = ways[i](); !part.shape.IsNull())
+            trials[i] = trial(part, turned ? &turn : nullptr);
+        } catch (const std::runtime_error& e) {
+          cannot = e.what();
+        } catch (const Standard_Failure& e) {
+          cannot = e.GetMessageString();
+        }
+      std::string here;
+      TopoDS_Shape r = attempt(trials[i], count, travel, threads, here);
+      if (!r.IsNull())
+        return turned ? BRepBuilderAPI_Transform(r, turn.Inverted(), true).Shape() : r;
+      if (why.empty()) why = here;
     }
-    if (part.shape.IsNull()) continue;
-    std::string here;
-    const TopoDS_Shape r = sweep_part(part, direction, travel, threads, here);
-    if (!r.IsNull()) return r;
-    if (why.empty()) why = here;
-  }
   if (why.empty())
     throw std::runtime_error("the clearance cannot be added to this part: " + cannot);
   throw std::runtime_error("the swept volume could not be built exactly: " + why);
