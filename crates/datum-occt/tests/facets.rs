@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::tessellated::{read, step, Triangles};
 use common::Numbers;
 use datum_core::geom::{
     BooleanOp, GeometryBackend, GeometryResult, Handle, PairMeasure, PairQuery, Placement,
@@ -174,68 +175,8 @@ fn a_body_of_triangles_alone_has_a_surface() {
     }
 }
 
-/// A STEP file of one body, the groups of `triangles` each a face of it, with the coordinates as
-/// other programs write them.
-fn tessellated(kind: &str, corners: &[[f64; 3]], faces: &[Vec<[u32; 3]>]) -> String {
-    use std::fmt::Write;
-    let whole = std::fs::read_to_string(BOX).expect("the box");
-    let (before, rest) = whole.split_once("#15 = ").expect("its solid");
-    let (_, after) = rest.split_once("\n#28 = ").expect("its units");
-    let ids: Vec<String> = (0..faces.len())
-        .map(|k| format!("#{}", 1000 + 2 * k))
-        .collect();
-    let mut out = format!("{before}#15 = {kind}('',({}),$);\n", ids.join(","));
-    for (k, face) in faces.iter().enumerate() {
-        let id = 1000 + 2 * k;
-        let mut used: Vec<u32> = face.iter().flatten().copied().collect();
-        used.sort_unstable();
-        used.dedup();
-        let number = |i: u32| used.binary_search(&i).expect("a corner of it") + 1;
-        let points = used.iter().map(|&i| {
-            let [x, y, z] = corners[i as usize];
-            format!("({x:.7},{y:.7},{z:.7})")
-        });
-        let points: Vec<String> = points.collect();
-        let turns =
-            (face.iter()).map(|t| format!("({},{},{})", number(t[0]), number(t[1]), number(t[2])));
-        let turns: Vec<String> = turns.collect();
-        let all: Vec<String> = (1..=used.len()).map(|n| n.to_string()).collect();
-        let n = used.len();
-        writeln!(
-            out,
-            "#{id} = TRIANGULATED_FACE('',#{},{n},((0.,0.,1.)),$,({}),({}));\n\
-             #{} = COORDINATES_LIST('',{n},({}));",
-            id + 1,
-            all.join(","),
-            turns.join(","),
-            id + 1,
-            points.join(","),
-        )
-        .expect("write");
-    }
-    out + "#28 = " + after
-}
-
-fn read(b: &mut OcctBackend, text: &str) -> Handle {
-    let dir = tempfile::tempdir().expect("a directory");
-    let file = dir.path().join("body.step");
-    std::fs::write(&file, text).expect("write");
-    b.import_step(&file).expect("import").0
-}
-
-/// The volume in the closed surface of `faces`.
-fn volume_in(corners: &[[f64; 3]], faces: &[Vec<[u32; 3]>]) -> f64 {
-    let of = |t: &[u32; 3]| {
-        let [a, b, c] = t.map(|i| corners[i as usize]);
-        a[0] * (b[1] * c[2] - b[2] * c[1])
-            + a[1] * (b[2] * c[0] - b[0] * c[2])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
-    };
-    faces.iter().flatten().map(of).sum::<f64>() / 6.0
-}
-
 /// The mesh of `h`, in groups of triangles that lie side by side, each corner of a group once.
-fn mesh(b: &mut OcctBackend, h: Handle, deflection: f64) -> (Vec<[f64; 3]>, Vec<Vec<[u32; 3]>>) {
+fn mesh(b: &mut OcctBackend, h: Handle, deflection: f64) -> Triangles {
     let mesh = b.triangulate(h, deflection).expect("mesh");
     // A face of the shape has corners of its own, so its triangles are a range of numbers.
     let mut faces: Vec<Vec<[u32; 3]>> = Vec::new();
@@ -250,7 +191,10 @@ fn mesh(b: &mut OcctBackend, h: Handle, deflection: f64) -> (Vec<[f64; 3]>, Vec<
         end = end.max(t[0].max(t[1]).max(t[2]) + 1);
         faces.last_mut().expect("a face").push(t);
     }
-    (mesh.positions, faces)
+    Triangles {
+        corners: mesh.positions,
+        faces,
+    }
 }
 
 // Value: protects=a tessellated STEP of any body, with hollows, holes and round faces, is a solid with the volume in its triangles, and shares with another body what the exact one does; fails_when=its triangles are not joined at their corners, a hollow is filled, or a file that has them the wrong way round is read as a negative body; why_new=the kernel read each as a body it could not see; seam=none; no_claim=files whose triangles do not close.
@@ -281,15 +225,15 @@ fn the_triangles_of_any_body_make_a_solid() {
         };
         let made = b.cut(made, hollow).expect("hollow");
         let deflection = 0.2;
-        let (corners, mut faces) = mesh(&mut b, made, deflection);
-        let volume = volume_in(&corners, &faces);
+        let mut body = mesh(&mut b, made, deflection);
+        let volume = body.volume();
         if k % 4 == 1 {
-            faces = vec![faces.concat()]; // one face with everything
+            body.faces = vec![body.faces.concat()]; // one face with everything
         }
         if k % 4 == 2 {
-            faces.iter_mut().flatten().for_each(|t| t.swap(1, 2)); // inside out
+            body = body.turned();
         }
-        let seen = read(&mut b, &tessellated("TESSELLATED_SOLID", &corners, &faces));
+        let seen = read(&mut b, &step(&[("body", "TESSELLATED_SOLID", &body)]));
         let what = format!("body {k}");
         let s = b.survey(seen).expect("survey");
         let solids = b.solids_of(made).expect("solids").len();
@@ -333,18 +277,19 @@ fn triangles_that_do_not_close_are_a_surface() {
     let two = b.compound(&[block, beside]).expect("two");
     let small = b.box3(2.0, 2.0, 2.0).expect("small");
     let small = offset(&mut b, small, [4.0, 4.0, 4.0]);
-    let (corners, faces) = mesh(&mut b, two, 0.1);
-    let both = read(&mut b, &tessellated("TESSELLATED_SOLID", &corners, &faces));
+    let bodies = mesh(&mut b, two, 0.1);
+    let both = read(&mut b, &step(&[("two", "TESSELLATED_SOLID", &bodies)]));
     assert_eq!(b.survey(both).expect("survey").solids, 2);
     assert!((b.common_volume(both, small).expect("common") - 8.0).abs() < 1e-6);
     // The file calls the same triangles a surface: closed, so that what is in it can be told.
-    let skin = read(&mut b, &tessellated("TESSELLATED_SHELL", &corners, &faces));
+    let skin = read(&mut b, &step(&[("two", "TESSELLATED_SHELL", &bodies)]));
     assert_eq!(b.survey(skin).expect("survey").solids, 0);
     assert!((b.volume(skin).expect("volume") - 2000.0).abs() < 1e-6);
     assert!((b.common_volume(skin, small).expect("common") - 8.0).abs() < 1e-6);
-    let (corners, faces) = mesh(&mut b, block, 0.1);
+    let mut body = mesh(&mut b, block, 0.1);
+    body.faces.remove(0);
     for kind in ["TESSELLATED_SOLID", "TESSELLATED_SHELL"] {
-        let open = read(&mut b, &tessellated(kind, &corners, &faces[1..]));
+        let open = read(&mut b, &step(&[("open", kind, &body)]));
         assert_eq!(b.survey(open).expect("survey").solids, 0, "{kind}");
         assert!((b.surface_area(open).expect("area") - 500.0).abs() < 1e-6);
         assert!(b.common_volume(open, small).is_err(), "{kind}");

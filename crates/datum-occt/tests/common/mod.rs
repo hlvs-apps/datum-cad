@@ -5,6 +5,7 @@
 
 pub mod observe;
 pub mod prefilter;
+pub mod tessellated;
 
 /// The examples (below `examples/`) that are no design: a library module and its directory. A
 /// loop over every example that finds another one without a design has compared nothing there.

@@ -18,6 +18,7 @@
 
 #include <BRepBuilderAPI_MakeShapeOnMesh.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepTools_History.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
@@ -26,13 +27,17 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_XYZ.hxx>
@@ -268,6 +273,60 @@ TopoDS_Shape plane_faces(const Mesh& mesh, const std::vector<Triangle>& triangle
   return made.Shape();
 }
 
+// Whether the edges that only one of `faces` has run round it in as many outlines as `merged` has. (Where
+// two of them meet in a corner that is not told.)
+bool has_outlines_of(const TopoDS_Shape& merged, const TopoDS_Shape& faces) {
+  TopTools_IndexedDataMapOfShapeListOfShape edges;
+  TopExp::MapShapesAndAncestors(faces, TopAbs_EDGE, TopAbs_FACE, edges);
+  // From each corner of an outline to the two beside it.
+  TopTools_IndexedMapOfShape corners;
+  std::vector<std::vector<int>> beside;
+  for (int k = 1; k <= edges.Extent(); ++k) {
+    if (edges(k).Extent() != 1) {
+      continue;
+    }
+    TopoDS_Vertex ends[2];
+    TopExp::Vertices(TopoDS::Edge(edges.FindKey(k)), ends[0], ends[1]);
+    const int from = corners.Add(ends[0]), to = corners.Add(ends[1]);
+    beside.resize(static_cast<std::size_t>(corners.Extent()));
+    beside[static_cast<std::size_t>(from) - 1].push_back(to - 1);
+    beside[static_cast<std::size_t>(to) - 1].push_back(from - 1);
+  }
+  std::size_t outlines = 0;
+  std::vector<char> seen(beside.size(), 0);
+  for (std::size_t first = 0; first < beside.size(); ++first) {
+    if (beside[first].size() != 2) {
+      return false;
+    }
+    outlines += seen[first] == 0 ? 1 : 0;
+    for (std::size_t k = first; seen[k] == 0;) {
+      seen[k] = 1;
+      const auto [one, other] = std::pair(beside[k][0], beside[k][1]);
+      k = static_cast<std::size_t>(seen[static_cast<std::size_t>(one)] == 0 ? one : other);
+    }
+  }
+  std::size_t has = 0;
+  for (TopExp_Explorer ex(merged, TopAbs_WIRE); ex.More(); ex.Next()) {
+    ++has;
+  }
+  return has == outlines;
+}
+
+// Whether `merged`, a face the kernel made of the plane `faces`, is what they are together.
+bool is_together(const TopoDS_Shape& merged, const TopoDS_Shape& faces) {
+  const Integral was = area_integral(faces), is = area_integral(merged);
+  if (!(std::abs(is.value - was.value) <= is.error + was.error + 1e-9 * was.value)) {
+    return false;
+  }
+  // The kernel's own check compares each edge with every other: of a wall with 1600 holes it takes
+  // 20 s. There, an outline that is lost or crosses another shows in their number and in the area.
+  constexpr int MANY = 1000;
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(merged, TopAbs_EDGE, edges);
+  return edges.Extent() > MANY ? has_outlines_of(merged, faces)
+                               : static_cast<bool>(BRepCheck_Analyzer(merged).IsValid());
+}
+
 // `solid` with one plane face where several lie side by side in one plane: a flat wall is one face
 // again, without edges across it. `solid` itself where the kernel gets a face wrong.
 TopoDS_Shape without_seams(const TopoDS_Shape& solid) {
@@ -275,26 +334,30 @@ TopoDS_Shape without_seams(const TopoDS_Shape& solid) {
     ShapeUpgrade_UnifySameDomain unify(solid);
     unify.Build();
     const TopoDS_Shape& merged = unify.Shape();
-    TopTools_IndexedMapOfShape before, after;
-    TopExp::MapShapes(solid, TopAbs_FACE, before);
+    TopTools_IndexedMapOfShape after;
     TopExp::MapShapes(merged, TopAbs_FACE, after);
-    const auto only_in = [](const TopTools_IndexedMapOfShape& some,
-                            const TopTools_IndexedMapOfShape& other) {
-      TopoDS_Compound out;
-      BRep_Builder().MakeCompound(out);
-      for (int k = 1; k <= some.Extent(); ++k) {
-        if (!other.Contains(some(k))) {
-          BRep_Builder().Add(out, some(k));
-        }
+    // What each new face was made of.
+    std::vector<TopoDS_Compound> parts(static_cast<std::size_t>(after.Extent()));
+    BRep_Builder builder;
+    for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+      const TopTools_ListOfShape& now = unify.History()->Modified(ex.Current());
+      const int k = after.FindIndex(now.IsEmpty() ? ex.Current() : now.First());
+      if (k == 0 || now.Extent() > 1) {
+        return solid;
       }
-      return out;
-    };
-    const TopoDS_Compound made = only_in(after, before);
-    const Integral was = area_integral(only_in(before, after)), is = area_integral(made);
-    if (std::abs(is.value - was.value) <= is.error + was.error + 1e-9 * was.value &&
-        BRepCheck_Analyzer(made).IsValid()) {
-      return merged;
+      TopoDS_Compound& of = parts[static_cast<std::size_t>(k) - 1];
+      if (of.IsNull()) {
+        builder.MakeCompound(of);
+      }
+      builder.Add(of, ex.Current());
     }
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+      const TopoDS_Shape& face = after(static_cast<int>(k) + 1);
+      if (parts[k].IsNull() || (parts[k].NbChildren() > 1 && !is_together(face, parts[k]))) {
+        return solid;
+      }
+    }
+    return merged;
   } catch (const Standard_Failure&) {
     // As it was, then.
   }
