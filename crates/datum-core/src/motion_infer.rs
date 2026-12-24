@@ -399,9 +399,9 @@ fn window_canonical_twist(start: usize, len: usize, n: usize) -> f64 {
 /// `retraction` along the axis) and then its INVERSE (push back in, untwist by `theta`), and
 /// confirm the recovered pose re-seats onto the mounted pose — it must still share
 /// [`REVERSE_RESEAT_FRACTION`] of the mounted part's volume. `Some(true)` re-seats, `Some(false)`
-/// does not, `None` when unmeasurable (no kernel / a backend error) — routed to Indeterminate,
-/// never a silent pass. This proves θ SEMANTICALLY (a reversible rigid motion), not by angle
-/// equality against an authored lock angle.
+/// does not, `None` when unmeasurable (no kernel / a backend error, or the part's volume is not known
+/// closely enough) — routed to Indeterminate, never a silent pass. This proves θ SEMANTICALLY (a
+/// reversible rigid motion), not by angle equality against an authored lock angle.
 fn reverse_reseats(
     backend: &mut impl GeometryBackend,
     mounted: Handle,
@@ -429,21 +429,16 @@ fn reverse_reseats(
         .ok()?;
     let recovered =
         crate::insertion::rotate_about_axis(backend, back, axis.dir, axis.loc, -theta).ok()?;
-    let vol = backend.volume(mounted).ok()?;
-    let common = backend.common_volume(recovered, mounted).ok()?;
-    if !(vol.is_finite() && vol > 0.0 && common.is_finite()) {
-        return None;
-    }
+    let shares = |common: f64, volume: f64| common >= REVERSE_RESEAT_FRACTION * volume;
+    let reseats = crate::discharge::fills_own_place(backend, mounted, &[recovered], shares).ok()?;
     if std::env::var("DATUM_INFER_DEBUG").is_ok() {
         eprintln!(
-            "[reseat] theta={:.1}deg common/vol={:.4} (need >= {}) -> {}",
+            "[reseat] theta={:.1}deg shares {} of its volume: {reseats:?}",
             theta.to_degrees(),
-            common / vol,
             REVERSE_RESEAT_FRACTION,
-            common >= REVERSE_RESEAT_FRACTION * vol
         );
     }
-    Some(common >= REVERSE_RESEAT_FRACTION * vol)
+    reseats
 }
 
 /// **M3**: given a TRAPPED mounted pair (M2 [`straight_separation`] returned

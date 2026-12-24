@@ -808,24 +808,8 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .zip(assembly_stems)
         .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
-    // The leaves the design holds ONLY inside `reference(…)` compounds: environment geometry
-    // although the leaf itself carries no mark (`reference(union(a, b))` marks the union, the
-    // export flattens it). A leaf any emit also holds outside a reference — emitted on its own,
-    // or a plain member somewhere — is made, whichever emit plans it first.
-    let (mut under, mut plain) = (BTreeSet::new(), BTreeSet::new());
-    for &(_, root) in emits {
-        if let Some(root) = root {
-            reference_leaves(
-                design,
-                root,
-                false,
-                &mut BTreeSet::new(),
-                &mut under,
-                &mut plain,
-            );
-        }
-    }
-    let reference_only: BTreeSet<ShapeId> = under.difference(&plain).copied().collect();
+    let roots = emits.iter().filter_map(|&(_, root)| root);
+    let reference_only = reference_only(design, roots, |shape| design.is_reference(shape));
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
         let manufacturing = resolver.part(shape);
         let reference = design.is_reference(shape);
@@ -898,26 +882,51 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     plan
 }
 
+/// The leaves that the emitted `roots` hold ONLY inside what `is_reference` says of: environment
+/// geometry although the leaf itself may carry no mark (`reference(union(a, b))` marks the union,
+/// the export flattens it). A leaf any of them also holds outside a reference — emitted on its own,
+/// or a plain member somewhere — is made, whichever emit holds it first.
+pub(crate) fn reference_only(
+    design: &Design,
+    roots: impl Iterator<Item = ShapeId>,
+    is_reference: impl Fn(ShapeId) -> bool,
+) -> BTreeSet<ShapeId> {
+    let (mut under, mut plain) = (BTreeSet::new(), BTreeSet::new());
+    for root in roots {
+        reference_leaves(
+            design,
+            &is_reference,
+            root,
+            false,
+            &mut BTreeSet::new(),
+            &mut under,
+            &mut plain,
+        );
+    }
+    under.difference(&plain).copied().collect()
+}
+
 /// Sort the leaf members (as [`crate::assembly::leaf_members`] flattens a `union`) of `shape`
 /// by where they occur: inside a `reference(…)` compound (`under`, once an enclosing union is
 /// one) or not (`plain`) — a leaf can be both. `seen` (shape, inside) guards a cyclic IR and a
 /// shared sub-union.
 fn reference_leaves(
     design: &Design,
+    is_reference: &impl Fn(ShapeId) -> bool,
     shape: ShapeId,
     inside: bool,
     seen: &mut BTreeSet<(ShapeId, bool)>,
     under: &mut BTreeSet<ShapeId>,
     plain: &mut BTreeSet<ShapeId>,
 ) {
-    let inside = inside || design.is_reference(shape);
+    let inside = inside || is_reference(shape);
     if !seen.insert((shape, inside)) {
         return;
     }
     match design.shapes.get(shape.0) {
         Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
             for &input in &s.inputs {
-                reference_leaves(design, input, inside, seen, under, plain);
+                reference_leaves(design, is_reference, input, inside, seen, under, plain);
             }
         }
         _ if inside => {

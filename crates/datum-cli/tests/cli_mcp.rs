@@ -1872,6 +1872,71 @@ async fn lookup_and_section_answer_in_words_with_ids() {
     agent.close().await;
 }
 
+// Value: protects=the agent gets the volume of a part whose solids overlap in the same call, and the other
+// numbers with the reason where it cannot be measured; fails_when=measure hands out a volume that was
+// left open, or fails as a whole; why_new=no size came in two answers; seam=the fake child; no_claim=the
+// numbers (cli_display.rs)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_volume_that_takes_long_is_waited_for() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    let whole = r#""Ok":{"answer":"measure","area":800,"volume":1500}"#;
+    let limit = r#""Err":{"error":"time_limit","seconds":300}"#;
+    for (volume, said_of_it, known) in [
+        (
+            limit,
+            "The volume could not be measured: it took longer than 300 s",
+            json!(null),
+        ),
+        (whole, "volume: 1500 mm³", json!(1500.0)),
+    ] {
+        agent.put(
+            "query.sh",
+            format!(
+                r#"while read -r line; do
+                    request=$(echo "$line" | sed 's/^{{"request":\([0-9]*\),.*/\1/')
+                    case "$line" in
+                        *'"query":"volume"'*) said='{volume}' ;;
+                        *) said='"Ok":{{"answer":"measure","area":800,"volume_open":true}}' ;;
+                    esac
+                    echo "{{\"request\":$request,\"missing\":[],\"result\":{{$said}}}}"
+                done"#
+            ),
+        );
+        // (Each build has children of its own.)
+        agent.ok("show", json!({})).await;
+        let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+        assert!(
+            said.contains(said_of_it) && said.contains("area: 800 mm²"),
+            "{said}"
+        );
+        assert_eq!(data["measured"]["volume"], known, "{data}");
+        let open = &data["measured"]["volume_open"];
+        assert_eq!(open.as_bool().unwrap_or(false), known.is_null(), "{data}");
+    }
+    agent.close().await;
+}
+
+// Value: protects=an id that no printer can have is refused as one that is missing; fails_when=the child
+// takes it for an option of its own and the viewer reports a crash of datum; why_new=every other id
+// begins with a letter; seam=the real build child; no_claim=none
+#[tokio::test(flavor = "multi_thread")]
+async fn a_printer_id_with_a_dash_is_a_missing_printer() {
+    let agent = Agent::started(false, false, &["--printer=-x"]).await;
+    let neu =
+        "[printer.neu]\n[[printer.neu.thread]]\nsize = \"M10\"\nhole = { standing = \"0.1mm\" }\n";
+    agent.put("datum-printer.toml", neu);
+    let cube = "fn main() { process fdm; let c = box(9mm, 9mm, 9mm); emit c; }\n";
+    agent.put("plate.datum", cube);
+    let open = json!({"design": agent.design()});
+    let said = agent.refused("open", open).await;
+    assert!(
+        said.starts_with("REJECTED") && said.contains("E0713") && said.contains("no printer `-x`"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
 /// The source changed and nobody called `show`: nothing failed, and still the numbers are old.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_about_source_edited_since_says_so() {

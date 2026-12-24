@@ -240,6 +240,31 @@ fn a_sprocket_that_meshes_the_chain_turns_with_it_and_clears() {
     assert!(stdout.contains("0 colliding"), "{stdout}");
 }
 
+// Value: protects=a wheel part of solids that overlap is taken as unchanged by its turn when it is, and
+// only then; fails_when=its volume is added up: no such part is ever symmetric, and a stand-in or the
+// complete circulation is checked in its place; or a lug beside the teeth is not seen;
+// why_new=every other wheel is one solid; seam=turned_is_same, fills_own_place; no_claim=the collisions
+#[test]
+fn a_sprocket_of_overlapping_solids_is_symmetric_like_one_solid() {
+    let sprocket = sprocket(6, 60, "r");
+    let teeth = "let body = fuse(hub, ..[rotate(tooth, 0, 0, 1, i * 60deg) for i in 0..6]);";
+    assert_eq!(sprocket.matches(teeth).count(), 1);
+    let of = |more: &str| {
+        let welded = teeth.replace("let body", "let welded");
+        let two = format!("{welded}\n    let body = move(union(welded, {more}), 0mm, 0mm, 0mm);");
+        sprocket.replace(teeth, &two)
+    };
+    let round = "cylinder(17mm, 5mm, datum_z())";
+    let lug = "move(box(3mm, 3mm, 5mm), 6mm, -1.5mm, 0mm)";
+    for (name, more, symmetric) in [("round", round, true), ("lug", lug, false)] {
+        let f = write(&format!("sprocket_{name}"), &of(more));
+        let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let said = stdout.contains("symmetric under that turn: checked over the pattern period");
+        assert_eq!(said, symmetric, "{stdout}");
+    }
+}
+
 #[test]
 fn a_sprocket_with_the_wrong_tooth_count_hits_the_links() {
     let f = write("sprocket5", &sprocket(5, 72, "r"));

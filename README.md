@@ -239,7 +239,7 @@ Exit codes:
 | `0`  | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
 | `1`  | Rejected with hard errors, a hard-FAILing obligation (a measured violation), a loose/colliding/obstructed assembly, or a geometry build failure (including an unsupported `-o` extension). |
 | `2`  | Usage / I/O error in the invocation: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`bom`/`lex`), ambiguous `-o` over multiple emits, or optimizer argument errors. |
-| `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations) and `assembly` (collision / accessibility / insertion). |
+| `3`  | INDETERMINATE — a check could not be MEASURED (geometry build failed, or this `datum` was built without OCCT), so the design was never verified. Distinct from `1` so CI never green-lights an unmeasured design and can tell a violation (`1`) apart from an unmeasured result (`3`). Applies to `verify`, `build` (obligations), `assembly` (collision / accessibility / insertion) and `optimize` (which value or material is the best is not known). |
 
 ---
 

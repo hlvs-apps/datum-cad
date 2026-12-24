@@ -112,9 +112,10 @@ fn the_commands_build_with_the_design_s_printer() {
 }
 
 // Value: protects=`datum configure` evaluates the part function with the calibration (a
-// printer the file lacks is the build's E0713, a known one builds); fails_when=configure
-// evaluates uncalibrated and accepts what the build refuses; why_new=configure takes the
-// calibration; seam=CLI run_configure → eval::evaluate_for_configure_calibrated;
+// printer the file lacks is the build's E0713, a known one builds), and a `--printer` the file lacks
+// is a usage error (exit 2) that names the printers it has; fails_when=configure
+// evaluates uncalibrated and accepts what the build refuses, or takes the default printer for one that
+// is not there; why_new=configure takes the calibration; seam=CLI run_configure → eval::evaluate_for_configure_calibrated;
 // no_claim=the GUI window.
 #[test]
 fn configure_builds_with_the_calibration() {
@@ -141,6 +142,15 @@ fn configure_builds_with_the_calibration() {
         &["configure", "b/nut.datum", "--headless", "-o", "b/w.datum"],
     );
     assert_eq!(code, Some(0), "{out}\n{err}");
+    let gone = "--printer prusa configure b/nut.datum --headless -o c.datum";
+    let gone: Vec<&str> = gone.split(' ').collect();
+    let (code, out, err) = run(&dir, &gone);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(
+        err.contains("has no printer `prusa` (it has `alt`, `neu`)"),
+        "{err}"
+    );
+    assert!(!dir.join("c.datum").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

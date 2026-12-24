@@ -92,7 +92,11 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
     let program = loaded.program;
 
     // The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
-    let printers = crate::load_calibration(file);
+    // (The viewer calls this again and again: a printer that is gone must not end it.)
+    let printers = crate::read_calibration(file);
+    if let Some(why) = &printers.flag_error {
+        return Err(Fail::usage(why.clone()));
+    }
     if printers.has_errors() {
         return Err(Fail {
             report: format!(
