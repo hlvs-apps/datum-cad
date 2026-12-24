@@ -263,6 +263,9 @@ fn surfaces_that_cross_are_no_solid() {
             if s.solids > 0 {
                 let off = (s.volume - (vx + vy).abs()).abs();
                 assert!(off < 1e-4, "{what}, order {order}: {s:?}");
+            } else {
+                assert_eq!(s.volume, 0.0, "{what}, order {order}: {s:?}");
+                assert!(!s.open.is_empty(), "{what}, order {order}: {s:?}");
             }
             if order == 2 || shared {
                 continue;
@@ -275,11 +278,11 @@ fn surfaces_that_cross_are_no_solid() {
                 .translate(probe, middle[0], middle[1], middle[2])
                 .expect("place it");
             let mesh = read(&mut b, &stl(&body));
-            for (of, body, loose) in [("STEP", h, s.solids == 0), ("STL", mesh, true)] {
+            for (of, body, told) in [("STEP", h, s.solids > 0), ("STL", mesh, is == Stand::Apart)] {
                 let common = b.common_volume(body, probe);
                 assert_eq!(
                     common.is_ok(),
-                    !loose || is == Stand::Apart,
+                    told,
                     "{what}, order {order}, {of}: {common:?}"
                 );
             }
@@ -677,6 +680,70 @@ fn a_sheet_with_a_front_and_a_back_stays() {
         let [distance, _, common] = near(&mut b, h, [x + 6.0, 4.0, -1.0]);
         assert_eq!(distance.expect("distance"), 0.0, "{x}");
         assert!(common.is_err(), "{x}: {common:?}");
+    }
+}
+
+// Value: protects=what the file calls a solid and is none has no volume, whoever measures it, and is as far from another body as it is; fails_when=the triangles that are left of it close, as those of a box that is drawn with a front and a back do, and they are taken for the surface of a body; why_new=such a box had 1000 mm³ and passed `volume(x) >= 900`; seam=none; no_claim=how thick it is.
+#[test]
+fn what_is_no_solid_has_no_volume() {
+    let mut b = OcctBackend::new();
+    let block = Triangles::cuboid([0.0; 3], [10.0; 3]);
+    let small = |lo: f64, hi: f64| Triangles::cuboid([lo; 3], [hi; 3]);
+    let aside = Triangles::cuboid([20.0, 0.0, 0.0], [24.0, 4.0, 4.0]);
+    let sheet = block.clone().and(&block.clone().turned());
+    let mut one_face = sheet.clone();
+    one_face.faces = vec![one_face.faces.concat()];
+    let (solid, shell) = ("TESSELLATED_SOLID", "TESSELLATED_SHELL");
+    for (name, kind, body, area) in [
+        ("a front and a back", solid, sheet.clone(), 600.0),
+        ("in one face", solid, one_face, 600.0),
+        ("called a surface", shell, sheet, 600.0),
+        // (These too would be closed.)
+        (
+            "a hollow on the wall",
+            solid,
+            block.clone().and(&small(0.0, 4.0).turned()),
+            696.0,
+        ),
+        (
+            "a hollow through it",
+            solid,
+            block.clone().and(&small(8.0, 12.0).turned()),
+            696.0,
+        ),
+        (
+            "one the wrong way round beside it",
+            solid,
+            aside.turned().and(&block),
+            696.0,
+        ),
+    ] {
+        let alone = read(&mut b, &step(&[("body", kind, &body)]));
+        let moved = b.locate(alone, [1.0, 2.0, 3.0], 0.7, [5.0, 0.0, 0.0]);
+        let beside = b.box3(2.0, 2.0, 2.0).expect("beside");
+        let beside = b.translate(beside, -20.0, 0.0, 0.0).expect("place it");
+        let group = b.compound(&[beside, alone]).expect("a group");
+        for (h, more) in [(alone, 0.0), (moved.expect("moved"), 0.0), (group, 24.0)] {
+            let s = b.survey(h).expect("survey");
+            assert_eq!(s.solids, usize::from(more > 0.0), "{name}: {s:?}");
+            assert!((s.volume - more / 3.0).abs() < 1e-9, "{name}: {s:?}");
+            assert!((s.area - area - more).abs() < 1e-6, "{name}: {s:?}");
+            assert_eq!(s.open.loose_faces, s.faces - 6 * s.solids, "{name}: {s:?}");
+            assert_eq!(b.has_open_surface(h), Ok(true), "{name}");
+            let volume = body_volume(&mut b, h);
+            assert!(volume.is_err(), "{name}: {volume:?}");
+        }
+        // On a wall, and beside it.
+        for (at, gap) in [([4.0, 4.0, 9.0], 0.0), ([4.0, 4.0, 13.0], 3.0)] {
+            let [distance, separation, common] = near(&mut b, alone, at);
+            assert_eq!(distance.map(|d| (d - gap).abs() < 1e-9), Ok(true), "{name}");
+            assert_eq!(common.is_err(), gap == 0.0, "{name}: {common:?}");
+            assert!((separation.unwrap_or(gap) - gap).abs() < 1e-9, "{name}");
+        }
+        // In it: a gap to the wall, but whether it is free there nobody knows.
+        let [_, separation, common] = near(&mut b, alone, [5.0; 3]);
+        assert!(common.is_err(), "{name}: {common:?}");
+        assert!(!separation.is_ok_and(|gap| gap > 0.0), "{name}");
     }
 }
 

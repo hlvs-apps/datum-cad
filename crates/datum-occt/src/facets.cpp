@@ -241,6 +241,20 @@ TopoDS_Shape plane_faces(const Mesh& mesh, const std::vector<Triangle>& triangle
   return made.Shape();
 }
 
+// `triangles` with corners of their own, so that no two of their faces share an edge. What is no solid must
+// not look like the closed surface of one, or whoever measures it finds a volume.
+Mesh apart(const Mesh& mesh, const std::vector<Triangle>& triangles) {
+  Mesh out;
+  for (const Triangle& t : triangles) {
+    const std::size_t n = out.corners.size();
+    out.triangles.push_back({n, n + 1, n + 2});
+    for (const std::size_t i : t) {
+      out.corners.push_back(mesh.corners[i]);
+    }
+  }
+  return out;
+}
+
 // Whether the edges that only one of `faces` has run round it in as many outlines as `merged` has. (Where
 // two of them meet in a corner that is not told.)
 bool has_outlines_of(const TopoDS_Shape& merged, const TopoDS_Shape& faces) {
@@ -457,7 +471,8 @@ TopoDS_Shape Facets::with_surfaces(const TopoDS_Shape& body) {
   }
   Mesh mesh;
   Corners corners(mesh.corners);
-  if (body.ShapeType() == TopAbs_SOLID) {
+  const bool is_solid = body.ShapeType() == TopAbs_SOLID;
+  if (is_solid) {
     if (!add_triangles(body, mesh, corners)) {
       lost_.push_back({body, NOTHING, true});
       return faces;
@@ -477,7 +492,12 @@ TopoDS_Shape Facets::with_surfaces(const TopoDS_Shape& body) {
     }
   }
   if (!mesh.triangles.empty()) {
-    const TopoDS_Shape flat = plane_faces(mesh, without_backs(mesh.triangles));
+    // (A closed surface that the file calls one stays closed, but for one with a front and a back.)
+    const std::vector<Triangle> once = without_backs(mesh.triangles);
+    if (is_solid || once.size() < mesh.triangles.size()) {
+      mesh = apart(mesh, once);
+    }
+    const TopoDS_Shape flat = plane_faces(mesh, mesh.triangles);
     for (TopoDS_Iterator it(flat); it.More(); it.Next()) {
       builder.Add(faces, it.Value());
     }
