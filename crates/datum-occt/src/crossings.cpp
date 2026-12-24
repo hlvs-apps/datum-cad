@@ -1076,7 +1076,7 @@ struct Crosser::Faces {
       const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, Standard_False).GetType();
       flat = type == GeomAbs_Plane;
       ruled = flat || type == GeomAbs_Cylinder || type == GeomAbs_Cone;
-      if (!sound_atom_box(face, 2, box)) {
+      if (!(flat && box_of_edges()) && !sound_atom_box(face, 2, box)) {
         box = read() != nullptr ? read()->box()
                                 : std::array<double, 6>{-INF, -INF, -INF, INF, INF, INF};
       }
@@ -1097,6 +1097,22 @@ struct Crosser::Faces {
    private:
     bool asked_ = false;
     std::unique_ptr<Sheet> sheet_;
+
+    // A flat face lies between its edges.
+    bool box_of_edges() {
+      box = {INF, INF, INF, -INF, -INF, -INF};
+      for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next()) {
+        std::array<double, 6> edge;
+        if (!sound_atom_box(ex.Current(), 1, edge)) {
+          return false;
+        }
+        for (int c = 0; c < 3; ++c) {
+          box[c] = std::min(box[c], edge[c]);
+          box[c + 3] = std::max(box[c + 3], edge[c + 3]);
+        }
+      }
+      return box[0] <= box[3];
+    }
   };
   // The faces of a shape, the leftmost first.
   struct Body {

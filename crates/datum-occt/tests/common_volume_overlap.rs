@@ -715,9 +715,13 @@ fn tight_curved_fits_stay_decided() {
     let ring = b.translate(ring, -3.25, -7.0, 3.0).expect("moved");
     let ball = b.sphere(8.0).expect("sphere");
     let (v, error) = twice(&mut b, ring, ball);
-    // (Integrated in strips. The gap at the edge hides 0.0002 mm³ of it.)
-    assert!((v - 34.88622).abs() < 0.001, "{v}");
-    assert!((v - 34.88622).abs() < error && error < 0.02, "{v}: {error}");
+    // (Integrated in slices.)
+    let want = 34.886225543;
+    assert!((v - want).abs() < 0.001, "{v}");
+    assert!(
+        (v - want).abs() < error + 1e-8 && error < 0.02,
+        "{v}: {error}"
+    );
 }
 
 // Value: protects=the measurement that what a volume counts twice is held against: it finds the

@@ -237,9 +237,18 @@ class SplineFace {
   // How far a ray has to move to be told from one that only touches this face.
   double shift() const { return 20.0 * off_; }
 
-  // Whether the polynomials have the parameters the edges of the face are drawn in.
+  // Whether the polynomials have the parameters the edges of the face are drawn in. (On a surface that
+  // closes on itself the face may lie in another turn, or across two.)
   bool own_parameters() const {
-    return written_ == Written::Same && !surface_->IsUPeriodic() && !surface_->IsVPeriodic();
+    Range u, v;
+    for (const Patch& p : patches_) {
+      u.add(p.u0);
+      u.add(p.u1);
+      v.add(p.v0);
+      v.add(p.v1);
+    }
+    return written_ == Written::Same && u.lo <= face_u0_ + TOUCH && u.hi >= face_u1_ - TOUCH &&
+           v.lo <= face_v0_ + TOUCH && v.hi >= face_v1_ - TOUCH;
   }
 
   // The polynomials the face is read as.

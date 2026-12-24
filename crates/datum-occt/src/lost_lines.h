@@ -1,6 +1,9 @@
 // The lines a boolean of the kernel lost, and how it is made to find them (see lost_lines.cpp).
 #pragma once
 
+#include <cstddef>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -18,6 +21,10 @@ class LineSearch {
   // A place where faces of two of the `operands` cross and the boolean `op` of them has no edge: it
   // lost the line there. Null when there is none.
   const Crossing* lost(BRepAlgoAPI_BuilderAlgo& op, const std::vector<TopoDS_Shape>& operands);
+
+  // A face of the `operands` that `op` cut into pieces and lost one of.
+  std::optional<TopoDS_Face> torn(BRepAlgoAPI_BuilderAlgo& op,
+                                  const std::vector<TopoDS_Shape>& operands) const;
 
   // After a boolean that was wrong, whatever showed it (`lost` was asked about it): the same operands
   // with edges drawn across the faces that cross, where a line was lost or else somewhere. The kernel
@@ -44,7 +51,9 @@ class LineSearch {
   std::vector<Crossing> all_;           // where they cross
   std::vector<Crossing> lost_;          // and it lost a line
   bool complete_ = true;
-  int rounds_ = 0;
+  int rounds_ = 0;  // of drawing
+  int tries_ = 0;   // since the last one that lost less than any before
+  std::size_t least_ = std::numeric_limits<std::size_t>::max();
   TopTools_IndexedMapOfShape lines_;
 };
 

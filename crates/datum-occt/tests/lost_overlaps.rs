@@ -63,19 +63,33 @@ fn unit(v: V) -> V {
     v.map(|x| x / n)
 }
 
+/// `p` turned by `angle` (rad) about `axis` through the origin.
+fn turned(p: V, axis: V, angle: f64) -> V {
+    let k = unit(axis);
+    let (s, c) = angle.sin_cos();
+    let along = (k[0] * p[0] + k[1] * p[1] + k[2] * p[2]) * (1.0 - c);
+    let x = [
+        k[1] * p[2] - k[2] * p[1],
+        k[2] * p[0] - k[0] * p[2],
+        k[0] * p[1] - k[1] * p[0],
+    ];
+    [0, 1, 2].map(|i| p[i] * c + x[i] * s + k[i] * along)
+}
+
 impl Body {
     /// `p` in the body's own frame.
     fn own(&self, p: V) -> V {
-        let d = [p[0] - self.at[0], p[1] - self.at[1], p[2] - self.at[2]];
-        let k = unit(self.axis);
-        let (s, c) = (-self.angle).sin_cos();
-        let along = (k[0] * d[0] + k[1] * d[1] + k[2] * d[2]) * (1.0 - c);
-        let x = [
-            k[1] * d[2] - k[2] * d[1],
-            k[2] * d[0] - k[0] * d[2],
-            k[0] * d[1] - k[1] * d[0],
-        ];
-        [0, 1, 2].map(|i| d[i] * c + x[i] * s + k[i] * along)
+        turned([0, 1, 2].map(|i| p[i] - self.at[i]), self.axis, -self.angle)
+    }
+
+    /// A point deep in its material.
+    fn heart(&self) -> V {
+        let own = match self.kind {
+            Kind::Ring { r, .. } => [r, 0.0, 0.0],
+            _ => [0.0; 3],
+        };
+        let p = turned(own, self.axis, self.angle);
+        [0, 1, 2].map(|i| p[i] + self.at[i])
     }
 
     /// The distance of `p` from the surface, less than 0 inside.
@@ -463,9 +477,9 @@ fn a_known_gap_is_kept() {
             at: [r.within(-3.0, 3.0), 1.0, 2.0],
         };
         // A ball whose middle has the distance radius + gap from the body: found along a line.
-        let (from, way, radius) = (body.at, r.direction(), r.within(1.0, 9.0));
+        let (from, way, radius) = (body.heart(), r.direction(), r.within(1.0, 9.0));
         let on = |t: f64| [0, 1, 2].map(|i| from[i] + t * way[i]);
-        let (mut near, mut far) = (0.0, body.reach() + radius + 2.0);
+        let (mut near, mut far) = (0.0, 2.0 * body.reach() + radius + 2.0);
         for _ in 0..60 {
             let middle = 0.5 * (near + far);
             if body.distance(on(middle)) < radius + gap {

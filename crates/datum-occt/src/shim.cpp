@@ -2504,9 +2504,9 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
 }
 
 // What is wrong with `result`, the shape of the boolean `op` of `shapes`: a face contradicts them
-// (`require_faces`), or a line is lost in which two of their faces cross. Neither was split there, so a
-// piece of each lies on both sides of the other, and one point of it does not show that. Null when
-// it is right.
+// (`require_faces`), a line is lost in which two of their faces cross, or a piece of a face. Where a
+// line is lost, neither face was split, so a piece of each lies on both sides of the other, and one
+// point of it does not show that. Null when nothing is wrong.
 static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
                                         BRepAlgoAPI_BuilderAlgo& op,
                                         const std::vector<TopoDS_Shape>& shapes,
@@ -2514,12 +2514,21 @@ static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
   const Crossing* lost = lines.lost(op, shapes);
   try {
     require_faces(kind, name, op, shapes, result);
+    gp_Pnt at;
+    const char* what = nullptr;
     if (lost != nullptr) {
+      at = lost->at;
+      what = "it lost the line in which two faces cross";
+    } else if (const std::optional<TopoDS_Face> face = lines.torn(op, shapes)) {
+      at = gp_Pnt(area_properties(*face).centre);
+      what = "it lost a part of the face";
+    }
+    if (what != nullptr) {
       char buf[320];
       std::snprintf(buf, sizeof(buf),
-                    "E0417: %s: the geometry kernel returned a wrong solid: it lost the line in "
-                    "which two faces cross near (%.3f, %.3f, %.3f) mm",
-                    name, lost->at.X(), lost->at.Y(), lost->at.Z());
+                    "E0417: %s: the geometry kernel returned a wrong solid: %s near (%.3f, %.3f, "
+                    "%.3f) mm",
+                    name, what, at.X(), at.Y(), at.Z());
       throw WrongBoolean(buf);
     }
   } catch (const WrongBoolean&) {
@@ -10364,29 +10373,46 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
       return vol;
     }
   }
-  while (wrong && t_draw_lines) {
-    const std::vector<TopoDS_Shape> drawn = lines.draw();
-    if (drawn.empty()) {
-      break;
+  const auto with_lines = [&]() -> std::optional<double> {
+    while (t_draw_lines) {
+      const std::vector<TopoDS_Shape> drawn = lines.draw();
+      if (drawn.empty()) {
+        break;
+      }
+      TopoDS_Shape retry;
+      double v = 0.0;
+      try {
+        v = common_of(drawn[0], drawn[1], 0.0, retry, wrong, nullptr, nullptr, lines);
+      } catch (...) {
+        break;  // the kernel gives up on these operands
+      }
+      if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
+        describe(retry, v, 0.0);
+        return v;
+      }
+      if (!wrong) {
+        break;
+      }
     }
-    TopoDS_Shape retry;
-    double v = 0.0;
-    try {
-      v = common_of(drawn[0], drawn[1], 0.0, retry, wrong, nullptr, nullptr, lines);
-    } catch (...) {
-      break;  // the kernel gives up on these operands
+    return std::nullopt;
+  };
+  const auto with_fuzz = [&]() -> std::optional<double> {
+    for (double fuzzy : {1e-5, 1e-4}) {
+      TopoDS_Shape retry;
+      const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines);
+      if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
+        describe(retry, v, fuzzy);
+        return v;
+      }
     }
-    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
-      describe(retry, v, 0.0);
-      return v;
-    }
-  }
-  for (double fuzzy : {1e-5, 1e-4}) {
-    TopoDS_Shape retry;
-    const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines);
-    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
-      describe(retry, v, fuzzy);
-      return v;
+    return std::nullopt;
+  };
+  // An empty common has lost its lines; of too large a one the kernel took faces for each other that
+  // are none. (Each way seldom helps the other.)
+  const bool empty = !(vol > 1e-6);
+  for (const bool lines_now : {empty, !empty}) {
+    if (const std::optional<double> v = lines_now ? with_lines() : with_fuzz()) {
+      return *v;
     }
   }
   if (believed && seen != nullptr && about != nullptr) {
@@ -10401,18 +10427,21 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
     about->error = 0.5 * (high - low);
     return 0.5 * (low + high);
   }
-  // No boolean of the two is right. Where their faces cross for certain, what they share is what is
-  // seen without one, if that is known closely (to 1 %, or 0.01 mm³).
-  if (seen == nullptr && lines.cross()) {
+  // No boolean of the two is right. What they share is what is seen without one, if that is known
+  // closely (to 1 %, or 0.01 mm³), and it is nothing only where their faces do not cross.
+  // (Of a solid turned inside out a boolean takes what lies around it.)
+  if (seen == nullptr && lines.complete() && operand_mass(facts_a, sa) > 0.0 &&
+      operand_mass(facts_b, sb) > 0.0) {
     Skins skins;
     const Overlap shared(sa, sb, skins);
     const Integral& volume = shared.measured();
-    if (shared.told() && volume.value > 0.0 &&
+    const bool nothing = shared.can_be(0.0);
+    if (shared.told() && nothing != lines.cross() &&
         volume.error <= std::max(0.01 * volume.value, 0.01)) {
       if (centre != nullptr) {
         *centre = gp_Pnt(shared.centre());
       }
-      return volume.value;
+      return nothing ? 0.0 : volume.value;
     }
   }
   throw std::runtime_error(
