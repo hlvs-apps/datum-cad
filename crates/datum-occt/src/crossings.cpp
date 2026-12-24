@@ -74,6 +74,22 @@ struct Chord {
                                                   0.5 * (r.v1 - r.v0) * std::fabs(d.X()) +
                                                   off * d.Modulus();
   }
+  bool meets(const Chord& c) const {
+    const double both = off + c.off;
+    if (std::max(a.X(), b.X()) + both < std::min(c.a.X(), c.b.X()) ||
+        std::min(a.X(), b.X()) - both > std::max(c.a.X(), c.b.X()) ||
+        std::max(a.Y(), b.Y()) + both < std::min(c.a.Y(), c.b.Y()) ||
+        std::min(a.Y(), b.Y()) - both > std::max(c.a.Y(), c.b.Y())) {
+      return false;
+    }
+    // Both ends of the one on one side of the other: apart.
+    const auto beside = [&](const Chord& x, const Chord& y) {
+      const gp_XY d = x.b - x.a;
+      const double s = d.Crossed(y.a - x.a), t = d.Crossed(y.b - x.a);
+      return std::min(std::fabs(s), std::fabs(t)) > both * d.Modulus() && (s > 0.0) == (t > 0.0);
+    };
+    return !beside(*this, c) && !beside(c, *this);
+  }
   bool near(double u, double v) const {
     if (u < std::min(a.X(), b.X()) - off || u > std::max(a.X(), b.X()) + off ||
         v < std::min(a.Y(), b.Y()) - off || v > std::max(a.Y(), b.Y()) + off) {
@@ -229,12 +245,14 @@ class Sheet {
     return out;
   }
 
-  // Whether the point `p` at (x, y) of a piece lies on the face.
-  bool holds(const Piece& piece, const gp_XYZ& p, double x, double y) {
+  // Whether the pieces have the parameters the edges of the face are drawn in.
+  bool drawn() const { return drawn_; }
+
+  // The parameters of the point `p` at (x, y) of a piece.
+  gp_XY place(const Piece& piece, const gp_XYZ& p, double x, double y) const {
+    const Rect& r = piece.over;
     if (free_) {
-      const double u = piece.over.u0 + x * (piece.over.u1 - piece.over.u0),
-                   v = piece.over.v0 + y * (piece.over.v1 - piece.over.v0);
-      return drawn_ ? on(u, v) : free_->holds(gp_Pnt(p), u, v);
+      return {r.u0 + x * (r.u1 - r.u0), r.v0 + y * (r.v1 - r.v0)};
     }
     double u = 0.0, v = 0.0;
     switch (type_) {
@@ -248,13 +266,27 @@ class Sheet {
       const double middle = 0.5 * (from + to);
       return x - 2.0 * M_PI * std::round((x - middle) / (2.0 * M_PI));
     };
-    u = type_ == GeomAbs_Plane ? u : turned(u, piece.over.u0, piece.over.u1);
-    v = type_ == GeomAbs_Torus ? turned(v, piece.over.v0, piece.over.v1) : v;
-    return on(u, v);
+    return {type_ == GeomAbs_Plane ? u : turned(u, r.u0, r.u1),
+            type_ == GeomAbs_Torus ? turned(v, r.v0, r.v1) : v};
   }
 
-  // Whether the face ends within `TOUCH` of the place `at` of a piece, which it does not hold.
-  bool ends_near(const Piece& piece, const Local& at, double x, double y) {
+  // Whether that point lies on the face.
+  bool holds(const Piece& piece, const gp_XYZ& p, double x, double y) {
+    const gp_XY at = place(piece, p, x, y);
+    return drawn_ ? on(at.X(), at.Y()) : free_->holds(gp_Pnt(p), at.X(), at.Y());
+  }
+
+  // Whether no edge of the face runs through `c`.
+  bool clear(const Chord& c) {
+    const std::vector<Chord>& edges = border();
+    return std::none_of(edges.begin(), edges.end(), [&](const Chord& e) { return e.meets(c); });
+  }
+
+  // Whether the face reaches within `TOUCH` of the place `at` of a piece.
+  bool comes_near(const Piece& piece, const Local& at, double x, double y) {
+    if (holds(piece, at.at, x, y)) {
+      return true;
+    }
     const double dx = TOUCH / std::max(at.du.Modulus(), TOUCH),
                  dy = TOUCH / std::max(at.dv.Modulus(), TOUCH);
     for (const auto& [i, j] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
@@ -323,6 +355,7 @@ class Sheet {
     return round ? std::max(1, static_cast<int>(std::ceil((to - from) / (0.5 * M_PI) - 1e-9))) : 1;
   }
 
+ public:
   // Whether the face lies at (u, v). Its edges as they are drawn there tell; the kernel, which takes
   // several times as long, is asked only near one that is no straight line there.
   bool on(double u, double v) {
@@ -344,6 +377,7 @@ class Sheet {
     return inside;
   }
 
+ private:
   // The edges of the face, in its parameters.
   const std::vector<Chord>& border() {
     if (!bordered_) {
@@ -579,94 +613,172 @@ struct Meet {
   Local p, q;
 };
 
-// Newton's steps to the nearest place where the surfaces of two pieces meet, moved along the line in
-// which they do until it lies on both pieces. False: there is none that they lead to.
-bool meet(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, Meet& m) {
-  const auto settle = [&] {
-    double before = INF;
-    for (int step = 0; step < 12; ++step) {
-      m.p = a.local(p, m.x, m.y);
-      m.q = b.local(q, m.s, m.t);
-      const gp_XYZ r = m.p.at - m.q.at;
-      const double off = r.Modulus();
-      if (off <= 1e-9) {
-        return true;
-      }
-      if (step > 4 && off > 0.5 * before) {
-        return false;
-      }
-      before = off;
-      // The least step that closes the gap: J^T (J J^T)^-1 r.
-      const std::array<gp_XYZ, 4> j{m.p.du, m.p.dv, m.q.du * -1.0, m.q.dv * -1.0};
-      double c[3][3] = {};
-      for (const gp_XYZ& col : j) {
-        for (int u = 0; u < 3; ++u) {
-          for (int v = 0; v < 3; ++v) {
-            c[u][v] += col.Coord(u + 1) * col.Coord(v + 1);
-          }
-        }
-      }
-      const gp_XYZ r0(c[0][0], c[0][1], c[0][2]), r1(c[1][0], c[1][1], c[1][2]),
-          r2(c[2][0], c[2][1], c[2][2]);
-      const double det = r0.Dot(r1.Crossed(r2));
-      const double scale = r0.Modulus() * r1.Modulus() * r2.Modulus();
-      if (!(std::fabs(det) > 1e-14 * scale)) {
-        return false;
-      }
-      const gp_XYZ k = (r1.Crossed(r2) * r.X() + r2.Crossed(r0) * r.Y() + r0.Crossed(r1) * r.Z()) / det;
-      const auto within = [](double x) { return std::clamp(x, -1.0, 2.0); };
-      m.x = within(m.x - j[0].Dot(k));
-      m.y = within(m.y - j[1].Dot(k));
-      m.s = within(m.s - j[2].Dot(k));
-      m.t = within(m.t - j[3].Dot(k));
+// Newton's steps to the nearest place where the surfaces of two pieces meet, past their borders too.
+bool settle(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, Meet& m) {
+  double before = INF;
+  for (int step = 0; step < 12; ++step) {
+    m.p = a.local(p, m.x, m.y);
+    m.q = b.local(q, m.s, m.t);
+    const gp_XYZ r = m.p.at - m.q.at;
+    const double off = r.Modulus();
+    if (off <= 1e-9) {
+      return true;
     }
-    return false;
-  };
-  for (int round = 0; round < 4; ++round) {
-    if (!settle()) {
+    if (step > 4 && off > 0.5 * before) {
       return false;
     }
-    const auto on = [](double x) { return x >= -1e-9 && x <= 1.0 + 1e-9; };
+    before = off;
+    // The least step that closes the gap: J^T (J J^T)^-1 r.
+    const std::array<gp_XYZ, 4> j{m.p.du, m.p.dv, m.q.du * -1.0, m.q.dv * -1.0};
+    double c[3][3] = {};
+    for (const gp_XYZ& col : j) {
+      for (int u = 0; u < 3; ++u) {
+        for (int v = 0; v < 3; ++v) {
+          c[u][v] += col.Coord(u + 1) * col.Coord(v + 1);
+        }
+      }
+    }
+    const gp_XYZ r0(c[0][0], c[0][1], c[0][2]), r1(c[1][0], c[1][1], c[1][2]),
+        r2(c[2][0], c[2][1], c[2][2]);
+    const double det = r0.Dot(r1.Crossed(r2));
+    const double scale = r0.Modulus() * r1.Modulus() * r2.Modulus();
+    if (!(std::fabs(det) > 1e-14 * scale)) {
+      return false;
+    }
+    const gp_XYZ k =
+        (r1.Crossed(r2) * r.X() + r2.Crossed(r0) * r.Y() + r0.Crossed(r1) * r.Z()) / det;
+    const auto within = [](double x) { return std::clamp(x, -1.0, 2.0); };
+    m.x = within(m.x - j[0].Dot(k));
+    m.y = within(m.y - j[1].Dot(k));
+    m.s = within(m.s - j[2].Dot(k));
+    m.t = within(m.t - j[3].Dot(k));
+  }
+  return false;
+}
+
+// The line in which two pieces cross at a place, in the parameters of either: straight on from there,
+// it lies on both pieces from `from` to `to`.
+struct Along {
+  std::array<double, 4> slope{};  // of x, y, s and t
+  double from = -INF, to = INF;
+
+  Meet at(const Meet& m, double k) const {
+    Meet out = m;
+    out.x += k * slope[0];
+    out.y += k * slope[1];
+    out.s += k * slope[2];
+    out.t += k * slope[3];
+    return out;
+  }
+};
+
+constexpr double ON_PIECE = 1e-9;
+
+// (Empty, `from` > `to`: it misses one of them, or cannot be told.)
+Along along(const Meet& m) {
+  Along out;
+  const gp_XYZ np = m.p.du.Crossed(m.p.dv), nq = m.q.du.Crossed(m.q.dv);
+  const gp_XYZ line = np.Crossed(nq);
+  const double length = line.Modulus();
+  if (!(length > 1e-9 * np.Modulus() * nq.Modulus())) {
+    out.to = -INF;
+    out.from = INF;
+    return out;
+  }
+  const gp_XYZ d = line / length;
+  out.slope = {d.Crossed(m.p.dv).Dot(np) / np.Dot(np), m.p.du.Crossed(d).Dot(np) / np.Dot(np),
+               d.Crossed(m.q.dv).Dot(nq) / nq.Dot(nq), m.q.du.Crossed(d).Dot(nq) / nq.Dot(nq)};
+  const std::array<double, 4> at{m.x, m.y, m.s, m.t};
+  for (int c = 0; c < 4; ++c) {
+    if (std::fabs(out.slope[c]) < 1e-12) {
+      if (at[c] < -ON_PIECE || at[c] > 1.0 + ON_PIECE) {
+        out.to = -INF;
+      }
+      continue;
+    }
+    const double k0 = (0.0 - at[c]) / out.slope[c], k1 = (1.0 - at[c]) / out.slope[c];
+    out.from = std::max(out.from, std::min(k0, k1));
+    out.to = std::min(out.to, std::max(k0, k1));
+  }
+  return out;
+}
+
+// The place where two pieces cross that `settle` leads to, moved along the line until it lies on both.
+// False: there is none.
+bool meet(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, Meet& m) {
+  for (int round = 0; round < 4; ++round) {
+    if (!settle(a, p, b, q, m)) {
+      return false;
+    }
+    const auto on = [](double x) { return x >= -ON_PIECE && x <= 1.0 + ON_PIECE; };
     if (on(m.x) && on(m.y) && on(m.s) && on(m.t)) {
       return true;
     }
-    // Along the line: how it runs in the parameters of either, and the part of it on both.
-    const gp_XYZ np = m.p.du.Crossed(m.p.dv), nq = m.q.du.Crossed(m.q.dv);
-    const gp_XYZ line = np.Crossed(nq);
-    const double length = line.Modulus();
-    if (!(length > 1e-9 * np.Modulus() * nq.Modulus())) {
+    const Along line = along(m);
+    if (!(line.from <= line.to)) {
       return false;
     }
-    const gp_XYZ d = line / length;
-    const auto along = [&](const Local& l, const gp_XYZ& n) {
-      const double nn = n.Dot(n);
-      return std::pair{d.Crossed(l.dv).Dot(n) / nn, l.du.Crossed(d).Dot(n) / nn};
-    };
-    const auto [dx, dy] = along(m.p, np);
-    const auto [ds, dt] = along(m.q, nq);
-    double from = -INF, to = INF;
-    for (const auto& [at, slope] : {std::pair{m.x, dx}, std::pair{m.y, dy}, std::pair{m.s, ds},
-                                    std::pair{m.t, dt}}) {
-      if (std::fabs(slope) < 1e-12) {
-        if (!on(at)) {
-          return false;
-        }
-        continue;
-      }
-      const double k0 = (0.0 - at) / slope, k1 = (1.0 - at) / slope;
-      from = std::max(from, std::min(k0, k1));
-      to = std::min(to, std::max(k0, k1));
-    }
-    if (!(from <= to)) {
-      return false;
-    }
-    const double move = 0.5 * (from + to);
-    m.x += move * dx;
-    m.y += move * dy;
-    m.s += move * ds;
-    m.t += move * dt;
+    m = line.at(m, 0.5 * (line.from + line.to));
   }
   return false;
+}
+
+// What there is of the line in which two pieces cross at `m`, once.
+enum class Seen { OnBoth, Beside, Unclear };
+
+// Whether some place of the line lies on both faces (then `m` is one), or all of it beside one of them.
+Seen follow(Sheet& a, const Piece& p, Sheet& b, const Piece& q, Meet& m) {
+  const auto on_both = [&](const Meet& at) {
+    return a.holds(p, at.p.at, at.x, at.y) && b.holds(q, at.q.at, at.s, at.t);
+  };
+  if (on_both(m)) {
+    return Seen::OnBoth;
+  }
+  const Along line = along(m);
+  if (!(line.from < line.to) || !std::isfinite(line.from) || !std::isfinite(line.to)) {
+    return Seen::Unclear;
+  }
+  // (A little past the borders: the line bends.)
+  constexpr int N = 5;
+  std::array<Meet, N> places;
+  for (int k = 0; k < N; ++k) {
+    places[k] = line.at(m, line.from + (line.to - line.from) * (-0.05 + 1.1 * k / (N - 1)));
+    if (!settle(a, p, b, q, places[k])) {
+      return Seen::Unclear;
+    }
+  }
+  for (int k = 1; k + 1 < N; ++k) {
+    const Meet& at = places[k];
+    if (std::min({at.x, at.y, at.s, at.t}) >= 0.0 && std::max({at.x, at.y, at.s, at.t}) <= 1.0 &&
+        on_both(at)) {
+      m = at;
+      return Seen::OnBoth;
+    }
+  }
+  for (const bool of_a : {true, false}) {
+    Sheet& sheet = of_a ? a : b;
+    if (!sheet.drawn()) {
+      continue;
+    }
+    std::array<gp_XY, N> at;
+    for (int k = 0; k < N; ++k) {
+      const Meet& x = places[k];
+      at[k] = of_a ? sheet.place(p, x.p.at, x.x, x.y) : sheet.place(q, x.q.at, x.s, x.t);
+    }
+    // (Between two places it bends a quarter as much as between every other.)
+    double bend = 0.0;
+    for (int k = 1; k + 1 < N; ++k) {
+      bend = std::max(bend, (at[k] - (at[k - 1] + at[k + 1]) * 0.5).Modulus());
+    }
+    bool beside = !sheet.on(at[N / 2].X(), at[N / 2].Y());
+    for (int k = 0; k + 1 < N && beside; ++k) {
+      beside = sheet.clear({at[k], at[k + 1], bend + 1e-9});
+    }
+    if (beside) {
+      return Seen::Beside;
+    }
+  }
+  return Seen::Unclear;
 }
 
 // How far `at` lies above piece `q`, whose surface goes on past its borders. `s`, `t`: a place near
@@ -876,10 +988,12 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
       }
       double sine = 0.0;
       if (worth && meet(a, p, b, q, m) && passes(a, p, b, q, m, sine)) {
-        const bool on_a = a.holds(p, m.p.at, m.x, m.y), on_b = b.holds(q, m.q.at, m.s, m.t);
-        missed = !(on_a && on_b);
-        if (missed && (on_a || a.ends_near(p, m.p, m.x, m.y)) &&
-            (on_b || b.ends_near(q, m.q, m.s, m.t))) {
+        const Seen seen = follow(a, p, b, q, m);
+        if (seen == Seen::Beside && askew) {
+          continue;
+        }
+        missed = seen != Seen::OnBoth;
+        if (missed && a.comes_near(p, m.p, m.x, m.y) && b.comes_near(q, m.q, m.s, m.t)) {
           smallest = SMALLEST_BESIDE;  // the line runs along the edge of a face
         }
         if (!missed) {
