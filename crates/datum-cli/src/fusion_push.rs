@@ -3943,6 +3943,34 @@ fn compares_faces(text: &str) -> bool {
     text.contains("datumFaces(")
 }
 
+/// Refuse (`E0929`) an export that cannot compare one of these parts (its name and its EDIT script)
+/// face by face, for its script does not or it has none: nothing else tells whether an existing part is
+/// datum's build, and built anew it would lose every face that a joint outside datum holds (FUSION.md
+/// §14.4).
+fn refuse_blind_edits<'a>(
+    parts: impl Iterator<Item = (&'a str, Option<&'a Path>)>,
+) -> Result<(), PushError> {
+    let mut blind: Vec<String> = Vec::new();
+    for (name, edit) in parts {
+        let compares = match edit {
+            Some(script) => compares_faces(&std::fs::read_to_string(script)?),
+            None => false,
+        };
+        if !compares {
+            blind.push(format!("`{name}`"));
+        }
+    }
+    if blind.is_empty() {
+        return Ok(());
+    }
+    Err(PushError(format!(
+        "{SYNC_MARK}the export was written by an older datum, whose edit in place of {} compares no \
+         face — export the design again with this datum, then run the same command; or pass --force to \
+         build them anew, which breaks every joint on one of their faces",
+        blind.join(", ")
+    )))
+}
+
 /// The subsequence of timeline items made one-for-one by these builders.
 /// Compare against the same kinds in datumSig, already walking the timeline.
 /// The generated readable part script puts each assignment on its own line.
@@ -4196,6 +4224,26 @@ fn incremental(
             )));
         }
     }
+    let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
+    // Whether an existing part may keep its faces: by an edit in place, held against a new build.
+    let may_edit = |k: usize| {
+        let found = step_of(k).and_then(|s| s.found).map(|i| &found[i]);
+        wanted[k].kind == "part" && found.is_some_and(|f| f.skip_edit(&wanted[k]).is_none())
+    };
+    let edit_of = |k: usize| {
+        let edit = edits.iter().find(|(n, _)| *n == wanted[k].name);
+        edit.map(|(_, p)| p.as_path())
+    };
+    let refuse_blind = |rebuilt: &[usize]| match args.force {
+        true => Ok(()),
+        false => {
+            let edited = rebuilt.iter().filter(|k| may_edit(**k));
+            refuse_blind_edits(edited.map(|&k| (wanted[k].name.as_str(), edit_of(k))))
+        }
+    };
+    let planned = p.steps.iter().filter(|s| s.action == Action::Rebuild);
+    let planned: Vec<usize> = planned.map(|s| s.wanted).collect();
+    refuse_blind(&planned)?;
     if args.dry_run {
         println!("--dry-run: nothing changed");
         return Ok(());
@@ -4217,7 +4265,6 @@ fn incremental(
             moved += 1;
         }
     }
-    let step_of = |k: usize| p.steps.iter().find(|s| s.wanted == k);
     let id_of = |k: usize| {
         step_of(k)
             .and_then(|s| s.found)
@@ -4374,6 +4421,8 @@ fn incremental(
             Err(e) => return Err(e),
         }
     }
+    // (Also one whose update did not follow, which nobody knew before.)
+    refuse_blind(&rebuild)?;
     // 3. Changed and new parts: built — a changed one in its own document (a new version, its
     // joint origins kept) — with the library and the parameters document open.
     let mut failed: Vec<String> = Vec::new();
@@ -4437,11 +4486,9 @@ fn incremental(
             .iter()
             .find(|(n, _)| n == name)
             .filter(|_| saved.is_some_and(|f| f.may_resume(w)));
-        let edit = edits
-            .iter()
-            .find(|(n, _)| n == name)
-            .filter(|_| skip.is_none())
-            .map(|(_, p)| p)
+        // (One that compares no face is none: `--force`.)
+        let edit = edit_of(k)
+            .filter(|_| may_edit(k))
             .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| compares_faces(&t)));
         if let Some(reason) = skip {
             println!("part `{name}`: skip scratch build ({reason})");

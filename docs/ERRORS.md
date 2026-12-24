@@ -2921,6 +2921,11 @@ refuses before changing anything (exit 1) when:
   it in Fusion, then run the same command again … ``): datum closes it to let the parts read its
   saved version, but never discards changes; what the run saved so far stays. Another export's
   parameters document open in the session is never touched;
+- the export was written by a datum of v0.36.0.0 or older, whose edit in place compares no face, and an
+  existing part needs that comparison: nobody ever compared it, or it was changed (`` the export was
+  written by an older datum, whose edit in place of `kopf`, `joch` compares no face … ``). Built anew
+  instead, the part would lose every face that a joint outside datum holds. Where the update of a
+  part does not follow, that is known only then: the push stops there, and the part stays as it is;
 - the FINAL step (docs/targets/FUSION.md §15.7 — also of `--checks-only`) would bring a document
   edited in Fusion up to date (its references, its sketches): it is left as it is — never
   re-signed as datum's work — and the assembly waits for it (`` `kopf` was edited in Fusion since
@@ -2930,8 +2935,9 @@ refuses before changing anything (exit 1) when:
 or pass `--force` — the document is rebuilt from the export and the edit stays in its version
 history. Duplicates: keep one document per identity (move or rename the copies out of the folder).
 Another export's document: push into another folder, or rename one of them. A document without
-an export stamp that IS this export's: `--force` adopts it. Unsaved changes: save the document
-(or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
+an export stamp that IS this export's: `--force` adopts it. An export of an older datum: export the
+design again with this one and push that (`--force` builds the parts anew). Unsaved changes: save
+the document (or close it, discarding them yourself) in Fusion — after a stopped run in a reused session,
 close (do not save) a half-done copy datum did not recognise as its own. `--dry-run` prints the
 plan without changing anything (it does close datum's own unfinished copies: the plan reads the
 saved versions).

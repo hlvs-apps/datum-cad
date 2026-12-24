@@ -399,6 +399,17 @@ impl Bench {
         self.datum(&[&args[..], &["-o", "out"], more].concat());
     }
 
+    /// The export as datum v0.36.0.0 wrote it: an edit in place compares no face.
+    fn export_of_an_older_datum(&self, source: &str) {
+        self.export(source);
+        for part in ["plate", "block"] {
+            let edit = self.dir.join(format!("out/rig.{part}.fusion.edit.ts"));
+            let script = std::fs::read_to_string(&edit).unwrap();
+            assert!(script.contains("datumFaces("));
+            std::fs::write(&edit, script.replace("datumFaces(", "older(")).unwrap();
+        }
+    }
+
     fn try_push(&self, more: &[&str]) -> (bool, String, String) {
         self.fusion().did.clear();
         let push = ["fusion-push", "out/rig.fusion.ts", "--folder", "urn:f"];
@@ -476,10 +487,9 @@ fn a_part_an_older_datum_may_have_edited_is_compared_once() {
 }
 
 // Value: protects=a part whose values change is only updated when it was compared before, and stays
-// stamped then; one that was not is held against a new build, by an export that does so; fails_when=
-// an update stamps a part whose faces nobody looked at (its checks see volume, area and box only),
-// or an export of datum v0.36.0.0, whose edit compares no face, counts as a comparison; why_new=the
-// test above changes nothing in the design; seam=as above; no_claim=as above
+// stamped then; one that was not is held against a new build; fails_when=an update stamps a part
+// whose faces nobody looked at (its checks see volume, area and box only); why_new=the test above
+// changes nothing in the design; seam=as above; no_claim=as above
 #[test]
 fn a_value_updates_a_compared_part_and_compares_another() {
     let bench = Bench::new("values");
@@ -514,15 +524,97 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     ];
     assert_eq!(did, compared, "{said}");
     assert_eq!(push().0, [""; 0]);
+}
 
-    bench.fusion().named("plate").attributes.remove("parts");
-    let edit = bench.dir.join("out/rig.plate.fusion.edit.ts");
-    let older = std::fs::read_to_string(&edit)
-        .unwrap()
-        .replace("datumFaces(", "older(");
-    std::fs::write(&edit, older).unwrap();
-    let (did, said) = push();
-    assert_eq!(did, ["rebuild plate", "save plate", "save rig"], "{said}");
+// Value: protects=an export of a datum whose edit in place compares no face makes no part of a folder
+// anew, which would break every joint on a raw face of it: where a part needs to be compared, or was
+// changed and needs the edit, the push ends before it touches anything and says to export again; a new
+// folder, parts that were compared and new values go on, and `--force` rebuilds; fails_when=such a part
+// is rebuilt whole without a word, also when the update of a compared one does not follow, or an old
+// export is refused where it does no harm; why_new=the other exports are of this datum; seam=
+// refuse_blind_edits; no_claim=as above
+#[test]
+fn an_export_of_an_older_datum_makes_no_part_anew() {
+    let bench = Bench::new("older");
+    bench.export_of_an_older_datum(RIG);
+    bench.push(&[]);
+    assert!(bench.is_compared("plate") && bench.is_compared("block"));
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+    bench.export_of_an_older_datum(&RIG.replace("40mm", "45mm"));
+    let (did, said) = bench.push(&[]);
+    assert!(did.contains(&"update plate".into()), "{said}");
+    assert!(!did.iter().any(|d| d.starts_with("rebuild")), "{did:?}");
+
+    let refused = |parts: &str, more: &[&str]| {
+        let before = bench.fusion().docs.clone();
+        let (good, said, wrong) = bench.try_push(more);
+        let why =
+            format!("the export was written by an older datum, whose edit in place of {parts} ");
+        assert!(
+            !good && wrong.contains("[E0929]") && wrong.contains(&why),
+            "{said}\n{wrong}"
+        );
+        assert!(wrong.contains("export the design again"), "{wrong}");
+        let versions = |docs: &BTreeMap<String, Doc>| -> Vec<u64> {
+            docs.values().map(|d| d.version).collect()
+        };
+        assert_eq!(versions(&before), versions(&bench.fusion().docs));
+        bench.fusion().did.clone()
+    };
+    for name in ["plate", "block"] {
+        bench.fusion().named(name).attributes.remove("parts");
+    }
+    for more in [&[][..], &["--dry-run"], &["--keep-going"]] {
+        assert_eq!(refused("`plate`, `block`", more), [""; 0]);
+    }
+    assert_eq!(refused("`block`", &["--only", "block"]), [""; 0]);
+    // The first exports had no script for an edit in place at all.
+    let index = bench.dir.join("out/rig.fusion.ts");
+    let listed = std::fs::read_to_string(&index).unwrap();
+    let left = listed.lines().filter(|l| !l.starts_with("//   EDIT "));
+    let left = left.collect::<Vec<_>>().join("\n");
+    assert!(left.len() < listed.len());
+    std::fs::write(&index, left).unwrap();
+    assert_eq!(refused("`plate`, `block`", &[]), [""; 0]);
+    let (did, said) = bench.push(&["--force"]);
+    let anew = [
+        "rebuild plate",
+        "save plate",
+        "rebuild block",
+        "save block",
+        "save rig",
+    ];
+    assert_eq!(did, anew, "{said}");
+    assert!(bench.is_compared("plate") && bench.is_compared("block"));
+
+    // Compared, but another design now, which an edit in place may follow. (Its structure is told by
+    // a recipe that is not compared.)
+    let structure = "1:0".to_string();
+    let mut fusion = bench.fusion();
+    let plate = &mut fusion.named("plate").attributes;
+    let known = plate.insert("structure".into(), structure).unwrap();
+    drop(fusion);
+    bench.export_of_an_older_datum(
+        &RIG.replace("40mm", "45mm")
+            .replace("5mm), 1mm", "5mm), 2mm"),
+    );
+    assert_eq!(refused("`plate`", &[]), [""; 0]);
+    let mut fusion = bench.fusion();
+    let plate = &mut fusion.named("plate").attributes;
+    plate.insert("structure".into(), known);
+    drop(fusion);
+
+    // The checks of the update fail: nobody knew that before.
+    bench.export_of_an_older_datum(&RIG.replace("40mm", "50mm"));
+    bench.fusion().misbuilt = Some("plate");
+    let before = bench.fusion().named("plate").version;
+    let (good, said, wrong) = bench.try_push(&[]);
+    assert!(!good && wrong.contains("[E0929]"), "{said}\n{wrong}");
+    assert!(wrong.contains("in place of `plate` "), "{wrong}");
+    let did = bench.fusion().did.clone();
+    assert!(did.contains(&"update plate".into()), "{did:?}");
+    assert!(!did.contains(&"rebuild plate".into()), "{did:?}");
+    assert_eq!(bench.fusion().named("plate").version, before);
 }
 
 // Value: protects=a part that is saved although its check failed (`--keep-going`) does not count as

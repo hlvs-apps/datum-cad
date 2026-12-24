@@ -1133,7 +1133,7 @@ datum export montage.datum --target fusion --documents … -o export/
 datum fusion-push export/<design>.fusion.ts --project "<project>" --into "<folder>"   # by name
 datum fusion-push export/<design>.fusion.ts --folder <folder id>                       # by id
 datum fusion-push … --dry-run      # print the plan, change nothing
-datum fusion-push … --force        # also rebuild documents edited in Fusion (E0929 otherwise)
+datum fusion-push … --force        # rebuild what is refused otherwise (E0929): edited in Fusion, an old export
 ```
 
 Every documents push is such an update: without `--folder` / `--into` it makes a new folder in
@@ -1227,6 +1227,7 @@ keeps):
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
 | a part, `fp` or `structure` equal, but not known to have every face in place (its `parts` stamp is not its `fp`: a datum before this check saved it, or its own check failed) | `rebuild` | ONCE: held against a scratch build (§14.3). Every face the same: stamped and saved as a new version (`compared face by face`), the assembly then updated. Else rebuilt whole. The scratch build fails the part's check: the push stops, `E0926`; with `--keep-going` the part is rebuilt whole, saved and named at the end, or left as it is when it holds that very build already (`failed <fp>`) |
+| a part that is to be rebuilt and could be edited in place or compared, and the export has no EDIT script that compares its faces (an export by datum v0.36.0.0 or older) | refused | `E0929` before anything changes, naming the parts: export again. `--force`: resumed or rebuilt whole. A part whose update turns out not to follow stops the push there, itself untouched |
 | a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved with `parts` = `failed <fp>` and named at the end; the next push compares it again) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | a part whose link to the parameters document is lost (§13.7), whatever else is equal | `rebuild` | rebuilt whole (§14.3, 3.), the only way to a new link: no edit in place, no resumed rebuild, no waiting for a value that never comes. `--dry-run` names it (`its link to the parameters document is lost`). A joint outside datum on a raw face of it breaks, one on a `datum:<name>` joint origin stays (§14.4) |
@@ -1356,10 +1357,12 @@ it, which carries the stamp. A part with the wrong face is rebuilt whole, not re
 face are those of the right build. For the same reason a CHANGED part without the stamp is rebuilt whole
 when its edit in place does not follow, and an outside joint on a raw face of it breaks (one on a
 `datum:<name>` joint origin stays). To avoid that, push the export the folder holds once before you change the
-design. The comparison is that of 1., in the EDIT script of an export by datum v0.36.1.0 or later;
-with an older export's the part is rebuilt whole. (`datum-cli/tests/cli_fusion_push.rs` shows the
-plan and the stamps against a stand-in; the comparison itself was measured in a desktop Fusion on 2026-12-23, below
-1.)
+design. The comparison is that of 1., in the EDIT script of an export by datum v0.36.1.0 or later. An
+older export cannot compare: where a part of the folder needs it, the push ends with `E0929` before
+anything changes, and the design has to be exported again (§14.2). A new folder, a part that was
+compared and is unchanged, and new values need no comparison and take an older export too.
+(`datum-cli/tests/cli_fusion_push.rs` shows the plan and the stamps against a stand-in; the comparison
+itself was measured in a desktop Fusion on 2026-12-23, below 1.)
 
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement

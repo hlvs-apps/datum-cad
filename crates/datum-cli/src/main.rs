@@ -503,7 +503,8 @@ enum Command {
         /// Update into an existing folder even where a datum document was edited in Fusion
         /// since datum saved it (E0929 otherwise): it is rebuilt — the edit stays in its version
         /// history. Also adopts a datum document that carries no export stamp naming this
-        /// export (never one of another export).
+        /// export (never one of another export), and builds a part anew that an export by an older
+        /// datum cannot compare with its new build.
         #[arg(long)]
         force: bool,
         /// A documents export: print what would change (the plan) and change nothing in
