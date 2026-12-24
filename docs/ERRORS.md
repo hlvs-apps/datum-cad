@@ -929,8 +929,10 @@ there. The report names both lengths:
 ```
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
 that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
-its head, is INDETERMINATE (exit `3`): an insert may hold it there or nothing. One that stands beside the
-part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is.
+its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+nothing. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the interface to where
+the hole is. So is one that points away from that part: name the part with the thread first in `bolt`, and
+let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
@@ -3402,11 +3404,10 @@ transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) is not mounted. What is fixed to one part or nested in it goes along with that
+(`reference(…)`, imports) is not mounted. What is fixed to one part or nested with it goes along with that
 part and is in the way like it. The rest is neither ordered nor avoided: the place the machine stands in
-(`attach`ed to the ground part, or a panel that goes through), a workpiece, a plate that several parts
-stand on; but a spring that bears on it keeps it there, and a bolt or panel nut that goes into it has to
-pass it.
+(`attach`ed to the ground part), a workpiece, a plate that several parts stand on; but a spring that bears
+on it keeps it there, and a bolt or panel nut that goes into it has to pass it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

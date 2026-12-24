@@ -2403,10 +2403,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   accepted with a warning (`W0369`). A bolt that ends before the part it is screwed into begins, from
   where its head comes to rest (in its seat, on a wall beside it, on its washer), is `OBSTRUCTED` as
   well: the report names its length and the length it needs. Its thread is that part's material within
-  the bolt's own width. A hole wider than that may hold a nut or an insert that is not modelled, so
-  there the bolt only has to get into the hole. Where it ends in such a stretch and a hole of its own
-  width begins farther in, or the hole is wider than its head, the result is INDETERMINATE. A bolt that
-  stands beside that part is `OBSTRUCTED`. Parts that are put together on their own first
+  the bolt's own width, all round it. A hole wider than that may hold a nut or an insert that is not
+  modelled, so there the bolt only has to get into the hole. Where it ends in such a stretch and a hole
+  of its own width begins farther in, the result is INDETERMINATE; also where the hole is wider than its
+  head (a nut trap) and no thread follows. (Where one does, the wide stretch is a recess, and the bolt
+  too short.) A bolt that stands beside that part, however near, is `OBSTRUCTED`, and so is one that
+  points away from it (the part with the thread comes first in `bolt`; the `+Z` of the markers points to
+  the head). A reach that is not known hides nothing else that is wrong with a bolt: its hole and the
+  room for its tool are judged all the same. Parts that are put together on their own first
   get the bolts between them there. Not so a bolt into a `reference(…)`, which is not mounted: it goes
   in when the part it holds is where it stays, past the reference as well. (A bolt between two
   references that have no step of their own, "Reference geometry in the insertion order", is a piece of
@@ -2414,9 +2418,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   size and count:
   "Put in 4 x ISO 4762 M4x12 and tighten". A bolt between un-located interfaces stands on the
   stack's `+Z` axis; only its tool room, its head and its length are checked, never its hole or other
-  bolts. Where both parts have a hole for it on that axis, its length is measured there. Where they
-  have not, it is long enough when it is longer than the upper part is high, too short when it is so
-  wherever its hole is, and else INDETERMINATE: a locator says where the hole is.
+  bolts. Its length is measured in the round holes along `+Z` that both parts have for it, on that axis
+  or beside it: those of its own width in the lower part, or, where there is none, any that lets it in
+  (so a bore for a cable in the middle is not taken for its hole). Where that is the axis alone, the
+  bolt is drawn with its head in its seat there, else on top of the stack. Where the parts have no such
+  hole, it is long enough when it is longer than the upper part is high, and too short when it is so
+  wherever its hole is. Else, and where one of several holes would do and another not, the result is
+  INDETERMINATE: a locator says where the hole is.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
@@ -3304,7 +3312,8 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
 
 1. **Open chain** — what a link carries is put onto it first, part by part and with room for the
    tool of each bolt, with nothing but that link there (straight on along its mates or where the
-   faces of the link lead it, or with turns); a part that finds no way onto its link is no order.
+   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
+   two parts fastened together as one); a part that finds no way onto its link is no order.
    Then link 0, and each next link added by the single snap of its joint onto
    the free end, in the straight layout (every joint at its neutral pose): it approaches along
    the joint's axis and passes the receiver's certified interference region only, clear of the
@@ -3641,23 +3650,25 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   never mounted. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
-  bolt, a `panel_mount`, a printed screw, a dovetail, a pocket it `nest`s in; directly or through
-  other reference geometry) is on that part from the start: it goes where the part goes, on every
-  way the search tries, and is in the way of every part and bolt that comes later — a sled with a
-  servo on it does not go under a portal that is too low for the servo. Fixed to several parts, it
+  bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
+  directly or through other reference geometry) is on that part from the start: it goes where the part
+  goes, on every way the search tries, and is in the way of every part and bolt that comes later — a
+  sled with a servo on it does not go under a portal that is too low for the servo. Fixed to several parts, it
   is on the one nearest to the ground part, and the others go onto it; between parts that are held
   without it (a bridge over two walls) it is a part like the others, with a step of its own. How it
   gets onto its own part is not asked. Where nothing gets in that way, the search takes it for a
   part like the others: the servo is put on when the sled is through, and the order and the
-  instructions have a step for it. (Else the instructions name it in the step of its part, as the
-  way in was checked with it in place; not what is only `attach`ed, which may be the room a plug
-  needs.) Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
+  instructions have a step for it. (With what is fixed to it; and where that is not enough, for each
+  body by itself: a part between two bought ones goes in between, and the bolts that hold the two
+  together are put in after it, so they have to reach their thread.) Else the instructions name it in
+  the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
+  may be the room a plug needs). Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
   workpiece) and the place the machine stands in, with what is drawn there for one pose (the field,
-  a string): what is `attach`ed to the GROUND part (the first one), or what that part goes through
-  like through a panel (`panel_mount(plate, base)`). **A bought part ON the ground part is therefore
-  glued, nested or bolted to it to be counted**, also where the ground part is a reference itself.
-  What the ground part is screwed to (`bolt(motor, base)`: the first one has the thread) counts too:
-  it may be a motor with tapped holes, or a table under the machine. Where the machine goes together
+  a string): what is `attach`ed to the GROUND part (the first one). **A bought part ON the ground part
+  is therefore glued, nested or bolted to it to be counted**, also where the ground part is a reference
+  itself. What the ground part goes into counts too: what it is screwed to (`bolt(motor, base)`: the
+  first one has the thread), sits in (`nest(table, base)`) or goes through (`panel_mount(plate, base)`)
+  may be a motor with tapped holes, or a table under the machine. Where the machine goes together
   only without it, the order is INDETERMINATE and names it: `attach` it if it is the place. A design
   with springs also leaves out what is fixed between parts that are held without it (a plate the
   machine's legs stand on). Reference geometry fixed to a part that is screwed in by turning is not
