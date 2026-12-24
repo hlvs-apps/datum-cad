@@ -88,8 +88,11 @@ pub struct HardwareStep {
     /// Its way OUT of its place, leg by leg (unit world direction, mm); it goes in the other
     /// way round.
     pub legs: Vec<([f64; 3], f64)>,
-    /// How far (mm) it turns in its thread at the end of its way in.
+    /// How much of it (mm) is in its thread: what of that is round it on all sides.
     pub engaged: f64,
+    /// How far (mm) it turns at the end of its way in: from where its tip meets the thread. (Farther
+    /// than it is engaged where the thread is interrupted.)
+    pub turning: f64,
     /// Where no straight leg leads out: the path with turns after the `legs`. Its offsets are
     /// measured from the seated place, the legs included.
     pub path: Option<RigidPath>,
@@ -410,8 +413,8 @@ pub(super) struct Item {
     shank: Option<Shank>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
-    /// [`HardwareStep::engaged`].
-    pub(super) engaged: f64,
+    /// [`HardwareStep::engaged`] and [`HardwareStep::turning`].
+    pub(super) engaged: [f64; 2],
     /// How far (mm) along its axis it comes off its thread: before that it does not go
     /// sideways while the part it is threaded onto is in.
     off_thread: f64,
@@ -485,8 +488,8 @@ pub(super) fn items(
             let mark = backend.arena_mark();
             // (Whether it gets far enough or not, the rest of it is judged like any other.)
             let deep = match h.reach {
-                Some(Reach::Engaged(deep)) => deep,
-                _ => 0.0,
+                Some(Reach::Engaged { deep, turning }) => [deep, turning],
+                _ => [0.0; 2],
             };
             let built = match h.kind {
                 HardwareKind::Bolt { .. } => {
@@ -543,7 +546,7 @@ struct Body {
     threaded: Option<(usize, Boxed)>,
     shank: Option<Shank>,
     tool: Option<[Boxed; 2]>,
-    engaged: f64,
+    engaged: [f64; 2],
     off_thread: f64,
     legs: Vec<([f64; 3], Option<f64>)>,
 }
@@ -626,7 +629,7 @@ fn bolt(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    (h, engaged): (&Hardware, f64),
+    (h, engaged): (&Hardware, [f64; 2]),
     handles: &[Handle],
     backend: &mut impl GeometryBackend,
 ) -> Option<Body> {
@@ -771,7 +774,7 @@ fn nut(
         threaded,
         shank: None,
         tool: None,
-        engaged: off_thread,
+        engaged: [off_thread; 2],
         off_thread,
         legs,
     })

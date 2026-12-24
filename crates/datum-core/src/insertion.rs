@@ -2752,7 +2752,8 @@ impl Mounted {
                 bench,
                 displaced: 0,
                 legs: c.pre.into_iter().chain([(c.axis, c.retraction)]).collect(),
-                engaged: item.engaged,
+                engaged: item.engaged[0],
+                turning: item.engaged[1],
                 path: None,
             });
         }
@@ -12343,6 +12344,29 @@ mod tests {
         }
         fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.inner.intersect(a, b)
+        }
+        // (What two bodies share is as high as every box here, about the bolt's line.)
+        fn collision_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+            let node = self.inner.inner.node(h);
+            node.filter(|n| matches!(n, crate::geom::StubNode::Intersect { .. }))?;
+            let corners: Vec<[f64; 3]> = (0..8)
+                .map(|i| [0, 1, 2].map(|k| f64::from(i >> k & 1)))
+                .map(|[x, y, z]| [2.0 * x - 1.0, 2.0 * y - 1.0, z])
+                .collect();
+            let sides = [
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+                [0, 1, 5, 4],
+                [2, 6, 7, 3],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+            ];
+            let halves = sides.map(|[a, b, c, d]| [[a, b, c], [a, c, d]]);
+            let mesh = crate::collide::CollisionMesh::new(&corners, &halves.concat(), 0.0)?;
+            Some(crate::collide::MeshInstance {
+                mesh: std::sync::Arc::new(mesh),
+                pose: Transform::IDENTITY,
+            })
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             match self.inner.inner.node(h) {

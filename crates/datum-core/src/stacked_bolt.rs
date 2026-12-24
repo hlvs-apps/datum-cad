@@ -9,7 +9,7 @@
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
-use crate::bearing::{bearing_face, bears, highest, lies, Footprint, Lies};
+use crate::bearing::{along, bearing_face, bears, lies, Footprint, Lies, Stretch};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Connector, Design};
@@ -123,6 +123,16 @@ pub(crate) struct Places {
     pub complete: bool,
 }
 
+/// How high (mm), below `below`, the first hole for the thread of `bolt` begins in a part that is round
+/// its line in these stretches: not the last of a hole over its floor, and nothing under one.
+pub(crate) fn hole_from(stretches: &[Stretch], bolt: Shank, below: f64) -> Option<f64> {
+    let under = || stretches.iter().filter(|s| s.low < below);
+    let floor = under().find(|s| s.floor()).map(|s| s.high.min(below));
+    let holes = under().take_while(|s| !s.floor()).filter(|s| s.free);
+    let mut holes = holes.map(|s| s.high.min(below));
+    holes.find(|z| floor.is_none_or(|floor| z - floor > bolt.least_hole()))
+}
+
 /// The [`Places`] of the bolt of `conn` through the solid `upper` into the solid `lower`.
 pub(crate) fn places(
     design: &Design,
@@ -199,10 +209,9 @@ fn place_on(
     at: [f64; 2],
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Option<Place>> {
-    let everywhere = [f64::NEG_INFINITY, f64::INFINITY];
-    let core = Footprint {
-        inner: 0.0,
-        outer: bolt.core(),
+    let round = |outer: f64| Footprint {
+        inner: bolt.core(),
+        outer,
     };
     // (Most lines go through material: a ray tells that at once.)
     let below = backend.measure_bbox(parts[0])?.min[2] - 1.0;
@@ -214,9 +223,9 @@ fn place_on(
     let to_axis = Transform::translation(-at[0], -at[1], 0.0);
     let upper_here = near(backend, parts[0], at, bolt)?;
     let upper = place(backend, upper_here, &to_axis)?;
-    if highest(backend, upper, core, f64::INFINITY)?.is_some()
-        || lies(backend, upper, Some(bolt.bears), everywhere)? != Some(Lies::Round)
-    {
+    let everywhere = [f64::NEG_INFINITY, f64::INFINITY];
+    let over = along(backend, upper, round(bolt.bears), everywhere)?;
+    if over.is_empty() || over.iter().any(|s| !s.free) {
         return Ok(None);
     }
     let lower_here = near(backend, parts[1], at, bolt)?;
@@ -225,12 +234,9 @@ fn place_on(
     let seat = bearing_face(design, conn, &Transform::IDENTITY, solids, backend);
     let seat = seat.map_err(GeometryError::new)?;
     let under = seat + conn.washer_thickness(design);
-    let floor = highest(backend, lower, core, under)?;
-    let hole = [
-        floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole()),
-        under,
-    ];
-    let threaded = lies(backend, lower, Some(bolt.thread()), hole)? == Some(Lies::Round);
+    let below = [f64::NEG_INFINITY, under];
+    let thread = along(backend, lower, round(bolt.thread()), below)?;
+    let threaded = hole_from(&thread, bolt, under).is_some();
     if threaded {
         return Ok(Some(Place {
             at,
@@ -240,8 +246,10 @@ fn place_on(
         }));
     }
     // (Its walls may stand farther off.)
+    let floor = thread.iter().find(|s| s.floor()).map(|s| s.high);
+    let hole = floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole());
     let lower = place(backend, parts[1], &to_axis)?;
-    let open = lies(backend, lower, None, hole)? == Some(Lies::Round);
+    let open = lies(backend, lower, [hole, under])? == Some(Lies::Round);
     Ok(open.then_some(Place {
         at,
         seat,

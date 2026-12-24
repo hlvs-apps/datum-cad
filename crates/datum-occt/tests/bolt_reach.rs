@@ -333,23 +333,29 @@ fn a_bolt_reaches_as_far_as_its_length_says() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The design `body` is the middle of.
-fn design(body: &str) -> Design {
-    let source = format!(
+const SHAPES: &str = "fn bar(d: Length, from: Length, to: Length) -> Solid {
+    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
+}
+fn plate(w: Length, from: Length, to: Length) -> Solid {
+    return move(box(w, w, to - from), -w / 2, -w / 2, from);
+}
+";
+
+/// The source `body` is the middle of.
+fn source(body: &str) -> String {
+    format!(
         "struct Hole {{ d: Length }}
 fn main() {{ process fdm; emit it(); }}
-fn bar(d: Length, from: Length, to: Length) -> Solid {{
-    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
-}}
-fn plate(w: Length, from: Length, to: Length) -> Solid {{
-    return move(box(w, w, to - from), -w / 2, -w / 2, from);
-}}
-fn it() -> Part {{
+{SHAPES}fn it() -> Part {{
     let at = bar(3mm, 0mm, 1mm);
 {body}
 }}
 "
-    );
+    )
+}
+
+fn design(body: &str) -> Design {
+    let source = source(body);
     let r = compile(&source);
     assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
     r.design.expect("an IR")
@@ -854,6 +860,212 @@ fn it() -> Part {{
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The base of a [`Deep`] case.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    Modelled,
+    Step,
+    Stl,
+}
+
+/// A thread at the bottom of a recess, maybe with a lip on one side over it and an undercut in it.
+#[derive(Clone, Copy, Debug)]
+struct Deep {
+    of: Of,
+    /// Whether the bolt has a place of its own.
+    located: bool,
+    lid: f64,
+    /// The opening in the lid: 3.4 mm, or 6 mm under a washer.
+    opening: f64,
+    bolt: f64,
+    /// The recess: its width and depth; how thick a lip at its mouth is.
+    wide: f64,
+    recess: f64,
+    lip: f64,
+    /// How far it stays off the axis: 1.35 mm is beside the core of the thread, within its width.
+    off: f64,
+    /// The thread below it, and from where to where under its mouth it is cut away.
+    thread: f64,
+    cut: [f64; 2],
+    turn: f64,
+}
+
+impl Deep {
+    fn random(r: &mut Random) -> Deep {
+        let recess = r.halves(1.0, 8.0);
+        let thread = r.halves(6.0, 14.0);
+        let from = r.halves(1.0, 4.0);
+        let located = r.below(3) > 0;
+        let mut case = Deep {
+            of: r.of(&[Of::Modelled, Of::Step, Of::Stl]),
+            located,
+            lid: r.halves(2.0, 5.0),
+            opening: r.of(&[3.4, 6.0]),
+            bolt: r.of(&[6.0, 8.0, 10.0, 12.0, 16.0]),
+            wide: r.of(&[5.0, 8.0, 12.0]),
+            recess,
+            lip: r.of(&[0.0, 0.5, recess]),
+            off: 1.35,
+            thread,
+            cut: r.of(&[[0.0; 2], [from, from + 1.5]]),
+            turn: if located { r.of(&[0.0, 37.0]) } else { 0.0 },
+        };
+        // (A thin one may reach a little into the way of its core: nothing for a bolt that gets on to
+        // its thread, but none itself.)
+        if case.lip == 0.5 && case.bolt - case.over() <= recess {
+            case.off = r.of(&[1.0, 1.35]);
+        }
+        case
+    }
+
+    /// From under the head to the mouth of the recess.
+    fn over(&self) -> f64 {
+        self.lid + if self.opening > 4.0 { WASHER } else { 0.0 }
+    }
+
+    /// How much of the bolt is in the thread, all round it.
+    fn engaged(&self) -> f64 {
+        let deep = self.bolt - self.over() - self.recess;
+        let [from, to] = self.cut;
+        deep.max(0.0) - (deep.min(to) - from).max(0.0)
+    }
+
+    /// The base, as it stands before it is turned.
+    fn base(&self) -> String {
+        let Deep {
+            wide,
+            recess,
+            lip,
+            off,
+            ..
+        } = self;
+        let end = recess + self.thread;
+        let [from, to] = self.cut.map(|z| recess + z);
+        let mut holes = format!("bar({wide}mm, -{recess}mm, 1mm), bar(2.5mm, -{end}mm, 1mm)");
+        if to > from {
+            holes += &format!(", bar(7mm, -{to}mm, -{from}mm)");
+        }
+        let base = format!("cut(plate(40mm, -40mm, 0mm), fuse({holes}))");
+        if *lip == 0.0 {
+            return base;
+        }
+        format!("fuse({base}, move(box(8mm, 2mm, {lip}mm), {off}mm, -1mm, -{lip}mm))")
+    }
+
+    fn compiled(&self, dir: &Path) -> Design {
+        let mut import = String::new();
+        let mut base = self.base();
+        if self.of != Of::Modelled {
+            let alone = format!("fn main() {{ process fdm; emit {base}; }}\n{SHAPES}");
+            let mut b = OcctBackend::new();
+            let alone = compile(&alone).design.expect("a base");
+            let h = datum_core::geom::lower(&alone, &mut b).unwrap();
+            let file = if self.of == Of::Step {
+                b.write_step(h, &dir.join("base.step")).unwrap();
+                "base.step"
+            } else {
+                b.write_stl(h, &dir.join("base.stl"), 0.01).unwrap();
+                "base.stl"
+            };
+            import = format!("import_geometry bought \"{file}\";\n");
+            base = "bought".into();
+        }
+        let Deep {
+            lid,
+            opening,
+            bolt,
+            turn,
+            ..
+        } = self;
+        let washer = if *opening > 4.0 {
+            ", plain_washer(M3)"
+        } else {
+            ""
+        };
+        let at = if self.located { ", at" } else { "" };
+        let body = format!(
+            "    let base = rotate({base}, 1, 2, 0, {turn}deg);
+    let lid = rotate(cut(plate(24mm, 0mm, {lid}mm), bar({opening}mm, -1mm, 9mm)), 1, 2, 0, {turn}deg);
+    let at = rotate(at, 1, 2, 0, {turn}deg);
+    bolt(provide(base.h, Hole {{ d: 3mm }}{at}), provide(lid.h, Hole {{ d: 3mm }}{at}), cap_screw(M3, {bolt}){washer});
+    return assembly(base, lid);"
+        );
+        let source = import + &source(&body);
+        let path = dir.join("design.datum");
+        std::fs::write(&path, &source).unwrap();
+        let r = compile_path(&path);
+        assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
+        r.design.expect("an IR")
+    }
+
+    /// Holds it against the arithmetic; returns what it is a case of.
+    fn hold(&self, dir: &Path) -> &'static str {
+        let d = self.compiled(dir);
+        let g = build_graph(&d);
+        let order = solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
+        let told = |outcome: OrderOutcome, why: &str| {
+            assert_eq!(order.outcome, outcome, "{self:?}: {}", order.detail);
+            assert!(order.detail.contains(why), "{self:?}: {}", order.detail);
+        };
+        let deep = self.bolt - self.over() - self.recess;
+        // (Where it only ends in the recess, that is as wide as its head or not.)
+        let narrow = self.wide < HEAD;
+        if deep > self.thread && self.located {
+            told(OrderOutcome::Blocked, "has no hole for its shank there");
+            return "too long";
+        }
+        if deep > 0.0 {
+            told(OrderOutcome::Ordered, "");
+            let engaged = order.hardware[0].engaged;
+            let due = self.engaged();
+            assert!(
+                (engaged - due).abs() < 1e-4,
+                "{self:?}: {engaged}, not {due}"
+            );
+            return "engaged";
+        }
+        if narrow && self.bolt > self.over() {
+            let before = format!("a hole wider than its thread, {} mm before", 0.0 - deep);
+            told(OrderOutcome::Indeterminate, &before);
+            return "undecided";
+        }
+        let needed = self.over() + if narrow { 0.0 } else { self.recess };
+        let short = format!("on `lid` (part #1) {needed} mm from where `base` (part #0) begins");
+        told(OrderOutcome::Blocked, &short);
+        "short"
+    }
+}
+
+// Value: protects=a bolt is in its thread as deep as that is all round it, height by height: not in a
+// recess over it, whatever stands in that on one side, nor where the thread is cut away; the same for a
+// part that is modelled, a STEP or an STL, with a washer over an opening wider than the head, with a
+// place of its own or without; fails_when=what is at different heights is taken for one hole, or the
+// thread is counted from the highest material beside the bolt; why_new=a lip at the mouth of a recess
+// made 9 mm of 1 mm; seam=none; no_claim=a thread that is modelled
+#[test]
+fn a_thread_is_as_deep_as_it_is_all_round_the_bolt() {
+    let dir = common::scratch("bolt_depth");
+    let mut random = Random(0x1c_128d);
+    let mut met = std::collections::BTreeMap::new();
+    // (A tip right at the floor of its hole is no case of its own.)
+    let mut cases = (0..).map(|_| Deep::random(&mut random));
+    for case in (&mut cases)
+        .filter(|c| (c.bolt - c.over() - c.recess - c.thread).abs() > 0.1)
+        .take(DEEP_CASES)
+    {
+        *met.entry(case.hold(&dir)).or_insert(0) += 1;
+    }
+    let kinds: Vec<&str> = met.keys().copied().collect();
+    assert_eq!(
+        kinds,
+        ["engaged", "short", "too long", "undecided"],
+        "{met:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const DEEP_CASES: usize = 18;
 
 // Value: protects=a hole that lets the head through and carries the washer is one a bolt can be in;
 // fails_when=only what is under the head counts, so of two holes in line one is not looked at (ORDERED

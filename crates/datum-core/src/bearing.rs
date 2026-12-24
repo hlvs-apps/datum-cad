@@ -1,10 +1,14 @@
 //! What a bolt meets of a part along its line: the material its head or washer comes to rest on,
 //! where the part it is screwed into begins, and whether that is round it or beside it.
 //!
-//! Both are asked of the material inside a round footprint about the bolt's line: how high it reaches
-//! ([`highest`]), and how it lies about the line ([`lies`]). A solid is asked by the kernel: what it
-//! shares with a column over that footprint. A mesh (an STL) is no solid a boolean could take; it is
-//! read off its triangles, exactly.
+//! Asked is the material inside a round footprint about the bolt's line: how high it reaches
+//! ([`highest`]), and at what heights it closes round the line ([`along`]); and how all of the part lies
+//! about the line ([`lies`]). A solid is asked by the kernel: what it shares with a column over that
+//! footprint. A mesh (an STL) is no solid a boolean could take; it is read off its triangles, exactly.
+
+mod along;
+
+pub(crate) use along::{along, Stretch};
 
 use crate::assembly::Transform;
 use crate::geom::{lower_envelope, GeometryBackend, GeometryError, GeometryResult, Handle};
@@ -41,11 +45,9 @@ pub(crate) fn highest(
         return highest_of_solids(backend, body, footprint, below);
     }
     let of_mesh = highest_of_mesh(&mesh, footprint, below);
-    if backend.face_count(body)? == mesh.len() {
+    let Some(solids) = solids_beside(backend, body, &mesh)? else {
         return Ok(of_mesh);
-    }
-    let solids = backend.solids_of(body)?;
-    let solids = backend.compound(&solids)?;
+    };
     let of_solids = highest_of_solids(backend, solids, footprint, below)?;
     Ok(of_mesh.into_iter().chain(of_solids).reduce(f64::max))
 }
@@ -84,6 +86,22 @@ fn highest_of_solids(
     Ok(Some(backend.measure_bbox_tight(shared)?.max[2]))
 }
 
+/// What of `body` is no part of its `mesh`. `None`: nothing.
+fn solids_beside(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    mesh: &[[[f64; 3]; 3]],
+) -> GeometryResult<Option<Handle>> {
+    if mesh.is_empty() {
+        return Ok(Some(body));
+    }
+    if backend.face_count(body)? == mesh.len() {
+        return Ok(None);
+    }
+    let solids = backend.solids_of(body)?;
+    backend.compound(&solids).map(Some)
+}
+
 /// What `body` has inside `column`. `None`: nothing.
 fn shared_with(
     backend: &mut impl GeometryBackend,
@@ -109,12 +127,11 @@ pub(crate) enum Lies {
     Aside,
 }
 
-/// How the material of `body` lies about the `+Z` axis, between the heights `low` and `high` (mm) and
-/// within the diameter `outer` (`None`: however far away). `None`: there is none.
+/// How the material of `body` lies about the `+Z` axis, however far away, between the heights `low` and
+/// `high` (mm). `None`: there is none.
 pub(crate) fn lies(
     backend: &mut impl GeometryBackend,
     body: Handle,
-    outer: Option<f64>,
     [low, high]: [f64; 2],
 ) -> GeometryResult<Option<Lies>> {
     let bounds = backend.measure_bbox(body)?;
@@ -125,37 +142,46 @@ pub(crate) fn lies(
     let mesh = backend.mesh_triangles(body)?;
     let mut points: Vec<[f64; 2]> = Vec::new();
     for t in &mesh {
-        points_of_triangle(t, outer, [low, high], &mut points);
+        points_of_triangle(t, [low, high], &mut points);
     }
-    if mesh.is_empty() || backend.face_count(body)? != mesh.len() {
-        let solids = match mesh.is_empty() {
-            true => body,
-            false => {
-                let solids = backend.solids_of(body)?;
-                backend.compound(&solids)?
-            }
-        };
-        let height = high - low;
-        let column = match outer {
-            Some(d) => {
-                let column = backend.cylinder(d, height)?;
-                backend.translate(column, 0.0, 0.0, low)?
-            }
-            None => {
-                let [x, y] = [0, 1].map(|k| bounds.max[k] - bounds.min[k] + 2.0);
-                let slab = backend.box3(x, y, height)?;
-                backend.translate(slab, bounds.min[0] - 1.0, bounds.min[1] - 1.0, low)?
-            }
-        };
-        if let Some(shared) = shared_with(backend, solids, column)? {
-            let shown = backend.collision_mesh(shared).ok_or_else(|| {
-                GeometryError::new("the material round a bolt's line could not be meshed")
-            })?;
-            let corners = shown.triangles(&Transform::IDENTITY).into_iter().flatten();
-            points.extend(corners.map(|p| [p[0], p[1]]));
-        }
-    }
+    let solids = solids_in(backend, body, &mesh, None, [low, high])?;
+    points.extend(solids.into_iter().flatten().map(|p| [p[0], p[1]]));
     Ok(round(&points))
+}
+
+/// The surface, in triangles, of what the solids of `body` beside its `mesh` have between the heights
+/// `low` and `high` and within the diameter `outer` (`None`: however far away).
+fn solids_in(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    mesh: &[[[f64; 3]; 3]],
+    outer: Option<f64>,
+    [low, high]: [f64; 2],
+) -> GeometryResult<Vec<[[f64; 3]; 3]>> {
+    let Some(solids) = solids_beside(backend, body, mesh)? else {
+        return Ok(Vec::new());
+    };
+    let height = high - low;
+    let column = match outer {
+        Some(d) => {
+            let column = backend.cylinder(d, height)?;
+            backend.translate(column, 0.0, 0.0, low)?
+        }
+        None => {
+            let bounds = backend.measure_bbox(solids)?;
+            let [x, y] = [0, 1].map(|k| bounds.max[k] - bounds.min[k] + 2.0);
+            let slab = backend.box3(x, y, height)?;
+            backend.translate(slab, bounds.min[0] - 1.0, bounds.min[1] - 1.0, low)?
+        }
+    };
+    let Some(shared) = shared_with(backend, solids, column)? else {
+        return Ok(Vec::new());
+    };
+    let shown = backend.collision_mesh(shared);
+    let shown = shown.ok_or_else(|| {
+        GeometryError::new("the material round a bolt's line could not be meshed")
+    })?;
+    Ok(shown.triangles(&Transform::IDENTITY))
 }
 
 /// [`Lies`] of the pieces these `points` are the corners of, none of which reaches half round the
@@ -174,30 +200,12 @@ fn round(points: &[[f64; 2]]) -> Option<Lies> {
     })
 }
 
-/// The corners, seen along the axis, of what triangle `t` has within the diameter `outer` and between
-/// the two heights. (Of a piece that the axis goes through, points on every side of it.)
-fn points_of_triangle(
-    t: &[[f64; 3]; 3],
-    outer: Option<f64>,
-    [low, high]: [f64; 2],
-    points: &mut Vec<[f64; 2]>,
-) {
+/// The corners, seen along the axis, of what triangle `t` has between the two heights. (Of a piece that
+/// the axis goes through, points on every side of it.)
+fn points_of_triangle(t: &[[f64; 3]; 3], [low, high]: [f64; 2], points: &mut Vec<[f64; 2]>) {
     let part = clipped(&clipped(t, high, 1.0), low, -1.0);
-    let radius = outer.map_or(f64::INFINITY, |d| 0.5 * d);
-    let mut inside = part.len() > 2;
-    let mut turned = 0.0;
-    for (k, p) in part.iter().enumerate() {
-        let q = part[(k + 1) % part.len()];
-        if p[0].hypot(p[1]) <= radius {
-            points.push([p[0], p[1]]);
-        }
-        let along = crossings(*p, q, radius).into_iter().flatten();
-        points.extend(along.map(|s| [p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1])]));
-        let side = p[0] * q[1] - p[1] * q[0];
-        inside &= side != 0.0 && side * turned >= 0.0;
-        turned = side;
-    }
-    if inside {
+    points.extend(part.iter().map(|p| [p[0], p[1]]));
+    if part.len() > 2 && over(t, [0.0; 2]).is_some_and(|z| (low..=high).contains(&z)) {
         points.extend([[1.0, 0.0], [-0.5, 0.75], [-0.5, -0.75]]);
     }
 }
@@ -280,13 +288,7 @@ fn highest_of_triangle(t: &[[f64; 3]; 3], footprint: Footprint, below: f64) -> O
         }
     }
     // Inside the triangle it is highest where the outer circle lies farthest uphill.
-    let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
-    let area = u[0] * v[1] - u[1] * v[0];
-    if area != 0.0 {
-        let slope = [
-            (u[2] * v[1] - u[1] * v[2]) / area,
-            (u[0] * v[2] - u[2] * v[0]) / area,
-        ];
+    if let Some((on_the_axis, slope)) = plane(t) {
         let steep = dot(slope, slope).sqrt();
         let uphill = if steep > 0.0 {
             slope.map(|x| x / steep)
@@ -294,17 +296,39 @@ fn highest_of_triangle(t: &[[f64; 3]; 3], footprint: Footprint, below: f64) -> O
             [1.0, 0.0]
         };
         let at = uphill.map(|x| x * outer);
-        let z = t[0][2] + dot(slope, [at[0] - t[0][0], at[1] - t[0][1]]);
-        let inside = (0..3).all(|k| {
-            let (p, q) = (t[k], t[(k + 1) % 3]);
-            let side = (q[0] - p[0]) * (at[1] - p[1]) - (q[1] - p[1]) * (at[0] - p[0]);
-            side * area >= 0.0
-        });
-        if inside && z <= below {
+        let z = on_the_axis + steep * outer;
+        if z <= below && over(t, at).is_some() {
             see([at[0], at[1], z]);
         }
     }
     found
+}
+
+/// Twice the area of `t` seen from above: negative when it looks down.
+fn area(t: &[[f64; 3]; 3]) -> f64 {
+    let [u, v] = [1, 2].map(|k| [t[k][0] - t[0][0], t[k][1] - t[0][1]]);
+    u[0] * v[1] - u[1] * v[0]
+}
+
+/// The plane of `t`: how high it is on the axis, and its slope. `None`: it is upright.
+fn plane(t: &[[f64; 3]; 3]) -> Option<(f64, [f64; 2])> {
+    let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
+    let area = area(t);
+    let slope = [
+        (u[2] * v[1] - u[1] * v[2]) / area,
+        (u[0] * v[2] - u[2] * v[0]) / area,
+    ];
+    let z = t[0][2] - dot(slope, [t[0][0], t[0][1]]);
+    (area != 0.0 && z.is_finite()).then_some((z, slope))
+}
+
+/// How high `t` is at the point `at`, seen along the axis. `None`: it is not there.
+fn over(t: &[[f64; 3]; 3], at: [f64; 2]) -> Option<f64> {
+    let whole = area(t);
+    let at = [at[0], at[1], 0.0];
+    let shares = [0, 1, 2].map(|k| area(&[at, t[(k + 1) % 3], t[(k + 2) % 3]]) / whole);
+    let inside = whole != 0.0 && shares.iter().all(|s| *s >= 0.0);
+    inside.then(|| (0..3).map(|k| shares[k] * t[k][2]).sum())
 }
 
 fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {

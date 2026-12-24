@@ -620,6 +620,7 @@ fn main() {
                 displaced: 0,
                 legs: vec![(up, 40.0)],
                 engaged: 5.0,
+                turning: 5.0,
                 path: None,
             }],
             ..Default::default()
@@ -684,6 +685,7 @@ fn main() {
             displaced: 0,
             legs: vec![(up, 40.0)],
             engaged: 5.0,
+            turning: 5.0,
             path: None,
         };
         let pose = |offset: [f64; 3], open: f64| crate::insertion::RigidWaypoint {
@@ -1116,6 +1118,7 @@ fn main() {
                 displaced: 1,
                 legs: vec![([0.0, 0.0, 1.0], 20.0)],
                 engaged: 3.0,
+                turning: 3.0,
                 path: None,
             }],
             ..Default::default()

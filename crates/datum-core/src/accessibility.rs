@@ -1269,6 +1269,7 @@ mod tests {
                     displaced: 0,
                     legs: vec![([0.0, 0.0, 1.0], 100.0)],
                     engaged: 0.0,
+                    turning: 0.0,
                     path: None,
                 })
                 .collect();

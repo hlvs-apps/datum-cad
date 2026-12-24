@@ -512,12 +512,12 @@ impl Motions<'_> {
             }
             false => [0.0; 3],
         };
-        (h.engaged > 1e-9 && pitch.value > 1e-9).then_some(Helix {
+        (h.turning > 1e-9 && pitch.value > 1e-9).then_some(Helix {
             by: usize::MAX,
             pivot,
             out,
             pitch: pitch.value,
-            engaged: h.engaged,
+            engaged: h.turning,
         })
     }
 
