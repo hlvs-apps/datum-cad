@@ -38,7 +38,9 @@ struct Sweeper : Fitter {
     return z;
   }
   // Whether the two ends of a stretch that is this wide in the map can become one point.
+  // (The edges of a scan are not that exact themselves: there it always may.)
   bool mayMerge(const Chain& c, double wide, const std::vector<double>& steep) {
+    if (faces_.size() > 5000) return true;
     return wide < options_.small * std::min(steep[nodeOf(c.va)], steep[nodeOf(c.vb)]);
   }
   int dropPoints() {
@@ -57,7 +59,7 @@ struct Sweeper : Fitter {
             len += q.Distance(p);
             p = q;
           }
-          d = len < 1e-6;
+          d = len < (faces_.size() > 5000 ? 1e-6 : 2e-7);  // shorter is nothing to the kernel
           if (!d) {
             double w = 0;
             Vec2 a = curveXy(c.curve, c.ta);
@@ -991,7 +993,7 @@ struct Sweeper : Fitter {
             const Vec2 q = curveXy(c.curve, c.ta + (c.tb - c.ta) * j / 8);
             x = std::max(x, std::hypot(q[0] - a[0], q[1] - a[1]));
           }
-          d = (l < options_.small && (l < 1e-6 || mayMerge(c, x, steep))) ||
+          d = (l < options_.small && (l < 2e-7 || mayMerge(c, x, steep))) ||
               (s > 1e-6 && x < 3 * s);
         }
         if (d) {

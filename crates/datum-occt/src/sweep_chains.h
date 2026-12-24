@@ -197,34 +197,34 @@ struct ChainBuilder : Arrangement {
     for (double e = e0 * 10; e <= 1.01e-3 && e < .5 * wide; e *= 10) r.push_back(e);
     return r;
   }
-  double room(int h) const {  // free way from the middle of half edge h into the region on its left
-    int f = map_.region[h];
-    double c = map_.clearance[f];
-    if (!f) return 1;
-    auto &p = map_.points[map_.tail(h)], &q = map_.points[map_.head(h)];
-    double mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, dx = q[0] - p[0], dy = q[1] - p[1],
-           n = std::hypot(dx, dy), nx = -dy / n, ny = dx / n, best = 1e300;
-    size_t cnt = 0;
-    for (int h0 : map_.loops[f]) {
-      int g = h0;
-      do {
-        if (g != h && g != (h ^ 1)) {
-          auto &a = map_.points[map_.tail(g)], &b = map_.points[map_.head(g)];
-          double sa = (a[0] - mx) * dx / n + (a[1] - my) * dy / n,
-                 sb = (b[0] - mx) * dx / n + (b[1] - my) * dy / n;
-          if ((sa <= 0) != (sb <= 0)) {
-            double ha = (a[0] - mx) * nx + (a[1] - my) * ny,
-                   hb = (b[0] - mx) * nx + (b[1] - my) * ny,
-                   w = ha + (hb - ha) * (0 - sa) / (sb - sa);
+  // The free way from the middle of half edge h into the region on its left, straight ahead. Beyond
+  // `FAR` it is all the same.
+  static constexpr double FAR = 1e-2;
+  double room(int h) const {
+    if (!map_.region[h]) return 1;
+    const Vec2 &p = map_.points[map_.tail(h)], &q = map_.points[map_.head(h)];
+    const double mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, dx = q[0] - p[0], dy = q[1] - p[1],
+                 n = std::hypot(dx, dy), nx = -dy / n, ny = dx / n;
+    const Grid& g = borderGrid_;
+    double best = FAR;
+    for (double way = std::min(g.h, FAR);; way = std::min(4 * way, FAR)) {
+      const double ex = mx + nx * way, ey = my + ny * way;
+      for (int cy = g.cy(std::min(my, ey)); cy <= g.cy(std::max(my, ey)); cy++)
+        for (int cx = g.cx(std::min(mx, ex)); cx <= g.cx(std::max(mx, ex)); cx++)
+          for (int i = g.st[cy * g.nx + cx]; i < g.st[cy * g.nx + cx + 1]; i++) {
+            if (g.it[i] == h / 2) continue;
+            const Segment& e = map_.segments[g.it[i]];
+            const Vec2 &a = map_.points[e.a], &b = map_.points[e.b];
+            const double sa = ((a[0] - mx) * dx + (a[1] - my) * dy) / n,
+                         sb = ((b[0] - mx) * dx + (b[1] - my) * dy) / n;
+            if ((sa <= 0) == (sb <= 0)) continue;
+            const double ha = (a[0] - mx) * nx + (a[1] - my) * ny,
+                         hb = (b[0] - mx) * nx + (b[1] - my) * ny,
+                         w = ha + (hb - ha) * (0 - sa) / (sb - sa);
             if (w > 0) best = std::min(best, w);
           }
-        }
-        g = map_.next[g];
-      } while (g != h0 && ++cnt < 20000);
+      if (best <= way || way == FAR) return best;
     }
-    // the ray only sees what lies straight ahead: also keep off the ends of the segment's
-    // neighbours
-    return best < 1e300 ? best : c;
   }
   bool beside(const Hit& l, int s, double x, double y, double nx, double ny, double wide,
               gp_Pnt2d& q, gp_Pnt& P, Ctx& c) const {

@@ -34,6 +34,8 @@
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_ToroidalSurface.hxx>
 #include <IntTools_Context.hxx>
+#include <ShapeFix_Edge.hxx>
+#include <TopoDS_Iterator.hxx>
 
 #include "src/sweep_fit.h"
 
@@ -659,6 +661,20 @@ class Grower {
         for (auto& n : normals[f.first]) away_[v][number[r]] += n;
       }
       for (auto& n : away_[v]) n.Normalize();
+      // A sharp edge can run out smoothly into its end: what is left of its rounding there is
+      // narrower than anything, and the faces go on into each other after all.
+      for (size_t a = 0; a < away_[v].size(); a++)
+        for (size_t b = away_[v].size(); b-- > a + 1;) {
+          if ((away_[v][a] - away_[v][b]).Magnitude() * by_ > 1e-4) continue;
+          away_[v][a] = (away_[v][a] + away_[v][b]).Normalized();
+          away_[v].erase(away_[v].begin() + b);
+          for (auto& g : group_[v]) {
+            if (g.second == (int)b)
+              g.second = (int)a;
+            else if (g.second > (int)b)
+              g.second--;
+          }
+        }
     }
   }
 
@@ -1240,8 +1256,74 @@ class Grower {
     throw Unusable("a crease beside a sharp inner edge is too narrow");
   }
 
+  // The two edges of a face that is all length and no width, which cutting can leave behind.
+  static std::vector<TopoDS_Edge> lens(const TopoDS_Shape& face) {
+    std::vector<TopoDS_Edge> e;
+    for (TopExp_Explorer x(face, TopAbs_EDGE); x.More(); x.Next())
+      e.push_back(TopoDS::Edge(x.Current()));
+    if (e.size() != 2 || e[0].IsSame(e[1])) return {};
+    double from[2], to[2];
+    Handle(Geom_Curve) c[2];
+    for (int k = 0; k < 2; k++) {
+      if (BRep_Tool::Degenerated(e[k])) return {};
+      c[k] = BRep_Tool::Curve(e[k], from[k], to[k]);
+      if (c[k].IsNull()) return {};
+    }
+    for (int i = 1; i < 16; i++) {
+      const gp_Pnt p = c[0]->Value(from[0] + (to[0] - from[0]) * i / 16);
+      double near = 1e300;
+      for (int j = 0; j <= 256; j++)
+        near = std::min(near, p.Distance(c[1]->Value(from[1] + (to[1] - from[1]) * j / 256)));
+      const double step = c[1]->Value(from[1]).Distance(c[1]->Value(to[1])) / 256;
+      if (near > 1e-6 + step) return {};
+    }
+    return e;
+  }
+  // Without such faces: their neighbours on either side meet in one of the two edges.
+  static std::vector<TopoDS_Shape> withoutLenses(std::vector<TopoDS_Shape> faces) {
+    BRep_Builder B;
+    for (size_t i = 0; i < faces.size(); i++) {
+      const auto e = lens(faces[i]);
+      if (e.empty()) continue;
+      TopoDS_Vertex a[2], b[2];
+      TopExp::Vertices(e[0], a[0], a[1]);
+      TopExp::Vertices(e[1], b[0], b[1]);
+      const bool with = a[0].IsSame(b[0]) && a[1].IsSame(b[1]);
+      if (!with && !(a[0].IsSame(b[1]) && a[1].IsSame(b[0]))) continue;
+      faces.erase(faces.begin() + i--);
+      for (auto& f : faces) {
+        TopExp_Explorer x(f, TopAbs_EDGE);
+        while (x.More() && !x.Current().IsSame(e[1])) x.Next();
+        if (!x.More()) continue;
+        TopoDS_Face n = TopoDS::Face(f.Oriented(TopAbs_FORWARD).EmptyCopied());
+        for (TopExp_Explorer w(f.Oriented(TopAbs_FORWARD), TopAbs_WIRE); w.More(); w.Next()) {
+          TopoDS_Shape wire = w.Current().Oriented(TopAbs_FORWARD).EmptyCopied();
+          int edges = 0, same = 0;
+          for (TopoDS_Iterator q(w.Current().Oriented(TopAbs_FORWARD)); q.More(); q.Next()) {
+            TopoDS_Shape edge = q.Value();
+            if (edge.IsSame(e[1]))
+              edge = e[0].Oriented(with ? edge.Orientation() : TopAbs::Reverse(edge.Orientation()));
+            edges++;
+            same += edge.IsSame(e[0]);
+            B.Add(wire, edge);
+          }
+          if (edges == 2 && same == 2) continue;  // it was a hole of the same shape
+          wire.Closed(true);
+          B.Add(n, wire.Oriented(w.Current().Orientation()));
+        }
+        ShapeFix_Edge().FixAddPCurve(TopoDS::Edge(e[0].Oriented(TopAbs_FORWARD)), n, false, 1e-6);
+        B.UpdateEdge(e[0], 1.1e-6);
+        for (auto& v : a)
+          if (BRep_Tool::Tolerance(v) < 1.1e-6) B.UpdateVertex(v, 1.1e-6);
+        f = n.Oriented(f.Orientation());
+      }
+    }
+    return faces;
+  }
+
   // What closes to a solid: every edge between two faces.
-  static TopoDS_Shape closed(const std::vector<TopoDS_Shape>& faces) {
+  static TopoDS_Shape closed(const std::vector<TopoDS_Shape>& pieces) {
+    const std::vector<TopoDS_Shape> faces = withoutLenses(pieces);
     BRep_Builder B;
     TopoDS_Compound all;
     B.MakeCompound(all);
@@ -1373,8 +1455,12 @@ class Grower {
         const TopoDS_Face face = TopoDS::Face(piece);
         gp_Pnt p;
         gp_Dir n;
-        if (!within(face, context, p, n))
-          throw Unusable("a crease beside a sharp inner edge is too narrow");
+        if (!within(face, context, p, n)) {
+          if (lens(face).empty())
+            throw Unusable("a crease beside a sharp inner edge is too narrow");
+          kept.push_back(face);  // `closed` does away with it
+          continue;
+        }
         const auto [far, from] = nearest(p, boxes);
         if (far < by_ - 5e-6) continue;
         // seen from outside, away from the part

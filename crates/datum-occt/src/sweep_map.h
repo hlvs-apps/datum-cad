@@ -99,8 +99,9 @@ struct Arrangement : Source {
   // The round edges of one upright cylinder all lie on one circle in the map. Cut at the same
   // angles they share their chords and need not be told apart, which would take 100,000 places a
   // circle.
-  std::vector<int> ring_;           // curve -> its circle, or -1
-  static double turned(double a) {  // into one turn
+  std::vector<int> ring_;                // curve -> its circle, or -1
+  static constexpr size_t SCAN = 20000;  // more curves than any part that was designed
+  static double turned(double a) {       // into one turn
     const double turn = 2 * M_PI;
     return a - turn * std::floor(a / turn);
   }
@@ -196,7 +197,7 @@ struct Arrangement : Source {
       }
       number++;
     }
-    if (curves_.size() <= 5000) cutCopiesAlike(number);  // a scan has none
+    if (curves_.size() <= SCAN) cutCopiesAlike(number);  // a scan has none
   }
   // The same for any edge that stands above another one, such as the two rims of a wall.
   void cutCopiesAlike(int number) {
@@ -402,10 +403,10 @@ struct Arrangement : Source {
       return false;
     };
     double flo = options_.snap * .2;
-    size_t tot = 0;
+    size_t tot = 0, most = 0;
     int pass = 0;
     // A scan has hardly any curves that run together, and too many chords to match them all.
-    const bool match = n <= 5000;
+    const bool match = n <= SCAN;
     // Pairs of chords that lie to each other as their curves do stay that way while they last.
     std::unordered_set<uint64_t> settled;
     auto name = [&](const std::pair<int, int>& i, const std::pair<int, int>& j) {
@@ -430,7 +431,8 @@ struct Arrangement : Source {
           al += std::hypot(xy[k][i][0] - xy[k][i + 1][0], xy[k][i][1] - xy[k][i + 1][1]);
         }
       tot = id.size();
-      if (tot > options_.places) throw TooFine("the part's outline needs too many points");
+      if (pass == 0) most = std::max(options_.places, 4 * tot);  // a part of many edges needs many
+      if (tot > most) throw TooFine("the part's outline needs too many points");
       al /= std::max<size_t>(1, tot);
       Grid g = grid(std::max(al * 1.5, 1e-3));
       g.build(tot, [&](size_t i, auto emit) {
@@ -1138,7 +1140,17 @@ struct Arrangement : Source {
   static constexpr double BESIDE = 3e-4;
   Grid foldGrid_;
   std::vector<int> foldSegments_;
+  Grid borderGrid_;  // of all segments
   void layFolds() {
+    double all = 0;
+    for (const Segment& e : map_.segments)
+      all += std::hypot(map_.points[e.a][0] - map_.points[e.b][0],
+                        map_.points[e.a][1] - map_.points[e.b][1]);
+    borderGrid_ = grid(std::max(1.5 * all / std::max<size_t>(1, map_.segments.size()), 1e-3));
+    borderGrid_.build(map_.segments.size(), [&](size_t i, auto emit) {
+      const Segment& e = map_.segments[i];
+      segcells(borderGrid_, map_.points[e.a], map_.points[e.b], options_.snap, emit);
+    });
     for (size_t e = 0; e < map_.segments.size(); e++)
       for (const Tag& t : map_.segments[e].tags)
         if (curves_[t.k].type) {

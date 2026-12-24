@@ -326,10 +326,18 @@ struct Source {
       auto T = BRep_Tool::Triangulation(S.f, l);
       // Now and then the mesher leaves out a sound face, and takes it with other settings.
       if (laid.empty() || !laid[i])
-        for (double d : {2.5, .5, 5.}) {
+        for (const auto& [finer, angle] : {std::pair<double, double>{2.5, 1},
+                                           {.5, 1},
+                                           {5, 1},
+                                           {1, 2.5},
+                                           {1, .4},
+                                           {.1, .4},
+                                           {.02, .1}}) {
           if (!T.IsNull()) break;
           IMeshTools_Parameters other = mp;
-          other.Deflection *= d;
+          other.Deflection *= finer;
+          other.Angle *= angle;
+          other.MinSize = 1e-7;
           other.InParallel = false;
           BRepMesh_IncrementalMesh again(S.f, other);
           T = BRep_Tool::Triangulation(S.f, l);
