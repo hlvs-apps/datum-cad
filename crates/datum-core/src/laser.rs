@@ -7,6 +7,8 @@ use cavalier_contours::polyline::{
     seg_arc_radius_and_center, seg_closest_point, seg_tangent_vector, PlineContainsResult,
     PlineSource, PlineSourceMut, PlineVertex, Polyline,
 };
+use cavalier_contours::static_aabb2d_index::StaticAABB2DIndex;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 #[derive(Clone, Debug)]
@@ -126,6 +128,8 @@ impl CutProfile {
 /// The sharpest corner of a cut the round beam may leave rounded, in degrees. It stops
 /// `(1 / sin(angle / 2) - 1) / 2` kerf widths before the tip: 3.3 at this angle.
 const SHARPEST_CORNER_DEG: f64 = 15.0;
+/// Two directions this near to each other are the same, in radians.
+const ANGLE_TOLERANCE: f64 = 1e-6;
 
 /// Positive offsets run left of the oriented contour. The outer path grows
 /// while holes shrink, regardless of the orientation supplied by the kernel.
@@ -215,15 +219,20 @@ fn gap_between(paths: &[Polyline]) -> Option<Vector2<f64>> {
 
 type Vertex = PlineVertex<f64>;
 
-/// The corner of the cut in which the beam turns at vertex `i` of its `path` (`offset` to the
-/// left of the boundary): the triangle in which the boundary may stay out of its reach.
-///
-/// The beam touches the boundary at two points there and leaves what lies between them. A corner
-/// narrows from these points to its tip, so it fits the triangle that stands on them with
-/// [`SHARPEST_CORNER_DEG`] at its own tip. A slot narrower than the beam does not narrow, so its
-/// sides leave the triangle. `None` for a turn whose triangle the beam reaches anyway, such as
-/// between two chords of a curve.
-fn corner_at(path: &Polyline, i: usize, offset: f64) -> Option<[Vector2<f64>; 3]> {
+/// A corner of the cut in which the beam turns.
+struct Corner {
+    /// The beam's direction as it arrives and as it leaves.
+    beam: [Vector2<f64>; 2],
+    /// Where the beam touches the boundary on arriving and on leaving, and the tip of
+    /// [`SHARPEST_CORNER_DEG`] over these two points: the boundary may stay out of the beam's reach
+    /// in this triangle.
+    triangle: [Vector2<f64>; 3],
+}
+
+/// The corner in which the beam turns at vertex `i` of its `path` (`offset` to the left of the
+/// boundary). `None` for a turn whose triangle the beam reaches anyway, such as between two chords
+/// of a curve.
+fn corner_at(path: &Polyline, i: usize, offset: f64) -> Option<Corner> {
     let before = path[path.prev_wrapping_index(i)];
     let here = path[i];
     let after = path[path.next_wrapping_index(i)];
@@ -237,7 +246,93 @@ fn corner_at(path: &Polyline, i: usize, offset: f64) -> Option<[Vector2<f64>; 3]
     let height = 0.5 * offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).tan();
     let [first, second] = [arriving, leaving].map(|d| center - d.perp().scale(offset));
     let tip = (first + second).scale(0.5) + ahead.scale(height);
-    ((tip - center).length() > 2.0 * offset.abs()).then_some([first, second, tip])
+    ((tip - center).length() > 2.0 * offset.abs()).then_some(Corner {
+        beam: [arriving, leaving],
+        triangle: [first, second, tip],
+    })
+}
+
+/// The boundary between the two points where the beam touches it in a corner.
+struct Stretch {
+    /// Its first edge, and how many follow.
+    first: usize,
+    following: usize,
+    /// Where it does not narrow to one tip, if anywhere.
+    slot: Option<Vector2<f64>>,
+}
+
+impl Stretch {
+    /// Whether it has the edge `i` of a boundary of `count` edges.
+    fn has(&self, i: usize, count: usize) -> bool {
+        (i + count - self.first) % count <= self.following
+    }
+}
+
+/// The stretch of `source` that the beam leaves in `corner`. It narrows to one tip when it goes in
+/// and comes out once, and no part of the way out runs at less than [`SHARPEST_CORNER_DEG`] to an
+/// earlier part of the way in. The sides of a slot are parallel, so a corner that goes on as one
+/// does not.
+fn stretch_in(
+    source: &Polyline,
+    index: &StaticAABB2DIndex<f64>,
+    corner: &Corner,
+    offset: f64,
+) -> Option<Stretch> {
+    let [from, to, _] = corner.triangle;
+    let near = 0.01 * offset.abs();
+    let touched = |p: Vector2<f64>| {
+        let distance = |i: usize| {
+            let (a, b) = (source[i], source[source.next_wrapping_index(i)]);
+            (p - seg_closest_point(a, b, p, f64::EPSILON)).length()
+        };
+        index
+            .query(p.x - near, p.y - near, p.x + near, p.y + near)
+            .into_iter()
+            .min_by(|i, j| distance(*i).total_cmp(&distance(*j)).then(i.cmp(j)))
+    };
+    let (first, last) = (touched(from)?, touched(to)?);
+    let count = source.vertex_count();
+    let following = (last + count - first) % count;
+    let stretch = |slot| {
+        Some(Stretch {
+            first,
+            following,
+            slot,
+        })
+    };
+
+    // How far the boundary has turned since the first touch point, positive the corner's way.
+    let turn = |a: Vector2<f64>, b: Vector2<f64>| offset.signum() * a.perp_dot(b).atan2(a.dot(b));
+    let [arriving, leaving] = corner.beam;
+    let whole = turn(arriving, leaving);
+    let widest = std::f64::consts::PI - SHARPEST_CORNER_DEG.to_radians();
+    let (mut turned, mut least, mut direction, mut comes_out) = (0.0_f64, 0.0_f64, arriving, false);
+    for step in 0..=following {
+        let i = (first + step) % count;
+        let (a, b) = (source[i], source[source.next_wrapping_index(i)]);
+        let start = if step == 0 { from } else { a.pos() };
+        let end = if step == following { to } else { b.pos() };
+        if start.fuzzy_eq_eps(end, 1e-5) {
+            continue; // too short to have a direction
+        }
+        if step > 0 && step < following && a.bulge.abs() >= 1.0 {
+            return stretch(Some(end)); // half a circle
+        }
+        for p in [start, end] {
+            let next = seg_tangent_vector(a, b, p);
+            turned += turn(direction, next);
+            direction = next;
+            least = least.min(turned);
+            let out = turned > 0.5 * whole;
+            if turned - least > widest + ANGLE_TOLERANCE || comes_out && !out {
+                return stretch(Some(p));
+            }
+            comes_out = out;
+        }
+    }
+    // Anything else has gone round once more.
+    let rest = turned + turn(direction, leaving) - whole;
+    stretch((rest.abs() > 1.0).then_some(to))
 }
 
 /// Whether the segment from `a` to `b` lies in the triangle `corner`: its ends and, for an arc,
@@ -264,15 +359,19 @@ fn holds(corner: &[Vector2<f64>; 3], p: Vector2<f64>) -> bool {
 /// A point of `source` the beam on `path` (`offset` to its left) loses, `None` when it loses none.
 /// A round beam of radius r leaves up to r of an inside corner of 60 degrees or more, so every point
 /// within 2r of its centerline is cut. A point farther away has to lie in a corner of the
-/// path ([`corner_at`]). The proof covers complete source segments. The spatial index limits
-/// the candidates to cutter segments within reach of the interval midpoint.
+/// path ([`corner_at`]) that narrows to a tip ([`stretch_in`]). The proof covers complete
+/// source segments. The spatial index limits the candidates to cutter segments within reach of the
+/// interval midpoint.
 fn first_lost_point(source: &Polyline, path: &Polyline, offset: f64) -> Option<Vector2<f64>> {
     let reach = 2.0 * offset.abs();
     // The farthest tip of a corner from the path.
     let corner_reach = offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).sin();
     let index = path.create_approx_aabb_index();
+    let mut source_index = None;
+    // The corners looked at so far, by their vertex of the path.
+    let mut corners: BTreeMap<usize, Option<(Corner, Stretch)>> = BTreeMap::new();
     let mut pending = Vec::new();
-    for edge in source.iter_segments() {
+    for (number, edge) in source.iter_segments().enumerate() {
         pending.push(edge);
         while let Some((a, b)) = pending.pop() {
             let chord = b.pos() - a.pos();
@@ -321,22 +420,40 @@ fn first_lost_point(source: &Polyline, path: &Polyline, offset: f64) -> Option<V
             if !midpoint_reachable || last {
                 // Out of reach, unless in a corner. `corner_reach` finds the turns whose
                 // triangle can hold the midpoint.
-                let corners: Vec<_> = index
-                    .query(
-                        mid.x - corner_reach,
-                        mid.y - corner_reach,
-                        mid.x + corner_reach,
-                        mid.y + corner_reach,
-                    )
-                    .into_iter()
-                    .filter_map(|i| corner_at(path, i, offset))
-                    .filter(|corner| holds(corner, mid))
-                    .collect();
-                if corners.iter().any(|corner| lies_in(corner, a, b)) {
+                let turns = index.query(
+                    mid.x - corner_reach,
+                    mid.y - corner_reach,
+                    mid.x + corner_reach,
+                    mid.y + corner_reach,
+                );
+                let (mut in_corner, mut holds_all, mut slot) = (false, false, None);
+                for i in turns {
+                    let corner = corners.entry(i).or_insert_with(|| {
+                        let corner = corner_at(path, i, offset)?;
+                        let edges =
+                            source_index.get_or_insert_with(|| source.create_approx_aabb_index());
+                        let stretch = stretch_in(source, edges, &corner, offset)?;
+                        Some((corner, stretch))
+                    });
+                    let Some((corner, stretch)) = corner else {
+                        continue;
+                    };
+                    if !stretch.has(number, source.vertex_count()) || !holds(&corner.triangle, mid)
+                    {
+                        continue;
+                    }
+                    if stretch.slot.is_some() {
+                        slot = stretch.slot;
+                    } else {
+                        in_corner = true;
+                        holds_all |= lies_in(&corner.triangle, a, b);
+                    }
+                }
+                if holds_all {
                     continue;
                 }
-                if last || corners.is_empty() {
-                    return Some(mid);
+                if last || !in_corner {
+                    return Some(slot.unwrap_or(mid));
                 }
             }
             let half_bulge = (0.5 * a.bulge.atan()).tan();
