@@ -48,7 +48,7 @@ class Pieces {
   // `most` looks at a pair of them (`looks` receives how many). `false` says nothing.
   static bool apart(Pieces& a, Pieces& b, double gap, int most, int& looks);
 
-  // Into `r` a box that holds the atom and is too large by no more than 0.1 % of its size (or 0.001 mm) on
+  // Into `r` a box that holds the atom and is too large by no more than 0.01 % of its size (or 0.001 mm) on
   // any side, if no more than `most` cuts show it: else the best one found. `false` for an atom without a
   // proven bound.
   bool tight(int most, BoxEnds& r);
@@ -64,7 +64,8 @@ class Pieces {
     int half = -1;  // its halves are `half` and `half + 1`; -1: not halved yet, -2: cannot be
   };
 
-  int dim_ = 0;  // how many parameters it has
+  int dim_ = 0;    // how many parameters it has
+  int only_ = -1;  // the one along which it is halved, if only one
   GeomAdaptor_Curve curve_;
   GeomAdaptor_Surface surface_;
   std::array<std::vector<double>, 2> knots_;  // between two of them the geometry is ONE polynomial

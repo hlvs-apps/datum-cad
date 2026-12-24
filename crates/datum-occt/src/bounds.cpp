@@ -778,6 +778,9 @@ bool Pieces::halve(int i) {
   std::array<Piece, 2> best;
   double least = HUGE_VAL;
   for (int k = 0; k < dim_; ++k) {
+    if (only_ >= 0 && k != only_) {
+      continue;
+    }
     const auto from = std::upper_bound(knots_[k].begin(), knots_[k].end(), whole.lo[k]);
     const auto to = std::lower_bound(from, knots_[k].end(), whole.hi[k]);
     const double cut = from < to ? *(from + (to - from) / 2) : 0.5 * (whole.lo[k] + whole.hi[k]);
@@ -867,7 +870,13 @@ bool Pieces::tight(int most, BoxEnds& r) {
   if (pieces_.empty()) {
     return false;
   }
-  const double within = std::max(1e-3, 1e-3 * diagonal(pieces_.front().box));
+  const double within = std::max(1e-3, 1e-4 * diagonal(pieces_.front().box));
+  // (The box of a turned or an extruded piece is exact the other way.)
+  if (dim_ == 2 && pieces_.size() == 1) {
+    only_ = surface_.GetType() == GeomAbs_SurfaceOfRevolution    ? 1
+            : surface_.GetType() == GeomAbs_SurfaceOfExtrusion ? 0
+                                                                 : -1;
+  }
   try {
     std::vector<int> open{0};  // the pieces that make it up
     Bnd_Box places;

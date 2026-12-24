@@ -13,13 +13,17 @@
 
 #include "src/boxes.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 
 #include "src/bounds.h"
@@ -27,31 +31,69 @@
 
 namespace datum_occt {
 
-void add_missing(const TopoDS_Shape& f, Bnd_Box& box) {
-  const TopoDS_Face& face = TopoDS::Face(f);
+namespace {
+
+// Whether the kernel's own box of a face with this surface can be too small.
+bool sampled(const TopoDS_Face& face) {
   const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, Standard_False).GetType();
-  if (type < GeomAbs_Torus || type == GeomAbs_BezierSurface || type == GeomAbs_BSplineSurface) {
-    return;
-  }
+  return type >= GeomAbs_Torus && type != GeomAbs_BezierSurface && type != GeomAbs_BSplineSurface;
+}
+
+// Adds a box that holds such a face, no larger than it has to be. False where nobody can say.
+bool add_held(const TopoDS_Face& face, Bnd_Box& box) {
   BoxEnds held;
   if (!tight_face_box(face, held)) {
     try {
       held = sheet::Sheet(face).box();
     } catch (const std::exception&) {
-      return;  // nobody can say
+      return false;
     } catch (const Standard_Failure&) {
-      return;
+      return false;
     }
   }
   Bnd_Box more;
   more.Update(held[0], held[1], held[2], held[3], held[4], held[5]);
+  // (Its edges and corners may lie beside it.)
+  more.Enlarge(std::max(BRep_Tool::MaxTolerance(face, TopAbs_EDGE),
+                        BRep_Tool::MaxTolerance(face, TopAbs_VERTEX)));
   box.Add(more);
+  return true;
+}
+
+}  // namespace
+
+void add_missing(const TopoDS_Shape& f, Bnd_Box& box) {
+  if (sampled(TopoDS::Face(f))) {
+    add_held(TopoDS::Face(f), box);
+  }
 }
 
 void add_box(const TopoDS_Shape& s, Bnd_Box& box, Standard_Boolean of_triangles) {
-  BRepBndLib::Add(s, box, of_triangles);
+  // What the kernel samples it also makes larger by a guess: its box is not asked for there.
+  BRep_Builder builder;
+  TopoDS_Compound rest;
+  builder.MakeCompound(rest);
+  bool any = false;
   for (TopExp_Explorer ex(s, TopAbs_FACE); ex.More(); ex.Next()) {
-    add_missing(ex.Current(), box);
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    if (sampled(face) && add_held(face, box)) {
+      any = true;
+    } else {
+      builder.Add(rest, face);
+    }
+  }
+  if (!any) {
+    BRepBndLib::Add(s, box, of_triangles);
+    return;
+  }
+  for (TopExp_Explorer ex(s, TopAbs_EDGE, TopAbs_FACE); ex.More(); ex.Next()) {
+    builder.Add(rest, ex.Current());
+  }
+  for (TopExp_Explorer ex(s, TopAbs_VERTEX, TopAbs_EDGE); ex.More(); ex.Next()) {
+    builder.Add(rest, ex.Current());
+  }
+  if (rest.NbChildren() > 0) {
+    BRepBndLib::Add(rest, box, of_triangles);
   }
 }
 
