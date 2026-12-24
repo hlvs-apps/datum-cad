@@ -273,4 +273,44 @@ mod tests {
             e.message
         );
     }
+
+    // Value: protects=a solid the kernel gets wrong is refused with the text and its letters, one
+    // that stands alone and one made of letters that touch, never built into the part; fails_when=
+    // `measured` is left out of either way or takes any volume; why_new=the kernel is right about
+    // every letter there is a test for; seam=StubBackend::with_volume; no_claim=how far a volume may
+    // be off
+    #[test]
+    fn a_solid_of_the_wrong_volume_is_refused() {
+        let mut two = text(&[0.0, 5.0], 2.0);
+        two.content = "AB".into();
+        two.shapes.push(LetterShape {
+            areas: vec![square(3.0)],
+        });
+        two.letters[0].ch = 'A';
+        two.letters[1].ch = 'B';
+        two.letters[1].shape = 1;
+        let built = |text: &TextProfile, volume: f64| {
+            let mut stub = StubBackend::with_volume(volume);
+            extrude(&mut stub, text, 1.5, Span::new(3, 9)).map_err(|e| {
+                assert_eq!(e.code.as_deref(), Some("E0443"));
+                e.message
+            })
+        };
+        // An A has 6 mm³, a B 13.5.
+        let refused = built(&two, 6.0).expect_err("a B of 6 mm³");
+        assert!(
+            refused.contains("letter \"B\" of the text \"AB\""),
+            "{refused}"
+        );
+        assert!(refused.contains("6.000000 mm³"), "{refused}");
+        let refused = built(&two, 6.001).expect_err("an A of 6.001 mm³");
+        assert!(refused.contains("letter \"A\" of"), "{refused}");
+        assert!(built(&text(&[0.0, 5.0], 2.0), 6.0).is_ok());
+
+        // The corners of these two touch, so they are made one solid, which should have 12 mm³.
+        let mut touching = text(&[0.0, 2.0], 2.0);
+        touching.letters[1].at.1 = 2.0;
+        let refused = built(&touching, 6.0).expect_err("two letters of 6 mm³ in all");
+        assert!(refused.contains("letters \"■■\" of"), "{refused}");
+    }
 }

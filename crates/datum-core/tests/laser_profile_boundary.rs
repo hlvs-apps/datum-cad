@@ -169,6 +169,80 @@ fn a_slot_narrower_than_the_kerf_is_refused_where_it_is() {
     }
 }
 
+/// A slot at the tip of a corner is lost like one in a straight side: the corner narrows, its slot
+/// does not.
+#[test]
+fn a_slot_at_the_tip_of_a_corner_is_refused_where_it_is() {
+    for kerf in [0.02, 0.2, 2.0] {
+        for degrees in [16.0, 30.0, 60.0, 90.0, 150.0_f64] {
+            let slope = (degrees / 2.0).to_radians().tan();
+            let (half, depth) = (0.125 * kerf, 1.5 * kerf);
+            let (mouth, top, far) = (half / slope, 40.0, 40.0 * slope);
+            // The slot ends flat, in a point of 60 degrees and in one it reaches at 8 degrees.
+            let point = half * 3.0_f64.sqrt();
+            let taper = half / 4.0_f64.to_radians().tan();
+            let ends: [&[(f64, f64)]; 3] = [
+                &[(-half, mouth - depth), (half, mouth - depth)],
+                &[
+                    (-half, mouth - depth),
+                    (0.0, mouth - depth - point),
+                    (half, mouth - depth),
+                ],
+                &[(0.0, mouth - taper)],
+            ];
+            for end in ends {
+                let mut hole = vec![
+                    (half, mouth),
+                    (far, top),
+                    (far, top + 50.0),
+                    (-far, top + 50.0),
+                    (-far, top),
+                    (-half, mouth),
+                ];
+                hole.extend_from_slice(end);
+                let (x, y) = place(&records(Some(&straight(&hole)), &plate()), kerf);
+                let deepest = end.iter().map(|p| p.1).fold(mouth, f64::min);
+                assert!(
+                    x.abs() <= half + 0.001 && y < mouth + 0.001 && y > deepest - 0.001,
+                    "{degrees} degrees, kerf {kerf}, {end:?}: named ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+/// The sides of a corner may bend and its tip may be cut off, as long as it narrows.
+#[test]
+fn a_corner_that_narrows_unevenly_is_accepted() {
+    let kerf = 0.2;
+    let cut = |low: &[(f64, f64, f64)]| {
+        let mut hole = vec![(20.0, 60.0, 0.0), (-20.0, 60.0, 0.0)];
+        hole.extend_from_slice(low);
+        CutProfile::from_records(&records(Some(&hole), &plate()), kerf).map_err(|e| e.message)
+    };
+    // 36 degrees down to y = 0.3, then 20 degrees to the tip, and the same tip cut off flat.
+    let bend = 0.3 * 10.0_f64.to_radians().tan();
+    cut(&[(-bend, 0.3, 0.0), (0.0, 0.0, 0.0), (bend, 0.3, 0.0)]).unwrap();
+    let flat = bend / 3.0;
+    cut(&[
+        (-bend, 0.3, 0.0),
+        (-flat, 0.1, 0.0),
+        (flat, 0.1, 0.0),
+        (bend, 0.3, 0.0),
+    ])
+    .unwrap();
+    // Two teeth side by side are two tips.
+    let teeth = [
+        (-0.06, 0.3),
+        (-0.03, 0.1),
+        (0.0, 0.19),
+        (0.03, 0.1),
+        (0.06, 0.3),
+    ];
+    let refused = cut(&teeth.map(|(x, y)| (x, y, 0.0))).unwrap_err();
+    assert!(refused.contains("does not reach the edge"), "{refused}");
+}
+
 #[test]
 fn a_neck_and_a_hole_the_beam_cannot_pass_are_named() {
     // Two rooms joined by a neck half as wide as the kerf.

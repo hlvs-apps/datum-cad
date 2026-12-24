@@ -514,25 +514,13 @@ fn random_overlaps_have_the_exact_volume() {
 // no_claim=every font (all letters of 480 installed ones were compared by area, without a kernel)
 #[test]
 fn letters_of_font_files_can_be_used() {
-    use datum_core::text::{Font, FontLetters, LetterSource};
-    let fonts =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
     for (file, contents) in [
         ("NotoSans-subset.ttf", &["ŧä", "AV8ä", "ɆÇ", "fi gB"][..]),
         ("NotoSans-subset.otf", &["ŧä", "fi gB"]),
         ("NotoSans-wght-subset.ttf", &["ŧä", "ɆÇ"]),
     ] {
-        let bytes = std::fs::read(fonts.join(file)).expect("a font");
-        let source = FontLetters::new(Font::new(file, bytes).expect("a font"), 5.0);
         for &content in contents {
-            let run = source.run(content).expect("in the font");
-            let placed: Vec<_> = run
-                .letters
-                .iter()
-                .map(|l| (l.ch, source.shape(l.key).areas, l.at))
-                .filter(|l| !l.1.is_empty())
-                .collect();
-            let t = text(&placed);
+            let t = font_text(file, 5.0, content);
             letters(&mut fresh(), &t, 0.6, 0.0);
             if content == "ŧä" {
                 used(&mut fresh(), &t, 0.0);
@@ -617,6 +605,10 @@ fn two_runs_write_the_same_step() {
     assert!(written(&label(), 0) == written(&label(), 1), "a label");
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+/// Every character of the technical lettering, in two lines, as a source writes it: 106 of them.
+const ALL: &str = " !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_\\n\
+                   `abcdefghijklmnopqrstuvwxyz{|}~ÄÖÜäöüß×±°Øµ";
 
 /// The design of `fn part() -> Solid { <body> }`, in which `brand` is a font file.
 fn source(body: &str) -> Design {
@@ -810,16 +802,13 @@ fn tabs_make_columns() {
 // why_new=the other tests have letters 5 mm high; no_claim=printing them
 #[test]
 fn every_size_that_is_taken_can_be_built() {
-    let all =
-        " !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_\\n`abcdefghijklm\
-               nopqrstuvwxyz{|}~ÄÖÜäöüß×±°Øµ";
     let mut b = fresh();
     for (height, strokes) in [
         ("0.1mm", ["0.001mm", "0.017mm"]),
         ("10000mm", ["10mm", "1700mm"]),
     ] {
         for stroke in strokes {
-            let args = format!("\"{all}\", {height}, stroke: {stroke}");
+            let args = format!("\"{ALL}\", {height}, stroke: {stroke}");
             let found = letter_boxes(&mut b, &args);
             assert_eq!(found.len(), 106, "{args}");
         }
@@ -828,4 +817,42 @@ fn every_size_that_is_taken_can_be_built() {
             &format!("\"AV8ä\\nŧɆÇ\\nfi gB\", {height}, font: brand"),
         );
     }
+}
+
+// Value: protects=the heaviest text there is, 256 times the letter with the most edges, as wide as it
+// may be, is accepted and built: one valid group with every letter in it; fails_when=its fuel or the
+// limit of areas is too small for it, or the letters are built one by one; why_new=the long text above
+// does not come from a source, and its letters are light; no_claim=cutting it into a part
+#[test]
+fn the_heaviest_text_is_built() {
+    let mut b = fresh();
+    let found = letter_boxes(
+        &mut b,
+        &format!("\"{}\", 5mm, stroke: 0.85mm", "@".repeat(256)),
+    );
+    assert_eq!(found.len(), 256);
+    // Each stands where the one before it ends.
+    assert!(found.windows(2).all(|w| w[0][2] < w[1][0]), "{found:?}");
+}
+
+// Value: protects=every character goes out as STEP and comes back as it was; fails_when=a face or a
+// hole of a letter is written wrong; why_new=the other STEP files hold a few letters made by hand;
+// no_claim=programs other than this kernel
+#[test]
+fn a_step_file_holds_every_character() {
+    let dir = common::scratch("text_sheet");
+    let path = dir.join("sheet.step");
+    let mut b = fresh();
+    let d = source(&format!(
+        "return extrude(text_profile(\"{ALL}\", 5mm), 1mm, datum_z());"
+    ));
+    let sheet = lower(&d, &mut b).unwrap_or_else(|e| panic!("{e:?}"));
+    b.write_step(sheet, &path).expect("a STEP file");
+    let (back, _) = b.import_step(&path).expect("read by the kernel");
+    assert!(b.brep_check_valid(back).expect("checked"));
+    let volume = b.volume(sheet).expect("volume");
+    same_volume(&mut b, back, volume, 0.0, "the sheet");
+    let solids = |b: &mut OcctBackend, h| b.solids_of(h).expect("solids").len();
+    assert_eq!(solids(&mut b, back), solids(&mut b, sheet));
+    std::fs::remove_dir_all(&dir).expect("clean up");
 }

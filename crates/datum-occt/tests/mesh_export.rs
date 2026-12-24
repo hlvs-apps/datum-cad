@@ -5,13 +5,10 @@
 
 mod common;
 
-use common::letters::text;
+use common::letters::{font_text, placed_areas, raised};
 use datum_core::geom::{lower, GeometryBackend, TriMesh};
-use datum_core::geom_stub;
-use datum_core::ir::{Design, Profile, Quantity};
+use datum_core::ir::Design;
 use datum_core::pipeline::compile;
-use datum_core::text::{Font, FontLetters, LetterSource};
-use datum_core::Span;
 use datum_occt::OcctBackend;
 use std::collections::BTreeMap;
 
@@ -91,28 +88,14 @@ fn the_wall_of_a_large_extruded_ellipse_keeps_the_deflection() {
 
 #[test]
 fn large_font_letters_keep_the_deflection() {
-    let fonts =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
     let (size, height) = (150.0, 5.0);
     // Quadratic and cubic outlines.
     for file in ["NotoSans-subset.ttf", "NotoSans-subset.otf"] {
-        let bytes = std::fs::read(fonts.join(file)).expect("a font");
-        let source = FontLetters::new(Font::new(file, bytes).expect("a font"), size);
         for letter in ["a", "g", "0", "O"] {
             let what = format!("{letter} of {file}");
-            let run = source.run(letter).expect("in the font");
-            let placed: Vec<_> = run
-                .letters
-                .iter()
-                .map(|l| (l.ch, source.shape(l.key).areas, l.at))
-                .collect();
-            let area: f64 = placed.iter().flat_map(|l| &l.1).map(|a| a.area()).sum();
-            let mut d = Design::default();
-            let span = Span::new(0, 0);
-            let z = geom_stub::datum_z(&mut d, span);
-            let profile = d.add_profile(Profile::Text(Box::new(text(&placed))));
-            geom_stub::extrude(&mut d, profile, Quantity::mm(height), z, span);
-            let mesh = mesh(&d);
+            let text = font_text(file, size, letter);
+            let area: f64 = placed_areas(&text).iter().map(|a| a.area()).sum();
+            let mesh = mesh(&raised(text, height));
             assert_closed(&what, &mesh);
             // The outline of one letter is shorter than 10 times its height.
             let error = (volume(&mesh) - area * height).abs();

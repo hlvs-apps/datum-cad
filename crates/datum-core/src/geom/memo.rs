@@ -1182,4 +1182,128 @@ mod tests {
         assert_eq!(ours.single_solid(&two), Some(false));
         assert_eq!(ours.answers(), answers, "the same answers, once each");
     }
+
+    /// Every number of a text: the points of its letters and where they stand.
+    fn numbers(text: &mut crate::text::TextProfile) -> Vec<&mut f64> {
+        use crate::text::Edge;
+        let mut points = Vec::new();
+        for shape in &mut text.shapes {
+            for area in &mut shape.areas {
+                for l in std::iter::once(&mut area.outer).chain(&mut area.holes) {
+                    for v in &mut l.vertices {
+                        points.push(&mut v.at);
+                        match &mut v.edge {
+                            Edge::Line => {}
+                            Edge::Arc { through: p } | Edge::Quad { control: p } => points.push(p),
+                            Edge::Cubic { first, second } => points.extend([first, second]),
+                        }
+                    }
+                }
+            }
+        }
+        points.extend(text.letters.iter_mut().map(|l| &mut l.at));
+        points.into_iter().flat_map(|(x, y)| [x, y]).collect()
+    }
+
+    // Value: protects=two texts that differ in one number of a letter (a corner, a point of a curve, a
+    // point of a hole, its place), in the kind of an edge, in what is a hole or in which letter stands
+    // where never share a cached solid, in one run or between two; fails_when=`text_atoms` leaves one
+    // of them out: the old letter is then written for the new one; why_new=no other test changes a
+    // letter with a cache on; seam=content_digests, GeomMemo::plan; no_claim=other profiles
+    #[test]
+    fn every_number_of_a_text_is_in_its_key() {
+        use crate::text::{Area, Edge, LetterShape, Loop, LoopVertex, PlacedLetter, TextProfile};
+        let outline = |at: f64, edges: &[Edge]| Loop {
+            vertices: (0..edges.len())
+                .map(|i| LoopVertex {
+                    at: (at + i as f64, at - i as f64),
+                    edge: edges[i],
+                })
+                .collect(),
+        };
+        let edges = [
+            Edge::Line,
+            Edge::Arc {
+                through: (1.5, 2.5),
+            },
+            Edge::Quad {
+                control: (3.5, 4.5),
+            },
+            Edge::Cubic {
+                first: (5.5, 6.5),
+                second: (7.5, 8.5),
+            },
+        ];
+        let letter = |ch, shape, x| PlacedLetter {
+            ch,
+            shape,
+            at: (x, 0.25),
+        };
+        let text = TextProfile {
+            content: "ab".into(),
+            shapes: vec![
+                LetterShape {
+                    areas: vec![Area {
+                        outer: outline(10.0, &edges),
+                        holes: vec![outline(20.0, &edges)],
+                    }],
+                },
+                LetterShape {
+                    areas: vec![Area {
+                        outer: outline(30.0, &edges[..2]),
+                        holes: Vec::new(),
+                    }],
+                },
+            ],
+            letters: vec![letter('a', 0, 0.5), letter('b', 1, 40.5)],
+        };
+
+        let mut texts = vec![text.clone()];
+        let count = numbers(&mut text.clone()).len();
+        assert_eq!(count, 2 * (8 + 8 + 3 + 2));
+        for k in 0..count {
+            let mut other = text.clone();
+            let mut all = numbers(&mut other);
+            *all[k] = all[k].next_up();
+            texts.push(other);
+        }
+        let mut change = |by: &dyn Fn(&mut TextProfile)| {
+            let mut other = text.clone();
+            by(&mut other);
+            texts.push(other);
+        };
+        change(&|t| {
+            t.shapes[0].areas[0].outer.vertices[1].edge = Edge::Quad {
+                control: (1.5, 2.5),
+            }
+        });
+        change(&|t| {
+            let hole = t.shapes[0].areas[0].holes.remove(0);
+            t.shapes[0].areas.push(Area {
+                outer: hole,
+                holes: Vec::new(),
+            });
+        });
+        change(&|t| t.letters[1].shape = 0);
+        change(&|t| t.letters.truncate(1));
+
+        let mut memo = GeomMemo::new(true);
+        let (mut digests, mut ids) = (Vec::new(), Vec::new());
+        for text in texts {
+            let mut design = Design::default();
+            let span = crate::span::Span::new(0, 0);
+            let z = crate::geom_stub::datum_z(&mut design, span);
+            let profile = design.add_profile(Profile::Text(Box::new(text)));
+            let height = Quantity::mm(1.0);
+            let solid = crate::geom_stub::extrude(&mut design, profile, height, z, span);
+            digests.push(shape_digests(&design)[solid.0].expect("a digest"));
+            ids.push(memo.plan(&design).struct_of(solid).expect("an id"));
+        }
+        let all = digests.len();
+        digests.sort_unstable();
+        digests.dedup();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!((digests.len(), ids.len()), (all, all));
+    }
 }
