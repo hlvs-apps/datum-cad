@@ -3161,12 +3161,6 @@ fn measure_leaf(
 ) -> Result<Leaf, String> {
     let (h, _) = crate::geom::lower_shape_to(design, backend, shape).map_err(first_message)?;
     let kernel = |e: crate::geom::GeometryError| e.message;
-    if backend.has_open_surface(h).map_err(kernel)? {
-        return Err(
-            "it has an open surface (a sheet, or a mesh with a hole), which encloses no volume"
-                .to_string(),
-        );
-    }
     let (sum, error) = added_up(backend, h).map_err(kernel)?;
     let mut pairs = backend.volume_overlaps(h).map_err(kernel)?;
     for p in &mut pairs {
@@ -3180,19 +3174,28 @@ fn measure_leaf(
     })
 }
 
-/// The volume (mm³) of the solids of `h`, added up, and how far it may be off. An error where it is
-/// not known: of a mesh whose faces point inwards the kernel says 0.
+/// The volume (mm³) of the solids of `h`, added up, and how far it may be off. An error where an open
+/// surface in it may add anything. That a mesh which faces inwards adds less than nothing, only
+/// [`GeometryBackend::volume_overlaps`] and [`GeometryBackend::volume_adds_up`] say: no volume is known
+/// without one of them.
 fn added_up(
     backend: &mut (impl GeometryBackend + ?Sized),
     h: Handle,
 ) -> crate::geom::GeometryResult<(f64, f64)> {
+    let no = |why: String| Err(crate::geom::GeometryError::new(why));
+    if backend.has_open_surface(h)? {
+        return no(
+            "it has an open surface (a sheet, or a mesh with a hole), which encloses no volume"
+                .to_string(),
+        );
+    }
     let sum = backend.volume(h)?;
     let error = backend.volume_error(h)?;
-    let no = |why: String| Err(crate::geom::GeometryError::new(why));
     if !(sum.is_finite() && sum >= 0.0) {
         return no(format!("the kernel reported a volume of {sum}"));
     }
     if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
+        backend.volume_adds_up(h)?; // (says more, of a mesh that takes all of the sum away)
         return no("it could not be measured closely enough".to_string());
     }
     Ok((sum, error))
@@ -3582,6 +3585,7 @@ pub(crate) fn fills_own_place(
     }
     // The solids together hold no more than one by one. (Looking for what they share takes long.)
     if enough(shared, sum) {
+        backend.volume_adds_up(h)?;
         return Ok(Some(true));
     }
     let (low, high) = body_volume(backend, h)?;

@@ -480,13 +480,25 @@ fn a_volume_that_takes_longer_is_left_open() {
             false => assert_eq!(m.volume, None),
         }
     }
-    // The mesh beside a solid it reaches into.
-    let source = "import_geometry c \"out.stl\";
-        fn main() { let u = move(union(box(10mm, 10mm, 5mm), c), 0mm, 0mm, 3mm); emit u; }";
-    let path = dir.write("beside.datum", source);
-    let said = ask(&show(&path.to_string_lossy(), &[]), &[size, volume]);
-    assert!(said[0].volume_open, "{said:?}");
-    assert!(near(said[1].volume.expect("a volume"), 1000.0), "{said:?}");
+    // The mesh beside a solid it reaches into, and the one that faces inwards beside one that is larger.
+    for (name, solid, held) in [
+        ("out", "box(10mm, 10mm, 5mm)", Some(1000.0)),
+        ("in", "move(box(20mm, 10mm, 10mm), 11mm, 0mm, 0mm)", None),
+    ] {
+        let source = format!(
+            "import_geometry c \"{name}.stl\";
+            fn main() {{ let u = move(union({solid}, c), 0mm, 0mm, 3mm); emit u; }}"
+        );
+        let path = dir.write(&format!("{name}_beside.datum"), &source);
+        let said = ask(
+            &show(&path.to_string_lossy(), &[]),
+            &[size.clone(), volume.clone()],
+        );
+        assert!(said[0].volume_open && !said[1].volume_open, "{said:?}");
+        assert_eq!(said[1].volume.is_some(), held.is_some(), "{said:?}");
+        assert!(said[1].volume.zip(held).is_none_or(|(v, w)| near(v, w)));
+        assert_eq!(said[1].volume_between, None);
+    }
 }
 
 /// A cube of 10 mm as the text of an STL file.

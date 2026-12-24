@@ -1002,8 +1002,9 @@ Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs
 **Volumes.** `GeometryBackend::volume` adds the solids of a shape up, also where they overlap (a
 `union` below a `move`, an import). A volume that is held against another measurement, or shown, comes
 from `discharge::body_volume` (a body that is built already) or `discharge::part_volume` (a part of the design):
-two bounds, which are one number unless three solids may share a place. A check that lies between
-them is undecided. Whether a body still fills its own place after a motion, `discharge::fills_own_place`
+two bounds, which are one number unless three solids may share a place. They refuse what `volume` counts
+wrongly: an open surface, and a mesh that faces inwards, which it takes off the rest. A check that lies
+between the bounds is undecided. Whether a body still fills its own place after a motion, `discharge::fills_own_place`
 says. What solids share can take minutes to measure (printed threads): the viewer has a child of its own
 for that (`Query::Volume`), so that nobody who measures something else waits. Tests:
 `datum-occt/tests/shared_volume.rs`.

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind};
-use datum_core::discharge::{body_volume, Status};
+use datum_core::discharge::{body_volume, discharge, Status};
 use datum_core::geom::{GeometryBackend, Handle};
 use datum_core::material::MATERIALS;
 use datum_core::motion_infer::{twist_to_unlock, MatingAxis, TwistUnlock};
@@ -16,6 +16,9 @@ use datum_core::optimize::{
 use datum_core::pipeline::CompileInput;
 use datum_core::retention::prove_retention;
 use datum_occt::OcctBackend;
+
+mod common;
+use common::{quads_of_boxes, scratch, stl_of_quads};
 
 /// Random numbers, the same ones in every run (xorshift64*).
 struct Dice(u64);
@@ -82,8 +85,8 @@ fn source(blocks: &[Block], join: &str) -> String {
     )
 }
 
-fn compound(b: &mut OcctBackend, blocks: &[Block]) -> Handle {
-    let parts: Vec<Handle> = blocks
+fn solids(b: &mut OcctBackend, blocks: &[Block]) -> Vec<Handle> {
+    blocks
         .iter()
         .map(|(at, size)| {
             let [a, b_, c] = size.map(|v| v as f64);
@@ -91,7 +94,11 @@ fn compound(b: &mut OcctBackend, blocks: &[Block]) -> Handle {
             b.translate(block, at[0] as f64, at[1] as f64, at[2] as f64)
                 .unwrap()
         })
-        .collect();
+        .collect()
+}
+
+fn compound(b: &mut OcctBackend, blocks: &[Block]) -> Handle {
+    let parts = solids(b, blocks);
     b.compound(&parts).unwrap()
 }
 
@@ -125,6 +132,102 @@ fn the_volume_of_a_body_is_what_its_solids_hold_together() {
         (one, two) = (one + usize::from(high - low <= near), two + 1);
     }
     assert!(one * 3 > two, "{one} of {two} are one number");
+}
+
+// Value: protects=a mesh whose faces point inwards has no volume, whatever stands beside it, in its own
+// mesh or as a solid: the volume of the body is not known, and never less than its solids hold;
+// fails_when=the kernel's sum, which takes such a mesh off the others, is refused only where nothing
+// is left of it (a box of 5 x 8 x 2 beside one of 60 mm³ measured 20 mm³); why_new=the meshes tested
+// before stand alone; seam=body_volume, volume_adds_up, counts_once; no_claim=which overlaps of
+// meshes are measured (common_volume_overlap.rs)
+#[test]
+fn a_mesh_that_faces_inwards_gives_its_body_no_volume() {
+    let dir = scratch("inwards");
+    let mut b = OcctBackend::new();
+    for seed in 0..rounds() {
+        let blocks = blocks(seed);
+        let inwards = seed % 2 == 0;
+        let [at, size] = [blocks[0].0, blocks[0].1].map(|v| v.map(|c| c as f64));
+        // Beside another box in the mesh now and then, which it cannot be a cavity of.
+        let apart = ([40.0; 3], [9.0; 3], false);
+        let mesh = [
+            vec![(at, size, inwards)],
+            vec![apart; seed as usize / 2 % 2],
+        ]
+        .concat();
+        let path = dir.join(format!("{seed}.stl"));
+        std::fs::write(&path, stl_of_quads(&quads_of_boxes(&mesh))).unwrap();
+        let mark = b.arena_mark();
+        let mut parts = vec![b.import_stl(&path).unwrap().0];
+        parts.extend(solids(&mut b, &blocks[1..]));
+        let body = b.compound(&parts).unwrap();
+        match body_volume(&mut b, body) {
+            Err(e) => assert!(
+                inwards && e.message.contains("faces inwards"),
+                "{seed}: {e:?}"
+            ),
+            Ok((low, high)) => {
+                assert!(!inwards, "{seed}: {low} to {high}");
+                let exact = held(&blocks).0 + 729.0 * (mesh.len() - 1) as f64;
+                assert!(
+                    low <= exact * (1.0 + 1e-6) && exact * (1.0 - 1e-6) <= high,
+                    "{seed}: {low} {exact} {high}"
+                );
+            }
+        }
+        assert_eq!(b.volume_adds_up(body).is_err(), inwards, "{seed}");
+        b.arena_truncate(mark).unwrap();
+    }
+}
+
+// Value: protects=an upper bound on the volume of a part, and a mass budget, are left open where a mesh in
+// it faces inwards; fails_when=the mesh is taken off the solids beside it, and a part of 140 mm³ keeps
+// to 139 (`measured volume 20mm³`); why_new=the test above asks for the volume of one shape; seam=
+// measure_leaf, design_volume; no_claim=the viewer (datum-cli cli_display.rs)
+#[test]
+fn an_upper_bound_is_open_where_a_mesh_faces_inwards() {
+    let path = scratch("bound").join("part.datum");
+    let source = "import_geometry c \"c.stl\";
+        fn main() {
+            process fdm { infill: 1.0 };
+            let part = move(union(c, move(box(5mm, 8mm, 2mm), 4mm, 9mm, 9mm)), 1mm, 2mm, 3mm);
+            obligation(volume(part) <= 139 * 1mm * 1mm * 1mm, fdm);
+            emit part;
+        }";
+    std::fs::write(&path, source).unwrap();
+    for inwards in [false, true] {
+        let mesh = quads_of_boxes(&[([0.0; 3], [3.0, 4.0, 5.0], inwards)]);
+        std::fs::write(path.with_file_name("c.stl"), stl_of_quads(&mesh)).unwrap();
+        let design = datum_core::pipeline::compile_path(&path).design.unwrap();
+        let bound = discharge(&design, &mut OcctBackend::new())
+            .results
+            .remove(0);
+        // (Less than the lightest material makes of 140 mm³.)
+        let chosen = select_material(
+            CompileInput::Path(&path),
+            MaterialConstraint::MassBudgetGrams(0.14),
+            MaterialObjective::MinCost,
+            &mut OcctBackend::new(),
+        );
+        let MaterialOutcome::None(no) = chosen else {
+            panic!("{chosen:?}");
+        };
+        if inwards {
+            assert_eq!(bound.status, Status::Indeterminate, "{bound:?}");
+            assert!(bound.detail.contains("faces inwards"), "{bound:?}");
+            assert!(
+                matches!(&no, NoMaterialReason::Undecided(why) if why.contains("faces inwards")),
+                "{no:?}"
+            );
+        } else {
+            assert_eq!(bound.status, Status::Fail, "{bound:?}");
+            assert!((bound.measured.unwrap() - 140.0).abs() < 1e-4, "{bound:?}");
+            assert!(
+                matches!(no, NoMaterialReason::NoneMeetsConstraint(_)),
+                "{no:?}"
+            );
+        }
+    }
 }
 
 // Value: protects=a material is chosen only when the part surely keeps to the budget, and none is
@@ -270,8 +373,16 @@ fn turntable(solids: &str) -> String {
 /// Whether the disc is proven to look the same when it turns, on a thread of its own (the proofs of a
 /// thread are remembered).
 fn spin(source: String) -> Status {
+    let dir = scratch("spin");
+    for (name, inwards) in [("outwards", false), ("inwards", true)] {
+        let lug = [([4.0, -2.0, 3.0], [4.0, 4.0, 2.0], inwards)];
+        let stl = stl_of_quads(&quads_of_boxes(&lug));
+        std::fs::write(dir.join(format!("{name}.stl")), stl).unwrap();
+    }
+    let path = dir.join("part.datum");
+    std::fs::write(&path, source).unwrap();
     let prove = move || {
-        let compiled = datum_core::pipeline::compile(&source);
+        let compiled = datum_core::pipeline::compile_path(&path);
         let design = compiled
             .design
             .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
@@ -308,6 +419,20 @@ fn a_round_part_of_overlapping_solids_is_round() {
         "cylinder(19mm, 2mm, datum_z()), move(cylinder(12mm, 4mm, datum_z()), 0mm, 0mm, 1mm),
                  move(cylinder(16mm, 1.5mm, datum_z()), 0mm, 0mm, 1.5mm)";
     assert_eq!(spin(turntable(three)), Status::Indeterminate);
+}
+
+// Value: protects=a round disc with a lug from a mesh is not round, whichever way the mesh faces;
+// fails_when=a mesh that faces inwards takes its volume off the disc's, so that the turned copy seems to
+// fill it (a false `turning it changes nothing`); why_new=the lugs above are solids; seam=probe_spin,
+// fills_own_place, volume_adds_up; no_claim=as above
+#[test]
+fn a_lug_from_a_mesh_is_seen_whichever_way_it_faces() {
+    let with = |name: &str| {
+        let disc = turntable(&format!("cylinder(19mm, 3.5mm, datum_z()), {name}"));
+        spin(format!("import_geometry {name} \"{name}.stl\";\n{disc}"))
+    };
+    assert_eq!(with("outwards"), Status::Fail);
+    assert_eq!(with("inwards"), Status::Indeterminate);
 }
 
 // Value: protects=the twist that frees a bayonet is found for a plug of solids that overlap;
