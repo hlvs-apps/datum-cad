@@ -841,8 +841,11 @@ where
     // per the direction — never an infeasible answer.
     let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
     let mut best: Option<f64> = None;
+    let mut any_indeterminate = f == Feasibility::Indeterminate;
     for &v in &samples {
-        if feasibility(config, v, built, make_backend).is_feasible_for_search() {
+        let f = feasibility(config, v, built, make_backend);
+        any_indeterminate |= f == Feasibility::Indeterminate;
+        if f.is_feasible_for_search() {
             best = Some(match (best, config.objective.direction) {
                 (None, _) => v,
                 (Some(b), Direction::Minimize) => b.min(v),
@@ -859,9 +862,7 @@ where
                 feasibility(config, v, built, make_backend),
             )
         }
-        None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange {
-            any_indeterminate: false,
-        }),
+        None => OptimizeOutcome::NoFeasible(NoFeasibleReason::NoneInRange { any_indeterminate }),
     }
 }
 

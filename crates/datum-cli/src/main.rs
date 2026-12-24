@@ -4977,8 +4977,8 @@ fn write_infer_plan(
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|
 /// --maximize`) or a MATERIAL selection (`--material <budget>`). Reports the chosen
-/// value/material, the objective, and the feasibility; exits nonzero if no feasible
-/// solution exists.
+/// value/material, the objective, and the feasibility; exits `1` if no feasible
+/// solution exists and `3` if that is not known.
 ///
 /// The optimizer uses the param-override compile + the obligation-discharge engine
 /// as the feasibility oracle, building geometry with a FRESH backend per probe (the
@@ -5120,7 +5120,8 @@ fn run_param_search(
 }
 
 /// Report a param-search outcome and choose the exit code: success with the optimum
-/// printed, or nonzero with the reason when no feasible value exists.
+/// printed, or nonzero with the reason: `3` where the answer is not known, `1` where no value of the
+/// range is feasible.
 fn report_optimize_outcome(
     config: &datum_core::optimize::OptimizeConfig,
     outcome: &datum_core::optimize::OptimizeOutcome,
@@ -5170,8 +5171,14 @@ fn report_optimize_outcome(
                 reason.describe()
             );
             match reason {
-                NoFeasibleReason::Undecided(_) => ExitCode::from(EXIT_INDETERMINATE),
-                _ => ExitCode::FAILURE,
+                NoFeasibleReason::Undecided(_)
+                | NoFeasibleReason::NoneInRange {
+                    any_indeterminate: true,
+                } => ExitCode::from(EXIT_INDETERMINATE),
+                NoFeasibleReason::NoneInRange {
+                    any_indeterminate: false,
+                }
+                | NoFeasibleReason::InvalidConfig(_) => ExitCode::FAILURE,
             }
         }
     }

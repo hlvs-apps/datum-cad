@@ -98,6 +98,48 @@ fn a_mass_between_two_bounds_is_told_with_both() {
     assert!(!said.contains("relative cost ="), "{said}");
 }
 
+// Value: protects=a search that found nothing since candidates could not be decided ends with 3, for
+// every objective, and one in which every candidate violates an obligation with 1; fails_when=a script
+// takes "not known" for "no" (issue #107); why_new=the candidates of the searches above are all
+// feasible; seam=report_optimize_outcome; no_claim=as above
+#[test]
+fn candidates_that_are_not_known_end_with_exit_3() {
+    let open = "import_geometry sheet \"sheet.stl\";
+        fn main() { emit part(w: 10mm); }
+        fn part(w: Length) -> Solid {
+            let p = union(sheet, move(box(w, 10mm, 10mm), 20mm, 0mm, 0mm));
+            obligation(volume(p) >= 100 * 1mm * 1mm * 1mm, fdm);
+            return p;
+        }";
+    // 0.0051 N and more of ABS if it were solid. Printed with 20 % infill it may weigh 0.003 N.
+    let sparse = "fn main() { process fdm { infill: 0.2 }; emit part(w: 10mm); }
+        fn part(w: Length) -> Solid {
+            let p = box(w, 10mm, 10mm);
+            p.material = abs;
+            obligation(weight(p) <= 0.003N, fdm);
+            return p;
+        }";
+    let solid = sparse.replace("0.2", "1.0");
+    let objectives = [
+        ["--minimize", "param"],
+        ["--maximize", "param"],
+        ["--minimize", "mass"],
+        ["--maximize", "mass"],
+    ];
+    for objective in objectives {
+        let search = [&["--var", "w", "--range", "5..20"][..], &objective].concat();
+        for (source, exit, why) in [
+            (open, 3, "not a confident violation"),
+            (sparse, 3, "not a confident violation"),
+            (&solid, 1, "every candidate FAILED"),
+        ] {
+            let (code, said) = optimize(source, &search);
+            assert_eq!(code, Some(exit), "{objective:?}\n{source}\n{said}");
+            assert!(said.contains(why), "{said}");
+        }
+    }
+}
+
 // Value: protects=the best value of a parameter is told as what it is, also below zero; fails_when=a
 // negative number is told as `between -5 and -5 g`, or a parameter in grams; why_new=every other
 // parameter is a length above zero; seam=report_optimize_outcome, shown_as_one; no_claim=-
