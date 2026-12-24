@@ -104,7 +104,8 @@ pub fn outer_shells_known() -> u64 {
 }
 
 /// TESTS: whether the kernel's libraries take the crossings of two cones from
-/// `src/cone_crossing.cpp`, without the pieces that a boolean never comes back from.
+/// `src/cone_crossing.cpp`, without the pieces that a boolean never comes back from. (Also true for a
+/// kernel of another version, which keeps its own.)
 #[doc(hidden)]
 pub fn cone_crossings_end() -> bool {
     ffi::cone_crossings_end()

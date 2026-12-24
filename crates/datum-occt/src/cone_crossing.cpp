@@ -36,7 +36,10 @@ thread_local bool t_called = false;
 
 }  // namespace
 
-#if OCC_VERSION_MAJOR == 7 && OCC_VERSION_MINOR == 9
+// Written for this kernel. Another one is left as it is, and may have been repaired itself.
+#define DATUM_OWN_CONE_CROSSING (OCC_VERSION_MAJOR == 7 && OCC_VERSION_MINOR == 9)
+
+#if DATUM_OWN_CONE_CROSSING
 
 namespace {
 
@@ -76,6 +79,9 @@ IntAna_IntQuadQuad::IntAna_IntQuadQuad(const gp_Cone& cone, const IntAna_Quadric
 namespace datum_occt {
 
 bool cone_crossings_end() {
+  if (!DATUM_OWN_CONE_CROSSING) {
+    return true;
+  }
   // Two cones square to each other, crossed by the library that walks along the curves.
   const auto cone = [](const gp_Dir& axis) {
     const Handle(GeomAdaptor_Surface) surface = new GeomAdaptor_Surface(
