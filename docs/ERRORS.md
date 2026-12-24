@@ -961,7 +961,8 @@ that ends in a wide stretch of its hole, before the stretch of its own width, or
 its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
 where the thread begins.) So is a bolt without a locator when one of the holes it may be in would do and
-another not, or not all of them could be looked at: give both its interfaces a locator. One that stands
+another not, or not all of them could be looked at (an STL tells of no hole, and its own may be over a wide
+bore of the other part): give both its interfaces a locator. One that stands
 beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
 that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
 markers point to the head.

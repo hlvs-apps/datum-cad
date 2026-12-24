@@ -2621,8 +2621,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   the parts have no such hole, it is long enough, or too short, when it is so wherever its hole is:
   also at the bottom of a recess of the lower part. Else, and where one of several holes would do and
   another not, the result is INDETERMINATE: a locator says where the hole is. The same where one of
-  the holes that were not looked at may not do: two STLs tell of none, and of more than 64 only so
-  many are.
+  the holes that were not looked at may not do: of more than 64 only so many are, and an STL tells of
+  none. So two STLs mostly leave it open, and so does one on top of a part that has no thread for the
+  bolt and is open somewhere under it, in a bore wider than its head, a slot or a window. A hole beside
+  the other part is no place for the bolt.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum

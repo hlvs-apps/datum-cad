@@ -186,7 +186,7 @@ fn solids_in(
 
 /// [`Lies`] of the pieces these `points` are the corners of, none of which reaches half round the
 /// axis: beside it when all of them are within half a turn.
-fn round(points: &[[f64; 2]]) -> Option<Lies> {
+pub(crate) fn round(points: &[[f64; 2]]) -> Option<Lies> {
     use std::f64::consts::{PI, TAU};
     let off = points.iter().filter(|p| p[0].hypot(p[1]) > 1e-9);
     let mut turns: Vec<f64> = off.map(|p| p[1].atan2(p[0])).collect();

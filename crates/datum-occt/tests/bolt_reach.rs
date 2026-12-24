@@ -1212,52 +1212,106 @@ enum At {
     Unknown,
 }
 
+/// The solid `made`, written to `dir` as `name.stl`, and the import that brings it back as `its_name`.
+fn as_stl(dir: &Path, name: &str, made: &str) -> String {
+    let alone = format!("fn main() {{ process fdm; emit {made}; }}\n{SHAPES}");
+    let mut b = OcctBackend::new();
+    let alone = compile(&alone).design.expect("a part");
+    let h = datum_core::geom::lower(&alone, &mut b).unwrap();
+    b.write_stl(h, &dir.join(format!("{name}.stl")), 0.01)
+        .unwrap();
+    format!("import_geometry its_{name} \"{name}.stl\";\n")
+}
+
+/// The order of `body` after the `imports`, whose files are in `dir`.
+fn ordered_in(dir: &Path, imports: &str, body: &str) -> InsertionOrder {
+    let path = dir.join("design.datum");
+    std::fs::write(&path, format!("{imports}{}", source(body))).unwrap();
+    let r = compile_path(&path);
+    assert!(r.accepted(), "{:?}\n{body}", r.diagnostics);
+    let d = r.design.expect("an IR");
+    let g = build_graph(&d);
+    solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
+}
+
 // Value: protects=a bolt without a place of its own is ordered when it is long enough at every hole it may be
 // in, refused when it is too short at all of them, and else undecided, by plain arithmetic: threads and
-// through holes, recesses of the head's width or wider over them, openings that carry the head, only its
-// washer or neither; and where no two holes are in line, when that is so wherever it is; fails_when=a hole is
-// left out, or one that is no place for it counts, or the deepest recess is not asked; why_new=one hole or
-// two of a kind; seam=none; no_claim=holes that are not round
+// through holes, recesses of the head's width or wider over them, bores wider than any head, openings that
+// carry the head, only its washer or neither, parts of different size with holes that only one of them has,
+// one of them an STL; and where no two holes are in line, when that is so wherever it is; fails_when=a hole
+// is left out, or one that is no place for it counts, or a hole beside the other part makes all of it
+// undecided, or an STL's holes are taken for none over a wide bore, or the deepest recess is not asked;
+// why_new=one hole or two of a kind; seam=none; no_claim=holes that are not round
 #[test]
 fn a_bolt_without_a_place_against_several_holes() {
-    let mut r = Random(0x05e7_e4a1);
+    let dir = common::scratch("bolt_several");
+    let mut r = Random(0x8ff3_4785_799e_5cbd);
     let mut met = std::collections::BTreeMap::new();
     for _ in 0..SEVERAL_CASES {
         let washer = r.below(2) == 0;
         let (lid, bolt) = (r.halves(2.0, 6.0), r.of(&[6.0, 8.0, 10.0, 12.0]));
         let over = lid + if washer { WASHER } else { 0.0 };
-        let mut into = vec!["bar(1mm, -50mm, -49mm)".to_string()];
-        let mut through = vec!["bar(1mm, -50mm, -49mm)".to_string()];
+        let [base_wide, lid_wide] = [0, 1].map(|_| r.of(&[18.0, 50.0, 100.0]));
+        // (Neither, the lid or the base.)
+        let stl = r.below(3);
+        let on = |wide: f64, (x, y): (i32, i32)| f64::from(x.abs().max(y.abs())) < 0.5 * wide;
+        let mut into: Vec<String> = Vec::new();
+        let mut through: Vec<String> = Vec::new();
         let mut at: Vec<(bool, At)> = Vec::new();
         let mut deepest: f64 = 0.0;
-        for (x, y) in [(0, 0), (-14, -14), (14, -14), (-14, 14), (14, 14)] {
+        // A hole far beside the other part, and a wide bore in the base under the lid.
+        let (mut far, mut bored) = (false, false);
+        let places = [
+            (0, 0),
+            (-14, -14),
+            (14, -14),
+            (-14, 14),
+            (14, 14),
+            (40, 0),
+            (0, 40),
+        ];
+        for (x, y) in places {
             let put = |to: &mut Vec<String>, d: f64, from: f64, up: f64| {
                 to.push(format!(
                     "move(bar({d}mm, {from}mm, {up}mm), {x}mm, {y}mm, 0mm)"
                 ));
             };
-            let hole = r.of(&[0.0, 2.5, 2.5, 3.4]);
+            let hole = r.of(&[0.0, 2.5, 2.5, 2.5, 3.4, 12.0]);
             let opening = r.of(&[0.0, 3.4, 3.4, 6.0, 8.0]);
             let (wide, deep) = (r.of(&[5.0, 8.0]), r.halves(1.0, 6.0));
             let deep = r.of(&[0.0, deep]);
+            let [in_base, in_lid] = [base_wide, lid_wide].map(|wide| on(wide, (x, y)));
+            let hole = if in_base { hole } else { 0.0 };
+            let opening = if in_lid { opening } else { 0.0 };
+            let deep = if hole < 12.0 { deep } else { 0.0 };
+            far |= x + y == 40 && (hole == 2.5 && !in_lid || opening == 3.4 && !in_base);
             if opening > 0.0 {
                 put(&mut through, opening, -1.0, 9.0);
             }
             if hole == 0.0 {
                 continue;
             }
+            bored |= hole == 12.0 && in_lid;
             let recess = if deep > 0.0 { wide } else { 0.0 };
             put(&mut into, hole, if hole < 3.0 { -25.0 } else { -41.0 }, 1.0);
             if deep > 0.0 {
                 put(&mut into, wide, -deep, 1.0);
-                deepest = deepest.max(deep);
+                if in_lid {
+                    deepest = deepest.max(deep);
+                }
             }
             let carried = opening > 0.0 && opening < if washer { 7.0 } else { HEAD };
             if !carried {
                 continue;
             }
             let (to_base, to_hole) = (bolt - over, bolt - over - deep);
-            let found = if hole > 3.0 && recess < HEAD && to_base > 0.0 {
+            let found = if hole == 12.0 {
+                if to_base > 0.0 {
+                    At::Unknown
+                } else {
+                    At::Short
+                }
+            } else if hole > 3.0 && recess < HEAD && to_base > 0.0 {
                 // (As wide as a nut or an insert may be, from its mouth on.)
                 At::Engaged(to_base)
             } else if to_hole > 0.0 {
@@ -1269,7 +1323,8 @@ fn a_bolt_without_a_place_against_several_holes() {
             };
             at.push((hole < 3.0, found));
         }
-        if at.iter().any(|a| a.0) {
+        let threaded = at.iter().any(|a| a.0);
+        if threaded {
             at.retain(|a| a.0);
         }
         let least = |at: &[(bool, At)]| {
@@ -1280,6 +1335,8 @@ fn a_bolt_without_a_place_against_several_holes() {
             deep.fold(f64::INFINITY, f64::min)
         };
         let expected = match at.as_slice() {
+            // (Where an STL has its holes nobody knows: maybe over the bore.)
+            _ if stl == 1 && bored && !threaded && bolt - over > 0.0 => At::Unknown,
             [] if bolt - over - deepest > 0.0 => At::Engaged(bolt - over - deepest),
             [] if bolt - over <= 0.0 => At::Short,
             [] => At::Unknown,
@@ -1287,36 +1344,70 @@ fn a_bolt_without_a_place_against_several_holes() {
             all if least(all) > 0.0 => At::Engaged(least(all)),
             _ => At::Unknown,
         };
+        let cut = |plate: String, holes: &[String]| match holes {
+            [] => plate,
+            [hole] => format!("cut({plate}, {hole})"),
+            holes => format!("cut({plate}, fuse({}))", holes.join(", ")),
+        };
+        let parts = [
+            (
+                "base",
+                cut(format!("plate({base_wide}mm, -40mm, 0mm)"), &into),
+            ),
+            (
+                "lid",
+                cut(format!("plate({lid_wide}mm, 0mm, {lid}mm)"), &through),
+            ),
+        ];
+        let mut imports = String::new();
+        let [base, lid] = parts.map(|(name, made)| {
+            if stl != if name == "lid" { 1 } else { 2 } {
+                return made;
+            }
+            imports = as_stl(&dir, name, &made);
+            format!("rotate(its_{name}, 0, 0, 1, 0deg)")
+        });
         let body = format!(
-            "    let base = cut(plate(50mm, -40mm, 0mm), fuse({}));
-    let lid = cut(plate(50mm, 0mm, {lid}mm), fuse({}));
+            "    let base = {base};
+    let lid = {lid};
     bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {bolt}){});
     return assembly(base, lid);",
-            into.join(", "),
-            through.join(", "),
             if washer { ", plain_washer(M3)" } else { "" }
         );
-        let kind = match expected {
-            At::Engaged(deep) => {
-                engaged(&body, deep);
-                "engaged"
-            }
-            At::Short => {
-                refused(&body, OrderOutcome::Blocked, "does not reach its thread");
-                "short"
-            }
-            At::Unknown => {
-                refused(&body, OrderOutcome::Indeterminate, "is not shown to reach");
-                "unknown"
-            }
+        let order = ordered_in(&dir, &imports, &body);
+        let (outcome, why, kind) = match expected {
+            At::Engaged(_) => (OrderOutcome::Ordered, "", "engaged"),
+            At::Short => (OrderOutcome::Blocked, "does not reach its thread", "short"),
+            At::Unknown => (
+                OrderOutcome::Indeterminate,
+                "is not shown to reach",
+                "unknown",
+            ),
         };
+        let told = format!("{into:?} {through:?} {stl} {body}: {}", order.detail);
+        assert_eq!(order.outcome, outcome, "{told}");
+        assert!(order.detail.contains(why), "{told}");
+        if let At::Engaged(deep) = expected {
+            let found = order.hardware[0].engaged;
+            assert!((found - deep).abs() < 1e-4, "{told}: {found}, not {deep}");
+        }
         *met.entry((kind, at.is_empty())).or_insert(0) += 1;
+        let long = matches!(expected, At::Engaged(_));
+        *met.entry(("a hole beside the other part", far && long))
+            .or_insert(0) += 1;
+        let over_a_bore = stl == 1 && bored && !threaded && bolt - over - deepest > 0.0;
+        *met.entry(("an STL over a wide bore", over_a_bore))
+            .or_insert(0) += 1;
     }
-    let kinds = met.keys().filter(|k| !k.1).count();
-    assert_eq!(kinds, 3, "{met:?}");
+    let decided = ["engaged", "short", "unknown"].map(|k| (k, false));
+    let made = ["a hole beside the other part", "an STL over a wide bore"].map(|k| (k, true));
+    for kind in decided.iter().chain(&made) {
+        assert!(met.contains_key(kind), "no {kind:?}: {met:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-const SEVERAL_CASES: usize = 16;
+const SEVERAL_CASES: usize = 24;
 
 // Value: protects=a hole that lets the head through and carries the washer is one a bolt can be in;
 // fails_when=only what is under the head counts, so of two holes in line one is not looked at (ORDERED
@@ -1455,4 +1546,62 @@ fn a_hole_beside_the_other_part_is_no_place() {
             "{body}: {tip} to {top}"
         );
     }
+}
+
+// Value: protects=where a lid that is an STL has its holes nobody knows, so a bolt with no thread under it is
+// undecided as soon as the base is open somewhere under the lid, wider than the head or not round, and refused
+// where it is too short all the same; where the base has a thread in line, or is not open there, the lid decides
+// nothing; fails_when=the base's own round holes of the bolt's width are taken for all it has (ORDERED for a bolt
+// that hangs in a bore); why_new=the lids over wide bores were modelled; seam=none; no_claim=where a mesh has its
+// holes
+#[test]
+fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
+    let dir = common::scratch("bolt_stl_bore");
+    let at = |x: i32, bar: &str| format!("move({bar}, {x}mm, 0mm, 0mm)");
+    let lid = format!(
+        "cut(plate(40mm, 0mm, 8mm), {})",
+        at(8, "bar(3.4mm, -1mm, 9mm)")
+    );
+    let import = as_stl(&dir, "lid", &lid);
+    let (bore, clear) = ("bar(12mm, -21mm, 1mm)", "bar(3.4mm, -21mm, 1mm)");
+    let window = "move(box(10mm, 10mm, 30mm), 3mm, -5mm, -25mm)".to_string();
+    let drafted = "move(move(cone(14mm, 12mm, 30mm, datum_z()), 0mm, 0mm, -25mm), 8mm, 0mm, 0mm)";
+    let wide = |x: i32| format!("move(box(100mm, 170mm, 30mm), {x}mm, -30mm, -25mm)");
+    let beside = |bar: &str| format!("fuse({}, {})", at(8, bar), at(-8, bore));
+    let (undecided, ordered) = (OrderOutcome::Indeterminate, OrderOutcome::Ordered);
+    for (hole, length, stl, solid) in [
+        (at(8, bore), 12, undecided, undecided),
+        (window.clone(), 12, undecided, undecided),
+        (drafted.to_string(), 12, undecided, undecided),
+        (window, 6, OrderOutcome::Blocked, OrderOutcome::Blocked),
+        // (The lid all over one, or beside the middle of its wall; one that begins beside the lid.)
+        ("plate(60mm, -21mm, 1mm)".into(), 12, undecided, undecided),
+        (wide(4), 12, undecided, undecided),
+        (wide(24), 12, ordered, ordered),
+        // (The lid that is modelled says that its hole is not over the bore.)
+        (beside(clear), 12, undecided, ordered),
+        (beside("bar(2.5mm, -15mm, 1mm)"), 12, ordered, ordered),
+        (at(8, clear), 12, ordered, ordered),
+        // (Too narrow for the bolt; under no lid; no opening, but a step.)
+        (at(8, "bar(1.5mm, -21mm, 1mm)"), 12, ordered, ordered),
+        (at(28, bore), 12, ordered, ordered),
+        (
+            "move(box(80mm, 20mm, 10mm), -40mm, 8mm, -25mm)".into(),
+            12,
+            ordered,
+            ordered,
+        ),
+    ] {
+        for (lid, outcome) in [("rotate(its_lid, 0, 0, 1, 0deg)", stl), (&lid, solid)] {
+            let body = format!(
+                "    let base = cut(plate(300mm, -20mm, 0mm), {hole});
+    let lid = {lid};
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+            );
+            let order = ordered_in(&dir, &import, &body);
+            assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -9,8 +9,8 @@
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
-use crate::bearing::{along, bearing_face, bears, lies, Footprint, Lies, Stretch};
-use crate::geom::display::FaceSurface;
+use crate::bearing::{along, bearing_face, bears, lies, round, Footprint, Lies, Stretch};
+use crate::geom::display::{FaceSurface, PlacedMesh};
 use crate::geom::{holds_nothing, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Connector, Design};
 use crate::mechanism::place;
@@ -21,6 +21,10 @@ const PLAY_MM: f64 = 0.06;
 
 /// How many lines that the upper part leaves open are looked at; of more some stay unknown.
 const MAX_PLACES: usize = 64;
+
+/// Beside so many pieces of its walls it is looked at whether the lower part is open there; one with more
+/// may be.
+const MAX_WALLS: usize = 4000;
 
 /// A bolt's shank: what of its norm part counts here (mm).
 #[derive(Clone, Copy)]
@@ -128,7 +132,7 @@ pub(crate) struct Place {
 pub(crate) struct Places {
     pub all: Vec<Place>,
     /// Whether these are all there are: not when no holes can be read off either part (two meshes),
-    /// nor when there are too many.
+    /// nor when there are too many, nor when the bolt may be somewhere else ([`elsewhere`]).
     pub complete: bool,
 }
 
@@ -165,6 +169,8 @@ pub(crate) fn places(
     let mut places = Places { all, complete };
     if places.threaded() {
         places.all.retain(|p| p.threaded);
+    } else if complete {
+        places.complete = !elsewhere(backend, [upper, lower], bolt)?;
     }
     Ok(places)
 }
@@ -228,6 +234,77 @@ fn open_in(
     let mut hits = hits.iter();
     lines.retain(|_| hits.next().is_none_or(Vec::is_empty));
     Ok(lines)
+}
+
+/// Whether a bolt that is in no hole of the thread's width may be where no line of [`lines`] is: `upper`
+/// is a mesh, which tells of no hole, and `lower` is open somewhere else than in its round [`holes`] (in a
+/// bore wider than what the bolt bears with, a slot, a window). It is looked at in the middle of what both
+/// have in common and beside each wall in there.
+fn elsewhere(
+    backend: &mut impl GeometryBackend,
+    [upper, lower]: [Handle; 2],
+    bolt: Shank,
+) -> GeometryResult<bool> {
+    if backend.mesh_triangles(upper)?.is_empty() {
+        return Ok(false);
+    }
+    let Some(known) = holes(backend, lower, bolt)? else {
+        return Ok(true);
+    };
+    let there = common(backend, [upper, lower])?;
+    let shown = shown(backend, lower)?;
+    let mesh = &shown.mesh;
+    let corners = mesh.positions.iter().map(|p| p.map(f64::from));
+    let corners: Vec<[f64; 3]> = corners.map(|p| shown.at.apply(p)).collect();
+    let middle = [0, 1].map(|k| 0.5 * (there.min[k] + there.max[k]));
+    let mut lines = vec![middle];
+    for t in &mesh.tris {
+        let [Some(a), Some(b), Some(c)] = t.map(|k| corners.get(k as usize).copied()) else {
+            return Ok(true);
+        };
+        let of_both = (0..2).all(|k| {
+            let (low, high) = (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
+            low.max(there.min[k]) <= high.min(there.max[k])
+        });
+        if of_both {
+            // (The bolt may touch the wall there, and what is narrower than its core does not let it in.)
+            lines.extend(off_the_wall(&[a, b, c], 0.99 * bolt.core()));
+        }
+    }
+    // (A wall may go on beyond the upper part.)
+    for at in &mut lines {
+        *at = [0, 1].map(|k| at[k].max(there.min[k]).min(there.max[k]));
+    }
+    lines.retain(|at| !known.iter().any(|h| beside(h, at, 0.5 * bolt.bears)));
+    if lines.len() > MAX_WALLS {
+        return Ok(true);
+    }
+    let open = open_in(backend, lower, lines)?;
+    Ok(open.iter().any(|at| {
+        let seen: Vec<[f64; 2]> = corners
+            .iter()
+            .map(|p| [p[0] - at[0], p[1] - at[1]])
+            .collect();
+        round(&seen) == Some(Lies::Round)
+    }))
+}
+
+/// The point `far` (mm) outside of all of the triangle `t`, seen along `+Z`, beside its middle. `None`: it
+/// looks straight up or down.
+fn off_the_wall(t: &[[f64; 3]; 3], far: f64) -> Option<[f64; 2]> {
+    let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
+    let out = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2]];
+    let (level, up) = (out[0].hypot(out[1]), u[0] * v[1] - u[1] * v[0]);
+    if level <= 1e-3 * up.abs() {
+        return None;
+    }
+    let out = out.map(|x| x / level);
+    let along = |x: f64, y: f64| x * out[0] + y * out[1];
+    let outermost = t.iter().map(|p| along(p[0], p[1]));
+    let outermost = outermost.fold(f64::NEG_INFINITY, f64::max);
+    let [x, y] = [0, 1].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
+    let off = outermost - along(x, y) + far;
+    Some([x + off * out[0], y + off * out[1]])
 }
 
 /// How far round a line a part is looked at, in widths of the bolt's head: all that a bolt meets, its
@@ -308,6 +385,12 @@ fn place_on(
     }))
 }
 
+/// The faces of `part`, and its triangles.
+fn shown(backend: &mut impl GeometryBackend, part: Handle) -> GeometryResult<PlacedMesh> {
+    let shown = backend.display_meshes(&[part], &|_| 0.1).pop();
+    shown.ok_or_else(|| GeometryError::new("a part was not meshed"))?
+}
+
 /// The lines of the round holes along `+Z` in `part` that a bolt could be in. `None`: it is a mesh, and
 /// has no round faces to read.
 fn holes(
@@ -318,8 +401,7 @@ fn holes(
     if !backend.mesh_triangles(part)?.is_empty() {
         return Ok(None);
     }
-    let shown = backend.display_meshes(&[part], &|_| 0.1).pop();
-    let shown = shown.ok_or_else(|| GeometryError::new("a part was not meshed"))??;
+    let shown = shown(backend, part)?;
     // (A wall may be of several faces.)
     let mut walls: Vec<Wall> = Vec::new();
     for (face, b) in shown.mesh.faces.iter().zip(&shown.boxes) {
@@ -428,7 +510,8 @@ fn head_on_the_axis(
                 return None;
             }
         }
-        complete.then_some(here.seat)
+        let known = complete && (here.threaded || !elsewhere(backend, solids, bolt).ok()?);
+        known.then_some(here.seat)
     };
     let seat = found();
     let _ = backend.arena_truncate(mark);
