@@ -97,3 +97,18 @@ fn a_mass_between_two_bounds_is_told_with_both() {
     assert!(near(&bounds(&said), [11.44, 12.48]), "{said}");
     assert!(!said.contains("relative cost ="), "{said}");
 }
+
+// Value: protects=the best value of a parameter is told as what it is, also below zero; fails_when=a
+// negative number is told as `between -5 and -5 g`, or a parameter in grams; why_new=every other
+// parameter is a length above zero; seam=report_optimize_outcome, shown_as_one; no_claim=-
+#[test]
+fn a_negative_optimum_is_told_with_its_unit() {
+    let shifted = "fn main() { emit part(s: 1mm); }
+        fn part(s: Length) -> Solid { return move(box(10mm, 10mm, 10mm), s, 0mm, 0mm); }";
+    let least = ["--var", "s", "--range=-5..20", "--minimize", "param"];
+    let (code, said) = optimize(shifted, &least);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal s = -5mm"), "{said}");
+    assert!(said.contains("param value = -5mm\n"), "{said}");
+    assert!(!said.contains("between") && !said.contains(" g"), "{said}");
+}

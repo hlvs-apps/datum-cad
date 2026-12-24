@@ -5150,9 +5150,13 @@ fn report_optimize_outcome(
                 (ObjectiveKind::Mass(m), Some(v)) => {
                     println!("objective: mass = {} g ({})", fmt(v), m.name);
                 }
-                (_, None) => match p.objective_between {
+                (kind, None) => match p.objective_between {
                     Some((low, high)) => {
-                        println!("objective: between {} and {} g", fmt(low), fmt(high));
+                        let unit = match kind {
+                            ObjectiveKind::ParamValue => unit,
+                            ObjectiveKind::Mass(_) => " g",
+                        };
+                        println!("objective: between {} and {}{unit}", fmt(low), fmt(high));
                     }
                     None => println!("objective: (not measured)"),
                 },

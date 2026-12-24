@@ -2866,11 +2866,17 @@ fn measure(
 /// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
 pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
 
-/// The one number to SHOW for a volume or a mass that lies between two bounds, where they are nearer to
-/// each other than such a figure is told ([`PHYSICAL_RELATIVE_EPSILON`]). Whatever is decided is
-/// decided by both bounds.
+/// Whether two physical properties are EQUAL: nearer to each other than such a figure is told
+/// ([`PHYSICAL_RELATIVE_EPSILON`]). The one rule for a threshold of a `volume`, `mass` or `weight`
+/// obligation, for a budget and for two masses held against each other.
+pub fn is_alike(a: f64, b: f64) -> bool {
+    (a - b).abs() <= PHYSICAL_RELATIVE_EPSILON * a.abs().max(b.abs())
+}
+
+/// The one number to SHOW for a figure that lies between two bounds, where they are alike
+/// ([`is_alike`]). Whatever is decided is decided by both bounds.
 pub fn shown_as_one((low, high): (f64, f64)) -> Option<f64> {
-    (high - low <= PHYSICAL_RELATIVE_EPSILON * high).then_some(low + 0.5 * (high - low))
+    is_alike(low, high).then_some(low + 0.5 * (high - low))
 }
 
 /// What one discharge has measured for its physical properties, each once. Deterministic
@@ -3820,15 +3826,13 @@ fn discharge_physical(
     }
 }
 
-/// [`evaluate_predicate`] with the RELATIVE band of a physical property
-/// ([`PHYSICAL_RELATIVE_EPSILON`]).
+/// [`evaluate_predicate`] with the RELATIVE band of a physical property ([`is_alike`]).
 fn evaluate_physical(measured: f64, pred: &ObligationPredicate) -> Status {
     let threshold = pred.threshold.value;
     if !measured.is_finite() || !threshold.is_finite() {
         return Status::Indeterminate;
     }
-    let band = PHYSICAL_RELATIVE_EPSILON * measured.abs().max(threshold.abs());
-    let near = (measured - threshold).abs() <= band;
+    let near = is_alike(measured, threshold);
     if pred.op == CompareOp::Eq {
         return if near { Status::Pass } else { Status::Fail };
     }
@@ -4489,6 +4493,37 @@ mod tests {
                 emit b;
             }}"
         )
+    }
+
+    // Value: protects=the one rule for equal figures holds on both sides of zero, and is the one that a
+    // `mass` obligation is decided by; fails_when=an exact negative number is no number of its own
+    // (`between -5 and -5`), or the rule and the obligation part; why_new=the measured figures are all
+    // positive; seam=is_alike, shown_as_one, evaluate_physical; no_claim=-
+    #[test]
+    fn equal_figures_are_told_as_one_number() {
+        for one in [-5.0, -1e-9, 0.0, 1e-9, 5.0, 3.1e7] {
+            assert_eq!(shown_as_one((one, one)), Some(one));
+            let mut pred = ObligationPredicate {
+                metric: Metric::Mass,
+                a: ShapeId(0),
+                b: ShapeId(0),
+                op: CompareOp::Eq,
+                threshold: Quantity::mm(0.0),
+                span: Span::new(0, 0),
+                reference: None,
+            };
+            for (share, alike) in [(9e-7, true), (1.1e-6, one == 0.0)] {
+                let more: f64 = one + one.abs() * share;
+                assert_eq!(is_alike(one, more), alike, "{one} {more}");
+                assert_eq!(is_alike(more, one), alike, "{one} {more}");
+                assert_eq!(shown_as_one((one, more)).is_some(), alike, "{one} {more}");
+                pred.threshold.value = more;
+                let status = evaluate_physical(one, &pred);
+                assert_eq!(status == Status::Pass, alike, "{one} {more}");
+            }
+        }
+        assert!(!is_alike(-5.0, 5.0) && !is_alike(f64::NAN, f64::NAN));
+        assert!(!is_alike(f64::INFINITY, f64::INFINITY));
     }
 
     #[test]
