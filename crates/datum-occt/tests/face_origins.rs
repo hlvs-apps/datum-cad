@@ -225,6 +225,9 @@ census! {
          block.face_top, 14mm, 0.3mm);",
         Faces(&[(4, "Cylinder", "insertion_channel"), (4, "Extrusion", "insertion_channel"),
                 (1, "Plane", "insertion_channel"), (6, "Plane", "insertion_channel > box_")]);
+    ShapeKind::SweptVolume { .. } => swept_volume, NONE,
+        "emit swept_volume(cylinder(6mm, 10mm, datum_z()), 0, 0, 1, 20mm);",
+        Faces(&[(1, "Cylinder", "swept_volume"), (2, "Plane", "swept_volume")]);
 }
 
 fn show(design: &Design, o: &FaceOrigin) -> String {

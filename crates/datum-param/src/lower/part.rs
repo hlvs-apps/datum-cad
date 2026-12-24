@@ -863,6 +863,9 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             ShapeKind::InsertionChannel { .. } => Err(Fail::Freeze(
                 "an insertion channel is the offset sweep of the seated insert".to_string(),
             )),
+            ShapeKind::SweptVolume { .. } => Err(Fail::Freeze(
+                "a swept volume is built from the moving part's visible faces".to_string(),
+            )),
             ShapeKind::FilletIn { .. } | ShapeKind::ChamferIn { .. } => Err(Fail::Freeze(
                 "a region-selected round picks its edges on the kernel's geometry".to_string(),
             )),

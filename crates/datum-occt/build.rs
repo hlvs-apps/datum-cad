@@ -214,6 +214,15 @@ const SHIM_SOURCES: &[&str] = &[
     "src/rays.h",
     "src/shim.cpp",
     "src/shim.h",
+    "src/sweep_chains.h",
+    "src/sweep_check.h",
+    "src/sweep_fit.h",
+    "src/sweep_grow.h",
+    "src/sweep_map.h",
+    "src/sweep_solid.h",
+    "src/sweep_source.h",
+    "src/sweep_volume.cpp",
+    "src/sweep_volume.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -268,6 +277,18 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
+
+    // Millions of points on surfaces: unoptimized this takes minutes where it takes seconds, so the
+    // debug build optimizes this one file too.
+    cc::Build::new()
+        .cpp(true)
+        .file("src/sweep_volume.cpp")
+        .std("c++17")
+        .opt_level(2)
+        .include(&include)
+        .include(&manifest)
+        .warnings(false)
+        .compile("datum_occt_sweep");
 
     // Loops over the poles of splines, 25 times as slow where they are not optimised: then more than
     // half the time of a test of a design with a coil. The numbers are the same.

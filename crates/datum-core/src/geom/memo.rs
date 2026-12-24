@@ -610,6 +610,20 @@ fn kind_atoms(
             k.push(Atom::Tag("gear"));
             quantities(k, &[module, teeth, pressure_angle, width, helix_angle]);
         }
+        ShapeKind::SweptVolume {
+            direction,
+            travel,
+            clearance,
+        } => {
+            k.push(Atom::Tag("swept_volume"));
+            for x in direction {
+                k.push(Atom::Int(x.to_bits()));
+            }
+            quantities(k, &[travel]);
+            if let Some(clearance) = clearance {
+                quantities(k, &[clearance]);
+            }
+        }
         ShapeKind::Cut => k.push(Atom::Tag("cut")),
         ShapeKind::Intersect => k.push(Atom::Tag("intersect")),
         ShapeKind::LinearPattern { count, spacing } => {

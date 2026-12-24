@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.43.0.0] - 2026-12-24
+
+### Added
+
+- **Cut the exact cavity a part slides into.** `swept_volume(solid, dx, dy, dz, travel[, clearance])` is the
+  space a part passes through on a straight move, in any direction:
+  `cut(block, swept_volume(part, 0, 0, 1, 80mm, 0.3mm))` leaves a cavity the part goes into from above,
+  undercuts and all, with 0.3 mm of play on every side.
+  - The part's own surfaces stay: a NURBS face stays that NURBS face with a new border, a sphere a
+    sphere. Nothing becomes a mesh. The walls between are planes, cylinders and ruled splines.
+  - It works on scans. A camera of 15,917 faces becomes a solid of about 14,100 faces in about 40 s on a
+    calm computer, with 2 GB of memory; with a clearance it takes some minutes.
+  - Every result is checked against the part all over its surface before it is returned.
+  - A travel that leaves a gap of the part open is refused with the travel that closes it (`E0967`), and so
+    is a sweep that does not come out as a valid solid, which can happen with a large scan seen edge on.
+  - Any direction works, also a fraction of a degree off a flat side. Most parts take a second or less; gears,
+    threads and coils with a clearance can take minutes.
+
 ## [0.42.0.0] - 2026-12-24
 
 ### Added

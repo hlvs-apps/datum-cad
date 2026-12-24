@@ -418,6 +418,14 @@ mod ffi {
         fn profile_outline(self: Pin<&mut OcctCtx>, pts: &[f64]) -> Result<usize>;
         fn profile_area(self: Pin<&mut OcctCtx>, pts: &[f64], loops: &[usize]) -> Result<usize>;
         fn face_surface_types(self: Pin<&mut OcctCtx>, h: usize, out: &mut Vec<u8>) -> Result<()>;
+        fn face_leans(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            out: &mut Vec<f64>,
+        ) -> Result<()>;
         fn offset_profile(self: Pin<&mut OcctCtx>, h: usize, distance: f64) -> Result<usize>;
         fn fillet_profile(
             self: Pin<&mut OcctCtx>,
@@ -432,6 +440,15 @@ mod ffi {
             dx: f64,
             dy: f64,
             dz: f64,
+        ) -> Result<usize>;
+        fn swept_volume(
+            self: Pin<&mut OcctCtx>,
+            h: usize,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            travel: f64,
+            clearance: f64,
         ) -> Result<usize>;
         fn swept_outline(
             self: Pin<&mut OcctCtx>,
@@ -2792,6 +2809,20 @@ impl OcctBackend {
             .map_err(err)?;
         Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
     }
+
+    /// For every face of `h`, in the order of [`Self::face_surface_types`], the smallest angle
+    /// (degrees) of its exact surface against `way`: 90 where it faces along it, 0 where it stands
+    /// upright, below 0 where it leans over what comes that way. A cavity without a face below 0
+    /// (but for the outside of its block) has nothing a part could hook on — a measurement for
+    /// tests and diagnostics.
+    pub fn face_leans(&mut self, h: Handle, way: [f64; 3]) -> GeometryResult<Vec<f64>> {
+        let mut out = Vec::new();
+        self.ctx
+            .pin_mut()
+            .face_leans(h.0, way[0], way[1], way[2], &mut out)
+            .map_err(err)?;
+        Ok(out)
+    }
 }
 
 /// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).
@@ -3532,6 +3563,21 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .extrude(h.0, height)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        let [dx, dy, dz] = direction;
+        self.ctx
+            .pin_mut()
+            .swept_volume(h.0, dx, dy, dz, travel, clearance)
             .map(Handle)
             .map_err(err)
     }

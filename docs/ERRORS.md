@@ -3085,6 +3085,25 @@ have (`` the active hub has no project `X` — --into names a folder of an exist
 never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
 project's exact name, or make it in Fusion first.
 
+### Swept volumes — `E0966`, `E0967` (`swept_volume`, LANGUAGE.md §8.1)
+
+#### E0966 — a swept volume without a direction or a travel (geom)
+`swept_volume(solid, dx, dy, dz, travel[, clearance])` got the direction `(0, 0, 0)`, a travel that is not
+greater than 0 mm, or a negative clearance. **Fix:** name the way the part moves (`0, 0, 1` for up; any
+length will do) and how far, and leave the clearance out if there is to be none.
+
+#### E0967 — the swept volume cannot be built exactly (geom)
+Either the part has a gap along the move that the travel does not close (`the part has a gap of 10 mm along
+the move; it must travel at least that far`): then the space it passes through has a hollow inside, which
+`swept_volume` does not build. **Fix:** let it travel at least as far as the message says; for a cavity a
+part goes into from outside, the depth of the cavity is more than enough. Or the part is not a closed solid
+(an STL import, an open shell). Or no valid solid came out, however close points were taken as one: this
+can happen with a scan of many thousand faces that is seen edge on along one of its sides, whose own edges
+are not exact enough there. datum refuses then instead of returning a shape that is not right. **Fix:** a
+direction a few degrees off that side.
+`the clearance cannot be added to this part` means the part could not be grown: it has an inner tip, or
+more than 1,000 faces and a sharp inner edge between them. **Fix:** round it, or leave the clearance out.
+
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
 #### E0960 — a parameter, field or context is described twice (parse)

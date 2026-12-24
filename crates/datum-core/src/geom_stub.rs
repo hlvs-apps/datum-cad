@@ -452,6 +452,29 @@ pub fn insertion_bevel(
     )
 }
 
+/// `swept_volume(solid, dx, dy, dz, travel[, clearance])` — the volume `solid`, grown by
+/// `clearance` on every side, passes through on a straight move of `travel` along `direction`. Returns the new shape's id, with
+/// `inputs[0]` the moving solid. The direction and travel are validated at lowering
+/// (E0966).
+pub fn swept_volume(
+    design: &mut Design,
+    solid: ShapeId,
+    direction: [f64; 3],
+    travel: Quantity,
+    clearance: Option<Quantity>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::SweptVolume {
+            direction,
+            travel,
+            clearance,
+        },
+        span,
+        vec![solid],
+    )
+}
+
 /// `insertion_channel(base, insert, entry, depth, clearance)` (and its `_fit` /
 /// `_through` siblings) — carve a straight SWEPT clearance channel in `base` so the
 /// foreign `insert` can slide along the `entry` face's outward normal to its seated
@@ -772,6 +795,8 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             // A foreign imported MULTI-BODY assembly (assembly-motion inference M0) is
             // likewise freeform — no inferable gear pitch diameter.
             | ShapeKind::ImportedAssembly { .. }
+            // The space a part moves through has no pitch diameter of its own.
+            | ShapeKind::SweptVolume { .. }
             | ShapeKind::Opaque => {}
         }
     }

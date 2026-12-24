@@ -6459,6 +6459,32 @@ impl<'a> Evaluator<'a> {
                 self.emit_fit_obligations(id, imported, span);
                 Ok(Some(Value::Shape(id)))
             }
+            // `swept_volume(solid, dx, dy, dz, travel[, clearance])`: the volume `solid`,
+            // grown by the clearance on every side, passes through.
+            "swept_volume" => {
+                let solid = self.arg_shape(name, argv, 0, span)?;
+                let direction = [
+                    self.arg_number(name, argv, 1, span)?.value,
+                    self.arg_number(name, argv, 2, span)?.value,
+                    self.arg_number(name, argv, 3, span)?.value,
+                ];
+                let travel = self.arg_number(name, argv, 4, span)?;
+                let clearance = match argv.get(5) {
+                    Some(_) => Some(self.arg_number(name, argv, 5, span)?),
+                    None => None,
+                };
+                let id = geom_stub::swept_volume(
+                    &mut self.design,
+                    solid,
+                    direction,
+                    travel,
+                    clearance,
+                    span,
+                );
+                let args: &[usize] = if clearance.is_some() { &[4, 5] } else { &[4] };
+                self.bind_args(IrObject::Shape(id), argv, args, span);
+                Ok(Some(Value::Shape(id)))
+            }
             // `insertion_channel(base, insert, entry_face, depth, clearance)` (M1
             // headline) carves a straight SWEPT clearance channel in `base` so the
             // foreign `insert` can slide along `entry_face`'s outward normal to its
@@ -15478,6 +15504,7 @@ fn is_builtin(name: &str) -> bool {
             | "chamfer_edges"
             | "pocket_to_fit"
             | "insertion_bevel"
+            | "swept_volume"
             | "insertion_channel"
             | "insertion_channel_fit"
             | "insertion_channel_through"
