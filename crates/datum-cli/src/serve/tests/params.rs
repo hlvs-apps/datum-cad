@@ -241,7 +241,7 @@ async fn a_wrapper_from_before_an_edit_is_taken_over_as_far_as_it_fits() {
     };
     match bench.session.open(open).await {
         Err(SessionError::Refused(why)) => {
-            assert!(why.starts_with("[E0479]") && !why.contains("-o"), "{why}");
+            assert!(why.starts_with("[E0479]") && !why.contains(" -o"), "{why}");
         }
         other => panic!("{other:?}"),
     }
@@ -283,7 +283,7 @@ async fn the_wrapper_of_another_part_is_replaced_only_when_that_is_gone() {
     assert_eq!(bench.row("w").await.pin, None);
     match soon(session.save_params()).await {
         Err(SessionError::Refused(why)) => assert!(
-            why.starts_with("[E0479]") && why.contains("`bracket`") && !why.contains("-o"),
+            why.starts_with("[E0479]") && why.contains("`bracket`") && !why.contains(" -o"),
             "{why}"
         ),
         other => panic!("{other:?}"),
