@@ -2196,7 +2196,8 @@ share in the same way. Where the volume lies between two bounds, the viewer give
 `optimize` chooses only what holds at either of them; else it says so and ends with exit `3`. So it
 does where a part is printed with sparse infill and only its solid mass is over the budget of
 `--material`. `--minimize mass` compares the solid parts, whatever their infill. A budget that equals the
-mass, to the one part in a million of an `==`, is kept.
+mass, to the one part in a million of an `==`, is kept; one that is negative or no finite number is a
+usage error (exit `2`).
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export

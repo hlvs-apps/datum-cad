@@ -2868,9 +2868,11 @@ pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
 
 /// Whether two physical properties are EQUAL: nearer to each other than such a figure is told
 /// ([`PHYSICAL_RELATIVE_EPSILON`]). The one rule for a threshold of a `volume`, `mass` or `weight`
-/// obligation, for a budget and for two masses held against each other.
+/// obligation, for a budget and for two masses held against each other. Nothing equals what is no
+/// finite number.
 pub fn is_alike(a: f64, b: f64) -> bool {
-    (a - b).abs() <= PHYSICAL_RELATIVE_EPSILON * a.abs().max(b.abs())
+    let finite = a.is_finite() && b.is_finite();
+    finite && (a - b).abs() <= PHYSICAL_RELATIVE_EPSILON * a.abs().max(b.abs())
 }
 
 /// The one number to SHOW for a figure that lies between two bounds, where they are alike
@@ -4540,7 +4542,12 @@ mod tests {
             }
         }
         assert!(!is_alike(-5.0, 5.0) && !is_alike(f64::NAN, f64::NAN));
-        assert!(!is_alike(f64::INFINITY, f64::INFINITY));
+        let endless = [f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for other in [endless[0], endless[1], endless[2], -5.0, 0.0, 5.0] {
+            for none in endless {
+                assert!(!is_alike(none, other) && !is_alike(other, none));
+            }
+        }
     }
 
     #[test]

@@ -639,6 +639,7 @@ enum Command {
         #[arg(
             long,
             value_name = "GRAMS",
+            value_parser = parse_mass_budget,
             conflicts_with_all = ["var", "range", "minimize", "maximize"]
         )]
         material: Option<f64>,
@@ -5096,6 +5097,16 @@ fn parse_range(s: &str) -> Result<(f64, f64), String> {
         return Err(format!("range bounds must be finite (got {lo}..{hi})"));
     }
     Ok((lo, hi))
+}
+
+/// Parse a mass budget in grams: a part cannot be held against `nan`, `inf` or less than nothing.
+fn parse_mass_budget(s: &str) -> Result<f64, String> {
+    let budget: f64 = s.trim().parse().map_err(|_| "not a number".to_string())?;
+    if budget.is_finite() && budget >= 0.0 {
+        Ok(budget)
+    } else {
+        Err("a mass budget is a finite number of grams, 0 or more".to_string())
+    }
 }
 
 /// Run the param search with the best available backend factory (a fresh OCCT

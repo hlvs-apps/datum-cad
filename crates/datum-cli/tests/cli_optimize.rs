@@ -227,3 +227,17 @@ fn a_negative_optimum_is_told_with_its_unit() {
     assert!(said.contains("param value = -5mm\n"), "{said}");
     assert!(!said.contains("between") && !said.contains(" g"), "{said}");
 }
+
+// Value: protects=a budget that no mass can be held against is a mistake in the command, not an answer;
+// fails_when=`-inf` g is met by every part, since it equals any mass, or `inf`, `nan` and a negative one
+// are judged; why_new=the budgets above are numbers of grams; seam=parse_mass_budget; no_claim=-
+#[test]
+fn a_budget_that_is_no_mass_is_refused() {
+    for budget in ["-inf", "inf", "nan", "-3", "1e999", "much"] {
+        let (code, said) = optimize(CUBE, &[&format!("--material={budget}")]);
+        assert_eq!(code, Some(2), "{budget}: {said}");
+        assert!(said.contains("error: invalid value"), "{said}");
+    }
+    let (code, said) = optimize(&CUBE.replace("0.2", "1.0"), &["--material=0"]);
+    assert_eq!(code, Some(1), "{said}");
+}
