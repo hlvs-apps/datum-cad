@@ -2,17 +2,17 @@
 //! hole is. It is drawn on the stack's `+Z` axis.
 //!
 //! What the two parts have is asked instead ([`places`]): every line along `+Z` on which the upper one
-//! lets the shank through and carries the head, and the lower one has a hole. One with a hole of the
+//! lets the shank through and carries the head or its washer, and the lower one has a hole. One with a hole of the
 //! thread's width comes before one that is merely open (a cable's bore, a shaft's). Where that leaves
 //! the axis alone, the bolt is there, and its head sits where the part under it carries it
 //! ([`head_over`]): the one place its length, its tool and its drawing are all read from.
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
-use crate::bearing::{highest, lies, Footprint, Lies};
+use crate::bearing::{bearing_face, bears, highest, lies, Footprint, Lies};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
-use crate::ir::{Connector, Design, StandardPart};
+use crate::ir::{Connector, Design};
 use crate::mechanism::place;
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
@@ -29,16 +29,21 @@ pub(crate) struct Shank {
     pub nominal: f64,
     pub pitch: f64,
     pub head: f64,
+    /// How wide what it bears with is: its head, or the washer under that.
+    pub bears: f64,
 }
 
 impl Shank {
-    pub(crate) fn of(screw: &StandardPart) -> Option<Shank> {
+    /// `None`: it has no screw.
+    pub(crate) fn of(design: &Design, conn: &Connector) -> Option<Shank> {
+        let screw = design.standard_parts.get(conn.fastener()?)?;
         let dimension = |k: &str| screw.dimensions.get(k).map(|q| q.value);
         Some(Shank {
             length: dimension("length")?,
             nominal: dimension("nominal")?,
             pitch: dimension("pitch")?,
             head: dimension("head_diameter")?,
+            bears: bears(design, conn).ok()??.outer,
         })
     }
 
@@ -210,15 +215,16 @@ fn place_on(
     let upper_here = near(backend, parts[0], at, bolt)?;
     let upper = place(backend, upper_here, &to_axis)?;
     if highest(backend, upper, core, f64::INFINITY)?.is_some()
-        || lies(backend, upper, Some(bolt.head), everywhere)? != Some(Lies::Round)
+        || lies(backend, upper, Some(bolt.bears), everywhere)? != Some(Lies::Round)
     {
         return Ok(None);
     }
-    let seat = crate::bearing::bearing_face(design, conn, &Transform::IDENTITY, upper, backend);
-    let seat = seat.map_err(GeometryError::new)?;
-    let under = seat + conn.washer_thickness(design);
     let lower_here = near(backend, parts[1], at, bolt)?;
     let lower = place(backend, lower_here, &to_axis)?;
+    let solids = (Some(lower), upper);
+    let seat = bearing_face(design, conn, &Transform::IDENTITY, solids, backend);
+    let seat = seat.map_err(GeometryError::new)?;
+    let under = seat + conn.washer_thickness(design);
     let floor = highest(backend, lower, core, under)?;
     let hole = [
         floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole()),
@@ -269,7 +275,7 @@ fn holes(
             continue;
         };
         let upright = shown.at.apply_dir(*axis)[2].abs() > 1.0 - 1e-9;
-        if !upright || !(bolt.core()..=bolt.head).contains(&(2.0 * radius)) {
+        if !upright || !(bolt.core()..=bolt.bears).contains(&(2.0 * radius)) {
             continue;
         }
         let [x, y, _] = shown.at.apply(*origin);
@@ -326,7 +332,7 @@ fn head_on_the_axis(
     ((graph, solved), conn, (members, solids)): Bolted<'_>,
     backend: &mut impl GeometryBackend,
 ) -> Option<f64> {
-    let bolt = Shank::of(conn.fastener().and_then(|i| design.standard_parts.get(i))?)?;
+    let bolt = Shank::of(design, conn)?;
     let mark = backend.arena_mark();
     let mut found = || {
         let mut at = |k: usize| level(design, graph, solved, members[k], solids[k], backend);

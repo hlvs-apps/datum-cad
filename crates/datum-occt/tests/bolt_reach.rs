@@ -854,3 +854,69 @@ fn it() -> Part {{
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a hole that lets the head through and carries the washer is one a bolt can be in;
+// fails_when=only what is under the head counts, so of two holes in line one is not looked at (ORDERED
+// where the bolt falls short at the other), and the one there is counts for none; why_new=the holes of the
+// other cases are narrower than the head; seam=none; no_claim=a washer that is not round
+#[test]
+fn a_hole_that_only_the_washer_covers_counts() {
+    let at = |x: i32, bars: &str| format!("move({bars}, {x}mm, 0mm, 0mm)");
+    let made = |base: &str, lid: &str| {
+        format!(
+            "    let base = cut(plate(50mm, -20mm, 0mm), {base});
+    let lid = cut({lid});
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, 12), plain_washer(M3));
+    return assembly(base, lid);"
+        )
+    };
+    let (thread, wide) = ("bar(2.5mm, -16mm, 1mm)", "bar(6mm, -1mm, 5mm)");
+    let deep = format!("fuse({thread}, bar(8mm, -8mm, 1mm))");
+    let base = format!("fuse({}, {})", at(-12, thread), at(12, &deep));
+    let holes = format!(
+        "fuse({}, {})",
+        at(-12, "bar(3.4mm, -1mm, 5mm)"),
+        at(12, wide)
+    );
+    refused(
+        &made(&base, &format!("plate(50mm, 0mm, 4mm), {holes}")),
+        OrderOutcome::Indeterminate,
+        "at one of the holes both parts have, and not at another",
+    );
+    // A foot of 4 mm beside a wall: the hole is there, and not 20 mm deep.
+    let foot = "fuse(plate(50mm, 0mm, 4mm), move(box(8mm, 50mm, 20mm), -25mm, -25mm, 0mm))";
+    engaged(
+        &made(&at(12, thread), &format!("{foot}, {}", at(12, wide))),
+        7.5,
+    );
+}
+
+// Value: protects=a washer lies under the roof that does not let it through, where only there the bolt
+// reaches its thread, wherever the design has its zero: a base that stands on it, a marker on the roof;
+// fails_when=the thread is taken to begin at the zero of the stack or of the mate frame (NO-ORDER for a bolt
+// that fits); why_new=the roof above stands on that plane; seam=none; no_claim=as above
+#[test]
+fn a_washer_lies_under_the_roof_whatever_the_parts_stand_on() {
+    let tube = |from: i32, length: u32, marker: Option<i32>| {
+        let z = |over: i32| from + over;
+        let at = match marker {
+            Some(over) => format!(", move(at, 0mm, 0mm, {}mm)", z(over)),
+            None => String::new(),
+        };
+        format!(
+            "    let base = cut(plate(30mm, {}mm, {from}mm), bar(2.5mm, {}mm, {}mm));
+    let walls = fuse(plate(30mm, {from}mm, {}mm), move(box(4mm, 30mm, 22mm), -15mm, -15mm, {from}mm), plate(30mm, {}mm, {}mm));
+    let lid = cut(walls, fuse(bar(3.4mm, {}mm, {}mm), bar(6mm, {}mm, {}mm)));
+    bolt(provide(base.h, Hole {{ d: 3mm }}{at}), provide(lid.h, Hole {{ d: 3mm }}{at}), cap_screw(M3, {length}), plain_washer(M3));
+    return assembly(base, lid);",
+            z(-20), z(-18), z(1), z(2), z(20), z(22), z(-1), z(3), z(19), z(23),
+        )
+    };
+    for from in [0, 20, -7] {
+        for marker in [None, Some(0), Some(22), Some(-10)] {
+            engaged(&tube(from, 12, marker), 9.5);
+            // (Long enough on the roof.)
+            engaged(&tube(from, 25, marker), 2.5);
+        }
+    }
+}

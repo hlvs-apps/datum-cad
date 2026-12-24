@@ -262,17 +262,16 @@ pub(crate) fn hardware(
         let (kind, axis, reach) = match conn.fastener() {
             Some(screw) => {
                 let solids = h.members.map(|m| handles.get(m).copied().flatten());
-                let part = design.standard_parts.get(screw);
-                let reach = match (part, solids, frame, h.pose) {
-                    (_, solids, _, _) if !located => {
+                let reach = match (solids, frame, h.pose) {
+                    (solids, _, _) if !located => {
                         let parts = [0, 1].map(|k| {
                             let (m, solid) = (h.members[k], solids[k]);
                             crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
                         });
                         stacked.reach(design, conn, parts, backend)
                     }
-                    (Some(part), [Some(into), Some(clamped)], Some(w), Some(pose)) => {
-                        reach::located(part, &w, pose.trans, (into, clamped), backend)
+                    ([Some(into), Some(clamped)], Some(w), Some(pose)) => {
+                        reach::located(design, conn, &w, pose.trans, (into, clamped), backend)
                     }
                     _ => Reach::Unknown("it could not be placed".into()),
                 };

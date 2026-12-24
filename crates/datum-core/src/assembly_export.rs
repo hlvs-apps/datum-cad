@@ -709,10 +709,10 @@ pub fn fastener_pose(
         let Some(w) = world_interface_frame(design, graph, solved, conn.a, e.a) else {
             return Err("its mate frame could not be derived".into());
         };
-        let Some(b_handle) = solids[1] else {
+        let [into, Some(clamped)] = solids else {
             return Err("the clamped part did not build".into());
         };
-        let seat = crate::bearing::bearing_face(design, conn, &w, b_handle, backend)?;
+        let seat = crate::bearing::bearing_face(design, conn, &w, (into, clamped), backend)?;
         let d = w.z_axis();
         let off = seat - shank_offset;
         Transform {

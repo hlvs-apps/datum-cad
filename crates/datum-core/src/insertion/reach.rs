@@ -16,7 +16,7 @@ use crate::assembly::Transform;
 use crate::bearing::{highest, lies, Footprint, Lies};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
-use crate::ir::{Connector, Design, StandardPart, StandardPartKind};
+use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{places, upper_and_lower, Level, Shank};
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -140,17 +140,18 @@ pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
     }
 }
 
-/// The [`Reach`] of a bolt with a place of its own: it stands on the line of the mate frame `w`
-/// with its tip at `tip` ([`crate::assembly_export::fastener_pose`]), screwed into the placed
+/// The [`Reach`] of the bolt of `conn`, which has a place of its own: it stands on the line of the mate
+/// frame `w` with its tip at `tip` ([`crate::assembly_export::fastener_pose`]), screwed into the placed
 /// solid `into`, its head on `clamped`.
 pub(super) fn located(
-    screw: &StandardPart,
+    design: &Design,
+    conn: &Connector,
     w: &Transform,
     tip: [f64; 3],
     (into, clamped): (Handle, Handle),
     backend: &mut impl GeometryBackend,
 ) -> Reach {
-    let Some(shank) = Shank::of(screw) else {
+    let Some(shank) = Shank::of(design, conn) else {
         return Reach::Unknown("it is no screw".into());
     };
     let axis = w.z_axis();
@@ -303,8 +304,7 @@ fn stacked(
     parts: [Option<Level>; 2],
     backend: &mut impl GeometryBackend,
 ) -> Reach {
-    let screw = conn.fastener().and_then(|i| design.standard_parts.get(i));
-    let Some(bolt) = screw.and_then(Shank::of) else {
+    let Some(bolt) = Shank::of(design, conn) else {
         return Reach::Unknown("it is no screw".into());
     };
     let [Some(a), Some(b)] = parts else {

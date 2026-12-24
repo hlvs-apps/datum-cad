@@ -18,6 +18,9 @@ const CHORD_MM: f64 = 0.02;
 /// A mesh rises by more than this (mm) within [`CHORD_MM`] only at a wall.
 const WALL_MM: f64 = 0.1;
 
+/// Two measures of one plain face differ by less than this (mm).
+const SAME_FACE_MM: f64 = 1e-6;
+
 /// A round footprint about the `+Z` axis: its inner (0: a full disc) and outer diameter (mm).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Footprint {
@@ -308,65 +311,112 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-/// How far out along the `+Z` of its mate frame `w` a LOCATED bolt's head — or the washer
-/// under it — bears on the clamped part, whose placed solid is `clamped` (mm): the outermost
-/// material under its bearing annulus, so a head in a counterbore sits in it. A head with no
-/// material under it (a hole wider than the head) keeps the part's outermost face.
+/// The ring under a bolt's head.
+fn under_head(design: &Design, conn: &Connector) -> Option<Footprint> {
+    let screw = design.standard_parts.get(conn.fastener()?)?;
+    let dimension = |k: &str| screw.dimensions.get(k).map(|q| q.value);
+    Some(Footprint {
+        inner: dimension("nominal")?,
+        outer: dimension("head_diameter")?,
+    })
+}
+
+/// What the bolt of `conn` bears with: the ring of its washer, else the one under its head.
+pub(crate) fn bears(design: &Design, conn: &Connector) -> Result<Option<Footprint>, String> {
+    let Some(washer) = conn.washer() else {
+        return Ok(under_head(design, conn));
+    };
+    let washer = design.standard_parts.get(washer);
+    match &washer.ok_or("its washer is missing")?.envelope {
+        Envelope::AnnularRing {
+            outer_diameter,
+            bore,
+            ..
+        } => Ok(Some(Footprint {
+            inner: bore.value,
+            outer: outer_diameter.value,
+        })),
+        _ => Err("the head washer has no annular envelope".into()),
+    }
+}
+
+/// How far out along the `+Z` of the frame `w`, which stands on its line, a bolt's head — or the washer
+/// under it — bears on the clamped part (mm): the outermost material under its bearing annulus, so a
+/// head in a counterbore sits in it. A head with no material under it (a hole wider than the head) keeps
+/// the part's outermost face. `into`, `clamped`: the placed solids of the part it is screwed into, where
+/// that is known, and of the one under its head.
 ///
 /// A roof of the part over the bolt may let the head and its tool through, but not the washer.
-/// The washer lies under it, brought in from the side, when the bolt would be too short on top.
+/// The washer lies under it, brought in from the side, when the bolt would not get to the other part
+/// from the top.
 pub(crate) fn bearing_face(
     design: &Design,
     conn: &Connector,
     w: &Transform,
-    clamped: Handle,
+    (into, clamped): (Option<Handle>, Handle),
     backend: &mut impl GeometryBackend,
 ) -> Result<f64, String> {
-    let part = |i: usize| design.standard_parts.get(i);
-    let local = place(backend, clamped, &w.inverse()).map_err(|e| e.message)?;
-    let top = backend.measure_bbox(local).map_err(|e| e.message)?.max[2];
-    let mut over = |f, below| highest(backend, local, f, below).map_err(|e| e.message);
-    let screw = conn.fastener().and_then(part);
-    let dimension = |k: &str| screw?.dimensions.get(k).map(|q| q.value);
-    let head = dimension("nominal").zip(dimension("head_diameter"));
-    let head = head.map(|(inner, outer)| Footprint { inner, outer });
-    let seat = if let Some(washer) = conn.washer() {
-        let washer = part(washer).ok_or("its washer is missing")?;
-        let Envelope::AnnularRing {
-            outer_diameter,
-            bore,
-            width,
-        } = &washer.envelope
-        else {
-            return Err("the head washer has no annular envelope".into());
-        };
-        let ring = Footprint {
-            inner: bore.value,
-            outer: outer_diameter.value,
-        };
-        let seat = over(ring, f64::INFINITY)?
-            .ok_or("no clamped material under the washer's bearing annulus")?;
-        // (The mate frame's plane is where the other part begins, as near as can be told here.)
-        let reaches = |seat: f64| dimension("length").is_none_or(|l| seat + width.value < l);
-        let under_roof = match head.filter(|_| !reaches(seat)) {
-            Some(head) => over(head, f64::INFINITY)?.filter(|&z| z < seat && reaches(z)),
-            None => None,
-        };
-        let room = width.value + dimension("head_height").unwrap_or(0.0);
-        match under_roof {
-            Some(z) if over(ring, z + room)?.is_none_or(|over| over <= z + 1e-6) => z,
-            _ => seat,
+    let ring = bears(design, conn)?;
+    let of = |e: GeometryError| e.message;
+    let mut placed = |h: Handle| place(backend, h, &w.inverse()).map_err(of);
+    let (into, clamped) = (into.map(&mut placed).transpose()?, placed(clamped)?);
+    let top = backend.measure_bbox(clamped).map_err(of)?.max[2];
+    let seat = match ring.filter(|_| conn.washer().is_some()) {
+        Some(ring) => washer_seat((design, conn), (into, clamped), ring, backend)
+            .map_err(of)?
+            .ok_or("no clamped material under the washer's bearing annulus")?,
+        None => {
+            let under = ring.map(|f| highest(backend, clamped, f, f64::INFINITY));
+            // (The two measures of a plain outer face agree to the kernel's tolerance.)
+            let under = under.transpose().map_err(of)?.flatten();
+            under.filter(|&z| z < top - SAME_FACE_MM).unwrap_or(top)
         }
-    } else {
-        let under_head = head.map(|f| over(f, f64::INFINITY)).transpose()?.flatten();
-        // (The two measures of a plain outer face agree to the kernel's tolerance.)
-        under_head.filter(|&z| z < top - 1e-6).unwrap_or(top)
     };
     if seat.is_finite() {
         Ok(seat)
     } else {
         Err("the clamped part's extent is not finite".into())
     }
+}
+
+/// [`bearing_face`] of a washer (its `ring`), the two solids in the bolt's frame. `None`: there is
+/// nothing under it.
+fn washer_seat(
+    (design, conn): (&Design, &Connector),
+    (into, clamped): (Option<Handle>, Handle),
+    ring: Footprint,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Option<f64>> {
+    let Some(on_top) = highest(backend, clamped, ring, f64::INFINITY)? else {
+        return Ok(None);
+    };
+    let Some(head) = under_head(design, conn) else {
+        return Ok(Some(on_top));
+    };
+    let under = highest(backend, clamped, head, f64::INFINITY)?;
+    let Some(under) = under.filter(|&z| z < on_top - SAME_FACE_MM) else {
+        return Ok(Some(on_top));
+    };
+    // Where the other part begins there: on the plane of the frame, where nobody knows it.
+    let disc = Footprint { inner: 0.0, ..head };
+    let begins = match into {
+        Some(into) => match highest(backend, into, disc, under)? {
+            Some(z) => z,
+            None => backend.measure_bbox(into)?.max[2],
+        },
+        None => 0.0,
+    };
+    let screw = conn.fastener().and_then(|i| design.standard_parts.get(i));
+    let dimension = |k: &str| screw?.dimensions.get(k).map(|q| q.value);
+    let washer = conn.washer_thickness(design);
+    let reaches = |seat: f64| dimension("length").is_none_or(|l| seat + washer - l < begins);
+    if reaches(on_top) || !reaches(under) {
+        return Ok(Some(on_top));
+    }
+    let room = washer + dimension("head_height").unwrap_or(0.0);
+    let over = highest(backend, clamped, ring, under + room)?;
+    let fits = over.is_none_or(|z| z <= under + SAME_FACE_MM);
+    Ok(Some(if fits { under } else { on_top }))
 }
 
 #[cfg(test)]
