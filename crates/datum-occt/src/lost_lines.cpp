@@ -85,7 +85,8 @@ TopTools_IndexedMapOfShape own_edges(const TopoDS_Shape& face, const Images& ima
   return out;
 }
 
-// How often pieces of a face end at an edge. (One that lies within a piece ends nothing.)
+// How often pieces of a face end at an edge. (One that lies within a piece ends nothing, and one that
+// stands for a point, the pole of a ball, is made anew for every piece.)
 struct Ends {
   TopTools_IndexedMapOfShape edges;
   std::vector<int> times;
@@ -93,7 +94,8 @@ struct Ends {
   void add(const TopoDS_Shape& piece) {
     for (TopExp_Explorer ex(piece, TopAbs_EDGE); ex.More(); ex.Next()) {
       const TopAbs_Orientation side = ex.Current().Orientation();
-      if (side == TopAbs_FORWARD || side == TopAbs_REVERSED) {
+      if ((side == TopAbs_FORWARD || side == TopAbs_REVERSED) &&
+          !BRep_Tool::Degenerated(TopoDS::Edge(ex.Current()))) {
         const std::size_t k = static_cast<std::size_t>(edges.Add(ex.Current()));
         times.resize(std::max(times.size(), k), 0);
         ++times[k - 1];
@@ -125,45 +127,51 @@ struct Edge {
   double off;  // how far the face may end beside it
 };
 
-// The edges at which the pieces end that the boolean cut `face` into. An edge that has the same piece on
-// either side ends nothing, unless it is a seam of the face: the line is not closed, so a part of it
-// was lost.
-std::vector<Edge> ends_of(const TopoDS_Face& face, const Images& images) {
+// Where a face ends, and where the pieces do that the boolean cut it into.
+struct Borders {
+  std::vector<Edge> own, drawn;
+};
+
+// (An edge that has the same piece on either side ends nothing, unless it is a seam of the face: the
+// line is not closed, so a part of it was lost.)
+Borders borders_of(const TopoDS_Face& face, const Images& images) {
   const TopTools_IndexedMapOfShape own = own_edges(face, images);
-  TopTools_IndexedMapOfShape all;
+  TopTools_IndexedMapOfShape drawn;
   if (const TopTools_ListOfShape* pieces = images.Seek(face)) {
     for (const TopoDS_Shape& piece : *pieces) {
       Ends ends;
       ends.add(piece);
       for (int k = 1; k <= ends.edges.Extent(); ++k) {
-        if (ends.times[static_cast<std::size_t>(k - 1)] == 1 || own.Contains(ends.edges(k))) {
-          all.Add(ends.edges(k));
+        if (ends.times[static_cast<std::size_t>(k - 1)] == 1 && !own.Contains(ends.edges(k))) {
+          drawn.Add(ends.edges(k));
         }
       }
     }
-  } else {
-    all = own;
   }
   // (Where the kernel cannot end a piece at a line, it calls the line as inexact as that takes. One it
   // made is no more so than the face itself, or `INEXACT`.)
   double most = std::max(INEXACT, BRep_Tool::Tolerance(face));
+  Borders out;
+  const auto add = [&](const TopTools_IndexedMapOfShape& edges, std::vector<Edge>& to) {
+    for (int k = 1; k <= edges.Extent(); ++k) {
+      const TopoDS_Edge edge = TopoDS::Edge(edges(k));
+      if (!BRep_Tool::Degenerated(edge)) {
+        to.push_back({edge, Bnd_Box(), std::min(most, BRep_Tool::Tolerance(edge))});
+        BRepBndLib::Add(edge, to.back().box);
+      }
+    }
+  };
   for (int k = 1; k <= own.Extent(); ++k) {
     most = std::max(most, BRep_Tool::Tolerance(TopoDS::Edge(own(k))));
   }
-  std::vector<Edge> out;
-  for (int k = 1; k <= all.Extent(); ++k) {
-    const TopoDS_Edge edge = TopoDS::Edge(all(k));
-    if (!BRep_Tool::Degenerated(edge)) {
-      out.push_back({edge, Bnd_Box(), std::min(most, BRep_Tool::Tolerance(edge))});
-      BRepBndLib::Add(edge, out.back().box);
-    }
-  }
+  add(own, out.own);
+  add(drawn, out.drawn);
   return out;
 }
 
-// Whether one of `ends` runs through the place `c`.
-bool end_at(const std::vector<Edge>& ends, const Crossing& c) {
-  return std::any_of(ends.begin(), ends.end(), [&](const Edge& e) {
+// Whether one of `edges` runs through the place `c`.
+bool run_through(const std::vector<Edge>& edges, const Crossing& c) {
+  return std::any_of(edges.begin(), edges.end(), [&](const Edge& e) {
     const double most = e.off + THIN / c.sine;
     Bnd_Box near(c.at, c.at);
     near.Enlarge(most);
@@ -224,10 +232,10 @@ std::vector<Crossing> spread(const std::vector<Crossing>& places, std::size_t mo
 const Crossing* LineSearch::lost(BRepAlgoAPI_BuilderAlgo& op,
                                  const std::vector<TopoDS_Shape>& operands) {
   const Images& images = op.Builder()->Images();
-  NCollection_DataMap<TopoDS_Shape, std::vector<Edge>, TopTools_ShapeMapHasher> known;
-  const auto ends = [&](const TopoDS_Face& face) -> const std::vector<Edge>& {
-    const std::vector<Edge>* found = known.Seek(face);
-    return found != nullptr ? *found : *known.Bound(face, ends_of(face, images));
+  NCollection_DataMap<TopoDS_Shape, Borders, TopTools_ShapeMapHasher> known;
+  const auto borders = [&](const TopoDS_Face& face) -> const Borders& {
+    const Borders* found = known.Seek(face);
+    return found != nullptr ? *found : *known.Bound(face, borders_of(face, images));
   };
   operands_ = operands;
   all_.clear();
@@ -239,7 +247,10 @@ const Crossing* LineSearch::lost(BRepAlgoAPI_BuilderAlgo& op,
       complete_ = complete_ && seen.complete;
       for (const Crossing& c : seen.found) {
         all_.push_back(c);
-        if (!end_at(ends(c.a), c) || !end_at(ends(c.b), c)) {
+        // (At the edge of the one the two may only touch.)
+        const Borders &a = borders(c.a), &b = borders(c.b);
+        if (!run_through(a.own, c) && !run_through(b.own, c) &&
+            !(run_through(a.drawn, c) && run_through(b.drawn, c))) {
           lost_.push_back(c);
         }
       }

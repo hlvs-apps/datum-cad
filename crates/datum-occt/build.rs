@@ -1,8 +1,10 @@
 //! Build script for `datum-occt`.
 //!
-//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`, `src/rays.cpp`,
+//! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`,
 //! `src/viewer_*.cpp`) together with the cxx bridges
-//! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
+//! (`src/lib.rs`, `src/viewer.rs`), and the searches it uses (`src/crossings.cpp`,
+//! `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`), and links against
+//! an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -259,12 +261,7 @@ fn main() {
     cxx_build::bridges(["src/lib.rs", "src/viewer.rs"])
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
-        .file("src/crossings.cpp")
-        .file("src/lost_lines.cpp")
         .file("src/measure.cpp")
-        .file("src/overlap.cpp")
-        .file("src/rays.cpp")
-        .file("src/shared_box.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")
@@ -275,6 +272,20 @@ fn main() {
         .include(&manifest) // so `include!("src/shim.h")` resolves
         .warnings(false)
         .compile("datum_occt_shim");
+    // What searches and measures by itself, without the kernel, is optimised in a debug build too:
+    // the tests spend their time in it.
+    cxx_build::bridges(Vec::<&str>::new())
+        .file("src/crossings.cpp")
+        .file("src/lost_lines.cpp")
+        .file("src/overlap.cpp")
+        .file("src/rays.cpp")
+        .file("src/shared_box.cpp")
+        .std("c++17")
+        .opt_level(2)
+        .include(&include)
+        .include(&manifest)
+        .warnings(false)
+        .compile("datum_occt_search");
 
     println!("cargo:rustc-link-search=native={libdir}");
     for tk in TK_LIBS {
