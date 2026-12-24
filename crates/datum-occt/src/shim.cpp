@@ -4865,9 +4865,9 @@ static bool region_contains(RegionSolid& rs, const gp_Pnt& p) {
 }
 
 // The exact half of rule 3: intersect the edge's curve (against a region with a free-form face, the
-// chords within half of `REGION_TOL` of it) with the region solid's boundary
-// and classify the midpoint of every sub-interval between consecutive crossings — samples
-// alone cannot see a short excursion out of a non-convex region.
+// chords within half of `REGION_TOL` of it) with the region solid's boundary and classify the midpoint
+// of every sub-interval between consecutive crossings — samples alone cannot see a short excursion out
+// of a non-convex region.
 static bool edge_stays_inside(const TopoDS_Edge& edge, RegionSolid& rs) {
   Standard_Real f = 0.0, l = 0.0;
   Handle(Geom_Curve) gc = BRep_Tool::Curve(edge, f, l);

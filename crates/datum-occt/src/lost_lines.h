@@ -28,8 +28,9 @@ class LineSearch {
 
   // After a boolean that was wrong, whatever showed it (`lost` was asked about it): the same operands
   // with the poles of their balls elsewhere, or with edges drawn across the faces that cross, where a
-  // line was lost or else somewhere. The kernel does not lose a line that meets an edge. The next boolean may lose another part of it, so this is
-  // asked again. Empty when nothing crosses, or it was asked often enough.
+  // line was lost or else somewhere. The kernel does not lose a line that meets an edge. The next
+  // boolean may lose another part of it, so this is asked again. Empty when nothing crosses, or it was
+  // asked often enough.
   std::vector<TopoDS_Shape> draw();
 
   // Whether faces of the operands were seen to cross.

@@ -194,11 +194,11 @@ TopoDS_Edge line_across(const TopoDS_Face& face, const gp_Pnt& at, const gp_Vec&
   gp_Pnt2d uv = places->ValueOfUV(at, 1e-7);
   double u0, u1, v0, v1;
   BRepTools::UVBounds(face, u0, u1, v0, v1);
-  const auto turned = [](double x, double from, double to, bool periodic, double period) {
-    return periodic ? x - period * std::round((x - 0.5 * (from + to)) / period) : x;
+  const auto turned = [](double x, double from, double to, double period) {
+    return period > 0.0 ? x - period * std::round((x - 0.5 * (from + to)) / period) : x;
   };
-  const double u = turned(uv.X(), u0, u1, surface->IsUPeriodic(), surface->IsUPeriodic() ? surface->UPeriod() : 0.0);
-  const double v = turned(uv.Y(), v0, v1, surface->IsVPeriodic(), surface->IsVPeriodic() ? surface->VPeriod() : 0.0);
+  const double u = turned(uv.X(), u0, u1, surface->IsUPeriodic() ? surface->UPeriod() : 0.0);
+  const double v = turned(uv.Y(), v0, v1, surface->IsVPeriodic() ? surface->VPeriod() : 0.0);
   gp_Pnt p;
   gp_Vec du, dv;
   surface->D1(u, v, p, du, dv);
