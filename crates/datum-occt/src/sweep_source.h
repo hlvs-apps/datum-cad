@@ -186,6 +186,9 @@ struct Curve {
   // An edge of an upright cylinder lies on its circle in the map, also where the kernel's curve is
   // a hair beside it.
   bool held = false;
+  // A seam lies on its surface, which the kernel's curve for it is a hair beside: enough to come
+  // out on the wrong side of an outline that runs along it.
+  bool seam = false;
   Vec2 middle{0, 0};
   double radius = 0;
 };
@@ -807,6 +810,7 @@ struct Source {
             }
         }
         k.base.push_back(k.tb);
+        k.seam = k.s[0].face == k.s[1].face;
         if (any) curves_.push_back(k);
       }
     }
@@ -1191,6 +1195,7 @@ struct Source {
   }
   gp_Pnt curvePoint(const Curve& k, double t) const {
     if (k.type) return faces_[k.s[0].face].at(silUV(k, t));
+    if (k.seam) return faces_[k.s[0].face].at(k.s[0].pc->Value(t));
     gp_Pnt p = k.c->Value(t);
     if (k.held) {
       const double x = p.X() - k.middle[0], y = p.Y() - k.middle[1],

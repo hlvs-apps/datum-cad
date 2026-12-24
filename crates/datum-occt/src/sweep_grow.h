@@ -36,6 +36,7 @@ class Grower {
   Grower(const TopoDS_Shape& solid, double by, int threads, bool splines = false)
       : solid_(solid), by_(by), threads_(threads), splines_(splines) {
     read(solid);
+    close_ = faces_.size() <= 1000 ? 1e-8 : 1e-6;
   }
 
   TopoDS_Shape grow() {
@@ -80,6 +81,14 @@ class Grower {
     // torus have parameters of their own.
     gp_Pnt2d zero{0, 0};
     gp_Vec2d along{1, 0}, across{0, 1};
+    // A rounding that is a rational spline goes round its arcs at a pace of its own. Where on the
+    // way from 0 to 1 it has gone round by `w` of the angle `turn`:
+    bool rational = false;
+    double pace(double w, double turn) const {
+      if (!rational || turn < 1e-9) return w;
+      const double a = std::sin(w * turn / 2), b = std::sin((1 - w) * turn / 2);
+      return a / (a + b);
+    }
     gp_Pnt2d on(double t, double s) const { return zero.Translated(along * t + across * s); }
     gp_Pnt rounded(double t, double s) const {
       const gp_Pnt2d q = on(t, s);
@@ -206,19 +215,23 @@ class Grower {
   }
 
   gp_Vec normal(const Face& f, double u, double v) const {
-    gp_Pnt p;
-    gp_Vec a, b;
-    f.surface->D1(u, v, p, a, b);
-    gp_Vec n = a.Crossed(b);
-    double m = n.Magnitude();
-    // A patch can have a corner where two of its sides run on in one line: go in a little.
-    for (double in = 1e-6; m < 1e-9 * (a.Magnitude() + b.Magnitude()) && in < 1e-2; in *= 10) {
+    auto at = [&](double in, gp_Vec& n) {
+      gp_Pnt p;
+      gp_Vec a, b;
       f.surface->D1(u + ((f.u0 + f.u1) / 2 - u) * in, v + ((f.v0 + f.v1) / 2 - v) * in, p, a, b);
       n = a.Crossed(b);
-      m = n.Magnitude();
-    }
-    if (m == 0) throw Unusable("a face has a place without a direction");
-    return n * (f.sign / m);
+      const double m = n.Magnitude();
+      if (m <= 1e-9 * (a.Magnitude() + b.Magnitude())) return false;
+      n *= f.sign / m;
+      return true;
+    };
+    gp_Vec n, further;
+    if (at(0, n)) return n;
+    // A pole, or a corner where two sides of a patch run on in one line, has no direction of its
+    // own: go on in a line from two places beside it.
+    for (double in = 1e-6; in < 1e-2; in *= 10)
+      if (at(in, n) && at(2 * in, further)) return (n * 2 - further).Normalized();
+    throw Unusable("a face has a place without a direction");
   }
   gp_Pnt away(const Face& f, double u, double v) const {
     return f.surface->Value(u, v).Translated(normal(f, u, v) * by_);
@@ -228,6 +241,13 @@ class Grower {
     return normal(faces_[e.uses[use].face], q.X(), q.Y());
   }
 
+  // How many parts of every span to begin with: at least eight in all. A scan needs four of each,
+  // and is not worth trying with fewer first. Between two kinks a spline has at least four
+  // places.
+  int firstCount(int spans, bool kinked) const {
+    if (close_ < 1e-6) return std::max(kinked ? 3 : 1, (8 + spans - 1) / spans);
+    return spans > 2 ? 4 : 8;
+  }
   // `count` parts of every span between two knots, so that the spline can follow what the surface
   // does
   static std::vector<double> divide(const std::vector<double>& knots, int count) {
@@ -255,7 +275,7 @@ class Grower {
     }
   };
   static Knots spline(const std::vector<double>& p, const std::vector<double>& kinks, int dim,
-                      std::vector<double>& d) {
+                      std::vector<double>& d, int degree = 3) {
     std::vector<size_t> cut{0};
     for (size_t i = 1; i + 1 < p.size(); i++)
       for (double k : kinks)
@@ -269,12 +289,13 @@ class Grower {
       const int n = (int)(cut[c + 1] - cut[c]) + 1;
       const std::vector<double> q(p.begin() + cut[c], p.begin() + cut[c + 1] + 1);
       std::vector<double> x(d.begin() + cut[c] * dim, d.begin() + (cut[c + 1] + 1) * dim);
-      TColStd_Array1OfReal kn(1, n - 2);
-      TColStd_Array1OfInteger mu(1, n - 2);
-      if (n < 4 || !Fitter::interp(q, dim, x, kn, mu)) fail("a grown curve could not be fitted");
+      if (n <= degree) fail("a grown curve could not be fitted");
+      TColStd_Array1OfReal kn(1, n + 1 - degree);
+      TColStd_Array1OfInteger mu(1, n + 1 - degree);
+      if (!Fitter::interp(q, dim, x, kn, mu, degree)) fail("a grown curve could not be fitted");
       std::copy(x.begin(), x.end(), d.begin() + cut[c] * dim);
-      if (c) r.times.back() = 3;
-      for (int i = c ? 2 : 1; i <= n - 2; i++) {
+      if (c) r.times.back() = degree;
+      for (int i = c ? 2 : 1; i <= kn.Length(); i++) {
         r.at.push_back(kn(i));
         r.times.push_back(mu(i));
       }
@@ -282,11 +303,12 @@ class Grower {
     return r;
   }
 
-  // The cubic spline surface through at(u, v) for every u and v of the two lists.
+  // The spline surface through at(u, v) for every u and v of the two lists.
   template <class At>
   static Handle(Geom_BSplineSurface)
       through(const std::vector<double>& u, const std::vector<double>& v, At at,
-              const std::vector<double>& kinksU = {}, const std::vector<double>& kinksV = {}) {
+              const std::vector<double>& kinksU = {}, const std::vector<double>& kinksV = {},
+              int degree = 3) {
     const int n = (int)u.size(), m = (int)v.size();
     std::vector<double> d(3 * n * m), x(3 * n * m);
     for (int i = 0; i < n; i++)
@@ -294,18 +316,19 @@ class Grower {
         const gp_Pnt p = at(u[i], v[j]);
         for (int k = 0; k < 3; k++) d[3 * (i * m + j) + k] = p.Coord(k + 1);
       }
-    const Knots ku = spline(u, kinksU, 3 * m, d);
+    const Knots ku = spline(u, kinksU, 3 * m, d, degree);
     for (int i = 0; i < n; i++)
       for (int j = 0; j < m; j++)
         for (int k = 0; k < 3; k++) x[3 * (j * n + i) + k] = d[3 * (i * m + j) + k];
-    const Knots kv = spline(v, kinksV, 3 * n, x);
+    const Knots kv = spline(v, kinksV, 3 * n, x, degree);
     TColgp_Array2OfPnt poles(1, n, 1, m);
     for (int i = 0; i < n; i++)
       for (int j = 0; j < m; j++) {
         const double* p = &x[3 * (j * n + i)];
         poles(i + 1, j + 1) = gp_Pnt(p[0], p[1], p[2]);
       }
-    return new Geom_BSplineSurface(poles, ku.reals(), kv.reals(), ku.counts(), kv.counts(), 3, 3);
+    return new Geom_BSplineSurface(poles, ku.reals(), kv.reals(), ku.counts(), kv.counts(), degree,
+                                   degree);
   }
   // The knots at which a spline is not smooth to the second derivative.
   static std::vector<double> kinksOf(const Geom_BSplineCurve& c) {
@@ -383,16 +406,18 @@ class Grower {
   // the curve between them exactly.
   void choose(Face& f) const {
     if (f.side[0] < 0) return;
+    // (They share their borders exactly, so what they are off by inside does no harm.)
+    const double close = std::max(close_, 1e-7);
     for (f.parts = 8; f.parts < 32; f.parts *= 2) {
       const auto u = even(f.u0, f.u1, f.parts), v = even(f.v0, f.v1, f.parts);
       const auto r = through(u, v, [&](double a, double b) { return away(f, a, b); });
       double off = 0;
-      for (int i = 0; i < f.parts && off <= CLOSE; i++)
+      for (int i = 0; i < f.parts && off <= close; i++)
         for (int j = 0; j < f.parts; j++) {
           const double a = (u[i] + u[i + 1]) / 2, b = (v[j] + v[j + 1]) / 2;
           off = std::max(off, r->Value(a, b).Distance(away(f, a, b)));
         }
-      if (off <= CLOSE) return;
+      if (off <= close) return;
     }
   }
   // A place on the border of a whole patch, from the curve of the edge there.
@@ -404,8 +429,67 @@ class Grower {
     return c->Value(w == 1 ? e.to : e.from + (e.to - e.from) * w);
   }
 
-  static constexpr double CLOSE = 1e-6;  // how far a grown face may be from where its points belong
+  // How far a grown face may be from where its points belong. Seen along a flat side, an edge and
+  // the outline beside it can be a billionth of a mm apart, and what the fit strays by puts them in
+  // the wrong order. A scan has too many faces for more than what it needs.
+  double close_ = 1e-6;
 
+  // The spline through the moved places of a face, with as many of them each way as that way needs:
+  // one may go round a tip while the other is all but straight. Cutting faces against each other
+  // takes the kernel time by their number.
+  template <class At>
+  Handle(Geom_BSplineSurface) beside(const Geom_BSplineSurface& s, const At& at) const {
+    const std::vector<double> knots[2] = {knotsOf(s, true), knotsOf(s, false)},
+                              kinks[2] = {kinksOf(s, true), kinksOf(s, false)};
+    // Degree five follows a smooth surface with far fewer places. Between kinks there are not
+    // enough of them.
+    const bool kinked = !kinks[0].empty() || !kinks[1].empty();
+    int count[2];
+    for (int k = 0; k < 2; k++) count[k] = firstCount((int)knots[k].size() - 1, kinked);
+    Handle(Geom_BSplineSurface) best;
+    double before = 1e300;
+    for (;;) {
+      const std::vector<double> p[2] = {divide(knots[0], count[0]), divide(knots[1], count[1])};
+      const auto r = through(p[0], p[1], at, kinks[0], kinks[1], kinked ? 3 : 5);
+      double off[2] = {0, 0};  // half way between its places one way and at them the other
+      for (int k = 0; k < 2; k++)
+        for (size_t i = 0; i + 1 < p[k].size(); i++)
+          for (size_t j = 0; j < p[1 - k].size(); j++) {
+            const double x = (p[k][i] + p[k][i + 1]) / 2, y = p[1 - k][j];
+            off[k] = std::max(
+                off[k], k ? r->Value(y, x).Distance(at(y, x)) : r->Value(x, y).Distance(at(x, y)));
+          }
+      const double most = std::max(off[0], off[1]);
+      // What the kernel itself fitted has noise of its own: more places only follow that.
+      if (before < 1e-6 && most > before / 1.5) return best;
+      if (most < before) best = r;
+      before = std::min(before, most);
+      bool more = false;
+      for (int k = 0; k < 2; k++) {
+        const int spans = (int)knots[k].size() - 1;
+        if (off[k] <= close_ || count[k] * spans >= 128) continue;
+        count[k] += (count[k] + 1) / 2;
+        more = true;
+      }
+      if (!more) return best;  // in a tight crease it stays a little rounder
+    }
+  }
+  template <class At>
+  Handle(Geom_BSplineSurface) besideScan(const Geom_BSplineSurface& s, const At& at) const {
+    const auto ku = knotsOf(s, true), kv = knotsOf(s, false);
+    const int spans = (int)std::max(ku.size(), kv.size()) - 1;
+    for (int count = spans > 2 ? 4 : 8;; count *= 2) {
+      const auto u = divide(ku, count), v = divide(kv, count);
+      const auto r = through(u, v, at, kinksOf(s, true), kinksOf(s, false));
+      double off = 0;
+      for (size_t i = 0; i + 1 < u.size() && off <= close_; i++)
+        for (size_t j = 0; j + 1 < v.size(); j++) {
+          const double a = (u[i] + u[i + 1]) / 2, b = (v[j] + v[j + 1]) / 2;
+          off = std::max(off, r->Value(a, b).Distance(at(a, b)));
+        }
+      if (off <= close_ || count * spans >= 64) return r;
+    }
+  }
   void moveFace(Face& f) const {
     if (auto s = Handle(Geom_BSplineSurface)::DownCast(f.surface); !s.IsNull()) {
       auto moved = [&](double a, double b) { return away(f, a, b); };
@@ -422,21 +506,11 @@ class Grower {
         });
         return;
       }
-      const auto ku = knotsOf(*s, true), kv = knotsOf(*s, false);
-      const int spans = (int)std::max(ku.size(), kv.size()) - 1;
-      for (int count = spans > 2 ? 4 : 8;; count *= 2) {
-        const auto u = divide(ku, count), v = divide(kv, count);
-        const auto r = through(u, v, moved, kinksOf(*s, true), kinksOf(*s, false));
-        double off = 0;
-        for (size_t i = 0; i + 1 < u.size() && off <= CLOSE; i++)
-          for (size_t j = 0; j + 1 < v.size(); j++) {
-            const double a = (u[i] + u[i + 1]) / 2, b = (v[j] + v[j + 1]) / 2;
-            off = std::max(off, r->Value(a, b).Distance(away(f, a, b)));
-          }
-        f.moved = r;
-        if (off <= CLOSE || count * spans >= 64)
-          return;  // in a tight crease it stays a little rounder
-      }
+      if (close_ < 1e-6)
+        f.moved = beside(*s, moved);
+      else
+        f.moved = besideScan(*s, moved);
+      return;
     }
     // A plane, a cylinder and their like have one of their own kind beside them.
     Handle(Geom_OffsetSurface) beside = new Geom_OffsetSurface(f.surface, by_ * f.sign);
@@ -512,7 +586,7 @@ class Grower {
 
   static bool agree(const Edge& e, const std::function<double(double)>& off) {
     for (int i = 0; i <= 32; i++)
-      if (!(off(e.from + (e.to - e.from) * i / 32) < 1e-9)) return false;
+      if (!(off(e.from + (e.to - e.from) * i / 32) < 1e-8)) return false;
     return true;
   }
   // Beside a straight edge there is mostly a straight one, and beside a round one a round one.
@@ -608,8 +682,9 @@ class Grower {
       m.Normalize();
       return m;
     };
-    for (int side = 0; side < (e.apart() ? 2 : 1); side++)
-      for (int count = spans > 2 ? 4 : 8;; count *= 2) {
+    for (int side = 0; side < (e.apart() ? 2 : 1); side++) {
+      double before = 1e300;
+      for (int count = firstCount(spans, !kinks.empty());; count *= 2) {
         const auto p = e.parts ? even(e.from, e.to, e.parts) : divide(knots, count);
         const int k = (int)p.size();
         std::vector<double> d;
@@ -620,17 +695,23 @@ class Grower {
         const Knots kn = spline(p, kinks, 3, d);
         TColgp_Array1OfPnt poles(1, k);
         for (int i = 0; i < k; i++) poles(i + 1) = gp_Pnt(d[3 * i], d[3 * i + 1], d[3 * i + 2]);
-        e.moved[side] = new Geom_BSplineCurve(poles, kn.reals(), kn.counts(), 3);
+        const Handle(Geom_BSplineCurve) c =
+            new Geom_BSplineCurve(poles, kn.reals(), kn.counts(), 3);
         double off = 0;
 
         for (int i = 0; i <= 2 * (k - 1); i++) {
           const double t = i % 2 ? (p[i / 2] + p[i / 2 + 1]) / 2 : p[i / 2];
-          const gp_Pnt x = e.moved[side]->Value(t);
+          const gp_Pnt x = c->Value(t);
           off = std::max(off, x.Distance(e.curve->Value(t).Translated(n(side, t) * by_)));
         }
+        // What the kernel itself fitted has noise of its own: more places only follow that.
+        if (before < 1e-6 && off > before / 4) break;
+        before = off;
+        e.moved[side] = c;
         if (p.size() > along.size()) along = p;
-        if (off <= CLOSE || count * spans >= 256 || e.parts) break;
+        if (off <= close_ || count * spans >= (close_ < 1e-6 ? 512 : 256) || e.parts) break;
       }
+    }
     for (int side = 0; side < (e.apart() ? 2 : 1) && !splines_; side++)
       if (const auto c =
               exactly(e, [&](double t) { return e.curve->Value(t).Translated(n(side, t) * by_); });
@@ -643,6 +724,45 @@ class Grower {
       turn = std::max(turn, normal(e, 0, t).Angle(normal(e, 1, t)));
     }
     const auto& u = along;
+    // Across the edge a rounding is an arc, and a rational spline of degree two is that exactly.
+    if (turn < 2.6) {
+      std::vector<double> d;
+      for (double t : u) {
+        const gp_Vec a = n(0, t), b = n(1, t);
+        const double w = std::sqrt((1 + std::clamp(a.Dot(b), -1., 1.)) / 2);
+        const gp_XYZ c = e.curve->Value(t).XYZ();
+        const gp_XYZ x[3] = {c + a.XYZ() * by_, c * w + (a + b).XYZ() * (by_ / (2 * w)),
+                             c + b.XYZ() * by_};
+        for (const gp_XYZ& q : x)
+          for (int k = 1; k <= 3; k++) d.push_back(q.Coord(k));
+        d.push_back(w);
+      }
+      const Knots kn = spline(u, kinks, 10, d);
+      const int m = (int)u.size();
+      TColgp_Array2OfPnt poles(1, m, 1, 3);
+      TColStd_Array2OfReal weights(1, m, 1, 3);
+      bool sound = true;
+      for (int i = 0; i < m; i++) {
+        const double* q = &d[10 * i];
+        const double w[3] = {1, q[9], 1};
+        sound &= w[1] > 1e-3;
+        for (int k = 0; k < 3; k++) {
+          weights(i + 1, k + 1) = std::max(w[k], 1e-3);
+          poles(i + 1, k + 1) = gp_Pnt(q[3 * k] / w[k], q[3 * k + 1] / w[k], q[3 * k + 2] / w[k]);
+        }
+      }
+      if (sound) {
+        TColStd_Array1OfReal across(1, 2);
+        across(1) = 0;
+        across(2) = 1;
+        TColStd_Array1OfInteger times(1, 2);
+        times.Init(3);
+        e.round =
+            new Geom_BSplineSurface(poles, weights, kn.reals(), across, kn.counts(), times, 3, 2);
+        e.rational = true;
+        return;
+      }
+    }
     const auto v = divide({0, 1}, std::max(4, (int)std::ceil(turn / M_PI * 64)));
     e.round = through(
         u, v,
@@ -892,21 +1012,43 @@ class Grower {
         end[s] = it->second;
         // on the rounding the arc is the straight line across its end
         const double t = s ? e.to : e.from;
-        TColgp_Array1OfPnt2d line(1, 2);
-        line(1) = e.on(t, turned[s] ? 1 : 0);
-        line(2) = e.on(t, turned[s] ? 0 : 1);
-        TColStd_Array1OfReal kn(1, 2);
-        kn(1) = 0;
-        kn(2) = turn;
-        TColStd_Array1OfInteger mu(1, 2);
-        mu.Init(2);
+        auto place = [&](double w) {
+          const double x = e.pace(w, turn);
+          return e.on(t, turned[s] ? 1 - x : x);
+        };
+        Handle(Geom2d_Curve) line;
+        if (e.rational) {
+          const auto p = even(0, turn, 32);
+          std::vector<double> d;
+          for (double x : p) {
+            const gp_Pnt2d q = place(x / turn);
+            d.push_back(q.X());
+            d.push_back(q.Y());
+          }
+          const Knots kn = spline(p, {}, 2, d);
+          TColgp_Array1OfPnt2d poles(1, (int)p.size());
+          for (size_t i = 0; i < p.size(); i++)
+            poles((int)i + 1) = gp_Pnt2d(d[2 * i], d[2 * i + 1]);
+          line = new Geom2d_BSplineCurve(poles, kn.reals(), kn.counts(), 3);
+        } else {
+          TColgp_Array1OfPnt2d ends(1, 2);
+          ends(1) = place(0);
+          ends(2) = place(1);
+          TColStd_Array1OfReal kn(1, 2);
+          kn(1) = 0;
+          kn(2) = turn;
+          TColStd_Array1OfInteger mu(1, 2);
+          mu.Init(2);
+          line = new Geom2d_BSplineCurve(ends, kn, mu, 1);
+        }
         double off = 0;
         for (int i = 0; i <= 100; i++) {
           const double w = i / 100.;
           const gp_Pnt x = points_[v].Translated(between(a, b, w) * by_);
-          off = std::max(off, x.Distance(e.rounded(t, turned[s] ? 1 - w : w)));
+          const gp_Pnt2d q = line->Value(turn * w);
+          off = std::max(off, x.Distance(e.round->Value(q.X(), q.Y())));
         }
-        across[s] = new Geom2d_BSplineCurve(line, kn, mu, 1);
+        across[s] = line;
         const double tol = std::max(BRep_Tool::Tolerance(end[s]), off * 1.05);
         if (s && there[0] && end[0].IsSame(end[1])) {
           // The edge is a ring: the rounding meets itself, on either side of the one arc.

@@ -11,27 +11,29 @@
 namespace datum_occt::sweep {
 
 struct Fitter : ChainBuilder {
+  // The spline of odd `degree` through the rows of `d`, one per place of `p`, as its poles in `d`.
+  // `kn` and `mu` have room for its knots: two more than there are places, less the degree.
   static bool interp(const std::vector<double>& p, int dim, std::vector<double>& d,
-                     TColStd_Array1OfReal& kn, TColStd_Array1OfInteger& mu) {
-    int n = (int)p.size();
-    TColStd_Array1OfReal fk(1, n + 4), pr(1, n);
+                     TColStd_Array1OfReal& kn, TColStd_Array1OfInteger& mu, int degree = 3) {
+    const int n = (int)p.size(), skip = (degree + 1) / 2;
+    TColStd_Array1OfReal fk(1, n + degree + 1), pr(1, n);
     TColStd_Array1OfInteger co(1, n);
     co.Init(0);
     for (int i = 0; i < n; i++) pr(i + 1) = p[i];
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= degree + 1; i++) {
       fk(i) = p[0];
-      fk(n + 4 + 1 - i) = p[n - 1];
+      fk(n + degree + 2 - i) = p[n - 1];
     }
-    for (int i = 2; i <= n - 3; i++) fk(i + 3) = p[i];
+    for (int i = skip; i <= n - 1 - skip; i++) fk(i + skip + 1) = p[i];
     int bad = 0;
-    BSplCLib::Interpolate(3, fk, pr, co, dim, d[0], bad);
+    BSplCLib::Interpolate(degree, fk, pr, co, dim, d[0], bad);
     if (bad) return false;
-    int m = kn.Length();
+    const int m = kn.Length();
     kn(1) = p[0];
     kn(m) = p[n - 1];
     mu.Init(1);
-    mu(1) = mu(m) = 4;
-    for (int i = 2; i <= n - 3; i++) kn(i) = p[i];
+    mu(1) = mu(m) = degree + 1;
+    for (int i = skip; i <= n - 1 - skip; i++) kn(i - skip + 2) = p[i];
     return true;
   }
   using Evaluator = std::function<bool(double, const Sample*, Sample&)>;

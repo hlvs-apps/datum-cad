@@ -12,8 +12,38 @@ namespace datum_occt::sweep {
 struct Sweeper : Fitter {
   std::vector<std::vector<int>> loops[2];
   std::vector<int> loopreg[2];  // half chains: 2c forward, 2c+1 backward
+  // Two points of the map that become one move what ends there by as far as they were apart. On a
+  // sheet that stands nearly upright a millionth of a mm sideways can be a hundredth in height. So
+  // per point: the z of the normal of the steepest sheet that meets there.
+  std::vector<double> steepest() {
+    std::vector<double> z(mergedInto_.size(), 1.);
+    for (size_t i = 0; i < chains_.size(); i++) {
+      if (dead_[i]) continue;
+      const Chain& c = chains_[i];
+      for (int m = 0; m < 2; m++)
+        for (int side = 0; side < 2; side++) {
+          const End& e = c.e[m][side];
+          if ((c.kind != 2 && c.s != m) || e.h.face < 0) continue;
+          const Surf& S = faces_[e.h.face];
+          if (e.o.k >= 0 && curves_[e.o.k].type) continue;  // it ends in a fold: upright there
+          for (int end = 0; end < 2; end++) {
+            gp_Pnt2d q(e.h.u, e.h.v);
+            if (e.o.k == c.curve && e.o.k >= 0)
+              q = curveUv(curves_[c.curve], e.o.ks, end ? c.tb : c.ta);
+            double& least = z[nodeOf(end ? c.vb : c.va)];
+            least = std::min(least, std::max(1e-7, std::abs(S.normalZ(q.X(), q.Y()))));
+          }
+        }
+    }
+    return z;
+  }
+  // Whether the two ends of a stretch that is this wide in the map can become one point.
+  bool mayMerge(const Chain& c, double wide, const std::vector<double>& steep) {
+    return wide < options_.small * std::min(steep[nodeOf(c.va)], steep[nodeOf(c.vb)]);
+  }
   int dropPoints() {
     int n = 0;
+    const auto steep = steepest();
     for (size_t i = 0; i < chains_.size(); i++)
       if (!dead_[i]) {
         auto& c = chains_[i];
@@ -35,7 +65,7 @@ struct Sweeper : Fitter {
               Vec2 q = curveXy(c.curve, c.ta + (c.tb - c.ta) * j / 8);
               w = std::max(w, std::hypot(q[0] - a[0], q[1] - a[1]));
             }
-            d = w < options_.thin;
+            d = w < options_.thin && mayMerge(c, w, steep);
           }
         }
         if (d) {
@@ -877,6 +907,7 @@ struct Sweeper : Fitter {
       }
       return l;
     };
+    const auto steep = steepest();
     std::vector<double> sp(mergedInto_.size(), 0.);
     for (size_t i = 0; i < chains_.size(); i++)
       if (!dead_[i])
@@ -890,18 +921,17 @@ struct Sweeper : Fitter {
         auto& c = chains_[i];
         double l = len(c.lo);
         if (c.kind) l = std::max(l, len(c.hi));
-        bool d = l < options_.small;
-        if (!d) {
-          double s = std::max(sp[nodeOf(c.va)], sp[nodeOf(c.vb)]);
-          if (s > 1e-6) {
-            Vec2 a = curveXy(c.curve, c.ta);
-            double x = 0;
-            for (int j = 1; j <= 8; j++) {
-              Vec2 q = curveXy(c.curve, c.ta + (c.tb - c.ta) * j / 8);
-              x = std::max(x, std::hypot(q[0] - a[0], q[1] - a[1]));
-            }
-            d = x < 3 * s;
+        const double s = std::max(sp[nodeOf(c.va)], sp[nodeOf(c.vb)]);
+        bool d = false;
+        if (l < options_.small || s > 1e-6) {
+          const Vec2 a = curveXy(c.curve, c.ta);
+          double x = 0;
+          for (int j = 1; j <= 8; j++) {
+            const Vec2 q = curveXy(c.curve, c.ta + (c.tb - c.ta) * j / 8);
+            x = std::max(x, std::hypot(q[0] - a[0], q[1] - a[1]));
           }
+          d = (l < options_.small && (l < 1e-6 || mayMerge(c, x, steep))) ||
+              (s > 1e-6 && x < 3 * s);
         }
         if (d) {
           kill(i);

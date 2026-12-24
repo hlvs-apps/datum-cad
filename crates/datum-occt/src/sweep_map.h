@@ -265,7 +265,94 @@ struct Arrangement : Source {
       }
     }
   }
-  // Halve the chords where another curve runs close beside them in nearly the same direction, until
+  // A chord of one of the curves: its places i and i + 1.
+  struct Chord {
+    double ta, tb;
+    Vec2 a, b;
+    double stray;  // from its curve
+  };
+  // Whether two chords that run side by side lie to each other as their curves do. If not, `cuts`
+  // gets where to cut which of the two (0 or 1).
+  //
+  // Chords stray from their curves by far more than two such curves are apart. But cut at matching
+  // places, right beside each other, both stray alike, and what is left is how the curves differ.
+  // That takes a few places where telling the curves apart by the chords alone takes 100,000.
+  bool sideBySide(const Curve& k, const Chord& p, const Curve& l, const Chord& q,
+                  std::vector<std::pair<int, double>>& cuts) const {
+    const double same = options_.snap * .2;
+    const double lp = std::hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]),
+                 lq = std::hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]);
+    const Vec2 v{(p.b[0] - p.a[0]) / lp, (p.b[1] - p.a[1]) / lp};
+    const bool with = (q.b[0] - q.a[0]) * v[0] + (q.b[1] - q.a[1]) * v[1] > 0;
+    const Vec2 &c = with ? q.a : q.b, &d = with ? q.b : q.a;
+    // One direction for both, half way between theirs: what lies beside a place of the one is then
+    // the same seen from the other.
+    Vec2 u{v[0] + (d[0] - c[0]) / lq, v[1] + (d[1] - c[1]) / lq};
+    const double lu = std::hypot(u[0], u[1]);
+    u = {u[0] / lu, u[1] / lu};
+    auto along = [&](const Vec2& x) { return (x[0] - p.a[0]) * u[0] + (x[1] - p.a[1]) * u[1]; };
+    auto beside = [&](const Vec2& x) { return (x[1] - p.a[1]) * u[0] - (x[0] - p.a[0]) * u[1]; };
+    const double b0 = along(p.b), c0 = along(c), d0 = along(d);
+    if (std::min(d0, b0) - std::max(c0, 0.) <= 2 * options_.snap) return true;  // end to end
+    // Places match if what one lies further on changes less than how far the curves are apart.
+    const double g0 = beside(c), g1 = beside(d) - beside(p.b),
+                 apart = std::max(same, std::min(std::abs(g0), std::abs(g1))),
+                 least = std::min(lp, lq),
+                 turn = std::abs(v[0] * (d[1] - c[1]) - v[1] * (d[0] - c[0])) / lq,
+                 near =
+                     std::max({2 * options_.snap, 2 * turn * std::max(std::abs(g0), std::abs(g1)),
+                               std::min(.05 * least,
+                                        .1 * apart * least / (8 * std::max(p.stray, q.stray)))});
+    auto foot = [&](const Curve& x, const Chord& on, double at) {
+      return root(
+          [&](double t) {
+            const gp_Pnt y = curvePoint(x, t);
+            return along({y.X(), y.Y()}) - at;
+          },
+          on.ta, on.tb);
+    };
+    const size_t before = cuts.size();
+    for (const double t : {c0, d0})
+      if (t > near && t < b0 - near) cuts.push_back({0, foot(k, p, t)});
+    for (const double t : {0., b0})
+      if (t > c0 + near && t < d0 - near) cuts.push_back({1, foot(l, q, t)});
+    if (cuts.size() > before) return false;
+    // They match. How far the second curve lies to the left of the first, at five places.
+    double gap[5] = {g0, 0, 0, 0, g1}, tp[5], tq[5];
+    for (int i = 1; i < 4; i++) {
+      tp[i] = foot(k, p, b0 * i / 4);
+      tq[i] = foot(l, q, b0 * i / 4);
+      const gp_Pnt x = curvePoint(k, tp[i]), y = curvePoint(l, tq[i]);
+      gap[i] = beside({y.X(), y.Y()}) - beside({x.X(), x.Y()});
+    }
+    // The curves must change sides as often as the chords, once or never. Between the places the
+    // gap is a parabola, taken half as round again to be sure.
+    int side = 0, changes = 0;
+    auto see = [&](double x) {
+      const int now = x > same ? 1 : x < -same ? -1 : 0;
+      if (now && side && now != side) changes++;
+      if (now) side = now;
+    };
+    see(gap[0]);
+    for (int i = 0; i < 4; i += 2) {
+      const double rise = gap[i + 2] - gap[i], bow = 6 * (gap[i + 1] - (gap[i] + gap[i + 2]) / 2),
+                   at = bow != 0 ? .5 + rise / (2 * bow) : -1;
+      const bool turns = at > 0 && at < 1;
+      const double most = turns ? gap[i] + rise * at + bow * at * (1 - at) : 0;
+      if (turns && at < .5) see(most);
+      see(gap[i + 1]);
+      if (turns && at >= .5) see(most);
+      see(gap[i + 2]);
+    }
+    const bool cross = std::abs(gap[0]) > same && std::abs(gap[4]) > same && gap[0] * gap[4] < 0;
+    const bool one = std::abs(gap[0]) <= same && std::abs(gap[4]) <= same;
+    if (one ? side == 0 : changes == (cross ? 1 : 0)) return true;
+    if (least < 20 * options_.snap) return true;
+    cuts.push_back({0, tp[2]});
+    cuts.push_back({1, tq[2]});
+    return false;
+  }
+  // Cut the chords where another curve runs close beside them in nearly the same direction, until
   // the two are told apart or lie within the snapping distance. Crossings at a clear angle need no
   // refinement.
   void refine(std::vector<std::vector<double>>& ts, std::vector<std::vector<Vec2>>& xy) const {
@@ -298,7 +385,9 @@ struct Arrangement : Source {
     double flo = options_.snap * .2;
     size_t tot = 0;
     int pass = 0;
-    for (; pass < 24; pass++) {
+    // A scan has hardly any curves that run together, and too many chords to match them all.
+    const bool match = n <= 5000;
+    for (; pass < (match ? 60 : 24); pass++) {
       std::vector<std::pair<int, int>> id;
       double al = 0;
       for (size_t k = 0; k < n; k++)
@@ -317,6 +406,7 @@ struct Arrangement : Source {
       std::vector<std::atomic<char>> mark(tot);
       for (auto& m : mark) m = 0;
       size_t nc = (size_t)g.nx * g.ny;
+      std::vector<std::vector<std::pair<int, int>>> found((nc + 1023) / 1024);
       parallel((nc + 1023) / 1024, options_.threads, [&](size_t b, int) {
         for (size_t c = b * 1024; c < std::min(nc, (b + 1) * 1024); c++)
           for (int x = g.st[c]; x < g.st[c + 1]; x++)
@@ -327,7 +417,7 @@ struct Arrangement : Source {
               if (k == l && std::abs(i - j) <= 1) continue;
               double e = er[k][i], f = er[l][j];
               if (e <= flo && f <= flo) continue;
-              if ((mark[p] || e <= flo) && (mark[q] || f <= flo)) continue;
+              if (!match && (mark[p] || e <= flo) && (mark[q] || f <= flo)) continue;
               if (alike(k, i, l, j)) continue;
               const Vec2 &A = xy[k][i], &B = xy[k][i + 1], &C = xy[l][j], &D = xy[l][j + 1];
               double ux = B[0] - A[0], uy = B[1] - A[1], chainVertices_ = D[0] - C[0],
@@ -343,10 +433,31 @@ struct Arrangement : Source {
                                    pd(B, C, chainVertices_, vy, lv * lv), pd(C, A, ux, uy, lu * lu),
                                    pd(D, A, ux, uy, lu * lu)});
               if (d > 4 * (e + f)) continue;
+              if (match && sn < .3) {
+                found[b].push_back(std::minmax(p, q));
+                continue;
+              }
               if (e > flo) mark[p] = 1;
               if (f > flo) mark[q] = 1;
             }
       });
+      std::vector<std::pair<int, int>> pairs;
+      for (auto& f : found) pairs.insert(pairs.end(), f.begin(), f.end());
+      std::sort(pairs.begin(), pairs.end());
+      pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+      std::vector<std::vector<std::pair<int, double>>> cuts(pairs.size());
+      parallel(pairs.size(), options_.threads, [&](size_t i, int) {
+        auto chord = [&](int p) {
+          auto [k, j] = id[p];
+          return Chord{ts[k][j], ts[k][j + 1], xy[k][j], xy[k][j + 1], er[k][j]};
+        };
+        auto [p, q] = pairs[i];
+        sideBySide(curves_[id[p].first], chord(p), curves_[id[q].first], chord(q), cuts[i]);
+      });
+      std::vector<std::vector<double>> more(match ? tot : 0);  // per chord: where else to cut it
+      for (size_t i = 0; i < pairs.size(); i++)
+        for (auto& c : cuts[i])
+          more[c.first ? pairs[i].second : pairs[i].first].push_back(c.second);
       // three curves: where two others meet inside the band a chord may stray in, their order along
       // it is not sure yet
       parallel((nc + 1023) / 1024, options_.threads, [&](size_t b, int) {
@@ -381,6 +492,9 @@ struct Arrangement : Source {
             for (int y = g.st[c]; y < g.st[c + 1]; y++) {
               int q = g.it[y];
               if (q == p || id[q].first == k || alike(k, i, id[q].first, id[q].second)) continue;
+              if (match && std::binary_search(pairs.begin(), pairs.end(),
+                                              std::pair<int, int>(std::minmax(p, q))))
+                continue;  // it runs beside this one: that is settled above
               if (touches(q)) nb.push_back(q);
             }
             for (size_t u = 0; u < nb.size() && !mark[p]; u++)
@@ -432,15 +546,34 @@ struct Arrangement : Source {
         base += er[k].size();
       }
       for (auto& m : mark) cnt += m;
+      for (auto& m : more) cnt += !m.empty();
       if (!cnt) break;
       parallel(n, options_.threads, [&](size_t k, int) {
         bool any = false;
-        for (size_t i = 0; i < er[k].size(); i++) any |= mark[off[k] + i];
+        for (size_t i = 0; i < er[k].size(); i++)
+          any |= mark[off[k] + i] || (match && !more[off[k] + i].empty());
         if (!any) return;
         std::vector<double> t{ts[k][0]}, r;
         std::vector<Vec2> x{xy[k][0]};
         for (size_t i = 0; i < er[k].size(); i++) {
-          if (mark[off[k] + i]) {
+          if (match && !more[off[k] + i].empty()) {
+            auto at = more[off[k] + i];
+            if (mark[off[k] + i]) at.push_back(halfway(curves_[k], ts[k][i], ts[k][i + 1]));
+            std::sort(at.begin(), at.end());
+            auto clear = [&](const Vec2& p, const Vec2& q) {
+              return std::hypot(p[0] - q[0], p[1] - q[1]) > options_.snap;
+            };
+            for (const double m : at) {
+              if (!(m > t.back() && m < ts[k][i + 1])) continue;
+              const gp_Pnt p = curvePoint(curves_[k], m);
+              const Vec2 q{p.X(), p.Y()};
+              if (!clear(q, x.back()) || !clear(q, xy[k][i + 1])) continue;
+              r.push_back(err(k, t.back(), x.back(), m, q));
+              t.push_back(m);
+              x.push_back(q);
+            }
+            r.push_back(err(k, t.back(), x.back(), ts[k][i + 1], xy[k][i + 1]));
+          } else if (mark[off[k] + i]) {
             double m = halfway(curves_[k], ts[k][i], ts[k][i + 1]);
             gp_Pnt p = curvePoint(curves_[k], m);
             Vec2 q{p.X(), p.Y()};
@@ -836,6 +969,156 @@ struct Arrangement : Source {
     if (pass == 40) fail("the projected outline curves could not be separated");
     map_.segments = std::move(segs);
     traceRegions();
+    settleCrossings();
+    layFolds();
+  }
+  // Two curves that cross at a flat angle do so far from where their chords do: a millionth of a mm
+  // aside is then a thousandth along. What lies beside a curve is asked between its crossings, so
+  // these must be where they really are along their curves. The map itself, and so which region is
+  // where and how wide, stays as it is.
+  void settleCrossings() {
+    struct Pass {
+      int k = -1, n = 0;
+      double t = 0;
+      std::array<std::pair<int, int>, 2> e;  // its segments there, and which end of them
+    };
+    struct Crossing {
+      int v = -1;
+      std::array<Pass, 2> c;
+      std::array<double, 2> to{0, 0};
+    };
+    std::vector<Crossing> all(map_.points.size());
+    parallel(map_.points.size(), options_.threads, [&](size_t v, int) {
+      if (map_.out[v].size() != 4) return;
+      Crossing x;
+      for (int h : map_.out[v]) {
+        const Segment& e = map_.segments[h / 2];
+        if (e.tags.size() != 1) return;
+        const Tag& t = e.tags[0];
+        auto& p = x.c[0].k < 0 || x.c[0].k == t.k ? x.c[0] : x.c[1];
+        if ((p.k >= 0 && p.k != t.k) || p.n == 2) return;
+        const double at = h & 1 ? t.t1 : t.t0;
+        if (p.n && p.t != at) return;  // the curve does not simply pass here
+        p.k = t.k;
+        p.t = at;
+        p.e[p.n++] = {h / 2, h & 1};
+      }
+      if (x.c[0].n != 2 || x.c[1].n != 2) return;
+      std::array<double, 2> t{x.c[0].t, x.c[1].t};
+      bool met = false;
+      for (int i = 0; i < 30 && !met; i++) {
+        const Vec2 p = curveXy(x.c[0].k, t[0]), q = curveXy(x.c[1].k, t[1]),
+                   a = curveDirection(x.c[0].k, t[0]), b = curveDirection(x.c[1].k, t[1]);
+        const double rx = q[0] - p[0], ry = q[1] - p[1], det = a[1] * b[0] - a[0] * b[1];
+        met = std::hypot(rx, ry) < 1e-11;
+        if (met || std::abs(det) < 1e-300) break;
+        t[0] += (ry * b[0] - rx * b[1]) / det;
+        t[1] += (a[0] * ry - a[1] * rx) / det;
+        for (int j = 0; j < 2; j++)
+          t[j] = std::clamp(t[j], curves_[x.c[j].k].ta, curves_[x.c[j].k].tb);
+      }
+      if (!met) return;
+      x.v = (int)v;
+      x.to = t;
+      all[v] = x;
+    });
+    all.erase(std::remove_if(all.begin(), all.end(), [](auto& x) { return x.v < 0; }), all.end());
+    // One after the other, each only as far as the places next to it on its curves allow.
+    for (int round = 0; round < 10 && !all.empty(); round++) {
+      const size_t before = all.size();
+      all.erase(std::remove_if(all.begin(), all.end(),
+                               [&](const Crossing& x) {
+                                 for (int j = 0; j < 2; j++)
+                                   for (auto& e : x.c[j].e) {
+                                     const Tag& t = map_.segments[e.first].tags[0];
+                                     const double here = e.second ? t.t1 : t.t0,
+                                                  next = e.second ? t.t0 : t.t1;
+                                     if ((next - x.to[j]) * (next - here) <=
+                                         .05 * (next - here) * (next - here))
+                                       return false;
+                                   }
+                                 for (int j = 0; j < 2; j++)
+                                   for (auto& e : x.c[j].e) {
+                                     Tag& t = map_.segments[e.first].tags[0];
+                                     (e.second ? t.t1 : t.t0) = x.to[j];
+                                   }
+                                 return true;
+                               }),
+                all.end());
+      if (all.size() == before) break;
+    }
+  }
+  // Right beside a fold a face has two sheets that lie closer together than its mesh can tell, and
+  // a search from the mesh misses both. The fold itself is known: this finds those near a place.
+  static constexpr double BESIDE = 3e-4;
+  Grid foldGrid_;
+  std::vector<int> foldSegments_;
+  void layFolds() {
+    for (size_t e = 0; e < map_.segments.size(); e++)
+      for (const Tag& t : map_.segments[e].tags)
+        if (curves_[t.k].type) {
+          foldSegments_.push_back((int)e);
+          break;
+        }
+    double mean = 0;
+    for (int e : foldSegments_)
+      mean += std::hypot(map_.points[map_.segments[e].a][0] - map_.points[map_.segments[e].b][0],
+                         map_.points[map_.segments[e].a][1] - map_.points[map_.segments[e].b][1]);
+    foldGrid_ = grid(std::max(1.5 * mean / std::max<size_t>(1, foldSegments_.size()), 1e-3));
+    foldGrid_.build(foldSegments_.size(), [&](size_t i, auto emit) {
+      const Segment& e = map_.segments[foldSegments_[i]];
+      segcells(foldGrid_, map_.points[e.a], map_.points[e.b], BESIDE, emit);
+    });
+  }
+  // Calls start(face, u, v) with places on both sheets of every fold beside (x, y).
+  template <class Start>
+  void besideFolds(double x, double y, int only, const Start& start) const {
+    if (foldGrid_.st.empty()) return;
+    struct Near {
+      int k;
+      double t, d;
+    };
+    std::vector<Near> near;
+    const int cell = foldGrid_.cy(y) * foldGrid_.nx + foldGrid_.cx(x);
+    for (int i = foldGrid_.st[cell]; i < foldGrid_.st[cell + 1]; i++) {
+      const Segment& e = map_.segments[foldSegments_[foldGrid_.it[i]]];
+      const Vec2 &a = map_.points[e.a], &b = map_.points[e.b];
+      const double dx = b[0] - a[0], dy = b[1] - a[1],
+                   w = std::clamp(
+                       ((x - a[0]) * dx + (y - a[1]) * dy) / std::max(1e-300, dx * dx + dy * dy),
+                       0., 1.),
+                   d = std::hypot(a[0] + dx * w - x, a[1] + dy * w - y);
+      if (d > BESIDE) continue;
+      for (const Tag& t : e.tags) {
+        if (!curves_[t.k].type || (only >= 0 && curves_[t.k].s[0].face != only)) continue;
+        const double at = t.t0 + (t.t1 - t.t0) * w;
+        auto q = std::find_if(near.begin(), near.end(), [&](const Near& n) { return n.k == t.k; });
+        if (q == near.end())
+          near.push_back({t.k, at, d});
+        else if (d < q->d)
+          *q = {t.k, at, d};
+      }
+    }
+    for (const Near& n : near) {
+      const Curve& k = curves_[n.k];
+      const Surf& S = faces_[k.s[0].face];
+      const double t = closest(n.k, n.t, {x, y});
+      const gp_Pnt2d q = silUV(k, t);
+      gp_Pnt P;
+      gp_Vec a, b, aa, bb, ab;
+      S.s->D2(q.X(), q.Y(), P, a, b, aa, bb, ab);
+      // the way across the fold, along which the surface stands upright and then turns back
+      const double na = a.X() * a.X() + a.Y() * a.Y(), nb = b.X() * b.X() + b.Y() * b.Y(),
+                   d = a.X() * b.X() + a.Y() * b.Y();
+      const double w1 = na > nb ? -d / std::max(na, 1e-300) : 1,
+                   w2 = na > nb ? 1 : -d / std::max(nb, 1e-300);
+      const gp_Vec bend = aa * (w1 * w1) + ab * (2 * w1 * w2) + bb * (w2 * w2);
+      const double back = std::hypot(bend.X(), bend.Y()), off = std::hypot(P.X() - x, P.Y() - y);
+      if (back < 1e-300) continue;
+      const double step = std::sqrt(2 * off / back);
+      for (double f : {1.5, -1.5, .5, -.5})
+        start(k.s[0].face, q.X() + f * step * w1, q.Y() + f * step * w2);
+    }
   }
   static void dedupe(std::vector<Segment>& s) {
     for (auto& e : s)
@@ -1167,6 +1450,32 @@ struct Arrangement : Source {
     map_.inside[f] = bp;
     map_.clearance[f] = best;
   }
+  Vec2 curveXy(int k, double t) const {
+    gp_Pnt p = curvePoint(curves_[k], t);
+    return {p.X(), p.Y()};
+  }
+  Vec2 curveDirection(int k, double t) const {
+    const Curve& q = curves_[k];
+    double h = (q.tb - q.ta) * 1e-5, a = std::max(q.ta, t - h), b = std::min(q.tb, t + h);
+    Vec2 x = curveXy(k, a), y = curveXy(k, b);
+    return {(y[0] - x[0]) / (b - a), (y[1] - x[1]) / (b - a)};
+  }
+  double closest(int k, double t, Vec2 p) const {
+    const Curve& q = curves_[k];
+    for (int i = 0; i < 30; i++) {
+      Vec2 x = curveXy(k, t), d = curveDirection(k, t);
+      double dd = d[0] * d[0] + d[1] * d[1];
+      if (dd < 1e-24) break;
+      double s = ((p[0] - x[0]) * d[0] + (p[1] - x[1]) * d[1]) / dd,
+             n = std::clamp(t + s, q.ta, q.tb);
+      if (std::abs(n - t) < 1e-14 * (q.tb - q.ta)) {
+        t = n;
+        break;
+      }
+      t = n;
+    }
+    return t;
+  }
   // ---------- visibility ----------
   std::vector<float>
       bulge_;  // how far the surface may reach past each triangle, from its bulge at five points
@@ -1357,6 +1666,21 @@ struct Arrangement : Source {
       double u, v;
     };
     std::vector<Seen> seen;
+    auto from = [&](int f, double u, double v) {
+      const Surf& S = faces_[f];
+      if (!S.up) u = std::clamp(u, S.U0, S.U1);
+      if (!S.vp) v = std::clamp(v, S.V0, S.V1);
+      if (!solve(S, x, y, u, v, 0.2)) return;
+      if (S.up) u = ElCLib::InPeriod(u, S.u0, S.u0 + S.s->UPeriod());
+      if (S.vp) v = ElCLib::InPeriod(v, S.v0, S.v0 + S.s->VPeriod());
+      gp_Pnt P = S.s->Value(u, v);
+      for (auto& z : seen)
+        if (z.first == f && z.second.Distance(P) < 1e-6) return;
+      seen.push_back({f, P, u, v});
+      if (!inside(f, u, v, c)) return;
+      double gg = S.normalZ(u, v);
+      h.push_back({f, u, v, P.Z(), gg < 0 ? -1 : 1});
+    };
     for (int i = triangleGrid_.st[cell]; i < triangleGrid_.st[cell + 1]; i++) {
       auto& T = tr[triangleGrid_.it[i]];
       if (only >= 0 && T.first != only) continue;
@@ -1407,20 +1731,10 @@ struct Arrangement : Source {
       int ns = (mg < 0.3 || mixed) ? 4 : 1;
       for (int k = 0; k < ns; k++) {
         gp_XY s = k ? S.uv[q[k - 1]].XY() * .8 + g * .2 : g;
-        double u = s.X(), v = s.Y();
-        if (!solve(S, x, y, u, v, 0.2)) continue;
-        if (S.up) u = ElCLib::InPeriod(u, S.u0, S.u0 + S.s->UPeriod());
-        if (S.vp) v = ElCLib::InPeriod(v, S.v0, S.v0 + S.s->VPeriod());
-        gp_Pnt P = S.s->Value(u, v);
-        bool dup = false;
-        for (auto& z : seen) dup |= z.first == T.first && z.second.Distance(P) < 1e-6;
-        if (dup) continue;
-        seen.push_back({T.first, P, u, v});
-        if (!inside(T.first, u, v, c)) continue;
-        double gg = S.normalZ(u, v);
-        h.push_back({T.first, u, v, P.Z(), gg < 0 ? -1 : 1});
+        from(T.first, s.X(), s.Y());
       }
     }
+    besideFolds(x, y, only, from);
     std::sort(h.begin(), h.end(), [](const Hit& a, const Hit& b) {
       return std::tie(a.z, a.face) < std::tie(b.z, b.face);
     });
@@ -1453,6 +1767,9 @@ struct Arrangement : Source {
       for (int i = 0; i < 9; i++)
         for (int j = 0; j < 9; j++)
           st.push_back({S.u0 + (S.u1 - S.u0) * (i + .5) / 9, S.v0 + (S.v1 - S.v0) * (j + .5) / 9});
+      besideFolds(x, y, f, [&](int, double u, double v) {
+        st.push_back({S.up ? u : std::clamp(u, S.U0, S.U1), S.vp ? v : std::clamp(v, S.V0, S.V1)});
+      });
       std::vector<gp_Pnt> seen;
       for (auto& g : st) {
         double u = g.X(), v = g.Y();
@@ -1461,7 +1778,7 @@ struct Arrangement : Source {
         if (S.vp) v = ElCLib::InPeriod(v, S.v0, S.v0 + S.s->VPeriod());
         gp_Pnt P = S.s->Value(u, v);
         bool dup = false;
-        for (auto& q : seen) dup |= q.Distance(P) < 1e-5;
+        for (auto& q : seen) dup |= q.Distance(P) < 1e-6;
         if (dup) continue;
         seen.push_back(P);
         if (!inside(f, u, v, c)) continue;

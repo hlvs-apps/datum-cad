@@ -255,6 +255,21 @@ struct ChainBuilder : Arrangement {
     }
     return false;
   }
+  // Whether the way on a surface from one of its places to another stands upright over (x, y).
+  // Where an outline is seen end on, a place on the sheet beside it is hardly known along it: a
+  // small turn and a long way along cancel out in the map. Such places are one, however far apart.
+  bool upright(const Surf& S, const gp_Pnt2d& a, const gp_Pnt2d& b, double x, double y) const {
+    gp_Vec2d way(a, b);
+    if (S.up) way.SetX(std::remainder(way.X(), S.s->UPeriod()));
+    if (S.vp) way.SetY(std::remainder(way.Y(), S.s->VPeriod()));
+    const gp_Pnt from = S.at(a);
+    const double off = std::max(1e-8, 1.5 * std::hypot(from.X() - x, from.Y() - y));
+    for (double w : {.25, .5, .75, 1.}) {
+      const gp_Pnt p = S.at(a.Translated(way * w));
+      if (std::hypot(p.X() - x, p.Y() - y) > off) return false;
+    }
+    return true;
+  }
   // the border a labelRegions owns on this side of a segment, checked against the sheet that is
   // really visible there
   std::vector<std::array<Side, 2>> owners_[2];
@@ -470,7 +485,8 @@ struct ChainBuilder : Arrangement {
       }
   }
   // Everything about a border is the same along a stretch of one curve between the same two
-  // regions: decide it once, from a few of its segments, and give it to all of them.
+  // regions, as long as nothing else ends on it: decide it once, from a few of its segments, and
+  // give it to all of them.
   void findBorders() {
     int ne = (int)map_.segments.size();
     for (int s = 0; s < 2; s++) {
@@ -506,8 +522,31 @@ struct ChainBuilder : Arrangement {
     std::sort(ks.begin(), ks.end(),
               [](const Key& x, const Key& y) { return std::tie(x.k, x.e) < std::tie(y.k, y.e); });
     std::vector<int> st;
-    for (int i = 0; i < ne; i++)
-      if (!i || ks[i].k != ks[i - 1].k) st.push_back(i);
+    auto place = [&](const Key& q) {
+      for (auto& t : map_.segments[q.e].tags)
+        if (t.k == q.k[0]) return (t.t0 + t.t1) / 2;
+      return 0.;
+    };
+    for (int i = 0; i < ne;) {
+      int j = i;
+      while (j < ne && ks[j].k == ks[i].k) j++;
+      std::vector<std::pair<double, Key>> run;
+      for (int x = i; x < j; x++) run.push_back({place(ks[x]), ks[x]});
+      std::sort(run.begin(), run.end(), [](auto& x, auto& y) {
+        return x.first != y.first ? x.first < y.first : x.second.e < y.second.e;
+      });
+      for (int x = i; x < j; x++) {
+        ks[x] = run[x - i].second;
+        bool on = x > i;
+        if (on) {
+          const Segment &p = map_.segments[ks[x - 1].e], &q = map_.segments[ks[x].e];
+          const int v = p.a == q.a || p.a == q.b ? p.a : p.b == q.a || p.b == q.b ? p.b : -1;
+          on = v >= 0 && map_.out[v].size() == 2;
+        }
+        if (!on) st.push_back(x);
+      }
+      i = j;
+    }
     st.push_back(ne);
     std::vector<double> nd(st.size(), 0.);
     parallel(st.size() - 1, options_.threads, [&](size_t gi, int th) {
@@ -516,14 +555,7 @@ struct ChainBuilder : Arrangement {
       int e0 = ks[i0].e, f = map_.region[2 * e0], g = map_.region[2 * e0 + 1];
       if (!covered_[f] && !covered_[g]) return;
       int lk;
-      for (int i = i0; i < i1; i++) {
-        int e = ks[i].e;
-        double t = 0;
-        for (auto& q : map_.segments[e].tags)
-          if (q.k == ks[i0].k[0]) t = (q.t0 + q.t1) / 2;
-        by.push_back({t, e});
-      }
-      std::sort(by.begin(), by.end());
+      for (int i = i0; i < i1; i++) by.push_back({place(ks[i]), ks[i].e});
       std::vector<int> pick;
       {  // decide where both sides have the most room: towards a tapering end the regions get
          // thinner than the chords stray
@@ -619,8 +651,18 @@ struct ChainBuilder : Arrangement {
               gp_Pnt P = curvePoint(k, m);
               for (size_t j = 0; j < k.s.size(); j++) {
                 if (k.s[j].face != l.face || k.s[j].sgn != (s ? 1 : -1)) continue;
-                double dd = P.Distance(lim[s][i].P),
-                       tol = 2e-4 + (k.type ? 0 : 3 * BRep_Tool::Tolerance(edges_[k.edge].e));
+                double dd = P.Distance(lim[s][i].P), tol = 2e-4;
+                if (!k.type) {
+                  // An edge lies on its faces no closer than the kernel says. Where a face is
+                  // nearly upright that is much more in height.
+                  const double off = BRep_Tool::Tolerance(edges_[k.edge].e);
+                  const gp_Pnt2d q = k.s[j].pc->Value(m);
+                  const double z = std::abs(faces_[l.face].normalZ(q.X(), q.Y()));
+                  tol += 3 * off + std::min(5e-3, 1.5 * off / std::max(z, 1e-7));
+                }
+                if (dd >= tol &&
+                    upright(faces_[l.face], lim[s][i].q, curveUv(k, (int)j, m), C.X(), C.Y()))
+                  dd = .5 * tol;
                 bool match = (sheetIsLeft(k, (int)j, m) == (t.t1 > t.t0)) == (i == 0);
                 if (!match) dd += .5 * tol;  // a seam has the same face on both sides
                 if (dd < tol && dd < best) {
@@ -1413,32 +1455,6 @@ struct ChainBuilder : Arrangement {
   int side(size_t c, int s) const { return chains_[c].kind == 2 || chains_[c].s == s; }
   // ---------- nodes ----------
   std::vector<Vec2> nodeXy_;
-  Vec2 curveXy(int k, double t) const {
-    gp_Pnt p = curvePoint(curves_[k], t);
-    return {p.X(), p.Y()};
-  }
-  Vec2 curveDirection(int k, double t) const {
-    const Curve& q = curves_[k];
-    double h = (q.tb - q.ta) * 1e-5, a = std::max(q.ta, t - h), b = std::min(q.tb, t + h);
-    Vec2 x = curveXy(k, a), y = curveXy(k, b);
-    return {(y[0] - x[0]) / (b - a), (y[1] - x[1]) / (b - a)};
-  }
-  double closest(int k, double t, Vec2 p) const {
-    const Curve& q = curves_[k];
-    for (int i = 0; i < 30; i++) {
-      Vec2 x = curveXy(k, t), d = curveDirection(k, t);
-      double dd = d[0] * d[0] + d[1] * d[1];
-      if (dd < 1e-24) break;
-      double s = ((p[0] - x[0]) * d[0] + (p[1] - x[1]) * d[1]) / dd,
-             n = std::clamp(t + s, q.ta, q.tb);
-      if (std::abs(n - t) < 1e-14 * (q.tb - q.ta)) {
-        t = n;
-        break;
-      }
-      t = n;
-    }
-    return t;
-  }
   void placeNodes() {
     std::set<std::array<int, 3>> stay;
     for (size_t i = 0; i < junctions_.size(); i++)
