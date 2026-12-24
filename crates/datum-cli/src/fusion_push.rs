@@ -6510,6 +6510,54 @@ mod tests {
         );
     }
 
+    // Value: protects=a push runs one export, not the first files of one and the last of the next: where
+    // the next one is written, or the folder emptied, while the push still reads, it ends before it asks
+    // Fusion for anything; fails_when=a mix of two exports is built and stamped, and the next push finds
+    // nothing to do; why_new=the folder changes only after the reading in the other tests; seam=
+    // Files::read_export; no_claim=an export that has not gone on yet when all is read
+    #[test]
+    fn an_export_that_is_written_while_it_is_read_is_not_pushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let main = "m.fusion.ts";
+        let index =
+            "// DOCUMENTS: …\n//   PART a: m.a.fusion.ts\n//   EDIT a: m.a.fusion.edit.ts\n";
+        let export = |version: u8| {
+            let mark = format!("// datum export m.fusion {version}\n");
+            for (name, text) in [
+                (main, index),
+                ("m.a.fusion.ts", ""),
+                ("m.a.fusion.edit.ts", ""),
+            ] {
+                std::fs::write(at(name), format!("{mark}{text}function run() {{}}\n")).unwrap();
+            }
+        };
+        // Why nothing is pushed if this happens as soon as `first` is read. (There is no part `b`, which
+        // ends a push that has read everything before it asks for Fusion.)
+        let only = ["b".to_string()];
+        let push = |first: &str, then: &dyn Fn()| {
+            export(1);
+            let files = Rc::new(Files::default());
+            assert!(files.text(&at(first)).is_ok());
+            then();
+            let args = PushArgs {
+                script: &at(main),
+                only: &only,
+                ..push_args(false, false)
+            };
+            super::push(&args, &files).expect_err("no part `b`").0
+        };
+        for file in [main, "m.a.fusion.ts", "m.a.fusion.edit.ts"] {
+            assert!(push(file, &|| ()).contains("--only `b` is no part"));
+            let gone = || std::fs::remove_file(at(file)).unwrap();
+            for then in [&(|| export(2)) as &dyn Fn(), &gone] {
+                let why = push(file, then);
+                let told = "the export was written anew while it was read; push again";
+                assert!(why.starts_with(told) && why.contains(file), "{why}");
+            }
+        }
+    }
+
     #[test]
     fn a_file_that_is_no_export_is_refused() {
         let dir = tempfile::tempdir().unwrap();

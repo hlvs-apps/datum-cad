@@ -1,6 +1,6 @@
-//! The files of an export, each read ONCE, before the push asks Fusion for anything. A push takes
-//! minutes, and the next export goes into the same folder: what was checked is what runs, and a document
-//! is stamped with what it was built from.
+//! The files of an export, all of them read before the push asks Fusion for anything, and none of them
+//! after that. A push takes minutes, and the next export goes into the same folder: what was checked is
+//! what runs, and a document is stamped with what it was built from.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -38,9 +38,25 @@ impl Files {
         listed.try_for_each(|file| self.text(file).map(drop))
     }
 
-    /// Read every file of the export with the main script `script`. (What tells which files a script
-    /// lists reads them, too.)
+    /// Read every file of the export with the main script `script`. If the next export is written there
+    /// meanwhile, some files are of one and some of the other: that is an error.
     pub fn read_export(&self, script: &Path) -> Result<(), PushError> {
+        self.read_all(script)?;
+        for (file, text) in self.texts.borrow().iter() {
+            let now = std::fs::read_to_string(file);
+            if now.map_or(true, |now| now != **text) {
+                return Err(PushError(format!(
+                    "the export was written anew while it was read; push again (`{}` is not what it \
+                     was)",
+                    file.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// (What tells which files a script lists reads them, too.)
+    fn read_all(&self, script: &Path) -> Result<(), PushError> {
         let Some((_, parts, ..)) = documents(self, script)? else {
             return run_order(self, script).map(drop);
         };

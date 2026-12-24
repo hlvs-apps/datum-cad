@@ -1142,8 +1142,10 @@ login) is resumed by running the same command again — what is saved and stampe
 `unchanged` the second time. (`--start-at` applies only to `--checks-only`.)
 
 The files of the export are read once, all of them before Fusion is asked for anything
-(`fusion_push/files.rs`); one that cannot be read ends the push there (`E0925`). So the next export may
-be written into the same folder while a push runs: the push goes on with the files it checked, and
+(`fusion_push/files.rs`); one that cannot be read ends the push there (`E0925`). So does one that is no
+longer what was read when all of them have been: the next export was being written there, and what was
+read would be a mix of two (`the export was written anew while it was read; push again`). Once Fusion is
+asked, the next export may be written into the same folder: the push goes on with the files it checked, and
 stamps each document with what it was built from. The push after it brings the new export.
 
 `--dry-run` changes nothing in Fusion: it makes no project, no folder, no tree root and saves
