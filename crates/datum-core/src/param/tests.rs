@@ -1457,3 +1457,37 @@ fn a_default_that_reads_no_parameter_is_a_free_one() {
         assert!(rec.params.is_empty() && rec.arena.is_empty(), "{src}");
     }
 }
+
+// Value: protects=calls that pass another text are told from calls that differ in numbers, by the
+// text itself; fails_when=the call as written is compared, or a text in a struct is missed;
+// seam=ParametricCompile::other_texts; no_claim=the note of the export
+#[test]
+fn a_call_with_another_text_is_known() {
+    let src = r#"
+struct Look { name: Text, h: Length }
+fn look(name: Text = "A", h: Length = 5mm) -> Look { return Look { name: name, h: h }; }
+fn main() {
+    process fdm;
+    let a = "A";
+    emit plate();
+    emit plate(30mm, a);
+    emit plate(30mm, "B");
+    emit plate(c: look("B", 6mm));
+}
+fn plate(d: Length = 6mm, name: Text = "A", c: Look = look()) -> Solid {
+    return extrude(text_profile(label(name, c.name), c.h), d, datum_z());
+}
+"#;
+    let r = compile_parametric(CompileInput::Source(src), None, &BTreeMap::new());
+    assert!(!r.has_errors(), "{:#?}", r.diagnostics);
+    let texts = r.other_texts();
+    let shown: Vec<(&str, String)> = texts
+        .iter()
+        .map(|(at, names)| (&src[at.start..at.end], names.join(", ")))
+        .collect();
+    let want = [
+        (r#"plate(30mm, "B")"#, "name".to_string()),
+        (r#"plate(c: look("B", 6mm))"#, "c.name".to_string()),
+    ];
+    assert_eq!(shown, want);
+}

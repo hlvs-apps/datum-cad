@@ -2788,7 +2788,8 @@ state the condition over lengths / angles / counts (`require(w > 5mm)`).
 #### W0923 — a script is larger than one Fusion call (warning)
 A written file is larger than one `MCP.ExecuteTypeScript` call carries (~30 KB, or
 `DATUM_FUSION_CALL_BYTES`): a script with no frozen data to move out, a split main script that
-is still over the limit, or a parameters script. It is written, but may not run as one call.
+is still over the limit, or a parameters script. It is written, but may not run as one call. (A
+`….resume.ts` of a documents export is no call: `datum fusion-push` cuts it.)
 Message: ``` `glued_assembly.fusion.ts` is 34403 bytes, more than one Fusion MCP call carries
 (30000 bytes; `DATUM_FUSION_CALL_BYTES`): … ```. **Fix:** none needed to export; run the script
 another way (a larger transport limit) or export parts of the design (`--part`).

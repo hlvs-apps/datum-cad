@@ -51,6 +51,7 @@ use crate::spring::{
 use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
+pub(crate) mod call_texts;
 mod font;
 mod outline;
 mod params;
@@ -1270,6 +1271,8 @@ struct Evaluator<'a> {
     override_call: Option<Span>,
     /// The calls [`numbers_at_calls`] asks about. Empty on every other evaluation.
     watched_calls: CallNumbers,
+    /// The texts those calls pass ([`call_texts`]).
+    watched_texts: BTreeMap<(Span, String), call_texts::CallTexts>,
     /// How many of them are binding their parameters now: the default of one may run another.
     binding_watched: usize,
     /// The PRINTER CALIBRATION (LANGUAGE.md §11.4): a `printed_thread` /
@@ -1426,6 +1429,7 @@ impl<'a> Evaluator<'a> {
             param_live: false,
             override_call: None,
             watched_calls: BTreeMap::new(),
+            watched_texts: BTreeMap::new(),
             binding_watched: 0,
             calibration: None,
             thread_hints: Vec::new(),
@@ -7357,6 +7361,8 @@ impl<'a> Evaluator<'a> {
                 if let Some(Some(seen)) = self.watched_calls.get_mut(key) {
                     seen.insert(param_name.clone(), *q);
                 }
+            } else if let Some(key) = &watched {
+                self.note_texts(key, &param_name, &v);
             }
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);

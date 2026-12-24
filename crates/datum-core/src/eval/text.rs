@@ -34,6 +34,10 @@ impl Text {
         &self.numbers
     }
 
+    pub(super) fn content(&self) -> &str {
+        &self.content
+    }
+
     /// How many characters it has.
     pub(super) fn chars(&self) -> u64 {
         self.content.chars().count() as u64

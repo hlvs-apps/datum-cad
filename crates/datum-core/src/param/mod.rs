@@ -83,6 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::Program;
 use crate::configure::{ArgModel, ConfigureTarget};
 use crate::diag::{Diagnostic, SourceFile};
+use crate::eval::call_texts::CallTexts;
 use crate::ir::{Design, ProfileId, ShapeId};
 use crate::pipeline::CompileInput;
 use crate::span::Span;
@@ -879,6 +880,32 @@ impl ParametricCompile {
     /// The parametric record of the design, if it compiled.
     pub fn record(&self) -> Option<&ParamRecord> {
         self.design.as_ref().and_then(|d| d.param.as_ref())
+    }
+
+    /// The later calls of the exported function ([`EmittedCall::others`]) that pass another text
+    /// than the exported one, each with the names of those parameters. No `--set` sets a text.
+    pub fn other_texts(&self) -> Vec<(Span, Vec<String>)> {
+        let (Some(entry), Some(target)) = (&self.entry, &self.target) else {
+            return Vec::new();
+        };
+        let calls: Vec<Span> = std::iter::once(entry.span)
+            .chain(entry.others.iter().copied())
+            .collect();
+        let texts = crate::eval::call_texts::texts_at_calls(&self.program, &target.symbol, &calls);
+        let mut calls = calls.into_iter().zip(texts);
+        let Some((_, Some(exported))) = calls.next() else {
+            return Vec::new();
+        };
+        let differ = |texts: CallTexts| -> Vec<String> {
+            let other = texts
+                .into_iter()
+                .filter(|(k, v)| exported.get(k) != Some(v));
+            other.map(|(name, _)| name).collect()
+        };
+        calls
+            .filter_map(|(at, texts)| Some((at, differ(texts?))))
+            .filter(|(_, names)| !names.is_empty())
+            .collect()
     }
 }
 

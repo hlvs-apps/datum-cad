@@ -416,7 +416,8 @@ a pole, `sqrt` of a negative, `atan2(0mm, 0mm)` and `asin`/`acos` outside `[-1, 
 
 ## 4. Builtin & stdlib catalog
 
-All builtins take **positional arguments only** (a named arg is `E0100`). `Length`
+All builtins take **positional arguments only** (a named arg is `E0100`), but for the options of
+`text_profile` and `text_width` (`stroke:`, `font:`, `align:`). `Length`
 parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`rad`.
 
 ### 4.1 Builders (return geometry)
@@ -1819,7 +1820,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **`Part` cannot be used where `Solid` is expected** (no cast back); `assembly`
   returns `Part`, `union` returns `Solid`.
 - **No named arguments to builtins/contracts/standard-part builders** (positional
-  only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
+  only; named ⇒ `E0100`), but for the options of `text_profile` and `text_width` (`stroke:`, `font:`,
+  `align:`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
 - **Spring forms are the documented ones only:** purchased round-wire compression,
   extension and torsion springs, disc and wave springs, O-rings, and printed leaves,
@@ -1892,7 +1894,7 @@ Repair-loop heuristics, most common first:
 - **`E0100` incompatible dimensions** — your units don't work out (`Length+Angle`,
   `Length*Length`, etc.). Fix the arithmetic or annotations.
 - **`E0100` "does not take named arguments"** — a builtin/contract got a `name:`
-  argument; make it positional.
+  argument; make it positional. (Only `text_profile` and `text_width` have options with names.)
 - **`E0100` type mismatch `expected Solid, found Part`** — you returned/used an
   `assembly(...)` where a `Solid` is wanted; use `union`, or change the return type
   to `Part`.
@@ -2030,7 +2032,8 @@ the safety factor (a warning, exit unchanged).
       coordinates.
 - [ ] Units work out under §3 (no `Length+Angle`, no `Length*Length`).
 - [ ] `clearance`/`interference` only inside `obligation(...)`.
-- [ ] Builders/contracts called **positionally**; your own fns may use named args.
+- [ ] Builders/contracts called **positionally** (but the options of `text_profile` / `text_width`);
+      your own fns may use named args.
 - [ ] `assembly` (not `union`) when you mean a `Part`; don't return a `Part` as a
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`
