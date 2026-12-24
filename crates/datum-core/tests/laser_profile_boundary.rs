@@ -234,9 +234,9 @@ fn a_corner_that_narrows_unevenly_is_accepted() {
     // Two teeth side by side are two tips.
     let teeth = [
         (-0.06, 0.3),
-        (-0.045, 0.0),
-        (0.0, 0.2),
-        (0.045, 0.0),
+        (-0.03, 0.1),
+        (0.0, 0.19),
+        (0.03, 0.1),
         (0.06, 0.3),
     ];
     let refused = cut(&teeth.map(|(x, y)| (x, y, 0.0))).unwrap_err();
