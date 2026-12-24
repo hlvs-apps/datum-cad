@@ -464,6 +464,11 @@ impl MeshInstance {
         }
     }
 
+    /// The mesh's corners at its pose.
+    pub(crate) fn corners(&self) -> impl Iterator<Item = V> + '_ {
+        self.mesh.verts.iter().map(|&v| self.pose.apply(v))
+    }
+
     /// The world box of the mesh at its pose (conservative for a rotation).
     pub fn world_box(&self) -> BBox {
         let b = self.mesh.bb.moved(&self.pose);

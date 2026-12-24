@@ -170,6 +170,9 @@ pub mod assembly_export;
 // Where a bolt's head comes to rest on a part, a mesh (STL) too, and where the part it is screwed
 // into begins.
 mod bearing;
+// Where a bolt without a place of its own can be, by the holes its two parts have, and where its head
+// sits then: its length, its tool and its drawing are read from the one place.
+mod stacked_bolt;
 // `accessibility` is the M4-CHECKS fastener/tool ACCESSIBILITY check: for each
 // bolted fastener it sweeps a conservative tool-clearance cylinder along the
 // fastener axis and measures `common_volume` against every other part in its solved

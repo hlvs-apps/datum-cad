@@ -642,10 +642,10 @@ pub(crate) fn spring_hardware(
         let Some(part) = design.standard_parts.get(fastener.part) else {
             continue;
         };
-        let clamped = members.get(edge.b).copied().flatten();
+        let solids = [edge.a, edge.b].map(|m| members.get(m).copied().flatten());
         let located = crate::assembly::connector_is_located(design, connector);
         let pose = crate::assembly_export::fastener_pose(
-            design, graph, solved, edge, part, clamped, backend,
+            design, graph, solved, edge, part, solids, backend,
         );
         let handle = pose.clone().and_then(|frame| {
             let h = crate::geom::lower_standard_part(part, backend).map_err(|e| e.message)?;

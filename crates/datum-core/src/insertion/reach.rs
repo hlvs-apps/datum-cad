@@ -3,24 +3,24 @@
 //! A bolt that ends before that part begins holds nothing, whatever the order: it is no
 //! hardware that could go in. Where the part begins is measured on the part, not read off the
 //! mate frame, whose origin a design may put anywhere on the bolt's line (at the bottom of the
-//! hole, say). The thread is the part's material within the bolt's own width. A hole wider than
-//! that may hold a nut or an insert nobody modelled, so there the bolt only has to get into the
-//! hole: past its mouth, and not still inside the part under its head.
+//! hole, say). The thread is the part's material within the bolt's own width, round its line. A hole
+//! wider than that may hold a nut or an insert nobody modelled: there the bolt only has to get into
+//! the hole, past its mouth and not still inside the part under its head, and in one wider than its
+//! head nobody knows. Material on one side of the line is no hole at all: the bolt stands beside it.
+//!
+//! A bolt whose reach is not known is still hardware like any other: what is known to be wrong with
+//! its hole or its tool is said, and only a found order stays undecided for it.
 
 use super::{InsertionOrder, OrderOutcome, StuckHardware};
-use crate::assembly::{AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::member_box;
-use crate::bearing::{highest, Footprint};
+use crate::assembly::Transform;
+use crate::bearing::{highest, lies, Footprint, Lies};
 use crate::geom::display::FaceSurface;
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPart};
+use crate::stacked_bolt::{places, upper_and_lower, Level, Shank};
 
 /// Less than this (mm) of a bolt in its part is none.
 const LEAST_MM: f64 = 1e-4;
-
-/// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
-/// bolt's very diameter is one too.
-const PLAY_MM: f64 = 0.06;
 
 /// How thick and how long (mm) the piece of a bolt's line at its tip is whose surroundings are
 /// measured.
@@ -42,6 +42,8 @@ pub(crate) enum Reach {
     NoHole,
     /// Not at all, as it stands beside the part it is screwed into.
     Beside,
+    /// Not at all, as that part lies behind its head: its thread points away from it.
+    Behind,
     /// Not known: why.
     Unknown(String),
 }
@@ -77,6 +79,17 @@ impl Reach {
                     format!("`{name}` passes beside {into}, and meets no thread"),
                 ));
             }
+            Reach::Behind => {
+                let [into, clamped] = members.map(called);
+                return Some((
+                    None,
+                    format!(
+                        "`{name}` points away from {into}, which it is screwed into: its head sits \
+                         on {clamped}, and {into} lies behind that. The part with the thread comes \
+                         first in `bolt`, and the `+Z` of the markers points to the head"
+                    ),
+                ));
+            }
             Reach::Engaged(_) | Reach::Unknown(_) => return None,
         };
         let [into, clamped] = [members[*to], members[1 - to]].map(called);
@@ -93,6 +106,15 @@ impl Reach {
             ),
         };
         Some((None, why))
+    }
+
+    /// Whether it is long enough (`None`: nobody knows).
+    fn kind(&self) -> Option<bool> {
+        match self {
+            Reach::Engaged(_) => Some(true),
+            Reach::Unknown(_) => None,
+            _ => Some(false),
+        }
     }
 
     /// Why the bolt `name` is not shown to be long enough, when that is not known.
@@ -118,32 +140,6 @@ pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
     }
 }
 
-/// A bolt's shank: what of its norm part counts here (mm).
-#[derive(Clone, Copy)]
-struct Shank {
-    length: f64,
-    nominal: f64,
-    pitch: f64,
-    head: f64,
-}
-
-impl Shank {
-    /// The width of its thread's core.
-    fn core(&self) -> f64 {
-        self.nominal - 1.25 * self.pitch
-    }
-}
-
-fn shank(screw: &StandardPart) -> Option<Shank> {
-    let dimension = |k: &str| screw.dimensions.get(k).map(|q| q.value);
-    Some(Shank {
-        length: dimension("length")?,
-        nominal: dimension("nominal")?,
-        pitch: dimension("pitch")?,
-        head: dimension("head_diameter")?,
-    })
-}
-
 /// The [`Reach`] of a bolt with a place of its own: it stands on the line of the mate frame `w`
 /// with its tip at `tip` ([`crate::assembly_export::fastener_pose`]), screwed into the placed
 /// solid `into`, its head on `clamped`.
@@ -154,7 +150,7 @@ pub(super) fn located(
     (into, clamped): (Handle, Handle),
     backend: &mut impl GeometryBackend,
 ) -> Reach {
-    let Some(shank) = shank(screw) else {
+    let Some(shank) = Shank::of(screw) else {
         return Reach::Unknown("it is no screw".into());
     };
     let axis = w.z_axis();
@@ -179,21 +175,38 @@ fn measured(
 ) -> GeometryResult<Reach> {
     let into = crate::mechanism::place(backend, into, &w.inverse())?;
     let under_head = tip + bolt.length;
+    if backend.measure_bbox(into)?.min[2] > under_head - LEAST_MM {
+        return Ok(Reach::Behind);
+    }
     let disc = |outer: f64| Footprint { inner: 0.0, outer };
     // (A frame on the face the thread begins at is not off it by the kernel's noise.)
     let level = |z: f64| if z.abs() < 1e-6 { 0.0 } else { z };
     let top = |backend: &mut _, outer: f64| {
         highest(backend, into, disc(outer), under_head).map(|z| z.map(level))
     };
-    let thread = top(backend, bolt.nominal + PLAY_MM)?;
+    let along = [tip, under_head];
+    let thread = top(backend, bolt.thread())?;
+    let floor = match thread {
+        Some(_) => top(backend, bolt.core())?,
+        None => None,
+    };
     if let Some(z) = thread.filter(|z| z - tip > LEAST_MM) {
-        return Ok(Reach::Engaged((z - tip).min(bolt.length)));
+        // (What stands in the way of its core is no thread, but is judged with its way in.)
+        if floor.is_some_and(|z| z - tip > LEAST_MM)
+            || lies(backend, into, Some(bolt.thread()), along)? == Some(Lies::Round)
+        {
+            return Ok(Reach::Engaged((z - tip).min(bolt.length)));
+        }
+        return Ok(Reach::Unknown(
+            "the part it is screwed into has material for a thread on one side of it alone".into(),
+        ));
     }
-    let core = bolt.core();
+    // Farther in: a hole of the bolt's width, or only the floor of this one?
+    let farther = thread.filter(|z| floor.is_none_or(|floor| z - floor > bolt.least_hole()));
     let clamped = crate::mechanism::place(backend, clamped, &w.inverse())?;
     let short = |backend: &mut _, needed| -> GeometryResult<Reach> {
         // (Not for its length alone, when there is no hole for it under its head.)
-        let solid = highest(backend, clamped, disc(core), under_head)?;
+        let solid = highest(backend, clamped, disc(bolt.core()), under_head)?;
         if solid.is_some_and(|z| z > tip) {
             return Ok(Reach::NoHole);
         }
@@ -203,83 +216,55 @@ fn measured(
             to: 0,
         })
     };
-    // It meets nothing it could be screwed into: the hole is wider, or the bolt ends before it.
-    let Some(mouth) = top(backend, bolt.head)? else {
-        let bounds = backend.measure_bbox(into)?;
-        let half = 0.5 * bolt.head;
-        let beside = (0..2).any(|k| bounds.min[k] > half || bounds.max[k] < -half);
-        return Ok(match beside {
-            true => Reach::Beside,
-            false => Reach::Unknown(
-                "the part it is screwed into has no material within the width of its head there"
-                    .into(),
-            ),
-        });
+    // Where that part begins under the head, for one that ends before.
+    let mouth = |backend: &mut _| -> GeometryResult<Option<f64>> {
+        let mouth = highest(backend, into, disc(bolt.head), tip)?;
+        Ok(mouth.map(|z| under_head - level(z)))
     };
-    if mouth - tip <= LEAST_MM {
-        return short(backend, Some(under_head - mouth));
-    }
-    // What there is farther in: a hole of the bolt's width, or only the floor of this one?
-    let thread = match thread {
-        Some(z) => {
-            let floor = top(backend, core)?;
-            Some(z).filter(|z| floor.is_none_or(|floor| z - floor > 1.5 * bolt.pitch))
+    if lies(backend, into, None, along)? != Some(Lies::Round) {
+        // It ends before the part, or never meets it.
+        if lies(backend, into, None, [f64::NEG_INFINITY, tip])? != Some(Lies::Round) {
+            return Ok(Reach::Beside);
         }
-        None => None,
-    };
-    // In a wide hole, or still inside a part that reaches into it? The nearer wall is the one.
+        let needed = mouth(backend)?;
+        return short(backend, needed);
+    }
+    // In a hole, or still inside a part that reaches into it? The nearer wall is the one.
     let beside = highest(backend, clamped, disc(bolt.head), tip + TIP_MM)?;
     if beside.is_some_and(|z| z > tip) {
         let end = backend.cylinder(TIP_MM, TIP_MM)?;
         let end = backend.translate(end, 0.0, 0.0, tip)?;
         if backend.separation(end, clamped)? < backend.separation(end, into)? {
-            return short(backend, thread.map(|z| under_head - z));
+            return short(backend, farther.map(|z| under_head - z));
         }
     }
-    if let Some(z) = thread {
-        return Ok(Reach::Unknown(format!(
+    let narrow = lies(backend, into, Some(bolt.head), along)? == Some(Lies::Round);
+    Ok(match (narrow, farther) {
+        (true, Some(z)) => Reach::Unknown(format!(
             "it ends in a hole wider than its thread, {} mm before the one of its width",
             crate::mounting::fmt(tip - z)
-        )));
-    }
-    Ok(Reach::Engaged((mouth - tip).min(bolt.length)))
-}
-
-/// A part of a bolt without a place of its own: its solid, and from where to where (mm) along `+Z`
-/// it reaches.
-#[derive(Clone, Copy)]
-pub(super) struct Level {
-    solid: Handle,
-    bottom: f64,
-    top: f64,
-}
-
-/// Member `m`, whose placed solid is `solid`, in the stack: by its own height where the design
-/// says it, else as measured.
-pub(super) fn level(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    m: usize,
-    solid: Option<Handle>,
-    backend: &mut impl GeometryBackend,
-) -> Option<Level> {
-    let solid = solid?;
-    let part = graph.parts.get(m)?;
-    let known = crate::history::shape_height(design, part.shape);
-    let known = known.zip(solved.placement(m).map(|at| at.trans[2]));
-    let (bottom, top) = match known {
-        Some((height, z)) => (z, z + height),
-        None => member_box(backend, solid).map(|b| (b.min[2], b.max[2]))?,
-    };
-    Some(Level { solid, bottom, top })
+        )),
+        (true, None) => {
+            let mouth = top(backend, bolt.head)?.unwrap_or(tip);
+            Reach::Engaged((mouth - tip).min(bolt.length))
+        }
+        // (In a recess over its thread.)
+        (false, Some(_)) => {
+            let needed = mouth(backend)?;
+            return short(backend, needed);
+        }
+        (false, None) => Reach::Unknown(
+            "the part it is screwed into has no material within the width of its head on every side, \
+             and no nut or insert is modelled there"
+                .into(),
+        ),
+    })
 }
 
 /// The [`Reach`] of the bolt of `conn`, which has no place of its own, its head on the upper one of
-/// its two `parts`. It has to get out of that one, and to the other. The bolt stands on the stack's
-/// axis: where both parts have a hole for it there, it is measured there. Where they have not,
-/// nobody knows how thick the upper part is at its hole, and it is only known to be long enough, or
-/// too short, when it is so wherever that is.
+/// its two `parts`. Where both have a hole for it, it is measured there. Where they have none, nobody
+/// knows how thick the upper part is at its hole, and it is only known to be long enough, or too short,
+/// when it is so wherever that is.
 pub(super) fn stacked(
     design: &Design,
     conn: &Connector,
@@ -287,31 +272,107 @@ pub(super) fn stacked(
     backend: &mut impl GeometryBackend,
 ) -> Reach {
     let screw = conn.fastener().and_then(|i| design.standard_parts.get(i));
-    let Some(bolt) = screw.and_then(shank) else {
+    let Some(bolt) = screw.and_then(Shank::of) else {
         return Reach::Unknown("it is no screw".into());
     };
-    let (length, washer) = (bolt.length, conn.washer_thickness(design));
     let [Some(a), Some(b)] = parts else {
         return Reach::Unknown("the parts it holds could not be measured".into());
     };
-    let (upper, lower, to) = if (a.bottom, a.top) > (b.bottom, b.top) {
-        (a, b, 1)
-    } else {
-        (b, a, 0)
+    let parts = [a, b];
+    let [on_top, below] = upper_and_lower(parts);
+    let (upper, lower) = (parts[on_top], parts[below]);
+    let mark = backend.arena_mark();
+    let found = in_their_holes(design, conn, bolt, [upper.solid, lower.solid], backend);
+    let _ = backend.arena_truncate(mark);
+    let known = match found {
+        Ok(Some((reach, true))) => Some(reach),
+        found => {
+            // (Not all of their holes are known: it says something where the parts' heights do too.)
+            let reach = found.ok().flatten().map(|(reach, _)| reach);
+            let anywhere = wherever_it_is(design, conn, bolt, (upper, lower), backend);
+            match reach {
+                Some(reach) if reach.kind() != anywhere.kind() => None,
+                Some(reach) => Some(reach),
+                None => Some(anywhere),
+            }
+        }
     };
+    match known {
+        Some(Reach::Short { length, needed, .. }) => Reach::Short {
+            length,
+            needed,
+            to: below,
+        },
+        Some(reach) => reach,
+        None => not_known(
+            "it is long enough at some place both parts have for it, or by their heights, and not at \
+             another",
+        ),
+    }
+}
+
+/// That the place of a bolt decides, and is not known.
+fn not_known(why: &str) -> Reach {
+    Reach::Unknown(format!(
+        "{why}, and where its hole is is not known: give both its interfaces a locator"
+    ))
+}
+
+/// The [`Reach`] of a bolt at the holes `upper` and `lower` both have for it, and whether these are all
+/// there are. `None`: they have none.
+fn in_their_holes(
+    design: &Design,
+    conn: &Connector,
+    bolt: Shank,
+    [upper, lower]: [Handle; 2],
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Option<(Reach, bool)>> {
+    let places = places(design, conn, bolt, [upper, lower], backend)?;
+    let mut all: Vec<Reach> = Vec::new();
+    for place in &places.all {
+        let w = Transform::translation(place.at[0], place.at[1], 0.0);
+        let tip = place.seat + conn.washer_thickness(design) - bolt.length;
+        all.push(measured(bolt, &w, tip, [lower, upper], backend)?);
+    }
+    let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));
+    let differ = all.iter().any(|r| r.kind() != all[0].kind());
+    let found = match undecided {
+        Some(_) if differ => {
+            not_known("it is not shown to be long enough at every hole both parts have for it")
+        }
+        Some(why) => why.clone(),
+        None if differ => {
+            not_known("it is long enough at one of the holes both parts have, and not at another")
+        }
+        // (Of several alike: the one it goes into the least, or that it misses by the least.)
+        None => {
+            let by = |r: &Reach| match r {
+                Reach::Engaged(deep) => *deep,
+                Reach::Short { needed, .. } => needed.unwrap_or(f64::INFINITY),
+                _ => 0.0,
+            };
+            let Some(first) = all.into_iter().min_by(|a, b| by(a).total_cmp(&by(b))) else {
+                return Ok(None);
+            };
+            first
+        }
+    };
+    Ok(Some((found, places.complete)))
+}
+
+/// The [`Reach`] of a bolt that may be anywhere on the two parts: it has to get out of the upper one,
+/// and to the other.
+fn wherever_it_is(
+    design: &Design,
+    conn: &Connector,
+    bolt: Shank,
+    (upper, lower): (Level, Level),
+    backend: &mut impl GeometryBackend,
+) -> Reach {
+    let (length, washer) = (bolt.length, conn.washer_thickness(design));
     let whole = upper.top - upper.bottom.min(lower.top) + washer;
     if length - whole > LEAST_MM {
         return Reach::Engaged(length - whole);
-    }
-    let mark = backend.arena_mark();
-    let found = on_the_axis(design, conn, bolt, [lower.solid, upper.solid], backend);
-    let _ = backend.arena_truncate(mark);
-    match found {
-        Ok(Some(Reach::Short { length, needed, .. })) => {
-            return Reach::Short { length, needed, to }
-        }
-        Ok(Some(found)) => return found,
-        Ok(None) | Err(_) => {}
     }
     let Some(depth) = depth_of_recesses(backend, upper) else {
         return Reach::Unknown("the part under its head could not be measured".into());
@@ -322,46 +383,13 @@ pub(super) fn stacked(
         return Reach::Short {
             length,
             needed: Some(whole),
-            to,
+            to: 0,
         };
     }
     let [length, whole] = [length, whole].map(crate::mounting::fmt);
-    Reach::Unknown(format!(
-        "it is {length} mm long, its head may sit up to {whole} mm from where the other part \
-         begins, and where its hole is is not known: give both its interfaces a locator"
+    not_known(&format!(
+        "it is {length} mm long, its head may sit up to {whole} mm from where the other part begins"
     ))
-}
-
-/// The [`Reach`] of the bolt of `conn` on the stack's axis, through the upper part `clamped` into
-/// the lower one `into`. `None`: they have no hole for it there, so it is somewhere else.
-fn on_the_axis(
-    design: &Design,
-    conn: &Connector,
-    bolt: Shank,
-    [into, clamped]: [Handle; 2],
-    backend: &mut impl GeometryBackend,
-) -> GeometryResult<Option<Reach>> {
-    let w = Transform::IDENTITY;
-    let disc = |outer: f64| Footprint { inner: 0.0, outer };
-    let under_head = Footprint {
-        inner: bolt.nominal,
-        outer: bolt.head,
-    };
-    let everywhere = f64::INFINITY;
-    let through = highest(backend, clamped, disc(bolt.core()), everywhere)?.is_none();
-    if !through || highest(backend, clamped, under_head, everywhere)?.is_none() {
-        return Ok(None);
-    }
-    let seat = crate::bearing::bearing_face(design, conn, &w, clamped, backend);
-    let seat = seat.map_err(crate::geom::GeometryError::new)?;
-    let under = seat + conn.washer_thickness(design);
-    let mouth = highest(backend, into, disc(bolt.head), under)?;
-    let floor = highest(backend, into, disc(bolt.core()), under)?;
-    let hole = |mouth: f64| floor.is_none_or(|floor| mouth - floor > 1.5 * bolt.pitch);
-    if !mouth.is_some_and(hole) {
-        return Ok(None);
-    }
-    measured(bolt, &w, under - bolt.length, [into, clamped], backend).map(Some)
 }
 
 /// How far (mm) below its top a part has a face that looks up: a head may sit there.

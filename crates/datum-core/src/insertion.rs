@@ -1748,12 +1748,9 @@ fn solve_order_located_on(
                     _ => OrderOutcome::Indeterminate,
                 };
             }
-            if let Some(h) = hardware
-                .iter()
-                .zip(&geom.items)
-                .find_map(|(h, item)| item.is_none().then_some(h))
-            {
-                detail = unmeasured_detail(h, &detail);
+            let undecided = geom.undecided(&hardware);
+            if let Some(first) = undecided.first() {
+                detail = undecided_detail(&first.why, &detail);
                 if outcome == OrderOutcome::Ordered {
                     outcome = OrderOutcome::Indeterminate;
                 }
@@ -1776,7 +1773,9 @@ fn solve_order_located_on(
                 subassemblies,
                 threadings,
                 hardware: if ordered { hardware_steps } else { Vec::new() },
-                stuck_hardware: chain_stuck.into_iter().map(|(_, s)| s).collect(),
+                stuck_hardware: (chain_stuck.into_iter().map(|(_, s)| s))
+                    .chain(undecided)
+                    .collect(),
                 chain_ways: if ordered { chain_ways } else { Vec::new() },
                 joint_ways: geom.joint_ways(&maneuvers),
                 ..Default::default()
@@ -2282,11 +2281,10 @@ fn chain_assemblies(
     Ok(if second.1.is_empty() { first } else { second })
 }
 
-/// `detail`, and that hardware `h` could not be measured, so nothing is proven about it.
-fn unmeasured_detail(h: &hardware::Hardware, detail: &str) -> String {
+/// `detail`, and `why` nothing is proven about some hardware.
+fn undecided_detail(why: &str, detail: &str) -> String {
     format!(
-        "insertion order is indeterminate: {}; not silently reported as assemblable ({detail})",
-        h.unknown()
+        "insertion order is indeterminate: {why}; not silently reported as assemblable ({detail})"
     )
 }
 
@@ -2305,10 +2303,7 @@ fn solve_spring_order(
     let n = geom.graph.parts.len();
     // The members, then the hardware ([`hardware`]).
     let bodies = geom.handles.len();
-    let unmeasured = hardware
-        .iter()
-        .zip(&geom.items)
-        .find_map(|(h, item)| item.is_none().then(|| unmeasured_detail(h, "springs")));
+    let undecided = geom.undecided(&hardware);
     let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
         outcome: if diagnostic.severity == crate::diag::Severity::Error {
             OrderOutcome::Blocked
@@ -2652,11 +2647,12 @@ fn solve_spring_order(
             for (closer, until) in holds {
                 detail.push_str(&format!("; #{closer} is held until #{until} is in"));
             }
-            if let Some(why) = unmeasured {
+            if let Some(first) = undecided.first() {
                 return InsertionOrder {
                     outcome: OrderOutcome::Indeterminate,
                     blocked: (1..n).collect(),
-                    detail: why,
+                    detail: undecided_detail(&first.why, "springs"),
+                    stuck_hardware: undecided,
                     ..Default::default()
                 };
             }

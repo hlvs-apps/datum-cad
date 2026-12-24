@@ -675,16 +675,18 @@ fn plan_placed(
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
 /// wall, sits where the material under it ends, not on the part's highest point. A legacy
-/// (un-located) bolt sits on the `+Z` stack axis with its head on top of the stack. The one pose
-/// both assembled STEPs and the parametric export place a fastener at. `Err` carries the reason
-/// (the caller localizes it, `E0504`).
+/// (un-located) bolt stands on the `+Z` stack axis: with its head where the upper part carries it
+/// when both parts have their hole there ([`crate::stacked_bolt::head_over`]), else on top of
+/// the stack. The one pose both assembled STEPs and the parametric export place a fastener at.
+/// `solids`: the placed solids of the members `e.a` and `e.b`. `Err` carries the reason (the caller
+/// localizes it, `E0504`).
 pub fn fastener_pose(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     e: &crate::assembly::AssemblyEdge,
     part: &crate::ir::StandardPart,
-    clamped: Option<Handle>,
+    solids: [Option<Handle>; 2],
     backend: &mut impl GeometryBackend,
 ) -> Result<Transform, String> {
     let conn = design
@@ -707,7 +709,7 @@ pub fn fastener_pose(
         let Some(w) = world_interface_frame(design, graph, solved, conn.a, e.a) else {
             return Err("its mate frame could not be derived".into());
         };
-        let Some(b_handle) = clamped else {
+        let Some(b_handle) = solids[1] else {
             return Err("the clamped part did not build".into());
         };
         let seat = crate::bearing::bearing_face(design, conn, &w, b_handle, backend)?;
@@ -736,6 +738,8 @@ pub fn fastener_pose(
             (Some(x), None) | (None, Some(x)) => x,
             (None, None) => return Err("the clamped parts have no pose".into()),
         };
+        let stack = ((graph, solved), conn, ([e.a, e.b], solids));
+        let head_z = crate::stacked_bolt::head_over(design, stack, head_z, backend);
         Transform::translation(0.0, 0.0, head_z - shank_offset)
     };
     Ok(pose)
@@ -751,11 +755,11 @@ pub(crate) fn placed_fastener(
     placements: &crate::geom::Placements,
     backend: &mut impl GeometryBackend,
 ) -> Result<Handle, String> {
-    let clamped = graph
-        .parts
-        .get(e.b)
-        .and_then(|p| placement_of(placements, p.shape));
-    let pose = fastener_pose(design, graph, solved, e, part, clamped, backend)?;
+    let solids = [e.a, e.b].map(|m| {
+        let part = graph.parts.get(m);
+        part.and_then(|p| placement_of(placements, p.shape))
+    });
+    let pose = fastener_pose(design, graph, solved, e, part, solids, backend)?;
     let envelope = lower_standard_part(part, backend).map_err(|e| e.message)?;
     place(backend, envelope, &pose).map_err(|e| e.message)
 }

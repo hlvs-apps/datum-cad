@@ -266,7 +266,7 @@ pub(crate) fn hardware(
                     (_, solids, _, _) if !located => {
                         let parts = [0, 1].map(|k| {
                             let (m, solid) = (h.members[k], solids[k]);
-                            reach::level(design, graph, solved, m, solid, backend)
+                            crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
                         });
                         reach::stacked(design, conn, parts, backend)
                     }
@@ -480,14 +480,14 @@ pub(super) fn items(
         .zip(ranks(design, &all))
         .map(|(h, rank)| {
             let mark = backend.arena_mark();
-            // (How far a bolt gets that nobody puts in is nobody's concern.)
+            // (Whether it gets far enough or not, the rest of it is judged like any other.)
             let deep = match h.reach {
-                Some(Reach::Engaged(deep)) => Some(deep),
-                _ => aboard.joins(h.members).is_empty().then_some(0.0),
+                Some(Reach::Engaged(deep)) => deep,
+                _ => 0.0,
             };
             let built = match h.kind {
                 HardwareKind::Bolt { .. } => {
-                    deep.and_then(|deep| bolt(design, graph, solved, (h, deep), handles, backend))
+                    bolt(design, graph, solved, (h, deep), handles, backend)
                 }
                 HardwareKind::PanelNut => nut(design, h, handles, backend),
             };
@@ -628,10 +628,10 @@ fn bolt(
     let dims = &design.standard_parts.get(screw)?.dimensions;
     let dim = |k: &str| dims.get(k).map(|q| q.value);
     let (head, height) = (dim("head_diameter")?, dim("head_height")?);
-    let clamped = handles.get(h.members[1]).copied();
+    let solids = h.members.map(|m| handles.get(m).copied());
     let ends = (h.members[0], h.members[1]);
     let room =
-        crate::accessibility::tool_room(design, graph, solved, h.connector, ends, clamped, backend)
+        crate::accessibility::tool_room(design, graph, solved, h.connector, ends, solids, backend)
             .ok()?;
     let boxed = |backend: &mut _, h: Handle| (h, member_box(backend, h));
     let tool =
@@ -800,6 +800,23 @@ impl LocatedGeom<'_> {
     pub(super) fn hardware(&self) -> std::ops::Range<usize> {
         let n = self.graph.parts.len();
         n..n + self.items.len()
+    }
+
+    /// The hardware about which something is not known, and what: a found order is undecided for it.
+    /// `hardware`: what the search was given.
+    pub(super) fn undecided(&self, hardware: &[Hardware]) -> Vec<StuckHardware> {
+        let of = hardware.iter().zip(&self.items);
+        let open = of.filter(|(h, item)| match item {
+            Some(item) => matches!(h.reach, Some(Reach::Unknown(_))) && !item.mounted.is_empty(),
+            None => true,
+        });
+        open.map(|(h, _)| StuckHardware {
+            connector: h.connector,
+            kind: h.kind,
+            blocker: None,
+            why: h.unknown(),
+        })
+        .collect()
     }
 
     /// The `present` hardware of member `m`, the last one first ([`Self::rank`]), so that the

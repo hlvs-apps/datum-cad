@@ -1,9 +1,10 @@
 //! What a bolt meets of a part along its line: the material its head or washer comes to rest on,
-//! and where the part it is screwed into begins.
+//! where the part it is screwed into begins, and whether that is round it or beside it.
 //!
-//! Both are the highest material inside a round footprint about the bolt's line. A solid is asked
-//! by the kernel: what it shares with a column over that footprint. A mesh (an STL) is no solid a
-//! boolean could take; its highest point is read off its triangles, exactly.
+//! Both are asked of the material inside a round footprint about the bolt's line: how high it reaches
+//! ([`highest`]), and how it lies about the line ([`lies`]). A solid is asked by the kernel: what it
+//! shares with a column over that footprint. A mesh (an STL) is no solid a boolean could take; it is
+//! read off its triangles, exactly.
 
 use crate::assembly::Transform;
 use crate::geom::{lower_envelope, GeometryBackend, GeometryError, GeometryResult, Handle};
@@ -74,6 +75,18 @@ fn highest_of_solids(
     };
     let column = lower_envelope(&column, backend)?;
     let column = backend.translate(column, 0.0, 0.0, bottom)?;
+    let Some(shared) = shared_with(backend, body, column)? else {
+        return Ok(None);
+    };
+    Ok(Some(backend.measure_bbox_tight(shared)?.max[2]))
+}
+
+/// What `body` has inside `column`. `None`: nothing.
+fn shared_with(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    column: Handle,
+) -> GeometryResult<Option<Handle>> {
     let shared = backend.intersect(body, column)?;
     let volume = backend.volume(shared)?;
     if !volume.is_finite() {
@@ -81,10 +94,140 @@ fn highest_of_solids(
             "the material round a bolt's line has no finite volume",
         ));
     }
-    if volume <= 0.0 {
+    Ok((volume > 0.0).then_some(shared))
+}
+
+/// How material lies about the `+Z` axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lies {
+    /// Round it: it is on every side, or on both sides of every line through it (a slot).
+    Round,
+    /// Beside it: a plane through the axis has all of it on one side.
+    Aside,
+}
+
+/// How the material of `body` lies about the `+Z` axis, between the heights `low` and `high` (mm) and
+/// within the diameter `outer` (`None`: however far away). `None`: there is none.
+pub(crate) fn lies(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    outer: Option<f64>,
+    [low, high]: [f64; 2],
+) -> GeometryResult<Option<Lies>> {
+    let bounds = backend.measure_bbox(body)?;
+    let [low, high] = [low.max(bounds.min[2] - 1.0), high.min(bounds.max[2] + 1.0)];
+    if high - low <= 1e-6 {
         return Ok(None);
     }
-    Ok(Some(backend.measure_bbox_tight(shared)?.max[2]))
+    let mesh = backend.mesh_triangles(body)?;
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    for t in &mesh {
+        points_of_triangle(t, outer, [low, high], &mut points);
+    }
+    if mesh.is_empty() || backend.face_count(body)? != mesh.len() {
+        let solids = match mesh.is_empty() {
+            true => body,
+            false => {
+                let solids = backend.solids_of(body)?;
+                backend.compound(&solids)?
+            }
+        };
+        let height = high - low;
+        let column = match outer {
+            Some(d) => {
+                let column = backend.cylinder(d, height)?;
+                backend.translate(column, 0.0, 0.0, low)?
+            }
+            None => {
+                let [x, y] = [0, 1].map(|k| bounds.max[k] - bounds.min[k] + 2.0);
+                let slab = backend.box3(x, y, height)?;
+                backend.translate(slab, bounds.min[0] - 1.0, bounds.min[1] - 1.0, low)?
+            }
+        };
+        if let Some(shared) = shared_with(backend, solids, column)? {
+            let shown = backend.collision_mesh(shared).ok_or_else(|| {
+                GeometryError::new("the material round a bolt's line could not be meshed")
+            })?;
+            points.extend(shown.corners().map(|p| [p[0], p[1]]));
+        }
+    }
+    Ok(round(&points))
+}
+
+/// [`Lies`] of the pieces these `points` are the corners of, none of which reaches half round the
+/// axis: beside it when all of them are within half a turn.
+fn round(points: &[[f64; 2]]) -> Option<Lies> {
+    use std::f64::consts::{PI, TAU};
+    let off = points.iter().filter(|p| p[0].hypot(p[1]) > 1e-9);
+    let mut turns: Vec<f64> = off.map(|p| p[1].atan2(p[0])).collect();
+    turns.sort_by(f64::total_cmp);
+    let (first, last) = (*turns.first()?, *turns.last()?);
+    let gaps = turns.windows(2).map(|w| w[1] - w[0]);
+    let widest = gaps.fold(first + TAU - last, f64::max);
+    Some(match widest >= PI - 1e-6 {
+        true => Lies::Aside,
+        false => Lies::Round,
+    })
+}
+
+/// The corners, seen along the axis, of what triangle `t` has within the diameter `outer` and between
+/// the two heights. (Of a piece that the axis goes through, points on every side of it.)
+fn points_of_triangle(
+    t: &[[f64; 3]; 3],
+    outer: Option<f64>,
+    [low, high]: [f64; 2],
+    points: &mut Vec<[f64; 2]>,
+) {
+    let part = clipped(&clipped(t, high, 1.0), low, -1.0);
+    let radius = outer.map_or(f64::INFINITY, |d| 0.5 * d);
+    let mut inside = part.len() > 2;
+    let mut turned = 0.0;
+    for (k, p) in part.iter().enumerate() {
+        let q = part[(k + 1) % part.len()];
+        if p[0].hypot(p[1]) <= radius {
+            points.push([p[0], p[1]]);
+        }
+        let along = crossings(*p, q, radius).into_iter().flatten();
+        points.extend(along.map(|s| [p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1])]));
+        let side = p[0] * q[1] - p[1] * q[0];
+        inside &= side != 0.0 && side * turned >= 0.0;
+        turned = side;
+    }
+    if inside {
+        points.extend([[1.0, 0.0], [-0.5, 0.75], [-0.5, -0.75]]);
+    }
+}
+
+/// The polygon's part at heights up to `limit` (`side` 1), or from it on (-1).
+fn clipped(polygon: &[[f64; 3]], limit: f64, side: f64) -> Vec<[f64; 3]> {
+    let keeps = |p: [f64; 3]| side * (limit - p[2]) >= 0.0;
+    let mut part = Vec::with_capacity(polygon.len() + 1);
+    for (k, &p) in polygon.iter().enumerate() {
+        let q = polygon[(k + 1) % polygon.len()];
+        if keeps(p) {
+            part.push(p);
+        }
+        if keeps(p) != keeps(q) {
+            let s = (limit - p[2]) / (q[2] - p[2]);
+            part.push([p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1]), limit]);
+        }
+    }
+    part
+}
+
+/// Where (0: at `p`, 1: at `q`) the line from `p` to `q`, seen along the axis, crosses the circle of
+/// this radius.
+fn crossings(p: [f64; 3], q: [f64; 3], radius: f64) -> [Option<f64>; 2] {
+    let d = [q[0] - p[0], q[1] - p[1]];
+    let (a, b) = (dot(d, d), dot([p[0], p[1]], d));
+    let under_root = b * b - a * (dot([p[0], p[1]], [p[0], p[1]]) - radius * radius);
+    if a <= 0.0 || radius <= 0.0 || !radius.is_finite() || under_root < 0.0 {
+        return [None; 2];
+    }
+    [-1.0, 1.0].map(|sign| {
+        let s = (sign * under_root.sqrt() - b) / a;
+        (0.0..=1.0).contains(&s).then_some(s)
+    })
 }
 
 /// [`highest`] of the triangles of a mesh. A round wall just outside the footprint does not count,
@@ -109,17 +252,7 @@ fn highest_of_mesh(mesh: &[[[f64; 3]; 3]], footprint: Footprint, below: f64) -> 
 fn highest_of_triangle(t: &[[f64; 3]; 3], footprint: Footprint, below: f64) -> Option<[f64; 3]> {
     let [inner, outer] = [footprint.inner, footprint.outer].map(|d| 0.5 * d);
     // What of it is not over `below`: up to four corners.
-    let mut part: Vec<[f64; 3]> = Vec::with_capacity(4);
-    for (k, &p) in t.iter().enumerate() {
-        let q = t[(k + 1) % 3];
-        if p[2] <= below {
-            part.push(p);
-        }
-        if (p[2] <= below) != (q[2] <= below) {
-            let s = (below - p[2]) / (q[2] - p[2]);
-            part.push([p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1]), below]);
-        }
-    }
+    let part = clipped(t, below, 1.0);
     let mut found: Option<[f64; 3]> = None;
     let mut see = |p: [f64; 3]| {
         if found.is_none_or(|f| p[2] > f[2]) {
@@ -130,22 +263,16 @@ fn highest_of_triangle(t: &[[f64; 3]; 3], footprint: Footprint, below: f64) -> O
     // one of the two circles.
     for (k, &p) in part.iter().enumerate() {
         let q = part[(k + 1) % part.len()];
-        let d = [q[0] - p[0], q[1] - p[1]];
-        let (a, b) = (dot(d, d), dot([p[0], p[1]], d));
         let from_axis = dot([p[0], p[1]], [p[0], p[1]]);
         if (inner * inner..=outer * outer).contains(&from_axis) {
             see(p);
         }
-        for r in [inner, outer] {
-            let under_root = b * b - a * (from_axis - r * r);
-            if a <= 0.0 || r <= 0.0 || under_root < 0.0 {
-                continue;
-            }
-            for s in [-1.0, 1.0].map(|sign| (sign * under_root.sqrt() - b) / a) {
-                if (0.0..=1.0).contains(&s) {
-                    see(std::array::from_fn(|k| p[k] + s * (q[k] - p[k])));
-                }
-            }
+        for s in [inner, outer]
+            .into_iter()
+            .flat_map(|r| crossings(p, q, r))
+            .flatten()
+        {
+            see(std::array::from_fn(|k| p[k] + s * (q[k] - p[k])));
         }
     }
     // Inside the triangle it is highest where the outer circle lies farthest uphill.

@@ -551,17 +551,17 @@ fn check_one_fastener(
             "the bolted connector's fastener is not a resolvable standard part",
         );
     };
-    let clamped = graph
-        .parts
-        .get(f.b)
-        .and_then(|p| member_handle(placements, p.shape));
+    let solids = [f.a, f.b].map(|m| {
+        let part = graph.parts.get(m);
+        part.and_then(|p| member_handle(placements, p.shape))
+    });
     let tool = tool_room(
         design,
         graph,
         solved,
         f.connector,
         (f.a, f.b),
-        clamped,
+        solids,
         backend,
     )
     .and_then(|room| room.build(backend, room.diameter));
@@ -595,20 +595,21 @@ impl ToolRoom {
 }
 
 /// The [`ToolRoom`] of the bolt of connector `connector` between members `a` and `b`
-/// (`clamped`: `b`'s placed solid). `Err`: why it is not known (an indeterminate verdict).
+/// (`solids`: their placed solids). `Err`: why it is not known (an indeterminate verdict).
 ///
 /// A LOCATED bolt carries its own axis: the tool comes in along the mate frame's `+Z` (the
 /// screw head bears on the second operand, which lies on the `+Z` side of the mating plane).
 /// Its room starts under the head, or at the mating plane when the bearing face cannot be
 /// measured, and ends the screw's length, the washer and the stick-out beyond the mating
-/// plane. Any other bolt sits on the `+Z` stack axis with its head on top of the stack.
+/// plane. Any other bolt sits on the `+Z` stack axis with its head on top of the stack, or in its
+/// seat there ([`crate::stacked_bolt::head_over`]).
 pub(crate) fn tool_room(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     connector: usize,
     (a, b): (usize, usize),
-    clamped: Option<Handle>,
+    solids: [Option<Handle>; 2],
     backend: &mut impl GeometryBackend,
 ) -> Result<ToolRoom, String> {
     let conn = design
@@ -632,7 +633,7 @@ pub(crate) fn tool_room(
         let w = crate::assembly::world_interface_frame(design, graph, solved, conn.a, a)
             .ok_or("the located bolt's mate frame could not be derived; left indeterminate")?;
         let (diameter, length) = dims()?;
-        let under_head = clamped
+        let under_head = solids[1]
             .and_then(|h| crate::bearing::bearing_face(design, conn, &w, h, backend).ok())
             .map_or(0.0, |z| z + washer);
         let axis = w.z_axis();
@@ -667,13 +668,14 @@ pub(crate) fn tool_room(
     // members in their solved positions. The screw passes up through the stack and
     // its head bears on the top face, so the tool reaches DOWN onto that face from
     // above; we sweep the clearance cylinder from the head face OUTWARD (+Z).
-    let head_z = head_face_z(design, graph, solved, a, b)
-        .ok_or("could not derive the fastener head position from the solved assembly")?
-        + washer;
+    let top = head_face_z(design, graph, solved, a, b)
+        .ok_or("could not derive the fastener head position from the solved assembly")?;
+    let stack = ((graph, solved), conn, ([a, b], solids));
+    let seat = crate::stacked_bolt::head_over(design, stack, top, backend);
     Ok(ToolRoom {
-        origin: [0.0, 0.0, head_z],
+        origin: [0.0, 0.0, seat + washer],
         axis: [0.0, 0.0, 1.0],
-        length,
+        length: length + (top - seat).max(0.0),
         diameter,
     })
 }

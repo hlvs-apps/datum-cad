@@ -72,7 +72,7 @@ impl Stack<'_> {
             let members = [e.a, e.b];
             let parts = members.map(|m| {
                 let solid = self.handles.get(m).copied().flatten();
-                reach::level(self.design, self.graph, self.solved, m, solid, backend)
+                crate::stacked_bolt::level(self.design, self.graph, self.solved, m, solid, backend)
             });
             let reach = reach::stacked(self.design, conn, parts, backend);
             bolts.push(Bolt {
@@ -94,14 +94,14 @@ impl Stack<'_> {
         [a, b]: [usize; 2],
         screw: usize,
     ) -> Result<[Boxed; 2], String> {
-        let clamped = self.handles.get(b).copied().flatten();
+        let solids = [a, b].map(|m| self.handles.get(m).copied().flatten());
         let room = crate::accessibility::tool_room(
             self.design,
             self.graph,
             self.solved,
             connector,
             (a, b),
-            clamped,
+            solids,
             backend,
         )?;
         let dims = &self.design.standard_parts[screw].dimensions;
