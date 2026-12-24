@@ -41,7 +41,6 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Builder.hxx>
@@ -62,6 +61,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <gp_Trsf.hxx>
 
+#include "src/boxes.h"
 #include "src/skin.h"
 
 namespace datum_occt {
@@ -222,7 +222,7 @@ bool cut_up(const TopoDS_Shape& shape, Skin& skin) {
   }
   out.clear();
   Bnd_Box box;
-  BRepBndLib::Add(shape, box);
+  add_box(shape, box);
   if (box.IsVoid() || box.IsOpen()) {
     return false;
   }
@@ -953,7 +953,7 @@ std::vector<Body> boxed(const TopoDS_Shape& s) {
   std::vector<Body> out;
   for (const TopoDS_Shape& x : bodies_of(s)) {
     out.push_back({x, Bnd_Box(), nullptr});
-    BRepBndLib::Add(x, out.back().box);
+    add_box(x, out.back().box);
   }
   return out;
 }

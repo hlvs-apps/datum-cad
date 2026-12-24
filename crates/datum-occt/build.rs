@@ -2,8 +2,8 @@
 //!
 //! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`,
 //! `src/viewer_*.cpp`) together with the cxx bridges
-//! (`src/lib.rs`, `src/viewer.rs`), and the searches it uses (`src/crossings.cpp`,
-//! `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`,
+//! (`src/lib.rs`, `src/viewer.rs`), and the searches it uses (`src/boxes.cpp`,
+//! `src/crossings.cpp`, `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`,
 //! `src/sheet.cpp`), and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -169,6 +169,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/boolean.cpp",
         "src/boolean.h",
+        "src/boxes.cpp",
+        "src/boxes.h",
         "src/crossings.cpp",
         "src/crossings.h",
         "src/lost_lines.cpp",
@@ -208,6 +210,8 @@ const SHIM_SOURCES: &[&str] = &[
     "build.rs",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/boxes.cpp",
+    "src/boxes.h",
     "src/crossings.cpp",
     "src/crossings.h",
     "src/fem.rs",
@@ -279,6 +283,7 @@ fn main() {
     // What searches and measures by itself, without the kernel, is optimised in a debug build too:
     // the tests spend their time in it.
     cxx_build::bridges(Vec::<&str>::new())
+        .file("src/boxes.cpp")
         .file("src/crossings.cpp")
         .file("src/lost_lines.cpp")
         .file("src/overlap.cpp")

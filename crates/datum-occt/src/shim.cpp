@@ -9,6 +9,7 @@
 #include "src/shim.h"
 
 #include "src/boolean.h"
+#include "src/boxes.h"
 #include "src/lost_lines.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
@@ -1981,7 +1982,7 @@ static bool crossing_edges(const std::vector<TopoDS_Shape>& shapes,
             continue;
           }
           if (box.IsVoid()) {
-            BRepBndLib::Add(face, box);
+            add_box(face, box);
           }
           Bnd_Box line;
           line.Add(from);
@@ -2130,7 +2131,7 @@ struct BooleanOperand {
     for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
       Solid solid;
       solid.shape = ex.Current();
-      BRepBndLib::Add(solid.shape, solid.box);
+      add_box(solid.shape, solid.box);
       solids.push_back(std::move(solid));
     }
   }
@@ -2155,7 +2156,7 @@ struct BooleanOperand {
         if (solids[i].box.IsOut(solids[j].box)) {
           continue;
         }
-        BRepAlgoAPI_Common common;
+        SolidCommon common;
         TopTools_ListOfShape objects, tools;
         objects.Append(solids[i].shape);
         tools.Append(solids[j].shape);
@@ -2189,7 +2190,7 @@ struct BooleanOperand {
     if (s.walls.empty()) {
       for (TopExp_Explorer ex(s.shape, TopAbs_FACE); ex.More(); ex.Next()) {
         Wall w{TopoDS::Face(ex.Current()), Bnd_Box(), 1.0, false, nullptr, nullptr};
-        BRepBndLib::Add(w.face, w.box);
+        add_box(w.face, w.box);
         w.free_form = has_free_form_face(w.face);
         w.cost = w.free_form                                                                ? 400.0
                  : BRepAdaptor_Surface(w.face, Standard_False).GetType() == GeomAbs_Plane ? 1.0
@@ -2416,7 +2417,7 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
                                                  : !inside_any;
     };
     Bnd_Box box;
-    BRepBndLib::Add(piece, box);
+    add_box(piece, box);
     std::vector<std::size_t> near;
     for (std::size_t j = 0; j < operands.size(); ++j) {
       if (j != k && operands[j].meets(box)) {
@@ -2562,7 +2563,7 @@ static bool bounds_nothing(const TopoDS_Shape& s) {
   std::vector<Bnd_Box> boxes;
   for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
     Bnd_Box box;
-    BRepBndLib::Add(ex.Current(), box);
+    add_box(ex.Current(), box);
     for (const Bnd_Box& other : boxes) {
       if (!other.IsOut(box)) {
         return true;
@@ -2733,8 +2734,8 @@ class FaceShares {
 static std::unique_ptr<BRepAlgoAPI_BooleanOperation> boolean_made(
     BooleanKind kind, const char* name, const std::vector<TopoDS_Shape>& operands,
     const std::vector<TopoDS_Shape>& shapes, FaceShares* shares) {
-  std::unique_ptr<BRepAlgoAPI_BooleanOperation> made;
-  if (SOLID_BOOLEAN_KNOWS_KERNEL && shares != nullptr) {
+  std::unique_ptr<SolidBoolean> made;
+  if (shares != nullptr) {
     made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
       try {
         const Integral volume = shares->volume(shell);
@@ -2744,9 +2745,9 @@ static std::unique_ptr<BRepAlgoAPI_BooleanOperation> boolean_made(
       }
     });
   } else {
-    made = std::make_unique<BRepAlgoAPI_BooleanOperation>();
+    made = std::make_unique<SolidBoolean>();
   }
-  BRepAlgoAPI_BooleanOperation& op = *made;
+  SolidBoolean& op = *made;
   op.SetOperation(kind == BooleanKind::Cut    ? BOPAlgo_CUT
                   : kind == BooleanKind::Fuse ? BOPAlgo_FUSE
                                               : BOPAlgo_COMMON);
@@ -4124,7 +4125,7 @@ std::size_t OcctCtx::swept_outline(std::size_t h, double dx, double dy,
     // deep end and sweeps outward by `length` — over-running past the entry into empty
     // space cuts nothing, but the deep end (the far wall side) is never breached.
     Bnd_Box box;
-    BRepBndLib::Add(solid, box);
+    add_box(solid, box);
     if (box.IsVoid()) {
       throw std::runtime_error("swept_outline: the insert has an empty bounding box");
     }
@@ -4833,7 +4834,7 @@ static std::vector<RegionSolid> load_region_solids(OcctCtx& ctx, const TopoDS_Sh
     if (has_free_form_face(rs.shape)) {
       rs.caster = ctx.caster_of(rs.shape);
     }
-    BRepBndLib::Add(ex.Current(), rs.box);
+    add_box(ex.Current(), rs.box);
     rs.box.Enlarge(tol);
     rsolids.push_back(std::move(rs));
   }
@@ -5357,7 +5358,7 @@ rust::Vec<std::uint8_t> OcctCtx::classify_points(std::size_t region,
 // interior (u, v) samples that fall on the face is IN/ON as well.
 static bool face_inside_region(const TopoDS_Face& face, RegionSolid& rs) {
   Bnd_Box fb;
-  BRepBndLib::Add(face, fb);
+  add_box(face, fb);
   if (fb.IsVoid() || rs.box.IsOut(fb)) {
     return false;
   }
@@ -5507,7 +5508,7 @@ void OcctCtx::region_overlap(std::size_t h, std::size_t region, rust::Vec<double
     Bnd_Box box;
     for (const TopoDS_Shape& rsolid : solids) {
       // Non-destructive: `faces` are the part's own faces.
-      BRepAlgoAPI_Common common;
+      SolidCommon common;
       {
         TopTools_ListOfShape objects, tools;
         objects.Append(faces);
@@ -5628,7 +5629,7 @@ void OcctCtx::surface_curvature_near(std::size_t h, double x, double y, double z
     // The nearest point of `s` to `p` when it lies within reach.
     auto near_point = [&](const TopoDS_Shape& s, gp_Pnt& q) -> bool {
       Bnd_Box box;
-      BRepBndLib::Add(s, box);
+      add_box(s, box);
       box.Enlarge(reach);
       if (box.IsVoid() || box.IsOut(p)) {
         return false;
@@ -6165,7 +6166,7 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
       }
       // `boolean_of`'s steps, spelled out: the cut faces are read from the operation's history.
       const std::vector<TopoDS_Shape> operands = imprint_crossings({solid, halfspace});
-      BRepAlgoAPI_Common op;
+      SolidCommon op;
       TopTools_ListOfShape args, tools;
       args.Append(operands[0]);
       tools.Append(operands[1]);
@@ -6948,8 +6949,8 @@ std::size_t OcctCtx::analytic_sweep_sections(rust::Slice<const std::size_t> prof
 // never a silent pass.
 static bool sub_stretches_meet(const TopoDS_Shape& a, const TopoDS_Shape& b, gp_Pnt& where) {
   Bnd_Box ba, bb;
-  BRepBndLib::Add(a, ba);
-  BRepBndLib::Add(b, bb);
+  add_box(a, ba);
+  add_box(b, bb);
   ba.Enlarge(PP_TOUCH_TOL);
   if (ba.IsOut(bb)) {
     return false;
@@ -8096,7 +8097,7 @@ bool holds_inside(const TopoDS_Shape& outer, const TopoDS_Shape& inner,
   std::vector<gp_Pnt> probes;
   collect_piece_probes(inner, probes);
   Bnd_Box ob;
-  BRepBndLib::Add(outer, ob);
+  add_box(outer, ob);
   std::vector<gp_Pnt> near;
   for (const gp_Pnt& p : probes) {
     if (!ob.IsOut(p)) {
@@ -8266,7 +8267,7 @@ struct Side {
     out.reserve(static_cast<std::size_t>(map.Extent()));
     for (int i = 1; i <= map.Extent(); ++i) {
       Bnd_Box box;
-      BRepBndLib::Add(map(i), box);
+      add_box(map(i), box);
       out.push_back(box);
     }
   }
@@ -9194,56 +9195,6 @@ static bool sound_curve_box(const Adaptor3d_Curve& c, double u1, double u2, Bnd_
   }
 }
 
-// The box of a torus over `[u1, u2] x [v1, v2]`: P(u, v) = O + r(v) e(u) + z(v) Z with
-// r(v) = R + rho cos v, z(v) = rho sin v and e(u) = cos u X + sin u Y. For a fixed u the point is
-// affine in (r, z), so it lies in the hull of the four points of the exact ranges [rmin, rmax] x
-// [zmin, zmax] — on the four circles of those radii and heights over the u range (BndLib's exact
-// arc boxes). `false` for a torus whose r(v) turns negative (a self-crossing one).
-static bool torus_box(const gp_Torus& t, double u1, double u2, double v1, double v2,
-                      Bnd_Box& out) {
-  if (!(v1 <= v2)) {
-    return false;
-  }
-  double cmin = 1.0, cmax = -1.0, smin = 1.0, smax = -1.0;
-  if (v2 - v1 >= 2.0 * M_PI) {
-    cmin = smin = -1.0;
-    cmax = smax = 1.0;
-  } else {
-    auto take = [&](double c, double s) {
-      cmin = std::min(cmin, c);
-      cmax = std::max(cmax, c);
-      smin = std::min(smin, s);
-      smax = std::max(smax, s);
-    };
-    take(std::cos(v1), std::sin(v1));
-    take(std::cos(v2), std::sin(v2));
-    // The extremes of cos and sin inside the range: the multiples of pi/2.
-    const double q = 0.5 * M_PI;
-    for (double k = std::ceil(v1 / q); k * q <= v2; k += 1.0) {
-      const long m = ((static_cast<long>(k) % 4) + 4) % 4;
-      take(m == 0 ? 1.0 : (m == 2 ? -1.0 : 0.0), m == 1 ? 1.0 : (m == 3 ? -1.0 : 0.0));
-    }
-  }
-  if (std::fabs(v1) > 1.0e6 || std::fabs(v2) > 1.0e6) {
-    return false;  // no angle range
-  }
-  const double rho = t.MinorRadius();
-  const double rmin = t.MajorRadius() + rho * cmin, rmax = t.MajorRadius() + rho * cmax;
-  if (!(rmin >= 0.0) || !std::isfinite(rmax)) {
-    return false;
-  }
-  const gp_Ax3& pos = t.Position();
-  const gp_Ax2 frame = pos.Ax2();  // X and Y of the torus, a right-handed main direction
-  for (double r : {rmin, rmax}) {
-    for (double z : {rho * smin, rho * smax}) {
-      gp_Ax2 at = frame;
-      at.SetLocation(pos.Location().Translated(gp_Vec(pos.Direction()) * z));
-      BndLib::Add(gp_Circ(at, r), u1, u2, 0.0, out);
-    }
-  }
-  return true;
-}
-
 // The box of face `f` over its UV bounds added to `out` when the surface's bound is proven
 // (see above); `false` otherwise.
 static bool sound_face_box(const TopoDS_Face& f, Bnd_Box& out) {
@@ -9278,7 +9229,8 @@ static bool sound_face_box(const TopoDS_Face& f, Bnd_Box& out) {
       BndLib::Add(su.Sphere(), u1, u2, v1, v2, 0.0, out);
       return true;
     case GeomAbs_Torus:
-      return torus_box(su.Torus(), u1, u2, v1, v2, out);
+      add_torus(su.Torus(), u1, u2, v1, v2, out);
+      return true;
     case GeomAbs_BSplineSurface: {
       const Handle(Geom_BSplineSurface) bs = su.BSpline();
       if (bs.IsNull()) {
@@ -10192,7 +10144,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         const SolidFacts* facts_b, LineSearch& lines) {
   wrong = false;
   const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
-  BRepAlgoAPI_Common common;
+  SolidCommon common;
   TopTools_ListOfShape args, tools;
   args.Append(shapes[0]);
   tools.Append(shapes[1]);
@@ -10250,7 +10202,7 @@ static bool common_is_consistent(const TopoDS_Shape& result, const TopoDS_Shape&
   for (TopExp_Explorer ex(result, TopAbs_SOLID); ex.More(); ex.Next()) {
     const TopoDS_Shape& solid = ex.Current();
     Bnd_Box box;
-    BRepBndLib::Add(solid, box);
+    add_box(solid, box);
     if (box.IsVoid()) {
       continue;
     }
@@ -10540,7 +10492,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     p.made = true;
     p.why = why;
     p.faces = group;
-    BRepBndLib::Add(group, p.box);
+    add_box(group, p.box);
     if (p.box.IsVoid()) {
       p.box.SetWhole();  // no extent that rules a meeting out
     } else {
@@ -10559,7 +10511,7 @@ static void add_mesh_pieces(const TopoDS_Shape& group, const std::vector<std::ui
     p.solid = solid;
     p.mesh = true;
     p.made = true;
-    BRepBndLib::Add(solid, p.box);
+    add_box(solid, p.box);
     p.box.Enlarge(1e-7);
     out.push_back(p);
   }
@@ -10574,7 +10526,7 @@ static void collect_path_solids(const TopoDS_Shape& s, std::vector<std::uint32_t
     PathSolid p;
     p.path = path;
     p.solid = s;
-    BRepBndLib::Add(s, p.box);
+    add_box(s, p.box);
     p.box.Enlarge(1e-7);
     out.push_back(p);
     return;
@@ -10690,10 +10642,10 @@ static double boolean_work(const TopoDS_Shape& a, const TopoDS_Shape& b, double 
   std::vector<std::array<double, 6>> boxes;
   for (const auto& [x, y] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
     Bnd_Box other;
-    BRepBndLib::Add(*y, other);
+    add_box(*y, other);
     for (TopExp_Explorer ex(*x, TopAbs_FACE); ex.More(); ex.Next()) {
       Bnd_Box face;
-      BRepBndLib::Add(ex.Current(), face);
+      add_box(ex.Current(), face);
       if (!face.IsOut(other)) {
         std::array<double, 6>& at = boxes.emplace_back();
         face.Get(at[0], at[1], at[2], at[3], at[4], at[5]);
@@ -10891,7 +10843,7 @@ static std::vector<PathSolid> fuse_groups(const std::vector<PathSolid>& side,
       p.path = side[g[0]].path;
       p.solid = ex.Current();
       p.made = true;
-      BRepBndLib::Add(p.solid, p.box);
+      add_box(p.solid, p.box);
       p.box.Enlarge(1e-7);
       out.push_back(p);
     }
@@ -10919,7 +10871,7 @@ bool OcctCtx::valid_single_solid(std::size_t body) {
 // Both the bearing overlap and its exemption are bounded by the exact trimmed
 // ground face. A ledge elsewhere on the same seat plane cannot enlarge them.
 static TopoDS_Shape bearing_common(const TopoDS_Shape& a, const TopoDS_Shape& b) {
-  BRepAlgoAPI_Common op;
+  SolidCommon op;
   TopTools_ListOfShape objects, tools;
   objects.Append(a);
   tools.Append(b);
@@ -11034,8 +10986,8 @@ static TopoDS_Compound planar_bearing_mask(const OcctCtx& ctx, std::size_t coil,
           bearing_prism(probe_face.Moved(TopLoc_Location(to_plane)), axis, tolerance);
       for (const TopoDS_Face& base : seats) {
         Bnd_Box pad_box, seat_box;
-        BRepBndLib::Add(prism, pad_box);
-        BRepBndLib::Add(base, seat_box);
+        add_box(prism, pad_box);
+        add_box(base, seat_box);
         if (pad_box.IsOut(seat_box)) {
           continue;
         }
@@ -12435,9 +12387,9 @@ double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) 
     // shaded render). The exact-geometry box is tight + measurement-stable regardless of
     // render order. A mesh-only shape (an imported STL has no analytic surfaces) yields a
     // void exact box — fall back to the triangulation there so STL still measures.
-    BRepBndLib::Add(shape, box, Standard_False);
+    add_box(shape, box, Standard_False);
     if (box.IsVoid()) {
-      BRepBndLib::Add(shape, box, Standard_True);
+      add_box(shape, box, Standard_True);
     }
     if (box.IsVoid()) {
       throw std::runtime_error(
@@ -12857,7 +12809,7 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
   std::vector<Bnd_Box> boxes;
   for (const TopoDS_Shape& solid : solids) {
     Bnd_Box box;
-    BRepBndLib::Add(solid, box);
+    add_box(solid, box);
     box.Enlarge(1e-7);
     boxes.push_back(box);
   }
@@ -14584,9 +14536,9 @@ BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
     // B-rep that would inflate a triangulation-based box. A mesh-only shape (an imported
     // STL has no analytic surfaces) yields a void exact box; fall back to the
     // triangulation there so STL still measures.
-    BRepBndLib::Add(shape, box, Standard_False);
+    add_box(shape, box, Standard_False);
     if (box.IsVoid()) {
-      BRepBndLib::Add(shape, box, Standard_True);
+      add_box(shape, box, Standard_True);
     }
     if (box.IsVoid()) {
       throw std::runtime_error("measure_bbox: the shape has an empty bounding box");
@@ -14632,7 +14584,7 @@ BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h) {
     // exact geometry -> a void box -> fall back to its triangulation, like measure_bbox.
     BRepBndLib::AddOptimal(shape, box, Standard_False, Standard_False);
     if (box.IsVoid()) {
-      BRepBndLib::Add(shape, box, Standard_True);
+      add_box(shape, box, Standard_True);
     }
     if (box.IsVoid()) {
       throw std::runtime_error("measure_bbox_tight: the shape has an empty bounding box");
@@ -17363,7 +17315,7 @@ static double collision_mesh_of(const TopoDS_Shape& shape, double deflection,
       worst_reported = face_contribution;
       BRepAdaptor_Surface ad(face);
       Bnd_Box fb;
-      BRepBndLib::Add(face, fb);
+      add_box(face, fb);
       double x0, y0, z0, x1, y1, z1;
       fb.Get(x0, y0, z0, x1, y1, z1);
       double fu0 = 0.0, fu1 = 0.0, fv0 = 0.0, fv1 = 0.0;
