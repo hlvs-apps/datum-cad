@@ -47,6 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   link out of the project, passed `datum check` and was refused only by the build. It is `E0389` now. A file inside
   the project is found on such a path also when the design is given by a relative path.
 - **The viewer sees when a link of an import leads to another file.** The picture stayed "current" before.
+- **`datum configure --headless` says which values it drops** because the part has no parameter for them any more.
 
 ## [0.40.0.1] - 2026-12-23
 
