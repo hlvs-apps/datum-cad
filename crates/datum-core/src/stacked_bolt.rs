@@ -148,7 +148,7 @@ impl Places {
 pub(crate) fn hole_from(stretches: &[Stretch], bolt: Shank, below: f64) -> Option<f64> {
     let under = || stretches.iter().filter(|s| s.low < below);
     let floor = under().find(|s| s.floor()).map(|s| s.high.min(below));
-    let holes = under().take_while(|s| !s.floor()).filter(|s| s.free);
+    let holes = under().take_while(|s| !s.floor()).filter(|s| s.round);
     let mut holes = holes.map(|s| s.high.min(below));
     holes.find(|z| floor.is_none_or(|floor| z - floor > bolt.least_hole()))
 }

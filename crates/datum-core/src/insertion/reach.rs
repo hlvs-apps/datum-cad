@@ -204,9 +204,14 @@ fn measured(
     // Farther in: a hole of the bolt's width, or only the floor of this one?
     let farther = hole_from(&thread, bolt, tip);
     let disc = |outer: f64| Footprint { inner: 0.0, outer };
-    if farther.is_none() {
+    let facing = thread.iter().any(|s| s.facing && s.high > tip);
+    if farther.is_none() && !facing {
         let beside = highest(backend, into, disc(bolt.thread()), under_head)?;
         if beside.is_some_and(|z| z - tip > LEAST_MM) {
+            // (All of the part may be on that side.)
+            if lies(backend, into, up_to_the_head)? == Some(Lies::Aside) {
+                return Ok(Reach::Beside);
+            }
             return Ok(Reach::Unknown(
                 "the part it is screwed into has material for a thread on one side of it alone"
                     .into(),
