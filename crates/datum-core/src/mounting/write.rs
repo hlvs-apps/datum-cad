@@ -96,8 +96,6 @@ pub(super) struct Writer<'a> {
     /// it carries.
     links: Vec<Vec<usize>>,
     fastening: Vec<Fastening>,
-    /// The bought parts every way in was checked with, by the part they are on.
-    on: Vec<Vec<usize>>,
     lines: Vec<Line>,
     /// The release lines of the carries' holds, by the place they stand at.
     releases: Vec<(usize, Step)>,
@@ -135,13 +133,13 @@ impl<'a> Writer<'a> {
             graph,
             solved,
             order,
-            on,
             motions: Motions {
                 design,
                 graph,
                 solved,
                 order,
                 position: position.clone(),
+                on,
                 springs: crate::spring_pose::resolve_poses(design, graph, solved),
             },
             names: names.collect(),
@@ -329,11 +327,17 @@ impl<'a> Writer<'a> {
             kind: LineKind::Part,
             step,
         });
-        // (What is fastened on the bench is, before the group goes in.)
+        // (What is fastened on the bench is, before the group goes in: but for what holds it to
+        // something else there, a link of a chain, which is after it.)
         let fastened = self.fastening.iter();
         let fastened = fastened.filter(|f| f.bench && f.at == at);
-        let fastened: Vec<Line> = fastened.map(Fastening::line).collect();
-        self.lines.extend(fastened);
+        let (own, others): (Vec<&Fastening>, Vec<&Fastening>) = fastened.partition(|f| {
+            let within = |sub: &Subassembly| f.holds.iter().all(|m| sub.members.contains(m));
+            sub.is_none_or(within)
+        });
+        let [own, others] = [own, others].map(|f| f.into_iter().map(Fastening::line));
+        let (own, others): (Vec<Line>, Vec<Line>) = (own.collect(), others.collect());
+        self.lines.extend(own);
         // The last member of a pre-assembled group: the whole group goes in.
         if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
             let mut step = self.unit(at, sub);
@@ -346,6 +350,7 @@ impl<'a> Writer<'a> {
                 step,
             });
         }
+        self.lines.extend(others);
     }
 
     /// The first member of a group that is put together on its own.

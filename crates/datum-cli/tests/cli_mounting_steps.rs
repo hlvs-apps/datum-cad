@@ -518,9 +518,10 @@ fn a_chain_laid_into_its_track() {
 
 // Value: protects=two parts that only go onto a link of a chain together, and turned, are shown so: put
 // together apart from the link, led onto it as one along the way that was found, and only then in the
-// track with it; fails_when=the way of the pair is lost and both are on their link from the start, or it is
-// put together where it ends up, inside the walls round it; why_new=a unit went to the machine alone;
-// seam=none; no_claim=that the chain is snapped together after its links are loaded
+// track with it, and the bolt that holds the pair to its link goes in once it is there; fails_when=the way
+// of the pair is lost and both are on their link from the start, or it is put together where it ends up,
+// inside the walls round it, or its bolt is tightened before the pair is on the link; why_new=a unit went to
+// the machine alone; seam=none; no_claim=that the chain is snapped together after its links are loaded
 #[test]
 fn a_pair_goes_onto_its_link_as_one() {
     // The cartridge of `rigid_paths`, its frame on the link `b3`.
@@ -533,9 +534,15 @@ fn a_pair_goes_onto_its_link_as_one() {
     let back = move(box(12mm, 1mm, 8mm), -6mm, -6mm, -1.5mm);
     let face_a = move(box(4.75mm, 1mm, 8mm), -6mm, 5mm, -1.5mm);
     let face_b = move(box(4.75mm, 1mm, 8mm), 1.25mm, 5mm, -1.5mm);
-    let b3 = fuse(raw, move(fuse(floor, roof, left, right, back, face_a, face_b), 13mm, 0mm, up));
-    let hole = cylinder(1.25mm, 8mm, datum_z());
+    let bolted = move(rotate(m, 1, 0, 0, 90deg), 1.6mm, -1mm, 2.75mm);
+    let through = move(rotate(cylinder(2.2mm, 8mm, datum_z()), 1, 0, 0, 90deg), 1.6mm, -1mm, 2.75mm);
+    let thread = move(rotate(cylinder(1.6mm, 4mm, datum_z()), 1, 0, 0, 90deg), 1.6mm, 2mm, 2.75mm);
+    let walls = fuse(floor, roof, left, right, cut(back, through), face_a, face_b);
+    let b3 = fuse(raw, move(walls, 13mm, 0mm, up));
+    let hole = fuse(cylinder(1.25mm, 8mm, datum_z()), thread);
     let capsule = move(cut(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), hole), 13mm, 0mm, up);
+    let held = move(bolted, 13mm, 0mm, up);
+    bolt(provide(capsule.bolt, Seat { d: 2mm }, held), provide(b3.bolt, Seat { d: 2mm }, held), cap_screw(M2, 6));
     let pin = move(cylinder(1.1mm, 3.1mm, datum_z()), 13mm, 0mm, up + 1.2mm);
     let at = move(m, 13mm, 0mm, up);
     glue(provide(b3.capsule, Seat { d: 1mm }, at), provide(capsule.b3, Seat { d: 1mm }, at));
@@ -562,8 +569,12 @@ fn a_pair_goes_onto_its_link_as_one() {
     let step = |what: &str| at(what).unwrap_or_else(|| panic!("no {what}"));
     let begun = step("Pre-assemble `capsule`, `pin` on their own");
     let led = step("Guide the pre-assembled group (`capsule` with 1 more part(s)) as one unit");
+    let bolted = step("Put in 1 x ISO 4762 M2x6");
     let laid = step("the open chain into its track");
-    assert!(begun < led && led < laid, "{begun}, {led}, {laid}");
+    assert!(
+        begun < led && led < bolted && bolted < laid,
+        "{begun}, {led}, {bolted}, {laid}"
+    );
     let own = |i: usize| {
         m.steps[i]
             .brings

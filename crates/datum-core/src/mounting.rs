@@ -638,6 +638,73 @@ fn main() {
         );
     }
 
+    // Value: protects=a bolt that holds a group to a bought part on what the group goes onto is tightened
+    // when the group is there, and does not come along with it; fails_when=only the members of its connector
+    // count and the bought one is none (the bolt is in before its group goes in, and moves with it);
+    // why_new=the bolts of a group were all its own; seam=an order written by hand; no_claim=that a search
+    // finds this one
+    #[test]
+    fn a_bolt_to_what_a_group_goes_onto_comes_after_the_group() {
+        let d = design_of(
+            r#"
+struct Hole { d: Length }
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let low = move(box(20mm, 20mm, 8mm), 0mm, 0mm, 5mm);
+    let high = move(box(20mm, 20mm, 4mm), 0mm, 0mm, 13mm);
+    let wall = reference(move(box(20mm, 4mm, 20mm), 0mm, 20mm, 5mm));
+    let on = move(m, 5mm, 5mm, 13mm);
+    let under = move(m, 10mm, 22mm, 5mm);
+    let side = move(rotate(m, 1, 0, 0, -90deg), 10mm, 20mm, 9mm);
+    glue(provide(low.b, Seat { d: 1mm }, on), provide(high.b, Seat { d: 1mm }, on));
+    glue(provide(base.w, Seat { d: 1mm }, under), provide(wall.w, Seat { d: 1mm }, under));
+    bolt(provide(low.h, Hole { d: 3mm }, side), provide(wall.h, Hole { d: 3mm }, side), cap_screw(M3, 8));
+    emit assembly(base, low, high, wall);
+}
+"#,
+        );
+        let graph = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &graph);
+        let up = [0.0, 0.0, 1.0];
+        let order = InsertionOrder {
+            order: vec![0, 1, 2],
+            withdrawals: vec![None, Some(up), Some(up), None],
+            withdrawal_pre: vec![None; 4],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![1, 2],
+                axis: up,
+            }],
+            hardware: vec![crate::insertion::HardwareStep {
+                connector: 2,
+                kind: crate::insertion::HardwareKind::Bolt {
+                    screw: d.connectors[2].fastener().expect("a screw"),
+                    washer: None,
+                },
+                members: [1, 3],
+                after: 3,
+                bench: true,
+                displaced: 0,
+                legs: vec![([0.0, 1.0, 0.0], 40.0)],
+                engaged: 4.0,
+                turning: 4.0,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let steps = instructions(&d, &graph, &solved, &order).steps;
+        let at = |what: &str| steps.iter().position(|s| s.text.contains(what));
+        let (led, bolted) = (at("the pre-assembled group"), at("Put in 1 x"));
+        assert!(led.is_some() && led < bolted, "{steps:#?}");
+        let mut moved = steps[led.unwrap()].stages.iter().flatten();
+        assert!(
+            moved.all(|m| !m.items.contains(&Item::Hardware(2))),
+            "{steps:#?}"
+        );
+    }
+
     // Value: protects=a gate that is swung open for a part takes along the hardware that is on it
     // by then, whether that was put in on the bench or on the machine, and none that comes later;
     // fails_when=the bench hardware stays behind in the air, or a bolt moves in a step before the

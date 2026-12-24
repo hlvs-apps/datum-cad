@@ -10,6 +10,8 @@ use crate::insertion::HardwareKind;
 /// ([`crate::insertion::HardwareStep::joins`]).
 pub(super) struct Fastening {
     pub(super) connectors: Vec<usize>,
+    /// The parts it is fixed to.
+    pub(super) holds: Vec<usize>,
     /// The assembly position of the last member in before it.
     pub(super) at: usize,
     /// What a reference to its step carries.
@@ -173,6 +175,7 @@ impl Writer<'_> {
                     .map(|h| Come::onto(Item::Hardware(h.connector), Some(onto)));
                 Some(Fastening {
                     connectors: together.iter().map(|s| s.connector).collect(),
+                    holds: self.motions.holds(step),
                     at: step.after.saturating_sub(1),
                     number,
                     displaced: step.displaced,

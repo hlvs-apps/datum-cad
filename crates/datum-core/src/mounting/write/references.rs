@@ -28,7 +28,7 @@ impl Writer<'_> {
         let base = base.and_then(|sub| sub.members.first().copied());
         let threaded = [Some(m), base].into_iter().flatten();
         let threadings = threaded.filter_map(|m| self.order.threadings.get(&m));
-        let mut on = self.on[m].clone();
+        let mut on = self.motions.on[m].clone();
         on.retain(|&k| self.is_reference(k));
         threadings.for_each(|th| on.retain(|k| !th.with.contains(k)));
         let shown = |k: usize| format!("`{}`", self.name(k));
