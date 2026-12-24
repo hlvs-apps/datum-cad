@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   or run for minutes. It now takes a few seconds; files that worked before keep their bytes.
 - **Laser plates take sharp corners.** A cut-out with a corner under 60°, a triangle for one, was refused as "kerf collapses
   … a cut feature" (`E0512`). The corner stays rounded by the beam, as every corner does.
+- **No import leaves the project behind a missing folder.** `import_geometry a "gone/../link.step"`, with `link.step` a
+  link out of the project, passed `datum check` and was refused only by the build. It is `E0389` now. A file inside
+  the project is found on such a path also when the design is given by a relative path.
 
 ## [0.40.0.1] - 2026-12-23
 

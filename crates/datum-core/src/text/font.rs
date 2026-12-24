@@ -27,6 +27,14 @@ use super::{
 /// The largest font file (bytes).
 pub const MAX_FONT_BYTES: u64 = 16 << 20;
 
+/// The largest size of all font files of one design together (bytes). They stay in memory.
+pub const MAX_ALL_FONTS_BYTES: u64 = 64 << 20;
+
+/// Why a file with more than [`MAX_FONT_BYTES`] is refused.
+pub(crate) fn too_large() -> String {
+    format!("it is larger than {} MiB", MAX_FONT_BYTES >> 20)
+}
+
 /// The largest number of outline edges of one letter. A real one has a thousand at most.
 const MAX_EDGES: usize = 8192;
 
@@ -84,7 +92,7 @@ impl Font {
     /// The font in `bytes`, called `name` in messages, or why it cannot be used.
     pub fn new(name: &str, bytes: Vec<u8>) -> Result<Font, String> {
         if bytes.len() as u64 > MAX_FONT_BYTES {
-            return Err(format!("it is larger than {} MiB", MAX_FONT_BYTES >> 20));
+            return Err(too_large());
         }
         if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
             return Err("it is a web font (WOFF): convert it to .ttf or .otf".into());

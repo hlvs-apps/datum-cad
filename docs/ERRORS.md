@@ -4561,7 +4561,9 @@ reason:
 | reason | fix |
 |---|---|
 | there is no such file | the path is relative to the file with the `import_font` |
+| the file was replaced by a link while the design was loaded | run the command again |
 | it is larger than 16 MiB | make a subset of the font with the characters you need |
+| with it the font files of this design are larger than 64 MiB together | import fewer fonts, or subsets of them; every file counts, also a copy or a second name (hard link) of one |
 | the file is cut off | copy or download it again |
 | it is not a TrueType or OpenType font | use the `.ttf` or `.otf` file of the font |
 | it is a web font (WOFF) | convert it to `.ttf` or `.otf`, or take that file of the font |

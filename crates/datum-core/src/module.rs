@@ -55,7 +55,7 @@ use crate::ast::{
 };
 use crate::diag::{Diagnostic, SourceFile};
 use crate::span::{Span, Spanned};
-use crate::text::{Font, MAX_FONT_BYTES};
+use crate::text::{too_large, Font, MAX_ALL_FONTS_BYTES, MAX_FONT_BYTES};
 
 /// The character that joins a module prefix to a symbol when mangling an imported
 /// module's names. It is NOT a valid identifier character, so a mangled symbol can
@@ -406,13 +406,12 @@ impl Loader {
             for (import_path, span, fi) in imports {
                 let dir = self.modules[midx].dir.clone();
                 let resolved = dir.join(&import_path);
-                // Canonicalize the deepest EXISTING ancestor (then append the missing
-                // tail), exactly like the `import_geometry` sandbox: a MISSING import
-                // then still has an absolute, symlink-resolved key, so it is judged
-                // against the root correctly (and reported as the missing file it is,
-                // E0381 — not mistaken for a root escape when the entry path was
-                // relative), and a symlinked intermediate directory cannot hide an
-                // escape.
+                // Follow every link that is there and keep the missing names, exactly like
+                // the `import_geometry` sandbox: a MISSING import then still has an
+                // absolute, symlink-resolved key, so it is judged against the root
+                // correctly (and reported as the missing file it is, E0381 — not mistaken
+                // for a root escape when the entry path was relative), and a symlinked
+                // intermediate directory cannot hide an escape.
                 let canonical = canonicalize_existing_prefix(&resolved);
                 // SECURITY (BUG D3): reject an import that escapes the project root —
                 // an absolute path, a `../..` traversal, or a symlink pointing out.
@@ -775,7 +774,7 @@ impl Loader {
         // rewrite its paths, and collect the items.
         let mut program: Program = Vec::new();
         let root = self.root.clone();
-        let mut fonts = BTreeMap::new();
+        let mut fonts = Fonts::new();
         for mi in 0..self.modules.len() {
             let prefix = self.modules[mi].prefix.clone();
             let dir = self.modules[mi].dir.clone();
@@ -962,7 +961,7 @@ impl Loader {
                 for item in &parsed.program {
                     if let Item::Import(d) = item {
                         let resolved = dir.join(&d.path.node);
-                        let canonical = canonicalize(&resolved);
+                        let canonical = canonicalize_existing_prefix(&resolved);
                         let Some(&idx) = key_to_idx.get(&canonical) else {
                             continue;
                         };
@@ -1073,44 +1072,31 @@ fn canonicalize(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| lexical_clean(p))
 }
 
-/// Canonicalize the DEEPEST EXISTING ANCESTOR of `p` (resolving every symlink in the
-/// components that are on disk) and lexically append the still-missing tail. Used by
-/// the import-geometry sandbox when the asset file itself does not yet exist (the
-/// no-I/O-in-eval rule means `check` does not require it): a plain `lexical_clean`
-/// would leave a SYMLINKED INTERMEDIATE DIRECTORY in the path unresolved, so an
-/// out-of-tree symlink could masquerade as in-tree. By truly canonicalizing as far
-/// down as the filesystem allows, a symlinked existing component is resolved to its
-/// real target before the `is_within` boundary check, so a symlink escape is caught
-/// even when the leaf asset is absent. The remaining (non-existent) tail is cleaned
-/// lexically, so `..`/`.` in it are still resolved textually. Never panics: a path
-/// with no existing ancestor falls back to a fully-lexical clean.
-fn canonicalize_existing_prefix(p: &Path) -> PathBuf {
-    // Walk up to the deepest ancestor that exists on disk; canonicalize THAT (resolving
-    // its symlinks), then re-attach the components below it lexically.
-    let mut existing = p;
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if existing.exists() {
-            break;
-        }
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                existing = parent;
-            }
-            // No existing ancestor at all (e.g. a bare relative tail): fully lexical.
-            _ => return lexical_clean(p),
-        }
+/// Where `p` leads on this disk, also when it is not there (yet): every folder and link that is
+/// there is followed, as the operating system does. A name that is missing (a link that leads
+/// nowhere too) is kept, and `..` takes it away again, so `gone/../logo.ttf` is `logo.ttf`, which
+/// can be a link. Every sandbox check judges this path: no link stays hidden behind a missing
+/// name. A relative `p` starts at the working directory.
+pub fn canonicalize_existing_prefix(p: &Path) -> PathBuf {
+    use std::path::Component;
+    if let Ok(real) = std::fs::canonicalize(p) {
+        return real;
     }
-    let mut out = canonicalize(existing);
-    // `tail` was pushed leaf-first; re-attach root-first, cleaning `.`/`..` lexically.
-    for name in tail.iter().rev() {
-        match name.to_str() {
-            Some(".") => {}
-            Some("..") => {
+    let absolute = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
                 out.pop();
             }
-            _ => out.push(name),
+            part => {
+                out.push(part);
+                // What follows, `..` too, starts where a link leads.
+                if let Ok(real) = std::fs::canonicalize(&out) {
+                    out = real;
+                }
+            }
         }
     }
     out
@@ -1164,9 +1150,8 @@ fn project_root_of(entry_key: &Path) -> PathBuf {
 /// project tree — an absolute path, a `../..` climb, or a symlink whose real target
 /// is outside the root (`canonicalize` resolves symlinks, so the real target is what
 /// is bounded). The symlink guard holds even when the asset FILE is missing at
-/// load/check time (the common case, since `check` does no I/O): a symlinked
-/// intermediate directory is resolved to its real target via the deepest-existing-
-/// ancestor canonicalization (see [`canonicalize_existing_prefix`]) before the
+/// load/check time (the common case, since `check` does no I/O): every link on the way
+/// is resolved to its real target ([`canonicalize_existing_prefix`]) before the
 /// boundary check, so a symlinked subdir pointing out of the tree is rejected here
 /// rather than slipping through to a build-time read. The returned string is what the
 /// lowerer reads at build time.
@@ -1185,47 +1170,80 @@ fn resolve_asset_within_root(
     if Path::new(asset_path).is_absolute() {
         return Err(());
     }
-    let resolved = dir.join(asset_path);
-    // Prefer a TRUE canonicalization (resolves symlinks) when the asset FILE exists
-    // — the strongest sandbox check, identical to `import`'s. When it does NOT exist,
-    // fall back to canonicalizing the DEEPEST EXISTING ANCESTOR (which resolves every
-    // symlink up to and including the last component that is on disk) and lexically
-    // appending only the still-missing tail. We do NOT require the asset to exist at
-    // load time, so a missing-but-in-tree asset passes the sandbox and surfaces its
-    // absence as E0445 at BUILD time (the no-I/O-in-eval rule — `check` reads nothing).
-    // Critically, this resolves a SYMLINKED INTERMEDIATE DIRECTORY in `asset_path`
-    // (e.g. `subdir/missing.step` where `subdir` is a symlink out of the root) to its
-    // REAL target before `is_within`, closing the gap where a plain `lexical_clean`
-    // would leave such a symlink unresolved and accept an out-of-tree path. `..`/`.`
-    // climbs are still resolved textually in the missing tail, so a `../..` escape is
-    // rejected too.
-    let canonical = if resolved.exists() {
-        canonicalize(&resolved)
-    } else {
-        canonicalize_existing_prefix(&resolved)
-    };
+    // The asset may be missing at load time: then its place is judged, and its absence is E0445 at
+    // BUILD time (the no-I/O-in-eval rule: `check` reads nothing).
+    let canonical = canonicalize_existing_prefix(&dir.join(asset_path));
     match root {
         Some(root) if !is_within(root, &canonical) => Err(()),
         _ => Ok(canonical.to_string_lossy().into_owned()),
     }
 }
 
-/// The font in the file at `path`, called `name` in messages, or why it cannot be used. Only a
-/// regular file is opened (a pipe would wait), and no more of it is read than a font may have.
-fn read_font(path: &Path, name: &str) -> Result<Font, String> {
-    let unreadable = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::NotFound => "there is no such file".to_string(),
-        _ => format!("the file cannot be read ({e})"),
-    };
-    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
-        return Err("it is not a file".to_string());
+/// The fonts of one design, each file read once.
+struct Fonts {
+    /// By canonical path: the font, or why it cannot be used.
+    read: BTreeMap<String, Result<Font, String>>,
+    /// How many bytes may still be read.
+    left: u64,
+}
+
+impl Fonts {
+    fn new() -> Fonts {
+        Fonts {
+            read: BTreeMap::new(),
+            left: MAX_ALL_FONTS_BYTES,
+        }
     }
-    let file = std::fs::File::open(path).map_err(unreadable)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FONT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    Font::new(name, bytes)
+
+    /// The font in the file at `path`, which was checked against the project root, called `name`
+    /// in messages, or why it cannot be used.
+    fn get(&mut self, path: &str, name: &str) -> Result<Font, String> {
+        if let Some(known) = self.read.get(path) {
+            return known.clone();
+        }
+        let font = self
+            .bytes(Path::new(path))
+            .and_then(|bytes| Font::new(name, bytes));
+        self.read.insert(path.to_string(), font.clone());
+        font
+    }
+
+    /// What is in the file at `path`. Only a regular file is opened (a pipe would wait), and one
+    /// that is too large, alone or with the others, is not read.
+    fn bytes(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+        let unreadable = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::NotFound => "there is no such file".to_string(),
+            _ => format!("the file cannot be read ({e})"),
+        };
+        // `path` led to itself when it was checked. A link that stands there now was never judged.
+        if std::fs::canonicalize(path).map_err(unreadable)? != path {
+            return Err("the file was replaced by a link while the design was loaded".to_string());
+        }
+        let found = std::fs::metadata(path).map_err(unreadable)?;
+        if !found.is_file() {
+            return Err("it is not a file".to_string());
+        }
+        let most = self.left.min(MAX_FONT_BYTES);
+        let mut bytes = Vec::new();
+        if found.len() <= most {
+            let file = std::fs::File::open(path).map_err(unreadable)?;
+            file.take(most + 1)
+                .read_to_end(&mut bytes)
+                .map_err(unreadable)?;
+        }
+        // It can have grown since.
+        let size = found.len().max(bytes.len() as u64);
+        if size > MAX_FONT_BYTES {
+            return Err(too_large());
+        }
+        self.left = self.left.checked_sub(size).ok_or_else(|| {
+            format!(
+                "with it the font files of this design are larger than {} MiB together",
+                MAX_ALL_FONTS_BYTES >> 20
+            )
+        })?;
+        Ok(bytes)
+    }
 }
 
 /// Split a WRITTEN asset string (`"file.stp#product"`) into its file path and STEP
@@ -1326,9 +1344,7 @@ struct Rewriter<'a> {
     /// The project root the asset path must stay inside (the same E0389 sandbox
     /// boundary `import` uses). `None` only for a not-yet-rooted loader.
     root: Option<&'a Path>,
-    /// The fonts read so far, or why one cannot be used, by canonical path: a file that several
-    /// modules import is read once.
-    fonts: &'a mut BTreeMap<String, Result<Font, String>>,
+    fonts: &'a mut Fonts,
     diagnostics: &'a mut Vec<Diagnostic>,
     /// The LOCAL bindings in scope while a function body is rewritten (parameters,
     /// `let` / tuple names, loop and comprehension variables; block-scoped like the
@@ -1445,11 +1461,7 @@ impl Rewriter<'_> {
         let written = d.path.node;
         let span = self.sp(d.path.span);
         let path = self.sandboxed("import_font file", &written, &written, span)?;
-        let font = self
-            .fonts
-            .entry(path.clone())
-            .or_insert_with(|| read_font(Path::new(&path), &written))
-            .clone();
+        let font = self.fonts.get(&path, &written);
         if let Err(why) = &font {
             self.err(
                 format!("cannot use the font `{written}`: {why}"),
@@ -2382,11 +2394,8 @@ pub(crate) mod tests {
 
     // Pillar-5 review fix (c): the import-geometry sandbox must reject a symlinked
     // INTERMEDIATE DIRECTORY that escapes the root EVEN WHEN THE LEAF ASSET IS MISSING
-    // (the common path, since `check` does no I/O). Before the fix, the missing-file
-    // fallback only `lexical_clean`ed the path, leaving an intermediate symlink
-    // unresolved so an out-of-tree target masqueraded as in-tree. `canonicalize_-
-    // existing_prefix` now resolves the symlinked existing component to its real
-    // target before `is_within`, so the escape is caught.
+    // (the common path, since `check` does no I/O): `canonicalize_existing_prefix`
+    // resolves it to its real target before `is_within`.
     #[cfg(unix)]
     #[test]
     fn asset_path_through_a_symlinked_subdir_escaping_the_root_is_rejected() {
@@ -2425,8 +2434,27 @@ pub(crate) mod tests {
         );
     }
 
-    // The deepest-existing-ancestor canonicalization must also still reject a textual
-    // `../..` climb in the missing tail (no symlink involved) — the lexical guard is
+    // Value: protects=only the file that was judged is opened; fails_when=a link put in its place
+    // since then is followed; why_new=the path is judged first and opened later; no_claim=a change
+    // between the last look and the opening
+    #[cfg(unix)]
+    #[test]
+    fn a_font_path_that_became_a_link_is_not_read() {
+        let t = TempTree::new();
+        let root = canonicalize(&t.path(""));
+        let font = include_bytes!("../tests/fixtures/fonts/NotoSans-subset.ttf");
+        std::fs::write(root.join("other.ttf"), font).expect("write font");
+        let path = resolve_asset_within_root(&root, Some(&root), "font.ttf").expect("in the tree");
+        std::os::unix::fs::symlink(root.join("other.ttf"), &path).expect("create symlink");
+        let why = Fonts::new().get(&path, "font.ttf").expect_err("a link");
+        assert!(why.contains("replaced by a link"), "{why}");
+        let other = root.join("other.ttf");
+        assert!(Fonts::new()
+            .get(&other.to_string_lossy(), "other.ttf")
+            .is_ok());
+    }
+
+    // `canonicalize_existing_prefix` must also still reject a textual `../..` climb in the missing tail (no symlink involved) — the lexical guard is
     // preserved end-to-end.
     #[test]
     fn asset_path_climbing_out_with_dotdot_is_rejected_even_when_missing() {
