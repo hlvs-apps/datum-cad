@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Text is a value.** A `Text` can be stored, passed to functions and kept in lists and structs, so one
   function labels ten parts. `label("Ø", d, " x ", 20mm)` joins text and numbers: lengths with `mm`,
   angles with `°`, at most three decimals. `text_width(…)` tells how wide a text is, for a `require`.
-- **Two warnings for texts.** `W0540`: the letters come out mirrored. `W0541`: a text is cut right through and
+- **Three warnings for texts.** `W0540`: the letters come out mirrored. `W0541`: a text is cut right through and
   the centres of its `O` or `A` fall out. `W0542` says when a number in a label prints as `0` but is not.
 - **Labels in Fusion.** The technical lettering arrives as sketches of exact lines and arcs; place and depth
   follow the parameters. `W0910` names the parameters a text was made from: a new text needs a new push.
@@ -27,7 +27,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Escapes in strings.** `\"`, `\\`, `\n` and `\t` work in every string; any other character after a backslash is
   `E0541`. Write paths with `/`.
-- `Text` and `Font` are names of the language now: a struct cannot be called that any more.
+- `Text` and `Font` are names of the language now: a struct cannot be called that any more. `import_font` is a reserved word.
+- **`datum configure` never overwrites a text you changed in its file** (`E0479`).
 - **Checks of jointed machines are a little faster.** Pairs of faces and edges that are proven apart stay out of the
   kernel's intersection, and a joint's free motion is proven from the mesh first. `stand_in_chain` takes 10 % less
   CPU time, `bolted_chain` 11 %; all 133 example and test designs together 1.7 % less, none clearly more. A label of

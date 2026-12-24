@@ -407,7 +407,8 @@ imported `pub` names with `::`. `import` binds nothing exportable (always privat
 
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
-`E0389`. Import cycles are `E0387`; an ambiguous alias is `E0388`.
+`E0389`. Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
+`E0387`; an ambiguous alias is `E0388`.
 
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
 see each other's top-level items with no import — the Go package model). The **entry module**
@@ -769,7 +770,7 @@ arg  := '..' expr            ; spread (only here)
 - **Builtins and contract forms take positional arguments only**; a named argument to a builtin
   is an error. `text_profile` and `text_width` are the exception: their options go by name only
   ([§8.5](#85-text-on-parts)).
-- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `assembly`, `label`);
+- A **spread** `..xs` is legal only here, only into a variadic builtin (`union`, `fuse`, `assembly`, `label`);
   see [§6.3](#63-the--spread).
 
 ---
@@ -2393,9 +2394,9 @@ variable called `center` changes nothing.
   ink; `center` puts the middles of their ink below each other, `right` the ends. One line is the
   same with all three.
 - **Tabs.** `\t` goes on to the next column. A column starts at the same place in every line: at the first
-  multiple of 4 × `height` after the longest text before it, counted from where the lines start. So
-  columns stand below each other with `left`, however long the words are; `center` and `right` move
-  each line as a whole.
+  multiple of 4 × `height` after the longest text before it, counted from where the lines start. A line
+  that ends before the column does not count, however long it is. So columns stand below each other with
+  `left`, however long the words are; `center` and `right` move each line as a whole.
 - **Blanks.** Spaces and tabs before the first letter indent a line with `left`. For `center` and
   `right`, and at the end of a line, they do not count.
 - **`text_width`** is the width of the ink of the widest line: exactly the width of the profile. It is
@@ -4444,8 +4445,8 @@ A round beam leaves material in a sharp inside corner of a cut. It stops
 this, in the outline and in a hole. Where a mating part needs the tip, give the
 corner a relief hole. Away from such corners the nominal boundary must lie within one
 full kerf of the cutter centerline, so a shallower detail can disappear. A slot
-narrower than the kerf and a corner sharper than 15° fail with `E0512`. The
-message names the place in the coordinates of the DXF file.
+narrower than the kerf, also one at the tip of a corner, and a corner sharper than 15° fail with
+`E0512`. The message names the place in the coordinates of the DXF file.
 
 Lines and circular arcs remain vector primitives.
 Other smooth curves use chords at 0.001 mm deflection before compensation. SVG

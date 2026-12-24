@@ -1720,7 +1720,7 @@ fn post(number: Count, length: Length) -> Solid {
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
-(`union`, `assembly`). It flattens the list's elements in order:
+(`union`, `fuse`, `assembly`, `label`). It flattens the list's elements in order:
 
 ```datum
 return assembly(..gears);     // OK
@@ -1923,9 +1923,9 @@ deferred — **not** an error).
 Type checker: **`E0100`** is the catch-all (dimension mismatch, annotation mismatch,
 unknown name/type, arg arity/type, named-arg-to-builtin, illegal assignment target,
 `process`/`emit` misuse, missing top-level return, `emit` of a non-deliverable).
-Collection/control-flow band is precise: `E0110` non-Bool `if`, `E0111` dimensioned
-(non-Count) range bound, `E0112` `for` over non-list/non-range, `E0113` destructuring
-arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
+Collection/control-flow band is precise: `E0110` non-Bool `if` (or a `Text` compared or
+calculated with), `E0111` dimensioned (non-Count) range bound, `E0112` `for` over
+non-list/non-range, `E0113` destructuring arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
 `E0116` non-Count index, `E0117` indexing a tuple, `E0118` `len`/index misuse,
 `E0119` bad spread (non-list or wrong element type). `E0118` also covers `concat` misuse.
 Module contexts (§2 *Shared configuration*): `E0122`–`E0128`. Part names (§8 *Part names*,
@@ -1956,6 +1956,13 @@ rack's pitch line, `E0527` a pinion meshing the rack out of phase (the turn that
 `segment_path` (no segment or a non-finite heading, a non-positive length / radius, a zero or
 over-360° angle, a transition longer than its arc, a `path_turn` off level ground, a grade
 reaching ±89°, over 2500 pieces). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+
+Text (§6.17): `E0540` a text that cannot be set (too long, empty, a character without a letter, letters
+that run both ways), `E0541` a wrong escape in a string, `E0542` an option of `text_profile` /
+`text_width` written wrong, `E0543` a letter height or stroke that cannot be made, `E0544` a font file
+that cannot be used, `E0545` a text where one closed outline is needed; the warnings `W0540` a text that
+comes out mirrored, `W0541` letter centres that fall out (from the built part, not at `datum check`),
+`W0542` a value that is not zero and prints as `0`.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame

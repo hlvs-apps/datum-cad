@@ -180,7 +180,7 @@ unsupported form — avoid it up front. From `docs/AUTHORING.md` / `LANGUAGE.md`
 - **No maps / dicts / sets.** Only homogeneous lists `[T]` and fixed tuples
   `(T, U, …)`. **Tuple arity is always ≥ 2** (`(a)` collapses, `()` is rejected).
 - **The spread `..xs` is valid only in a call-argument position**, and only into
-  a variadic builtin (`union`, `assembly`).
+  a variadic builtin (`union`, `fuse`, `assembly`, `label`).
 - **A return type is a single named/list type OR a tuple** (e.g. `-> Length`,
   `-> [Solid]`, or `-> (Length, Count)`).
 - **No boolean operators** (`&& || !`), no `!=`, no `%`, no exponent, no bitwise,
@@ -351,7 +351,7 @@ says so. An earlier file of that kind gives the panel its values back; those the
 parameter for any more are dropped, and the answer says which. Save never replaces a file that
 somebody has changed by hand, nor the values of another part that is still there, or may be: a
 design beside the file has errors, for example. Other numbers in the file are no such change: the
-panel takes them over.
+panel takes them over. A text written into it is one: write it in the source instead.
 
 ### How messages reach you
 
@@ -423,7 +423,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     eval/params.rs           the parameters of the exported function in a parametric run: free, or derived by a default formula
     eval/call_texts.rs       the texts the calls of a function pass, by value (which emits differ in more than numbers)
     eval/text.rs             `Text` values: literals, `label`, the numbers printed in a text and their tracking (`ParamRecord::texts`)
-    param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901)
+    eval/font.rs             the fonts a module binds with `import_font`, read by module.rs (E0544)
+    param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901); text_widths.rs: which numbers hold the width of a text, found by moving the width
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
@@ -460,6 +461,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     dovetail.rs              dovetails (dovetail_joint / lap_dovetail + joint(socket, tail)): a split part's tail on a 45° stop ledge, or the opposed tails of a stacked lap (stop = the lap face; `supported`) — geometry, the analytic undercut / fit / strength / printable proofs (check) and the measured ones (`datum assembly`, its dovetail table), E0793–E0799, W0787–W0789
     route.rs                 W6 kinematics math: kernel-exact point-path spine, proven arc length, chain closure + tensioner, certified motion sweep (+ joint ranges in each joint's frame)
     areas.rs                 filled areas of a flat drawing (a sketch of letters, a laser contour): each a loop of lines and arcs with holes, apart from each other or nested in a hole (`check_areas`)
+    laser.rs                 the cut paths of a laser plate: the contours moved by half the kerf, the proof that the beam reaches every edge (corners down to 15°, no slot narrower than the kerf, E0512), SVG and DXF
     segment_path.rs          the exact spine of a `segment_path`: lines, arcs and spline-sampled clothoids in arc length, their upright frames, and the pieces the kernel sweeps (`GeometryBackend::sweep_segment_path`: prisms, solids of revolution, guided pipes)
     path_frame.rs            PATH FRAMES (pure Rust, kernel-free): `Rail::frame(s)` = exactly the frame `sweep` seats a profile in at arc length s (point paths via `route`, segment paths via `segment_path`, arcs, helices, `sub_path` windows), the locus of a frame-fixed point (true arc length), stations along it, a dense trace, the sweep fold test, `rack_layout` (`on_path`, `trace_path`, `path_stations`, `sub_path`, `rack_along`; E0520–E0524; kernel cross-check datum-occt/tests/path_frame.rs)
     path_rail.rs             `rail_along` (a keyed carriage travelling along a path: the joint's frames, motion `F(s_h)⁻¹·F(s_h+u)`, the coordinate read back by projection, straight on past an open end) and `rack_drive` (a pinion's pivot turned by the travel: the rolling advance over the pitch radius; the mesh's geometry and phase on a pose, E0525–E0527)

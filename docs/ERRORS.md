@@ -274,8 +274,9 @@ element `E` not assignable to variadic param `P` `` / `` `..` can only spread a 
 fn main() { let x = cylinder(..[1.0mm], 2.0mm, datum_z()); emit x; }   // [E0119] cylinder is not variadic
 ```
 **Fix:** `..list` is valid **only** in a call-argument slot of a **variadic** builtin — that means
-`union(..solids)` or `assembly(..parts)` only. The spread element type must match the variadic param
-(`[Solid]` for `union`, `[Part]` for `assembly`). Spreading into a fixed-arity builtin (`cylinder`,
+`union(..solids)`, `fuse(first, ..solids)`, `assembly(..parts)` or `label(..values)` only. The spread
+element type must match the variadic param (`[Solid]` for `union` and `fuse`, `[Part]` for `assembly`;
+`label` takes what it prints, else `E0110`). Spreading into a fixed-arity builtin (`cylinder`,
 `bore_hole`, etc.) is illegal.
 
 ### E0120 — a struct named like a built-in type or process
@@ -3608,7 +3609,9 @@ two imports resolve to this same alias but DIFFERENT modules; rename one import 
 An import resolves outside the project tree — an absolute path, a `..` that climbs out, or a symlink
 out. The module is **not** loaded and the edge is **not** recorded. Message: `` import `X` escapes the
 project root: imports must resolve to a file or directory INSIDE the project tree (no absolute paths,
-no `..` that climbs out, no symlink out of the tree) ``.
+no `..` that climbs out, no symlink out of the tree) ``. The file of an `import_geometry`,
+`import_assembly` or `import_font` is held to the same rule at `datum check`, also when it is missing.
+Symlinks are followed behind a missing folder too: `"gone/../link.step"` is `link.step`.
 ```
 import "../outside";
 fn main() { emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0389]
@@ -4122,7 +4125,7 @@ disambiguation.
   there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
   only record of that function's values. The message names the function. It is refused too when the function **may**
   still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
-  the file. And so is a wrapper with a text that is not the one in the source: `--set` and the panel set only numbers,
+  the file. And so is a wrapper with a text that `configure` would not write there: `--set` and the panel set only numbers,
   so somebody wrote it into the file, or the source has another text since. **Fix:** write the text you want in the
   source and take it out of the file. (The existing wrapper of the *same* function is instead re-read to
   re-seed the panel's pins, so a returning user's tuned values survive. Any other edit of the source never blocks: values
@@ -4563,6 +4566,7 @@ reason:
 | reason | fix |
 |---|---|
 | there is no such file | the path is relative to the file with the `import_font` |
+| it is not a file, or the file cannot be read | the path names a folder, or a file you may not read |
 | the file was replaced by a link while the design was loaded | run the command again |
 | it is larger than 16 MiB | make a subset of the font with the characters you need |
 | with it the font files of this design are larger than 64 MiB together | import fewer fonts, or subsets of them; every file counts, also a copy or a second name (hard link) of one |
@@ -4611,7 +4615,7 @@ a partial directory.
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
-| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf, or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
+| E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
@@ -4921,7 +4925,7 @@ discharge results of §7; the only codes it attaches are the FEM ones of §4c.
 | `xs[1mm]` | E0116 | index with a bare integer |
 | `tuple[0]` | E0117 | destructure: `let (a,b) = tuple;` |
 | `len(5)` | E0118 | `len` takes a list |
-| `cylinder(..xs, …)` | E0119 | spread only into `union`/`assembly`/`label` |
+| `cylinder(..xs, …)` | E0119 | spread only into `union`/`fuse`/`assembly`/`label` |
 | `"M" + "6"`, `t == "A"` | E0110 | join with `label("M", 6)`; decide by a `Count` or a `Bool` |
 | `import "lib\teil";`, `"it\'s"` | E0541 | paths with `/`; only `\"` `\\` `\n` `\t` follow a backslash |
 | `mesh(g)` with no provided GearMesh | E0311 | `provide(g.axis, GearMesh{…})` first |

@@ -111,7 +111,7 @@ fn place(records: &[f64], kerf: f64) -> (f64, f64) {
 #[test]
 fn the_beam_may_round_a_corner_of_fifteen_degrees_and_more() {
     for kerf in [0.001, 0.1, 0.5, 2.0] {
-        for degrees in [120.0, 90.0, 61.0, 59.0, 45.0, 30.0, 20.0, 15.1_f64] {
+        for degrees in [120.0, 90.0, 61.0, 59.0, 45.0, 30.0, 20.0, 15.0_f64] {
             for records in wedge(degrees) {
                 let profile = CutProfile::from_records(&records, kerf)
                     .unwrap_or_else(|e| panic!("{degrees} degrees, kerf {kerf}: {}", e.message));

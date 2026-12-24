@@ -128,6 +128,8 @@ impl CutProfile {
 /// The sharpest corner of a cut the round beam may leave rounded, in degrees. It stops
 /// `(1 / sin(angle / 2) - 1) / 2` kerf widths before the tip: 3.3 at this angle.
 const SHARPEST_CORNER_DEG: f64 = 15.0;
+/// The same in radians, a hair less: a corner of exactly this angle counts as reached.
+const SHARPEST_CORNER: f64 = (SHARPEST_CORNER_DEG - 0.001) * std::f64::consts::PI / 180.0;
 /// Two directions this near to each other are the same, in radians.
 const ANGLE_TOLERANCE: f64 = 1e-6;
 
@@ -243,7 +245,7 @@ fn corner_at(path: &Polyline, i: usize, offset: f64) -> Option<Corner> {
         return None; // round the outside of the material
     }
     let ahead = arriving - leaving;
-    let height = 0.5 * offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).tan();
+    let height = 0.5 * offset.abs() / (0.5 * SHARPEST_CORNER).tan();
     let [first, second] = [arriving, leaving].map(|d| center - d.perp().scale(offset));
     let tip = (first + second).scale(0.5) + ahead.scale(height);
     ((tip - center).length() > 2.0 * offset.abs()).then_some(Corner {
@@ -305,7 +307,7 @@ fn stretch_in(
     let turn = |a: Vector2<f64>, b: Vector2<f64>| offset.signum() * a.perp_dot(b).atan2(a.dot(b));
     let [arriving, leaving] = corner.beam;
     let whole = turn(arriving, leaving);
-    let widest = std::f64::consts::PI - SHARPEST_CORNER_DEG.to_radians();
+    let widest = std::f64::consts::PI - SHARPEST_CORNER;
     let (mut turned, mut least, mut direction, mut comes_out) = (0.0_f64, 0.0_f64, arriving, false);
     for step in 0..=following {
         let i = (first + step) % count;
@@ -365,7 +367,7 @@ fn holds(corner: &[Vector2<f64>; 3], p: Vector2<f64>) -> bool {
 fn first_lost_point(source: &Polyline, path: &Polyline, offset: f64) -> Option<Vector2<f64>> {
     let reach = 2.0 * offset.abs();
     // The farthest tip of a corner from the path.
-    let corner_reach = offset.abs() / (0.5 * SHARPEST_CORNER_DEG.to_radians()).sin();
+    let corner_reach = offset.abs() / (0.5 * SHARPEST_CORNER).sin();
     let index = path.create_approx_aabb_index();
     let mut source_index = None;
     // The corners looked at so far, by their vertex of the path.

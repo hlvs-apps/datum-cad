@@ -406,7 +406,7 @@ impl NotOurs<'_> {
                 file.display()
             ),
             NotOurs::OtherText(file, text) => format!(
-                "[E0479] `{}` holds a text that is not the one in the source, `{text}` — refusing \
+                "[E0479] `{}` holds a text that `datum configure` would not write there, `{text}` — refusing \
                  to overwrite it; write the text in the source and take it out of this file, or \
                  choose a different `-o`",
                 file.display()
@@ -429,7 +429,9 @@ impl std::fmt::Display for NotOurs<'_> {
             ),
             NotOurs::OtherText(file, text) => (
                 file,
-                format!("that file holds a text that is not the one in the source, `{text}`"),
+                format!(
+                    "that file holds a text that `datum configure` would not write there, `{text}`"
+                ),
             ),
         };
         let file = file.display();
