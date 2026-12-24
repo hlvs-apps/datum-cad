@@ -1017,7 +1017,7 @@ pub struct GeometryError {
     /// An optional stable error code.
     pub code: Option<String>,
     /// What a measurement that failed could still tell: its value lies between these two
-    /// ([`GeometryError::settled`]).
+    /// ([`crate::discharge::decided`]).
     pub between: Option<[f64; 2]>,
 }
 
@@ -1036,22 +1036,6 @@ impl GeometryError {
     pub fn with_between(mut self, between: [f64; 2]) -> Self {
         self.between = Some(between);
         self
-    }
-
-    /// A measurement whose value is only known to lie between two others, as their middle where
-    /// `verdict`, which must not go back and forth between them, is the same for both. Any other
-    /// stays as it is.
-    pub fn settled<V: PartialEq>(
-        measured: GeometryResult<f64>,
-        verdict: impl Fn(f64) -> V,
-    ) -> GeometryResult<f64> {
-        match measured {
-            Err(GeometryError {
-                between: Some([low, high]),
-                ..
-            }) if verdict(low) == verdict(high) => Ok(0.5 * (low + high)),
-            other => other,
-        }
     }
 
     /// Attach (or replace) the source span (builder style).

@@ -1059,8 +1059,8 @@ again; still inconsistent is an error (INDETERMINATE), never a confident collisi
 A common that lost a line in which two faces cross, or a piece of a face, is made again like any other
 boolean (above); where the first ones are not right, what the two share is measured without a boolean (`Overlap`,
 `src/overlap.cpp`), or it is an error. So is a common whose volume is not known, which is none of 0. Such a measurement is two values it lies between
-(`GeometryError::between`, `SolidOverlap::error`), never one: a verdict stands where it is the same for both
-(`GeometryError::settled`), else it is INDETERMINATE. No answer of the kernel that two bodies are apart or how far is
+(`GeometryError::between`, `SolidOverlap::error`), never one: a verdict stands where it is the same for both and all between them
+(`discharge::decided`, `verdict_between`), else it is INDETERMINATE, and a report names the two, never their middle. No answer of the kernel that two bodies are apart or how far is
 believed on its own either (`distance`, `separation`, `separation_exceeds`, `provably_apart`): its extrema
 find no gap of 0 between faces that cross in a ring within both, and between two rings or balls, or where
 one body is nearest at an edge, they can
