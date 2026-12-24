@@ -14,6 +14,7 @@ use harfrust::font::Format;
 use harfrust::{Buffer, BufferFlags, ClusterLevel, GlyphId, ShapeOptions, ShaperFont};
 use sha2::{Digest, Sha256};
 
+use super::direction;
 use super::outline::Curve;
 use super::union::{wound, Steps};
 use super::{
@@ -93,10 +94,9 @@ impl Font {
                 "it is a collection of fonts: save the one you want as a file of its own".into(),
             );
         }
-        let tables = tables(&bytes);
-        if tables.iter().any(|(_, end)| *end > bytes.len() as u64) {
-            return Err("the file is cut off".into());
-        }
+        let whole = tables(&bytes)
+            .filter(|tables| tables.iter().all(|(_, end)| *end <= bytes.len() as u64));
+        let tables = whole.ok_or("the file is cut off")?;
         let digest = Sha256::digest(&bytes).into();
         let face = harfrust::Font::new(bytes, 0).ok_or(NOT_A_FONT)?;
         if face.outline_glyphs().is_empty() {
@@ -118,18 +118,20 @@ impl Font {
         let line_spacing = line.map_or(0.0, |l| {
             l.ascender.to_f64() - l.descender.to_f64() + l.line_gap.to_f64()
         });
-        let stated = face.metrics().cap_height.map_or(0.0, |h| h.to_f64());
         let mut inner = Inner {
             name: name.to_string(),
             digest,
             face,
             unit,
-            cap_height: stated,
+            cap_height: 0.0,
             line_spacing,
             letters: Mutex::default(),
         };
+        // Some fonts state another height than their capitals have.
+        inner.cap_height = inner.height_of('H') / unit;
         if inner.cap_height <= 0.0 {
-            inner.cap_height = inner.height_of('H') / unit;
+            let stated = inner.face.metrics().cap_height;
+            inner.cap_height = stated.map_or(0.0, |h| h.to_f64());
         }
         if inner.cap_height <= 0.0 {
             return Err("it has no capital height: it states none and has no letter H".into());
@@ -151,22 +153,19 @@ impl Font {
     }
 }
 
-/// The tables a font file lists: their names, and where each ends.
-fn tables(bytes: &[u8]) -> Vec<([u8; 4], u64)> {
-    let count = match bytes.get(4..6) {
-        Some(&[high, low]) => usize::from(u16::from_be_bytes([high, low])),
-        _ => 0,
-    };
-    let (entries, _) = bytes.get(12..).unwrap_or_default().as_chunks::<16>();
+/// The tables a font file lists: their names, and where each ends. `None` if the list is cut off.
+fn tables(bytes: &[u8]) -> Option<Vec<([u8; 4], u64)>> {
+    let count = u16::from_be_bytes(*bytes.get(4..)?.first_chunk()?);
+    let (entries, _) = bytes.get(12..)?.as_chunks::<16>();
     let number = |bytes| u64::from(u32::from_be_bytes(bytes));
-    entries
+    let tables = entries
+        .get(..usize::from(count))?
         .iter()
-        .take(count)
         // The name, a checksum, where the table starts and how long it is.
         .map(|&[a, b, c, d, _, _, _, _, e, f, g, h, i, j, k, l]| {
             ([a, b, c, d], number([e, f, g, h]) + number([i, j, k, l]))
-        })
-        .collect()
+        });
+    Some(tables.collect())
 }
 
 impl Inner {
@@ -371,6 +370,7 @@ impl FontLetters {
         buffer.set_flags(BufferFlags::DO_NOT_INSERT_DOTTED_CIRCLE);
         // Every character by its own number, a mark too.
         buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
+        buffer.set_direction(direction::of(text));
         buffer.guess_segment_properties();
         let font = ShaperFont::new(&self.font.0.face);
         harfrust::shape(&font, &mut buffer, ShapeOptions::new()).ok()?;
@@ -479,6 +479,10 @@ impl LetterSource for FontLetters {
         cost
     }
 
+    fn refusal(&self, text: &str) -> Option<String> {
+        direction::both_ways(text)
+    }
+
     fn reason(&self, missing: MissingLetter) -> Option<String> {
         let glyph = self.font.0.face.charmap().map_unicode(missing.ch)?;
         if glyph.to_u32() == 0 {
@@ -498,10 +502,12 @@ mod tests {
 
     // Subsets of Noto Sans (its licence beside them) made with fontTools' `pyftsubset`: the TrueType
     // font, the OpenType one with CFF outlines, and the variable one, whose letters are made of
-    // pieces that overlap. One em is 1000 units, the capitals are 714 high.
+    // pieces that overlap. One em is 1000 units, the capitals are 714 high. The one of Noto Sans
+    // Arabic has no capitals and says they are 416 high.
     const TTF: &[u8] = include_bytes!("../../tests/fixtures/fonts/NotoSans-subset.ttf");
     const OTF: &[u8] = include_bytes!("../../tests/fixtures/fonts/NotoSans-subset.otf");
     const VARIABLE: &[u8] = include_bytes!("../../tests/fixtures/fonts/NotoSans-wght-subset.ttf");
+    const ARABIC: &[u8] = include_bytes!("../../tests/fixtures/fonts/NotoSansArabic-subset.ttf");
 
     /// The letters of a font in its own units.
     fn units(bytes: &[u8]) -> FontLetters {
@@ -515,11 +521,34 @@ mod tests {
         letters.shape(run.letters[0].key).areas
     }
 
+    /// Where the font lists its table `tag`.
+    fn entry(bytes: &[u8], tag: &[u8]) -> usize {
+        bytes.windows(4).position(|w| w == tag).expect("the table")
+    }
+
+    /// Where the table `tag` starts, and how long it is.
+    fn table(bytes: &[u8], tag: &[u8]) -> (usize, usize) {
+        let number = |at: usize| {
+            let bytes: [u8; 4] = bytes[at..at + 4].try_into().expect("four bytes");
+            u32::from_be_bytes(bytes) as usize
+        };
+        let entry = entry(bytes, tag);
+        (number(entry + 8), number(entry + 12))
+    }
+
     /// The font without its table `tag`.
     fn without(bytes: &[u8], tag: &[u8]) -> Vec<u8> {
-        let at = bytes.windows(4).position(|w| w == tag).expect("the table");
         let mut out = bytes.to_vec();
-        out[at] = b'z';
+        out[entry(bytes, tag)] = b'z';
+        out
+    }
+
+    /// The font without outlines for its letters, as one that has them as pictures: all its tables,
+    /// and the places of the outlines all 0.
+    fn without_outlines(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let (from, length) = table(bytes, b"loca");
+        out[from..from + length].fill(0);
         out
     }
 
@@ -651,22 +680,60 @@ mod tests {
             assert_eq!(missing(text), MissingLetter { ch, index }, "{text}");
             assert_eq!(letters.reason(missing(text)), None);
         }
-        // Without outlines for the letters, as in a font that has them as pictures: all tables of
-        // the font, and the places of the outlines all 0.
-        let mut empty = TTF.to_vec();
-        let entry = empty.windows(4).position(|w| w == b"loca").expect("loca");
-        let number = |at: usize| {
-            let bytes: [u8; 4] = empty[at..at + 4].try_into().expect("four bytes");
-            u32::from_be_bytes(bytes) as usize
-        };
-        let (from, length) = (number(entry + 8), number(entry + 12));
-        empty[from..from + length].fill(0);
-        let letters = units(&empty);
+        let letters = units(&without_outlines(TTF));
         let gone = letters.run("A 8").expect_err("no outline");
         assert_eq!(gone, MissingLetter { ch: 'A', index: 0 });
         let why = letters.reason(gone).expect("a reason");
         assert!(why.contains("no outline"), "{why}");
         assert_eq!(letters.run(" ").expect("a blank").letters.len(), 1);
+    }
+
+    // Value: protects=a text is as high as it says: the H of the font is, whatever the font states;
+    // fails_when=the stated height is taken although there is an H, or none is left without an H;
+    // why_new=every text in a font is scaled by it; no_claim=an H that is not as high as the others
+    #[test]
+    fn capitals_are_as_high_as_the_h() {
+        let height = |bytes: &[u8]| {
+            let font = Font::new("a font", bytes.to_vec()).expect("a font");
+            font.0.cap_height
+        };
+        let (os2, _) = table(TTF, b"OS/2");
+        let mut wrong = TTF.to_vec();
+        let stated = &mut wrong[os2 + 88..os2 + 90];
+        assert_eq!(stated, 714_u16.to_be_bytes());
+        stated.copy_from_slice(&600_u16.to_be_bytes());
+        for font in [TTF, OTF, VARIABLE, &wrong, &without(TTF, b"OS/2")] {
+            assert_eq!(height(font), 714.0);
+        }
+        // An H without an outline, and none.
+        assert_eq!(height(&without_outlines(&wrong)), 600.0);
+        assert_eq!(height(ARABIC), 416.0);
+    }
+
+    // Value: protects=letters that run to the left stand from right to left with their signs, brackets
+    // turned round, and digits alone from left to right; fails_when=the way is not given to the
+    // shaper, or guessed from the script of a digit; why_new=no other font here runs to the left;
+    // no_claim=letters that join
+    #[test]
+    fn letters_that_run_to_the_left_stand_in_their_order() {
+        let letters = FontLetters::new(Font::new("a font", ARABIC.to_vec()).expect("ok"), 416.0);
+        let run = |text: &str| {
+            let run = letters.run(text).expect("in the font").letters;
+            let at = run.iter().map(|l| (l.ch, l.at.0.round() as i64));
+            (at.collect::<Vec<_>>(), run.iter().map(|l| l.key).collect())
+        };
+        let key = |text: &str| -> Vec<u32> { run(text).1 };
+        let (at, _) = run("دار!");
+        assert_eq!(at, [('!', 0), ('ر', 269), ('ا', 636), ('د', 874)]);
+        let (at, keys) = run("«دا»");
+        assert_eq!(at, [('»', 0), ('ا', 509), ('د', 747), ('«', 1224)]);
+        assert_eq!(keys, [key("«"), key("ا"), key("د"), key("»")].concat());
+        for digits in ["12", "١٢", "۱۲", "۱٫۲", "12٪"] {
+            let set: String = run(digits).0.iter().map(|l| l.0).collect();
+            assert_eq!(set, digits);
+        }
+        assert_eq!(letters.refusal("دار!"), None);
+        assert!(letters.refusal("دار 12").is_some());
     }
 
     // Value: protects=a file that is no usable font is refused with the reason; fails_when=one is
@@ -692,13 +759,22 @@ mod tests {
             (without(TTF, b"cmap"), "which character"),
             (without(TTF, b"hhea"), "how wide"),
             (without(TTF, b"hmtx"), "how wide"),
+            (
+                without(&without_outlines(TTF), b"OS/2"),
+                "no capital height",
+            ),
         ] {
             let said = Font::new("a font", bytes).expect_err(why);
             assert!(said.contains(why), "{said} / {why}");
         }
-        // Without the stated height the capital H is measured.
-        let measured = Font::new("a font", without(TTF, b"OS/2")).expect("a font");
-        assert_eq!(measured.0.cap_height, 714.0);
+        // Cut anywhere in the list of tables, of which there are 16 bytes each after the first 12.
+        for font in [TTF, OTF] {
+            let list = 12 + 16 * usize::from(font[5]);
+            for end in 12..=list {
+                let said = Font::new("a font", font[..end].to_vec()).expect_err("cut");
+                assert!(said.contains("cut off"), "{end}: {said}");
+            }
+        }
         for end in (0..TTF.len()).step_by(97) {
             assert!(Font::new("a font", TTF[..end].to_vec()).is_err(), "{end}");
         }

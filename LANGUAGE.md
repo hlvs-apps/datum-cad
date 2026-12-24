@@ -134,8 +134,8 @@ implementation notes, `≈ 25.5` reminders — out of a document a client or tea
 These cannot be used as identifiers:
 
 ```
-import   pub   struct   fn   let   return   process   emit   context
-if   else   for   in
+import   import_geometry   import_assembly   import_font   context
+pub   struct   fn   let   return   process   emit   if   else   for   in
 ```
 
 `process` is a **soft keyword**: it doubles as the field name in `part.process` (the only
@@ -722,12 +722,13 @@ import_font := 'import_font' Ident Str ';'
 ```
 
 ```datum
-import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file, project-relative
+import_font brand "fonts/Brand.ttf";     // a TrueType or OpenType font file
 ```
 
 Bind a **font file of the project** as a module-scoped **`Font`**, for texts in its letters:
-`text_profile("M6", 5mm, font: brand)`. The path passes the same project-root sandbox (`E0389`) as
-`import`. datum never takes a font of the system, and never another font for a letter this one lacks.
+`text_profile("M6", 5mm, font: brand)`. The path is relative to the folder of the module that has the
+`import_font`, and passes the same project-root sandbox (`E0389`) as `import`. datum never takes a font
+of the system, and never another font for a letter this one lacks.
 
 - **`.ttf` and `.otf`, up to 16 MiB.** The outlines are the font's own Bézier curves, exact and
   without hinting; pieces that overlap are one letter. A variable font is used at its default. The
@@ -735,8 +736,12 @@ Bind a **font file of the project** as a module-scoped **`Font`**, for texts in 
 - **The file is read when the design is loaded**, like the sources, at `check` too. `E0544` says why
   a file cannot be used: it is missing, larger than 16 MiB, cut off, no TrueType or OpenType font, a
   web font (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
-- **The height of a text is the height of the capitals**, as the font states it, else as high as its
-  `H`. The distance between lines is the font's own, scaled with the letters.
+- **The height of a text is the height of the font's `H`.** A font without an `H` (an Arabic one) is
+  scaled by the capital height it states. The distance between lines is the font's own, scaled with the
+  letters.
+- **A text runs one way.** Hebrew and Arabic letters stand from right to left, with their signs and
+  brackets. datum does not mix the ways: a stretch between tabs and line breaks that also has other
+  letters or digits is `E0540`. Make a text of its own for each and place them beside each other.
 - A `Font` can be passed, returned and held in lists and structs like any opaque value (annotation
   `Font`). The binding is private to its module; two modules may use the same name.
 
@@ -1037,7 +1042,8 @@ Two warnings look at the text on the **finished part**; the exit code stays the 
 
 - **`W0540`**: it comes out mirrored, because there is an odd number of `mirror`s between the text and the
   part. Mirror the part first, then put the text on it. Turning a text never mirrors it, so
-  `rotate(text, 1, 0, 0, 180deg)` is right for the underside.
+  `rotate(text, 1, 0, 0, 180deg)` is right for the underside. A `mirror` along the axis the letters are
+  extruded on gives the same letters: it does not count before the text is on a part.
 - **`W0541`**: it is cut right through, and the centres of letters like `O`, `A` or `8` fall out. Cut it
   less deep, or `fuse` a bar across the letters. This one needs the built part, so `datum check` does not
   give it (`build -o`, `export`, `draw`, `inspect`, the viewer and a `verify` with obligations do).
@@ -2372,7 +2378,8 @@ variable called `center` changes nothing.
 - **Letters.** The technical lettering has one stroke width and round ends, and the characters `A–Z a–z
   0–9 Ä Ö Ü ä ö ü ß`, every other printable ASCII character and `× ± ° Ø µ`. A font has what its file
   has: `text_profile("M6", 5mm, font: brand)`. A character without a letter is `E0540`, which names it
-  and its place; no other font stands in. A text that is empty or has only blanks is `E0540` too.
+  and its place; no other font stands in. A text that is empty or has only blanks is `E0540` too, and
+  so is `"אב 25"`, whose letters and digits run opposite ways ([§3.8](#38-import_font)).
 - **Size.** `height` is the height of a capital letter, 0.1 mm to 10 m. The stroke is a thousandth of the
   height at least, and 0.001 mm; at most a fifth, and a little less for the letters whose openings close
   first (`e` 0.19, `s` 0.18, `@` 0.17). Otherwise `E0543`, which names the limits for this text.
@@ -4806,7 +4813,8 @@ The W3 modeling vocabulary (§8.1): `E0492` a `sphere` with a non-positive diame
 `point_path` / `closed_point_path` (eval), `E0495` a point-path sweep whose path runs along `up`
 (kernel), `E0496` a point-path sweep that folds / self-intersects (kernel), `E0497` a list
 comprehension (or `concat`) longer than 100000 elements (eval, §6.1). Texts (§6.4): `E0540` a
-`Text` over 256 characters, or one that cannot be set on a part: empty, or a character without a letter.
+`Text` over 256 characters, or one that cannot be set on a part: empty, a character without a letter, or
+letters that run both ways.
 On parts (§8.5): `E0542` an option of `text_profile` / `text_width` written wrong (typeck), `E0543` a letter
 height or stroke that cannot be made, `E0545` a text where one closed outline is needed, and the
 **warnings** `W0540` a text that comes out mirrored, `W0541` centres of letters that fall out of a part,

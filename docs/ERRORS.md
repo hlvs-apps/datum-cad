@@ -3629,7 +3629,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch, of a number or a `Text`: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
@@ -4473,6 +4473,10 @@ transitions leave a shorter arc between them, make them take up the whole curve.
   why a letter it has cannot be used. **Fix:** write it another way (`EUR`), or take a font that has it.
 - **A mark of its own.** Some keyboards and files hold `ü` as a `u` and a mark: `… no letter for U+0308,
   character 3 of "Tu\u{308}r": it is a mark over the letter before it, type `ü` as one character`.
+- **Letters that run both ways.** `` the letters of "אב 25" run from right to left, but `25` in it from left
+  to right: datum sets a text one way only ``. With `font:`, a stretch between tabs and line breaks has
+  Hebrew or Arabic letters, or Latin ones and digits, not both; signs and brackets go with either.
+  **Fix:** a text of its own for each, placed beside each other with `text_width`.
 
 ### E0542 — an option of `text_profile` or `text_width` written wrong
 
@@ -4505,8 +4509,11 @@ Between the text and the finished part there is an odd number of `mirror`s, so i
 read. Message: `the text "LEFT" comes out mirrored: put it on the part after the mirror, or mirror the
 text once more`; a second caret shows the `mirror`. It is told by `datum check` and by every command
 that compiles the design, once for each text, also where the same text is in another part the right way
-round. Turning a text, onto the underside too, does not mirror it, and two mirrors cancel out. The exit
-code stays the same: a stamp or a mould wants its text mirrored.
+round. Turning a text, onto the underside too, does not mirror it, and two mirrors cancel out. A mirror
+along the axis the letters are extruded on, `mirror(text, 0, 0, 1)`, gives the same letters and does not
+count before the text is on a part. The exit code stays the same: a stamp or a mould wants its text
+mirrored. In a design with over a million places to look at, one `W0540` names the part from which on it is
+not known.
 
 ```datum
 fn tag(t: Text) -> Solid { … }                      // a plate with the text t on it
@@ -4520,10 +4527,10 @@ let left = mirror(tag("LEFT"), 1, 0, 0);            // [W0540]
 A text is cut right through a part, and the centres of letters such as `O`, `A` or `8` are loose pieces.
 Message: ``the centres of `O`, `A` fall out of part `tag`: the text "OK A" is cut right through it. Cut
 the text less deep, or leave a bar across these letters``; a second caret shows the part. The finished
-part is measured, from a cache too: a blind pocket, a centre that something holds again, and a part that
-was in several pieces before give no warning. It comes from every command that builds the part and prints
-the warnings of the build (`build -o`, `export`, `draw`, `inspect`, the viewer, `verify` when it has
-obligations), not from `check`. The exit code stays the same. A laser-cut plate is refused with `E0512`
+part is measured, from a cache too: a blind pocket, a centre that something holds again, a part that was
+in several pieces before, and a raised text or an inlay give no warning. It comes from every command that
+builds the part and prints the warnings of the build (`build -o`, `export`, `draw`, `inspect`, the viewer,
+`verify` when it has obligations), not from `check`. The exit code stays the same. A laser-cut plate is refused with `E0512`
 instead. **Fix:** a depth less than the thickness, or a bar put back across the letters:
 `fuse(cut(plate, text), bar)`.
 
@@ -4532,8 +4539,10 @@ instead. **Fix:** a depth less than the thickness, or a bar put back across the 
 `label` shows three decimals, so `0.0002mm` prints as `0mm`. The text is made, the exit code stays the
 same. Message: `` 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a
 smaller unit, `label(a / 1mm * 1000, "µm")` ``. It comes once for each argument, also in a loop. An
-exact zero gives no warning. **Fix:** take the call from the message. A value like `5.55112e-17mm` is
-what floating-point arithmetic leaves of a sum that should be zero: print the zero itself.
+exact zero gives no warning. **Fix:** take the call from the message. Where the argument is divided by a
+name or in several steps (`label(d / inch, "in")`), the message cannot tell the unit and shows only how
+such a call looks. A value like `5.55112e-17mm` is what floating-point arithmetic leaves of a sum that
+should be zero: print the zero itself.
 
 ### E0544 — a font file that cannot be used
 
@@ -4549,7 +4558,7 @@ reason:
 | it is a web font (WOFF) | convert it to `.ttf` or `.otf`, or take that file of the font |
 | it is a collection of fonts | save the font you want as a file of its own |
 | its letters have no outlines | a bitmap or colour font (emoji) has none: take another font |
-| it does not say which character each letter shows, or how wide its letters are; it has no capital height, or states no distance between lines | the font lacks data that a text needs: take another font |
+| it does not say which character each letter shows, or how wide its letters are; it has no `H` and states no capital height, or states no distance between lines | the font lacks data that a text needs: take another font |
 
 A path outside the project is `E0389`. "This source came without one" means that the source was
 compiled as a bare string: a font is read when a design file or folder is loaded.

@@ -102,19 +102,13 @@ impl Checker {
 
     /// The arguments of `label(a, b, …)`, already inferred as `types`: a Text, a number, a Length or
     /// an Angle each, or a spread list of them (`E0110`).
-    pub(super) fn check_label_args(&mut self, args: &[Arg], types: &[Type], scope: &mut Scope) {
+    pub(super) fn check_label_args(&mut self, args: &[Arg], types: &[Type]) {
         for (arg, t) in args.iter().zip(types) {
-            if let Expr::Spread { list, .. } = &arg.value {
-                // `check_builtin_args` has reported what is wrong with the list itself.
-                let reported = self.diagnostics.len();
-                let list_type = self.infer_expr(list, scope);
-                self.diagnostics.truncate(reported);
-                if let Type::List(element) = list_type {
-                    self.check_printed(&element, arg.value.span());
-                }
-            } else {
-                self.check_printed(t, arg.value.span());
-            }
+            let printed = match (&arg.value, t) {
+                (Expr::Spread { .. }, Type::List(element)) => element,
+                _ => t,
+            };
+            self.check_printed(printed, arg.value.span());
         }
     }
 

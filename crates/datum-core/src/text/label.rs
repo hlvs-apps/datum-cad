@@ -61,8 +61,8 @@ pub fn in_full(q: Quantity) -> String {
     }
 }
 
-/// The smaller units a value that vanished is printed in: how many of them make the unit it is
-/// divided by, and their name.
+/// The unit a value that vanished is divided by to print it in a smaller one; of each of those, how
+/// many make that unit, and its name.
 fn smaller_units(dim: Dimension) -> (Option<&'static str>, &'static [(i64, &'static str)]) {
     match dim {
         Dimension::Length => (
@@ -74,32 +74,65 @@ fn smaller_units(dim: Dimension) -> (Option<&'static str>, &'static [(i64, &'sta
     }
 }
 
-/// The dimension `arg` divides out, when it is written as `x / 1mm` or `x / 1deg`.
-fn divided_by_unit(arg: &Expr) -> Option<Dimension> {
-    let Expr::Binary {
+/// What the argument `arg`, which comes to `q`, tells the size of: `x` where it is `x / 25.4mm`, else
+/// itself. `None` for a number that is divided by something else that may be a unit.
+fn measured(arg: &Expr, q: Quantity) -> Option<(&Expr, Quantity)> {
+    if !q.dim.is_scalar_like() {
+        return Some((arg, q));
+    }
+    // What a literal with a unit stands for.
+    let unit = |e: &Expr| match e {
+        Expr::Number { value, unit, .. } if !unit.is_empty() => {
+            crate::units::quantity_from_literal(*value, unit).ok()
+        }
+        _ => None,
+    };
+    if let Expr::Binary {
         op: BinOp::Div,
+        lhs,
         rhs,
         ..
     } = arg
-    else {
-        return None;
-    };
-    match rhs.as_ref() {
-        Expr::Number { value, unit, .. } if *value == 1.0 && !unit.is_empty() => {
-            crate::units::dimension_of_suffix(unit)
-                .filter(|dim| smaller_units(*dim).0 == Some(unit.as_str()))
+    {
+        let by = unit(rhs).filter(|by| smaller_units(by.dim).0.is_some());
+        if let Some(by) = by {
+            return Some((lhs, Quantity::new(q.value * by.value, by.dim)));
         }
-        _ => None,
+    }
+    let mut may_count_a_unit = false;
+    crate::ast::walk::shared::expr(arg, &mut |e| {
+        if let Expr::Binary {
+            op: BinOp::Div,
+            rhs,
+            ..
+        } = e
+        {
+            let number = matches!(rhs.as_ref(), Expr::Int { .. } | Expr::Number { .. });
+            may_count_a_unit |= !number || unit(rhs).is_some();
+        }
+        matches!(e, Expr::Binary { .. } | Expr::Unary { .. })
+    });
+    (!may_count_a_unit).then_some((arg, q))
+}
+
+/// How to show the value `q` of the argument `arg` of a `label`, which vanished.
+pub fn advice(arg: &Expr, q: Quantity) -> String {
+    let Some((of, q)) = measured(arg, q) else {
+        return "print it in a smaller unit, as `label(x / 1mm * 1000, \"µm\")` prints a length"
+            .to_string();
+    };
+    match in_smaller_unit(of, q) {
+        Some(call) => format!("print it in a smaller unit, `{call}`"),
+        None => "no unit is small enough for it (a sum that should be zero leaves such a rest)"
+            .to_string(),
     }
 }
 
-/// The `label` call that shows the vanished value `q` of the argument `arg` in a smaller unit;
-/// `None` when it is too small for all of them.
-pub fn in_smaller_unit(arg: &Expr, q: Quantity) -> Option<String> {
+/// The `label` call that shows the value `q` of `arg` in a smaller unit; `None` when it is too small
+/// for all of them.
+fn in_smaller_unit(arg: &Expr, q: Quantity) -> Option<String> {
     let (value, _) = in_unit(q)?;
-    let divided = divided_by_unit(arg);
-    let (unit, smaller) = smaller_units(divided.unwrap_or(q.dim));
-    let unit = unit.filter(|_| divided.is_none());
+    let (unit, smaller) = smaller_units(q.dim);
     let (factor, name) = smaller
         .iter()
         .find(|(factor, _)| value.abs() * *factor as f64 >= 0.001)?;

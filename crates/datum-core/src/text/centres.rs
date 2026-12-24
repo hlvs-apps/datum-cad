@@ -13,9 +13,9 @@ use super::{raised, TextProfile};
 use crate::assembly::{leaf_members, Transform};
 use crate::diag::{Diagnostic, Label};
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
-use crate::ir::{Design, ShapeId};
+use crate::ir::{Design, Shape, ShapeId, ShapeKind};
 use crate::printed_thread::reaches;
-use crate::tree_walk::walk;
+use crate::tree_walk::{walk, Frame};
 
 /// How far (mm) a corner of a centre may lie from the outline it was cut along.
 const GAP: f64 = 1e-4;
@@ -39,7 +39,34 @@ pub(crate) fn parts_to_measure(design: &Design, root: ShapeId) -> Vec<ShapeId> {
     parts
 }
 
-/// A text where it stands in a part.
+/// Where a shape stands in a part, and whether it is cut out of the part there.
+#[derive(Clone, Copy)]
+struct Stands {
+    at: Option<Transform>,
+    cuts: bool,
+}
+
+impl Frame for Stands {
+    type Key = (<Option<Transform> as Frame>::Key, bool);
+
+    fn key(&self) -> Self::Key {
+        (self.at.key(), self.cuts)
+    }
+
+    fn below(&self, shape: &Shape, step: Option<Transform>) -> Self {
+        let at = self.at.below(shape, step);
+        Stands { at, ..*self }
+    }
+
+    fn within(&self, shape: &Shape, input: usize) -> Self {
+        let tool = matches!(shape.kind, ShapeKind::Cut | ShapeKind::CutOpt) && input > 0;
+        // What is cut out of a tool stays in the part.
+        let cuts = self.cuts != tool;
+        Stands { cuts, ..*self }
+    }
+}
+
+/// A text where it is cut out of a part.
 struct Placed<'a> {
     shape: ShapeId,
     text: &'a TextProfile,
@@ -48,16 +75,19 @@ struct Placed<'a> {
     into: Transform,
 }
 
-/// Every copy of a text in the tree of `part`.
+/// Every copy of a text that is cut out of `part`. One that is raised has no centres to lose.
 fn texts_in(design: &Design, part: ShapeId) -> Vec<Placed<'_>> {
     let mut found = Vec::new();
     let mut budget = WALK_BUDGET;
-    let start = Some(Transform::IDENTITY);
-    walk(design, part, start, &mut budget, |shape, at| {
+    let start = Stands {
+        at: Some(Transform::IDENTITY),
+        cuts: false,
+    };
+    walk(design, part, start, &mut budget, |shape, stands| {
         let Some((text, height)) = raised(design, shape) else {
             return true;
         };
-        found.extend(at.map(|at| Placed {
+        found.extend(stands.at.filter(|_| stands.cuts).map(|at| Placed {
             shape,
             text,
             height,
@@ -160,6 +190,9 @@ fn loose_centres<B: GeometryBackend>(
 ) -> GeometryResult<Vec<(ShapeId, char)>> {
     let steps = Steps::new();
     let texts = texts_in(design, part);
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut holes: BTreeMap<ShapeId, Vec<Hole>> = BTreeMap::new();
     for placed in &texts {
         if let Entry::Vacant(new) = holes.entry(placed.shape) {
