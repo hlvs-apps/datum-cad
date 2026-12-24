@@ -7,11 +7,17 @@
 //
 // Surfaces may touch: a hollow may reach up to the wall, and a body may stand on another. What reaches
 // no further than `TOUCH` through the other touches it, and does not cross it.
+//
+// One surface may run through itself: a top that is drawn in below the bottom. Every edge of it still has
+// two triangles, but some places are in it twice, or in it the wrong way round. Those lie beside the lines
+// where triangles that are no neighbours cross, or where an edge of one lies on another. So those lines
+// are looked for, and the places around each are asked how often the surface goes round them.
 
 #include "src/nested.h"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 #include <BVH_Tools.hxx>
@@ -64,32 +70,42 @@ bool boxes_meet(const BVH_Vec3d& low, const BVH_Vec3d& high, const BVH_Vec3d& ot
   return true;
 }
 
-// Whether two triangles run through one another, by more than `TOUCH`.
-bool cross(const Corners& a, const Corners& b) {
+// Whether every corner of a triangle that lies at `heights` above a plane is on one side of it, or on it.
+bool on_one_side(const std::array<double, 3>& heights) {
+  const auto [least, most] = std::minmax({heights[0], heights[1], heights[2]});
+  return least >= -TOUCH || most <= TOUCH;
+}
+
+// How far the corners of `t` lie above the plane through `from` with this normal of length 1.
+std::array<double, 3> above(const Corners& t, const gp_XYZ& from, const gp_XYZ& normal) {
+  return {(t[0] - from).Dot(normal), (t[1] - from).Dot(normal), (t[2] - from).Dot(normal)};
+}
+
+// A piece of a straight line: its middle, and where it goes (of length 1).
+struct Line {
+  gp_XYZ middle, along;
+};
+
+// Where two triangles run through one another, by more than `TOUCH`.
+std::optional<Line> crossing(const Corners& a, const Corners& b) {
   const gp_XYZ na = normal_of(a), nb = normal_of(b);
   const double la = na.Modulus(), lb = nb.Modulus();
   if (!(la > 0.0 && lb > 0.0)) {
-    return false;  // a line: those beside it tell
+    return std::nullopt;  // a line: those beside it tell
   }
-  // How far the corners of each lie above the plane of the other: some above, and some below.
-  const auto above = [](const Corners& t, const gp_XYZ& from, const gp_XYZ& normal) {
-    return std::array<double, 3>{(t[0] - from).Dot(normal), (t[1] - from).Dot(normal),
-                                 (t[2] - from).Dot(normal)};
-  };
+  // The corners of each lie on both sides of the plane of the other.
   const std::array<double, 3> da = above(a, b[0], nb / lb), db = above(b, a[0], na / la);
-  for (const std::array<double, 3>& d : {da, db}) {
-    const auto [least, most] = std::minmax({d[0], d[1], d[2]});
-    if (least >= -TOUCH || most <= TOUCH) {
-      return false;
-    }
+  if (on_one_side(da) || on_one_side(db)) {
+    return std::nullopt;
   }
   // Each covers a stretch of the line that the two planes meet in.
   gp_XYZ along = na.Crossed(nb);
   const double sine = along.Modulus() / (la * lb);
   if (!(sine > 0.0)) {
-    return false;
+    return std::nullopt;
   }
   along /= along.Modulus();
+  gp_XYZ on;  // a point of that line
   const auto stretch = [&](const Corners& t, const std::array<double, 3>& d) {
     std::pair<double, double> out(HUGE_VAL, -HUGE_VAL);
     for (int k = 0; k < 3; ++k) {
@@ -98,14 +114,52 @@ bool cross(const Corners& a, const Corners& b) {
         const gp_XYZ p = t[k] + (t[l] - t[k]) * (d[k] / (d[k] - d[l]));
         const double s = (p - a[0]).Dot(along);
         out = {std::min(out.first, s), std::max(out.second, s)};
+        on = p - along * s;
       }
     }
     return out;
   };
   const auto [a0, a1] = stretch(a, da);
   const auto [b0, b1] = stretch(b, db);
+  const double from = std::max(a0, b0), to = std::min(a1, b1);
   // (Two ridges that touch crosswise share a stretch too, as short as they are deep in one another.)
-  return (std::min(a1, b1) - std::max(a0, b0)) * sine > TOUCH;
+  if (!((to - from) * sine > TOUCH)) {
+    return std::nullopt;
+  }
+  return Line{on + along * (0.5 * (from + to)), along};
+}
+
+// The piece of the edge from `p` to `q` that lies on `t`, where it is longer than `least`.
+std::optional<Line> edge_on(const gp_XYZ& p, const gp_XYZ& q, const Corners& t, double least) {
+  gp_XYZ normal = normal_of(t);
+  const double length = (q - p).Modulus();
+  if (!(normal.Modulus() > 0.0 && length > least)) {
+    return std::nullopt;
+  }
+  normal /= normal.Modulus();
+  double from = 0.0, to = 1.0;
+  // Keeps the part where something that is `at_p` at the one end, and `at_q` at the other, is positive.
+  const auto keep = [&](double at_p, double at_q) {
+    if (at_p < 0.0 && at_q < 0.0) {
+      to = -1.0;
+    } else if (at_p < 0.0) {
+      from = std::max(from, at_p / (at_p - at_q));
+    } else if (at_q < 0.0) {
+      to = std::min(to, at_p / (at_p - at_q));
+    }
+  };
+  const double hp = (p - t[0]).Dot(normal), hq = (q - t[0]).Dot(normal);
+  keep(TOUCH - hp, TOUCH - hq);
+  keep(TOUCH + hp, TOUCH + hq);
+  for (int k = 0; k < 3; ++k) {
+    gp_XYZ in = normal.Crossed(t[(k + 1) % 3] - t[k]);
+    in /= in.Modulus();
+    keep((p - t[k]).Dot(in) + TOUCH, (q - t[k]).Dot(in) + TOUCH);
+  }
+  if (!((to - from) * length > least)) {
+    return std::nullopt;
+  }
+  return Line{p + (q - p) * (0.5 * (from + to)), (q - p) / length};
 }
 
 // A direction in which no wall of a usual part stands.
@@ -165,7 +219,7 @@ bool ClosedMesh::runs_through(const ClosedMesh& other) const {
       return !boxes_meet(low, high, other_low, other_high, 0.0);
     }
     Standard_Boolean Accept(const Standard_Integer i, const Standard_Integer j) override {
-      found = cross(a_.at(a_.boxes_->Element(i)), b_.at(b_.boxes_->Element(j)));
+      found = crossing(a_.at(a_.boxes_->Element(i)), b_.at(b_.boxes_->Element(j))).has_value();
       return found;
     }
     Standard_Boolean Stop() const override { return found; }
@@ -197,9 +251,9 @@ std::vector<int> ClosedMesh::close_to(const gp_XYZ& p) const {
   return out;
 }
 
-// Whether `p`, which does not lie on it, is inside: from there one more triangle above faces out than
-// in, or the other way round.
-bool ClosedMesh::holds(const gp_XYZ& p) const {
+// How often the surface goes round `p`, which does not lie on it: so many more triangles above it face out
+// than in.
+int ClosedMesh::turns_round(const gp_XYZ& p) const {
   int turns = 0;
   bool told = true;
   // The sides of a triangle as seen from `p`, turned by `UP`: all to one side where it is above or
@@ -239,7 +293,7 @@ bool ClosedMesh::holds(const gp_XYZ& p) const {
       look);
   visit.Select(tree());
   if (told) {
-    return turns != 0;
+    return turns;
   }
   // By the angle that each triangle is seen under, then.
   double seen = 0.0;
@@ -253,13 +307,143 @@ bool ClosedMesh::holds(const gp_XYZ& p) const {
     seen += std::atan2(a.Dot(b.Crossed(c)),
                        la * lb * lc + a.Dot(b) * lc + b.Dot(c) * la + c.Dot(a) * lb);
   }
-  return std::fabs(seen) > M_PI;  // (2 pi once around)
+  return static_cast<int>(std::lround(seen / (2.0 * M_PI)));
+}
+
+// Whether `p` shows that the surface runs through itself: it lies beside it, in it twice or in it the wrong
+// way round.
+bool ClosedMesh::is_double(const gp_XYZ& p) const {
+  const int turns = turns_round(p);
+  return turns != 0 && turns != (volume_ < 0.0 ? -1 : 1) && close_to(p).empty();
+}
+
+// Whether a place around `line`, where triangles meet, shows that.
+bool ClosedMesh::is_double_around(const gp_XYZ& middle, const gp_XYZ& along) const {
+  const gp_XYZ off = std::fabs(along.Z()) < 0.7 ? gp_XYZ(0.0, 0.0, 1.0) : gp_XYZ(1.0, 0.0, 0.0);
+  const gp_XYZ x = along.Crossed(off) / along.Crossed(off).Modulus(), y = along.Crossed(x);
+  // The planes of the triangles, by their angle round the line: between two of them it is one place.
+  std::vector<double> planes;
+  for (const int k : close_to(middle)) {
+    const gp_XYZ in = normal_of(at(k)).Crossed(along);
+    if (in.Modulus() > 0.0) {
+      const double angle = std::atan2(in.Dot(y), in.Dot(x));
+      planes.push_back(angle < 0.0 ? angle + M_PI : angle);
+    }
+  }
+  std::sort(planes.begin(), planes.end());
+  for (std::size_t k = 0; k < planes.size(); ++k) {
+    const double next = k + 1 < planes.size() ? planes[k + 1] : planes[0] + M_PI;
+    const double angle = 0.5 * (planes[k] + next), narrow = std::sin(0.5 * (next - planes[k]));
+    const gp_XYZ to = x * std::cos(angle) + y * std::sin(angle);
+    // Near enough that nothing else is there, or far enough where two planes are nearly one.
+    for (const double far : {50.0 * TOUCH, 1000.0 * TOUCH}) {
+      if (far * narrow > TOUCH &&
+          (is_double(middle + to * far) || is_double(middle - to * far))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Whether a place beside two of its triangles that cross, or of which an edge of one lies on the other,
+// shows that. `na`, `nb`: how they face, of length 1. `da`, `db`: how far the corners of each lie above
+// the plane of the other.
+bool ClosedMesh::is_double_at(const Corners& a, const Corners& b, const gp_XYZ& na, const gp_XYZ& nb,
+                              const std::array<double, 3>& da, const std::array<double, 3>& db) const {
+  int shared = 0;
+  for (const gp_XYZ& p : a) {
+    shared += std::any_of(b.begin(), b.end(), [&](const gp_XYZ& q) { return p.IsEqual(q, 0.0); });
+  }
+  if (shared > 1) {
+    return false;  // neighbours
+  }
+  if (const std::optional<Line> line = crossing(a, b)) {
+    if (is_double_around(line->middle, line->along)) {
+      return true;
+    }
+    // (Of two that are nearly in one plane, between a corner of the one and the other.)
+    for (int k = 0; k < 3; ++k) {
+      if (is_double(a[k] - nb * (0.5 * da[k])) || is_double(b[k] - na * (0.5 * db[k]))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const auto on = [&](const Corners& one, const Corners& other) {
+    for (int k = 0; k < 3; ++k) {
+      const gp_XYZ &p = one[k], &q = one[(k + 1) % 3];
+      // (Near a corner that they share they are close, whichever way they go from there.)
+      double least = 10.0 * TOUCH;
+      if (shared > 0) {
+        const double size = std::sqrt(normal_of(other).Modulus());
+        least = std::max(least, 0.1 * std::min((q - p).Modulus(), size));
+      }
+      const std::optional<Line> line = edge_on(p, q, other, least);
+      if (line && is_double_around(line->middle, line->along)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return on(a, b) || on(b, a);
+}
+
+bool ClosedMesh::runs_through_itself() const {
+  struct Flat {
+    Corners at;
+    gp_XYZ normal;  // of length 1, or 0 for a line
+  };
+  class Pairs : public BVH_PairTraverse<double, 3> {
+   public:
+    Pairs(const ClosedMesh& mesh, const std::vector<Flat>& flats) : mesh_(mesh), flats_(flats) {}
+    Standard_Boolean RejectNode(const BVH_Vec3d& low, const BVH_Vec3d& high,
+                                const BVH_Vec3d& other_low, const BVH_Vec3d& other_high,
+                                double&) const override {
+      return !boxes_meet(low, high, other_low, other_high, TOUCH);
+    }
+    Standard_Boolean Accept(const Standard_Integer i, const Standard_Integer j) override {
+      if (i >= j) {
+        return Standard_False;
+      }
+      // Most lie beside one another, or in one plane: where that ends, one that leaves it meets the other.
+      const Flat &a = flats_[static_cast<std::size_t>(i)], &b = flats_[static_cast<std::size_t>(j)];
+      const auto passes = [](const std::array<double, 3>& d) {
+        const auto [least, most] = std::minmax({d[0], d[1], d[2]});
+        return least <= TOUCH && most >= -TOUCH && (least < -TOUCH || most > TOUCH);
+      };
+      const std::array<double, 3> da = above(a.at, b.at[0], b.normal);
+      if (passes(da)) {
+        const std::array<double, 3> db = above(b.at, a.at[0], a.normal);
+        found = passes(db) && mesh_.is_double_at(a.at, b.at, a.normal, b.normal, da, db);
+      }
+      return found;
+    }
+    Standard_Boolean Stop() const override { return found; }
+    bool found = false;
+
+   private:
+    const ClosedMesh& mesh_;
+    const std::vector<Flat>& flats_;
+  };
+  const opencascade::handle<BVH_Tree<double, 3>>& boxes = tree();
+  std::vector<Flat> flats;
+  for (int i = 0; i < boxes_->Size(); ++i) {
+    flats.push_back({at(boxes_->Element(i)), gp_XYZ()});
+    const gp_XYZ normal = normal_of(flats.back().at);
+    if (normal.Modulus() > 0.0) {
+      flats.back().normal = normal / normal.Modulus();
+    }
+  }
+  Pairs pairs(*this, flats);
+  pairs.Select(boxes, boxes);
+  return pairs.found;
 }
 
 ClosedMesh::Places ClosedMesh::places_in(const ClosedMesh& other) const {
   Places places;
   std::vector<std::size_t> corners;
-  const auto look = [&](const gp_XYZ& p) { (other.holds(p) ? places.in : places.out) = true; };
+  const auto look = [&](const gp_XYZ& p) { (other.turns_round(p) != 0 ? places.in : places.out) = true; };
   // What is outside of its box is outside.
   for (int k = 0; k < 3; ++k) {
     places.out = places.out || low_[k] < other.low_[k] - TOUCH || high_[k] > other.high_[k] + TOUCH;
@@ -338,6 +522,11 @@ std::unique_ptr<ClosedFacets> ClosedFacets::of(const TopoDS_Shape& closed) {
   }
   out->mesh_ = std::make_unique<ClosedMesh>(out->corners_, out->triangles_);
   return out;
+}
+
+bool runs_through_itself(const TopoDS_Shape& closed) {
+  const std::unique_ptr<ClosedFacets> facets = ClosedFacets::of(closed);
+  return facets && facets->mesh().runs_through_itself();
 }
 
 }  // namespace datum_occt

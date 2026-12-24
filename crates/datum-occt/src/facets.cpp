@@ -358,6 +358,9 @@ Solid solid_of(const Mesh& mesh) {
     if (closed.back().is_flat()) {
       return none(NO_THICKNESS);
     }
+    if (closed.back().runs_through_itself()) {
+      return none("one of its surfaces runs through itself");
+    }
     sum += closed.back().volume();
   }
   // (Or the file has all its triangles the wrong way round.)

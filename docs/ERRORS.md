@@ -3917,8 +3917,9 @@ disambiguation.
   of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
   M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
   STEP that reads but contains **no solid**, or one with a body that it calls a solid and that is none: its
-  triangles do not close, run through one another or have no thickness (the message names the
-  product). It would be missing among the members. (A surface beside the solids is only left out, `W0448`.)
+  triangles do not close, its surface runs through itself or through another one of it, or a part of it has no
+  thickness (the message names the product and says which). It would be missing among the members. (A
+  surface beside the solids is only left out, `W0448`.)
   **Fix:** mend or leave out such a body in the program it comes from; import the part as a **STEP** B-rep
   (with real solids) when you need a named mate feature or separable assembly members; STL is import +
   measure + boolean only.

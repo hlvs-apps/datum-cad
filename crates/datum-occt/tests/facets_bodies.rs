@@ -5,6 +5,7 @@ mod common;
 
 use common::tessellated::{read, step, stl, Triangles};
 use common::Numbers;
+use datum_core::discharge::body_volume;
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use datum_occt::OcctBackend;
 
@@ -189,7 +190,7 @@ fn two_blocks(r: &mut Numbers) -> (Block, Block, bool) {
     (x, y, false)
 }
 
-// Value: protects=two closed surfaces in one body are two bodies, or a body with a hollow, only where one is wholly inside or outside the other, whatever triangle comes first and whichever way round they face; fails_when=one corner decides for the whole surface: a hollow that crosses the wall took 8 mm^3 off instead of 4, in one order of the triangles and not in another; why_new=that was a number, and so was what an STL of the two shares with something; seam=none; no_claim=a surface that crosses itself.
+// Value: protects=two closed surfaces in one body are two bodies, or a body with a hollow, only where one is wholly inside or outside the other, whatever triangle comes first and whichever way round they face; fails_when=one corner decides for the whole surface: a hollow that crosses the wall took 8 mm^3 off instead of 4, in one order of the triangles and not in another; why_new=that was a number, and so was what an STL of the two shares with something; seam=none; no_claim=a surface that crosses itself (below).
 #[test]
 fn surfaces_that_cross_are_no_solid() {
     let mut r = Numbers(4);
@@ -288,6 +289,175 @@ fn surfaces_that_cross_are_no_solid() {
 }
 
 const CASES: usize = 80;
+
+/// Two points over and under a closed line on a grid, joined to all of it: one closed surface, and whether it
+/// runs through itself. It does where the line goes round a square of the grid twice, or once more the
+/// other way round than the rest. None where the line comes to one point twice, or goes round nothing.
+fn tents(r: &mut Numbers) -> Option<(Triangles, bool)> {
+    const GRID: usize = 5;
+    let turns: Vec<[usize; 2]> = (0..2 + pick(r, 3))
+        .map(|_| [pick(r, GRID), pick(r, GRID)])
+        .collect();
+    let mut line: Vec<[usize; 2]> = Vec::new();
+    // How often it goes round each square: once more or less for each piece of it on the right of there.
+    let mut round = [[0i32; GRID]; GRID];
+    for (k, from) in turns.iter().enumerate() {
+        let to = turns[(k + 1) % turns.len()];
+        if from[0] == to[0] || from[1] == to[1] {
+            return None;
+        }
+        let corner = [to[0], from[1]];
+        for (from, to) in [(*from, corner), (corner, to)] {
+            line.push(from);
+            let axis = usize::from(from[0] == to[0]);
+            // (Now and then a corner in a straight piece too.)
+            let [low, high] = [from[axis].min(to[axis]), from[axis].max(to[axis])];
+            if high - low > 1 && pick(r, 3) == 0 {
+                let mut between = from;
+                between[axis] = low + 1 + pick(r, high - low - 1);
+                line.push(between);
+            }
+            if axis == 1 {
+                for left in round.iter_mut().take(from[0]) {
+                    for square in &mut left[low..high] {
+                        *square += if to[1] > from[1] { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+    }
+    if (1..line.len()).any(|k| line[..k].contains(&line[k])) {
+        return None;
+    }
+    let squares: Vec<i32> = round.concat();
+    let volume: i32 = squares.iter().sum();
+    if volume == 0 {
+        return None;
+    }
+    let twice = squares.iter().any(|n| ![0, volume.signum()].contains(n));
+    let all = if pick(r, 2) == 0 {
+        UPRIGHT
+    } else {
+        some_axes(r)
+    };
+    let mut out = Triangles::default();
+    let mut corner = |p: [f64; 3]| {
+        out.corners
+            .push([0, 1, 2].map(|k| (0..3).map(|axis| p[axis] * all[axis][k]).sum()));
+    };
+    for p in &line {
+        corner([p[0] as f64, p[1] as f64, 0.0]);
+    }
+    for up in [4.0, -4.0] {
+        corner([2.0 + 3.0 * r.next(), 2.0 + 3.0 * r.next(), up + r.next()]);
+    }
+    let n = line.len() as u32;
+    let sides = (0..n).map(|k| (k, (k + 1) % n));
+    out.faces = vec![sides
+        .flat_map(|(i, j)| [[i, j, n], [j, i, n + 1]])
+        .collect()];
+    Some((out, twice))
+}
+
+/// A block of which one corner in a wall is drawn anywhere, and whether that runs through another wall.
+fn drawn_in(r: &mut Numbers) -> Option<(Triangles, bool)> {
+    let axes = some_axes(r);
+    let block = Block {
+        lo: [0.0; 3],
+        hi: [10.0; 3],
+        axes,
+    };
+    let mut body = block.mesh(r);
+    // Its corners stand there once for each triangle.
+    let at = body.corners.iter().position(|&p| {
+        let of = axes.map(|axis| dot(p, axis));
+        let on = |x: f64| x < 1e-6 || x > 10.0 - 1e-6;
+        of.iter().filter(|&&x| on(x)).count() == 1
+    })?;
+    let was = body.corners[at];
+    let wall = axes.map(|axis| dot(was, axis)).map(|x| {
+        if x < 1e-6 {
+            -1.0
+        } else if x > 10.0 - 1e-6 {
+            1.0
+        } else {
+            0.0
+        }
+    });
+    let to = r.three(12.0).map(|x| x + 5.0);
+    // How far out of the block it is, and how far from being on a wall.
+    let out = [0, 1, 2].map(|k| (to[k] - 5.0).abs() - 5.0);
+    let over = (0..3).any(|k| wall[k] * (to[k] - 5.0) > 5.0);
+    if out.iter().any(|x| x.abs() < 0.05) {
+        return None;
+    }
+    for p in &mut body.corners {
+        if (0..3).all(|k| (p[k] - was[k]).abs() < 1e-6) {
+            *p = block.at(to);
+        }
+    }
+    let inside = out.iter().all(|&x| x < 0.0);
+    Some((body, !inside && !over))
+}
+
+// Value: protects=a body whose one closed surface runs through itself is no solid, and nothing that lies in it is told, from a STEP file and from an STL; fails_when=every edge of it has two triangles and that is enough: a cube whose top is drawn in below its bottom had 600 mm³, and shared 2.5 mm³ with a block that it holds 5.5 mm³ of; why_new=only two surfaces were held against each other; seam=none; no_claim=what reaches no further than 1e-4 mm through the surface.
+#[test]
+fn a_surface_that_runs_through_itself_is_no_solid() {
+    let mut r = Numbers(9);
+    let mut b = OcctBackend::new();
+    let mut top = Triangles::cuboid([0.0; 3], [10.0; 3]);
+    top.faces.remove(1);
+    top.corners.push([5.0, 5.0, -2.0]);
+    let four = [[4, 5, 8], [5, 7, 8], [7, 6, 8], [6, 4, 8]];
+    top.faces.push(four.to_vec());
+    let mut bodies = vec![(top, true)];
+    let mut seen = [0; 4];
+    while bodies.len() < 160 {
+        let k = bodies.len() % 2;
+        let Some((body, twice)) = [tents, drawn_in][k](&mut r) else {
+            continue;
+        };
+        if seen[2 * k + usize::from(twice)] < 40 {
+            seen[2 * k + usize::from(twice)] += 1;
+            bodies.push((body, twice));
+        }
+        if seen == [40; 4] {
+            break;
+        }
+    }
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("body.step");
+    for (case, (body, twice)) in bodies.iter().enumerate() {
+        let what = format!("case {case}: {twice}, {body:?}");
+        let text = step(&[("body", "TESSELLATED_SOLID", body)]);
+        let [solid, mesh] = [&text, &stl(body)].map(|text| read(&mut b, text));
+        for h in [solid, mesh] {
+            let s = b.survey(h).expect("survey");
+            assert_eq!(s.solids, usize::from(!twice && h == solid), "{what}: {s:?}");
+            assert_eq!(s.open.is_empty(), !twice, "{what}: {s:?}");
+            let should = if *twice { 0.0 } else { body.volume().abs() };
+            assert!((s.volume - should).abs() < 1e-4, "{what}: {s:?}");
+            // (Of a mesh that faces inwards none is told either.)
+            let volume = body_volume(&mut b, h);
+            let told = !twice && (h == solid || body.volume() > 0.0);
+            assert_eq!(volume.is_ok(), told, "{what}: {volume:?}");
+            // Around a corner of it.
+            let probe = b.box3(0.5, 0.5, 0.5).expect("probe");
+            let [x, y, z] = body.corners[0].map(|x| x - 0.2);
+            let probe = b.translate(probe, x, y, z).expect("place it");
+            let common = b.common_volume(h, probe);
+            assert_eq!(common.is_ok(), !twice, "{what}: {common:?}");
+        }
+        std::fs::write(&file, text).expect("write");
+        let named = b.import_step_product(&file, "body").map(drop);
+        assert_eq!(named.is_ok(), !twice, "{what}: {named:?}");
+        if let Err(e) = named {
+            let why = "`body` is no solid: one of its surfaces runs through itself";
+            assert!(e.message.contains(why), "{what}: {e:?}");
+        }
+    }
+    assert!(seen.iter().all(|&n| n >= 20), "{seen:?}");
+}
 
 /// What a file may hold.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -547,11 +547,12 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 - **Measurable** — the compiler measures it like any solid: it is a valid operand of the
   obligation metrics (`clearance`/`interference`, §8.2) and of the DFM / discharge machinery, and
   its mate Ø is measured by `pocket_to_fit` (§8.1). An STL (triangle faces, no solid) is
-  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, or with a
-  closed surface inside another, such as a cavity) makes `interference` / `clearance` wherever it
-  meets another body INDETERMINATE (exit `3`), never a pass. What a body made of triangles (an STL, or a
-  STEP of triangles only) shares with another is measured twice, by the kernel's boolean and on the
-  faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
+  measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, running through
+  itself, or with a closed surface inside another, such as a cavity) makes `interference` / `clearance`
+  wherever it meets another body INDETERMINATE (exit `3`), never a pass. One that runs through itself
+  has no volume either: some places are in it twice, or in it the wrong way round. What a body made of
+  triangles (an STL, or a STEP of triangles only) shares with another is measured twice, by the kernel's
+  boolean and on the faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
   INDETERMINATE with the two numbers, and a `cut`, `fuse` or `intersect` with that body is `E0417`.
 - **Boolean-able** — `union`/`bore_hole`/`cut` accept it as an operand; the foreign B-rep stays
   untouched and the *result* of the boolean is your own editable solid. An STL is a surface without a
@@ -560,12 +561,13 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 - **Triangles only** — a STEP may hold a tessellated body, triangles without surfaces. Each of them is
   read as a plane face, and the body is a solid like any other: it is moved, cut, measured, checked and
   assembled, and written as a STEP with plane faces. What was round is as round as its triangles, and
-  has no cylinder to mate to. Where the file calls it a surface, it is one, as an STL is. So it is where
-  the triangles make no solid: they do not close, two of its surfaces run through one another (a hollow
-  that crosses the wall), or a part of it has no thickness (a sheet with a front and a back, a hollow
-  that touches the wall). What such a body shares with another cannot be measured, but how far it is
-  from it can. By its name (`"file.stp#name"`) or as a member of an `import_assembly` such a solid is an
-  error, as solids are asked for there.
+  has no cylinder to mate to. Where the file calls it a surface, it is one, as an STL is. Where it calls it
+  a solid and the triangles make none, it is an open surface: they do not close, a surface runs through
+  itself (a top drawn in below the bottom) or through another (a hollow that crosses the wall), or a part of
+  it has no thickness (a sheet with a front and a back, a hollow that touches the wall). Such a body has
+  no volume, and what it shares with another cannot be measured, but how far it is from one beside it
+  can. By its name (`"file.stp#name"`) or as a member of an `import_assembly` such a solid is an error, as
+  solids are asked for there.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and

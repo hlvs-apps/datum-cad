@@ -617,6 +617,7 @@ fn an_open_body_names_what_bounds_no_volume() {
             loose_faces: 0,
             free_edges: 4,
             unbalanced_edges: 0,
+            through_itself: false,
         },
         "{s:?}"
     );

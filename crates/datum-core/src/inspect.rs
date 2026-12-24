@@ -52,6 +52,9 @@ pub struct OpenParts {
     /// Over those: edges used by several faces whose orientations do not cancel (a flipped
     /// face, a non-manifold edge).
     pub unbalanced_edges: usize,
+    /// Whether the loose faces close, but run through themselves: some places are in their surface
+    /// twice, or in it the wrong way round.
+    pub through_itself: bool,
 }
 
 impl OpenParts {

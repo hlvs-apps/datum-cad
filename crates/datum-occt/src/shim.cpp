@@ -12346,6 +12346,10 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
       why = "a closed surface whose inside cannot be told from its outside";
       return {};
     }
+    if (runs_through_itself(solid)) {
+      why = "a closed surface that runs through itself";
+      return {};
+    }
     solids.push_back(solid);
   }
   return solids;
@@ -12411,12 +12415,13 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
 
 // [volume, area, centroid(3), moments(3) ascending, their axes(3 x 3), box min(3), box max(3),
 //  solids, shells, faces, edges, faces per GeomAbs_SurfaceType (11), open shells, open loose
-//  faces, free edges, other unbalanced edges, errors of volume, area, centroid and inertia] — 46
-// values. Unit density; a shape without volume (an open shell, a flat body) takes its centroid and
-// inertia from its area. The four before the errors say what was LEFT OUT of the volume because it
-// bounds none: the shells, the faces outside any shell (when together they bound none, else 0) and,
-// over those, the free and the other unbalanced edges (`edge_balance`) — so a report never shows a
-// bare 0 for an open body. The errors are infinite where unknown.
+//  faces, free edges, other unbalanced edges, whether the loose faces run through themselves, errors
+//  of volume, area, centroid and inertia] — 47 values. Unit density; a shape without volume (an open
+// shell, a flat body) takes its centroid and inertia from its area. The five before the errors say
+// what was LEFT OUT of the volume because it bounds none: the shells, the faces outside any shell
+// (when together they bound none, else 0) and, over those, the free and the other unbalanced edges
+// (`edge_balance`), or 1 where they are a mesh that closes and runs through itself — so a report never
+// shows a bare 0 for an open body. The errors are infinite where unknown.
 rust::Vec<double> OcctCtx::survey(std::size_t h) {
   try {
     const TopoDS_Shape& s = at(h);
@@ -12433,6 +12438,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     TopoDS_Compound closed;
     bb.MakeCompound(closed);
     std::size_t open_shells = 0, open_loose = 0, free_edges = 0, unbalanced_edges = 0;
+    bool through_itself = false;
     for (TopExp_Explorer ex(s, TopAbs_SHELL); ex.More(); ex.Next()) {
       const EdgeBalance b = edge_balance(ex.Current());
       if (bounds_volume(b)) {
@@ -12453,7 +12459,8 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
       }
       if (nloose > 0) {
         const EdgeBalance b = edge_balance(loose);
-        if (bounds_volume(b)) {
+        through_itself = bounds_volume(b) && runs_through_itself(loose);
+        if (bounds_volume(b) && !through_itself) {
           bb.Add(closed, loose);
         } else {
           open_loose = nloose;
@@ -12536,6 +12543,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
     for (std::size_t n : {open_shells, open_loose, free_edges, unbalanced_edges}) {
       out.push_back(static_cast<double>(n));
     }
+    out.push_back(through_itself ? 1.0 : 0.0);
     for (double error : {enclosed.error, area.error, body.centre_error, body.inertia_error}) {
       out.push_back(error);
     }

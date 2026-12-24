@@ -35,6 +35,10 @@ class ClosedMesh {
   // Whether nothing is between its triangles, a sheet with a front and a back.
   bool is_flat() const;
 
+  // Whether it runs through itself: then some places are in it twice, or in it the wrong way round, and
+  // nobody knows what is in the body.
+  bool runs_through_itself() const;
+
   // How this one stands to `other`; `touching`: whether a corner or the middle of a triangle of one
   // lies on the other.
   Stand to(const ClosedMesh& other, bool& touching) const;
@@ -48,7 +52,12 @@ class ClosedMesh {
   };
   Places places_in(const ClosedMesh& other) const;
   bool runs_through(const ClosedMesh& other) const;
-  bool holds(const gp_XYZ& p) const;
+  int turns_round(const gp_XYZ& p) const;
+  bool is_double(const gp_XYZ& p) const;
+  bool is_double_around(const gp_XYZ& middle, const gp_XYZ& along) const;
+  bool is_double_at(const std::array<gp_XYZ, 3>& a, const std::array<gp_XYZ, 3>& b, const gp_XYZ& na,
+                    const gp_XYZ& nb, const std::array<double, 3>& da,
+                    const std::array<double, 3>& db) const;
   std::vector<int> close_to(const gp_XYZ& p) const;
   std::array<gp_XYZ, 3> at(int triangle) const;
   const opencascade::handle<BVH_Tree<double, 3>>& tree() const;
@@ -73,5 +82,9 @@ class ClosedFacets {
   std::vector<ClosedMesh::Triangle> triangles_;
   std::unique_ptr<ClosedMesh> mesh_;
 };
+
+// Whether `closed`, a closed shape whose faces are triangles, is a surface that runs through itself. (Not
+// told, and false, where a face is no triangle.)
+bool runs_through_itself(const TopoDS_Shape& closed);
 
 }  // namespace datum_occt
