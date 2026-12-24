@@ -450,14 +450,8 @@ fn plan_deliverable_impl<B: GeometryBackend>(
     }
     // The hardware, named and placed exactly like the assembled STEP's.
     let named = hardware(design, &graph, names.clone());
-    let located_bolt = named.fasteners.iter().any(|f| {
-        datum_core::assembly::connector_is_located(
-            design,
-            &design.connectors[graph.edges[f.edge].connector],
-        )
-    });
-    // Measure located bolts and springs on the finished members at their solved poses.
-    let placements = if located_bolt
+    // Bolts and springs sit where the finished members at their solved poses carry them.
+    let placements = if !named.fasteners.is_empty()
         || datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
     {
         datum_core::geom::measure_deliverable(design, backend, root)?
