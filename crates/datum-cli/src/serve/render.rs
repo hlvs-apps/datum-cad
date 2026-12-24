@@ -1,7 +1,7 @@
 //! Pictures of the scene with a legend, for the agent: one child per picture.
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,9 +58,8 @@ async fn draw(
     let text = serde_json::to_vec(&job.spec).map_err(|e| format!("the request: {e}"))?;
     std::fs::write(&spec, text).map_err(files)?;
 
-    let mut command = Command::new(&job.exe);
+    let mut command = child::datum(&job.exe, "__display-render");
     command
-        .arg("__display-render")
         .arg(job.dir.out())
         .arg("--out")
         .arg(&png)

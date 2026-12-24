@@ -175,12 +175,18 @@ pub(crate) fn printer_flag() -> Option<&'static str> {
 /// names no printer is a usage error: printed, and the process exits `2`. A broken file or
 /// project default is returned as its diagnostics (with their own source).
 pub(crate) fn load_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
-    let loaded = datum_core::calibration::discover::load(file, printer_flag());
+    let loaded = read_calibration(file);
     if let Some(msg) = &loaded.flag_error {
         eprintln!("error: {msg}");
         std::process::exit(2);
     }
     loaded
+}
+
+/// [`load_calibration`] for a process that goes on: a `--printer` that names no printer is left in
+/// `flag_error`.
+pub(crate) fn read_calibration(file: &Path) -> datum_core::calibration::discover::Loaded {
+    datum_core::calibration::discover::load(file, printer_flag())
 }
 
 #[derive(Subcommand, Debug)]
@@ -497,7 +503,8 @@ enum Command {
         /// Update into an existing folder even where a datum document was edited in Fusion
         /// since datum saved it (E0929 otherwise): it is rebuilt — the edit stays in its version
         /// history. Also adopts a datum document that carries no export stamp naming this
-        /// export (never one of another export).
+        /// export (never one of another export), and builds a part anew that an export by an older
+        /// datum cannot compare with its new build.
         #[arg(long)]
         force: bool,
         /// A documents export: print what would change (the plan) and change nothing in
@@ -632,6 +639,7 @@ enum Command {
         #[arg(
             long,
             value_name = "GRAMS",
+            value_parser = parse_mass_budget,
             conflicts_with_all = ["var", "range", "minimize", "maximize"]
         )]
         material: Option<f64>,
@@ -4973,8 +4981,8 @@ fn write_infer_plan(
 
 /// Run the Milestone-5 OPTIMIZER: either a PARAM search (`--var/--range/--minimize|
 /// --maximize`) or a MATERIAL selection (`--material <budget>`). Reports the chosen
-/// value/material, the objective, and the feasibility; exits nonzero if no feasible
-/// solution exists.
+/// value/material, the objective, and the feasibility; exits `1` if no feasible
+/// solution exists and `3` if that is not known.
 ///
 /// The optimizer uses the param-override compile + the obligation-discharge engine
 /// as the feasibility oracle, building geometry with a FRESH backend per probe (the
@@ -5094,6 +5102,16 @@ fn parse_range(s: &str) -> Result<(f64, f64), String> {
     Ok((lo, hi))
 }
 
+/// Parse a mass budget in grams: a part cannot be held against `nan`, `inf` or less than nothing.
+fn parse_mass_budget(s: &str) -> Result<f64, String> {
+    let budget: f64 = s.trim().parse().map_err(|_| "not a number".to_string())?;
+    if budget.is_finite() && budget >= 0.0 {
+        Ok(budget)
+    } else {
+        Err("a mass budget is a finite number of grams, 0 or more".to_string())
+    }
+}
+
 /// Run the param search with the best available backend factory (a fresh OCCT
 /// backend per probe under the `occt` feature, else a fresh stub).
 #[cfg(feature = "occt")]
@@ -5116,12 +5134,13 @@ fn run_param_search(
 }
 
 /// Report a param-search outcome and choose the exit code: success with the optimum
-/// printed, or nonzero with the reason when no feasible value exists.
+/// printed, or nonzero with the reason: `3` where the answer is not known, `1` where no value of the
+/// range is feasible.
 fn report_optimize_outcome(
     config: &datum_core::optimize::OptimizeConfig,
     outcome: &datum_core::optimize::OptimizeOutcome,
 ) -> ExitCode {
-    use datum_core::optimize::{ObjectiveKind, OptimizeOutcome};
+    use datum_core::optimize::{NoFeasibleReason, ObjectiveKind, OptimizeOutcome};
 
     let unit = match config.dimension {
         datum_core::units::Dimension::Length => "mm",
@@ -5146,9 +5165,25 @@ fn report_optimize_outcome(
                 (ObjectiveKind::Mass(m), Some(v)) => {
                     println!("objective: mass = {} g ({})", fmt(v), m.name);
                 }
-                (_, None) => {
-                    println!("objective: (not measured)");
-                }
+                (kind, None) => match p.objective_between {
+                    Some((low, high)) => {
+                        let unit = match kind {
+                            ObjectiveKind::ParamValue => unit,
+                            ObjectiveKind::Mass(_) => " g",
+                        };
+                        println!("objective: between {} and {}{unit}", fmt(low), fmt(high));
+                    }
+                    None => println!("objective: (not measured)"),
+                },
+            }
+            if let Some(weighed) = &p.weighed {
+                println!("{weighed}");
+            }
+            if let Some(searched) = &p.searched {
+                println!(
+                    "searched: {} value(s) of {} over the feasible range and {} beside the best one",
+                    searched.values, config.variable, searched.beside
+                );
             }
             ExitCode::SUCCESS
         }
@@ -5158,7 +5193,16 @@ fn report_optimize_outcome(
                 config.variable,
                 reason.describe()
             );
-            ExitCode::FAILURE
+            match reason {
+                NoFeasibleReason::Undecided(_)
+                | NoFeasibleReason::NoneInRange {
+                    any_indeterminate: true,
+                } => ExitCode::from(EXIT_INDETERMINATE),
+                NoFeasibleReason::NoneInRange {
+                    any_indeterminate: false,
+                }
+                | NoFeasibleReason::InvalidConfig(_) => ExitCode::FAILURE,
+            }
         }
     }
 }
@@ -5178,7 +5222,9 @@ fn run_material_selection(
     input: datum_core::pipeline::CompileInput,
     budget_grams: f64,
 ) -> ExitCode {
-    use datum_core::optimize::{MaterialConstraint, MaterialObjective, MaterialOutcome};
+    use datum_core::optimize::{
+        MaterialConstraint, MaterialObjective, MaterialOutcome, NoMaterialReason,
+    };
 
     let outcome = run_select_material(
         input,
@@ -5196,14 +5242,29 @@ fn run_material_selection(
             if let Some(mass) = choice.mass_grams {
                 println!("mass = {} g (<= {} g budget)", fmt(mass), fmt(budget_grams));
             }
+            if let Some((low, high)) = choice.mass_between {
+                println!(
+                    "mass = between {} and {} g (<= {} g budget): what the solids of the design \
+                     share is known no closer",
+                    fmt(low),
+                    fmt(high),
+                    fmt(budget_grams)
+                );
+            }
             if let Some(cost) = choice.relative_cost {
                 println!("relative cost = {} (minimized)", fmt(cost));
+            }
+            if let Some(weighed) = &choice.weighed {
+                println!("{weighed}");
             }
             ExitCode::SUCCESS
         }
         MaterialOutcome::None(reason) => {
             eprintln!("error: no material selected — {}", reason.describe());
-            ExitCode::FAILURE
+            match reason {
+                NoMaterialReason::Undecided(_) => ExitCode::from(EXIT_INDETERMINATE),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

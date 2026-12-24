@@ -1,0 +1,9 @@
+// The paths are all that is wrong: no file is looked for under another name.
+import_font brand "fonts\Brand.ttf";
+import_geometry cube "..\..\new.step";
+import_assembly rail "..\..\track.step";
+
+fn main() {
+    process fdm;
+    emit fuse(cube, extrude(text_profile("A", 5mm, font: brand), 1mm, datum_z()));
+}

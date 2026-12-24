@@ -12,8 +12,9 @@
 //!   outlines — validated and wound counter-clockwise by datum's own
 //!   [`datum_core::geom::polygon_points`]) or [`GeometryBackend::profile_outline`] (exact
 //!   arcs; a circle is two exact half arcs), built in the plane's `(u, v)` frame and moved
-//!   onto the plane; a profile's further loops are holes (each built alike and cut);
-//! - extrude → [`GeometryBackend::extrude`]; revolve → [`GeometryBackend::revolve_profile`]
+//!   onto the plane; an area's further loops are holes (each built alike and cut);
+//! - extrude → [`GeometryBackend::extrude`], the solids of a sketch of several areas as one
+//!   [`GeometryBackend::compound`]; revolve → [`GeometryBackend::revolve_profile`]
 //!   (its re-seated result turned back onto the model axis); sweep along ONE arc →
 //!   [`GeometryBackend::sweep`] (datum's canonical `arc_path` frame, moved onto the path's
 //!   start), along one line → an extrude, along a chain of tangent lines and arcs →
@@ -53,15 +54,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use datum_core::geom::{
-    arc_through, GeometryBackend, GeometryError, Handle, OutlinePoint, PathSpec, PathSpecKind,
-    ProfileAxis, SegmentSweepSpec, SweepPiece, MAX_PATTERN_COPIES, PATH_ARC_SEGMENTS_PER_QUARTER,
+    arc_through, GeometryBackend, GeometryError, Handle, PathSpec, PathSpecKind, ProfileAxis,
+    SegmentSweepSpec, SweepPiece, MAX_PATTERN_COPIES, PATH_ARC_SEGMENTS_PER_QUARTER,
 };
 use datum_core::param::ExprEval;
 use datum_core::path_frame::PathFrame;
 
 use crate::model::*;
 use crate::target::Scope;
-use frame::{axis_vec, cross, dot, norm, place, rotation, scale, sub, unit, Frame, Loop, Vec3};
+use frame::{axis_vec, cross, dot, norm, place, rotation, scale, sub, unit, Frame, Vec3};
 
 /// One live body slot of a replayed component.
 #[derive(Clone, Debug, PartialEq)]
@@ -668,90 +669,9 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         }
     }
 
-    /// The closed loops of a profile sketch, in its plane's `(u, v)` coordinates.
-    fn loops(&mut self, s: &Sketch) -> Result<Vec<Loop>, String> {
-        let mut out = Vec::with_capacity(s.curves.len());
-        for (i, c) in s.curves.iter().enumerate() {
-            let lp = match c {
-                Curve::Ellipse {
-                    center,
-                    width,
-                    height,
-                } => Loop::Ellipse {
-                    c: self.p2(*center)?,
-                    rx: self.num(*width)? / 2.0,
-                    ry: self.num(*height)? / 2.0,
-                    angle: 0.0,
-                },
-                Curve::Circle { center, diameter } => Loop::Circle {
-                    c: self.p2(*center)?,
-                    r: self.num(*diameter)? / 2.0,
-                },
-                Curve::Rect {
-                    corner,
-                    width,
-                    height,
-                } => {
-                    let (u, v) = self.p2(*corner)?;
-                    let (w, h) = (self.num(*width)?, self.num(*height)?);
-                    Loop::Poly(vec![(u, v), (u + w, v), (u + w, v + h), (u, v + h)])
-                }
-                Curve::Polygon { vertices } => {
-                    let mut pts = Vec::with_capacity(vertices.len());
-                    for v in vertices {
-                        pts.push(self.p2(*v)?);
-                    }
-                    Loop::Poly(pts)
-                }
-                Curve::Outline { start, segments } => {
-                    let s0 = self.p2(*start)?;
-                    let mut cur = s0;
-                    let mut pts = Vec::with_capacity(segments.len());
-                    for seg in segments {
-                        match *seg {
-                            Segment::Line { to } => {
-                                pts.push(OutlinePoint {
-                                    at: cur,
-                                    arc_through: None,
-                                });
-                                cur = self.p2(to)?;
-                            }
-                            Segment::Arc { mid, to, .. } => {
-                                pts.push(OutlinePoint {
-                                    at: cur,
-                                    arc_through: Some(self.p2(mid)?),
-                                });
-                                cur = self.p2(to)?;
-                            }
-                        }
-                    }
-                    let gap = (cur.0 - s0.0).hypot(cur.1 - s0.1);
-                    if gap > 1e-9 * (1.0 + s0.0.hypot(s0.1)) {
-                        return Err(format!(
-                            "curve {i}: the outline does not close at this point (gap {gap} mm)"
-                        ));
-                    }
-                    if pts.iter().all(|p| p.arc_through.is_none()) {
-                        Loop::Poly(pts.iter().map(|p| p.at).collect())
-                    } else {
-                        Loop::Outline(pts)
-                    }
-                }
-                Curve::Chain { .. } | Curve::Spline { .. } | Curve::Helix { .. } => {
-                    return Err(format!("curve {i} of the profile is open"));
-                }
-            };
-            out.push(lp);
-        }
-        if out.is_empty() {
-            return Err("the profile sketch holds no curve".to_string());
-        }
-        Ok(out)
-    }
-
-    /// The solid of a profile REGION: `make` applied to the outer loop's face, minus
-    /// `make` of every hole loop's face.
-    fn region(
+    /// The solid of one filled AREA: `make` applied to the outer loop's face, minus `make` of
+    /// every hole loop's face.
+    fn area(
         &mut self,
         loops: &[Loop],
         mut make: impl FnMut(&mut B, Handle) -> Result<Handle, String>,
@@ -860,17 +780,25 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             } => {
                 let sk = sketch_of(comp, *profile)?;
                 let fr = self.frame(comp, &sk.plane)?;
-                let loops = self.loops(sk)?;
+                let areas = sketch_areas(&mut self.ev, sk)?;
                 let d = self.num(*distance)?;
                 let negative = *direction == ExtentDirection::Negative;
-                let solid = self.region(&loops, |b, face| {
-                    let face = if negative {
-                        kernel(b.translate(face, 0.0, 0.0, -d))?
-                    } else {
-                        face
-                    };
-                    kernel(b.extrude(face, d))
-                })?;
+                let mut solids = Vec::with_capacity(areas.len());
+                for area in &areas {
+                    solids.push(self.area(area, |b, face| {
+                        let face = if negative {
+                            kernel(b.translate(face, 0.0, 0.0, -d))?
+                        } else {
+                            face
+                        };
+                        kernel(b.extrude(face, d))
+                    })?);
+                }
+                // The areas are clear of each other (checked by the model): nothing to fuse.
+                let solid = match solids.as_slice() {
+                    [one] => *one,
+                    many => kernel(self.backend.compound(many))?,
+                };
                 let solid = place(&mut *self.backend, solid, &fr.pose())?;
                 self.made(st, fi, *op, solid)
             }
@@ -892,7 +820,7 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
                 for (k, s) in sections.iter().enumerate() {
                     let sk = sketch_of(comp, *s)?;
                     let fr = self.frame(comp, &sk.plane)?;
-                    let loops = self.loops(sk)?;
+                    let loops = sketch_loops(&mut self.ev, sk)?;
                     let [lp] = loops.as_slice() else {
                         return Err(format!(
                             "loft section {k} holds {} loops — the backend lofts one loop per \
@@ -1153,7 +1081,7 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             return Err("a revolve profile on a path-start plane".to_string());
         }
         let fr = self.frame(comp, &sk.plane)?;
-        let loops = self.loops(sk)?;
+        let loops = sketch_loops(&mut self.ev, sk)?;
         let a = axis_vec(axis_index(axis));
         if dot(a, fr.n).abs() > 1e-12 {
             return Err("the revolve axis does not lie in the profile's plane".to_string());
@@ -1175,7 +1103,7 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         }
         let ang = self.num(angle)?;
         let pa = ProfileAxis { point: p0, dir: d2 };
-        let solid = self.region(&loops, |b, face| kernel(b.revolve_profile(face, pa, ang)))?;
+        let solid = self.area(&loops, |b, face| kernel(b.revolve_profile(face, pa, ang)))?;
         // The backend re-seats the result: the axis on +Z, the direction (dy, −dx) on +X —
         // and a profile on the −X side is turned half a revolution first. Turn it back onto
         // the model: X_r = dy·u − dx·v, Y_r = −n, Z_r = the axis.
@@ -1212,14 +1140,14 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
             if sk.plane != SketchPlane::Base(BasePlane::XZ) {
                 return Err("a sweep along a helix takes its profile on the XZ plane".to_string());
             }
-            let loops = self.loops(sk)?;
+            let loops = sketch_loops(&mut self.ev, sk)?;
             let spec = datum_core::geom::helix_path_spec(r, p, t).map_err(|d| d.message)?;
-            return self.region(&loops, |b, face| kernel(b.sweep(face, &spec)));
+            return self.area(&loops, |b, face| kernel(b.sweep(face, &spec)));
         }
         let (fc, shape) = self.path(comp, path)?;
         let sk = sketch_of(comp, profile)?;
         let pf = self.frame(comp, &sk.plane)?;
-        let loops = self.loops(sk)?;
+        let loops = sketch_loops(&mut self.ev, sk)?;
         // The profile must lie in the plane normal to the path at its start.
         if dot(pf.n, fc.n).abs() < 1.0 - 1e-9 {
             return Err("the profile's plane is not normal to the path at its start".to_string());
@@ -1247,14 +1175,14 @@ impl<B: GeometryBackend + ?Sized> Cx<'_, B> {
         let solid = match shape {
             PathShape::Arc { radius, angle } => {
                 let spec = arc_spec(radius, angle)?;
-                self.region(&mapped, |b, face| kernel(b.sweep(face, &spec)))?
+                self.area(&mapped, |b, face| kernel(b.sweep(face, &spec)))?
             }
             PathShape::Line { length } => {
-                self.region(&mapped, |b, face| kernel(b.extrude(face, length)))?
+                self.area(&mapped, |b, face| kernel(b.extrude(face, length)))?
             }
             // (Its joints are in the component's frame already.)
             PathShape::Chain(spec) => {
-                return self.region(&mapped, |b, face| kernel(b.sweep_segment_path(face, &spec)));
+                return self.area(&mapped, |b, face| kernel(b.sweep_segment_path(face, &spec)));
             }
         };
         place(&mut *self.backend, solid, &fc.pose())

@@ -204,7 +204,7 @@ fn signature(
             out.push(match bindings.get(&slot).map(|b| b.sym) {
                 Some(Sym::Tracked(e)) => (0, Some(e), deps),
                 Some(Sym::Const) => (1, None, deps),
-                Some(Sym::Untracked) | None => (2, None, deps),
+                Some(Sym::Untracked | Sym::WithLetters(_)) | None => (2, None, deps),
             });
         }
     }

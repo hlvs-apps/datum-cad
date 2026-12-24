@@ -48,6 +48,8 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `sweep(…, helix_path)` | the profile on XZ (the helix's axial section) swept along the helix as fixed NURBS curves (one per half turn, degree-9 Bézier pieces of the exact helix) with a GUIDE RAIL (a helix through the profile's box centre), `PerpendicularOrientationType` | **works for a printed thread's groove** (a 10-turn M6 groove 113.40553877 mm³ vs Pappus 113.40553869, area to 1e-11); every other helix sweep **freezes**: a large, steep section comes out WRONG (the funnel ramp, 11.6 × 21 mm at 76 mm pitch: 9120 vs 13469 mm³; measured 2026-12-02). A rail through a profile vertex fails (`ASM_SWEEP_INTERNAL_ERROR`); `coilFeatures.createInput` makes circle / square / triangle sections only. The helix is fixed at export (its radius, pitch and turns do not follow) |
 | `loft([profiles], h, z)` | profiles on offset planes + `loftFeatures` | **works**; polygon sections whose vertices lie at different fractions of their outlines **freeze** (Fusion lofts by arc length, datum vertex to vertex, §13.1) |
 | `ellipse_profile(w,h)` | pinned center, axis-aligned major-axis construction line, two driving radius dimensions; equal diameters give a circle | live revolve and parameter update verified on Fusion 2707.1.7; extrude, revolve, arc sweep and ordinary loft verified by kernel replay |
+| a sketch of several filled areas | one extrude of all of them, found by `areasOf` (§4.3) | **works**, exact |
+| `extrude(text_profile(…), h)` | the letters drawn as they are at export, without dimensions, in one or more sketches (§4.3) | **works**, exact; place and depth parametric, the letters not (`W0910`); a font file's letters **freeze** |
 | `rect/circle/polygon_profile` | sketch lines/circles pinned by dimensions | **works** (pinning recipe §4.2 — with the perturbation caveat) |
 | `regular_profile(n, af)` | `addScribedPolygon` + construction circle Ø `af` | **works**, `n` fixed at export (not a parameter) |
 | `rounded_rect_profile` / `fillet_profile` | sketch `addFillet` + radial dimension | **works** |
@@ -289,6 +291,55 @@ are found, and stamped on their next update).
   baked in at export (changing the count needs a re-export).
 - `sketch.isFullyConstrained` is readable — assert it in debug output.
 - Profiles: `sketch.profiles.item(i)`; `profile.areaProperties()` for checks.
+
+### 4.3 Several filled areas in one sketch
+
+Fusion makes a profile of the inside of EVERY closed loop, what lies in it cut out: an `Ä` gives
+four (the letter, its two dots, and the inside of the letter's hole), and lists them in an order
+of its own. For one area the writer takes the largest profile with its number of loops
+(`profileOf`); for a sketch of several (MODEL.md §2) that would drop letters or fill holes, so
+`areasOf(s, [loops of each area])` reads which profile lies in which: a loop is the OUTER one of
+the profile inside it (`ProfileLoop.isOuter`) and an inner one of the profile round it, and both
+name the same sketch curve (`ProfileCurve.sketchEntity`, compared by `entityToken`). The filled
+profiles are an even number of loops deep. Their loops must be the ones the model has, else the
+script stops. All of them go into one `ObjectCollection` for `extrudeFeatures.createInput`: a new
+body per area, or one join / cut.
+
+The loops per area are part of the document's structure (§14.1): a hole that goes to another area
+is a rebuild, a letter that only moves an update. The parameters script is not written for values
+at which areas touch.
+
+**Letters** (`extrude(text_profile(…), h)` in the technical lettering, MODEL.md §2): no parameter moves a
+letter's points, so `letters(s, rows, stamp)` draws them AT their places, without dimensions. A shape
+is a constant of the script named by the hash of its outline (`G_…`), sent once, and a row gives the
+places of all its letters. A long text is several sketches (at most 10 000 characters of numbers
+each), all on the base plane: a sketch with its extrude is one step of a script split over calls (§7.1),
+where one on an offset plane would keep every step that uses the plane in one call. The extrude starts
+where a move by constants (along the plane's normal also by a parameter) takes the letters; a move in
+the plane by a parameter is one `Move` of all of them. One combine then cuts or joins them. Letters of
+a font file are Bézier curves and stay a frozen body (§7).
+
+**Measured** (cloud `Latest`, 2026-12-23): `II`, `8`, `Ä`, an `@`-like nesting and `OTTO Ä8` equal datum's
+build before and after a change of parameters (MODEL.md §6). `examples/text_label.datum` likewise: the
+plate (volume and area to the 1e-6 the report prints, at `w` 50 → 60, `t` 4 → 5 too) and the tag. A plate
+with 256 letters of 79 shapes comes in 3 calls and is exact too, also at another place and depth:
+
+| 256 letters of 79 shapes, 5 sketches | ms |
+| --- | --- |
+| drawn from end point to end point (a sketch point of its own per vertex: 11 400; each shape once and then `Sketch.copy`: 38 000) | 5200 |
+| the 5 extrudes | 3900 |
+| named, moved and cut | 3400 |
+| the datum check and the report | 5800 |
+| three parameters changed, recomputed and measured | 14 400 |
+
+A `chain`, which pins every point by dimensions (12 for an `I`), took 90 s for 55 letters.
+
+A text changed in datum and pushed into the saved documents (`datum push test`) is a new version of the
+part: the timeline is kept up to the group that draws the letters (§14.3, 2.). A changed depth is an
+update of the parameters.
+
+`cargo test -p datum-param --test fusion_areas -- --ignored` (needs node) runs `areasOf` against
+2000 random nestings, listed in random order.
 
 ## 5. References by geometric key
 
@@ -963,9 +1014,10 @@ build of every part and its solve of every occurrence there) and writes the step
 a part whose holes only MOVE keeps its volume and box, but its rims carry joints) or that datum
 builds differently there, by its measurements or in a frozen body (`checkPart` against datum's
 build at the value, 1e-4 mm surface tolerance; `checkFrozen` against the `frozen` stamps (§14.1) of
-the bodies datum builds there when one is another: no parameter moves a frozen body, so such a part
-is reported not to follow, also when it measures the same — a hole moved inside a frozen plate, or
-only a cutting tool that got longer; a part whose derived parameter has not caught up yet is
+the bodies datum builds there when one is another, `checkLetters` against the `letters` stamps (§14.3)
+of the texts: no parameter moves a frozen body or a letter, so such a part is reported not to follow,
+also when it measures the same — a hole moved inside a frozen plate, only a cutting tool that got
+longer, a label "21" for "12"; a part whose derived parameter has not caught up yet is
 `datum: reference not updated` and retried by the runner), `assembly` (every occurrence against
 datum's solve, 1e-4 mm / rotation entries 1e-6; not saved), `reset`, the parts `back`,
 `assembly back` (saved at the exported value). The steps are listed in the parameters script's
@@ -1133,13 +1185,20 @@ datum export montage.datum --target fusion --documents … -o export/
 datum fusion-push export/<design>.fusion.ts --project "<project>" --into "<folder>"   # by name
 datum fusion-push export/<design>.fusion.ts --folder <folder id>                       # by id
 datum fusion-push … --dry-run      # print the plan, change nothing
-datum fusion-push … --force        # also rebuild documents edited in Fusion (E0929 otherwise)
+datum fusion-push … --force        # rebuild what is refused otherwise (E0929): edited in Fusion, an old export
 ```
 
 Every documents push is such an update: without `--folder` / `--into` it makes a new folder in
 `--project` and every document is new. A push that stopped (an error, a lost engine, an expired
 login) is resumed by running the same command again — what is saved and stamped already is
 `unchanged` the second time. (`--start-at` applies only to `--checks-only`.)
+
+The files of the export are read once, all of them before Fusion is asked for anything
+(`fusion_push/files.rs`); one that cannot be read ends the push there (`E0925`). So does one that is no
+longer what was read when all of them have been: the next export was being written there, and what was
+read would be a mix of two (`the export was written anew while it was read; push again`). Once Fusion is
+asked, the next export may be written into the same folder: the push goes on with the files it checked, and
+stamps each document with what it was built from. The push after it brings the new export.
 
 `--dry-run` changes nothing in Fusion: it makes no project, no folder, no tree root and saves
 nothing (a missing `--project` of a `--tree` dry run is reported, the plan then all `new`). It
@@ -1158,9 +1217,9 @@ values as design attributes (group `datum`) on every document it saves:
 | --- | --- |
 | `key` | the datum IDENTITY: a named part's naming site `name:<file>:<fn>:<binding>` (LANGUAGE.md §7.5 — a rename via `datum names rename` keeps it), else its first occurrence's member path `member:<path>`; `parameters`; `assembly` |
 | `fp` | the FINGERPRINT: FNV-1a 64 of the document's scripts in run order, comment lines and the export identities left out (they hash the whole model), the values every parameter is declared with masked (its user-parameter COMMENT, §3.4, is kept: a changed description changes `fp`) — plus `name=value` of the parameters the part actually reads (a feature's or a joint origin's expression) |
-| `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, an edge's or face's KEY point beside the expressions it follows (`edgeByKey`, `faceByKey`, §5 — picked once on the default geometry, then Fusion's topology naming carries the entity through a parameter change), a joint origin's ANCHOR (its rim or face point, normal and radius — the entity it sits on, picked like a key) and its frame at the export values (origin, z, x — every update checks each joint origin is at datum's frame to 1e-4 mm), datum's measured build (`checkPart`), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, a key's expressions, direction and normal (another edge or face picked, also the mirror one of a symmetric box), a key without its expressions (an older script), a joint origin's anchor KIND (rim, face, component origin) and offset expressions, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. A keyed edge or face, or a joint origin's entity, that a change makes ANOTHER entity while the structure stays the same is caught on the update: `checkPart` (solids, volume, area, box to 1e-4 mm) and the joint-origin check fail, and the part is rebuilt. The rows of a table cut between scripts count as one run (where the cut falls is no structure; where a part's BUILD is cut between stage scripts is — a parameter that grows a part's script past the size of one call is a rebuild). Equal while only VALUES or DESCRIPTIONS moved. Stamped with its RECIPE: `s2:<hash>` (`sync::STRUCTURE_RECIPE`); a stored structure by another recipe — an older datum's, untagged — or none is not compared: such a document stays `unchanged` while its scripts are (a part: `fp` equal; the assembly: `fp` and `parts` equal, no reference out of date), else it is planned as a `rebuild` and stamped `s2:` — a part edited in place first (§14.3, keeping its faces and joint origins), the assembly's joints and occurrences deleted and inserted again (§14.2). An update's checks cannot see every change (a hole moved inside a plate keeps solids, volume, area and box), so such a document is never only updated. |
+| `structure` | what the scripts BUILD, read as a syntax tree (`sync::structure_masking`): every top-level statement but datum's helpers (a declaration of a name the prelude or the frozen-body runtime declares: a datum upgrade that changes a helper is an update, checked) — the build, each frozen body and its data key, every data table (the assembly's insert / joint / check rows, the member table); the part's own name, the joint origins' names and keys and the group marks (`TLM(…)`, §14.3) left out. A number is masked only where an explicit ALLOW-LIST says an update of the parameters changes it or only a check reads it: a declared value, expected value and comment (`paramRef`, `param`), a sketch's default coordinates and sizes beside their expressions (`rect`, `circle`, `ellipse`, `poly`, `chain`, `halfDisc`, `hole`, `pathCircle`), a sketch frame and an angled plane's normal, an edge's or face's KEY point beside the expressions it follows (`edgeByKey`, `faceByKey`, §5 — picked once on the default geometry, then Fusion's topology naming carries the entity through a parameter change), a joint origin's ANCHOR (its rim or face point, normal and radius — the entity it sits on, picked like a key) and its frame at the export values (origin, z, x — every update checks each joint origin is at datum's frame to 1e-4 mm), datum's measured build (`checkPart`), an occurrence's pose in the insert / check / motion rows and a part's box (every update checks them). Every other number is structure — a constant box placed by `prismAt`, a fixed polygon (`polyAt`), a merged move (`moveM`), a frozen body's pose, a helix, a spline, a key's expressions, direction and normal (another edge or face picked, also the mirror one of a symmetric box), a key without its expressions (an older script), a joint origin's anchor KIND (rim, face, component origin) and offset expressions, a joint's rows, document, kind, axis, twist and limits, a helper added later: a constant moved in datum, a joint changed, a part renamed or replaced in the assembly → `rebuild`. A keyed edge or face, or a joint origin's entity, that a change makes ANOTHER entity while the structure stays the same is caught on the update: `checkPart` (solids, volume, area, box to 1e-4 mm) and the joint-origin check fail, and the part is rebuilt. The rows of a table cut between scripts count as one run (where the cut falls is no structure; where a part's BUILD is cut between stage scripts is — a parameter that grows a part's script past the size of one call is a rebuild). Equal while only VALUES or DESCRIPTIONS moved. Stamped with its RECIPE: `s2:<hash>` (`sync::STRUCTURE_RECIPE`); a stored structure by another recipe — an older datum's, untagged — or none is not compared: such a document stays `unchanged` while its scripts are (a part: `fp` equal, and its faces compared, `parts` below; the assembly: `fp` and `parts` equal, no reference out of date), else it is planned as a `rebuild` and stamped `s2:` — a part edited in place first (§14.3, keeping its faces and joint origins), the assembly's joints and occurrences deleted and inserted again (§14.2). An update's checks cannot see every change (a hole moved inside a plate keeps solids, volume, area and box), so such a document is never only updated. |
 | `sig` | the document's SIGNATURE when datum saved it, `2:<hash>`: its timeline items (name, kind, suppressed; a derive and an occurrence by kind only — their names carry the referenced document's name and version, which a rename or a new version of a part changes), its user and model parameters' expressions, its counts — the hand-edit check; a signature by another recipe (`2:` is the version) is not compared |
-| `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with |
+| `parts` | the assembly: the hash of every part's and the parameters document's `fp` it was saved with. A part: what is known of its faces. Its `fp`: every face lies where datum's build has it, because datum built the part whole and its check passed, or held each face against a new build (§14.3). `failed <fp>`: datum built it whole, and `--keep-going` saved it although its check failed. Anything but `fp`, and the part is compared once more, whatever else is equal. (The name is the assembly's because every datum before this stamp removes `parts` from a part it saves, so the stamp never outlives a push that did not compare.) |
 | `frozen` | NOT on the design: on the base feature of each frozen body and surface sheet, the STAMP of its exact geometry, `f1:<hash>` (`brep::frozen_stamp`): FNV-1a 64 over every number of its data and of the pose it is built at (§13.3), written by the build that makes the body. An update, an edit in place and a parameter check compare it (§14.2, §14.3, §13.6): a hole moved inside a frozen plate keeps solids, volume, area and box, so no measurement tells it. |
 
 Each joint origin is named after datum's SOURCE (`documents::joint_sites`, JOINTS.md §5):
@@ -1226,7 +1285,9 @@ keeps):
 | the folder holds … | action | Fusion |
 | --- | --- | --- |
 | the document, `fp` equal | `unchanged` | untouched — no new version (renamed when its name changed: `DataFile.name`, no version) |
-| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved, named at the end) |
+| a part, `fp` or `structure` equal, but not known to have every face in place (its `parts` stamp is not its `fp`: a datum before this check saved it, or its own check failed) | `rebuild` | ONCE: held against a scratch build (§14.3). Every face the same: stamped and saved as a new version (`compared face by face`), the assembly then updated. Else rebuilt whole. The scratch build fails the part's check: the push stops, `E0926`; with `--keep-going` the part is rebuilt whole, saved and named at the end, or left as it is when it holds that very build already (`failed <fp>`) |
+| a part that is to be rebuilt and could be edited in place or compared, and the export has no EDIT script that compares its faces (an export by datum v0.36.0.0 or older) | refused | `E0929` before anything changes, naming the parts: export again. `--force`: resumed or rebuilt whole. A part whose update turns out not to follow stops the push there, itself untouched |
+| a part, `structure` equal, `fp` not (parameter values it reads, a parameter's description — §3.4 —, or a rename) | `update` | its references brought to the latest PARAMETERS document (its `<name>_Ref` take the new comments with them), every declared user parameter's comment set (`setComments`, also stamping `datum` / `name` on a document of an older export), recomputed, checked (`checkPart` 1e-4 mm, every frozen body's `frozen` and every text's `letters` stamp the export's, every joint origin at datum's frame), stamped, renamed, saved: a NEW VERSION, timeline untouched. Does not follow (a check or a stale reference) → `rebuild` (`part … does not follow by an update (…) — rebuilt`: edited in place first, §14.3); a rebuild whose check fails stops the push, `E0926` (`--keep-going`: saved with `parts` = `failed <fp>` and named at the end; the next push compares it again) |
 | a part, `structure` differs (its geometry changed) — or stamped by an older datum (another recipe, §14.1: not compared), `fp` not | `rebuild` | the SAME document, a NEW VERSION, in the first of these that follows (§14.3): EDITED in place (the same timeline structure: the new values set), else RESUMED (the timeline kept up to the first group of the build that changed), else rebuilt whole |
 | a part whose link to the parameters document is lost (§13.7), whatever else is equal | `rebuild` | rebuilt whole (§14.3, 3.), the only way to a new link: no edit in place, no resumed rebuild, no waiting for a value that never comes. `--dry-run` names it (`its link to the parameters document is lost`). A joint outside datum on a raw face of it breaks, one on a `datum:<name>` joint origin stays (§14.4) |
 | the parameters document, `fp` differs | `update` | every free parameter — found by its `datum` / `name` attribute, else an older export's `datum: <name>` comment — set to its value and its COMMENT (§3.4) and stamped with the attribute (a new one added; one the export no longer has kept and reported), stamped, saved: a new version |
@@ -1237,7 +1298,7 @@ keeps):
 | a document of this export the export no longer has | — | NEVER deleted: a `note:` names it |
 | a document that does not open in the scan (an outside assembly whose references cannot load, a file still uploading: `invalid id`) | — | a `note:`; treated as a document outside datum (never changed; its name is taken) |
 | a datum document whose signature differs from the stamped one | refused | `E0929` (nothing changed) — `--force`: rebuilt, the edit stays in its version history |
-| a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …` with this export's `<stem>`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild` |
+| a document of an older export (no `key`) | `update` | adopted: matched by its stamp (`datum` / `export` = `<stem>.<comp>.fusion (component #<i> <comp>) …` with this export's `<stem>`, the component name the export gave before part names — `legacy` in the manifest), checked, stamped, renamed; does not follow → `rebuild`. The next push compares its faces, as in the second row |
 | a document of ANOTHER export (another scope, or an export stamp naming another export) | — | untouched, not reported; its name taken (`E0929`) — also with `--force` |
 | a datum document without an export stamp | refused | `E0929` when it carries a wanted identity or name — `--force`: adopted as this export's |
 | a document open in the session with unsaved changes | refused | `E0929` before anything is read — never closed (that would discard the changes); datum's own unfinished copy (stamped `datum` / `work` or `rebuild` at its file's latest version) is closed unsaved instead |
@@ -1245,7 +1306,8 @@ keeps):
 Order: the parameters document; the updates (the parameters document CLOSED — a part reads a
 derived value only from the saved version of a closed source, §13.6); the rebuilds and new parts
 (the parameters document open for the derive); the assembly; the parameter checks of the export
-(§13.6) when anything changed. A run ends `new versions: n — <documents>` or `up to date: no
+(§13.6) when the parameters document or a part changed. (A part that was only compared did not, nor did an
+assembly that only took new versions.) A run ends `new versions: n — <documents>` or `up to date: no
 document changed`.
 
 #### Measuring push time and reusing a folder scan
@@ -1317,12 +1379,16 @@ structure, a check that fails, an error) closes the document unsaved and goes on
 A FROZEN body has no values to set, so before anything is set its exact geometry must be the new
 build's already: the `frozen` stamp (§14.1) of each base feature equal in both timelines, else
 `datum: not editable: frozen body … changed`. An unchanged one does not stop the edit of another
-feature.
+feature. Nor have the letters of a text (§4.3): the sketch that holds them is stamped with their
+hash (`datum` / `letters`), and other letters, or the same ones elsewhere, are
+`datum: not editable: the letters of sketch … changed`. The part is then rebuilt from the group that
+draws them on (2.).
 
 A document saved by datum v0.36.0.0 or older has no such stamp, and its frozen bodies may be old
-ones although the document is stamped current (the edit compared their volume and area only). Its
-next update therefore stops with `datum check: part … was saved by a datum that did not stamp the exact geometry
-of its frozen body …`, and the part is compared with a new build ONCE: the bodies its base features
+ones although the document is stamped current (the edit compared their volume and area only). An
+update of it stops with `datum check: part … was saved by a datum that did not stamp the exact geometry
+of its frozen body …`, and the part is compared with a new build ONCE, as every part of such a datum is
+(below): the bodies its base features
 hold (`BaseFeature.sourceBodies`) with the new build's, by the numbers that DEFINE every face (a
 plane's normal, a cylinder's, cone's, sphere's or torus's place, axis and radii, a NURBS surface's
 poles, weights and knots; beside its area, centroid and side) and every edge (a circle's or arc's,
@@ -1346,6 +1412,22 @@ do what the script expects. Offline only, against a fake of the objects used
 (`cargo test -p datum-param --test fusion_frozen_edit -- --ignored`, needs node): a parameter check
 that finds another frozen body, and a resumed rebuild past one.
 
+**A part saved before every face was compared.** Datum v0.36.0.0 and older edited parts in place without
+the comparison of the finished faces: a fillet could stay at its old corner, and the part was stamped
+current, group marks included. No number of the scan tells such a part from a right one, so each part
+document says itself that it was compared (`parts`, §14.1). One that does not is held against a scratch
+build once, also when nothing changed in datum. That costs one build per part and makes a new version of
+it, which carries the stamp. A part with the wrong face is rebuilt whole, not resumed: the marks before the
+face are those of the right build. For the same reason a CHANGED part without the stamp is rebuilt whole
+when its edit in place does not follow, and an outside joint on a raw face of it breaks (one on a
+`datum:<name>` joint origin stays). To avoid that, push the export the folder holds once before you change the
+design. The comparison is that of 1., in the EDIT script of an export by datum v0.36.1.0 or later. An
+older export cannot compare: where a part of the folder needs it, the push ends with `E0929` before
+anything changes, and the design has to be exported again (§14.2). A new folder, a part that was
+compared and is unchanged, and new values need no comparison and take an older export too.
+(`datum-cli/tests/cli_fusion_push.rs` shows the plan and the stamps against a stand-in; the comparison
+itself was measured in a desktop Fusion on 2026-12-23, below 1.)
+
 **2. RESUMED rebuild** (`<part>.resume.ts`, `stages::with_marks` / `resume_stages`;
 `resumed at mark g of n`): every part script carries a MARK statement
 `TLM(g, 'hash')` (with a third argument `true` for the last mark of a call) before each group of statements a stage boundary may fall between (the
@@ -1363,7 +1445,7 @@ compares the document's marks with the export's hashes: the timeline is kept up 
 mark whose hash did not change (the joint origins
 detached), everything after it deleted, the marker set there, the document stamped with the
 export identity and `datum` / `stage` = `1`, and the build's remaining groups run as STAGE
-scripts (written next to the export, `<part>.resume-NN.ts`) that take back what they need of the
+scripts (the push makes them, names them `<part>.resume-NN.ts` and writes them nowhere) that take back what they need of the
 kept groups from the document — the body slots by their bodies' names, the parameter names from
 their `datum` / `name` attributes (an older document's `datum: <name>` comments) — exactly as a
 later stage of a split build does. (The parameters are declared in the first group, comments
@@ -1779,8 +1861,9 @@ Two things the user saw opening the pushed assembly, both measured and fixed:
   feature and no timeline item changes, the signature unchanged), and the final step hides
   them in a document saved before (one new version, `datum: sketches hidden`).
 
-A push therefore gives a document a new version for a real change, plus — when parameter
-checks ran — the parts the checks left behind, brought to the parameters document's latest
+A push therefore gives a document a new version for a real change, a part one when it is compared for
+the first time (§14.3), plus — when parameter checks ran — the parts the checks left behind, brought
+to the parameters document's latest
 version: Fusion has no way to keep an older version current.
 
 The final step never re-signs a hand edit. Stamping re-writes `datum` / `sig` (§14.1) — on a

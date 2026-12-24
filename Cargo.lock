@@ -1152,6 +1152,8 @@ dependencies = [
  "ariadne",
  "cavalier_contours",
  "chumsky",
+ "harfrust",
+ "insta",
  "libc",
  "logos",
  "proc-macro2",
@@ -1196,6 +1198,7 @@ dependencies = [
 name = "datum-occt"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "cxx",
  "cxx-build",
  "datum-core",

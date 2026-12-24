@@ -148,7 +148,8 @@ pub(crate) fn lies(
             let shown = backend.collision_mesh(shared).ok_or_else(|| {
                 GeometryError::new("the material round a bolt's line could not be meshed")
             })?;
-            points.extend(shown.corners().map(|p| [p[0], p[1]]));
+            let corners = shown.triangles(&Transform::IDENTITY).into_iter().flatten();
+            points.extend(corners.map(|p| [p[0], p[1]]));
         }
     }
     Ok(round(&points))

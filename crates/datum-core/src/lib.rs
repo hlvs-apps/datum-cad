@@ -40,6 +40,7 @@ pub mod token;
 pub mod doc;
 pub mod lexer;
 pub mod parser;
+pub(crate) mod string_lit;
 
 // AST and semantic types.
 pub mod ast;
@@ -67,6 +68,10 @@ pub mod history;
 // obligation discharge engine (M2) is unchanged.
 pub mod laser;
 pub mod process;
+
+// Filled areas of a flat drawing (the letters of a sketch, a laser contour with its holes):
+// each a loop with holes, apart from each other or one in a hole of another. No kernel.
+pub mod areas;
 
 // LANGUAGE v2: the MODULE LOADER. A module is a directory of `.datum` files
 // sharing one scope (sibling files auto-visible); `import "path"` pulls in another
@@ -117,6 +122,7 @@ pub mod param;
 // them into a drawing view. Both are OCCT-free (std + crate types only).
 pub mod dimension;
 pub mod placement;
+pub mod tree_walk;
 
 // Buildability pillar (VISION.md Pillar 6): design-for-manufacture (DFM) checks.
 // Kernel-agnostic — measures a manufacturability obligation (v1: minimum wall of a
@@ -286,6 +292,8 @@ pub mod profile;
 pub mod ride;
 pub mod ride_assembly;
 pub mod ride_motion;
+/// The letters of a `text_profile` as exact filled areas.
+pub mod text;
 
 // Milestone 5: the OPTIMIZERS. `material` is the cited density/cost table (pure
 // data, no kernel). `optimize` is the constraint-driven optimizer engine: it uses

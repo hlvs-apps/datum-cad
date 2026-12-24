@@ -173,11 +173,8 @@ async fn listen(stdout: ChildStdout, job: &Job, before: &Before, mut news: impl 
 
 fn command(job: &Job) -> io::Result<Command> {
     std::fs::create_dir(job.dir.out())?;
-    let mut c = Command::new(&job.exe);
-    c.arg("__display-build")
-        .arg(&job.design)
-        .arg("--out")
-        .arg(job.dir.out());
+    let mut c = child::datum(&job.exe, "__display-build");
+    c.arg(&job.design).arg("--out").arg(job.dir.out());
     if job.before.is_some() {
         c.arg("--early");
     }

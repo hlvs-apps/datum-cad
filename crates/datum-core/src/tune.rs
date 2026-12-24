@@ -56,6 +56,7 @@ use crate::context::{module_display, module_of};
 use crate::eval::{numbers_at_calls, unmangle_name, CallNumbers};
 use crate::module::LoadedModule;
 use crate::span::Span;
+use crate::token::Token;
 use crate::units::Quantity;
 
 /// One number of a design that can be tried out.
@@ -102,7 +103,9 @@ impl TuneRow {
 }
 
 fn unknown(key: &str) -> String {
-    format!("the design has no parameter `{key}`")
+    format!(
+        "the design has no parameter `{key}` (only numbers are, a Text is written in the source)"
+    )
 }
 
 /// The rows of a loaded design. Empty when it has none; never an error, because a design without
@@ -695,10 +698,16 @@ impl<'p> Finder<'p> {
                 false
             }
             // What is called is a function, never a name somebody bound.
-            Expr::Call { args, .. } => {
+            Expr::Call { callee, args, .. } => {
                 let call = self.called(e, scope);
+                // Nor is the word of an option of a builtin (`align: center`).
+                let word = |a: &Arg| {
+                    call.is_none()
+                        && matches!(callee.as_ref(), Expr::Ident { name, .. }
+                            if crate::text::call::is_word(name, a))
+                };
                 out.extend(call.map(|call| (Read::Call(call), scope)));
-                for a in args {
+                for a in args.iter().filter(|a| !word(a)) {
                     self.reads(&a.value, scope, inner, out);
                 }
                 false
@@ -1316,8 +1325,18 @@ fn passed<'p>(f: &'p FnDecl, args: &'p [Arg]) -> Option<Vec<Option<&'p Expr>>> {
     Some(slots)
 }
 
-fn before_comment(line: &str) -> std::str::Bytes<'_> {
-    line.split("//").next().unwrap_or_default().bytes()
+/// Every parenthesis of `text` that is in no comment and no string: whether it opens.
+fn parentheses(text: &str) -> Vec<bool> {
+    if !text.contains(['(', ')']) {
+        return Vec::new();
+    }
+    let tokens = crate::lexer::lex(text).tokens;
+    let opens = tokens.iter().filter_map(|t| match t.node {
+        Token::LParen => Some(true),
+        Token::RParen => Some(false),
+        _ => None,
+    });
+    opens.collect()
 }
 
 /// The whole expression at `at`: the parser gives `(a + b) * 2` the span from `a` on, so the
@@ -1325,12 +1344,11 @@ fn before_comment(line: &str) -> std::str::Bytes<'_> {
 fn whole(source: &str, at: Span) -> Span {
     let (mut open, mut unopened) = (0usize, 0usize);
     let text = source.get(at.start..at.end).unwrap_or_default();
-    for c in text.lines().flat_map(before_comment) {
-        match c {
-            b'(' => open += 1,
-            b')' if open > 0 => open -= 1,
-            b')' => unopened += 1,
-            _ => {}
+    for opens in parentheses(text) {
+        match opens {
+            true => open += 1,
+            false if open > 0 => open -= 1,
+            false => unopened += 1,
         }
     }
     let mut all = at;
@@ -1469,6 +1487,68 @@ fn main() {
         assert_eq!(formula("lib::made.deep"), "c.wall");
         assert_eq!(formula("c.half"), "wall / 2.0");
         assert_eq!(row("c.half").default, Some(Quantity::mm(1.5)));
+    }
+
+    // Value: protects=a text beside a number does not move the number's place;
+    // fails_when=the parentheses or the `//` in a text are read as code.
+    #[test]
+    fn a_text_in_the_source_is_no_code() {
+        let make = || {
+            let tree = TempTree::new();
+            tree.write(
+                "main.datum",
+                r#"fn wide(t: Text, by: Length = 5mm) -> Length { return by; }
+fn part(w: Length, name: Text = ":)", h: Length = 2mm) -> Solid { return box(w, h, h); }
+fn slab(w: Length) -> Solid { return box(w, 1mm, 1mm); }
+fn main() {
+    process fdm;
+    emit part(wide(":( // ("));
+    emit slab(wide(":)"));
+}
+"#,
+            );
+            let loaded = load(&tree.path("main.datum"));
+            (tree, loaded)
+        };
+        let rows = [
+            "part.w = wide(\":( // (\")",
+            "part.h = 2mm",
+            "wide.by = 5mm",
+            "slab.w = wide(\":)\")",
+        ];
+        assert_eq!(listed(&make().1), rows);
+        let tried = [
+            ("part.w", "7mm"),
+            ("part.h", "3mm"),
+            ("wide.by", "6mm"),
+            ("slab.w", "8mm"),
+        ];
+        same_as_edited(&make, "main.datum", &tried);
+    }
+
+    // Value: protects=the word behind `align:` leads to no `let` of that name; fails_when=a part that
+    // is not emitted gets rows; why_new=an option of a text is the only word among the values;
+    // no_claim=a function of the design's own with such a parameter gets its value (second case)
+    #[test]
+    fn the_word_of_align_is_no_variable() {
+        let rows = |own: &str| {
+            let tree = TempTree::new();
+            let source = format!(
+                "fn wide(w: Length) -> Length {{ return w; }}
+                 {own}
+                 fn main() {{
+                     process fdm;
+                     let center = wide(9mm);
+                     emit extrude(text_profile(\"M6\", wide(5mm), align: center), 1mm, datum_z());
+                 }}"
+            );
+            listed(&load(&tree.write("main.datum", &source)))
+        };
+        assert_eq!(rows(""), ["wide.w = 5mm"]);
+        let own = "fn text_profile(t: Text, h: Length, align: Length) -> Profile \
+                   { return rect_profile(h, align); }";
+        let read = rows(own);
+        assert!(read.iter().any(|row| row.ends_with("= 9mm")), "{read:?}");
     }
 
     /// Try each `(key, value)` alone on the design `make` writes, and hold it against the same
@@ -2214,7 +2294,10 @@ fn main() {
             ("c.gone".to_string(), Quantity::mm(4.0)),
         ]);
         let why = apply(&mut loaded, &model, &values).unwrap_err();
-        assert_eq!(why, "the design has no parameter `c.gone`");
+        assert!(
+            why.starts_with("the design has no parameter `c.gone`"),
+            "{why}"
+        );
         assert_eq!(loaded.program, before);
     }
 

@@ -203,6 +203,16 @@ impl Rig {
         self.settle();
     }
 
+    /// The questions the app has taken back.
+    fn cancelled(&self) -> Vec<u64> {
+        let server = self.server.get();
+        let request = |m: &ClientMsg| match m {
+            ClientMsg::Cancel { request } => Some(*request),
+            _ => None,
+        };
+        server.heard.iter().filter_map(request).collect()
+    }
+
     /// The names of the selected nodes, with `face` for a single face.
     fn selected(&self) -> Vec<String> {
         self.app()

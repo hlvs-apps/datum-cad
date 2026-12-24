@@ -417,6 +417,42 @@ function polyIn(f: Frame, uv: number[]) {
   for (let i = 2; i < n; i++) prev = L.addByTwoPoints(prev.endSketchPoint, at(f, uv[2 * i], uv[2 * i + 1]));
   L.addByTwoPoints(prev.endSketchPoint, first.startSketchPoint);
 }
+// The letters of a text, drawn AT their places like `polyAt`: `rows` = [shape, u, v, u, v, …], a
+// shape its areas, an area its loops (boundary, then holes), a loop its vertices [u, v], or
+// [u, v, tu, tv] where an arc through (tu, tv) leaves. `stamp`, the hash of all that, tells an edit
+// in place that they are the ones it has (FUSION.md §14.3). Returns how many loops each area has.
+function letters(f: Frame, rows: any[][], stamp: string): number[] {
+  const loops: number[] = [];
+  f.sk.isComputeDeferred = true;
+  try {
+    for (const [shape, ...to] of rows) for (let i = 0; i < to.length; i += 2) for (const area of shape) {
+      for (const ring of area) ringAt(f, ring, to[i], to[i + 1]);
+      loops.push(area.length);
+    }
+  } finally { f.sk.isComputeDeferred = false; }
+  f.sk.attributes.add('datum', 'letters', stamp);
+  return loops;
+}
+// One loop of a letter moved by (u, v): every curve from the last one's end point. A sketch point of
+// its own per vertex takes twice as long.
+function ringAt(f: Frame, ring: number[][], u: number, v: number) {
+  const C = f.sk.sketchCurves, ps = ring.map((q) => at(f, q[0] + u, q[1] + v)), n = ps.length;
+  let first: any = null, end: any = ps[0];
+  ring.forEach((q, k) => {
+    const a = ps[k], b = ps[(k + 1) % n], to = k === n - 1 ? first : b;
+    let c: any, back = false;
+    if (q.length === 2) c = C.sketchLines.addByTwoPoints(end, to);
+    else {
+      const m = at(f, q[2] + u, q[3] + v);
+      c = C.sketchArcs.addByThreePoints(end, m, to);
+      // Fusion's arcs run counterclockwise: a clockwise one ends where it starts.
+      back = (m.x - a.x) * (b.y - a.y) < (m.y - a.y) * (b.x - a.x);
+    }
+    const ends = back ? [c.endSketchPoint, c.startSketchPoint] : [c.startSketchPoint, c.endSketchPoint];
+    if (!k) first = ends[0];
+    end = ends[1];
+  });
+}
 // A chain of lines / three-point arcs from `s` = [u, v, ue, ve]; each segment is
 // ['L', u, v, ue, ve] or ['A', mu, mv, mue, mve, u, v, ue, ve, radius ('' = pin the
 // mid point)]. `closed`: the last segment ends at the start. Returns the curves in order.
@@ -550,6 +586,33 @@ function profileOf(f: Frame, loops: number): Profile {
   }
   if (!best) throw new Error('sketch ' + f.sk.name + ': no profile with ' + loops + ' loop(s)');
   return best;
+}
+// The filled AREAS of a sketch of several, for one extrude; `loops`: how many loops (boundary
+// and holes) each has. Every loop is the outer one of the region inside it and an inner one of
+// the region round it: the curves two regions share tell which lies in which, and the filled
+// ones are an even number of loops deep. Fusion's order of the profiles is not read.
+function areasOf(f: Frame, loops: number[]): any {
+  const ps = f.sk.profiles, n = ps.count, inside: any = Object.create(null), holes: string[][] = [], round: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const ls = ps.item(i).profileLoops;
+    holes.push([]);
+    round.push(-1);
+    for (let k = 0; k < ls.count; k++) {
+      const cs = ls.item(k).profileCurves;
+      if (!ls.item(k).isOuter) holes[i].push(cs.item(0).sketchEntity.entityToken);
+      else for (let j = 0; j < cs.count; j++) inside[cs.item(j).sketchEntity.entityToken] = i;
+    }
+  }
+  holes.forEach((hs, i) => { for (const h of hs) if (has(inside, h)) round[inside[h]] = i; });
+  const out = adsk.core.ObjectCollection.create(), found: number[] = [];
+  for (let i = 0; i < n; i++) {
+    let deep = 0;
+    for (let k = round[i]; k >= 0 && deep <= n; k = round[k]) deep++;
+    if (deep % 2 === 0) { out.add(ps.item(i)); found.push(ps.item(i).profileLoops.count); }
+  }
+  const row = (a: number[]) => a.slice().sort((x, y) => x - y).join(', ');
+  if (row(found) !== row(loops)) throw new Error('sketch ' + f.sk.name + ': areas of ' + row(found) + ' loop(s) instead of ' + row(loops));
+  return out;
 }
 
 // ---- features -------------------------------------------------------------------------
@@ -946,6 +1009,17 @@ function checkFrozen(part: string, want: string[]) {
     if (!a) throw new Error('datum check: part ' + part + ' was saved by a datum that did not stamp the exact geometry of its frozen body ' + e.name + ', so it is compared with a new build once');
     if (a.value !== want[i]) throw new Error('datum check: part ' + part + ': its frozen body ' + e.name + ' has another geometry than datum\'s');
   });
+}
+// The letters of a saved part are the ones datum sets now, where it sets them: the stamps `letters`
+// put on its sketches, in timeline order. checkPart cannot tell "12" from "21".
+function checkLetters(part: string, want: string[]) {
+  const tl: any = DESIGN.timeline, got: string[] = [];
+  for (let i = 0; i < tl.count; i++) {
+    const e: any = tl.item(i).entity;
+    const a = e && e.objectType === adsk.fusion.Sketch.classType() ? e.attributes.itemByName('datum', 'letters') : null;
+    if (a) got.push(a.value);
+  }
+  if (got.join() !== want.join()) throw new Error('datum check: part ' + part + ': its text has other letters than datum\'s: no parameter moves a letter');
 }
 
 // ---- components and measuring ------------------------------------------------------

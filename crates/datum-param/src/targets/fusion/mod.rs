@@ -10,6 +10,7 @@ pub mod describe;
 pub mod documents;
 mod expr;
 mod fold;
+mod letters;
 pub mod minify;
 mod names;
 mod prelude;

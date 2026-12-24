@@ -4,6 +4,91 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.42.0.0] - 2026-12-24
+
+### Added
+
+- **Text on parts.** `text_profile("M6", 5mm)` gives the letters as a profile: `extrude` it, then `cut` it into a
+  part or `fuse` it on. The built-in technical lettering looks like engraved machine labels, drawn from exact
+  lines and arcs, with `ä ö ü ß Ø µ ± × °` and every keyboard character. `stroke:` sets the width of the
+  lines, `align:` places several lines (`\n`) `left`, `center` or `right`, and `\t` makes columns.
+- **Your own fonts.** `import_font brand "fonts/Brand.ttf";` loads a TrueType or OpenType font of the project, used
+  as `text_profile("ACME", 8mm, font: brand)`. datum never takes a font of the system and never swaps one in.
+- **Text is a value.** A `Text` can be stored, passed to functions and kept in lists and structs, so one
+  function labels ten parts. `label("Ø", d, " x ", 20mm)` joins text and numbers: lengths with `mm`,
+  angles with `°`, at most three decimals. `text_width(…)` tells how wide a text is, for a `require`.
+- **Three warnings for texts.** `W0540`: the letters come out mirrored. `W0541`: a text is cut right through and
+  the centres of its `O` or `A` fall out. `W0542` says when a number in a label prints as `0` but is not.
+- **Labels in Fusion.** The technical lettering arrives as sketches of exact lines and arcs; place and depth
+  follow the parameters. `W0910` names the parameters a text was made from: a new text needs a new push.
+  Letters of a font file arrive as a fixed body.
+
+### Changed
+
+- **Escapes in strings.** `\"`, `\\`, `\n` and `\t` work in every string; any other character after a backslash is
+  `E0541`. Write paths with `/`.
+- `Text` and `Font` are names of the language now: a struct cannot be called that any more. `import_font` is a reserved word.
+- **`datum configure` never overwrites a text you changed in its file** (`E0479`).
+- **Checks of jointed machines are a little faster.** Pairs of faces and edges that are proven apart stay out of the
+  kernel's intersection, and a joint's free motion is proven from the mesh first. `stand_in_chain` takes 10 % less
+  CPU time, `bolted_chain` 11 %; all 133 example and test designs together 1.7 % less, none clearly more. A label of
+  12 letters costs some 0.5 to 0.8 s per part in the assembly check.
+
+### Fixed
+
+- **Fusion: a size with a calculated default moves everything made from it.** With `h: Length = five() + 2mm` only
+  some uses followed `h` in Fusion and the others kept the exported number, without a warning.
+- **`--documents --strict` no longer refuses a part** because of a file that `fusion-push` cuts up itself (`W0923`).
+- `fuse(a, b)` stays a native feature in Fusion when only `b` is a single solid.
+- **STL and 3MF of large curved walls.** An extruded ellipse, spline or font letter of some 100 mm could end in `E0510`
+  or run for minutes. It now takes a few seconds; files that worked before keep their bytes.
+- **Laser plates take sharp corners.** A cut-out with a corner under 60°, a triangle for one, was refused as "kerf collapses
+  … a cut feature" (`E0512`). The corner stays rounded by the beam, as every corner does.
+- **No import leaves the project behind a missing folder.** `import_geometry a "gone/../link.step"`, with `link.step` a
+  link out of the project, passed `datum check` and was refused only by the build. It is `E0389` now. A file inside
+  the project is found on such a path also when the design is given by a relative path.
+- **The viewer sees when a link of an import leads to another file.** The picture stayed "current" before.
+- **`datum configure --headless` says which values it drops** because the part has no parameter for them any more.
+
+## [0.41.1.0] - 2026-12-24
+
+### Fixed
+
+- **A Fusion push finds parts that an older datum changed wrongly.** Up to v0.36.0.0 an edit in place could
+  leave a face at its old place, and every later push called that part `unchanged`. Every part is now compared
+  with a new build once, face by face, and mended where a face lies elsewhere. The first push after the update
+  therefore takes longer and saves a new version of every part. Push the unchanged design once before you
+  change it (#62).
+- **A push never wipes a part it cannot compare.** An export written by an older datum ends the push with E0929
+  before anything is touched: export again, then push. `--force` still rebuilds.
+- `datum fusion-push --keep-going` goes on past a part whose check fails, in every push, and names it at the end.
+- A push reads every file of the export once, at the start, so an export written meanwhile cannot mix into it.
+- **What the solids of a part share counts once everywhere.** `datum optimize`, the size of a part in the viewer,
+  the spin check of a nested part and the way a plug is seated added overlapping solids up, as `volume`, `mass` and
+  `weight` did before v0.37.0.0 (#69).
+- **A volume that cannot be told is no longer told.** A mesh whose faces point inwards took its volume off the part
+  beside it, so `volume <= x` could pass falsely. Such a part is INDETERMINATE now, and the viewer shows no
+  volume for it.
+- **A limit on the weight of a print with sparse infill is INDETERMINATE** where only the solid part would break it; it
+  was a FAIL.
+- **`datum optimize` weighs and checks what the design emits, all of it.** It took the last shape of the source, so a
+  budget could pass for one of two parts, and a value could be called optimal although the part cannot be built
+  there (#93).
+- **`datum optimize --minimize mass` and `--maximize mass` look between the ends of the range, too.** Only the two ends
+  were compared, so a lighter design in the middle was missed. The search weighs up to 17 values and more beside the
+  best one, so it takes longer; it says how many (#97).
+- `datum optimize --material` accepts a budget that is exactly the mass (#100), refuses one that is negative or no
+  number, and does not count `reference(…)` geometry. A search ends with exit 3, not 1, where the answer is not known
+  (#107).
+- **`datum configure --printer x` shows the threads of printer x**, as `datum export --printer x` writes them. A printer
+  that is taken out of `datum.toml` while the viewer runs rejects the design with a message and no longer ends the
+  viewer (#78).
+
+### Changed
+
+- The viewer shows the size and area of a part at once and its volume as soon as it is measured; nothing else waits
+  for it. A viewer page that was open before the update asks to be reloaded.
+
 ## [0.40.0.1] - 2026-12-23
 
 ### Fixed

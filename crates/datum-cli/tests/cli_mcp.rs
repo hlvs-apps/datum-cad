@@ -1872,6 +1872,71 @@ async fn lookup_and_section_answer_in_words_with_ids() {
     agent.close().await;
 }
 
+// Value: protects=the agent gets the volume of a part whose solids overlap in the same call, and the other
+// numbers with the reason where it cannot be measured; fails_when=measure hands out a volume that was
+// left open, or fails as a whole; why_new=no size came in two answers; seam=the fake child; no_claim=the
+// numbers (cli_display.rs)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_volume_that_takes_long_is_waited_for() {
+    let agent = Agent::new().await;
+    agent.open().await;
+    let whole = r#""Ok":{"answer":"measure","area":800,"volume":1500}"#;
+    let limit = r#""Err":{"error":"time_limit","seconds":300}"#;
+    for (volume, said_of_it, known) in [
+        (
+            limit,
+            "The volume could not be measured: it took longer than 300 s",
+            json!(null),
+        ),
+        (whole, "volume: 1500 mm³", json!(1500.0)),
+    ] {
+        agent.put(
+            "query.sh",
+            format!(
+                r#"while read -r line; do
+                    request=$(echo "$line" | sed 's/^{{"request":\([0-9]*\),.*/\1/')
+                    case "$line" in
+                        *'"query":"volume"'*) said='{volume}' ;;
+                        *) said='"Ok":{{"answer":"measure","area":800,"volume_open":true}}' ;;
+                    esac
+                    echo "{{\"request\":$request,\"missing\":[],\"result\":{{$said}}}}"
+                done"#
+            ),
+        );
+        // (Each build has children of its own.)
+        agent.ok("show", json!({})).await;
+        let (said, data) = agent.ok("measure", json!({"a": "plate"})).await;
+        assert!(
+            said.contains(said_of_it) && said.contains("area: 800 mm²"),
+            "{said}"
+        );
+        assert_eq!(data["measured"]["volume"], known, "{data}");
+        let open = &data["measured"]["volume_open"];
+        assert_eq!(open.as_bool().unwrap_or(false), known.is_null(), "{data}");
+    }
+    agent.close().await;
+}
+
+// Value: protects=an id that no printer can have is refused as one that is missing; fails_when=the child
+// takes it for an option of its own and the viewer reports a crash of datum; why_new=every other id
+// begins with a letter; seam=the real build child; no_claim=none
+#[tokio::test(flavor = "multi_thread")]
+async fn a_printer_id_with_a_dash_is_a_missing_printer() {
+    let agent = Agent::started(false, false, &["--printer=-x"]).await;
+    let neu =
+        "[printer.neu]\n[[printer.neu.thread]]\nsize = \"M10\"\nhole = { standing = \"0.1mm\" }\n";
+    agent.put("datum-printer.toml", neu);
+    let cube = "fn main() { process fdm; let c = box(9mm, 9mm, 9mm); emit c; }\n";
+    agent.put("plate.datum", cube);
+    let open = json!({"design": agent.design()});
+    let said = agent.refused("open", open).await;
+    assert!(
+        said.starts_with("REJECTED") && said.contains("E0713") && said.contains("no printer `-x`"),
+        "{said}"
+    );
+    agent.close().await;
+}
+
 /// The source changed and nobody called `show`: nothing failed, and still the numbers are old.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_about_source_edited_since_says_so() {
@@ -2931,6 +2996,89 @@ async fn an_imported_body_is_said_to_come_from_a_file() {
     std::fs::write(&step, text).unwrap();
     let (said, _) = agent.ok("lookup", json!({"point": [10, 10, 20]})).await;
     assert!(said.starts_with("STALE: cube.step was changed"), "{said}");
+    agent.close().await;
+}
+
+/// The letters of a font are read when the design is loaded: another file under the same name
+/// makes the picture old, the same file written again does not.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_font_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    let font = |name: &str| agent.put("brand.ttf", std::fs::read(fonts.join(name)).unwrap());
+    font("NotoSans-subset.ttf");
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\n\
+         fn main() { process fdm; emit box(20mm, 20mm, 20mm); }\n",
+    );
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let at = json!({"point": [10, 10, 20]});
+    font("NotoSans-subset.ttf");
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    font("NotoSans-subset.otf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
+    agent.close().await;
+}
+
+// Value: protects=the picture is old when a link of an import leads to another file, though the
+// file it was made from is as it was; fails_when=only that file is watched; why_new=the loader
+// keeps the real path alone; seam=LoadedModule::asset_paths, Sources::links; no_claim=links on the
+// way to a module
+#[cfg(all(feature = "occt", unix))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_another_file_makes_the_picture_old() {
+    let agent = Agent::with(false, false).await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let put = |name: &str, from: &str| {
+        agent.put(name, std::fs::read(fixtures.join(from)).unwrap());
+    };
+    let fonts = "datum-core/tests/fixtures/fonts";
+    put("a.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    put("b.ttf", &format!("{fonts}/NotoSans-subset.otf"));
+    put("a.step", "../examples/vendor/cube.step");
+    put("b.step", "../examples/vendor/plug.step");
+    let link = |name: &str, to: &str| {
+        let link = agent.dir.path().join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(to, link).unwrap();
+    };
+    agent.put(
+        "plate.datum",
+        "import_font brand \"brand.ttf\";\nimport_geometry cube \"cube.step\";\n\
+         fn main() { process fdm; emit cube; }\n",
+    );
+    let at = json!({"point": [10, 10, 20]});
+    for (name, one, other) in [
+        ("brand.ttf", "a.ttf", "b.ttf"),
+        ("cube.step", "a.step", "b.step"),
+    ] {
+        link("brand.ttf", "a.ttf");
+        link("cube.step", "a.step");
+        agent.ok("open", json!({"design": agent.design()})).await;
+        link(name, one);
+        let (_, data) = agent.ok("lookup", at.clone()).await;
+        assert_eq!(data["stale"], false, "{name}");
+        link(name, other);
+        let (said, _) = agent.ok("lookup", at.clone()).await;
+        assert!(
+            said.starts_with(&format!("STALE: {name} was changed")),
+            "{said}"
+        );
+    }
+    // And when a link takes the place of the file itself, to one with the same in it.
+    std::fs::remove_file(agent.dir.path().join("brand.ttf")).unwrap();
+    put("brand.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    link("cube.step", "a.step");
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    link("brand.ttf", "a.ttf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
     agent.close().await;
 }
 

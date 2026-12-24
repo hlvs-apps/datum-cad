@@ -110,6 +110,9 @@ pub enum Profile {
     /// as a circle edge, so a revolved or extruded arc can produce a toroidal,
     /// spherical or cylindrical face.
     Outline { vertices: Vec<OutlineVertex> },
+    /// `text_profile(…)`: the letters of a text, several filled areas with holes. Only `extrude`
+    /// takes it; every other consumer needs one closed outline.
+    Text(Box<crate::text::TextProfile>),
 }
 
 /// One vertex of a [`Profile::Outline`] and the edge that LEAVES it (to the next vertex,
@@ -2855,6 +2858,9 @@ pub struct Design {
     pub part_names: BTreeMap<ShapeId, PartName>,
     /// Names of separately fabricated printed coil specifications.
     pub coil_names: BTreeMap<crate::spring::SpringId, PartName>,
+    /// The `Text` fields of a [`Signature::Generic`] interface, by its index into
+    /// [`Design::interfaces`] and by name. Rendered only when non-empty.
+    pub interface_texts: BTreeMap<usize, BTreeMap<String, String>>,
     /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
     /// [`Design::add_shape`]. Never rendered.
     pub(crate) build_chains: crate::build_chain::BuildChains,
@@ -3036,6 +3042,7 @@ impl std::fmt::Debug for Design {
             param,
             part_names,
             coil_names,
+            interface_texts,
             // Every design with a helper or a loop has chains, so "omitted while empty" would
             // still change nearly every golden dump.
             build_chains: _,
@@ -3137,6 +3144,10 @@ impl std::fmt::Debug for Design {
         }
         if !coil_names.is_empty() {
             d.field("coil_names", coil_names);
+        }
+        // Only a design with a text in an interface renders them.
+        if !interface_texts.is_empty() {
+            d.field("interface_texts", interface_texts);
         }
         d.finish()
     }

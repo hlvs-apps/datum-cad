@@ -1,0 +1,19 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_wide.datum
+exit: 1
+stdout: 0 bytes
+stderr: 2352 bytes, sha256 9edf6f6e318bc13eea0ddb322ea447e65c09bb61541bd17add2dadb66f793305
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0543] Error: a stroke of 1mm is too wide: the openings of the letters close. For this text 5mm high it is 0.005mm to 0.85mm
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_wide.datum:1:72 ]
+   │
+ 1 │ fn plate() -> Solid { return extrude(text_profile("M6 @", 5mm, stroke: 1mm), 1mm, datum_z()); }
+   │                                                                        ─┬─  
+   │                                                                         ╰─── a stroke of 1mm is too wide: the openings of the letters close. For this text 5mm high it is 0.005mm to 0.85mm
+───╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0543_stroke_too_wide.datum` rejected with 1 error
+----- end -----

@@ -562,3 +562,61 @@ fn an_unemitted_parent_cannot_turn_a_milled_member_into_laser_stock() {
         }
     }
 }
+
+// Value: protects=a letter of the technical lettering is cut along its exact lines and arcs, with and
+// without a kerf; fails_when=its round ends reach the cutter as chords, or a side is split;
+// why_new=no other cut path comes from a text; seam=none; no_claim=letters of a font, whose curves are
+// chords in a DXF.
+#[test]
+fn the_cut_of_an_i_is_two_lines_and_two_half_circles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for kerf in [0.0, 0.2] {
+        fs::write(
+            dir.join("part.datum"),
+            format!(
+                "fn main() {{
+                    process laser_cut {{kerf: {kerf}mm}};
+                    let mark = extrude(text_profile(\"I\", 7mm, stroke: 1mm), 5mm, datum_z());
+                    emit cut(box(20mm, 20mm, 3mm), move(mark, 10mm, 10mm, -1mm));
+                }}"
+            ),
+        )
+        .unwrap();
+        run(dir, &["build", "part.datum", "-o", "part.dxf"], 0);
+        let contours = polylines(&read(dir, "part.dxf"));
+        let [letter, outline] = &contours[..] else {
+            panic!("{} contours", contours.len());
+        };
+        assert!(outline.len() >= 4);
+        let radius = 0.5 - kerf / 2.0;
+        let (mut lines, mut turned) = (0, [0.0, 0.0]);
+        for (a, b) in segments(letter) {
+            let (dx, dy, k) = (b.x - a.x, b.y - a.y, a.bulge);
+            if k == 0.0 {
+                // A side, between the middles of the two ends.
+                lines += 1;
+                close(dx, 0.0);
+                close(dy.abs(), 6.0);
+                close((a.x - 10.0).abs(), radius);
+                continue;
+            }
+            // An arc of the circle about an end. The kernel may hand out half a circle in two arcs.
+            let to_middle = (1.0 - k * k) / (4.0 * k);
+            let middle = (
+                (a.x + b.x) / 2.0 - dy * to_middle,
+                (a.y + b.y) / 2.0 + dx * to_middle,
+            );
+            let end = usize::from(middle.1 > 10.0);
+            close(middle.0, 10.0);
+            close(middle.1, [7.0, 13.0][end]);
+            close((a.x - middle.0).hypot(a.y - middle.1), radius);
+            turned[end] += 4.0 * k.abs().atan();
+        }
+        assert_eq!(lines, 2);
+        for turned in turned {
+            close(turned, std::f64::consts::PI);
+        }
+        assert!(letter.len() <= 6, "{} vertices", letter.len());
+    }
+}

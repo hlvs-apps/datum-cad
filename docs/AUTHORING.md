@@ -41,7 +41,7 @@ syntax. If a form is not shown here, it does not exist.
 ## 2. Program skeleton
 
 A program is a set of top-level **items**: `import`, `import_geometry`,
-`import_assembly`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
+`import_assembly`, `import_font`, `struct`, `fn` and `context` (in any order, no top-level header). The entry
 point is `fn main`, which:
 
 - takes **no parameters** and returns unit;
@@ -160,7 +160,7 @@ fn main() {
   (or `.edge_all`) rounds the *whole* foreign body. Design the tray/socket from a
   `box`/`cylinder` you *can* tag, then boolean or connect the imported part to it.
 
-- The path is **only** a string in this item (never a value) and the placement is
+- The path is a string literal in this item (never a `Text` value) and the placement is
   **only** via connectors — both hard limits stay intact.
 - The asset must live **inside the project tree** (the E0389 sandbox forbids an
   absolute path / a `..` climb / a symlink out). Commit small fixtures under e.g.
@@ -416,7 +416,8 @@ a pole, `sqrt` of a negative, `atan2(0mm, 0mm)` and `asin`/`acos` outside `[-1, 
 
 ## 4. Builtin & stdlib catalog
 
-All builtins take **positional arguments only** (a named arg is `E0100`). `Length`
+All builtins take **positional arguments only** (a named arg is `E0100`), but for the options of
+`text_profile` and `text_width` (`stroke:`, `font:`, `align:`). `Length`
 parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`rad`.
 
 ### 4.1 Builders (return geometry)
@@ -452,6 +453,8 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `polygon_profile(points: [(Length, Length)])` | `Profile` | `polygon_profile([(0.0mm, 0.0mm), (40.0mm, 0.0mm), (40.0mm, 8.0mm), (0.0mm, 20.0mm)])` — an **arbitrary** closed outline through section-local points (either winding; do **not** repeat the first point). Vertices may be computed (`(w - h * tan(lean), h)`). < 3 / > 1024 points, a repeated point, zero area or a self-intersection → `E0486` at `datum check` |
 | `offset_profile(p: Profile, d: Length)` | `Profile` | `offset_profile(outline, 0.4mm)` — grow `p` outward by `d` (round convex corners), shrink when `d < 0`. An inward offset that collapses/splits the outline → `E0487` |
 | `fillet_profile(p: Profile, r: Length \| [Length])` | `Profile` | `fillet_profile(rect_profile(40.0mm, 20.0mm), 3.0mm)` rounds every sharp corner; `fillet_profile(poly, [0.0mm, 2.0mm, 2.0mm, 0.0mm])` one radius **per corner** in order (polygon: authored order; rect: CCW from lower-left; `0mm` = sharp). A radius that does not fit, a wrong count, or a round base → `E0488` |
+| `text_profile(content: Text, height: Length[, stroke: Length \| font: Font][, align: left])` | `Profile` | `text_profile(label("M", 6), 5mm, stroke: 0.8mm)` — exact letters, centred, `height` = a capital's. `\n` = new line, `\t` = column; `align:` takes the bare word `left` / `center` / `right`. The options ONLY by name (`E0542`). Only `extrude` takes it (`E0545`) (§6.17) |
+| `text_width(content: Text, height: Length[, stroke: Length \| font: Font])` | `Length` | `require(text_width(name, 5mm) <= w - 4mm)` — the ink of the widest line |
 | `extrude(profile: Profile, height: Length, axis: Axis)` | `Solid` | `extrude(regular_profile(6, 12.0mm), 25.0mm, datum_z())` — drag a 2D `profile` straight along `axis` (`+Z`) for `height` (a prism). height **positive** else `E0441`; a kernel build failure → `E0443` |
 | `arc_path(radius: Length, angle: Angle)` | `Path` | `arc_path(30.0mm, 90deg)` — a **circular-arc** sweep path of `radius` through `angle` (an elbow/bend). radius **positive**, angle in `(0, 2π]`, else `E0440` |
 | `helix_path(radius: Length, pitch: Length, turns: Count)` | `Path` | `helix_path(20.0mm, 8.0mm, 5)` — a **helical** sweep path of `radius`, axial rise `pitch` per turn, for `turns` revolutions (a spring/thread). radius/pitch/turns **positive** (and not a runaway turn count) else `E0440`. `sweep` takes the profile as the helix's **axial section** (local `+X` radially outward, `+Y` along the axis, origin on the helix; the axis runs through `(-radius, 0, 0)`, a right-hand helix) — a V profile on a core is a screw thread; taller than `pitch` or reaching the axis → `E0443` |
@@ -1683,10 +1686,43 @@ through BOTH layers (a clearance hole in A, the thread only in B). Recipe:
 
 `examples/lap_dovetail_block.datum` is the complete program (one tail per layer, two M6 screws).
 
+### 6.17 Labelled parts — `label`, `text_profile`
+
+Parts that look alike say on themselves which one they are. Print the text from the numbers the part is
+made from, so it is never wrong, and check that it fits.
+
+```datum
+fn main() {
+    process fdm;
+    let lengths = [40mm, 55mm, 70mm];
+    emit union(..[move(post(i + 1, lengths[i]), 0mm, 20mm * i, 0mm) for i in 0..3]);
+}
+
+// A bar with its number and its length engraved in the top: "P2  55mm".
+fn post(number: Count, length: Length) -> Solid {
+    let size = 6mm;
+    let words = label("P", number, "  ", length);
+    require(text_width(words, size) <= length - 6mm);
+    // 0.6 mm deep, and higher than the top so that the cut leaves no skin.
+    let mark = extrude(text_profile(words, size), 2mm, datum_z());
+    return cut(box(length, 12mm, 12mm), move(mark, length / 2, 6mm, 11.4mm));
+}
+```
+
+- The profile is centred, so `move` it to where the middle of the label belongs. Labels of one size stand
+  on one line, whatever their letters.
+- Letters of a font file: `import_font brand "fonts/Brand.ttf";` at the top, then
+  `text_profile(words, size, font: brand)` and the same `font:` in `text_width`.
+- `cut` engraves, `fuse` raises: let a raised text start 0.4 mm inside the part.
+- The letters are read from +Z. Turn the extruded text with `rotate`, never with `mirror`:
+  `rotate(mark, 1, 0, 0, 90deg)` is read from the front (−Y), `rotate(mark, 1, 0, 0, 180deg)` from below.
+- Several lines and columns: `label("Part\tLength", "\nRail\t", a, "\nPost\t", b)`, see
+  `examples/text_label.datum`.
+
 ## 7. The `..` spread
 
 `..list` is valid **only as a call argument**, and only into a **variadic** builtin
-(`union`, `assembly`). It flattens the list's elements in order:
+(`union`, `fuse`, `assembly`, `label`). It flattens the list's elements in order:
 
 ```datum
 return assembly(..gears);     // OK
@@ -1766,9 +1802,12 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **No globals, no top-level `let` / parameters.** The only module-level value is a
   `context c: T = default;` (§2): read by the module's functions, set only by name
   where the module is entered from outside, never inside it (`E0123`).
-- **No general strings.** A string literal is legal only as an `import "path";` path and as
-  a part NAME, `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md §7.5) — never a value you bind,
-  pass or compare (`E0200`).
+- **No taking a `Text` apart.** `"M6"` and `label("M", 6, " x ", 20mm)` are `Text` values you
+  bind, pass, return and keep in lists and structs (LANGUAGE.md §6.4). No `+`, no `==`
+  (`E0110`), no `t[0]`, no `len(t)` (`E0118`). In a string only `\"`, `\\`, `\n` and `\t` start
+  with a backslash (`E0541`).
+- **No computed part name or import path.** `part.name = "3-BS-A-2001_Kopf";` (LANGUAGE.md
+  §7.5) and `import "path";` take a string literal only (`E0200` / `E0002`).
 - **No indexed assignment** (`xs[i] = v;` is rejected). The only assignable forms are
   `part.process = <process>;`, `part.material = <material>;`,
   `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
@@ -1783,7 +1822,8 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 - **`Part` cannot be used where `Solid` is expected** (no cast back); `assembly`
   returns `Part`, `union` returns `Solid`.
 - **No named arguments to builtins/contracts/standard-part builders** (positional
-  only; named ⇒ `E0100`). Named arguments to **your own** `fn`s are fine and
+  only; named ⇒ `E0100`), but for the options of `text_profile` and `text_width` (`stroke:`, `font:`,
+  `align:`). Named arguments to **your own** `fn`s are fine and
   encouraged (`gear_pair(module: 2.0mm, z1: 17, …)`).
 - **Spring forms are the documented ones only:** purchased round-wire compression,
   extension and torsion springs, disc and wave springs, O-rings, and printed leaves,
@@ -1856,7 +1896,7 @@ Repair-loop heuristics, most common first:
 - **`E0100` incompatible dimensions** — your units don't work out (`Length+Angle`,
   `Length*Length`, etc.). Fix the arithmetic or annotations.
 - **`E0100` "does not take named arguments"** — a builtin/contract got a `name:`
-  argument; make it positional.
+  argument; make it positional. (Only `text_profile` and `text_width` have options with names.)
 - **`E0100` type mismatch `expected Solid, found Part`** — you returned/used an
   `assembly(...)` where a `Solid` is wanted; use `union`, or change the return type
   to `Part`.
@@ -1885,9 +1925,9 @@ deferred — **not** an error).
 Type checker: **`E0100`** is the catch-all (dimension mismatch, annotation mismatch,
 unknown name/type, arg arity/type, named-arg-to-builtin, illegal assignment target,
 `process`/`emit` misuse, missing top-level return, `emit` of a non-deliverable).
-Collection/control-flow band is precise: `E0110` non-Bool `if`, `E0111` dimensioned
-(non-Count) range bound, `E0112` `for` over non-list/non-range, `E0113` destructuring
-arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
+Collection/control-flow band is precise: `E0110` non-Bool `if` (or a `Text` compared or
+calculated with), `E0111` dimensioned (non-Count) range bound, `E0112` `for` over
+non-list/non-range, `E0113` destructuring arity/non-tuple, `E0114` bad list/tuple literal (empty list, `()`, mixed types),
 `E0116` non-Count index, `E0117` indexing a tuple, `E0118` `len`/index misuse,
 `E0119` bad spread (non-list or wrong element type). `E0118` also covers `concat` misuse.
 Module contexts (§2 *Shared configuration*): `E0122`–`E0128`. Part names (§8 *Part names*,
@@ -1918,6 +1958,13 @@ rack's pitch line, `E0527` a pinion meshing the rack out of phase (the turn that
 `segment_path` (no segment or a non-finite heading, a non-positive length / radius, a zero or
 over-360° angle, a transition longer than its arc, a `path_turn` off level ground, a grade
 reaching ±89°, over 2500 pieces). Import sandbox: `E0387` cycle, `E0389` escape, `N`-notes for ambiguity.
+
+Text (§6.17): `E0540` a text that cannot be set (too long, empty, a character without a letter, letters
+that run both ways), `E0541` a wrong escape in a string, `E0542` an option of `text_profile` /
+`text_width` written wrong, `E0543` a letter height or stroke that cannot be made, `E0544` a font file
+that cannot be used, `E0545` a text where one closed outline is needed; the warnings `W0540` a text that
+comes out mirrored, `W0541` letter centres that fall out (from the built part, not at `datum check`),
+`W0542` a value that is not zero and prints as `0`.
 
 Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/pattern),
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
@@ -1994,7 +2041,8 @@ the safety factor (a warning, exit unchanged).
       coordinates.
 - [ ] Units work out under §3 (no `Length+Angle`, no `Length*Length`).
 - [ ] `clearance`/`interference` only inside `obligation(...)`.
-- [ ] Builders/contracts called **positionally**; your own fns may use named args.
+- [ ] Builders/contracts called **positionally** (but the options of `text_profile` / `text_width`);
+      your own fns may use named args.
 - [ ] `assembly` (not `union`) when you mean a `Part`; don't return a `Part` as a
       `Solid`.
 - [ ] Standard parts within the modeled subset; `cap_screw` has a length, `hex_nut`

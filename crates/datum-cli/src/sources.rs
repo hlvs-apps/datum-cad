@@ -4,7 +4,8 @@
 //!
 //! | what | where it is listed |
 //! |------|--------------------|
-//! | the `.datum` files of the design and of its imports, the project file and its name registry as the naming checks read them | [`Sources::files`] |
+//! | the `.datum` files of the design and of its imports, its fonts, the project file and its name registry as the naming checks read them | [`Sources::files`] |
+//! | a link on the way to a font, STEP or STL file that leads somewhere else now | [`Sources::links`] |
 //! | a file that is new in a folder of the design | [`Sources::folders`] |
 //! | STEP and STL files, and what a STEP file loads | [`Sources::files`], [`Source::by_kernel`]; when nobody can say what it loads: [`Source::unfollowed`] |
 //! | the printer calibration, the default printer of the project, and that there is none of them, or no name registry, yet | [`Sources::looked_for`] |
@@ -24,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use datum_core::module::resolve_entry;
+use datum_core::module::{canonicalize_existing_prefix, resolve_entry};
 use datum_core::naming::find_up;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,9 @@ pub struct Sources {
     /// Everything the build depends on, imports, STEP files and what those load included, as the
     /// build child listed it; only the design when the child did not get that far.
     pub files: Vec<Source>,
+    /// The paths of imports that are not the plain path of their file.
+    #[serde(default)]
+    pub links: Vec<Link>,
     /// The folders it read as modules, so every `.datum` file in them belongs to the design.
     pub folders: Vec<Folder>,
     #[serde(default)]
@@ -78,6 +82,14 @@ pub struct Stamp {
     /// When the disk last noted a change of it, in seconds and nanoseconds. Nobody can set that
     /// back, as they can `modified`.
     pub noted: (i64, i64),
+}
+
+/// A path that led to a file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Link {
+    /// Absolute, as the design writes it.
+    pub written: PathBuf,
+    pub file: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,7 +167,8 @@ impl Sources {
     }
 
     /// The first file that is not what the build read: edited, replaced, removed, or new in a
-    /// folder of the design or where the build missed it. Asks the disk.
+    /// folder of the design or where the build missed it; or the first link to another file. Asks
+    /// the disk.
     pub fn changed(&self) -> Option<PathBuf> {
         let new = |folder: &Folder| {
             let is_new = |path: &PathBuf| !folder.known.contains(&name(path));
@@ -163,8 +176,10 @@ impl Sources {
             let joins = |design: &PathBuf| resolve_entry(design) != *design;
             folder.alone.as_ref().is_none_or(joins).then_some(found)
         };
+        let moved = |link: &&Link| canonicalize_existing_prefix(&link.written) != link.file;
         (self.files.iter().find(|f| f.changed()))
             .map(|f| f.path.clone())
+            .or_else(|| self.links.iter().find(moved).map(|l| l.written.clone()))
             .or_else(|| self.looked_for.iter().find_map(LookedFor::changed))
             .or_else(|| self.folders.iter().find_map(new))
     }
@@ -196,6 +211,7 @@ impl Sources {
         };
         let (files, looked_for) = (&self.files, &self.looked_for);
         files.len() == other.files.len()
+            && self.links == other.links
             && looked_for.len() == other.looked_for.len()
             && files.iter().zip(&other.files).all(|(a, b)| a.same_as(b))
             && (looked_for.iter().zip(&other.looked_for))
@@ -258,6 +274,18 @@ impl Source {
         }
     }
 
+    /// A file of any size that the build did not take. It is known by its stamp alone.
+    #[cfg(feature = "occt")]
+    pub fn unread(path: &Path) -> Self {
+        Source {
+            path: path.to_path_buf(),
+            stamp: Stamp::of(path).ok(),
+            content: None,
+            by_kernel: false,
+            unfollowed: None,
+        }
+    }
+
     /// A file that the kernel will read, alone.
     #[cfg(feature = "occt")]
     pub fn by_kernel(path: &Path) -> Self {
@@ -304,8 +332,14 @@ impl Source {
     /// undone.
     #[cfg_attr(not(feature = "occt"), allow(dead_code))]
     pub fn read_as(path: &Path, text: &str) -> Self {
+        Source::hashed_as(path, sha_hex(text.as_bytes()))
+    }
+
+    /// [`Source::read_as`] of a file whose content had this SHA-256.
+    #[cfg_attr(not(feature = "occt"), allow(dead_code))]
+    pub fn hashed_as(path: &Path, sha256: String) -> Self {
         let mut source = Source::now(path);
-        let read = Some(sha_hex(text.as_bytes()));
+        let read = Some(sha256);
         if source.content != read {
             source.stamp = None;
             source.content = read;
@@ -363,4 +397,25 @@ pub(crate) fn name(path: &Path) -> String {
     (path.file_name().unwrap_or_default())
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(all(test, feature = "occt"))]
+mod tests {
+    use super::*;
+
+    /// Two imports whose links are swapped read the same files, and make another design of them.
+    #[test]
+    fn swapped_links_are_not_the_same_sources() {
+        let read = |one: &str, two: &str| Sources {
+            links: [("a.step", one), ("b.step", two)]
+                .map(|(written, file)| Link {
+                    written: written.into(),
+                    file: file.into(),
+                })
+                .to_vec(),
+            ..Sources::default()
+        };
+        assert!(read("x.step", "y.step").same_as(&read("x.step", "y.step")));
+        assert!(!read("x.step", "y.step").same_as(&read("y.step", "x.step")));
+    }
 }

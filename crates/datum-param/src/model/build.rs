@@ -392,7 +392,19 @@ impl ModelBuilder {
         plane: SketchPlane,
         curves: Vec<Curve>,
     ) -> FeatureId {
-        self.feature(c, name, FeatureKind::Sketch(Sketch { plane, curves }))
+        self.feature(c, name, FeatureKind::Sketch(Sketch::new(plane, curves)))
+    }
+
+    /// A profile sketch of several filled areas on `plane`, each its outer boundary and its
+    /// holes.
+    pub fn sketch_areas(
+        &mut self,
+        c: ComponentId,
+        name: &str,
+        plane: SketchPlane,
+        areas: Vec<Vec<Curve>>,
+    ) -> FeatureId {
+        self.feature(c, name, FeatureKind::Sketch(Sketch::of_areas(plane, areas)))
     }
 
     /// The identity placement.

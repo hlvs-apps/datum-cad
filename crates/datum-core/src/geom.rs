@@ -60,6 +60,7 @@ use crate::ir::{
     SubShapeRef,
 };
 use crate::span::Span;
+use crate::text::centres;
 
 pub mod asset;
 pub mod brep;
@@ -1637,6 +1638,16 @@ pub trait GeometryBackend {
         self.profile(&polygon)
     }
 
+    /// Build a planar FACE in the `Z = 0` plane from one area of a `text_profile`: its outer
+    /// loop with its holes, every edge exact (a line, a circular arc, a Bézier curve). The OCCT
+    /// backend REQUIRES a valid face of positive area. The default errors: a polygon without
+    /// the holes would be another shape.
+    fn profile_area(&mut self, _area: &crate::text::Area) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build letters (profile_area unimplemented)",
+        ))
+    }
+
     /// Offset the planar profile FACE `face` by `distance` mm in its own plane —
     /// OUTWARD for a positive distance (convex corners become ROUND arcs), inward for a
     /// negative one — returning a new planar face. The OCCT backend uses
@@ -2726,6 +2737,14 @@ pub trait GeometryBackend {
         Ok(0.0)
     }
 
+    /// An error where [`GeometryBackend::volume`] of `h` is no sum over its bodies: a mesh in it whose
+    /// surface faces inwards and is no cavity takes its volume off the others'.
+    /// [`GeometryBackend::volume_overlaps`] says the same; this is for who does not ask what the bodies
+    /// share. The default is for backends whose shapes are solids.
+    fn volume_adds_up(&mut self, _h: Handle) -> GeometryResult<()> {
+        Ok(())
+    }
+
     /// The total face area (mm²) of shape `h`, over the exact faces (as
     /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
@@ -3525,6 +3544,9 @@ pub struct StubBackend {
     /// The kept memo nodes ([`GeometryBackend::memo_keep`]), OUTSIDE the truncatable
     /// node arena — an arena truncate never touches them.
     memo_store: Vec<StubNode>,
+    /// What [`GeometryBackend::volume`] answers for every shape, if a test says so
+    /// ([`StubBackend::with_volume`]).
+    volume: Option<f64>,
 }
 
 /// The stub's handle encoding — the same scheme as the OCCT shim: a handle is
@@ -3544,6 +3566,15 @@ impl StubBackend {
     pub fn with_geom_memo() -> Self {
         StubBackend {
             memo: GeomMemo::new(true),
+            ..StubBackend::default()
+        }
+    }
+
+    /// A fresh stub backend that says every shape has `volume` mm³. For the tests of what checks
+    /// one.
+    pub fn with_volume(volume: f64) -> Self {
+        StubBackend {
+            volume: Some(volume),
             ..StubBackend::default()
         }
     }
@@ -3798,6 +3829,12 @@ impl GeometryBackend for StubBackend {
         }
         Ok(self.push(StubNode::Profile {
             points: polygon.len(),
+        }))
+    }
+
+    fn profile_area(&mut self, area: &crate::text::Area) -> GeometryResult<Handle> {
+        Ok(self.push(StubNode::Profile {
+            points: area.loops().map(|l| l.vertices.len()).sum(),
         }))
     }
 
@@ -4263,10 +4300,12 @@ impl GeometryBackend for StubBackend {
         // optimizer treats the mass objective as UNAVAILABLE (indeterminate), never
         // a fabricated number.
         self.require(h)?;
-        Err(GeometryError::new(
-            "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
-        )
-        .with_code("E0412"))
+        self.volume.ok_or_else(|| {
+            GeometryError::new(
+                "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
+            )
+            .with_code("E0412")
+        })
     }
 
     fn bounding_extent(&mut self, h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
@@ -5342,6 +5381,7 @@ pub fn fillet_corners(
                 "fillet_profile's base is a smooth closed curve with no sharp corners".into(),
             ));
         }
+        Profile::Text(_) => return Err(crate::text::needs_one_outline("fillet_profile", span)),
         Profile::Outline { .. } => {
             if matches!(radii, FilletRadii::PerCorner(_)) {
                 return Err(fail(
@@ -5702,6 +5742,7 @@ pub fn profile_polygon(profile: &Profile, span: Span) -> Result<Vec<(f64, f64)>,
                 )
                 .with_code("E0439")
             }),
+        Profile::Text(_) => Err(crate::text::needs_one_outline("this operation", span)),
         // An offset/fillet is an OPERATION on a face, not a polygon: the lowerer walks
         // the chain in `Lowerer::profile_face` and only ever asks for a primitive here.
         Profile::Offset { .. } | Profile::Fillet { .. } => Err(Diagnostic::error(
@@ -6933,8 +6974,29 @@ fn lower_root(
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             lowerer.place_fit_obligation_operands();
-            let mut placements = lowerer.placements;
-            let mut warnings = lowerer.warnings;
+            let mut placements = std::mem::take(&mut lowerer.placements);
+            let mut warnings = std::mem::take(&mut lowerer.warnings);
+            for part in centres::parts_to_measure(design, root) {
+                let Some(placed) = placement_of(&placements, part) else {
+                    continue;
+                };
+                // (A centre is a solid of its own. Counting the pieces takes much longer.)
+                let mark = lowerer.backend.arena_mark();
+                let solids = lowerer.backend.solids_of(placed).map(|s| s.len());
+                let _ = lowerer.backend.arena_truncate(mark);
+                if solids.is_ok_and(|n| n < 2) {
+                    continue;
+                }
+                let pieces = lowerer.backend.connected_pieces(placed).ok();
+                if pieces.is_some_and(|n| n < 2) {
+                    continue;
+                }
+                // In its own frame, where its letters can be found.
+                if let Ok(Some(own)) = lowerer.lower_shape(part) {
+                    let backend = &mut *lowerer.backend;
+                    warnings.extend(centres::warnings(backend, design, part, own, pieces));
+                }
+            }
             // The assembly CHECK VIEW: every screwed part is checked as its turn
             // envelope (its final angle is not controlled); the retention view: as its
             // turn core. One it cannot turn stays at its modeled angle (W0771), and every
@@ -8877,6 +8939,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             return Err(
                 Diagnostic::error("an extrude's height must be positive", span).with_code("E0441"),
             );
+        }
+        // A text is a group of solids, one or more for each letter.
+        if let Some(Profile::Text(text)) = self.design.profiles.get(profile_id.0) {
+            return crate::text::extrude(self.backend, text, height, span);
         }
         // Build the planar section face (the primitive + any offset/fillet ops — see
         // `profile_face`), then prism it. A kernel failure

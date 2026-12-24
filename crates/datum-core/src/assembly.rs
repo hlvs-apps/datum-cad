@@ -138,6 +138,27 @@ impl Transform {
         })
     }
 
+    /// The reflection in the plane through the origin with the normal `(nx, ny, nz)`, as
+    /// `mirror(solid, nx, ny, nz)` applies it: no rigid motion, its matrix has the determinant −1.
+    /// `None` for a zero / non-finite normal.
+    pub fn mirror(nx: f64, ny: f64, nz: f64) -> Option<Transform> {
+        let v = [nx, ny, nz];
+        let len2 = v.iter().map(|c| c * c).sum::<f64>();
+        if !(len2.is_finite() && len2 > 1e-24) {
+            return None;
+        }
+        let mut rot = Transform::IDENTITY.rot;
+        for (r, row) in rot.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                *cell -= 2.0 * v[r] * v[c] / len2;
+            }
+        }
+        Some(Transform {
+            rot,
+            trans: [0.0; 3],
+        })
+    }
+
     /// The inverse rigid transform (`R^T`, `-R^T t`). Exact for an orthonormal `R`.
     pub fn inverse(&self) -> Transform {
         let mut rot = [[0.0; 3]; 3];
@@ -438,9 +459,16 @@ fn top_level_members(design: &Design) -> Vec<ShapeId> {
 /// twice counts once. The one flattening rule shared by [`build_graph`],
 /// [`build_graph_for`] and the per-part export.
 pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
+    parts_of(design, &[root])
+}
+
+/// The leaf members of all `roots`, each once.
+pub fn parts_of(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
     let mut members = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    flatten_union_members(design, root, &mut members, &mut seen);
+    for &root in roots {
+        flatten_union_members(design, root, &mut members, &mut seen);
+    }
     members
 }
 
