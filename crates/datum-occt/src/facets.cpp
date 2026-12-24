@@ -69,4 +69,12 @@ rust::Vec<double> mesh_triangles(const OcctCtx& ctx, std::size_t h) {
   }
 }
 
+bool all_solid(const OcctCtx& ctx, std::size_t h) {
+  try {
+    return !TopExp_Explorer(ctx.at(h), TopAbs_FACE, TopAbs_SOLID).More();
+  } catch (...) {
+    throw std::runtime_error(kernel_error("all_solid"));
+  }
+}
+
 }  // namespace datum_occt

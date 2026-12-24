@@ -21,4 +21,7 @@ bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at);
 // part that has no mesh in it: all solid, or with a sheet that is not made of triangles.
 rust::Vec<double> mesh_triangles(const OcctCtx& ctx, std::size_t h);
 
+// Whether every face of `h` belongs to a solid of it: no loose sheet, no free shell.
+bool all_solid(const OcctCtx& ctx, std::size_t h);
+
 }  // namespace datum_occt

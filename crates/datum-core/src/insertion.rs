@@ -10633,6 +10633,7 @@ fn sweep_pair_from(
     // distance to the whole one is at least min(distance to the clipped one, the margin) —
     // the kernel then works on the part of a big body (a track segment, a frame) that can
     // matter, not on all of it. A clip the kernel cannot build keeps the whole body.
+    let whole = [moving, stat];
     let (mut stat, mut moving) = (stat, moving);
     let mut clip_margin = f64::INFINITY;
     let mut mark = None;
@@ -10726,8 +10727,12 @@ fn sweep_pair_from(
         }
     }
     // What is left of a body without a collision mesh (a bought plate with one face the mesher cannot
-    // follow) mostly has one, and its common volumes are the whole body's.
-    if clip_margin.is_finite() && crate::collide::enabled() {
+    // follow) mostly has one, and its common volumes are the whole body's. (Not beside a loose sheet:
+    // [`pieces`].)
+    if clip_margin.is_finite()
+        && crate::collide::enabled()
+        && whole.iter().all(|&h| backend.all_solid(h))
+    {
         let meshes = (backend.collision_mesh(moving), backend.collision_mesh(stat));
         if let (Some(mi), Some(si)) = meshes {
             let plan = mesh_sweep_plan(

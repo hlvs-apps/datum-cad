@@ -4,6 +4,10 @@
 //! faces closely enough. The kernel then measures the whole of it at every sample, and cutting it
 //! down to what one sweep can meet takes long as well. A piece cut out once serves every sweep in the
 //! same place, and mostly has a mesh.
+//!
+//! Only a body that is all solid is measured by what is cut out of it. Beside a loose sheet or a free
+//! shell a cut leaves out what the kernel cannot measure on the whole, and a verdict must not come
+//! from that.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -17,9 +21,9 @@ const MORE_MM: f64 = 30.0;
 /// A body in the space of a box: `None` where nothing of it is there.
 type Piece = (BBox, Option<Handle>);
 
-/// The pieces cut so far, by the body they are of.
+/// The pieces cut so far, by the body they are of. (`None`: it is not all solid.)
 #[derive(Clone, Default)]
-pub(super) struct Pieces(Arc<Mutex<BTreeMap<Handle, Vec<Piece>>>>);
+pub(super) struct Pieces(Arc<Mutex<BTreeMap<Handle, Option<Vec<Piece>>>>>);
 
 impl Pieces {
     /// What of `body` (within `bounds`) is in the box `space`, and maybe some more of it: a body
@@ -34,7 +38,9 @@ impl Pieces {
     ) -> Option<Option<Handle>> {
         let needed = common(space, bounds, 0.0);
         let mut all = self.0.lock().ok()?;
-        let pieces = all.entry(body).or_default();
+        let known = all.entry(body);
+        let pieces = known.or_insert_with(|| backend.all_solid(body).then(Vec::new));
+        let pieces = pieces.as_mut()?;
         // (One made between two marks of the arena may be gone.)
         pieces.retain(|(_, piece)| piece.is_none_or(|h| backend.measure_bbox(h).is_ok()));
         let holds =

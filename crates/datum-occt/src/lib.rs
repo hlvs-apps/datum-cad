@@ -746,6 +746,7 @@ mod ffi {
         ) -> Result<ImportResult>;
         fn import_stl(ctx: Pin<&mut OcctCtx>, path: &str) -> Result<ImportResult>;
         fn mesh_triangles(ctx: &OcctCtx, h: usize) -> Result<Vec<f64>>;
+        fn all_solid(ctx: &OcctCtx, h: usize) -> Result<bool>;
         fn least_shared(ctx: &OcctCtx, a: usize, b: usize, most: &mut f64) -> Result<f64>;
         // Resolve + measure a mate feature (Pillar 5 Phase 3). A FREE function (like the
         // importers) because it returns the shared `MateResult` struct. `mate_code` is 0
@@ -4671,6 +4672,10 @@ impl GeometryBackend for OcctBackend {
         let flat = ffi::mesh_triangles(&self.ctx, h.0).map_err(err)?;
         let (corners, _) = flat.as_chunks::<3>();
         Ok(corners.as_chunks::<3>().0.to_vec())
+    }
+
+    fn all_solid(&mut self, h: Handle) -> bool {
+        ffi::all_solid(&self.ctx, h.0).unwrap_or(false)
     }
 
     fn ray_hits(&mut self, h: Handle, rays: &[[f64; 6]]) -> GeometryResult<Vec<Vec<f64>>> {

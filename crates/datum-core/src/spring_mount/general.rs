@@ -1727,6 +1727,9 @@ pub(super) mod tests {
     }
 
     impl GeometryBackend for Boxes {
+        fn all_solid(&mut self, _h: Handle) -> bool {
+            true
+        }
         // (Locators are drawn with these two: their bodies are not measured.)
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             self.box3(d, d, h)
