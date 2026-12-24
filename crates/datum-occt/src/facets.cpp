@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,7 @@
 #include <gp_XYZ.hxx>
 
 #include "src/measure.h"
+#include "src/nested.h"
 
 namespace datum_occt {
 namespace {
@@ -54,16 +56,19 @@ bool lacks_surface(const TopoDS_Shape& face) {
   return !BRep_Tool::IsGeometric(TopoDS::Face(face));
 }
 
-bool any_lacks_surface(const TopoDS_Shape& shape) {
-  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    if (lacks_surface(ex.Current())) {
-      return true;
+// The faces of `shape` that have no surface, and those that have one.
+struct Lacking {
+  bool any = false, all = true;
+  explicit Lacking(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+      const bool lacks = lacks_surface(ex.Current());
+      any = any || lacks;
+      all = all && lacks;
     }
   }
-  return false;
-}
+};
 
-using Triangle = std::array<std::size_t, 3>;
+using Triangle = ClosedMesh::Triangle;
 
 // Triangles by their corners, counterclockwise seen from outside, each corner once.
 struct Mesh {
@@ -100,42 +105,40 @@ class Corners {
   }
 
  private:
-  static std::int64_t cell(double c) { return static_cast<std::int64_t>(std::floor(c * 1e3)); }
+  static std::int64_t cell(double c) {
+    if (!(std::fabs(c) < 9e15)) {  // (nor a number, nor one that a cell can have)
+      throw std::runtime_error("a corner of a triangle has a coordinate that is no place");
+    }
+    return static_cast<std::int64_t>(std::floor(c * 1e3));
+  }
 
   std::vector<gp_XYZ>& corners_;
   std::map<std::array<std::int64_t, 3>, std::vector<std::size_t>> by_cell_;
 };
 
-// `triangles` without each one that lies back to back with another: nothing is between the two. A mesh
-// has such a flap where two faces meet in an edge as sharp as a knife, and its edges have more than
-// two triangles, though the body is closed.
-std::vector<Triangle> without_flaps(const std::vector<Triangle>& triangles) {
-  std::vector<char> kept(triangles.size(), 1);
-  std::map<Triangle, std::vector<std::size_t>> open;
-  for (std::size_t i = 0; i < triangles.size(); ++i) {
-    Triangle t = triangles[i];
-    std::rotate(t.begin(), std::min_element(t.begin(), t.end()), t.end());
-    const auto back = open.find({t[0], t[2], t[1]});
-    if (back != open.end() && !back->second.empty()) {
-      kept[i] = kept[back->second.back()] = 0;
-      back->second.pop_back();
-    } else {
-      open[t].push_back(i);
-    }
-  }
+// `triangles` with one of the two where one lies back to back with another. Nothing is between them: that
+// is how a sheet is written, a label or a membrane, with a front and a back.
+std::vector<Triangle> without_backs(const std::vector<Triangle>& triangles) {
   std::vector<Triangle> out;
-  for (std::size_t i = 0; i < triangles.size(); ++i) {
-    if (kept[i] != 0) {
-      out.push_back(triangles[i]);
+  std::map<Triangle, int> open;
+  for (const Triangle& triangle : triangles) {
+    Triangle t = triangle;
+    std::rotate(t.begin(), std::min_element(t.begin(), t.end()), t.end());
+    const auto front = open.find({t[0], t[2], t[1]});
+    if (front != open.end() && front->second > 0) {
+      --front->second;
+    } else {
+      ++open[t];
+      out.push_back(triangle);
     }
   }
   return out;
 }
 
-// The triangles of the faces of `body` that have no surface.
-Mesh mesh_of(const TopoDS_Shape& body) {
-  Mesh mesh;
-  Corners corners(mesh.corners);
+// Adds the triangles of the faces of `body` that have no surface to `mesh`. False where that body has
+// neither a triangle nor a surface.
+bool add_triangles(const TopoDS_Shape& body, Mesh& mesh, Corners& corners) {
+  const std::size_t before = mesh.triangles.size();
   for (TopExp_Explorer ex(body, TopAbs_FACE); ex.More(); ex.Next()) {
     TopLoc_Location at;
     const Handle(Poly_Triangulation)& own =
@@ -163,19 +166,12 @@ Mesh mesh_of(const TopoDS_Shape& body) {
       }
     }
   }
-  mesh.triangles = without_flaps(mesh.triangles);
-  return mesh;
+  return mesh.triangles.size() > before || !Lacking(body).all;
 }
 
-// A closed surface: some triangles of a mesh, and the volume in it, negative where it faces inwards.
-struct Skin {
-  std::vector<Triangle> triangles;
-  double volume = 0.0;
-};
-
-// The closed surfaces the triangles of `mesh` form, in the order of their first ones. None unless
-// every edge has a triangle on each side, turned the same way round.
-std::vector<Skin> skins_of(const Mesh& mesh) {
+// The closed surfaces that `mesh` is made of, each as its triangles, in the order of their first ones.
+// None unless every edge has a triangle on each side, turned the same way round.
+std::vector<std::vector<Triangle>> skins_of(const Mesh& mesh) {
   struct Side {
     std::size_t low, high, triangle;
     bool forward;
@@ -207,44 +203,16 @@ std::vector<Skin> skins_of(const Mesh& mesh) {
     const std::size_t a = first(sides[k].triangle), b = first(sides[k + 1].triangle);
     joined[std::max(a, b)] = std::min(a, b);
   }
-  std::vector<Skin> skins;
+  std::vector<std::vector<Triangle>> skins;
   std::map<std::size_t, std::size_t> skin_of;
   for (std::size_t i = 0; i < mesh.triangles.size(); ++i) {
     const auto [found, is_new] = skin_of.emplace(first(i), skins.size());
     if (is_new) {
       skins.emplace_back();
     }
-    skins[found->second].triangles.push_back(mesh.triangles[i]);
-  }
-  for (Skin& skin : skins) {
-    const gp_XYZ& from = mesh.corners[skin.triangles.front()[0]];
-    for (const Triangle& t : skin.triangles) {
-      const auto at = [&](std::size_t k) { return mesh.corners[t[k]] - from; };
-      skin.volume += at(0).Dot(at(1).Crossed(at(2))) / 6.0;
-    }
+    skins[found->second].push_back(mesh.triangles[i]);
   }
   return skins;
-}
-
-// Whether `inner` lies inside `outer`, two surfaces that do not cross: by how often `outer` goes
-// round a corner of `inner`. (On `outer` that is no whole number: then the next corner tells.)
-bool inside(const Mesh& mesh, const Skin& inner, const Skin& outer) {
-  for (const Triangle& corner : inner.triangles) {
-    const gp_XYZ& p = mesh.corners[corner[0]];
-    double turns = 0.0;
-    for (const Triangle& t : outer.triangles) {
-      const gp_XYZ a = mesh.corners[t[0]] - p, b = mesh.corners[t[1]] - p,
-                   c = mesh.corners[t[2]] - p;
-      const double la = a.Modulus(), lb = b.Modulus(), lc = c.Modulus();
-      const double seen = std::atan2(a.Dot(b.Crossed(c)), la * lb * lc + a.Dot(b) * lc +
-                                                              b.Dot(c) * la + c.Dot(a) * lb);
-      turns += seen / (2.0 * M_PI);
-    }
-    if (std::abs(turns - std::round(turns)) < 0.01) {
-      return std::abs(turns) > 0.5;
-    }
-  }
-  return false;
 }
 
 // `triangles` (at least one) as plane faces that share their edges and corners.
@@ -364,16 +332,62 @@ TopoDS_Shape without_seams(const TopoDS_Shape& solid) {
   return solid;
 }
 
-// The solid that the closed surfaces `skins` of a body bound, with its hollows; several where they
-// are apart. Null where the kernel leaves a triangle out, or a hollow is in nothing.
-TopoDS_Shape solid_of(const Mesh& mesh, std::vector<Skin> skins) {
-  const double sum = std::accumulate(skins.begin(), skins.end(), 0.0,
-                                     [](double v, const Skin& s) { return v + s.volume; });
-  if (sum < 0.0) {  // the file has all its triangles the wrong way round
-    for (Skin& skin : skins) {
-      skin.volume = -skin.volume;
-      for (Triangle& t : skin.triangles) {
-        std::swap(t[1], t[2]);
+// A solid, or why the triangles of a body make none.
+struct Solid {
+  TopoDS_Shape shape;
+  const char* why = nullptr;
+};
+
+constexpr const char* NO_THICKNESS = "a part of it has no thickness";
+
+// The solid that the triangles of `mesh` bound, with its hollows; several where they are apart.
+Solid solid_of(const Mesh& mesh) {
+  const auto none = [](const char* why) { return Solid{{}, why}; };
+  // (Also the tip of an edge as sharp as a knife: without it the solid would end too early.)
+  if (without_backs(mesh.triangles).size() < mesh.triangles.size()) {
+    return none(NO_THICKNESS);
+  }
+  std::vector<std::vector<Triangle>> skins = skins_of(mesh);
+  if (skins.empty()) {
+    return none("its triangles do not close");
+  }
+  std::vector<ClosedMesh> closed;
+  double sum = 0.0;
+  for (const std::vector<Triangle>& skin : skins) {
+    closed.emplace_back(mesh.corners, skin);
+    if (closed.back().is_flat()) {
+      return none(NO_THICKNESS);
+    }
+    sum += closed.back().volume();
+  }
+  // (Or the file has all its triangles the wrong way round.)
+  const double out = sum < 0.0 ? -1.0 : 1.0;
+  // The smallest surface around each one.
+  std::vector<std::size_t> around(skins.size(), skins.size());
+  const auto holds = [&](std::size_t outer, std::size_t k) {
+    if (around[k] == skins.size() ||
+        std::fabs(closed[outer].volume()) < std::fabs(closed[around[k]].volume())) {
+      around[k] = outer;
+    }
+  };
+  const auto is_hollow = [&](std::size_t k) { return out * closed[k].volume() < 0.0; };
+  for (std::size_t k = 0; k < skins.size(); ++k) {
+    for (std::size_t o = k + 1; o < skins.size(); ++o) {
+      bool touching = false;
+      const Stand stand = closed[k].to(closed[o], touching);
+      if (stand == Stand::Unclear) {
+        return none("two of its surfaces run through one another");
+      }
+      if (stand == Stand::Inside) {
+        holds(o, k);
+      } else if (stand == Stand::Around) {
+        holds(k, o);
+      }
+      // There is no wall between a hollow and what it touches. (A body that stands in one may do so.)
+      const std::size_t inner = stand == Stand::Inside ? k : stand == Stand::Around ? o : skins.size();
+      const bool body = inner < skins.size() && !is_hollow(inner);
+      if (touching && (is_hollow(k) || is_hollow(o)) && !body) {
+        return none(NO_THICKNESS);
       }
     }
   }
@@ -381,24 +395,21 @@ TopoDS_Shape solid_of(const Mesh& mesh, std::vector<Skin> skins) {
   std::vector<TopoDS_Shape> solids(skins.size());
   for (const bool hollows : {false, true}) {
     for (std::size_t k = 0; k < skins.size(); ++k) {
-      if ((skins[k].volume <= 0.0) != hollows) {
+      if (is_hollow(k) != hollows) {
         continue;
       }
-      // Itself, or the smallest around a hollow.
-      std::size_t in = k;
-      for (std::size_t o = 0; hollows && o < skins.size(); ++o) {
-        if (skins[o].volume > -skins[k].volume &&
-            (in == k || skins[o].volume < skins[in].volume) && inside(mesh, skins[k], skins[o])) {
-          in = o;
+      const std::size_t in = hollows ? around[k] : k;
+      if (in == skins.size() || is_hollow(in)) {
+        return none("one of its surfaces faces inwards and is no hollow in it");
+      }
+      if (out < 0.0) {
+        for (Triangle& t : skins[k]) {
+          std::swap(t[1], t[2]);
         }
       }
-      if (hollows && in == k) {
-        return {};
-      }
-      const TopoDS_Shape faces = plane_faces(mesh, skins[k].triangles);
-      if (faces.IsNull() ||
-          faces.NbChildren() != static_cast<int>(skins[k].triangles.size())) {
-        return {};
+      const TopoDS_Shape faces = plane_faces(mesh, skins[k]);
+      if (faces.IsNull() || faces.NbChildren() != static_cast<int>(skins[k].size())) {
+        return none("one of its triangles has its corners in a line");
       }
       TopoDS_Shell shell;
       builder.MakeShell(shell);
@@ -417,20 +428,22 @@ TopoDS_Shape solid_of(const Mesh& mesh, std::vector<Skin> skins) {
   solids.erase(std::remove_if(solids.begin(), solids.end(),
                               [](const TopoDS_Shape& s) { return s.IsNull(); }),
                solids.end());
-  if (solids.size() <= 1) {
-    return solids.empty() ? TopoDS_Shape() : without_seams(solids.front());
+  if (solids.size() == 1) {
+    return {without_seams(solids.front())};
   }
   TopoDS_Compound all;
   builder.MakeCompound(all);
   for (const TopoDS_Shape& solid : solids) {
     builder.Add(all, without_seams(solid));
   }
-  return all;
+  return {all};
 }
 
-// `body`, a solid or loose faces, with surfaces.
-TopoDS_Shape with_surfaces(const TopoDS_Shape& body, bool is_solid) {
-  const Mesh mesh = mesh_of(body);
+}  // namespace
+
+// `body`, a solid or a group of loose surfaces, with surfaces.
+TopoDS_Shape Facets::with_surfaces(const TopoDS_Shape& body) {
+  constexpr const char* NOTHING = "it has no triangle larger than 1e-6 mm";
   BRep_Builder builder;
   TopoDS_Compound faces;
   builder.MakeCompound(faces);
@@ -439,14 +452,29 @@ TopoDS_Shape with_surfaces(const TopoDS_Shape& body, bool is_solid) {
       builder.Add(faces, ex.Current());
     }
   }
-  if (is_solid && faces.NbChildren() == 0) {
-    const TopoDS_Shape solid = solid_of(mesh, skins_of(mesh));
-    if (!solid.IsNull()) {
-      return solid;
+  Mesh mesh;
+  Corners corners(mesh.corners);
+  if (body.ShapeType() == TopAbs_SOLID) {
+    if (!add_triangles(body, mesh, corners)) {
+      lost_.push_back({body, NOTHING, true});
+      return faces;
+    }
+    const Solid solid = faces.NbChildren() == 0
+                            ? solid_of(mesh)
+                            : Solid{{}, "some of its faces have a surface, and some only triangles"};
+    if (!solid.shape.IsNull()) {
+      return solid.shape;
+    }
+    lost_.push_back({body, solid.why, false});
+  } else {
+    for (TopoDS_Iterator it(body); it.More(); it.Next()) {
+      if (!add_triangles(it.Value(), mesh, corners)) {
+        lost_.push_back({it.Value(), NOTHING, true});
+      }
     }
   }
   if (!mesh.triangles.empty()) {
-    const TopoDS_Shape flat = plane_faces(mesh, mesh.triangles);
+    const TopoDS_Shape flat = plane_faces(mesh, without_backs(mesh.triangles));
     for (TopoDS_Iterator it(flat); it.More(); it.Next()) {
       builder.Add(faces, it.Value());
     }
@@ -454,30 +482,35 @@ TopoDS_Shape with_surfaces(const TopoDS_Shape& body, bool is_solid) {
   return faces;
 }
 
-}  // namespace
-
 TopoDS_Shape Facets::of(const TopoDS_Shape& read) {
-  if (read.IsNull() || !any_lacks_surface(read)) {
+  if (read.IsNull() || !Lacking(read).any) {
     return read;
   }
   const TopoDS_Shape own = read.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD);
   TopoDS_Shape made;
   if (const auto known = made_.find(own); known != made_.end()) {
     made = known->second;
-  } else if (own.ShapeType() >= TopAbs_SOLID) {
-    made = with_surfaces(own, own.ShapeType() == TopAbs_SOLID);
+  } else if (own.ShapeType() == TopAbs_SOLID) {
+    made = with_surfaces(own);
   } else {
     // Each solid and group on its own; faces that stand loose beside them may close together.
     BRep_Builder builder;
     TopoDS_Compound group, loose;
     builder.MakeCompound(group);
     builder.MakeCompound(loose);
-    for (TopoDS_Iterator it(own); it.More(); it.Next()) {
-      const bool faces = it.Value().ShapeType() > TopAbs_SOLID && any_lacks_surface(it.Value());
-      builder.Add(faces ? loose : group, faces ? it.Value() : of(it.Value()));
+    const auto add = [&](const TopoDS_Shape& part) {
+      const bool faces = part.ShapeType() > TopAbs_SOLID && Lacking(part).any;
+      builder.Add(faces ? loose : group, faces ? part : of(part));
+    };
+    if (own.ShapeType() > TopAbs_SOLID) {
+      add(own);
+    } else {
+      for (TopoDS_Iterator it(own); it.More(); it.Next()) {
+        add(it.Value());
+      }
     }
     if (loose.NbChildren() > 0) {
-      builder.Add(group, with_surfaces(loose, false));
+      builder.Add(group, with_surfaces(loose));
     }
     made = group;
   }

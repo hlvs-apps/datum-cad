@@ -1,0 +1,77 @@
+// How closed surfaces made of triangles stand to one another (see nested.cpp).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include <BVH_BoxSet.hxx>
+#include <BVH_Types.hxx>
+#include <gp_XYZ.hxx>
+
+class TopoDS_Shape;
+
+namespace datum_occt {
+
+enum class Stand {
+  Apart,    // nothing is inside both; they may touch
+  Inside,   // the first is inside the second, where it may touch the wall
+  Around,   // the second is inside the first
+  Unclear,  // they run through one another, or lie on one another
+};
+
+// A closed surface whose triangles all face the same way, outwards or inwards.
+class ClosedMesh {
+ public:
+  using Triangle = std::array<std::size_t, 3>;
+
+  // Triangles by their places in `corners`. It keeps neither: both have to stay.
+  ClosedMesh(const std::vector<gp_XYZ>& corners, const std::vector<Triangle>& triangles);
+
+  // What it bounds (mm^3): negative where it faces inwards.
+  double volume() const { return volume_; }
+
+  // Whether nothing is between its triangles, a sheet with a front and a back.
+  bool is_flat() const;
+
+  // How this one stands to `other`; `touching`: whether a corner or the middle of a triangle of one
+  // lies on the other.
+  Stand to(const ClosedMesh& other, bool& touching) const;
+
+ private:
+  // Where corners and triangles of this one lie, seen from another.
+  struct Places {
+    bool in = false, out = false;         // some are inside of it, or outside, and not on it
+    bool along = false, against = false;  // some are on it, with their inside where its is, or not
+    bool on = false;                      // some are on it, whichever way
+  };
+  Places places_in(const ClosedMesh& other) const;
+  bool runs_through(const ClosedMesh& other) const;
+  bool holds(const gp_XYZ& p) const;
+  std::vector<int> close_to(const gp_XYZ& p) const;
+  std::array<gp_XYZ, 3> at(int triangle) const;
+  const opencascade::handle<BVH_Tree<double, 3>>& tree() const;
+
+  const std::vector<gp_XYZ>& corners_;
+  const std::vector<Triangle>& triangles_;
+  double volume_ = 0.0, area_ = 0.0;
+  BVH_Vec3d low_, high_;
+  // The triangles by their boxes, made when first asked for.
+  mutable opencascade::handle<BVH_BoxSet<double, 3>> boxes_;
+};
+
+// The same of a closed shape whose faces are triangles, with what it is made of.
+class ClosedFacets {
+ public:
+  // Null where a face is none.
+  static std::unique_ptr<ClosedFacets> of(const TopoDS_Shape& closed);
+  const ClosedMesh& mesh() const { return *mesh_; }
+
+ private:
+  std::vector<gp_XYZ> corners_;
+  std::vector<ClosedMesh::Triangle> triangles_;
+  std::unique_ptr<ClosedMesh> mesh_;
+};
+
+}  // namespace datum_occt

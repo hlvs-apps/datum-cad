@@ -1,6 +1,7 @@
 // The volume two shapes share, measured without a boolean (see overlap.cpp).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -10,9 +11,15 @@
 
 #include "src/measure.h"
 
+class TopoDS_Face;
+
 namespace datum_occt {
 
 struct Skin;
+
+// The corners of a flat face with three straight edges (a facet of an STL), counterclockwise seen from
+// outside. False for any other face.
+bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at);
 
 // The surfaces of the solids that one measurement looks at, each cut into triangles once.
 class Skins {

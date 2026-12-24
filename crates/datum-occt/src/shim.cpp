@@ -11,6 +11,7 @@
 #include "src/boolean.h"
 #include "src/facets.h"
 #include "src/meshed.h"
+#include "src/nested.h"
 #include "src/splines.h"
 #include "src/step_file.h"
 #include "src/viewer.h"
@@ -12635,6 +12636,8 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
 // cavity, whose void would count as material, or a self-overlapping mesh.
 static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const char*& why,
                                              bool touching) {
+  static constexpr const char* INSIDE_ONE_ANOTHER =
+      "closed surfaces inside one another (a mesh with a cavity, or one that overlaps itself)";
   const std::vector<TopoDS_Shape> solids = mesh_surfaces(group, why, touching);
   std::vector<Bnd_Box> boxes;
   for (const TopoDS_Shape& solid : solids) {
@@ -12643,11 +12646,29 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
     box.Enlarge(1e-7);
     boxes.push_back(box);
   }
-  // A surface inside (or through) another: the first vertex not ON the other decides.
+  // A surface inside (or through) another. Triangles tell (`ClosedMesh`); with other faces the first
+  // vertex not ON the other decides.
+  std::vector<std::unique_ptr<ClosedFacets>> facets(solids.size());
+  std::vector<char> looked(solids.size(), 0);
+  const auto facets_of = [&](std::size_t k) -> const ClosedFacets* {
+    if (looked[k] == 0) {
+      looked[k] = 1;
+      facets[k] = ClosedFacets::of(solids[k]);
+    }
+    return facets[k].get();
+  };
   for (std::size_t i = 0; i < solids.size(); ++i) {
     std::unique_ptr<BRepClass3d_SolidClassifier> cls;
     for (std::size_t j = 0; j < solids.size(); ++j) {
       if (i == j || boxes[i].IsOut(boxes[j])) {
+        continue;
+      }
+      if (facets_of(i) != nullptr && facets_of(j) != nullptr) {
+        bool touching = false;
+        if (i < j && facets_of(i)->mesh().to(facets_of(j)->mesh(), touching) != Stand::Apart) {
+          why = INSIDE_ONE_ANOTHER;
+          return {};
+        }
         continue;
       }
       if (!cls) {
@@ -12660,8 +12681,7 @@ static std::vector<TopoDS_Shape> mesh_solids(const TopoDS_Shape& group, const ch
         state = cls->State();
       }
       if (state != TopAbs_OUT) {
-        why = "closed surfaces inside one another (a mesh with a cavity, or one that overlaps "
-              "itself)";
+        why = INSIDE_ONE_ANOTHER;
         return {};
       }
     }

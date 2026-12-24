@@ -211,6 +211,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/measure.h",
     "src/meshed.cpp",
     "src/meshed.h",
+    "src/nested.cpp",
+    "src/nested.h",
     "src/overlap.cpp",
     "src/overlap.h",
     "src/rays.cpp",
@@ -264,6 +266,7 @@ fn main() {
         .file("src/facets.cpp")
         .file("src/measure.cpp")
         .file("src/meshed.cpp")
+        .file("src/nested.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
         .file("src/splines.cpp")

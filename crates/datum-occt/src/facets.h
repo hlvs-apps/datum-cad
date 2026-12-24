@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <vector>
 
 #include <TopoDS_Shape.hxx>
 
@@ -15,7 +16,19 @@ class Facets {
   // A shape without such a face is returned as it is.
   TopoDS_Shape of(const TopoDS_Shape& read);
 
+  // A body, as it was read, of which nothing is left, or a solid that is none any more, and why. Who
+  // reads a file has to ask (step_solids.h).
+  struct Lost {
+    TopoDS_Shape body;
+    const char* why;
+    bool gone;
+  };
+  const std::vector<Lost>& lost() const { return lost_; }
+
  private:
+  TopoDS_Shape with_surfaces(const TopoDS_Shape& body);
+
+  std::vector<Lost> lost_;
   // By the body as it was read.
   std::map<TopoDS_Shape, TopoDS_Shape, bool (*)(const TopoDS_Shape&, const TopoDS_Shape&)> made_{
       [](const TopoDS_Shape& a, const TopoDS_Shape& b) { return a.TShape() < b.TShape(); }};

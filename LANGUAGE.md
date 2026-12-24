@@ -542,8 +542,11 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 - **Triangles only** — a STEP may hold a tessellated body, triangles without surfaces. Each of them is
   read as a plane face, and the body is a solid like any other: it is moved, cut, measured, checked and
   assembled, and written as a STEP with plane faces. What was round is as round as its triangles, and
-  has no cylinder to mate to. Where the file calls it a surface, or the triangles do not close, it is
-  one, as an STL is.
+  has no cylinder to mate to. Where the file calls it a surface, it is one, as an STL is. So it is where
+  the triangles make no solid: they do not close, two of its surfaces run through one another (a hollow
+  that crosses the wall), or a part of it has no thickness (a sheet with a front and a back, a hollow
+  that touches the wall). What such a body shares with another cannot be measured, but how far it is
+  from it can.
 - **Connectable** — it carries connectors and is placed by `connect`/`bolt` — by the connector
   graph, never x/y/z.
 - **Reference-against-able** — its mating feature can be named (`.mate_*`, §8.3) so a pocket and
