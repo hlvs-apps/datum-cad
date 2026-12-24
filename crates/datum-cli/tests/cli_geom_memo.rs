@@ -183,3 +183,54 @@ fn each_link_names_its_own_construction_with_and_without_the_memo() {
     }
     assert!(answers[0] == answers[1], "the memo changed an origin");
 }
+
+// Value: protects=a font file that is replaced under its name gives the part with the new letters,
+// with the geometry cache on: the bytes of a build without one; fails_when=the cache knows a text by
+// its words or its font's name, and serves the old letters; why_new=no other test replaces a font
+// between two builds that share a cache; seam=DATUM_GEOM_CACHE; no_claim=the viewer, whose sources
+// cli_display.rs tests
+#[test]
+fn a_replaced_font_gives_a_new_step_with_the_geometry_cache_on() {
+    let dir = unique_tmp("font");
+    std::fs::create_dir_all(&dir).expect("mk dir");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-core/tests/fixtures/fonts");
+    let source = dir.join("label.datum");
+    std::fs::write(
+        &source,
+        "import_font brand \"brand.ttf\";
+         fn main() {
+             process fdm;
+             let mark = extrude(text_profile(\"ŧä fi gB\", 6mm, font: brand), 1mm, datum_z());
+             emit cut(box(50mm, 14mm, 3mm), move(mark, 25mm, 7mm, 2.4mm));
+         }",
+    )
+    .expect("write the source");
+    let cache = dir.join("cache");
+    let built = |cache: &std::ffi::OsStr| {
+        let out = dir.join("label.step");
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .arg("build")
+            .args([&source, Path::new("-o"), &out])
+            .env("DATUM_GEOM_CACHE", cache)
+            .env("DATUM_GATE_CACHE", "off")
+            .output()
+            .expect("run datum");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(0), "{said}");
+        std::fs::read(&out).expect("read the STEP")
+    };
+    let mut steps = Vec::new();
+    for font in ["NotoSans-subset.ttf", "NotoSans-subset.otf"] {
+        std::fs::copy(fonts.join(font), dir.join("brand.ttf")).expect("a font");
+        let first = built(cache.as_os_str());
+        assert!(first == built(cache.as_os_str()), "{font}: from the cache");
+        assert!(first == built("off".as_ref()), "{font}: without a cache");
+        steps.push(first);
+    }
+    assert!(steps[0] != steps[1], "the letters of the old font");
+    // The cache did hold the letters, or it had nothing to get wrong.
+    let entries = cache.join(datum_occt::GEOM_CACHE_ENTRY_DIR);
+    let entries = std::fs::read_dir(entries).expect("a cache").count();
+    assert!(entries >= 2, "{entries} shapes kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
