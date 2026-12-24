@@ -14,6 +14,7 @@
 #include "src/nested.h"
 #include "src/splines.h"
 #include "src/step_file.h"
+#include "src/step_solids.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
 // the free-function import readers (Pillar 5). Included here (not in shim.h) so the
@@ -12347,18 +12348,26 @@ rust::Vec<rust::String> OcctCtx::inspect_step(rust::Str path, rust::Vec<std::siz
             }
             return;
           }
-          const TopoDS_Shape s = facets.of(shapes->GetShape(ref));
+          const TopoDS_Shape read = shapes->GetShape(ref);
+          const TopoDS_Shape s = facets.of(read);
           if (s.IsNull()) {
             return;
           }
+          require_bodies(read, facets, reader.Reader(), "");
           const TopoDS_Shape placed = s.Moved(here);
           std::vector<TopoDS_Shape> solids;
           for (TopExp_Explorer ex(placed, TopAbs_SOLID); ex.More(); ex.Next()) {
             bounds.step(depth);  // a leaf's own compound may share sub-shapes too
             solids.push_back(ex.Current());
           }
-          if (solids.empty() && TopExp_Explorer(placed, TopAbs_FACE).More()) {
-            solids.push_back(placed);  // a surface model: the faces as one body
+          if (TopExp_Explorer loose(placed, TopAbs_FACE, TopAbs_SOLID); loose.More()) {
+            // A surface model, alone or beside solids: the faces as one body.
+            TopoDS_Compound faces;
+            BRep_Builder().MakeCompound(faces);
+            for (; !solids.empty() && loose.More(); loose.Next()) {
+              BRep_Builder().Add(faces, loose.Current());
+            }
+            solids.push_back(solids.empty() ? placed : faces);
           }
           for (std::size_t k = 0; k < solids.size(); ++k) {
             out.push_back(push(solids[k]));
@@ -13857,8 +13866,10 @@ static std::istringstream stream_of(rust::Slice<const std::uint8_t> bytes) {
 // Everything in a STEP file whose bytes are `bytes` (`path` only names it): the bytes the caller
 // hashed are the ones the kernel reads, whatever happens to the file meanwhile. This reader
 // follows no reference to another file. Throws on a malformed file and on one without a shape,
-// never returns a half or null one. The caller holds `exchange_mutex`.
-static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
+// never returns a half or null one; for `members` also (E0448) on a file with bodies that are no
+// solids. The caller holds `exchange_mutex`.
+static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> bytes,
+                              bool members = false) {
   std::istringstream input = stream_of(bytes);
   STEPControl_Reader reader;
   if (reader.ReadStream(to_std(path).c_str(), input) != IFSelect_RetDone) {
@@ -13873,7 +13884,14 @@ static TopoDS_Shape read_step(rust::Str path, rust::Slice<const std::uint8_t> by
   if (shape.IsNull()) {
     throw std::runtime_error("STEP read produced a null shape");
   }
-  return Facets().of(shape);
+  Facets facets;
+  const TopoDS_Shape made = facets.of(shape);
+  if (members) {
+    require_solids(shape, facets, reader, "E0448: ");
+    require_no_surface(shape, reader, "E0448: ");
+  }
+  require_bodies(shape, facets, reader, "");
+  return made;
 }
 
 std::size_t OcctCtx::import_step(rust::Str path, rust::Slice<const std::uint8_t> bytes) {
@@ -13999,7 +14017,9 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
       throw std::runtime_error("the product `" + want + "` holds no solid");
     }
     Facets facets;
-    found = facets.of(found);
+    const TopoDS_Shape read = found;
+    found = facets.of(read);
+    require_solids(read, facets, reader.Reader(), "");
     // The persistent B-rep representation omits triangulations. Preserve any
     // tessellation supplied by the STEP file by leaving its product uncached.
     const bool file_reusable = reusable && reader.ExternFiles().IsEmpty();
@@ -14013,7 +14033,9 @@ static ImportResult import_step_products(OcctCtx& ctx, rust::Str path, rust::Str
         try {
           TopoDS_Shape o;
           if (file_reusable) {
-            o = facets.of(find_step_product(shapes, other));
+            const TopoDS_Shape other_read = find_step_product(shapes, other);
+            o = facets.of(other_read);
+            require_solids(other_read, facets, reader.Reader(), "");
           }
           if (!o.IsNull() && TopExp_Explorer(o, TopAbs_SOLID).More() &&
               !carries_mesh(o)) {
@@ -14147,7 +14169,7 @@ rust::Vec<std::size_t> OcctCtx::import_assembly(rust::Str path,
                                                 rust::Slice<const std::uint8_t> bytes) {
   try {
     std::lock_guard<std::mutex> exchange_guard(exchange_mutex());
-    const TopoDS_Shape shape = read_step(path, bytes);
+    const TopoDS_Shape shape = read_step(path, bytes, /*members=*/true);
     // EXPLODE into distinct solids. Zero separable solids (a surface/shell-only STEP, or a
     // mesh) is E0448 — nothing to split into assembly members.
     std::vector<TopoDS_Shape> solids = explode_solids(shape);

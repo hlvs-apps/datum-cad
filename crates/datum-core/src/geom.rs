@@ -2431,8 +2431,8 @@ pub trait GeometryBackend {
     /// separable members, so re-importing that STEP recovers exactly those members with
     /// the inter-part clearance gap intact.
     ///
-    /// A STEP that reads but contains NO separable `TopAbs_SOLID` (or an STL mesh) is an
-    /// `Err` with code `E0448`; a pair of symmetric twins that share an equal canonical key
+    /// A STEP that reads but contains NO separable `TopAbs_SOLID` (or an STL mesh), or a body
+    /// beside its solids that is none and would be missing here, is an `Err` with code `E0448`; a pair of symmetric twins that share an equal canonical key
     /// (so they cannot be deterministically ordered) is `E0466`; a malformed read is
     /// E0446 upstream. The lowerer maps each to its localized diagnostic.
     ///

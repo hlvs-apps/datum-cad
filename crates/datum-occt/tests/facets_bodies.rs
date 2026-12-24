@@ -1,11 +1,11 @@
 //! What stands in a tessellated STEP file is a body of the design afterwards, or an error that names
-//! it (`src/facets.cpp`, `src/nested.cpp`).
+//! it (`src/facets.cpp`, `src/nested.cpp`, `src/step_solids.cpp`).
 
 mod common;
 
 use common::tessellated::{read, step, stl, Triangles};
 use common::Numbers;
-use datum_core::geom::GeometryBackend;
+use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use datum_occt::OcctBackend;
 
 fn pick(r: &mut Numbers, n: usize) -> usize {
@@ -288,6 +288,221 @@ fn surfaces_that_cross_are_no_solid() {
 }
 
 const CASES: usize = 80;
+
+/// What a file may hold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Good,
+    Open,
+    Crossing,
+    /// A sheet, a front and a back.
+    Flat,
+    Tiny,
+}
+
+fn body(kind: Kind, at: [f64; 3], r: &mut Numbers) -> Triangles {
+    let to = |size: f64| at.map(|x| x + size);
+    let whole = Triangles::cuboid(at, to(10.0));
+    match kind {
+        Kind::Good => whole,
+        Kind::Open => {
+            let mut open = whole;
+            open.faces.remove(pick(r, 6));
+            open
+        }
+        Kind::Crossing => {
+            let hollow = Triangles::cuboid(to(9.0), to(11.0)).turned();
+            whole.and(&hollow)
+        }
+        Kind::Flat => {
+            let mut sheet = whole;
+            let front = sheet.faces.swap_remove(pick(r, 6));
+            let back = front.iter().map(|&[a, b, c]| [a, c, b]).collect();
+            sheet.faces = vec![front, back];
+            sheet
+        }
+        Kind::Tiny => Triangles::cuboid(at, to(4e-7)),
+    }
+}
+
+// Value: protects=every body of a file is there after the import, in whichever way it is read, or an error names it; fails_when=a body the file calls a solid is a surface afterwards, or nothing, and is passed over by who looks for solids; why_new=`import_assembly` left an open box out of the machine, and a label with a front and a back was gone from the file; seam=none; no_claim=bodies with surfaces.
+#[test]
+fn no_body_of_a_file_is_left_out_without_a_word() {
+    let mut r = Numbers(11);
+    let mut b = OcctBackend::new();
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("bodies.step");
+    let kinds = [
+        Kind::Good,
+        Kind::Good,
+        Kind::Open,
+        Kind::Crossing,
+        Kind::Flat,
+        Kind::Tiny,
+    ];
+    for case in 0..FILES {
+        // (With all kinds in it, nearly every file would be an error.)
+        let of = 2 + pick(&mut r, kinds.len() - 1);
+        let names = ["plate", "lid", "gasket", "label"];
+        let n = 1 + pick(&mut r, names.len());
+        let bodies: Vec<_> = (0..n)
+            .map(|k| {
+                let kind = kinds[pick(&mut r, of)];
+                let called =
+                    ["TESSELLATED_SOLID", "TESSELLATED_SHELL"][usize::from(pick(&mut r, 4) == 0)];
+                (
+                    kind,
+                    called,
+                    body(kind, [20.0 * k as f64, 0.0, 0.0], &mut r),
+                )
+            })
+            .collect();
+        let whole: Vec<_> = (bodies.iter().zip(names))
+            .map(|((_, called, body), name)| (name, *called, body))
+            .collect();
+        std::fs::write(&file, step(&whole)).expect("write");
+        let what = format!(
+            "case {case}: {:?}",
+            bodies.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>()
+        );
+        let solid = |k: usize| bodies[k].0 == Kind::Good && bodies[k].1 == "TESSELLATED_SOLID";
+        let any_tiny = bodies.iter().any(|x| x.0 == Kind::Tiny);
+        let refused = |e: Result<_, GeometryError>| e.err().map(|e: GeometryError| e.message);
+
+        // The whole file, and what `datum inspect` lists.
+        let all = b.import_step(&file).map(|x| x.0);
+        let listed = b.import_step_bodies(&file);
+        if any_tiny {
+            for e in [refused(all.map(drop)), refused(listed.map(drop))] {
+                let e = e.unwrap_or_else(|| panic!("{what}: a body is gone"));
+                let tiny = |k: usize| bodies[k].0 == Kind::Tiny;
+                let named = (0..n).any(|k| tiny(k) && e.contains(&format!("`{}`", names[k])));
+                assert!(named, "{what}: {e}");
+            }
+        } else {
+            let h = all.expect(&what);
+            let s = b.survey(h).expect("survey");
+            assert_eq!(s.solids, (0..n).filter(|&k| solid(k)).count(), "{what}");
+            let bounds = b.measure_bbox_tight(h).expect("box");
+            let [low, high] = [bodies[0].2.corners[0][0], bodies[n - 1].2.corners[7][0]];
+            assert!(
+                bounds.min[0] < low + 10.1 && bounds.max[0] > high - 10.1,
+                "{what}"
+            );
+            let listed = listed.expect(&what);
+            let said: Vec<_> = listed.iter().map(|(_, name)| name.as_str()).collect();
+            assert_eq!(said, names[..n], "{what}");
+            for (k, (one, _)) in listed.iter().enumerate() {
+                // Each is where it was.
+                let probe = b.box3(1.0, 10.0, 10.0).expect("probe");
+                let probe = b.translate(probe, 20.0 * k as f64 + 15.0, 0.0, 0.0);
+                let gap = b
+                    .distance(*one, probe.expect("place it"))
+                    .expect("distance");
+                assert!((0.0..15.01).contains(&gap), "{what}, {k}: {gap}");
+            }
+        }
+
+        // The members of an assembly are all of its bodies.
+        let members = b.import_assembly(&file).map(|x| x.0.len());
+        if (0..n).all(solid) {
+            assert_eq!(members.expect(&what), n, "{what}");
+        } else {
+            let e = members.map(drop).expect_err(&what);
+            let of_it = (0..n).any(|k| !solid(k) && e.message.contains(&format!("`{}`", names[k])));
+            // (Of nothing but surfaces it says that there is no solid.)
+            let none = bodies.iter().all(|x| x.1 == "TESSELLATED_SHELL");
+            assert!(of_it || none, "{what}: {e:?}");
+            assert_eq!(e.code.as_deref(), Some("E0448"), "{what}: {e:?}");
+        }
+
+        // One body by its name.
+        for k in 0..n {
+            let one = b.import_step_product(&file, names[k]).map(|x| x.0);
+            if solid(k) {
+                let volume = b.volume(one.expect(&what)).expect("volume");
+                assert!((volume - 1000.0).abs() < 1e-6, "{what}, {k}: {volume}");
+            } else {
+                let e = one.map(drop).expect_err(&what).message;
+                let named = e.contains(&format!("`{}`", names[k]));
+                assert!(named || bodies[k].0 == Kind::Tiny, "{what}, {k}: {e}");
+            }
+        }
+    }
+}
+
+const FILES: usize = 60;
+
+fn near(b: &mut OcctBackend, h: Handle, at: [f64; 3]) -> [GeometryResult<f64>; 3] {
+    let other = b.box3(2.0, 2.0, 2.0).expect("other");
+    let other = b.translate(other, at[0], at[1], at[2]).expect("place it");
+    [
+        b.distance(h, other),
+        b.separation(h, other),
+        b.common_volume(h, other),
+    ]
+}
+
+// Value: protects=a label, a gasket or a membrane, triangles with a front and a back and nothing between them, is where the file has it, as a body of its own, beside others in one product, or as a part of a solid; fails_when=triangles back to back are taken away; why_new=nothing was left of it, and `clearance` to something that touched it was the distance to the next body; seam=none; no_claim=how thick it is.
+#[test]
+fn a_sheet_with_a_front_and_a_back_stays() {
+    let mut b = OcctBackend::new();
+    let mut r = Numbers(3);
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("label.step");
+    let sheet = body(Kind::Flat, [0.0; 3], &mut r);
+    let beside = Triangles::cuboid([0.0, 0.0, 20.0], [10.0, 10.0, 30.0]);
+    let of = sheet.faces[0][0].map(|i| sheet.corners[i as usize]);
+    let middle = [0, 1, 2].map(|k| (of[0][k] + of[1][k] + of[2][k]) / 3.0 - 1.0);
+    let (solid, shell) = ("TESSELLATED_SOLID", "TESSELLATED_SHELL");
+    for (label, kind) in [
+        ("label", solid),
+        ("label", shell),
+        ("box", solid),
+        ("box", shell),
+    ] {
+        let what = format!("{label}, {kind}");
+        let text = step(&[(label, kind, &sheet), ("box", solid, &beside)]);
+        std::fs::write(&file, text).expect("write");
+        let whole = b.import_step(&file).expect("import").0;
+        let listed = b.import_step_bodies(&file).expect("list");
+        assert_eq!(listed.len(), 2, "{what}");
+        let mut seen = vec![whole];
+        let by_name = b.import_step_product(&file, "box").map(|x| x.0);
+        if (label, kind) == ("box", solid) {
+            let e = by_name.map(drop).expect_err(&what);
+            assert!(e.message.contains("`box`"), "{what}: {e:?}");
+        } else {
+            let by_name = by_name.expect(&what);
+            assert_eq!(b.survey(by_name).expect("survey").solids, 1, "{what}");
+            if label == "box" {
+                seen.push(by_name);
+            }
+        }
+        for h in seen {
+            let s = b.survey(h).expect("survey");
+            assert_eq!(s.solids, 1, "{what}");
+            assert!((s.area - 700.0).abs() < 1e-6, "{what}: {s:?}");
+            let [distance, separation, common] = near(&mut b, h, middle);
+            assert_eq!(distance.expect("distance"), 0.0, "{what}");
+            assert_eq!(separation.unwrap_or(0.0), 0.0, "{what}");
+            assert!(common.is_err(), "{what}: {common:?}");
+        }
+    }
+    // A part of one body with the box, away from it and on its side.
+    for x in [15.0, 10.0] {
+        let mut flag = Triangles::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
+        flag.faces.drain(1..);
+        let flag = flag.clone().and(&flag.turned());
+        let block = Triangles::cuboid([0.0; 3], [10.0; 3]);
+        let h = read(&mut b, &step(&[("flag", solid, &block.and(&flag))]));
+        let s = b.survey(h).expect("survey");
+        assert!((s.area - 700.0).abs() < 1e-6, "{x}: {s:?}");
+        let [distance, _, common] = near(&mut b, h, [x + 6.0, 4.0, -1.0]);
+        assert_eq!(distance.expect("distance"), 0.0, "{x}");
+        assert!(common.is_err(), "{x}: {common:?}");
+    }
+}
 
 /// A plate of `n` by `n` square holes, each wall of it in squares of two triangles.
 fn sieve(n: usize) -> Triangles {

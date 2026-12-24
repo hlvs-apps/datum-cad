@@ -3781,7 +3781,8 @@ disambiguation.
   project-relative path (commit it inside the repo, e.g. under `examples/vendor/`), or fix the path.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
   kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — a read that
-  yields no/null solid, or a STEP with nothing but curves or points). **Fix:** re-export the asset from
+  yields no/null solid, a STEP with nothing but curves or points, or a body of triangles that are all
+  smaller than 1e-6 mm or have corners nowhere). **Fix:** re-export the asset from
   its source CAD as a clean STEP/STL; a truncated or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
   product inside itself, or expands to more than 100000 product instances (a product instanced again
   and again — counted before the kernel transfers the file, which would expand every instance) is
@@ -3802,7 +3803,8 @@ disambiguation.
   selector is matched EXACTLY against every instance and product name of the file's assembly tree (in
   the file's order); none is `name`. Raised at build time, when the file is read. **Fix:** copy the name
   from the CAD browser's assembly tree (it includes suffixes such as ` v8` or ` (1)`), or drop the
-  `#name` to import the whole file. A product that exists but holds no solid is `E0446`.
+  `#name` to import the whole file. A product that exists but holds no solid is `E0446`, and so is one
+  with a body whose triangles make none (the message names it and says why).
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
   known: the part's own `.process`, its assembly's, else the build default — a `process` statement
@@ -3844,7 +3846,10 @@ disambiguation.
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
   of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
   M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
-  STEP that reads but contains **no solid**. **Fix:** import the part as a **STEP** B-rep (with real solids)
+  STEP that reads but contains **no solid**, or a body beside its solids that is none: a surface, or
+  triangles that do not close, run through one another or have no thickness (the message names the
+  product). It would be missing among the members. **Fix:** mend or leave out such a body in the program
+  it comes from; import the part as a **STEP** B-rep (with real solids)
   when you need a named mate feature or separable assembly members; STL is import + measure + boolean only.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
