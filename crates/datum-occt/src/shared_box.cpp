@@ -120,7 +120,9 @@ void add_meeting(const Facet& a, const Facet& b, double near, Box& box) {
 }
 
 // Which bodies a point may lie in: how many facets lie above it, those that face up less those that face
-// down, seen along three ways. The facets are sorted into the cells of a grid across each way.
+// down, seen along three ways. The facets are sorted into the cells of a grid across each way, one that is
+// no finer than that they fill `most_places` of it: a long triangle at an angle lies in many cells of its
+// own box.
 class Inside {
  public:
   explicit Inside(const std::vector<Facet>& skin) : skin_(skin) {
@@ -147,16 +149,33 @@ class Inside {
           most[c] = std::max(most[c], hi);
         }
       }
+      // The first and last cells that a facet's box reaches into, along either axis.
+      const auto cells_of = [&](const Facet& f) {
+        const auto [u0, u1] = reach(f, 0);
+        const auto [v0, v1] = reach(f, 1);
+        return std::array<int, 4>{view.cell(u0, 0), view.cell(u1, 0), view.cell(v0, 1), view.cell(v1, 1)};
+      };
+      const std::size_t most_places = 4000000 + 4 * skin.size();
+      std::size_t places = 0;
       view.n = std::clamp(static_cast<int>(std::sqrt(static_cast<double>(skin.size()))), 1, 256);
-      for (const int c : {0, 1}) {
-        view.size[c] = std::max((most[c] - view.least[c]) / view.n, 1e-9);
+      for (;; view.n /= 2) {
+        for (const int c : {0, 1}) {
+          view.size[c] = std::max((most[c] - view.least[c]) / view.n, 1e-9);
+        }
+        places = 0;
+        for (const Facet& f : skin) {
+          const auto [x0, x1, y0, y1] = cells_of(f);
+          places += static_cast<std::size_t>(x1 - x0 + 1) * static_cast<std::size_t>(y1 - y0 + 1);
+        }
+        if (places <= most_places || view.n == 1) {
+          break;
+        }
       }
       view.cells.resize(static_cast<std::size_t>(view.n) * view.n);
       for (std::size_t k = 0; k < skin.size(); ++k) {
-        const auto [u0, u1] = reach(skin[k], 0);
-        const auto [v0, v1] = reach(skin[k], 1);
-        for (int x = view.cell(u0, 0); x <= view.cell(u1, 0); ++x) {
-          for (int y = view.cell(v0, 1); y <= view.cell(v1, 1); ++y) {
+        const auto [x0, x1, y0, y1] = cells_of(skin[k]);
+        for (int x = x0; x <= x1; ++x) {
+          for (int y = y0; y <= y1; ++y) {
             view.cells[static_cast<std::size_t>(x) * view.n + y].push_back(static_cast<int>(k));
           }
         }
