@@ -55,6 +55,10 @@ constexpr double SLIVER = 1e-4;
 // A distance is known when it is not off by more (mm).
 constexpr double EXACT = 1e-3;
 
+// A line of the kernel may be this far (mm) beside where two faces cross: a ball on a ring 200 mm wide
+// can leave one that is 0.05 mm off.
+constexpr double LINE_OFF = 0.1;
+
 // How small (mm) pieces are cut that cross askew where no line was found on both faces; and where one
 // runs along the edge of a face, within `TOUCH`.
 constexpr double SMALLEST = 0.02;
@@ -350,9 +354,10 @@ Heights heights(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q) 
   return out;
 }
 
-// Whether the two pass through each other at `m` by more than `TOUCH` to either side of the line.
+// Whether the two pass through each other at `m` by more than `TOUCH` to either side of the line; and
+// `Crossing::sine` and `room`.
 bool passes(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, const Meet& m,
-            double& sine) {
+            double& sine, double& room) {
   gp_XYZ np = m.p.du.Crossed(m.p.dv), nq = m.q.du.Crossed(m.q.dv);
   const double sp = np.Modulus(), sq = nq.Modulus();
   if (!(sp > 0.0) || !(sq > 0.0)) {
@@ -369,12 +374,12 @@ bool passes(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, cons
   // How far p lies from q at the distance `far` from the line.
   const auto height = [&](double far) {
     double s = m.s, t = m.t;
-    return std::fabs(height_over(b, q, a.local(p, m.x + far * x, m.y + far * y).at, s, t));
+    return height_over(b, q, a.local(p, m.x + far * x, m.y + far * y).at, s, t);
   };
   for (const double way : {-1.0, 1.0}) {
     double most = 0.0;
     for (const double times : {1.2, 2.0, 4.0}) {
-      most = std::max(most, height(way * times * TOUCH / sine));
+      most = std::max(most, std::fabs(height(way * times * TOUCH / sine)));
       if (most > TOUCH) {
         break;
       }
@@ -382,6 +387,17 @@ bool passes(const Sheet& a, const Piece& p, const Sheet& b, const Piece& q, cons
     if (!(most > TOUCH)) {
       return false;
     }
+  }
+  room = 0.0;
+  double before = 0.0, behind = 0.0;
+  for (double far = LINE_OFF / 8.0; far <= LINE_OFF; far *= 2.0) {
+    const double ahead = height(far), back = height(-far);
+    if (ahead * back >= 0.0 || std::fabs(ahead) <= before || std::fabs(back) <= behind) {
+      break;
+    }
+    before = std::fabs(ahead);
+    behind = std::fabs(back);
+    room = far;
   }
   return true;
 }
@@ -455,8 +471,8 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
           std::swap(m.y, m.t);
         }
       }
-      double sine = 0.0;
-      if (worth && meet(a, p, b, q, m) && passes(a, p, b, q, m, sine)) {
+      double sine = 0.0, room = 0.0;
+      if (worth && meet(a, p, b, q, m) && passes(a, p, b, q, m, sine, room)) {
         const Seen seen = follow(a, p, b, q, m);
         if (seen == Seen::Beside && askew) {
           continue;
@@ -467,13 +483,13 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
         }
         if (!missed) {
           const gp_Pnt at(m.p.at);
-          const double room = 0.5 * std::min(p.reach, q.reach);
+          const double same = 0.5 * std::min(p.reach, q.reach);
           const bool known =
               std::any_of(out.found.begin() + static_cast<std::ptrdiff_t>(before), out.found.end(),
-                          [&](const Crossing& c) { return c.at.Distance(at) < room; });
+                          [&](const Crossing& c) { return c.at.Distance(at) < same; });
           if (!known) {
             out.found.push_back({at, a.face(), b.face(), sine,
-                                 gp_Vec(m.p.du.Crossed(m.p.dv).Crossed(m.q.du.Crossed(m.q.dv)))});
+                                 gp_Vec(m.p.du.Crossed(m.p.dv).Crossed(m.q.du.Crossed(m.q.dv))), room});
             if (first) {
               return false;
             }

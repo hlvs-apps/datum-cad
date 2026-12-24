@@ -2535,8 +2535,16 @@ fn err(e: cxx::Exception) -> GeometryError {
 /// A shim message as a [`GeometryError`]. One failure carries its code from wherever a boolean
 /// runs, and the operations around it may have put their own name in front: `E0417:`, the
 /// kernel returned a solid that contradicts its operands. What follows the tag names the
-/// boolean; any other message has no code.
+/// boolean; any other message has no code. `BETWEEN:<low>:<high>:` in front is a volume that lies
+/// between the two (`common_volume_of`).
 fn message_err(msg: &str) -> GeometryError {
+    if let Some((_, rest)) = msg.split_once("BETWEEN:") {
+        let mut parts = rest.splitn(3, ':');
+        let ends = [parts.next(), parts.next()].map(|x| x.and_then(|x| x.parse::<f64>().ok()));
+        if let ([Some(low), Some(high)], Some(message)) = (ends, parts.next()) {
+            return GeometryError::new(message).with_between([low, high]);
+        }
+    }
     match msg.split_once("E0417:") {
         Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
         None => GeometryError::new(msg),

@@ -40,9 +40,13 @@
 #include <BOPTools_AlgoTools.hxx>
 #include <BOPTools_MapOfSet.hxx>
 #include <BOPTools_Set.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <Geom_Surface.hxx>
 #include <Message_Report.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_DataMapOfShapeBox.hxx>
 #include <TopTools_DataMapOfShapeListOfShape.hxx>
@@ -62,6 +66,24 @@ namespace datum_occt {
 namespace {
 
 thread_local std::uint64_t t_outer_shells_known = 0;
+
+// Whether `piece` lies whole turns away from the `face` it was cut from, in the parameters of a surface
+// that closes on itself. (The kernel can give an edge a curve on the surface that runs to 1e25. A point of
+// such a piece it then moves back turn by turn, without end.)
+bool astray(const TopoDS_Face& face, const TopoDS_Face& piece) {
+  const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+  if (surface.IsNull() || !(surface->IsUPeriodic() || surface->IsVPeriodic())) {
+    return false;
+  }
+  double u0, u1, v0, v1, a0, a1, b0, b1;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  BRepTools::UVBounds(piece, a0, a1, b0, b1);
+  const auto far = [](double from, double to, double lo, double hi, double turn) {
+    return !(lo > from - 2.0 * turn && hi < to + 2.0 * turn);
+  };
+  return (surface->IsUPeriodic() && far(u0, u1, a0, a1, surface->UPeriod())) ||
+         (surface->IsVPeriodic() && far(v0, v1, b0, b1, surface->VPeriod()));
+}
 
 // The solids that a set of faces bounds, when each shell the faces form is the outside of one.
 class OuterShells : public BOPAlgo_BuilderSolid {
@@ -235,6 +257,10 @@ class BooleanBuilder : public BOPAlgo_BOP {
         continue;
       }
       for (TopTools_ListOfShape::Iterator piece(*pieces); piece.More(); piece.Next()) {
+        if (astray(TopoDS::Face(info.Shape()), TopoDS::Face(piece.Value()))) {
+          AddError(new BOPAlgo_AlertBuilderFailed());
+          return;
+        }
         if (seen.Add(piece.Value())) {
           faces.Append(piece.Value());
           Bnd_Box box;

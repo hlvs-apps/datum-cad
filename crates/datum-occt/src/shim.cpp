@@ -2358,13 +2358,16 @@ struct BooleanOperand {
       if (!(room > BOOLEAN_SIDE_TOL)) {
         return false;
       }
-      int in = 0;
+      int in = 0, out = 0;
       ++t_boolean_witnesses;
+      // (Half as far as the surface: closer to it than BOOLEAN_SIDE_TOL a point counts as on it.)
       for (int k = 0; k < 8; ++k) {
         const gp_Vec d((k & 1) ? 0.53 : -0.47, (k & 2) ? 0.31 : -0.37, (k & 4) ? 0.71 : -0.67);
-        in += classified(s, p.Translated(d.Normalized() * (0.9 * room))) == TopAbs_IN ? 1 : 0;
+        const TopAbs_State at = classified(s, p.Translated(d.Normalized() * (0.5 * room)));
+        in += at == TopAbs_IN ? 1 : 0;
+        out += at == TopAbs_OUT ? 1 : 0;
       }
-      if ((in > 2 && in < 6) || (outward > 0.0 && in >= 6) || (outward < 0.0 && in <= 2)) {
+      if ((in < 6 && out < 6) || (outward > 0.0 && in >= 6) || (outward < 0.0 && out >= 6)) {
         return false;
       }
       inside = inside || in >= 6;
@@ -2504,32 +2507,21 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
   }
 }
 
-// What is wrong with `result`, the shape of the boolean `op` of `shapes`: a face contradicts them
+// What is wrong with the shape of the boolean `op` of the operands of `lines`: a face contradicts them
 // (`require_faces`), a line is lost in which two of their faces cross, or a piece of a face. Where a
 // line is lost, neither face was split, so a piece of each lies on both sides of the other, and one
 // point of it does not show that. Null when nothing is wrong.
 static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
-                                        BRepAlgoAPI_BuilderAlgo& op,
-                                        const std::vector<TopoDS_Shape>& shapes,
-                                        const TopoDS_Shape& result, LineSearch& lines) {
-  const Crossing* lost = lines.lost(op, shapes);
+                                        BRepAlgoAPI_BuilderAlgo& op, LineSearch& lines) {
+  const std::optional<LineSearch::Fault> fault = lines.fault(op, kind == BooleanKind::Common);
   try {
-    require_faces(kind, name, op, shapes, result);
-    gp_Pnt at;
-    const char* what = nullptr;
-    if (lost != nullptr) {
-      at = lost->at;
-      what = "it lost the line in which two faces cross";
-    } else if (const std::optional<TopoDS_Face> face = lines.torn(op, shapes)) {
-      at = gp_Pnt(area_properties(*face).centre);
-      what = "it lost a part of the face";
-    }
-    if (what != nullptr) {
+    require_faces(kind, name, op, lines.operands(), op.Shape());
+    if (fault) {
       char buf[320];
       std::snprintf(buf, sizeof(buf),
                     "E0417: %s: the geometry kernel returned a wrong solid: %s near (%.3f, %.3f, "
                     "%.3f) mm",
-                    name, what, at.X(), at.Y(), at.Z());
+                    name, fault->what, fault->at.X(), fault->at.Y(), fault->at.Z());
       throw WrongBoolean(buf);
     }
   } catch (const WrongBoolean&) {
@@ -2725,15 +2717,17 @@ class FaceShares {
   bool upright_ = true;
 };
 
-// One boolean of `shapes` (made from `operands`), not checked but for what the kernel says of it.
+// One boolean of the operands of `lines` (made from `operands`), not checked but for what the kernel says
+// of it.
 //
 // `shares`: of the operands' faces, and room for those of the result. With them the kernel is not
 // asked what they answer (`SolidBoolean`), nor, when every solid of the operands has a positive
 // volume, whether one is inside out: that takes a point classifier, which meshes all curved faces
 // of the solid first, and is the only thing `CheckInverted` switches (see `SolidFacts`).
-static std::unique_ptr<BRepAlgoAPI_BooleanOperation> boolean_made(
+static std::unique_ptr<SolidBoolean> boolean_made(
     BooleanKind kind, const char* name, const std::vector<TopoDS_Shape>& operands,
-    const std::vector<TopoDS_Shape>& shapes, FaceShares* shares) {
+    const LineSearch& lines, FaceShares* shares) {
+  const std::vector<TopoDS_Shape>& shapes = lines.operands();
   std::unique_ptr<SolidBoolean> made;
   if (shares != nullptr) {
     made = std::make_unique<SolidBoolean>([&](const TopoDS_Shape& shell) {
@@ -2790,19 +2784,17 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
-  std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
-  LineSearch lines;
-  std::unique_ptr<BRepAlgoAPI_BooleanOperation> made =
-      boolean_made(kind, name, operands, shapes, shares);
-  const std::exception_ptr wrong = what_is_wrong(kind, name, *made, shapes, made->Shape(), lines);
+  const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
+  LineSearch lines(shapes);
+  std::unique_ptr<SolidBoolean> made = boolean_made(kind, name, operands, lines, shares);
+  const std::exception_ptr wrong = what_is_wrong(kind, name, *made, lines);
   for (std::exception_ptr still = wrong; still;) {
-    shapes = t_draw_lines ? lines.draw() : std::vector<TopoDS_Shape>();
-    if (shapes.empty()) {
+    if (!t_draw_lines || !lines.draw()) {
       std::rethrow_exception(wrong);
     }
     try {
-      made = boolean_made(kind, name, operands, shapes, shares);
-      still = what_is_wrong(kind, name, *made, shapes, made->Shape(), lines);
+      made = boolean_made(kind, name, operands, lines, shares);
+      still = what_is_wrong(kind, name, *made, lines);
     } catch (...) {
       std::rethrow_exception(wrong);  // the kernel gives up on these operands
     }
@@ -2816,7 +2808,7 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
     std::vector<HistOperand> given;
     given.reserve(operands.size());
     for (std::size_t k = 0; k < operands.size(); ++k) {
-      imprinted = imprinted || !shapes[k].IsSame(operands[k]);
+      imprinted = imprinted || !lines.operands()[k].IsSame(operands[k]);
       given.emplace_back((*handles)[k], operands[k]);
     }
     *hist = imprinted ? FaceHist() : builder_faces(*made, result, given);
@@ -6182,9 +6174,9 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
       if (res.IsNull()) {
         continue;
       }
-      LineSearch lines;
+      LineSearch lines(operands);
       if (const std::exception_ptr wrong =
-              what_is_wrong(BooleanKind::Common, "section", op, operands, res, lines)) {
+              what_is_wrong(BooleanKind::Common, "section", op, lines)) {
         std::rethrow_exception(wrong);
       }
       for (TopExp_Explorer ex(res, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -10132,8 +10124,8 @@ static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
   return slot->mass;
 }
 
-// The volume of a boolean COMMON of `a` and `b` (with OCCT's fuzzy value `fuzzy`; 0 =
-// exact), and the result shape. A failed boolean throws; an empty result is 0. With facts for
+// The volume of a boolean COMMON of the two operands of `lines`, made of `a` and `b` (with OCCT's fuzzy
+// value `fuzzy`; 0 = exact), and the result shape. A failed boolean throws; an empty result is 0. With facts for
 // both arguments (`facts_a` for `a`'s solids, `facts_b` for `b`'s), an exact common whose
 // argument solids are all known not to be inverted skips the boolean's own inverted-solid
 // check (see `SolidFacts`): the same result. `wrong` is set when the result contradicts its
@@ -10143,7 +10135,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         TopoDS_Shape& result, bool& wrong, const SolidFacts* facts_a,
                         const SolidFacts* facts_b, LineSearch& lines) {
   wrong = false;
-  const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
+  const std::vector<TopoDS_Shape>& shapes = lines.operands();
   SolidCommon common;
   TopTools_ListOfShape args, tools;
   args.Append(shapes[0]);
@@ -10167,8 +10159,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
     throw std::runtime_error("common (intersection) boolean failed");
   }
   result = common.Shape();
-  wrong = what_is_wrong(BooleanKind::Common, "common_volume", common, shapes, result, lines) !=
-          nullptr;
+  wrong = what_is_wrong(BooleanKind::Common, "common_volume", common, lines) != nullptr;
   if (result.IsNull()) {
     return 0.0;
   }
@@ -10271,7 +10262,8 @@ static double in_tolerances(const TopoDS_Shape& s) {
 // is believed. A wrong result is computed again with lines drawn into the operands (`LineSearch`),
 // an inconsistent one with a small fuzzy value (1e-5, then
 // 1e-4 mm: far below any engineering interference), and verified again. Where none is right and the
-// faces cross, the volume is measured without a boolean (`Overlap`). Else it
+// faces cross, the volume is measured without a boolean (`Overlap`), and the error returned with it is
+// how far it may be off (0 for a boolean). Else it
 // is an error (INDETERMINATE upstream), never a confident collision or clear. `centre`
 // (when given) receives the common's centre of mass. `facts_a` / `facts_b` (when given): the
 // operand facts that hold `sa` / `sb` (see `SolidFacts`).
@@ -10280,10 +10272,19 @@ static double in_tolerances(const TopoDS_Shape& s) {
 // `seen`: what the two share when measured without a boolean. `about` then receives where the common
 // is and how far its volume may be off: where no attempt agrees with that measurement, it is between
 // the two. Every other question (interference, collision, insertion, motion) does without.
-static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
-                             const SolidFacts* facts_a, const SolidFacts* facts_b,
-                             const Overlap* seen = nullptr, CommonAt* about = nullptr) {
-  const auto fits = [&](double volume) { return seen == nullptr || seen->can_be(volume); };
+static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
+                               const SolidFacts* facts_a, const SolidFacts* facts_b,
+                               const Overlap* seen = nullptr, CommonAt* about = nullptr) {
+  LineSearch lines(imprint_crossings({sa, sb}));
+  Skins skins;
+  std::optional<Overlap> own;
+  const auto measured = [&]() -> const Overlap& {
+    return seen != nullptr ? *seen : own ? *own : own.emplace(sa, sb, skins);
+  };
+  // (Where not every face could be looked at, a lost line may not have shown.)
+  const auto fits = [&](double volume) {
+    return (seen == nullptr && lines.complete()) || measured().can_be(volume);
+  };
   const auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
     if (centre == nullptr || r.IsNull()) {
       return;
@@ -10307,68 +10308,54 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
   };
   TopoDS_Shape result;
   bool wrong = false;
-  LineSearch lines;
   const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b, lines);
-  if (!wrong && !lines.complete() && seen == nullptr) {
-    // Not every face could be looked at: then what is seen without a boolean has to agree.
-    Skins skins;
-    if (!Overlap(sa, sb, skins).can_be(vol)) {
-      throw std::runtime_error(std::string("common_volume: ") + NOT_TOLD);
-    }
-  }
   const bool believed = !wrong;
   if (!wrong && fits(vol)) {
     if (!(vol > 1e-6)) {
-      return vol;
+      return {vol, 0.0};
     }
     const double mass_a = operand_mass(facts_a, sa);
     const double mass_b = operand_mass(facts_b, sb);
     const double smaller = std::min(std::fabs(mass_a), std::fabs(mass_b));
     if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
       describe(result, vol, 0.0);
-      return vol;
+      return {vol, 0.0};
     }
   }
+  const auto again = [&](double fuzzy) -> std::optional<double> {
+    TopoDS_Shape retry;
+    const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines);
+    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
+      describe(retry, v, fuzzy);
+      return v;
+    }
+    return std::nullopt;
+  };
   const auto with_lines = [&]() -> std::optional<double> {
-    while (t_draw_lines) {
-      const std::vector<TopoDS_Shape> drawn = lines.draw();
-      if (drawn.empty()) {
-        break;
-      }
-      TopoDS_Shape retry;
-      double v = 0.0;
+    std::optional<double> v;
+    while (t_draw_lines && !v && lines.draw()) {
       try {
-        v = common_of(drawn[0], drawn[1], 0.0, retry, wrong, nullptr, nullptr, lines);
+        v = again(0.0);
       } catch (...) {
         break;  // the kernel gives up on these operands
-      }
-      if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
-        describe(retry, v, 0.0);
-        return v;
       }
       if (!wrong) {
         break;
       }
     }
-    return std::nullopt;
+    lines.undraw();
+    return v;
   };
   const auto with_fuzz = [&]() -> std::optional<double> {
-    for (double fuzzy : {1e-5, 1e-4}) {
-      TopoDS_Shape retry;
-      const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines);
-      if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
-        describe(retry, v, fuzzy);
-        return v;
-      }
-    }
-    return std::nullopt;
+    const std::optional<double> v = again(1e-5);
+    return v ? v : again(1e-4);
   };
   // An empty common has lost its lines; of too large a one the kernel took faces for each other that
   // are none. (Each way seldom helps the other.)
   const bool empty = !(vol > 1e-6);
   for (const bool lines_now : {empty, !empty}) {
     if (const std::optional<double> v = lines_now ? with_lines() : with_fuzz()) {
-      return *v;
+      return {*v, 0.0};
     }
   }
   if (believed && seen != nullptr && about != nullptr) {
@@ -10381,23 +10368,20 @@ static double checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_
       throw std::runtime_error(std::string("common_volume: ") + NOT_TOLD);
     }
     about->error = 0.5 * (high - low);
-    return 0.5 * (low + high);
+    return {0.5 * (low + high), 0.0};
   }
   // No boolean of the two is right. What they share is what is seen without one, if that is known
-  // closely (to 1 %, or 0.01 mm³), and it is nothing only where their faces do not cross.
-  // (Of a solid turned inside out a boolean takes what lies around it.)
-  if (seen == nullptr && lines.complete() && operand_mass(facts_a, sa) > 0.0 &&
+  // closely (to 1 %, or 0.01 mm³) and their faces do cross. (Of a solid turned inside out a boolean
+  // takes what lies around it.)
+  if (seen == nullptr && lines.cross() && operand_mass(facts_a, sa) > 0.0 &&
       operand_mass(facts_b, sb) > 0.0) {
-    Skins skins;
-    const Overlap shared(sa, sb, skins);
-    const Integral& volume = shared.measured();
-    const bool nothing = shared.can_be(0.0);
-    if (shared.told() && nothing != lines.cross() &&
+    const Integral& volume = measured().measured();
+    if (measured().told() && !measured().can_be(0.0) &&
         volume.error <= std::max(0.01 * volume.value, 0.01)) {
       if (centre != nullptr) {
-        *centre = gp_Pnt(shared.centre());
+        *centre = gp_Pnt(measured().centre());
       }
-      return nothing ? 0.0 : volume.value;
+      return volume;
     }
   }
   throw std::runtime_error(
@@ -10712,7 +10696,10 @@ static double solid_common(const TopoDS_Shape& a, std::shared_ptr<BoundaryIndex>
         "common_volume: too many faces (or long triangles of a mesh) lie where the two meet to "
         "intersect them");
   }
-  return checked_common(a, b, &centre, facts_a, facts_b, seen ? &*seen : nullptr, &about);
+  const Integral shared =
+      checked_common(a, b, &centre, facts_a, facts_b, seen ? &*seen : nullptr, &about);
+  about.error = std::max(about.error, shared.error);
+  return shared.value;
 }
 
 // The operand facts (`SolidFacts`) that hold piece `p` of an operand whose own solids are held
@@ -10727,12 +10714,12 @@ static const SolidFacts* facts_of(const PathSolid& p, const SolidFacts* kept,
 // indices of the solids of `as` sharing volume with `bs[j]` / of `bs` sharing volume with
 // `as[i]`. `facts_a` / `facts_b`: the operand facts of the solids of `as` / `bs`, `own` the
 // call's own for the solids it made (`facts_of`; see `SolidFacts`).
-static double pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
-                              std::vector<std::vector<std::size_t>>* a_hits,
-                              std::vector<std::vector<std::size_t>>* b_hits,
-                              const SolidFacts* facts_a, const SolidFacts* facts_b,
-                              const SolidFacts* own) {
-  double total = 0.0;
+static Integral pairwise_common(const std::vector<PathSolid>& as, const std::vector<PathSolid>& bs,
+                                std::vector<std::vector<std::size_t>>* a_hits,
+                                std::vector<std::vector<std::size_t>>* b_hits,
+                                const SolidFacts* facts_a, const SolidFacts* facts_b,
+                                const SolidFacts* own) {
+  Integral total{0.0, 0.0};
   std::vector<std::shared_ptr<BoundaryIndex>> index_a(as.size()), index_b(bs.size());
   for (std::size_t i = 0; i < as.size(); ++i) {
     for (std::size_t j = 0; j < bs.size(); ++j) {
@@ -10746,10 +10733,11 @@ static double pairwise_common(const std::vector<PathSolid>& as, const std::vecto
       if (provably_apart(x.solid, index_a[i], y.solid, index_b[j])) {
         continue;
       }
-      const double v = checked_common(x.solid, y.solid, nullptr, facts_of(x, facts_a, own),
-                                      facts_of(y, facts_b, own));
-      total += v;
-      if (v > 1e-6) {
+      const Integral v = checked_common(x.solid, y.solid, nullptr, facts_of(x, facts_a, own),
+                                        facts_of(y, facts_b, own));
+      total.value += v.value;
+      total.error += v.error;
+      if (v.value > 1e-6) {
         if (a_hits != nullptr) {
           (*a_hits)[j].push_back(i);
         }
@@ -10800,7 +10788,7 @@ static bool group_overlaps(const std::vector<PathSolid>& side,
           continue;
         }
         if (checked_common(x.solid, y.solid, nullptr, facts_of(x, facts, own),
-                           facts_of(y, facts, own)) > 1e-6) {
+                           facts_of(y, facts, own)).value > 1e-6) {
           parent[group_root(parent, j)] = group_root(parent, i);
           grouped = true;
         }
@@ -11292,7 +11280,8 @@ rust::Vec<double> OcctCtx::conical_spans(std::size_t member, double nominal_radi
   }
 }
 
-// `common_volume` of two resolved shapes (its body; the caller translates the exceptions).
+// `common_volume` of two resolved shapes (its body; the caller translates the exceptions), and how far
+// it may be off where no boolean could tell (`checked_common`).
 // Every boolean here is NON-DESTRUCTIVE (its operands are never modified) and runs on one
 // thread, so it only READS the operands' shared TShapes: several may run at once on
 // shapes that share them (`pair_query`). `kept_a` / `kept_b`: the operand facts of the batch
@@ -11301,8 +11290,8 @@ rust::Vec<double> OcctCtx::conical_spans(std::size_t member, double nominal_radi
 // a batch. The call keeps its OWN facts for such an operand and for the solids it makes itself
 // (`PathSolid::made`: a mesh's, a union's): no other measurement meets those shapes again, so
 // a batch's facts would gain nothing from them but keep them alive until the batch ends.
-static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
-                               const SolidFacts* kept_a, const SolidFacts* kept_b) {
+static Integral shared_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
+                                 const SolidFacts* kept_a, const SolidFacts* kept_b) {
   std::unique_ptr<SolidFacts> own_facts;
   const SolidFacts* own = nullptr;
   const SolidFacts* facts_a = nullptr;
@@ -11329,7 +11318,7 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
     return checked_common(sa, sb, nullptr, facts_a, facts_b);
   }
   std::vector<std::vector<std::size_t>> a_hits(bs.size()), b_hits(as.size());
-  const double total = pairwise_common(as, bs, &a_hits, &b_hits, facts_a, facts_b, own);
+  const Integral total = pairwise_common(as, bs, &a_hits, &b_hits, facts_a, facts_b, own);
   // The sum equals the compounds' common only when no two solids of one operand overlap
   // each other INSIDE the other operand (a `union` compound's members may overlap): such
   // an overlap would count once per pair — a containment check (`v - common`) could then
@@ -11348,6 +11337,23 @@ static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
   const std::vector<PathSolid> pieces_a = grouped_a ? fuse_groups(as, pa) : as;
   const std::vector<PathSolid> pieces_b = grouped_b ? fuse_groups(bs, pb) : bs;
   return pairwise_common(pieces_a, pieces_b, nullptr, nullptr, facts_a, facts_b, own);
+}
+
+// The value of `shared_volume_of`. One that is only known to lie between two others is an error that
+// names them (`message_err` in lib.rs reads it), so that nobody takes it for a measurement.
+static double common_volume_of(const TopoDS_Shape& sa, const TopoDS_Shape& sb,
+                               const SolidFacts* kept_a, const SolidFacts* kept_b) {
+  const Integral shared = shared_volume_of(sa, sb, kept_a, kept_b);
+  if (shared.error > 0.0) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+                  "BETWEEN:%.17g:%.17g:common_volume: no boolean of the two is right; measured "
+                  "without one, they share %.6g mm^3, give or take %.2g",
+                  std::max(0.0, shared.value - shared.error), shared.value + shared.error,
+                  shared.value, shared.error);
+    throw std::runtime_error(buf);
+  }
+  return shared.value;
 }
 
 double OcctCtx::common_volume(std::size_t a, std::size_t b) const {

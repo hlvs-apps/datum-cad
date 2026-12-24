@@ -26,6 +26,7 @@ class SolidBoolean : public BRepAlgoAPI_BooleanOperation {
  public:
   SolidBoolean() = default;
   explicit SolidBoolean(OutwardShell outward) : outward_(std::move(outward)) {}
+
   void Build(const Message_ProgressRange& range = Message_ProgressRange()) override;
 
  private:

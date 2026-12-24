@@ -21,6 +21,9 @@ struct Crossing {
   TopoDS_Face a, b;
   double sine;   // of the angle between the two there
   gp_Vec along;  // the line in which they cross
+  // This far beside it, no more than `LINE_OFF`, the two still draw apart, to either side: an edge of
+  // both that runs closer is that line, however inexact.
+  double room;
 };
 
 struct Crossings {

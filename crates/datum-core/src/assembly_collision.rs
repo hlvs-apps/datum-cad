@@ -47,7 +47,7 @@ use crate::diag::{Diagnostic, Label};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, ExactPair, GeometryBackend,
-    GeometryResult, Handle, Placements,
+    GeometryError, GeometryResult, Handle, Placements,
 };
 use crate::ir::Design;
 use crate::span::Span;
@@ -1856,7 +1856,7 @@ fn hardware_overlap(
     if let Some(gap) = box_gap(hardware_box, member_box) {
         return (Some(0.0), Status::Pass, apart_detail(gap));
     }
-    match backend.common_volume(hw, member) {
+    match GeometryError::settled(backend.common_volume(hw, member), decide) {
         Ok(v) => {
             let status = decide(v);
             (Some(v), status, detail_line(status, v))
@@ -2025,7 +2025,7 @@ fn finish_screw_pair(
         ex,
         ..
     } = plan;
-    let v = match cv {
+    let v = match GeometryError::settled(cv, decide) {
         Ok(v) => v,
         Err(e) => {
             return PairCollision {
@@ -2323,7 +2323,8 @@ fn finish_pair(i: usize, j: usize, seated: bool, measured: Option<ExactPair>) ->
             "the kernel returned no measurement",
         ))
     });
-    match cv {
+    let verdict = |v| if seated { Status::Pass } else { decide(v) };
+    match GeometryError::settled(cv, verdict) {
         Ok(v) => {
             // A coaxially-seated pair's overlap is the intended seat: report PASS
             // (intended contact) rather than a false interference, no matter the

@@ -4,12 +4,14 @@
 // each piece into the result or leaves it out. Where it loses such a line, or a part of it, the face
 // stays whole there, and the result keeps or drops too much of it. It says nothing. So the places where
 // two faces cross (`Crosser`, which does not ask the kernel) are looked up in what it made of the two:
-// a piece of either has to end there.
+// one line has to run through there that cuts both, and of the pieces of a face on either side of it
+// one bounds the result and one does not.
 //
 // The kernel looks for a line from the edges of the faces, and from a coarse mesh of start points. It is
 // the lines that meet no edge that it loses. So an edge is drawn across the faces at some of the places
-// where a line is missing, and the boolean is made again. That may lose another part of the line, or
-// show one that was hidden: then more edges are drawn. They are taken out of the result again.
+// where a line is missing, and the boolean is made again. That may lose another part of the line: then
+// more edges are drawn. They are taken out of the result again. The faces stay where they are, so the
+// places are looked for once.
 //
 // A line that runs close by a pole of a ball is a case of its own: there no edge helps. A whole ball
 // has no direction, so its poles are put where no line comes near.
@@ -26,7 +28,6 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
@@ -45,6 +46,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_DataMapOfShapeListOfShape.hxx>
+#include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <TopTools_MapIteratorOfMapOfShape.hxx>
@@ -54,6 +56,7 @@
 #include <TopoDS_Edge.hxx>
 #include <gp_Vec.hxx>
 
+#include "src/boxes.h"
 #include "src/measure.h"
 
 namespace datum_occt {
@@ -79,34 +82,52 @@ constexpr int PATIENCE = 2;
 
 using Images = TopTools_DataMapOfShapeListOfShape;
 
-// The edges of `face` as the boolean left them: whole, or their parts.
-TopTools_IndexedMapOfShape own_edges(const TopoDS_Shape& face, const Images& images) {
-  TopTools_IndexedMapOfShape out;
-  TopExp::MapShapes(face, TopAbs_EDGE, out);
-  for (int k = out.Extent(); k > 0; --k) {
-    if (const TopTools_ListOfShape* parts = images.Seek(out(k))) {
-      for (const TopoDS_Shape& part : *parts) {
-        out.Add(part);
-      }
-    }
+// What became of `shape`: its images, or itself.
+void add_parts(const TopoDS_Shape& shape, const Images* images, TopTools_IndexedMapOfShape& out) {
+  const TopTools_ListOfShape* parts = images != nullptr ? images->Seek(shape) : nullptr;
+  if (parts == nullptr) {
+    out.Add(shape);
+    return;
+  }
+  for (const TopoDS_Shape& part : *parts) {
+    out.Add(part);
+  }
+}
+
+// The parts of `shapes`, first by the one, then by the other.
+TopTools_IndexedMapOfShape parts_of(const TopTools_IndexedMapOfShape& shapes, const Images* first,
+                                    const Images* then) {
+  TopTools_IndexedMapOfShape between, out;
+  for (int k = 1; k <= shapes.Extent(); ++k) {
+    add_parts(shapes(k), first, between);
+  }
+  for (int k = 1; k <= between.Extent(); ++k) {
+    add_parts(between(k), then, out);
   }
   return out;
 }
 
-// How often pieces of a face end at an edge. (One that lies within a piece ends nothing, and one that
-// stands for a point, the pole of a ball, is made anew for every piece.)
+TopTools_IndexedMapOfShape edges_of(const TopoDS_Shape& face) {
+  TopTools_IndexedMapOfShape out;
+  TopExp::MapShapes(face, TopAbs_EDGE, out);
+  return out;
+}
+
+// Where pieces of a face end: at which edges, and which piece on either side of each. (One that lies
+// within a piece ends nothing, and one that stands for a point, the pole of a ball, is made anew for
+// every piece.)
 struct Ends {
   TopTools_IndexedMapOfShape edges;
-  std::vector<int> times;
+  std::vector<std::vector<int>> pieces;
 
-  void add(const TopoDS_Shape& piece) {
+  void add(const TopoDS_Shape& piece, int name) {
     for (TopExp_Explorer ex(piece, TopAbs_EDGE); ex.More(); ex.Next()) {
       const TopAbs_Orientation side = ex.Current().Orientation();
       if ((side == TopAbs_FORWARD || side == TopAbs_REVERSED) &&
           !BRep_Tool::Degenerated(TopoDS::Edge(ex.Current()))) {
         const std::size_t k = static_cast<std::size_t>(edges.Add(ex.Current()));
-        times.resize(std::max(times.size(), k), 0);
-        ++times[k - 1];
+        pieces.resize(std::max(pieces.size(), k));
+        pieces[k - 1].push_back(name);
       }
     }
   }
@@ -133,59 +154,23 @@ struct Edge {
   TopoDS_Edge edge;
   Bnd_Box box;
   double off;  // how far the face may end beside it
-};
+  int at;      // in `Ends`
 
-// Where a face ends, and where the pieces do that the boolean cut it into.
-struct Borders {
-  std::vector<Edge> own, drawn;
-};
-
-// (An edge that has the same piece on either side ends nothing, unless it is a seam of the face: the
-// line is not closed, so a part of it was lost.)
-Borders borders_of(const TopoDS_Face& face, const Images& images) {
-  const TopTools_IndexedMapOfShape own = own_edges(face, images);
-  TopTools_IndexedMapOfShape drawn;
-  if (const TopTools_ListOfShape* pieces = images.Seek(face)) {
-    for (const TopoDS_Shape& piece : *pieces) {
-      Ends ends;
-      ends.add(piece);
-      for (int k = 1; k <= ends.edges.Extent(); ++k) {
-        if (ends.times[static_cast<std::size_t>(k - 1)] == 1 && !own.Contains(ends.edges(k))) {
-          drawn.Add(ends.edges(k));
-        }
-      }
-    }
-  }
-  // (Where the kernel cannot end a piece at a line, it calls the line as inexact as that takes. One it
-  // made is no more so than the face itself, or `INEXACT`.)
-  double most = std::max(INEXACT, BRep_Tool::Tolerance(face));
-  Borders out;
-  const auto add = [&](const TopTools_IndexedMapOfShape& edges, std::vector<Edge>& to) {
-    for (int k = 1; k <= edges.Extent(); ++k) {
-      const TopoDS_Edge edge = TopoDS::Edge(edges(k));
-      if (!BRep_Tool::Degenerated(edge)) {
-        to.push_back({edge, Bnd_Box(), std::min(most, BRep_Tool::Tolerance(edge))});
-        BRepBndLib::Add(edge, to.back().box);
-      }
-    }
-  };
-  for (int k = 1; k <= own.Extent(); ++k) {
-    most = std::max(most, BRep_Tool::Tolerance(TopoDS::Edge(own(k))));
-  }
-  add(own, out.own);
-  add(drawn, out.drawn);
-  return out;
-}
-
-// Whether one of `edges` runs through the place `c`.
-bool run_through(const std::vector<Edge>& edges, const Crossing& c) {
-  return std::any_of(edges.begin(), edges.end(), [&](const Edge& e) {
-    const double most = e.off + THIN / c.sine;
+  // Whether it runs through the place `c`, or beside it by no more than `room`.
+  bool meets(const Crossing& c, double room) const {
+    const double most = std::max(off + THIN / c.sine, room);
     Bnd_Box near(c.at, c.at);
     near.Enlarge(most);
-    return !near.IsOut(e.box) && distance_to(e.edge, c.at, most) <= most;
-  });
-}
+    return !near.IsOut(box) && distance_to(edge, c.at, most) <= most;
+  }
+};
+
+// Where a face ends, and where the pieces do that a boolean cut it into.
+struct Borders {
+  std::vector<Edge> own, drawn;
+  Ends ends;
+  std::vector<char> kept;  // whether each piece bounds the result
+};
 
 // A line that meets another at this angle (its sine) or more cuts it well enough.
 constexpr double ASKEW = 0.5;
@@ -318,56 +303,161 @@ void add_images(BRepAlgoAPI_BuilderAlgo& op, TopTools_IndexedMapOfShape& edges) 
   }
 }
 
-// `most` of `places` for every two operands (those stand next to each other), from all over them.
-std::vector<Crossing> spread(const std::vector<LineSearch::Place>& places, std::size_t most) {
-  std::vector<Crossing> out;
-  for (std::size_t from = 0, to = 0; from < places.size(); from = to) {
-    while (to < places.size() && places[to].pair == places[from].pair) {
-      ++to;
-    }
-    const std::size_t n = std::min(most, to - from);
-    for (std::size_t k = 0; k < n; ++k) {
-      out.push_back(places[from + k * (to - from) / n]);
-    }
-  }
-  return out;
-}
-
 }  // namespace
 
-const Crossing* LineSearch::lost(BRepAlgoAPI_BuilderAlgo& op,
-                                 const std::vector<TopoDS_Shape>& operands) {
-  const Images& images = op.Builder()->Images();
-  NCollection_DataMap<TopoDS_Shape, Borders, TopTools_ShapeMapHasher> known;
-  const auto borders = [&](const TopoDS_Face& face) -> const Borders& {
-    const Borders* found = known.Seek(face);
-    return found != nullptr ? *found : *known.Bound(face, borders_of(face, images));
-  };
-  operands_ = operands;
-  all_.clear();
-  lost_.clear();
-  complete_ = true;
-  int pair = 0;
-  for (std::size_t i = 0; i < operands.size(); ++i) {
-    for (std::size_t j = i + 1; j < operands.size(); ++j, ++pair) {
+// One operand: as it is given, and with the edges drawn into it.
+struct LineSearch::Operand {
+  TopoDS_Shape given;
+  TopTools_ListOfShape lines;
+  std::unique_ptr<BRepAlgoAPI_Splitter> split;  // of `given` by the `lines`
+  std::vector<std::pair<TopoDS_Shape, Bnd_Box>> solids;
+
+  const Images* images() const { return split ? &split->Builder()->Images() : nullptr; }
+};
+
+LineSearch::LineSearch(const std::vector<TopoDS_Shape>& operands) : now_(operands) {
+  for (const TopoDS_Shape& shape : operands) {
+    Operand& operand = operands_.emplace_back();
+    operand.given = shape;
+  }
+  for (int i = 0; i < static_cast<int>(operands.size()); ++i) {
+    for (int j = i + 1; j < static_cast<int>(operands.size()); ++j) {
       const Crossings seen = crosser_.between(operands[i], operands[j], false);
       complete_ = complete_ && seen.complete;
       for (const Crossing& c : seen.found) {
-        all_.push_back({c, pair});
-        // (At the edge of the one the two may only touch.)
-        const Borders &a = borders(c.a), &b = borders(c.b);
-        if (!run_through(a.own, c) && !run_through(b.own, c) &&
-            !(run_through(a.drawn, c) && run_through(b.drawn, c))) {
-          lost_.push_back({c, pair});
-        }
+        places_.push_back({c, i, j, false});
       }
     }
   }
-  return lost_.empty() ? nullptr : &lost_.front();
+  if (places_.empty()) {
+    return;
+  }
+  for (Operand& operand : operands_) {
+    for (TopExp_Explorer ex(operand.given, TopAbs_SOLID); ex.More(); ex.Next()) {
+      operand.solids.emplace_back(ex.Current(), Bnd_Box());
+      add_box(ex.Current(), operand.solids.back().second);
+    }
+  }
 }
 
-std::optional<TopoDS_Face> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
-                                            const std::vector<TopoDS_Shape>& operands) const {
+LineSearch::~LineSearch() = default;
+
+// Whether a solid that neither of the two faces belongs to reaches to the place `p`: then the pieces
+// on both sides of the line may lie in that one.
+bool LineSearch::covered(const Place& p) const {
+  for (const Operand& operand : operands_) {
+    for (const auto& [solid, box] : operand.solids) {
+      if (box.IsOut(p.at)) {
+        continue;
+      }
+      TopTools_IndexedMapOfShape faces;
+      TopExp::MapShapes(solid, TopAbs_FACE, faces);
+      if (!faces.Contains(p.a) && !faces.Contains(p.b)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<LineSearch::Fault> LineSearch::fault(BRepAlgoAPI_BuilderAlgo& op, bool common) {
+  const Images& images = op.Builder()->Images();
+  const TopTools_DataMapOfShapeShape& twins = op.Builder()->ShapesSD();
+  TopTools_MapOfShape in_result;
+  for (TopExp_Explorer ex(op.Shape(), TopAbs_FACE); ex.More(); ex.Next()) {
+    in_result.Add(ex.Current());
+  }
+  const auto kept = [&](const TopoDS_Shape& piece) {
+    const TopoDS_Shape* twin = twins.Seek(piece);
+    return in_result.Contains(piece) || (twin != nullptr && in_result.Contains(*twin));
+  };
+  // The faces as they were given: an edge that was drawn into one ends it nowhere.
+  NCollection_DataMap<TopoDS_Shape, Borders, TopTools_ShapeMapHasher> known;
+  const auto borders = [&](const TopoDS_Face& face, int operand) -> const Borders& {
+    if (const Borders* found = known.Seek(face)) {
+      return *found;
+    }
+    Borders& out = *known.Bound(face, Borders());
+    const Images* drawn = operands_[operand].images();
+    TopTools_IndexedMapOfShape whole;
+    whole.Add(face);
+    const TopTools_IndexedMapOfShape edges = edges_of(face);
+    const TopTools_IndexedMapOfShape pieces = parts_of(whole, drawn, &images),
+                                     own = parts_of(edges, drawn, &images);
+    for (int k = 1; k <= pieces.Extent(); ++k) {
+      out.ends.add(pieces(k), k - 1);
+      out.kept.push_back(kept(pieces(k)) ? 1 : 0);
+    }
+    // (Where the kernel cannot end a piece at a line, it calls the line as inexact as that takes. One
+    // it made is no more so than the face itself, or `INEXACT`.)
+    double most = std::max(INEXACT, BRep_Tool::Tolerance(face));
+    for (int k = 1; k <= edges.Extent(); ++k) {
+      most = std::max(most, BRep_Tool::Tolerance(TopoDS::Edge(edges(k))));
+    }
+    const auto add = [&](const TopoDS_Edge& edge, int at, std::vector<Edge>& to) {
+      if (!BRep_Tool::Degenerated(edge)) {
+        to.push_back({edge, Bnd_Box(), std::min(most, BRep_Tool::Tolerance(edge)), at});
+        add_box(edge, to.back().box);
+      }
+    };
+    for (int k = 1; k <= own.Extent(); ++k) {
+      add(TopoDS::Edge(own(k)), 0, out.own);
+    }
+    for (int k = 1; k <= out.ends.edges.Extent(); ++k) {
+      if (!own.Contains(out.ends.edges(k))) {
+        add(TopoDS::Edge(out.ends.edges(k)), k - 1, out.drawn);
+      }
+    }
+    return out;
+  };
+  // Whether of the pieces of a face on either side of an edge one bounds the result.
+  const auto parted = [](const Borders& b, int edge) {
+    const std::vector<int>& sides = b.ends.pieces[static_cast<std::size_t>(edge)];
+    return sides.size() == 2 && b.kept[sides[0]] != b.kept[sides[1]];
+  };
+  lost_.clear();
+  std::optional<Fault> first;
+  for (std::size_t k = 0; k < places_.size(); ++k) {
+    const Place& c = places_[k];
+    const Borders &a = borders(c.a, c.i), &b = borders(c.b, c.j);
+    const auto runs = [&](const Edge& edge) { return edge.meets(c, 0.0); };
+    // (At the edge of the one the two may only touch.)
+    if (std::any_of(a.own.begin(), a.own.end(), runs) ||
+        std::any_of(b.own.begin(), b.own.end(), runs)) {
+      continue;
+    }
+    const char* what = "it lost the line in which two faces cross";
+    bool line = false;
+    for (const Edge& edge : a.drawn) {
+      const int twin = b.ends.edges.FindIndex(edge.edge);
+      if (twin == 0 || !edge.meets(c, c.room)) {
+        continue;
+      }
+      if ((parted(a, edge.at) && parted(b, twin - 1)) || (common && operands_.size() > 2) ||
+          covered(c)) {
+        what = nullptr;
+        break;
+      }
+      // (Another line of these faces can be lost, so that the pieces on both sides go the same way.)
+      line = true;
+      what = "it took one side of a face for the other where two faces cross";
+    }
+    if (what == nullptr) {
+      continue;
+    }
+    if (!line) {
+      lost_.push_back(k);
+    }
+    if (!first) {
+      first = Fault{what, c.at};
+    }
+  }
+  return first ? first : torn(op, now_);
+}
+
+// A face of `operands` that `op` cut into pieces and lost one of.
+std::optional<LineSearch::Fault> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
+                                                  const std::vector<TopoDS_Shape>& operands) {
   const Images& images = op.Builder()->Images();
   for (const TopoDS_Shape& operand : operands) {
     TopTools_IndexedMapOfShape faces;
@@ -380,12 +470,14 @@ std::optional<TopoDS_Face> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
       // An edge that the boolean drew within the face has a piece on either side.
       Ends ends;
       for (const TopoDS_Shape& piece : *pieces) {
-        ends.add(piece);
+        ends.add(piece, 0);
       }
-      const TopTools_IndexedMapOfShape own = own_edges(faces(k), images);
+      const TopTools_IndexedMapOfShape own = parts_of(edges_of(faces(k)), nullptr, &images);
       for (int e = 1; e <= ends.edges.Extent(); ++e) {
-        if (ends.times[static_cast<std::size_t>(e - 1)] == 1 && !own.Contains(ends.edges(e))) {
-          return TopoDS::Face(faces(k));
+        if (ends.pieces[static_cast<std::size_t>(e - 1)].size() == 1 &&
+            !own.Contains(ends.edges(e))) {
+          return Fault{"it lost a part of the face",
+                       gp_Pnt(area_properties(TopoDS::Face(faces(k))).centre)};
         }
       }
     }
@@ -393,110 +485,148 @@ std::optional<TopoDS_Face> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
   return std::nullopt;
 }
 
-std::vector<TopoDS_Shape> LineSearch::draw() {
+bool LineSearch::draw() {
   // (The less is lost, the nearer it is to being right. Where nothing is, it is wrong in another way.)
   if (!lost_.empty() && lost_.size() < least_) {
     least_ = lost_.size();
     tries_ = 0;
   }
-  if (all_.empty() || rounds_ == MOST_ROUNDS || tries_ == PATIENCE) {
-    return {};
+  if (rounds_ == MOST_ROUNDS || tries_ == PATIENCE) {
+    return false;
   }
   ++rounds_;
   ++tries_;
-  if (rounds_ == 1) {
-    std::vector<TopoDS_Shape> turned = turn_balls();
-    if (!turned.empty()) {
-      return turned;
+  if (rounds_ == 1 && turn_balls()) {
+    return true;
+  }
+  // The places to draw at, none of them twice, from all over the lines: where no line is missing, at a
+  // few more each time.
+  const bool first = !lost_.empty() && !drawn();
+  const std::size_t most = first ? 1 : lost_.empty() ? 1 + rounds_ : LINES;
+  std::vector<std::size_t> open;
+  for (std::size_t k = 0; k < places_.size(); ++k) {
+    const bool wanted = lost_.empty() || std::binary_search(lost_.begin(), lost_.end(), k);
+    if (wanted && !places_[k].drawn) {
+      open.push_back(k);
     }
   }
-  if (!lost_.empty() && !drawn()) {
-    std::vector<TopoDS_Shape> out = drawn_across(spread(lost_, 1), false);
-    if (!out.empty()) {
-      return out;
+  bool drew = false;
+  for (std::size_t from = 0, to = 0; from < open.size(); from = to) {
+    const auto pair = [&](std::size_t at) {
+      return std::pair{places_[open[at]].i, places_[open[at]].j};
+    };
+    while (to < open.size() && pair(to) == pair(from)) {
+      ++to;
+    }
+    const std::size_t n = std::min(most, to - from);
+    for (std::size_t k = 0; k < n; ++k) {
+      Place& c = places_[open[from + k * (to - from) / n]];
+      c.drawn = drew = true;
+      draw_across(c.a, c.at, c.along, operands_[c.i].lines);
+      if (!first) {
+        draw_across(c.b, c.at, c.along, operands_[c.j].lines);
+      }
     }
   }
-  // (Where no line is missing, at a few other places each time.)
-  return drawn_across(lost_.empty() ? spread(all_, 1 + rounds_) : spread(lost_, LINES), true);
+  return drew && split();
 }
 
-// The operands with an edge at each of `places`, across the face of the first of the two that cross
-// there, and with `both` across the other. Empty when none could be drawn.
-std::vector<TopoDS_Shape> LineSearch::drawn_across(const std::vector<Crossing>& places, bool both) {
-  std::vector<TopoDS_Shape> out = operands_;
-  bool drew = false;
-  for (TopoDS_Shape& operand : out) {
-    TopTools_IndexedMapOfShape faces;
-    TopExp::MapShapes(operand, TopAbs_FACE, faces);
-    TopTools_ListOfShape lines;
-    for (const Crossing& c : places) {
-      if (faces.Contains(c.a)) {
-        draw_across(c.a, c.at, c.along, lines);
-      }
-      if (both && faces.Contains(c.b)) {
-        draw_across(c.b, c.at, c.along, lines);
-      }
-    }
-    if (lines.IsEmpty()) {
+// Draws the `lines` of every operand into it. False when that cannot be done for any.
+bool LineSearch::split() {
+  bool any = false;
+  for (std::size_t k = 0; k < operands_.size(); ++k) {
+    Operand& operand = operands_[k];
+    if (operand.lines.IsEmpty()) {
       continue;
     }
-    BRepAlgoAPI_Splitter split;
+    auto split = std::make_unique<BRepAlgoAPI_Splitter>();
     TopTools_ListOfShape arguments;
-    arguments.Append(operand);
-    split.SetArguments(arguments);
-    split.SetTools(lines);
-    split.SetNonDestructive(Standard_True);
-    split.Build();
-    if (!split.IsDone() || split.Shape().IsNull()) {
-      continue;  // the boolean gets the operand without the lines, and is checked
+    arguments.Append(operand.given);
+    split->SetArguments(arguments);
+    split->SetTools(operand.lines);
+    split->SetNonDestructive(Standard_True);
+    split->Build();
+    if (!split->IsDone() || split->Shape().IsNull()) {
+      continue;  // the boolean gets the operand as it was, and is checked
     }
     TopTools_IndexedMapOfShape before, after;
-    TopExp::MapShapes(operand, TopAbs_SOLID, before);
-    TopExp::MapShapes(split.Shape(), TopAbs_SOLID, after);
-    if (before.Extent() != after.Extent() || torn(split, {operand})) {
+    TopExp::MapShapes(operand.given, TopAbs_SOLID, before);
+    TopExp::MapShapes(split->Shape(), TopAbs_SOLID, after);
+    if (before.Extent() != after.Extent() || torn(*split, {operand.given})) {
       continue;
     }
-    for (const TopoDS_Shape& line : lines) {
-      lines_.Add(line);
-    }
-    add_images(split, lines_);
-    operand = split.Shape();
-    drew = true;
+    now_[k] = split->Shape();
+    operand.split = std::move(split);
+    any = true;
   }
-  return drew ? out : std::vector<TopoDS_Shape>();
+  return any;
 }
 
-// The operands with the poles of the whole balls among the faces that lost a line put elsewhere. Empty
-// when there is none.
-std::vector<TopoDS_Shape> LineSearch::turn_balls() const {
-  std::vector<TopoDS_Shape> out = operands_;
+void LineSearch::undraw() {
+  for (std::size_t k = 0; k < operands_.size(); ++k) {
+    operands_[k].split.reset();
+    now_[k] = operands_[k].given;
+  }
+}
+
+bool LineSearch::drawn() const {
+  return std::any_of(operands_.begin(), operands_.end(),
+                     [](const Operand& operand) { return operand.split != nullptr; });
+}
+
+// Puts the poles of the whole balls among the faces that lost a line elsewhere. False when there is
+// none.
+bool LineSearch::turn_balls() {
   bool any = false;
-  for (TopoDS_Shape& operand : out) {
-    TopTools_IndexedMapOfShape faces;
-    TopExp::MapShapes(operand, TopAbs_FACE, faces);
+  for (int i = 0; i < static_cast<int>(operands_.size()); ++i) {
+    Operand& operand = operands_[i];
+    TopTools_IndexedMapOfShape crossed, faces;
+    const auto add = [&](const Place& c) {
+      if (c.i == i || c.j == i) {
+        crossed.Add(c.i == i ? c.a : c.b);
+      }
+    };
+    if (lost_.empty()) {
+      std::for_each(places_.begin(), places_.end(), add);
+    }
+    for (const std::size_t k : lost_) {
+      add(places_[k]);
+    }
+    TopExp::MapShapes(operand.given, TopAbs_FACE, faces);
     BRepTools_ReShape change;
     bool here = false;
     for (int k = 1; k <= faces.Extent(); ++k) {
       const TopoDS_Face& face = TopoDS::Face(faces(k));
-      const std::vector<Place>& of = lost_.empty() ? all_ : lost_;
-      if (whole_ball(face) && std::any_of(of.begin(), of.end(), [&](const Crossing& c) {
-            return c.a.IsSame(face) || c.b.IsSame(face);
-          })) {
-        change.Replace(face, turned_ball(face, all_));
-        here = true;
+      if (!crossed.Contains(face) || !whole_ball(face)) {
+        continue;
       }
+      const TopoDS_Face turned = turned_ball(face, places_);
+      change.Replace(face, turned);
+      for (Place& c : places_) {
+        c.a = c.a.IsSame(face) ? turned : c.a;
+        c.b = c.b.IsSame(face) ? turned : c.b;
+      }
+      here = true;
     }
     if (here) {
-      operand = change.Apply(operand);
+      operand.given = now_[i] = change.Apply(operand.given);
       any = true;
     }
   }
-  return any ? out : std::vector<TopoDS_Shape>();
+  return any;
 }
 
 TopoDS_Shape LineSearch::without_lines(BRepAlgoAPI_BuilderAlgo& op,
                                        const TopoDS_Shape& result) const {
-  TopTools_IndexedMapOfShape drawn = lines_;
+  TopTools_IndexedMapOfShape drawn;
+  for (const Operand& operand : operands_) {
+    if (operand.split) {
+      for (const TopoDS_Shape& line : operand.lines) {
+        drawn.Add(line);
+      }
+      add_images(*operand.split, drawn);
+    }
+  }
   add_images(op, drawn);
   TopTools_IndexedMapOfShape edges;
   TopExp::MapShapes(result, TopAbs_EDGE, edges);

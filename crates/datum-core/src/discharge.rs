@@ -49,7 +49,7 @@ use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
     lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
     FemIndeterminate, FemInvalid, FemOutcome, FemRegionKind, FemReport, FemStressMode,
-    GeometryBackend, Handle, Placements, SolidOverlap,
+    GeometryBackend, GeometryError, GeometryResult, Handle, Placements, SolidOverlap,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate, ShapeId};
 use crate::span::Span;
@@ -1382,6 +1382,7 @@ impl Poses {
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
                     p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
+                    p.error = 0.0;
                 }
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
@@ -1488,7 +1489,7 @@ impl Poses {
             } else {
                 backend.compound(&hb).map_err(|e| e.message)?
             };
-            let mut v = measure(pred.metric, a, b, backend)?;
+            let mut v = measure(pred.metric, a, b, backend).map_err(|e| e.message)?;
             for (s_on_a, hk, inside) in pieces {
                 // Every part of the hole's side but the hole part itself.
                 let others: Vec<Handle> = if s_on_a { &hb } else { &ha }
@@ -1501,7 +1502,7 @@ impl Poses {
                     continue;
                 }
                 let o = backend.compound(&others).map_err(|e| e.message)?;
-                let w = measure(pred.metric, o, inside, backend)?;
+                let w = measure(pred.metric, o, inside, backend).map_err(|e| e.message)?;
                 v = if clearance { v.min(w) } else { v + w };
             }
             Ok((v, unproven))
@@ -2661,9 +2662,9 @@ fn discharge_one(
 
     // (3) Measure with the metric's backend primitive.
     let measurement = measure(pred.metric, ha, hb, backend);
-    let measured = match measurement {
+    let measured = match GeometryError::settled(measurement, |v| side_of(v, pred)) {
         Ok(v) => v,
-        Err(message) => {
+        Err(GeometryError { message, .. }) => {
             // (3a) Backend error (incl. the no-OCCT stub): indeterminate.
             return ObligationResult {
                 status: Status::Indeterminate,
@@ -2746,8 +2747,23 @@ fn within_result(
     unproven: Option<&str>,
 ) -> ObligationResult {
     let measured: f64 = pairs.iter().map(|p| p.volume).sum();
+    let error: f64 = pairs.iter().map(|p| p.error).sum();
     let mut status = evaluate_predicate(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
+    let (low, high) = ((measured - error).max(0.0), measured + error);
+    if error > 0.0 && side_of(low, pred) != side_of(high, pred) {
+        status = Status::Indeterminate;
+        detail = format!(
+            "{} is only known to lie between {} and {}{unit}, on both sides of the required {} \
+             {}{unit}; left indeterminate, not silently passed",
+            pred.metric.name(),
+            trim(low),
+            trim(high),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+            unit = pred.metric.unit(),
+        );
+    }
     if !pairs.is_empty() {
         detail = format!("{detail}; {}", pairs_text(pairs, tree));
     }
@@ -2823,42 +2839,57 @@ fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode
     )
 }
 
-/// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
-/// to its message (so the engine stays free of the backend error type in its
-/// public surface and a backend failure becomes an indeterminate result).
+/// The verdict on `measured`, and on which side of the threshold it lies: two values that agree in both
+/// leave no doubt about any between them.
+fn side_of(measured: f64, pred: &ObligationPredicate) -> (Status, bool) {
+    (
+        evaluate_predicate(measured, pred),
+        measured > pred.threshold.value,
+    )
+}
+
+/// Run the metric's backend measurement (a failure becomes an indeterminate result).
 fn measure(
     metric: Metric,
     a: Handle,
     b: Handle,
     backend: &mut impl GeometryBackend,
-) -> Result<f64, String> {
-    let result = match metric {
+) -> GeometryResult<f64> {
+    let refuse = |why: &str| Err(GeometryError::new(why));
+    match metric {
         // The SEPARATION, not the boundary distance: a body wholly inside the other has
         // no clearance (the boundary gap would read positive and pass the obligation).
         Metric::Clearance => backend.separation(a, b),
         Metric::Interference => backend.common_volume(a, b),
         // Measured pair by pair (with the pairs' names) by `discharge_within`.
-        Metric::InterferenceWithin => backend
-            .interference_within(a)
-            .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
+        Metric::InterferenceWithin => {
+            let pairs = backend.interference_within(a)?;
+            let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+            let error: f64 = pairs.iter().map(|p| p.error).sum();
+            if error > 0.0 {
+                let why = "no boolean could tell how much is shared";
+                Err(GeometryError::new(why).with_between([volume - error, volume + error]))
+            } else {
+                Ok(volume)
+            }
+        }
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) | Metric::JointGap(_) => {
-            return Err("a FEM metric is measured by its load case, not here".to_string())
+            refuse("a FEM metric is measured by its load case, not here")
         }
         Metric::SpringForce(_) | Metric::SpringTorque(_) => {
-            return Err("spring force requires a spring pose proof".to_owned())
+            refuse("spring force requires a spring pose proof")
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
-            return Err("this metric requires a settled statics proof".to_owned())
+            refuse("this metric requires a settled statics proof")
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
         Metric::Volume | Metric::Mass | Metric::Weight => {
-            return Err("a physical property is measured per part, not here".to_string())
+            refuse("a physical property is measured per part, not here")
         }
-    };
-    result.map_err(|e| e.message)
+    }
 }
 
 /// The RELATIVE determinism band of a physical-property measurement (B14): the exact

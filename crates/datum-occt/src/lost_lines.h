@@ -6,7 +6,6 @@
 #include <optional>
 #include <vector>
 
-#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 
 #include "src/crossings.h"
@@ -18,52 +17,70 @@ namespace datum_occt {
 // One boolean, made again until it has lost no line.
 class LineSearch {
  public:
-  // A place where faces of two of the `operands` cross and the boolean `op` of them has no edge: it
-  // lost the line there. Null when there is none.
-  const Crossing* lost(BRepAlgoAPI_BuilderAlgo& op, const std::vector<TopoDS_Shape>& operands);
+  // The boolean is one of solids, the `operands`.
+  explicit LineSearch(const std::vector<TopoDS_Shape>& operands);
+  ~LineSearch();
+  LineSearch(const LineSearch&) = delete;
+  LineSearch& operator=(const LineSearch&) = delete;
 
-  // A face of the `operands` that `op` cut into pieces and lost one of.
-  std::optional<TopoDS_Face> torn(BRepAlgoAPI_BuilderAlgo& op,
-                                  const std::vector<TopoDS_Shape>& operands) const;
+  // The operands for the boolean: as given, or with edges drawn into them.
+  const std::vector<TopoDS_Shape>& operands() const { return now_; }
 
-  // After a boolean that was wrong, whatever showed it (`lost` was asked about it): the same operands
-  // with the poles of their balls elsewhere, or with edges drawn across the faces that cross, where a
-  // line was lost or else somewhere. The kernel does not lose a line that meets an edge. The next
-  // boolean may lose another part of it, so this is asked again. Empty when nothing crosses, or it was
-  // asked often enough.
-  std::vector<TopoDS_Shape> draw();
+  // What the boolean `op` of `operands()` got wrong, and where: where two faces cross it has no line,
+  // or does not tell the one side of it from the other; or it cut a face into pieces and lost one.
+  // Nothing: it did not, as far as `complete` goes. `common`: it is what all of them share.
+  struct Fault {
+    const char* what;
+    gp_Pnt at;
+  };
+  std::optional<Fault> fault(BRepAlgoAPI_BuilderAlgo& op, bool common);
+
+  // After a boolean that was wrong, whatever showed it (`fault` was asked about it): puts the poles of
+  // the balls elsewhere, or draws edges across the faces that cross, where a line was lost or else
+  // somewhere. The kernel does not lose a line that meets an edge. The next boolean may lose another
+  // part of it, so this is asked again. False when nothing crosses, or it was asked often enough.
+  bool draw();
+
+  // Takes the edges out of the operands again.
+  void undraw();
 
   // Whether faces of the operands were seen to cross.
-  bool cross() const { return !all_.empty(); }
+  bool cross() const { return !places_.empty(); }
 
-  // Whether everything was looked at. If not, a line may be lost that `lost` did not see.
+  // Whether everything was looked at. If not, a line may be lost that `fault` did not see.
   bool complete() const { return complete_; }
 
-  // Whether any edge was drawn into the operands.
-  bool drawn() const { return !lines_.IsEmpty(); }
+  // Whether any edge is drawn into the operands.
+  bool drawn() const;
 
   // `result`, the shape of `op`, without the edges that were drawn; as it is where they cannot be
   // taken out.
   TopoDS_Shape without_lines(BRepAlgoAPI_BuilderAlgo& op, const TopoDS_Shape& result) const;
 
-  // A place where faces of two operands cross, and which two of the operands these are.
+  // A place where a face of operand `i` crosses one of operand `j`, both as they are given, and whether
+  // an edge was drawn there.
   struct Place : Crossing {
-    int pair;
+    int i, j;
+    bool drawn;
   };
 
  private:
-  std::vector<TopoDS_Shape> turn_balls() const;
-  std::vector<TopoDS_Shape> drawn_across(const std::vector<Crossing>& places, bool both);
+  struct Operand;
+  bool covered(const Place& p) const;
+  static std::optional<Fault> torn(BRepAlgoAPI_BuilderAlgo& op,
+                                   const std::vector<TopoDS_Shape>& operands);
+  bool turn_balls();
+  bool split();
 
   Crosser crosser_;
-  std::vector<TopoDS_Shape> operands_;  // of the last boolean
-  std::vector<Place> all_;              // where they cross
-  std::vector<Place> lost_;             // and it lost a line
+  std::vector<Operand> operands_;
+  std::vector<TopoDS_Shape> now_;
+  std::vector<Place> places_;
+  std::vector<std::size_t> lost_;  // those of the last boolean with a fault
   bool complete_ = true;
   int rounds_ = 0;  // of drawing
   int tries_ = 0;   // since the last one that lost less than any before
   std::size_t least_ = std::numeric_limits<std::size_t>::max();
-  TopTools_IndexedMapOfShape lines_;
 };
 
 }  // namespace datum_occt
