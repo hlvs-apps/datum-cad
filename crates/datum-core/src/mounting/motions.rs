@@ -97,11 +97,11 @@ impl Motions<'_> {
         self.position.get(m).copied().flatten()
     }
 
-    /// The members a piece of hardware is fixed to (what stands about is none).
+    /// The members a piece of hardware is fixed to (what is not mounted is none).
     fn holds(&self, h: &HardwareStep) -> Vec<usize> {
         let mounted = |m: &usize| {
             let part = self.graph.parts.get(*m);
-            *m == 0 || part.is_some_and(|p| !self.design.is_environment(p.shape))
+            self.at(*m).is_some() || part.is_some_and(|p| !self.design.is_environment(p.shape))
         };
         h.members.into_iter().filter(mounted).collect()
     }

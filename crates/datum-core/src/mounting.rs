@@ -1062,6 +1062,76 @@ fn main() {
         }
     }
 
+    // Value: protects=a bolt between two bought parts that have steps of their own goes in where these stand:
+    // aside, while a maneuver of the part under them is not undone; fails_when=what holds two references is
+    // taken to be fixed to nothing, and its step puts it 3 mm under the hole it goes into; why_new=such a
+    // bolt had no step; seam=a hand-made order (kernel-free, the motions alone); no_claim=that a search
+    // finds that order
+    #[test]
+    fn a_bolt_between_two_bought_parts_goes_in_where_they_stand_aside() {
+        let d = design_of(
+            r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(40mm, 40mm, 4mm);
+    let board = move(box(30mm, 30mm, 4mm), 5mm, 5mm, 4mm);
+    let low = reference(move(box(20mm, 20mm, 6mm), 10mm, 10mm, 8mm));
+    let high = reference(move(box(20mm, 20mm, 5mm), 10mm, 10mm, 14mm));
+    let a = move(m, 20mm, 20mm, 4mm);
+    rest(provide(base.a, Seat { d: 1mm }, a), provide(board.a, Seat { d: 1mm }, a));
+    let b = move(m, 20mm, 20mm, 8mm);
+    glue(provide(board.b, Seat { d: 1mm }, b), provide(low.b, Seat { d: 1mm }, b));
+    let c = move(m, 20mm, 20mm, 14mm);
+    bolt(provide(low.c, Seat { d: 3mm }, c), provide(high.c, Seat { d: 3mm }, c), cap_screw(M3, 8));
+    emit assembly(base, board, low, high);
+}
+"#,
+        );
+        let g = build_graph(&d);
+        let up = Some([0.0, 0.0, 1.0]);
+        let screw = d.connectors[2].fastener().expect("a screw");
+        let kind = crate::insertion::HardwareKind::Bolt {
+            screw,
+            washer: None,
+        };
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, up, up, up],
+            withdrawal_pre: vec![None; 4],
+            maneuvers: vec![crate::insertion::Maneuver {
+                members: vec![1, 2, 3],
+                axis: [0.0, 0.0, 1.0],
+                distance: 3.0,
+                after_removed: 0,
+                connector: 0,
+            }],
+            hardware: vec![crate::insertion::HardwareStep {
+                connector: 2,
+                kind,
+                members: [2, 3],
+                after: 4,
+                bench: false,
+                displaced: 1,
+                legs: vec![([0.0, 0.0, 1.0], 20.0)],
+                engaged: 3.0,
+                path: None,
+            }],
+            ..Default::default()
+        };
+        let solved = crate::assembly::solve(&d, &g);
+        let steps = instructions(&d, &g, &solved, &order).steps;
+        let ends = |item: Item| {
+            let mut moves = steps.iter().flat_map(|s| s.stages.iter().flatten());
+            let own = moves.find(|m| m.items.contains(&item)).expect("a move");
+            own.way.last().expect("its way").pose.trans[2]
+        };
+        for item in [Item::Member(3), Item::Hardware(2)] {
+            assert!((ends(item) - 3.0).abs() < 1e-9, "{item:?}: {}", ends(item));
+        }
+    }
+
     // Value: protects=a bought part comes with the first step that names it, not before what it is on,
     // once, and goes along with that; fails_when=the servo of a unit is in the air until the plate it
     // is on comes, is brought twice, or stays behind when the unit goes to the machine; why_new=it

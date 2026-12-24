@@ -1636,7 +1636,8 @@ fn solve_order_located_on(
         subassemblies.extend(found.groups);
         chain_stuck.extend(found.stuck);
         shut_in.extend(found.shut_in);
-        for h in hardware {
+        // (Also what became hardware to put in when a bought part on the link came apart.)
+        for h in unit.into_iter().filter(|&x| geom.item(x).is_some()) {
             state.present[h] = false;
         }
         for m in on_it.into_iter().rev().filter(|&m| m != base) {
