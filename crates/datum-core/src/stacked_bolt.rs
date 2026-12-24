@@ -7,13 +7,17 @@
 //! the axis alone, the bolt is there, and its head sits where the part under it carries it
 //! ([`head_over`]): the one place its length, its tool and its drawing are all read from.
 
+mod cells;
+mod mesh_hole;
+
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
 use crate::bearing::{along, bearing_face, bears, lies, round, Footprint, Lies, Stretch};
 use crate::geom::display::{FaceSurface, PlacedMesh};
-use crate::geom::{holds_nothing, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Connector, Design};
 use crate::mechanism::place;
+use cells::{near, near_each};
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.
@@ -105,27 +109,114 @@ pub(crate) fn level(
     })
 }
 
-/// Which of the two parts of a bolt lies over the other, and so carries its head: `[upper, lower]`,
-/// each an index.
-pub(crate) fn upper_and_lower(parts: [Level; 2]) -> [usize; 2] {
-    let at = parts.map(|p| (p.bottom, p.top));
-    if at[0] > at[1] {
-        [0, 1]
-    } else {
-        [1, 0]
+/// Which of two parts lies over the other, and so carries the head of their bolt: `[upper, lower]`, each an
+/// index.
+pub(crate) type Order = [usize; 2];
+
+/// One part ends no more than this (mm) over where the other one begins: it stands on that.
+const STANDS_MM: f64 = 1e-3;
+
+/// So many lines, square, are looked at over all that two parts have in common.
+const NET: usize = 7;
+
+/// The [`Order`] of two parts as a whole. Their boxes tell it where one ends before the other begins. Else
+/// (a skirt that reaches down round the other part, a tray with high walls) the upper one is the one that
+/// lies over the other where both are.
+pub(crate) fn upper_and_lower(
+    backend: &mut impl GeometryBackend,
+    parts: [Level; 2],
+) -> GeometryResult<Order> {
+    if let Some(order) = apart(parts) {
+        return Ok(order);
     }
+    let there = common(backend, parts.map(|p| p.solid))?;
+    // (Beside the middle, where many a part has a hole.)
+    let at = |k: usize, i: usize| {
+        let share = (i as f64 + 0.47) / NET as f64;
+        there.min[k] + share * (there.max[k] - there.min[k])
+    };
+    let net = (0..NET * NET).map(|i| [at(0, i % NET), at(1, i / NET)]);
+    let net: Vec<[f64; 2]> = net.collect();
+    let found = over_each_other(backend, parts, &net)?;
+    let votes = [[0, 1], [1, 0]].map(|o| found.iter().filter(|f| **f == Some(o)).count());
+    let by_the_foot = parts[0].bottom > parts[1].bottom;
+    let first = votes[0].cmp(&votes[1]).then(by_the_foot.cmp(&false));
+    Ok(match first {
+        std::cmp::Ordering::Greater => [0, 1],
+        _ => [1, 0],
+    })
+}
+
+/// The [`Order`] of two parts that share no height.
+fn apart(parts: [Level; 2]) -> Option<Order> {
+    let on = |o: &Order| parts[o[0]].bottom > parts[o[1]].top - STANDS_MM;
+    [[0, 1], [1, 0]].into_iter().find(on)
+}
+
+/// The [`Order`] of two parts on each of these lines along `+Z`: which of them comes first from above.
+/// `None`: the line does not go through both.
+fn over_each_other(
+    backend: &mut impl GeometryBackend,
+    parts: [Level; 2],
+    lines: &[[f64; 2]],
+) -> GeometryResult<Vec<Option<Order>>> {
+    let from = parts[0].bottom.min(parts[1].bottom) - 1.0;
+    let rays = lines.iter().map(|at| [at[0], at[1], from, 0.0, 0.0, 1.0]);
+    let rays: Vec<[f64; 6]> = rays.collect();
+    let [a, b] = parts.map(|p| backend.ray_hits(p.solid, &rays));
+    let hits = [a?, b?];
+    let order = |k: usize| {
+        let top = |p: usize| hits[p].get(k)?.iter().copied().reduce(f64::max);
+        let (a, b) = (top(0)?, top(1)?);
+        ((a - b).abs() > 1e-6).then_some(if a > b { [0, 1] } else { [1, 0] })
+    };
+    Ok((0..lines.len()).map(order).collect())
+}
+
+/// The [`Order`] of two parts round each of these lines, under the head of `bolt`: another one than
+/// `as_a_whole` where they reach into each other.
+fn orders(
+    backend: &mut impl GeometryBackend,
+    parts: [Level; 2],
+    bolt: Shank,
+    lines: &[[f64; 2]],
+    as_a_whole: Order,
+) -> GeometryResult<Vec<Order>> {
+    if apart(parts).is_some() {
+        return Ok(vec![as_a_whole; lines.len()]);
+    }
+    const ROUND: usize = 8;
+    let round = |at: &[f64; 2]| -> [[f64; 2]; ROUND] {
+        let at = *at;
+        std::array::from_fn(|i| {
+            // (From the edge of its head inwards, and along no wall.)
+            let share = [0.95, 0.35, 0.65][i % 3];
+            let r = 0.5 * (bolt.nominal + share * (bolt.bears - bolt.nominal));
+            let turn = 0.3 + std::f64::consts::TAU * i as f64 / ROUND as f64;
+            [at[0] + r * turn.cos(), at[1] + r * turn.sin()]
+        })
+    };
+    let rays: Vec<[f64; 2]> = lines.iter().flat_map(round).collect();
+    let found = over_each_other(backend, parts, &rays)?;
+    let each = found.chunks(ROUND);
+    let each = each.map(|f| f.iter().flatten().next().copied().unwrap_or(as_a_whole));
+    Ok(each.collect())
 }
 
 /// A line along `+Z` a bolt can be on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Place {
     pub at: [f64; 2],
     /// How high (mm) the face its head, or the washer under it, sits on is.
     pub seat: f64,
     /// Whether the lower part has a hole of the thread's width there.
     threaded: bool,
+    /// Which of the two parts is the upper and which the lower one there.
+    pub order: Order,
     /// What is measured there of the upper and the lower part: near the line, where that says all.
     pub parts: [Handle; 2],
+    /// What the lower part has there within the width of the thread, up to the head.
+    pub thread: Vec<Stretch>,
 }
 
 /// Where a bolt can be.
@@ -153,25 +244,40 @@ pub(crate) fn hole_from(stretches: &[Stretch], bolt: Shank, below: f64) -> Optio
     holes.find(|z| floor.is_none_or(|floor| z - floor > bolt.least_hole()))
 }
 
-/// The [`Places`] of the bolt of `conn` through the solid `upper` into the solid `lower`.
+/// The [`Places`] of the bolt of `conn` between two `parts`, which as a whole have this [`Order`].
 pub(crate) fn places(
     design: &Design,
     conn: &Connector,
     bolt: Shank,
-    [upper, lower]: [Handle; 2],
+    (parts, order): ([Level; 2], Order),
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Places> {
-    let (lines, complete) = lines(backend, [upper, lower], bolt)?;
+    let (lines, complete) = lines(backend, (parts, order), bolt)?;
+    let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
+    let mut near = |k: usize| near_each(backend, parts[k].solid, &at, bolt);
+    let [a, b] = [near(0)?, near(1)?];
     let mut all = Vec::new();
-    for at in lines {
-        all.extend(place_on(design, conn, bolt, [upper, lower], at, backend)?);
+    let mut unsure: Vec<[f64; 2]> = Vec::new();
+    for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
+        let found = place_on(design, conn, bolt, parts, (line, [a, b]), backend)?;
+        // (A hole all the same, and nobody knows where its thread is.)
+        if line.unread
+            && !found.as_ref().is_some_and(|p| p.threaded)
+            && opens(backend, parts[line.order[1]].solid, line.at, bolt)?
+        {
+            unsure.push(line.at);
+        }
+        all.extend(found);
     }
     let mut places = Places { all, complete };
     if places.threaded() {
         places.all.retain(|p| p.threaded);
     } else if complete {
-        places.complete = !elsewhere(backend, [upper, lower], bolt)?;
+        places.complete = !elsewhere(backend, order.map(|k| parts[k].solid), bolt)?;
     }
+    // (Where that is all there is, it is as good as none; and one right beside a place is the same hole.)
+    let known = |at: &[f64; 2]| (places.all.iter()).any(|p| beside(&p.at, at, 0.5 * bolt.nominal));
+    places.complete &= places.all.is_empty() || unsure.iter().all(known);
     Ok(places)
 }
 
@@ -190,16 +296,40 @@ fn beside(a: &[f64; 2], b: &[f64; 2], by: f64) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) < by
 }
 
+/// A line along `+Z` a bolt may be on.
+#[derive(Clone, Copy)]
+struct Line {
+    at: [f64; 2],
+    order: Order,
+    /// Only the upper part's hole tells of it: no round one was read off the lower part, a mesh.
+    unread: bool,
+}
+
 /// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, and that
 /// the upper one leaves open; and whether these are all of them. The stack's axis is the first, then
 /// those come on which both have a hole.
 fn lines(
     backend: &mut impl GeometryBackend,
-    [upper, lower]: [Handle; 2],
+    (parts, order): ([Level; 2], Order),
     bolt: Shank,
-) -> GeometryResult<(Vec<[f64; 2]>, bool)> {
-    let own = [holes(backend, lower, bolt)?, holes(backend, upper, bolt)?];
+) -> GeometryResult<(Vec<Line>, bool)> {
+    let [upper, lower] = order.map(|k| parts[k].solid);
+    let mut own = [holes(backend, lower, bolt)?, holes(backend, upper, bolt)?];
     let known = own.iter().any(Option::is_some);
+    // (The lower part's hole is where the bolt stands: in the upper one it has play. Of an STL some may not
+    // be read.)
+    let mut unread: Vec<[f64; 2]> = Vec::new();
+    if let [of_lower @ None, Some(of_upper)] = &mut own {
+        let mesh = backend.mesh_triangles(lower)?;
+        let read = mesh_hole::all(&mesh, [bolt.core(), bolt.bears]);
+        for at in of_upper {
+            match read.iter().find(|r| beside(r, at, 0.5 * bolt.nominal)) {
+                Some(hole) => *at = *hole,
+                None => unread.push(*at),
+            }
+        }
+        *of_lower = Some(read);
+    }
     let [of_lower, of_upper] = own.map(Option::unwrap_or_default);
     let mut lines = vec![[0.0; 2]];
     for both in [true, false] {
@@ -214,10 +344,49 @@ fn lines(
     }
     let there = common(backend, [upper, lower])?;
     lines.retain(|at| (0..2).all(|k| (there.min[k]..=there.max[k]).contains(&at[k])));
-    let mut lines = open_in(backend, upper, lines)?;
+    let orders = orders(backend, parts, bolt, &lines, order)?;
+    let mut lines: Vec<Line> = (lines.into_iter().zip(orders))
+        .map(|(at, order)| Line {
+            at,
+            order,
+            unread: unread.iter().any(|u| beside(u, &at, 1e-3)),
+        })
+        .collect();
+    for (k, part) in parts.iter().enumerate() {
+        let under_it: Vec<[f64; 2]> = (lines.iter().filter(|l| l.order[0] == k))
+            .map(|l| l.at)
+            .collect();
+        if under_it.is_empty() {
+            continue;
+        }
+        let open = open_in(backend, part.solid, under_it)?;
+        lines.retain(|l| l.order[0] != k || open.contains(&l.at));
+    }
     let complete = known && lines.len() <= MAX_PLACES;
     lines.truncate(MAX_PLACES);
     Ok((lines, complete))
+}
+
+/// Whether a line along `+Z` goes into a hole of `part`, from above: it meets nothing of that until deeper
+/// under what stands round it than the floor of a hole is.
+fn opens(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+    at: [f64; 2],
+    bolt: Shank,
+) -> GeometryResult<bool> {
+    let from = backend.measure_bbox(part)?.min[2] - 1.0;
+    let hits = backend.ray_hits(part, &[[at[0], at[1], from, 0.0, 0.0, 1.0]])?;
+    let met = hits.iter().flatten().copied().reduce(f64::max);
+    let part = place(backend, part, &Transform::translation(-at[0], -at[1], 0.0))?;
+    let round = Footprint {
+        inner: bolt.core(),
+        outer: bolt.bears,
+    };
+    let round = along(backend, part, round, [f64::NEG_INFINITY, f64::INFINITY])?;
+    let mouth = round.iter().find(|s| s.round).map(|s| s.high);
+    let floor = met.map_or(f64::NEG_INFINITY, |t| from + t);
+    Ok(mouth.is_some_and(|mouth| mouth - floor > bolt.least_hole()))
 }
 
 /// Those of the `lines` along `+Z` that `part` leaves open. (Most go through material: a ray tells that
@@ -307,45 +476,25 @@ fn off_the_wall(t: &[[f64; 3]; 3], far: f64) -> Option<[f64; 2]> {
     Some([x + off * out[0], y + off * out[1]])
 }
 
-/// How far round a line a part is looked at, in widths of the bolt's head: all that a bolt meets, its
-/// washer too, is well within.
-const AROUND: f64 = 4.0;
-
-/// `part` near the line along `+Z` through `at`. `None`: there is nothing of it. (Of a plate with many
-/// holes one is much quicker to measure. A mesh is no solid that could be cut, and quick as it is.)
-fn near(
-    backend: &mut impl GeometryBackend,
-    part: Handle,
-    at: [f64; 2],
-    bolt: Shank,
-) -> GeometryResult<Option<Handle>> {
-    if !backend.mesh_triangles(part)?.is_empty() {
-        return Ok(Some(part));
-    }
-    let bounds = backend.measure_bbox(part)?;
-    let across = AROUND * bolt.head;
-    let around = backend.box3(across, across, bounds.max[2] - bounds.min[2] + 2.0)?;
-    let [x, y] = at.map(|x| x - 0.5 * across);
-    let around = backend.translate(around, x, y, bounds.min[2] - 1.0)?;
-    let there = backend.intersect(part, around)?;
-    Ok((!holds_nothing(backend, there)).then_some(there))
-}
-
-/// The [`Place`] on the line `at`, which the upper part leaves open, where there is one.
+/// The [`Place`] on a line, which the upper part leaves open, where there is one. `here`: what each of the
+/// `parts` has near that ([`near`]).
 fn place_on(
     design: &Design,
     conn: &Connector,
     bolt: Shank,
-    parts: [Handle; 2],
-    at: [f64; 2],
+    parts: [Level; 2],
+    (Line { at, order, .. }, here): (Line, [GeometryResult<Option<Handle>>; 2]),
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Option<Place>> {
+    let [a, b] = here;
+    let [upper_here, lower_here] = if order[0] == 0 { [a, b] } else { [b, a] };
+    let whole = order.map(|k| parts[k].solid);
     let round = |outer: f64| Footprint {
         inner: bolt.core(),
         outer,
     };
     let to_axis = Transform::translation(-at[0], -at[1], 0.0);
-    let Some(upper_here) = near(backend, parts[0], at, bolt)? else {
+    let Some(upper_here) = upper_here? else {
         return Ok(None);
     };
     let upper = place(backend, upper_here, &to_axis)?;
@@ -355,7 +504,7 @@ fn place_on(
         return Ok(None);
     }
     // (Where there is nothing of the lower one, it may still be all round it, farther off.)
-    let lower_here = near(backend, parts[1], at, bolt)?.unwrap_or(parts[1]);
+    let lower_here = lower_here?.unwrap_or(whole[1]);
     let lower = place(backend, lower_here, &to_axis)?;
     let solids = (Some(lower), upper);
     let seat = bearing_face(design, conn, &Transform::IDENTITY, solids, backend);
@@ -369,19 +518,23 @@ fn place_on(
             at,
             seat,
             threaded,
+            order,
             parts: [upper_here, lower_here],
+            thread,
         }));
     }
     // (Its walls may stand farther off.)
     let floor = thread.iter().find(|s| s.floor()).map(|s| s.high);
     let hole = floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole());
-    let lower = place(backend, parts[1], &to_axis)?;
+    let lower = place(backend, whole[1], &to_axis)?;
     let open = lies(backend, lower, [hole, under])? == Some(Lies::Round);
     Ok(open.then_some(Place {
         at,
         seat,
         threaded,
-        parts,
+        order,
+        parts: whole,
+        thread,
     }))
 }
 
@@ -498,18 +651,33 @@ fn head_on_the_axis(
     let mut found = || {
         let mut at = |k: usize| level(design, graph, solved, members[k], solids[k], backend);
         let parts = [at(0)?, at(1)?];
-        let solids = upper_and_lower(parts).map(|k| parts[k].solid);
+        let axis = [0.0; 2];
+        let order = upper_and_lower(backend, parts).ok()?;
+        let on = |line: Line, backend: &mut _| {
+            let here = [0, 1].map(|k| near(backend, parts[k].solid, line.at, bolt));
+            place_on(design, conn, bolt, parts, (line, here), backend).ok()
+        };
         // (Most have no hole there. One is the place as [`places`] has it when no other is as good.)
-        let axis = open_in(backend, solids[0], vec![[0.0; 2]]).ok()?;
-        axis.first()?;
-        let here = place_on(design, conn, bolt, solids, [0.0; 2], backend).ok()??;
-        let (lines, complete) = lines(backend, solids, bolt).ok()?;
-        for at in lines.into_iter().skip(1) {
-            let other = place_on(design, conn, bolt, solids, at, backend).ok()?;
+        let over = orders(backend, parts, bolt, &[axis], order).ok()?;
+        let over = *over.first()?;
+        let open = open_in(backend, parts[over[0]].solid, vec![axis]).ok()?;
+        open.first()?;
+        let here = Line {
+            at: axis,
+            order: over,
+            unread: false,
+        };
+        let here = on(here, backend)??;
+        let (lines, complete) = lines(backend, (parts, order), bolt).ok()?;
+        // (One right beside it is the same hole in the other part.)
+        let others = lines.into_iter();
+        for line in others.filter(|l| !beside(&l.at, &axis, 0.5 * bolt.nominal)) {
+            let other = on(line, backend)?;
             if other.is_some_and(|p| p.threaded || !here.threaded) {
                 return None;
             }
         }
+        let solids = order.map(|k| parts[k].solid);
         let known = complete && (here.threaded || !elsewhere(backend, solids, bolt).ok()?);
         known.then_some(here.seat)
     };
