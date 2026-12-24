@@ -358,48 +358,35 @@ fn points_beside_an_opening_are_told_inside_from_outside() {
 }
 
 #[test]
-fn what_lies_in_an_opening_is_not_in_the_region_round_it() {
-    // Value: protects=the edges `fillet_in` and `chamfer_in` round and the faces a load acts on are
-    // those inside the region, right beside an opening in a long spline wall too; fails_when=the
-    // kernel's own classifier is believed: a small body in the opening has faces and edges in the
-    // region, or one in the wall behind it has none; why_new=issue #63: these asked the classifier
-    // after `classify_points` no longer did; seam=RegionSolid; no_claim=none
+fn an_edge_across_an_opening_is_not_in_the_region() {
+    // Value: protects=the edges `fillet_in` and `chamfer_in` round, and the faces a load acts on, lie in
+    // the region over their whole length; fails_when=where an edge leaves the region is asked of the
+    // kernel, which steps over an opening of 2.4 mm in a wall of 100 mm: the edge across it is picked,
+    // and both faces beside it; why_new=issue #63: these asked the kernel after `ray_hits` no longer
+    // did; seam=RegionSolid; no_claim=none
     let mut b = OcctBackend::new();
-    let (mut void, mut held) = (0, 0);
-    for opening in [55.0..56.2, 61.4..63.8, 72.3..73.5] {
-        let outline = Outline::new(200, 1.7, -0.001, 0.6, opening.clone());
+    let bar = b.box3(80.0, 0.3, 0.3).unwrap();
+    let mut left_out = 0;
+    for opening in [55.0..56.2, 61.4..63.8] {
+        let outline = Outline::new(100, 1.7, -0.001, 0.6, opening.clone());
         let region = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
-        let side = 0.05;
-        let cube = b.box3(side, side, side).unwrap();
-        let pin = b.cylinder(side, side).unwrap();
-        for i in 0..24 {
-            let x = opening.start - 0.6 + 0.1 * f64::from(i);
-            for y in [1.8, 2.05, 2.4] {
-                // (All of the body on one side of the wall: that is highest at an end of so short a
-                // piece, or in between by less than the room asked for.)
-                let wall = [x - side, x, x + side].map(|x| outline.at(x));
-                let above = wall.iter().all(|w| y - side > w + 0.01);
-                let below = wall.iter().all(|w| y + side < w - 0.01);
-                if !above && !below {
-                    continue;
-                }
-                for (body, edges) in [(cube, 12), (pin, 3)] {
-                    let at = b.translate(body, x, y, 6.9).unwrap();
-                    let what = format!("opening {opening:?}, ({x}, {y})");
-                    let faces = b.face_count(at).unwrap();
-                    let found = b.faces_in_region(at, region).unwrap().len();
-                    assert_eq!(found, if above { faces } else { 0 }, "faces: {what}");
-                    let found = b.edges_in_region(at, region).unwrap();
-                    assert_eq!(found, if above { edges } else { 0 }, "edges: {what}");
-                }
-                *(if above { &mut held } else { &mut void }) += 1;
-            }
+        let crest = (1000..=9000)
+            .map(|i| outline.at(LEN * f64::from(i) / 1e4))
+            .fold(0.0, f64::max);
+        for y in [1.75, 1.9, 2.05, 2.4] {
+            // Its two lower and its two upper edges along the wall; the samples lie beside the opening.
+            let at = b.translate(bar, 10.0, y, 6.5).unwrap();
+            let (lower, upper) = (crest < y, crest < y + 0.3);
+            let edges = 8 + 2 * (usize::from(lower) + usize::from(upper));
+            let faces = 2 + 3 * usize::from(lower && upper) + usize::from(upper);
+            let what = format!("opening {opening:?} up to {crest}, y = {y}");
+            assert_eq!(b.edges_in_region(at, region).unwrap(), edges, "{what}");
+            let found = b.faces_in_region(at, region).unwrap().len();
+            assert_eq!(found, faces, "{what}");
+            left_out += 12 - edges;
         }
     }
-    assert!(
-        void > 10 && held > 50,
-        "{void} in an opening, {held} in the wall"
-    );
+    assert!(left_out >= 12, "{left_out} edges cross an opening");
 }
 
 #[test]
