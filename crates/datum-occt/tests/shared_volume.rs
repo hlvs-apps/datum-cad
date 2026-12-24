@@ -326,6 +326,70 @@ fn a_budget_between_two_near_bounds_is_open() {
     assert!((mass - 1040.0).abs() < 0.01, "{mass}");
 }
 
+// Value: protects=where a solid member of a union overlaps one that is printed with sparse infill, the
+// least the part can weigh is the solid one without the place they share, for an obligation and for a
+// budget; fails_when=that place counts as solid (0.019 N, which the part may keep, was a hard FAIL), or
+// the solid member counts for nothing and 0.018 N is left open; why_new=the sparse prints tested
+// before share nothing; seam=PartSolids::bounds, counted_twice; no_claim=how much a printed part weighs
+#[test]
+fn a_place_shared_with_a_sparse_print_counts_for_nothing() {
+    // 2000 mm³ solid and 1000 mm³ sparse, 500 of them in both: 2500 mm³ if all were solid, and at
+    // least 1500. Of PLA that is 0.0304 N and 0.01824 N.
+    let source = "fn main() {
+        process fdm { infill: 0.2 };
+        let a = box(20mm, 10mm, 10mm);
+        a.process = fdm { infill: 1.0 };
+        a.material = pla;
+        let b = move(box(10mm, 10mm, 10mm), 15mm, 0mm, 0mm);
+        b.material = pla;
+        let part = union(a, b);
+        obligation(weight(part) <= 0.031N, fdm);
+        obligation(weight(part) <= 0.030N, fdm);
+        obligation(weight(part) <= 0.019N, fdm);
+        obligation(weight(part) <= 0.018N, fdm);
+        emit part;
+    }";
+    let compiled = datum_core::pipeline::compile(source);
+    let design = compiled
+        .design
+        .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+    let report = discharge(&design, &mut OcctBackend::new());
+    let status: Vec<Status> = report.results.iter().map(|r| r.status).collect();
+    use Status::{Fail, Indeterminate, Pass};
+    let want = [Pass, Indeterminate, Indeterminate, Fail];
+    assert_eq!(status, want, "{:#?}", report.results);
+
+    let abs = MATERIALS.iter().find(|m| m.name == "ABS").unwrap();
+    let select = |volume: f64| {
+        select_material(
+            CompileInput::Source(source),
+            MaterialConstraint::MassBudgetGrams(abs.mass_grams(volume).unwrap()),
+            MaterialObjective::MinCost,
+            &mut OcctBackend::new(),
+        )
+    };
+    assert!(select(2501.0).is_chosen());
+    for volume in [2499.0, 1501.0] {
+        match select(volume) {
+            MaterialOutcome::None(NoMaterialReason::Undecided(why)) => {
+                assert!(
+                    why.contains("SOLID") && why.contains("20 % infill"),
+                    "{why}"
+                );
+            }
+            other => panic!("{volume}: {other:?}"),
+        }
+    }
+    let refused = select(1499.0);
+    assert!(
+        matches!(
+            refused,
+            MaterialOutcome::None(NoMaterialReason::NoneMeetsConstraint(_))
+        ),
+        "{refused:?}"
+    );
+}
+
 /// The mass of `part(w: 10mm)` made smallest over `w` from 6 mm to 20 mm.
 fn lightest(part: &str) -> OptimizeOutcome {
     let source = format!(

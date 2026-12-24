@@ -57,3 +57,43 @@ fn what_is_not_known_ends_with_exit_3() {
     assert_eq!(code, Some(3), "{said}");
     assert!(said.contains("open surface"), "{said}");
 }
+
+// Value: protects=a mass that is known only between two bounds is told with both of them, for the best
+// value of a parameter and for a chosen material; fails_when=one of the bounds, or their middle, is
+// told as the mass, or `(not measured)`; why_new=the masses above are one number; seam=
+// report_optimize_outcome, run_material_selection; no_claim=as above
+#[test]
+fn a_mass_between_two_bounds_is_told_with_both() {
+    // Three boxes in one place hold 2000 to 3000 mm³, as far as it is known, and the one beside
+    // them 900 mm³ for each mm of `w`.
+    let part = "fn main() { emit part(w: 10mm); }
+        fn part(w: Length) -> Solid {
+            let long = box(20mm, 10mm, 10mm);
+            return union(long, move(box(20mm, 10mm, 10mm), 5mm, 0mm, 0mm),
+                move(box(20mm, 10mm, 10mm), 10mm, 0mm, 0mm),
+                move(box(w, 30mm, 30mm), 50mm, 0mm, 0mm));
+        }";
+    // The two numbers of `… between <low> and <high> g…`.
+    let bounds = |said: &str| -> Vec<f64> {
+        let told = said
+            .split_once("between ")
+            .unwrap_or_else(|| panic!("{said}"))
+            .1;
+        let told = told.split_once(" g").unwrap().0;
+        told.split(" and ").map(|n| n.parse().unwrap()).collect()
+    };
+    let near = |told: &[f64], want: [f64; 2]| {
+        told.len() == 2 && told.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6)
+    };
+    let mass = ["--var", "w", "--range", "5..20", "--minimize", "mass"];
+    let (code, said) = optimize(part, &[&mass[..], &["--material-name", "ABS"]].concat());
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal w = 5mm"), "{said}");
+    assert!(near(&bounds(&said), [6.76, 7.8]), "{said}");
+
+    let (code, said) = optimize(part, &["--material", "13"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("material = ABS"), "{said}");
+    assert!(near(&bounds(&said), [11.44, 12.48]), "{said}");
+    assert!(!said.contains("relative cost ="), "{said}");
+}
