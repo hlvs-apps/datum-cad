@@ -1344,19 +1344,30 @@ fn solve_order_located_on(
             });
         }
     };
-    // (What a link carries goes on where that leads it, however it stands in the track.)
+    // (What a link carries goes on where what is round it there leads it, however that stands in the
+    // track.)
+    let mut between: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n];
+    let mut minor = vec![0..0; n];
     for link in &links {
-        let Some((&base, carried)) = link.split_first() else {
+        let Some((_, carried)) = link.split_first() else {
             continue;
         };
         let carried: Vec<usize> = carried.iter().copied().filter(|&m| both_ways[m]).collect();
         if carried.is_empty() {
             continue;
         }
-        let leads = links::leads(backend, handles[base]);
+        let bodies: Vec<(usize, Handle)> = link.iter().map(|&m| (m, handles[m])).collect();
+        let leads = links::Leads::read(backend, &bodies);
         for &m in &carried {
-            let ways = leads.iter();
-            ways.for_each(|&w| straight_on(&mut cands[m], m, w));
+            let ways = leads.ways(m, &boxes[m]);
+            // (The largest faces round it are those of its link, and tell how that stands.)
+            let (major, others) = ways.faces.split_at(ways.faces.len().min(links::MAJOR_WAYS));
+            major.iter().for_each(|&w| straight_on(&mut cands[m], m, w));
+            let from = cands[m].len();
+            let others = others.iter().chain(&ways.between);
+            others.for_each(|&w| straight_on(&mut cands[m], m, w));
+            minor[m] = from..cands[m].len();
+            between[m] = ways.between;
         }
     }
     // Printed screws: each hole part with the region its screw's THREAD engages cut away
@@ -1463,7 +1474,9 @@ fn solve_order_located_on(
             // past what both axis-aligned legs run into (a screw under two overhanging funnel
             // walls, with a flange tower beyond either straight way out). The diagonal legs
             // come after every axis-aligned candidate, so a part that leaves on one keeps it.
-            let straight: Vec<Candidate> = cands[m].clone();
+            // (Of the ways along two faces alone there are many: straight on they are enough.)
+            let mut straight: Vec<Candidate> = cands[m].clone();
+            straight.retain(|c| !between[m].contains(&c.axis));
             for (tier, second) in [&WORLD[..], &DIAGONALS[..]].into_iter().enumerate() {
                 if tier == 1 {
                     diag_from[m] = cands[m].len();
@@ -1506,6 +1519,7 @@ fn solve_order_located_on(
         handles.push(solid.0);
         boxes.push(solid.1);
         diag_from.push(ways.len());
+        minor.push(0..0);
         cands.push(ways);
         slid.push(false);
         both_ways.push(true);
@@ -1521,6 +1535,7 @@ fn solve_order_located_on(
         handles,
         boxes,
         cands,
+        minor,
         slid,
         diag_from,
         both_ways,
@@ -2868,14 +2883,15 @@ fn group_base(geom: &LocatedGeom<'_>, group: &[usize]) -> usize {
 }
 
 /// The straight axes a subassembly may leave along: its members' straight candidate axes
-/// (in member order, deduplicated), then the world axes.
+/// (in member order, deduplicated), then the world axes. (A path with turns is searched along all of
+/// them at every corner: not along the [`LocatedGeom::minor`] ones.)
 fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
     let mut axes: Vec<[f64; 3]> = Vec::new();
     let own = group.iter().flat_map(|&m| {
-        geom.cands[m]
-            .iter()
-            .filter(|c| c.pre.is_none())
-            .map(|c| c.axis)
+        let straight = geom.cands[m].iter().enumerate();
+        let minor = &geom.minor[m];
+        let straight = straight.filter(move |(k, c)| c.pre.is_none() && !minor.contains(k));
+        straight.map(|(_, c)| c.axis)
     });
     for a in own.chain(WORLD) {
         let dup = axes
@@ -7437,6 +7453,9 @@ struct LocatedGeom<'a> {
     /// assembly's extent, so a maneuver refreshes them ([`apply_move`]) — all but a lock
     /// collar's slide travel.
     cands: Vec<Vec<Candidate>>,
+    /// Which of each member's candidates lead along minor faces round it on its link only
+    /// ([`links::Leads`]).
+    minor: Vec<std::ops::Range<usize>>,
     /// Whether the member's retraction is a lock collar's slide travel (constant).
     slid: Vec<bool>,
     /// Where each member's DIAGONAL second legs start in `cands` (its length when it has
@@ -13923,6 +13942,7 @@ mod tests {
                 }];
                 n
             ],
+            minor: vec![0..0; n],
             slid: vec![false; n],
             diag_from: vec![1; n],
             both_ways: vec![false; n],

@@ -87,6 +87,74 @@ fn a_part_goes_onto_a_link_that_stands_at_any_angle() {
     });
 }
 
+// Value: protects=a part goes onto its link along what is round it, whatever that is: a slot through the
+// link, which no face of it looks along, the pocket of a tray that is another part there, own or bought; and
+// one that is shut in by a thin wall is no order, wherever the samples of its way lie; fails_when=only the
+// normals and axes of the link's own faces are tried (NO-ORDER for a T that slides out of its slot), or a
+// sheet passes a wall between two samples 2 mm apart (ORDERED); why_new=the pockets above are open where a
+// face looks; seam=none; no_claim=a slot that is not straight
+#[test]
+fn a_part_goes_onto_a_link_along_what_is_round_it() {
+    // A T with 0.2 mm of play in a slot through the block on the link, its marker square to that.
+    let slot = |turned: &str| {
+        format!(
+            "    let wide = turn(fuse(move(box(40mm, 3mm, 8mm), -7mm, -1.5mm, top + 1mm), move(box(40mm, 6mm, 2.4mm), -7mm, -3mm, top + 1mm)), {turned});
+    let b1 = fuse(raw, cut(move(box(14mm, 8mm, 7mm), 6mm, -4mm, top - 0.5mm), wide));
+    let t = turn(fuse(move(box(12mm, 2.6mm, 7mm), 7mm, -1.3mm, top + 1.2mm), move(box(12mm, 5.6mm, 2mm), 7mm, -2.8mm, top + 1.2mm)), {turned});
+    let foot = move(m, 13mm, 0mm, top + 1.2mm);
+    glue(provide(b1.t, Seat {{ d: 1mm }}, foot), provide(t.link, Seat {{ d: 1mm }}, foot));"
+        )
+    };
+    // A pill in a tray that is a part of its own and stands on the link turned.
+    let tray = |body: &str| {
+        format!(
+            "    let b1 = fuse(raw, move(box(16mm, 8mm, 0.6mm), 5mm, -4mm, top - 0.5mm));
+    let tray = {body}(turn(cut(move(box(12mm, 8mm, 8mm), 7mm, -4mm, top + 0.1mm), move(box(20mm, 5mm, 5mm), 8.5mm, -2.5mm, top + 1mm)), 30deg));
+    let under = move(m, 13mm, -3.2mm, top + 0.1mm);
+    glue(provide(b1.tray, Seat {{ d: 1mm }}, under), provide(tray.link, Seat {{ d: 1mm }}, under));
+    let pill = turn(move(box(7mm, 4mm, 4mm), 9mm, -2mm, top + 1.1mm), 30deg);
+    let foot = move(m, 13mm, 0mm, top + 1.1mm);
+    glue(provide(tray.pill, Seat {{ d: 1mm }}, foot), provide(pill.tray, Seat {{ d: 1mm }}, foot));"
+        )
+    };
+    // A sheet of 1 mm in a room of its link, under a wall of 0.8 mm with a shaft over it.
+    let walled = |high: f64| {
+        format!(
+            "    let room = fuse(move(box(9mm, 5mm, {high}mm), 8.5mm, -2.5mm, top + 1mm), move(box(9mm, 5mm, 20mm), 8.5mm, -2.5mm, top + {}mm));
+    let b1 = fuse(raw, cut(move(box(12mm, 8mm, 12mm), 7mm, -4mm, top - 0.5mm), room));
+    let pill = move(box(7mm, 4mm, 1mm), 9mm, -2mm, top + 1mm);
+    let foot = move(m, 13mm, 0mm, top + 1mm);
+    glue(provide(b1.pill, Seat {{ d: 1mm }}, foot), provide(pill.link, Seat {{ d: 1mm }}, foot));",
+            high + 1.8
+        )
+    };
+    std::thread::scope(|s| {
+        for (lines, carried) in [
+            (slot("20deg"), "t"),
+            (slot("45deg"), "t"),
+            (tray(""), "tray, pill"),
+            (tray("reference"), "tray, pill"),
+        ] {
+            s.spawn(move || {
+                let found = order(compile(&chain("b1", &lines, carried)));
+                assert!(found.is_ordered(), "{lines}: {}", found.detail);
+            });
+        }
+        for high in [4.0, 5.0, 6.0] {
+            let lines = walled(high);
+            s.spawn(move || {
+                let found = order(compile(&chain("b1", &lines, "pill")));
+                assert_eq!(
+                    found.outcome,
+                    OrderOutcome::Blocked,
+                    "{high}: {}",
+                    found.detail
+                );
+            });
+        }
+    });
+}
+
 // Value: protects=a link that is not decided does not hide one that cannot be put together, whichever is
 // looked at first; fails_when=the links after an undecided one are not looked at (INDETERMINATE for a pill
 // that is shut in); why_new=one stuck link says enough, and was taken for that; seam=none
