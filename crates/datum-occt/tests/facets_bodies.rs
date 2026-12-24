@@ -4,7 +4,7 @@
 mod common;
 
 use common::tessellated::{read, step, stl, Triangles};
-use common::Numbers;
+use common::{seconds, Numbers};
 use datum_core::discharge::body_volume;
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use datum_occt::OcctBackend;
@@ -801,21 +801,6 @@ fn ball(n: usize) -> Triangles {
         out.faces.push(two.filter(|x| !x.1).map(|x| x.0).collect());
     }
     out
-}
-
-/// The seconds that `work` takes this thread, whatever else the machine does (where that is told).
-fn seconds<T>(work: impl FnOnce() -> T) -> (f64, T) {
-    let on_cpu = || -> Option<f64> {
-        let told = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-        Some(told.split(' ').next()?.parse::<f64>().ok()? * 1e-9)
-    };
-    let (start, before) = (std::time::Instant::now(), on_cpu());
-    let out = work();
-    let took = match (before, on_cpu()) {
-        (Some(before), Some(after)) => after - before,
-        _ => start.elapsed().as_secs_f64(),
-    };
-    (took, out)
 }
 
 // Value: protects=a flat wall with many holes is one face with all of them, and takes about as long to read as another body of as many triangles; fails_when=each edge of it is compared with every other (1600 holes took 22 s), or an outline is lost; why_new=no test had more than a few holes; seam=none; no_claim=how long the kernel takes for its part.

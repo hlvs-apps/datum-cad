@@ -935,8 +935,12 @@ struct Body {
   std::unique_ptr<Placed> placed;
 };
 
-std::vector<Body> boxed(const TopoDS_Shape& s) {
+std::vector<Body> boxed(const TopoDS_Shape& s, const Bnd_Box* known) {
   std::vector<Body> out;
+  if (known != nullptr) {
+    out.push_back({s, *known, nullptr});
+    return out;
+  }
   for (const TopoDS_Shape& x : bodies_of(s)) {
     out.push_back({x, Bnd_Box(), nullptr});
     BRepBndLib::Add(x, out.back().box);
@@ -1069,9 +1073,10 @@ std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   return entry->skin;
 }
 
-Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along) {
+Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along,
+                 const Bnd_Box* a_box, const Bnd_Box* b_box) {
   const Frame& axes = frame(along);
-  std::vector<Body> as = boxed(a), bs = boxed(b);
+  std::vector<Body> as = boxed(a, a_box), bs = boxed(b, b_box);
   // Measured from the middle of `a`: far from the origin, the rounding of the lines that the
   // triangles are cut along would be a volume.
   Bnd_Box all;

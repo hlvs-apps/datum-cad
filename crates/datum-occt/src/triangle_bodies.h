@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include <Bnd_Box.hxx>
 #include <TopoDS_Shape.hxx>
 
 #include "src/measure.h"
@@ -16,6 +17,14 @@ namespace datum_occt {
 // Whether plane faces of `body` stand for a round surface, or all of its faces are triangles, as in what
 // comes from an STL or from a STEP file that holds triangles only, or was cut out of that.
 bool of_triangles(const TopoDS_Shape& body);
+
+// One body of a shape, with its box, and whether it is made of triangles, once that was asked.
+struct BoxedBody {
+  TopoDS_Shape shape;
+  Bnd_Box box;
+  std::optional<bool> triangles;
+  bool made_of_them();
+};
 
 // What two shapes share, measured where one of them holds a body of triangles. It is measured when it
 // is first asked for.
@@ -36,7 +45,7 @@ class TriangleCheck {
  private:
   TopoDS_Shape a_, b_;
   // The pairs of their bodies that have to be looked at, and what those share along each direction.
-  std::optional<std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>>> pairs_;
+  std::optional<std::vector<std::pair<BoxedBody, BoxedBody>>> pairs_;
   std::vector<Integral> seen_;
 };
 

@@ -21,13 +21,13 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRep_Tool.hxx>
-#include <Bnd_Box.hxx>
 #include <NCollection_DataMap.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -35,6 +35,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Dir.hxx>
+#include <gp_XYZ.hxx>
 
 #include "src/overlap.h"
 
@@ -59,59 +60,78 @@ Skins& skins() {
   return *kept;
 }
 
-using Pairs = std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>>;
+std::vector<BoxedBody> boxed(const TopoDS_Shape& s) {
+  std::vector<BoxedBody> out;
+  for (const TopoDS_Shape& body : bodies_of(s)) {
+    out.push_back({body, Bnd_Box(), std::nullopt});
+    BRepBndLib::Add(body, out.back().box);
+  }
+  return out;
+}
 
-// Each body of `a` with each of `b` whose boxes meet, or with `triangles` those where one is made of
-// triangles.
-Pairs pairs_of(const TopoDS_Shape& a, const TopoDS_Shape& b, bool triangles) {
-  struct Body {
-    TopoDS_Shape shape;
-    Bnd_Box box;
-    std::optional<bool> triangles;
-    bool made_of_them() {
-      if (!triangles) {
-        triangles = of_triangles(shape);
-      }
-      return *triangles;
-    }
-  };
-  const auto bodies = [](const TopoDS_Shape& s) {
-    std::vector<Body> out;
-    for (const TopoDS_Shape& body : bodies_of(s)) {
-      out.push_back({body, Bnd_Box(), std::nullopt});
-      BRepBndLib::Add(body, out.back().box);
-    }
-    return out;
-  };
-  std::vector<Body> as = bodies(a), bs = bodies(b);
-  Pairs out;
-  for (Body& x : as) {
-    for (Body& y : bs) {
-      if (!x.box.IsOut(y.box) && (!triangles || x.made_of_them() || y.made_of_them())) {
-        out.emplace_back(x.shape, y.shape);
+// Each body of `a` with each of `b` whose boxes meet, those where one is made of triangles.
+std::vector<std::pair<BoxedBody, BoxedBody>> pairs_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
+  std::vector<BoxedBody> as = boxed(a), bs = boxed(b);
+  std::vector<std::pair<BoxedBody, BoxedBody>> out;
+  for (BoxedBody& x : as) {
+    for (BoxedBody& y : bs) {
+      if (!x.box.IsOut(y.box) && (x.made_of_them() || y.made_of_them())) {
+        out.emplace_back(x, y);
       }
     }
   }
   return out;
 }
 
+// Takes each two of `bodies` whose boxes meet, by their numbers. Along the axis on which they reach
+// furthest, a body is only held against those that have not ended before it begins.
+template <class Take>
+void each_meeting(const std::vector<BoxedBody>& bodies, const Take& take) {
+  Bnd_Box all;
+  std::vector<std::size_t> order;
+  for (std::size_t k = 0; k < bodies.size(); ++k) {
+    if (!bodies[k].box.IsVoid()) {
+      all.Add(bodies[k].box);
+      order.push_back(k);
+    }
+  }
+  if (order.empty()) {
+    return;
+  }
+  const gp_XYZ size = all.CornerMax().XYZ() - all.CornerMin().XYZ();
+  const int axis = size.X() >= size.Y() && size.X() >= size.Z() ? 1 : size.Y() >= size.Z() ? 2 : 3;
+  std::vector<std::pair<double, double>> reach(bodies.size());
+  for (const std::size_t k : order) {
+    reach[k] = {bodies[k].box.CornerMin().Coord(axis), bodies[k].box.CornerMax().Coord(axis)};
+  }
+  std::stable_sort(order.begin(), order.end(),
+                   [&](std::size_t x, std::size_t y) { return reach[x].first < reach[y].first; });
+  std::vector<std::size_t> open;
+  for (const std::size_t k : order) {
+    open.erase(std::remove_if(open.begin(), open.end(),
+                              [&](std::size_t x) { return reach[x].second < reach[k].first; }),
+               open.end());
+    for (const std::size_t x : open) {
+      if (!bodies[x].box.IsOut(bodies[k].box)) {
+        take(std::min(x, k), std::max(x, k));
+      }
+    }
+    open.push_back(k);
+  }
+}
+
 // The directions a measurement can take. One of them may be off by more than it says, where a curved
 // face comes near and stands steep to it: only what all of them contradict is wrong.
 constexpr Along ALL[] = {Along::First, Along::Second, Along::Third};
 
-// What the bodies of `pairs` share, summed up, and how far that may be off (infinite: it cannot be
+// Adds to `sum` what the bodies `x` and `y` share, and how far that may be off (infinite: it cannot be
 // measured). An open surface holds nothing, and shares nothing.
-Integral shared_by(const Pairs& pairs, Along along) {
-  Integral sum;
-  for (const auto& [x, y] : pairs) {
-    const Overlap seen(x, y, skins(), along);
-    if (seen.open()) {
-      continue;
-    }
+void add_shared(Integral& sum, const BoxedBody& x, const BoxedBody& y, Along along) {
+  const Overlap seen(x.shape, y.shape, skins(), along, &x.box, &y.box);
+  if (!seen.open()) {
     sum.value += seen.measured().value;
     sum.error += seen.told() ? seen.measured().error + LEAST : INF;
   }
-  return sum;
 }
 
 // The volume the faces of `s` bound; with an infinite error where that cannot be measured.
@@ -145,6 +165,13 @@ constexpr const char* NOT_KNOWN =
     "share cannot be measured on their faces either";
 
 }  // namespace
+
+bool BoxedBody::made_of_them() {
+  if (!triangles) {
+    triangles = of_triangles(shape);
+  }
+  return *triangles;
+}
 
 bool of_triangles(const TopoDS_Shape& body) {
   // The outward direction of the first face at each edge.
@@ -187,14 +214,18 @@ bool of_triangles(const TopoDS_Shape& body) {
 
 bool TriangleCheck::allows(double volume) {
   if (!pairs_) {
-    pairs_ = pairs_of(a_, b_, /*triangles=*/true);
+    pairs_ = pairs_of(a_, b_);
   }
   if (pairs_->empty()) {
     return true;
   }
   for (std::size_t k = 0; k < std::size(ALL); ++k) {
     if (k == seen_.size()) {
-      seen_.push_back(shared_by(*pairs_, ALL[k]));
+      Integral sum;
+      for (const auto& [x, y] : *pairs_) {
+        add_shared(sum, x, y, ALL[k]);
+      }
+      seen_.push_back(sum);
     }
     if (std::isfinite(seen_[k].error) && std::fabs(volume - seen_[k].value) <= seen_[k].error) {
       return true;
@@ -236,6 +267,14 @@ void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shap
   if (!any) {
     return;
   }
+  std::vector<BoxedBody> bodies;
+  std::vector<std::size_t> operand;  // of each body
+  for (std::size_t k = 0; k < operands.size(); ++k) {
+    for (BoxedBody& body : boxed(operands[k])) {
+      bodies.push_back(std::move(body));
+      operand.push_back(k);
+    }
+  }
   const Integral volume = volume_of(result);
   double whole = 0.0, first = 0.0, off = volume.error;
   for (std::size_t k = 0; k < operands.size(); ++k) {
@@ -246,40 +285,58 @@ void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shap
     first = k == 0 ? own.value : first;
     whole += own.value;
     off += own.error;
-    // Bodies in one operand that overlap count twice: the kernel does not take those.
-    const std::vector<TopoDS_Shape> bodies = bodies_of(operands[k]);
-    for (std::size_t i = 0; i < bodies.size(); ++i) {
-      for (std::size_t j = i + 1; j < bodies.size(); ++j) {
-        const Integral twice =
-            shared_by(pairs_of(bodies[i], bodies[j], /*triangles=*/false), Along::First);
-        if (twice.value > twice.error) {
-          return;
-        }
-      }
-    }
   }
   off += 1e-6 * whole;
-  std::vector<std::vector<Pairs>> pairs(operands.size());  // of operand j with each before it
-  for (std::size_t j = 1; j < operands.size(); ++j) {
-    for (std::size_t i = 0; i < (makes == Makes::Difference ? 1 : j); ++i) {
-      pairs[j].push_back(pairs_of(operands[i], operands[j], /*triangles=*/false));
+  // The bodies that may share something, of two operands and of one.
+  struct Meeting {
+    std::size_t later, earlier;  // the operands
+    std::size_t a, b;            // the bodies
+  };
+  std::vector<Meeting> between, within;
+  each_meeting(bodies, [&](std::size_t a, std::size_t b) {
+    const Meeting m{operand[b], operand[a], a, b};
+    if (m.later == m.earlier) {
+      within.push_back(m);
+    } else if (makes != Makes::Difference || m.earlier == 0) {
+      between.push_back(m);  // (What two tools of a cut share does not matter.)
+    }
+  });
+  for (const Meeting& m : within) {
+    // Bodies in one operand that overlap count twice: the kernel does not take those.
+    Integral twice;
+    add_shared(twice, bodies[m.a], bodies[m.b], Along::First);
+    if (twice.value > twice.error) {
+      return;
     }
   }
+  std::sort(between.begin(), between.end(), [](const Meeting& x, const Meeting& y) {
+    return std::tie(x.later, x.earlier, x.a, x.b) < std::tie(y.later, y.earlier, y.a, y.b);
+  });
   std::string wrong = std::string("the result could not be checked: ") + NOT_KNOWN;
   for (const Along along : ALL) {
     // What each operand shares with those before it is no less than with one of them, and no more
     // than with each. (Of two operands that is one number.)
     double least = 0.0, most = 0.0, fewest = INF, error = off;
-    for (const std::vector<Pairs>& before : pairs) {
+    std::size_t met = 0;  // pairs of operands
+    for (std::size_t k = 0; k < between.size();) {
+      const std::size_t later = between[k].later;
       double with_one = 0.0;
-      for (const Pairs& both : before) {
-        const Integral shared = shared_by(both, along);
+      while (k < between.size() && between[k].later == later) {
+        const std::size_t earlier = between[k].earlier;
+        Integral shared;
+        for (; k < between.size() && between[k].later == later && between[k].earlier == earlier; ++k) {
+          add_shared(shared, bodies[between[k].a], bodies[between[k].b], along);
+        }
         with_one = std::max(with_one, shared.value);
         most += shared.value;
         fewest = std::min(fewest, shared.value);
         error += shared.error;
+        ++met;
       }
       least = makes == Makes::Difference ? std::max(least, with_one) : least + with_one;
+    }
+    if (met < operands.size() * (operands.size() - 1) / 2) {
+      fewest = std::min(fewest, 0.0);  // two that are apart
     }
     if (!std::isfinite(error)) {
       continue;

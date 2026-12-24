@@ -7,7 +7,7 @@ mod common;
 use std::f64::consts::PI;
 
 use common::tessellated::{read, step, stl, Triangles};
-use common::Numbers;
+use common::{seconds, Numbers};
 use datum_core::geom::{
     circle_outline, BooleanOp, GeometryBackend, GeometryResult, Handle, PairMeasure, PairQuery,
     ProfileAxis,
@@ -176,4 +176,103 @@ fn a_small_gap_beside_triangles_stays_a_gap() {
         reach += usize::from(volume > error + 1e-4);
     }
     assert!(reach > 3, "too few triangles reach across a gap here");
+}
+
+/// A round plate of `n` flanks, its top at 5 mm.
+fn plate(n: usize, radius: f64) -> Triangles {
+    let mut out = Triangles::default();
+    for z in [0.0, 5.0] {
+        out.corners.extend((0..n).map(|k| {
+            let round = 2.0 * PI * k as f64 / n as f64;
+            [radius * round.cos(), radius * round.sin(), z]
+        }));
+    }
+    let n = n as u32;
+    let flanks = (0..n).flat_map(|k| {
+        let l = (k + 1) % n;
+        [[k, l, n + l], [k, n + l, n + k]]
+    });
+    let lids = (1..n - 1).flat_map(|k| [[0, k + 1, k], [n, n + k, n + k + 1]]);
+    out.faces = vec![flanks.chain(lids).collect()];
+    out
+}
+
+// Value: protects=a boolean of a body of triangles with many others takes about as long as one without triangles, and what it made is held against every two of them that meet; fails_when=each two operands are looked at, also those far apart (this fuse took 23 s instead of 1, and one of 10,000 bosses needs 50 million lists), or two that share something are left out, and a good fuse is an error; why_new=the longest had three operands; seam=require_shared; no_claim=how long the kernel takes, and operands that all meet.
+#[test]
+fn a_plate_of_triangles_with_many_bosses_is_fused_in_time() {
+    const SIDE: usize = 40;
+    let mut b = OcctBackend::new();
+    let mut r = Numbers(5);
+    let round = body(&mut b, &plate(60, 300.0), true);
+    let square = b.box3(600.0, 600.0, 5.0).expect("plate");
+    let square = (b.translate(square, -300.0, -300.0, 0.0)).expect("placed");
+    // Those of the first row stand in the plate, the others over it, where the kernel has little to do.
+    let boss = b.box3(2.0, 2.0, 6.0).expect("boss");
+    let bosses: Vec<Handle> = (0..SIDE * SIDE)
+        .map(|k| {
+            let [x, y] = [k / SIDE, k % SIDE].map(|i| 9.0 * i as f64 - 180.0);
+            let z = if k < SIDE { 4.0 } else { 10.0 };
+            b.translate(boss, x, y, z).expect("placed")
+        })
+        .collect();
+    let group = b.compound(&bosses).expect("group");
+    let mut took = |plate: Handle| {
+        let own = b.volume(plate).expect("volume");
+        let all = [&[plate][..], &bosses].concat();
+        [
+            (
+                BooleanOp::Fuse,
+                &all[..],
+                24.0 * all.len() as f64 - 24.0 - 4.0 * SIDE as f64,
+            ),
+            (BooleanOp::Cut, &[plate, group], -4.0 * SIDE as f64),
+        ]
+        .map(|(op, parts, more)| {
+            let (took, made) = seconds(|| b.construct(op, parts).expect("made"));
+            let volume = b.volume(made).expect("volume");
+            assert!(
+                (volume - own - more).abs() < 1e-3,
+                "{op:?}: {volume}, {own}"
+            );
+            took
+        })
+    };
+    let (usual, is) = (took(square), took(round));
+    println!("fuse, cut: {is:.1?} s, and {usual:.1?} s without triangles");
+    for (is, usual) in is.into_iter().zip(usual) {
+        assert!(is < 6.0 * usual, "{is} s, not {usual} s");
+    }
+
+    // Bodies that lie anywhere, some operands of several: what is made of them is right.
+    let mut some = |from: f64, to: f64| from + (to - from) * (1.0 + r.next()) / 2.0;
+    for case in 0..4 {
+        let radius = some(10.0, 20.0);
+        let mut operands = vec![body(&mut b, &plate(30, radius), true)];
+        for k in 0..12 {
+            let mut parts = Vec::new();
+            for of in 0..1 + k % 3 {
+                let part = b.box3(some(1.0, 6.0), some(1.0, 6.0), some(1.0, 9.0));
+                // (Those of one operand are apart.)
+                let at = [
+                    some(-20.0, 14.0),
+                    some(-20.0, 14.0),
+                    12.0 * f64::from(of) - 3.0,
+                ];
+                parts
+                    .push((b.translate(part.expect("part"), at[0], at[1], at[2])).expect("placed"));
+            }
+            operands.push(b.compound(&parts).expect("operand"));
+        }
+        let mut made = |op, parts: &[Handle]| {
+            let made = b.construct(op, parts);
+            let made = made.unwrap_or_else(|e| panic!("case {case}: {op:?}: {e:?}"));
+            (made, b.volume(made).expect("volume"))
+        };
+        // What all hold together is what the others hold, and what those leave of the plate.
+        let (_, all) = made(BooleanOp::Fuse, &operands);
+        let (others, volume) = made(BooleanOp::Fuse, &operands[1..]);
+        let (_, left) = made(BooleanOp::Cut, &[operands[0], others]);
+        let off = (all - volume - left).abs();
+        assert!(off < 1e-6 * all, "case {case}: {all}, {volume}, {left}");
+    }
 }

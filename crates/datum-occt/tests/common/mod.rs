@@ -162,6 +162,21 @@ impl Numbers {
     }
 }
 
+/// The seconds that `work` takes this thread, whatever else the machine does (where that is told).
+pub fn seconds<T>(work: impl FnOnce() -> T) -> (f64, T) {
+    let on_cpu = || -> Option<f64> {
+        let told = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(told.split(' ').next()?.parse::<f64>().ok()? * 1e-9)
+    };
+    let (start, before) = (std::time::Instant::now(), on_cpu());
+    let out = work();
+    let took = match (before, on_cpu()) {
+        (Some(before), Some(after)) => after - before,
+        _ => start.elapsed().as_secs_f64(),
+    };
+    (took, out)
+}
+
 /// A face with four corners, counterclockwise seen from outside.
 pub type Quad = [[f64; 3]; 4];
 

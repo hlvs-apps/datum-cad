@@ -13,6 +13,7 @@
 
 #include "src/measure.h"
 
+class Bnd_Box;
 class TopoDS_Face;
 
 namespace datum_occt {
@@ -55,8 +56,10 @@ enum class Along { First, Second, Third };
 // against where a volume counts twice what solids share. Reads only the shapes.
 class Overlap {
  public:
-  // (An open surface bounds nothing: then nothing can be told.)
-  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along = Along::First);
+  // (An open surface bounds nothing: then nothing can be told.) `a_box`, `b_box`: the box of a shape that
+  // is one body (`bodies_of`), from who holds it against many others.
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along = Along::First,
+          const Bnd_Box* a_box = nullptr, const Bnd_Box* b_box = nullptr);
 
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }
