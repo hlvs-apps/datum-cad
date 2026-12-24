@@ -19,6 +19,7 @@
 
 - **[P3] The stack height of a member with no IR-readable height is read as 0 mm**  
   **Priority:** P3  
+  **Issue:** [#148](https://github.com/hlvs-apps/datum-cad/issues/148) (bolted plates with a `cut`, a label for one)  
   The insertion search measures such a member (an imported part, a `union`) or ends INDETERMINATE
   (`member_axial_height` in `insertion.rs`). Three other readers still take
   `shape_height(..).unwrap_or(0.0)`: the solver's stack offset of a bolted joint or face mate
@@ -837,12 +838,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Deferred from text on parts (2026-12-24)
 
 ### `W0541` misses a loose piece that several letters enclose together
+
+**Issue:** [#153](https://github.com/hlvs-apps/datum-cad/issues/153)
 **Priority:** P3
 **What:** Warn about every piece that a cut text leaves loose, not only about one in the hole of a single letter.
 **Why:** `"┌┐\n└┘"` in a font with box-drawing characters, cut right through a plate, cuts the middle out and nothing is told.
 **Context:** `holes_of` in `crates/datum-core/src/text/centres.rs` takes the holes of each letter shape. The holes of all letters of a text united (`text/union.rs`) would have this one too.
 
 ### A laser export of letters of a font is slow
+
+**Issue:** [#154](https://github.com/hlvs-apps/datum-cad/issues/154)
 **Priority:** P3
 **What:** Profile the laser export of a plate with letters of a font cut out, then make it faster.
 **Why:** Nine letters take 9.4 s of CPU time in every run.
