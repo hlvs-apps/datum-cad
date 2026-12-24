@@ -331,6 +331,46 @@ fn a_mesh_has_no_hole_where_the_mesher_gave_up_at_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=a face without triangles is a hole in the mesh however small it is, unless its edges fall together; fails_when=faces are left out by their area, one by one: the floor of a small hole, or a wall of a thousand small ones, is missing and the file reported OK; why_new=what is smaller than 0.0001 mm² was; seam=missing_without_small_faces takes the triangles away, as no part is known that the mesher does it to; no_claim=which faces the mesher gives up on.
+#[test]
+fn a_small_face_without_triangles_is_a_hole_unless_it_is_a_sliver() {
+    let chamfered = |by: f64, height: f64| {
+        format!(
+            "return extrude(polygon_profile([(0mm, 0mm), (10mm, 0mm), (10mm, 10mm), ({by}mm, 10mm), (0mm, 10mm - {by}mm)]), {height}mm, datum_z());"
+        )
+    };
+    let holed =
+        |tool: &str| format!("return cut(box(10mm, 10mm, 10mm), move({tool}, 5mm, 5mm, 8mm));");
+    for (body, area, missing) in [
+        // The floor of a hole.
+        (holed("box(0.009mm, 0.009mm, 5mm)"), 1e-4, 1),
+        (holed("cylinder(0.01mm, 5mm, datum_z())"), 1e-4, 1),
+        // A small ball beside a block, all of it.
+        (
+            "return union(box(1mm, 1mm, 1mm), move(sphere(0.005mm), 5mm, 0mm, 0mm));".into(),
+            1e-4,
+            1,
+        ),
+        // The wall round a pin, in a thousand faces 0.00006 mm wide: each of them could be left out.
+        (
+            "return extrude(regular_profile(1000, 0.02mm), 0.1mm, datum_z());".into(),
+            1e-4,
+            1000,
+        ),
+        // A chamfer 0.0007 mm wide, and two that nobody could find.
+        (chamfered(5e-4, 0.1), 1e-4, 1),
+        (chamfered(1e-5, 5.0), 1e-4, 0),
+        (chamfered(5e-5, 100.0), 1e-2, 0),
+    ] {
+        let mut b = OcctBackend::new();
+        let h = built(&mut b, &body).expect("build");
+        let whole = b.missing_without_small_faces(h, 0.0).expect("mesh");
+        assert_eq!(whole, 0, "{body}");
+        let without = b.missing_without_small_faces(h, area).expect("mesh");
+        assert_eq!(without, missing, "{body}");
+    }
+}
+
 /// The points and the spans of the wall below.
 const POINTS: usize = 300;
 const SPAN: f64 = 60.0 / (POINTS - 5) as f64;

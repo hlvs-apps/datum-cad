@@ -228,6 +228,7 @@ mod ffi {
         include!("src/shim.h");
         include!("src/boolean.h");
         include!("src/cone_crossing.h");
+        include!("src/meshed.h");
         include!("src/splines.h");
 
         type OcctCtx;
@@ -262,6 +263,12 @@ mod ffi {
         fn boolean_witnesses() -> u64;
         fn cone_crossings_end() -> bool;
         fn spline_counts(ctx: &OcctCtx, h: usize) -> Result<Vec<usize>>;
+        fn missing_without_small_faces(
+            ctx: &OcctCtx,
+            h: usize,
+            deflection: f64,
+            area: f64,
+        ) -> Result<usize>;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
@@ -2493,6 +2500,13 @@ impl OcctBackend {
     /// bit. An error for a shape that does not read back exactly.
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
         self.ctx.brep_bytes(h.0).map_err(err)
+    }
+
+    /// TESTS: how many faces the mesh of `h` would miss if the mesher left those smaller than `area`
+    /// (mm²) without triangles (`src/meshed.cpp`).
+    #[doc(hidden)]
+    pub fn missing_without_small_faces(&self, h: Handle, area: f64) -> GeometryResult<usize> {
+        ffi::missing_without_small_faces(&self.ctx, h.0, 0.1, area).map_err(err)
     }
 
     /// TESTS: how many splines shape `h` holds, and how many of them would still write into
