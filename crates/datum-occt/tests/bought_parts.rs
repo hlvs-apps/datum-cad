@@ -36,8 +36,9 @@ enum As {
 }
 
 /// A machine: its parts, the one the body is fixed to, the body, the glue lines between the parts and
-/// that of the body (a marker each).
+/// that of the body (a marker each), and whether the ground part is bought as well.
 struct Machine {
+    bought_ground: bool,
     parts: Vec<(&'static str, String)>,
     on: &'static str,
     body: String,
@@ -72,6 +73,10 @@ impl Machine {
             let whole = match how == As::Fused && *name == self.on {
                 true => format!("fuse({solid}, {})", self.body),
                 false => solid.clone(),
+            };
+            let whole = match self.bought_ground && *name == self.ground(turned) {
+                true => format!("reference({whole})"),
+                false => whole,
             };
             lines.push(format!("let {name} = {whole};"));
         }
@@ -149,6 +154,7 @@ fn tunnel(draw: &mut Draw, room: f64) -> Machine {
         10.0 + draw.between(0.0, 20.0 - wide),
     );
     Machine {
+        bought_ground: false,
         parts: vec![
             (
                 "housing",
@@ -176,6 +182,7 @@ fn lid(draw: &mut Draw, room: f64) -> Machine {
     let (side, deep) = (draw.between(8.0, 20.0), draw.between(5.0, 12.0));
     let mouth = side + room;
     Machine {
+        bought_ground: false,
         parts: vec![
             (
                 "pot",
@@ -233,6 +240,7 @@ fn portal(draw: &mut Draw, room: f64) -> Machine {
     };
     let pocket = cuboid([long + 0.4, wide + 0.4, 4.0], [x - 0.2, y - 0.2, 9.0]);
     Machine {
+        bought_ground: false,
         parts: vec![
             (
                 "base",
@@ -263,7 +271,7 @@ fn portal(draw: &mut Draw, room: f64) -> Machine {
 
 // Value: protects=a bought body fixed to a part goes along with it and is in the way wherever that is:
 // a sled under a portal, a lid through a collar, a portal over the part that carries it, whichever of
-// them is the ground, glued or attached, in a mechanism or not; fails_when=one of the ways a part takes
+// them is the ground, own or bought, glued, attached or nested, in a mechanism or not; fails_when=one of the ways a part takes
 // looks at own parts alone (ORDERED through a servo that does not pass, #67), or the body is judged
 // against the part it sits on (NO-ORDER where it passes); why_new=reference geometry was looked at on
 // runs along a path only; seam=none; no_claim=what the body touches on its own part
@@ -277,19 +285,19 @@ fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
         for (kind, machine) in kinds {
             let room = if round % 2 == 0 { -1.0 } else { 1.0 } * draw.one_of(&[0.5, 1.0, 2.5]);
             let (turned, hinged) = (draw.one_of(&[true, false]), draw.one_of(&[true, false]));
-            let made = machine(&mut draw, room);
+            let mut made = machine(&mut draw, room);
+            made.bought_ground = draw.one_of(&[true, false]);
             // (What is attached to the ground part is the place the machine stands in.)
             let by = match made.ground(turned) == made.on {
-                true => "glue",
-                false => draw.one_of(&["glue", "attach"]),
+                true => draw.one_of(&["glue", "nest"]),
+                false => draw.one_of(&["glue", "attach", "nest"]),
             };
+            let what = format!(
+                "{kind} {room} {by} {turned} {hinged} {}",
+                made.bought_ground
+            );
             let ask = move |how| made.source(how, turned, hinged);
-            cases.push((
-                format!("{kind} {room} {by} {turned} {hinged}"),
-                room,
-                by,
-                ask,
-            ));
+            cases.push((what, room, by, ask));
         }
     }
     std::thread::scope(|s| {
@@ -318,6 +326,113 @@ fn the_place_a_machine_stands_in_is_no_obstacle() {
     assert!(!ordered(&low.source(As::Bought("glue"), true, false)));
     assert!(ordered(&low.source(As::Bought("attach"), true, false)));
     assert!(ordered(&low.source(As::Bought("rest"), false, true)));
+}
+
+// Value: protects=a bought motor held on the ground part by its own tapped holes is no field: where a part
+// does not pass it the order is undecided and names it, where one does the machine is ordered; the table a
+// machine is screwed onto goes on last; fails_when=what the ground part is screwed to is left out without a
+// word (ORDERED through the motor), or is on the machine from the start (NO-ORDER for a cover under it);
+// why_new=the first operand of a bolt has the thread, so a motor cannot be fixed any other way; seam=none;
+// no_claim=which of the two a design means
+#[test]
+fn what_the_ground_part_is_screwed_to_is_not_left_out_without_a_word() {
+    // The motor stands on a bracket, screwed on from below. A hood goes over it, whose opening is
+    // smaller than the motor or not.
+    let hooded = |opening: &str| {
+        let main = "    let bores = fuse(move(cylinder(3.4mm, 7mm, z), 40mm, 30mm, -1mm), move(cylinder(3.4mm, 7mm, z), 60mm, 30mm, -1mm));
+    let bracket = cut(box(100mm, 60mm, 5mm), bores);
+    let taps = fuse(move(cylinder(2.5mm, 7mm, z), 40mm, 30mm, 4mm), move(cylinder(2.5mm, 7mm, z), 60mm, 30mm, 4mm));
+    let motor = BODY(cut(fuse(move(cylinder(12mm, 6mm, z), 50mm, 30mm, 11mm), move(box(30mm, 30mm, 20mm), 35mm, 15mm, 17mm),
+                              move(box(28mm, 12mm, 6mm), 36mm, 24mm, 5mm)), taps));
+    let room = fuse(move(box(40mm, 40mm, 30mm), 30mm, 10mm, 16.5mm), move(cylinder(OPENING, 10mm, z), 50mm, 30mm, 10mm));
+    let hood = fuse(cut(move(box(60mm, 50mm, 45mm), 20mm, 5mm, 11.5mm), room), move(box(5mm, 5mm, 6.5mm), 22mm, 7mm, 5mm));
+    let leg = move(m, 24mm, 9mm, 5mm);
+    glue(provide(bracket.leg, Seat { d: 1mm }, leg), provide(hood.leg, Seat { d: 1mm }, leg));
+    let down = rotate(cylinder(3mm, 1mm, z), 1, 0, 0, 180deg);
+    let a = move(down, 40mm, 30mm, 5mm);
+    let b = move(down, 60mm, 30mm, 5mm);
+    bolt(provide(motor.a, Seat { d: 3mm }, a), provide(bracket.a, Seat { d: 3mm }, a), cap_screw(M3, 8));
+    bolt(provide(motor.b, Seat { d: 3mm }, b), provide(bracket.b, Seat { d: 3mm }, b), cap_screw(M3, 8));
+    emit assembly(bracket, motor, hood);
+";
+        mounted_by(
+            &written(&main.replace("OPENING", opening), true),
+            OrderSearch::Pruned,
+        )
+    };
+    let (order, _) = hooded("14mm");
+    assert!(order.is_indeterminate(), "{}", order.detail);
+    let why = "there is one only without `motor` (part #1), which the ground part is screwed to";
+    assert!(order.detail.contains(why), "{}", order.detail);
+    let (order, text) = hooded("44mm");
+    assert!(order.is_ordered(), "{}", order.detail);
+    let said = "1. Place `bracket` (the base). Every way in was checked with `motor` in place";
+    assert!(text.starts_with(said), "{text}");
+    // The machine stands on a table, screwed to it from above, with a cover inside its rim below.
+    let stands = "    let rim = cut(box(60mm, 40mm, 10mm), move(box(40mm, 30mm, 6mm), 15mm, 5mm, -1mm));
+    let base = move(cut(rim, move(cylinder(3.4mm, 12mm, z), 7mm, 20mm, -1mm)), 0mm, 0mm, 6mm);
+    let cover = move(box(38mm, 28mm, 4mm), 16mm, 6mm, 7mm);
+    let under = move(m, 35mm, 20mm, 11mm);
+    glue(provide(base.under, Seat { d: 1mm }, under), provide(cover.top, Seat { d: 1mm }, under));
+    let table = BODY(cut(move(box(100mm, 80mm, 6mm), -20mm, -20mm, 0mm), move(cylinder(2.5mm, 6mm, z), 7mm, 20mm, 1mm)));
+    let foot = move(cylinder(3mm, 1mm, z), 7mm, 20mm, 6mm);
+    bolt(provide(table.foot, Seat { d: 3mm }, foot), provide(base.foot, Seat { d: 3mm }, foot), cap_screw(M3, 12));
+    emit assembly(base, cover, table);
+";
+    let (order, text) = mounted_by(&written(stands, true), OrderSearch::Pruned);
+    assert_eq!(order.order, [0, 1, 2], "{}", order.detail);
+    assert!(text.contains("3. Place `table` on `base`"), "{text}");
+}
+
+// Value: protects=two parts that are fixed to a bought block on the ground part, and to nothing else, are no
+// unit that could go in as one: the block stays; fails_when=the bought block unites them (ORDERED, with a
+// path for the pair that nothing holds together); why_new=a bought body was in no state of the search;
+// seam=none; no_claim=a pair that is fastened together (cli_rigid_paths)
+#[test]
+fn a_bought_block_on_the_ground_makes_no_unit_of_two_parts() {
+    let cartridge = include_str!("../../datum-cli/tests/fixtures/rigid_paths/cartridge.datum");
+    let begin = cartridge.find("    let hole").expect("the frame ends");
+    let main = cartridge.find("fn main() {").expect("the design");
+    let parts = "    let hole = move(cylinder(1.25mm, 8mm, datum_z()), 0mm, 0mm, 0mm);
+    let capsule = cut(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), hole);
+    let pin = move(cylinder(1.1mm, 3.1mm, datum_z()), 0mm, 0mm, 1.2mm);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let block = BODY(move(box(1mm, 1mm, 0.15mm), -0.5mm, -0.5mm, 1.02mm));
+    let low = move(marker, 0mm, 0mm, 1.02mm);
+    let high = move(marker, 0mm, 0mm, 1.2mm);
+    glue(provide(frame.seat, Seat { d: 1mm }, low), provide(block.seat, Seat { d: 1mm }, low));
+    glue(provide(block.a, Seat { d: 1mm }, high), provide(capsule.a, Seat { d: 1mm }, high));
+    glue(provide(block.b, Seat { d: 1mm }, high), provide(pin.b, Seat { d: 1mm }, high));
+    emit assembly(frame, capsule, pin, block);
+";
+    let frame = cartridge[main..begin].replacen("fn main() {\n    process fdm;\n", "", 1);
+    let (order, _) = mounted_by(&written(&(frame + parts), true), OrderSearch::Pruned);
+    assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+}
+
+// Value: protects=a part that hangs on a bought one goes on after the part that carries that, and the step
+// of the carrier says that the bought one was on it when its way in was checked; fails_when=the carrier
+// counts as a part nothing hangs on (the horn is mounted in mid-air), or nothing says that the servo comes
+// first; why_new=nobody is told to mount a bought part; seam=none
+#[test]
+fn a_part_on_a_bought_one_goes_on_after_what_carries_both() {
+    let main = "    let base = box(80mm, 40mm, 5mm);
+    let plate = move(box(30mm, 30mm, 5mm), 5mm, 5mm, 5mm);
+    let servo = BODY(move(box(10mm, 10mm, 20mm), 15mm, 15mm, 10mm));
+    let horn = move(box(30mm, 6mm, 3mm), 5mm, 17mm, 30mm);
+    let a = move(m, 20mm, 20mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let b = move(m, 20mm, 20mm, 10mm);
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    let c = move(m, 20mm, 20mm, 30mm);
+    glue(provide(servo.c, Seat { d: 1mm }, c), provide(horn.c, Seat { d: 1mm }, c));
+    emit assembly(base, plate, horn, servo);
+";
+    let (order, text) = agreed(main);
+    assert_eq!(order.order, [0, 1, 2], "{}", order.detail);
+    let said = "moving down (−Z). The way in was checked with `servo` in place: put it there first";
+    let step = text.lines().find(|l| l.contains("Bond `plate`"));
+    assert!(step.is_some_and(|l| l.contains(said)), "{text}");
 }
 
 /// A machine in words of its own, with `BODY` for how the bought body is written: `reference(` or not.

@@ -205,7 +205,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-mod aboard;
+pub(crate) mod aboard;
 mod advanced;
 mod bench;
 mod dismantle;
@@ -217,7 +217,7 @@ mod reach;
 mod rigid_path;
 mod stack;
 pub mod threading;
-use aboard::Aboard;
+use aboard::{Aboard, Count};
 use bench::Piece;
 use dismantle::{
     cannot_leave, hardware_status, hits_the_chain, hopeless_bolts, stuck_hardware, Dismantling,
@@ -565,10 +565,13 @@ impl InsertionOrder {
         self.outcome == OrderOutcome::Indeterminate
     }
 
-    /// The order of what is mounted ([`Design::is_environment`]). The located searches leave out
-    /// what is not, but for a bought part that goes on later than the part it is fixed to; the one
-    /// along `+Z` brings it in like a part.
+    /// The order of what is mounted ([`Design::is_environment`]). The search along `+Z` brings the
+    /// rest in like a part. (The located ones have a step only for a bought part that has to go on
+    /// later than the part it is fixed to, and that is one.)
     pub fn without_environment(mut self, design: &Design, graph: &AssemblyGraph) -> Self {
+        if along_the_mates(design) {
+            return self;
+        }
         let mounted = |m: usize| {
             let part = graph.parts.get(m);
             m == 0 || part.is_some_and(|p| !design.is_environment(p.shape))
@@ -581,6 +584,14 @@ impl InsertionOrder {
         self.order.retain(|&m| mounted(m));
         self
     }
+}
+
+/// Whether the parts go in along their mates, searched by taking the assembly apart, and not along
+/// `+Z` alone.
+fn along_the_mates(design: &Design) -> bool {
+    let mut connectors = design.connectors.iter();
+    !design.spring_sites.is_empty()
+        || connectors.any(|c| crate::assembly::connector_is_located(design, c))
 }
 
 /// SEARCH for a collision-free insertion ORDER over the SOLVED assembly.
@@ -750,12 +761,7 @@ fn solve_order_legacy(
     // An assembly with LOCATED (frame-mated) connectors inserts each such part along
     // its own mate axis — a general direction, not `+Z` — via the disassembly search
     // below. A legacy-only assembly takes the exact historical `+Z` path.
-    if !design.spring_sites.is_empty()
-        || design
-            .connectors
-            .iter()
-            .any(|c| crate::assembly::connector_is_located(design, c))
-    {
+    if along_the_mates(design) {
         return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
 
@@ -1036,7 +1042,7 @@ fn solve_order_located(
     seed_trials: bool,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let mut solve = |apart: bool, backend: &mut _| {
+    let mut solve = |count: Count, backend: &mut _| {
         solve_order_located_on(
             design,
             graph,
@@ -1044,25 +1050,32 @@ fn solve_order_located(
             backend,
             uncertified,
             (search, seed_trials),
-            apart,
+            count,
             &mut untraced,
         )
     };
-    let mut order = solve(false, backend);
+    let mut order = solve(Count::Aboard, backend);
     // The search with springs has no way back to a bought part that has to go on later than its
     // part ([`aboard`]): it is asked again, with a step for each of them.
     let springs = !design.spring_sites.is_empty();
-    if springs && !order.is_ordered() && Aboard::read(design, graph).any() {
-        let with_steps = solve(true, backend);
+    let bought = Aboard::read(design, graph);
+    if springs && !order.is_ordered() && bought.any() {
+        let with_steps = solve(Count::Apart, backend);
         if with_steps.is_ordered() {
             order = with_steps;
+        }
+    }
+    let place = bought.maybe_the_place(design, graph);
+    if let Some(place) = place.filter(|_| !order.is_ordered()) {
+        if solve(Count::WithoutThePlace, backend).is_ordered() {
+            order = order.but_for(&place);
         }
     }
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
-/// parts the view could not turn in `untraced`. `apart`: every bought part has a step of its own.
+/// parts the view could not turn in `untraced`.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     design: &Design,
@@ -1071,7 +1084,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    apart: bool,
+    count: Count,
     untraced: &mut Vec<crate::mechanism::UntracedTurn>,
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1166,10 +1179,7 @@ fn solve_order_located_on(
         boxes.push(b);
     }
     // What is bought and fixed to a part goes along with it ([`aboard`]).
-    let mut aboard = Aboard::read(design, graph);
-    if apart {
-        aboard = aboard.all_apart(design, graph);
-    }
+    let aboard = Aboard::counted(design, graph, count);
     let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
     let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
     if let Some(none) = hardware::out_of_reach(design, graph, &hardware, &aboard) {
@@ -1567,7 +1577,7 @@ fn solve_order_located_on(
     let everything: Vec<bool> = (0..geom.handles.len())
         .map(|x| x < n || geom.item(x).is_some_and(|i| !i.mounted.is_empty()))
         .collect();
-    let mut state = Dismantling::new(graph, &parents, everything);
+    let mut state = Dismantling::new(everything);
     // The certified withdrawal direction of every member taken out (for the mounting
     // instructions: it goes in along the opposite direction).
     let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
@@ -1584,12 +1594,8 @@ fn solve_order_located_on(
     // ENVIRONMENT geometry (`reference(…)`, imports) is not mounted. What stands about (the field,
     // the workpieces) is absent from the search and the order; what is fixed to a part is there
     // with that part and has no step of its own ([`aboard`]).
-    for m in 1..n {
-        if geom.aboard.stands(m) {
-            state.leave_out(m);
-        } else if geom.aboard.goes_along(m) {
-            state.no_step(m);
-        }
+    for m in (1..n).filter(|&m| geom.aboard.stands(m)) {
+        state.present[m] = false;
     }
     // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
@@ -1781,16 +1787,11 @@ fn solve_order_located_on(
         let t_pick = std::time::Instant::now();
         let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
-        let mut steps = vec![false; n];
-        remaining.iter().for_each(|&m| steps[m] = true);
         let mut in_order = remaining.clone();
         in_order.sort_by_key(|&m| !geom.bought(m));
         let (pick, mut any_indeterminate) = pick_candidate(
             &in_order,
-            |m| match search {
-                OrderSearch::Exhaustive => !has_dependents(graph, &parents, &steps, m),
-                OrderSearch::Pruned => state.dependents[m] == 0,
-            },
+            |m| !geom.has_dependents(&parents, &remaining, m),
             search,
             |m| {
                 tried += 1;
@@ -1827,12 +1828,6 @@ fn solve_order_located_on(
                 continue;
             }
         }
-        // A bought part that would go on later, and is all that keeps something in.
-        let there = (0, &state.present[..]);
-        if let Some(m) = aboard::set_apart_where_it_helps(&mut geom, &mut judge, backend, there) {
-            state.a_step(m);
-            continue;
-        }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
         // path, from an open end (it goes in there when mounting), or a track off its carriage,
         // alone or together with what it still carries. A threading that cannot be
@@ -1857,6 +1852,13 @@ fn solve_order_located_on(
                 threading::Thread::Unsure(why) => thread_unsure = Some(why),
                 threading::Thread::No => {}
             }
+        }
+        // A bought part that would go on later, and is all that keeps something in.
+        let there = (0, &state.present[..]);
+        if removal.is_none()
+            && aboard::set_apart_where_it_helps(&mut geom, &mut judge, backend, there).is_some()
+        {
+            continue;
         }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
         if removal.is_none() && insertion_debug() {
@@ -2059,7 +2061,6 @@ fn solve_order_located_on(
         if thread_unsure.is_none() && unapplied.is_none() {
             let apart = aboard::set_all_apart(&mut geom, &mut judge, &state.present);
             if !apart.is_empty() {
-                apart.into_iter().for_each(|m| state.a_step(m));
                 unsure_aboard |= any_indeterminate;
                 continue;
             }
@@ -2179,7 +2180,7 @@ fn take_out(
     geom: &LocatedGeom<'_>,
     judge: &mut Judge,
     backend: &mut impl GeometryBackend,
-    state: &mut Dismantling<'_>,
+    state: &mut Dismantling,
     m: usize,
     displaced: usize,
 ) -> Option<Candidate> {
@@ -2196,7 +2197,7 @@ fn take_out(
 /// Take the pieces of a group on the bench off it, in this order, each along its way.
 fn take_off_the_bench(
     geom: &LocatedGeom<'_>,
-    state: &mut Dismantling<'_>,
+    state: &mut Dismantling,
     pieces: Vec<Piece>,
     displaced: usize,
     chosen: &mut [Option<[f64; 3]>],
@@ -3131,11 +3132,8 @@ impl SpringSearch<'_> {
         }
         let mut has_dependents = vec![false; present.len()];
         for &child in &members {
-            for member in parent_touch(self.geom.graph, &self.parents, child)
-                .into_iter()
-                .flatten()
-            {
-                has_dependents[member] = true;
+            if let Some(m) = self.geom.leans_on(&self.parents, child) {
+                has_dependents[m] = true;
             }
         }
         // A held closing member ([`crate::spring_mount`]'s holds) is tried first: taking it
@@ -5113,19 +5111,8 @@ impl SpringSearch<'_> {
         inside[b] = true;
         let mut todo = vec![b];
         while let Some(m) = todo.pop() {
-            for e in &self.geom.graph.edges {
-                if !(e.a == m || e.b == m) {
-                    continue;
-                }
-                let other = if e.a == m { e.b } else { e.a };
-                let fastened = self.geom.joined(e, present)
-                    && self
-                        .geom
-                        .design
-                        .connectors
-                        .get(e.connector)
-                        .is_some_and(|c| binds(c.kind));
-                if !fastened || other >= n || !present[other] || inside[other] {
+            for other in self.geom.fastened_to(m, present) {
+                if inside[other] {
                     continue;
                 }
                 if carriers.contains(&other) || self.fixed[other] {
@@ -5247,19 +5234,8 @@ impl SpringSearch<'_> {
             seen[c] = true;
             let mut todo = vec![c];
             while let Some(m) = todo.pop() {
-                for e in &self.geom.graph.edges {
-                    if !(e.a == m || e.b == m) {
-                        continue;
-                    }
-                    let other = if e.a == m { e.b } else { e.a };
-                    let fastened = self.geom.joined(e, present)
-                        && self
-                            .geom
-                            .design
-                            .connectors
-                            .get(e.connector)
-                            .is_some_and(|k| binds(k.kind));
-                    if !fastened || other >= n || !present[other] || inside[other] {
+                for other in self.geom.fastened_to(m, present) {
+                    if inside[other] {
                         continue;
                     }
                     if group.contains(&other) {
@@ -5373,8 +5349,8 @@ impl SpringSearch<'_> {
             x
         }
         for e in &self.geom.graph.edges {
-            if e.a < n && e.b < n && self.geom.fastened(e, present) {
-                let (ra, rb) = (find(&mut root, e.a), find(&mut root, e.b));
+            if let Some([a, b]) = self.geom.fastened(e, present) {
+                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
                 if ra != rb {
                     root[ra.max(rb)] = ra.min(rb);
                 }
@@ -7415,39 +7391,6 @@ fn neighbor_lists(graph: &AssemblyGraph) -> Vec<Vec<usize>> {
 fn placed_neighbor_or_isolated(nb: &[Vec<usize>], member: usize, placed: &[bool]) -> bool {
     nb.get(member)
         .is_none_or(|l| l.is_empty() || l.iter().any(|&x| placed.get(x).copied().unwrap_or(false)))
-}
-
-/// Whether a still-`present` member depends on `m` (its BFS parent edge touches `m`) —
-/// the located search's leaf test, as the exhaustive reference scans it.
-fn has_dependents(
-    graph: &AssemblyGraph,
-    parents: &[Option<usize>],
-    present: &[bool],
-    m: usize,
-) -> bool {
-    (1..present.len()).any(|c| {
-        present[c]
-            && parents[c]
-                .and_then(|ei| graph.edges.get(ei))
-                .is_some_and(|e| (e.a == m || e.b == m) && c != m)
-    })
-}
-
-/// The members `c`'s BFS parent edge makes depend-targets of `c` (the edge's endpoints
-/// other than `c`, deduplicated) — the incremental form of [`has_dependents`].
-fn parent_touch(graph: &AssemblyGraph, parents: &[Option<usize>], c: usize) -> [Option<usize>; 2] {
-    let Some(e) = parents
-        .get(c)
-        .copied()
-        .flatten()
-        .and_then(|ei| graph.edges.get(ei))
-    else {
-        return [None, None];
-    };
-    [
-        (e.a != c).then_some(e.a),
-        (e.b != c && e.b != e.a).then_some(e.b),
-    ]
 }
 
 /// The `+Z` search's pruned tables: each member's seated handle and conservative box,

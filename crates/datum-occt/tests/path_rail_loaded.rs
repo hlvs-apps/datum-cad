@@ -354,9 +354,9 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
 #[test]
 fn what_is_fixed_to_the_track_is_in_the_way_though_it_is_never_mounted() {
     // Value: protects=a bought arch on the track is in the way of a loaded carriage that is run under
-    // it: one too low for the plate is named, one that lets it pass changes nothing; fails_when=what
-    // is rigidly fixed to the side that stands is left out with the field (ORDERED through the arch,
-    // #67); why_new=the bought parts above hang on the carriage; seam=none
+    // it: one too low for the plate is named, one that lets it pass changes nothing but that the
+    // instructions say it was there; fails_when=what is rigidly fixed to the side that stands is left
+    // out with the field (ORDERED through the arch, #67); why_new=the bought parts above hang on the carriage; seam=none
     let arched = |z: &str| {
         let more = format!(
             r#"let arch = reference(move(box(3mm, 3mm, 8mm), 6mm, -9.5mm, {z}));
@@ -379,7 +379,8 @@ fn what_is_fixed_to_the_track_is_in_the_way_though_it_is_never_mounted() {
     let (order, text) = arched("12.5mm");
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(threaded(&order), [(1, 0.0)]);
-    assert!(!text.contains("arch"), "{text}");
+    let said = "1. Place `track` (the base). Every way in was checked with `arch` in place: put it there first";
+    assert!(text.starts_with(said), "{text}");
 }
 
 #[test]

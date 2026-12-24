@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::moves::{Come, Item, Step};
+use super::threading::put_on_first;
 use super::Writer;
 use crate::insertion::threading::carrier;
 
@@ -18,6 +19,25 @@ impl Writer<'_> {
         let on = |m| carrier(self.design, self.graph, &env, &|k| self.place(k), m);
         let come = |m| Come::onto(Item::Member(m), on(m));
         members.into_iter().map(come).collect()
+    }
+
+    /// Say in the `step` that brings `m` in what was on that when its way in was checked, unless the
+    /// words of a threading do.
+    pub(super) fn with_what_is_on(&self, m: usize, step: &mut Step) {
+        let base = self.group(m).and_then(|g| self.order.subassemblies.get(g));
+        let base = base.and_then(|sub| sub.members.first().copied());
+        let threaded = [Some(m), base].into_iter().flatten();
+        let threadings = threaded.filter_map(|m| self.order.threadings.get(&m));
+        let mut on = self.on[m].clone();
+        on.retain(|&k| self.is_reference(k));
+        threadings.for_each(|th| on.retain(|k| !th.with.contains(k)));
+        let shown = |k: usize| format!("`{}`", self.name(k));
+        let ways = match self.place(m) {
+            Some(0) => "Every way in",
+            _ => "The way in",
+        };
+        step.text.push_str(&put_on_first(ways, &on, &shown));
+        step.references.extend(self.not_mounted(&on));
     }
 
     pub(super) fn is_reference(&self, m: usize) -> bool {

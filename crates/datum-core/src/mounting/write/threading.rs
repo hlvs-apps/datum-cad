@@ -90,19 +90,18 @@ impl Writer<'_> {
     }
 }
 
-/// The sentence that says which environment geometry was in on a threading: it follows the step, or
-/// the line that begins the unit that is threaded (its parts may go onto a bought one). `shown`:
-/// how such a part is named there.
-pub(super) fn put_on_first(th: Option<&Threading>, shown: &dyn Fn(usize) -> String) -> String {
-    let with = th.into_iter().flat_map(|th| &th.with);
-    let with: Vec<String> = with.map(|&k| shown(k)).collect();
+/// The sentence that says which environment geometry `ways` were checked `with`: it follows the
+/// step, or the line that begins the unit that is threaded (its parts may go onto a bought one).
+/// `shown`: how such a part is named there.
+pub(super) fn put_on_first(ways: &str, with: &[usize], shown: &dyn Fn(usize) -> String) -> String {
+    let with: Vec<String> = with.iter().map(|&k| shown(k)).collect();
     let (it, goes) = match with.len() {
         0 => return String::new(),
         1 => ("it", "it goes"),
         _ => ("them", "they go"),
     };
     format!(
-        " The way in was checked with {} in place: put {it} there first (whether {goes} in \
+        " {ways} was checked with {} in place: put {it} there first (whether {goes} in \
          afterwards is not checked).",
         and_list(&with)
     )

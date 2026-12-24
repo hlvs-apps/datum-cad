@@ -932,6 +932,48 @@ fn main() {
     assert_eq!(standing, ["table", "rail", "ISO 4762 M3x10"]);
 }
 
+// Value: protects=the viewer shows the step of a bought part that has to go on after the part it is on, as
+// `datum assembly` lists it; fails_when=every reference is taken out of the order there (the sled alone goes
+// in, and nothing says how the servo gets onto it); why_new=a bought part had no step; seam=none
+#[test]
+fn a_bought_part_that_goes_on_later_has_its_step() {
+    let (_folder, design) = source(
+        "\
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let mouth = move(box(41mm, 30mm, 12mm), -1mm, 5mm, 5mm);
+    let room = move(box(35mm, 30mm, 30mm), 40mm, 5mm, 5mm);
+    let tunnel = cut(box(80mm, 40mm, 45mm), fuse(mouth, room, move(box(12mm, 12mm, 30mm), 59mm, 14mm, 30mm)));
+    let sled = move(box(20mm, 20mm, 6mm), 55mm, 10mm, 5mm);
+    let servo = reference(move(box(10mm, 10mm, 12mm), 60mm, 15mm, 11mm));
+    let back = move(rotate(m, 0, 1, 0, 90deg), 75mm, 20mm, 8mm);
+    glue(provide(tunnel.back, Seat { d: 1mm }, back), provide(sled.back, Seat { d: 1mm }, back));
+    let top = move(m, 65mm, 20mm, 11mm);
+    glue(provide(sled.top, Seat { d: 1mm }, top), provide(servo.foot, Seat { d: 1mm }, top));
+    emit assembly(tunnel, sled, servo);
+}
+",
+    );
+    let shown = shown(&design).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let of = |s: &Step| s.brings.iter().map(|n| shown.name(*n)).collect::<Vec<_>>();
+    let brings: Vec<_> = m.steps.iter().map(of).collect();
+    assert_eq!(brings, [vec!["tunnel"], vec!["sled"], vec![]]);
+    let says = "Bond `servo` to `sled` with adhesive, moving down (−Z).";
+    assert_eq!(m.steps[2].text, says);
+    // It comes down onto the sled in its own step.
+    let at = seen(&shown, m, "servo");
+    assert_eq!((at[0], at[1]), ([None; 2], [None; 2]));
+    let [begins, ends] = at[2].map(|p| p.expect("the servo"));
+    assert!(
+        begins.shift[2] > 1.0 && ends.is_still(),
+        "{begins:?}, {ends:?}"
+    );
+}
+
 /// Without located connectors the search stacks a reference like a part, and `datum assembly` says
 /// so. It is mounted no more than anywhere else: it is there with the bolts into it, or in the end.
 #[test]

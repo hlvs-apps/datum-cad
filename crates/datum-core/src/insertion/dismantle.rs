@@ -3,10 +3,9 @@
 
 use super::hardware::{HardwareKind, HardwareStep, StuckHardware};
 use super::{
-    member_from_pairs, parent_touch, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo,
-    PendingPairs, RigidPath,
+    member_from_pairs, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo, PendingPairs,
+    RigidPath,
 };
-use crate::assembly::AssemblyGraph;
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
 
@@ -245,16 +244,9 @@ struct Fitting {
 }
 
 /// An assembly being taken apart.
-pub(super) struct Dismantling<'a> {
-    graph: &'a AssemblyGraph,
-    parents: &'a [Option<usize>],
+pub(super) struct Dismantling {
     /// What is still in: the members, then the hardware.
     pub(super) present: Vec<bool>,
-    /// How many PRESENT members depend on each member (their BFS parent edge touches it): a
-    /// member with none is a leaf, preferred for removal so the reversed order lists a part
-    /// after the part it mates onto. Kept as counts (decremented on removal) rather than
-    /// rescanned per candidate per pass.
-    pub(super) dependents: Vec<usize>,
     /// The members taken out, in that order.
     pub(super) removed: Vec<usize>,
     taken: Vec<Taken>,
@@ -262,64 +254,20 @@ pub(super) struct Dismantling<'a> {
     since: usize,
 }
 
-impl<'a> Dismantling<'a> {
-    pub(super) fn new(
-        graph: &'a AssemblyGraph,
-        parents: &'a [Option<usize>],
-        present: Vec<bool>,
-    ) -> Self {
-        let n = graph.parts.len();
-        let mut dependents = vec![0usize; n];
-        for c in 1..n {
-            for m in parent_touch(graph, parents, c).into_iter().flatten() {
-                if let Some(d) = dependents.get_mut(m) {
-                    *d += 1;
-                }
-            }
-        }
+impl Dismantling {
+    pub(super) fn new(present: Vec<bool>) -> Self {
         Dismantling {
-            graph,
-            parents,
             present,
-            dependents,
             removed: Vec::new(),
             taken: Vec::new(),
             since: 0,
         }
     }
 
-    /// Leave member `m` out of the search: it is never mounted.
-    pub(super) fn leave_out(&mut self, m: usize) {
-        self.present[m] = false;
-        self.no_step(m);
-    }
-
-    /// Member `m` has no step of its own: nobody waits for it.
-    pub(super) fn no_step(&mut self, m: usize) {
-        for p in parent_touch(self.graph, self.parents, m)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(d) = self.dependents.get_mut(p) {
-                *d = d.saturating_sub(1);
-            }
-        }
-    }
-
-    /// Member `m` has one after all.
-    pub(super) fn a_step(&mut self, m: usize) {
-        for p in parent_touch(self.graph, self.parents, m) {
-            if let Some(d) = p.and_then(|p| self.dependents.get_mut(p)) {
-                *d += 1;
-            }
-        }
-    }
-
     /// Take member `m` out with what is aboard it, along its candidate way `way` (else some other
     /// one).
     pub(super) fn take(&mut self, geom: &LocatedGeom<'_>, m: usize, way: Option<usize>) {
-        self.present = geom.to_pass(m, &self.present);
-        self.leave_out(m);
+        self.present = geom.without(m, &self.present);
         self.removed.push(m);
         self.taken.push(Taken::Member(m, way));
     }

@@ -96,6 +96,8 @@ pub(super) struct Writer<'a> {
     /// it carries.
     links: Vec<Vec<usize>>,
     fastening: Vec<Fastening>,
+    /// The bought parts every way in was checked with, by the part they are on.
+    on: Vec<Vec<usize>>,
     lines: Vec<Line>,
     /// The release lines of the carries' holds, by the place they stand at.
     releases: Vec<(usize, Step)>,
@@ -126,11 +128,14 @@ impl<'a> Writer<'a> {
             true => Vec::new(),
             false => crate::ride_assembly::chain_links(design, graph),
         };
+        let mounted = |m: usize| position[m].is_some();
+        let on = crate::insertion::aboard::on_the_parts(design, graph, &mounted);
         Writer {
             design,
             graph,
             solved,
             order,
+            on,
             motions: Motions {
                 design,
                 graph,
@@ -159,15 +164,17 @@ impl<'a> Writer<'a> {
         }
         let mut base = Step::said(format!("Place `{}` (the base).", self.name(ground)));
         base.brings = vec![Come::onto(Item::Member(ground), None)];
+        self.with_what_is_on(ground, &mut base);
         self.fastening = self.fastenings();
         for (at, &m) in self.order.order.iter().enumerate().skip(1) {
             if self.link(m).is_none() {
                 self.member(at, m);
             } else if self.put_on_a_link(m) {
-                let step = Step {
+                let mut step = Step {
                     place: Place::Bench,
                     ..self.part(at, m, None)
                 };
+                self.with_what_is_on(m, &mut step);
                 self.lines.push(Line {
                     at,
                     kind: LineKind::Part,
@@ -300,7 +307,8 @@ impl<'a> Writer<'a> {
             .iter()
             .find(|c| group.is_none() && (c.closer == m || c.carriers.contains(&m)));
         if let Some(c) = carry {
-            let step = self.carried(at, m, c);
+            let mut step = self.carried(at, m, c);
+            self.with_what_is_on(m, &mut step);
             self.lines.push(Line {
                 at,
                 kind: LineKind::Part,
@@ -309,10 +317,11 @@ impl<'a> Writer<'a> {
             return;
         }
         let sub = group.and_then(|g| order.subassemblies.get(g));
-        let step = match sub.filter(|sub| sub.members.first() == Some(&m)) {
+        let mut step = match sub.filter(|sub| sub.members.first() == Some(&m)) {
             Some(sub) => self.bench_base(m, sub),
             None => self.part(at, m, group),
         };
+        self.with_what_is_on(m, &mut step);
         self.lines.push(Line {
             at,
             kind: LineKind::Part,
@@ -361,11 +370,12 @@ impl<'a> Writer<'a> {
         };
         let bought = |k: usize| self.bought_on(k, m, &sub.members);
         let threading = self.order.threadings.get(&m);
-        let first = put_on_first(threading, &bought);
+        let with = threading.map_or(&[][..], |th| &th.with);
+        let first = put_on_first("The way in", with, &bought);
         Step {
             place: Place::Bench,
             brings: vec![Come::onto(Item::Member(m), onto)],
-            references: threading.map_or(Vec::new(), |th| self.not_mounted(&th.with)),
+            references: self.not_mounted(with),
             ..Step::said(begin + &first)
         }
     }
@@ -600,7 +610,7 @@ impl<'a> Writer<'a> {
             if i == 0 {
                 let threading = threaded.filter(|th| th.connector == c);
                 let line = threading.and_then(|th| self.threading_line(th, &[m]));
-                let first = || put_on_first(threading, &|k| format!("`{}`", name(k)));
+                let first = || put_on_first("The way in", with, &|k| format!("`{}`", name(k)));
                 parts.push(match line {
                     Some(line) => line + &first(),
                     None => format!("{}{moving}.", self.action(c, m, o)),

@@ -10,7 +10,9 @@
 //! beside the machine ([`Move::waits`]).
 //!
 //! What is not mounted (`reference(…)`) comes with the step that names it and goes where the part
-//! it is on goes. On the machine it is in nobody's way: it is the room that stands in.
+//! it is on goes. On the machine it is in nobody's way: it is the room that stands in. A bought part
+//! that has to go on later than the part it is on has a step and moves in it like a part, but it is
+//! no body the assembly is made of ([`Stage::bought`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,6 +64,7 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         references: (told.iter().flat_map(|s| &s.references))
             .map(|r| r.item)
             .collect(),
+        bought: bought(settled),
     };
     let steps = (0..told.len()).map(|i| stage.step(i));
     let steps: Option<Vec<Step>> = steps.collect();
@@ -79,6 +82,16 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         checked,
         not_checked,
     })
+}
+
+/// The environment geometry, and the hardware that joins nothing else.
+fn bought(settled: &Settled<'_>) -> BTreeSet<Item> {
+    let Deliverable { design, graph, .. } = settled.mounted.unwrap_or(settled.emitted);
+    let is = |m: usize| m != 0 && design.is_environment(graph.parts[m].shape);
+    let members = (0..graph.parts.len()).filter(|&m| is(m));
+    let between = graph.edges.iter().filter(|e| is(e.a) && is(e.b));
+    let between = between.map(|e| Item::Hardware(e.connector));
+    members.map(Item::Member).chain(between).collect()
 }
 
 /// What the search has looked at, and what it has not.
@@ -249,6 +262,8 @@ struct Stage<'a> {
     home: BTreeSet<Item>,
     /// What is there and is not mounted.
     references: BTreeSet<Item>,
+    /// What is none of the bodies the assembly is made of, whether a step brings it or not.
+    bought: BTreeSet<Item>,
 }
 
 /// How far from the machine something is before it comes.
@@ -439,14 +454,16 @@ impl Stage<'_> {
                 add_track(&mut tracks, &body.nodes, track(runs, time));
             }
         }
-        let nodes = |comes: &[Come]| -> Vec<u32> {
+        let nodes = |comes: Vec<&Come>| -> Vec<u32> {
             let bodies = comes.iter().filter_map(|c| self.bodies.0.get(&c.item));
             bodies.flat_map(|b| &b.nodes).copied().collect()
         };
+        let is_bought = |c: &&Come| self.bought.contains(&c.item);
+        let (bought, brings) = told.brings.iter().partition(is_bought);
         Some(Step {
             text: told.text.clone(),
-            brings: nodes(&told.brings),
-            references: nodes(&told.references),
+            brings: nodes(brings),
+            references: [nodes(told.references.iter().collect()), nodes(bought)].concat(),
             tracks,
         })
     }
@@ -666,7 +683,7 @@ impl Stage<'_> {
         let mut known: BTreeSet<u32> = BTreeSet::new();
         let comes = self.told.iter().enumerate();
         let comes = comes.flat_map(|(i, s)| s.brings.iter().map(move |c| (i, c)));
-        let mut comes: Vec<_> = comes.collect();
+        let mut comes: Vec<_> = (comes.filter(|(_, c)| !self.bought.contains(&c.item))).collect();
         comes.sort_by_key(|(i, c)| self.arrives.get(&c.item).copied().unwrap_or((*i, 0)));
         for (_, come) in comes {
             let Some(body) = self.bodies.0.get(&come.item) else {

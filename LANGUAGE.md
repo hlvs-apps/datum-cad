@@ -3640,24 +3640,28 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   References are assembled and checked like every part, shown in the global STEP, never printed,
   never mounted. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).
-- **Reference geometry in the insertion order.** What is RIGIDLY fixed to a part (glue, `attach`, a
-  bolt, a `panel_mount`, a printed screw; directly or through other reference geometry) is on that
-  part from the start: it goes where the part goes, on every way the search tries, and is in the
-  way of every part and bolt that comes later — a sled with a servo on it does not go under a
-  portal that is too low for the servo. Fixed to several parts, it is on the one nearest to the
-  ground part, and the others go onto it; between parts that are held without it (a bridge over two
-  walls) it is a part like the others, with a step of its own. How it gets onto its own part is not
-  asked. Where nothing gets in that way, the search takes it for a part like the others: the servo
-  is put on when the sled is through, and the order and the instructions have a step for it. Left
-  out is what is not fixed to a part (what only rests somewhere, turns or slides: a workpiece) and
-  the place the machine stands in, with what is drawn there for one pose (the field, a string):
-  what is `attach`ed to the GROUND part (the first one), or what that part is itself bolted to or
-  mounted through (`bolt(plate, base)`, `panel_mount(plate, base)`: the first one has the thread or
-  is the panel). **A bought part ON the ground part is therefore glued or bolted to it (`bolt(base,
-  servo)`) to be counted.** A design with springs also leaves out what is fixed between parts that
-  are held without it (a plate the machine's legs stand on). Reference geometry fixed to a part
-  that is screwed in by turning is not followed round: the order is INDETERMINATE, unless it can go
-  on later.
+- **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
+  bolt, a `panel_mount`, a printed screw, a dovetail, a pocket it `nest`s in; directly or through
+  other reference geometry) is on that part from the start: it goes where the part goes, on every
+  way the search tries, and is in the way of every part and bolt that comes later — a sled with a
+  servo on it does not go under a portal that is too low for the servo. Fixed to several parts, it
+  is on the one nearest to the ground part, and the others go onto it; between parts that are held
+  without it (a bridge over two walls) it is a part like the others, with a step of its own. How it
+  gets onto its own part is not asked. Where nothing gets in that way, the search takes it for a
+  part like the others: the servo is put on when the sled is through, and the order and the
+  instructions have a step for it. (Else the instructions name it in the step of its part, as the
+  way in was checked with it in place; not what is only `attach`ed, which may be the room a plug
+  needs.) Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
+  workpiece) and the place the machine stands in, with what is drawn there for one pose (the field,
+  a string): what is `attach`ed to the GROUND part (the first one), or what that part goes through
+  like through a panel (`panel_mount(plate, base)`). **A bought part ON the ground part is therefore
+  glued, nested or bolted to it to be counted**, also where the ground part is a reference itself.
+  What the ground part is screwed to (`bolt(motor, base)`: the first one has the thread) counts too:
+  it may be a motor with tapped holes, or a table under the machine. Where the machine goes together
+  only without it, the order is INDETERMINATE and names it: `attach` it if it is the place. A design
+  with springs also leaves out what is fixed between parts that are held without it (a plate the
+  machine's legs stand on). Reference geometry fixed to a part that is screwed in by turning is not
+  followed round: the order is INDETERMINATE, unless it can go on later.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the

@@ -85,14 +85,12 @@ pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<us
     let mut groups = BTreeMap::<usize, Vec<usize>>::new();
     let mut labels: Vec<_> = (0..present.len()).collect();
     for e in &geom.graph.edges {
-        if e.a == 0 || e.b == 0 {
+        // (What is on the ground part stays with that, and holds nothing else together.)
+        let fastened = geom.fastened(e, present);
+        let Some(parts) = fastened.filter(|parts| !parts.contains(&0)) else {
             continue;
-        }
-        if !geom.fastened(e, present) {
-            continue;
-        }
-        let a = labels[e.a];
-        let b = labels[e.b];
+        };
+        let [a, b] = parts.map(|m| labels[m]);
         if a != b {
             for id in &mut labels {
                 if *id == b {

@@ -124,11 +124,10 @@ impl<'a, 'g> Workbench<'a, 'g> {
     ) -> Option<Vec<Piece>> {
         let geom = self.geom;
         let parents = crate::assembly::parent_edges(geom.graph);
-        let mut left = geom.steps(present);
-        let mut members = vec![false; geom.graph.parts.len()];
-        left.iter().for_each(|&m| members[m] = true);
+        let all = geom.steps(present);
+        let mut left = all.clone();
         left.retain(|&m| m != self.base);
-        left.sort_by_key(|&m| super::has_dependents(geom.graph, &parents, &members, m));
+        left.sort_by_key(|&m| geom.has_dependents(&parents, &all, m));
         left.into_iter().find_map(|m| {
             let mut ways: Vec<(usize, usize)> = Vec::new();
             let leave = geom.leave(
