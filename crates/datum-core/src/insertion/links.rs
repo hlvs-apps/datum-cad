@@ -13,7 +13,9 @@
 use super::advanced::RigidAssembly;
 use super::bench::{Piece, Workbench};
 use super::dismantle::{called, cannot_leave};
-use super::{aboard, fastener_path::dot, Judge, LocatedGeom, RigidPath, StuckHardware};
+use super::{
+    aboard, fastener_path::dot, Judge, LocatedGeom, RigidPath, StuckHardware, Subassembly,
+};
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
 use crate::geom::display::FaceSurface;
@@ -126,8 +128,10 @@ pub(super) struct OnTheLink {
     pub off: Vec<Piece>,
     /// The members and the hardware that do not, or that the chain's own proof is about.
     left: Vec<usize>,
-    /// The parts that go on along a path with turns.
+    /// The parts that go on along a path with turns, or lead a group there.
     pub paths: Vec<(usize, RigidPath)>,
+    /// The groups that are put together first and go onto the link as one.
+    pub groups: Vec<Subassembly>,
     /// The hardware that cannot go in, and why.
     pub stuck: Vec<(Status, StuckHardware)>,
     /// What cannot be put onto the link, in words.
@@ -209,19 +213,12 @@ fn off_the_link(
         .withdraw(judge, backend);
         match round {
             Ok(found) if !collars.contains(&found.base) => {
-                for (h, way) in found.first {
-                    bench.take(Piece::Hardware(h, way));
+                for (h, way) in &found.first {
+                    bench.take(Piece::Hardware(*h, *way));
                 }
-                // (Of a group the ways onto each other are not those onto the link.)
-                if found.bench.is_empty() {
-                    out.paths.extend(found.path.map(|path| (found.base, path)));
-                }
-                for piece in found.bench {
-                    bench.take(match piece {
-                        Piece::Member(m, _) => Piece::Member(m, None),
-                        nut => nut,
-                    });
-                }
+                out.groups.extend(found.group());
+                out.paths.extend(found.path.map(|path| (found.base, path)));
+                found.bench.into_iter().for_each(|piece| bench.take(piece));
                 bench.take(Piece::Member(found.base, None));
             }
             _ => break,

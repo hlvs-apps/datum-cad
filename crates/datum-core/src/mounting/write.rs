@@ -167,7 +167,7 @@ impl<'a> Writer<'a> {
         self.with_what_is_on(ground, &mut base);
         self.fastening = self.fastenings();
         for (at, &m) in self.order.order.iter().enumerate().skip(1) {
-            if self.link(m).is_none() {
+            if self.link(m).is_none() || self.group(m).is_some() {
                 self.member(at, m);
             } else if self.put_on_a_link(m) {
                 let mut step = Step {
@@ -216,11 +216,13 @@ impl<'a> Writer<'a> {
         link?.first().copied()
     }
 
-    /// The first part of what `item` is put together with, when that is done on the bench.
+    /// The first part of what `item` is put together with, when that is done on the bench. (A group
+    /// on a link of a chain goes to the machine with that.)
     fn begins(&self, item: Item) -> Option<usize> {
         let first = |m: usize| {
             let group = self.group(m).and_then(|g| self.order.subassemblies.get(g));
-            group.map_or_else(|| self.link(m), |sub| sub.members.first().copied())
+            let base = || group.and_then(|sub| sub.members.first().copied());
+            self.link(m).or_else(base)
         };
         match item {
             Item::Member(m) => first(m),
@@ -334,7 +336,10 @@ impl<'a> Writer<'a> {
         self.lines.extend(fastened);
         // The last member of a pre-assembled group: the whole group goes in.
         if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
-            let step = self.unit(at, sub);
+            let mut step = self.unit(at, sub);
+            if self.link(m).is_some() {
+                step.place = Place::Bench;
+            }
             self.lines.push(Line {
                 at,
                 kind: LineKind::Group,

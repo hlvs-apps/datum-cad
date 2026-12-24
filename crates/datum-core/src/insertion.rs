@@ -1633,6 +1633,7 @@ fn solve_order_located_on(
             take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
         }
         rigid_paths.extend(found.paths);
+        subassemblies.extend(found.groups);
         chain_stuck.extend(found.stuck);
         shut_in.extend(found.shut_in);
         for h in hardware {
@@ -1991,18 +1992,9 @@ fn solve_order_located_on(
         if let Some(out) = removal {
             let base = out.base;
             let displaced = maneuvers.len();
+            subassemblies.extend(out.group());
             for (h, way) in out.first {
                 state.take_hardware(&geom, h, way, displaced);
-            }
-            if !out.bench.is_empty() {
-                let members = out.bench.iter().rev().filter_map(|p| match p {
-                    Piece::Member(m, _) => Some(*m),
-                    Piece::Hardware(..) => None,
-                });
-                subassemblies.push(Subassembly {
-                    members: std::iter::once(base).chain(members).collect(),
-                    axis: [0.0; 3],
-                });
             }
             rigid_paths.extend(out.path.map(|path| (base, path)));
             threadings.extend(out.threadings);
@@ -3828,7 +3820,7 @@ impl SpringSearch<'_> {
             .filter(|&m| !tried[m])
             .map(|m| vec![m])
             .chain(
-                advanced::components(self.geom, present)
+                advanced::components(self.geom, present, 0)
                     .into_iter()
                     .filter(|g| {
                         self.sub_base.is_none()

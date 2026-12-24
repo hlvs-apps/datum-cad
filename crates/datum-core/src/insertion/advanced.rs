@@ -3,7 +3,9 @@
 use super::bench::{Piece, Workbench};
 use super::rigid_path::{self, JointTrial, Solid};
 use super::threading::Threading;
-use super::{BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint};
+use super::{
+    BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Subassembly,
+};
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
 use crate::ir::ConnectorKind;
@@ -81,13 +83,15 @@ fn has_missing_attachment(geom: &LocatedGeom<'_>, present: &[bool], member: usiz
     })
 }
 
-pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<usize>> {
+/// The parts in the state `present` that are fastened together, but for what only `base` holds
+/// together: that is the member that stays.
+pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool], base: usize) -> Vec<Vec<usize>> {
     let mut groups = BTreeMap::<usize, Vec<usize>>::new();
     let mut labels: Vec<_> = (0..present.len()).collect();
     for e in &geom.graph.edges {
-        // (What is on the ground part stays with that, and holds nothing else together.)
+        // (What is on the base stays with that, and holds nothing else together.)
         let fastened = geom.fastened(e, present);
-        let Some(parts) = fastened.filter(|parts| !parts.contains(&0)) else {
+        let Some(parts) = fastened.filter(|parts| !parts.contains(&base)) else {
             continue;
         };
         let [a, b] = parts.map(|m| labels[m]);
@@ -121,6 +125,20 @@ pub(super) struct Removal {
     pub threadings: Vec<(usize, Threading)>,
     /// The parts a threading leaves behind with nothing that holds them.
     pub left: Vec<usize>,
+}
+
+impl Removal {
+    /// The group that leaves as one, its base first: `None` for a part alone.
+    pub(super) fn group(&self) -> Option<Subassembly> {
+        let members = self.bench.iter().rev().filter_map(|p| match p {
+            Piece::Member(m, _) => Some(*m),
+            Piece::Hardware(..) => None,
+        });
+        (!self.bench.is_empty()).then(|| Subassembly {
+            members: std::iter::once(self.base).chain(members).collect(),
+            axis: [0.0; 3],
+        })
+    }
 }
 
 /// How the search for a path with turns ended without one.
@@ -166,11 +184,11 @@ impl RigidAssembly<'_, '_> {
             .into_iter()
             .map(|m| vec![m])
             .chain(
-                components(geom, self.present)
+                components(geom, self.present, self.base)
                     .into_iter()
-                    .filter(|g| g.len() > 1 && !g.contains(&0)),
+                    .filter(|g| g.len() > 1 && !g.contains(&self.base)),
             )
-            .filter(|g| !g.contains(&self.base))
+            .filter(|g| g[..] != [self.base])
             // A path's offsets are measured from the seated pose.
             .filter(|g| !g.iter().any(|&m| self.moved[m]))
             .filter_map(|g| {

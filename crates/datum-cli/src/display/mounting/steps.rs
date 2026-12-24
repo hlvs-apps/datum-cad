@@ -7,7 +7,8 @@
 //!
 //! What is put together on its own ([`Place::Bench`]) stands where the step that takes it to the
 //! machine begins, with room around it for what is still to be put onto it. For a chain that is
-//! beside the machine ([`Move::waits`]).
+//! beside the machine ([`Move::waits`]). A unit that goes onto something else on the bench first (onto
+//! a link of a chain) stands where that step begins until then ([`Stage::apart`]).
 //!
 //! What is not mounted (`reference(…)`) comes with the step that names it and goes where the part
 //! it is on goes. On the machine it is in nobody's way: it is the room that stands in. A bought part
@@ -55,6 +56,7 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         bodies: &bodies,
         stands: BTreeMap::new(),
         bench: BTreeMap::new(),
+        apart: BTreeMap::new(),
         waiting: BTreeSet::new(),
         far: BTreeMap::new(),
         arrives: BTreeMap::new(),
@@ -247,6 +249,8 @@ struct Stage<'a> {
     stands: BTreeMap<Item, Pose>,
     /// Where on the bench what is put together there is.
     bench: BTreeMap<Item, Pose>,
+    /// Until which step a unit that goes onto something else there stands apart from that, and where.
+    apart: BTreeMap<Item, (usize, Pose)>,
     /// What is still there.
     waiting: BTreeSet<Item>,
     /// How far out what comes from outside starts, by step and stage.
@@ -325,6 +329,26 @@ impl Out {
     }
 }
 
+/// The boxes everything takes on the bench, seen from its place next to what it goes onto.
+type Room = BTreeMap<Item, Vec<BBox>>;
+
+/// A unit that goes onto something else on the bench.
+struct Unit {
+    /// The step it goes there in.
+    until: usize,
+    items: BTreeSet<Item>,
+    /// Where it stands until then, seen from its place there.
+    at: Pose,
+    /// What it takes while it is put together, seen as that is.
+    room: Room,
+}
+
+/// The `room` of `x` with that `at`.
+fn boxed_all(room: &Room, x: &Item, at: Pose) -> Vec<BBox> {
+    let room = room.get(x).map(Vec::as_slice).unwrap_or_default();
+    room.iter().map(|b| at.boxed(b)).collect()
+}
+
 /// [`clear_along`] or [`clear_beyond`].
 type Clear = fn(&[BBox], Vec3, &[BBox], f64) -> f64;
 
@@ -339,14 +363,16 @@ impl Stage<'_> {
         if on_bench {
             self.lay_out(i)?;
         }
-        let frame = |stage: &Self, item: &Item| match on_bench {
-            true => stage.bench.get(item).copied().unwrap_or_default(),
-            false => Pose::STILL,
+        let frame = |stage: &Self, item: &Item| match stage.apart.get(item) {
+            _ if !on_bench => Pose::STILL,
+            Some((until, there)) if i < *until => *there,
+            _ => stage.bench.get(item).copied().unwrap_or_default(),
         };
         for r in &told.references {
-            let laid = self.bench.get(&r.item).filter(|_| on_bench);
-            let on = r.onto.and_then(|o| self.stands.get(&o));
-            let stands = laid.or(on).copied().unwrap_or_default();
+            let laid = on_bench && self.bench.contains_key(&r.item);
+            let laid = laid.then(|| frame(self, &r.item));
+            let on = r.onto.and_then(|o| self.stands.get(&o).copied());
+            let stands = laid.or(on).unwrap_or_default();
             if laid.is_some() {
                 self.waiting.insert(r.item);
             }
@@ -502,33 +528,33 @@ impl Stage<'_> {
         };
         let moves: &[Move] = &self.told[j].stages[k];
         let group: BTreeSet<Item> = items(moves).collect();
-        // Put together apart from everything else, with the room that takes.
-        let mut there: BTreeMap<Item, Pose> = BTreeMap::new();
-        let mut room: BTreeMap<Item, Vec<BBox>> = BTreeMap::new();
-        for (s, step) in self.told.iter().enumerate().take(j).skip(i) {
-            let own = step.brings.iter().any(|c| group.contains(&c.item));
-            if step.place != Place::Bench || !own {
+        // Put together apart from everything else, with the room that takes: first the units that go
+        // onto it as one.
+        let mut units: Vec<Unit> = Vec::new();
+        for u in i..j {
+            let Some((k, items)) = self.goes_onto(u, &group) else {
                 continue;
-            }
-            for r in step.references.iter().filter(|r| group.contains(&r.item)) {
-                there.insert(r.item, Pose::STILL);
-                let own = self.bodies.boxed(&r.item, Pose::STILL);
-                room.entry(r.item).or_default().extend(own);
-            }
-            for (k, moves) in step.stages.iter().enumerate() {
-                let taken = there.iter();
-                let taken = taken.flat_map(|(x, pose)| self.bodies.boxed(x, *pose));
-                let far = self.begin((s, k), moves, &taken.collect::<Vec<_>>(), clear_along)?;
-                for (item, way) in self.swept(moves, far)? {
-                    room.entry(item).or_default().push(way);
-                }
-            }
-            for come in &step.brings {
-                there.insert(come.item, Pose::STILL);
-                let own = self.bodies.boxed(&come.item, Pose::STILL);
-                room.entry(come.item).or_default().extend(own);
-            }
+            };
+            let room = self.put_together(i..u, &items, &[])?.1;
+            let others: BTreeSet<Item> = group.difference(&items).copied().collect();
+            let there = self.put_together(i..u, &others, &units)?.0;
+            let taken = there.iter().flat_map(|x| self.bodies.boxed(x, Pose::STILL));
+            let moves = &self.told[u].stages[k];
+            let far = self.start(moves, &taken.collect::<Vec<_>>(), clear_beyond, &|x, at| {
+                boxed_all(&room, x, at)
+            })?;
+            self.far.insert((u, k), far);
+            let first = moves.iter().find_map(|m| Some((m.from?, m.way.first()?)));
+            let (from, first) = first?;
+            let at = pose(&first.pose)?.then(&Pose::shifted(from.map(|v| v * far.out)));
+            units.push(Unit {
+                until: u,
+                items,
+                at,
+                room,
+            });
         }
+        let room = self.put_together(i..j, &group, &units)?.1;
         // What stands on the machine by then, and the ways of what comes to it until then.
         let mut machine = self.on_the_machine(&BTreeSet::new());
         let mut taken = machine.clone();
@@ -542,9 +568,8 @@ impl Stage<'_> {
             let brings = step.brings.iter().filter(|_| step.place == Place::Machine);
             machine.extend(brings.flat_map(|c| self.bodies.boxed(&c.item, Pose::STILL)));
         }
-        let far = self.start(moves, &taken, clear_beyond, &|item, pose| {
-            let room = room.get(item).map(Vec::as_slice).unwrap_or_default();
-            room.iter().map(|b| pose.boxed(b)).collect()
+        let far = self.start(moves, &taken, clear_beyond, &|x, at| {
+            boxed_all(&room, x, at)
         })?;
         self.far.insert((j, k), far);
         // Each where its first move of that step begins: what turns on the unit before it goes was
@@ -563,7 +588,78 @@ impl Stage<'_> {
                 }
             }
         }
+        for unit in units {
+            for x in unit.items {
+                let frame = self.bench.get(&x).copied().unwrap_or_default();
+                self.apart.insert(x, (unit.until, unit.at.then(&frame)));
+            }
+        }
         Some(())
+    }
+
+    /// The stage of step `u` in which a unit goes onto something else on the bench, and what of the
+    /// `group` it is: what it takes there came in steps before.
+    fn goes_onto(&self, u: usize, group: &BTreeSet<Item>) -> Option<(usize, BTreeSet<Item>)> {
+        let step = &self.told[u];
+        let comes = |m: &&Move| m.from.is_some() && !m.way.is_empty();
+        let unit = |moves: &Vec<Move>| -> BTreeSet<Item> {
+            let own = moves.iter().filter(comes).flat_map(|m| &m.items);
+            own.filter(|x| group.contains(x)).copied().collect()
+        };
+        let k = step.stages.iter().position(|m| !unit(m).is_empty())?;
+        let alone = step.place == Place::Bench && step.brings.is_empty();
+        alone.then(|| (k, unit(&step.stages[k])))
+    }
+
+    /// What of `own` the `steps` put together on the bench, with the `units` that go onto that; and
+    /// the room everything takes there: its place, the ways it comes, and where it stood apart before.
+    fn put_together(
+        &mut self,
+        steps: std::ops::Range<usize>,
+        own: &BTreeSet<Item>,
+        units: &[Unit],
+    ) -> Option<(BTreeSet<Item>, Room)> {
+        let mut there: BTreeSet<Item> = BTreeSet::new();
+        let mut room = Room::new();
+        for s in steps {
+            let step = &self.told[s];
+            let unit = units.iter().find(|u| u.until == s);
+            let apart = |x: &Item| units.iter().any(|u| s < u.until && u.items.contains(x));
+            let here = |c: &&Come| own.contains(&c.item) && !apart(&c.item);
+            let comes = step.brings.iter().any(|c| here(&c));
+            if step.place != Place::Bench || !comes && unit.is_none() {
+                continue;
+            }
+            let come = step.references.iter().filter(here).map(|r| r.item);
+            let come: BTreeSet<Item> = come.collect();
+            for (k, moves) in step.stages.iter().enumerate() {
+                let taken = there.iter().chain(&come);
+                let taken = taken.flat_map(|x| self.bodies.boxed(x, Pose::STILL));
+                let taken: Vec<BBox> = taken.collect();
+                let far = match self.far.get(&(s, k)).filter(|_| unit.is_some()) {
+                    Some(far) => *far,
+                    None => self.begin((s, k), moves, &taken, clear_along)?,
+                };
+                for (item, way) in self.swept(moves, far)? {
+                    room.entry(item).or_default().push(way);
+                }
+            }
+            if let Some(unit) = unit {
+                for x in &unit.items {
+                    room.entry(*x)
+                        .or_default()
+                        .extend(boxed_all(&unit.room, x, unit.at));
+                }
+            }
+            let brings = step.brings.iter().map(|c| c.item);
+            let unit = unit.iter().flat_map(|u| &u.items).copied();
+            for x in come.into_iter().chain(brings).chain(unit) {
+                there.insert(x);
+                let boxes = self.bodies.boxed(&x, Pose::STILL);
+                room.entry(x).or_default().extend(boxes);
+            }
+        }
+        Some((there, room))
     }
 
     /// The boxes of what is on the machine, but for the `moving`. What waits on the bench is in

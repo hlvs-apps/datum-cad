@@ -516,6 +516,90 @@ fn a_chain_laid_into_its_track() {
     assert_eq!(hit, Vec::<String>::new());
 }
 
+// Value: protects=two parts that only go onto a link of a chain together, and turned, are shown so: put
+// together apart from the link, led onto it as one along the way that was found, and only then in the
+// track with it; fails_when=the way of the pair is lost and both are on their link from the start, or it is
+// put together where it ends up, inside the walls round it; why_new=a unit went to the machine alone;
+// seam=none; no_claim=that the chain is snapped together after its links are loaded
+#[test]
+fn a_pair_goes_onto_its_link_as_one() {
+    // The cartridge of `rigid_paths`, its frame on the link `b3`.
+    let frame = "    let m = cylinder(1mm, 1mm, datum_z());
+    let up = j.mover_top + 5.5mm;
+    let floor = move(box(12mm, 12mm, 3mm), -6mm, -6mm, -2mm);
+    let roof = move(box(12mm, 12mm, 2.5mm), -6mm, -6mm, 4.5mm);
+    let left = move(box(1mm, 12mm, 8mm), -6mm, -6mm, -1.5mm);
+    let right = move(box(1mm, 12mm, 8mm), 5mm, -6mm, -1.5mm);
+    let back = move(box(12mm, 1mm, 8mm), -6mm, -6mm, -1.5mm);
+    let face_a = move(box(4.75mm, 1mm, 8mm), -6mm, 5mm, -1.5mm);
+    let face_b = move(box(4.75mm, 1mm, 8mm), 1.25mm, 5mm, -1.5mm);
+    let b3 = fuse(raw, move(fuse(floor, roof, left, right, back, face_a, face_b), 13mm, 0mm, up));
+    let hole = cylinder(1.25mm, 8mm, datum_z());
+    let capsule = move(cut(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), hole), 13mm, 0mm, up);
+    let pin = move(cylinder(1.1mm, 3.1mm, datum_z()), 13mm, 0mm, up + 1.2mm);
+    let at = move(m, 13mm, 0mm, up);
+    glue(provide(b3.capsule, Seat { d: 1mm }, at), provide(capsule.b3, Seat { d: 1mm }, at));
+    glue(provide(capsule.pin, Seat { d: 1mm }, at), provide(pin.capsule, Seat { d: 1mm }, at));
+    let track = base(";
+    let edits = [
+        ("let (b3, b3r, b3f) =", "let (raw, b3r, b3f) ="),
+        ("    let track = base(", frame),
+        (
+            "b5, a6, b7);\n    chain.material",
+            "b5, a6, b7, capsule, pin);\n    chain.material",
+        ),
+    ];
+    let chain = std::fs::read_to_string(example("stand_in_chain.datum")).unwrap();
+    let design = edits.iter().fold(chain, |src, (from, to)| {
+        assert!(src.contains(from), "the example changed: {from}");
+        src.replacen(from, to, 1)
+    });
+    let (_folder, design) = source(&design);
+    let shown = shown(&design).unwrap();
+    assert_eq!(flaws(&shown), Vec::<String>::new());
+    let m = shown.mounted().next().unwrap();
+    let at = |what: &str| m.steps.iter().position(|s| s.text.contains(what));
+    let step = |what: &str| at(what).unwrap_or_else(|| panic!("no {what}"));
+    let begun = step("Pre-assemble `capsule`, `pin` on their own");
+    let led = step("Guide the pre-assembled group (`capsule` with 1 more part(s)) as one unit");
+    let laid = step("the open chain into its track");
+    assert!(begun < led && led < laid, "{begun}, {led}, {laid}");
+    let own = |i: usize| {
+        m.steps[i]
+            .brings
+            .iter()
+            .map(|n| shown.name(*n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [own(begun), own(begun + 1), own(led)],
+        [vec!["capsule"], vec!["pin"], vec![]]
+    );
+    // Apart from the link until then, on it from then on.
+    let node = |name: &str| {
+        let mut all = m.steps.iter().flat_map(|s| &s.brings);
+        *all.find(|n| shown.name(**n) == name).unwrap()
+    };
+    let [link, capsule, pin] = ["b3", "capsule", "pin"].map(node);
+    let pose = |i: usize, n: u32| {
+        let now = pose_at(&shown.scene, m, i, 1.0);
+        now.pose(n).copied().unwrap_or(Pose::STILL)
+    };
+    let off = |i: usize, n: u32| {
+        let [a, b] = [link, n].map(|n| pose(i, n).point([0.0; 3]));
+        (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max)
+    };
+    for n in [capsule, pin] {
+        assert!(off(begun + 1, n) > 5.0, "{}", off(begun + 1, n));
+        for i in led..=laid {
+            assert!(off(i, n) < 1e-6, "step {}: {}", i + 1, off(i, n));
+        }
+    }
+    let mut hit = collisions(&shown, m, 2);
+    hit.retain(|c| !(c.contains("`a0`") && c.contains("`b7`")));
+    assert_eq!(hit, Vec::<String>::new());
+}
+
 /// Until the chain goes in it is where its words say: in a straight line beside the machine, link
 /// after link, each clear of the others and of all that is there.
 #[test]
