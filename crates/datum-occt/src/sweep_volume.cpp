@@ -57,9 +57,14 @@
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Trsf.hxx>
@@ -93,15 +98,43 @@ TopoDS_Shape offset(const TopoDS_Shape& solid, double by) {
   return r;
 }
 
-// Whether every face gets a mesh: splinters can be valid and still be of no use.
+// What the border of a face without a mesh encloses in the meshes of its neighbours (mm2). Between
+// two arcs that are one straight line there, nothing is missing.
+double hole(const TopoDS_Face& face, const TopTools_IndexedDataMapOfShapeListOfShape& around) {
+  gp_XYZ area(0, 0, 0);
+  for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    bool found = false;
+    for (const TopoDS_Shape& f : around.FindFromKey(edge)) {
+      TopLoc_Location at;
+      const auto t = BRep_Tool::Triangulation(TopoDS::Face(f), at);
+      const auto p = t.IsNull() ? Handle(Poly_PolygonOnTriangulation)()
+                                : BRep_Tool::PolygonOnTriangulation(edge, t, at);
+      if (p.IsNull()) continue;
+      const double way = edge.Orientation() == TopAbs_REVERSED ? -1 : 1;
+      for (int i = 1; i < p->NbNodes(); i++)
+        area += t->Node(p->Node(i)).XYZ().Crossed(t->Node(p->Node(i + 1)).XYZ()) * way;
+      found = true;
+      break;
+    }
+    if (!found) return 1e300;
+  }
+  return area.Modulus() / 2;
+}
+
+// Whether the mesh of the solid is closed: splinters can be valid and still be of no use.
 bool meshes(const TopoDS_Shape& s) {
+  TopTools_IndexedDataMapOfShapeListOfShape around;
+  TopExp::MapShapesAndAncestors(s, TopAbs_EDGE, TopAbs_FACE, around);
   bool all = false;
   for (const double angle : {0.5, 0.2}) {
     BRepMesh_IncrementalMesh mesh(s, 0.05, false, angle, false);
     all = true;
     for (TopExp_Explorer f(s, TopAbs_FACE); f.More() && all; f.Next()) {
       TopLoc_Location at;
-      all = !BRep_Tool::Triangulation(TopoDS::Face(f.Current()), at).IsNull();
+      const TopoDS_Face face = TopoDS::Face(f.Current());
+      all = !BRep_Tool::Triangulation(face, at).IsNull() || hole(face, around) < 1e-5;
     }
     BRepTools::Clean(s);
     if (all) break;
@@ -208,6 +241,7 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
                           double clearance) {
   const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
   std::vector<std::function<Source()>> ways;
+  size_t last = size_t(-1);  // the way that is not tried before the others are through
   if (!(clearance > 0.0)) {
     ways.push_back([&] { return Source{solid, false}; });
   } else {
@@ -221,8 +255,11 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
     int faces = 0;
     for (TopExp_Explorer f(solid, TopAbs_FACE); f.More(); f.Next()) faces++;
     ways.push_back(exact);
-    if (faces <= 300) ways.push_back(kernel);
     if (faces <= 1000) ways.push_back(splines);
+    if (faces <= 300) {  // it can take minutes: only when nothing else is left
+      ways.push_back(kernel);
+      last = ways.size() - 1;
+    }
   }
   // Look along the move: turn it onto +z, and the result back.
   gp_Trsf turn;
@@ -233,7 +270,8 @@ TopoDS_Shape sweep_volume(const TopoDS_Shape& solid, const gp_Dir& direction, do
   // What fails with one distance mostly fails with the next: go through the ways before that.
   for (const size_t count : {size_t(2), size_t(-1)})
     for (size_t i = 0; i < ways.size(); i++) {
-      if (count == 2) try {
+      if (i == last && count == 2) continue;
+      if (count == 2 || i == last) try {
           if (const Source part = ways[i](); !part.shape.IsNull())
             trials[i] = trial(part, turned ? &turn : nullptr);
         } catch (const std::runtime_error& e) {

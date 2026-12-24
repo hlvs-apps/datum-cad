@@ -1434,13 +1434,13 @@ class Grower {
       (there ? cut : kept).push_back(f.Current());
     }
     NeighbourFiller crossings(cut);
-    crossings.SetRunParallel(false);
+    crossings.SetRunParallel(threads_ > 1);  // pair by pair, put together in their order
     crossings.SetFuzzyValue(near);
     crossings.Perform();
     if (crossings.HasErrors()) throw Unusable("its faces cannot be cut along a sharp inner edge");
     BOPAlgo_Builder fuse;
     for (auto& f : cut) fuse.AddArgument(f);
-    fuse.SetRunParallel(false);
+    fuse.SetRunParallel(threads_ > 1);
     fuse.SetFuzzyValue(near);
     fuse.PerformWithFiller(crossings);
     if (fuse.HasErrors()) throw Unusable("its faces cannot be cut along a sharp inner edge");

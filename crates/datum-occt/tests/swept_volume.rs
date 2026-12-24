@@ -250,13 +250,17 @@ fn a_gap_that_stays_open_is_refused() {
 #[test]
 fn the_same_solid_sweeps_to_the_same_bytes() {
     let duct = include_str!("fixtures/placed_duct.datum");
-    let bytes = || {
-        let mut b = OcctBackend::new();
-        let part = built(&mut b, duct);
-        let s = b.swept_volume(part, [1.0, 2.0, 3.0], 60.0, 0.2).unwrap();
-        b.exact_brep_bytes(s).unwrap()
-    };
-    assert!(bytes() == bytes());
+    // With inner edges: its grown faces are cut against each other, several pairs at a time.
+    let post = format!("fn main() {{ process fdm; emit {POST}; }}");
+    for source in [duct, post.as_str()] {
+        let bytes = || {
+            let mut b = OcctBackend::new();
+            let part = built(&mut b, source);
+            let s = b.swept_volume(part, [1.0, 2.0, 3.0], 60.0, 0.2).unwrap();
+            b.exact_brep_bytes(s).unwrap()
+        };
+        assert!(bytes() == bytes());
+    }
 }
 
 // Value: protects=a disc with rounded edges sweeps in every direction along its flat ends, and nearly along them; fails_when=the outline of a rounding slides along the flat end it runs into, or the seam of its surface is joined to that end; why_new=the parts above have no torus seen from the side; seam=GeometryBackend::swept_volume; no_claim=directions within 0.05 degrees of a flat end.
@@ -346,4 +350,102 @@ fn the_clearance_is_as_wide_as_asked_for() {
     let want = grown + (a * a + 4.0 * a * c + PI * c * c) * 30.0;
     let is = b.volume(swept).unwrap();
     assert!((is - want).abs() < 1e-2, "{is}, not {want}");
+}
+
+// Value: protects=moves a fraction of a degree off a flat side, where edges and outlines lie within a millionth of a mm of each other; fails_when=their curves are told apart by chords (too many places), or what lies beside them is taken from the wrong sheet; why_new=33 of 579 such cases ran out of time or were refused; seam=swept_volume; no_claim=nothing about how long a scan takes.
+#[test]
+fn a_hair_off_a_flat_side() {
+    let cases = [
+        (
+            "fuse(cylinder(12mm, 40mm, datum_z()), rotate(cylinder(10mm, 30mm, datum_z()), 1, 0, 0, 90deg))",
+            [0.001, 0.002, 1.0],
+        ),
+        (
+            "fuse(sphere(20mm), move(sphere(14mm), 11mm, 0mm, 0mm), cylinder(6mm, 30mm, datum_z()))",
+            [0.0, -1.0, 0.0001],
+        ),
+        (
+            "cut(cylinder(40mm, 14mm, datum_z()), move(sphere(34mm), 0mm, 0mm, 18mm))",
+            [1.0, 0.001, 0.002],
+        ),
+        (
+            "fillet(cylinder(40mm, 6mm, datum_z()), 2mm)",
+            [0.001, 0.002, 1.0],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (part, d) in cases {
+            scope.spawn(move || {
+                swept(part, d, 90.0);
+            });
+        }
+    });
+}
+
+// Value: protects=the clearance on the same moves, and on parts whose edges are hard to grow: many inner edges, edges that fade out, poles; fails_when=the grown part is not exact enough, is cut wrongly or not at all; why_new=each of these was refused or ran out of time; seam=swept_volume(.., clearance); no_claim=nothing about gears of thousands of faces (too slow here).
+#[test]
+fn hard_parts_get_their_clearance() {
+    let part = |s: &str| format!("fn main() {{ process fdm; emit {s}; }}");
+    let cases = [
+        (
+            part(
+                "cut(cone(40mm, 16mm, 24mm, datum_z()), \
+                 move(cone(34mm, 10mm, 26mm, datum_z()), 0mm, 0mm, -1mm))",
+            ),
+            [0.0, -1.0, 0.0001],
+        ),
+        (
+            part("fuse(fillet(box(40mm, 20mm, 6mm), 2mm), fillet(box(6mm, 20mm, 30mm), 2mm))"),
+            [0.0, -1.0, 0.0001],
+        ),
+        (
+            part(
+                "cut(fillet(box(40mm, 24mm, 12mm), 3mm), \
+                 move(cylinder(8mm, 40mm, datum_z()), 14mm, 12mm, -10mm))",
+            ),
+            [1.0, 0.001, 0.002],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        // Sharp edges that run out smoothly at the round end. (The kernel measures no distance to a
+        // rounding that ends in a point.)
+        scope.spawn(|| {
+            let mut b = OcctBackend::new();
+            let part = built(
+                &mut b,
+                include_str!("../../../examples/loft_transition.datum"),
+            );
+            let mut volume = |travel: f64| {
+                let swept = b
+                    .swept_volume(part, [0.0, 0.0, 1.0], travel, 0.3)
+                    .expect("swept volume");
+                let survey = b.survey(swept).expect("survey");
+                assert_eq!(survey.solids, 1);
+                assert!(survey.open.is_empty(), "{:?}", survey.open);
+                b.volume(swept).unwrap()
+            };
+            // Every mm further adds what is seen of it from above: its square foot, 0.3 mm larger
+            // all round.
+            let (a, c) = (40.0_f64, 0.3_f64);
+            let want = 10.0 * (a * a + 4.0 * a * c + PI * c * c);
+            let is = volume(60.0) - volume(50.0);
+            assert!((is - want).abs() < 1e-2, "{is}, not {want}");
+        });
+        for (source, way) in &cases {
+            scope.spawn(move || {
+                let mut b = OcctBackend::new();
+                let part = built(&mut b, source);
+                let swept = b
+                    .swept_volume(part, *way, 120.0, 0.3)
+                    .expect("swept volume");
+                let block = b.box3(120.0, 120.0, 100.0).unwrap();
+                let block = b.translate(block, -60.0, -60.0, -50.0).unwrap();
+                let cavity = b.cut(block, swept).expect("cut the cavity");
+                let play = b
+                    .distance(cavity, part)
+                    .unwrap_or_else(|e| panic!("{way:?}: {e:?} for {source}"));
+                assert!((play - 0.3).abs() < 1e-3, "{way:?}: {play} mm of play");
+            });
+        }
+    });
 }

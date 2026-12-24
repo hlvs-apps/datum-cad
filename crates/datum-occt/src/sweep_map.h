@@ -434,7 +434,7 @@ struct Arrangement : Source {
       if (pass == 0) most = std::max(options_.places, 4 * tot);  // a part of many edges needs many
       if (tot > most) throw TooFine("the part's outline needs too many points");
       al /= std::max<size_t>(1, tot);
-      Grid g = grid(std::max(al * 1.5, 1e-3));
+      Grid g = grid(std::max(al * 1.5, 1e-3), tot);
       g.build(tot, [&](size_t i, auto emit) {
         auto [k, j] = id[i];
         segcells(g, xy[k][j], xy[k][j + 1], er[k][j] * 4 + flo * 4, emit);
@@ -589,6 +589,7 @@ struct Arrangement : Source {
       for (auto& m : mark) cnt += m;
       for (auto& m : more) cnt += !m.empty();
       if (!cnt) break;
+      std::atomic<size_t> made{0};
       parallel(n, options_.threads, [&](size_t k, int) {
         bool any = false;
         for (size_t i = 0; i < er[k].size(); i++)
@@ -612,6 +613,7 @@ struct Arrangement : Source {
               r.push_back(err(k, t.back(), x.back(), m, q));
               t.push_back(m);
               x.push_back(q);
+              made++;
             }
             r.push_back(err(k, t.back(), x.back(), ts[k][i + 1], xy[k][i + 1]));
           } else if (mark[off[k] + i]) {
@@ -622,6 +624,7 @@ struct Arrangement : Source {
             r.push_back(err(k, m, q, ts[k][i + 1], xy[k][i + 1]));
             t.push_back(m);
             x.push_back(q);
+            made++;
           } else
             r.push_back(er[k][i]);
           t.push_back(ts[k][i + 1]);
@@ -631,6 +634,7 @@ struct Arrangement : Source {
         xy[k].swap(x);
         er[k].swap(r);
       });
+      if (!made) break;  // what is left is closer than places can be
     }
   }
   // Curves through one point of a vertical tangent plane leave it tangent to each other in
@@ -1146,7 +1150,8 @@ struct Arrangement : Source {
     for (const Segment& e : map_.segments)
       all += std::hypot(map_.points[e.a][0] - map_.points[e.b][0],
                         map_.points[e.a][1] - map_.points[e.b][1]);
-    borderGrid_ = grid(std::max(1.5 * all / std::max<size_t>(1, map_.segments.size()), 1e-3));
+    borderGrid_ = grid(std::max(1.5 * all / std::max<size_t>(1, map_.segments.size()), 1e-3),
+                       map_.segments.size());
     borderGrid_.build(map_.segments.size(), [&](size_t i, auto emit) {
       const Segment& e = map_.segments[i];
       segcells(borderGrid_, map_.points[e.a], map_.points[e.b], options_.snap, emit);
@@ -1161,7 +1166,8 @@ struct Arrangement : Source {
     for (int e : foldSegments_)
       mean += std::hypot(map_.points[map_.segments[e].a][0] - map_.points[map_.segments[e].b][0],
                          map_.points[map_.segments[e].a][1] - map_.points[map_.segments[e].b][1]);
-    foldGrid_ = grid(std::max(1.5 * mean / std::max<size_t>(1, foldSegments_.size()), 1e-3));
+    foldGrid_ = grid(std::max(1.5 * mean / std::max<size_t>(1, foldSegments_.size()), 1e-3),
+                     foldSegments_.size());
     foldGrid_.build(foldSegments_.size(), [&](size_t i, auto emit) {
       const Segment& e = map_.segments[foldSegments_[i]];
       segcells(foldGrid_, map_.points[e.a], map_.points[e.b], BESIDE, emit);
@@ -1255,10 +1261,12 @@ struct Arrangement : Source {
         emit(j * g.nx + i);
       }
   }
-  Grid grid(double h) const {
+  // A grid of cells of size `h`, or larger ones: for `n` things some dozens of cells each do.
+  Grid grid(double h, size_t n) const {
+    const double most = std::clamp(48. * (double)n, 2e5, 3e7);
     Grid g;
     double m = 1;
-    while ((X1 - X0 + 2 * m) / h * ((Y1 - Y0 + 2 * m) / h) > 3e7) h *= 1.3;
+    while ((X1 - X0 + 2 * m) / h * ((Y1 - Y0 + 2 * m) / h) > most) h *= 1.3;
     g.h = h;
     g.x0 = X0 - m;
     g.y0 = Y0 - m;
@@ -1274,7 +1282,7 @@ struct Arrangement : Source {
       al += std::hypot(map_.points[e.a][0] - map_.points[e.b][0],
                        map_.points[e.a][1] - map_.points[e.b][1]);
     al /= std::max<size_t>(1, s.size());
-    Grid g = grid(std::max(al * 1.5, 1e-3));
+    Grid g = grid(std::max(al * 1.5, 1e-3), s.size());
     g.build(s.size(), [&](size_t i, auto emit) {
       segcells(g, map_.points[s[i].a], map_.points[s[i].b], options_.snap, emit);
     });
@@ -1428,7 +1436,7 @@ struct Arrangement : Source {
       al += std::hypot(map_.points[e.a][0] - map_.points[e.b][0],
                        map_.points[e.a][1] - map_.points[e.b][1]);
     al /= std::max(1, ne);
-    Grid g = grid(std::max(al * 2, 1e-3));
+    Grid g = grid(std::max(al * 2, 1e-3), ne);
     g.build(ne, [&](size_t i, auto emit) {
       segcells(g, map_.points[map_.segments[i].a], map_.points[map_.segments[i].b], options_.snap,
                emit);
@@ -1614,7 +1622,7 @@ struct Arrangement : Source {
       al += std::hypot(S.p[q[0]].X() - S.p[q[1]].X(), S.p[q[0]].Y() - S.p[q[1]].Y());
     }
     al /= std::max<size_t>(1, tr.size());
-    triangleGrid_ = grid(std::max(al * .5, tm));
+    triangleGrid_ = grid(std::max(al * .5, tm), tr.size());
     triangleGrid_.build(tr.size(), [&](size_t i, auto emit) {
       auto& S = faces_[tr[i].first];
       auto& q = S.t0[tr[i].second];
