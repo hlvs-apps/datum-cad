@@ -3523,6 +3523,9 @@ pub struct StubBackend {
     /// The kept memo nodes ([`GeometryBackend::memo_keep`]), OUTSIDE the truncatable
     /// node arena — an arena truncate never touches them.
     memo_store: Vec<StubNode>,
+    /// What [`GeometryBackend::volume`] answers for every shape, if a test says so
+    /// ([`StubBackend::with_volume`]).
+    volume: Option<f64>,
 }
 
 /// The stub's handle encoding — the same scheme as the OCCT shim: a handle is
@@ -3542,6 +3545,15 @@ impl StubBackend {
     pub fn with_geom_memo() -> Self {
         StubBackend {
             memo: GeomMemo::new(true),
+            ..StubBackend::default()
+        }
+    }
+
+    /// A fresh stub backend that says every shape has `volume` mm³. For the tests of what checks
+    /// one.
+    pub fn with_volume(volume: f64) -> Self {
+        StubBackend {
+            volume: Some(volume),
             ..StubBackend::default()
         }
     }
@@ -4267,10 +4279,12 @@ impl GeometryBackend for StubBackend {
         // optimizer treats the mass objective as UNAVAILABLE (indeterminate), never
         // a fabricated number.
         self.require(h)?;
-        Err(GeometryError::new(
-            "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
-        )
-        .with_code("E0412"))
+        self.volume.ok_or_else(|| {
+            GeometryError::new(
+                "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
+            )
+            .with_code("E0412")
+        })
     }
 
     fn bounding_extent(&mut self, h: Handle, _dx: f64, _dy: f64, _dz: f64) -> GeometryResult<f64> {
