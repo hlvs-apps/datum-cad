@@ -188,7 +188,7 @@ impl Token {
             Token::Import => "`import`",
             Token::ImportGeometry => "`import_geometry`",
             Token::ImportAssembly => "`import_assembly`",
-            Token::ImportFont => "`import_font`",
+            Self::ImportFont => "`import_font`",
             Token::Pub => "`pub`",
             Token::Struct => "`struct`",
             Token::Fn => "`fn`",
