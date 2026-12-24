@@ -1856,6 +1856,9 @@ struct WrongBoolean : std::runtime_error {
 // deviation datum accepts in a shape. Closer points have no side (walls that coincide).
 static const double BOOLEAN_SIDE_TOL = 1e-3;
 
+// How far (mm) from a face that lies on another one a point is taken to tell what lies there.
+static const double BESIDE = 5e-3;
+
 // The relative error allowed on a volume bound.
 static const double BOOLEAN_VOLUME_REL = 1e-6;
 
@@ -2300,8 +2303,12 @@ struct BooleanOperand {
         if (!w->crossing) {
           w->crossing = std::make_unique<IntCurvesFace_Intersector>(w->face, Precision::Confusion());
         }
-        w->crossing->Perform(ray.line, 0.0, RealLast());
-        clean = w->crossing->IsDone() && !w->crossing->IsParallel();
+        try {
+          w->crossing->Perform(ray.line, 0.0, RealLast());
+          clean = w->crossing->IsDone() && !w->crossing->IsParallel();
+        } catch (const Standard_Failure&) {
+          clean = false;  // (its own search for a point on a curve can find none)
+        }
         for (int i = 1; clean && i <= w->crossing->NbPnt(); ++i) {
           if (w->crossing->WParameter(i) <= BOOLEAN_SIDE_TOL) {
             return TopAbs_ON;
@@ -2437,23 +2444,17 @@ struct BooleanOperand {
 // lies: outside the others (fuse keeps it, common drops it) or inside one or all of them (the
 // reverse), and for cut accordingly. One interior point of each piece tells. A piece whose box
 // meets no other operand is outside without a measurement, so a lost operand is found whatever
-// its size. A point within BOOLEAN_SIDE_TOL of another operand's surface says nothing, and a
+// its size. A point within BOOLEAN_SIDE_TOL of another operand's surface says nothing: the two points
+// beside it, one on either side of the piece, are added to `beside` (`require_points`). A
 // contradiction counts only when it is `certain`. Nor does a piece say anything that lies in or
 // on another solid of its own operand.
 //
 // This covers the bounding box: a result that does not reach as far as its operands misses the
-// pieces out there, and it holds no face that is not such a piece. Operands that are not solids
-// are not checked.
+// pieces out there, and it holds no face that is not such a piece.
 static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_BuilderAlgo& op,
-                          const std::vector<TopoDS_Shape>& shapes, const TopoDS_Shape& result) {
-  std::vector<BooleanOperand> operands;
-  operands.reserve(shapes.size());
-  for (const TopoDS_Shape& s : shapes) {
-    operands.emplace_back(s);
-    if (operands.back().solids.empty()) {
-      return;
-    }
-  }
+                          const std::vector<TopoDS_Shape>& shapes,
+                          std::vector<BooleanOperand>& operands, std::vector<gp_Pnt>& beside) {
+  const TopoDS_Shape& result = op.Shape();
   TopTools_MapOfShape in_result;
   for (TopExp_Explorer ex(result, TopAbs_FACE); ex.More(); ex.Next()) {
     in_result.Add(ex.Current());
@@ -2488,12 +2489,22 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     if (BOPTools_AlgoTools3D::PointInFace(piece, p, uv, context) != 0) {
       return;  // too thin to hold a point
     }
+    const auto look_beside = [&] {
+      gp_Pnt foot;
+      gp_Vec normal;
+      BRepGProp_Face(piece).Normal(uv.X(), uv.Y(), foot, normal);
+      if (normal.Magnitude() > 0.0) {
+        for (const double way : {-1.0, 1.0}) {
+          beside.push_back(p.Translated(normal.Normalized() * (way * BESIDE)));
+        }
+      }
+    };
     bool inside_any = false, inside_all = near.size() + 1 == operands.size();
     std::vector<TopAbs_State> sides;
     for (const std::size_t j : near) {
       sides.push_back(operands[j].side(p));
       if (sides.back() == TopAbs_ON) {
-        return;
+        return look_beside();
       }
       inside_any = inside_any || sides.back() == TopAbs_IN;
       inside_all = inside_all && sides.back() == TopAbs_IN;
@@ -2505,7 +2516,7 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
     // found in no time; the witnesses for a body with threads take a second.
     for (std::size_t j = 0; j < operands.size(); ++j) {
       if (j != k && operands[j].touches(p)) {
-        return;
+        return look_beside();
       }
     }
     for (std::size_t j = 0; j < operands.size(); ++j) {
@@ -2560,15 +2571,223 @@ static void require_faces(BooleanKind kind, const char* name, BRepAlgoAPI_Builde
   }
 }
 
+// What the two operands of a boolean share, measured without one when somebody asks (`Overlap`), and once.
+class SharedByTwo {
+ public:
+  // `given`: that is measured already.
+  explicit SharedByTwo(const LineSearch& lines, const Overlap* given = nullptr)
+      : lines_(lines), a_(lines.operands().front()), b_(lines.operands().back()), given_(given) {}
+
+  const Overlap& measured() {
+    return given_ != nullptr ? *given_ : own_ ? *own_ : own_.emplace(a_, b_, skins_, lines_.facing());
+  }
+
+  // Whether a point was found that lies in both for certain.
+  bool in_both() const { return in_both_; }
+  void found_in_both() { in_both_ = true; }
+
+ private:
+  const LineSearch& lines_;
+  TopoDS_Shape a_, b_;
+  const Overlap* given_;
+  Skins skins_;
+  std::optional<Overlap> own_;
+  bool in_both_ = false;
+};
+
+// What a point says of a boolean. (Nothing: it lies close to a surface.)
+enum class PointSays { Right, Wrong, Nothing };
+
+// Whether `result`, a boolean of the `operands`, is wrong at the point `p`: it lies in it though it must not,
+// or the other way round, or in two solids of it at once.
+static PointSays says(BooleanKind kind, std::vector<BooleanOperand>& operands, BooleanOperand& result,
+                      const gp_Pnt& p) {
+  std::vector<TopAbs_State> sides;
+  for (BooleanOperand& operand : operands) {
+    sides.push_back(operand.side(p));
+    if (sides.back() != TopAbs_IN && sides.back() != TopAbs_OUT) {
+      return PointSays::Nothing;
+    }
+  }
+  const auto in = [](TopAbs_State side) { return side == TopAbs_IN; };
+  const bool wanted = kind == BooleanKind::Common ? std::all_of(sides.begin(), sides.end(), in)
+                      : kind == BooleanKind::Cut
+                          ? in(sides.front()) && std::none_of(sides.begin() + 1, sides.end(), in)
+                          : std::any_of(sides.begin(), sides.end(), in);
+  int times = 0;  // that it holds the point
+  for (BooleanOperand::Solid& solid : result.solids) {
+    const TopAbs_State side = BooleanOperand::side(solid, p);
+    if (side != TopAbs_IN && side != TopAbs_OUT) {
+      return PointSays::Nothing;
+    }
+    times += in(side) ? 1 : 0;
+  }
+  if (times == (wanted ? 1 : 0)) {
+    return PointSays::Right;
+  }
+  for (std::size_t k = 0; k < operands.size(); ++k) {
+    // (Of overlapping solids in one operand the kernel makes what it likes.)
+    if (!operands[k].certain(p, sides[k]) || (times > 1 && operands[k].overlaps_itself())) {
+      return PointSays::Nothing;
+    }
+  }
+  return result.certain(p, times > 0 ? TopAbs_IN : TopAbs_OUT) ? PointSays::Wrong
+                                                                 : PointSays::Nothing;
+}
+
+// Throw `WrongBoolean` when one of the `points` contradicts the result of the boolean `op`. They lie
+// beside a face that runs along another, where the kernel can take the one for the other or keep both, and
+// beside lines that end at the edge of a face, where it can lose a part of one. Returns whether all of the
+// first `count` say that it is right.
+static bool require_points(BooleanKind kind, const char* name, BRepAlgoAPI_BuilderAlgo& op,
+                           std::vector<BooleanOperand>& operands, const std::vector<gp_Pnt>& points,
+                           std::size_t count, SharedByTwo* shared) {
+  if (points.empty()) {
+    return true;
+  }
+  BooleanOperand result(op.Shape());
+  bool right = true;
+  for (std::size_t k = 0; k < points.size(); ++k) {
+    const gp_Pnt& p = points[k];
+    PointSays said = PointSays::Nothing;
+    try {
+      said = says(kind, operands, result, p);
+    } catch (const Standard_Failure&) {
+      // The kernel cannot tell the side.
+    }
+    right = right && (k >= count || said == PointSays::Right);
+    if (said == PointSays::Wrong) {
+      if (shared != nullptr && operands[0].side(p) == TopAbs_IN && operands[1].side(p) == TopAbs_IN) {
+        shared->found_in_both();
+      }
+      char buf[320];
+      std::snprintf(buf, sizeof(buf),
+                    "E0417: %s: the geometry kernel returned a wrong solid: it does not hold what it "
+                    "must near (%.3f, %.3f, %.3f) mm",
+                    name, p.X(), p.Y(), p.Z());
+      throw WrongBoolean(buf);
+    }
+  }
+  return right;
+}
+
+// Throws unless `result`, a boolean of the two operands of `lines` that shows nothing wrong, has the volume
+// it must have by what the two share when measured without a boolean: for one that is not
+// `LineSearch::settled`, where something may be wrong that did not show. (Where the measurement says nothing,
+// and all that is open are places by the edge of a face, nothing speaks against it.)
+static void require_told(BooleanKind kind, const char* name, const LineSearch& lines,
+                         SharedByTwo& shared, const TopoDS_Shape& result) {
+  const Overlap& seen = shared.measured();
+  if (!seen.told() && lines.complete() && !lines.drawn()) {
+    return;
+  }
+  const Integral made = volume_integral(result);
+  double both = made.value, error = made.error;
+  if (kind != BooleanKind::Common) {
+    const Integral a = volume_integral(lines.operands()[0]), b = volume_integral(lines.operands()[1]);
+    both = kind == BooleanKind::Cut ? a.value - made.value : a.value + b.value - made.value;
+    error += a.error + b.error;
+  }
+  if (!seen.told() || !std::isfinite(error)) {
+    throw WrongBoolean(std::string("E0417: ") + name +
+                       ": the geometry kernel's solid could not be checked: not every place where "
+                       "the faces come close could be told, and its volume does not settle it");
+  }
+  if (std::fabs(both - seen.measured().value) > seen.measured().error + error + 1e-6) {
+    char buf[320];
+    std::snprintf(buf, sizeof(buf),
+                  "E0417: %s: the geometry kernel returned a wrong solid: by its volume the operands "
+                  "share %.6g mm^3, and measured without a boolean %.6g mm^3",
+                  name, both, seen.measured().value);
+    throw WrongBoolean(buf);
+  }
+}
+
+// How far (mm) `face` ends beside its `edge` at most, and how long that is.
+struct Beside {
+  double far = 0.0, length = 0.0;
+  Beside(const TopoDS_Face& face, const TopoDS_Edge& edge) {
+    constexpr int N = 32;
+    // (No further than the tolerance of the edge.)
+    if (BRep_Tool::Degenerated(edge) || !(BRep_Tool::Tolerance(edge) > BOOLEAN_SIDE_TOL)) {
+      return;
+    }
+    const BRepAdaptor_Curve line(edge), on_face(edge, face);
+    const double from = line.FirstParameter(), step = (line.LastParameter() - from) / N;
+    for (int k = 0; k <= N; ++k) {
+      const gp_Pnt at = line.Value(from + k * step);
+      far = std::max(far, at.Distance(on_face.Value(from + k * step)));
+      length += k > 0 ? at.Distance(line.Value(from + (k - 1) * step)) : 0.0;
+    }
+  }
+};
+
+// How much material (mm³) may be missing or too much where the faces of `s` end beside their edges.
+static double beside_edges(const TopoDS_Shape& s) {
+  double open = 0.0;
+  for (TopExp_Explorer face(s, TopAbs_FACE); face.More(); face.Next()) {
+    for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+      const Beside beside(TopoDS::Face(face.Current()), TopoDS::Edge(edge.Current()));
+      open += M_PI * beside.far * beside.far * beside.length;
+    }
+  }
+  return open;
+}
+
+// Throw `WrongBoolean` when a face of `result` ends far beside an edge that the boolean of `operands` made.
+// The kernel can lay an edge onto the wrong part of a surface, half a turn of a ring away, and raise the
+// tolerance of the edge until it holds that: then it finds nothing wrong, and the faces bound nothing.
+static void require_ends(const char* name, const std::vector<TopoDS_Shape>& operands,
+                         const TopoDS_Shape& result) {
+  constexpr double FAR = 0.1;  // (mm)
+  TopTools_IndexedMapOfShape given;
+  for (const TopoDS_Shape& s : operands) {
+    TopExp::MapShapes(s, TopAbs_EDGE, given);
+  }
+  for (TopExp_Explorer face(result, TopAbs_FACE); face.More(); face.Next()) {
+    for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+      const TopoDS_Edge& e = TopoDS::Edge(edge.Current());
+      if (BRep_Tool::Tolerance(e) > FAR && !given.Contains(e) &&
+          Beside(TopoDS::Face(face.Current()), e).far > FAR) {
+        const BRepAdaptor_Curve line(e);
+        const gp_Pnt at = line.Value(line.FirstParameter());
+        char buf[320];
+        std::snprintf(buf, sizeof(buf),
+                      "E0417: %s: the geometry kernel returned a wrong solid: a face ends beside its edge "
+                      "near (%.3f, %.3f, %.3f) mm",
+                      name, at.X(), at.Y(), at.Z());
+        throw WrongBoolean(buf);
+      }
+    }
+  }
+}
+
 // What is wrong with the shape of the boolean `op` of the operands of `lines`: a face contradicts them
-// (`require_faces`), a line is lost in which two of their faces cross, or a piece of a face. Where a
+// (`require_faces`) or a point beside one (`require_points`), a line is lost in which two of their faces
+// cross, or a piece of a face, a face ends beside its edge (`require_ends`), or its volume is not what the
+// two of them allow (`require_told`). Where a
 // line is lost, neither face was split, so a piece of each lies on both sides of the other, and one
-// point of it does not show that. Null when nothing is wrong.
+// point of it does not show that. Null when nothing is wrong. Operands that are not solids are only looked
+// through for lines. `shared`: of two operands.
 static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
-                                        BRepAlgoAPI_BuilderAlgo& op, LineSearch& lines) {
+                                        BRepAlgoAPI_BuilderAlgo& op, LineSearch& lines,
+                                        SharedByTwo* shared) {
   const std::optional<LineSearch::Fault> fault = lines.fault(op, kind == BooleanKind::Common);
   try {
-    require_faces(kind, name, op, lines.operands(), op.Shape());
+    std::vector<BooleanOperand> given;
+    for (const TopoDS_Shape& s : lines.operands()) {
+      given.emplace_back(s);
+    }
+    bool settled = lines.settled();
+    if (std::none_of(given.begin(), given.end(), [](const auto& s) { return s.solids.empty(); })) {
+      std::vector<gp_Pnt> beside = lines.beside_edges();
+      const std::size_t at_lines = beside.size();
+      require_faces(kind, name, op, lines.operands(), given, beside);
+      if (!fault) {
+        const bool right = require_points(kind, name, op, given, beside, at_lines, shared);
+        settled = settled || (lines.complete() && !lines.drawn() && right);
+      }
+    }
     if (fault) {
       char buf[320];
       std::snprintf(buf, sizeof(buf),
@@ -2577,34 +2796,14 @@ static std::exception_ptr what_is_wrong(BooleanKind kind, const char* name,
                     name, fault->what, fault->at.X(), fault->at.Y(), fault->at.Z());
       throw WrongBoolean(buf);
     }
+    require_ends(name, lines.operands(), op.Shape());
+    if (shared != nullptr && !settled) {
+      require_told(kind, name, lines, *shared, op.Shape());
+    }
   } catch (const WrongBoolean&) {
     return std::current_exception();
   }
   return nullptr;
-}
-
-// Throws unless `result`, a boolean of the two shapes of `lines` that shows nothing wrong, has the volume it
-// must have by what the two share when measured without a boolean: where not every face of theirs could be
-// looked at, a line may be lost that did not show.
-static void require_told(BooleanKind kind, const char* name, const LineSearch& lines,
-                         const TopoDS_Shape& result) {
-  if (lines.complete()) {
-    return;
-  }
-  const TopoDS_Shape &a = lines.operands()[0], &b = lines.operands()[1];
-  Skins skins;
-  const Overlap shared(a, b, skins);
-  const Integral made = volume_integral(result), va = volume_integral(a), vb = volume_integral(b);
-  const double both = kind == BooleanKind::Common ? made.value
-                      : kind == BooleanKind::Cut  ? va.value - made.value
-                                                  : va.value + vb.value - made.value;
-  const double error = made.error + va.error + vb.error;
-  if (!shared.told() || !std::isfinite(error) ||
-      std::fabs(both - shared.measured().value) > shared.measured().error + error + 1e-6) {
-    throw WrongBoolean(std::string("E0417: ") + name +
-                       ": the geometry kernel's solid could not be checked: not every place where "
-                       "the faces come close could be looked at, and its volume does not settle it");
-  }
 }
 
 // Whether the faces of `faces` bound a volume (defined with `edge_balance`).
@@ -2863,28 +3062,35 @@ static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   LineSearch lines(shapes);
-  if (!lines.complete() && operands.size() > 2) {
-    // What only two of them share can be measured: one after the other.
+  // What only two of them share can be measured: then one after the other.
+  const auto in_turn = [&] {
     TopoDS_Shape so_far = operands.front();
     for (std::size_t k = 1; k < operands.size(); ++k) {
       so_far = boolean_of(kind, name, {so_far, operands[k]});
     }
     return so_far;
+  };
+  if (!lines.complete() && operands.size() > 2) {
+    return in_turn();
   }
+  SharedByTwo two(lines);
+  SharedByTwo* const shared = operands.size() == 2 ? &two : nullptr;
   std::unique_ptr<SolidBoolean> made = boolean_made(kind, name, operands, lines, shares);
-  const std::exception_ptr wrong = what_is_wrong(kind, name, *made, lines);
+  const std::exception_ptr wrong = what_is_wrong(kind, name, *made, lines, shared);
   for (std::exception_ptr still = wrong; still;) {
     if (!t_draw_lines || !lines.draw()) {
       std::rethrow_exception(wrong);
     }
+    if (operands.size() > 2) {
+      return in_turn();
+    }
     try {
       made = boolean_made(kind, name, operands, lines, shares);
-      still = what_is_wrong(kind, name, *made, lines);
+      still = what_is_wrong(kind, name, *made, lines, shared);
     } catch (...) {
       std::rethrow_exception(wrong);  // the kernel gives up on these operands
     }
   }
-  require_told(kind, name, lines, made->Shape());
   if (lines.drawn()) {
     return lines.without_lines(*made, made->Shape());
   }
@@ -6372,43 +6578,50 @@ std::size_t OcctCtx::section(std::size_t h, std::size_t axis, double offset,
         continue;
       }
       // `boolean_of`'s steps, spelled out: the cut faces are read from the operation's history.
-      const std::vector<TopoDS_Shape> operands = imprint_crossings({solid, halfspace});
-      SolidCommon op;
-      TopTools_ListOfShape args, tools;
-      args.Append(operands[0]);
-      tools.Append(operands[1]);
-      op.SetArguments(args);
-      op.SetTools(tools);
-      op.SetNonDestructive(Standard_True);
-      op.SetRunParallel(Standard_False);
-      op.Build();
-      if (!op.IsDone() || op.HasErrors()) {
-        throw std::runtime_error("the section boolean failed");
+      const std::vector<TopoDS_Shape> operands{solid, halfspace};
+      LineSearch lines(imprint_crossings(operands));
+      SharedByTwo shared(lines);
+      std::unique_ptr<SolidBoolean> made;
+      std::exception_ptr first;
+      for (std::exception_ptr wrong; made == nullptr || wrong != nullptr;) {
+        made = boolean_made(BooleanKind::Common, "section", operands, lines, nullptr);
+        wrong = what_is_wrong(BooleanKind::Common, "section", *made, lines, &shared);
+        first = first != nullptr ? first : wrong;
+        if (wrong != nullptr && !lines.draw()) {
+          std::rethrow_exception(first);
+        }
       }
-      const TopoDS_Shape res = op.Shape();
-      if (res.IsNull()) {
-        continue;
+      const auto on_plane = [&](const TopoDS_Shape& face) {
+        return face.ShapeType() == TopAbs_FACE && face_on_plane(TopoDS::Face(face), axis, offset);
+      };
+      TopoDS_Shape res = made->Shape();
+      TopTools_IndexedMapOfShape res_faces;
+      if (lines.drawn()) {
+        // The edges that were drawn are no part of the section. Without them its faces have no history: they
+        // are those on the plane, unless the part has one there itself.
+        for (TopExp_Explorer ex(solid, TopAbs_FACE); ex.More(); ex.Next()) {
+          if (on_plane(ex.Current())) {
+            std::rethrow_exception(first);
+          }
+        }
+        res = lines.without_lines(*made, res);
+        TopExp::MapShapes(res, TopAbs_FACE, res_faces);
+        for (int k = 1; k <= res_faces.Extent(); ++k) {
+          if (on_plane(res_faces(k))) {
+            cut_faces.push_back(TopoDS::Face(res_faces(k)));
+          }
+        }
+      } else {
+        TopExp::MapShapes(res, TopAbs_FACE, res_faces);
+        for (TopTools_ListOfShape::Iterator it(made->Modified(cap)); it.More(); it.Next()) {
+          if (res_faces.Contains(it.Value()) && on_plane(it.Value())) {
+            cut_faces.push_back(TopoDS::Face(it.Value()));
+          }
+        }
       }
-      LineSearch lines(operands);
-      if (const std::exception_ptr wrong =
-              what_is_wrong(BooleanKind::Common, "section", op, lines)) {
-        std::rethrow_exception(wrong);
-      }
-      require_told(BooleanKind::Common, "section", lines, res);
       for (TopExp_Explorer ex(res, TopAbs_SOLID); ex.More(); ex.Next()) {
         builder.Add(kept, ex.Current());
         ++nkept;
-      }
-      TopTools_IndexedMapOfShape res_faces;
-      TopExp::MapShapes(res, TopAbs_FACE, res_faces);
-      for (TopTools_ListOfShape::Iterator it(op.Modified(cap)); it.More(); it.Next()) {
-        if (it.Value().ShapeType() != TopAbs_FACE || !res_faces.Contains(it.Value())) {
-          continue;
-        }
-        const TopoDS_Face f = TopoDS::Face(it.Value());
-        if (face_on_plane(f, axis, offset)) {
-          cut_faces.push_back(f);
-        }
       }
     }
     if (cut_faces.empty() || nkept == 0) {
@@ -9991,15 +10204,16 @@ static double operand_mass(const SolidFacts* facts, const TopoDS_Shape& s) {
 }
 
 // The volume of a boolean COMMON of the two operands of `lines`, made of `a` and `b` (with OCCT's fuzzy
-// value `fuzzy`; 0 = exact), and the result shape. A failed boolean throws; an empty result is 0. With facts for
+// value `fuzzy`; 0 = exact) with how far it may be off, and the result shape. A failed boolean throws; an empty
+// result is 0. With facts for
 // both arguments (`facts_a` for `a`'s solids, `facts_b` for `b`'s), an exact common whose
 // argument solids are all known not to be inverted skips the boolean's own inverted-solid
 // check (see `SolidFacts`): the same result. `wrong` is set when the result contradicts its
-// operands (`require_faces`) — a lost section line that makes overlapping solids look
+// operands (`what_is_wrong`) — a lost section line that makes overlapping solids look
 // clear of each other, for one.
-static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
-                        TopoDS_Shape& result, bool& wrong, const SolidFacts* facts_a,
-                        const SolidFacts* facts_b, LineSearch& lines) {
+static Integral common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuzzy,
+                          TopoDS_Shape& result, bool& wrong, const SolidFacts* facts_a,
+                          const SolidFacts* facts_b, LineSearch& lines, SharedByTwo& shared) {
   wrong = false;
   const std::vector<TopoDS_Shape>& shapes = lines.operands();
   SolidCommon common;
@@ -10028,21 +10242,23 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
     throw std::runtime_error("common (intersection) boolean failed");
   }
   result = common.Shape();
-  wrong = what_is_wrong(BooleanKind::Common, "common_volume", common, lines) != nullptr;
-  if (result.IsNull()) {
-    return 0.0;
+  wrong = what_is_wrong(BooleanKind::Common, "common_volume", common, lines, &shared) != nullptr;
+  Integral vol;
+  if (!result.IsNull()) {
+    vol = volume_integral(result);
+    vol.error += beside_edges(result);
   }
-  const double vol = signed_volume(result);
   // A non-finite measurement (NaN/Inf) must NOT clamp to "zero overlap": `NaN > 0.0`
   // is false, so the clamp below would report NO interference — a caller (the channel
   // verifier, the discharge engine) would read that as a clean clear. Surface it as an
   // error so it becomes Indeterminate, never a silent false pass.
-  if (!std::isfinite(vol)) {
+  if (!std::isfinite(vol.value)) {
     throw std::runtime_error("common_volume: non-finite intersection measurement");
   }
   // Volume can come back marginally negative on a degenerate/empty result due to
   // orientation; clamp to zero so callers see a clean non-negative measure.
-  return vol > 0.0 ? vol : 0.0;
+  vol.value = std::max(0.0, vol.value);
+  return vol;
 }
 
 // Whether a boolean COMMON `result` is consistent with the point classifier (B16): every
@@ -10120,14 +10336,14 @@ static double in_tolerances(const TopoDS_Shape& s) {
   return hidden;
 }
 
-// The volume of the common of `sa` and `sb`, VERIFIED (B16): the faces are compared with the operands
-// (`require_faces`), and a common holding at least
+// The volume of the common of `sa` and `sb`, VERIFIED (B16): the result is compared with the operands
+// (`what_is_wrong`), its volume has to be known, and a common holding at least
 // half of the smaller operand — the whole-operand misclassification an exact boolean can
 // produce on touching B-spline faces — is checked against the point classifier before it
 // is believed. A wrong result is computed again with lines drawn into the operands (`LineSearch`),
 // an inconsistent one with a small fuzzy value (1e-5, then
-// 1e-4 mm: far below any engineering interference), and verified again. Where none is right and the
-// faces cross, the volume is measured without a boolean (`Overlap`), and the error returned with it is
+// 1e-4 mm: far below any engineering interference), and verified again. Where none is right, the volume is
+// measured without a boolean (`Overlap`), and the error returned with it is
 // how far it may be off (0 for a boolean). Else it
 // is an error (INDETERMINATE upstream), never a confident collision or clear. `centre`
 // (when given) receives the common's centre of mass. `facts_a` / `facts_b` (when given): the
@@ -10141,14 +10357,22 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
                                const SolidFacts* facts_a, const SolidFacts* facts_b,
                                const Overlap* seen = nullptr, CommonAt* about = nullptr) {
   LineSearch lines(imprint_crossings({sa, sb}));
-  Skins skins;
-  std::optional<Overlap> own;
-  const auto measured = [&]() -> const Overlap& {
-    return seen != nullptr ? *seen : own ? *own : own.emplace(sa, sb, skins);
+  SharedByTwo shared(lines, seen);
+  const auto fits = [&](double volume) { return seen == nullptr || seen->can_be(volume); };
+  // (A verdict on two bodies takes 1e-4 mm³ for none.)
+  const auto known = [](const Integral& v) {
+    return v.error <= std::max(1e-4, BOOLEAN_VOLUME_REL * v.value);
   };
-  // (Where not every face could be looked at, a lost line may not have shown.)
-  const auto fits = [&](double volume) {
-    return (seen == nullptr && lines.complete()) || measured().can_be(volume);
+  // Of a volume that is right as far as can be seen: 0 where that is known. Where not everything could be
+  // looked at, what the two share lies between it and what is measured without a boolean.
+  const auto believed = [&](const Integral& v) -> Integral {
+    if (lines.complete()) {
+      return {v.value, known(v) ? 0.0 : v.error};
+    }
+    const Integral& other = shared.measured().measured();
+    const double low = std::max(0.0, std::min(v.value, other.value - other.error));
+    const double high = std::max(v.value, other.value + other.error);
+    return {0.5 * (low + high), 0.5 * (high - low)};
   };
   const auto describe = [&](const TopoDS_Shape& r, double volume, double fuzzy) {
     if (centre == nullptr || r.IsNull()) {
@@ -10173,56 +10397,96 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
   };
   TopoDS_Shape result;
   bool wrong = false;
-  const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b, lines);
-  const bool believed = !wrong, lost = lines.lost() || !(vol > 1e-6);
-  if (!wrong && fits(vol)) {
-    if (!(vol > 1e-6)) {
-      return {vol, 0.0};
+  std::optional<Integral> vague;  // of all that are right but for an error that is too large, the closest
+  const Integral first = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b, lines, shared);
+  const double vol = first.value;
+  const bool right = !wrong, lost = lines.lost() || !(vol > 1e-6);
+  const auto told = [&](const Integral& v) {
+    if (!known(v) && (!vague || v.error < vague->error)) {
+      vague = v;
+    }
+    return known(v);
+  };
+  if (right && fits(vol)) {
+    if (!(vol > 1e-6) && told(first)) {
+      return believed(first);
     }
     const double mass_a = operand_mass(facts_a, sa);
     const double mass_b = operand_mass(facts_b, sb);
     const double smaller = std::min(std::fabs(mass_a), std::fabs(mass_b));
-    if (!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) {
+    if ((!(vol >= 0.5 * smaller) || common_is_consistent(result, sa, sb)) && told(first)) {
       describe(result, vol, 0.0);
-      return {vol, 0.0};
+      return believed(first);
     }
   }
-  const auto again = [&](double fuzzy) -> std::optional<double> {
+  const auto again = [&](double fuzzy) -> std::optional<Integral> {
     TopoDS_Shape retry;
-    const double v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines);
-    if (!wrong && (!(v > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v)) {
-      describe(retry, v, fuzzy);
-      return v;
+    const Integral v = common_of(sa, sb, fuzzy, retry, wrong, facts_a, facts_b, lines, shared);
+    if (!wrong && (!(v.value > 1e-6) || common_is_consistent(retry, sa, sb)) && fits(v.value) &&
+        told(v)) {
+      describe(retry, v.value, fuzzy);
+      return believed(v);
     }
     return std::nullopt;
   };
-  const auto with_lines = [&]() -> std::optional<double> {
-    std::optional<double> v;
-    while (t_draw_lines && !v && lines.draw()) {
+  const auto with_lines = [&](std::size_t most_pairs) -> std::optional<Integral> {
+    std::optional<Integral> v;
+    while (t_draw_lines && !v && lines.draw(most_pairs)) {
       try {
         v = again(0.0);
       } catch (...) {
         break;  // the kernel gives up on these operands
       }
-      if (!wrong) {
-        break;
-      }
     }
     lines.undraw();
     return v;
   };
-  const auto with_fuzz = [&]() -> std::optional<double> {
-    const std::optional<double> v = again(1e-5);
+  const auto with_fuzz = [&]() -> std::optional<Integral> {
+    const std::optional<Integral> v = again(1e-5);
     return v ? v : again(1e-4);
   };
-  // An empty common has lost its lines; of too large a one that has them the kernel took faces for each
-  // other that are none. (Each way seldom helps the other.)
-  for (const bool lines_now : {lost, !lost}) {
-    if (const std::optional<double> v = lines_now ? with_lines() : with_fuzz()) {
-      return {*v, 0.0};
+  // What the two share as it is seen without a boolean, if that is known closely (to 1 %, or 0.01 mm³): and
+  // it is nothing only where their faces do not cross and no point lies in both. (Of a solid turned inside out
+  // a boolean takes what lies around it.)
+  const auto close = [&](const Integral& v) {
+    const double mass_a = operand_mass(facts_a, sa), mass_b = operand_mass(facts_b, sb);
+    return mass_a > 0.0 && mass_b > 0.0 &&
+           v.error <= std::min(std::max(0.01 * v.value, 0.01), 0.5 * std::min(mass_a, mass_b));
+  };
+  const auto without_boolean = [&]() -> std::optional<Integral> {
+    const bool share = lines.cross() || shared.in_both();
+    if (seen != nullptr || !(share || lines.complete())) {
+      return std::nullopt;
     }
+    const Overlap& without = shared.measured();
+    const bool nothing = without.can_be(0.0);
+    if (!without.told() || nothing == share || !close(without.measured())) {
+      return std::nullopt;
+    }
+    if (centre != nullptr) {
+      *centre = gp_Pnt(without.centre());
+    }
+    return nothing ? Integral{0.0, 0.0} : without.measured();
+  };
+  // An empty common has lost its lines; of too large a one that has them the kernel took faces for each
+  // other that are none. (Each way seldom helps the other.) Between two bodies nearly in one place it takes
+  // many lines, and long: then rather an answer that is known less closely.
+  constexpr std::size_t FIRST = 30, ALL = LineSearch::MOST_PAIRS;
+  std::optional<Integral> mended;
+  if (lost) {
+    mended = with_lines(FIRST);
+    mended = mended ? mended : without_boolean();
+    mended = mended ? mended : with_lines(ALL);
+    mended = mended ? mended : with_fuzz();
+  } else {
+    mended = with_fuzz();
+    mended = mended ? mended : with_lines(ALL);
+    mended = mended ? mended : without_boolean();
   }
-  if (believed && seen != nullptr && about != nullptr) {
+  if (mended) {
+    return *mended;
+  }
+  if (right && seen != nullptr && about != nullptr) {
     // The two disagree, or the measurement is not close enough to say: what is shared is what the
     // one says, or the other, or lies between.
     const Integral& other = seen->measured();
@@ -10234,20 +10498,8 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
     about->error = 0.5 * (high - low);
     return {0.5 * (low + high), 0.0};
   }
-  // No boolean of the two is right. What they share is what is seen without one, if that is known
-  // closely (to 1 %, or 0.01 mm³), and it is nothing only where their faces do not cross. (Of a solid
-  // turned inside out a boolean takes what lies around it.)
-  const double mass_a = operand_mass(facts_a, sa), mass_b = operand_mass(facts_b, sb);
-  if (seen == nullptr && mass_a > 0.0 && mass_b > 0.0 && (lines.cross() || lines.complete())) {
-    const Integral& volume = measured().measured();
-    const bool nothing = measured().can_be(0.0);
-    if (measured().told() && nothing != lines.cross() &&
-        volume.error <= std::min(std::max(0.01 * volume.value, 0.01), 0.5 * std::min(mass_a, mass_b))) {
-      if (centre != nullptr) {
-        *centre = gp_Pnt(measured().centre());
-      }
-      return nothing ? Integral{0.0, 0.0} : volume;
-    }
+  if (vague && seen == nullptr && close(*vague)) {
+    return *vague;
   }
   throw std::runtime_error(
       "common_volume: the boolean intersection is inconsistent with the point classifier "

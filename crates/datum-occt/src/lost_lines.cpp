@@ -58,6 +58,7 @@
 
 #include "src/boxes.h"
 #include "src/measure.h"
+#include "src/overlap.h"
 
 namespace datum_occt {
 namespace {
@@ -76,10 +77,6 @@ constexpr double INEXACT = 1e-3;
 // more pairs of rings, balls and pins come out right, and the faces fall into crumbs.)
 constexpr std::size_t LINES = 3;
 constexpr int MOST_ROUNDS = 7;
-
-// Nor so many that more pairs of faces than this come near each other in all of them (a hundred take the
-// kernel some seconds: two threads nearly in one place have a thousand).
-constexpr std::size_t MOST_PAIRS = 400;
 
 // After so many rounds that lost no less than one before, the kernel will not get it right.
 constexpr int PATIENCE = 2;
@@ -421,6 +418,7 @@ std::optional<LineSearch::Fault> LineSearch::fault(BRepAlgoAPI_BuilderAlgo& op, 
     return sides.size() == 2 && b.kept[sides[0]] != b.kept[sides[1]];
   };
   lost_.clear();
+  untold_.clear();
   std::optional<Fault> first;
   for (std::size_t k = 0; k < places_.size(); ++k) {
     const Place& c = places_[k];
@@ -429,6 +427,7 @@ std::optional<LineSearch::Fault> LineSearch::fault(BRepAlgoAPI_BuilderAlgo& op, 
     // (At the edge of the one the two may only touch.)
     if (std::any_of(a.own.begin(), a.own.end(), runs) ||
         std::any_of(b.own.begin(), b.own.end(), runs)) {
+      untold_.push_back(k);
       continue;
     }
     const char* what = "it lost the line in which two faces cross";
@@ -458,6 +457,51 @@ std::optional<LineSearch::Fault> LineSearch::fault(BRepAlgoAPI_BuilderAlgo& op, 
     }
   }
   return first ? first : torn(op, now_);
+}
+
+gp_XYZ LineSearch::facing() const {
+  gp_XYZ best = Overlap::VIEW;
+  double seen = -1.0;  // the worst sine of the angle to a face there
+  for (int k = 0; k < 13; ++k) {
+    // The usual one, and the axes and what lies between them, all turned a little the same way.
+    static constexpr std::array<std::array<int, 3>, 12> WAYS{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                                                              {1, 1, 0}, {1, -1, 0}, {1, 0, 1},
+                                                              {1, 0, -1}, {0, 1, 1}, {0, 1, -1},
+                                                              {1, 1, 1}, {1, -1, 1}, {-1, 1, 1}}};
+    gp_XYZ way = Overlap::VIEW;
+    if (k > 0) {
+      const auto& [x, y, z] = WAYS[static_cast<std::size_t>(k - 1)];
+      way = gp_XYZ(x + 0.071 * y - 0.053 * z, y - 0.071 * x + 0.037 * z, z + 0.053 * x - 0.037 * y);
+      way.Normalize();
+    }
+    double worst = 1.0;
+    for (const Place& c : places_) {
+      worst = std::min({worst, std::fabs(c.normal_a.XYZ().Dot(way)), std::fabs(c.normal_b.XYZ().Dot(way))});
+    }
+    if (worst > seen + 0.1) {  // (the usual one unless another is clearly better)
+      seen = worst;
+      best = way;
+    }
+  }
+  return best;
+}
+
+std::vector<gp_Pnt> LineSearch::beside_edges() const {
+  // How far (mm) from both faces they lie, and from the line at most.
+  constexpr double OFF = 3e-3, FAR = 0.5;
+  std::vector<gp_Pnt> out;
+  for (const std::size_t k : untold_) {
+    const Place& c = places_[k];
+    for (const gp_Vec& way : {c.normal_a + c.normal_b, c.normal_a - c.normal_b}) {
+      // (Along the middle between the two faces the distance to them grows by half of `way`.)
+      const double length = way.Magnitude(), far = length > 0.0 ? 2.0 * OFF / length : INF;
+      if (far <= FAR) {
+        out.push_back(c.at.Translated(way * (far / length)));
+        out.push_back(c.at.Translated(way * (-far / length)));
+      }
+    }
+  }
+  return out;
 }
 
 // A face of `operands` that `op` cut into pieces and lost one of.
@@ -490,13 +534,13 @@ std::optional<LineSearch::Fault> LineSearch::torn(BRepAlgoAPI_BuilderAlgo& op,
   return std::nullopt;
 }
 
-bool LineSearch::draw() {
+bool LineSearch::draw(std::size_t most_pairs) {
   // (The less is lost, the nearer it is to being right. Where nothing is, it is wrong in another way.)
   if (!lost_.empty() && lost_.size() < least_) {
     least_ = lost_.size();
     tries_ = 0;
   }
-  if (rounds_ == MOST_ROUNDS || tries_ == PATIENCE || pairs_ * rounds_ >= MOST_PAIRS) {
+  if (rounds_ == MOST_ROUNDS || tries_ == PATIENCE || pairs_ * rounds_ >= most_pairs) {
     return false;
   }
   ++rounds_;

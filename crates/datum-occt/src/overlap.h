@@ -39,8 +39,12 @@ class Skins {
 // against where a volume counts twice what solids share. Reads only the shapes.
 class Overlap {
  public:
-  // (An open surface bounds nothing: then nothing can be told.)
-  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins);
+  // The direction it looks along: such that no wall of a usual part stands upright along it.
+  static const gp_XYZ VIEW;
+
+  // (An open surface bounds nothing: then nothing can be told.) A thin lens between two faces is not seen
+  // well where they stand nearly along `view`.
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view = VIEW);
 
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }

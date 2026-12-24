@@ -353,17 +353,16 @@ std::vector<TopoDS_Shape> bodies_of(const TopoDS_Shape& s) {
 
 // ---- the sum over the pairs of triangles ---------------------------------------------------
 
-// The directions u, v and w: turned so that no wall of a usual part stands upright along w, where
-// it would cover nothing.
-const std::array<gp_XYZ, 3>& frame() {
-  static const std::array<gp_XYZ, 3> axes = [] {
-    gp_XYZ w(0.38196601, 0.27639320, 0.88167787);
-    w.Normalize();
-    gp_XYZ u = gp_XYZ(0.92387953, -0.31783725, 0.21356).Crossed(w);
-    u.Normalize();
-    return std::array<gp_XYZ, 3>{u, w.Crossed(u), w};
-  }();
-  return axes;
+// The directions u, v and w, the last one that of `view`. (What stands upright along w covers nothing.)
+using Frame = std::array<gp_XYZ, 3>;
+Frame frame_along(gp_XYZ w) {
+  w.Normalize();
+  gp_XYZ u = gp_XYZ(0.92387953, -0.31783725, 0.21356).Crossed(w);
+  if (!(u.Modulus() > 0.1)) {
+    u = gp_XYZ(-0.31783725, 0.21356, 0.92387953).Crossed(w);
+  }
+  u.Normalize();
+  return {u, w.Crossed(u), w};
 }
 
 struct Point {
@@ -425,7 +424,8 @@ struct Placed {
   double most = 0.0;  // no face is further from its triangle
   Bnd_Box box;        // of the corners, along the axes of the world
   gp_Trsf stand;      // from where the skin is to where the body stands
-  gp_XYZ from;        // the point all of the above is measured from, one for both shapes
+  gp_XYZ from;        // the point all of the above is measured from, and the directions u, v and w:
+  Frame frame;        // both one for both shapes
 
   const std::vector<Patch>& patches() const { return cut.empty() ? skin->patches : cut; }
 
@@ -437,7 +437,7 @@ struct Placed {
       x -= from;
       box.Add(gp_Pnt(x));
       for (int c = 0; c < 3; ++c) {
-        const double q = x.Dot(frame()[c]);
+        const double q = x.Dot(frame[c]);
         corners[k].SetCoord(c + 1, q);
         lo[c] = std::min(lo[c], q);
         hi[c] = std::max(hi[c], q);
@@ -449,9 +449,11 @@ struct Placed {
   }
 };
 
-Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from) {
+Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from,
+             const Frame& frame) {
   Placed out;
   out.from = from;
+  out.frame = frame;
   out.stand = body.Location().Transformation();
   out.skin = std::move(skin);
   for (const Patch& p : out.skin->patches) {
@@ -474,6 +476,7 @@ bool cut_doubted(Placed& body) {
   Placed out;
   out.stand = body.stand;
   out.from = body.from;
+  out.frame = body.frame;
   out.skin = body.skin;
   const auto keep = [&](const Patch& p) {
     out.cut.push_back(p);
@@ -823,7 +826,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
   for (int c = 0; c < 3; ++c) {
     double from = 0.0, to = 0.0;
     for (int k = 0; k < 3; ++k) {
-      const double d = frame()[c].Coord(k + 1);
+      const double d = a.frame[c].Coord(k + 1);
       const double x = std::max(p[k], q[k]) - room, y = std::min(p[k + 3], q[k + 3]) + room;
       if (!(x < y)) {
         return;
@@ -960,7 +963,8 @@ std::vector<Body> boxed(const TopoDS_Shape& s) {
 
 // What the bodies `a` and `b` hold together. An infinite error: one of those that meet cannot be
 // measured.
-Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skins& skins) {
+Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, const Frame& frame,
+            Skins& skins) {
   Shared shared;
   for (Body& x : a) {
     for (Body& y : b) {
@@ -969,7 +973,8 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skin
       }
       for (Body* body : {&x, &y}) {
         if (!body->placed) {
-          body->placed = std::make_unique<Placed>(place(body->shape, skins.of(body->shape), from));
+          body->placed =
+              std::make_unique<Placed>(place(body->shape, skins.of(body->shape), from, frame));
         }
       }
       const Skin &p = *x.placed->skin, &q = *y.placed->skin;
@@ -1012,7 +1017,10 @@ std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   return skin;
 }
 
-Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
+const gp_XYZ Overlap::VIEW(0.38196601, 0.27639320, 0.88167787);
+
+Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view) {
+  const Frame frame = frame_along(view);
   std::vector<Body> as = boxed(a), bs = boxed(b);
   // Measured from the middle of `a`: far from the origin, the rounding of the lines that the
   // triangles are cut along would be a volume.
@@ -1024,7 +1032,7 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
   if (!all.IsVoid() && !all.IsOpen()) {
     from = (all.CornerMin().XYZ() + all.CornerMax().XYZ()) * 0.5;
   }
-  Shared shared = look(as, bs, from, skins);
+  Shared shared = look(as, bs, from, frame, skins);
   // (1e-4 mm^3 is nothing in a volume.)
   const auto sharp = [&] { return shared.error <= SHARP * shared.area + 1e-4; };
   for (int cuts = 0; cuts < MOST_CUTS && std::isfinite(shared.error) && !sharp(); ++cuts) {
@@ -1037,14 +1045,14 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
     if (!finer) {
       break;
     }
-    shared = look(as, bs, from, skins);
+    shared = look(as, bs, from, frame, skins);
   }
   measured_ = {shared.volume, shared.error};
   surface_ = shared.area;
   if (shared.volume != 0.0) {
     centre_ = from;
     for (int c = 0; c < 3; ++c) {
-      centre_ += frame()[c] * (shared.moment.Coord(c + 1) / shared.volume);
+      centre_ += frame[c] * (shared.moment.Coord(c + 1) / shared.volume);
     }
   }
   told_ = sharp();
