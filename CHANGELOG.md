@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.43.1.0] - 2026-12-24
+
+### Fixed
+
+- **A STEP file holds what the design is, or datum says so.** An extruded offset of an ellipse or a spline was
+  written without its walls, or without any solid, while `datum build` said OK. Such curves and surfaces are now
+  written as splines, to 1e-4 mm or better. Every STEP and STL is read again and counted before it gets its name, and
+  a 3MF needs triangles on every face. What is missing is the error E0518 (E0502 from `assembly -o`), and an older
+  file stays as it was. A face the mesher gave up on is meshed again, finer, before it is an error (#64).
+- **A STEP import that has only triangles is a real body.** `move`, `rotate` and `mirror` did nothing to it, so every
+  check looked at the wrong place. Each triangle has a plane face now, and flat neighbours are one face: such a
+  part can be moved, cut, measured, checked for collisions, shown and drawn (#70, #135, #136).
+- **No body of an imported file is left out without a word.** Where the triangles of a solid do not close, cross each
+  other or have no thickness, `import_assembly` and `file.step#name` end with an error that names it; a whole-file
+  `import_geometry` keeps it as an open surface, and what is measured on it is INDETERMINATE. `import_assembly` still
+  leaves out loose surfaces beside the solids, but says so (W0448). A STEP with only curves or points is E0446.
+- **What bodies made of many small plane faces share is measured twice.** The kernel can lose all that two nearly equal
+  meshes share, so `interference(a, b) <= 1` passed for two balls almost in one place. Where a second measurement
+  contradicts the kernel, or cannot be made, a check is INDETERMINATE and a boolean ends with E0417. This holds for STL
+  parts and gear flanks, too; other curved solids are still open (#66).
+- **An STL whose surface runs through itself has no volume.** It gave a number that meant nothing. `volume` and
+  `interference` on it are INDETERMINATE now, and `datum inspect` says why.
+- **A cut, fuse or intersect of two turned cones comes back.** Many plain pairs of cones never ended. The fix needs
+  OpenCASCADE 7.9 and does not reach macOS (#86).
+- **Splines are safe to use on several threads.** The kernel wrote a value into them on first use, without a lock (#85).
+
+### Changed
+
+- `datum inspect` lists a surface beside the solids of a product as a body of its own.
+- A STEP with many triangles takes longer to read, and what is written from it is much larger, because its faces are
+  real now: 100,000 triangles take about 7 s, and 7 MB of triangles become a file of 244 MB (#186).
+
 ## [0.42.0.0] - 2026-12-24
 
 ### Added
