@@ -234,6 +234,9 @@ impl Evaluator<'_> {
         };
         content::check(text).map_err(|why| refused(self, why))?;
         self.spend_n(text.chars().count() as u64 * FUEL_PER_CHARACTER, span)?;
+        if let Some(why) = letters.refusal(text) {
+            return Err(refused(self, &why));
+        }
         self.spend_n(letters.cost(text), span)?;
         let made = layout::set(text, letters, height, call.align).map_err(|missing| {
             refused(self, &content::no_letter(text, missing, letters, source))

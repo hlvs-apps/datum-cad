@@ -290,6 +290,22 @@ fn a_text_the_font_cannot_set_is_refused() {
             "the font `fonts/a.ttf` has no letter for `€` (U+20AC), character 2 of \"A€\"",
         ),
         (
+            "text_profile(\"אב 25\", 5mm, font: brand)",
+            "E0540",
+            "the letters of \"אב 25\" run from right to left, but `25` in it from left to right",
+        ),
+        (
+            "text_profile(\"M6 אבג\", 5mm, font: brand)",
+            "E0540",
+            "Make a text of its own for each",
+        ),
+        // The lettering has no such letters, and says that.
+        (
+            "text_profile(\"אב 25\", 5mm)",
+            "E0540",
+            "the technical lettering has no letter for `א`",
+        ),
+        (
             "text_profile(\"\\n\", 5mm, font: brand)",
             "E0540",
             "only blanks",

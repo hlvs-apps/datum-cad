@@ -8,6 +8,7 @@
 pub(crate) mod call;
 pub(crate) mod centres;
 pub(crate) mod content;
+mod direction;
 mod font;
 pub(crate) mod kept;
 pub(crate) mod label;
@@ -233,6 +234,11 @@ pub trait LetterSource {
     /// top of [`FUEL_PER_CHARACTER`], which pays for asking.
     fn cost(&self, text: &str) -> u64 {
         text.chars().count() as u64
+    }
+    /// Why `text` cannot be set though every character of it may have a letter. Paid for by
+    /// [`FUEL_PER_CHARACTER`].
+    fn refusal(&self, _text: &str) -> Option<String> {
+        None
     }
     /// Why the letter is missing, where there is more to say than that the source has none.
     fn reason(&self, _missing: MissingLetter) -> Option<String> {
