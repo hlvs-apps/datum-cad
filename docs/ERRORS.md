@@ -2647,7 +2647,8 @@ body.
 A number made from a `text_width` is held at its value in the same way, because it measures the same
 letters: ``value box #0 dx (= 26.9mm) holds the width of a text with the letters it has now: it does not
 follow parameter `d` — a change of it needs a re-export``. A width that only a `require` compares is no
-number of the part and gives no warning.
+number of the part: the condition is exported with the width the letters have there, which is right as
+long as they are the same (`W0912` where nothing else says that a parameter changes the text).
 
 Every installed spring element always emits `W0910`: a purchased spring of any form
 (compression, extension, torsion, disc, wave, O-ring), a separate printed coil and a
@@ -2662,7 +2663,8 @@ A parameter's default formula reads other parameters but is computed by somethin
 records (an `atan2`, a builtin's derived value). The exported model has no such parameter; the
 numbers computed from it are held at their values at export (each a `W0901`). **Fix:** compute
 the default from the parameters with `+ - * /`, `sin` / `cos` / `tan` / `asin` / `acos` /
-`sqrt` / `min` / `max`.
+`sqrt` / `min` / `max`, or give it a value (`--set`): it is then a parameter of its own. A formula
+that reads no parameter (`five() + 2mm`, the `text_width` of a fixed text) makes one of its own too.
 
 #### W0912 — decisions the model cannot check (warning)
 An `if`, a range bound, an index or a `require` / `ensure` was decided by a value no expression
@@ -2670,6 +2672,12 @@ over the parameters records. The exported model describes the design only where 
 decisions stay the same, and cannot test that at another parameter point: a change that flips
 one needs a re-export. **Fix:** decide on values computed from the parameters with tracked
 operations (see `W0911`).
+
+A condition on the `text_width` of a text is exported, with the width at export: the letters stay the
+same there. Where a parameter changes the text, its `W0910` says so. Only when no such text is on the part
+(and no size is made from it), nothing would say that the condition is an old one: ``a condition compares
+the width of a text, which is fixed at the export: it does not follow parameter `d` — a change of it needs
+a re-export``.
 
 #### W0913 — a feature is exported in its form at export (warning)
 The lowering holds a FEATURE as it is at the export values although it depends on a parameter:

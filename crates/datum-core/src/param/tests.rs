@@ -51,7 +51,7 @@ fn tracked(r: &ParametricCompile) -> Vec<String> {
                 rec.arena.display(*e)
             }
             Sym::Const => "const".to_string(),
-            Sym::Untracked => "untracked".to_string(),
+            Sym::Untracked | Sym::WithLetters(_) => "untracked".to_string(),
         })
         .collect()
 }
@@ -90,7 +90,7 @@ fn predicts(src: &str, f: &str, base: &[(&str, Quantity)], moved: &[(&str, Quant
                 assert!(!same(*q0, *q1), "the moved point should move this value");
             }
             Sym::Const => assert!(same(*q0, *q1)),
-            Sym::Untracked => {}
+            Sym::Untracked | Sym::WithLetters(_) => {}
         }
     }
 }
@@ -1409,4 +1409,51 @@ fn rack_mesh_keeps_the_checked_pinion_phase_when_parameters_move() {
         cond.evaluate(&mut ExprEval::new(&rec.arena, &point)),
         Ok(false)
     );
+}
+
+// Value: protects=a parameter whose default reads no other one is free however the default is
+// written, and every number made from it follows; fails_when=its formula's constant stands for it:
+// Fusion then changes the box and leaves the hole; why_new=only literal defaults were free;
+// seam=compile_parametric + check_compiled_bindings; no_claim=the scripts
+#[test]
+fn a_default_that_reads_no_parameter_is_a_free_one() {
+    let body = "-> Solid {
+        return cut(box(w, 12mm, 3mm), move(cylinder(2mm, 3mm, datum_z()), w - 4mm, 6mm, 0mm)); }";
+    let helper = "fn five() -> Length { return 5mm; }\n";
+    let given = "w: Length = five() + 25mm";
+    let text = "name: Text = \"Pump 3\", w: Length = text_width(name, 5mm) + 14mm";
+    let main = "fn main() { process fdm; emit p(); }\n";
+    let config = "struct Cfg { w: Length }
+        fn cfg(w: Length = five() + 25mm) -> Cfg { return Cfg { w: w }; }
+        context c: Cfg = cfg();\n";
+    let in_context = body.replace("(w", "(c.w").replace(" w ", " c.w ");
+    for (src, name) in [
+        (format!("{helper}{main}fn p({given}) {body}"), "w"),
+        (format!("{helper}fn p({given}) {body}"), "w"),
+        (format!("{main}fn p({text}) {body}"), "w"),
+        (format!("{helper}{config}{main}fn p() {in_context}"), "c.w"),
+    ] {
+        let r = compile_parametric(CompileInput::Source(&src), Some("p"), &BTreeMap::new());
+        assert!(!r.has_errors(), "{src}\n{:#?}", r.diagnostics);
+        let rec = r.record().unwrap();
+        let w = rec.param(name).expect("the parameter");
+        assert!(matches!(w.kind, ParamKind::Free { .. }), "{src}\n{w:?}");
+        assert_eq!(r.pinned.get(name), Some(&w.value), "{src}");
+        let shown: Vec<String> = (rec.bindings.iter())
+            .filter_map(|b| b.sym.tracked())
+            .map(|e| rec.arena.display(e))
+            .collect();
+        assert_eq!(shown, [name.to_string(), format!("{name} - 4mm")], "{src}");
+        // Moved, the re-run is what the expressions say.
+        let report = check::check_compiled_bindings(&r, None);
+        assert_eq!(report.params.len(), 1);
+        assert!(report.params[0].step.is_some() && report.frozen.is_empty());
+        assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+        check_against_build(&r).expect("datum's build");
+        // Not exported, it stays a constant.
+        let none = BTreeSet::new();
+        let r = r.at_pins(&BTreeMap::new(), Some(&none));
+        let rec = r.record().unwrap();
+        assert!(rec.params.is_empty() && rec.arena.is_empty(), "{src}");
+    }
 }

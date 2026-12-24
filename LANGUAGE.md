@@ -2409,7 +2409,8 @@ though it is not zero is `W0542`.
 **In the parametric export** the letters stay as they are at export, because no expression drives their
 outlines; the place and the depth of a text follow the parameters. Where a parameter is behind a number in
 the text, its height or its stroke, `W0910` names it: a change needs a re-export. The same holds for a
-size made from a `text_width`.
+size made from a `text_width`. A `require` that compares a width goes into the export with the width the
+letters have there.
 
 See `examples/text_label.datum`.
 

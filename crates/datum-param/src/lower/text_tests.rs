@@ -308,3 +308,70 @@ fn the_edit_of_a_part_carries_no_letters() {
     let edit = sync::part_edit_script(&m, ComponentId(0), "p", "x").expect("an edit");
     assert!(!edit.contains("function letters("), "{edit}");
 }
+
+// Value: protects=a size whose default is the width of a fixed text drives everything made from it;
+// fails_when=the box follows the parameter while the hole and the letters are constants, without a
+// word; seam=lower_part; no_claim=Fusion
+#[test]
+fn a_size_made_from_a_fixed_text_drives_all_that_reads_it() {
+    let (m, d) = part(
+        "name: Text = \"Pump 3\", w: Length = text_width(name, 5mm) + 14mm",
+        "let hole = move(cylinder(2mm, 5mm, z), w - 4mm, 6mm, -1mm); \
+         let mark = move(extrude(text_profile(name, 5mm), 2mm, z), w / 2, 6mm, 2mm); \
+         return cut(cut(box(w, 12mm, 3mm), hole), mark);",
+    );
+    assert_eq!((codes(&d).len(), m.fixed.len()), (0, 0), "{d:#?}");
+    let moves: Vec<String> = m.components[0]
+        .features
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FeatureKind::Move {
+                motion: Motion::Translate { offset },
+                ..
+            } => Some(m.arena.display(offset[0])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, ["w - 4mm", "w / 2"]);
+}
+
+// Value: protects=a condition on the width of a text goes into the model with the width the letters
+// have there, and says something only where a parameter changes the text that no W0910 names;
+// fails_when=the condition our own docs recommend is a W0912 of its own (`--strict` refuses it), or
+// one nobody can see is dropped without a word; seam=LowerCx::guards; no_claim=Fusion's check
+#[test]
+fn a_condition_on_the_width_of_a_text_is_exported() {
+    let build = |text: &str, tool: &str| {
+        let body = format!(
+            "let words = {text}; require(text_width(words, 5mm) + 4mm <= w); \
+             return cut(box(w, 12mm, d), {tool});"
+        );
+        part("d: Length = 8mm, w: Length = 40mm", &body)
+    };
+    let mark = "move(extrude(text_profile(words, 5mm), 1mm, z), w / 2, 6mm, d - 0.5mm)";
+    let hole = "cylinder(2mm, d, z)";
+    let label = "label(\"Ø \", d)";
+    let (m, d) = build(label, mark);
+    assert_eq!(codes(&d), ["W0910"]);
+    let [guard] = &m.guards[..] else {
+        panic!("{:?}", m.guards)
+    };
+    assert!(
+        guard
+            .note
+            .ends_with("mm + 4mm <= w (the text as wide as at export)"),
+        "{}",
+        guard.note
+    );
+    // The same condition with a text that is on no part: nothing else says that `d` changes it.
+    let (m, d) = build(label, hole);
+    assert_eq!(m.guards.len(), 1);
+    assert_eq!(codes(&d), ["W0912"]);
+    assert_eq!(
+        d[0].message,
+        "a condition compares the width of a text, which is fixed at the export: it does not \
+         follow parameter `d` — a change of it needs a re-export"
+    );
+    let (_, d) = build("\"M6\"", hole);
+    assert!(d.is_empty(), "{d:#?}");
+}

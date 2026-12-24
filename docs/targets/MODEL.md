@@ -473,11 +473,13 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
 - **Parameters** (`LowerCx::new`): each `ParamRecord` parameter becomes a `Parameter` — a
   free one its own leaf (declared dimension, the run's value as default; a value `fn main`
   computed for the emitted call says so in its comment, §3.1), a derived one its
-  formula's expression; `structural` = the record's flag OR the report's. A derived
+  formula's expression; `structural` = the record's flag OR the report's. One whose default
+  reads no parameter is free, however the default is written (`five() + 2mm`). A derived
   parameter whose formula is untracked has no model parameter (`W0911`). Every recorded
   decision with a condition is a `ModelGuard` (`structural` for range bounds / indices;
   `finish` derives the ranges); decisions made by untracked values cannot be checked
-  (`W0912`, once). A report of another function, or one with internal errors
+  (`W0912`, once). A decision on a `text_width` holds the width as a constant
+  (`Sym::WithLetters`): the model draws the letters as they are. A report of another function, or one with internal errors
   (`E0902` / `E0903`), is refused (`E0910`).
 - **Numbers** (`slot_expr`): `Tracked` → datum's expression carried node by node into the
   model's arena (its value at the default point checked bit for bit); `Const` / an
