@@ -21,8 +21,9 @@
 // Over some thousand random pairs of solids whose common is known, the most it said too much was
 // 0.014 mm^3. It can be off by more than its error where a curved face passes a flat one at a small
 // gap: the bulge of a triangle that stands steep to w reaches far along w, and across the gap. So it
-// is no judge of contacts and gaps (`interference`, `clearance`), only of what a volume counts twice,
-// which such an amount does not change. It can also miss a round edge that reaches into the other
+// is no judge of contacts and gaps (`interference`, `clearance`): only of what a volume counts twice,
+// which such an amount does not change, and of solids whose faces cross for certain (`Crosser`) where
+// no boolean of the two is right. It can also miss a round edge that reaches into the other
 // solid between two corners of its triangles, by less than they leave out there (`COARSEST` at most).
 // The kernel does not lose such a common: an edge that enters a face is what it looks for first.
 

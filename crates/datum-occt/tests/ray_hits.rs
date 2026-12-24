@@ -358,6 +358,51 @@ fn points_beside_an_opening_are_told_inside_from_outside() {
 }
 
 #[test]
+fn what_lies_in_an_opening_is_not_in_the_region_round_it() {
+    // Value: protects=the edges `fillet_in` and `chamfer_in` round and the faces a load acts on are
+    // those inside the region, right beside an opening in a long spline wall too; fails_when=the
+    // kernel's own classifier is believed: a small body in the opening has faces and edges in the
+    // region, or one in the wall behind it has none; why_new=issue #63: these asked the classifier
+    // after `classify_points` no longer did; seam=RegionSolid; no_claim=none
+    let mut b = OcctBackend::new();
+    let (mut void, mut held) = (0, 0);
+    for opening in [55.0..56.2, 61.4..63.8, 72.3..73.5] {
+        let outline = Outline::new(200, 1.7, -0.001, 0.6, opening.clone());
+        let region = built(&mut b, &jaw(&outline, 7.0, 6.0, 8.0));
+        let side = 0.05;
+        let cube = b.box3(side, side, side).unwrap();
+        let pin = b.cylinder(side, side).unwrap();
+        for i in 0..24 {
+            let x = opening.start - 0.6 + 0.1 * f64::from(i);
+            for y in [1.8, 2.05, 2.4] {
+                // (All of the body on one side of the wall: that is highest at an end of so short a
+                // piece, or in between by less than the room asked for.)
+                let wall = [x - side, x, x + side].map(|x| outline.at(x));
+                let above = wall.iter().all(|w| y - side > w + 0.01);
+                let below = wall.iter().all(|w| y + side < w - 0.01);
+                if !above && !below {
+                    continue;
+                }
+                for (body, edges) in [(cube, 12), (pin, 3)] {
+                    let at = b.translate(body, x, y, 6.9).unwrap();
+                    let what = format!("opening {opening:?}, ({x}, {y})");
+                    let faces = b.face_count(at).unwrap();
+                    let found = b.faces_in_region(at, region).unwrap().len();
+                    assert_eq!(found, if above { faces } else { 0 }, "faces: {what}");
+                    let found = b.edges_in_region(at, region).unwrap();
+                    assert_eq!(found, if above { edges } else { 0 }, "edges: {what}");
+                }
+                *(if above { &mut held } else { &mut void }) += 1;
+            }
+        }
+    }
+    assert!(
+        void > 10 && held > 50,
+        "{void} in an opening, {held} in the wall"
+    );
+}
+
+#[test]
 fn a_ray_in_a_spline_wall_or_touching_it_is_read_as_one_beside_it() {
     // Value: protects=where a ray runs in a free-form face or touches it, its crossings still pair
     // up and are those of a ray right beside it; fails_when=what the search cannot tell apart is

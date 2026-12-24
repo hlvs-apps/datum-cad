@@ -514,8 +514,12 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp `tessellate` (the pictures' meshes), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
   src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
   src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still OCCT's fixed rule: other last digits would renumber them)
-  src/overlap.cpp            what two shapes share, measured on their triangles and with its error, without a boolean: what the kernel's answer is held against where a volume, mass or weight counts what solids share once (volume_overlaps()), and the answer itself for two large meshes without a curved face
-  src/rays.cpp               where rays cross a shape (`ray_hits`): plane, cylinder, cone, sphere and torus faces by OCCT's closed forms, every other face by a complete search on its polynomial spans (halved until a piece is clear of the ray or provably crossed once), so no opening is too narrow for it; a ray along a face or through the unclosed tip of one is moved a few 1e-6 mm aside, one that still cannot be told is an error. `classify_points` checks OCCT's classifier with these rays in a solid with such a face
+  src/crossings.cpp          where the faces of two shapes cross and where they come nearest, without the kernel's intersections: every face as Bezier patches in the hulls of their poles, cut until a pair is apart, touches or crosses in one line. What booleans, commons and distances are held against
+  src/sheet.cpp              one face as such pieces: an exact patch of a plane, cylinder, cone, sphere or torus, the polynomials of rays.cpp for any other surface, and whether a place on a piece lies on the face
+  src/lost_lines.cpp         the lines a boolean lost: places where faces cross and no piece ends, pieces missing from a face; and the edges drawn there (or the poles of a ball turned away) before the boolean is made again
+  src/overlap.cpp            what two shapes share, measured on their triangles and with its error, without a boolean: what the kernel's answer is held against where a volume, mass or weight counts what solids share once (volume_overlaps()), and the answer itself for two large meshes without a curved face; and what two solids share whose faces cross where no boolean of them is right
+  src/shared_box.cpp         the box of what two bodies without a curved face share, tight: three bars that overlap in pairs share nothing at all three
+  src/rays.cpp               where rays cross a shape (`ray_hits`): plane, cylinder, cone, sphere and torus faces by OCCT's closed forms, every other face by a complete search on its polynomial spans (halved until a piece is clear of the ray or provably crossed once), so no opening is too narrow for it; a ray along a face or through the unclosed tip of one is moved a few 1e-6 mm aside, one that still cannot be told is an error. Every test on which side of a solid with such a face a point lies goes by these rays: `classify_points`, the check after a boolean, the edges and faces of a region (`fillet_in`, FEM)
   src/shared_meshes.rs       the process-wide collision-mesh share: each meshing built once per process, keyed by every input (exact shape bytes, deflection, acceptance bound); measured refusals remembered across runs in the geometry cache (`DATUM_SHARED_MESHES`)
   tests/                     discharge, export, optimize, assembly, structural (FEM), viewer (viewer.rs) and face origin (face_origins.rs) tests
 crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native FieldCraft analysis (no datum-core dependency)
@@ -900,8 +904,12 @@ from reuse. This saves repeated kernel booleans during Fusion parameter checks.
 Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBackend::fuse_many`),
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
 every earlier operand) against each later one. The faces and the volume of every result are
-compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), none is
-re-done. The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
+compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`), and so are the
+lines in which its operands' faces cross (`LineSearch`, `src/lost_lines.cpp`): OCCT loses one that
+meets no edge, says nothing, and keeps or drops too much of both faces. Where they cross is found
+without it (`Crosser`, `src/crossings.cpp`). A boolean that lost a line, or a piece of a face, is made
+again with an edge drawn across the faces there, up to 12 times; only then it is `E0417`
+(`datum-occt/tests/lost_overlaps.rs`, against known answers). The booleans a part is BUILT with (`GeometryBackend::construct`) only bound the volumes
 (`volume_from`: the shares of the single faces, those of a face taken over from an operand reused)
 and measure them where the bounds do not settle the check; `volume` measures when it is asked and
 returns the full integral, bit for bit (`datum-occt/tests/volume_bounds.rs`). They also skip what
@@ -988,14 +996,17 @@ must lie in both operands): OCCT's exact boolean can return a whole operand as "
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).
 An inconsistent common is recomputed with a fuzzy value of 1e-5 / 1e-4 mm and verified
 again; still inconsistent is an error (INDETERMINATE), never a confident collision.
+A common that lost a line in which two faces cross, or a piece of a face, is made again like any other
+boolean (above); where no attempt is right, what the two share is measured without a boolean (`Overlap`,
+`src/overlap.cpp`), or it is an error. No answer of the kernel that two bodies are apart or how far is
+believed on its own either (`distance`, `separation`, `separation_exceeds`, `provably_apart`): its extrema
+find no gap of 0 between faces that cross in a ring within both, and between two rings or balls they can
+settle for a place that is not the nearest. `Crosser` looks for both: crossings, and nearer places.
 Where a `volume`, `mass` or `weight` counts what solids share once (`volume_overlaps`), the kernel's
-answer, an empty common too, is also held against a measurement that uses no boolean (`Overlap`,
-`src/overlap.cpp`): OCCT can lose the line in which two faces cross and return nothing, a part or too
-much, and its extrema find no gap of 0 between faces that cross in a ring within both. Where the two
-disagree, the shared volume is a range that holds both. `interference`, `clearance` and the
-collision, insertion, motion and joint checks do without: there such a pair can still read as clear
-(#66). The measurement is no judge of small gaps (header of `overlap.cpp`).
-Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`.
+answer, an empty common too, is held against `Overlap` as well. Where the two
+disagree, the shared volume is a range that holds both. The measurement is no judge of small gaps (header
+of `overlap.cpp`).
+Regression: `datum-occt/tests/boolean_consistency.rs`, `common_volume_overlap.rs`, `lost_overlaps.rs`.
 
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
 its own `OcctBackend`, so every OCCT entry point that touches process-global kernel

@@ -3594,7 +3594,7 @@ disambiguation.
 | E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
-| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
+| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, a face that is missing or should not be there, or a line in which two faces cross that was lost) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | `a gear's helix angle must be at most 45°` | the same |
 | E0422 | `a box's x, y and z extents must all be positive` / `a cylinder's diameter and height must both be positive` / `a bore_hole's diameter must be positive` | the same |
@@ -4229,10 +4229,16 @@ disambiguation.
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
+  - **Lines.** Where two faces cross, a piece of either has to end. The places are found without the
+    kernel. What two faces hold between them beside a lost line counts from 0.002 mm.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
+  A boolean that fails the test of its faces or its lines is made again with edges drawn across the faces
+  where they cross, up to 12 times. It is an error only when none of them is right.
+
+  The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
+  It has three causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
@@ -4240,7 +4246,7 @@ disambiguation.
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
-    coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
+    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 

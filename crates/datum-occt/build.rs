@@ -3,8 +3,8 @@
 //! Compiles the C++ shim (`src/shim.cpp`, `src/boolean.cpp`, `src/measure.cpp`,
 //! `src/viewer_*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`), and the searches it uses (`src/crossings.cpp`,
-//! `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`), and links against
-//! an installed OpenCascade.
+//! `src/lost_lines.cpp`, `src/overlap.cpp`, `src/rays.cpp`, `src/shared_box.cpp`,
+//! `src/sheet.cpp`), and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -177,6 +177,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/measure.h",
         "src/rays.cpp",
         "src/rays.h",
+        "src/sheet.cpp",
+        "src/sheet.h",
         "src/fem.rs",
     ] {
         let path = Path::new(manifest).join(name);
@@ -219,6 +221,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/rays.cpp",
     "src/rays.h",
     "src/shared_box.cpp",
+    "src/sheet.cpp",
+    "src/sheet.h",
     "src/shim.cpp",
     "src/shim.h",
     "src/skin.h",
@@ -280,6 +284,7 @@ fn main() {
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
         .file("src/shared_box.cpp")
+        .file("src/sheet.cpp")
         .std("c++17")
         .opt_level(2)
         .include(&include)

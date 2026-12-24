@@ -10,6 +10,9 @@
 // the lines that meet no edge that it loses. So an edge is drawn across the faces at some of the places
 // where a line is missing, and the boolean is made again. That may lose another part of the line, or
 // show one that was hidden: then more edges are drawn. They are taken out of the result again.
+//
+// A line that runs close by a pole of a ball is a case of its own: there no edge helps. A whole ball
+// has no direction, so its poles are put where no line comes near.
 
 #include "src/lost_lines.h"
 
@@ -20,12 +23,16 @@
 #include <utility>
 
 #include <BOPAlgo_Builder.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ReShape.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
@@ -205,6 +212,56 @@ TopoDS_Edge line_across(const TopoDS_Face& face, const gp_Pnt& at, const gp_Vec&
   return edge.IsDone() ? edge.Edge() : TopoDS_Edge();
 }
 
+// Whether `face` is all of a ball: its edges are the seam and the poles.
+bool whole_ball(const TopoDS_Face& face) {
+  if (BRepAdaptor_Surface(face, Standard_False).GetType() != GeomAbs_Sphere) {
+    return false;
+  }
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(face, TopAbs_EDGE, edges);
+  int real = 0;
+  for (int k = 1; k <= edges.Extent(); ++k) {
+    real += BRep_Tool::Degenerated(TopoDS::Edge(edges(k))) ? 0 : 1;
+  }
+  return edges.Extent() == 3 && real == 1;
+}
+
+// The ball of `face` with its poles as far as can be from the `places` where something crosses it.
+TopoDS_Face turned_ball(const TopoDS_Face& face, const std::vector<Crossing>& places) {
+  const gp_Sphere ball = BRepAdaptor_Surface(face, Standard_False).Sphere();
+  gp_Dir best = ball.Position().Direction();
+  double farthest = -1.0;
+  for (int x = -2; x <= 2; ++x) {
+    for (int y = -2; y <= 2; ++y) {
+      for (int z = 0; z <= 2; ++z) {
+        if (x == 0 && y == 0 && z == 0) {
+          continue;
+        }
+        const gp_Dir axis(x, y, z);
+        double near = 2.0;  // from a pole of a ball of radius 1
+        for (const Crossing& c : places) {
+          if (c.a.IsSame(face) || c.b.IsSame(face)) {
+            const gp_Vec to(ball.Location(), c.at);
+            near = std::min(near, 1.0 - std::fabs(to.Dot(gp_Vec(axis))) / to.Magnitude());
+          }
+        }
+        if (near > farthest + 1e-9) {
+          farthest = near;
+          best = axis;
+        }
+      }
+    }
+  }
+  const TopoDS_Shape made =
+      BRepPrimAPI_MakeSphere(gp_Ax2(ball.Location(), best), ball.Radius()).Shape();
+  TopoDS_Face out = TopoDS::Face(TopExp_Explorer(made, TopAbs_FACE).Current());
+  // The outward side of the new one is that of the old: its surface may be drawn left-handed.
+  const bool turned = ball.Direct() == (face.Orientation() == TopAbs_REVERSED);
+  out.Orientation(turned ? TopAbs_REVERSED : TopAbs_FORWARD);
+  BRep_Builder().UpdateFace(out, BRep_Tool::Tolerance(face));
+  return out;
+}
+
 // Adds what `op` made of the edges in `edges`.
 void add_images(BRepAlgoAPI_BuilderAlgo& op, TopTools_IndexedMapOfShape& edges) {
   for (int k = edges.Extent(); k > 0; --k) {
@@ -297,6 +354,12 @@ std::vector<TopoDS_Shape> LineSearch::draw() {
   }
   ++rounds_;
   ++tries_;
+  if (rounds_ == 1) {
+    std::vector<TopoDS_Shape> turned = turn_balls();
+    if (!turned.empty()) {
+      return turned;
+    }
+  }
   // (Where no line is missing, at other places each time.)
   const std::vector<Crossing> places =
       lost_.empty() ? spread(all_, LINES + rounds_) : spread(lost_, LINES);
@@ -342,6 +405,34 @@ std::vector<TopoDS_Shape> LineSearch::draw() {
     drew = true;
   }
   return drew ? out : std::vector<TopoDS_Shape>();
+}
+
+// The operands with the poles of the whole balls among the faces that lost a line put elsewhere. Empty
+// when there is none.
+std::vector<TopoDS_Shape> LineSearch::turn_balls() const {
+  std::vector<TopoDS_Shape> out = operands_;
+  bool any = false;
+  for (TopoDS_Shape& operand : out) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(operand, TopAbs_FACE, faces);
+    BRepTools_ReShape change;
+    bool here = false;
+    for (int k = 1; k <= faces.Extent(); ++k) {
+      const TopoDS_Face& face = TopoDS::Face(faces(k));
+      const std::vector<Crossing>& of = lost_.empty() ? all_ : lost_;
+      if (whole_ball(face) && std::any_of(of.begin(), of.end(), [&](const Crossing& c) {
+            return c.a.IsSame(face) || c.b.IsSame(face);
+          })) {
+        change.Replace(face, turned_ball(face, all_));
+        here = true;
+      }
+    }
+    if (here) {
+      operand = change.Apply(operand);
+      any = true;
+    }
+  }
+  return any ? out : std::vector<TopoDS_Shape>();
 }
 
 TopoDS_Shape LineSearch::without_lines(BRepAlgoAPI_BuilderAlgo& op,

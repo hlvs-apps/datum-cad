@@ -510,3 +510,88 @@ fn a_known_gap_is_kept() {
         );
     }
 }
+
+/// The wavy plate `spline_profile` and `extrude` make: its walls lie on ONE closed curve.
+fn wave(b: &mut OcctBackend) -> Handle {
+    let outline = [
+        (0.0, 0.0),
+        (8.0, 3.0),
+        (16.0, -2.0),
+        (24.0, 4.0),
+        (12.0, 12.0),
+    ];
+    let face = b.profile_spline(&outline).expect("outline");
+    b.extrude(face, 6.0).expect("plate")
+}
+
+// Value: protects=what a plate with spline walls shares with a block that stands askew in it: the
+// kernel says nothing, or a part, or too much; fails_when=a line is lost, or a piece of a face, and the
+// rest is believed (of 24 poses it is wrong in more than a half); why_new=the kernel loses a wall it
+// drew itself where the walls lie on one closed curve, which no body above has; seam=LineSearch::torn,
+// the measurement that stands in for a boolean; no_claim=how such a plate is cut
+#[test]
+fn a_plate_with_spline_walls_shares_what_it_shares() {
+    let mut b = backend();
+    let plate = wave(&mut b);
+    let block = b.box3(10.0, 10.0, 10.0).expect("block");
+    let mut r = Random(3);
+    let mut met = 0;
+    for k in 0..24 {
+        let at = [
+            r.within(-6.0, 20.0),
+            r.within(-8.0, 8.0),
+            r.within(-8.0, 4.0),
+        ];
+        let turned = b
+            .locate(block, r.direction(), r.within(0.0, 3.0), at)
+            .expect("placed");
+        // Measured on the triangles of the faces, without a boolean.
+        let (seen, off) = b.overlap(plate, turned).expect("seen");
+        for (p, q) in [(plate, turned), (turned, plate)] {
+            let common = b.common_volume(p, q).expect("common");
+            assert!(
+                (common - seen).abs() <= off + 1e-3,
+                "{k}: they share {common}, and it is {seen} (give or take {off})"
+            );
+        }
+        met += usize::from(seen > 1.0);
+    }
+    assert!(met > 12, "{met} poses meet");
+}
+
+// Value: protects=the solids that `fuse`, `cut` and `intersect` make of a hollow ball and a post through
+// its wall; fails_when=the line on the inner ball is lost: the fuse holds all of both, 1243.55 mm³, and
+// `volume(f) >= 1200` passes; why_new=issue #66; seam=boolean_of; no_claim=none
+#[test]
+fn a_hollow_ball_and_a_post_are_one_solid() {
+    let ball = |r: f64| still(Kind::Ball { r });
+    let post = Body {
+        at: [5.0, 0.2, 0.0],
+        ..still(Kind::Cylinder { r: 5.0, h: 10.0 })
+    };
+    let mut b = backend();
+    let (outer, inner) = (ball(5.0).build(&mut b), ball(2.5).build(&mut b));
+    let hollow = b.cut(outer, inner).expect("hollow");
+    let stands = post.build(&mut b);
+    let (with, _) = shared(&ball(5.0), &post);
+    let (without, _) = shared(&ball(2.5), &post);
+    let both = with - without;
+    let (vh, vp) = (ball(5.0).volume() - ball(2.5).volume(), post.volume());
+    for (made, want) in [
+        (b.fuse(hollow, stands), vh + vp - both),
+        (b.fuse(stands, hollow), vh + vp - both),
+        (b.cut(hollow, stands), vh - both),
+        (b.cut(stands, hollow), vp - both),
+        (b.intersect(hollow, stands), both),
+    ] {
+        let h = made.expect("made");
+        let got = b.volume(h).expect("volume");
+        assert!((got - want).abs() < 0.5, "{got}, not {want}");
+        assert!(
+            b.valid_single_solid(h).expect("checked"),
+            "{want}: one valid solid"
+        );
+    }
+    let common = b.common_volume(hollow, stands).expect("common");
+    assert!((common - both).abs() < 0.5, "{common}, not {both}");
+}

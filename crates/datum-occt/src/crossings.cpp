@@ -1,32 +1,43 @@
+// Where the faces of two shapes cross, and where they come nearest, without the kernel.
+//
+// OCCT looks for the line in which two faces cross from their edges and from a coarse mesh of start
+// points, and for their nearest places from such a mesh too. Where two faces cross in a ring within
+// both, it can miss it: a boolean then splits neither, and the extrema find no gap of 0.
+//
+// Here both faces are cut into pieces (sheet.h). Two pieces that meet along none of their axes are apart,
+// for certain. The rest is cut on, the one that keeps the pair from being told first, until the two
+//  - are apart, or in one place but for less than `TOUCH`;
+//  - cross askew: no normal of the one is that of the other, so they cross in one line at most. Newton's
+//    steps lead to it, and it is followed to where it leaves the pair: it lies on both faces somewhere,
+//    or beside one of them all the way;
+//  - run along each other, and the heights of the one above the other are spread as evenly as those of
+//    two planes: then they are as easily told as planes. (Two pins nearly in one place are bent alike:
+//    neither is flat until it is tiny, but their distance is even much sooner.)
+// A crossing counts only where the two pass through each other by more than `TOUCH`, to either side.
+//
+// The nearest places are sought the same way, and only within both faces: there their normals lie in one
+// line, which nearly all pairs of pieces cannot have. Nearest places at an edge are the kernel's: that is
+// a search along a line, and it does not miss those.
+
 #include "src/crossings.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
-#include <optional>
 #include <utility>
 
-#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
-#include <BRepTools.hxx>
-#include <BRepTopAdaptor_FClass2d.hxx>
-#include <BRep_Tool.hxx>
-#include <ElSLib.hxx>
 #include <NCollection_DataMap.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
-#include <TopLoc_Location.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
-#include <gp_Ax3.hxx>
-#include <gp_Pnt2d.hxx>
 
-#include "src/rays.h"
+#include "src/sheet.h"
 
 namespace datum_occt {
 
@@ -36,567 +47,25 @@ double box_distance(const std::array<double, 6>& a, const std::array<double, 6>&
 
 namespace {
 
-constexpr double INF = std::numeric_limits<double>::infinity();
-constexpr double TOUCH = 1e-3;
-constexpr double BESIDE = 1e-4;
+using namespace sheet;
+
+// Pieces that overlap by less than this (mm) along some axis are taken to be apart.
+constexpr double SLIVER = 1e-4;
+
 // A distance is known when it is not off by more (mm).
 constexpr double EXACT = 1e-3;
+
+// How small (mm) pieces are cut that cross askew where no line was found on both faces; and where one
+// runs along the edge of a face, within `TOUCH`.
 constexpr double SMALLEST = 0.02;
 constexpr double SMALLEST_BESIDE = 0.25;
+
+// A piece whose normals turn no further (rad) is flat enough to be judged.
 constexpr double NARROW = 0.6;
+
+// So many pairs of pieces are looked at for two shapes (some seconds): then nothing is told. (Two bodies
+// that touch along a line take some thousand.)
 constexpr std::size_t MOST_LOOKS = 2000000;
-constexpr int MOST_POLES = 26;
-
-struct Range {
-  double lo = INF, hi = -INF;
-  void add(double x) {
-    lo = std::min(lo, x);
-    hi = std::max(hi, x);
-  }
-};
-
-struct Rect {
-  double u0, u1, v0, v1;
-};
-
-// A part of an edge in the parameters of its face: within `off` of the line from `a` to `b`.
-struct Chord {
-  gp_XY a, b;
-  double off;
-
-  bool meets(const Rect& r) const {
-    if (std::max(a.X(), b.X()) + off < r.u0 || std::min(a.X(), b.X()) - off > r.u1 ||
-        std::max(a.Y(), b.Y()) + off < r.v0 || std::min(a.Y(), b.Y()) - off > r.v1) {
-      return false;
-    }
-    const gp_XY d = b - a, middle(0.5 * (r.u0 + r.u1), 0.5 * (r.v0 + r.v1));
-    return std::fabs(d.Crossed(middle - a)) <= 0.5 * (r.u1 - r.u0) * std::fabs(d.Y()) +
-                                                  0.5 * (r.v1 - r.v0) * std::fabs(d.X()) +
-                                                  off * d.Modulus();
-  }
-  bool meets(const Chord& c) const {
-    const double both = off + c.off;
-    if (std::max(a.X(), b.X()) + both < std::min(c.a.X(), c.b.X()) ||
-        std::min(a.X(), b.X()) - both > std::max(c.a.X(), c.b.X()) ||
-        std::max(a.Y(), b.Y()) + both < std::min(c.a.Y(), c.b.Y()) ||
-        std::min(a.Y(), b.Y()) - both > std::max(c.a.Y(), c.b.Y())) {
-      return false;
-    }
-    // Both ends of the one on one side of the other: apart.
-    const auto beside = [&](const Chord& x, const Chord& y) {
-      const gp_XY d = x.b - x.a;
-      const double s = d.Crossed(y.a - x.a), t = d.Crossed(y.b - x.a);
-      return std::min(std::fabs(s), std::fabs(t)) > both * d.Modulus() && (s > 0.0) == (t > 0.0);
-    };
-    return !beside(*this, c) && !beside(c, *this);
-  }
-  bool near(double u, double v) const {
-    if (u < std::min(a.X(), b.X()) - off || u > std::max(a.X(), b.X()) + off ||
-        v < std::min(a.Y(), b.Y()) - off || v > std::max(a.Y(), b.Y()) + off) {
-      return false;
-    }
-    const gp_XY d = b - a;
-    return std::fabs(d.Crossed(gp_XY(u, v) - a)) <= off * d.Modulus();
-  }
-};
-
-// A piece of a face: a Bezier patch, which lies in the hull of its poles.
-struct Piece {
-  int nu, nv;
-  std::size_t at;  // its poles, v running fastest
-  Rect over;
-  gp_XYZ middle;
-  double reach;                 // all of it is this close to the middle
-  std::array<gp_XYZ, 3> axes;   // the mean normal, and two along the piece
-  std::array<Range, 3> along;   // its poles along them
-  double cone;                  // no normal is further from the mean one (rad), about
-  std::array<int, 2> halves{-1, -1};  // cut along u, along v: the first of the two
-  signed char side = -1;        // 1 all of it on the face, 0 the face ends in it, 2 beside the face
-};
-
-struct Local {
-  gp_XYZ at, du, dv;
-};
-
-class Sheet {
- public:
-  explicit Sheet(const TopoDS_Face& face) : face_(face), surface_(face, Standard_False) {
-    BRepTools::UVBounds(face, whole_.u0, whole_.u1, whole_.v0, whole_.v1);
-    type_ = surface_.GetType();
-    switch (type_) {
-      case GeomAbs_Plane:
-        frame_ = surface_.Plane().Position();
-        break;
-      case GeomAbs_Cylinder:
-        frame_ = surface_.Cylinder().Position();
-        break;
-      case GeomAbs_Cone:
-        frame_ = surface_.Cone().Position();
-        break;
-      case GeomAbs_Sphere:
-        frame_ = surface_.Sphere().Position();
-        break;
-      case GeomAbs_Torus:
-        frame_ = surface_.Torus().Position();
-        break;
-      default:
-        free_ = std::make_unique<FreeFormFace>(face);
-        for (const BezierPatch& patch : free_->patches()) {
-          for (const std::array<double, 4>& p : patch.poles) {
-            poles_.emplace_back(p[0], p[1], p[2]);
-            weights_.push_back(p[3]);
-          }
-          add(patch.nu, patch.nv, {patch.u0, patch.u1, patch.v0, patch.v1});
-        }
-        drawn_ = free_->own_parameters();
-        find_roots();
-        return;
-    }
-    const int us = parts(whole_.u0, whole_.u1, type_ != GeomAbs_Plane);
-    const int vs = parts(whole_.v0, whole_.v1, type_ == GeomAbs_Sphere || type_ == GeomAbs_Torus);
-    for (int i = 0; i < us; ++i) {
-      for (int j = 0; j < vs; ++j) {
-        const auto part = [](double a, double b, int k, int n) { return a + (b - a) * k / n; };
-        draw({part(whole_.u0, whole_.u1, i, us), part(whole_.u0, whole_.u1, i + 1, us),
-              part(whole_.v0, whole_.v1, j, vs), part(whole_.v0, whole_.v1, j + 1, vs)});
-      }
-    }
-    drawn_ = true;
-    find_roots();
-  }
-
-  const TopoDS_Face& face() const { return face_; }
-  // A box that holds the face (xmin, ymin, zmin, xmax, ymax, zmax): that of its poles.
-  std::array<double, 6> box() const {
-    std::array<double, 6> out{INF, INF, INF, -INF, -INF, -INF};
-    for (const int i : roots_) {
-      const Piece& piece = pieces_[i];
-      for (int k = 0; k < piece.nu * piece.nv; ++k) {
-        for (int c = 0; c < 3; ++c) {
-          const double x = poles_[piece.at + k].Coord(c + 1);
-          out[c] = std::min(out[c], x - BESIDE);
-          out[c + 3] = std::max(out[c + 3], x + BESIDE);
-        }
-      }
-    }
-    return out;
-  }
-
-  // The pieces that make up the face, before any is cut.
-  const std::vector<int>& roots() const { return roots_; }
-  const Piece& piece(int i) const { return pieces_[i]; }
-  const gp_XYZ* poles(const Piece& p) const { return poles_.data() + p.at; }
-  bool flat() const { return type_ == GeomAbs_Plane; }
-
-  // The first of the two halves of piece `i`.
-  int halve(int i, int along) {
-    if (pieces_[i].halves[along] < 0) {
-      const Piece whole = pieces_[i];
-      Rect near = whole.over, far = whole.over;
-      if (along == 0) {
-        near.u1 = far.u0 = 0.5 * (whole.over.u0 + whole.over.u1);
-      } else {
-        near.v1 = far.v0 = 0.5 * (whole.over.v0 + whole.over.v1);
-      }
-      const int first = static_cast<int>(pieces_.size());
-      if (free_) {
-        cut(whole, along, 0.5, near, far);
-      } else {
-        draw(near);
-        draw(far);
-      }
-      if (whole.side == 1 || whole.side == 2) {
-        pieces_[first].side = pieces_[first + 1].side = whole.side;
-      }
-      pieces_[i].halves[along] = first;
-    }
-    return pieces_[i].halves[along];
-  }
-
-  Local local(const Piece& piece, double x, double y) const {
-    double bu[MOST_POLES], su[MOST_POLES], bv[MOST_POLES], sv[MOST_POLES];
-    bernstein(piece.nu - 1, x, bu, su);
-    bernstein(piece.nv - 1, y, bv, sv);
-    gp_XYZ p(0, 0, 0), pu(0, 0, 0), pv(0, 0, 0);
-    double w = 0.0, wu = 0.0, wv = 0.0;
-    const gp_XYZ* pole = poles_.data() + piece.at;
-    const double* weight = weights_.data() + piece.at;
-    for (int i = 0; i < piece.nu; ++i) {
-      gp_XYZ row(0, 0, 0), slope(0, 0, 0);
-      double row_w = 0.0, slope_w = 0.0;
-      for (int j = 0; j < piece.nv; ++j, ++pole, ++weight) {
-        const double k = *weight * bv[j], kv = *weight * sv[j];
-        row += *pole * k;
-        slope += *pole * kv;
-        row_w += k;
-        slope_w += kv;
-      }
-      p += row * bu[i];
-      pu += row * su[i];
-      pv += slope * bu[i];
-      w += row_w * bu[i];
-      wu += row_w * su[i];
-      wv += slope_w * bu[i];
-    }
-    Local out;
-    out.at = p / w;
-    out.du = (pu - out.at * wu) / w;
-    out.dv = (pv - out.at * wv) / w;
-    return out;
-  }
-
-  // Whether the pieces have the parameters the edges of the face are drawn in.
-  bool drawn() const { return drawn_; }
-
-  // The parameters of the point `p` at (x, y) of a piece.
-  gp_XY place(const Piece& piece, const gp_XYZ& p, double x, double y) const {
-    const Rect& r = piece.over;
-    if (free_) {
-      return {r.u0 + x * (r.u1 - r.u0), r.v0 + y * (r.v1 - r.v0)};
-    }
-    double u = 0.0, v = 0.0;
-    switch (type_) {
-      case GeomAbs_Plane: ElSLib::Parameters(surface_.Plane(), gp_Pnt(p), u, v); break;
-      case GeomAbs_Cylinder: ElSLib::Parameters(surface_.Cylinder(), gp_Pnt(p), u, v); break;
-      case GeomAbs_Cone: ElSLib::Parameters(surface_.Cone(), gp_Pnt(p), u, v); break;
-      case GeomAbs_Sphere: ElSLib::Parameters(surface_.Sphere(), gp_Pnt(p), u, v); break;
-      default: ElSLib::Parameters(surface_.Torus(), gp_Pnt(p), u, v);
-    }
-    const auto turned = [](double x, double from, double to) {
-      const double middle = 0.5 * (from + to);
-      return x - 2.0 * M_PI * std::round((x - middle) / (2.0 * M_PI));
-    };
-    return {type_ == GeomAbs_Plane ? u : turned(u, r.u0, r.u1),
-            type_ == GeomAbs_Torus ? turned(v, r.v0, r.v1) : v};
-  }
-
-  // Whether that point lies on the face.
-  bool holds(const Piece& piece, const gp_XYZ& p, double x, double y) {
-    const gp_XY at = place(piece, p, x, y);
-    return drawn_ ? on(at.X(), at.Y()) : free_->holds(gp_Pnt(p), at.X(), at.Y());
-  }
-
-  // Whether no edge of the face runs through `c`.
-  bool clear(const Chord& c) {
-    const std::vector<Chord>& edges = border();
-    return std::none_of(edges.begin(), edges.end(), [&](const Chord& e) { return e.meets(c); });
-  }
-
-  // Whether the face reaches within `TOUCH` of the place `at` of a piece.
-  bool comes_near(const Piece& piece, const Local& at, double x, double y) {
-    if (holds(piece, at.at, x, y)) {
-      return true;
-    }
-    const double dx = TOUCH / std::max(at.du.Modulus(), TOUCH),
-                 dy = TOUCH / std::max(at.dv.Modulus(), TOUCH);
-    for (const auto& [i, j] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
-      const double u = x + i * dx, v = y + j * dy;
-      if (holds(piece, local(piece, u, v).at, u, v)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Whether piece `i` lies beside the face: the surface goes on there, the face does not.
-  bool beside(int i) {
-    Piece& piece = pieces_[i];
-    if (piece.side < 0) {
-      piece.side = 0;
-      if (drawn_) {
-        const Rect& r = piece.over;
-        bool ends = false;
-        for (const Chord& c : border()) {
-          if (c.meets(r)) {
-            ends = true;
-            break;
-          }
-        }
-        if (!ends) {
-          piece.side = on(0.5 * (r.u0 + r.u1), 0.5 * (r.v0 + r.v1)) ? 1 : 2;
-        }
-      }
-    }
-    return piece.side == 2;
-  }
-
-  // How far the poles of a piece range along `d`, at most over one row that runs along u (0) or v.
-  double spread(const Piece& piece, const gp_XYZ& d, int along) const {
-    const int rows = along == 0 ? piece.nv : piece.nu, count = along == 0 ? piece.nu : piece.nv;
-    const int step = along == 0 ? piece.nv : 1, next = along == 0 ? 1 : piece.nv;
-    double most = 0.0;
-    for (int r = 0; r < rows; ++r) {
-      Range range;
-      for (int k = 0; k < count; ++k) {
-        range.add(d.Dot(poles_[piece.at + r * next + k * step]));
-      }
-      most = std::max(most, range.hi - range.lo);
-    }
-    return most;
-  }
-
- private:
-  TopoDS_Face face_;
-  BRepAdaptor_Surface surface_;
-  GeomAbs_SurfaceType type_;
-  gp_Ax3 frame_;
-  Rect whole_;
-  std::unique_ptr<FreeFormFace> free_;
-  std::vector<gp_XYZ> poles_;
-  std::vector<double> weights_;
-  std::vector<Piece> pieces_;
-  std::vector<int> roots_;
-  bool drawn_ = false;  // whether the pieces have the parameters the edges of the face are drawn in
-  std::unique_ptr<BRepTopAdaptor_FClass2d> inside_;
-  std::vector<Chord> border_;
-  bool bordered_ = false;
-
-  static int parts(double from, double to, bool round) {
-    return round ? std::max(1, static_cast<int>(std::ceil((to - from) / (0.5 * M_PI) - 1e-9))) : 1;
-  }
-
- public:
-  // Whether the face lies at (u, v). Its edges as they are drawn there tell; the kernel, which takes
-  // several times as long, is asked only near one that is no straight line there.
-  bool on(double u, double v) {
-    bool inside = false;
-    for (const Chord& c : border()) {
-      if (c.near(u, v)) {
-        if (!inside_) {
-          // (Of a face that stands elsewhere it would copy the surface for every point.)
-          inside_ = std::make_unique<BRepTopAdaptor_FClass2d>(
-              TopoDS::Face(face_.Located(TopLoc_Location())), 1e-7);
-        }
-        return inside_->Perform(gp_Pnt2d(u, v), Standard_False) != TopAbs_OUT;
-      }
-      if ((c.a.Y() > v) != (c.b.Y() > v) &&
-          u < c.a.X() + (v - c.a.Y()) / (c.b.Y() - c.a.Y()) * (c.b.X() - c.a.X())) {
-        inside = !inside;
-      }
-    }
-    return inside;
-  }
-
- private:
-  // The edges of the face, in its parameters.
-  const std::vector<Chord>& border() {
-    if (!bordered_) {
-      bordered_ = true;
-      for (TopExp_Explorer ex(face_, TopAbs_EDGE); ex.More(); ex.Next()) {
-        if (ex.Current().Orientation() > TopAbs_REVERSED) {
-          continue;  // it runs within the face
-        }
-        const BRepAdaptor_Curve2d curve(TopoDS::Edge(ex.Current()), face_);
-        const double from = curve.FirstParameter(), to = curve.LastParameter();
-        const int n = curve.GetType() == GeomAbs_Line ? 1 : 64;
-        gp_XY last = curve.Value(from).XY();
-        for (int k = 1; k <= n; ++k) {
-          const gp_XY next = curve.Value(from + (to - from) * k / n).XY();
-          const gp_XY between = curve.Value(from + (to - from) * (k - 0.5) / n).XY();
-          border_.push_back({last, next, 1e-9 + 2.0 * (between - (last + next) * 0.5).Modulus()});
-          last = next;
-        }
-      }
-    }
-    return border_;
-  }
-
-  static void bernstein(int degree, double x, double* out, double* slope) {
-    out[0] = 1.0;
-    for (int n = 1; n <= degree; ++n) {
-      if (n == degree) {
-        for (int i = 0; i <= degree; ++i) {
-          slope[i] = degree * ((i > 0 ? out[i - 1] : 0.0) - (i < degree ? out[i] : 0.0));
-        }
-      }
-      double carry = 0.0;
-      for (int i = 0; i < n; ++i) {
-        const double here = out[i];
-        out[i] = carry + (1.0 - x) * here;
-        carry = x * here;
-      }
-      out[n] = carry;
-    }
-    if (degree == 0) {
-      slope[0] = 0.0;
-    }
-  }
-
-  // The piece of a plane, cylinder, cone, sphere or torus over `r`, no more than a quarter turn: an
-  // exact patch of its own.
-  void draw(const Rect& r) {
-    const gp_XYZ o = frame_.Location().XYZ(), x = frame_.XDirection().XYZ(),
-                 y = frame_.YDirection().XYZ(), z = frame_.Direction().XYZ();
-    if (type_ == GeomAbs_Plane) {
-      for (const double u : {r.u0, r.u1}) {
-        for (const double v : {r.v0, r.v1}) {
-          poles_.push_back(o + x * u + y * v);
-          weights_.push_back(1.0);
-        }
-      }
-      return add(2, 2, r);
-    }
-    struct Pole {
-      double a, b, w;
-    };
-    // The poles of the arc of a circle of radius 1.
-    const auto arc = [](double from, double to) {
-      const double m = 0.5 * (from + to), c = std::cos(0.5 * (to - from));
-      return std::array<Pole, 3>{{{std::cos(from), std::sin(from), 1.0},
-                                  {std::cos(m) / c, std::sin(m) / c, c},
-                                  {std::cos(to), std::sin(to), 1.0}}};
-    };
-    // What is turned about the axis: (distance from it, height, weight).
-    std::vector<Pole> outline;
-    if (type_ == GeomAbs_Cylinder) {
-      const double radius = surface_.Cylinder().Radius();
-      outline = {{radius, r.v0, 1.0}, {radius, r.v1, 1.0}};
-    } else if (type_ == GeomAbs_Cone) {
-      const gp_Cone cone = surface_.Cone();
-      for (const double v : {r.v0, r.v1}) {
-        outline.push_back({cone.RefRadius() + v * std::sin(cone.SemiAngle()),
-                           v * std::cos(cone.SemiAngle()), 1.0});
-      }
-    } else {
-      const bool torus = type_ == GeomAbs_Torus;
-      const double major = torus ? surface_.Torus().MajorRadius() : 0.0;
-      const double radius = torus ? surface_.Torus().MinorRadius() : surface_.Sphere().Radius();
-      for (const Pole& p : arc(r.v0, r.v1)) {
-        outline.push_back({major + radius * p.a, radius * p.b, p.w});
-      }
-    }
-    for (const Pole& p : arc(r.u0, r.u1)) {
-      for (const Pole& q : outline) {
-        poles_.push_back(o + x * (q.a * p.a) + y * (q.a * p.b) + z * q.b);
-        weights_.push_back(p.w * q.w);
-      }
-    }
-    add(3, static_cast<int>(outline.size()), r);
-  }
-
-  // The pieces of the surface that the face reaches into. (A patch of a surface may be far larger than
-  // a face on it.)
-  void find_roots() {
-    const int n = static_cast<int>(pieces_.size());
-    for (int i = 0; i < n; ++i) {
-      int at = i;
-      if (free_ && drawn_) {
-        const Rect& r = pieces_[i].over;
-        if (r.u0 >= whole_.u1 || r.u1 <= whole_.u0 || r.v0 >= whole_.v1 || r.v1 <= whole_.v0) {
-          continue;
-        }
-        at = trim(at, 0, whole_.u0, false);
-        at = trim(at, 0, whole_.u1, true);
-        at = trim(at, 1, whole_.v0, false);
-        at = trim(at, 1, whole_.v1, true);
-      }
-      roots_.push_back(at);
-    }
-  }
-
-  // The part of piece `i` before (or past) the parameter `end` along u (0) or v, where it is in it.
-  int trim(int i, int along, double end, bool before) {
-    const Piece whole = pieces_[i];
-    const double from = along == 0 ? whole.over.u0 : whole.over.v0,
-                 to = along == 0 ? whole.over.u1 : whole.over.v1;
-    const double t = (end - from) / (to - from);
-    if (!(t > 1e-3 && t < 1.0 - 1e-3)) {
-      return i;
-    }
-    Rect near = whole.over, far = whole.over;
-    (along == 0 ? near.u1 : near.v1) = end;
-    (along == 0 ? far.u0 : far.v0) = end;
-    const int first = static_cast<int>(pieces_.size());
-    cut(whole, along, t, near, far);
-    return before ? first : first + 1;
-  }
-
-  // The two parts of a free-form piece, before and past `t` of its way along u (0) or v.
-  void cut(const Piece& whole, int along, double t, const Rect& near, const Rect& far) {
-    const int rows = along == 0 ? whole.nv : whole.nu, count = along == 0 ? whole.nu : whole.nv;
-    const int step = along == 0 ? whole.nv : 1, next = along == 0 ? 1 : whole.nv;
-    const std::size_t n = static_cast<std::size_t>(whole.nu * whole.nv), a = poles_.size(),
-                      b = a + n;
-    poles_.resize(a + 2 * n);
-    weights_.resize(a + 2 * n);
-    std::array<gp_XYZ, MOST_POLES> p;
-    std::array<double, MOST_POLES> w;
-    for (int r = 0; r < rows; ++r) {
-      for (int k = 0; k < count; ++k) {
-        w[k] = weights_[whole.at + r * next + k * step];
-        p[k] = poles_[whole.at + r * next + k * step] * w[k];
-      }
-      for (int level = 0; level < count; ++level) {
-        poles_[a + r * next + level * step] = p[0] / w[0];
-        weights_[a + r * next + level * step] = w[0];
-        const int last = count - 1 - level;
-        poles_[b + r * next + last * step] = p[last] / w[last];
-        weights_[b + r * next + last * step] = w[last];
-        for (int k = 0; k < last; ++k) {
-          p[k] = p[k] * (1.0 - t) + p[k + 1] * t;
-          w[k] = w[k] * (1.0 - t) + w[k + 1] * t;
-        }
-      }
-    }
-    measure(whole.nu, whole.nv, a, near);
-    measure(whole.nu, whole.nv, b, far);
-  }
-
-  void add(int nu, int nv, const Rect& over) {
-    measure(nu, nv, poles_.size() - static_cast<std::size_t>(nu * nv), over);
-  }
-
-  void measure(int nu, int nv, std::size_t at, const Rect& over) {
-    Piece out;
-    out.nu = nu;
-    out.nv = nv;
-    out.at = at;
-    out.over = over;
-    const gp_XYZ* p = poles_.data() + at;
-    const int n = nu * nv;
-    const auto pole = [&](int i, int j) -> const gp_XYZ& { return p[i * nv + j]; };
-    out.middle = (pole(0, 0) + pole(nu - 1, 0) + pole(0, nv - 1) + pole(nu - 1, nv - 1)) * 0.25;
-    double reach = 0.0;
-    for (int k = 0; k < n; ++k) {
-      reach = std::max(reach, (p[k] - out.middle).SquareModulus());
-    }
-    out.reach = std::sqrt(reach);
-    // The mean normal, from the fields between the poles.
-    std::array<gp_XYZ, (MOST_POLES - 1) * (MOST_POLES - 1)> fields;
-    gp_XYZ sum(0, 0, 0);
-    int count = 0;
-    for (int i = 0; i + 1 < nu; ++i) {
-      for (int j = 0; j + 1 < nv; ++j) {
-        fields[count] = (pole(i + 1, j + 1) - pole(i, j)).Crossed(pole(i, j + 1) - pole(i + 1, j));
-        sum += fields[count++];
-      }
-    }
-    const double size = sum.Modulus();
-    gp_XYZ& normal = out.axes[0];
-    normal = size > 0.0 ? sum / size : gp_XYZ(0, 0, 1);
-    double least = 1.0;
-    for (int k = 0; k < count; ++k) {
-      const double one = fields[k].Modulus();
-      if (one > 1e-9 * size) {
-        least = std::min(least, fields[k].Dot(normal) / one);
-      }
-    }
-    out.cone = size > 0.0 ? std::acos(std::clamp(least, -1.0, 1.0)) : M_PI;
-    gp_XYZ across = pole(nu - 1, 0) + pole(nu - 1, nv - 1) - pole(0, 0) - pole(0, nv - 1);
-    across -= normal * across.Dot(normal);
-    if (!(across.Modulus() > 1e-9 * out.reach) || !(across.Modulus() > 0.0)) {
-      across = normal.Crossed(std::fabs(normal.X()) < 0.6 ? gp_XYZ(1, 0, 0) : gp_XYZ(0, 1, 0));
-    }
-    out.axes[1] = across / across.Modulus();
-    out.axes[2] = normal.Crossed(out.axes[1]);
-    for (int k = 0; k < n; ++k) {
-      for (int c = 0; c < 3; ++c) {
-        out.along[c].add(p[k].Dot(out.axes[c]));
-      }
-    }
-    pieces_.push_back(out);
-  }
-};
 
 // The poles of a piece along `d`.
 Range seen(const gp_XYZ* poles, int n, const gp_XYZ& d) {
@@ -953,7 +422,7 @@ bool cross(Sheet& a, Sheet& b, bool first, std::size_t& looks, Crossings& out) {
       const Range x = c % 2 == 0 ? p.along[c / 2] : seen(a.poles(p), p.nu * p.nv, axis);
       const Range y = c % 2 == 1 ? q.along[c / 2] : seen(b.poles(q), q.nu * q.nv, axis);
       const double both = std::min(x.hi - y.lo, y.hi - x.lo);
-      done = both < BESIDE || (c < 2 && std::max(x.hi - y.lo, y.hi - x.lo) <= TOUCH);
+      done = both < SLIVER || (c < 2 && std::max(x.hi - y.lo, y.hi - x.lo) <= TOUCH);
       const double part = both / (x.hi - x.lo + y.hi - y.lo);
       if (part < closest) {
         closest = part;
