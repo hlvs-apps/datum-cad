@@ -39,6 +39,8 @@ use crate::span::{Span, Spanned};
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
 
+mod text;
+
 /// The result of type checking: any diagnostics produced. An empty (error-free)
 /// vector means the program is well-typed.
 #[derive(Debug, Default)]
@@ -145,6 +147,8 @@ struct Checker {
     /// module-scoped, immutable multi-member `Part`s. A free identifier matching one types
     /// as `Type::Part` (it is many bodies, so it never casts back to a single `Solid`).
     module_parts: BTreeSet<String>,
+    /// Names bound by `import_font <name> "path";`: module-scoped `Font`s.
+    module_fonts: BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
     /// Current expression-nesting depth (for the stack-overflow guard).
     expr_depth: usize,
@@ -172,6 +176,7 @@ impl Checker {
             imports: BTreeSet::new(),
             module_solids: BTreeSet::new(),
             module_parts: BTreeSet::new(),
+            module_fonts: BTreeSet::new(),
             diagnostics: Vec::new(),
             expr_depth: 0,
             depth_exceeded: false,
@@ -231,6 +236,9 @@ impl Checker {
                     // multi-member `Part` (assembly-motion inference M0). Record the name
                     // so a free identifier referencing it types as `Part`.
                     self.module_parts.insert(d.name.node.clone());
+                }
+                Item::ImportFont(d) => {
+                    self.module_fonts.insert(d.name.node.clone());
                 }
                 // A module context lowered to parameters (crate::context); its type and
                 // default are checked through its synthesized default function.
@@ -386,6 +394,7 @@ impl Checker {
                 | Item::Import(_)
                 | Item::ImportGeometry(_)
                 | Item::ImportAssembly(_)
+                | Item::ImportFont(_)
                 | Item::Context(_) => {}
             }
         }
@@ -955,7 +964,7 @@ impl Checker {
                 let _ = self.infer_expr(base, scope);
                 self.error_code(
                     format!(
-                        "a string literal is only a part's name (`part.name = \"…\";`): \
+                        "a string is assigned only to a part's name (`part.name = \"…\";`): \
                          `part.{}` does not take a string",
                         field.node
                     ),
@@ -966,7 +975,7 @@ impl Checker {
             other => {
                 let _ = self.infer_expr(other, scope);
                 self.error_code(
-                    "a string literal is only a part's name (`part.name = \"…\";`)",
+                    "a string is assigned only to a part's name (`part.name = \"…\";`)",
                     name.span,
                     "E0200",
                 );
@@ -1023,6 +1032,7 @@ impl Checker {
                 }
             },
             Expr::Int { .. } => Type::count(),
+            Expr::Str { .. } => Type::Text,
             Expr::Ident { name, span } => self.infer_ident(name, *span, scope),
             Expr::Path {
                 module, name, span, ..
@@ -1275,6 +1285,9 @@ impl Checker {
         if self.module_parts.contains(name) {
             return Type::Part;
         }
+        if self.module_fonts.contains(name) {
+            return Type::Font;
+        }
         // A built-in process ident (`fdm`, `cnc_mill`, ...) is an obligation
         // target — the v2 replacement for v1's `target` decls.
         if is_process(name) {
@@ -1337,6 +1350,10 @@ impl Checker {
             UnOp::Neg => match &t {
                 Type::Error => Type::Error,
                 Type::Scalar(d) => Type::Scalar(*d),
+                Type::Text => {
+                    self.text_operand(BinOp::Sub, span);
+                    Type::Error
+                }
                 other => {
                     self.error(
                         format!("cannot negate a value of type `{}`", other.display()),
@@ -1370,6 +1387,14 @@ impl Checker {
 
         let (ld, rd) = match (lt.as_dimension(), rt.as_dimension()) {
             (Some(a), Some(b)) => (a, b),
+            _ if matches!(lt, Type::Text) || matches!(rt, Type::Text) => {
+                self.text_operand(op, span);
+                return if op.is_comparison() {
+                    Type::Bool
+                } else {
+                    Type::Error
+                };
+            }
             _ => {
                 // A non-scalar operand to an arithmetic/comparison op.
                 self.error(
@@ -1897,6 +1922,11 @@ impl Checker {
             }
         }
 
+        // `text_profile` / `text_width`: their options go by name.
+        if crate::text::call::is_text_call(&name) {
+            return self.check_text_call(&name, args, span, scope);
+        }
+
         // `turning(part [, part]) -> Turning`: which operand(s) of a `screw` turn.
         if name == "turning" {
             return self.check_turning(args, span, scope);
@@ -1944,6 +1974,9 @@ impl Checker {
             let inferred = self.infer_builtin_arg_types(args, scope);
             let b = resolve_overload(&name, &inferred, b);
             let arg_types = self.check_builtin_args(&name, &b, args, inferred, span, scope);
+            if name == "label" {
+                self.check_label_args(args, &arg_types);
+            }
             // `sqrt` is dimension-polymorphic (`sqrt(Area) -> Length`): its result
             // halves the argument's exponents. Any other arity/argument shape keeps
             // the table's `Dimensionless` (the argument error already fired).
@@ -2215,7 +2248,8 @@ impl Checker {
     /// Check a call against a BUILTIN's fixed (optionally variadic) positional
     /// signature. Builtins take positional args only; a named argument to a
     /// builtin is an error.
-    /// Returns the inferred argument types (a spread argument as `Type::Error`).
+    /// Returns the inferred argument types (a spread argument as that of its list, `Type::Error`
+    /// where that is none).
     /// Infer a builtin call's argument types (each argument exactly once), for
     /// [`Self::check_builtin_args`]. A spread argument is NOT typed here — see below.
     fn infer_builtin_arg_types(&mut self, args: &[Arg], scope: &mut Scope) -> Vec<(Type, Span)> {
@@ -2256,7 +2290,8 @@ impl Checker {
         // already mapped each spread to `Type::Error` (so the generic per-index loop
         // ignores it); here we do the real variadic-element check, inferring the
         // spread's BODY (the list) so the defensive `Expr::Spread` arm is never hit.
-        for a in args {
+        let mut lists: BTreeMap<usize, Type> = BTreeMap::new();
+        for (i, a) in args.iter().enumerate() {
             if let Expr::Spread { list, span } = &a.value {
                 if b.variadic_min.is_none() {
                     self.error_code(
@@ -2281,6 +2316,7 @@ impl Checker {
                                 );
                             }
                         }
+                        lists.insert(i, Type::List(e));
                     }
                     Type::Error => {}
                     other => self.error_code(
@@ -2380,7 +2416,10 @@ impl Checker {
                 );
             }
         }
-        arg_types.into_iter().map(|(t, _)| t).collect()
+        let types = arg_types.into_iter().enumerate();
+        types
+            .map(|(i, (t, _))| lists.remove(&i).unwrap_or(t))
+            .collect()
     }
 
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
@@ -3669,7 +3708,10 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "line_to"
+        "label"
+            | "text_profile"
+            | "text_width"
+            | "line_to"
             | "path_line"
             | "path_turn"
             | "path_bend"
@@ -3852,6 +3894,7 @@ fn describe_arg_shape(expr: &Expr) -> &'static str {
         Expr::ListComp { .. } => "a list comprehension",
         Expr::Index { .. } => "an index expression",
         Expr::Tuple { .. } => "a tuple",
+        Expr::Str { .. } => "a text",
         Expr::Spread { .. } => "a spread",
         Expr::Ident { .. } | Expr::Int { .. } => "a designation token",
     }
@@ -4500,6 +4543,12 @@ fn builtin(name: &str) -> Option<Builtin> {
         // fallback type. A pole of `tan`, `sqrt` of a negative and `atan2(0, 0)`
         // are the evaluator's E0485.
         "sin" | "cos" | "tan" => b(vec![Type::angle()], Type::dimensionless()),
+        // `label(a, b, …) -> Text` prints values of several types; which ones is checked by
+        // `Checker::check_label_args`, so this row takes any.
+        "label" => Builtin {
+            variadic_min: Some(1),
+            ..b(vec![Type::Error], Type::Text)
+        },
         // `asin`/`acos(ratio) -> Angle`; an argument outside [-1, 1] is E0485.
         "asin" | "acos" => b(vec![Type::dimensionless()], Type::angle()),
         "atan2" => b(vec![Type::length(), Type::length()], Type::angle()),

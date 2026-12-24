@@ -15,6 +15,7 @@ mod geo;
 mod icons;
 mod inspector;
 mod link;
+mod long;
 mod measure;
 mod messages;
 mod model_only;
@@ -1035,14 +1036,7 @@ impl ViewerApp {
             self.act(ui.ctx(), a);
         }
         self.fit_outgrown();
-        for (request, query) in self.measure_queries() {
-            let generation = self.scene.as_ref().map_or(0, |s| s.generation);
-            self.link.send(&ClientMsg::Query {
-                request,
-                generation,
-                query,
-            });
-        }
+        self.ask_for_sizes();
         self.ask_for_the_order(ui.ctx());
         self.refer();
         if ui.memory(|m| m.has_focus(messages::box_id())) {
@@ -1193,11 +1187,12 @@ impl ViewerApp {
         problems::trouble(self.build.as_ref()?, &self.who())
     }
 
-    fn measure_queries(&mut self) -> Vec<(u64, datum_view_proto::Query)> {
+    fn ask_for_sizes(&mut self) {
         if self.link.online() && !self.outlived {
-            self.measure.queries()
-        } else {
-            vec![]
+            let generation = self.scene.as_ref().map_or(0, |s| s.generation);
+            for msg in self.measure.say(generation) {
+                self.link.send(&msg);
+            }
         }
     }
 

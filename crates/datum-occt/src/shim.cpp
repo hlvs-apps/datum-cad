@@ -7,8 +7,9 @@
 // can never crash the kernel.
 
 #include "src/shim.h"
-
 #include "src/boolean.h"
+#include "src/bounds.h"
+#include "src/near_filler.h"
 #include "src/sweep_volume.h"
 #include "src/viewer.h"
 // The cxx-generated bridge header — for the shared `ImportResult` struct returned by
@@ -3220,76 +3221,137 @@ std::size_t OcctCtx::profile(rust::Slice<const double> pts) {
   }
 }
 
+// One closed loop in the z = 0 plane with exact edges. Per vertex 7 numbers, [x, y, kind, ax, ay,
+// bx, by]: the edge to the next vertex is a line (kind 0), the circular arc through a (1), the
+// quadratic Bezier curve with the control point a (2) or the cubic one with a and b (3).
+static const std::size_t OUTLINE_RECORD = 7;
+
+//
+// `corners` are the vertices of the face so far: loops that touch in a corner share it, else the
+// kernel takes the face for one whose loops cross.
+static TopoDS_Wire outline_wire(const double* pts, std::size_t n,
+                                std::vector<TopoDS_Vertex>& corners) {
+  if (n < 2) {
+    throw std::runtime_error("an outline needs at least 2 vertices");
+  }
+  for (std::size_t i = 0; i < OUTLINE_RECORD * n; ++i) {
+    if (!std::isfinite(pts[i])) {
+      throw std::runtime_error("non-finite outline value");
+    }
+  }
+  const auto point = [&](std::size_t i, std::size_t k) {
+    return gp_Pnt(pts[OUTLINE_RECORD * i + k], pts[OUTLINE_RECORD * i + k + 1], 0.0);
+  };
+  std::vector<TopoDS_Vertex> verts;
+  verts.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const gp_Pnt p = point(i, 0);
+    const auto known = std::find_if(corners.begin(), corners.end(), [&](const TopoDS_Vertex& v) {
+      return BRep_Tool::Pnt(v).Distance(p) <= Precision::Confusion();
+    });
+    verts.push_back(known != corners.end() ? *known : BRepBuilderAPI_MakeVertex(p).Vertex());
+  }
+  corners.insert(corners.end(), verts.begin(), verts.end());
+  BRepBuilderAPI_MakeWire wire;
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t j = (i + 1) % n;
+    const gp_Pnt p = point(i, 0), q = point(j, 0), a = point(i, 3), b = point(i, 5);
+    if (p.Distance(q) <= Precision::Confusion()) {
+      throw std::runtime_error("two consecutive outline vertices coincide");
+    }
+    const double kind = pts[OUTLINE_RECORD * i + 2];
+    Handle(Geom_Curve) curve;
+    if (kind == 1.0) {
+      GC_MakeArcOfCircle arc(p, a, q);
+      if (!arc.IsDone()) {
+        throw std::runtime_error("an outline arc is degenerate (its three points are collinear)");
+      }
+      curve = arc.Value();
+    } else if (kind == 2.0 || kind == 3.0) {
+      TColgp_Array1OfPnt poles(1, kind == 2.0 ? 3 : 4);
+      poles.SetValue(1, p);
+      poles.SetValue(2, a);
+      if (kind == 3.0) {
+        poles.SetValue(3, b);
+      }
+      poles.SetValue(poles.Upper(), q);
+      curve = new Geom_BezierCurve(poles);
+    }
+    BRepBuilderAPI_MakeEdge mk = curve.IsNull()
+                                     ? BRepBuilderAPI_MakeEdge(verts[i], verts[j])
+                                     : BRepBuilderAPI_MakeEdge(curve, verts[i], verts[j]);
+    if (!mk.IsDone()) {
+      throw std::runtime_error("could not build an outline edge");
+    }
+    wire.Add(mk.Edge());
+    if (!wire.IsDone()) {
+      throw std::runtime_error("the outline edges do not chain into one wire");
+    }
+  }
+  const TopoDS_Wire w = wire.Wire();
+  if (!BRep_Tool::IsClosed(w)) {
+    throw std::runtime_error("the outline wire is not closed");
+  }
+  return w;
+}
+
+// The face of `mk`, a valid one with an area.
+static TopoDS_Face outline_face(BRepBuilderAPI_MakeFace& mk) {
+  if (!mk.IsDone()) {
+    throw std::runtime_error("could not build the outline face");
+  }
+  const TopoDS_Face f = mk.Face();
+  if (f.IsNull() || !BRepCheck_Analyzer(f).IsValid()) {
+    throw std::runtime_error("the outline face is not valid");
+  }
+  if (!(area_integral(f).value > 0.0)) {
+    throw std::runtime_error("the outline face has no area");
+  }
+  return f;
+}
+
 std::size_t OcctCtx::profile_outline(rust::Slice<const double> pts) {
   try {
-    if (pts.size() < 10 || (pts.size() % 5) != 0) {
-      throw std::runtime_error("an outline needs at least 2 (x, y, arc, tx, ty) vertices");
-    }
-    const std::size_t n = pts.size() / 5;
-    for (std::size_t i = 0; i < pts.size(); ++i) {
-      if (!std::isfinite(pts[i])) {
-        throw std::runtime_error("non-finite outline value");
-      }
-    }
-    std::vector<TopoDS_Vertex> verts;
-    verts.reserve(n);
-    for (std::size_t i = 0; i < n; ++i) {
-      verts.push_back(BRepBuilderAPI_MakeVertex(gp_Pnt(pts[5 * i], pts[5 * i + 1], 0.0)));
-    }
-    BRepBuilderAPI_MakeWire wire;
-    for (std::size_t i = 0; i < n; ++i) {
-      const std::size_t j = (i + 1) % n;
-      const gp_Pnt p(pts[5 * i], pts[5 * i + 1], 0.0);
-      const gp_Pnt q(pts[5 * j], pts[5 * j + 1], 0.0);
-      if (p.Distance(q) <= Precision::Confusion()) {
-        throw std::runtime_error("two consecutive outline vertices coincide");
-      }
-      TopoDS_Edge edge;
-      if (pts[5 * i + 2] != 0.0) {
-        const gp_Pnt t(pts[5 * i + 3], pts[5 * i + 4], 0.0);
-        GC_MakeArcOfCircle arc(p, t, q);
-        if (!arc.IsDone()) {
-          throw std::runtime_error("an outline arc is degenerate (its three points are collinear)");
-        }
-        BRepBuilderAPI_MakeEdge mk(arc.Value(), verts[i], verts[j]);
-        if (!mk.IsDone()) {
-          throw std::runtime_error("could not build an outline arc edge");
-        }
-        edge = mk.Edge();
-      } else {
-        BRepBuilderAPI_MakeEdge mk(verts[i], verts[j]);
-        if (!mk.IsDone()) {
-          throw std::runtime_error("could not build an outline line edge");
-        }
-        edge = mk.Edge();
-      }
-      wire.Add(edge);
-      if (!wire.IsDone()) {
-        throw std::runtime_error("the outline edges do not chain into one wire");
-      }
-    }
-    const TopoDS_Wire w = wire.Wire();
-    if (!BRep_Tool::IsClosed(w)) {
-      throw std::runtime_error("the outline wire is not closed");
-    }
-    BRepBuilderAPI_MakeFace face(w, /*OnlyPlane=*/true);
-    if (!face.IsDone()) {
-      throw std::runtime_error("could not build the outline face");
-    }
-    const TopoDS_Face f = face.Face();
-    if (f.IsNull() || !BRepCheck_Analyzer(f).IsValid()) {
-      throw std::runtime_error("the outline face is not valid");
-    }
-    if (!(area_integral(f).value > 0.0)) {
-      throw std::runtime_error("the outline face has no area");
-    }
-    return push(f, FaceHist::made());
+    std::vector<TopoDS_Vertex> corners;
+    BRepBuilderAPI_MakeFace mk(outline_wire(pts.data(), pts.size() / OUTLINE_RECORD, corners),
+                               /*OnlyPlane=*/true);
+    return push(outline_face(mk), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT profile_outline: ") + e.GetMessageString());
   } catch (const std::exception& e) {
     throw std::runtime_error(std::string("profile_outline: ") + e.what());
   } catch (...) {
     throw std::runtime_error("OCCT profile_outline: unknown C++ exception");
+  }
+}
+
+std::size_t OcctCtx::profile_area(rust::Slice<const double> pts,
+                                  rust::Slice<const std::size_t> loops) {
+  try {
+    std::size_t from = 0;
+    std::vector<TopoDS_Vertex> corners;
+    const auto next = [&](std::size_t n) {
+      if (n > pts.size() / OUTLINE_RECORD - from) {
+        throw std::runtime_error("a loop is longer than its vertices");
+      }
+      const TopoDS_Wire w = outline_wire(pts.data() + OUTLINE_RECORD * from, n, corners);
+      from += n;
+      return w;
+    };
+    if (loops.empty()) {
+      throw std::runtime_error("an area needs an outer loop");
+    }
+    BRepBuilderAPI_MakeFace mk(gp_Pln(gp::XOY()), next(loops[0]), /*Inside=*/true);
+    for (std::size_t i = 1; i < loops.size() && mk.IsDone(); ++i) {
+      mk.Add(next(loops[i]));
+    }
+    return push(outline_face(mk), FaceHist::made());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT profile_area: ") + e.GetMessageString());
+  } catch (const std::exception& e) {
+    throw std::runtime_error(std::string("profile_area: ") + e.what());
+  } catch (...) {
+    throw std::runtime_error("OCCT profile_area: unknown C++ exception");
   }
 }
 
@@ -8961,413 +9023,6 @@ static double distance_of(const TopoDS_Shape& a, const TopoDS_Shape& b) {
 // thousands of holes, a handful instead of millions (seconds of box sorting and of extrema
 // of every curved edge against the part, once per pair of solids).
 
-// ---- sound atom boxes ------------------------------------------------------------------
-// Dropping an atom pair whose boxes are more than `eps` apart (and the free-ray certificate,
-// and the per-solid filter of `holds_inside`) needs boxes that ENCLOSE their atoms. BRepBndLib's
-// do not for every geometry: a surface of extrusion or revolution, an offset or other surface
-// is a 33x33 grid of samples; a B-spline or Bezier curve a sampled polygon grown by 1.5x a sag
-// estimate; a partial torus takes cos 45 deg as 0.71 — an extruded ellipse's wall was 0.47 mm
-// outside its box. So each atom's box is built here from geometry whose bound is PROVEN, and an
-// atom of any other geometry makes the whole index unusable (the old full distance decides):
-// - a vertex: its point;
-// - an edge: its 3D curve over the edge's range (what BRepExtrema measures of it) — a line
-//   segment, a circle or ellipse arc (BndLib: the exact extrema of each coordinate), a B-spline
-//   (the poles of the knot spans of the range: a span lies in the convex hull of its p+1 poles,
-//   positive weights included) or a Bezier curve (all its poles);
-// - a face: its surface over the face's UV bounds (BRepTools::UVBounds — the rectangle
-//   BRepExtrema's point / curve / surface extrema search, and the box of the face's pcurves) —
-//   a plane (the four corners), a cylinder or cone (BndLib: the two boundary arcs, the surface
-//   being linear in v between them), a sphere (BndLib: the axis extremes inside the patch and
-//   the boundary arcs), a torus (`torus_box`), a B-spline or Bezier surface (the poles of the
-//   spans), a surface of linear extrusion (its basis curve's box swept over the v range) or of
-//   revolution (the cylinder about the axis that holds its basis curve's box);
-// each grown by the atom's tolerance.
-
-// How much a polynomial of degree `p` bounded by M on an interval of length `span` can grow at
-// a distance `d` outside it: |q| <= M T_p(1 + 2d / span), T_p the Chebyshev polynomial
-// (cosh(p acosh x) for x >= 1) — the extremal growth of a polynomial bounded on an interval.
-// A face's UV bounds or an edge's range may overshoot the end knots by rounding (1e-13); the
-// B-spline is then evaluated on its end span's polynomial extended that far.
-static double extension_growth(int p, double d, double span) {
-  if (!(d > 0.0)) {
-    return 1.0;
-  }
-  if (!(span > 0.0) || p < 0) {
-    return HUGE_VAL;
-  }
-  const double x = 1.0 + 2.0 * d / span;
-  return std::cosh(static_cast<double>(p) * std::acosh(x)) * (1.0 + 1.0e-12);
-}
-
-// The poles `[first, last]` (1-based) of a NON-periodic B-spline of degree `p` with `n` poles
-// and flat knots `flat` (t_1..t_n+p+1) whose convex hull holds its points over the part of
-// `[u1, u2]` inside [t_p+1, t_n+1] — on the span [t_k, t_k+1] (k = p+1..n) only the basis
-// functions k-p..k are non-zero — and in `grow` (>= 1) the `extension_growth` of the part
-// outside: at most one end span beyond the end knots (else `false`).
-static bool spline_span_poles(const TColStd_Array1OfReal& flat, int p, int n, double u1,
-                              double u2, int& first, int& last, double& grow) {
-  const int lo = flat.Lower();  // t_k = flat(lo + k - 1)
-  if (p < 1 || n < p + 1 || flat.Length() != n + p + 1 || !(u1 <= u2)) {
-    return false;
-  }
-  const double t_first = flat(lo + p), t_last = flat(lo + n);
-  // The end spans whose polynomials an overshoot extends: [t_p+1, t_p+2] and [t_n, t_n+1].
-  const double head = flat(lo + p + 1) - t_first, tail = t_last - flat(lo + n - 1);
-  const double d1 = t_first - u1, d2 = u2 - t_last;
-  if (!(d1 <= head) || !(d2 <= tail)) {
-    return false;  // further out than one end span (or a degenerate one)
-  }
-  grow = std::max(extension_growth(p, d1, head), extension_growth(p, d2, tail));
-  const double a = std::min(std::max(u1, t_first), t_last);
-  const double b = std::max(std::min(u2, t_last), t_first);
-  int k1 = p + 1;  // the last span starting at or before a
-  while (k1 < n && flat(lo + k1) <= a) {
-    ++k1;
-  }
-  int k2 = n;  // the first span ending at or after b
-  while (k2 > p + 1 && flat(lo + k2 - 1) >= b) {
-    --k2;
-  }
-  first = std::max(1, std::min(k1, k2) - p);
-  last = std::min(n, std::max(k1, k2));
-  return std::isfinite(grow);
-}
-
-// The box of points with weights (all 1 when not rational), grown for an extension: a point in
-// their hull has |S - c| <= h per coordinate (c the box centre, h its half-widths); a point of
-// an extended polynomial piece whose X - c W and W - wmid were so bounded on the piece (W the
-// weight sum, between wlo and whi) has |S - c| <= h whi g / (wmid - whalf g), `g` its growth.
-struct PoleBox {
-  double lo[3] = {HUGE_VAL, HUGE_VAL, HUGE_VAL};
-  double hi[3] = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
-  double wlo = HUGE_VAL, whi = -HUGE_VAL;
-  void add(const gp_Pnt& p, double w) {
-    for (int k = 0; k < 3; ++k) {
-      lo[k] = std::min(lo[k], p.Coord(k + 1));
-      hi[k] = std::max(hi[k], p.Coord(k + 1));
-    }
-    wlo = std::min(wlo, w);
-    whi = std::max(whi, w);
-  }
-  // Into `out`, grown by `g`; `false` when the weights leave no positive bound.
-  bool put(double g, Bnd_Box& out) const {
-    if (!(wlo > 0.0) || !(whi >= wlo) || !(g >= 1.0) || !std::isfinite(g)) {
-      return false;
-    }
-    double factor = 1.0;
-    if (g > 1.0) {
-      const double wmid = 0.5 * (wlo + whi), whalf = 0.5 * (whi - wlo);
-      const double denominator = wmid - whalf * g;
-      if (!(denominator > 0.0)) {
-        return false;
-      }
-      factor = whi * g / denominator;
-    }
-    double b[6];
-    for (int k = 0; k < 3; ++k) {
-      const double c = 0.5 * (lo[k] + hi[k]), h = 0.5 * (hi[k] - lo[k]) * factor;
-      b[k] = c - h;
-      b[k + 3] = c + h;
-    }
-    out.Update(b[0], b[1], b[2], b[3], b[4], b[5]);
-    return true;
-  }
-};
-
-// The box of curve `c` over `[u1, u2]` added to `out` when the geometry's bound is proven
-// (see above); `false` for any other curve or range.
-static bool sound_curve_box(const Adaptor3d_Curve& c, double u1, double u2, Bnd_Box& out) {
-  if (!std::isfinite(u1) || !std::isfinite(u2) || !(u1 <= u2)) {
-    return false;
-  }
-  switch (c.GetType()) {
-    case GeomAbs_Line:
-      BndLib::Add(c.Line(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_Circle:
-      BndLib::Add(c.Circle(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_Ellipse:
-      BndLib::Add(c.Ellipse(), u1, u2, 0.0, out);
-      return true;
-    case GeomAbs_BSplineCurve: {
-      const Handle(Geom_BSplineCurve) bs = c.BSpline();
-      if (bs.IsNull()) {
-        return false;
-      }
-      int first = 1, last = bs->NbPoles();
-      double grow = 1.0;  // a periodic curve: all its points lie in the hull of all poles
-      if (!bs->IsPeriodic() && !spline_span_poles(bs->KnotSequence(), bs->Degree(),
-                                                   bs->NbPoles(), u1, u2, first, last, grow)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = first; i <= last; ++i) {
-        pb.add(bs->Pole(i), bs->Weight(i));
-      }
-      return pb.put(grow, out);
-    }
-    case GeomAbs_BezierCurve: {
-      const Handle(Geom_BezierCurve) bz = c.Bezier();
-      if (bz.IsNull()) {
-        return false;
-      }
-      const double f = bz->FirstParameter(), l = bz->LastParameter();  // one span
-      if (!(f - u1 <= l - f) || !(u2 - l <= l - f)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = 1; i <= bz->NbPoles(); ++i) {
-        pb.add(bz->Pole(i), bz->Weight(i));
-      }
-      return pb.put(std::max(extension_growth(bz->Degree(), f - u1, l - f),
-                             extension_growth(bz->Degree(), u2 - l, l - f)),
-                    out);
-    }
-    default:
-      return false;
-  }
-}
-
-// The box of a torus over `[u1, u2] x [v1, v2]`: P(u, v) = O + r(v) e(u) + z(v) Z with
-// r(v) = R + rho cos v, z(v) = rho sin v and e(u) = cos u X + sin u Y. For a fixed u the point is
-// affine in (r, z), so it lies in the hull of the four points of the exact ranges [rmin, rmax] x
-// [zmin, zmax] — on the four circles of those radii and heights over the u range (BndLib's exact
-// arc boxes). `false` for a torus whose r(v) turns negative (a self-crossing one).
-static bool torus_box(const gp_Torus& t, double u1, double u2, double v1, double v2,
-                      Bnd_Box& out) {
-  if (!(v1 <= v2)) {
-    return false;
-  }
-  double cmin = 1.0, cmax = -1.0, smin = 1.0, smax = -1.0;
-  if (v2 - v1 >= 2.0 * M_PI) {
-    cmin = smin = -1.0;
-    cmax = smax = 1.0;
-  } else {
-    auto take = [&](double c, double s) {
-      cmin = std::min(cmin, c);
-      cmax = std::max(cmax, c);
-      smin = std::min(smin, s);
-      smax = std::max(smax, s);
-    };
-    take(std::cos(v1), std::sin(v1));
-    take(std::cos(v2), std::sin(v2));
-    // The extremes of cos and sin inside the range: the multiples of pi/2.
-    const double q = 0.5 * M_PI;
-    for (double k = std::ceil(v1 / q); k * q <= v2; k += 1.0) {
-      const long m = ((static_cast<long>(k) % 4) + 4) % 4;
-      take(m == 0 ? 1.0 : (m == 2 ? -1.0 : 0.0), m == 1 ? 1.0 : (m == 3 ? -1.0 : 0.0));
-    }
-  }
-  if (std::fabs(v1) > 1.0e6 || std::fabs(v2) > 1.0e6) {
-    return false;  // no angle range
-  }
-  const double rho = t.MinorRadius();
-  const double rmin = t.MajorRadius() + rho * cmin, rmax = t.MajorRadius() + rho * cmax;
-  if (!(rmin >= 0.0) || !std::isfinite(rmax)) {
-    return false;
-  }
-  const gp_Ax3& pos = t.Position();
-  const gp_Ax2 frame = pos.Ax2();  // X and Y of the torus, a right-handed main direction
-  for (double r : {rmin, rmax}) {
-    for (double z : {rho * smin, rho * smax}) {
-      gp_Ax2 at = frame;
-      at.SetLocation(pos.Location().Translated(gp_Vec(pos.Direction()) * z));
-      BndLib::Add(gp_Circ(at, r), u1, u2, 0.0, out);
-    }
-  }
-  return true;
-}
-
-// The box of face `f` over its UV bounds added to `out` when the surface's bound is proven
-// (see above); `false` otherwise.
-static bool sound_face_box(const TopoDS_Face& f, Bnd_Box& out) {
-  double u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
-  BRepTools::UVBounds(f, u1, u2, v1, v2);
-  for (double x : {u1, u2, v1, v2}) {
-    if (!std::isfinite(x) || Precision::IsInfinite(x)) {
-      return false;
-    }
-  }
-  if (!(u1 <= u2) || !(v1 <= v2)) {
-    return false;
-  }
-  const BRepAdaptor_Surface su(f, Standard_False);  // the located surface, untrimmed
-  switch (su.GetType()) {
-    case GeomAbs_Plane: {
-      const gp_Pln pln = su.Plane();
-      for (double u : {u1, u2}) {
-        for (double v : {v1, v2}) {
-          out.Add(ElSLib::Value(u, v, pln));
-        }
-      }
-      return true;
-    }
-    case GeomAbs_Cylinder:
-      BndLib::Add(su.Cylinder(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Cone:
-      BndLib::Add(su.Cone(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Sphere:
-      BndLib::Add(su.Sphere(), u1, u2, v1, v2, 0.0, out);
-      return true;
-    case GeomAbs_Torus:
-      return torus_box(su.Torus(), u1, u2, v1, v2, out);
-    case GeomAbs_BSplineSurface: {
-      const Handle(Geom_BSplineSurface) bs = su.BSpline();
-      if (bs.IsNull()) {
-        return false;
-      }
-      // An extension in u (for each v inside) grows the bound by gu, then in v by gv.
-      int fu = 1, lu = bs->NbUPoles(), fv = 1, lv = bs->NbVPoles();
-      double gu = 1.0, gv = 1.0;
-      if (!bs->IsUPeriodic() && !spline_span_poles(bs->UKnotSequence(), bs->UDegree(),
-                                                    bs->NbUPoles(), u1, u2, fu, lu, gu)) {
-        return false;
-      }
-      if (!bs->IsVPeriodic() && !spline_span_poles(bs->VKnotSequence(), bs->VDegree(),
-                                                    bs->NbVPoles(), v1, v2, fv, lv, gv)) {
-        return false;
-      }
-      PoleBox pb;
-      for (int i = fu; i <= lu; ++i) {
-        for (int j = fv; j <= lv; ++j) {
-          pb.add(bs->Pole(i, j), bs->Weight(i, j));
-        }
-      }
-      return pb.put(gu * gv, out);
-    }
-    case GeomAbs_BezierSurface: {
-      const Handle(Geom_BezierSurface) bz = su.Bezier();
-      if (bz.IsNull()) {
-        return false;
-      }
-      double bu1 = 0.0, bu2 = 0.0, bv1 = 0.0, bv2 = 0.0;
-      bz->Bounds(bu1, bu2, bv1, bv2);  // one span each way
-      const double su = bu2 - bu1, sv = bv2 - bv1;
-      if (!(bu1 - u1 <= su) || !(u2 - bu2 <= su) || !(bv1 - v1 <= sv) || !(v2 - bv2 <= sv)) {
-        return false;
-      }
-      const double gu = std::max(extension_growth(bz->UDegree(), bu1 - u1, su),
-                                 extension_growth(bz->UDegree(), u2 - bu2, su));
-      const double gv = std::max(extension_growth(bz->VDegree(), bv1 - v1, sv),
-                                 extension_growth(bz->VDegree(), v2 - bv2, sv));
-      PoleBox pb;
-      for (int i = 1; i <= bz->NbUPoles(); ++i) {
-        for (int j = 1; j <= bz->NbVPoles(); ++j) {
-          pb.add(bz->Pole(i, j), bz->Weight(i, j));
-        }
-      }
-      return pb.put(gu * gv, out);
-    }
-    case GeomAbs_SurfaceOfExtrusion:
-    case GeomAbs_SurfaceOfRevolution: {
-      // The located Geom surface (BRep_Tool::Surface applies the face's location).
-      Handle(Geom_Surface) gs = BRep_Tool::Surface(f);
-      if (auto tr = Handle(Geom_RectangularTrimmedSurface)::DownCast(gs)) {
-        gs = tr->BasisSurface();
-      }
-      if (auto ex = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(gs)) {
-        // P(u, v) = C(u) + v D: the curve's box moved along the v range.
-        Bnd_Box cb;
-        if (ex->BasisCurve().IsNull() ||
-            !sound_curve_box(GeomAdaptor_Curve(ex->BasisCurve()), u1, u2, cb) || cb.IsVoid()) {
-          return false;
-        }
-        double x0, y0, z0, x1, y1, z1;
-        cb.Get(x0, y0, z0, x1, y1, z1);
-        const gp_XYZ d = ex->Direction().XYZ();
-        for (double v : {v1, v2}) {
-          out.Add(gp_Pnt(gp_XYZ(x0, y0, z0) + d * v));
-          out.Add(gp_Pnt(gp_XYZ(x1, y1, z1) + d * v));
-        }
-        return true;
-      }
-      if (auto rv = Handle(Geom_SurfaceOfRevolution)::DownCast(gs)) {
-        // P(u, v) = C(v) turned by u about the axis: every point keeps its height h along the
-        // axis and its distance r from it, so all lie in the cylinder of the curve box's h range
-        // and largest r (both taken at the box's corners: h is linear, r convex).
-        Bnd_Box cb;
-        if (rv->BasisCurve().IsNull() ||
-            !sound_curve_box(GeomAdaptor_Curve(rv->BasisCurve()), v1, v2, cb) || cb.IsVoid()) {
-          return false;
-        }
-        double c[6];
-        cb.Get(c[0], c[1], c[2], c[3], c[4], c[5]);
-        const gp_Ax1 axis = rv->Axis();
-        const gp_XYZ o = axis.Location().XYZ(), d = axis.Direction().XYZ();
-        double hmin = 0.0, hmax = 0.0, rmax = 0.0;
-        for (int m = 0; m < 8; ++m) {
-          const gp_XYZ q =
-              gp_XYZ(c[(m & 1) ? 3 : 0], c[(m & 2) ? 4 : 1], c[(m & 4) ? 5 : 2]) - o;
-          const double h = q.Dot(d);
-          hmin = m == 0 ? h : std::min(hmin, h);
-          hmax = m == 0 ? h : std::max(hmax, h);
-          rmax = std::max(rmax, (q - d * h).Modulus());
-        }
-        double lo[3], hi[3];
-        for (int k = 0; k < 3; ++k) {
-          const double dk = d.Coord(k + 1);
-          const double spread = rmax * std::sqrt(std::max(0.0, 1.0 - dk * dk));
-          const double a = o.Coord(k + 1) + hmin * dk, b = o.Coord(k + 1) + hmax * dk;
-          lo[k] = std::min(a, b) - spread;
-          hi[k] = std::max(a, b) + spread;
-        }
-        out.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-        return true;
-      }
-      return false;
-    }
-    default:
-      return false;
-  }
-}
-
-// The proven box of atom `x` (`kind` 0 vertex, 1 edge, 2 face) grown by its tolerance, into `r`
-// (xmin, ymin, zmin, xmax, ymax, zmax); `false` when its geometry has no proven bound.
-bool sound_atom_box(const TopoDS_Shape& x, int kind, std::array<double, 6>& r) {
-  Bnd_Box b;
-  double tol = 0.0;
-  if (kind == 0) {
-    const TopoDS_Vertex& v = TopoDS::Vertex(x);
-    b.Add(BRep_Tool::Pnt(v));
-    tol = BRep_Tool::Tolerance(v);
-  } else if (kind == 1) {
-    const TopoDS_Edge& e = TopoDS::Edge(x);
-    TopLoc_Location loc;
-    double f = 0.0, l = 0.0;
-    if (BRep_Tool::Curve(e, loc, f, l).IsNull()) {
-      return false;  // no 3D curve: measured on a curve on a surface
-    }
-    const BRepAdaptor_Curve c(e);
-    if (!sound_curve_box(c, c.FirstParameter(), c.LastParameter(), b)) {
-      return false;
-    }
-    tol = BRep_Tool::Tolerance(e);
-  } else {
-    const TopoDS_Face& f = TopoDS::Face(x);
-    if (!sound_face_box(f, b)) {
-      return false;
-    }
-    tol = BRep_Tool::Tolerance(f);
-  }
-  if (b.IsVoid() || b.IsOpen() || !std::isfinite(tol)) {
-    return false;
-  }
-  b.Get(r[0], r[1], r[2], r[3], r[4], r[5]);  // with BndLib's gap, if any
-  for (int k = 0; k < 3; ++k) {
-    r[k] -= tol;
-    r[k + 3] += tol;
-  }
-  for (double v : r) {
-    if (!std::isfinite(v)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // Every vertex, edge and face of a shape — BRepExtrema's own sub-shape maps — with its proven
 // box (`sound_atom_box`). A degenerated edge (a point: its vertex is a sub-shape too) is no atom.
 struct BoundaryAtoms {
@@ -9408,28 +9063,6 @@ static void boundary_atoms(const TopoDS_Shape& s, BoundaryAtoms& out) {
   for (int i = 1; i <= out.faces.Extent(); ++i) {
     add(out.faces(i), 2);
   }
-}
-
-// The distance between two boxes (0 when they meet).
-double box_distance(const std::array<double, 6>& a, const std::array<double, 6>& b) {
-  double s = 0.0;
-  for (int k = 0; k < 3; ++k) {
-    const double g = std::max({0.0, a[k] - b[k + 3], b[k] - a[k + 3]});
-    s += g * g;
-  }
-  return std::sqrt(s);
-}
-
-// Whether the box `a` comes within `eps` of the box `b`, axis by axis (a necessary condition
-// of `box_distance(a, b) <= eps`).
-static bool boxes_near(const std::array<double, 6>& a, const std::array<double, 6>& b,
-                       double eps) {
-  for (int k = 0; k < 3; ++k) {
-    if (a[k] - b[k + 3] > eps || b[k] - a[k + 3] > eps) {
-      return false;
-    }
-  }
-  return true;
 }
 
 // A static tree of boxes (median splits along the longest axis, up to 8 boxes a leaf): the
@@ -9623,10 +9256,18 @@ static bool plane_face_clear(const TopoDS_Face& f, const gp_Pln& plane,
   return classifier.State() == TopAbs_OUT;
 }
 
+// How many pairs of sub-shapes, without those of a corner and an edge or another corner,
+// `boundaries_apart_local` measured on this thread (tests: few).
+static thread_local std::uint64_t t_separation_pairs_measured = 0;
+
+std::uint64_t separation_pairs_measured() { return t_separation_pairs_measured; }
+
 // Whether the boundaries of `a` and `b` are more than `eps` apart — the decision
 // `boundary_gap(a, b) > eps` — measuring only the sub-shape pairs whose boxes come within
 // `eps` (BRepExtrema_DistanceSS, the measurement BRepExtrema_DistShapeShape makes of each
-// pair); a pair of a PLANAR face and the atoms near it is first tried by `plane_face_clear`.
+// pair); a pair of a PLANAR face and the atoms near it is first tried by `plane_face_clear`,
+// and one with a long free-form edge or face, which has everything beside it in its box, by
+// `LongShapes`.
 // 1 = apart, 0 = not apart (some pair within `eps`), -1 = undecided (an atom without a usable
 // box, a failed measurement): the caller measures the whole distance instead.
 static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& ib, double eps) {
@@ -9675,20 +9316,28 @@ static int boundaries_apart_local(const BoundaryIndex& ia, const BoundaryIndex& 
     return x.j < y.j;
   });
   std::vector<char> done(near.size(), 0);
+  LongShapes longs(/*tolerances=*/false);  // (which the kernel's distance leaves out too)
+  // 0 when pair `k` is within `eps`.
   auto measure = [&](std::size_t k) -> int {
     const Near& p = near[k];
+    const std::size_t i = static_cast<std::size_t>(p.i), j = static_cast<std::size_t>(p.j);
+    const std::array<double, 6>& ra = A.boxes[i];
+    const std::array<double, 6>& rb = B.boxes[j];
+    const LongShapes::Atom one{2 * p.i, A.atoms[i], A.kind[i], diagonal(ra)};
+    const LongShapes::Atom other{2 * p.j + 1, B.atoms[j], B.kind[j], diagonal(rb)};
+    if (longs.apart(one, other, eps)) {
+      done[k] = 1;
+      return 1;
+    }
     Bnd_Box ba, bb;
-    const std::array<double, 6>& ra = A.boxes[static_cast<std::size_t>(p.i)];
-    const std::array<double, 6>& rb = B.boxes[static_cast<std::size_t>(p.j)];
     ba.Update(ra[0], ra[1], ra[2], ra[3], ra[4], ra[5]);
     bb.Update(rb[0], rb[1], rb[2], rb[3], rb[4], rb[5]);
     // The reference distance sits ABOVE `eps`: DistanceSS records a candidate within its 1e-7
     // of the reference without lowering the reference to it, so with `eps` itself a gap in
     // (eps, eps + 1e-7) would read as `eps`. From `eps + 2e-7` every candidate up to `eps`
     // lowers it, and one above `eps` leaves the value above `eps` too.
-    BRepExtrema_DistanceSS d(A.atoms[static_cast<std::size_t>(p.i)],
-                             B.atoms[static_cast<std::size_t>(p.j)], ba, bb,
-                             eps + 2.0 * Precision::Confusion());
+    BRepExtrema_DistanceSS d(A.atoms[i], B.atoms[j], ba, bb, eps + 2.0 * Precision::Confusion());
+    t_separation_pairs_measured += p.order > 1 ? 1 : 0;
     done[k] = 1;
     return (d.IsDone() && d.DistValue() <= eps) ? 0 : 1;
   };
@@ -9997,6 +9646,12 @@ static thread_local std::uint64_t t_common_checks_skipped = 0;
 
 std::uint64_t common_checks_skipped() { return t_common_checks_skipped; }
 
+// How many pairs of sub-shapes the commons on this thread left out as apart (`NearFiller`; tests: there
+// were some).
+static thread_local std::uint64_t t_common_pairs_left_out = 0;
+
+std::uint64_t common_pairs_left_out() { return t_common_pairs_left_out; }
+
 // How many shapes the facts last dropped on this thread held (tests: a batch's facts hold the
 // shapes its queries share, not one per query).
 static thread_local std::uint64_t t_last_facts_shapes = 0;
@@ -10119,10 +9774,25 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
                         const SolidFacts* facts_b) {
   wrong = false;
   const std::vector<TopoDS_Shape> shapes = imprint_crossings({a, b});
-  BRepAlgoAPI_Common common;
-  TopTools_ListOfShape args, tools;
+  TopTools_ListOfShape args, tools, both;
   args.Append(shapes[0]);
   tools.Append(shapes[1]);
+  both.Append(shapes[0]);
+  both.Append(shapes[1]);
+  // The faces and edges of the two that may meet (`NearFiller`), or in a reference all whose boxes do.
+  NearFiller near;
+  std::optional<BRepAlgoAPI_Common> made;
+  if (t_common_reference) {
+    made.emplace();
+  } else {
+    near.SetArguments(both);
+    near.SetNonDestructive(Standard_True);
+    near.SetFuzzyValue(fuzzy);
+    near.Perform();
+    t_common_pairs_left_out += near.left_out();
+    made.emplace(near);
+  }
+  BRepAlgoAPI_Common& common = *made;
   common.SetArguments(args);
   common.SetTools(tools);
   // Never touch the operands: a fuzzy (or a hard exact) common bumps tolerances in place,
@@ -10138,7 +9808,7 @@ static double common_of(const TopoDS_Shape& a, const TopoDS_Shape& b, double fuz
     ++t_common_checks_skipped;
   }
   common.Build();
-  if (!common.IsDone()) {
+  if (near.HasErrors() || !common.IsDone()) {
     throw std::runtime_error("common (intersection) boolean failed");
   }
   result = common.Shape();
@@ -10332,16 +10002,15 @@ static std::vector<TopoDS_Shape> mesh_surfaces(const TopoDS_Shape& group, const 
 // Whether the volume through the faces of `group` counts each place in it once: a place in two
 // bodies counts twice, one in a cavity in material not at all, and one in a surface that faces
 // inwards and is no cavity less than that. What the faces share with themselves counts it by the
-// square of the times: that is the same only where each is 0 or 1. (Or each 0 or -1: faces that all
-// face inwards.) Nothing where that could not be measured.
+// square of the times: that is the same only where each is 0 or 1. Nothing where that could not be
+// measured.
 static std::optional<bool> counts_once(const TopoDS_Shape& group, Skins& skins) {
   const Integral volume = volume_integral(group);
   Overlap itself(group, group, skins);
   if (!itself.told()) {
     return std::nullopt;
   }
-  return std::fabs(std::fabs(volume.value) - itself.measured().value) <=
-         volume.error + itself.measured().error;
+  return std::fabs(volume.value - itself.measured().value) <= volume.error + itself.measured().error;
 }
 
 // The measured PIECES of `s` with their compound paths (child indices from `s`), in
@@ -11677,8 +11346,7 @@ static std::optional<double> flat_common(const PathSolid& a, const PathSolid& b,
   if (seen.can_be(0.0)) {
     return 0.0;
   }
-  // (Less than nothing, where the faces of a mesh all face inwards.)
-  const double volume = std::fabs(seen.measured().value);
+  const double volume = seen.measured().value;
   at.error = seen.measured().error;
   at.thin = volume <= 0.5 * seen.surface() * BOOLEAN_SIDE_TOL;
   std::array<double, 6> p, q;
@@ -11832,6 +11500,17 @@ static Integral volume_of(const TopoDS_Shape& shape) {
 double OcctCtx::volume(std::size_t h) const { return measured_volume(h).value; }
 
 double OcctCtx::volume_error(std::size_t h) const { return measured_volume(h).error; }
+
+void OcctCtx::volume_adds_up(std::size_t h) const {
+  try {
+    if (TopExp_Explorer(at(h), TopAbs_FACE, TopAbs_SOLID).More()) {
+      Skins skins;
+      path_solids(at(h), &skins);  // (`add_mesh_pieces` throws)
+    }
+  } catch (...) {
+    throw std::runtime_error(kernel_error("volume"));
+  }
+}
 
 bool OcctCtx::open_surface(std::size_t h) const {
   try {
@@ -15749,12 +15428,26 @@ double face_mesh_deviation(const TopoDS_Face& face, double limit, bool split_any
 }
 
 // `face_mesh_deviation` of the worst face of `shape`.
-static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit, bool split_any) {
   double worst = 0.0;
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit));
+    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit, split_any));
   }
   return worst;
+}
+
+// The triangles of every meshed face of `shape`.
+static std::size_t triangle_count(const TopoDS_Shape& shape) {
+  std::size_t triangles = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri =
+        BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
+    if (!tri.IsNull()) {
+      triangles += static_cast<std::size_t>(tri->NbTriangles());
+    }
+  }
+  return triangles;
 }
 
 // What BRepMesh is asked for when a mesh has to lie within `deflection` mm of the surface:
@@ -15772,6 +15465,22 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
   return params;
 }
 
+// Whether the rounds of an export mesh (`mesh_for_export`) only grow, by the triangles of each:
+// the next one, growing like the last, would hold more than 100,000 and 8 times those of the
+// first. Of random splines, ellipses and letters, those that reach the bound late stay below this
+// or have a round smaller than the one before.
+static bool stuck_growing(const std::vector<double>& sizes) {
+  const std::size_t n = sizes.size();
+  if (n < 2) {
+    return false;
+  }
+  const double size = sizes[n - 1], before = sizes[n - 2];
+  if (size < before || (n > 2 && before < sizes[n - 3])) {
+    return false;
+  }
+  return size * size > std::max(100000.0, 8.0 * sizes.front()) * before;
+}
+
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
 // `deflection` mm of its exact surface — the bound a CAD export tolerance promises (Rhino's
 // "maximum distance, edge to surface"), MEASURED by `export_mesh_deviation`, not assumed.
@@ -15782,26 +15491,46 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
 // whole shape meshed again, a fixed number of times — deterministic. Returns the measured
 // deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
 // faces over OCCT's threads: the same mesh, for a shape nobody else meshes.
+//
+// The finer rounds can miss an inner side that spans several chords of a curved outline (an
+// extruded ellipse, spline or letter): the new nodes go elsewhere, and each round holds up to
+// four times the triangles of the one before. When all rounds fail, or are stuck like this
+// (`stuck_growing`), the mesh starts again from the first parameters with the triangles over the
+// bound split at their inner sides, on every surface. That needs a few triangles more than the
+// first round.
 double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
-  IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
   double deviation = 0.0;
-  for (int round = 0; round < 8; ++round) {
-    BRepMesh_IncrementalMesh mesher(shape, params);
-    deviation = export_mesh_deviation(shape, deflection);
-    if (deviation <= deflection) {
-      return deviation;
+  for (const bool split_any : {false, true}) {
+    if (split_any && std::getenv("DATUM_MESH_DEBUG")) {
+      std::fprintf(stderr, "[mesh-debug]   export mesh starts again with split triangles (%.6f)\n",
+                   deviation);
     }
-    // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
-    // of the step at once), from scratch: the old triangulation would be kept as it is.
-    const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
-    params.DeflectionInterior *= f;
-    if (round >= 2) {
-      params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
+    IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
+    double strayed = 0.0;
+    std::vector<double> sizes;  // the triangles of each round
+    for (int round = 0; round < 8; ++round) {
+      BRepMesh_IncrementalMesh mesher(shape, params);
+      deviation = export_mesh_deviation(shape, deflection, split_any);
+      if (deviation <= deflection) {
+        return deviation;
+      }
+      sizes.push_back(static_cast<double>(triangle_count(shape)));
+      BRepTools::Clean(shape);
+      if (!split_any && deviation > 0.5 * strayed && stuck_growing(sizes)) {
+        break;
+      }
+      strayed = deviation;
+      // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
+      // of the step at once), from scratch: the old triangulation would be kept as it is.
+      const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
+      params.DeflectionInterior *= f;
+      if (split_any || round >= 2) {
+        params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
+      }
     }
-    BRepTools::Clean(shape);
   }
   char msg[160];
   std::snprintf(msg, sizeof msg,
@@ -15826,17 +15555,7 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
     if (!writer.Write(shape, to_std(path).c_str())) {
       throw std::runtime_error("STL write failed");
     }
-    // Count triangles across all meshed faces.
-    std::size_t triangles = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-      TopLoc_Location loc;
-      Handle(Poly_Triangulation) tri =
-          BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-      if (!tri.IsNull()) {
-        triangles += static_cast<std::size_t>(tri->NbTriangles());
-      }
-    }
-    return triangles;
+    return triangle_count(shape);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STL export: ") +
                              e.GetMessageString());

@@ -81,14 +81,25 @@ it follows: [`FUSION.md`](FUSION.md).
   (centre + diameter), `Ellipse` (centre + full diameters along u and v), `Rect` (corner + width, height), `Polygon` (closed polyline),
   `Outline` (closed chain of `Line` / three-point `Arc` segments — an arc may carry its
   radius expression), `Chain` (open chain: a sweep path), `Spline` (open, through model
-  points). A PROFILE sketch holds closed curves only (the first is the outer boundary, the
-  rest holes); a PATH sketch exactly one open curve.
+  points). A PROFILE sketch holds closed curves only; a PATH sketch exactly one open curve.
+- **Areas**: a profile sketch fills one or more AREAS, each its outer boundary followed by the
+  holes in it (`II` two areas, `8` one with two holes, `Ä` three with one hole);
+  `Sketch::area_starts` holds where in `curves` each area after the first starts, empty for one
+  area. Two areas are clear of each other, or one lies in a hole of the other to any depth (the
+  ring and the letter of an `@`); their order says nothing. They hold lines, arcs and circles,
+  no ellipse. An `Extrude` takes all areas in one feature (`New`: the slot then holds one body
+  per area); every other feature takes a sketch of one area. `validate` refuses areas that touch
+  or overlap at the defaults, `evaluate` at its point (`datum_core::areas::check_areas`).
+- **Letters**: a profile sketch may hold the letters of a text instead of curves
+  (`Sketch::letters`, a `datum_core::text::TextProfile`): every distinct shape once and where it
+  stands, lines and arcs, in numbers no parameter moves. Every area of every letter is one of the
+  sketch's; only an `Extrude` takes it. A target needs each shape once.
 - **Features** (`FeatureKind`), in timeline order:
 
 | Feature | Neutral meaning |
 | --- | --- |
 | `Sketch` | curves on a plane (above) |
-| `Extrude` | the profile moved `distance` along (`Positive`) / against (`Negative`) the plane normal; `op` New / Join / Cut / Intersect a body slot |
+| `Extrude` | the profile, all its areas, moved `distance` along (`Positive`) / against (`Negative`) the plane normal; `op` New / Join / Cut / Intersect a body slot |
 | `Revolve` | about a coordinate axis by `angle`, right-handed (datum: CCW about +Z from the X-Z half-plane) |
 | `Sweep` | profile along a path sketch |
 | `Loft` | through 2+ profile sketches, in order |
@@ -266,7 +277,7 @@ stripped, `MCP.IO` STEP into a new empty directory, `datum inspect` against `dat
 connector frame and every joint's numbers, plus every parameter's value, every guard's status
 and every occurrence's POSE in the root's frame (`poses`: by its joint, else its placement
 chain), with the FREE parameters at `point` (missing → default). Setting a derived parameter or an unknown
-name is an `issue`, never a silent value. Later phases compare it with datum's IR at
+name is an `issue`, never a silent value, and so are areas of a sketch that touch there. Later phases compare it with datum's IR at
 perturbed points.
 
 ## 5. Targets — `ParamTarget`
@@ -292,6 +303,7 @@ their documented feature sets lead us to EXPECT — **unverified**, no writer ex
 | --- | --- | --- | --- | --- |
 | parameter / derived / range / description | P (the description, the documents it changes and the range as the comment; every guard checked by the scripts; structural built in) | P (number sliders + Expression) | P (parameters + formulas, ranges) | P (parameters + relations) |
 | sketch: line / 3-pt arc / circle / ellipse / rect / polygon | P (fully dimensioned) | P (curve components, recomputed) | P (sketcher constraints) | P (sketcher) |
+| sketch of several areas | P (one extrude; the areas found by the curves Fusion's profiles share, [FUSION.md §4.3](FUSION.md#43-several-filled-areas-in-one-sketch)) | unassessed | unassessed | unassessed |
 | spline path | p (fixed points) | P | p | p |
 | extrude | P | P | P (Pad / Pocket) | P |
 | revolve | P | P | P (Shaft / Groove) | P |
@@ -408,6 +420,17 @@ the same document, and datum was built at the same values (`datum configure --he
 | pegboard ASSEMBLY (2 parts, the peg twice) | 0 / 0 per component vs `datum export`; occurrences vs `datum assembly -o`: identical | bodies 0 / 0 (w 80, peg_h 15); poses FIXED: pegs stay at x 15 / 45, datum moves them to 20 / 60 | 2 components, 3 occurrences (`base:1`, `peg:1`, `peg:2`); both pegs follow the one definition |
 | nested | structure | — | `bracket:1+plate:1/2`, `lid:1`, purchased `cap_screw_M8x40:1/2` with its part number |
 | frozen block joined to a parametric plate (second session) | 0 / 0 | 0 / 0 (plate_t 3 → 6) | the frozen body sits in the timeline (`frozen_block`) and the join recomputes on the plate change |
+| `label_ii`: `II`, two areas extruded as one tool, moved and cut | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 2 profiles, 2 tool bodies |
+| `label_8`: `8`, one area with two holes, engraved | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 3 profiles |
+| `label_ae`: `Ä`, three areas and one hole, raised | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 4 profiles |
+| `label_at`: areas nested like an `@`, raised | 0 / 0 | 0 / 0 (t 4, depth 1, ring 17) | 5 profiles, 3 of them filled |
+| `label_text`: `OTTO Ä8` in the technical lettering, engraved | 0 / 0 | 0 / 0 (w 50, t 4, depth 1) | 6 letters of 4 shapes, 8 areas |
+
+The label cases (cloud engine `Latest`, 2026-12-23) were checked in the script by the datum
+check (FUSION.md §12) against datum's build of the source, and again after the changed
+parameters: volume and area agree to 5e-11 mm³ and 1.2e-11 mm², where a surface 1e-4 mm off allows
+about 0.2 mm³ and 0.05 mm². `cargo test -p datum-occt --test param_replay -- --ignored` writes these
+scripts and datum's numbers into `$DATUM_FUSION_OUT`.
 
 **`datum export --target fusion` (the lowered examples, third session, engine `Latest`).** The
 CLI's own `<design>.fusion.ts` (comment lines stripped when sent), then `MCP.IO` STEP into a new
@@ -450,11 +473,13 @@ perturbation check (`check_bindings`) are lowered onto a `ParamModel`. The PART 
 - **Parameters** (`LowerCx::new`): each `ParamRecord` parameter becomes a `Parameter` — a
   free one its own leaf (declared dimension, the run's value as default; a value `fn main`
   computed for the emitted call says so in its comment, §3.1), a derived one its
-  formula's expression; `structural` = the record's flag OR the report's. A derived
+  formula's expression; `structural` = the record's flag OR the report's. One whose default
+  reads no parameter is free, however the default is written (`five() + 2mm`). A derived
   parameter whose formula is untracked has no model parameter (`W0911`). Every recorded
   decision with a condition is a `ModelGuard` (`structural` for range bounds / indices;
   `finish` derives the ranges); decisions made by untracked values cannot be checked
-  (`W0912`, once). A report of another function, or one with internal errors
+  (`W0912`, once). A decision on a `text_width` holds the width as a constant
+  (`Sym::WithLetters`): the model draws the letters as they are. A report of another function, or one with internal errors
   (`E0902` / `E0903`), is refused (`E0910`).
 - **Numbers** (`slot_expr`): `Tracked` → datum's expression carried node by node into the
   model's arena (its value at the default point checked bit for bit); `Const` / an
@@ -485,6 +510,7 @@ features is one frozen body.
 | `revolve(w, h, a)` | rectangle (0, 0, w, h) on XZ, `Revolve` about Z | parametric |
 | `revolve(profile, a, off)` | the profile on XZ at u = x + off (turned half a turn when it lies on the −X side, like the kernel), `Revolve` about Z | parametric |
 | `extrude` | profile on XY, `Extrude` +height | parametric |
+| `extrude(text_profile(…), h)` | the letters on XY in one or more sketches (`Sketch::letters`; at most 10 000 characters of numbers each, all letters of one shape in one sketch), an `Extrude` +height per sketch | height and every `move` parametric, the letters as they are at export (`W0910` names what they depend on); letters of a font file (Bézier curves) and letters that touch → frozen |
 | `loft` | section k on XY offset by `height · k / (n − 1)`, `Loft` | parametric; the loft surface is the target's (below); polygon sections whose vertices lie at different fractions of their outlines → frozen (`loft_skin_differs`: Fusion lofts by arc length, datum vertex to vertex, FUSION.md §13.1) |
 | `sweep(profile, arc_path(r, a))` | profile on XY + the exact arc (0, 0) → (r(1 − cos a/2), r sin a/2) → (r(1 − cos a), r sin a) on XZ, `Sweep` | parametric |
 | `sweep` along a helix — a printed thread's groove | sweep along the helix (fixed NURBS pieces) with a guide rail (FUSION.md §1) | the helix fixed at export |
@@ -499,7 +525,7 @@ features is one frozen body.
 | `shell` | `FaceKey`s (`geom::resolve_box_face_tag`): the face CENTROID and outward normal | parametric |
 | `bore_hole(blank, d)` | `Hole` from the cutter's top (`z1 + m`) down `(z1 − z0) + 2m`, flat bottom, `m = max(1 mm, 0.1 (z1 − z0))`, `[z0, z1]` datum's on-axis interval (`history::shape_z_interval`) as expressions | parametric |
 | `union` | its members' bodies, separate | parametric; a member placed by a connector → the whole part is frozen |
-| `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; an operand that must be one body but is a group (a pattern, a union) → that shape is frozen |
+| `fuse` / `cut` / `intersect` | `Combine` join / cut / intersect | parametric; a `fuse` joins its members to the first that is one body; an operand that must be one body but is a group (a pattern, a union, a text), or a `fuse` of groups alone → that shape is frozen |
 | `cut_opt` | decided as datum decides it (`lower_cut_opt`: the tool's removed volume / common volume): a hit is a cut; a miss is the base alone + a `FixedNumber` note | parametric |
 | `linear_pattern` / `circular_pattern` | body `Pattern` along +Z / about Z over a full turn (the circular base first moved +X by the radius); the count a parametric integer | parametric |
 | `spur_gear` / `helical_gear`, `import_*`, `pocket_to_fit`, `insertion_bevel`, `insertion_channel`, `swept_volume`, `fillet_in` / `chamfer_in`, a joint's mover / receiver | — | frozen (`W0910` gives the reason; `--explain-frozen` too, also without an ignored parameter). A helix sweep that is no printed thread: Fusion's sweep along a helix misses a large section (FUSION.md §1, §13.1). A printed thread is built from its own IR (its helix sweep, Fusion's booleans — within the 1e-4 mm surface tolerance, FUSION.md §12) |
@@ -520,6 +546,7 @@ Profiles (closed sketch curves):
 | `offset_profile` of a polygon / rect / regular, or of a fillet of one | `Outline`: the MITRED offset polygon rounded with `r ± d` per corner (`|d|` where the moved edges part, none where a round is consumed) — exactly the kernel's `GeomAbs_Arc` offset; an edge that vanishes → frozen |
 | `offset_profile` of a circle / rounded rect | the concentric circle / the grown rounded rectangle |
 | an offset of a builder outline / of an offset | frozen |
+| `text_profile` | `Sketch::letters` (§2), in an `extrude` only |
 
 Not added to the model: an offset curve, a profile fillet and a regular polygon were
 planned as model curves (FUSION.md §4.2 has the recipes). They are not needed: every one is

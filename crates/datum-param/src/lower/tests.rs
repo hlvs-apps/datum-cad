@@ -110,6 +110,12 @@ impl GeometryBackend for Describing {
     fn profile(&mut self, p: &[(f64, f64)]) -> GeometryResult<Handle> {
         self.0.profile(p)
     }
+    fn profile_area(&mut self, area: &datum_core::text::Area) -> GeometryResult<Handle> {
+        self.0.profile_area(area)
+    }
+    fn extrude(&mut self, face: Handle, height: f64) -> GeometryResult<Handle> {
+        self.0.extrude(face, height)
+    }
     fn sweep_point_path(
         &mut self,
         h: Handle,
@@ -206,7 +212,7 @@ fn a_dropped_reference_is_built_without_measuring_it() {
     assert_eq!(backend.1, Some(1));
 }
 
-fn codes(d: &[datum_core::diag::Diagnostic]) -> Vec<String> {
+pub(super) fn codes(d: &[datum_core::diag::Diagnostic]) -> Vec<String> {
     d.iter().filter_map(|d| d.code.clone()).collect()
 }
 
@@ -418,7 +424,7 @@ fn a_report_of_another_function_is_refused() {
 
 /// Lower the `fn main` deliverable `p` (parameters `params`, body `body`) into one
 /// component.
-fn part(params: &str, body: &str) -> (ParamModel, Vec<datum_core::diag::Diagnostic>) {
+pub(super) fn part(params: &str, body: &str) -> (ParamModel, Vec<datum_core::diag::Diagnostic>) {
     let src = format!(
         "fn main() {{ process fdm; emit p(); }}\nfn p({params}) -> Solid {{\n    let z: Axis = datum_z();\n    {body}\n}}\n"
     );
@@ -431,7 +437,7 @@ fn part(params: &str, body: &str) -> (ParamModel, Vec<datum_core::diag::Diagnost
 }
 
 /// Every feature's construct, in order.
-fn constructs(m: &ParamModel) -> Vec<&'static str> {
+pub(super) fn constructs(m: &ParamModel) -> Vec<&'static str> {
     m.components[0]
         .features
         .iter()
@@ -1195,7 +1201,7 @@ fn a_chain_of_several_curves_is_one_path_through_all_of_them() {
 /// document, minified): its scripts and their STRUCTURE — what `datum fusion-push` compares
 /// to update a saved document in place or rebuild it (FUSION.md §14.1), with the export's
 /// volatile identities and the part's own quoted name taken out, as the export does.
-fn documents_part(params: &str, body: &str) -> (Vec<String>, String) {
+pub(super) fn documents_part(params: &str, body: &str) -> (Vec<String>, String) {
     use crate::targets::fusion::{emit_calls_with, export_identity, sync, MAX_CALL_BYTES};
     let (m, _) = part(params, body);
     let opts = crate::target::EmitOptions {

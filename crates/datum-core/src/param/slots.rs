@@ -621,6 +621,8 @@ fn visit_profile(p: &mut Profile, f: &mut dyn FnMut(ProfileField, &mut Quantity)
                 }
             }
         },
+        // A letter's points are plain numbers: no parameter moves them on their own.
+        Profile::Text(_) => {}
         Profile::Outline { vertices } => {
             for (index, v) in vertices.iter_mut().enumerate() {
                 let (x, y) = &mut v.at;
@@ -934,6 +936,22 @@ pub struct Skeleton {
     pub connectors: Vec<crate::ir::Connector>,
     pub standard_parts: Vec<StandardPart>,
     pub parts: Vec<crate::ir::Part>,
+}
+
+impl Skeleton {
+    /// The same with every text emptied. No slot names a number of a letter, so one that moved
+    /// would read as another structure: what a text was made from is recorded apart
+    /// ([`super::ParamRecord::texts`]).
+    pub fn without_letters(mut self) -> Skeleton {
+        for p in &mut self.profiles {
+            if let Profile::Text(text) = p {
+                text.content.clear();
+                text.shapes.clear();
+                text.letters.clear();
+            }
+        }
+        self
+    }
 }
 
 /// The [`Skeleton`] of `design`.

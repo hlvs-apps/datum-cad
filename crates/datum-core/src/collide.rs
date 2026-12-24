@@ -1,7 +1,7 @@
 //! MESH COLLISION for the assembly sweeps — the insertion-order search, its maneuvers, a
 //! keyed joint's turn and the motion check measure each sample against triangle meshes
 //! instead of an exact kernel boolean. The joint proofs ([`crate::joint`]) take certificates
-//! from the same meshes: [`proves_overlap`] and [`clear_of_region`].
+//! from the same meshes: [`proves_overlap`], [`clear_of_region`] and [`starts_outside`].
 //!
 //! ## Why
 //!
@@ -462,6 +462,14 @@ impl MeshInstance {
             mesh: self.mesh.clone(),
             pose: t.compose(&self.pose),
         }
+    }
+
+    /// The triangles at the mesh's pose, carried on by `to`.
+    pub(crate) fn triangles(&self, to: &Transform) -> Vec<[V; 3]> {
+        let at = to.compose(&self.pose);
+        (0..self.mesh.tris.len() as u32)
+            .map(|t| self.mesh.tri(t).map(|p| at.apply(p)))
+            .collect()
     }
 
     /// The world box of the mesh at its pose (conservative for a rotation).
@@ -2251,20 +2259,42 @@ pub fn clear_of_region(
             if d.is_nan() || d <= need || probes > MAX_REGION_PROBES {
                 return false;
             }
-            let (pq, qs, sp) = (norm2(sub(p, q)), norm2(sub(q, s)), norm2(sub(s, p)));
-            let [u, v, tip] = if pq >= qs && pq >= sp {
-                [p, q, s]
-            } else if qs >= sp {
-                [q, s, p]
-            } else {
-                [s, p, q]
-            };
-            let mid = scale(add(u, v), 0.5);
-            pieces.push([u, mid, tip]);
-            pieces.push([mid, v, tip]);
+            pieces.extend(halved([p, q, s]));
         }
     }
     m.inside(a.pose.inverse().apply(witness)) == Some(false)
+}
+
+/// A triangle halved across its longest edge.
+pub(crate) fn halved([p, q, s]: [V; 3]) -> [[V; 3]; 2] {
+    let (pq, qs, sp) = (norm2(sub(p, q)), norm2(sub(q, s)), norm2(sub(s, p)));
+    let [u, v, tip] = if pq >= qs && pq >= sp {
+        [p, q, s]
+    } else if qs >= sp {
+        [q, s, p]
+    } else {
+        [s, p, q]
+    };
+    let mid = scale(add(u, v), 0.5);
+    [[u, mid, tip], [mid, v, tip]]
+}
+
+/// Whether every connected piece of the REAL solid of `a` PROVABLY has a point outside that of
+/// `b`: where the two surfaces are apart, `a` and `b` then share nothing. `false` proves nothing.
+///
+/// A piece's outer shell is a component of the mesh. A vertex of it is within `a`'s deviation of
+/// a real point of the piece, and one farther than both deviations from `b`'s mesh lies on the
+/// same side of `b`'s real surface as that point, and on the side `b`'s mesh says.
+pub fn starts_outside(a: &MeshInstance, b: &MeshInstance) -> bool {
+    let (ma, mb) = (&*a.mesh, &*b.mesh);
+    let rel = b.pose.inverse().compose(&a.pose);
+    let band = ma.deviation + mb.deviation;
+    ma.comps.iter().all(|comp| {
+        comp.reps.iter().any(|&v| {
+            let p = rel.apply(ma.verts[v as usize]);
+            mb.inside(p) == Some(false) && mb.point_distance(p, f64::INFINITY) > band
+        })
+    })
 }
 
 /// What a caller of [`judge_inner`] wants to know.

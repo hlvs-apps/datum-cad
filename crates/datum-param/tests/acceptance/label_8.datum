@@ -1,0 +1,12 @@
+// Fusion acceptance (datum-param): an `8` engraved in a plate, one area with two holes.
+fn main() {
+    process fdm;
+    emit label_8();
+}
+
+fn label_8(w: Length = 40mm, d: Length = 20mm, t: Length = 3mm, depth: Length = 0.6mm) -> Solid {
+    let rings = fuse(cylinder(4.5mm, depth, datum_z()), move(cylinder(3.5mm, depth, datum_z()), 0mm, 3mm, 0mm));
+    let lower = cut(rings, cylinder(2.5mm, depth, datum_z()));
+    let eight = cut(lower, move(cylinder(1.5mm, depth, datum_z()), 0mm, 3mm, 0mm));
+    return cut(box(w, d, t), move(eight, 20mm, 8mm, t - depth));
+}

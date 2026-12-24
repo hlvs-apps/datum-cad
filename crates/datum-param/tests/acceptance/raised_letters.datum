@@ -1,0 +1,16 @@
+// A plate as wide as its name: the width is a parameter that the hole and the letters follow. The
+// letters come first in the `fuse`, which joins them to the plate all the same.
+fn main() {
+    process fdm;
+    emit raised_letters();
+}
+
+fn raised_letters(
+    name: Text = "Pump 3",
+    w: Length = text_width(name, 5mm) + 14mm,
+    h: Length = 1.2mm
+) -> Solid {
+    let mark = extrude(text_profile(name, 5mm), h + 0.4mm, datum_z());
+    let hole = move(cylinder(2mm, 5mm, datum_z()), w - 4mm, 6mm, -1mm);
+    return fuse(move(mark, w / 2, 6mm, 2.6mm), cut(box(w, 12mm, 3mm), hole));
+}

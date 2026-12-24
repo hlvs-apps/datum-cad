@@ -1,0 +1,2 @@
+fn plate() -> Solid { return extrude(text_profile("Tür", 5mm), 1mm, datum_z()); }
+fn main() { process fdm; emit plate(); }

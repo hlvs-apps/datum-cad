@@ -187,6 +187,172 @@ fn a_name_in_the_tree_is_a_target_too() {
     assert!(rig.selected().is_empty(), "{leg}");
 }
 
+// Value: protects=the size of a part is there at once, and its volume, when that takes longer, later or
+// with the reason why not; fails_when=the question for the volume is not asked, asked again and again, or
+// its failure takes the area away; why_new=no size came in two answers; seam=none; no_claim=how long
+// the kernel takes (cli_display.rs)
+#[test]
+fn a_volume_that_takes_long_comes_after_the_rest() {
+    let size = |volume: Option<f64>| Measurement {
+        area: Some(800.0),
+        volume,
+        volume_open: volume.is_none(),
+        ..Default::default()
+    };
+    let late = "it took longer than 300 s";
+    for (result, said) in [
+        (Ok(Answer::Measure(size(Some(1500.0)))), "1500.00 mm³"),
+        (
+            Err(QueryError::TimeLimit { seconds: 300.0 }),
+            "not known: it took longer than 300 s",
+        ),
+    ] {
+        let mut rig = Rig::ready();
+        let say = |rig: &mut Rig, result| {
+            let (request, _, _) = query(rig);
+            let answer = ServerMsg::Answer { request, result };
+            rig.server.get().say(answer);
+            rig.settle();
+        };
+        things(&mut rig);
+        rig.click("M6x20_ISO4762, part");
+        let node = rig.node("M6x20_ISO4762", 0);
+        say(&mut rig, Ok(Answer::Measure(size(None))));
+        rig.must_say("800.00 mm²");
+        rig.must_say("exact");
+        rig.must_say("is being measured");
+        assert_eq!(query(&rig).2, Query::Volume { node });
+
+        say(&mut rig, result);
+        rig.must_say("800.00 mm²");
+        rig.must_say(said);
+        assert!(!rig.says("is being measured"));
+        // Nothing more is asked.
+        assert_eq!(query(&rig).2, Query::Volume { node });
+        assert_eq!(rig.says(late), said.contains(late));
+    }
+}
+
+/// A measured part whose volume the server is still measuring.
+fn with_open_volume() -> Rig {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    answer_with(
+        &mut rig,
+        Measurement {
+            area: Some(800.0),
+            volume_open: true,
+            ..Default::default()
+        },
+    );
+    rig.must_say("is being measured");
+    rig
+}
+
+/// The server answers the last query with this.
+fn answer_with(rig: &mut Rig, m: Measurement) {
+    let (request, _, _) = query(rig);
+    let result = Ok(Answer::Measure(m));
+    rig.server.get().say(ServerMsg::Answer { request, result });
+    rig.settle();
+}
+
+// Value: protects=a volume that nobody waits for any more is taken back, so that the server, which works
+// on one at a time, stops with it: when the measurement is removed, all are cleared, it becomes a
+// distance, or another build comes; and nothing else is taken back; fails_when=the server measures on
+// for minutes and the volume the user wants next waits for it; why_new=only the mounting search was
+// taken back; seam=Measure::say, Long; no_claim=that the server stops (datum-cli serve/tests)
+#[test]
+fn a_volume_nobody_waits_for_is_taken_back() {
+    let ways: [fn(&mut Rig); 5] = [
+        |rig| rig.click("Remove this measurement"),
+        // (One step back.)
+        |rig| rig.key(egui::Key::Escape),
+        |rig| {
+            rig.hit("bore_hole", 0, "");
+            answer(rig);
+        },
+        |rig| {
+            rig.click("Stop measuring");
+            rig.click("Remove all measurements");
+        },
+        |rig| {
+            rig.server.get().rebuilt(demo::scene(13));
+            rig.settle();
+        },
+    ];
+    for (i, away) in ways.iter().enumerate() {
+        let mut rig = with_open_volume();
+        let (request, _, asked) = query(&rig);
+        assert!(matches!(asked, Query::Volume { .. }), "{asked:?}");
+        assert!(rig.cancelled().is_empty());
+        away(&mut rig);
+        assert_eq!(rig.cancelled(), [request], "way {i}");
+        rig.settle();
+        assert_eq!(rig.cancelled(), [request], "way {i}: once");
+    }
+    // What is answered at once is not taken back, nor what has its answer.
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    rig.click("Remove this measurement");
+    assert!(rig.cancelled().is_empty());
+    let mut rig = with_open_volume();
+    answer_with(
+        &mut rig,
+        Measurement {
+            volume: Some(1500.0),
+            ..Default::default()
+        },
+    );
+    rig.click("Remove this measurement");
+    assert!(rig.cancelled().is_empty());
+}
+
+// Value: protects=a volume that was being measured when the connection was lost is asked again once it is
+// back, with the area still there; fails_when=the page waits for ever for an answer that went to the old
+// connection, or takes the old question back on the new one; why_new=only the first question was
+// lost before; seam=Measure::forget_asked; no_claim=none
+#[test]
+fn a_volume_is_asked_again_after_a_lost_connection() {
+    let mut rig = with_open_volume();
+    let (lost, _, asked) = query(&rig);
+    rig.server.get().hang_up();
+    for _ in 0..8 {
+        rig.settle();
+    }
+    let (again, _, now) = query(&rig);
+    assert!(again > lost, "{again} after {lost}");
+    assert_eq!(now, asked);
+    assert!(rig.cancelled().is_empty());
+    rig.must_say("800.00 mm²");
+    rig.must_say("is being measured");
+    let volume = Measurement {
+        area: Some(800.0),
+        volume: Some(1500.0),
+        ..Default::default()
+    };
+    answer_with(&mut rig, volume);
+    rig.must_say("1500.00 mm³");
+}
+
+// Value: protects=a volume that is known only between two bounds is shown with both; fails_when=one of
+// them is shown as the volume, or nothing is; why_new=every other volume here is one number; seam=
+// things::rows; no_claim=the bounds (cli_display.rs)
+#[test]
+fn both_bounds_of_a_volume_are_shown() {
+    let mut rig = with_open_volume();
+    let between = Measurement {
+        area: Some(800.0),
+        volume_between: Some([1400.0, 1500.5]),
+        ..Default::default()
+    };
+    answer_with(&mut rig, between);
+    rig.must_say("1400.00 to 1500.50 mm³");
+    assert!(!rig.says("is being measured"));
+}
+
 #[test]
 fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
     let mut rig = Rig::ready();

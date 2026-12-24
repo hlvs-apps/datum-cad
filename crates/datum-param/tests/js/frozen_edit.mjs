@@ -123,8 +123,9 @@ function load(source) {
 }
 
 // A design as the build script `name`.ts makes it: sketch, frozen plate (by the script's own
-// functions), the nose's extrude of length `nose`, the turn upright.
-function design(name, nose) {
+// functions), the nose's extrude of length `nose`, the turn upright. `letters`: the stamp of the
+// letters the sketch holds.
+function design(name, nose, letters) {
   const items = [], bodies = [], parameters = [];
   const push = (e) => { e.timelineObject = { index: items.length }; e.attributes = attributes(); items.push(e); return e; };
   const d = {
@@ -139,10 +140,11 @@ function design(name, nose) {
     },
   };
   const none = { count: 0 };
-  push(named('fusion', 'Sketch', {
+  const sketch = push(named('fusion', 'Sketch', {
     name: 'nase', sketchPoints: none, geometricConstraints: none, sketchDimensions: none, profiles: { count: 1 },
     sketchCurves: { sketchLines: none, sketchCircles: none, sketchArcs: none, sketchEllipses: none, sketchFittedSplines: none, sketchFixedSplines: none },
   }));
+  if (letters) sketch.attributes.add('datum', 'letters', letters);
   const script = text(name + '.ts'), call = /\[(datumFrozen_platte\(root, \[[^\]]*\]\))\]/.exec(script)[1];
   load(script)(call, { root: d.rootComponent });
   const extrude = push(named('fusion', 'ExtrudeFeature', { bodies: none }));
@@ -188,6 +190,17 @@ test('the same plate, another nose: edited', () => {
 });
 test('the hole moved inside the plate: refused', () => refused(design('base', '12 mm'), design('hole', '14 mm'), /frozen body .* changed$/));
 test('the plate built at another pose: refused', () => refused(design('base', '12 mm'), design('pose', '14 mm'), /frozen body .* changed$/));
+test('other letters, as many curves: refused before a point is moved', () => {
+  refused(design('base', '12 mm', 'd1'), design('base', '14 mm', 'd2'), /the letters of sketch nase changed$/);
+  assert.equal(edit(design('base', '12 mm', 'd1'), design('base', '14 mm', 'd1')).changed, 1);
+});
+test('the letters of a saved document are compared', () => {
+  const source = text('letters.ts'), call = /checkLetters\('teil', \[.*?\]\);/.exec(source)[0];
+  const check = (T) => load(source)('DESIGN = T; ' + call, { T });
+  check(design('base', '12 mm', 'd1'));
+  for (const other of ['d2', undefined])
+    assert.throws(() => check(design('base', '12 mm', other)), /^Error: datum check: part teil: its text has other letters/);
+});
 test('no stamp, the same plate, another nose: compared, edited and stamped', () => {
   const T = older(design('base', '12 mm'));
   const r = edit(T, design('base', '14 mm'));

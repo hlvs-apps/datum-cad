@@ -1,0 +1,101 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum
+exit: 1
+stdout: 0 bytes
+stderr: 11343 bytes, sha256 8822ccd70a53aa8a715625e94ceca9f487796a852c84914d2c6ab9da0d801c8f
+----- stdout (ANSI styling stripped) -----
+----- stderr (ANSI styling stripped) -----
+[E0541] Error: `\t` is a tab here, and a path has none: write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:2:12 ]
+   │
+ 2 │ import "lib\teil";
+   │            ┬  
+   │            ╰── `\t` is a tab here, and a path has none: write paths with `/`
+───╯
+
+[E0541] Error: `\p` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:3:14 ]
+   │
+ 3 │ import "parts\plate";
+   │              ┬  
+   │              ╰── `\p` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
+───╯
+
+[E0541] Error: `\n` is a new line here, and a path has none: write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:4:25 ]
+   │
+ 4 │ import_geometry cube "C:\new\cube.step";
+   │                         ┬  
+   │                         ╰── `\n` is a new line here, and a path has none: write paths with `/`
+───╯
+
+[E0541] Error: `\t` is a tab here, and a path has none: write paths with `/`
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:5:25 ]
+   │
+ 5 │ import_font brand "fonts\times.ttf";
+   │                         ┬  
+   │                         ╰── `\t` is a tab here, and a path has none: write paths with `/`
+───╯
+
+[E0541] Error: `\x` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+   ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:9:20 ]
+   │
+ 9 │     let one = "Maß \x Größe";
+   │                    ┬  
+   │                    ╰── `\x` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+───╯
+
+[E0541] Error: `\'` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:10:18 ]
+    │
+ 10 │     let two = "it\'s";
+    │                  ┬  
+    │                  ╰── `\'` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+────╯
+
+[E0541] Error: `\ä` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:11:19 ]
+    │
+ 11 │     let three = "ü\ä\q";
+    │                   ┬  
+    │                   ╰── `\ä` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
+────╯
+
+[E0541] Error: the string is not closed: this quote is escaped (`\"`); a backslash at the end of a string is written `\\`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:12:18 ]
+    │
+ 12 │     let four = "a\";
+    │                  ─┬  
+    │                   ╰── the string is not closed: this quote is escaped (`\"`); a backslash at the end of a string is written `\\`
+────╯
+
+[E0002] Error: expected `(` or `-` or `[` or identifier or string, found `let`
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:13:5 ]
+    │
+ 13 │     let five = "no end;
+    │     ─┬─  
+    │      ╰─── expected `(` or `-` or `[` or identifier or string, found `let`
+────╯
+
+[E0001] Error: the string is not closed: its closing `"` stands on the same line (a new line in a text is written `\n`)
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:13:16 ]
+    │
+ 13 │     let five = "no end;
+    │                ┬  
+    │                ╰── the string is not closed: its closing `"` stands on the same line (a new line in a text is written `\n`)
+────╯
+
+[E0001] Error: the string is not closed: its closing `"` stands on the same line (a new line in a text is written `\n`)
+    ╭─[ crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:14:29 ]
+    │
+ 14 │     let six = label("a\", "b");
+    │                       ─┬    ┬  
+    │                        ╰─────── this quote is escaped and closes nothing; a backslash at the end of a string is written `\\`
+    │                             │  
+    │                             ╰── the string is not closed: its closing `"` stands on the same line (a new line in a text is written `\n`)
+────╯
+
+error: `crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum` rejected with 11 errors
+----- end -----

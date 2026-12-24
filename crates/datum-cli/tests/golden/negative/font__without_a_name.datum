@@ -1,0 +1,6 @@
+import_font "fonts/brand.ttf";
+
+fn main() {
+    process fdm;
+    emit box(1mm, 1mm, 1mm);
+}

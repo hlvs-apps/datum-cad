@@ -935,15 +935,25 @@ pub(crate) fn leaf_views(
             crate::geom::origin::reshaped(design, backend, &path, moving);
             working = backend.fuse(working, moving).map_err(measure)?;
         }
-        let a = backend.volume(host).map_err(measure)?;
-        let b = backend.volume(reconstructed).map_err(measure)?;
+        // (What solids of the host share counts once, as in the common volume.)
+        let a = crate::discharge::body_volume(backend, host).map_err(measure)?;
+        let b = crate::discharge::body_volume(backend, reconstructed).map_err(measure)?;
         let common = backend
             .common_volume(host, reconstructed)
             .map_err(measure)?;
-        if a.max(b) - common > (a.max(b) * 1e-7).max(1e-6) {
+        let more = |whole: f64| whole - common > (whole * 1e-7).max(1e-6);
+        if more(a.0.max(b.0)) {
             return Err(fail(
                 "the integral leaf split does not reconstruct the finished relaxed host".into(),
                 "E0736",
+            ));
+        }
+        if more(a.1.max(b.1)) {
+            return Err(fail(
+                "whether the integral leaf split reconstructs the finished relaxed host is not \
+                 known: what the solids of the host hold together is known only between two bounds"
+                    .into(),
+                "W0831",
             ));
         }
         if !backend.valid_single_solid(working).map_err(measure)? {

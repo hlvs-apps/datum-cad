@@ -359,9 +359,25 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             format!("{path}:{n}")
         };
         let others: Vec<String> = entry.others.iter().map(|s| line(*s)).collect();
+        let texts: Vec<String> = prepared
+            .compile
+            .other_texts()
+            .iter()
+            .map(|(at, names)| format!("{} passes another `{}`", line(*at), names.join("`, `")))
+            .collect();
+        let how = if texts.is_empty() {
+            "`--set` moves the export to their values".to_string()
+        } else {
+            format!(
+                "`--set` moves the export to their numbers, but it sets no text: {} — for that, \
+                 write a function of its own that calls this one with the text and export it with \
+                 `--fn`",
+                texts.join(", ")
+            )
+        };
         println!(
             "note: `fn main` emits `{name}` {} times; exported: the first ({}) — the others ({}) \
-             are other deliverables of the build (`--set` moves the export to their values)",
+             are other deliverables of the build ({how})",
             entry.others.len() + 1,
             line(entry.span),
             others.join(", ")
@@ -686,8 +702,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 format!(
                     "exported parameter `{}` changes no Fusion document: everything it drives is \
                      held at its value at export (a pose its joint does not follow, W0920; a \
-                     frozen number, W0901) — set in Fusion it moves nothing (its comment says \
-                     `→ –`); re-export at another value, or leave it out (`--param`)",
+                     frozen number, W0901; the letters of a text, W0910) — set in Fusion it \
+                     moves nothing (its comment says `→ –`); re-export at another value, or leave it out (`--param`)",
                     p.name
                 ),
                 p.declared_at.unwrap_or(datum_core::span::Span::new(0, 0)),
@@ -712,7 +728,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
     let limit = call_bytes();
     for (n, c) in &out {
-        if c.len() > limit {
+        // (a RESUME script is no call: `fusion-push` cuts it into calls within the limit)
+        if c.len() > limit && !n.ends_with(".resume.ts") {
             target_warnings.push(
                 datum_core::Diagnostic::warning(
                     format!(
@@ -893,7 +910,7 @@ fn documents_files(
             files,
             resume,
             identity: part_identity,
-            frozen,
+            stamps,
         } = writer
             .part_calls(
                 &EmitOptions {
@@ -959,7 +976,7 @@ fn documents_files(
             out.push((rs_name, resume));
         }
         // Its UPDATE script (only its parameters moved): refresh, check, stamp.
-        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks, &frozen);
+        let mut up = sync::part_update_script(model, *id, name, &part_identity, &marks, &stamps);
         if target.minify {
             up = datum_param::targets::fusion::minify::minify(&up);
         }

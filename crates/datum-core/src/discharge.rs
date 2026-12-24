@@ -111,8 +111,8 @@ pub struct ObligationResult {
     /// The measured value in the metric's canonical unit, when a measurement was
     /// obtained. Where only a range is known, the end of it nearer to the threshold if that decides.
     /// `None` for an unsupported predicate, a backend error or a range that does not decide. (On a
-    /// part with sparse infill, a claim that is no upper bound is INDETERMINATE and still has it, of
-    /// the solid part.)
+    /// part with sparse infill, a claim that is INDETERMINATE for its infill still has it, of the
+    /// solid part.)
     pub measured: Option<f64>,
     /// The threshold the measurement was compared against (canonical units),
     /// when the predicate had a structured form. `None` for an unsupported
@@ -2866,6 +2866,21 @@ fn measure(
 /// in tonnes is far below the absolute [`NEAR_BOUNDARY_EPSILON`].
 pub const PHYSICAL_RELATIVE_EPSILON: f64 = 1e-6;
 
+/// Whether two physical properties are EQUAL: nearer to each other than such a figure is told
+/// ([`PHYSICAL_RELATIVE_EPSILON`]). The one rule for a threshold of a `volume`, `mass` or `weight`
+/// obligation, for a budget and for two masses held against each other. Nothing equals what is no
+/// finite number.
+pub fn is_alike(a: f64, b: f64) -> bool {
+    let finite = a.is_finite() && b.is_finite();
+    finite && (a - b).abs() <= PHYSICAL_RELATIVE_EPSILON * a.abs().max(b.abs())
+}
+
+/// The one number to SHOW for a figure that lies between two bounds, where they are alike
+/// ([`is_alike`]). Whatever is decided is decided by both bounds.
+pub fn shown_as_one((low, high): (f64, f64)) -> Option<f64> {
+    is_alike(low, high).then_some(low + 0.5 * (high - low))
+}
+
 /// What one discharge has measured for its physical properties, each once. Deterministic
 /// (`BTreeMap`s).
 struct VolumeMemo {
@@ -3078,14 +3093,14 @@ impl VolumeMemo {
         settled
     }
 
-    /// How the `members` (two or more) of one union of `part` stand to each other: as in the
+    /// How the `members` (two or more) of one body of `parts` stand to each other: as in the
     /// emitted deliverables that put all of them into one union, each arrangement once, and in
-    /// none as the part itself places them. (A deliverable that holds only some of them says
-    /// nothing about how they stand to the others.)
+    /// none as the part that holds them places them. (A deliverable that holds only some of them
+    /// says nothing about how they stand to the others.)
     fn arrangements(
         &mut self,
         design: &Design,
-        part: ShapeId,
+        parts: &[ShapeId],
         members: &[ShapeId],
     ) -> Result<Vec<Arrangement>, String> {
         let mut out: Vec<Arrangement> = Vec::new();
@@ -3100,7 +3115,9 @@ impl VolumeMemo {
             }
         }
         if out.is_empty() {
-            out.push(self.layout(design, part).arrangement(members)?);
+            let mut layouts = parts.iter().map(|&part| self.layout(design, part));
+            let holder = layouts.find(|l| members.iter().all(|m| l.built.contains(m)));
+            out.push(holder.ok_or(SPLIT_BODY)?.arrangement(members)?);
         }
         Ok(out)
     }
@@ -3111,10 +3128,10 @@ impl VolumeMemo {
         &mut self,
         design: &Design,
         backend: &mut impl GeometryBackend,
-        part: ShapeId,
+        parts: &[ShapeId],
         members: &[ShapeId],
     ) -> Result<Vec<Vec<SolidOverlap>>, String> {
-        self.arrangements(design, part, members)?
+        self.arrangements(design, parts, members)?
             .iter()
             .map(|at| self.shared(design, backend, members, at))
             .collect()
@@ -3154,6 +3171,11 @@ impl VolumeMemo {
 const UNSETTLED_UNION: &str = "connectors place the members of a union inside it, and an emitted \
                                deliverable that holds it places them differently";
 
+/// Why it is not known what the unions of several deliverables share that have a solid in common.
+const SPLIT_BODY: &str =
+    "two emitted unions have a solid in common, and no deliverable holds all of \
+                          their solids";
+
 fn measure_leaf(
     design: &Design,
     backend: &mut impl GeometryBackend,
@@ -3161,20 +3183,7 @@ fn measure_leaf(
 ) -> Result<Leaf, String> {
     let (h, _) = crate::geom::lower_shape_to(design, backend, shape).map_err(first_message)?;
     let kernel = |e: crate::geom::GeometryError| e.message;
-    if backend.has_open_surface(h).map_err(kernel)? {
-        return Err(
-            "it has an open surface (a sheet, or a mesh with a hole), which encloses no volume"
-                .to_string(),
-        );
-    }
-    let sum = backend.volume(h).map_err(kernel)?;
-    let error = backend.volume_error(h).map_err(kernel)?;
-    if !(sum.is_finite() && sum >= 0.0) {
-        return Err(format!("the kernel reported a volume of {sum}"));
-    }
-    if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
-        return Err("it could not be measured closely enough".to_string());
-    }
+    let (sum, error) = added_up(backend, h).map_err(kernel)?;
     let mut pairs = backend.volume_overlaps(h).map_err(kernel)?;
     for p in &mut pairs {
         p.a.insert(0, 0);
@@ -3185,6 +3194,33 @@ fn measure_leaf(
         error,
         pairs,
     })
+}
+
+/// The volume (mm³) of the solids of `h`, added up, and how far it may be off. An error where an open
+/// surface in it may add anything. That a mesh which faces inwards adds less than nothing, only
+/// [`GeometryBackend::volume_overlaps`] and [`GeometryBackend::volume_adds_up`] say: no volume is known
+/// without one of them.
+fn added_up(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    h: Handle,
+) -> crate::geom::GeometryResult<(f64, f64)> {
+    let no = |why: String| Err(crate::geom::GeometryError::new(why));
+    if backend.has_open_surface(h)? {
+        return no(
+            "it has an open surface (a sheet, or a mesh with a hole), which encloses no volume"
+                .to_string(),
+        );
+    }
+    let sum = backend.volume(h)?;
+    let error = backend.volume_error(h)?;
+    if !(sum.is_finite() && sum >= 0.0) {
+        return no(format!("the kernel reported a volume of {sum}"));
+    }
+    if error.is_nan() || error > PHYSICAL_RELATIVE_EPSILON * sum {
+        backend.volume_adds_up(h)?; // (says more, of a mesh that takes all of the sum away)
+        return no("it could not be measured closely enough".to_string());
+    }
+    Ok((sum, error))
 }
 
 fn measure_shared(
@@ -3214,20 +3250,20 @@ fn measure_shared(
 }
 
 /// The first message of a failed lowering.
-fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
+pub(crate) fn first_message(diags: Vec<crate::diag::Diagnostic>) -> String {
     diags
         .first()
         .map(|d| d.message.clone())
         .unwrap_or_else(|| "the part could not be built".to_string())
 }
 
-/// The bodies of `part`, each as its leaf members: the parts of an `assembly` keep their whole
+/// The bodies of `parts`, each as its leaf members: the parts of an `assembly` keep their whole
 /// volume (whether they collide is what `interference` and the collision check answer), and
-/// anything else is one body. A solid counts once however often an assembly names it: at one place
-/// it is one part, as the assembled STEP and the exported files have it. So unions that share a
-/// solid are one body.
-fn bodies(design: &Design, part: ShapeId) -> Vec<Vec<ShapeId>> {
-    let mut open = std::collections::BTreeSet::from([part]);
+/// anything else is one body. A solid counts once however often an assembly, or several of the
+/// `parts`, name it: at one place it is one part, as the assembled STEP and the exported files have
+/// it. So unions that share a solid are one body.
+pub fn bodies(design: &Design, parts: &[ShapeId]) -> Vec<Vec<ShapeId>> {
+    let mut open: std::collections::BTreeSet<ShapeId> = parts.iter().copied().collect();
     let mut bodies: Vec<Vec<ShapeId>> = Vec::new();
     while let Some(id) = open.pop_last() {
         let parts = design.shapes.get(id.0).filter(|shape| {
@@ -3354,6 +3390,255 @@ fn counted_twice(pairs: &[SolidOverlap], density: impl Fn(&[u32]) -> f64) -> (f6
     })
 }
 
+/// The solids of a part, or of several together, measured. What they hold together lies between two
+/// bounds ([`PartSolids::bounds`]).
+struct PartSolids {
+    parts: Vec<ShapeId>,
+    leaves: Vec<ShapeId>,
+    /// Each leaf by itself. The paths of its pairs start with its place in `leaves`.
+    alone: std::collections::BTreeMap<ShapeId, Leaf>,
+    /// The bodies of the part ([`bodies`]).
+    bodies: Vec<Body>,
+    /// Why what the members of a body share is not known.
+    unknown: Option<String>,
+}
+
+/// One of the [`bodies`] of a part.
+struct Body {
+    members: Vec<ShapeId>,
+    /// What its solids share with one another, in each of the ways its members stand to each other;
+    /// `None` until somebody asks ([`PartSolids::look_closer`]), and where it cannot be measured.
+    shared: Option<Vec<Vec<SolidOverlap>>>,
+}
+
+impl PartSolids {
+    /// Every leaf member of the `parts` by itself, without those that are in `but`.
+    fn measure(
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        memo: &mut VolumeMemo,
+        parts: &[ShapeId],
+        but: &std::collections::BTreeSet<ShapeId>,
+    ) -> Result<Self, String> {
+        let mut leaves: Vec<ShapeId> = Vec::new();
+        let mut seen = but.clone();
+        for &part in parts {
+            let of_part = crate::assembly::leaf_members(design, part);
+            leaves.extend(of_part.into_iter().filter(|&leaf| seen.insert(leaf)));
+        }
+        let mut alone = std::collections::BTreeMap::new();
+        for (i, &leaf) in leaves.iter().enumerate() {
+            let mut measured = memo.leaf(design, backend, leaf)?;
+            for p in &mut measured.pairs {
+                (p.a[0], p.b[0]) = (i as u32, i as u32);
+            }
+            alone.insert(leaf, measured);
+        }
+        let mut bodies = bodies(design, parts);
+        for members in &mut bodies {
+            members.retain(|member| !but.contains(member));
+        }
+        bodies.retain(|members| !members.is_empty());
+        let body = |members| Body {
+            members,
+            shared: None,
+        };
+        Ok(PartSolids {
+            parts: parts.to_vec(),
+            leaves,
+            alone,
+            bodies: bodies.into_iter().map(body).collect(),
+            unknown: None,
+        })
+    }
+
+    /// Measure what the solids of every body share with one another. Without it only what holds
+    /// whatever they share is known.
+    fn look_closer(
+        &mut self,
+        design: &Design,
+        backend: &mut impl GeometryBackend,
+        memo: &mut VolumeMemo,
+    ) {
+        for body in &mut self.bodies {
+            let members = &body.members;
+            if let [one] = members[..] {
+                body.shared = Some(vec![self.alone[&one].pairs.clone()]);
+                continue;
+            }
+            match memo.shared_ways(design, backend, &self.parts, members) {
+                Ok(mut ways) => {
+                    let at = |m: u32| self.leaves.iter().position(|l| *l == members[m as usize]);
+                    for p in ways.iter_mut().flatten() {
+                        for path in [&mut p.a, &mut p.b] {
+                            path[0] = at(path[0]).unwrap_or_default() as u32;
+                        }
+                    }
+                    body.shared = Some(ways);
+                }
+                Err(message) => {
+                    self.unknown.get_or_insert(message);
+                }
+            }
+        }
+    }
+
+    /// What the part holds, at least and at most, where each leaf has this density. Whatever the
+    /// solids of a body share, it holds no more than all of them together and no less than the
+    /// largest one.
+    fn bounds(&self, density: impl Fn(ShapeId) -> f64) -> (f64, f64) {
+        let at_path = |path: &[u32]| density(self.leaves[path[0] as usize]);
+        let (mut sum, mut error) = (0.0, 0.0);
+        // What adding up the solids of each body counts too much, at least and at most.
+        let (mut least, mut most) = (0.0, 0.0);
+        for Body { members, shared } in &self.bodies {
+            let lightest = members
+                .iter()
+                .fold(f64::INFINITY, |d, &m| d.min(density(m)));
+            let (mut whole, mut within, mut largest) = (0.0, 0.0, 0.0_f64);
+            let mut one = (0.0, 0.0);
+            for &m in members {
+                let (leaf, density) = (&self.alone[&m], density(m));
+                one = counted_twice(&leaf.pairs, |_| 1.0);
+                whole += density * leaf.volume;
+                error += density * leaf.error;
+                within += density * one.0;
+                largest = largest.max(lightest * (leaf.volume - one.1));
+            }
+            sum += whole;
+            let twice = match (shared, members.len()) {
+                (Some(ways), _) => ways
+                    .iter()
+                    .map(|pairs| counted_twice(pairs, at_path))
+                    .fold((f64::INFINITY, 0.0_f64), |x, y| {
+                        (x.0.min(y.0), x.1.max(y.1))
+                    }),
+                (None, 1) => (lightest * one.0, lightest * one.1),
+                (None, _) => (within, whole - largest),
+            };
+            (least, most) = (least + twice.0, most + twice.1);
+        }
+        // (An error within the band of [`is_alike`] decides nothing.)
+        let error = if most == 0.0 && is_alike(sum, sum + error) {
+            0.0
+        } else {
+            error
+        };
+        ((sum - most - error).max(0.0), sum - least + error)
+    }
+
+    /// The pairs of solids that share a place, as far as it was asked: those within the leaves, or
+    /// all, and of a body that stands in several ways those of the one where most overlap.
+    fn pairs(&self) -> Vec<SolidOverlap> {
+        let looked = self.unknown.is_some() || self.bodies.iter().any(|b| b.shared.is_some());
+        let mut pairs: Vec<SolidOverlap> = Vec::new();
+        for Body { members, shared } in &self.bodies {
+            if !looked {
+                pairs.extend(
+                    members
+                        .iter()
+                        .flat_map(|m| self.alone[m].pairs.iter().cloned()),
+                );
+            }
+            let ways = shared.iter().flatten().rev();
+            pairs.extend(ways.max_by_key(|w| w.len()).into_iter().flatten().cloned());
+        }
+        pairs
+    }
+}
+
+/// What [`part_volume`] knows of a part, or of several together.
+pub(crate) struct PartVolume {
+    /// Its volume (mm³) where it is solid, at least and at most.
+    pub solid: (f64, f64),
+    /// What it holds as it is made, at least: of a member with sparse infill nothing is counted.
+    pub least_made: f64,
+    /// The least infill of its members, where one is sparse.
+    pub infill: Option<f64>,
+}
+
+/// The volume of the deliverables `parts` (one or more) together, without the leaf members `but`: what
+/// the solids of one body share counts once, as in a `volume` obligation, and so does a solid that
+/// several of them name. `Err` says why it cannot be measured.
+pub(crate) fn part_volume(
+    design: &Design,
+    parts: &[ShapeId],
+    but: &std::collections::BTreeSet<ShapeId>,
+    backend: &mut impl GeometryBackend,
+) -> Result<PartVolume, String> {
+    let mut memo = VolumeMemo::new(design, parts);
+    let mut solids = PartSolids::measure(design, backend, &mut memo, parts, but)?;
+    solids.look_closer(design, backend, &mut memo);
+    let resolver = design.manufacturing_resolver();
+    let sparse = |leaf| sparse_infill(&resolver.part(leaf));
+    let made = |leaf| f64::from(u8::from(sparse(leaf).is_none()));
+    Ok(PartVolume {
+        solid: solids.bounds(|_| 1.0),
+        least_made: solids.bounds(made).0,
+        infill: (solids.leaves.iter().copied().filter_map(sparse)).reduce(f64::min),
+    })
+}
+
+/// The infill of a part that is printed with less than a full one. How much of its volume it then
+/// holds is not known.
+fn sparse_infill(part: &crate::ir::PartManufacturing) -> Option<f64> {
+    let infill = part.fdm.map(|fdm| fdm.infill.value);
+    infill.filter(|infill| *infill < 1.0)
+}
+
+/// The volume (mm³) that the solids of `h`, one body that is built already, hold together, at least
+/// and at most: a place in several of them counts once. [`GeometryBackend::volume`] adds them up;
+/// use this wherever a volume is held against another measurement, such as a common volume
+/// ([`fills_own_place`]), or shown. Both ends are the same number where no two solids share anything.
+pub fn body_volume(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    h: Handle,
+) -> crate::geom::GeometryResult<(f64, f64)> {
+    let (sum, error) = added_up(backend, h)?;
+    let pairs = backend.volume_overlaps(h)?;
+    if pairs.is_empty() {
+        return Ok((sum, sum));
+    }
+    let (least, most) = counted_twice(&pairs, |_| 1.0);
+    Ok(((sum - most - error).max(0.0), sum - least + error))
+}
+
+/// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
+/// holds: of the volume they share and that of the body. (`enough` may only become true as they share
+/// more, and false as the body holds more.) `None` where the volume of the body is not known closely
+/// enough to tell.
+pub(crate) fn fills_own_place(
+    backend: &mut impl GeometryBackend,
+    h: Handle,
+    copies: &[Handle],
+    enough: impl Fn(f64, f64) -> bool,
+) -> crate::geom::GeometryResult<Option<bool>> {
+    let (sum, _) = added_up(backend, h)?;
+    let mut shared = f64::INFINITY;
+    for &copy in copies {
+        let v = backend.common_volume(h, copy)?;
+        if !(v.is_finite() && sum > 0.0) {
+            let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
+            return Err(crate::geom::GeometryError::new(why));
+        }
+        shared = shared.min(v);
+    }
+    // The solids together hold no more than one by one. (Looking for what they share takes long.)
+    if enough(shared, sum) {
+        backend.volume_adds_up(h)?;
+        return Ok(Some(true));
+    }
+    let (low, high) = body_volume(backend, h)?;
+    if enough(shared, low) == enough(shared, high) {
+        return Ok(Some(enough(shared, high)));
+    }
+    // What the body shares with itself is its volume, found in the way `shared` was: a copy that
+    // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
+    // it.)
+    let own = backend.common_volume(h, h)?;
+    Ok((own.is_finite() && !enough(shared, own)).then_some(false))
+}
+
 /// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
 /// part (an assembly sums its members; a plain part is its own only member) is lowered
 /// on its own and measured with the kernel's exact volume; a mass multiplies each by its
@@ -3364,7 +3649,8 @@ fn counted_twice(pairs: &[SolidOverlap], density: impl Fn(&[u32]) -> f64) -> (f6
 ///
 /// The mass is the SOLID mass (density × volume): an UPPER bound for an FDM part printed
 /// with sparse infill, so on such a part only `<=` / `<` can be proven — a `>=`, `>` or
-/// `==` claim is INDETERMINATE (named), never a pass on an overstated value.
+/// `==` claim is INDETERMINATE (named), never a pass on an overstated value. Nor does the solid
+/// mass violate a `<=`: only what the members without sparse infill hold does.
 fn discharge_physical(
     design: &Design,
     obligation: &Obligation,
@@ -3391,76 +3677,54 @@ fn discharge_physical(
              not silently passed"
         ))
     };
-    let leaves = crate::assembly::leaf_members(design, pred.a);
-    // Of each leaf; the density is 1 where only the volume is asked for.
-    let mut alone: std::collections::BTreeMap<ShapeId, (Leaf, f64)> = Default::default();
-    let mut sparse: Option<f64> = None;
-    for (i, &leaf) in leaves.iter().enumerate() {
-        let mut measured = match memo.leaf(design, backend, leaf) {
-            Ok(v) => v,
+    let mut solids =
+        match PartSolids::measure(design, backend, memo, &[pred.a], &Default::default()) {
+            Ok(solids) => solids,
             Err(message) => return unmeasured(message),
         };
-        for p in &mut measured.pairs {
-            (p.a[0], p.b[0]) = (i as u32, i as u32);
+    // Of each leaf, at least and at most: the density is 1 where only the volume is asked for, and
+    // what is printed with sparse infill holds something, but nobody knows how much.
+    let mut densities: std::collections::BTreeMap<ShapeId, (f64, f64)> = Default::default();
+    let mut sparse: Option<f64> = None;
+    for &leaf in &solids.leaves {
+        if pred.metric == Metric::Volume {
+            densities.insert(leaf, (1.0, 1.0));
+            continue;
         }
-        let mut density = 1.0;
-        if pred.metric != Metric::Volume {
-            let pm = resolver.part(leaf);
-            let Some(material) = pm.material else {
-                // `check` rejects this (E0709); defensive, never an assumed density.
-                return indeterminate(format!(
-                    "a measured part has no material, and a {metric} is never computed from an \
-                     assumed one (E0709)"
-                ));
-            };
-            density = material.density().value;
-            if let Some(fdm) = pm.fdm {
-                let infill = fdm.infill.value;
-                if infill < 1.0 {
-                    sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
-                }
+        let pm = resolver.part(leaf);
+        let Some(material) = pm.material else {
+            // `check` rejects this (E0709); defensive, never an assumed density.
+            return indeterminate(format!(
+                "a measured part has no material, and a {metric} is never computed from an \
+                 assumed one (E0709)"
+            ));
+        };
+        let solid = material.density().value;
+        let least = match sparse_infill(&pm) {
+            Some(infill) => {
+                sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
+                0.0
             }
-        }
-        alone.insert(leaf, (measured, density));
-    }
-    let density = |path: &[u32]| alone[&leaves[path[0] as usize]].1;
-    // What adding up the solids of each body counts too much, at least and at most: whatever they
-    // share, the body holds no more than all of them together and no less than the largest one.
-    let bodies = bodies(design, pred.a);
-    let (mut sum, mut error) = (0.0, 0.0);
-    let mut twice: Vec<(f64, f64)> = Vec::with_capacity(bodies.len());
-    let mut pairs: Vec<SolidOverlap> = Vec::new();
-    for members in &bodies {
-        let lightest = members.iter().fold(f64::INFINITY, |d, m| d.min(alone[m].1));
-        let (mut whole, mut least, mut largest) = (0.0, 0.0, 0.0_f64);
-        let mut one = (0.0, 0.0);
-        for m in members {
-            let (leaf, density) = &alone[m];
-            one = counted_twice(&leaf.pairs, |_| 1.0);
-            whole += density * leaf.volume;
-            error += density * leaf.error;
-            least += density * one.0;
-            largest = largest.max(lightest * (leaf.volume - one.1));
-            pairs.extend(leaf.pairs.iter().cloned());
-        }
-        sum += whole;
-        twice.push(match members.len() {
-            1 => (lightest * one.0, lightest * one.1),
-            _ => (least, whole - largest),
-        });
+            None => solid,
+        };
+        densities.insert(leaf, (least, solid));
     }
     let force = match pred.metric {
         Metric::Weight => crate::units::STANDARD_GRAVITY,
         _ => 1.0,
     };
     let threshold = pred.threshold.value;
-    let ends = |twice: &[(f64, f64)]| {
-        let total = |of: fn(&(f64, f64)) -> f64| -> f64 { twice.iter().map(of).sum() };
-        let (least, most) = (total(|t| t.0), total(|t| t.1));
-        // (Where nothing is shared, the error is within the band of `evaluate_physical`.)
-        let error = if most > 0.0 { error } else { 0.0 };
-        let (low, high) = ((sum - most - error).max(0.0), sum - least + error);
+    // Of the solid part, and of the one that is made.
+    let of_solid = |solids: &PartSolids| {
+        let (low, high) = solids.bounds(|leaf| densities[&leaf].1);
         (low * force, high * force)
+    };
+    let of_made = |solids: &PartSolids| {
+        let (low, high) = of_solid(solids);
+        match sparse {
+            Some(_) => (solids.bounds(|leaf| densities[&leaf].0).0 * force, high),
+            None => (low, high),
+        }
     };
     // Decided where both ends agree. (Two ends that miss an `==` on either side do not.)
     let decide = |(low, high): (f64, f64)| {
@@ -3475,46 +3739,18 @@ fn discharge_physical(
     let one_sided = sparse.is_some() && !matches!(pred.op, CompareOp::Le | CompareOp::Lt);
     // Only what lies between the two needs a look at what the members share.
     let mut whatever = "";
-    // Why a shared volume is not known.
-    let mut unknown: Option<String> = None;
-    if one_sided || decide(ends(&twice)) != Status::Indeterminate {
-        if bodies.iter().any(|members| members.len() > 1) {
+    if one_sided || decide(of_made(&solids)) != Status::Indeterminate {
+        if solids.bodies.iter().any(|b| b.members.len() > 1) {
             whatever = " whatever its solids share";
         }
     } else {
-        pairs.clear();
-        for (members, twice) in bodies.iter().zip(&mut twice) {
-            let shared = match &members[..] {
-                [one] => Ok(vec![alone[one].0.pairs.clone()]),
-                _ => memo.shared_ways(design, backend, pred.a, members),
-            };
-            match shared {
-                Ok(mut ways) => {
-                    let at = |m: u32| leaves.iter().position(|l| *l == members[m as usize]);
-                    for p in ways.iter_mut().flatten().filter(|_| members.len() > 1) {
-                        for path in [&mut p.a, &mut p.b] {
-                            path[0] = at(path[0]).unwrap_or_default() as u32;
-                        }
-                    }
-                    let each = ways.iter().map(|pairs| counted_twice(pairs, density));
-                    *twice = each.fold((f64::INFINITY, 0.0), |x, y| (x.0.min(y.0), x.1.max(y.1)));
-                    // Of a body that stands in several ways, the one where most overlap is shown.
-                    pairs.extend(
-                        ways.into_iter()
-                            .rev()
-                            .max_by_key(Vec::len)
-                            .unwrap_or_default(),
-                    );
-                }
-                Err(message) => {
-                    unknown.get_or_insert(message);
-                }
-            }
-        }
+        solids.look_closer(design, backend, memo);
     }
-    let unknown = unknown.or_else(|| pairs.iter().find_map(|p| p.unknown.clone()));
-    let (low, high) = ends(&twice);
-    let status = decide((low, high));
+    let mut pairs = solids.pairs();
+    let unknown = (solids.unknown.take()).or_else(|| pairs.iter().find_map(|p| p.unknown.clone()));
+    let (low, high) = of_solid(&solids);
+    let (at_least, _) = of_made(&solids);
+    let status = decide((at_least, high));
     let nearer = if (low - threshold).abs() <= (high - threshold).abs() {
         low
     } else {
@@ -3539,7 +3775,7 @@ fn discharge_physical(
         String::new()
     } else {
         let mut tree = Some(crate::step_names::flat_tree(design, pred.a, "member"));
-        if leaves == [pred.a] {
+        if solids.leaves == [pred.a] {
             // One leaf: its solids need no name of the part before them.
             tree = crate::step_names::named_tree(design, pred.a, "member");
             for p in &mut pairs {
@@ -3572,8 +3808,21 @@ fn discharge_physical(
         Status::Pass => {
             format!("measured {metric} {m}{solid} satisfies required {op} {t}{unit}")
         }
+        Status::Fail if sparse.is_some() => format!(
+            "measured {metric} {m}{solid} violates required {op} {t}{unit}: what of it is printed \
+             solid or not printed holds {}{unit} alone",
+            show(at_least)
+        ),
         Status::Fail => {
-            format!("measured {metric} {m}{solid} violates required {op} {t}{unit}")
+            format!("measured {metric} {m} violates required {op} {t}{unit}")
+        }
+        // (The solid part would violate it for sure.)
+        Status::Indeterminate if sparse.is_some() && decide((low, high)) == Status::Fail => {
+            format!(
+                "the {metric} is of the SOLID part ({m}), over the required {op} {t}{unit}; printed \
+                 with {} % infill it is lower, and by how much is not known: left indeterminate",
+                trim(sparse.unwrap_or(1.0) * 100.0),
+            )
         }
         Status::Indeterminate if one_number => format!(
             "measured {metric} {m} is within the determinism band of the required {op} \
@@ -3605,15 +3854,13 @@ fn discharge_physical(
     }
 }
 
-/// [`evaluate_predicate`] with the RELATIVE band of a physical property
-/// ([`PHYSICAL_RELATIVE_EPSILON`]).
+/// [`evaluate_predicate`] with the RELATIVE band of a physical property ([`is_alike`]).
 fn evaluate_physical(measured: f64, pred: &ObligationPredicate) -> Status {
     let threshold = pred.threshold.value;
     if !measured.is_finite() || !threshold.is_finite() {
         return Status::Indeterminate;
     }
-    let band = PHYSICAL_RELATIVE_EPSILON * measured.abs().max(threshold.abs());
-    let near = (measured - threshold).abs() <= band;
+    let near = is_alike(measured, threshold);
     if pred.op == CompareOp::Eq {
         return if near { Status::Pass } else { Status::Fail };
     }
@@ -4276,6 +4523,42 @@ mod tests {
         )
     }
 
+    // Value: protects=the one rule for equal figures holds on both sides of zero, and is the one that a
+    // `mass` obligation is decided by; fails_when=an exact negative number is no number of its own
+    // (`between -5 and -5`), or the rule and the obligation part; why_new=the measured figures are all
+    // positive; seam=is_alike, shown_as_one, evaluate_physical; no_claim=-
+    #[test]
+    fn equal_figures_are_told_as_one_number() {
+        for one in [-5.0, -1e-9, 0.0, 1e-9, 5.0, 3.1e7] {
+            assert_eq!(shown_as_one((one, one)), Some(one));
+            let mut pred = ObligationPredicate {
+                metric: Metric::Mass,
+                a: ShapeId(0),
+                b: ShapeId(0),
+                op: CompareOp::Eq,
+                threshold: Quantity::mm(0.0),
+                span: Span::new(0, 0),
+                reference: None,
+            };
+            for (share, alike) in [(9e-7, true), (1.1e-6, one == 0.0)] {
+                let more: f64 = one + one.abs() * share;
+                assert_eq!(is_alike(one, more), alike, "{one} {more}");
+                assert_eq!(is_alike(more, one), alike, "{one} {more}");
+                assert_eq!(shown_as_one((one, more)).is_some(), alike, "{one} {more}");
+                pred.threshold.value = more;
+                let status = evaluate_physical(one, &pred);
+                assert_eq!(status == Status::Pass, alike, "{one} {more}");
+            }
+        }
+        assert!(!is_alike(-5.0, 5.0) && !is_alike(f64::NAN, f64::NAN));
+        let endless = [f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+        for other in [endless[0], endless[1], endless[2], -5.0, 0.0, 5.0] {
+            for none in endless {
+                assert!(!is_alike(none, other) && !is_alike(other, none));
+            }
+        }
+    }
+
     #[test]
     fn physical_properties_are_indeterminate_without_the_kernel() {
         // B14: the stub backend measures nothing — never a number, never a pass.
@@ -4348,6 +4631,57 @@ mod tests {
         );
         assert_eq!(r[1].status, Status::Indeterminate);
         assert!(r[1].detail.contains("20 % infill"), "{}", r[1].detail);
+    }
+
+    // Value: protects=the solid weight of a part printed with sparse infill violates no upper bound, and
+    // only what is not printed so does (issue #69); fails_when=`<=` below the solid weight is a hard
+    // FAIL, or passes, or an assembly whose solid member alone is too heavy is left open; why_new=
+    // the test above asks for a bound the solid part meets; seam=discharge_physical,
+    // PartSolids::bounds; no_claim=how much a printed part weighs
+    #[test]
+    fn a_sparse_infill_solid_mass_violates_no_upper_bound() {
+        // Each cube weighs 1.24 g solid, 0.01216 N; `c` is printed solid.
+        let d = design_of(&mass_program(
+            "0.2",
+            "c.process = fdm { infill: 1.0 };
+             obligation(weight(b) <= 0.01N, fdm);
+             obligation(weight(b) < 0.0122N, fdm);
+             obligation(weight(b) >= 0.01N, fdm);
+             obligation(weight(pair) <= 0.02N, fdm);
+             obligation(weight(pair) <= 0.0245N, fdm);
+             obligation(weight(pair) <= 0.01N, fdm);
+             obligation(weight(c) <= 0.01N, fdm);
+             obligation(volume(b) <= 900 * 1mm * 1mm * 1mm, fdm);",
+        ));
+        let report = discharge(&d, &mut FakeBackend::with_volume(1000.0));
+        use Status::{Fail, Indeterminate, Pass};
+        let status: Vec<Status> = report.results.iter().map(|r| r.status).collect();
+        let want = [
+            Indeterminate,
+            Pass,
+            Indeterminate,
+            Indeterminate,
+            Pass,
+            Fail,
+            Fail,
+            Fail,
+        ];
+        assert_eq!(status, want, "{:#?}", report.results);
+        let r = &report.results;
+        assert!(
+            r[0].detail
+                .contains("SOLID part (0.0121602N), over the required <= 0.01N")
+                && r[0].detail.contains("20 % infill"),
+            "{}",
+            r[0].detail
+        );
+        assert!((r[0].measured.unwrap() - 0.0121602).abs() < 1e-6);
+        assert!(
+            r[5].detail
+                .contains("printed solid or not printed holds 0.0121602N alone"),
+            "{}",
+            r[5].detail
+        );
     }
 
     #[test]

@@ -1671,6 +1671,41 @@ mod tests {
         assert!(m.contains("\"streams\":"), "{m}");
     }
 
+    // Value: protects=a verdict and a gate result made with one font file are not taken for
+    // another one under the same name: the letters are part of the design; fails_when=a text is
+    // compared by its characters and size only; why_new=no other import reaches the design as
+    // what its file held; no_claim=the builtins that make a text
+    #[test]
+    fn another_font_file_is_another_key() {
+        use datum_core::text::{Font, FontLetters, LetterSource, PlacedLetter, TextProfile};
+        let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../datum-core/tests/fixtures/fonts");
+        let labelled = |file: &str| {
+            let bytes = std::fs::read(fonts.join(file)).expect("a font");
+            let letters = FontLetters::new(Font::new("brand.ttf", bytes).expect("a font"), 5.0);
+            let run = letters.run("A").expect("an A");
+            let mut d = design("fn main() { process fdm; emit box(9mm, 9mm, 1mm); }");
+            d.add_profile(datum_core::ir::Profile::Text(Box::new(TextProfile {
+                content: "A".into(),
+                shapes: vec![letters.shape(run.letters[0].key)],
+                letters: vec![PlacedLetter {
+                    ch: 'A',
+                    shape: 0,
+                    at: (0.0, 0.0),
+                }],
+            })));
+            let source = SourceMap::single("a.datum", "");
+            let gate = crate::gate_cache::cache_key(&d, &[], "7.9.1").hex;
+            let verdict = material("assembly", &digest(&d, &source), &()).expect("a key");
+            (gate, verdict)
+        };
+        let first = labelled("NotoSans-subset.ttf");
+        assert_eq!(first, labelled("NotoSans-subset.ttf"));
+        // The same letters but for the curves of the A's hole.
+        let other = labelled("NotoSans-subset.otf");
+        assert!(first.0 != other.0 && first.1 != other.1);
+    }
+
     #[test]
     fn a_unit_test_build_caches_nothing() {
         let d = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }");

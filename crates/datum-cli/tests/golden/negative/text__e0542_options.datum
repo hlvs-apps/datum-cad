@@ -1,0 +1,22 @@
+// The options of `text_profile` and `text_width`, each written wrong once.
+fn plate(brand: Length = 1mm) -> Solid {
+    let a = text_profile("M6", 5mm, 0.8mm);
+    let b = text_profile("M6", 5mm, 0.8mm, center);
+    let c = text_profile("M6", 5mm, 3);
+    let d = text_profile("M6", 5mm, size: 1mm);
+    let e = text_profile("M6", 5mm, stroke: 0.8mm, stroke: 1mm);
+    let f = text_profile("M6", 5mm, font: brand, align: left, stroke: 1mm);
+    let g = text_profile("M6", 5mm, align: middle);
+    let h = text_profile("M6", 5mm, align: "center");
+    let i = text_profile("M6", height: 5mm);
+    let j = text_profile("M6", stroke: 0.8mm, 5mm);
+    let k = text_profile("M6");
+    let l = text_width("M6", 5mm, align: center);
+    let m = text_width("M6", 5mm, 0.8mm);
+    // The values themselves.
+    let n = text_profile(6, 5deg, stroke: 2);
+    let o = text_profile("M6", 5mm, font: "Arial");
+    // Every other builtin takes no names.
+    return extrude(profile: a, 1mm, datum_z());
+}
+fn main() { process fdm; emit plate(); }

@@ -330,6 +330,51 @@ fn export_rejects_a_bad_deflection_as_a_usage_error() {
     }
 }
 
+// Value: protects=a part whose mesh does not get within the deflection is refused (E0510) and nothing is
+// written, and `build` leaves the earlier file; fails_when=the last mesh is written although it is
+// farther from the part; why_new=every shape of the other tests reaches its deflection; seam=none;
+// no_claim=which shapes the kernel cannot mesh: 10^13 mm away numbers are 0.002 mm apart
+#[test]
+fn a_mesh_that_cannot_keep_the_deflection_is_never_written() {
+    let src = source_file(
+        "coarse",
+        "fn main() {
+            process fdm;
+            let far = 10000000000000mm;
+            emit move(rotate(box(10mm, 20mm, 30mm), 1, 2, 3, 40deg), far, far, 0mm);
+        }",
+    );
+    let dir = src.parent().expect("a folder");
+    let src = src.to_str().expect("utf-8");
+    let refused = "over the deflection 0.0010 mm";
+    let out = dir.join("out");
+    let written = |to: &Path, how: &str| {
+        run(&[
+            how,
+            src,
+            "-o",
+            to.to_str().expect("utf-8"),
+            "--deflection",
+            "0.001",
+        ])
+    };
+    let (code, _, stderr) = written(&out, "export");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("[E0510]") && stderr.contains(refused),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "{:?}", files_in(&out));
+
+    let stl = dir.join("part.stl");
+    std::fs::write(&stl, "OLD").expect("an earlier file");
+    let (code, _, stderr) = written(&stl, "build");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(refused), "{stderr}");
+    assert_eq!(std::fs::read(&stl).expect("still there"), b"OLD");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_failed_write_removes_the_files_this_export_wrote() {
     // `pad.stl` is in the way (a directory), so the export is refused (E0510, exit 1)

@@ -426,7 +426,11 @@ impl Names {
     /// Notes every call inside `e`. The parser bounds how deep an expression nests.
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Number { .. } | Expr::Int { .. } | Expr::Ident { .. } | Expr::Path { .. } => {}
+            Expr::Number { .. }
+            | Expr::Int { .. }
+            | Expr::Str { .. }
+            | Expr::Ident { .. }
+            | Expr::Path { .. } => {}
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);

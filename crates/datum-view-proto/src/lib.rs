@@ -28,7 +28,7 @@ pub use scene::*;
 pub use session::*;
 
 /// Raised by every incompatible change of any type in this crate.
-pub const PROTO_VERSION: u8 = 8;
+pub const PROTO_VERSION: u8 = 9;
 
 /// The largest text (bytes) a [`session::ViewerMessage`] may carry; the server rejects more.
 pub const MAX_MESSAGE_TEXT: usize = 8 * 1024;

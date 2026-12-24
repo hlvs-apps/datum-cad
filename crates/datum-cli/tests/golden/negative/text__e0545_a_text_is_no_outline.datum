@@ -1,0 +1,5 @@
+fn plate() -> Solid {
+    let marks = [text_profile("M6", 5mm), text_profile("M8", 5mm)];
+    return extrude(offset_profile(marks[1], 0.2mm), 1mm, datum_z());
+}
+fn main() { process fdm; emit plate(); }
