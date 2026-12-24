@@ -4122,8 +4122,10 @@ disambiguation.
   there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
   only record of that function's values. The message names the function. It is refused too when the function **may**
   still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
-  the file. (The existing wrapper of the *same* function is instead re-read to
-  re-seed the panel's pins, so a returning user's tuned values survive. An edit of the source never blocks: values
+  the file. And so is a wrapper with a text that is not the one in the source: `--set` and the panel set only numbers,
+  so somebody wrote it into the file, or the source has another text since. **Fix:** write the text you want in the
+  source and take it out of the file. (The existing wrapper of the *same* function is instead re-read to
+  re-seed the panel's pins, so a returning user's tuned values survive. Any other edit of the source never blocks: values
   the part has no parameter for any more are dropped with a note, and the wrapper of a function that is certainly
   gone, one that was renamed for example, is replaced with a note. While the wrapper of another function is in the way the
   viewer still shows the part; only Save is refused, and the panel says why.) **Fix:** point `-o` at a fresh path or the previously-generated
@@ -4561,7 +4563,9 @@ reason:
 | reason | fix |
 |---|---|
 | there is no such file | the path is relative to the file with the `import_font` |
+| the file was replaced by a link while the design was loaded | run the command again |
 | it is larger than 16 MiB | make a subset of the font with the characters you need |
+| with it the font files of this design are larger than 64 MiB together | import fewer fonts, or subsets of them; every file counts, also a copy or a second name (hard link) of one |
 | the file is cut off | copy or download it again |
 | it is not a TrueType or OpenType font | use the `.ttf` or `.otf` file of the font |
 | it is a web font (WOFF) | convert it to `.ttf` or `.otf`, or take that file of the font |
@@ -4845,7 +4849,7 @@ measured failure — not a false alarm.
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
   **2** on a usage error (`E0473` no part fn, `E0475` a non-tunable param, `E0477` a bad `--set`, `E0478` a **required** param with no value,
-  `E0479` a file at `-o` that is no generated wrapper, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
+  `E0479` a file at `-o` that is no generated wrapper, one with a text changed by hand, or the one of another function that is or may be still there) or a `--bind` address it cannot listen on;
   **1** if the source is rejected, a parameter **default fails to evaluate** (its real spanned E-code),
   the part fails its own checks at the given values with `--headless` or the viewer's Save (a
   `require`: `E0402`, an `ensure`: `E0403`, a primitive's dimension such as `E0422`, a connection — each

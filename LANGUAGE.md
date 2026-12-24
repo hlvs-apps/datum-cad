@@ -730,12 +730,12 @@ Bind a **font file of the project** as a module-scoped **`Font`**, for texts in 
 `import_font`, and passes the same project-root sandbox (`E0389`) as `import`. datum never takes a font
 of the system, and never another font for a letter this one lacks.
 
-- **`.ttf` and `.otf`, up to 16 MiB.** The outlines are the font's own Bézier curves, exact and
-  without hinting; pieces that overlap are one letter. A variable font is used at its default. The
-  text gets the font's kerning, ligatures and marks.
+- **`.ttf` and `.otf`, up to 16 MiB each and 64 MiB together** for all fonts of a design. The
+  outlines are the font's own Bézier curves, exact and without hinting; pieces that overlap are one
+  letter. A variable font is used at its default. The text gets the font's kerning, ligatures and marks.
 - **The file is read when the design is loaded**, like the sources, at `check` too. `E0544` says why
-  a file cannot be used: it is missing, larger than 16 MiB, cut off, no TrueType or OpenType font, a
-  web font (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
+  a file cannot be used: it is missing, too large, cut off, no TrueType or OpenType font, a web font
+  (`.woff`), a collection of fonts (`.ttc`), or it has no outlines (bitmap and colour fonts).
 - **The height of a text is the height of the font's `H`.** A font without an `H` (an Arabic one) is
   scaled by the capital height it states. The distance between lines is the font's own, scaled with the
   letters.

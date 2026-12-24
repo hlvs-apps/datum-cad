@@ -913,6 +913,34 @@ fn a_build_lists_every_file_it_depends_on() {
     assert_eq!(sources(&[], 1), compiled);
 }
 
+// Value: protects=a font that the loader refused for its size is not read for the list of sources
+// either; fails_when=its content is hashed, which has no end for a large enough file; why_new=the
+// other files are of a size that somebody accepted; seam=Source::unread; no_claim=when it counts as
+// changed (serve/tests/builds.rs)
+#[test]
+fn a_font_that_was_refused_is_not_read_again() {
+    let dir = Dir::new("refused-font");
+    let huge = std::fs::File::create(dir.join("huge.ttf")).expect("a file");
+    huge.set_len(17 << 20).expect("a large file");
+    let design = dir.write(
+        "main.datum",
+        "import_font brand \"huge.ttf\";\nfn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n",
+    );
+    let out = dir.join("out");
+    let design = design.to_string_lossy().into_owned();
+    let r = run(&["__display-build", &design, "--out", &out.to_string_lossy()]);
+    assert_eq!(r.status.code(), Some(1), "{}", text(&r.stderr));
+    let sources = std::fs::read(out.join("sources.json")).expect("sources.json");
+    let sources: serde_json::Value = serde_json::from_slice(&sources).expect("sources");
+    let files = sources["files"].as_array().expect("a list");
+    let font = files
+        .iter()
+        .find(|f| f["path"].to_string().contains("huge.ttf"));
+    let font = font.expect("the font is a source");
+    assert_eq!(font["stamp"]["size"], 17 << 20);
+    assert!(font["content"].is_null(), "{font}");
+}
+
 #[test]
 fn two_processes_write_the_same_scene() {
     for design in ["gearbox", "panel_mount_nut.datum", "circular_pattern.datum"] {

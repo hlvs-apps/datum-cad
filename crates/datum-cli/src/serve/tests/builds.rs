@@ -305,6 +305,24 @@ fn a_change_of_a_source_is_seen_whatever_its_time_says() {
     assert_eq!(built.changed(), Some(file("a.datum")));
 }
 
+/// A file that nobody read, as it was too large, counts as another one as soon as it is written.
+#[cfg(feature = "occt")]
+#[test]
+fn an_unread_file_is_known_by_its_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("huge.ttf");
+    let large = || File::create(&file).unwrap().set_len(1 << 40).unwrap();
+    large();
+    let built = Sources {
+        files: vec![Source::unread(&file)],
+        ..Sources::default()
+    };
+    assert_eq!(built.changed(), None);
+    std::thread::sleep(Duration::from_millis(50));
+    large();
+    assert_eq!(built.changed(), Some(file));
+}
+
 /// The kernel reads the components of a STEP assembly from files of their own, and theirs too.
 #[cfg(feature = "occt")]
 #[test]

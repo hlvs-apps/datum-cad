@@ -3559,7 +3559,38 @@ fn configure_leaves_a_text_argument_at_its_default() {
     assert!(!ours.contains("name"), "{ours}");
     // Its own file is still its own: the `//` in the text is no comment.
     let (code, stderr) = case.run("part.datum", &sets);
+    assert_eq!((code, case.out()), (Some(0), ours.clone()), "{stderr}");
+
+    // Another text can only be somebody's edit, wherever it stands.
+    let mark = r#"mark: "a // \"b\"""#;
+    for (from, to, said) in [
+        (mark, r#"mark: "B""#, r#"`c.mark = "B"`"#),
+        ("w: 6mm", r#"w: 6mm, name: "B""#, r#"`name = "B"`"#),
+        // Not one text: no wrapper of ours.
+        (mark, r#"mark: "B" + "C""#, "not a `datum configure`"),
+    ] {
+        let edited = ours.replacen(from, to, 1);
+        assert_ne!(edited, ours);
+        case.put("out.gen.datum", &edited);
+        let (code, stderr) = case.run("part.datum", &sets);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(
+            stderr.contains("[E0479]") && stderr.contains(said),
+            "{stderr}"
+        );
+        assert_eq!(case.out(), edited);
+    }
+    // One for a parameter that the part does not have any more is lost with a note.
+    case.put(
+        "out.gen.datum",
+        &ours.replace("w: 6mm", r#"w: 6mm, old: "B""#),
+    );
+    let (code, stderr) = case.run("part.datum", &sets);
     assert_eq!((code, case.out()), (Some(0), ours), "{stderr}");
+    assert!(
+        stderr.contains(r#"they were dropped: old = "B""#),
+        "{stderr}"
+    );
 
     for set in ["name=B", "c.mark=B"] {
         let (code, stderr) = case.run("part.datum", &["--set", set]);

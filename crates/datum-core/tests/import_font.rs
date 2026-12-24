@@ -4,7 +4,7 @@
 use datum_core::ast::Item;
 use datum_core::ir::{Profile, ShapeKind};
 use datum_core::pipeline::{compile, compile_path, CompileResult};
-use datum_core::text::Font;
+use datum_core::text::{Font, MAX_ALL_FONTS_BYTES, MAX_FONT_BYTES};
 use std::path::{Path, PathBuf};
 
 const TTF: &[u8] = include_bytes!("fixtures/fonts/NotoSans-subset.ttf");
@@ -146,6 +146,103 @@ fn a_font_outside_the_project_is_not_read() {
         assert!(fonts(&r).is_empty());
     }
     let _ = std::fs::remove_file(outside);
+}
+
+// Value: protects=no import reaches a file outside the project through a link that stands behind a
+// folder that is missing, and a file inside is found on the same way, however the design is named;
+// fails_when=the missing folder hides the link, or a relative design path is judged differently;
+// why_new=`gone/..` was cleaned as text and the result not looked at again; no_claim=a link that
+// changes while the design is loaded (module.rs)
+#[cfg(unix)]
+#[test]
+fn a_missing_folder_does_not_hide_a_link_out_of_the_project() {
+    let outside = Project::new("hidden-outside");
+    outside.put("lib/file", TTF);
+    let p = Project::new("hidden");
+    p.put("design/fonts/real.ttf", TTF);
+    for link in ["link.ttf", "link.step", "link.datum"] {
+        let link = p.0.join("design/fonts").join(link);
+        std::os::unix::fs::symlink(outside.0.join("lib/file"), link).expect("a link");
+    }
+    let design = p.0.join("design/main.datum");
+    // The same file from the working directory, by way of the root.
+    let here = std::env::current_dir().expect("a working directory");
+    let real = design
+        .parent()
+        .and_then(|d| d.canonicalize().ok())
+        .expect("a folder");
+    let mut relative: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    relative.extend(real.join("main.datum").components().skip(1));
+    assert!(relative.is_relative());
+
+    for entry in [&design, &relative] {
+        for import in [
+            "import_font f \"fonts/gone/../link.ttf\";",
+            "import_geometry f \"fonts/gone/../link.step\";",
+            "import_assembly f \"fonts/gone/../link.step\";",
+            "import \"fonts/gone/../link.datum\";",
+            "import_font f \"gone/../fonts/./gone/deep/../../link.ttf\";",
+        ] {
+            let source =
+                format!("{import}\nfn main() {{ process fdm; emit box(1mm, 1mm, 1mm); }}\n");
+            p.put("design/main.datum", source.as_bytes());
+            let said = refused(&compile_path(entry));
+            assert_eq!(
+                (said.len(), said[0].0.as_str()),
+                (1, "E0389"),
+                "{import} {said:?}"
+            );
+        }
+        p.put(
+            "design/main.datum",
+            b"import_font f \"fonts/gone/../real.ttf\";\n\
+              fn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n",
+        );
+        let r = compile_path(entry);
+        assert!(r.accepted(), "{entry:?}: {:?}", r.diagnostics);
+    }
+}
+
+// Value: protects=the fonts of a design together take a bounded share of the memory, whatever the
+// files are called; fails_when=each file has only a limit of its own, or a file that is refused
+// anyway is read for nothing; why_new=a font stays in memory from the load on, before any fuel is
+// spent; no_claim=the memory of the letters
+#[test]
+fn all_fonts_of_a_design_together_have_a_limit() {
+    let p = Project::new("many");
+    // A font of the largest size, under six names.
+    p.put("design/fonts/0.ttf", TTF);
+    let first = p.0.join("design/fonts/0.ttf");
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&first)
+        .expect("the font");
+    file.set_len(MAX_FONT_BYTES).expect("a large font");
+    for i in 1..6 {
+        std::fs::hard_link(&first, p.0.join(format!("design/fonts/{i}.ttf"))).expect("a name");
+    }
+    let import = |i: usize| format!("import_font f{i} \"fonts/{i}.ttf\";\n");
+    let main = "fn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n";
+    let whole = (MAX_ALL_FONTS_BYTES / MAX_FONT_BYTES) as usize;
+    let source = |n: usize| (0..n).map(import).collect::<String>() + main;
+    let r = p.compile(&source(whole));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    // One name again is no new file.
+    let again = p.compile(&format!(
+        "import_font again \"fonts/0.ttf\";\n{}",
+        source(whole)
+    ));
+    assert!(again.accepted(), "{:?}", again.diagnostics);
+    let said = refused(&p.compile(&source(6)));
+    assert_eq!(said.len(), 6 - whole, "{said:?}");
+    for (i, (code, message)) in said.iter().enumerate() {
+        assert_eq!(code, "E0544");
+        let name = format!("fonts/{}.ttf", whole + i);
+        assert!(
+            message.contains(&name) && message.contains("larger than 64 MiB together"),
+            "{message}"
+        );
+    }
 }
 
 // Value: protects=a file that cannot be used is one E0544 at its path with the reason, also when

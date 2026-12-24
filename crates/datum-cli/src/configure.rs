@@ -16,7 +16,7 @@ use datum_core::module::{resolve_entry, EntryImport, LoadedModule};
 use datum_core::units::Quantity;
 use datum_core::Diagnostic;
 
-use crate::serve::sources::datum_files;
+use crate::serve::sources::{datum_files, name};
 
 /// Why nothing was written.
 #[derive(Debug)]
@@ -340,7 +340,6 @@ pub(crate) struct Earlier {
 impl Earlier {
     /// What was not taken over, for whoever opens the panel.
     pub(crate) fn lost(&self, output: &Path, target: &Target) -> Option<String> {
-        let file = output.file_name().unwrap_or_default().to_string_lossy();
         if let Some(other) = &self.other {
             let save = match target.still_there(other, output) {
                 Some(why) => {
@@ -349,7 +348,8 @@ impl Earlier {
                 None => "which is gone; Save replaces them".to_string(),
             };
             return Some(format!(
-                "`{file}` holds the values of another function, `{}`, {save}",
+                "`{}` holds the values of another function, `{}`, {save}",
+                name(output),
                 other.callee
             ));
         }
@@ -358,14 +358,20 @@ impl Earlier {
             return Some(format!(
                 "`{}` holds values for `{function}` that were not taken over, because another \
                  design in this folder has a part of that name too, or may have one; Save writes \
-                 `{file}` and leaves them where they are",
-                plain.file_name().unwrap_or_default().to_string_lossy()
+                 `{}` and leaves them where they are",
+                name(&plain),
+                name(output)
             ));
         }
+        self.gone(output)
+    }
+
+    /// The values that the part has no parameter for.
+    fn gone(&self, output: &Path) -> Option<String> {
         (!self.dropped.is_empty()).then(|| {
             format!(
-                "`{file}` holds values the part has no parameter for any more; they were \
-                 dropped: {}",
+                "`{}` holds values the part has no parameter for any more; they were dropped: {}",
+                name(output),
                 self.dropped.join(", ")
             )
         })
@@ -378,6 +384,10 @@ pub(crate) enum NotOurs<'a> {
     HandWritten(&'a Path),
     /// The wrapper of this function, the only record of its values, and why it must stay.
     OtherPart(&'a Path, String, String),
+    /// A wrapper with this text, `name = "B"`, for an argument that has another one in the source.
+    /// Nobody can set a text from outside, so it was written into the file, or the source has
+    /// another one since.
+    OtherText(&'a Path, String),
 }
 
 impl NotOurs<'_> {
@@ -393,6 +403,12 @@ impl NotOurs<'_> {
             NotOurs::OtherPart(file, part, why) => format!(
                 "[E0479] `{}` holds the values of another function, `{part}`, {why} — refusing \
                  to overwrite them; choose a different `-o`",
+                file.display()
+            ),
+            NotOurs::OtherText(file, text) => format!(
+                "[E0479] `{}` holds a text that is not the one in the source, `{text}` — refusing \
+                 to overwrite it; write the text in the source and take it out of this file, or \
+                 choose a different `-o`",
                 file.display()
             ),
         })
@@ -411,6 +427,10 @@ impl std::fmt::Display for NotOurs<'_> {
                 file,
                 format!("that file holds the values of another function, `{part}`, {why}"),
             ),
+            NotOurs::OtherText(file, text) => (
+                file,
+                format!("that file holds a text that is not the one in the source, `{text}`"),
+            ),
         };
         let file = file.display();
         write!(
@@ -420,18 +440,24 @@ impl std::fmt::Display for NotOurs<'_> {
     }
 }
 
-/// Whether a new wrapper may take the place of what is at `output`. `Some`: that is the wrapper
-/// of this other function, which is gone (it was renamed, say).
+/// Whether a new wrapper may take the place of what is at `output`. `Some`: what is lost with it,
+/// the wrapper of a function that is gone (it was renamed, say) or the values of parameters that
+/// are.
 pub(crate) fn replaceable<'a>(
     output: &'a Path,
     target: &Target,
 ) -> Result<Option<String>, NotOurs<'a>> {
-    let Some(other) = earlier(output, &target.model)?.other else {
-        return Ok(None);
+    let earlier = earlier(output, &target.model)?;
+    let Some(other) = earlier.other else {
+        return Ok(earlier.gone(output));
     };
     match target.still_there(&other, output) {
         Some(why) => Err(NotOurs::OtherPart(output, other.callee, why)),
-        None => Ok(Some(other.callee)),
+        None => Ok(Some(format!(
+            "`{}` held the wrapper of another function, `{}`, which is gone; it is replaced",
+            output.display(),
+            other.callee
+        ))),
     }
 }
 
@@ -465,9 +491,14 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
         );
         match parse_generated_wrapper(&alone, model) {
             Some(fits) => earlier.pins.extend(fits),
-            None => earlier
-                .dropped
-                .push(format!("{} = {}", given.name, given.value)),
+            None => {
+                let texts = &model.texts;
+                let lost = format!("{} = {}", given.name, given.value);
+                if given.text && texts.iter().any(|t| t.name == given.name) {
+                    return Err(NotOurs::OtherText(output, lost));
+                }
+                earlier.dropped.push(lost);
+            }
         }
     }
     Ok(earlier)
@@ -478,6 +509,8 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
 struct Given {
     name: String,
     value: String,
+    /// The value is a text.
+    text: bool,
     source: String,
 }
 
@@ -546,25 +579,29 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
             } if fields.iter().any(|f| f.name.is_some()) => {
                 let constructor = written(callee)?;
                 for field in fields {
-                    if !constant(&field.value) {
+                    let text = matches!(field.value, Expr::Str { .. });
+                    if !text && !constant(&field.value) {
                         return None;
                     }
                     let (of, value) = (&field.name.as_ref()?.node, written(&field.value)?);
                     values.push(Given {
                         name: format!("{name}.{of}"),
+                        text,
                         source: format!("{name}: {constructor}({of}: {value})"),
                         value,
                     });
                 }
             }
             value => {
-                if !constant(value) {
+                let text = matches!(value, Expr::Str { .. });
+                if !text && !constant(value) {
                     return None;
                 }
                 let value = written(value)?;
                 values.push(Given {
                     name: name.clone(),
                     source: format!("{name}: {value}"),
+                    text,
                     value,
                 });
             }
@@ -578,10 +615,10 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
 }
 
 /// Whether a value is a number, however it is spelled (`0.002 * (9806.65N / standard_gravity())`),
-/// or a text, and not something of the user's: a name, or a call of their function.
+/// and not something of the user's: a name, or a call of their function.
 fn constant(value: &Expr) -> bool {
     match value {
-        Expr::Number { .. } | Expr::Int { .. } | Expr::Str { .. } => true,
+        Expr::Number { .. } | Expr::Int { .. } => true,
         Expr::Unary { operand, .. } => constant(operand),
         Expr::Binary { lhs, rhs, .. } => constant(lhs) && constant(rhs),
         Expr::Call { callee, args, .. } => {
@@ -713,13 +750,9 @@ pub(crate) fn write_wrapper(
     // The wrapper is a Go-style SIBLING: its call (and its `import`, written relative
     // to the entry module's directory) resolve only when it is saved in that folder.
     let module_dir = module_folder(file);
-    let mut notes = Vec::new();
-    if let Some(other) = replaced {
-        notes.push(format!(
-            "note: `{}` held the wrapper of another function, `{other}`, which is gone; it is replaced",
-            output.display()
-        ));
-    }
+    let mut notes: Vec<String> = (replaced.iter())
+        .map(|lost| format!("note: {lost}"))
+        .collect();
     match (module_dir, folder_of(output)) {
         (Some(module), Some(out)) if !same_file(&module, &out) => notes.push(format!(
             "note: `{}` is not in the entry module's folder `{}`: the wrapper is a Go-style \
