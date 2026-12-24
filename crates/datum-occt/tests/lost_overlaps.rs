@@ -574,6 +574,12 @@ fn a_body_that_stands_askew_is_not_skipped_for_its_box() {
             placed(ring(10.0, 5.0), x, 70.0, [0.0; 3]),
             placed(pocket, x, 0.0, [-0.6, 3.4, 17.3]),
         ),
+        // (Here the kernel's distance fails outright.)
+        (
+            "a slender ring through a thick one",
+            still(ring(8.0, 0.5)),
+            placed(ring(5.0, 3.0), x, 30.0, [0.0; 3]),
+        ),
         (
             "a ring on a ring, 0.04 mm deep",
             placed(

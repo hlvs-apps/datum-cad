@@ -4229,13 +4229,17 @@ disambiguation.
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
-  - **Lines.** Where two faces cross, a piece of either has to end. The places are found without the
-    kernel. What two faces hold between them beside a lost line counts from 0.002 mm.
+  - **Lines.** Where two faces cross, one line has to cut both, and of the pieces on either side of it one
+    bounds the result. The places are found without the kernel. What two faces hold between them beside a
+    lost line counts from 0.002 mm; a line may run up to 0.1 mm beside the place. Where faces come so close
+    in so many places that not all could be looked at, the volume of the result has to be the one that the
+    operands' surfaces give without a boolean.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
   A boolean that fails the test of its faces or its lines is made again with edges drawn across the faces
-  where they cross, up to 7 times. It is an error only when none of them is right.
+  where they cross, up to 7 times (fewer where hundreds of faces come near each other). It is an error only
+  when none of them is right.
 
   The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
   It has three causes:
@@ -4246,8 +4250,8 @@ disambiguation.
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
-    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands meet, so that their walls no longer run almost into each
-    other: let them overlap further, end one at the other's end face instead of a little inside it, or make
+    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands
+    meet, so that their walls no longer run almost into each other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
   A collision check that meets it is INDETERMINATE, never clear.

@@ -1273,7 +1273,7 @@ impl OcctBackend {
     #[doc(hidden)]
     pub fn face_crossings(&self, a: Handle, b: Handle) -> GeometryResult<Vec<[f64; 3]>> {
         let flat = self.ctx.face_crossings(a.0, b.0).map_err(err)?;
-        Ok(flat.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())
+        Ok(flat.as_chunks::<3>().0.to_vec())
     }
 
     /// Per face of `h` meshed for collision at `deflection`: `[kind (0 no proven bound, 1

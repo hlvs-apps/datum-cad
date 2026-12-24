@@ -2169,9 +2169,11 @@ number, except where
   are thousands of long triangles where it meets such a body. Supply it as STEP then.
 
 Then the volume lies between two bounds, both reported, and an obligation that they do not decide is
-INDETERMINATE. Only `volume`, `mass` and `weight` have that second measurement. `interference`,
-`clearance` and the collision, insertion and motion checks take the kernel's answer as it is.
-(Solids that enter each other by less than about 0.001 mm may count as touching.)
+INDETERMINATE. `interference`, `clearance` and the collision, insertion and motion checks do not measure
+twice, but the kernel's answer has to agree with the places where the faces of the two cross, which are
+found without it. Where it cannot be made to, what they share lies between two values as well: `interference`
+and `datum assembly` pass or fail only where both of them do. (Solids that enter each other by less than
+about 0.001 mm may count as touching.)
 
 Without the kernel (the dependency-free stub) every such obligation is INDETERMINATE (exit `3`),
 never a number; so is one on

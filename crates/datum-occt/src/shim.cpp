@@ -4886,7 +4886,7 @@ static bool edge_is_smooth(const TopoDS_Edge& edge, const TopoDS_Face& f1,
 }
 
 // One solid of the region, with its classifier loaded once and a conservative bbox for
-// a cheap point rejection (a BRepBndLib box is never smaller than the shape).
+// a cheap point rejection (`add_box`: never smaller than the shape).
 struct RegionSolid {
   TopoDS_Shape shape;
   std::unique_ptr<SolidSide> side;
@@ -7047,7 +7047,7 @@ std::size_t OcctCtx::analytic_sweep_sections(rust::Slice<const std::size_t> prof
 }
 
 // Whether two sub-stretch solids touch or overlap (`where` = a meeting point). Disjoint
-// bounding boxes (BRepBndLib boxes never undersize a shape) settle "apart" outright. A
+// bounding boxes (`add_box`: no shape is larger than its box) settle "apart" outright. A
 // BRepExtrema distance of ~0 is NOT trusted on its own — on long B-spline sweeps it can
 // report a spurious zero-distance solution between disjoint solids — but CONFIRMED: by a
 // solution whose two points coincide and lie IN/ON the other solid, else by a positive
@@ -9071,14 +9071,23 @@ static double extrema_value(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool
 // within both have no such place, and the next best one is a distance away; and between two rings it
 // can settle for a place that is not the nearest.
 static double extrema_distance(const TopoDS_Shape& s1, const TopoDS_Shape& s2, bool parallel) {
-  const double value = extrema_value(s1, s2, parallel);
-  if (!(value > Precision::Confusion())) {
-    return value;
+  double value = 0.0;
+  std::exception_ptr failed;  // (the kernel gives up on some rings that cross)
+  try {
+    value = extrema_value(s1, s2, parallel);
+    if (!(value > Precision::Confusion())) {
+      return value;
+    }
+  } catch (...) {
+    failed = std::current_exception();
   }
   Crosser crosser;
   const Crossings seen = crosser.between(s1, s2, true);
   if (!seen.found.empty()) {
     return 0.0;
+  }
+  if (failed) {
+    std::rethrow_exception(failed);
   }
   const std::optional<double> nearer =
       seen.complete ? crosser.nearer(s1, s2, value) : std::nullopt;
