@@ -148,6 +148,25 @@ fn detached_thin_and_obstructed_leaves_fail_on_the_finished_geometry() {
     }
 }
 
+// Value: protects=a printed leaf in a part of two solids that overlap elsewhere fails for what is wrong
+// with it, that it is no one solid; fails_when=the part's volume is added up and the leaf is said to
+// have lost material (E0736, issue #69); why_new=every other host is one solid; seam=leaf_views,
+// body_volume; no_claim=none
+#[test]
+fn a_leaf_host_of_two_solids_is_told_to_be_no_one_solid() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("ribbed.datum");
+    let base = "let base = fuse(foot, floor, pin, shoulder, key, leaf);";
+    let ribbed = "let welded = fuse(foot, floor, pin, shoulder, key, leaf);
+    let rib = move(box(6mm, 6mm, 6mm), -3mm, -3mm, 2mm);
+    let base = move(union(welded, rib), 0mm, 0mm, 0mm);";
+    assert!(STEM.contains(base));
+    fs::write(&source, STEM.replace(base, ribbed)).unwrap();
+    let (_, diagnostics) = run(&source, "assembly", &[], 1);
+    assert!(diagnostics.contains("E0845"), "{diagnostics}");
+    assert!(!diagnostics.contains("E0736"), "{diagnostics}");
+}
+
 #[test]
 fn end_face_bond_leaves_the_root_free_to_bend() {
     let dir = tempfile::tempdir().unwrap();

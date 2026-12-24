@@ -517,8 +517,11 @@ pub enum AgentLink {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "query", rename_all = "snake_case")]
 pub enum Query {
-    /// From `a` to `b`; with `b` absent, `a`'s own size.
+    /// From `a` to `b`; with `b` absent, `a`'s own size. It is answered at once: a volume that takes
+    /// long is left open ([`Measurement::volume_open`]).
     Measure { a: Target, b: Option<Target> },
+    /// The size of a node ([`Answer::Measure`]) with its volume. It can take minutes.
+    Volume { node: u32 },
     /// What is at (or nearest to) a point.
     Lookup { point: [f64; 3] },
     /// The outline a plane cuts.
@@ -606,7 +609,14 @@ pub struct Measurement {
     pub diameter: Option<f64>,
     pub length: Option<f64>,
     pub area: Option<f64>,
+    /// What the solids of one body share counts once, as in a `volume` obligation; the parts of an
+    /// assembly are added up.
     pub volume: Option<f64>,
+    /// The two bounds of that volume, where it is known no closer.
+    pub volume_between: Option<[f64; 2]>,
+    /// Solids of the node may share something, and how much was not measured: [`Query::Volume`] does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub volume_open: bool,
     pub bbox: Option<BBox>,
 }
 

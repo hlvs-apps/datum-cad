@@ -2200,7 +2200,34 @@ One surface that passes through itself, of a solid or of a mesh, is not noticed:
 volume counts twice. The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
 of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
 an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
-report), never a pass on an overstated value. Masses report in grams, weights in N.
+report), never a pass on an overstated value. An upper bound that the solid part exceeds is
+INDETERMINATE too: how much lighter the print is, datum does not know. It FAILS only where the members
+of an assembly without sparse infill exceed it alone. Masses report in grams, weights in N.
+
+`datum optimize` (`--material`, `--minimize mass`) and the size of a part in the viewer count what solids
+share in the same way. Where the volume lies between two bounds, the viewer gives both, and
+`optimize` chooses only what holds at either of them; else it says so and ends with exit `3`. So it
+does where a part is printed with sparse infill and only its solid mass is over the budget of
+`--material`. `--minimize mass` compares the solid parts, whatever their infill. A budget that equals the
+mass, to the one part in a million of an `==`, is kept; one that is negative or no finite number is a
+usage error (exit `2`).
+
+`--minimize mass` and `--maximize mass` weigh the design at 16 evenly spaced values of the range, those of
+them that are feasible, and at both ends of the feasible part of it, and then closer and closer beside the
+best of these, to 0.0001 mm or until the mass is the same to one part in a million. If an end is the best,
+it is the answer, unless the design is lighter a sixteenth of the way to the next value. The output says at
+how many values the design was weighed: a lighter place that lies between two of the 16, neither of them the
+best one, is not found, nor is one nearer than that to an end. Where the masses are known only between
+two bounds, a value inside the range is the answer only if it is the best wherever between its bounds each
+mass lies. An end has to be that against the other end; against the values between them it is enough that it
+is the best at either bound.
+
+`optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
+part that several of them hold once. A machine emitted in several poses counts once, as in the export
+and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.
+`reference(…)` geometry (§9.5) is not printed and never counts, nor does an import in a design with printed
+screws or mechanism joints; a design that emits nothing else has no mass (exit `3`). Where there are
+several deliverables, or reference geometry, the output names what was weighed and what was not.
 
 ### 8.3 Sub-shape tag catalog (Pillar 2)
 

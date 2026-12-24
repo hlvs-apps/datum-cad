@@ -729,6 +729,7 @@ mod ffi {
         // [low, high] of what `volume` returns, when known without measuring it; else empty.
         fn volume_bounds(self: &OcctCtx, h: usize) -> Result<Vec<f64>>;
         fn volume_error(self: &OcctCtx, h: usize) -> Result<f64>;
+        fn volume_adds_up(self: &OcctCtx, h: usize) -> Result<()>;
         fn open_surface(self: &OcctCtx, h: usize) -> Result<bool>;
         fn surface_area(self: Pin<&mut OcctCtx>, h: usize) -> Result<f64>;
         fn connected_pieces(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
@@ -4439,6 +4440,10 @@ impl GeometryBackend for OcctBackend {
 
     fn volume_error(&mut self, h: Handle) -> GeometryResult<f64> {
         self.ctx.volume_error(h.0).map_err(err)
+    }
+
+    fn volume_adds_up(&mut self, h: Handle) -> GeometryResult<()> {
+        self.ctx.volume_adds_up(h.0).map_err(err)
     }
 
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {

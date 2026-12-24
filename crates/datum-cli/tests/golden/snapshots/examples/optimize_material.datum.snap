@@ -24,7 +24,7 @@ emits: [
                 2,
             ),
         ),
-        span: 1419..1481,
+        span: 1592..1654,
     },
 ]
 args of `bushing`: Ok(
@@ -50,10 +50,10 @@ args of `bushing`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1496..1520,
+                    1669..1693,
                 ),
                 set_at: Some(
-                    1514..1520,
+                    1687..1693,
                 ),
             },
             ArgRow {
@@ -70,10 +70,10 @@ args of `bushing`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1522..1545,
+                    1695..1718,
                 ),
                 set_at: Some(
-                    1539..1545,
+                    1712..1718,
                 ),
             },
             ArgRow {
@@ -90,10 +90,10 @@ args of `bushing`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1547..1570,
+                    1720..1743,
                 ),
                 set_at: Some(
-                    1564..1570,
+                    1737..1743,
                 ),
             },
         ],
@@ -151,7 +151,7 @@ design: Design {
                 0,
             ),
             kind: Axis,
-            span: 1681..1690,
+            span: 1854..1863,
             inputs: [],
         },
         Shape {
@@ -168,7 +168,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 1708..1739,
+            span: 1881..1912,
             inputs: [
                 ShapeId(
                     0,
@@ -185,7 +185,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 1757..1787,
+            span: 1930..1960,
             inputs: [
                 ShapeId(
                     1,
@@ -207,7 +207,7 @@ design: Design {
         Requirement {
             holds: true,
             description: "bore_d < outer_d",
-            span: 1595..1611,
+            span: 1768..1784,
         },
     ],
     ensures: [],
@@ -292,5 +292,72 @@ design: Design {
     },
     dim_provenance: [],
     member_names: [],
+    manufacturing: Manufacturing {
+        default_process: Some(
+            "fdm",
+        ),
+        default_settings: {
+            "infill": Quantity {
+                value: 1.0,
+                dim: Dimensionless,
+            },
+        },
+        parts: {},
+        assemblies: {},
+    },
+}
+manufacturing of `bushing` part ShapeId(2): PartManufacturing {
+    process: Some(
+        Fdm,
+    ),
+    fdm: Some(
+        FdmSettings {
+            running_clearance: Quantity {
+                value: 0.3,
+                dim: Length,
+            },
+            print_in_place_clearance: Quantity {
+                value: 0.4,
+                dim: Length,
+            },
+            xy_tolerance: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            z_tolerance: Quantity {
+                value: 0.1,
+                dim: Length,
+            },
+            line_width: Quantity {
+                value: 0.45,
+                dim: Length,
+            },
+            layer_height: Quantity {
+                value: 0.2,
+                dim: Length,
+            },
+            perimeters: Quantity {
+                value: 2.0,
+                dim: Count,
+            },
+            top_layers: Quantity {
+                value: 5.0,
+                dim: Count,
+            },
+            bottom_layers: Quantity {
+                value: 4.0,
+                dim: Count,
+            },
+            infill: Quantity {
+                value: 1.0,
+                dim: Dimensionless,
+            },
+            infill_stiffness_exponent: Quantity {
+                value: 2.0,
+                dim: Dimensionless,
+            },
+        },
+    ),
+    material: None,
 }
 ----- end -----

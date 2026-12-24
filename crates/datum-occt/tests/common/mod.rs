@@ -160,3 +160,43 @@ impl Numbers {
         [(); 3].map(|()| self.next() * size)
     }
 }
+
+/// A face with four corners, counterclockwise seen from outside.
+pub type Quad = [[f64; 3]; 4];
+
+/// The faces of boxes: corner, size, and whether they face inwards.
+pub fn quads_of_boxes(boxes: &[([f64; 3], [f64; 3], bool)]) -> Vec<Quad> {
+    let mut quads = Vec::new();
+    for (at, size, inwards) in boxes {
+        let corner = |k: usize| [0, 1, 2].map(|c| at[c] + size[c] * f64::from(k as u8 >> c & 1));
+        for mut quad in [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ] {
+            if *inwards {
+                quad.reverse();
+            }
+            quads.push(quad.map(corner));
+        }
+    }
+    quads
+}
+
+/// Faces as the text of one STL.
+pub fn stl_of_quads(quads: &[Quad]) -> String {
+    let mut text = String::from("solid s\n");
+    for [p, q, r, s] in quads {
+        for t in [[p, q, r], [p, r, s]] {
+            text += "facet normal 0 0 0\nouter loop\n";
+            for [x, y, z] in t {
+                text += &format!("vertex {x} {y} {z}\n");
+            }
+            text += "endloop\nendfacet\n";
+        }
+    }
+    text + "endsolid s\n"
+}

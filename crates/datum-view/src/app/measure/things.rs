@@ -25,6 +25,8 @@ pub struct Things {
     pub estimate: Option<Measurement>,
     /// From the kernel.
     pub exact: Option<Result<Measurement, String>>,
+    /// Why the volume the exact answer left open is not known.
+    no_volume: Option<String>,
     /// The query on its way.
     pub request: Option<u64>,
     /// Both ends are bores or planes and at least one a bore: what counts is where the axes
@@ -51,6 +53,7 @@ impl Things {
             on: (node, node),
             estimate: estimate(scene, a, None),
             exact: None,
+            no_volume: None,
             request: None,
             axes: None,
             lines: "Axis distance",
@@ -74,13 +77,30 @@ impl Things {
         };
         self.estimate = estimate(scene, a, self.b);
         self.exact = None;
+        self.no_volume = None;
         self.request = None;
     }
 
-    pub fn query(&self) -> Query {
-        Query::Measure {
-            a: self.a,
-            b: self.b,
+    /// What is still to be asked: the exact size, and then a volume that takes longer.
+    pub fn query(&self) -> Option<Query> {
+        match (&self.exact, self.a) {
+            (None, _) => Some(Query::Measure {
+                a: self.a,
+                b: self.b,
+            }),
+            (Some(Ok(m)), Target::Node { node }) if m.volume_open && self.no_volume.is_none() => {
+                Some(Query::Volume { node })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn answered(&mut self, result: Result<Measurement, String>) {
+        self.request = None;
+        match (&self.exact, result) {
+            // Everything but the volume stays.
+            (Some(Ok(_)), Err(why)) => self.no_volume = Some(why),
+            (_, result) => self.exact = Some(result),
         }
     }
 
@@ -117,6 +137,14 @@ impl Things {
         let mut out = self.best().map(rows).unwrap_or_default();
         let first = self.headline();
         out.retain(|row| Some(row) != first.as_ref());
+        if self.best().is_some_and(|m| m.volume_open) {
+            let known = match &self.no_volume {
+                Some(why) => format!("not known: {}", why.trim_end_matches('.')),
+                None => "is being measured".to_string(),
+            };
+            let after = out.iter().position(|row| row.0 == "Area");
+            out.insert(after.map_or(0, |i| i + 1), ("Volume", known));
+        }
         for row in &mut out {
             if row.0 == "Axis distance" {
                 row.0 = self.lines;
@@ -236,6 +264,9 @@ fn rows(m: &Measurement) -> Vec<(&'static str, String)> {
     put("Length", m.length.map(words::mm));
     put("Area", m.area.map(|a| format!("{} mm²", words::num(a))));
     put("Volume", m.volume.map(|a| format!("{} mm³", words::num(a))));
+    let between =
+        |[low, high]: [f64; 2]| format!("{} to {} mm³", words::num(low), words::num(high));
+    put("Volume", m.volume_between.map(between));
     put("Size", m.bbox.map(|b| words::size(&b)));
     out
 }

@@ -486,6 +486,16 @@ pub fn measurement(m: &Measurement) -> String {
     value("length", m.length, " mm");
     value("area", m.area, " mm²");
     value("volume", m.volume, " mm³");
+    if let Some([low, high]) = m.volume_between {
+        lines.push(format!(
+            "volume: between {} and {} mm³",
+            num(low),
+            num(high)
+        ));
+    }
+    if m.volume_open {
+        lines.push("volume: not measured, because solids may overlap".to_string());
+    }
     if let Some(b) = &m.bbox {
         lines.push(format!("box: {}", bbox(b)));
     }
@@ -979,6 +989,12 @@ mod tests {
              to: in free space at (35, 20, 8), 8 mm above the construction plane \"Top\" through (0, 0, 0), normal +Z\n\
              build: 5 (the one on screen)"
         );
+        // A volume that is known only between two bounds.
+        let volume = Measurement {
+            volume_between: Some([1750.0, 2100.0]),
+            ..Measurement::default()
+        };
+        assert_eq!(measurement(&volume), "volume: between 1750 and 2100 mm³");
         // A point that is only as high as a corner lies on nothing.
         let level = MeasuredEnd {
             name: "level with corner of base, in free space".into(),

@@ -78,6 +78,9 @@ pub(crate) struct Built {
 pub(crate) struct Body {
     /// The part it is.
     pub node: u32,
+    /// The first part of the body it is a piece of: the members of a `union` are parts of their own
+    /// here, and still what they share is there once ([`datum_core::discharge::bodies`]).
+    pub piece_of: u32,
     pub handle: Handle,
     pub faces: Range<u32>,
     pub edges: Range<u32>,
@@ -109,10 +112,25 @@ pub(crate) fn build(design: &Path, args: &BuildArgs) -> Outcome {
 
 /// The first half: read and check the source.
 pub(crate) fn compile(design: &Path, args: &BuildArgs) -> Compiled {
+    compile_with(design, args, crate::load_calibration(design))
+}
+
+/// [`compile`] in a child of the viewer: a `--printer` that the design does not have (any more) is an
+/// error of the design like any other. It is no fault of datum, as which the viewer shows a child
+/// that ends in another way.
+pub(crate) fn compile_for_viewer(design: &Path, args: &BuildArgs) -> Compiled {
+    let mut printers = crate::read_calibration(design);
+    if let Some(why) = printers.flag_error.take() {
+        let missing = datum_core::Diagnostic::error(why, Span::new(0, 0));
+        printers.diagnostics.push(missing.with_code("E0713"));
+    }
+    compile_with(design, args, printers)
+}
+
+fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compiled {
     let started = Stamp::now();
     let name = design.display().to_string();
     // Its printed threads are built with the printer calibration (LANGUAGE.md §11.4).
-    let mut printers = crate::load_calibration(design);
     let sought = std::mem::take(&mut printers.sought);
     let mut compiled = match &args.function {
         None => {
@@ -670,11 +688,21 @@ impl Assembling<'_> {
         }
         let mut new = Vec::with_capacity(plan.items.len());
         let mut placed = Placed::default();
+        let mut first_of: BTreeMap<ShapeId, u32> = BTreeMap::new();
+        for members in datum_core::discharge::bodies(tree.design(), &[root]) {
+            let nodes = members.iter().filter_map(|m| top.members.get(m));
+            if let Some(&first) = nodes.min() {
+                first_of.extend(members.into_iter().map(|m| (m, first)));
+            }
+        }
         for (part, item) in graph.parts.iter().zip(&plan.items) {
             let node = top.members.get(&part.shape).copied();
             placed.members.push(node);
             if let Some(node) = node {
-                new.push(NewBody::of(node, Some(part.shape), item.handle));
+                new.push(NewBody {
+                    piece_of: first_of.get(&part.shape).copied().unwrap_or(node),
+                    ..NewBody::of(node, Some(part.shape), item.handle)
+                });
             }
         }
         let named = hardware(tree.design(), &graph, display);
@@ -913,6 +941,7 @@ impl Assembling<'_> {
     ) -> Result<(), Diagnostics> {
         let NewBody {
             node,
+            piece_of,
             made_from,
             handle,
         } = body;
@@ -959,6 +988,7 @@ impl Assembling<'_> {
         }
         self.bodies.push(Body {
             node,
+            piece_of,
             handle,
             faces,
             edges,
@@ -1035,6 +1065,8 @@ fn shape(mesh: &DisplayMesh) -> Shape {
 /// A body on its way into the scene.
 struct NewBody {
     node: u32,
+    /// [`Body::piece_of`].
+    piece_of: u32,
     /// The shape it was lowered from; `None` for a purchased part or a spring, which is one
     /// thing whole.
     made_from: Option<ShapeId>,
@@ -1045,6 +1077,7 @@ impl NewBody {
     fn of(node: u32, made_from: Option<ShapeId>, handle: Handle) -> Self {
         NewBody {
             node,
+            piece_of: node,
             made_from,
             handle,
         }
