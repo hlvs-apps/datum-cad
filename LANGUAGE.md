@@ -4436,11 +4436,17 @@ alongside its STEP and STL. For one emitted plate, `datum build <design> -o pane
 or `-o panel.dxf` writes just the chosen cutter file. Both use closed centerlines at
 1:1 scale in millimetres, with holes before the outer contour. Datum offsets into
 the waste by half the kerf, so additional CAM compensation should be zero when
-using an already compensated file. A round beam can leave material at a sharp
-inside corner. Verification allows up to one beam radius of corner rounding:
-the entire nominal boundary must lie within one full kerf of the cutter
-centerline. A detail shallower than this rounding allowance can disappear.
-A tapered slot that loses more than the allowance fails verification.
+using an already compensated file.
+
+A round beam leaves material in a sharp inside corner of a cut. It stops
+`(1 / sin(angle / 2) - 1) / 2` kerf widths before the tip: 0.2 at 90°, 0.5 at 60°,
+1.4 at 30°, 3.3 at 15°. Every corner of 15° or more is accepted and stays rounded like
+this, in the outline and in a hole. Where a mating part needs the tip, give the
+corner a relief hole. Away from such corners the nominal boundary must lie within one
+full kerf of the cutter centerline, so a shallower detail can disappear. A slot
+narrower than the kerf and a corner sharper than 15° fail with `E0512`. The
+message names the place in the coordinates of the DXF file.
+
 Lines and circular arcs remain vector primitives.
 Other smooth curves use chords at 0.001 mm deflection before compensation. SVG
 carries physical dimensions and DXF uses closed R2000 lightweight polylines with

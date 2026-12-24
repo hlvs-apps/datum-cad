@@ -15327,12 +15327,26 @@ double face_mesh_deviation(const TopoDS_Face& face, double limit, bool split_any
 }
 
 // `face_mesh_deviation` of the worst face of `shape`.
-static double export_mesh_deviation(const TopoDS_Shape& shape, double limit) {
+static double export_mesh_deviation(const TopoDS_Shape& shape, double limit, bool split_any) {
   double worst = 0.0;
   for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit));
+    worst = std::max(worst, face_mesh_deviation(TopoDS::Face(ex.Current()), limit, split_any));
   }
   return worst;
+}
+
+// The triangles of every meshed face of `shape`.
+static std::size_t triangle_count(const TopoDS_Shape& shape) {
+  std::size_t triangles = 0;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) tri =
+        BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
+    if (!tri.IsNull()) {
+      triangles += static_cast<std::size_t>(tri->NbTriangles());
+    }
+  }
+  return triangles;
 }
 
 // What BRepMesh is asked for when a mesh has to lie within `deflection` mm of the surface:
@@ -15350,6 +15364,22 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
   return params;
 }
 
+// Whether the rounds of an export mesh (`mesh_for_export`) only grow, by the triangles of each:
+// the next one, growing like the last, would hold more than 100,000 and 8 times those of the
+// first. Of random splines, ellipses and letters, those that reach the bound late stay below this
+// or have a round smaller than the one before.
+static bool stuck_growing(const std::vector<double>& sizes) {
+  const std::size_t n = sizes.size();
+  if (n < 2) {
+    return false;
+  }
+  const double size = sizes[n - 1], before = sizes[n - 2];
+  if (size < before || (n > 2 && before < sizes[n - 3])) {
+    return false;
+  }
+  return size * size > std::max(100000.0, 8.0 * sizes.front()) * before;
+}
+
 // Mesh `shape` IN PLACE for an exported mesh (STL, 3MF): every face's triangulation within
 // `deflection` mm of its exact surface — the bound a CAD export tolerance promises (Rhino's
 // "maximum distance, edge to surface"), MEASURED by `export_mesh_deviation`, not assumed.
@@ -15360,26 +15390,46 @@ IMeshTools_Parameters mesh_parameters(double deflection, bool parallel) {
 // whole shape meshed again, a fixed number of times — deterministic. Returns the measured
 // deviation; a bound it cannot reach is an error, never a coarser mesh. `parallel` spreads the
 // faces over OCCT's threads: the same mesh, for a shape nobody else meshes.
+//
+// The finer rounds can miss an inner side that spans several chords of a curved outline (an
+// extruded ellipse, spline or letter): the new nodes go elsewhere, and each round holds up to
+// four times the triangles of the one before. When all rounds fail, or are stuck like this
+// (`stuck_growing`), the mesh starts again from the first parameters with the triangles over the
+// bound split at their inner sides, on every surface. That needs a few triangles more than the
+// first round.
 double mesh_for_export(const TopoDS_Shape& shape, double deflection, bool parallel) {
   if (!std::isfinite(deflection) || deflection <= 0.0) {
     throw std::runtime_error("mesh: linear deflection must be positive and finite");
   }
-  IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
   double deviation = 0.0;
-  for (int round = 0; round < 8; ++round) {
-    BRepMesh_IncrementalMesh mesher(shape, params);
-    deviation = export_mesh_deviation(shape, deflection);
-    if (deviation <= deflection) {
-      return deviation;
+  for (const bool split_any : {false, true}) {
+    if (split_any && std::getenv("DATUM_MESH_DEBUG")) {
+      std::fprintf(stderr, "[mesh-debug]   export mesh starts again with split triangles (%.6f)\n",
+                   deviation);
     }
-    // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
-    // of the step at once), from scratch: the old triangulation would be kept as it is.
-    const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
-    params.DeflectionInterior *= f;
-    if (round >= 2) {
-      params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
+    IMeshTools_Parameters params = mesh_parameters(deflection, parallel);
+    double strayed = 0.0;
+    std::vector<double> sizes;  // the triangles of each round
+    for (int round = 0; round < 8; ++round) {
+      BRepMesh_IncrementalMesh mesher(shape, params);
+      deviation = export_mesh_deviation(shape, deflection, split_any);
+      if (deviation <= deflection) {
+        return deviation;
+      }
+      sizes.push_back(static_cast<double>(triangle_count(shape)));
+      BRepTools::Clean(shape);
+      if (!split_any && deviation > 0.5 * strayed && stuck_growing(sizes)) {
+        break;
+      }
+      strayed = deviation;
+      // Finer by the measured overshoot (with a margin; at least a tenth, at most a quarter
+      // of the step at once), from scratch: the old triangulation would be kept as it is.
+      const double f = std::clamp(0.9 * deflection / deviation, 0.25, 0.9);
+      params.DeflectionInterior *= f;
+      if (split_any || round >= 2) {
+        params.Deflection *= f;  // the interiors alone did not reach it: the boundary edges too
+      }
     }
-    BRepTools::Clean(shape);
   }
   char msg[160];
   std::snprintf(msg, sizeof msg,
@@ -15404,17 +15454,7 @@ std::size_t OcctCtx::write_stl(std::size_t h, rust::Str path, double deflection)
     if (!writer.Write(shape, to_std(path).c_str())) {
       throw std::runtime_error("STL write failed");
     }
-    // Count triangles across all meshed faces.
-    std::size_t triangles = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
-      TopLoc_Location loc;
-      Handle(Poly_Triangulation) tri =
-          BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-      if (!tri.IsNull()) {
-        triangles += static_cast<std::size_t>(tri->NbTriangles());
-      }
-    }
-    return triangles;
+    return triangle_count(shape);
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT STL export: ") +
                              e.GetMessageString());
