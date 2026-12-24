@@ -166,6 +166,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/shim.h",
         "src/boolean.cpp",
         "src/boolean.h",
+        "src/cone_crossing.cpp",
+        "src/cone_crossing.h",
         "src/measure.cpp",
         "src/measure.h",
         "src/rays.cpp",
@@ -202,18 +204,37 @@ const SHIM_SOURCES: &[&str] = &[
     "src/bounds_samples.cpp",
     "src/boolean.cpp",
     "src/boolean.h",
+    "src/boxes.h",
+    "src/cone_crossing.cpp",
+    "src/cone_crossing.h",
+    "src/doubts.cpp",
+    "src/doubts.h",
+    "src/facets.cpp",
+    "src/facets.h",
     "src/fem.rs",
     "src/lib.rs",
     "src/measure.cpp",
     "src/measure.h",
+    "src/meshed.cpp",
+    "src/meshed.h",
     "src/near_filler.cpp",
     "src/near_filler.h",
+    "src/nested.cpp",
+    "src/nested.h",
     "src/overlap.cpp",
     "src/overlap.h",
     "src/rays.cpp",
     "src/rays.h",
     "src/shim.cpp",
     "src/shim.h",
+    "src/splines.cpp",
+    "src/splines.h",
+    "src/step_file.cpp",
+    "src/step_file.h",
+    "src/step_solids.cpp",
+    "src/step_solids.h",
+    "src/triangle_bodies.cpp",
+    "src/triangle_bodies.h",
     "src/viewer.h",
     "src/viewer.rs",
     "src/viewer_closest.cpp",
@@ -254,10 +275,19 @@ fn main() {
         .file("src/shim.cpp")
         .file("src/boolean.cpp")
         .file("src/bounds_samples.cpp")
+        .file("src/cone_crossing.cpp")
+        .file("src/doubts.cpp")
+        .file("src/facets.cpp")
         .file("src/measure.cpp")
+        .file("src/meshed.cpp")
         .file("src/near_filler.cpp")
+        .file("src/nested.cpp")
         .file("src/overlap.cpp")
         .file("src/rays.cpp")
+        .file("src/splines.cpp")
+        .file("src/step_file.cpp")
+        .file("src/step_solids.cpp")
+        .file("src/triangle_bodies.cpp")
         .file("src/viewer_closest.cpp")
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")

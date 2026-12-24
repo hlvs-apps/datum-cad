@@ -2936,6 +2936,28 @@ async fn a_part_function_that_changed_is_a_rejected_source() {
     agent.close().await;
 }
 
+// Value: protects=the answer to an agent names what an imported assembly left out; fails_when=the warning is lost between the build and the answer; why_new=the surface went without a word; seam=none; no_claim=the other commands (cli_written_files.rs).
+/// A supplier's assembly with a surface left over beside its solid.
+#[cfg(feature = "occt")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_surface_an_assembly_leaves_out_is_named_in_the_answer() {
+    let agent = Agent::with(false, false).await;
+    let file = "../datum-occt/tests/fixtures/solid_and_sheet.step";
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+    std::fs::copy(file, agent.dir.path().join("a.step")).unwrap();
+    agent.put(
+        "plate.datum",
+        "import_assembly a \"a.step\";\nfn main() { process fdm; emit a; }\n",
+    );
+    let (said, data) = agent.ok("open", json!({"design": agent.design()})).await;
+    assert!(
+        said.contains("W0448") && said.contains("in `Open CASCADE STEP translator 7.9 1.2`"),
+        "{said}"
+    );
+    assert_eq!(data["warnings"][0]["code"], "W0448", "{data}");
+    agent.close().await;
+}
+
 /// A bought part from a STEP file: no operation lost its history, there never was one.
 #[cfg(feature = "occt")]
 #[tokio::test(flavor = "multi_thread")]

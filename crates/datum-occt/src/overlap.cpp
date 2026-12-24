@@ -22,7 +22,8 @@
 // 0.014 mm^3. It can be off by more than its error where a curved face passes a flat one at a small
 // gap: the bulge of a triangle that stands steep to w reaches far along w, and across the gap. So it
 // is no judge of contacts and gaps (`interference`, `clearance`), only of what a volume counts twice,
-// which such an amount does not change. It can also miss a round edge that reaches into the other
+// which such an amount does not change; or it is asked along several directions, as no triangle stands
+// steep to all of them (triangle_bodies.cpp). It can also miss a round edge that reaches into the other
 // solid between two corners of its triangles, by less than they leave out there (`COARSEST` at most).
 // The kernel does not lose such a common: an edge that enters a face is what it looks for first.
 
@@ -187,35 +188,6 @@ void bend(Patch& patch, const GeomAdaptor_Surface& surface) {
   patch.lean = 1.6 * most * slope;
 }
 
-// The corners of a flat face with three straight edges (a facet of an STL).
-bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at) {
-  const BRepAdaptor_Surface surface(face, Standard_False);
-  if (surface.GetType() != GeomAbs_Plane) {
-    return false;
-  }
-  int n = 0;
-  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next(), ++n) {
-    const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
-    if (n == 3 || BRep_Tool::Degenerated(edge) ||
-        BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) {
-      return false;
-    }
-    at[n] = BRep_Tool::Pnt(TopExp::FirstVertex(edge, Standard_True)).XYZ();
-  }
-  if (n != 3) {
-    return false;
-  }
-  const gp_Ax3 plane = surface.Plane().Position();
-  gp_XYZ out = plane.XDirection().XYZ().Crossed(plane.YDirection().XYZ());
-  if (face.Orientation() == TopAbs_REVERSED) {
-    out.Reverse();
-  }
-  if ((at[1] - at[0]).Crossed(at[2] - at[0]).Dot(out) < 0.0) {
-    std::swap(at[1], at[2]);
-  }
-  return true;
-}
-
 // The largest tolerance of the edges and corners of `face`.
 double loosest_end(const TopoDS_Face& face) {
   double tol = 0.0;
@@ -352,40 +324,27 @@ std::shared_ptr<const Skin> make_skin(const TopoDS_Shape& shape) {
   return skin;
 }
 
-// The bodies of a shape: each solid, and what the faces outside any solid bound together.
-std::vector<TopoDS_Shape> bodies_of(const TopoDS_Shape& s) {
-  std::vector<TopoDS_Shape> out;
-  for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
-    out.push_back(ex.Current());
-  }
-  TopExp_Explorer loose(s, TopAbs_FACE, TopAbs_SOLID);
-  if (loose.More() && out.empty()) {
-    out.push_back(s);
-  } else if (loose.More()) {
-    TopoDS_Compound faces;
-    BRep_Builder builder;
-    builder.MakeCompound(faces);
-    for (; loose.More(); loose.Next()) {
-      builder.Add(faces, loose.Current());
-    }
-    out.push_back(faces);
-  }
-  return out;
-}
-
 // ---- the sum over the pairs of triangles ---------------------------------------------------
 
 // The directions u, v and w: turned so that no wall of a usual part stands upright along w, where
 // it would cover nothing.
-const std::array<gp_XYZ, 3>& frame() {
-  static const std::array<gp_XYZ, 3> axes = [] {
-    gp_XYZ w(0.38196601, 0.27639320, 0.88167787);
-    w.Normalize();
-    gp_XYZ u = gp_XYZ(0.92387953, -0.31783725, 0.21356).Crossed(w);
-    u.Normalize();
-    return std::array<gp_XYZ, 3>{u, w.Crossed(u), w};
+using Frame = std::array<gp_XYZ, 3>;
+const Frame& frame(Along along) {
+  static const std::array<Frame, 3> all = [] {
+    std::array<Frame, 3> out;
+    for (int k = 0; k < 3; ++k) {
+      // (X, Y and Z change places.)
+      const auto turned = [&](double x, double y, double z) {
+        const double c[3] = {x, y, z};
+        return gp_XYZ(c[k], c[(k + 1) % 3], c[(k + 2) % 3]);
+      };
+      const gp_XYZ w = turned(0.38196601, 0.27639320, 0.88167787).Normalized();
+      const gp_XYZ u = turned(0.92387953, -0.31783725, 0.21356).Crossed(w).Normalized();
+      out[k] = {u, w.Crossed(u), w};
+    }
+    return out;
   }();
-  return axes;
+  return all[static_cast<std::size_t>(along)];
 }
 
 struct Point {
@@ -448,6 +407,7 @@ struct Placed {
   Bnd_Box box;        // of the corners, along the axes of the world
   gp_Trsf stand;      // from where the skin is to where the body stands
   gp_XYZ from;        // the point all of the above is measured from, one for both shapes
+  const Frame* axes;  // u, v and w
 
   const std::vector<Patch>& patches() const { return cut.empty() ? skin->patches : cut; }
 
@@ -459,7 +419,7 @@ struct Placed {
       x -= from;
       box.Add(gp_Pnt(x));
       for (int c = 0; c < 3; ++c) {
-        const double q = x.Dot(frame()[c]);
+        const double q = x.Dot((*axes)[c]);
         corners[k].SetCoord(c + 1, q);
         lo[c] = std::min(lo[c], q);
         hi[c] = std::max(hi[c], q);
@@ -471,8 +431,10 @@ struct Placed {
   }
 };
 
-Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from) {
+Placed place(const TopoDS_Shape& body, std::shared_ptr<const Skin> skin, const gp_XYZ& from,
+             const Frame& axes) {
   Placed out;
+  out.axes = &axes;
   out.from = from;
   out.stand = body.Location().Transformation();
   out.skin = std::move(skin);
@@ -496,6 +458,7 @@ bool cut_doubted(Placed& body) {
   Placed out;
   out.stand = body.stand;
   out.from = body.from;
+  out.axes = body.axes;
   out.skin = body.skin;
   const auto keep = [&](const Patch& p) {
     out.cut.push_back(p);
@@ -832,6 +795,7 @@ struct Shared {
   gp_XYZ moment;       // of the volume, along u, v and w
   double close = 0.0;  // the area of the places where the two come too close to tell
   double area = 0.0;   // of those and of the surface of what is shared
+  bool open = false;   // one of those that meet is an open surface
 };
 
 // Adds what `a` and `b` share, and marks the triangles that leave it in doubt.
@@ -845,7 +809,7 @@ void add_shared(Placed& a, Placed& b, Shared& out) {
   for (int c = 0; c < 3; ++c) {
     double from = 0.0, to = 0.0;
     for (int k = 0; k < 3; ++k) {
-      const double d = frame()[c].Coord(k + 1);
+      const double d = (*a.axes)[c].Coord(k + 1);
       const double x = std::max(p[k], q[k]) - room, y = std::min(p[k + 3], q[k + 3]) + room;
       if (!(x < y)) {
         return;
@@ -971,8 +935,12 @@ struct Body {
   std::unique_ptr<Placed> placed;
 };
 
-std::vector<Body> boxed(const TopoDS_Shape& s) {
+std::vector<Body> boxed(const TopoDS_Shape& s, const Bnd_Box* known) {
   std::vector<Body> out;
+  if (known != nullptr) {
+    out.push_back({s, *known, nullptr});
+    return out;
+  }
   for (const TopoDS_Shape& x : bodies_of(s)) {
     out.push_back({x, Bnd_Box(), nullptr});
     BRepBndLib::Add(x, out.back().box);
@@ -982,7 +950,8 @@ std::vector<Body> boxed(const TopoDS_Shape& s) {
 
 // What the bodies `a` and `b` hold together. An infinite error: one of those that meet cannot be
 // measured.
-Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skins& skins) {
+Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, const Frame& axes,
+            Skins& skins) {
   Shared shared;
   for (Body& x : a) {
     for (Body& y : b) {
@@ -991,12 +960,14 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skin
       }
       for (Body* body : {&x, &y}) {
         if (!body->placed) {
-          body->placed = std::make_unique<Placed>(place(body->shape, skins.of(body->shape), from));
+          body->placed =
+              std::make_unique<Placed>(place(body->shape, skins.of(body->shape), from, axes));
         }
       }
       const Skin &p = *x.placed->skin, &q = *y.placed->skin;
       if (!p.usable || !q.usable) {
         shared.error = INF;
+        shared.open = p.sheet || q.sheet;
         return shared;
       }
       add_shared(*x.placed, *y.placed, shared);
@@ -1006,6 +977,54 @@ Shared look(std::vector<Body>& a, std::vector<Body>& b, const gp_XYZ& from, Skin
 }
 
 }  // namespace
+
+std::vector<TopoDS_Shape> bodies_of(const TopoDS_Shape& s) {
+  std::vector<TopoDS_Shape> out;
+  for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+    out.push_back(ex.Current());
+  }
+  TopExp_Explorer loose(s, TopAbs_FACE, TopAbs_SOLID);
+  if (loose.More() && out.empty()) {
+    out.push_back(s);
+  } else if (loose.More()) {
+    TopoDS_Compound faces;
+    BRep_Builder builder;
+    builder.MakeCompound(faces);
+    for (; loose.More(); loose.Next()) {
+      builder.Add(faces, loose.Current());
+    }
+    out.push_back(faces);
+  }
+  return out;
+}
+
+bool facet(const TopoDS_Face& face, std::array<gp_XYZ, 3>& at) {
+  const BRepAdaptor_Surface surface(face, Standard_False);
+  if (surface.GetType() != GeomAbs_Plane) {
+    return false;
+  }
+  int n = 0;
+  for (TopExp_Explorer ex(face, TopAbs_EDGE); ex.More(); ex.Next(), ++n) {
+    const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+    if (n == 3 || BRep_Tool::Degenerated(edge) ||
+        BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) {
+      return false;
+    }
+    at[n] = BRep_Tool::Pnt(TopExp::FirstVertex(edge, Standard_True)).XYZ();
+  }
+  if (n != 3) {
+    return false;
+  }
+  const gp_Ax3 plane = surface.Plane().Position();
+  gp_XYZ out = plane.XDirection().XYZ().Crossed(plane.YDirection().XYZ());
+  if (face.Orientation() == TopAbs_REVERSED) {
+    out.Reverse();
+  }
+  if ((at[1] - at[0]).Crossed(at[2] - at[0]).Dot(out) < 0.0) {
+    std::swap(at[1], at[2]);
+  }
+  return true;
+}
 
 bool Skins::flat(const TopoDS_Shape& s) {
   for (const TopoDS_Shape& body : bodies_of(s)) {
@@ -1019,23 +1038,45 @@ bool Skins::flat(const TopoDS_Shape& s) {
 std::shared_ptr<const Skin> Skins::of(const TopoDS_Shape& s) {
   // About 110 MB; whoever still looks at one of those let go keeps it.
   constexpr std::size_t MOST_PATCHES = 600000;
-  const auto known = made_.find(s.TShape().get());
-  if (known != made_.end()) {
-    return known->second.skin;
+  std::shared_ptr<Entry> entry;
+  {
+    const std::lock_guard<std::mutex> lock(lock_);
+    const auto known = made_.find(s.TShape().get());
+    if (known != made_.end()) {
+      entry = known->second;
+    } else {
+      // (Those of a shape that nobody else holds any more are never asked for again.)
+      for (auto it = made_.begin(); it != made_.end();) {
+        const Entry& other = *it->second;
+        if (patches_ > MOST_PATCHES || other.shape.TShape()->GetRefCount() == 1) {
+          patches_ -= other.patches;
+          it = made_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      entry = std::make_shared<Entry>();
+      entry->shape = s.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD);
+      made_[s.TShape().get()] = entry;
+    }
   }
-  if (patches_ > MOST_PATCHES) {
-    made_.clear();
-    patches_ = 0;
+  const std::lock_guard<std::mutex> making(entry->making);
+  if (!entry->skin) {
+    entry->skin = make_skin(entry->shape);
+    const std::lock_guard<std::mutex> lock(lock_);
+    const auto kept = made_.find(s.TShape().get());
+    if (kept != made_.end() && kept->second == entry) {
+      entry->patches = entry->skin->patches.size();
+      patches_ += entry->patches;
+    }
   }
-  const TopoDS_Shape shape = s.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD);
-  std::shared_ptr<const Skin> skin = make_skin(shape);
-  patches_ += skin->patches.size();
-  made_[s.TShape().get()] = {shape, skin};
-  return skin;
+  return entry->skin;
 }
 
-Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
-  std::vector<Body> as = boxed(a), bs = boxed(b);
+Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along,
+                 const Bnd_Box* a_box, const Bnd_Box* b_box) {
+  const Frame& axes = frame(along);
+  std::vector<Body> as = boxed(a, a_box), bs = boxed(b, b_box);
   // Measured from the middle of `a`: far from the origin, the rounding of the lines that the
   // triangles are cut along would be a volume.
   Bnd_Box all;
@@ -1046,7 +1087,7 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
   if (!all.IsVoid() && !all.IsOpen()) {
     from = (all.CornerMin().XYZ() + all.CornerMax().XYZ()) * 0.5;
   }
-  Shared shared = look(as, bs, from, skins);
+  Shared shared = look(as, bs, from, axes, skins);
   // (1e-4 mm^3 is nothing in a volume.)
   const auto sharp = [&] { return shared.error <= SHARP * shared.area + 1e-4; };
   for (int cuts = 0; cuts < MOST_CUTS && std::isfinite(shared.error) && !sharp(); ++cuts) {
@@ -1059,14 +1100,15 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
     if (!finer) {
       break;
     }
-    shared = look(as, bs, from, skins);
+    shared = look(as, bs, from, axes, skins);
   }
   measured_ = {shared.volume, shared.error};
   surface_ = shared.area;
+  open_ = shared.open;
   if (shared.volume != 0.0) {
     centre_ = from;
     for (int c = 0; c < 3; ++c) {
-      centre_ += frame()[c] * (shared.moment.Coord(c + 1) / shared.volume);
+      centre_ += axes[c] * (shared.moment.Coord(c + 1) / shared.volume);
     }
   }
   told_ = sharp();

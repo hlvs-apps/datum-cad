@@ -3504,6 +3504,7 @@ fn report_checks(
     if !turn_warnings.is_empty() {
         eprint!("{}", render_all_mapped(&turn_warnings, source));
     }
+    render_warnings(&collision.left_out, source);
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
@@ -4259,7 +4260,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         // the declared connectors. Its give-ups are INDETERMINATE (exit 3), distinct from a
         // hard failure (exit 1) — a genuinely un-inferrable assembly is not a tool error.
         if infer {
-            return match robot_plan_infer(design, &result, output) {
+            return match robot_plan_infer(design, &result, output, &source) {
                 Ok(message) => {
                     println!("{message}");
                     ExitCode::SUCCESS
@@ -4273,7 +4274,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
                 }
             };
         }
-        match robot_plan(design, output) {
+        match robot_plan(design, output, &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
@@ -4303,10 +4304,11 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
 fn robot_plan(
     design: &datum_core::ir::Design,
     output: &Path,
+    source: &SourceMap,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
     use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
-    use datum_core::geom::{lower_shape_to, GeometryBackend, Handle};
+    use datum_core::geom::{lower_shape_to, lower_shape_to_with_warnings, GeometryBackend, Handle};
     use datum_core::robot_plan::{build_manifest, MotionStep};
     use datum_core::{Diagnostic, Span};
     use datum_occt::OcctBackend;
@@ -4339,10 +4341,11 @@ fn robot_plan(
     for (part, plan) in graph.parts.iter().zip(manifest.parts.iter()) {
         // OWN FRAME: lower THIS member's shape subtree at its CAD frame — NOT the assembled
         // seat placement — so the sheet is the part as fed to the robot.
-        let (handle, _placements) = lower_shape_to(design, &mut backend, part.shape)?;
+        let lowered = lower_shape_to_with_warnings(design, &mut backend, part.shape)?;
+        render_warnings(&lowered.warnings, source);
         let (mut drawing, warnings) = project_drawing_with(
             &mut backend,
-            handle,
+            lowered.handle,
             plan.name.clone(),
             version.clone(),
             /*shaded=*/ true,
@@ -4541,6 +4544,7 @@ fn robot_plan_infer(
     design: &datum_core::ir::Design,
     result: &CompileResult,
     output: &Path,
+    source: &SourceMap,
 ) -> Result<String, InferError> {
     use datum_core::assembly::{AssemblyGraph, SolveResult, SubPart, Transform};
     use datum_core::geom::{explode_imported_assembly, GeometryBackend, Handle};
@@ -4599,7 +4603,8 @@ fn robot_plan_infer(
     // EXPLODE the imported assembly into its distinct, non-fused members (the only place the
     // asset is read). A non-`import_assembly` deliverable is E0402 → a usage error (exit 2);
     // any other explode failure is a hard build error (exit 1).
-    let members = explode_imported_assembly(design, &mut backend, deliverable).map_err(|d| {
+    let exploded = explode_imported_assembly(design, &mut backend, deliverable);
+    let (members, warnings) = exploded.map_err(|d| {
         let is_usage = d.code.as_deref() == Some("E0402");
         InferError {
             code: if is_usage {
@@ -4612,6 +4617,7 @@ fn robot_plan_infer(
                 .to_string(),
         }
     })?;
+    render_warnings(&warnings, source);
 
     // Only the TWO-BODY vertical slice is supported; N-body sequencing is deferred (TODOS.md).
     if members.len() != 2 {
@@ -5763,7 +5769,11 @@ fn export(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let to_diag = |e: GeometryError| vec![e.into_diagnostic(datum_core::Span::new(0, 0))];
+    let made_at = (emitted.shape)
+        .map(|root| design.shapes[root.0].span)
+        .or_else(|| emitted.purchased(design).map(|part| part.span));
+    let made_at = made_at.unwrap_or(datum_core::Span::new(0, 0));
+    let to_diag = |e: GeometryError| vec![e.into_diagnostic(made_at)];
     // A STEP carries the ISO 68-1 basic thread (LANGUAGE.md §11.4), unless
     // `--printed-threads`: the deliverable is lowered from the export view of the design.
     let step = matches!(ext.as_str(), "step" | "stp");
