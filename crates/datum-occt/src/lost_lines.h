@@ -44,6 +44,9 @@ class LineSearch {
   // Takes the edges out of the operands again.
   void undraw();
 
+  // Whether the last boolean lost a line.
+  bool lost() const { return !lost_.empty(); }
+
   // Whether faces of the operands were seen to cross.
   bool cross() const { return !places_.empty(); }
 
@@ -76,7 +79,7 @@ class LineSearch {
   std::vector<Operand> operands_;
   std::vector<TopoDS_Shape> now_;
   std::vector<Place> places_;
-  std::vector<std::size_t> lost_;  // those of the last boolean with a fault
+  std::vector<std::size_t> lost_;  // those of the last boolean where a line is lost
   bool complete_ = true;
   std::size_t pairs_ = 0;  // of faces that come near each other
   int rounds_ = 0;  // of drawing

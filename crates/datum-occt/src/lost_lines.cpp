@@ -72,9 +72,9 @@ constexpr double THIN = 2e-3;
 constexpr double INEXACT = 1e-3;
 
 // Of the places where two operands lost a line, one gets an edge first, in the one operand: every edge
-// makes the next boolean longer. After that so many get one, in both, and so often. (Of 715 pairs of
-// rings, balls and pins the kernel got wrong, 642 were right after one round and 708 after seven.)
-constexpr std::size_t LINES = 4;
+// makes the next boolean longer. After that so many get one, in both, and so often. (With more at once no
+// more pairs of rings, balls and pins come out right, and the faces fall into crumbs.)
+constexpr std::size_t LINES = 3;
 constexpr int MOST_ROUNDS = 7;
 
 // Nor so many that more pairs of faces than this come near each other in all of them (a hundred take the
@@ -525,7 +525,8 @@ bool LineSearch::draw() {
     }
     const std::size_t n = std::min(most, to - from);
     for (std::size_t k = 0; k < n; ++k) {
-      Place& c = places_[open[from + k * (to - from) / n]];
+      // (From the middle of each part of them: they begin and end near the edges of the faces.)
+      Place& c = places_[open[from + (2 * k + 1) * (to - from) / (2 * n)]];
       c.drawn = drew = true;
       draw_across(c.a, c.at, c.along, operands_[c.i].lines);
       if (!first) {

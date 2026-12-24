@@ -10428,7 +10428,7 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
   TopoDS_Shape result;
   bool wrong = false;
   const double vol = common_of(sa, sb, 0.0, result, wrong, facts_a, facts_b, lines);
-  const bool believed = !wrong;
+  const bool believed = !wrong, lost = lines.lost() || !(vol > 1e-6);
   if (!wrong && fits(vol)) {
     if (!(vol > 1e-6)) {
       return {vol, 0.0};
@@ -10469,10 +10469,9 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
     const std::optional<double> v = again(1e-5);
     return v ? v : again(1e-4);
   };
-  // An empty common has lost its lines; of too large a one the kernel took faces for each other that
-  // are none. (Each way seldom helps the other.)
-  const bool empty = !(vol > 1e-6);
-  for (const bool lines_now : {empty, !empty}) {
+  // An empty common has lost its lines; of too large a one that has them the kernel took faces for each
+  // other that are none. (Each way seldom helps the other.)
+  for (const bool lines_now : {lost, !lost}) {
     if (const std::optional<double> v = lines_now ? with_lines() : with_fuzz()) {
       return {*v, 0.0};
     }
