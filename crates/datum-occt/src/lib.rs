@@ -2634,7 +2634,9 @@ fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<Sol
             at,
             within,
             of,
-            unknown: unknown.next().filter(|why| !why.is_empty()),
+            unknown: (unknown.next())
+                .filter(|why| !why.is_empty())
+                .map(|why| message_err(&why).message),
             a,
             b,
         });
@@ -4952,6 +4954,22 @@ impl GeometryBackend for OcctBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=why two solids of a part could not be measured is told as every other failure of the kernel is; fails_when=the tag that carries the code to this side stays in the text; why_new=a mesh that could not be cut was reported with `E0417:` in the middle of the sentence; seam=decode_overlaps, as no boolean of two solids is known to fail this way; no_claim=which pairs fail.
+    #[test]
+    fn why_an_overlap_is_unknown_has_no_tag_in_it() {
+        let mut flat = vec![0.0; 13];
+        flat.extend([1.0, 0.0, 1.0, 1.0]);
+        let said = |why: &str| {
+            let out = decode_overlaps(&flat, vec![why.to_string()]).expect("a pair");
+            out[0].unknown.clone()
+        };
+        let tagged = "volume: E0417: cut: the geometry kernel returned a wrong solid";
+        let clean = "cut: the geometry kernel returned a wrong solid";
+        assert_eq!(said(tagged).as_deref(), Some(clean));
+        assert_eq!(said("not told").as_deref(), Some("not told"));
+        assert_eq!(said(""), None);
+    }
 
     // Value: protects=a shape whose content the cache remembers as refused at both
     // deflections is left to the kernel without being meshed, a refusal is recorded only for a
