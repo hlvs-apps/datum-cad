@@ -57,7 +57,8 @@ pub(super) fn datum(exe: &Path, work: &str) -> Command {
     let mut command = Command::new(exe);
     command.arg(work);
     if let Some(printer) = crate::printer_flag() {
-        command.arg("--printer").arg(printer);
+        // (One argument: an id with a dash in front is no option of the child.)
+        command.arg(format!("--printer={printer}"));
     }
     command
 }
