@@ -723,15 +723,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P1
 **Depends on:** None
 
-### `move` does nothing to a STEP import that has only triangles
-
-**What:** Move it, or refuse it with an error.
-
-**Effort:** S
-**Issue:** #70
-**Priority:** P2
-**Depends on:** None
-
 ### A part supplied as STL under a bolt
 
 **What:** Read the height under a screw head or a washer off the triangles of an STL, without a boolean (`annulus_seat` in `assembly_export.rs`).
@@ -752,19 +743,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Depends on:** None
 
 ## Deferred from the first five backlog fixes (2026-12-23)
-
-### `datum build` writes a STEP file without a solid and says OK
-
-**What:** Write an offset of an ellipse (and any curve the STEP writer cannot translate) as a spline, and count the solids in what was written: a missing one is an error, whatever the reason.
-
-**Why:** `extrude(offset_profile(ellipse_profile(40mm, 24mm), 2mm), 10mm, datum_z())` prints `OK: wrote …`, exit 0, and the file holds no solid, while the volume of the same part measures right. A silent failure.
-
-**Context:** `write_step` in `shim.cpp`. Reproduced in v0.35.0.0 and after v0.36.0.0; found by the review of the first five backlog fixes.
-
-**Effort:** S
-**Issue:** #64
-**Priority:** P1
-**Depends on:** None
 
 ### The remaining side and point tests of the kernel use OCCT's coarse face search
 
@@ -879,32 +857,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P2
 **Depends on:** None
 
-### OCCT splines write a value without a lock when they are first used
-
-**What:** Compute the parameter resolution of every spline curve and surface once, on one thread, before a shape is used on several threads. Or patch it upstream.
-
-**Why:** OCCT stores that value inside the spline on its first use, without a lock. A thread checker showed the race between pairs of faces that one boolean works on in parallel. Bodies that are built side by side and share a spline could run into it too. No wrong result has been seen. By the rule that the same source gives the same result, it should not be possible.
-
-**Context:** Found while one cut was tried on several threads (`crates/datum-occt/src/boolean.cpp` runs on one).
-
-**Effort:** S to M
-**Issue:** #85
-**Priority:** P2
-**Depends on:** None
-
-### A cut can loop forever inside OCCT
-
-**What:** End a boolean of the kernel that does not come back, as an error with a code and the place in the source.
-
-**Why:** A build never hangs, says our rule. One random chain out of about 33,000 boolean steps still ran after an hour of CPU time. It does so with the kernel's own cut too.
-
-**Context:** The loop is in OCCT's `IntersectionWithAnArc` (`IntPatch_ImpImpIntersection`) and does not ask whether to stop. The viewer has `--build-timeout`; `datum build`, `verify` and `assembly` have no limit. The issue has the chain.
-
-**Effort:** M
-**Issue:** #86
-**Priority:** P2
-**Depends on:** None
-
 ### Smaller follow-ups of the live parameters
 
 **What:** (1) The viewer sends the geometry of every body to the graphics card again after each change, about 0.2 s on a large machine; only the changed ones are needed. (2) The mesh the viewer shows of a pointed cone can have a thin open wedge along the seam at the tip, up to 0.19 mm wide on a large cone (`cone(30mm, 0mm, 25mm, datum_z())`); 28 of 63 cones tried had one, 29 of 63 before. (3) A cut whose tools touch each other takes the kernel's slow way, about 5 % of the build after a changed value on a machine of 231 parts.
@@ -916,9 +868,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
-#115 to #147 and #158 to #171. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164), builds that never end (#118, #158, #159), crashes (#115, #117).
+#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #180 to #186. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #180), builds that never end (#118, #158, #159), crashes (#115, #117).
 
 ## Completed
+
+- **[P1] `datum build` writes a STEP file without a solid and says OK (#64)** — **Completed:** v0.43.1.0 (2026-12-24). Offset curves and surfaces are written as splines (`step_file.cpp`), and every written file is counted against its shape (`step_count.rs`, `written.rs`).
+- **[P2] `move` does nothing to a STEP import that has only triangles (#70, #135, #136)** — **Completed:** v0.43.1.0 (2026-12-24). Such a body gets a plane face for each triangle (`facets.cpp`); what is no solid is named.
+- **[P2] OCCT splines write a value without a lock when they are first used (#85)** — **Completed:** v0.43.1.0 (2026-12-24). It is computed once, on one thread, when a shape comes into the arena (`splines.cpp`).
+- **[P2] A cut can loop forever inside OCCT (#86)** — **Completed:** v0.43.1.0 (2026-12-24). The crossing of two cones leaves out pieces without length (`cone_crossing.cpp`). A general limit on a kernel operation is #129.
 
 - **[P2] Fusion push: parts an older datum edited wrong in place (#62)** — **Completed:** v0.41.1.0 (2026-12-24). Every part is compared with a new build once, face by face; its document carries the stamp of that.
 - **[P2] Other places add up the volumes of overlapping solids (#69)** — **Completed:** v0.41.1.0 (2026-12-24). `optimize`, the viewer, the spin check and the reseat check ask for the volume in one place, with two bounds; a mesh that faces inwards has none.

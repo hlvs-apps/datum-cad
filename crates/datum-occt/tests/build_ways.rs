@@ -128,8 +128,12 @@ fn compare(path: &Path, dir: &Path) -> Vec<String> {
     let mut serial = building();
     let reference = observe(&design, &mut serial, &dir.join("reference"), true);
 
-    // (The one empty solid among the examples has no mesh to write.)
-    if reference.step.is_none() || (reference.stl.is_none() && name != "bad_fit.datum") {
+    // (The one empty solid among the examples has nothing to write.)
+    let nothing = name == "bad_fit.datum";
+    if [&reference.step, &reference.stl]
+        .iter()
+        .any(|file| file.is_none() != nothing)
+    {
         tell(
             "reference",
             vec!["no STEP or no STL file to compare".into()],

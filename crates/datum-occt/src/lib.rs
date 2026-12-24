@@ -32,9 +32,11 @@ mod measure_batch;
 mod pair_batch;
 pub mod shared_meshes;
 mod viewer;
+mod written;
 
 pub use display_meshes::DisplayMeshStats;
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
+pub use written::not_written;
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
 /// `#product` import and named / assembly STEP write opens one and closes it again, also
@@ -101,6 +103,14 @@ pub fn boolean_volume_allowed(kind: u8, operands: &[(f64, f64)], result: (f64, f
 #[doc(hidden)]
 pub fn outer_shells_known() -> u64 {
     ffi::outer_shells_known()
+}
+
+/// TESTS: whether the kernel's libraries take the crossings of two cones from
+/// `src/cone_crossing.cpp`, without the pieces that a boolean never comes back from. (Also true for a
+/// kernel of another version, which keeps its own.)
+#[doc(hidden)]
+pub fn cone_crossings_end() -> bool {
+    ffi::cone_crossings_end()
 }
 
 /// TESTS: how many times the check of a boolean on this thread had to ask the kernel's point
@@ -280,8 +290,11 @@ mod ffi {
         include!("src/shim.h");
         include!("src/bounds.h");
         include!("src/boolean.h");
-        include!("src/facets.h");
+        include!("src/mesh_part.h");
         include!("src/overlap.h");
+        include!("src/cone_crossing.h");
+        include!("src/meshed.h");
+        include!("src/splines.h");
 
         type OcctCtx;
         /// Shapes moved out of one context's arena, on their way into another's.
@@ -314,6 +327,14 @@ mod ffi {
         fn check_boolean_volume(kind: u8, values: &[f64], errors: &[f64]) -> Result<()>;
         fn outer_shells_known() -> u64;
         fn boolean_witnesses() -> u64;
+        fn cone_crossings_end() -> bool;
+        fn spline_counts(ctx: &OcctCtx, h: usize) -> Result<Vec<usize>>;
+        fn missing_without_small_faces(
+            ctx: &OcctCtx,
+            h: usize,
+            deflection: f64,
+            area: f64,
+        ) -> Result<usize>;
         fn boolean_volume_allowed(kind: u8, values: &[f64], errors: &[f64]) -> Result<bool>;
 
         /// TESTS: how many booleans on this thread left their inverted-solid check to the
@@ -855,9 +876,14 @@ mod ffi {
         // (assembly-motion inference M0), returning their arena handles in canonical order
         // (centroid, then volume). A member method (returns a `rust::Vec`, not the shared
         // `ImportResult` struct). 0 separable solids -> Err (E0448); symmetric twins that
-        // cannot be ordered -> Err (E0466); a malformed read -> Err.
-        fn import_assembly(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8])
-            -> Result<Vec<usize>>;
+        // cannot be ordered -> Err (E0466); a malformed read -> Err. `left_out` gets the
+        // products with a surface beside the solids.
+        fn import_assembly(
+            self: Pin<&mut OcctCtx>,
+            path: &str,
+            bytes: &[u8],
+            left_out: &mut Vec<String>,
+        ) -> Result<Vec<usize>>;
         // Every shape of a STEP file, read from its bytes (see shim.h).
         fn import_step(self: Pin<&mut OcctCtx>, path: &str, bytes: &[u8]) -> Result<usize>;
         // `datum inspect`: measurements only (see shim.h).
@@ -883,6 +909,8 @@ mod ffi {
             offset: f64,
         ) -> Result<Vec<f64>>;
         fn write_step(self: Pin<&mut OcctCtx>, h: usize, path: &str) -> Result<()>;
+        // How much a STEP file of shape `h` has to hold: solids, shells, faces, outlines.
+        fn step_contents(self: &OcctCtx, h: usize) -> Result<Vec<u64>>;
         // One assembled STEP (XCAF): a named, coloured product per handle (names
         // '\n'-joined, 3 RGB doubles per handle) under a `top_name` assembly product;
         // the FILE_NAME header is pinned so the bytes are deterministic.
@@ -2578,6 +2606,21 @@ impl OcctBackend {
     pub fn exact_brep_bytes(&mut self, h: Handle) -> GeometryResult<Vec<u8>> {
         self.ctx.brep_bytes(h.0).map_err(err)
     }
+
+    /// TESTS: how many faces the mesh of `h` would miss if the mesher left those smaller than `area`
+    /// (mm²) without triangles (`src/meshed.cpp`).
+    #[doc(hidden)]
+    pub fn missing_without_small_faces(&self, h: Handle, area: f64) -> GeometryResult<usize> {
+        ffi::missing_without_small_faces(&self.ctx, h.0, 0.1, area).map_err(err)
+    }
+
+    /// TESTS: how many splines shape `h` holds, and how many of them would still write into
+    /// themselves when they are first used (`src/splines.cpp`).
+    #[doc(hidden)]
+    pub fn spline_counts(&self, h: Handle) -> GeometryResult<(usize, usize)> {
+        let counts = ffi::spline_counts(&self.ctx, h.0).map_err(err)?;
+        Ok((counts[0], counts[1]))
+    }
 }
 
 impl Default for OcctBackend {
@@ -2710,7 +2753,9 @@ fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<Sol
             at,
             within,
             of,
-            unknown: unknown.next().filter(|why| !why.is_empty()),
+            unknown: (unknown.next())
+                .filter(|why| !why.is_empty())
+                .map(|why| message_err(&why).message),
             a,
             b,
         });
@@ -4345,10 +4390,8 @@ impl GeometryBackend for OcctBackend {
         let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
         path.to_str()
             .ok_or_else(|| GeometryError::new("STEP path is not valid UTF-8"))?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
+        self.write_whole_step(&[h.0], &[], path, |ctx, staged| {
+            ctx.write_step_named(h.0, &counts, &names.join("\n"), path_str(staged)?)
                 .map_err(err)
         })
     }
@@ -4692,7 +4735,11 @@ impl GeometryBackend for OcctBackend {
         Ok((Handle(r.handle), r.hash))
     }
 
-    fn import_assembly(&mut self, path: &Path) -> GeometryResult<(Vec<Handle>, String)> {
+    fn import_members(
+        &mut self,
+        path: &Path,
+        left_out: &mut Vec<String>,
+    ) -> GeometryResult<(Vec<Handle>, String)> {
         let bytes = read_import(path)?;
         // Explode the multi-body STEP into canonically-ordered member handles (E0448 on no
         // separable solid, E0466 on un-orderable symmetric twins — surfaced by
@@ -4700,7 +4747,7 @@ impl GeometryBackend for OcctBackend {
         let handles = self
             .ctx
             .pin_mut()
-            .import_assembly(path_str(path)?, &bytes)
+            .import_assembly(path_str(path)?, &bytes, left_out)
             .map_err(assembly_err)?;
         Ok((
             handles.into_iter().map(Handle).collect(),
@@ -4730,7 +4777,7 @@ impl GeometryBackend for OcctBackend {
 
     fn survey(&mut self, h: Handle) -> GeometryResult<datum_core::inspect::Survey> {
         let v = self.ctx.pin_mut().survey(h.0).map_err(err)?;
-        if v.len() != 46 {
+        if v.len() != 47 {
             return Err(GeometryError::new(
                 "survey: the kernel answered a malformed record",
             ));
@@ -4758,11 +4805,12 @@ impl GeometryBackend for OcctBackend {
                 loose_faces: v[39] as usize,
                 free_edges: v[40] as usize,
                 unbalanced_edges: v[41] as usize,
+                through_itself: v[42] != 0.0,
             },
-            volume_error: v[42],
-            area_error: v[43],
-            centroid_error: v[44],
-            inertia_error: v[45],
+            volume_error: v[43],
+            area_error: v[44],
+            centroid_error: v[45],
+            inertia_error: v[46],
         })
     }
 
@@ -4897,11 +4945,8 @@ impl GeometryBackend for OcctBackend {
 
     fn write_step(&mut self, h: Handle, path: &Path) -> GeometryResult<()> {
         path_str(path)?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step(h.0, path_str(staged)?)
-                .map_err(err)
+        self.write_whole_step(&[h.0], &[], path, |ctx, staged| {
+            ctx.write_step(h.0, path_str(staged)?).map_err(err)
         })
     }
 
@@ -4919,17 +4964,15 @@ impl GeometryBackend for OcctBackend {
             .map(|i| i.name.replace(['\n', '\r'], " "))
             .collect();
         let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_step_assembly(
-                    &handles,
-                    &names.join("\n"),
-                    &rgb,
-                    top_name,
-                    path_str(staged)?,
-                )
-                .map_err(err)?;
+        self.write_whole_step(&handles, &names, path, |ctx, staged| {
+            ctx.write_step_assembly(
+                &handles,
+                &names.join("\n"),
+                &rgb,
+                top_name,
+                path_str(staged)?,
+            )
+            .map_err(err)?;
             // The XCAF writer lists colour styles in a memory-address order; rewrite that
             // block canonically so the file is byte-deterministic.
             let text = std::fs::read_to_string(staged)
@@ -4950,10 +4993,8 @@ impl GeometryBackend for OcctBackend {
         linear_deflection: f64,
     ) -> GeometryResult<usize> {
         path_str(path)?;
-        write_atomically(path, |staged| {
-            self.ctx
-                .pin_mut()
-                .write_stl(h.0, path_str(staged)?, linear_deflection)
+        self.write_whole_stl(path, |ctx, staged| {
+            ctx.write_stl(h.0, path_str(staged)?, linear_deflection)
                 .map_err(err)
         })
     }
@@ -5075,6 +5116,22 @@ impl GeometryBackend for OcctBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=why two solids of a part could not be measured is told as every other failure of the kernel is; fails_when=the tag that carries the code to this side stays in the text; why_new=a mesh that could not be cut was reported with `E0417:` in the middle of the sentence; seam=decode_overlaps, as no boolean of two solids is known to fail this way; no_claim=which pairs fail.
+    #[test]
+    fn why_an_overlap_is_unknown_has_no_tag_in_it() {
+        let mut flat = vec![0.0; 13];
+        flat.extend([1.0, 0.0, 1.0, 1.0]);
+        let said = |why: &str| {
+            let out = decode_overlaps(&flat, vec![why.to_string()]).expect("a pair");
+            out[0].unknown.clone()
+        };
+        let tagged = "volume: E0417: cut: the geometry kernel returned a wrong solid";
+        let clean = "cut: the geometry kernel returned a wrong solid";
+        assert_eq!(said(tagged).as_deref(), Some(clean));
+        assert_eq!(said("not told").as_deref(), Some("not told"));
+        assert_eq!(said(""), None);
+    }
 
     // Value: protects=a shape whose content the cache remembers as refused at both
     // deflections is left to the kernel without being meshed, a refusal is recorded only for a

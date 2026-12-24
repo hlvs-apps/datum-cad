@@ -44,6 +44,7 @@ use crate::ir::{ConnectorKind, Design, NutRef, PanelNut, ShapeId, StandardPartKi
 use crate::span::Span;
 use crate::spring::SpringBindings;
 use crate::spring_pose::{pose_geometry, resolve_finished_poses, ElementPose, GeneralPose};
+use crate::step_count::references;
 
 /// The member colour palette (linear RGB), indexed by member order — the same soft
 /// hues `datum draw --color` uses for its per-part shading.
@@ -75,6 +76,8 @@ pub struct ExportPlan {
     pub springs: usize,
     /// The site of each of those springs, in item order.
     pub spring_sites: Vec<crate::spring::SpringSiteId>,
+    /// Where the source makes the assembly: what cannot be written is reported there.
+    pub span: Span,
 }
 
 impl ExportPlan {
@@ -546,6 +549,7 @@ pub fn plan_deliverable(
                 nuts: 0,
                 springs: 0,
                 spring_sites: Vec::new(),
+                span: span_of(design, &graph),
             };
             (alone, why)
         }
@@ -665,7 +669,30 @@ fn plan_placed(
         nuts: n_nuts,
         springs: n_springs,
         spring_sites,
+        span: span_of(design, graph),
     })
+}
+
+/// Where the source makes the assembly `design` is scoped to, or else its first part.
+fn span_of(design: &Design, graph: &AssemblyGraph) -> Span {
+    let shape = (design.scope_root).or_else(|| graph.parts.first().map(|p| p.shape));
+    shape
+        .and_then(|s| design.shapes.get(s.0))
+        .map_or(Span::new(0, 0), |s| s.span)
+}
+
+/// The error of an assembly that could not be written to `path` (`E0502`).
+fn not_written(
+    path: &std::path::Path,
+    span: Span,
+    e: &crate::geom::GeometryError,
+) -> Vec<Diagnostic> {
+    let why = format!(
+        "could not write the assembled STEP `{}`: {}",
+        path.display(),
+        e.message
+    );
+    vec![Diagnostic::error(why, span).with_code("E0502")]
 }
 
 /// The SOLVED pose of the envelope of fastener `part` on the bolted `e`: the transform from
@@ -916,17 +943,7 @@ pub fn write_assembly_step(
     let plan = plan_assembly_export(design, graph, solved, backend)?;
     backend
         .write_step_assembly(&plan.items, top_name, path)
-        .map_err(|e| {
-            vec![Diagnostic::error(
-                format!(
-                    "could not write the assembled STEP `{}`: {}",
-                    path.display(),
-                    e.message
-                ),
-                Span::new(0, 0),
-            )
-            .with_code("E0502")]
-        })?;
+        .map_err(|e| not_written(path, plan.span, &e))?;
     Ok(plan)
 }
 
@@ -1018,7 +1035,7 @@ pub fn canonicalize_step_styles(text: &str) -> String {
     // No entity before the block may point into it.
     if records[..first]
         .iter()
-        .any(|(_, b)| refs(b).into_iter().any(in_region))
+        .any(|(_, b)| references(b.as_bytes()).into_iter().any(in_region))
     {
         return text.to_string();
     }
@@ -1045,7 +1062,7 @@ pub fn canonicalize_step_styles(text: &str) -> String {
             seen.push(n);
             let Some(b) = body_of(n) else { continue };
             let mut inner = Vec::new();
-            for r in refs(b) {
+            for r in references(b.as_bytes()) {
                 if in_region(r) {
                     inner.push(r);
                 } else {
@@ -1067,7 +1084,10 @@ pub fn canonicalize_step_styles(text: &str) -> String {
             }
             order.push(n);
             if let Some(b) = body_of(n) {
-                let inner: Vec<u64> = refs(b).into_iter().filter(|&r| in_region(r)).collect();
+                let inner: Vec<u64> = references(b.as_bytes())
+                    .into_iter()
+                    .filter(|&r| in_region(r))
+                    .collect();
                 stack.extend(inner.into_iter().rev());
             }
         }
@@ -1100,34 +1120,6 @@ pub fn canonicalize_step_styles(text: &str) -> String {
         ));
     }
     out.push_str(&text[data_start + data_len + 1..]);
-    out
-}
-
-/// The `#n` entity references in a STEP record body, in textual order, skipping
-/// quoted strings.
-fn refs(body: &str) -> Vec<u64> {
-    let mut out = Vec::new();
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    let mut in_str = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'\'' {
-            in_str = !in_str;
-        } else if !in_str && c == b'#' {
-            let start = i + 1;
-            let mut j = start;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if let Ok(n) = body[start..j].parse::<u64>() {
-                out.push(n);
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
     out
 }
 
@@ -1319,18 +1311,10 @@ pub fn write_named_plan(
             },
         ))
     }
-    let (h, tree) = build(&root, backend).map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
-    backend.write_step_named(h, &tree, path).map_err(|e| {
-        vec![Diagnostic::error(
-            format!(
-                "could not write the assembled STEP `{}`: {}",
-                path.display(),
-                e.message
-            ),
-            Span::new(0, 0),
-        )
-        .with_code("E0502")]
-    })
+    let (h, tree) = build(&root, backend).map_err(|e| vec![e.into_diagnostic(plan.span)])?;
+    backend
+        .write_step_named(h, &tree, path)
+        .map_err(|e| not_written(path, plan.span, &e))
 }
 
 #[cfg(test)]

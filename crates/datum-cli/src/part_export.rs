@@ -67,6 +67,8 @@
 
 #[cfg(feature = "occt")]
 use datum_core::assembly::build_graph_for;
+#[cfg(feature = "occt")]
+use datum_core::geom::GeometryError;
 use datum_core::ir::{Design, ShapeId};
 pub use datum_core::part_plan::plan_parts;
 use datum_core::part_plan::PartPlan;
@@ -596,6 +598,12 @@ fn stage_parts(
 ) -> Result<(Vec<WrittenPart>, Vec<Option<crate::threemf::PrintMesh>>), StageError> {
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
+    // What went wrong stands where the source makes the part.
+    let failed = |to_do: &str, part: &PlannedPart, e: GeometryError| StageError {
+        code: "E0510",
+        why: format!("could not {to_do} part `{}` — {}", part.name, untouched()),
+        diags: vec![datum_occt::not_written(e).into_diagnostic(design.shapes[part.shape.0].span)],
+    };
     // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
     // triangulation to the shape in place, and two parts may share kernel geometry).
     for (i, (part, handle)) in lowered.iter().enumerate() {
@@ -616,14 +624,7 @@ fn stage_parts(
             None => backend.write_step(*handle, &step),
         };
         export_profile(&format!("STEP `{}`", part.name), t0);
-        written.map_err(|e| {
-            format!(
-                "could not write the STEP of part `{}`: {} — {}",
-                part.name,
-                e.message,
-                untouched()
-            )
-        })?;
+        written.map_err(|e| failed("write the STEP of", part, e))?;
     }
     let mut parts = Vec::with_capacity(lowered.len());
     // The 3MF mesh of each printed part (index-aligned with `lowered`).
@@ -667,29 +668,15 @@ fn stage_parts(
         let t0 = std::time::Instant::now();
         let triangles = backend.write_stl(mesh, &stl, deflection);
         export_profile(&format!("STL `{}`", part.name), t0);
-        let triangles = triangles.map_err(|e| {
-            format!(
-                "could not write the STL of part `{}`: {} — {}",
-                part.name,
-                e.message,
-                untouched()
-            )
-        })?;
+        let triangles = triangles.map_err(|e| failed("write the STL of", part, e))?;
         // The 3MF mesh: the STL's own triangulation (the same deflection, the shape is
         // already meshed), welded.
         print_meshes.push(if part.printed {
             let t0 = std::time::Instant::now();
             let mesh = backend
                 .triangulate(mesh, deflection)
-                .map_err(|e| e.message)
-                .and_then(|m| crate::threemf::PrintMesh::new(&m))
-                .map_err(|why| {
-                    format!(
-                        "could not mesh part `{}` for its 3MF: {why} — {}",
-                        part.name,
-                        untouched()
-                    )
-                })?;
+                .and_then(|m| crate::threemf::PrintMesh::new(&m).map_err(GeometryError::new))
+                .map_err(|e| failed("write the 3MF of", part, e))?;
             export_profile(&format!("3MF mesh `{}`", part.name), t0);
             Some(mesh)
         } else {

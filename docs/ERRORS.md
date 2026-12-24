@@ -3710,7 +3710,7 @@ disambiguation.
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
 | E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`), or a `#product` selector on an STL asset / on `import_assembly` — caught in the evaluator before any file read |
-| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate) |
+| E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate); or an `import_assembly` of an STL, of a STEP without a solid, or of one with a body that it calls a solid and that is none |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
 | E0450 | — | `.mate_outer/.mate_bore/.mate_face` resolves to **zero** mate features on the imported solid (the import analogue of E0434) |
 | E0451 | — | `.mate_*` is **ambiguous** — two equally-dominant mate features at the same place tie after the canonical resolution (never a silent pick) |
@@ -3746,6 +3746,7 @@ disambiguation.
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
+| W0448 | — | (**warning**) `the imported assembly … holds surfaces that are no part of a solid, in …` — the STEP file of an `import_assembly` has surfaces beside its solids: they are left out, and no check sees them as an obstacle (exit code unaffected) |
 | E0469 | the same | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
 **The most common real `E04xx` you'll trigger and how to fix it:**
@@ -3870,9 +3871,11 @@ disambiguation.
   (which reads nothing — the no-I/O-in-eval rule). **Fix:** make sure the asset exists at the
   project-relative path (commit it inside the repo, e.g. under `examples/vendor/`), or fix the path.
 - **`E0446` (geom): imported geometry is malformed or has no solid.** The asset file is present but the
-  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — or a read that
-  yields no/null solid). **Fix:** re-export the asset from its source CAD as a clean STEP/STL; a truncated
-  or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
+  kernel reader rejects it (a malformed STEP — the `IsDone`/`TransferRoots` gate fails — a read that
+  yields no/null solid, a STEP with nothing but curves or points, or a body of triangles that are all
+  smaller than 1e-6 mm or have corners nowhere; with `"file.stp#name"` also a product with a body whose
+  triangles make no solid). **Fix:** re-export the asset from
+  its source CAD as a clean STEP/STL; a truncated or corrupt file cannot be imported. A STEP whose product tree is deeper than 64 levels, contains a
   product inside itself, or expands to more than 100000 product instances (a product instanced again
   and again — counted before the kernel transfers the file, which would expand every instance) is
   refused with the same code, the kernel message naming the bound (`datum inspect` of such a file is a
@@ -3892,7 +3895,8 @@ disambiguation.
   selector is matched EXACTLY against every instance and product name of the file's assembly tree (in
   the file's order); none is `name`. Raised at build time, when the file is read. **Fix:** copy the name
   from the CAD browser's assembly tree (it includes suffixes such as ` v8` or ` (1)`), or drop the
-  `#name` to import the whole file. A product that exists but holds no solid is `E0446`.
+  `#name` to import the whole file. A product that exists but holds no solid is `E0446`, and so is one
+  with a body whose triangles make none (the message names it and says why).
 - **`E0499` (eval): a printed thread that cannot be built.** `printed_thread(d, pitch, length)` /
   `printed_thread_hole(d, pitch, depth)` ends up in a part not made by `fdm` (judged once the parts are
   known: the part's own `.process`, its assembly's, else the build default — a `process` statement
@@ -3934,8 +3938,22 @@ disambiguation.
   on an imported solid that has **no analytic cylindrical face** — chiefly an **STL** mesh, a triangle soup
   of facet planes with no clean cylinder (Pillar 5 §2.2). (2) `import_assembly` (assembly-motion inference
   M0) was pointed at an **STL** mesh (no separable `TopAbs_SOLID`s to explode into distinct members) or at a
-  STEP that reads but contains **no solid**. **Fix:** import the part as a **STEP** B-rep (with real solids)
-  when you need a named mate feature or separable assembly members; STL is import + measure + boolean only.
+  STEP that reads but contains **no solid**, or one with a body that it calls a solid and that is none: its
+  triangles do not close, its surface runs through itself or through another one of it, or a part of it has no
+  thickness (the message names the product and says which). It would be missing among the members. (A
+  surface beside the solids is only left out, `W0448`.)
+  **Fix:** mend or leave out such a body in the program it comes from; import the part as a **STEP** B-rep
+  (with real solids) when you need a named mate feature or separable assembly members; STL is import +
+  measure + boolean only.
+- **`W0448` (geom, warning): surfaces of an imported assembly are left out.** The STEP file of an
+  `import_assembly` holds surfaces that are no part of a solid, usually left over from the construction in the
+  program it comes from. The message names their products (the first five). They are no members of the
+  assembly, and **no check sees them as an obstacle**: a collision with one is not found. The exit code is
+  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan` and
+  `verify` with obligations to measure, and shown in the viewer and the answers of `datum mcp`. `optimize`
+  and the pictures of `configure` leave the surfaces out without the warning; `check` reads no file.
+  **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
+  membrane), export that part as a solid with its thickness.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
   already-manufactured B-rep** with no construction history, so you cannot edit it in place — a `shell` or a
   **selective** `fillet_edges`/`chamfer_edges` that references a named construction tag (`.face_top`,
@@ -4322,22 +4340,28 @@ disambiguation.
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
     so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
     their surface.
+  - **What the operands share**, where one of them is made of triangles (a tessellated STEP) or of as small
+    plane faces (a gear). It is measured on the faces, without a boolean, and the volume of the result has to
+    be what follows from it.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has three causes:
+  The message names the boolean and the volume, or the operand and a point on the face. It has four causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
     `fuse` first. A group of separate solids is fine.
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
+  - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose
+    all that they share. The message gives both volumes. **Fix:** bring the part as a STEP file with surfaces.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
     coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
     other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
-  A collision check that meets it is INDETERMINATE, never clear.
+  A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`
+  where what they find is not what the faces of a body made of triangles enclose.
 - **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the
@@ -4624,7 +4648,7 @@ need one closed outline. A `text_profile` has one or more for each letter. **Fix
 | code | meaning | exit |
 |---|---|---|
 | E0501 | `-o` is not a `.step` / `.stp` path (the assembled export is STEP only) | 2 |
-| E0502 | the STEP writer failed (kernel / XCAF / file-system error), or this backend cannot write one | 1 |
+| E0502 | the STEP writer failed (kernel / XCAF / file-system error), the file would not hold every body of the assembly (as E0518), or this backend cannot write one | 1 |
 | E0503 | a member has no derived pose (no connector path to ground) or did not build — the file is NOT written | 1 |
 | E0504 | a bolted fastener's envelope could not be placed. Check the mate frame and the clamped part's extent along the bolt axis. A located washer needs bearing material under its annular footprint. | 1 |
 | E0507 | a `panel_mount(hole, part, nut)` nut could not be placed (the hole's mate frame, or the nut's own extent, is unmeasurable / the nut solid did not build) | 1 |
@@ -4644,6 +4668,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
+| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4653,7 +4678,10 @@ a partial directory.
 **Fix (E0508):** pass a directory path (it is created if missing). **Fix (E0509):** a purchased part
 is ordered, not fabricated — see `datum bom`; `datum build -o x.step` still writes its envelope.
 **Fix (E0510):** make the directory writable / remove what blocks the named output file, then
-re-run. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
+re-run; an E0518 above it says what is wrong with the part itself. **Fix (E0518):** for a face that
+could not be meshed, try another `--deflection`. For one left out of a STEP, rebuild it another way
+(`datum inspect <design>` lists the faces by kind), or report it. Where the file system refused, create the
+folder or make it writable. **Fix (W0516):** make the part one valid solid — `fuse` touching bodies instead of
 `union`, close open shells; a finer `--deflection` does not repair an invalid solid. A bad `--deflection` (not a positive, finite mm value) is a usage error (exit 2) before
 anything runs. Obligations are discharged after the export exactly as for `build` (D0001 → 1, D0002 →
 3); like `build -o`, the parts stay written when an obligation fails.
