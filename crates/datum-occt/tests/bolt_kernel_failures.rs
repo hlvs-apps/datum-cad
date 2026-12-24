@@ -104,9 +104,25 @@ impl GeometryBackend for Failing {
 // Value: protects=whatever the kernel fails at, a bolt that is long enough at one of its two holes and not at
 // the other is never ordered: a hole that could not be measured is not left out; fails_when=an error at one
 // line is taken for "no place there"; why_new=a line beside a part is no place, and an error looks alike;
-// seam=the kernel's answers; no_claim=which words say so
+// seam=the kernel's answers; no_claim=none
+//
+// Nor is it told as something else: that an STL, or too many holes, left some of them open.
 #[test]
 fn a_hole_the_kernel_fails_at_is_never_left_out() {
+    // (The second lid has a skirt round the base: which part is the upper one is measured, too.)
+    let cap = "fuse(move(box(98mm, 38mm, 24mm), -29mm, -19mm, -20mm), over)";
+    let room = "move(box(92mm, 32mm, 21mm), -26mm, -16mm, -21mm)";
+    for (lid, more) in [("over", ""), (cap, room)] {
+        let more = if more.is_empty() {
+            String::new()
+        } else {
+            format!(", {more}")
+        };
+        never_left_out(lid, &more);
+    }
+}
+
+fn never_left_out(over: &str, more: &str) {
     let source = "struct Hole { d: Length }
 fn main() { process fdm; emit it(); }
 fn bar(d: Length, x: Length, from: Length, to: Length) -> Solid {
@@ -117,12 +133,13 @@ fn it() -> Part {
     let threads = fuse(bar(2.5mm, -12mm, -16mm, 1mm), bar(2.5mm, 12mm, -16mm, 1mm));
     let base = cut(plate, fuse(threads, bar(8mm, 12mm, -8mm, 1mm), bar(3mm, 50mm, -16mm, 1mm)));
     let over = move(box(50mm, 30mm, 4mm), -25mm, -15mm, 0mm);
-    let lid = cut(over, fuse(bar(3.4mm, -12mm, -1mm, 5mm), bar(3.4mm, 12mm, -1mm, 5mm)));
+    let lid = cut(OVER, fuse(bar(3.4mm, -12mm, -1mm, 5mm), bar(3.4mm, 12mm, -1mm, 5mm)MORE));
     bolt(provide(base.h, Hole { d: 3mm }), provide(lid.h, Hole { d: 3mm }), cap_screw(M3, 12));
     return assembly(base, lid);
 }
 ";
-    let r = compile(source);
+    let source = source.replace("OVER", over).replace("MORE", more);
+    let r = compile(&source);
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.expect("an IR");
     let g = build_graph(&d);
@@ -149,6 +166,10 @@ fn it() -> Part {
                 }
                 let (found, why, _) = outcome(at);
                 assert_ne!(found, OrderOutcome::Ordered, "call {at} of {asked}: {why}");
+                assert!(
+                    !why.contains("not every hole"),
+                    "call {at} of {asked}: {why}"
+                );
             });
         }
     });

@@ -1605,3 +1605,304 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a bolt through a lid whose holes are a little beside the tapped ones of an STL stands in
+// those, as far as its play lets it: how deep it goes is right, and a pocket elsewhere in the STL is not under
+// it; fails_when=only the axis of the lid's hole is looked at, where the core of the bolt stands in the wall
+// (INDETERMINATE for a right design over a deep pocket, a wrong depth over a recess), or a hole of the STL that
+// is not read, or not under a round one, is left out (ORDERED for a bolt that is too short there); why_new=the holes of the
+// other cases are in line to the last digit; seam=none; no_claim=a hole of an STL that is not round, or that
+// has a draft
+#[test]
+fn a_bolt_has_play_in_the_lid_over_an_stl() {
+    let dir = common::scratch("bolt_play");
+    let four = |bar: &str, off: [f64; 2]| {
+        let at = [(-25, -15), (25, -15), (-25, 15), (25, 15)].map(|(x, y)| {
+            let [x, y] = [f64::from(x) + off[0], f64::from(y) + off[1]];
+            format!("move({bar}, {x}mm, {y}mm, 0mm)")
+        });
+        at.join(", ")
+    };
+    let thread = "bar(2.5mm, -13mm, 1mm)";
+    let pocket = "plate(26mm, -16mm, 1mm)";
+    let recess = |deep: f64| four(&format!("bar(6mm, -{deep}mm, 1mm)"), [0.0; 2]);
+    let one_deeper = "move(bar(6mm, -8mm, 1mm), 25mm, 15mm, 0mm)";
+    let drafted = "move(fuse(bar(8mm, -8mm, 1mm), move(cone(2.4mm, 2.6mm, 12mm, datum_z()), 0mm, 0mm, -19mm)), 0mm, 28mm, 0mm)";
+    let slotted = "move(fuse(bar(8mm, -8mm, 1mm), bar(2.5mm, -19mm, 1mm)), 0mm, 28mm, 0mm)";
+    let (blocked, open) = (OrderOutcome::Blocked, OrderOutcome::Indeterminate);
+    for (name, more, length, found) in [
+        ("pocket", pocket.to_string(), 12, Ok(6.0)),
+        ("plain", "bar(1mm, -1mm, 1mm)".into(), 12, Ok(6.0)),
+        ("short", pocket.to_string(), 6, Err(blocked)),
+        ("recess", recess(2.5), 12, Ok(3.5)),
+        ("too_deep", recess(8.0), 12, Err(blocked)),
+        ("one_deeper", one_deeper.into(), 12, Err(open)),
+        // (A fifth one with a draft, which is not read: it is open there, whatever it is.)
+        ("drafted", drafted.into(), 12, Err(open)),
+        // (One under a slot in the lid: only the STL tells of it.)
+        ("slotted", slotted.into(), 12, Err(open)),
+    ] {
+        let base = format!(
+            "cut(plate(70mm, -20mm, 0mm), fuse({}, {more}))",
+            four(thread, [0.0; 2])
+        );
+        let import = as_stl(&dir, name, &base);
+        let off = [
+            [0.1, 0.0],
+            [0.14, 0.14],
+            [0.0, 0.0],
+            [0.05, 0.0],
+            [0.0, -0.15],
+        ];
+        for off in &off[..if name == "pocket" { 5 } else { 2 }] {
+            let fifth = match name {
+                "drafted" => ", move(bar(3.4mm, -1mm, 7mm), 0.15mm, 28mm, 0mm)",
+                "slotted" => ", move(box(8mm, 3.4mm, 8mm), -4mm, 26.3mm, -1mm)",
+                _ => "",
+            };
+            let body = format!(
+                "    let base = rotate(its_{name}, 0, 0, 1, 0deg);
+    let lid = cut(plate(70mm, 0mm, 6mm), fuse({}{fifth}));
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);",
+                four("bar(3.4mm, -1mm, 7mm)", *off)
+            );
+            let order = ordered_in(&dir, &import, &body);
+            let told = format!("{name} {off:?}: {}", order.detail);
+            match found {
+                Err(outcome) => assert_eq!(order.outcome, outcome, "{told}"),
+                Ok(deep) => {
+                    assert!(order.is_ordered(), "{told}");
+                    let step = &order.hardware[0];
+                    for is in [step.engaged, step.turning] {
+                        assert!((is - deep).abs() < 1e-4, "{told}: {is}, not {deep}");
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=the part under the head of a bolt without a place is the one that lies over the other where
+// the bolt is: a lid whose skirt ends under the base, one with pins into it, a plate in a tray, a post through
+// the plate; its head is drawn on that; fails_when=the parts' lowest points decide (the base for the upper
+// part of a lid with a skirt: INDETERMINATE, or the length counted from the base's top); why_new=the lids of
+// the other cases end where the base begins; seam=none; no_claim=two parts that lie over each other by turns
+#[test]
+fn a_lid_with_a_skirt_is_the_upper_part() {
+    let dir = common::scratch("bolt_skirt");
+    let two = |d: f64, from: i32, to: i32| {
+        let at = |x: i32| format!("move(bar({d}mm, {from}mm, {to}mm), {x}mm, 0mm, 0mm)");
+        format!("{}, {}", at(9), at(-9))
+    };
+    // The base is 6 mm high, the lid 6 mm thick over it.
+    let base = format!("cut(plate(30mm, 0mm, 6mm), fuse({}))", two(2.5, 1, 7));
+    let skirt = |to: i32| {
+        format!(
+            "cut(plate(40mm, {to}mm, 12mm), fuse(plate(31mm, {}mm, 6mm), {}))",
+            to - 1,
+            two(3.4, 5, 13)
+        )
+    };
+    let pins = format!(
+        "cut(fuse(plate(30mm, 6mm, 12mm), move(bar(4mm, -2mm, 7mm), 0mm, 12mm, 0mm)), fuse({}))",
+        two(3.4, 5, 13)
+    );
+    let for_pins = format!("cut({base}, move(bar(5mm, -1mm, 7mm), 0mm, 12mm, 0mm))");
+    // Its rim is higher than the plate in it.
+    let tray = format!(
+        "cut(plate(40mm, 0mm, 20mm), fuse(plate(31mm, 6mm, 21mm), {}))",
+        two(2.5, 1, 7)
+    );
+    let plate = format!("cut(plate(30mm, 6mm, 12mm), fuse({}))", two(3.4, 5, 13));
+    let post = "move(bar(8mm, 0mm, 17mm), 0mm, 8mm, 0mm)";
+    let through = "move(bar(9mm, 5mm, 13mm), 0mm, 8mm, 0mm)";
+    for (base, lid) in [
+        (base.clone(), skirt(-1)),
+        (base.clone(), skirt(0)),
+        (base.clone(), skirt(2)),
+        (base.clone(), skirt(-30)),
+        (for_pins, pins),
+        (tray, plate.clone()),
+        (
+            format!("fuse({base}, {post})"),
+            format!("cut({plate}, {through})"),
+        ),
+    ] {
+        let import = as_stl(&dir, "lid", &lid);
+        for (lid, first) in [
+            (lid.as_str(), true),
+            (lid.as_str(), false),
+            ("rotate(its_lid, 0, 0, 1, 0deg)", true),
+        ] {
+            for length in if first { vec![6, 10] } else { vec![8] } {
+                let [a, b] = if first {
+                    ["base", "lid"]
+                } else {
+                    ["lid", "base"]
+                };
+                let body = format!(
+                    "    let base = {base};
+    let lid = {lid};
+    bolt(provide({a}.h, Hole {{ d: 3mm }}), provide({b}.h, Hole {{ d: 3mm }}), cap_screw(M3, {length}));
+    return assembly(base, lid);"
+                );
+                let order = ordered_in(&dir, &import, &body);
+                let told = format!("{body}: {}", order.detail);
+                if length == 6 {
+                    assert_eq!(order.outcome, OrderOutcome::Blocked, "{told}");
+                    let short = "on `lid` (part #1) 6 mm from where `base` (part #0) begins";
+                    assert!(order.detail.contains(short), "{told}");
+                    continue;
+                }
+                assert!(order.is_ordered(), "{told}");
+                let (found, deep) = (order.hardware[0].engaged, f64::from(length - 6));
+                assert!((found - deep).abs() < 1e-4, "{told}: {found}, not {deep}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=two ribs that face each other at the mouth of a recess are no thread, and a hole that is
+// round, square, hexagonal, a slot, has a draft or is open on a side, narrow or as wide as the bolt, keeps its
+// own: the length in it is as it was; fails_when=any material on two sides counts (ORDERED for a bolt that ends
+// above its thread), or a square hole for none; why_new=the lips were on one side alone; seam=none;
+// no_claim=how much a thread that is cut away holds
+#[test]
+fn two_ribs_are_no_thread() {
+    let bolted = |hole: &str, more: &str, located: bool, length: u32| {
+        let at = if located { ", at" } else { "" };
+        format!(
+            "    let base = {more}cut(plate(40mm, -20mm, 0mm), {hole}){};
+    let lid = cut(plate(24mm, 0mm, 4mm), bar(3.4mm, -1mm, 5mm));
+    bolt(provide(base.h, Hole {{ d: 3mm }}{at}), provide(lid.h, Hole {{ d: 3mm }}{at}), cap_screw(M3, {length}));
+    return assembly(base, lid);",
+            if more.is_empty() { "" } else { ")" }
+        )
+    };
+    let beam = |wide: f64, from: f64, to: f64| {
+        format!(
+            "move(box({}mm, {wide}mm, 0.5mm), {from}mm, -{}mm, -0.5mm)",
+            to - from,
+            0.5 * wide
+        )
+    };
+    let recess = |wide: f64| format!("fuse(bar(2.5mm, -18mm, 1mm), bar({wide}mm, -8mm, 1mm))");
+    let ribs = |wide: f64| {
+        format!(
+            "fuse({}, {}, ",
+            beam(wide, 1.3, 7.0),
+            beam(wide, -7.0, -1.3)
+        )
+    };
+    for located in [true, false] {
+        for wide in [0.2, 0.5] {
+            let short = "on `lid` (part #1) 12 mm from where `base` (part #0) begins";
+            let made = |length| bolted(&recess(12.0), &ribs(wide), located, length);
+            refused(&made(8), OrderOutcome::Blocked, short);
+            engaged(&made(16), 4.0);
+        }
+        let tall = |w: f64, l: f64| {
+            format!(
+                "move(box({l}mm, {w}mm, 19mm), -{}mm, -{}mm, -18mm)",
+                0.5 * l,
+                0.5 * w
+            )
+        };
+        let hexagon = |w: f64| {
+            format!("move(extrude(regular_profile(6, {w}mm), 19mm, datum_z()), 0mm, 0mm, -18mm)")
+        };
+        let holes = [
+            "bar(2.5mm, -18mm, 1mm)".to_string(),
+            "bar(3mm, -18mm, 1mm)".to_string(),
+            tall(2.5, 2.5),
+            tall(2.9, 2.9),
+            tall(3.0, 3.0),
+            hexagon(2.5),
+            hexagon(3.0),
+            tall(2.5, 12.0),
+            tall(3.0, 12.0),
+            tall(3.4, 12.0),
+            "move(cone(2.4mm, 2.6mm, 19mm, datum_z()), 0mm, 0mm, -18mm)".to_string(),
+            // (Open on one side, over a little less than half of its turn.)
+            format!(
+                "fuse(bar(2.5mm, -18mm, 1mm), {})",
+                "move(box(30mm, 2.4mm, 19mm), 0mm, -1.2mm, -18mm)"
+            ),
+        ];
+        for hole in &holes {
+            engaged(&bolted(hole, "", located, 8), 4.0);
+        }
+    }
+}
+
+// Value: protects=a bolt beside its part is refused however near it stands, also where its thread touches the
+// wall; fails_when=what is within the thread's width on one side leaves it undecided, though the whole part is
+// on that side; why_new=the parts were farther from the bolt; seam=none; no_claim=a wall of the part under its
+// head
+#[test]
+fn a_bolt_that_touches_the_side_of_its_part_is_beside_it() {
+    for off in [1.25, 1.3, 1.45, 1.6, 4.0] {
+        let body = format!(
+            "    let base = move(box(20mm, 40mm, 20mm), {off}mm, -20mm, -20mm);
+    let lid = cut(plate(24mm, 0mm, 4mm), bar(3.4mm, -1mm, 5mm));
+    bolt(provide(base.h, Hole {{ d: 3mm }}, at), provide(lid.h, Hole {{ d: 3mm }}, at), cap_screw(M3, 8));
+    return assembly(base, lid);"
+        );
+        let beside = "`ISO 4762 M3x8` passes beside `base` (part #0), and meets no thread";
+        refused(&body, OrderOutcome::Blocked, beside);
+    }
+}
+
+// Value: protects=a washer under a roof that only lets the bolt through is not said to have no way in when it
+// gets there from the side, and one in a closed room is; fails_when=bolt and washer are only tried as one piece
+// (NO-ORDER for what anybody can put together), or a washer that nothing lets in rules nothing out;
+// why_new=the bolts under the other roofs are short enough to go in sideways; seam=none; no_claim=the steps for
+// a washer that goes in first
+#[test]
+fn a_washer_may_go_in_before_its_bolt() {
+    let bridge = |walls: &str, opening: f64, length: u32, washer: &str| {
+        format!(
+            "    let base = cut(plate(30mm, -30mm, 0mm), bar(2.5mm, -29mm, 1mm));
+    let lid = cut(fuse(plate(30mm, 0mm, 5mm), plate(30mm, 20mm, 25mm), {walls}),
+        fuse(bar(3.4mm, -1mm, 6mm), bar({opening}mm, 19mm, 26mm)));
+    bolt(provide(base.h, Hole {{ d: 3mm }}, at), provide(lid.h, Hole {{ d: 3mm }}, at), cap_screw(M3, {length}){washer});
+    return assembly(base, lid);"
+        )
+    };
+    let wall = |x: i32, y: i32, w: i32, d: i32| {
+        format!("move(box({w}mm, {d}mm, 25mm), {x}mm, {y}mm, 0mm)")
+    };
+    let two = format!("{}, {}", wall(-15, -15, 4, 30), wall(11, -15, 4, 30));
+    let all = format!("{two}, {}, {}", wall(-15, -15, 30, 4), wall(-15, 11, 30, 4));
+    // (A door the washer gets through, and one that is too low for it.)
+    let door =
+        |high: f64| format!("cut(fuse({all}), move(box(9mm, 10mm, {high}mm), -4.5mm, 8mm, 5mm))");
+    let washer = ", plain_washer(M3)";
+    engaged(&bridge(&two, 6.0, 16, ""), 11.0);
+    engaged(&bridge(&all, 6.0, 16, ""), 11.0);
+    // (Short enough to go in from the side with its washer, or a hole that lets both through.)
+    engaged(&bridge(&two, 6.0, 10, washer), 4.5);
+    engaged(&bridge(&all, 8.0, 16, washer), 10.5);
+    let first = "the washer alone gets to its place from the side, and the bolt alone after it";
+    refused(
+        &bridge(&two, 6.0, 16, washer),
+        OrderOutcome::Indeterminate,
+        first,
+    );
+    refused(
+        &bridge(&door(2.0), 6.0, 16, washer),
+        OrderOutcome::Indeterminate,
+        first,
+    );
+    for closed in [all.clone(), door(0.4)] {
+        let shut = "cannot be put in: `lid` (part #1) is in its way";
+        refused(
+            &bridge(&closed, 6.0, 16, washer),
+            OrderOutcome::Blocked,
+            shut,
+        );
+    }
+}
