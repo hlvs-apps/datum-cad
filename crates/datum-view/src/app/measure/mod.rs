@@ -14,8 +14,8 @@ mod points;
 mod things;
 
 use datum_view_proto::{
-    Answer, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError, Scene,
-    SnapKind, Target,
+    Answer, ClientMsg, MeasureContext, MeasureKind, MeasuredEnd, Measurement, Query, QueryError,
+    Scene, SnapKind, Target,
 };
 
 use self::board::{Ask, Board};
@@ -23,6 +23,7 @@ use self::points::{Known, Point, Rail};
 pub use self::points::{Run, Trust};
 pub use self::things::{target_of, Things};
 use super::geo::*;
+use super::long::Long;
 use super::selection::Pick;
 use super::words;
 use crate::viewport::snap::{Aim, Snaps, Spot};
@@ -57,6 +58,13 @@ impl Entry {
         match self {
             Entry::Things(t) => t.id,
             Entry::Points(r) => r.id,
+        }
+    }
+
+    fn things(&self) -> Option<&Things> {
+        match self {
+            Entry::Things(t) => Some(t),
+            Entry::Points(_) => None,
         }
     }
 
@@ -128,6 +136,8 @@ pub struct Measure {
     pub selected: Option<usize>,
     /// The result the pointer is on, in the list or in the view.
     pub hovered: Option<usize>,
+    /// The questions for a volume.
+    volumes: Long<()>,
     requests: u64,
     /// Counts the results.
     made: u64,
@@ -152,6 +162,7 @@ impl Default for Measure {
             settings: false,
             selected: None,
             hovered: None,
+            volumes: Long::default(),
             requests: 0,
             made: 0,
         }
@@ -495,22 +506,39 @@ impl Measure {
         kept.chain(&mut self.open)
     }
 
-    /// The exact queries still to be asked, marked as asked.
-    pub fn queries(&mut self) -> Vec<(u64, Query)> {
-        let mut out = Vec::new();
+    /// What the server has to be told by now about build `generation`: the volumes nobody waits for
+    /// any more, and the exact queries still to be asked, which are marked as asked.
+    pub fn say(&mut self, generation: u64) -> Vec<ClientMsg> {
+        let entries = &self.entries;
+        let waits = |r: u64| {
+            let mut things = entries.iter().filter_map(Entry::things);
+            things.any(|t| t.request == Some(r))
+        };
+        let mut out = self.volumes.take_back(|request, ()| waits(request));
+        let mut ask = |request, query| {
+            out.push(ClientMsg::Query {
+                request,
+                generation,
+                query,
+            });
+        };
         let mut number = self.requests;
         for e in &mut self.entries {
             if let Entry::Things(e) = e {
                 if let Some(query) = e.query().filter(|_| e.request.is_none()) {
                     number += 1;
                     e.request = Some(number);
-                    out.push((number, query));
+                    if matches!(query, Query::Volume { .. }) {
+                        self.volumes.add(number, ());
+                    }
+                    ask(number, query);
                 }
             }
         }
         for run in self.runs() {
-            let questions = run.questions(&mut number);
-            out.extend(questions.into_iter().map(|(n, q)| (n, Query::Point(q))));
+            for (request, q) in run.questions(&mut number) {
+                ask(request, Query::Point(q));
+            }
         }
         self.requests = number;
         out
@@ -524,6 +552,7 @@ impl Measure {
 
     /// The connection was lost: what was not answered is asked again.
     pub fn forget_asked(&mut self) {
+        self.volumes.forget();
         for e in &mut self.entries {
             if let Entry::Things(e) = e {
                 e.request = None;
@@ -533,6 +562,7 @@ impl Measure {
     }
 
     pub fn answer(&mut self, scene: &Scene, request: u64, result: Result<Answer, QueryError>) {
+        self.volumes.answered(request);
         let result = result.map_err(|e| match e {
             QueryError::NoScene => "there is no finished build to measure".into(),
             QueryError::StaleRef { built, current } => format!(

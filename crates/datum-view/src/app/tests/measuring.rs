@@ -233,6 +233,83 @@ fn a_volume_that_takes_long_comes_after_the_rest() {
     }
 }
 
+/// A measured part whose volume the server is still measuring.
+fn with_open_volume() -> Rig {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    answer_with(
+        &mut rig,
+        Measurement {
+            area: Some(800.0),
+            volume_open: true,
+            ..Default::default()
+        },
+    );
+    rig.must_say("is being measured");
+    rig
+}
+
+/// The server answers the last query with this.
+fn answer_with(rig: &mut Rig, m: Measurement) {
+    let (request, _, _) = query(rig);
+    let result = Ok(Answer::Measure(m));
+    rig.server.get().say(ServerMsg::Answer { request, result });
+    rig.settle();
+}
+
+// Value: protects=a volume that nobody waits for any more is taken back, so that the server, which works
+// on one at a time, stops with it: when the measurement is removed, all are cleared, it becomes a
+// distance, or another build comes; and nothing else is taken back; fails_when=the server measures on
+// for minutes and the volume the user wants next waits for it; why_new=only the mounting search was
+// taken back; seam=Measure::say, Long; no_claim=that the server stops (datum-cli serve/tests)
+#[test]
+fn a_volume_nobody_waits_for_is_taken_back() {
+    let ways: [fn(&mut Rig); 5] = [
+        |rig| rig.click("Remove this measurement"),
+        // (One step back.)
+        |rig| rig.key(egui::Key::Escape),
+        |rig| {
+            rig.hit("bore_hole", 0, "");
+            answer(rig);
+        },
+        |rig| {
+            rig.click("Stop measuring");
+            rig.click("Remove all measurements");
+        },
+        |rig| {
+            rig.server.get().rebuilt(demo::scene(13));
+            rig.settle();
+        },
+    ];
+    for (i, away) in ways.iter().enumerate() {
+        let mut rig = with_open_volume();
+        let (request, _, asked) = query(&rig);
+        assert!(matches!(asked, Query::Volume { .. }), "{asked:?}");
+        assert!(rig.cancelled().is_empty());
+        away(&mut rig);
+        assert_eq!(rig.cancelled(), [request], "way {i}");
+        rig.settle();
+        assert_eq!(rig.cancelled(), [request], "way {i}: once");
+    }
+    // What is answered at once is not taken back, nor what has its answer.
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    rig.click("Remove this measurement");
+    assert!(rig.cancelled().is_empty());
+    let mut rig = with_open_volume();
+    answer_with(
+        &mut rig,
+        Measurement {
+            volume: Some(1500.0),
+            ..Default::default()
+        },
+    );
+    rig.click("Remove this measurement");
+    assert!(rig.cancelled().is_empty());
+}
+
 #[test]
 fn a_failed_exact_measurement_keeps_the_estimate_and_says_why() {
     let mut rig = Rig::ready();
