@@ -331,7 +331,8 @@ pub(crate) fn parse_pin(model: &ArgModel, name: &str, value: &str) -> Result<Qua
 #[derive(Debug, Default)]
 pub(crate) struct Earlier {
     pub pins: BTreeMap<String, Quantity>,
-    /// Values the function has no parameter for any more, `w = 50mm`.
+    /// Values the function has no parameter for any more, `w = 50mm`; of the wrapper of another
+    /// function the texts.
     dropped: Vec<String>,
     /// It is the wrapper of this function instead, so none of its values count.
     other: Option<Called>,
@@ -455,11 +456,17 @@ pub(crate) fn replaceable<'a>(
     };
     match target.still_there(&other, output) {
         Some(why) => Err(NotOurs::OtherPart(output, other.callee, why)),
-        None => Ok(Some(format!(
-            "`{}` held the wrapper of another function, `{}`, which is gone; it is replaced",
-            output.display(),
-            other.callee
-        ))),
+        None => {
+            let texts = match &earlier.dropped[..] {
+                [] => String::new(),
+                texts => format!(", and with it {}", texts.join(", ")),
+            };
+            Ok(Some(format!(
+                "`{}` held the wrapper of another function, `{}`, which is gone; it is replaced{texts}",
+                output.display(),
+                other.callee
+            )))
+        }
     }
 }
 
@@ -480,8 +487,11 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
         earlier.pins = pins;
         return Ok(earlier);
     }
+    let shown = |given: &Given| format!("{} = {}", given.name, given.value);
     if called.callee != model.callee {
         earlier.other = Some(called);
+        let texts = values.iter().filter(|given| given.text.is_some());
+        earlier.dropped = texts.map(shown).collect();
         return Ok(earlier);
     }
     let callee = called.callee;
@@ -494,12 +504,13 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
         match parse_generated_wrapper(&alone, model) {
             Some(fits) => earlier.pins.extend(fits),
             None => {
-                let texts = &model.texts;
-                let lost = format!("{} = {}", given.name, given.value);
-                if given.text && texts.iter().any(|t| t.name == given.name) {
-                    return Err(NotOurs::OtherText(output, lost));
+                let now = model.texts.iter().find(|t| t.name == given.name);
+                match now.filter(|_| given.text.is_some()) {
+                    // The source says the same, only in another place.
+                    Some(now) if now.written == given.text => {}
+                    Some(_) => return Err(NotOurs::OtherText(output, shown(&given))),
+                    None => earlier.dropped.push(shown(&given)),
                 }
-                earlier.dropped.push(lost);
             }
         }
     }
@@ -511,8 +522,8 @@ pub(crate) fn earlier<'a>(output: &'a Path, model: &ArgModel) -> Result<Earlier,
 struct Given {
     name: String,
     value: String,
-    /// The value is a text.
-    text: bool,
+    /// What it says, if it is a text.
+    text: Option<String>,
     source: String,
 }
 
@@ -581,8 +592,8 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
             } if fields.iter().any(|f| f.name.is_some()) => {
                 let constructor = written(callee)?;
                 for field in fields {
-                    let text = matches!(field.value, Expr::Str { .. });
-                    if !text && !constant(&field.value) {
+                    let text = datum_core::configure::text_of(&field.value);
+                    if text.is_none() && !constant(&field.value) {
                         return None;
                     }
                     let (of, value) = (&field.name.as_ref()?.node, written(&field.value)?);
@@ -595,8 +606,8 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
                 }
             }
             value => {
-                let text = matches!(value, Expr::Str { .. });
-                if !text && !constant(value) {
+                let text = datum_core::configure::text_of(value);
+                if text.is_none() && !constant(value) {
                     return None;
                 }
                 let value = written(value)?;

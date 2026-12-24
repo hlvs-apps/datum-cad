@@ -211,6 +211,7 @@ impl Sources {
         };
         let (files, looked_for) = (&self.files, &self.looked_for);
         files.len() == other.files.len()
+            && self.links == other.links
             && looked_for.len() == other.looked_for.len()
             && files.iter().zip(&other.files).all(|(a, b)| a.same_as(b))
             && (looked_for.iter().zip(&other.looked_for))
@@ -396,4 +397,25 @@ pub(crate) fn name(path: &Path) -> String {
     (path.file_name().unwrap_or_default())
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(all(test, feature = "occt"))]
+mod tests {
+    use super::*;
+
+    /// Two imports whose links are swapped read the same files, and make another design of them.
+    #[test]
+    fn swapped_links_are_not_the_same_sources() {
+        let read = |one: &str, two: &str| Sources {
+            links: [("a.step", one), ("b.step", two)]
+                .map(|(written, file)| Link {
+                    written: written.into(),
+                    file: file.into(),
+                })
+                .to_vec(),
+            ..Sources::default()
+        };
+        assert!(read("x.step", "y.step").same_as(&read("x.step", "y.step")));
+        assert!(!read("x.step", "y.step").same_as(&read("y.step", "x.step")));
+    }
 }

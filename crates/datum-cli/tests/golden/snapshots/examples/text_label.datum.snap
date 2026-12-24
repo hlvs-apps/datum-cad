@@ -156,6 +156,9 @@ args of `plate`: Ok(
             TextArg {
                 name: "name",
                 required: false,
+                written: Some(
+                    "A",
+                ),
             },
         ],
     },
@@ -263,6 +266,9 @@ args of `plate`: Ok(
             TextArg {
                 name: "name",
                 required: false,
+                written: Some(
+                    "A",
+                ),
             },
         ],
     },

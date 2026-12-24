@@ -136,14 +136,19 @@ args of `labelled`: Ok(
             TextArg {
                 name: "maker",
                 required: false,
+                written: None,
             },
             TextArg {
                 name: "title",
                 required: false,
+                written: None,
             },
             TextArg {
                 name: "t.text",
                 required: false,
+                written: Some(
+                    "M8",
+                ),
             },
         ],
     },

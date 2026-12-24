@@ -159,6 +159,12 @@ pub struct TestSpline {
 /// (`src/bounds.cpp`), up to `most` pieces; infinite where it has none.
 #[doc(hidden)]
 pub fn spline_outside(spline: &TestSpline, most: i32) -> GeometryResult<f64> {
+    let whole = spline.columns > 0 && spline.poles.len().is_multiple_of(spline.columns);
+    if !whole || i32::try_from(spline.poles.len()).is_err() {
+        return Err(GeometryError::new(
+            "the poles of a test spline make no rows",
+        ));
+    }
     ffi::spline_outside(
         spline.poles.as_flattened(),
         spline.columns,

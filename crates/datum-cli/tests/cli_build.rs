@@ -3580,6 +3580,28 @@ fn configure_leaves_a_text_argument_at_its_default() {
         );
         assert_eq!(case.out(), edited);
     }
+    // The text the source has is nobody's edit: the constructor may have another name since, or the
+    // default stands in it, or somebody wrote the default out.
+    let renamed = part.replace("cfg(", "make_cfg(");
+    let moved = (part.replace("mark: Text = \"-\"", "mark: Text = \"a // \\\"b\\\"\""))
+        .replace("cfg(mark: \"a // \\\"b\\\"\")", "cfg()");
+    let same = ours.replace("w: 6mm", r#"w: 6mm, name: "A""#);
+    for (source, file) in [
+        (&renamed, &ours),
+        (&moved, &ours),
+        (&part.to_string(), &same),
+    ] {
+        assert!(source != part || *file != ours, "nothing changed");
+        case.put("part.datum", source);
+        case.put("out.gen.datum", file);
+        let (code, stderr) = case.run("part.datum", &sets);
+        assert_eq!(code, Some(0), "{source}\n{stderr}");
+        // (A number under the constructor's old name is dropped with a note, as ever.)
+        assert!(
+            !stderr.contains("mark") && !stderr.contains("name ="),
+            "{stderr}"
+        );
+    }
     // One for a parameter that the part does not have any more is lost with a note.
     case.put(
         "out.gen.datum",
@@ -3644,10 +3666,21 @@ fn configure_replaces_the_wrapper_of_another_function_only_when_that_is_gone() {
     let (code, stderr) = case.run("plate.datum", &[]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
-        stderr.contains("another function, `bracket`, which is gone; it is replaced"),
+        stderr.contains("another function, `bracket`, which is gone; it is replaced\n"),
         "{stderr}"
     );
     assert!(case.out().contains("fn plate_configured"));
+
+    // Its texts are named, so nobody loses one that was changed by hand.
+    let mark = tuned.replace("w: 42mm", r#"w: 42mm, mark: "B""#);
+    assert_ne!(mark, tuned);
+    case.put("out.gen.datum", &mark);
+    let (code, stderr) = case.run("plate.datum", &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(r#"which is gone; it is replaced, and with it mark = "B""#),
+        "{stderr}"
+    );
 }
 
 /// Neither where the mistyped `-o` lies nor a design in the middle of an edit may hide that the

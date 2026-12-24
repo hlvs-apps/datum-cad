@@ -4130,7 +4130,7 @@ disambiguation.
   source and take it out of the file. (The existing wrapper of the *same* function is instead re-read to
   re-seed the panel's pins, so a returning user's tuned values survive. Any other edit of the source never blocks: values
   the part has no parameter for any more are dropped with a note, and the wrapper of a function that is certainly
-  gone, one that was renamed for example, is replaced with a note. While the wrapper of another function is in the way the
+  gone, one that was renamed for example, is replaced with a note that names its texts. While the wrapper of another function is in the way the
   viewer still shows the part; only Save is refused, and the panel says why.) **Fix:** point `-o` at a fresh path or the previously-generated
   wrapper, or rename or move the file that is in the way. **Fix (all):** correct the invocation; none of these is a source bug. (While the viewer is open, a
   part function that is renamed or gets an untunable parameter is an edit like any other: the build is rejected with

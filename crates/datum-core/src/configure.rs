@@ -117,6 +117,16 @@ pub struct TextArg {
     pub name: String,
     /// Whether it has no default.
     pub required: bool,
+    /// The text it has, where the source writes it out.
+    pub written: Option<String>,
+}
+
+/// The text of `value`, if that is one written out.
+pub fn text_of(value: &Expr) -> Option<String> {
+    match value {
+        Expr::Str { value, .. } => Some(value.clone()),
+        _ => None,
+    }
 }
 
 impl ArgModel {
@@ -657,6 +667,7 @@ pub fn discover_args(program: &Program, fn_name: &str) -> Result<ArgModel, Confi
             texts.push(TextArg {
                 name: p.name.node.clone(),
                 required: p.default.is_none(),
+                written: p.default.as_ref().and_then(text_of),
             });
             continue;
         }
@@ -711,10 +722,14 @@ fn struct_texts(program: &Program, sp: &StructParam) -> Vec<TextArg> {
     params
         .iter()
         .filter(|q| is_text(&q.ty))
-        .map(|q| TextArg {
-            name: format!("{}.{}", sp.param, q.name.node),
-            required: q.default.is_none()
-                && !sp.default_args.iter().any(|(n, _)| *n == q.name.node),
+        .map(|q| {
+            let given = sp.default_args.iter().find(|(n, _)| *n == q.name.node);
+            let value = given.map(|(_, value)| value).or(q.default.as_ref());
+            TextArg {
+                name: format!("{}.{}", sp.param, q.name.node),
+                required: value.is_none(),
+                written: value.and_then(text_of),
+            }
         })
         .collect()
 }

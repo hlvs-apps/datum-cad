@@ -3004,6 +3004,16 @@ async fn a_link_to_another_file_makes_the_picture_old() {
             "{said}"
         );
     }
+    // And when a link takes the place of the file itself, to one with the same in it.
+    std::fs::remove_file(agent.dir.path().join("brand.ttf")).unwrap();
+    put("brand.ttf", &format!("{fonts}/NotoSans-subset.ttf"));
+    link("cube.step", "a.step");
+    agent.ok("open", json!({"design": agent.design()})).await;
+    let (_, data) = agent.ok("lookup", at.clone()).await;
+    assert_eq!(data["stale"], false);
+    link("brand.ttf", "a.ttf");
+    let (said, _) = agent.ok("lookup", at).await;
+    assert!(said.starts_with("STALE: brand.ttf was changed"), "{said}");
     agent.close().await;
 }
 

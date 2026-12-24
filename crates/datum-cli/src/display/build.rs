@@ -376,8 +376,7 @@ impl Compiled {
 
         let links = self.asset_paths.iter().filter_map(|asset| {
             let written = std::path::absolute(&asset.written).ok()?;
-            // On the plain path the file itself says when another one is in its place.
-            (written != asset.file && asset.file.is_file()).then(|| Link {
+            asset.file.is_file().then(|| Link {
                 written,
                 file: asset.file.clone(),
             })
