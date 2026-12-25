@@ -677,7 +677,6 @@ impl Circ2dTanOnRad {
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified()) {
             return Err(Error::BadQualifier);
         }
-        // Initialisation of various variables
         let nbsol: i32;
         let mut sign: i32;
         let mut l1 = qualified1.qualified();

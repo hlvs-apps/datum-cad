@@ -74,7 +74,7 @@ impl Circ2d3Tan {
         let type1 = c1.get_type();
         let type2 = c2.get_type();
         let type3 = c3.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0.0;
         if (type1 == CurveType::Line || type1 == CurveType::Circle)
             && (type2 == CurveType::Line || type2 == CurveType::Circle)
@@ -323,7 +323,7 @@ impl Circ2d3Tan {
         let c2 = qualified2.qualified();
         let type1 = c1.get_type();
         let type2 = c2.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0.0;
         if (type1 == CurveType::Line || type1 == CurveType::Circle)
             && (type2 == CurveType::Line || type2 == CurveType::Circle)
@@ -475,7 +475,7 @@ impl Circ2d3Tan {
 
         let c1 = qualified1.qualified();
         let type1 = c1.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0.0;
         if type1 == CurveType::Line || type1 == CurveType::Circle {
             if type1 == CurveType::Circle {
@@ -570,7 +570,7 @@ impl Circ2d3Tan {
     pub fn pnt_pnt_pnt(point1: &Pnt2d, point2: &Pnt2d, point3: &Pnt2d, tolerance: f64) -> Result<Circ2d3Tan> {
         let mut s = Circ2d3Tan::empty(2);
 
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0.0;
         let circ = ana::Circ2d3Tan::pnt_pnt_pnt(point1, point2, point3, tolerance)?;
         s.well_done = circ.is_done();

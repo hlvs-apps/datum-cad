@@ -195,13 +195,13 @@ impl Circ2d3Tan {
         let mut cur_sol: i32;
         // Actually we have to find solutions of eight systems of equations:
         // Each equation (X - Xi)2 + (Y - Yi)2 = (R +- Ri)2 means that the circle (X,Y,R) is tangent
-        // To the circle (Xi,Yi,Ri)
+        // to the circle (Xi,Yi,Ri)
         // The number of each system is very important
         // Further index i shows the number of the system
         // Further Beta, Gamma and Delta are coefficients of the equation:
         // R +- Ri = Beta*X + Gamma*Y + Delta  where i=2 or i=3
         // Verification do two circles touch each other or not
-        // If at least one circle touches other one IsTouch become Standard_Standard_True
+        // Whether one circle touches another.
         is_touch = ((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2) - (r1 - r2) * (r1 - r2)).abs() <= tolerance
             || ((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2) - (r1 + r2) * (r1 + r2)).abs() <= tolerance
             || ((x1 - x3) * (x1 - x3) + (y1 - y3) * (y1 - y3) - (r1 - r3) * (r1 - r3)).abs() <= tolerance
@@ -211,7 +211,7 @@ impl Circ2d3Tan {
         // First step:
         // We are searching for Beta, Gamma and Delta coefficients
         // And also coefficients of the system of second order equations:
-        // Obtained by exclusion of R from source systems
+        // obtained by exclusion of R from source systems
         i = 1;
         while i <= 8 {
             if i == 1 || i == 4 || i == 5 || i == 8 {
@@ -317,7 +317,7 @@ impl Circ2d3Tan {
                 i += 1;
                 continue;
             }
-            // Check is Cir1 a solution of this system or not
+            // Whether the first circle solves this system.
             // In that case equations are equal to each other
             if (a2_2 - a3_2).abs() <= tolerance
                 && (b2_2 - b3_2).abs() <= tolerance
@@ -390,7 +390,7 @@ impl Circ2d3Tan {
                         k = 1;
                         while k <= y_roots1.nb_solutions() {
                             y = y_roots1.value(k)?;
-                            // Check if this value is already caught
+                            // Whether this value was found before.
                             is_same = false;
                             l = 1;
                             while l < k {
@@ -419,7 +419,7 @@ impl Circ2d3Tan {
                     k = 1;
                     while k <= y_roots1.nb_solutions() {
                         y = y_roots1.value(k)?;
-                        // Check if this value is already caught
+                        // Whether this value was found before.
                         is_same = false;
                         first_index = if i == 1 { 1 } else { first_sol.at(i)? };
                         l = first_index;
@@ -509,7 +509,7 @@ impl Circ2d3Tan {
                                 y = y_roots1.value(k)?;
                                 p = -(b2_2 * y + d2_2) / a2_2;
                                 q = (c2_2 * (y * y) + 2.0 * e2_2 * y + f2_2) / a2_2;
-                                // Check if this value is already caught
+                                // Whether this value was found before.
                                 is_same = false;
                                 first_index = if i == 1 { 1 } else { first_sol.at(i)? };
                                 l = first_index;
@@ -560,7 +560,7 @@ impl Circ2d3Tan {
                             y = y_roots.value(k)?;
                             p = -(b2_2 * y + d2_2) / a2_2;
                             q = (c2_2 * (y * y) + 2.0 * e2_2 * y + f2_2) / a2_2;
-                            // Check if this value is already caught
+                            // Whether this value was found before.
                             is_same = false;
                             l = 1;
                             while l < k {
@@ -786,7 +786,7 @@ impl Circ2d3Tan {
                     continue;
                 }
                 s.nbr_sol += 1;
-                // RLE, avoid out of range
+                // Stays inside the array.
                 if s.nbr_sol > s.cirsol.upper() {
                     s.nbr_sol = s.cirsol.upper();
                 }
@@ -954,14 +954,14 @@ impl Circ2d3Tan {
                             for j in 1..=intp.nb_points()? {
                                 let mut rradius = 0.0;
                                 let center = *intp.point(j)?.value();
-                                // Pop : if the coordinates are too great, no creation
+                                // Too large coordinates are no solution.
                                 if center.x() > 10000000000.0 || center.y() > 10000000000.0 {
                                     break;
                                 }
                                 let dist1 = center.distance(c1.location());
                                 let dist2 = center.distance(c2.location());
                                 let dist3 = l3.distance(&center);
-                                // Pop : if the coordinates are too great, no creation
+                                // Too large coordinates are no solution.
                                 if dist3 > 10000000000.0 {
                                     break;
                                 }
@@ -1099,7 +1099,7 @@ impl Circ2d3Tan {
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(ind3)? * dc.xy()),
                                             )?;
-                                            // POP for protection if cirsol(NbrSol).Location == pnttg1sol(NbrSol)
+                                            // For a centre on the tangency point.
                                             if s.cirsol
                                                 .at(s.nbr_sol)?
                                                 .location()
@@ -1115,7 +1115,7 @@ impl Circ2d3Tan {
                                                     ),
                                                 )?;
                                             }
-                                            // POP for protection if C1.Location == pnttg1sol(NbrSol)
+                                            // For a tangency point on the centre of the circle.
                                             if c1
                                                 .location()
                                                 .is_equal(&s.pnttg1sol.at(s.nbr_sol)?, precision::confusion())
@@ -1139,7 +1139,7 @@ impl Circ2d3Tan {
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(ind3)? * dc.xy()),
                                             )?;
-                                            // POP for protection if cirsol(NbrSol).Location == pnttg1sol(NbrSol)
+                                            // For a centre on the tangency point.
                                             if s.cirsol
                                                 .at(s.nbr_sol)?
                                                 .location()
@@ -1155,7 +1155,7 @@ impl Circ2d3Tan {
                                                     ),
                                                 )?;
                                             }
-                                            // POP for protection if C2.Location == pnttg2sol(NbrSol)
+                                            // For a tangency point on the centre of the circle.
                                             if c2
                                                 .location()
                                                 .is_equal(&s.pnttg2sol.at(s.nbr_sol)?, precision::confusion())
@@ -2013,10 +2013,8 @@ impl Circ2d3Tan {
                                             s.the_same1.set(s.nbr_sol, 0)?;
                                             let mut dc = dir2d_xy(center1.xy() - center.xy());
                                             if s.qualifier1.at(s.nbr_sol)? == Position::Enclosed {
-                                                // Clang-format off
                                                 dc.reverse();
                                             }
-                                            // Clang-format on
                                             s.pnttg1sol.set(
                                                 s.nbr_sol,
                                                 Pnt2d::from_xy(center.xy() + radius.at(k1)? * dc.xy()),
@@ -2094,7 +2092,7 @@ impl Circ2d3Tan {
                 }
             }
         }
-        // Debug to create the point on the solution circles
+        // The tangency points on the solutions.
         let mut kk: i32;
         kk = 1;
         while kk <= s.nbr_sol {
@@ -2105,7 +2103,7 @@ impl Circ2d3Tan {
             }
             kk += 1;
         }
-        // Debug to eliminate multiple solution
+        // Leaves out a solution that was found before.
         // This happens in case of intersection line hyperbola
         let tol2 = tol * tol;
         kk = 1;
@@ -2266,7 +2264,7 @@ impl Circ2d3Tan {
                                     if s.nbr_sol == 4 {
                                         break;
                                     }
-                                    // Pop : if the radius is too great - no creation
+                                    // Too large a radius is no solution.
                                     if radius.at(k)? > max_rad {
                                         break;
                                     }
@@ -2589,7 +2587,6 @@ impl Circ2d3Tan {
                                 ok = false;
                                 for ii in 1..=nbsol1 {
                                     // Pop		 if (std::abs(dist2-Radius(ii))<=Tol &&
-                                    // Std::abs(dist2-Radius(ii))<=Tol){
                                     if (dist2 - radius.at(ii)?).abs() <= tol && (dist3 - radius.at(ii)?).abs() <= tol {
                                         nbsol3 = ii;
                                         ok = true;
@@ -2624,10 +2621,8 @@ impl Circ2d3Tan {
                                     s.the_same1.set(s.nbr_sol, 0)?;
                                     let mut dc = dir2d_xy(center1.xy() - center.xy());
                                     if s.qualifier1.at(s.nbr_sol)? == Position::Enclosed {
-                                        // Clang-format off
                                         dc.reverse();
                                     }
-                                    // Clang-format on
                                     s.pnttg1sol
                                         .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(nbsol3)? * dc.xy()))?;
                                     s.par1sol.set(

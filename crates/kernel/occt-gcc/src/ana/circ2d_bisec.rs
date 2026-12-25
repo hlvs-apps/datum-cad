@@ -32,15 +32,10 @@ impl Circ2dBisec {
     pub fn circ_circ(circ1: &Circ2d, circ2: &Circ2d) -> Result<Circ2dBisec> {
         let mut s = Circ2dBisec::empty();
 
-        // Initialization of fields :
         // Circle1  (Circle : first argument)
         // Circle2  (Line   : second argument)
-        // Intersection (Integer showing the smallest position of
-        // Two circles correspondingly to each other)
         // Sameradius   (Boolean showing if the two circles have
-        // The same radius or not)
         // NbrSol   (Integer showing the number of solutions)
-        // WellDone (Boolean showing success or failure of the algo)
         s.well_done = false;
         let tol = precision::confusion();
         let mut r1 = circ1.radius();

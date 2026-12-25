@@ -30,7 +30,6 @@ impl LinPnt2dBisec {
         let xloc = line1.location().x();
         let yloc = line1.location().y();
         let dist = line1.distance(point2);
-        // If ( dist > gp::Resolution()) {
         if dist > 1e-10 {
             let xpoint2 = point2.x();
             let ypoint2 = point2.y();

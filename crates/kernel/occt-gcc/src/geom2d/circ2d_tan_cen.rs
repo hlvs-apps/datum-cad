@@ -42,7 +42,7 @@ impl Circ2dTanCen {
 
         let c1 = qualified1.qualified();
         let type1 = c1.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         let pcenter = *p_center;
         s.nbr_sol = 0;
         if type1 == CurveType::Line || type1 == CurveType::Circle {
@@ -97,7 +97,7 @@ impl Circ2dTanCen {
                 }
             }
         } else {
-            // Appel a GccGeo
+            // Curves of other kinds.
             let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
             let circ = Circ2dTanCenGeo::curve_pnt(&qc1, &pcenter, tolerance)?;
             s.well_done = circ.is_done();

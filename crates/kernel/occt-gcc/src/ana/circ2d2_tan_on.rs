@@ -590,7 +590,7 @@ impl Circ2d2TanOn {
         }
         let dirx = Dir2d::DX;
         let tol = tolerance.abs();
-        // Calculation of bisectrices of L1 and L2
+        // The bisecting lines of L1 and L2.
         let l1 = qualified1.qualified();
         let l2 = qualified2.qualified();
         let origin_l1 = *l1.location();
@@ -598,14 +598,13 @@ impl Circ2d2TanOn {
         let bis = Lin2dBisec::lin_lin(&l1, &l2)?;
         if bis.is_done() {
             if bis.nb_solutions()? == 1 || bis.nb_solutions()? == 2 {
-                // If 1 bisectrice, L1 and L2 are parallel
-                // If 2 bisectrices, L1 and L2 are intersected
+                // One bisecting line: L1 and L2 are parallel.
+                // Two bisecting lines: L1 and L2 cross.
                 for k in 1..=bis.nb_solutions()? {
                     let intp = AnaIntersection::lin_lin(&bis.this_solution(k)?, on_line);
                     if intp.is_done() {
                         s.well_done = true;
                         // For degenerated cases, no acceptable solution
-                        // (OnLine and bisectrice strictly parallel or not)
                         if !intp.identical_elements()? && !intp.parallel_elements()? && !intp.is_empty()? {
                             // At maximum 1 point of intersection !
                             for l in 1..=intp.nb_points()? {
@@ -623,7 +622,7 @@ impl Circ2d2TanOn {
                 }
             }
         }
-        // Parce following the qualifiers NbrSol acceptable solutions
+        // Keeps the solutions that the qualifiers allow.
         let mut i = 1;
         while i <= s.nbr_sol {
             let pbid = *s.cirsol.at(i)?.location();
@@ -890,7 +889,7 @@ impl Circ2d2TanOn {
         if dir_l1.is_equal(on_line.direction(), precision::confusion())
             && on_line.distance(&origin_l1) < precision::confusion()
         {
-            // POP : l2s 2 straight line are identic : no Sol
+            // Two lines that are the same have no solution.
             s.nbr_sol = 0;
             return Ok(s);
         }
@@ -1749,7 +1748,7 @@ impl Circ2d2TanOn {
                             }
                             if ok {
                                 for k in 1..=nbsol {
-                                    // Pop : protection against case center1 == Center
+                                    // For a centre on the centre of the circle.
                                     if center1.is_equal(&center, precision::confusion()) {
                                         continue;
                                     }

@@ -144,7 +144,7 @@ impl Circ2d2TanRad {
                     center1 = center2;
                     center2 = center3;
                     dir1.reverse();
-                    // It is necessary to swap the resulting tangency points
+                    // The tangency points of the solutions have to change places.
                     invers = true;
                 }
                 if r2 - radius > tol
@@ -215,7 +215,7 @@ impl Circ2d2TanRad {
                     center1 = center2;
                     center2 = center3;
                     dir1.reverse();
-                    // It is necessary to swap the resulting tangency points
+                    // The tangency points of the solutions have to change places.
                     invers = true;
                 }
                 if radius - r1 > tol
@@ -276,7 +276,7 @@ impl Circ2d2TanRad {
                     center1 = center2;
                     center2 = center3;
                     dir1.reverse();
-                    // It is necessary to swap the resulting tangency points
+                    // The tangency points of the solutions have to change places.
                     invers = true;
                 }
                 if radius - r1 > tol || dist - r2 - r1 > tol {
@@ -374,7 +374,7 @@ impl Circ2d2TanRad {
                     center1 = center2;
                     center2 = center3;
                     dir1.reverse();
-                    // It is necessary to swap the resulting tangency points
+                    // The tangency points of the solutions have to change places.
                     invers = true;
                 }
                 if r1 - radius > tol || tol < r1 + r2 - dist || dist - r2 + r1 - radius * 2.0 > tol {
@@ -502,7 +502,7 @@ impl Circ2d2TanRad {
                     center1 = center2;
                     center2 = center3;
                     dir1.reverse();
-                    // It is necessary to swap the resulting tangency points
+                    // The tangency points of the solutions have to change places.
                     invers = true;
                 }
                 if tol < r1 - dist - r2 {
@@ -620,7 +620,7 @@ impl Circ2d2TanRad {
                 }
             }
         }
-        // Swapping of resulting tangency points if necessary
+        // The tangency points change places when the arguments did.
         if invers {
             let mut psav: Pnt2d;
             for i in 1..=s.nbr_sol {

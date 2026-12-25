@@ -51,7 +51,7 @@ impl Lin2d2Tan {
         let c2 = qualified2.qualified();
         let type1 = c1.get_type();
         let type2 = c2.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0;
         if type1 == CurveType::Circle && type2 == CurveType::Circle {
             let ccc1 = c1.circle()?;
@@ -128,7 +128,7 @@ impl Lin2d2Tan {
 
         let c1 = qualified1.qualified();
         let type1 = c1.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
             let ccc1 = c1.circle()?;
@@ -197,7 +197,7 @@ impl Lin2d2Tan {
         let c2 = qualified2.qualified();
         let type1 = c1.get_type();
         let type2 = c2.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0;
         if type1 == CurveType::Circle && type2 == CurveType::Circle {
             let ccc1 = c1.circle()?;
@@ -272,7 +272,7 @@ impl Lin2d2Tan {
 
         let c1 = qualified1.qualified();
         let type1 = c1.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
             let ccc1 = c1.circle()?;

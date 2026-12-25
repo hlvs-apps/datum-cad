@@ -67,7 +67,7 @@ impl Circ2d2TanRad {
             let c2 = qualified2.qualified();
             let type1 = c1.get_type();
             let type2 = c2.get_type();
-            // Appel a GccAna
+            // Closed forms do for lines, circles and points.
             s.invert = false;
             s.nbr_sol = 0;
             if (type1 == CurveType::Line || type1 == CurveType::Circle)
@@ -177,7 +177,7 @@ impl Circ2d2TanRad {
                     }
                 }
             } else {
-                // Appel a GccGeo
+                // Curves of other kinds.
                 if type1 == CurveType::Line {
                     let ll1 = c1.line()?;
                     let l1 = ll1;
@@ -283,7 +283,7 @@ impl Circ2d2TanRad {
         } else {
             let c1 = qualified1.qualified();
             let type1 = c1.get_type();
-            // Appel a GccAna
+            // Closed forms do for lines, circles and points.
             s.invert = false;
             s.nbr_sol = 0;
             if type1 == CurveType::Line || type1 == CurveType::Circle {
@@ -319,7 +319,7 @@ impl Circ2d2TanRad {
                     s.results_ana(&circ_ana)?;
                 }
             } else {
-                // Appel a GccGeo
+                // Curves of other kinds.
                 let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
                 let circ_geo = Circ2d2TanRadGeo::curve_pnt(&qc1, point, radius, tolerance)?;
                 s.well_done = circ_geo.is_done();
@@ -344,7 +344,7 @@ impl Circ2d2TanRad {
         if radius < 0.0 {
             return Err(Error::NegativeValue);
         } else {
-            // Appel a GccAna
+            // Closed forms do for lines, circles and points.
             s.invert = false;
             s.nbr_sol = 0;
             let circ_ana = ana::Circ2d2TanRad::pnt_pnt(point1, point2, radius, tolerance)?;

@@ -48,8 +48,6 @@ impl Lin2dBisec {
                     s.well_done = true;
                     s.linsol.set(s.nbr_sol, *lin1)?;
                 } else {
-                    // As straight lines can be concurrent for gp_Lin2d
-                    // So dist = 0.0 (test of the angle too strict ?)
                     let mut dist = lin1.distance(lin2.location()) / 2.0;
                     let cross = Vec2d::new(-lin2.direction().y(), lin2.direction().x())
                         .dot(&Vec2d::from_points(lin2.location(), lin1.location()));

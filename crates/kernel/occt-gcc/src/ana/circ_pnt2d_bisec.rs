@@ -98,7 +98,6 @@ impl CircPnt2dBisec {
             } else if self.theposition == 0 {
                 // The point is on the circle
                 // There is only one solution : straight line passing through point and the center
-                // Of the circle
                 let dirsol: Dir2d;
                 if self.circle.is_direct() {
                     dirsol = dir2d(xcencir - xpoint, ycencir - ypoint);

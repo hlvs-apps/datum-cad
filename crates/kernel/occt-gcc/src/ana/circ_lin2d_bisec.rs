@@ -30,10 +30,8 @@ impl CircLin2dBisec {
         s.circle = *circle;
         s.line = *line;
 
-        // Initialization of fields :
         // Line     (straight line.)
         // NbrSol   (number of solution.)
-        // WellDone (Boolean showing success or failure of algorithm)
         s.nbr_sol = 2;
         s.well_done = true;
         Ok(s)

@@ -70,7 +70,7 @@ impl Circ2d2TanOn {
         let type1 = c1.get_type();
         let type2 = c2.get_type();
         let type3 = on_curve.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.invert = false;
         s.nbr_sol = 0;
         if (type1 == CurveType::Line || type1 == CurveType::Circle)
@@ -267,7 +267,7 @@ impl Circ2d2TanOn {
                     }
                 }
             } else {
-                // Appel a GccGeo
+                // Curves of other kinds.
                 if type1 == CurveType::Circle {
                     let ccc1 = c1.circle()?;
                     let c1_2 = ccc1;
@@ -474,7 +474,7 @@ impl Circ2d2TanOn {
         let c1 = qualified1.qualified();
         let type1 = c1.get_type();
         let type3 = on_curve.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.invert = false;
         s.nbr_sol = 0;
         if type1 == CurveType::Line || type1 == CurveType::Circle {
@@ -552,7 +552,7 @@ impl Circ2d2TanOn {
                     }
                 }
             } else {
-                // Appel a GccGeo
+                // Curves of other kinds.
                 if type1 == CurveType::Circle {
                     let ccc1 = c1.circle()?;
                     let c1_2 = ccc1;
@@ -703,7 +703,7 @@ impl Circ2d2TanOn {
         s.well_done = false;
 
         let type3 = on_curve.get_type();
-        // Appel a GccAna
+        // Closed forms do for lines, circles and points.
         s.invert = false;
         s.nbr_sol = 0;
         if type3 == CurveType::Line || type3 == CurveType::Circle {
@@ -741,7 +741,7 @@ impl Circ2d2TanOn {
                 }
             }
         } else {
-            // Appel a GccGeo
+            // Curves of other kinds.
             let circ_geo = Circ2d2TanOnGeo::pnt_pnt_curve(point1, point2, on_curve, tolerance)?;
             s.well_done = circ_geo.is_done();
             if s.well_done {

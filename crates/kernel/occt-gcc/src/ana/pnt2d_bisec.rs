@@ -26,7 +26,6 @@ impl Pnt2dBisec {
         let mut s = Pnt2dBisec::empty();
 
         s.well_done = false;
-        // If (Point1.Distance(Point2) > gp::Resolution()) {
         if point1.distance(point2) > 1e-10 {
             let dir1 = dir2d_xy(point2.xy() - point1.xy());
             s.linsol = Lin2d::new(
