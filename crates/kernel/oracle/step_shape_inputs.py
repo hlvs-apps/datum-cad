@@ -102,6 +102,12 @@ class File:
     def dir2(self, u, v):
         return self.e(f"DIRECTION('',({r(u)},{r(v)}))")
 
+    def operator(self):
+        x, y, z = rnd.choice([((1, 0, 0), (0, 1, 0), (0, 0, 1)), ((0, 1, 0), (-1, 0, 0), (0, 0, 1)), ((1, 0, 0), (0, 1, 0), (0, 0, -1))])
+        at = self.point((5, 6, 7))
+        scale = rnd.choice(["$", "1.", "2.", "0.5"])
+        return self.e(f"CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',{self.dir(x)},{self.dir(y)},{at},{scale},{self.dir(z)})")
+
     # ---- curves
 
     def line(self, a, b):
@@ -131,6 +137,20 @@ class File:
             )
         return self.e(f"B_SPLINE_CURVE_WITH_KNOTS('',{degree},{poles},.UNSPECIFIED.,.F.,.F.,{lst(mults)},{lst(map(r, knots))},.UNSPECIFIED.)")
 
+    def closed_spline(self, radius):
+        """A spline of degree 2 that is closed, and the points at its knots, which are halfway between two poles."""
+        n = 7
+        poles = [(radius * math.cos(i * 2 * math.pi / n), radius * math.sin(i * 2 * math.pi / n), 0.0) for i in range(n)]
+        middle = lambda i: tuple((a + b) / 2 for a, b in zip(poles[i % n], poles[(i + 1) % n]))
+        ends = [middle(i) for i in range(n)]
+        # From the middle between the last pole and the first one, round, and back.
+        points = [ends[-1]] + poles + [ends[-1]]
+        inner = len(points) - 3
+        knots = [float(i) for i in range(inner + 2)]
+        text = lst(self.point(p) for p in points)
+        curve = self.e(f"B_SPLINE_CURVE_WITH_KNOTS('',2,{text},.UNSPECIFIED.,.T.,.F.,{lst([3] + [1] * inner + [3])},{lst(map(r, knots))},.UNSPECIFIED.)")
+        return curve, [ends[-1]] + ends[:-1]
+
     def polyline(self, points):
         return self.e(f"POLYLINE('',{lst(self.point(p) for p in points)})")
 
@@ -147,6 +167,12 @@ class File:
         """on: [(surface, 2D curve)]; a surface curve, or a seam curve with twice the same surface."""
         if not on or not maybe(self.pcurves):
             return curve
+        if maybe(self.odd):
+            two = self.e("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''))")
+            return self.e(f"PCURVE('',{on[0][0]},{self.e(f'DEFINITIONAL_REPRESENTATION({chr(39) * 2},({on[0][1]}),{two})')})")
+        return self.surface_curve(curve, on)
+
+    def surface_curve(self, curve, on):
         two = self.e("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''))")
         pcs = [self.e(f"PCURVE('',{s},{self.e(f'DEFINITIONAL_REPRESENTATION({chr(39)*2},({c}),{two})')})") for s, c in on]
         kind = "SEAM_CURVE" if len(on) == 2 and on[0][0] == on[1][0] else "SURFACE_CURVE"
@@ -181,6 +207,10 @@ class File:
 
     def face(self, bounds, surface, sense=True):
         kind = "ADVANCED_FACE" if maybe(0.9) else "FACE_SURFACE"
+        if maybe(0.03) and "PLANE(" in self.lines[int(surface[1:]) - 1]:
+            surface = self.e(f"RECTANGULAR_TRIMMED_SURFACE('',{surface},-100.,100.,-100.,100.,.T.,.T.)")
+        elif maybe(0.02):
+            bounds = list(bounds) + [self.bound(self.e(f"VERTEX_LOOP('',{self.vertex((1, 1, 1))})"), False)]
         return self.e(f"{kind}('',{lst(bounds)},{surface},{tf(sense != maybe(self.odd))})")
 
     # ---- bodies: lists of faces
@@ -434,6 +464,17 @@ class File:
             if maybe(0.5):
                 v = self.vertex((3, 0, 0))
                 edges.append(self.edge(v, v, self.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 3)))
+            if maybe(0.4):
+                curve, at = self.closed_spline(4)
+                i, j = rnd.randrange(len(at)), rnd.randrange(len(at))
+                a = self.vertex(at[i])
+                edges.append(self.edge(a, a if i == j and maybe(0.7) else self.vertex(at[j]), curve, maybe(0.8)))
+            if maybe(0.3):
+                # A closed curve between two vertices at one place, or the wrong ones; an edge from a vertex to itself.
+                curve = self.circle((0, 0, 0), (0, 0, 1), (1, 0, 0), 3)
+                edges.append(self.edge(self.vertex((3, 0, 0)), self.vertex(rnd.choice([(3, 0, 0), (0, 3, 0), (3, 0, 1e-5)])), curve))
+                if maybe(0.3):
+                    edges.append(self.edge(vs[0], vs[0], self.line(ps[0], ps[1])))
             if maybe(0.3):
                 edges.append(self.edge(vs[0], vs[-1], self.spline([ps[0], (1, 1, 1), (2, 5, 1), ps[-1]], rational=maybe(0.5)), maybe(0.7)))
             sets.append(self.e(f"CONNECTED_EDGE_SET('',{lst(edges)})"))
@@ -474,10 +515,27 @@ class File:
         senses = [True] * (len(parts) - 1) + [False]
         if maybe(0.2):
             parts, senses = parts[:-1], senses[:-1]
+        if maybe(0.1):
+            parts[-1] = self.line((s, 0, 0), (s, -s, 0))
+        if plane:
+            # The side from the arc down, also in the plane itself; the two agree only without a frame.
+            for i, c in enumerate(parts):
+                flat = self.lines[int(c[1:]) - 1].startswith("POLYLINE")
+                if flat and maybe(0.3):
+                    on = [(plane, self.line2(0, 0, 0, -1))] + ([(self.e(f"PLANE('',{self.axis2((s, 0, 0), (1, 0, 0), (0, 0, 1))})"), self.line2(0, 0, 1, 0))] if maybe(0.4) else [])
+                    if maybe(0.3):
+                        two = self.e("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('',''))")
+                        rep = self.e(f"DEFINITIONAL_REPRESENTATION('',({self.e(f'TRIMMED_CURVE({chr(39) * 2},{on[0][1]},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE({r(s)})),.T.,.PARAMETER.)')}),{two})")
+                        parts[i] = self.e(f"PCURVE('',{on[0][0]},{rep})")
+                    else:
+                        parts[i] = self.surface_curve(c, on)
         segments = [
             self.e(f"COMPOSITE_CURVE_SEGMENT({rnd.choice(['.CONTINUOUS.', '.DISCONTINUOUS.'])},{tf(x != maybe(self.odd))},{c})")
             for c, x in zip(parts, senses)
         ]
+        if maybe(0.15) and len(segments) > 2:
+            inner = self.e(f"COMPOSITE_CURVE('',{lst(segments[1:])},.U.)")
+            segments = [segments[0], self.e(f"COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,{tf(maybe(0.7))},{inner})")]
         if plane:
             kind = rnd.choice(["BOUNDARY_CURVE", "OUTER_BOUNDARY_CURVE", "COMPOSITE_CURVE_ON_SURFACE"])
             return self.e(f"{kind}('',{lst(segments)},.F.)")
@@ -571,6 +629,88 @@ class File:
         to = self.e(f"MANIFOLD_SOLID_BREP('',{self.shell(self.body())})") if maybe(0.3) else "$"
         return "TESSELLATED_SHAPE_REPRESENTATION", [self.e(f"TESSELLATED_SOLID('',({face}),{to})")]
 
+    def cells(self):
+        """Boxes in a row that share walls. The walls are the same faces, or stand alone, or everything is written twice and only
+        the names tell that it is the same, as I-DEAS does it."""
+        n = rnd.randint(2, 3)
+        how = rnd.choice(["shared", "walls", "walls", "names", "names"])
+        size = (rnd.uniform(3, 6), rnd.uniform(3, 6), rnd.uniform(3, 6))
+        known = {}
+
+        def same(key, make):
+            if how == "names":
+                return make(key)
+            if key not in known:
+                known[key] = make("")
+            return known[key]
+
+        at = lambda c: tuple(a * b for a, b in zip(c, size))
+        vertex = lambda c: same(f"V{c}", lambda name: self.e(f"VERTEX_POINT('{name}',{self.point(at(c))})"))
+
+        def edge(a, b):
+            up = a < b
+            a, b = min(a, b), max(a, b)
+            made = same(f"E{a}{b}", lambda name: self.e(f"EDGE_CURVE('{name}',{vertex(a)},{vertex(b)},{self.line(at(a), at(b))},.T.)"))
+            return self.oriented(made, up)
+
+        def wall(corners):
+            def make(name):
+                ps = [at(c) for c in corners]
+                x = unit(add(ps[1], ps[0], -1.0))
+                z = unit(cross(x, add(ps[3], ps[0], -1.0)))
+                loop = self.loop(edge(corners[i], corners[(i + 1) % 4]) for i in range(4))
+                return self.e(f"ADVANCED_FACE('{name}',({self.bound(loop)}),{self.e(f'PLANE({chr(39) * 2},{self.axis2(ps[0], z, x)})')},.T.)")
+
+            return same("F" + str(sorted(corners)), make)
+
+        side = lambda x: [(x, 0, 0), (x, 1, 0), (x, 1, 1), (x, 0, 1)]
+        shells, solids = [], []
+        for i in range(n):
+            tube = [
+                [(i, 0, 0), (i, 0, 1), (i + 1, 0, 1), (i + 1, 0, 0)][::-1], [(i, 1, 0), (i + 1, 1, 0), (i + 1, 1, 1), (i, 1, 1)][::-1],
+                [(i, 0, 0), (i, 1, 0), (i + 1, 1, 0), (i + 1, 0, 0)], [(i, 0, 1), (i + 1, 0, 1), (i + 1, 1, 1), (i, 1, 1)],
+            ]
+            faces = [wall(c) for c in tube]
+            inner = [x for x in (i, i + 1) if 0 < x < n]
+            for x in (i, i + 1):
+                if x not in inner or how == "shared":
+                    faces.append(wall(side(x)))
+            shells.append(self.e(f"{'CLOSED_SHELL' if how == 'shared' else 'OPEN_SHELL'}('',{lst(faces)})"))
+        if how != "shared":
+            shells += [self.e(f"OPEN_SHELL('',({wall(side(x))}))") for x in range(1, n)]
+        if maybe(0.3):
+            shells.append(self.shell(self.body((60.0, 0, 0))))
+        if how == "shared" and maybe(0.5):
+            solids = [self.e(f"MANIFOLD_SOLID_BREP('',{x})") for x in shells]
+        elif maybe(0.5):
+            solids = [self.e(f"SHELL_BASED_SURFACE_MODEL('',{lst(shells)})")]
+        else:
+            solids = [self.e(f"SHELL_BASED_SURFACE_MODEL('',({x}))") for x in shells]
+        return rnd.choice(["NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION", "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION", "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"]), solids
+
+    def linked(self):
+        """A body with triangles for two of its faces, which name the faces."""
+        s = rnd.uniform(3, 9)
+        faces = self.prism([(0, 0), (s, 0), (s, s), (0, s)], s)
+        shell = self.shell(faces)
+        body = self.e(f"MANIFOLD_SOLID_BREP('',{shell})")
+        meshes = []
+        for face, z, order in ((faces[0], 0.0, "(1,3,2),(1,4,3)"), (faces[1], s, "(1,2,3),(1,3,4)")):
+            points = lst(lst(map(r, self.frame.p(p))) for p in [(0, 0, z), (s, 0, z), (s, s, z), (0, s, z)])
+            list_ = self.e(f"COORDINATES_LIST('',4,{points})")
+            meshes.append(self.e(f"TRIANGULATED_FACE('',{list_},4,(),{face},(),({order}))"))
+        what = rnd.choice(["solid", "shell", "faces"])
+        if what == "solid":
+            meshes = [self.e(f"TESSELLATED_SOLID('',{lst(meshes)},{body})")]
+        elif what == "shell":
+            meshes = [self.e(f"TESSELLATED_SHELL('',{lst(meshes)},{shell})")]
+        items = [body] + meshes
+        if maybe(0.3):
+            items.reverse()
+        if maybe(0.3):
+            return "TESSELLATED_SHAPE_REPRESENTATION", meshes
+        return rnd.choice(["ADVANCED_BREP_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION"]), items
+
     def mapped(self):
         inner_kind, inner = rnd.choice([self.solids, self.faceted, self.surfaces, self.sets])()
         origin = self.axis2((0, 0, 0))
@@ -579,11 +719,7 @@ class File:
         items = []
         for _ in range(rnd.randint(1, 3)):
             if maybe(0.3):
-                target = self.e(f"CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,{self.dir((1, 0, 0))},{self.dir((0, 1, 0))},{self.point((5, 6, 7))},{r(rnd.choice([1, 1, 2]))},{self.dir((0, 0, 1))})")
-                target = self.e(
-                    f"(CARTESIAN_TRANSFORMATION_OPERATOR({self.dir((1, 0, 0))},{self.dir((0, 1, 0))},{self.point((5, 6, 7))},{r(rnd.choice([1, 1, 2]))}) "
-                    f"CARTESIAN_TRANSFORMATION_OPERATOR_3D({self.dir((0, 0, 1))}) FUNCTIONALLY_DEFINED_TRANSFORMATION('','') GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM(''))"
-                ) if maybe(0.3) else target
+                target = self.operator()
             else:
                 target = self.axis2((rnd.uniform(-30, 30), rnd.uniform(-30, 30), 0), *rnd.choice([((0, 0, 1), (1, 0, 0)), ((0, 1, 0), (0, 0, 1)), ((0, 0, -1), (0, 1, 0))]))
             items.append(self.e(f"MAPPED_ITEM('',{map_},{target})"))
@@ -651,7 +787,7 @@ class File:
     def content(self, kinds):
         what = {
             "solids": self.solids, "faceted": self.faceted, "surfaces": self.surfaces, "wires": self.wires, "sets": self.sets,
-            "triangles": self.triangles, "mapped": self.mapped,
+            "triangles": self.triangles, "mapped": self.mapped, "cells": self.cells, "linked": self.linked,
         }
         return what[rnd.choice(kinds)]()
 
@@ -688,7 +824,9 @@ class File:
         kind, items = self.solids()
         rep = self.e(f"{kind}('',{lst(items)},{self.context})")
         shape = self.shape_of(definition, rep)
-        aspect = self.e(f"SHAPE_ASPECT('','',{shape},.T.)")
+        aspect = self.e(rnd.choice([f"SHAPE_ASPECT('','',{shape},.T.)"] * 3 + [f"DATUM('','',{shape},.F.,'A')", f"DATUM_FEATURE('','',{shape},.T.)"]))
+        if maybe(0.2):
+            self.e(f"FLATNESS_TOLERANCE('','',$,{aspect})")
         prop = self.e(f"PROPERTY_DEFINITION('','',{aspect})")
         other = rnd.choice([rep, None]) or self.rep(kinds)
         self.e(f"SHAPE_DEFINITION_REPRESENTATION({prop},{other})")
@@ -708,10 +846,7 @@ class File:
             p, q = places or (self.axis2((0, 0, 0)), self.axis2((rnd.randint(-9, 9), 5, 1), (0, 1, 0), (0, 0, 1)))
             trsf = self.e(f"ITEM_DEFINED_TRANSFORMATION('','',{p},{q})")
         else:
-            trsf = self.e(
-                f"(CARTESIAN_TRANSFORMATION_OPERATOR({self.dir((0, 1, 0))},{self.dir((-1, 0, 0))},{self.point((5, 6, 7))},{r(rnd.choice([1, 2]))}) "
-                f"CARTESIAN_TRANSFORMATION_OPERATOR_3D({self.dir((0, 0, 1))}) FUNCTIONALLY_DEFINED_TRANSFORMATION('','') GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM(''))"
-            )
+            trsf = self.operator()
         return self.e(f"(REPRESENTATION_RELATIONSHIP('','',{a},{b}) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION({trsf}) SHAPE_REPRESENTATION_RELATIONSHIP())")
 
     def assembly(self, kinds):
@@ -744,7 +879,7 @@ class File:
                     continue
                 turned = maybe(0.2)
                 a, b = (rep, part_rep) if turned else (part_rep, rep)
-                p, q = (place, part_place) if turned else (part_place, place)
+                p, q = (place, part_place) if turned != maybe(0.1) else (part_place, place)
                 link = self.with_transformation(a, b, (p, q)) if maybe(0.95) else self.relation(a, b)
                 self.e(f"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION({link},{shape})")
             parts.append((top, rep, origin))
@@ -762,14 +897,14 @@ class File:
         )
 
 
-KINDS = ["solids", "faceted", "surfaces", "wires", "sets", "triangles", "mapped"]
+KINDS = ["solids", "faceted", "surfaces", "wires", "sets", "triangles", "mapped", "cells", "linked"]
 wanted = sys.argv[4:] or KINDS
 for n in range(files):
     f = File()
     f.units()
     how = rnd.choice(["single"] * 5 + ["loose", "assembly", "assembly", "aspects", "constructive"])
     getattr(f, how)(wanted)
-    ideas = maybe(0.1)
+    ideas = maybe(0.6 if any("NON_MANIFOLD" in x for x in f.lines) else 0.05)
     path = pathlib.Path(folder) / f"{seed}_{n:04}.stp"
     path.write_text(f.text("SDRC I-DEAS STEP" if ideas else "none"))
     print(path)

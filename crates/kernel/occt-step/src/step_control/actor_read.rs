@@ -17,7 +17,7 @@ use crate::entities::step_visual as sv;
 use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{OrNull, Result, StepError};
 use crate::step_construct::{Assembly, UnitContext};
-use crate::step_data::{StepFactors, StepModel, UndefinedEntity};
+use crate::step_data::{StepFactors, StepModel, UndefinedEntity, UndefinedParam};
 use crate::step_to_geom::{caught, make_axis2_placement, make_transformation3d};
 use crate::step_to_topods::make_transformed::transform;
 use crate::step_to_topods::translate_face::translate_face_surface;
@@ -758,8 +758,8 @@ impl ActorRead {
         let Some(sdr) = model.get::<ss::ShapeDefinitionRepresentation>(start) else { return Ok(None) };
         let Some(rep) = sdr.used_representation else { return Ok(None) };
         // One that only defines a shape aspect is left out, but only if its items are found elsewhere.
-        if let Some(aspect) = model.get::<PropertyDefinition>(sdr.definition).and_then(|pd| model.cast::<ShapeAspect>(pd.definition)) {
-            if !is_need_representation(model, aspect, rep, tp) {
+        if let Some(shape) = model.get::<PropertyDefinition>(sdr.definition).and_then(|pd| shape_of_aspect(model, pd.definition.to_any()?)) {
+            if !is_need_representation(model, shape, rep, tp) {
                 return Ok(None);
             }
         }
@@ -1231,12 +1231,26 @@ fn get_sdr(
     }
 }
 
-/// `STEPControl_ActorRead.cxx IsNeedRepresentation`: whether a representation of a shape aspect has items that no other
+/// `OfShape` of a shape aspect, also of those that are not read. `None`: it is none, or belongs to nothing.
+fn shape_of_aspect(model: &StepModel, entity: Ref<Any>) -> Handle<ProductDefinitionShape> {
+    if let Some(aspect) = model.get::<ShapeAspect>(entity) {
+        return aspect.of_shape;
+    }
+    let record = model.get::<UndefinedEntity>(entity)?;
+    let is_aspect = is_aspect_of_tolerances(model, entity) || record.records.iter().any(|r| &*r.step_type == "DATUM_FEATURE");
+    let part = record.records.iter().find(|r| &*r.step_type == "SHAPE_ASPECT" || !record.is_complex())?;
+    match part.params.get(2) {
+        Some(UndefinedParam::Entity(shape)) if is_aspect => model.cast(*shape),
+        _ => None,
+    }
+}
+
+/// `STEPControl_ActorRead.cxx IsNeedRepresentation`: whether a representation of an aspect of `shape` has items that no other
 /// representation of the product has.
-fn is_need_representation(model: &StepModel, aspect: Ref<ShapeAspect>, rep: Ref<Representation>, tp: &TransientProcess) -> bool {
+fn is_need_representation(model: &StepModel, shape: Ref<ProductDefinitionShape>, rep: Ref<Representation>, tp: &TransientProcess) -> bool {
     let graph = &tp.graph;
     let mut is_needed = true;
-    for sdr in graph.sharings_of::<ss::ShapeDefinitionRepresentation>(model, model[aspect].of_shape) {
+    for sdr in graph.sharings_of::<ss::ShapeDefinitionRepresentation>(model, shape) {
         for used in graph.shareds(model, sdr) {
             let other = model.cast::<Representation>(used).or_else(|| {
                 let srr = &model[model.cast::<ShapeRepresentationRelationship>(used)?];
