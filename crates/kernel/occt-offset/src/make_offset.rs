@@ -37,7 +37,7 @@ use occt_topo::{
 
 use crate::analyse::Analyse;
 use crate::enums::{JoinType, OffsetMode, OffsetStatus, TypeOfConcavity};
-use crate::error::{Error, Error::NotImplemented, OffsetError, Result};
+use crate::error::{Error, Error::NotImplemented, OffsetError, Result, NOT_A_SIZE};
 use crate::gce;
 use crate::inter2d;
 use crate::inter3d::Inter3d;
@@ -237,8 +237,12 @@ impl MakeOffset {
     }
 
     /// `BRepOffset_MakeOffset::MakeOffsetShape`: computes the parallel shell. Ask `is_done` and `error` afterwards.
+    /// An offset that is infinite or no number is an error.
     pub fn make_offset_shape(&mut self) -> Result<()> {
         self.done = false;
+        if !self.offset.is_finite() || self.face_offset.iter().any(|(_, offset)| !offset.is_finite()) {
+            return Err(NOT_A_SIZE);
+        }
         // Does the shape consist of plane faces only?
         self.is_planar = self.is_planar()?;
         self.set_faces()?;
@@ -1039,7 +1043,7 @@ impl MakeOffset {
             let (f_pnt, m_pnt, l_pnt) = get_edge_points(&cur_edge, &face)?;
             if first.is_none() {
                 let norm = Vec3::from_points(&f_pnt, &m_pnt).crossed(&Vec3::from_points(&f_pnt, &l_pnt));
-                let the_apex = bt::pnt(apex);
+                let the_apex = bt::try_pnt(apex)?;
                 let y_dir = norm.crossed(&Vec3::from_points(&the_apex, &f_pnt));
                 let x_dir = y_dir.crossed(&norm);
                 let ax2 = Ax2::new(the_apex, Dir::from_vec(norm)?, Dir::from_vec(x_dir)?)?;
@@ -1355,7 +1359,7 @@ impl MakeOffset {
                 let oe_ori = oe.orientation();
                 oe.set_orientation(Orientation::Forward);
                 let oec = bt::curve_transformed(&oe)?.0.ok_or(null.clone())?;
-                let tol = cmax(bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
+                let tol = cmax(bt::try_tolerance_vertex(&v1)?, bt::try_tolerance_vertex(&v2)?);
                 let oev1 = bb.make_vertex(&oec.value(af)?, tol);
                 let oev2 = bb.make_vertex(&oec.value(al)?, tol);
                 bb.add(&oe, &oev1.oriented(Orientation::Forward))?;
@@ -1368,8 +1372,8 @@ impl MakeOffset {
                 return Err(null);
             }
             if let Some(c) = c.as_ref().filter(|c| !c.is_closed() && !c.is_periodic()) {
-                let pnt_f = bt::pnt(&v1);
-                let pnt_l = bt::pnt(&v2);
+                let pnt_f = bt::try_pnt(&v1)?;
+                let pnt_l = bt::try_pnt(&v2)?;
                 let dist_e = pnt_f.square_distance(&pnt_l);
                 if dist_e < precision::square_confusion() {
                     // Not closed, but both ends at one point.
@@ -1377,8 +1381,8 @@ impl MakeOffset {
                 }
                 let edge_tol = bt::tolerance_edge(&an_edge);
                 if dist_e < edge_tol {
-                    let pnt_of = bt::pnt(&v4);
-                    let pnt_ol = bt::pnt(&v3);
+                    let pnt_of = bt::try_pnt(&v4)?;
+                    let pnt_ol = bt::try_pnt(&v3)?;
                     if pnt_of.square_distance(&pnt_ol) > gp::resolution() {
                         let sin_value = cmin(2.0 * edge_tol / pnt_of.distance(&pnt_ol), 1.0);
                         let max_angle = cmin(sin_value.asin().abs(), std::f64::consts::FRAC_PI_4);
@@ -1937,7 +1941,7 @@ impl MakeOffset {
                 let e = topods::edge(&e)?;
                 if bt::degenerated(&e) {
                     let v = there(top_exp::first_vertex(&e, false), "BRepOffset_MakeOffset::CheckInputData")?;
-                    bad3d_pnts.push(bt::pnt(&v));
+                    bad3d_pnts.push(bt::try_pnt(&v)?);
                 }
             }
             for i in 0..=pnt_per_dim {
@@ -2325,7 +2329,7 @@ pub fn make_list(offset_faces: &mut Vec<Shape>, init_offset_face: &Image, faces:
 /// `EvalMax`: raises `tol` to the largest tolerance of a vertex.
 pub fn eval_max(s: &Shape, tol: &mut f64) -> Result<()> {
     for v in Explorer::find(s, ShapeEnum::Vertex) {
-        let tol_v = bt::tolerance_vertex(&topods::vertex(&v)?);
+        let tol_v = bt::try_tolerance_vertex(&topods::vertex(&v)?)?;
         if tol_v > *tol {
             *tol = tol_v;
         }
@@ -2481,7 +2485,7 @@ pub fn correct_solid(the_sol: &mut Solid, the_sol_list: &mut Vec<Shape>) -> Resu
         }
         let v = Iterator::next(&mut Explorer::find(&sh, ShapeEnum::Vertex));
         let v = topods::vertex(&v.ok_or(Error::NoSuchObject("BRepOffset_MakeOffset::CorrectSolid"))?)?;
-        sol_class.perform(&bt::pnt(&v), bt::tolerance_vertex(&v))?;
+        sol_class.perform(&bt::try_pnt(&v)?, bt::try_tolerance_vertex(&v)?)?;
         if sol_class.state() == State::In {
             if vol > 0.0 {
                 sh.reverse();
@@ -2665,7 +2669,7 @@ pub fn trim_edge(
                 Some(u) => u,
                 None => {
                     let c = bt::curve_transformed(ne)?.0.ok_or(Error::NullObject("TrimEdge"))?;
-                    let projector = ProjectPointOnCurve::new(&bt::pnt(&v), &c)?;
+                    let projector = ProjectPointOnCurve::new(&bt::try_pnt(&v)?, &c)?;
                     if projector.nb_points() == 0 {
                         return Ok(false);
                     }

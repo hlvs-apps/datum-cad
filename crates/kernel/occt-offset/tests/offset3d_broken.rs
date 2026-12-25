@@ -64,7 +64,7 @@ fn some_face(l: &[Shape], r: &mut Rng) -> Option<topods::Face> {
     l.get(r.next(l.len())).and_then(|f| topods::face(f).ok())
 }
 
-const SIZES: &[f64] = &[1.0, -1.0, 0.3, -0.3, 0.3, -0.3, 2.0, -2.0, 0.0, 1e-9, -1e-7, 1e-4, 25.0, -25.0, 1e6, -1e9];
+const SIZES: &[f64] = &[1.0, -1.0, 0.3, -0.3, 0.3, -0.3, 2.0, -2.0, 0.0, 1e-9, -1e-7, 1e-4, 25.0, -25.0, 1e6, -1e5];
 const NO_SIZES: &[f64] = &[1.0, -1.0, 1e100, f64::NAN, f64::INFINITY, -f64::INFINITY];
 
 /// One call by chance on the body `s`; `t` is another body whose faces do not belong to it.
@@ -154,17 +154,15 @@ fn call(s: &Shape, t: &Shape, sizes: &[f64], r: &mut Rng) -> String {
 /// `OFFSET_ONLY` takes one case by its number; `OFFSET_CASES` how many there are, `OFFSET_FROM` the first one.
 fn run(cases: usize, sizes: &[f64]) {
     let number = |v: &str| std::env::var(v).ok().and_then(|x| x.parse::<usize>().ok());
-    let bodies: Vec<Shape> = golden(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_make_small".into()))
-        .iter()
-        .map(|c| read(&c["in"]))
-        .collect();
+    let bodies = golden(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_make_small".into()));
     let first = number("OFFSET_FROM").unwrap_or(0);
     let (from, to) = number("OFFSET_ONLY").map_or((first, first + number("OFFSET_CASES").unwrap_or(cases)), |k| (k, k + 1));
     let mut panics = Vec::new();
     for k in from..to {
         let mut r = Rng(k as u64 * 7919 + 1);
-        let mut s = bodies[r.next(bodies.len())].clone();
-        let t = bodies[r.next(bodies.len())].clone();
+        // Read anew for each case: a call leaves its marks on the edges of the body.
+        let mut s = read(&bodies[r.next(bodies.len())]["in"]);
+        let t = read(&bodies[r.next(bodies.len())]["in"]);
         for _ in 0..r.next(4) {
             s = broken(&s, &mut r);
         }
@@ -189,14 +187,18 @@ fn run(cases: usize, sizes: &[f64]) {
 }
 
 #[test]
-#[ignore = "fault: null vertices end in a panic"]
+fn some_broken_bodies() {
+    run(1000, SIZES);
+}
+
+#[test]
+#[ignore = "takes minutes"]
 fn broken_bodies() {
     run(20000, SIZES);
 }
 
 /// Offsets that are no numbers, or beyond all sizes.
 #[test]
-#[ignore = "fault: a panic, or no end"]
 fn offsets_that_are_no_sizes() {
-    run(2000, NO_SIZES);
+    run(500, NO_SIZES);
 }

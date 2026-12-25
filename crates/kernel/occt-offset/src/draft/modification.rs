@@ -170,7 +170,7 @@ impl Modification for DraftModification {
 
     fn new_point(&self, v: &Vertex) -> occt_brepbuilder2::Result<Option<(Pnt, f64)>> {
         self.check_done()?;
-        Ok(self.v_map.seek(v).map(|i| (i.geometry, bt::tolerance_vertex(v))))
+        self.v_map.seek(v).map(|i| Ok((i.geometry, bt::try_tolerance_vertex(v)?))).transpose()
     }
 
     fn new_curve2d(
@@ -311,7 +311,7 @@ impl DraftModification {
                 }
             }
         }
-        Ok(Some((p, bt::tolerance_vertex(v).max(bt::tolerance_edge(e)))))
+        Ok(Some((p, bt::try_tolerance_vertex(v)?.max(bt::tolerance_edge(e)))))
     }
 }
 

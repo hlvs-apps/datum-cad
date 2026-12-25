@@ -523,7 +523,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_u_periodic()? {
                                 let up = sa.u_period()?;
-                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, precision::p_confusion());
+                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, occt_math::epsilon(up));
                                 u = nu;
                                 sol_valid = true;
                                 u_corr = true;
@@ -533,7 +533,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_v_periodic()? {
                                 let vp = sa.v_period()?;
-                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, precision::p_confusion());
+                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, occt_math::epsilon(vp));
                                 v = nv;
                                 sol_valid = true;
                             }

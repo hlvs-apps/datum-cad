@@ -286,8 +286,8 @@ impl DraftAngle {
                     Builder.update_vertex_tol(&a_vtx, tol)?;
                 } else if let Some(v) = self.vtx_to_replace.seek(&a_vtx) {
                     Builder.update_vertex_tol(&topods::vertex(v)?, tol)?;
-                } else if bt::tolerance_vertex(&a_vtx) < an_e_tol {
-                    let a_new_vtx = Builder.make_vertex(&bt::pnt(&a_vtx), tol).oriented(a_vtx.orientation());
+                } else if bt::try_tolerance_vertex(&a_vtx)? < an_e_tol {
+                    let a_new_vtx = Builder.make_vertex(&bt::try_pnt(&a_vtx)?, tol).oriented(a_vtx.orientation());
                     self.vtx_to_replace.bind(&a_vtx, a_new_vtx.into_shape());
                 }
             }
@@ -489,7 +489,7 @@ impl Cuts {
 
         let mut firstind = 0;
         if (par - first_par).abs() <= conf {
-            note(&vfirst, seam_edge, *par_on_seam, bt::tolerance_vertex(&vfirst))?;
+            note(&vfirst, seam_edge, *par_on_seam, bt::try_tolerance_vertex(&vfirst)?)?;
             firstind = 1;
         }
         let mut new_edges = Vec::new();
@@ -502,7 +502,7 @@ impl Cuts {
             if j + 1 == ns.pars.len() && (par - last_par).abs() <= conf {
                 new_v = vlast.clone();
                 if firstind == 1 && j == 1 {
-                    note(&vlast, seam_edge, *par_on_seam, bt::tolerance_vertex(&vlast))?;
+                    note(&vlast, seam_edge, *par_on_seam, bt::try_tolerance_vertex(&vlast)?)?;
                     break;
                 }
             } else {

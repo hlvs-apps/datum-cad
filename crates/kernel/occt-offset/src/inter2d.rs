@@ -207,15 +207,15 @@ pub fn store_vertices(
             continue;
         }
         let a_v = topods::vertex(x)?;
-        let a_p = bt::pnt(&a_v);
-        let a_tol = bt::tolerance_vertex(&a_v);
+        let a_p = bt::try_pnt(&a_v)?;
+        let a_tol = bt::try_tolerance_vertex(&a_v)?;
         if a_lvex.iter().any(|v| a_v.is_same(v)) {
             continue;
         }
         let mut a_lvc = Vec::new();
         for v in &a_lvex {
             let a_vex = topods::vertex(v)?;
-            if a_p.is_equal(&bt::pnt(&a_vex), a_tol + bt::tolerance_vertex(&a_vex)) {
+            if a_p.is_equal(&bt::try_pnt(&a_vex)?, a_tol + bt::try_tolerance_vertex(&a_vex)?) {
                 a_lvc.push(v.clone());
             }
         }
@@ -277,7 +277,7 @@ impl EdgePair<'_> {
         };
         let iter = TIterator::of(e);
         if iter.more() {
-            return Ok(Some(bt::pnt(&topods::vertex(iter.value())?)));
+            return Ok(Some(bt::try_pnt(&topods::vertex(iter.value())?)?));
         }
         let c_edeg = BRepAdaptorCurve::on_face(e, self.f)?;
         Ok(Some(c_edeg.d0(c_edeg.first_parameter())?))
@@ -361,10 +361,10 @@ impl EdgePair<'_> {
                 if v2.is_null() || v1.is_same(v2) && as_des.has_ascendant(v1) {
                     continue;
                 }
-                let p1 = bt::pnt(v1);
-                if p1.distance(&bt::pnt(v2)) < self.tol {
+                let p1 = bt::try_pnt(v1)?;
+                if p1.distance(&bt::try_pnt(v2)?) < self.tol {
                     let a_tol =
-                        if with_vertex_tol { bt::tolerance_vertex(v1).max(bt::tolerance_vertex(v2)) } else { self.tol };
+                        if with_vertex_tol { bt::try_tolerance_vertex(v1)?.max(bt::try_tolerance_vertex(v2)?) } else { self.tol };
                     let v = MakeVertex::new(&p1);
                     let internal = v.oriented(Orientation::Internal);
                     Builder.update_vertex_on_edge(&internal, u1, e1, a_tol)?;
@@ -383,13 +383,14 @@ impl EdgePair<'_> {
         let mut i = 0;
         while i < self.lv[0].len() {
             let v1 = topods::vertex(&self.lv[0][i])?;
-            let p1 = bt::pnt(&v1);
-            let is_double = |v2: &Vertex| {
+            let p1 = bt::try_pnt(&v1)?;
+            let mut is_double = false;
+            for v2 in &kept {
                 let a_tol =
-                    if with_vertex_tol { bt::tolerance_vertex(&v1).max(bt::tolerance_vertex(v2)) } else { self.tol };
-                p1.is_equal(&bt::pnt(v2), a_tol)
-            };
-            if kept.iter().any(is_double) {
+                    if with_vertex_tol { bt::try_tolerance_vertex(&v1)?.max(bt::try_tolerance_vertex(v2)?) } else { self.tol };
+                is_double = is_double || p1.is_equal(&bt::try_pnt(v2)?, a_tol);
+            }
+            if is_double {
                 self.lv[0].remove(i);
                 self.lv[1].remove(i);
             } else {
@@ -496,12 +497,12 @@ pub fn ref_edge_inter(
         if the_vref.is_null() {
             return Err(Error::NullObject("RefEdgeInter"));
         }
-        let pref = bt::pnt(the_vref);
+        let pref = bt::try_pnt(the_vref)?;
         let mut dmin = f64::MAX;
         let mut vmin = Vertex::default();
         for x in &pair.lv[0] {
             let v = topods::vertex(x)?;
-            let d = bt::pnt(&v).square_distance(&pref);
+            let d = bt::try_pnt(&v)?.square_distance(&pref);
             if d < dmin {
                 dmin = d;
                 vmin = v;
@@ -934,7 +935,7 @@ pub fn update_vertex(v: &Vertex, oe: &Edge, ne: &Edge, tol_conf: f64) -> Result<
     let nc = BRepAdaptorCurve::new(ne)?;
     let par_tol = precision::p_confusion();
     let (nf, nl) = (nc.first_parameter(), nc.last_parameter());
-    let p = bt::pnt(v);
+    let p = bt::try_pnt(v)?;
     let mut u = None;
     for par in [oc.first_parameter(), oc.last_parameter()] {
         if p.distance(&oc.d0(par)?) < tol_conf

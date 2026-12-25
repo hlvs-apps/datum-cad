@@ -675,7 +675,7 @@ impl DraftModification {
     /// The part of `perform` for the vertex `i` of the map. False when its point cannot be computed.
     fn perform_vertex(&mut self, i: usize) -> Result<bool> {
         let tvv = topods::vertex(self.v_map.find_key(i))?;
-        let vtori = bt::pnt(&tvv);
+        let vtori = bt::try_pnt(&tvv)?;
         let mut vinf = self.v_map.find_from_index(i).clone();
         let chosen = choose(&self.f_map, &mut self.e_map, &tvv, &mut vinf)?;
         let edges = vinf.edges().to_vec();
@@ -1235,7 +1235,7 @@ pub fn choose(
         }
     }
     let ac = GeomAdaptorCurve::new(the_e_map.seek(eref).ok_or(MISSING)?.geometry.as_ref().ok_or(NULL)?)?;
-    let p = bt::pnt(vtx);
+    let p = bt::try_pnt(vtx)?;
     let tgref = tangent_at(the_f_map, the_e_map, eref, &p)?;
 
     // An edge between other faces that leads elsewhere.
