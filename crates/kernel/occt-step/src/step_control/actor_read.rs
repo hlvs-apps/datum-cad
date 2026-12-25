@@ -904,7 +904,8 @@ impl ActorRead {
     ) -> BTreeSet<Ref<Any>> {
         let mut best = BTreeSet::new();
         let all = other_side::hypotheses(model, &tp.sides, self.precision);
-        if all.is_empty() {
+        // Of what is no solid nobody can say on which side it is.
+        if all.is_empty() || told.is_empty() {
             return best;
         }
         let cost = |is_first_look| other_side::cost(Some(body), told, &tp.sides, self.precision, 0, is_first_look);
