@@ -27,6 +27,7 @@ use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Shape, Shell, Vertex, Wire};
 
 use crate::helpers::{
+    not_null,
     curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, wire_edges,
     wire_edges_and_vertices, GcBRepCurve,
 };
@@ -279,7 +280,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
 pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
     let b = Builder;
     let sh = b.make_shell();
-    let closed = wire1.closed() && wire2.closed();
+    let closed = not_null(wire1)?.closed() && not_null(wire2)?.closed();
     let mut the_first = true;
     let mut couture = Edge::default();
     let mut edge4 = Edge::default();
