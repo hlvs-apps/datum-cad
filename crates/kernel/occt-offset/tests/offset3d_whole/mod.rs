@@ -25,6 +25,8 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     ("offset3d_bodies_all", "b579", &[24]),
     // OCCT's section line is short of a seam (`close_seam_gaps`), and a shell of two faces that is not valid is left.
     ("offset3d_fault_other", "k2_600", &[0]),
+    // OCCT's box of a part of a ring is too small here, too. The offset is larger than the wall: nothing is right.
+    ("offset3d_second", "s3_31", &[8]),
 ];
 
 /// Runs that differ (with `OFFSET_RUN` they are compared all the same), because OCCT's own result changes from run to run:

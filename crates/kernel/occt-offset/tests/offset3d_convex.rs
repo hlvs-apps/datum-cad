@@ -43,10 +43,10 @@ fn unit(a: V) -> V {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
-/// The body {x: n x <= d for all planes}: its volume, its area, the sum over the edges of length * outer angle, and the
-/// least outer angle. Nothing when an edge is so short that the kernel may take it for none.
-fn measure(planes: &[(V, f64)]) -> Option<[f64; 4]> {
-    let (mut volume, mut area, mut bend, mut least) = (0., 0., 0., PI);
+/// The body {x: n x <= d for all planes}: its volume, its area and the sum over the edges of length * outer angle.
+/// Nothing when an edge is so short that the kernel may take it for none.
+fn measure(planes: &[(V, f64)]) -> Option<[f64; 3]> {
+    let (mut volume, mut area, mut bend) = (0., 0., 0.);
     for (i, &(n, d)) in planes.iter().enumerate() {
         let x = unit(cross(n, if n[0].abs() < 0.7 { [1., 0., 0.] } else { [0., 1., 0.] }));
         let y = cross(n, x);
@@ -85,15 +85,13 @@ fn measure(planes: &[(V, f64)]) -> Option<[f64; 4]> {
                 return None;
             }
             // Each edge is met from both of its faces.
-            let angle = dot(n, planes[side].0).clamp(-1., 1.).acos();
-            bend += 0.5 * l * angle;
-            least = f64::min(least, angle);
+            bend += 0.5 * l * dot(n, planes[side].0).clamp(-1., 1.).acos();
         }
         let a = dot(s, n);
         area += a;
         volume += a * d / 3.;
     }
-    Some([volume, area, bend, least])
+    Some([volume, area, bend])
 }
 
 /// The same body made by the kernel: a large box less one for each plane.
@@ -127,9 +125,8 @@ fn placed(s: &Shape, r: &mut Rng, k: f64) -> Shape {
     Transform::new(s, &t, r.next() % 2 == 0).unwrap().shape().unwrap().clone()
 }
 
-/// Offsets the bodies with these numbers, those with an edge that BRepOffset takes for a tangent one or the others. What
-/// is wrong, and how many are right.
-fn wrong_ones(cases: impl Iterator<Item = u64>, shallow: bool) -> (Vec<String>, usize) {
+/// Offsets the bodies with these numbers: what is wrong, and how many results are right.
+fn wrong_ones(cases: impl Iterator<Item = u64>) -> (Vec<String>, usize) {
     let (mut right, mut wrong) = (0, Vec::new());
     for case in cases {
         let mut r = Rng(9000 + case);
@@ -150,15 +147,11 @@ fn wrong_ones(cases: impl Iterator<Item = u64>, shallow: bool) -> (Vec<String>, 
         for _ in 0..r.next() % 5 {
             planes.push((unit([r.real(-1., 1.), r.real(-1., 1.), r.real(-1., 1.)]), r.real(5., 9.)));
         }
-        let Some([v, a, m, least]) = measure(&planes) else { continue };
+        let Some([v, a, m]) = measure(&planes) else { continue };
         let k = [1., 1., 1., 0.1, 30.][(r.next() % 5) as usize];
         let s = placed(&body(&planes), &mut r, k);
         for d in [r.real(0.05, 0.5), r.real(0.5, 3.), r.real(3., 12.)] {
             let tol = 1e-3 * f64::min(k, 1.);
-            // MakeOffsetShape: up to this angle faces are tangent, and nothing goes between them.
-            if (least < 4. * f64::min(tol / (d * k / 2. + 1e-7), 1.).asin()) != shallow {
-                continue;
-            }
             let mut o = MakeOffset::new();
             o.initialize(&s, d * k, tol, OffsetMode::Skin, false, false, JoinType::Arc, false, false);
             let what = format!("{case} with {} planes, scale {k}, offset {}", planes.len(), d * k);
@@ -188,19 +181,22 @@ fn wrong_ones(cases: impl Iterator<Item = u64>, shallow: bool) -> (Vec<String>, 
     (wrong, right)
 }
 
+/// Bodies whose offset by 0.06 or 0.07 is wrong in OCCT as well: a corner is missing, or nothing comes back.
+const WRONG_IN_OCCT: [u64; 3] = [139, 216, 352];
+
 /// `OFFSET_CASES`: how many bodies.
 #[test]
 fn convex_bodies_grow_as_steiner_says() {
     let cases = std::env::var("OFFSET_CASES").ok().and_then(|x| x.parse().ok()).unwrap_or(60);
-    let (wrong, right) = wrong_ones(0..cases, false);
+    let (wrong, right) = wrong_ones((0..cases).filter(|c| !WRONG_IN_OCCT.contains(c)));
     assert!(wrong.is_empty() && right > 0, "{wrong:#?}");
 }
 
-/// The angle up to which faces count as tangent is 4 asin(2 tolerance / offset): 8 degrees for an offset of 0.06 and the
-/// tolerance 1e-3. The body comes back done, with a gap or without a shape, as in OCCT.
+/// In the second body two faces meet at 8 degrees. That is less than 4 asin(2 * tolerance / offset), up to which
+/// `MakeOffsetShape` takes them for tangent and puts nothing between them.
 #[test]
-#[ignore = "fault: a small offset over a blunt edge leaves a gap, as in OCCT"]
-fn blunt_edges_grow_as_steiner_says() {
-    let (wrong, right) = wrong_ones([139, 216, 352].into_iter(), true);
-    assert!(wrong.is_empty() && right > 0, "{wrong:#?}");
+#[ignore = "fault: small offsets of three convex bodies are not closed or have no shape, as in OCCT"]
+fn small_offsets_of_convex_bodies_are_right() {
+    let (wrong, _) = wrong_ones(WRONG_IN_OCCT.into_iter());
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
