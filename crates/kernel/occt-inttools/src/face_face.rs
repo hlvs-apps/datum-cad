@@ -42,6 +42,8 @@ use crate::wline_tool::WLineTool;
 
 /// A curve on a surface that is farther than this from the crossing line is made anew.
 const ASTRAY: f64 = 1e-6;
+/// Where that cannot be done, this much is let pass.
+const FAR_ASTRAY: f64 = 1e-5;
 
 /// Intersects the underlying surfaces of two faces (`IntTools_FaceFace`).
 pub struct FaceFace {
@@ -405,7 +407,7 @@ impl FaceFace {
                 match new {
                     Some(new) if k == 0 => c.set_first_curve2d(Some(new)),
                     Some(new) => c.set_second_curve2d(Some(new)),
-                    None => good = false,
+                    None => good &= off[k] <= FAR_ASTRAY.max(c.tolerance()),
                 }
             }
         }
