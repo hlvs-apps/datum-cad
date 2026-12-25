@@ -140,6 +140,13 @@ impl BRepAdaptorCurve2d {
         let (pc, first, last, _) = bt::curve_on_surface(e, f);
         if let Some(pc) = pc {
             self.curve.load_with_bounds(&pc, first, last)?;
+        } else if let (s @ Some(_), l) = bt::surface(f) {
+            // `curve_on_surface` gives no curve also where the projection on a plane is not ported: that is an error.
+            if let Err(e) = bt::curve_on_plane(e, s.as_ref(), &l) {
+                if let occt_extrema::Error::NotImplemented(m) = e {
+                    return Err(Error::NotImplemented(m));
+                }
+            }
         }
         Ok(())
     }
