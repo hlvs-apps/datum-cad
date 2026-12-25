@@ -355,6 +355,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-fillet2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gcc",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-shapediff",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-gcc"
 version = "0.1.0"
 dependencies = [
