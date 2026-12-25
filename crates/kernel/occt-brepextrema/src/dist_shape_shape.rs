@@ -110,6 +110,7 @@ fn edge_tol(e: &Edge, c: &AdCurve) -> Result<f64> {
 pub struct ExtPC {
     done: bool,
     sq: Vec<f64>,
+    min: Vec<bool>,
     pts: Vec<POnCurv>,
 }
 
@@ -121,7 +122,7 @@ impl ExtPC {
     /// The same with the vertex's point given (BRepExtrema builds vertices on the fly for PERFORM_C0).
     pub fn with_point(p: &Pnt, e: &Edge) -> Result<ExtPC> {
         if !bt::is_geometric_edge(e) {
-            return Ok(ExtPC { done: false, sq: vec![], pts: vec![] });
+            return Ok(ExtPC { done: false, sq: vec![], min: vec![], pts: vec![] });
         }
         let hc = edge_curve(e)?;
         let tol = edge_tol(e, &hc)?;
@@ -129,14 +130,15 @@ impl ExtPC {
         let mut x = ExtremaExtPC::initialized(&hc, u1, u2, tol)?;
         x.perform(p)?;
         let done = x.is_done();
-        let (mut sq, mut pts) = (vec![], vec![]);
+        let (mut sq, mut min, mut pts) = (vec![], vec![], vec![]);
         if done {
             for i in 1..=x.nb_ext()? {
                 sq.push(x.square_distance(i)?);
+                min.push(x.is_min(i)?);
                 pts.push(x.point(i)?);
             }
         }
-        Ok(ExtPC { done, sq, pts })
+        Ok(ExtPC { done, sq, min, pts })
     }
     pub fn is_done(&self) -> bool {
         self.done
@@ -149,6 +151,10 @@ impl ExtPC {
     }
     pub fn square_distance(&self, n: i32) -> Result<f64> {
         self.sq.get((n - 1) as usize).copied().ok_or(Error::OutOfRange("BRepExtrema_ExtPC::SquareDistance"))
+    }
+    /// Whether the distance is a minimum there, not a maximum.
+    pub fn is_min(&self, n: i32) -> Result<bool> {
+        self.min.get((n - 1) as usize).copied().ok_or(Error::OutOfRange("BRepExtrema_ExtPC::IsMin"))
     }
     pub fn parameter(&self, n: i32) -> Result<f64> {
         Ok(self.pts.get((n - 1) as usize).ok_or(Error::OutOfRange("BRepExtrema_ExtPC::Parameter"))?.parameter())
