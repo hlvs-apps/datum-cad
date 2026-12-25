@@ -581,6 +581,30 @@ pub fn set_uv_points_face(e: &Edge, f: &Face, pf: Pnt2d, pl: Pnt2d) {
     set_uv_points(&le, s.as_ref(), &l, pf, pl)
 }
 
+/// BRepTools::Update(F): the UV points of the edges of a face that is not checked yet, from their pcurves
+/// (BRepTools::UpdateFaceUVPoints). A locked edge ends it, as in the C++.
+pub fn update_face(f: &Face) {
+    if f.checked() {
+        return;
+    }
+    let (s, l) = surface(f);
+    let mut edges = Explorer::find(f, ShapeEnum::Edge);
+    while edges.more() {
+        let e = edges.current();
+        if e.locked() {
+            break;
+        }
+        let le = l.predivided(e.location());
+        if let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) {
+            if let Some(cr) = te.curves.iter_mut().find(|cr| cr.is_curve_on_surface_sl(s.as_ref(), &le)) {
+                cr.update();
+            }
+        }
+        edges.next();
+    }
+    f.set_checked(true);
+}
+
 /// BRep_Tool::HasContinuity(E, S1, S2, L1, L2)
 pub fn has_continuity_ss(e: &Edge, s1: Option<&HSurface>, s2: Option<&HSurface>, l1: &Location, l2: &Location) -> bool {
     let l1 = l1.predivided(e.location());
