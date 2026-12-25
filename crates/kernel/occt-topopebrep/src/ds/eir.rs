@@ -139,7 +139,7 @@ fn fun_reducer_edge3d(
 
             if d2.st != d1.st || d2.s != d1.s {
                 let mut eshared = Shape::default();
-                if !fun_tool_e_shared(&vos.oov, &f1, &f2, &mut eshared)? || !bds.has_shape(&eshared, true) {
+                if !fun_tool_e_shared(&vos.oov, &f1, &f2, &mut eshared) || !bds.has_shape(&eshared, true) {
                     return Ok(());
                 }
                 d1.s = bds.shape_index(&eshared, true);
@@ -323,8 +323,7 @@ fn fun_recl_se2(
 
         let v1 = bds.shape(d1.g, true);
         let e1 = topods::edge(&bds.shape(d1.s, true))?;
-        let mut vclo1 = Vertex::default();
-        if !closed_e(&e1, &mut vclo1)? || !vclo1.is_same(&v1) || !fun_ds_sdm(bds, &e, &e1) {
+        if !closed_e(&e1)?.is_some_and(|vclo1| vclo1.is_same(&v1)) || !fun_ds_sdm(bds, &e, &e1) {
             it1 += 1;
             continue;
         }
@@ -377,7 +376,7 @@ fn fun_unkeep_evi_on_gb1(bds: &DataStructure, eix: i32, li: &mut Vec<HInterferen
     while let Some(i) = li.get(it).map(|i| i.get()) {
         let on_e = i.as_edge_vertex().is_some()
             && i.geometry_type() == Kind::Vertex
-            && fun_tool_orient_vin_e(&topods::vertex(&bds.shape(i.geometry(), true))?, &e)? != 0;
+            && fun_tool_orient_vin_e(&topods::vertex(&bds.shape(i.geometry(), true))?, &e) != 0;
         if on_e {
             li.remove(it);
         } else {

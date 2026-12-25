@@ -1,18 +1,13 @@
-//! `TopOpeBRepDS_redu.cxx`.
+//! `TopOpeBRepDS_redu.cxx`. `FUN_ds_redu2d1d`, the only one here that needs `TopOpeBRepTool_makeTransition`, is not
+//! called by anything in OCCT and left out.
 
-use occt_gp::Pnt2d;
-use occt_topo::brep::tool as brep_tool;
-use occt_topo::{topods, Orientation, ShapeEnum, State};
+use occt_topo::{Orientation, ShapeEnum, State};
 
-use super::export::idata;
 use crate::ds::{
-    fds_assign, fds_parameter, fun_ds_has_i2d, fun_select_s_kinterference, fun_select_traor_iinterference,
+    fds_assign, fun_ds_has_i2d, fun_select_s_kinterference, fun_select_traor_iinterference,
     fun_select_trash_ainterference, DataStructure, HInterference, Kind, Transition,
 };
-use crate::error::{Error, Result};
-use crate::tool::{
-    fun_tool_in_s, fun_tool_is_closing_e, fun_tool_par_e_with_tol, fun_tool_paron_ef_with_tol, MakeTransition,
-};
+use crate::error::Result;
 
 /// `FUN_scanloi`, TopOpeBRepDS_redu.cxx line 35.
 pub fn fun_scanloi(
@@ -35,88 +30,6 @@ pub fn fun_scanloi(
     *int = fun_select_traor_iinterference(l_ext, Orientation::Internal, l_int)?;
     *ext = l_ext.len() as i32;
     Ok(())
-}
-
-/// `FUN_ds_redu2d1d`, TopOpeBRepDS_redu.cxx line 58.
-///
-/// Attached to the edge `ise`: `l1d = {I1d=(Tr1d(Esd),vG,Esd)}`, `i2d = (Tr2d(F),vG,E)`; vG is not a vertex of SE. It
-/// makes `(newT2d(F),vG,E)` of `i2d`, where Esd is an edge of F, and says whether it set `new_t2d`.
-pub fn fun_ds_redu2d1d(
-    bds: &DataStructure,
-    ise: i32,
-    i2d: &HInterference,
-    l1d: &[HInterference],
-    new_t2d: &mut Transition,
-) -> Result<bool> {
-    let d2 = idata(i2d);
-    let t2d = *i2d.get().transition();
-    let o2 = t2d.orientation(State::In);
-    new_t2d.set_index(d2.ib);
-    new_t2d.set_orientation(o2);
-    if d2.ib != d2.ia || d2.sb != ShapeEnum::Face || d2.gt != Kind::Vertex {
-        return Ok(false);
-    }
-
-    let se = topods::edge(&bds.shape(ise, true))?;
-    let f = topods::face(&bds.shape(d2.ib, true))?;
-    let tol_f = brep_tool::tolerance_face(&f) * 1.0e2;
-    let e = topods::edge(&bds.shape(d2.s, true))?;
-    let tol_e = brep_tool::tolerance_edge(&e) * 1.0e2;
-    if fun_tool_is_closing_e(&e, &f, &f)? {
-        if t2d.before() == t2d.after() {
-            return Ok(false);
-        }
-        let (pbef, paft, factor) = (0.0, 0.0, 1.0e-4);
-        let par_se = fds_parameter(i2d)?;
-        let mut par_e = 0.0;
-        if !fun_tool_par_e_with_tol(&se, par_se, &e, &mut par_e, tol_e)? {
-            return Ok(false);
-        }
-        let mut uv = Pnt2d::default();
-        if !fun_tool_paron_ef_with_tol(&e, par_e, &f, &mut uv, tol_f)? {
-            return Ok(false);
-        }
-
-        let mut mkt = MakeTransition::new();
-        let (mut stb1, mut sta1) = (State::Unknown, State::Unknown);
-        let ok = mkt.initialize(&se, pbef, paft, par_se, &f, &uv, factor)?
-            && mkt.set_rest(&e, par_e)
-            && mkt.mk_ton_e(&mut stb1, &mut sta1)?;
-        if ok {
-            new_t2d.set_state_before(stb1);
-            new_t2d.set_state_after(sta1);
-        }
-        return Ok(ok);
-    }
-
-    let (mut before_in1d, mut after_in1d) = (false, false);
-    for i1d in l1d {
-        let d1 = idata(i1d);
-        if d1.ib != d1.ia {
-            continue;
-        }
-        let o1 = i1d.get().transition().orientation(State::In);
-        let esd = topods::edge(&bds.shape(d1.ib, true))?;
-        if !fun_tool_in_s(&esd, &f) {
-            continue;
-        }
-
-        match o1 {
-            // I1d INTERNAL -> NO I2d
-            Orientation::Internal => return Ok(false),
-            Orientation::Reversed => before_in1d = true,
-            Orientation::Forward => after_in1d = true,
-            Orientation::External => {}
-        }
-    }
-
-    if before_in1d {
-        new_t2d.set_state_before(State::In);
-    }
-    if after_in1d {
-        new_t2d.set_state_after(State::In);
-    }
-    Ok(true)
 }
 
 /// The interferences of one dimension by orientation: what `FUN_scanloi` gives.

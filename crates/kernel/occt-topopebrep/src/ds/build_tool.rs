@@ -89,7 +89,7 @@ impl BuildTool {
 /// is not.
 pub fn fun_uiso_line_on_sphe(f: &Shape, pc: &HCurve2d) -> Result<bool> {
     let sss = basis_surface_of_face(&topods::face(f)?).ok_or(Error::NullObject("FUN_UisoLineOnSphe"))?;
-    let lll = basis_curve2d(pc)?.ok_or(Error::NullObject("FUN_UisoLineOnSphe"))?;
+    let lll = basis_curve2d(pc);
     Ok(match (&*sss, &*lll) {
         (GSurface::Sphere(_), Curve2d::Line(l)) => {
             l.direction().x().abs() < precision::parametric(precision::confusion())

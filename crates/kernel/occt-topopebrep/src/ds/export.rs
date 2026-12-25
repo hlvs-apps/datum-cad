@@ -14,7 +14,7 @@ use std::rc::Rc;
 use occt_gp::{precision, Dir, Pnt, Vec3};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::topods;
-use occt_topo::{Edge, Face, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Edge, Face, Shape, ShapeEnum, State};
 
 use crate::ds::{
     fun_select_s_kinterference, fun_select_trash_ainterference, Config, DataStructure, HDataStructure, HInterference,
@@ -285,12 +285,10 @@ pub fn fds_loi_inf_sup(
         return Ok(true);
     }
 
-    let mut v = Vertex::default();
-    let eclosed = closed_e(e, &mut v)?;
     let tole = brep_tool::tolerance_edge(e);
     let mut tol = precision::parametric(tole);
     *is_on_bound_per = false;
-    if eclosed {
+    if let Some(v) = closed_e(e)? {
         let tolv = precision::parametric(brep_tool::tolerance_vertex(&v));
         if tolv > tol {
             tol = tolv;

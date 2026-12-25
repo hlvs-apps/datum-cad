@@ -11,9 +11,9 @@ use std::collections::BTreeSet;
 use occt_gp::precision;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::topods;
-use occt_topo::{Orientation, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Orientation, Shape, ShapeEnum, State};
 
-use super::export::{fds_assign, fds_copy, fun_ds_get_vsdm, fun_ds_getoov, fun_ds_sdm, idata};
+use super::export::{fds_assign, fds_copy, fun_ds_get_vsdm, fun_ds_sdm, idata};
 use super::interference_tool::{make_curve_interference, make_edge_interference, make_edge_vertex_interference};
 use crate::ds::{Config, DataStructure, HInterference, Interference, Kind, Tki, Transition};
 use crate::error::Result;
@@ -181,9 +181,7 @@ pub fn fun_reducedoublons(li: &mut Vec<HInterference>, bds: &DataStructure, six:
             if let (Some(evi1), Some(evi2)) = (i1.as_edge_vertex(), i2.as_edge_vertex()) {
                 // On the closing vertex of E any two are the same. The C++ means to ask whether the geometry is that
                 // vertex, but compares it with itself.
-                let mut vclo = Vertex::default();
-                let eclosed = closed_e(&topods::edge(&e)?, &mut vclo)?;
-                if !eclosed {
+                if closed_e(&topods::edge(&e)?)?.is_none() {
                     // if interf are EVI compare parameters
                     let tol_e = fun_tool_maxtol(&e)?;
                     let t = precision::parametric(tol_e);
@@ -296,7 +294,7 @@ fn fun_select3d_i(
             let mut same_s_or_shared_e = d2.st == d1.st && d2.s == d1.s;
             if !same_s_or_shared_e && vos.sta > 1 {
                 let mut eshared = Shape::default();
-                if !fun_tool_e_shared(&vos.oov, &f1, &f2, &mut eshared)? {
+                if !fun_tool_e_shared(&vos.oov, &f1, &f2, &mut eshared) {
                     it2 += 1;
                     continue;
                 }

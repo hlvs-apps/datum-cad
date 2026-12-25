@@ -42,7 +42,7 @@ fn uv_bounds_of_edge(f: &Face, e: &Edge) -> Result<(f64, f64, f64, f64)> {
     let free = e.free();
     let bb = Builder;
     let w = bb.make_wire();
-    bb.add(&w, &if f.orientation() == Orientation::Reversed { e.reversed() } else { e.clone() })?;
+    bb.add(&w, &if f.orientation() == Orientation::Reversed { e.as_shape().reversed() } else { e.as_shape().clone() })?;
     let only = f.empty_copied().oriented(Orientation::Forward);
     bb.add(&only, &w)?;
     e.set_free(free);

@@ -139,7 +139,7 @@ pub use process_interferences_tool::{
     fun_transition_indexequal, fun_transition_shapeequal, fun_transition_stateequal, fun_unkeep_unknown,
     make_cpv_interference, make_epv_interference, make_epv_interference_on,
 };
-pub use redu::{fun_ds_get_tr, fun_ds_redu2d1d, fun_scanloi};
+pub use redu::{fun_ds_get_tr, fun_scanloi};
 pub use reducer::Reducer;
 pub use repvg::{fds_repvg, fds_repvg2};
 pub use samdom::SameDomains;

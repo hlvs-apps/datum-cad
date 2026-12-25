@@ -8,7 +8,6 @@ use crate::ds::HDataStructure;
 
 /// The two lists of each shape with shapes of the same domain. The C++ keeps them, and the data structure, in static
 /// variables from `FDSSDM_prepare` to `FDSSDM_Close`.
-#[derive(Debug)]
 pub struct SameDomains {
     hds: Rc<HDataStructure>,
     /// The shapes on the side of the key, and those on the other side.
