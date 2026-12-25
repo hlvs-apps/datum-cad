@@ -3,6 +3,7 @@
 
 use super::{each, outlines, turned_right_side_out};
 use crate::Outcome;
+use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_offset::api::make_offset::MakeWireOffset;
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
 use occt_topo::{Face, Shape, ShapeEnum, Wire};
@@ -14,11 +15,15 @@ pub fn outline(s: Shape, by: f64) -> Outcome<Shape> {
     let mut m = MakeWireOffset::from_face(&Face::try_from(s)?, JoinType::Arc, false);
     m.perform(by, 0.0)?;
     if !m.is_done() {
-        return Err("offset: not done".into());
+        return Err(m.error().map_or("offset: not done".into(), |e| format!("offset: not done: {e}")).into());
     }
     let mut wires = each(m.shape(), ShapeEnum::Wire);
     match (wires.pop(), wires.len()) {
-        (Some(w), 0) => outlines::face(&Wire::try_from(w)?),
+        // The plane that the edges have pcurves on, as datum takes it (BRepBuilderAPI_MakeFace with OnlyPlane).
+        (Some(w), 0) => {
+            let (_, face) = make_face_wire(&Wire::try_from(w)?, true)?;
+            Ok(face.ok_or("offset: no face")?.into_shape())
+        }
         (_, others) => Err(format!("offset: {others} wires besides the last").into()),
     }
 }

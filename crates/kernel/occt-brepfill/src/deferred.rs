@@ -105,23 +105,3 @@ impl Evolved {
         ))
     }
 }
-
-/// Deferred port of `BRepFill_OffsetWire` (depends on `BRepFill_TrimEdgeTool` / 2D offsets).
-#[derive(Debug, Default)]
-pub struct OffsetWire;
-
-impl OffsetWire {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented(
-            "BRepFill_OffsetWire (deferred: depends on 2D offset/trim tools)",
-        ))
-    }
-    pub fn shape(&self) -> Result<Shape> {
-        Err(Error::NotImplemented(
-            "BRepFill_OffsetWire (deferred: depends on 2D offset/trim tools)",
-        ))
-    }
-}

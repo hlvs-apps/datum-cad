@@ -59,6 +59,10 @@ pub enum Error {
     Check(occt_check::Error),
     /// `BRepClass3d` error
     Classify(occt_classify::Error),
+    /// `Geom2dInt` error
+    Int2d(occt_int2d::Error),
+    /// `BRepMAT2d` error
+    Mat2d(occt_mat2d::Error),
 }
 
 impl fmt::Display for Error {
@@ -89,6 +93,8 @@ impl fmt::Display for Error {
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
             Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::Mat2d(e) => write!(f, "mat2d: {e}"),
         }
     }
 }
@@ -121,5 +127,7 @@ impl_from_err!(occt_projapprox::Error, ProjApprox);
 impl_from_err!(occt_geomfill::Error, GeomFill);
 impl_from_err!(occt_check::Error, Check);
 impl_from_err!(occt_classify::Error, Classify);
+impl_from_err!(occt_int2d::Error, Int2d);
+impl_from_err!(occt_mat2d::Error, Mat2d);
 
 pub type Result<T> = std::result::Result<T, Error>;
