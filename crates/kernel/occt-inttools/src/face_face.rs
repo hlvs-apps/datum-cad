@@ -440,8 +440,8 @@ impl FaceFace {
         let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
         let mut long = Vec::new();
         if known {
-            for c in &self.my_seq_of_curve {
-                long.push(search.know(c)?);
+            for (i, c) in self.my_seq_of_curve.iter().enumerate() {
+                long.push(search.know(i, c)?);
             }
         }
         let lost = search.run(&parts[0], &parts[1])?;
@@ -482,6 +482,9 @@ impl FaceFace {
             self.my_seq_of_curve.clear();
         } else if !lost.lines.is_empty() {
             // (A curve that is hardly longer than a point is all that OCCT found of a line that is there now.)
+            for &i in &lost.anew {
+                long[i] = false;
+            }
             let mut long = long.into_iter();
             self.my_seq_of_curve.retain(|_| long.next() != Some(false));
         }

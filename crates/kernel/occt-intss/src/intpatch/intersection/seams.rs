@@ -98,6 +98,11 @@ impl<'a> Two<'a> {
         Ok(Two { s1, s2, lo, hi, closed, step, tol })
     }
 
+    /// The longest step of a walk, for each parameter.
+    pub fn step(&self) -> Uv {
+        self.step
+    }
+
     pub fn width(&self, i: usize) -> f64 {
         self.hi[i] - self.lo[i]
     }

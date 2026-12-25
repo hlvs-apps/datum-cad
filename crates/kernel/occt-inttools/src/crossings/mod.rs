@@ -41,6 +41,8 @@ pub(crate) struct Lost {
     /// How many pairs of pieces it took, and how many were left when it ended early.
     pub pairs: usize,
     pub left: usize,
+    /// Which of the known curves are among the lines again, because they were not whole.
+    pub anew: Vec<usize>,
     /// Pairs too small to cut that may still cross in any way.
     pub specks: usize,
 }
@@ -63,6 +65,8 @@ pub(crate) struct Search<'a> {
     period: [Option<f64>; 4],
     tol: f64,
     tracks: Vec<Track>,
+    /// The numbers of the known curves that the first tracks are.
+    known: Vec<usize>,
     lost: Lost,
 }
 
@@ -73,11 +77,11 @@ impl<'a> Search<'a> {
             [s.is_u_periodic().then(|| s.u_period().ok()).flatten(), s.is_v_periodic().then(|| s.v_period().ok()).flatten()]
         };
         let ([a0, a1], [b0, b1]) = (of(a), of(b));
-        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), lost: Lost::default() }
+        Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), known: Vec::new(), lost: Lost::default() }
     }
 
-    /// A curve that is known already. No if it is too short to say that the line is known where it is.
-    pub fn know(&mut self, c: &Curve3d) -> Result<bool> {
+    /// A curve that is known already, with its number. No if it is too short to say that the line is known where it is.
+    pub fn know(&mut self, number: usize, c: &Curve3d) -> Result<bool> {
         let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(true) };
         let (from, to) = (c3.first_parameter(), c3.last_parameter());
         if !is_finite(from) || !is_finite(to) {
@@ -107,6 +111,7 @@ impl<'a> Search<'a> {
             }
         }
         self.tracks.push(Track(at));
+        self.known.push(number);
         Ok(true)
     }
 
@@ -201,10 +206,20 @@ impl<'a> Search<'a> {
             }
         }
         let mut more = Vec::new();
+        let mut loops = Vec::new();
         for (k, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.0.len() > 1) {
             let at = &t.0;
             let last = at.len() - 1;
-            if place(&at[0]).zip(place(&at[last])).is_none_or(|(p, q)| length(sub(p, q)) < near) {
+            let Some(gap) = place(&at[0]).zip(place(&at[last])).map(|(p, q)| length(sub(p, q))) else { continue };
+            if gap < near {
+                // A loop that does not quite close: its two ends would be two corners.
+                let inside = (0..4).all(|i| (at[0][i] - at[last][i]).abs() < 1e-3 * self.two.width(i));
+                if let Some(number) = self.known.get(k).filter(|_| gap > self.tol && inside) {
+                    let on = self.nearest(&at[0], &self.two.step(), &at[0]).and_then(|x| self.two.trace(&x));
+                    if let Some(t) = on.filter(|t| t.ends == [End::Closed; 2]) {
+                        loops.push((k, *number, t.at));
+                    }
+                }
                 continue;
             }
             for (x, beside) in [(at[0], at[1]), (at[last], at[last - 1])] {
@@ -225,6 +240,11 @@ impl<'a> Search<'a> {
                 }
                 more.push((on, met.is_some() || end != End::Lost));
             }
+        }
+        for (k, number, at) in loops {
+            self.lost.anew.push(number);
+            self.lost.lines.push(at.clone());
+            self.tracks[k] = Track(at);
         }
         for (on, whole) in more.into_iter().filter(|(on, _)| on.len() > 1) {
             if whole { &mut self.lost.lines } else { &mut self.lost.stuck }.push(on.clone());
