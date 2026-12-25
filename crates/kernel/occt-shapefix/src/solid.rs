@@ -44,6 +44,18 @@ fn has_edges(s: &Shape) -> bool {
     first_of(s, ShapeEnum::Edge).is_some()
 }
 
+/// The solid of a shell that seems to be turned inside out, turned round; `None` if it is not. OCCT asks the classifier only
+/// once. Where faces touch each other it may find the point at infinity inside of the shell and of the turned one; then the
+/// volume says which is right.
+fn turned_solid(shell: &Shape) -> Result<Option<Solid>> {
+    let turned = solid_of(&shell.reversed())?;
+    let is_right = match infinite_state(&turned) {
+        Ok(State::In) => occt_gprop::volume_properties(&turned, false, false).map_or(true, |v| v.mass() >= 0.),
+        _ => true,
+    };
+    Ok(is_right.then_some(turned))
+}
+
 /// Shells with the shells that lie in them, and the state at infinity of each: 1 inside, 2 outside, 0 not known.
 #[derive(Default)]
 struct Nesting {
@@ -208,8 +220,10 @@ fn create_solids(shape: &Shape) -> Result<(bool, IndexedMapOfShape)> {
             },
         };
         if inf == State::In {
-            is_done = true;
-            solid = solid_of(&shell.reversed())?;
+            if let Some(turned) = turned_solid(shell)? {
+                is_done = true;
+                solid = turned;
+            }
         }
         for h in holes {
             let inf = match nesting.status.seek(h) {
@@ -410,8 +424,10 @@ impl ShapeFixSolid {
         }
         let solid = solid_of(shell)?;
         if infinite_state(&solid).is_ok_and(|s| s == State::In) {
-            self.status |= encode_status(Status::Done2);
-            return solid_of(&shell.reversed());
+            if let Some(turned) = turned_solid(shell)? {
+                self.status |= encode_status(Status::Done2);
+                return Ok(turned);
+            }
         }
         Ok(solid)
     }
