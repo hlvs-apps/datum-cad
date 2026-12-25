@@ -75,7 +75,7 @@ fn try_new_pcurve(e: &Edge, face: &Face, c2d: &mut Option<HCurve2d>, first: &mut
     b.update_edge_pcurve_face(&edge, c2d.clone(), face, 0.)?;
     b.range_face(&edge, face, *first, *last)?;
     b.same_range(&edge, false)?;
-    ShapeFixEdge::new().fix_same_parameter_face(&edge, face, 0.);
+    ShapeFixEdge::new().fix_same_parameter_face(&edge, face, 0.)?;
     (*c2d, *first, *last) = pcurve(&edge, face);
     *tol = bt::tolerance_edge(&edge);
     Ok(true)
@@ -181,7 +181,7 @@ fn remove_loop(e: &Edge, face: &Face, ip: &IntersectionPoint, tolfact: f64, prec
     b_.update_edge_pcurve_face(e, bs, face, 0.)?;
     b_.range_face(e, face, f, l)?;
     b_.same_range(e, false)?;
-    ShapeFixEdge::new().fix_same_parameter(e, 0.);
+    ShapeFixEdge::new().fix_same_parameter(e, 0.)?;
     Ok(true)
 }
 
@@ -222,8 +222,8 @@ fn split_at_loop(e: &Edge, face: &Face, ip: &IntersectionPoint) -> Result<Option
         b_.range(&n, first, last, false)?;
         b_.same_range(&n, false)?;
         let mut sfe = ShapeFixEdge::new();
-        sfe.fix_same_parameter(&n, 0.);
-        sfe.fix_vertex_tolerance(&n);
+        sfe.fix_same_parameter(&n, 0.)?;
+        sfe.fix_vertex_tolerance(&n)?;
         Ok(n)
     };
     let e1 = match (trim1, trim3) {
@@ -400,10 +400,10 @@ impl ShapeFixWire {
             if v.is_null() {
                 continue;
             }
-            let p = bt::pnt(&v);
+            let p = point_of(&v)?;
             // 1: singular along u, 2: along v.
             let mut is_deg = 0;
-            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, bt::tolerance_vertex(&v))) {
+            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, tol_of(&v)?)) {
                 is_deg = if (d1.x() - d2.x()).abs() > (d1.y() - d2.y()).abs() { 1 } else { 2 };
             }
             let c1 = sae.pcurve_face(e1, &face, true);
@@ -554,7 +554,7 @@ impl ShapeFixWire {
         if !self.is_ready() {
             return Ok(false);
         }
-        let (_, p2d1, p2d2) = self.analyzer.check_degenerated_p2d(num);
+        let (_, p2d1, p2d2) = self.analyzer.check_degenerated_p2d(num)?;
         if self.analyzer.last_check_status(Status::Fail1) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -605,7 +605,7 @@ impl ShapeFixWire {
         if !self.is_ready() {
             return Ok(false);
         }
-        let (_, mut points2d, mut points3d) = self.analyzer.check_self_intersecting_edge_pts(num);
+        let (_, mut points2d, mut points3d) = self.analyzer.check_self_intersecting_edge_pts(num)?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -621,8 +621,8 @@ impl ShapeFixWire {
         let mode = self.modes.modify_remove_loop;
         if mode < 1 {
             let (v1, v2) = (sae.first_vertex(&e), sae.last_vertex(&e));
-            let (mut tol1, mut tol2) = (bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
-            let (pnt1, pnt2) = (bt::pnt(&v1), bt::pnt(&v2));
+            let (mut tol1, mut tol2) = (tol_of(&v1)?, tol_of(&v2)?);
+            let (pnt1, pnt2) = (point_of(&v1)?, point_of(&v2)?);
             let (c2d, f2d, l2d) = sae.pcurve_face(&e, &face, false);
             for _ in 0..30 {
                 let mut loop_removed = false;
@@ -663,7 +663,7 @@ impl ShapeFixWire {
                     break;
                 }
                 // Is it gone? If not, the old pcurve comes back and the next point is tried.
-                let (_, p2, p3) = self.analyzer.check_self_intersecting_edge_pts(num);
+                let (_, p2, p3) = self.analyzer.check_self_intersecting_edge_pts(num)?;
                 if !self.analyzer.last_check_status(Status::Done) {
                     break;
                 }
@@ -716,7 +716,7 @@ impl ShapeFixWire {
         if !self.is_ready() || self.nb_edges() < 2 {
             return Ok(false);
         }
-        let (_, points2d, points3d, errors) = self.analyzer.check_intersecting_adj_pts(num);
+        let (_, points2d, points3d, errors) = self.analyzer.check_intersecting_adj_pts(num)?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -742,8 +742,8 @@ impl ShapeFixWire {
         let b = Builder;
         let (mut vp, mut v1) = (sae.first_vertex(&e1), sae.last_vertex(&e1));
         let (mut v2, mut vn) = (sae.first_vertex(&e2), sae.last_vertex(&e2));
-        let mut tol = bt::tolerance_vertex(&v1);
-        let mut pnt = bt::pnt(&v1);
+        let mut tol = tol_of(&v1)?;
+        let mut pnt = point_of(&v1)?;
         let (mut prev_range1, mut prev_range2) = (precision::REAL_LAST, precision::REAL_LAST);
         let (mut cut_edge1, mut cut_edge2, mut is_cut_line, mut is_changed_edge) = (false, false, false, false);
         for ((ip, pint), &rad) in points2d.iter().zip(&points3d).zip(&errors) {
@@ -797,19 +797,19 @@ impl ShapeFixWire {
             if loc_may_edit {
                 newtol = 1.0001 * (pnt.distance(pint) + rad);
                 let tool = ShapeFixSplitTool::new();
-                let mut cut = |e: &Edge, pend: f64, param: f64| {
-                    let (done, line) = tool.cut_edge(e, pend, param, &face);
+                let mut cut = |e: &Edge, pend: f64, param: f64| -> Result<bool> {
+                    let (done, line) = tool.cut_edge(e, pend, param, &face)?;
                     is_cut_line = line;
-                    done
+                    Ok(done)
                 };
-                if cut(&e1, if is_forward1 { a1 } else { b1 }, param1) {
+                if cut(&e1, if is_forward1 { a1 } else { b1 }, param1)? {
                     cut_edge1 = true;
                 } else if v1.is_same(&vp) {
                     self.statuses.last_fix |= enc(Status::Done3);
                 } else {
                     loc_may_edit = false;
                 }
-                if cut(&e2, if is_forward2 { b2 } else { a2 }, param2) {
+                if cut(&e2, if is_forward2 { b2 } else { a2 }, param2)? {
                     cut_edge2 = true;
                 } else if v2.is_same(&vn) {
                     self.statuses.last_fix |= enc(Status::Done4);
@@ -849,7 +849,7 @@ impl ShapeFixWire {
                 if let Some(c) = &ctx {
                     e = as_e(&c.apply(&e));
                 }
-                self.fix_edge.fix_same_parameter(&e, 0.);
+                self.fix_edge.fix_same_parameter(&e, 0.)?;
             }
         }
         if cut_edge1 || cut_edge2 {
@@ -864,7 +864,7 @@ impl ShapeFixWire {
         if !self.is_ready() {
             return Ok(false);
         }
-        let (_, points2d, points3d, errors) = self.analyzer.check_intersecting_pair_pts(num1, num2);
+        let (_, points2d, points3d, errors) = self.analyzer.check_intersecting_pair_pts(num1, num2)?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -979,7 +979,7 @@ impl ShapeFixWire {
         let (true, Some(surf)) = (self.is_ready(), self.surface()) else { return Ok(false) };
         let prec = self.root.precision();
         let max_tol = self.root.max_tolerance();
-        let (_, p2d1, p2d2) = self.analyzer.check_lacking_edge(num, if force { prec } else { 0. });
+        let (_, p2d1, p2d2) = self.analyzer.check_lacking_edge(num, if force { prec } else { 0. })?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -992,7 +992,7 @@ impl ShapeFixWire {
         let (e1, e2) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
         let sae = ShapeAnalysisEdge::new();
         let (v1, v2) = (sae.last_vertex(&e1), sae.first_vertex(&e2));
-        let tol = max(bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
+        let tol = max(tol_of(&v1)?, tol_of(&v2)?);
         let dist2d = self.analyzer.max_distance_2d();
         let mut inctol = self.analyzer.max_distance_3d();
         let face = self.face();
@@ -1046,7 +1046,7 @@ impl ShapeFixWire {
                     do_increase = true;
                 }
             } else if !do_add_long {
-                let (a, b) = (bt::pnt(&v1), bt::pnt(&v2));
+                let (a, b) = (point_of(&v1)?, point_of(&v2)?);
                 let pv = Pnt::from_xyz(a.xyz().added(b.xyz()).multiplied(0.5));
                 let pm = surf.borrow().value(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()));
                 let dist = pv.distance(&pm);
@@ -1242,7 +1242,7 @@ impl ShapeFixWire {
         let num1 = if num == nb { 1 } else { num + 1 };
         let (e1, e2) = (self.analyzer.edge(num), self.analyzer.edge(num1));
         let (v1, v2) = (sae.first_vertex(&e1), sae.last_vertex(&e2));
-        let vm = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001);
+        let vm = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001)?;
         let mut vs = sae.first_vertex(&e2);
         if vs.is_same(&v1) || vs.is_same(&v2) {
             vs = vm.clone();

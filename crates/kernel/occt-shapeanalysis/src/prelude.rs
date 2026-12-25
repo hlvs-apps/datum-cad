@@ -49,6 +49,14 @@ pub fn bind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape, v: V) {
     }
 }
 
+/// NCollection_DataMap::UnBind.
+pub fn unbind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape) {
+    let i = m.find_index(k);
+    if i != 0 {
+        m.remove_from_index(i);
+    }
+}
+
 /// The list bound to a key, made empty when there is none.
 pub fn bound_list<'a>(m: &'a mut IndexedDataMapOfShape<Vec<Shape>>, k: &Shape) -> &'a mut Vec<Shape> {
     let i = m.add(k, Vec::new());
@@ -58,6 +66,22 @@ pub fn bound_list<'a>(m: &'a mut IndexedDataMapOfShape<Vec<Shape>>, k: &Shape) -
 /// BRep_Tool::Curve(E, First, Last): the 3D curve with the location applied.
 pub fn curve3d(e: &Edge) -> (Option<HCurve>, f64, f64) {
     bt::curve_transformed(e).unwrap_or((None, 0.0, 0.0))
+}
+
+/// BRep_Tool::Pnt: an error for a null vertex, as an edge without vertices gives.
+pub fn point_of(v: &Vertex) -> crate::Result<Pnt> {
+    if v.is_null() {
+        return Err(crate::Error::NullObject("BRep_Tool::Pnt: a null vertex"));
+    }
+    Ok(bt::pnt(v))
+}
+
+/// BRep_Tool::Tolerance of a vertex.
+pub fn tol_of(v: &Vertex) -> crate::Result<f64> {
+    if v.is_null() {
+        return Err(crate::Error::NullObject("BRep_Tool::Tolerance: a null vertex"));
+    }
+    Ok(bt::tolerance_vertex(v))
 }
 
 /// BRep_Tool::CurveOnSurface(E, F, First, Last).

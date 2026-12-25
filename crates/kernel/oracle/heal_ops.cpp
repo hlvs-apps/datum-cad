@@ -5,12 +5,16 @@
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
 #include <ShapeExtend_WireData.hxx>
+#include <GeomConvert_CurveToAnaCurve.hxx>
+#include <GeomConvert_SurfToAnaSurf.hxx>
+#include <ShapeAnalysis_CanonicalRecognition.hxx>
 #include <ShapeAnalysis_CheckSmallFace.hxx>
 #include <ShapeAnalysis_Curve.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
@@ -19,6 +23,8 @@
 #include <ShapeAnalysis_Wire.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <Geom2d_BSplineCurve.hxx>
+#include <ShapeConstruct.hxx>
+#include <ShapeConstruct_MakeTriangulation.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <ShapeCustom.hxx>
 #include <ShapeCustom_RestrictionParameters.hxx>
@@ -61,7 +67,46 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <BRep_Builder.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <Geom2d_Curve.hxx>
+#include <gp_Pnt.hxx>
+#include <ShapeAnalysis_Edge.hxx>
+#include <ShapeAnalysis_WireOrder.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopoDS_Shape.hxx>
+#include <NCollection_Array1.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_DataMap.hxx>
+#include <NCollection_List.hxx>
+#include <NCollection_Map.hxx>
+
 #include "heal_common.hxx"
+
+// ShapeFix_FaceConnect walks through maps in the order of addresses, so its answer changes from run to run. Its own
+// source is compiled here once more with maps that keep the order in which things came in.
+template <class K, class V, class H> struct OrderedMap : NCollection_IndexedDataMap<K, V, H> {
+  using Base = NCollection_IndexedDataMap<K, V, H>;
+  using Base::operator();
+  NCollection_DataMap<K, V, H> plain;
+  operator NCollection_DataMap<K, V, H> &() { return plain; }
+  void Bind(const K &k, const V &v) { if (Base::Contains(k)) Base::ChangeFromKey(k) = v; else Base::Add(k, v); }
+  void UnBind(const K &k) { Base::RemoveKey(k); }
+  bool IsBound(const K &k) const { return Base::Contains(k); }
+  V &operator()(const K &k) { return Base::ChangeFromKey(k); }
+  const V &operator()(const K &k) const { return Base::FindFromKey(k); }
+};
+#define ShapeFix_FaceConnect OrderedFaceConnect
+#define NCollection_DataMap OrderedMap
+#include <ShapeFix_FaceConnect.hxx>
+#include <ShapeFix/ShapeFix_FaceConnect.cxx>
+#undef NCollection_DataMap
+#undef ShapeFix_FaceConnect
 
 static std::ostringstream said;
 template <class T> static void flags(const char *n, const T &f) {
@@ -259,7 +304,136 @@ static TopoDS_Shape algo(const std::string &k, const TopoDS_Shape &s) {
   return all;
 }
 
+static void say_place(const gp_Ax3 &a) {
+  const gp_Pnt &p = a.Location();
+  const gp_Dir &d = a.Direction(), &x = a.XDirection();
+  said << oracle::arr({p.X(), p.Y(), p.Z(), d.X(), d.Y(), d.Z(), x.X(), x.Y(), x.Z()});
+}
+
+// canonical: ShapeAnalysis_CanonicalRecognition on shells, faces, wires and edges, and the converters below it
+static TopoDS_Shape canonical(const TopoDS_Shape &s) {
+  for (TopAbs_ShapeEnum k : {TopAbs_SHELL, TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE}) {
+    int n = 0;
+    for (TopExp_Explorer e(s, k); e.More() && n < 12; e.Next(), ++n) {
+      ShapeAnalysis_CanonicalRecognition c(e.Current());
+      const double tol = n % 2 ? 1e-3 : 1e-1;
+      gp_Pln p;
+      gp_Cylinder y(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 4.5);
+      gp_Cone o(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 0.4, 4.);
+      gp_Sphere h(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 6.5);
+      said << "\n" << k << n << ":";
+      if (c.IsPlane(tol, p)) { said << "p"; say_place(p.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsCylinder(tol, y)) { said << "y" << oracle::arr({y.Radius()}); say_place(y.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsCone(tol, o)) { said << "o" << oracle::arr({o.SemiAngle(), o.RefRadius()}); say_place(o.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsSphere(tol, h)) { said << "h" << oracle::arr({h.Radius()}); say_place(h.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      if (k == TopAbs_WIRE || k == TopAbs_EDGE) {
+        gp_Lin l;
+        gp_Circ r;
+        gp_Elips q;
+        c.SetShape(e.Current());
+        if (c.IsLine(tol, l)) said << "l" << oracle::arr({l.Location().X(), l.Location().Y(), l.Direction().X(), l.Direction().Z()});
+        c.SetShape(e.Current());
+        if (c.IsCircle(tol, r)) { said << "r" << oracle::arr({r.Radius()}); say_place(gp_Ax3(r.Position())); }
+        c.SetShape(e.Current());
+        if (c.IsEllipse(tol, q)) { said << "e" << oracle::arr({q.MajorRadius(), q.MinorRadius()}); say_place(gp_Ax3(q.Position())); }
+        said << c.GetStatus() << oracle::arr({c.GetGap()});
+      }
+      if (k == TopAbs_FACE)
+        for (GeomConvert_ConvType t : {GeomConvert_Simplest, GeomConvert_MinGap}) {
+          GeomConvert_SurfToAnaSurf a(BRep_Tool::Surface(TopoDS::Face(e.Current())));
+          a.SetConvType(t);
+          occ::handle<Geom_Surface> r = a.ConvertToAnalytical(tol);
+          said << " s" << !r.IsNull();
+          if (!r.IsNull()) said << r->DynamicType()->Name() << oracle::arr({a.Gap()}) << GeomConvert_SurfToAnaSurf::IsSame(r, BRep_Tool::Surface(TopoDS::Face(e.Current())), tol);
+        }
+      if (k == TopAbs_EDGE) {
+        double f, l, nf, nl;
+        occ::handle<Geom_Curve> r, g = BRep_Tool::Curve(TopoDS::Edge(e.Current()), f, l);
+        if (g.IsNull()) continue;
+        GeomConvert_CurveToAnaCurve a(g);
+        const bool ok = a.ConvertToAnalytical(tol, r, f, l, nf, nl);
+        said << " c" << ok;
+        if (ok) said << r->DynamicType()->Name() << oracle::arr({a.Gap(), nf, nl});
+      }
+    }
+  }
+  return s;
+}
+
+// in-<operation>: what the operation leaves of the body it was given
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("in-", 0) == 0) { run(op.substr(3), s); return s; }
+  if (op == "canonical") return canonical(s);
+  if (op == "faceconnect" || op == "faceconnect2") {
+    // the first faces, each copied so that nothing is shared, joined with the next ones
+    BRep_Builder b;
+    TopoDS_Shell sh;
+    b.MakeShell(sh);
+    std::vector<TopoDS_Face> fs;
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More() && fs.size() < 6; e.Next()) {
+      fs.push_back(TopoDS::Face(BRepBuilderAPI_Copy(e.Current(), true, false).Shape()));
+      b.Add(sh, fs.back());
+    }
+    OrderedFaceConnect c;
+    for (size_t i = 0; i < fs.size(); ++i)
+      for (size_t j = i; j < fs.size(); ++j)
+        if (op == "faceconnect" ? j > i : j == i + 1 || (i == j && i % 2)) said << c.Add(fs[i], fs[j]);
+    return c.Build(sh, op == "faceconnect" ? 1e-4 : 1e-2, 1e-5);
+  }
+  if (op == "joinpcurves") {
+    for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
+      for (TopoDS_Iterator w(f.Current()); w.More(); w.Next()) {
+        occ::handle<NCollection_HSequence<TopoDS_Shape>> es = new NCollection_HSequence<TopoDS_Shape>;
+        for (TopoDS_Iterator e(w.Value()); e.More() && es->Length() < 5; e.Next()) {
+          es->Append(e.Value());
+          TopoDS_Edge n;
+          BRep_Builder().MakeEdge(n);
+          said << "\n" << ShapeConstruct::JoinPCurves(es, TopoDS::Face(f.Current()), n);
+          double a = 0, b = 0;
+          occ::handle<Geom2d_Curve> c = BRep_Tool::CurveOnSurface(n, TopoDS::Face(f.Current()), a, b);
+          said << !c.IsNull() << oracle::arr({a, b});
+          if (!c.IsNull())
+            for (int i = 0; i <= 6; ++i) {
+              const gp_Pnt2d q = c->Value(a + (b - a) * i / 6.);
+              said << oracle::arr({q.X(), q.Y()});
+            }
+        }
+      }
+    return s;
+  }
+  if (op == "triangulation") {
+    // the polygon through the vertices of each wire, and through points of its edges
+    BRep_Builder b;
+    TopoDS_Compound c;
+    b.MakeCompound(c);
+    for (TopExp_Explorer w(s, TopAbs_WIRE); w.More(); w.Next()) {
+      NCollection_Sequence<gp_Pnt> ps;
+      for (TopoDS_Iterator e(w.Current()); e.More(); e.Next()) {
+        double f, l;
+        occ::handle<Geom_Curve> g = BRep_Tool::Curve(TopoDS::Edge(e.Value()), f, l);
+        if (g.IsNull()) continue;
+        const bool r = e.Value().Orientation() == TopAbs_REVERSED;
+        for (int i = 0; i < 3; ++i) ps.Append(g->Value(r ? l + (f - l) * i / 3. : f + (l - f) * i / 3.));
+      }
+      if (ps.Length() > 40) continue;
+      ShapeConstruct_MakeTriangulation m(TopoDS::Wire(w.Current()), 1e-3);
+      if (m.IsDone()) b.Add(c, m.Shape());
+      if (ps.IsEmpty()) continue;
+      NCollection_Array1<gp_Pnt> a(1, ps.Length());
+      for (int i = 1; i <= ps.Length(); ++i) a(i) = ps(i);
+      ShapeConstruct_MakeTriangulation n(a, 0.);
+      said << m.IsDone() << n.IsDone() << " ";
+      if (n.IsDone()) b.Add(c, n.Shape());
+    }
+    return c;
+  }
   if (op.rfind("algo-", 0) == 0) return algo(op.substr(5), s);
   if (op.rfind("process-", 0) == 0) return process(op.substr(8), s);
   if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);

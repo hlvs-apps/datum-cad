@@ -9,8 +9,10 @@ use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Face, Iterator as TIter, Shape, Vertex, Wire};
 use occt_topo::{Orientation, ShapeEnum};
 
+pub mod canonical_recognition;
 pub mod check_small_face;
 pub mod curve;
+pub mod curve_to_ana_curve;
 pub mod edge;
 pub mod free_bounds;
 pub mod free_bounds_properties;
@@ -18,12 +20,14 @@ pub mod geom;
 pub mod shape_contents;
 pub mod shape_tolerance;
 pub mod shell;
+pub mod surf_to_ana_surf;
 pub mod surface;
 pub mod transfer_parameters;
 pub mod wire;
 pub mod wire_order;
 pub mod wire_vertex;
 
+pub use canonical_recognition::CanonicalRecognition;
 pub use check_small_face::CheckSmallFace;
 pub use curve::ShapeAnalysisCurve;
 pub use edge::ShapeAnalysisEdge;
@@ -158,6 +162,9 @@ pub fn contour_area(wire: &Wire) -> f64 {
 
 /// `ShapeAnalysis::IsOuterBound`: true when the material lies inside the wires.
 pub fn is_outer_bound(face: &Face) -> Result<bool> {
+    if face.is_null() {
+        return Err(crate::Error::NullObject("ShapeAnalysis::IsOuterBound: a null face"));
+    }
     let f = face.oriented(Orientation::Forward);
     let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
     if let [w] = &wires[..] {

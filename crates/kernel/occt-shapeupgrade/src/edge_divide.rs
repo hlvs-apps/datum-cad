@@ -85,8 +85,8 @@ impl EdgeDivide {
     }
 
     fn compute_closed(&mut self, e: &Edge, v: &Vertex) -> Result<bool> {
-        let p = bt::pnt(v);
-        let tol = self.tool.limit_tolerance(bt::tolerance_vertex(v));
+        let p = point_of(v)?;
+        let tol = self.tool.limit_tolerance(tol_of(v)?);
         let (c3, f, l) = curve3d(e);
         self.has_curve3d = c3.is_some();
         let (c2, f2, l2) = if self.face.is_null() { (None, 0., 0.) } else { ShapeAnalysisEdge::new().pcurve_face(e, &self.face, false) };

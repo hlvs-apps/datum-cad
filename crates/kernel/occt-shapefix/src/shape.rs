@@ -213,7 +213,7 @@ impl ShapeFixShape {
             ShapeEnum::Edge => {
                 let sfe = self.fix_edge_tool();
                 sfe.set_context(Some(ctx.clone()));
-                if sfe.fix_vertex_tolerance(&as_e(&s)) {
+                if sfe.fix_vertex_tolerance(&as_e(&s))? {
                     self.status |= encode_status(Status::Done1);
                 }
             }
@@ -230,7 +230,7 @@ impl ShapeFixShape {
                 let sfe = self.fix_edge_tool();
                 for f in &faces {
                     for e in Explorer::find(f, ShapeEnum::Edge) {
-                        sfe.fix_vertex_tolerance_face(&as_e(&e), &as_f(f));
+                        sfe.fix_vertex_tolerance_face(&as_e(&e), &as_f(f))?;
                     }
                 }
             }

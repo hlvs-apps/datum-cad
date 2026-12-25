@@ -6,11 +6,13 @@ use std::fmt::Write;
 use occt_shapeanalysis::prelude::*;
 use occt_topo::Compound;
 use occt_shapeanalysis::shape_analysis as sa;
-use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
+use occt_brepbuilder2::modifier::Copy;
+use occt_shapeanalysis::shape_construct::make_triangulation::MakeTriangulation;
+use occt_shapeanalysis::shape_construct::{join_pcurves, ProjectCurveOnSurface};
 use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
 use occt_shapefix::{
-    shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+    shapefix, ShapeFixEdgeConnect, ShapeFixFaceConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
 use occt_shapeprocess::shape_algo as algo_tools;
 use occt_shapeprocess::shape_process::{self as sp, Operation, ShapeContext};
 use occt_shapeprocess::shape_custom::{self as sc, ConvertToBSpline, Restriction, RestrictionParameters};
@@ -46,7 +48,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
         for w in TIter::of(&f.oriented(Orientation::Forward)) {
             let wire = as_w(&w);
             let mut q = ShapeAnalysisWire::from_wire_face(&wire, &f, 1e-6);
-            write!(said, "\n  wire {} ", i32::from(q.perform()))?;
+            write!(said, "\n  wire {} ", i32::from(q.perform()?))?;
             for (n, v) in [
                 ("order", q.status_order), ("connected", q.status_connected), ("curves", q.status_edge_curves), ("degenerated", q.status_degenerated),
                 ("closed", q.status_closed), ("small", q.status_small), ("selfint", q.status_self_intersection), ("lacking", q.status_lacking),
@@ -75,7 +77,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
                 }
             }
             let (mut lv, mut ve, mut sm, mut se) = (IndexedMapOfShape::new(), IndexedDataMapOfShape::new(), MapOfShape::new(), MapOfShape::new());
-            let l = q.check_loop(&mut lv, &mut ve, &mut sm, &mut se);
+            let l = q.check_loop(&mut lv, &mut ve, &mut sm, &mut se)?;
             write!(said, "loop={}{}{}{}{} ", i32::from(l), lv.extent(), ve.extent(), sm.extent(), se.extent())?;
         }
     }
@@ -462,14 +464,104 @@ fn algo(k: &str, s: &Shape, said: &mut String) -> R {
         let mut q = ShapeAnalysisWire::new();
         q.load(first);
         q.set_precision(1e-5);
-        let r = algo_tools::connect_next_wire(&mut q, &mut next, 1e-2);
+        let r = algo_tools::connect_next_wire(&mut q, &mut next, 1e-2)?;
         write!(said, "{}{}{}{} ", i32::from(r.done), i32::from(r.reversed), i32::from(r.next_reversed), arr(&[r.distance]))?;
         Builder.add(&all, &q.wire_data().ok_or("no wire")?.wire())?;
     }
     Ok(all.into_shape())
 }
 
+fn place(a: &occt_gp::Ax3) -> String {
+    let (p, d, x) = (a.location(), a.direction(), a.x_direction());
+    arr(&[p.x(), p.y(), p.z(), d.x(), d.y(), d.z(), x.x(), x.y(), x.z()])
+}
+
+fn canonical(s: &Shape, said: &mut String) -> R {
+    use occt_gp::{Ax3, Cone, Cylinder, Dir, Pln, Sphere};
+    use sa::curve_to_ana_curve::{curve_to_ana_curve, Goal};
+    use sa::surf_to_ana_surf::{is_same, surf_to_ana_surf};
+    let from = Ax3::from_pnt_dir(Pnt::new(0.1, -0.2, 0.3), Dir::DZ);
+    for k in [ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge] {
+        for (n, e) in Explorer::find(s, k).take(12).enumerate() {
+            let mut c = sa::CanonicalRecognition::new(&e);
+            let tol = if n % 2 == 1 { 1e-3 } else { 1e-1 };
+            let mut p = Pln::default();
+            let (mut y, mut o, mut h) = (Cylinder::new(from, 4.5)?, Cone::new(from, 0.4, 4.)?, Sphere::new(from, 6.5)?);
+            write!(said, "\n{}{n}:", k as i32)?;
+            if c.is_plane(tol, &mut p)? {
+                write!(said, "p{}", place(p.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_cylinder(tol, &mut y)? {
+                write!(said, "y{}{}", arr(&[y.radius()]), place(y.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_cone(tol, &mut o)? {
+                write!(said, "o{}{}", arr(&[o.semi_angle(), o.ref_radius()]), place(o.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_sphere(tol, &mut h)? {
+                write!(said, "h{}{}", arr(&[h.radius()]), place(h.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            if matches!(k, ShapeEnum::Wire | ShapeEnum::Edge) {
+                c.set_shape(&e);
+                if let Some(l) = c.is_line(tol)? {
+                    write!(said, "l{}", arr(&[l.location().x(), l.location().y(), l.direction().x(), l.direction().z()]))?;
+                }
+                c.set_shape(&e);
+                if let Some(r) = c.is_circle(tol)? {
+                    write!(said, "r{}{}", arr(&[r.radius()]), place(&Ax3::from_ax2(r.position())))?;
+                }
+                c.set_shape(&e);
+                if let Some(q) = c.is_ellipse(tol)? {
+                    write!(said, "e{}{}", arr(&[q.major_radius(), q.minor_radius()]), place(&Ax3::from_ax2(q.position())))?;
+                }
+                write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            }
+            if k == ShapeEnum::Face {
+                let own = surface_of(&as_f(&e)).ok_or("no surface")?;
+                for goal in [Goal::Simplest, Goal::MinGap] {
+                    let r = surf_to_ana_surf(&own, tol, goal)?;
+                    write!(said, " s{}", i32::from(r.surface.is_some()))?;
+                    if let Some(a) = r.surface {
+                        let name = match &*a {
+                            Surface::Plane(_) => "Geom_Plane",
+                            Surface::Cylinder(_) => "Geom_CylindricalSurface",
+                            Surface::Cone(_) => "Geom_ConicalSurface",
+                            Surface::Sphere(_) => "Geom_SphericalSurface",
+                            _ => "Geom_ToroidalSurface",
+                        };
+                        write!(said, "{name}{}{}", arr(&[r.gap]), i32::from(is_same(&a, &own, tol)?))?;
+                    }
+                }
+            }
+            if k == ShapeEnum::Edge {
+                let (Some(g), f, l) = curve3d(&as_e(&e)) else { continue };
+                let r = curve_to_ana_curve(&g, tol, f, l, Goal::MinGap)?;
+                write!(said, " c{}", i32::from(r.is_some()))?;
+                if let Some(r) = r {
+                    let name = match &*r.curve {
+                        Curve::Line(_) => "Geom_Line",
+                        Curve::Circle(_) => "Geom_Circle",
+                        _ => "Geom_Ellipse",
+                    };
+                    write!(said, "{name}{}", arr(&[r.gap, r.first, r.last]))?;
+                }
+            }
+        }
+    }
+    Ok(s.clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
+    if let Some(op) = op.strip_prefix("in-") {
+        run(op, s, said)?;
+        return Ok(s.clone());
+    }
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
         "faces" => fix_faces(s, said),
@@ -497,14 +589,14 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             let mut f = ShapeFixSplitCommonVertex::new();
             f.init(s);
             f.root.set_context(Some(HReShape::new()));
-            f.perform();
+            f.perform()?;
             Ok(f.shape())
         }
         "projaux" => {
             for f in Explorer::find(s, ShapeEnum::Face) {
                 for e in Explorer::find(&f, ShapeEnum::Edge) {
                     let mut q = ShapeFixEdgeProjAux::from_face_edge(&as_f(&f), &as_e(&e));
-                    q.compute(1e-5);
+                    q.compute(1e-5)?;
                     write!(said, "{}{}{} ", i32::from(q.is_first_done()), i32::from(q.is_last_done()), arr(&[q.first_param(), q.last_param()]))?;
                 }
             }
@@ -570,10 +662,80 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         "analyze" => analyze(s, said),
+        "canonical" => canonical(s, said),
+        "faceconnect" | "faceconnect2" => {
+            let b = Builder;
+            let sh = b.make_shell();
+            let mut fs = Vec::new();
+            for f in Explorer::find(s, ShapeEnum::Face).take(6) {
+                let f = as_f(Copy::new(&f, true)?.shape()?);
+                b.add(&sh, &f)?;
+                fs.push(f);
+            }
+            let mut c = ShapeFixFaceConnect::new();
+            for i in 0..fs.len() {
+                for j in i..fs.len() {
+                    if if op == "faceconnect" { j > i } else { j == i + 1 || (i == j && i % 2 == 1) } {
+                        write!(said, "{}", i32::from(c.add(&fs[i], &fs[j])))?;
+                    }
+                }
+            }
+            Ok(c.build(&sh, if op == "faceconnect" { 1e-4 } else { 1e-2 }, 1e-5)?.as_shape().clone())
+        }
+        "joinpcurves" => {
+            for f in Explorer::find(s, ShapeEnum::Face) {
+                let f = as_f(&f);
+                for w in TIter::of(&f) {
+                    let es: Vec<Shape> = TIter::of(&w).take(5).collect();
+                    for k in 1..=es.len() {
+                        let n = Builder.make_edge_empty();
+                        write!(said, "\n{}", i32::from(join_pcurves(&es[..k], &f, &n)))?;
+                        let (c, a, b) = pcurve(&n, &f);
+                        write!(said, "{}{}", i32::from(c.is_some()), arr(&[a, b]))?;
+                        let Some(c) = c else { continue };
+                        for i in 0..=6 {
+                            let q = c.value(a + (b - a) * f64::from(i) / 6.)?;
+                            write!(said, "{}", arr(&[q.x(), q.y()]))?;
+                        }
+                    }
+                }
+            }
+            Ok(s.clone())
+        }
+        "triangulation" => {
+            let c = Builder.make_compound();
+            for w in Explorer::find(s, ShapeEnum::Wire) {
+                let mut ps = Vec::new();
+                for e in TIter::of(&w) {
+                    let (Some(g), f, l) = curve3d(&as_e(&e)) else { continue };
+                    let r = e.orientation() == Orientation::Reversed;
+                    for i in 0..3 {
+                        let i = f64::from(i);
+                        ps.push(g.value(if r { l + (f - l) * i / 3. } else { f + (l - f) * i / 3. })?);
+                    }
+                }
+                if ps.len() > 40 {
+                    continue;
+                }
+                let m = MakeTriangulation::from_wire(&as_w(&w), 1e-3)?;
+                if m.is_done() {
+                    Builder.add(&c, m.shape())?;
+                }
+                if ps.is_empty() {
+                    continue;
+                }
+                let n = MakeTriangulation::from_points(&ps, 0.)?;
+                write!(said, "{}{} ", i32::from(m.is_done()), i32::from(n.is_done()))?;
+                if n.is_done() {
+                    Builder.add(&c, n.shape())?;
+                }
+            }
+            Ok(c.as_shape().clone())
+        }
         "project" => project(s, said),
         "projection" => projection(s, said),
         "bounds" | "boundssew" => {
-            let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false) } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
+            let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false)? } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
             two_compounds(f.get_closed_wires(), f.get_open_wires())
         }
         _ => {

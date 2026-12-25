@@ -40,11 +40,11 @@ pub fn same_parameter(shape: &Shape, enforce: bool, _preci: f64) -> Result<bool>
         match map_ef.seek(&e) {
             Some(faces) if !faces.is_empty() => {
                 for f in faces {
-                    sfe.fix_same_parameter_face(&e, &as_f(f), 0.);
+                    sfe.fix_same_parameter_face(&e, &as_f(f), 0.)?;
                 }
             }
             _ => {
-                sfe.fix_same_parameter(&e, 0.);
+                sfe.fix_same_parameter(&e, 0.)?;
             }
         }
         if !bt::same_parameter(&e) {
@@ -271,11 +271,11 @@ pub fn fix_vertex_position(shape: &mut Shape, tolerance: f64, context: &HReShape
     let mut is_done = false;
     for i in 1..=map_vert_edges.extent() {
         let vert = as_v(map_vert_edges.find_key(i));
-        if bt::tolerance_vertex(&vert) <= tolerance {
+        if tol_of(&vert)? <= tolerance {
             continue;
         }
         b.update_vertex_tol(&vert, tolerance)?;
-        let pvert = bt::pnt(&vert);
+        let pvert = point_of(&vert)?;
         let mut center = pvert.xyz();
         let mut ledges = map_vert_edges.find_from_index(i).clone();
         if ledges.len() == 1 {

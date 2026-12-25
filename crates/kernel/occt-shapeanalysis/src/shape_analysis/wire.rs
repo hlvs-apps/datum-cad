@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeAnalysis_Wire.{hxx,lxx,cxx}`.
 
+use crate::Result;
 use std::ops::Sub;
 use std::sync::Arc;
 
@@ -19,6 +20,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::topods::{Edge, Face, Shape, Wire};
 use occt_topo::{top_exp, Builder, IndexedDataMapOfShape, IndexedMapOfShape, Location, MapOfShape, Orientation, ShapeEnum, Vertex};
 
+use crate::prelude::{point_of, tol_of};
 use crate::shape_analysis::curve::{AdaptorCurveTool, ShapeAnalysisCurve};
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
 use crate::shape_analysis::surface::{HSurfaceAnalysis, ShapeAnalysisSurface};
@@ -297,36 +299,36 @@ impl ShapeAnalysisWire {
         decode_status(self.status, s)
     }
 
-    pub fn perform(&mut self) -> bool {
+    pub fn perform(&mut self) -> Result<bool> {
         let mut result = false;
-        result |= self.check_order(true, true);
-        result |= self.check_small(0.0);
-        result |= self.check_connected(0.0);
-        result |= self.check_edge_curves();
-        result |= self.check_degenerated();
-        result |= self.check_self_intersection();
-        result |= self.check_lacking();
-        result |= self.check_closed(0.0);
-        result
+        result |= self.check_order(true, true)?;
+        result |= self.check_small(0.0)?;
+        result |= self.check_connected(0.0)?;
+        result |= self.check_edge_curves()?;
+        result |= self.check_degenerated()?;
+        result |= self.check_self_intersection()?;
+        result |= self.check_lacking()?;
+        result |= self.check_closed(0.0)?;
+        Ok(result)
     }
 
-    pub fn check_order(&mut self, is_closed: bool, mode3d: bool) -> bool {
+    pub fn check_order(&mut self, is_closed: bool, mode3d: bool) -> Result<bool> {
         let mut sawo = WireOrder::new();
-        self.check_order_with(&mut sawo, is_closed, mode3d, false);
+        self.check_order_with(&mut sawo, is_closed, mode3d, false)?;
         self.status_order = self.status;
-        decode_status(self.status_order, Status::Done)
+        Ok(decode_status(self.status_order, Status::Done))
     }
 
-    pub fn check_order_with(&mut self, sawo: &mut WireOrder, is_closed: bool, mode_3d: bool, mode_both: bool) -> bool {
+    pub fn check_order_with(&mut self, sawo: &mut WireOrder, is_closed: bool, mode_3d: bool, mode_both: bool) -> Result<bool> {
         if (!mode_3d || mode_both) && self.face.as_shape().is_null() {
             self.status = encode_status(Status::Fail2);
-            return false;
+            return Ok(false);
         }
         self.status = encode_status(Status::Ok);
         sawo.set_mode(mode_3d, 0.0, mode_both);
         let Some(wd) = self.wire.as_ref() else {
             self.status = encode_status(Status::Fail2);
-            return false;
+            return Ok(false);
         };
         let nb = wd.nb_edges();
         let ea = ShapeAnalysisEdge::new();
@@ -345,10 +347,10 @@ impl ShapeAnalysisWire {
                 let v2 = ea.last_vertex(&e);
                 if v1.as_shape().is_null() || v2.as_shape().is_null() {
                     self.status = encode_status(Status::Fail2);
-                    return false;
+                    return Ok(false);
                 }
-                p1_xyz = bt::pnt(&v1).xyz();
-                p2_xyz = bt::pnt(&v2).xyz();
+                p1_xyz = point_of(&v1)?.xyz();
+                p2_xyz = point_of(&v2)?.xyz();
             }
             if !mode_3d || mode_both {
                 let (c2d, f, l) = ea.pcurve_face(&e, &tmp_f, true);
@@ -356,7 +358,7 @@ impl ShapeAnalysisWire {
                     None => {
                         if !mode_3d && !mode_both {
                             self.status = encode_status(Status::Fail2);
-                            return false;
+                            return Ok(false);
                         }
                         all_2d_ok = false;
                     }
@@ -390,29 +392,29 @@ impl ShapeAnalysisWire {
             -10 => encode_status(Status::Fail1),
             _ => encode_status(Status::Ok),
         };
-        self.last_check_status(Status::Done)
+        Ok(self.last_check_status(Status::Done))
     }
 
-    pub fn check_small(&mut self, precsmall: f64) -> bool {
+    pub fn check_small(&mut self, precsmall: f64) -> Result<bool> {
         let nb = self.nb_edges();
         for i in 1..=nb {
-            self.check_small_edge(i, precsmall);
+            self.check_small_edge(i, precsmall)?;
             self.status_small |= self.status;
         }
-        decode_status(self.status_small, Status::Done)
+        Ok(decode_status(self.status_small, Status::Done))
     }
 
-    pub fn check_small_edge(&mut self, num: i32, precsmall: f64) -> bool {
+    pub fn check_small_edge(&mut self, num: i32, precsmall: f64) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         if !self.is_loaded() || self.nb_edges() <= 1 {
-            return false;
+            return Ok(false);
         }
         let wd = self.wire.as_ref().unwrap();
         let e = wd.edge(if num != 0 { num } else { wd.nb_edges() });
         let sae = ShapeAnalysisEdge::new();
         if bt::degenerated(&e) {
             if !self.face.as_shape().is_null() && sae.has_pcurve_face(&e, &self.face) {
-                return false;
+                return Ok(false);
             }
             self.status = encode_status(Status::Fail1);
         }
@@ -420,12 +422,12 @@ impl ShapeAnalysisWire {
         let v2 = sae.last_vertex(&e);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status = encode_status(Status::Fail2);
-            return false;
+            return Ok(false);
         }
-        let p1 = bt::pnt(&v1);
-        let p2 = bt::pnt(&v2);
+        let p1 = point_of(&v1)?;
+        let p2 = point_of(&v2)?;
         if p1.distance(&p2) > precsmall {
-            return false;
+            return Ok(false);
         }
         let (c3d, cf, cl) = sae.curve3d(&e, false);
         let midpoint = if let Some(c3d) = c3d {
@@ -445,29 +447,29 @@ impl ShapeAnalysisWire {
             }
         };
         if midpoint.distance(&p1) > precsmall || midpoint.distance(&p2) > precsmall {
-            return false;
+            return Ok(false);
         }
         self.status |= encode_status(if v1.as_shape().is_same(v2.as_shape()) {
             Status::Done1
         } else {
             Status::Done2
         });
-        true
+        Ok(true)
     }
 
-    pub fn check_connected(&mut self, prec: f64) -> bool {
+    pub fn check_connected(&mut self, prec: f64) -> Result<bool> {
         let nb = self.nb_edges();
         for i in 1..=nb {
-            self.check_connected_edge(i, prec);
+            self.check_connected_edge(i, prec)?;
             self.status_connected |= self.status;
         }
-        decode_status(self.status_connected, Status::Done)
+        Ok(decode_status(self.status_connected, Status::Done))
     }
 
-    pub fn check_connected_edge(&mut self, num: i32, prec: f64) -> bool {
+    pub fn check_connected_edge(&mut self, num: i32, prec: f64) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         if !self.is_loaded() || self.nb_edges() < 1 {
-            return false;
+            return Ok(false);
         }
         let nb = self.nb_edges();
         let n2 = if num > 0 { num } else { nb };
@@ -480,13 +482,13 @@ impl ShapeAnalysisWire {
         let mut v2 = sae.first_vertex(&e2);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status = encode_status(Status::Fail2);
-            return false;
+            return Ok(false);
         }
         if v1.as_shape().is_same(v2.as_shape()) {
-            return false;
+            return Ok(false);
         }
-        let p1 = bt::pnt(&v1);
-        let p2 = bt::pnt(&v2);
+        let p1 = point_of(&v1)?;
+        let p2 = point_of(&v2)?;
         self.min_3d = p1.distance(&p2);
         if self.min_3d <= occt_gp::gp::resolution() {
             self.status |= encode_status(Status::Done1);
@@ -499,7 +501,7 @@ impl ShapeAnalysisWire {
                 self.status = encode_status(Status::Fail1);
             } else {
                 v2 = sae.last_vertex(&e2);
-                let dist = p1.distance(&bt::pnt(&v2));
+                let dist = p1.distance(&point_of(&v2)?);
                 if dist > self.precision {
                     self.status = encode_status(Status::Fail1);
                 } else {
@@ -507,21 +509,21 @@ impl ShapeAnalysisWire {
                     self.status = encode_status(Status::Fail2);
                 }
             }
-            return false;
+            return Ok(false);
         }
-        true
+        Ok(true)
     }
 
-    pub fn check_edge_curves(&mut self) -> bool {
+    pub fn check_edge_curves(&mut self) -> Result<bool> {
         self.status_edge_curves = encode_status(Status::Ok);
         if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
         let nb = self.nb_edges();
         let mut sae = ShapeAnalysisEdge::new();
         for i in 1..=nb {
             let e = self.wire.as_ref().unwrap().edge(i);
-            sae.check_curve3d_with_pcurve_face(&e, &self.face);
+            sae.check_curve3d_with_pcurve_face(&e, &self.face)?;
             if sae.status(Status::Done) {
                 self.status_edge_curves |= encode_status(Status::Done1);
             }
@@ -529,7 +531,7 @@ impl ShapeAnalysisWire {
                 self.status_edge_curves |= encode_status(Status::Fail1);
             }
 
-            sae.check_vertices_with_pcurve_face(&e, &self.face, -1.0, 0);
+            sae.check_vertices_with_pcurve_face(&e, &self.face, -1.0, 0)?;
             if sae.status(Status::Done) {
                 self.status_edge_curves |= encode_status(Status::Done2);
             }
@@ -537,7 +539,7 @@ impl ShapeAnalysisWire {
                 self.status_edge_curves |= encode_status(Status::Fail2);
             }
 
-            sae.check_vertices_with_curve3d(&e, -1.0, 0);
+            sae.check_vertices_with_curve3d(&e, -1.0, 0)?;
             if sae.status(Status::Done) {
                 self.status_edge_curves |= encode_status(Status::Done3);
             }
@@ -577,7 +579,7 @@ impl ShapeAnalysisWire {
                 self.status_edge_curves |= encode_status(Status::Fail7);
             }
         }
-        decode_status(self.status_edge_curves, Status::Done)
+        Ok(decode_status(self.status_edge_curves, Status::Done))
     }
 
     pub fn check_seam(&mut self, num: i32) -> bool {
@@ -611,26 +613,26 @@ impl ShapeAnalysisWire {
         Some((c1, c2, cf, cl))
     }
 
-    pub fn check_degenerated(&mut self) -> bool {
+    pub fn check_degenerated(&mut self) -> Result<bool> {
         let nb = self.nb_edges();
         for i in 1..=nb {
-            self.check_degenerated_edge(i);
+            self.check_degenerated_edge(i)?;
             self.status_degenerated |= self.status;
         }
-        decode_status(self.status_degenerated, Status::Done)
+        Ok(decode_status(self.status_degenerated, Status::Done))
     }
 
-    pub fn check_degenerated_edge(&mut self, num: i32) -> bool {
-        let (ok, _, _) = self.check_degenerated_p2d(num);
-        ok
+    pub fn check_degenerated_edge(&mut self, num: i32) -> Result<bool> {
+        let (ok, _, _) = self.check_degenerated_p2d(num)?;
+        Ok(ok)
     }
 
-    pub fn check_degenerated_p2d(&mut self, num: i32) -> (bool, Pnt2d, Pnt2d) {
+    pub fn check_degenerated_p2d(&mut self, num: i32) -> Result<(bool, Pnt2d, Pnt2d)> {
         self.status = encode_status(Status::Ok);
         let mut p2d1 = Pnt2d::new(0.0, 0.0);
         let mut p2d2 = Pnt2d::new(0.0, 0.0);
         if !self.is_ready() || self.nb_edges() < 1 {
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         let nb = self.nb_edges();
         let n2 = if num > 0 { num } else { nb };
@@ -656,14 +658,14 @@ impl ShapeAnalysisWire {
                     }
                 }
             }
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
 
         if n1 != n2 && bt::degenerated(&e1) && !sae.has_pcurve_face(&e1, &self.face) {
             if bt::degenerated(&e2) {
                 self.status |= encode_status(Status::Fail2);
             }
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
 
         let vp = sae.first_vertex(&e1);
@@ -671,13 +673,13 @@ impl ShapeAnalysisWire {
         let v1 = sae.first_vertex(&e2);
         let v2 = sae.last_vertex(&e2);
         if vp.as_shape().is_null() || v0.as_shape().is_null() || v1.as_shape().is_null() || v2.as_shape().is_null() {
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
-        let pp = bt::pnt(&vp);
-        let p0 = bt::pnt(&v0);
-        let p1 = bt::pnt(&v1);
-        let p2 = bt::pnt(&v2);
-        let tol_v1 = bt::tolerance_vertex(&v1);
+        let pp = point_of(&vp)?;
+        let p0 = point_of(&v0)?;
+        let p1 = point_of(&v1)?;
+        let p2 = point_of(&v2)?;
+        let tol_v1 = tol_of(&v1)?;
         let prec_first = self.precision.min(tol_v1);
         let prec_fin = self.precision.max(tol_v1);
         let prec_vtx = if self.precision < tol_v1 { 2.0 * prec_fin } else { prec_fin };
@@ -703,7 +705,7 @@ impl ShapeAnalysisWire {
         }
         if !dgnr {
             if n1 != n2 && p1.distance(&pp) <= prec_first && surf.is_degenerated_pnt(pp, prec_first) && !bt::degenerated(&e1) {
-                return (false, p2d1, p2d2);
+                return Ok((false, p2d1, p2d2));
             }
             if p0.distance(&p1) <= prec_fin {
                 let mut ind_min = -1;
@@ -734,7 +736,7 @@ impl ShapeAnalysisWire {
             if bt::degenerated(&e2) && !sae.has_pcurve_face(&e2, &self.face) {
                 self.status |= encode_status(Status::Fail2);
             }
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
 
         if lack || n1 != n2 {
@@ -761,7 +763,7 @@ impl ShapeAnalysisWire {
             if bt::degenerated(&e2) {
                 self.status |= encode_status(Status::Fail2);
             }
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
 
         let ads = surf.adaptor3d();
@@ -769,32 +771,32 @@ impl ShapeAnalysisWire {
             .u_resolution(self.precision)
             .max(ads.v_resolution(self.precision));
         if p2d1.distance(&p2d2) <= max_res + occt_gp::gp::resolution() {
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         self.status = encode_status(if dgnr { Status::Done2 } else { Status::Done1 });
-        (true, p2d1, p2d2)
+        Ok((true, p2d1, p2d2))
     }
 
-    pub fn check_closed(&mut self, prec: f64) -> bool {
+    pub fn check_closed(&mut self, prec: f64) -> Result<bool> {
         self.status_closed = encode_status(Status::Ok);
         if !self.is_ready() || self.nb_edges() < 1 {
-            return false;
+            return Ok(false);
         }
-        self.check_connected_edge(1, prec);
+        self.check_connected_edge(1, prec)?;
         if self.last_check_status(Status::Done) {
             self.status_closed |= encode_status(Status::Done1);
         }
         if self.last_check_status(Status::Fail) {
             self.status_closed |= encode_status(Status::Fail1);
         }
-        self.check_degenerated_edge(1);
+        self.check_degenerated_edge(1)?;
         if self.last_check_status(Status::Done) {
             self.status_closed |= encode_status(Status::Done2);
         }
         if self.last_check_status(Status::Fail) {
             self.status_closed |= encode_status(Status::Fail2);
         }
-        decode_status(self.status_closed, Status::Done)
+        Ok(decode_status(self.status_closed, Status::Done))
     }
 
     pub fn check_gap_3d(&mut self, num: i32) -> bool {
@@ -984,21 +986,21 @@ impl ShapeAnalysisWire {
         decode_status(self.status_curve_gaps, Status::Done)
     }
 
-    pub fn check_self_intersection(&mut self) -> bool {
+    pub fn check_self_intersection(&mut self) -> Result<bool> {
         self.status_self_intersection = encode_status(Status::Ok);
         if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
         let nb = self.nb_edges();
         for i in 1..=nb {
-            self.check_self_intersecting_edge(i);
+            self.check_self_intersecting_edge(i)?;
             if self.last_check_status(Status::Done) {
                 self.status_self_intersection |= encode_status(Status::Done1);
             }
             if self.last_check_status(Status::Fail) {
                 self.status_self_intersection |= encode_status(Status::Fail1);
             }
-            self.check_intersecting_adj(i);
+            self.check_intersecting_adj(i)?;
             if self.last_check_status(Status::Done) {
                 self.status_self_intersection |= encode_status(Status::Done2);
             }
@@ -1022,14 +1024,14 @@ impl ShapeAnalysisWire {
             }
         }
 
-        let is_closed_wire = self.check_closed(precision::confusion());
+        let is_closed_wire = self.check_closed(precision::confusion())?;
         let mut is_fail = false;
         let mut is_done = false;
         for num1 in 1..(nb - 1) {
             let fin = if is_closed_wire && num1 == 1 { nb - 1 } else { nb };
             for num2 in (num1 + 2)..=fin {
                 if !boxes[(num1 - 1) as usize].is_out(&boxes[(num2 - 1) as usize]) {
-                    self.check_intersecting_pair(num1, num2);
+                    self.check_intersecting_pair(num1, num2)?;
                     is_fail |= self.last_check_status(Status::Fail1);
                     is_done |= self.last_check_status(Status::Done1);
                 }
@@ -1041,20 +1043,20 @@ impl ShapeAnalysisWire {
         if is_done {
             self.status_self_intersection |= encode_status(Status::Done3);
         }
-        decode_status(self.status_self_intersection, Status::Done)
+        Ok(decode_status(self.status_self_intersection, Status::Done))
     }
 
-    pub fn check_self_intersecting_edge(&mut self, num: i32) -> bool {
-        let (ok, _, _) = self.check_self_intersecting_edge_pts(num);
-        ok
+    pub fn check_self_intersecting_edge(&mut self, num: i32) -> Result<bool> {
+        let (ok, _, _) = self.check_self_intersecting_edge_pts(num)?;
+        Ok(ok)
     }
 
-    pub fn check_self_intersecting_edge_pts(&mut self, num: i32) -> (bool, Vec<IntersectionPoint>, Vec<Pnt>) {
+    pub fn check_self_intersecting_edge_pts(&mut self, num: i32) -> Result<(bool, Vec<IntersectionPoint>, Vec<Pnt>)> {
         let mut pts2d = Vec::new();
         let mut pts3d = Vec::new();
         self.status = encode_status(Status::Ok);
         if !self.is_ready() {
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         }
         let wd = self.wire.as_ref().unwrap();
         let edge = wd.edge(if num > 0 { num } else { wd.nb_edges() });
@@ -1062,33 +1064,33 @@ impl ShapeAnalysisWire {
         let (crv, a, b) = sae.pcurve_face(&edge, &self.face, false);
         let Some(crv) = crv else {
             self.status |= encode_status(Status::Fail1);
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         };
         if (a - b).abs() <= precision::p_confusion() {
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         }
         let tolint = 1.0e-10;
         let (Ok(pa), Ok(pb)) = (crv.value(a), crv.value(b)) else {
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         };
         let domain = Domain::new(&pa, a, tolint, &pb, b, tolint);
         let Ok(ac) = Geom2dAdaptorCurve::new(&crv) else {
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         };
         let mut inter = GInter::new();
         if inter.perform_self(&ac, &domain, tolint, tolint).is_err() || !inter.is_done() {
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         }
         let v1 = sae.first_vertex(&edge);
         let v2 = sae.last_vertex(&edge);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status |= encode_status(Status::Fail2);
-            return (false, pts2d, pts3d);
+            return Ok((false, pts2d, pts3d));
         }
-        let tol1 = bt::tolerance_vertex(&v1);
-        let tol2 = bt::tolerance_vertex(&v2);
-        let pnt1 = bt::pnt(&v1);
-        let pnt2 = bt::pnt(&v2);
+        let tol1 = tol_of(&v1)?;
+        let tol2 = tol_of(&v2)?;
+        let pnt1 = point_of(&v1)?;
+        let pnt2 = point_of(&v2)?;
         let handle = self.surf.clone().unwrap();
         let surf = &*handle.borrow();
         for i in 1..=inter.nb_points().unwrap_or(0) {
@@ -1107,21 +1109,21 @@ impl ShapeAnalysisWire {
                 self.status |= encode_status(Status::Done1);
             }
         }
-        (self.last_check_status(Status::Done), pts2d, pts3d)
+        Ok((self.last_check_status(Status::Done), pts2d, pts3d))
     }
 
-    pub fn check_intersecting_adj(&mut self, num: i32) -> bool {
-        let (ok, _, _, _) = self.check_intersecting_adj_pts(num);
-        ok
+    pub fn check_intersecting_adj(&mut self, num: i32) -> Result<bool> {
+        let (ok, _, _, _) = self.check_intersecting_adj_pts(num)?;
+        Ok(ok)
     }
 
-    pub fn check_intersecting_adj_pts(&mut self, num: i32) -> (bool, Vec<IntersectionPoint>, Vec<Pnt>, Vec<f64>) {
+    pub fn check_intersecting_adj_pts(&mut self, num: i32) -> Result<(bool, Vec<IntersectionPoint>, Vec<Pnt>, Vec<f64>)> {
         let mut pts2d = Vec::new();
         let mut pts3d = Vec::new();
         let mut errs = Vec::new();
         self.status = encode_status(Status::Ok);
         if !self.is_ready() || self.nb_edges() < 2 {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let nb = self.nb_edges();
         let n2 = if num > 0 { num } else { nb };
@@ -1134,11 +1136,11 @@ impl ShapeAnalysisWire {
         let v2 = sae.first_vertex(&edge2);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status |= encode_status(Status::Fail1);
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         if !occt_brepbuilder::tools::compare_vertices(&v1, &v2) {
             self.status |= encode_status(Status::Fail2);
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let vp = sae.first_vertex(&edge1);
         let vn = sae.last_vertex(&edge2);
@@ -1146,21 +1148,21 @@ impl ShapeAnalysisWire {
         let (crv2, a2, b2) = sae.pcurve_face(&edge2, &self.face, false);
         let (Some(crv1), Some(crv2)) = (crv1, crv2) else {
             self.status |= encode_status(Status::Fail3);
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         if (a1 - b1).abs() <= precision::p_confusion() || (a2 - b2).abs() <= precision::p_confusion() {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let is_fwd1 = edge1.as_shape().orientation() == Orientation::Forward;
         let is_fwd2 = edge2.as_shape().orientation() == Orientation::Forward;
-        let tol0 = bt::tolerance_vertex(&v1).max(bt::tolerance_vertex(&v2));
-        let pnt = bt::pnt(&v1);
+        let tol0 = tol_of(&v1)?.max(tol_of(&v2)?);
+        let pnt = point_of(&v1)?;
         let tolint = 1.0e-10;
         let (Ok(c1), Ok(c2)) = (Geom2dAdaptorCurve::new(&crv1), Geom2dAdaptorCurve::new(&crv2)) else {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         let (Ok(p1a), Ok(p1b), Ok(p2a), Ok(p2b)) = (c1.d0(a1), c1.d0(b1), c2.d0(a2), c2.d0(b2)) else {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         let d1 = Domain::new(&p1a, a1, tolint, &p1b, b1, tolint);
         let d2 = Domain::new(&p2a, a2, tolint, &p2b, b2, tolint);
@@ -1171,7 +1173,7 @@ impl ShapeAnalysisWire {
             inter.perform_domains(&c1, &d1, &c2, &d2, tolint, tolint)
         };
         if res.is_err() || !inter.is_done() {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
 
         let tole = (if bt::same_parameter(&edge1) { bt::tolerance_edge(&edge1) } else { tol0 })
@@ -1235,7 +1237,7 @@ impl ShapeAnalysisWire {
             }
             if (dist2 > tolt * tolt || is_lacking != 0)
                 && (!occt_brepbuilder::tools::compare_vertices(&vp, &vn)
-                    || dist2 < pint.square_distance(&bt::pnt(&vp)))
+                    || dist2 < pint.square_distance(&point_of(&vp)?))
             {
                 pts2d.push(ip);
                 pts3d.push(pint);
@@ -1243,25 +1245,25 @@ impl ShapeAnalysisWire {
                 self.status |= encode_status(Status::Done1);
             }
         }
-        (self.last_check_status(Status::Done), pts2d, pts3d, errs)
+        Ok((self.last_check_status(Status::Done), pts2d, pts3d, errs))
     }
 
-    pub fn check_intersecting_pair(&mut self, num1: i32, num2: i32) -> bool {
-        let (ok, _, _, _) = self.check_intersecting_pair_pts(num1, num2);
-        ok
+    pub fn check_intersecting_pair(&mut self, num1: i32, num2: i32) -> Result<bool> {
+        let (ok, _, _, _) = self.check_intersecting_pair_pts(num1, num2)?;
+        Ok(ok)
     }
 
     pub fn check_intersecting_pair_pts(
         &mut self,
         num1: i32,
         num2: i32,
-    ) -> (bool, Vec<IntersectionPoint>, Vec<Pnt>, Vec<f64>) {
+    ) -> Result<(bool, Vec<IntersectionPoint>, Vec<Pnt>, Vec<f64>)> {
         let mut pts2d = Vec::new();
         let mut pts3d = Vec::new();
         let mut errs = Vec::new();
         self.status = encode_status(Status::Ok);
         if !self.is_ready() {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let wd = self.wire.as_ref().unwrap();
         let n1 = if num1 > 0 { num1 } else { wd.nb_edges() };
@@ -1273,34 +1275,34 @@ impl ShapeAnalysisWire {
         let (crv2, a2, b2) = sae.pcurve_face(&edge2, &self.face, false);
         let (Some(crv1), Some(crv2)) = (crv1, crv2) else {
             self.status |= encode_status(Status::Fail3);
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         if (a1 - b1).abs() <= precision::p_confusion() || (a2 - b2).abs() <= precision::p_confusion() {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let v1f = sae.first_vertex(&edge1);
         let v1l = sae.last_vertex(&edge1);
         let v2f = sae.first_vertex(&edge2);
         let v2l = sae.last_vertex(&edge2);
-        let vpts = [bt::pnt(&v1f), bt::pnt(&v1l), bt::pnt(&v2f), bt::pnt(&v2l)];
+        let vpts = [point_of(&v1f)?, point_of(&v1l)?, point_of(&v2f)?, point_of(&v2l)?];
         let vtols = [
-            bt::tolerance_vertex(&v1f),
-            bt::tolerance_vertex(&v1l),
-            bt::tolerance_vertex(&v2f),
-            bt::tolerance_vertex(&v2l),
+            tol_of(&v1f)?,
+            tol_of(&v1l)?,
+            tol_of(&v2f)?,
+            tol_of(&v2l)?,
         ];
         let tolint = 1.0e-10;
         let (Ok(c1), Ok(c2)) = (Geom2dAdaptorCurve::new(&crv1), Geom2dAdaptorCurve::new(&crv2)) else {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         let (Ok(p1a), Ok(p1b), Ok(p2a), Ok(p2b)) = (crv1.value(a1), crv1.value(b1), crv2.value(a2), crv2.value(b2)) else {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         };
         let d1 = Domain::new(&p1a, a1, tolint, &p1b, b1, tolint);
         let d2 = Domain::new(&p2a, a2, tolint, &p2b, b2, tolint);
         let mut inter = GInter::new();
         if inter.perform_domains(&c1, &d1, &c2, &d2, tolint, tolint).is_err() || !inter.is_done() {
-            return (false, pts2d, pts3d, errs);
+            return Ok((false, pts2d, pts3d, errs));
         }
         let nb_pts = inter.nb_points().unwrap_or(0);
         let nb_segs = inter.nb_segments().unwrap_or(0);
@@ -1343,26 +1345,26 @@ impl ShapeAnalysisWire {
                 self.status |= encode_status(Status::Done1);
             }
         }
-        (self.last_check_status(Status::Done), pts2d, pts3d, errs)
+        Ok((self.last_check_status(Status::Done), pts2d, pts3d, errs))
     }
 
-    pub fn check_lacking(&mut self) -> bool {
+    pub fn check_lacking(&mut self) -> Result<bool> {
         if !self.is_ready() || self.nb_edges() < 2 {
-            return false;
+            return Ok(false);
         }
         for i in 1..=self.nb_edges() {
-            self.check_lacking_edge(i, 0.0);
+            self.check_lacking_edge(i, 0.0)?;
             self.status_lacking |= self.status;
         }
-        decode_status(self.status_lacking, Status::Done)
+        Ok(decode_status(self.status_lacking, Status::Done))
     }
 
-    pub fn check_lacking_edge(&mut self, num: i32, tolerance: f64) -> (bool, Pnt2d, Pnt2d) {
+    pub fn check_lacking_edge(&mut self, num: i32, tolerance: f64) -> Result<(bool, Pnt2d, Pnt2d)> {
         self.status = encode_status(Status::Ok);
         let mut p2d1 = Pnt2d::new(0.0, 0.0);
         let mut p2d2 = Pnt2d::new(0.0, 0.0);
         if !self.is_ready() {
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         let nb = self.nb_edges();
         let n2 = if num > 0 { num } else { nb };
@@ -1375,20 +1377,20 @@ impl ShapeAnalysisWire {
         let v2 = sae.first_vertex(&e2);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status |= encode_status(Status::Fail1);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         if !occt_brepbuilder::tools::compare_vertices(&v1, &v2) {
             self.status |= encode_status(Status::Fail2);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         let (c2d1, _, b1) = sae.pcurve_face(&e1, &self.face, true);
         let Some(c2d1) = c2d1 else {
             self.status |= encode_status(Status::Fail3);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         };
         let Ok(d1_1) = c2d1.d1(b1) else {
             self.status |= encode_status(Status::Fail3);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         };
         p2d1 = d1_1.p;
         let mut v_1 = d1_1.d1;
@@ -1398,11 +1400,11 @@ impl ShapeAnalysisWire {
         let (c2d2, a2, _) = sae.pcurve_face(&e2, &self.face, true);
         let Some(c2d2) = c2d2 else {
             self.status |= encode_status(Status::Fail3);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         };
         let Ok(d1_2) = c2d2.d1(a2) else {
             self.status |= encode_status(Status::Fail3);
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         };
         p2d2 = d1_2.p;
         let mut v_2 = d1_2.d1;
@@ -1411,7 +1413,7 @@ impl ShapeAnalysisWire {
         }
         let v12 = Vec2d::from_xy(p2d2.xy().sub(p2d1.xy()));
         self.max_2d = v12.square_magnitude();
-        let mut tol = bt::tolerance_vertex(&v1).max(bt::tolerance_vertex(&v2));
+        let mut tol = tol_of(&v1)?.max(tol_of(&v2)?);
         if tolerance > occt_gp::gp::resolution() && tolerance < tol {
             tol = tolerance;
         }
@@ -1420,7 +1422,7 @@ impl ShapeAnalysisWire {
         let ads = surf.adaptor3d();
         let tol2d = 2.0 * ads.u_resolution(tol).max(ads.v_resolution(tol));
         if self.max_2d < tol2d * tol2d {
-            return (false, p2d1, p2d2);
+            return Ok((false, p2d1, p2d2));
         }
         self.max_2d = self.max_2d.sqrt();
         self.max_3d = tol * self.max_2d / tol2d.max(occt_gp::gp::resolution());
@@ -1432,7 +1434,7 @@ impl ShapeAnalysisWire {
         {
             self.status |= encode_status(Status::Done2);
         }
-        (true, p2d1, p2d2)
+        Ok((true, p2d1, p2d2))
     }
 
     pub fn check_outer_bound(&mut self, api_make: bool) -> bool {
@@ -1621,10 +1623,10 @@ impl ShapeAnalysisWire {
         false
     }
 
-    pub fn check_shape_connect(&mut self, shape: &Shape, prec: f64) -> (bool, f64, f64, f64, f64) {
+    pub fn check_shape_connect(&mut self, shape: &Shape, prec: f64) -> Result<(bool, f64, f64, f64, f64)> {
         self.status = encode_status(Status::Fail1);
         if !self.is_loaded() || shape.is_null() {
-            return (false, 0.0, 0.0, 0.0, 0.0);
+            return Ok((false, 0.0, 0.0, 0.0, 0.0));
         }
         let sae = ShapeAnalysisEdge::new();
         let (v1, v2) = match shape.shape_type() {
@@ -1633,16 +1635,16 @@ impl ShapeAnalysisWire {
                 (sae.first_vertex(&e), sae.last_vertex(&e))
             }
             ShapeEnum::Wire => find_bounds(shape),
-            _ => return (false, 0.0, 0.0, 0.0, 0.0),
+            _ => return Ok((false, 0.0, 0.0, 0.0, 0.0)),
         };
         self.status = encode_status(Status::Done1);
-        let p1 = bt::pnt(&v1);
-        let p2 = bt::pnt(&v2);
+        let p1 = point_of(&v1)?;
+        let p2 = point_of(&v2)?;
         let wd = self.wire.as_ref().unwrap();
         let vfirst = sae.first_vertex(&wd.edge(1));
         let vlast = sae.last_vertex(&wd.edge(wd.nb_edges()));
-        let pf = bt::pnt(&vfirst);
-        let pl = bt::pnt(&vlast);
+        let pf = point_of(&vfirst)?;
+        let pl = point_of(&vlast)?;
 
         let tailhead = p1.distance(&pl);
         let tailtail = p2.distance(&pl);
@@ -1681,7 +1683,7 @@ impl ShapeAnalysisWire {
         if self.min_3d > self.precision.max(prec) {
             self.status = encode_status(Status::Fail2);
         }
-        (self.last_check_status(Status::Done), tailhead, tailtail, headtail, headhead)
+        Ok((self.last_check_status(Status::Done), tailhead, tailtail, headtail, headhead))
     }
 
     /// CheckLoop: vertices where more than two edges meet, with the edges of every vertex, the edges without length
@@ -1692,25 +1694,25 @@ impl ShapeAnalysisWire {
         vertex_edges: &mut IndexedDataMapOfShape<Vec<Shape>>,
         small_edges: &mut MapOfShape,
         seam_edges: &mut MapOfShape,
-    ) -> bool {
+    ) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         if self.nb_edges() < 2 {
-            return false;
+            return Ok(false);
         }
         let sav_preci = self.precision;
         self.precision = precision::infinite();
         for i in 1..=self.nb_edges() {
-            let Some(wd) = self.wire.as_mut() else { return false };
+            let Some(wd) = self.wire.as_mut() else { return Ok(false) };
             let edge = wd.edge(i);
             let (v1, v2) = top_exp::vertices(&edge, false);
             if v1.is_null() || v2.is_null() {
                 self.status = encode_status(Status::Fail2);
-                return false;
+                return Ok(false);
             }
             let is_same = v1.is_same(&v2);
             if wd.is_seam(i) {
                 seam_edges.add(&edge);
-            } else if bt::degenerated(&edge) || (is_same && self.check_small_edge(i, bt::tolerance_vertex(&v1))) {
+            } else if bt::degenerated(&edge) || (is_same && self.check_small_edge(i, tol_of(&v1)?)?) {
                 small_edges.add(&edge);
             }
             for v in [&v1, &v2] {
@@ -1735,9 +1737,9 @@ impl ShapeAnalysisWire {
         if !loop_vertices.is_empty() {
             self.status = encode_status(Status::Done1);
             self.status_loop |= self.status;
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     pub fn check_tail(

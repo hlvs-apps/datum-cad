@@ -23,7 +23,7 @@ use occt_shapeanalysis::shape_construct::{curve_to_bspline, curve_to_bspline_2d}
 
 use crate::shape_tolerance::ShapeFixShapeTolerance;
 use crate::wire::ShapeFixWire;
-use crate::Result;
+use crate::{Error, Result};
 
 fn enc(s: Status) -> i32 {
     encode_status(s)
@@ -346,7 +346,7 @@ impl ShapeFixWire {
             return Ok(false);
         }
         let (v1, v2) = (sae.last_vertex(&e1), sae.first_vertex(&e2));
-        let mut vpnt = if v1.is_same(&v2) { bt::pnt(&v1) } else { Pnt::from_xyz(bt::pnt(&v1).xyz().added(bt::pnt(&v2).xyz()).multiplied(0.5)) };
+        let mut vpnt = if v1.is_same(&v2) { point_of(&v1)? } else { Pnt::from_xyz(point_of(&v1)?.xyz().added(point_of(&v2)?.xyz()).multiplied(0.5)) };
         let (c1, trimmed1) = basic_curve(&cc1)?;
         let (c2, trimmed2) = basic_curve(&cc2)?;
         let mut s1 = End::new(c1, cfirst1, clast1, e1.orientation() == Orientation::Reversed, trimmed1);
@@ -491,6 +491,9 @@ impl ShapeFixWire {
 
     /// Copies of the vertices at a gap, with the smallest tolerance.
     fn new_gap_vertices(&self, ctx: &HReShape, v1: &Vertex, v2: &Vertex) -> Result<(Vertex, Vertex)> {
+        if v1.is_null() || v2.is_null() {
+            return Err(Error::NullObject("ShapeFix_Wire::FixGaps: an edge without vertices"));
+        }
         let sfst = ShapeFixShapeTolerance;
         let new_v2 = as_v(&v2.empty_copied());
         sfst.set_tolerance(&new_v2, CONFUSION, ShapeEnum::Shape);
@@ -510,7 +513,7 @@ impl ShapeFixWire {
         Builder.same_range(new_e, false)?;
         for v in TIter::new(old, false, true) {
             if matches!(v.orientation(), Orientation::Internal | Orientation::External) {
-                let new_v = TransferParametersProj::copy_nm_vertex_edge(&as_v(&v), new_e, old);
+                let new_v = TransferParametersProj::copy_nm_vertex_edge(&as_v(&v), new_e, old)?;
                 Builder.add(new_e, &new_v)?;
                 ctx.replace(&v, &new_v);
             }

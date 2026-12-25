@@ -211,13 +211,6 @@ fn get_shells(
     Ok(done)
 }
 
-fn unbind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape) {
-    let i = m.find_index(k);
-    if i != 0 {
-        m.remove_from_index(i);
-    }
-}
-
 /// AddMultiConexityFaces: faces, and shells of the faces left over, that close another shell over multiple edges are
 /// added to it.
 #[allow(clippy::too_many_arguments)]

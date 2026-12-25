@@ -185,7 +185,7 @@ impl MakeSimpleOffset {
         let bb = Builder;
         let new_faces = bb.make_compound();
         // One wall for each edge of the closed free borders.
-        let fb = FreeBounds::from_shape_shared(&self.input_shape, false, false, false);
+        let fb = FreeBounds::from_shape_shared(&self.input_shape, false, false, false)?;
         for w in Explorer::find(fb.get_closed_wires(), ShapeEnum::Wire) {
             for e in Explorer::find(&w, ShapeEnum::Edge) {
                 let new_face = self.build_wall_face(&topods::edge(&e)?)?;
@@ -200,7 +200,7 @@ impl MakeSimpleOffset {
         let mut sfe = ShapeFixEdge::new();
         sfe.set_context(Some(self.reshape.clone()));
         for e in Explorer::find(&new_faces, ShapeEnum::Edge) {
-            sfe.fix_same_parameter(&topods::edge(&e)?, 0.0);
+            sfe.fix_same_parameter(&topods::edge(&e)?, 0.0)?;
         }
 
         let res_compound = bb.make_compound();

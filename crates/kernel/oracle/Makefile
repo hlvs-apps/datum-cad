@@ -13,6 +13,8 @@ bin/offset3d_splits_steps: CXXFLAGS += -fno-access-control
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
+# heal_ops compiles one source file of OCCT once more, with maps that do not depend on addresses.
+bin/heal_ops: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKShHealing
 bin/%: %.cpp $(wildcard *.hxx)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)

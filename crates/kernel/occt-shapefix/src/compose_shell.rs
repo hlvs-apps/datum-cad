@@ -588,7 +588,7 @@ impl ShapeFixComposeShell {
                 stat = if sawo.status() < 0 { -1 } else { 1 };
                 sfw.fix_reorder_with(&sawo);
             }
-            sfw.fix_reorder(false);
+            sfw.fix_reorder(false)?;
             if decode_status(sfw.statuses.reorder, Status::Done3) {
                 stat = -1;
             }
@@ -820,10 +820,10 @@ impl ShapeFixComposeShell {
             let tol_edge = bt::tolerance_edge(&edge);
             let mut prev_v = sae.first_vertex(&edge);
             let mut last_v = sae.last_vertex(&edge);
-            let mut prev_vtol = self.root.limit_tolerance(bt::tolerance_vertex(&prev_v));
-            let last_vtol = self.root.limit_tolerance(bt::tolerance_vertex(&last_v));
-            let mut prev_vpnt = transformed(bt::pnt(&prev_v));
-            let last_vpnt = transformed(bt::pnt(&last_v));
+            let mut prev_vtol = self.root.limit_tolerance(tol_of(&prev_v)?);
+            let last_vtol = self.root.limit_tolerance(tol_of(&last_v)?);
+            let mut prev_vpnt = transformed(point_of(&prev_v)?);
+            let last_vpnt = transformed(point_of(&last_v)?);
             let (c3d, f3d, l3d) = match sae.curve3d(&edge, true) {
                 (Some(c), f, l) => (Some(c), f, l),
                 _ => (None, 0., 0.),
@@ -836,7 +836,7 @@ impl ShapeFixComposeShell {
             if !nm_vertices.is_empty() {
                 let adc = Geom2dAdaptorCurve::new(&c2d)?;
                 for v in nm_vertices {
-                    let p = bt::pnt(&as_v(&v));
+                    let p = point_of(&as_v(&v))?;
                     let mut par = first_par;
                     if let Some(c) = &c3d {
                         par = ShapeAnalysisCurve::new().project(c, &p, CONFUSION, true).2;
@@ -1030,8 +1030,8 @@ impl ShapeFixComposeShell {
                 result.add_edge_indexed(0, &new_edge, iumin, iumax, ivmin, ivmax);
                 define_patch(&mut result, code, is_cut_by_u, cut_index);
 
-                prev_vtol = self.root.limit_tolerance(bt::tolerance_vertex(&v));
-                prev_vpnt = bt::pnt(&v);
+                prev_vtol = self.root.limit_tolerance(tol_of(&v)?);
+                prev_vpnt = point_of(&v)?;
                 prev_v = v;
                 prev_pnt = curr_pnt;
                 prev_pnt2d = curr_pnt2d;
@@ -1090,12 +1090,12 @@ impl ShapeFixComposeShell {
         if wire.is_vertex() {
             let surf = surface_of(&self.face).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
             let vert = wire.get_vertex().clone();
-            let p3d = bt::pnt(&vert);
+            let p3d = point_of(&vert)?;
             let p2d = ShapeAnalysisSurface::new(surf).value_of_uv(p3d, CONFUSION);
             if point_line_position(&p2d, line).0 != IOR_UNDEF {
                 return Ok(false);
             }
-            let mut vert_new = Builder.make_vertex(&p3d, bt::tolerance_vertex(&vert));
+            let mut vert_new = Builder.make_vertex(&p3d, tol_of(&vert)?);
             vert_new.set_orientation(Orientation::Forward);
             ctx.replace(&vert, &vert_new);
             points.push(param_point_on_line(&p2d, line), ITP_TANG, vert_new.as_shape().clone());
@@ -1421,12 +1421,12 @@ impl ShapeFixComposeShell {
             if max_tol <= 2. * CONFUSION {
                 max_tol = INFINITE;
             }
-            let tol1 = min(bt::tolerance_vertex(&v1), max_tol);
-            let tol2 = min(bt::tolerance_vertex(&v2), max_tol);
-            let d = bt::pnt(&v1).square_distance(&bt::pnt(&v2));
+            let tol1 = min(tol_of(&v1)?, max_tol);
+            let tol2 = min(tol_of(&v2)?, max_tol);
+            let d = point_of(&v1)?.square_distance(&point_of(&v2)?);
             if pts.par[i] - pts.par[i - 1] < P_CONFUSION || (can_be_merged && (d <= tol1 * tol1 || d <= tol2 * tol2)) {
                 if !v1.is_same(&v2) {
-                    let v = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001);
+                    let v = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001)?;
                     ctx.replace(&v1, &v.oriented(v1.orientation()));
                     ctx.replace(&v2, &v.oriented(v2.orientation()));
                 }
@@ -1622,8 +1622,8 @@ impl ShapeFixComposeShell {
         if !vf.is_same(&seg.last_vertex()) {
             return Ok(0);
         }
-        let pnt = bt::pnt(&vf);
-        let tol = bt::tolerance_vertex(&vf);
+        let pnt = point_of(&vf)?;
+        let tol = tol_of(&vf)?;
         let mut code = 1;
         for i in 1..=seg.nb_edges() {
             let edge = seg.edge(i);
@@ -1768,7 +1768,7 @@ impl ShapeFixComposeShell {
                     if self.closed_mode && shorts[i] <= 0 && std::f64::consts::PI - ang < precision::angular() {
                         ang = 0.;
                     }
-                    let ctol = max(edge_tol, bt::tolerance_vertex(&end_v));
+                    let ctol = max(edge_tol, tol_of(&end_v)?);
                     let conn = is_coincided(&end_pnt, &l_pnt, self.u_resolution, self.v_resolution, ctol);
                     let dist = end_pnt.square_distance(&l_pnt);
                     let w1 = if sp { 16 } else { 0 } + if conn { 4 } else { 0 } + if misor { 0 } else { 8 };
@@ -1832,7 +1832,7 @@ impl ShapeFixComposeShell {
             if index.is_some_and(|ix| shorts[ix] <= 0 || end_v.is_null()) {
                 last_edge = wd.edge(wd.nb_edges());
                 end_v = sae.last_vertex(&last_edge);
-                tol = bt::tolerance_vertex(&end_v);
+                tol = tol_of(&end_v)?;
                 let mut k = wd.nb_edges();
                 while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3) {
                     k -= 1;
@@ -1918,7 +1918,7 @@ impl ShapeFixComposeShell {
     fn middle_point(&self, wire: &ShapeFixWireSegment) -> Result<Pnt2d> {
         if wire.is_vertex() {
             let surf = surface_of(&self.face).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
-            return Ok(ShapeAnalysisSurface::new(surf).value_of_uv(bt::pnt(wire.get_vertex()), CONFUSION));
+            return Ok(ShapeAnalysisSurface::new(surf).value_of_uv(point_of(wire.get_vertex())?, CONFUSION));
         }
         let mut bx = occt_bnd::BndBox2d::new();
         let sae = ShapeAnalysisEdge::new();
@@ -2047,7 +2047,7 @@ impl ShapeFixComposeShell {
                             }
                         }
                     }
-                    ShapeEnum::Vertex => surf_tool.value_of_uv(bt::pnt(&as_v(&loops[j])), CONFUSION),
+                    ShapeEnum::Vertex => surf_tool.value_of_uv(point_of(&as_v(&loops[j]))?, CONFUSION),
                     _ => {
                         j += 1;
                         continue;
@@ -2063,7 +2063,7 @@ impl ShapeFixComposeShell {
             b.add(&face, &wire)?;
             for h in &holes {
                 if h.shape_type() == ShapeEnum::Vertex {
-                    let nv = TransferParametersProj::copy_nm_vertex_face(&as_v(h), &face, &self.face);
+                    let nv = TransferParametersProj::copy_nm_vertex_face(&as_v(h), &face, &self.face)?;
                     ctx.replace(h, &nv);
                     b.add(&face, &nv)?;
                 } else {
