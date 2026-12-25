@@ -255,7 +255,7 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
                     seg_tol = min_diff * 0.01;
                 }
                 let mut s = bs.clone();
-                s.segment(t1, t2, seg_tol)?;
+                s.segment_or_point(t1, t2, seg_tol)?;
                 for p in s.poles_xy() {
                     b.add_pnt(&Pnt2d::new(p[0], p[1]));
                 }
@@ -273,7 +273,7 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
     let seg;
     let c = if (f - t1).abs() > p_confusion() || (l - t2).abs() > p_confusion() {
         let mut s = bs.clone();
-        s.segment(t1, t2, p_confusion())?;
+        s.segment_or_point(t1, t2, p_confusion())?;
         seg = s;
         &seg
     } else {

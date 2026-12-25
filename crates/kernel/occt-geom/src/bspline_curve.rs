@@ -683,8 +683,18 @@ impl BSplineCurve {
         Ok(true)
     }
 
-    /// Geom_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()).
+    /// Geom_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()). An error for a piece without length: OCCT makes a
+    /// curve with a single knot of it, and reads behind its arrays as soon as a point is asked for.
     pub fn segment(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
+        self.segment_or_point(u1, u2, tolerance)?;
+        if self.knots.len() < 2 {
+            return Err(Error::Domain("BSpline curve: Segment: shorter than the tolerance"));
+        }
+        Ok(())
+    }
+
+    /// `segment` that leaves a single knot and the pole at it when both ends lie at one knot. Then only the poles may be asked.
+    pub fn segment_or_point(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
         if u2 < u1 {
             return Err(Error::Domain("Geom_BSplineCurve::Segment"));
         }
@@ -730,10 +740,6 @@ impl BSplineCurve {
         let (mut index2, u) = bsc::locate_parameter_knots(&self.knots, newu2, self.periodic, 1, nk);
         if (self.knots[index2 as usize] - u).abs() <= eps || index2 == index1 {
             index2 += 1;
-        }
-        // Both ends at one knot: OCCT makes a curve with that knot alone and reads behind its arrays later.
-        if index2 <= index1 {
-            return Err(Error::Domain("BSpline curve: Segment: shorter than the tolerance"));
         }
         let nbknots = (index2 - index1 + 1) as usize;
         if du > 0.0 {

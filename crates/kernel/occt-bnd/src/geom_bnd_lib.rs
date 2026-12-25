@@ -336,7 +336,8 @@ fn bspline_box(h: &HCurve, bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Res
         } else if (a2 - a1).abs() < seg_tol {
             seg_tol = (a2 - a1).abs() * 0.01;
         }
-        s.segment(a1, a2, seg_tol)?;
+        // A piece without length has a single knot, and its box stays void below.
+        s.segment_or_point(a1, a2, seg_tol)?;
         Some(Arc::new(Curve::BSpline(s)))
     } else {
         None
