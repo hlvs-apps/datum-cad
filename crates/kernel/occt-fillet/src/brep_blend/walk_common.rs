@@ -18,6 +18,12 @@ use occt_intss::intsurf::util::make_transition;
 
 use super::{BlendTool, HArc, Line};
 
+/// The least step along the guide. A walk halves its step until it is smaller than this: with 0, which OCCT takes as it is,
+/// that would never happen.
+pub(super) fn guide_tolerance(tol_guide: f64) -> f64 {
+    tol_guide.abs().max(f64::MIN_POSITIVE)
+}
+
 /// `BRepBlend_BlendTool::Inters` with its two results in the variables of the caller, which keep their values when there
 /// is no crossing.
 pub(super) fn inters_into(p1: Pnt2d, p2: Pnt2d, c: &HArc, param: &mut f64, dist: &mut f64) -> Result<bool> {

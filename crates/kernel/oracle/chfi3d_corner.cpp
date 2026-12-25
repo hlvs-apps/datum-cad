@@ -183,7 +183,9 @@ static void corners(L &o, const Body &b, const Index &ix, const std::vector<int>
   L before;
   for (auto &st : B.myListStripe) before.raw(stripe(ix, *st));
   o.raw(before.str());
-  for (int j = 1; j <= B.myVDataMap.Extent(); ++j) {
+  // STOP=<n>: only the first corners, to find the one that differs.
+  int stop = getenv("STOP") ? atoi(getenv("STOP")) : B.myVDataMap.Extent();
+  for (int j = 1; j <= stop; ++j) {
     o.i(ix.of(B.myVDataMap.FindKey(j)));
     try {
       if (prepare) B.PerformOneCorner(j, true);

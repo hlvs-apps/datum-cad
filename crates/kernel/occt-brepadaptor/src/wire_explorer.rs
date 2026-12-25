@@ -7,7 +7,7 @@ use crate::brep::BRepAdaptorSurface;
 use crate::error::{Error, Result};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{GeomAdaptorSurface, SurfaceType};
-use occt_gp::{gp, precision, Pnt2d, Vec2d};
+use occt_gp::{gp, precision, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::{
@@ -33,6 +33,23 @@ impl std::fmt::Debug for WireExplorer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "WireExplorer({:?})", self.edge)
     }
+}
+
+/// The tolerance `tol` as an angle about the axis of a ball, at the vertex that lies nearest to a pole. OCCT takes that at
+/// the equator, and loses the way round a hole beside the pole whose edges end on the seam to within their tolerance.
+fn tol_u_on_ball(w: &Wire, f: &Face, ball: &GeomAdaptorSurface, tol: f64) -> Result<f64> {
+    let ball = ball.sphere()?.transformed(f.location().transformation());
+    let axis = ball.position().axis();
+    let mut most = 0.0_f64;
+    for v in Explorer::find(w.as_shape(), ShapeEnum::Vertex) {
+        let p = bt::pnt(&Vertex::from_shape_unchecked(v));
+        let along = Vec3::from_points(axis.location(), &p).crossed(&Vec3::from_dir(axis.direction())).magnitude();
+        if along > tol {
+            most = most.max(tol / along);
+        }
+    }
+    // As much of the whole angle as is allowed on a cone.
+    Ok(most.min(0.0005 * 2.0 * PI))
 }
 
 impl WireExplorer {
@@ -112,6 +129,9 @@ impl WireExplorer {
                 let a = r.d1u.magnitude();
                 let tol2 = if a <= precision::confusion() { maxtol } else { maxtol.min(df_vert_toler / a) };
                 self.tol_u = 2. * tol1.max(tol2);
+            }
+            if gas.get_type() == SurfaceType::Sphere {
+                self.tol_u = self.tol_u.max(2.0 * tol_u_on_ball(w, &self.face, &gas, df_vert_toler)?);
             }
             if matches!(gas.get_type(), SurfaceType::BSplineSurface | SurfaceType::BezierSurface) {
                 let mut max_tol = self.tol_u.max(self.tol_v);

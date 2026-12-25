@@ -785,8 +785,8 @@ impl BSplineCurve2d {
         }
         let index1 = knot_at(&self.knots, newu1, self.periodic, eps, 0)?;
         let index2 = knot_at(&self.knots, newu2, self.periodic, eps, index1)?;
-        if index2 < index1 {
-            // The first end went on to the next knot and the second did not. OCCT makes a curve without poles.
+        if index2 <= index1 {
+            // Both ends lie at one knot. OCCT makes a curve without poles.
             return Err(Error::Domain("Geom2d_BSplineCurve::Segment"));
         }
         let off = |index: i32, u: f64| (self.knots[(index - 1) as usize] - u).abs();
