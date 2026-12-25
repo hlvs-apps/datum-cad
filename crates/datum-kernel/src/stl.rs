@@ -14,11 +14,12 @@ use crate::error::{fail, Answer};
 
 type Triangle = [[f64; 3]; 3];
 
-/// The plane faces of an STL file. They share their edges, and are no solid.
+/// The plane faces of an STL file. They share their edges, and are no solid. A triangle that is a line to the kernel's
+/// tolerance has no face: a file that holds nothing else is read, and its body has no extent.
 pub(crate) fn read(bytes: &[u8]) -> Answer<Shape> {
     let mesh = joined(&triangles(bytes)?);
     match make_shape_on_mesh(&mesh)? {
-        Some(faces) if faces.nb_children() > 0 => Ok(faces.into()),
+        Some(faces) => Ok(faces.into()),
         _ => fail!(whole "STL read failed: the file holds no triangle"),
     }
 }
@@ -233,5 +234,12 @@ mod tests {
         for nothing in [&b""[..], b"solid\nendsolid\n", b"solid\n"] {
             assert!(read(nothing).is_err());
         }
+    }
+
+    #[test]
+    fn a_triangle_that_is_as_flat_as_a_line_is_read_and_has_no_face() {
+        let sliver = [[50.0, 0.0, 0.0], [1050.0, 0.0, 0.0], [550.0, 3e-6, 0.0]];
+        let body = read(as_text(&[sliver]).as_bytes()).unwrap();
+        assert_eq!(body.nb_children(), 0);
     }
 }

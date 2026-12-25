@@ -59,8 +59,25 @@ fn sorted(history: &str) -> Vec<Vec<(char, Vec<u32>)>> {
     history.split(';').map(lists).collect()
 }
 
+/// Where a ball touches a wall but for rounding, OCCT's result has a hole of 1e-6 mm (DEPARTURES.md, `rounding`). Is that
+/// all that sets the two apart?
+fn has_a_tiny_hole(theirs: &Shape, ours: &Shape) -> bool {
+    let tiny = |s: &Shape| {
+        let mut m = IndexedMapOfShape::new();
+        top_exp::map_shapes(s, ShapeEnum::Edge, &mut m);
+        m.iter().filter(|e| occt_gprop::brep_gprop::linear_properties(e, false).is_ok_and(|l| l.mass() > 0.0 && l.mass() < 1e-4)).count()
+    };
+    let near = |of: &dyn Fn(&Shape) -> f64| (of(theirs) / of(ours) - 1.0).abs() < 1e-9;
+    tiny(theirs) > tiny(ours)
+        && near(&|s| occt_gprop::volume_properties(s, false, false).unwrap().mass())
+        && near(&|s| occt_gprop::surface_properties(s, false).unwrap().mass())
+}
+
 /// How the shape, the number of warnings or the history differ from those of the case.
 fn difference(c: &Value, result: &Shape, report: &BopReport, history: &str) -> Option<String> {
+    if c["result"].as_str().is_some_and(|t| has_a_tiny_hole(&read_text(t).unwrap(), result)) {
+        return None;
+    }
     other_shape(c, result, report).or_else(|| other_report(c, report, history))
 }
 
@@ -123,6 +140,9 @@ fn simplified(c: &Value) -> Option<String> {
         return Some(format!("{e}"));
     }
     let differs = difference(c, b.shape(), b.report(), &history(b.shape(), &args, |s| (b.modified(s), b.generated(s), b.is_deleted(s))));
+    if c["result"].as_str().is_some_and(|t| has_a_tiny_hole(&read_text(t).unwrap(), b.shape())) {
+        return differs;
+    }
     differs.or_else(|| {
         let mut r = IndexedMapOfShape::new();
         top_exp::map_shapes_all(b.shape(), &mut r, true, true);

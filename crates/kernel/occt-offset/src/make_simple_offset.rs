@@ -23,7 +23,7 @@ use occt_topo::{
     ShapeEnum, Shell,
 };
 
-use crate::error::{Error, Result, SimpleOffsetStatus};
+use crate::error::{Error, Result, SimpleOffsetStatus, NOT_A_SIZE};
 use crate::shape_maps::DataMapOfShapeShape;
 use crate::simple_offset::SimpleOffset;
 
@@ -149,6 +149,9 @@ impl MakeSimpleOffset {
         if self.input_shape.is_null() {
             self.error = SimpleOffsetStatus::NullInputShape;
             return Ok(());
+        }
+        if !self.offset_value.is_finite() {
+            return Err(NOT_A_SIZE);
         }
         if self.max_angle == 0.0 {
             self.compute_max_angle();

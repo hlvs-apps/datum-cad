@@ -11,7 +11,7 @@ use occt_gp::{Dir, Pnt, Pnt2d};
 use occt_testkit::{f, fs, golden, Agreement};
 use occt_topo::brep::tool as bt;
 use occt_topo::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation, Triangulation};
-use occt_topo::{top_exp, Builder, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{top_exp, Builder, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, State, Vertex};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -199,6 +199,18 @@ fn is_round(points: &[Pnt], b: &[f64]) -> bool {
     })
 }
 
+/// Whether one rule of the greatest order, 61, is not enough for a border of some face.
+fn has_a_border_of_many_spans(s: &Shape) -> bool {
+    Explorer::find(s, ShapeEnum::Face).any(|f| {
+        let face = Face::from_shape_unchecked(f.clone());
+        Explorer::find(&f, ShapeEnum::Edge).any(|e| {
+            let (Some(c), first, last, _) = bt::curve_on_surface(&Edge::from_shape_unchecked(e), &face) else { return false };
+            let c = occt_geom::Geom2dAdaptorCurve::with_bounds(&c, first, last).unwrap();
+            c.bspline().is_some_and(|b| 2 * (b.degree() + 1) * (b.nb_knots() - 1) > 61)
+        })
+    })
+}
+
 fn run(name: &str) {
     let mut by_kind: BTreeMap<String, Agreement> = BTreeMap::new();
     let mut bad = Vec::new();
@@ -226,8 +238,9 @@ fn run(name: &str) {
                         continue;
                     }
                     // The same for the box along the axes of inertia, which is made of a tight one, or whose axes are other
-                    // ones: OCCT integrates the volume below a spline outline with too few points.
-                    if (what.starts_with("obb01") || what.starts_with("obb") && id.starts_with("extruded spline")) && mine != occt {
+                    // ones: OCCT integrates below a spline outline, and beside a border of many spans, with too few points.
+                    let other_axes = id.starts_with("extruded spline") || has_a_border_of_many_spans(&s);
+                    if (what.starts_with("obb01") || what.starts_with("obb") && other_axes) && mine != occt {
                         let points = points_of(&s);
                         // Added to another box, the corners of both decide the axes.
                         let larger = what != "obbadd" && area(&mine) > 1.02 * area(&occt);

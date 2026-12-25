@@ -558,14 +558,14 @@ impl LineConstructor {
         for i in 1..=nb_vtx as i32 {
             vtx_arr.push(GeomIntVertex::from_point(gline.vertex(i)));
         }
-        vtx_arr.sort_by(|a, b| a.param().partial_cmp(&b.param()).unwrap_or(std::cmp::Ordering::Equal));
+        vtx_arr.sort_by(|a, b| occt_gp::ccmp(a.param(), b.param()));
         let min_prm = if vtx_arr.is_empty() { 0.0 } else { vtx_arr[0].param() } + TWO_PI;
         let mut last_vtx = GeomIntVertex::empty();
         last_vtx.set_parameter(min_prm);
         vtx_arr.push(last_vtx);
 
         reject_duplicates(&mut vtx_arr);
-        vtx_arr.sort_by(|a, b| a.param().partial_cmp(&b.param()).unwrap_or(std::cmp::Ordering::Equal));
+        vtx_arr.sort_by(|a, b| occt_gp::ccmp(a.param(), b.param()));
 
         for i in 0..vtx_arr.len() - 1 {
             let t1 = vtx_arr[i].param();

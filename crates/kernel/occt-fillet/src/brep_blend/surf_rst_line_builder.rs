@@ -19,7 +19,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::{Orientation, State};
 
-use super::walk_common::{arc_transition, inters_into, line_direction, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, NormalBy};
 use super::{BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// Walks along the spine and computes the sections of a blend between a surface and a restriction curve of another one.
@@ -168,7 +168,7 @@ impl SurfRstLineBuilder {
         self.line = Line::new();
         self.tolpoint3d = tol3d;
         self.tolpoint2d = tol2d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.fleche = fleche.abs();
         self.rebrou = false;
         self.pasmax = max_step.abs();
@@ -260,7 +260,7 @@ impl SurfRstLineBuilder {
         self.line = Line::new();
         self.tolpoint3d = tol3d;
         self.tolpoint2d = tol2d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.rebrou = false;
         if pmax - pdep >= 0.0 {
             self.sens = 1.0;

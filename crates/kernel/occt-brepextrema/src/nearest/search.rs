@@ -39,13 +39,19 @@ pub fn nearest(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
 /// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest. An error where
 /// that cannot be told: the two are just as far apart all along.
 pub fn within(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<Option<Place>> {
+    Ok(within_counted(a, b, place, reach)?.0)
+}
+
+/// [`within`], and how many pairs of pieces it took: the measure of its work, for tests.
+#[doc(hidden)]
+pub fn within_counted(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<(Option<Place>, usize)> {
     // (The first number above it: two that are just as far apart as it are within it.)
     let mut search = Search::new(a, b, place, reach.next_up(), reach);
     let found = search.run()?;
     if found.is_none() && search.unsettled() {
         return Err(Error::NotDone("whether two shapes come so near could not be told"));
     }
-    Ok(found)
+    Ok((found, search.count))
 }
 
 /// A place where a face of the one goes through a face or an edge of the other, well within both: there the insides of two

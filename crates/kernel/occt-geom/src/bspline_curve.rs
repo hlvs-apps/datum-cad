@@ -848,12 +848,12 @@ impl BSplineCurve {
     pub fn set_periodic(&mut self) {
         let first = self.first_u_knot_index();
         let last = self.last_u_knot_index();
-        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         let mut cmults = self.mults[(first - 1) as usize..last as usize].to_vec();
         let n = cmults.len();
         let v = self.deg.min(cmults[0].max(cmults[n - 1]));
         cmults[0] = v;
         cmults[n - 1] = v;
+        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         self.mults = cmults;
         let nbp = bsc::nb_poles(self.deg, true, &self.mults) as usize;
         self.poles.resize(nbp, Pnt::default());

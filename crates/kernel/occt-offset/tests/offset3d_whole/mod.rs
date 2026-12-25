@@ -23,19 +23,14 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     ("offset3d_bodies_all", "b504", &[28, 30]),
     // OCCT's pcurve of a section on a torus is off by more than 0.001 (`pcurve_through_points`).
     ("offset3d_bodies_all", "b579", &[24]),
+    // OCCT's section line is short of a seam (`close_seam_gaps`), and a shell of two faces that is not valid is left.
+    ("offset3d_fault_other", "k2_600", &[0]),
 ];
 
-/// Runs that differ (with `OFFSET_RUN` they are compared all the same). Some are tests of their own in
-/// `offset3d_check.rs`; in `k2_223` two vertices have the tolerance 0.92 instead of 0.5, `k15_10089` has other last
-/// digits, and the tolerances in `k7_137` change from run to run in OCCT.
-const DIFFERENT: &[(&str, &str, &[usize])] = &[
-    ("offset3d_check", "k2_223", &[0]),
-    ("offset3d_check", "k7_137", &[7]),
-    ("offset3d_check", "k11_219", &[5]),
-    ("offset3d_check_poles", "k15_10089", &[3, 4]),
-    ("offset3d_check_poles", "k17_10035", &[7]),
-    ("offset3d_check_poles", "k19_10142", &[8]),
-];
+/// Runs that differ (with `OFFSET_RUN` they are compared all the same), because OCCT's own result changes from run to run:
+/// the tolerances in `k7_137`, the last digits of a sphere in `k15_10089`, where the port has one of OCCT's two answers.
+const DIFFERENT: &[(&str, &str, &[usize])] =
+    &[("offset3d_check", "k7_137", &[7]), ("offset3d_check_poles", "k15_10089", &[3])];
 
 fn is_in(list: &[(&str, &str, &[usize])], golden: &str, body: &str, run: usize) -> bool {
     list.iter().any(|(g, n, runs)| *g == golden && *n == body && runs.contains(&run))
@@ -127,7 +122,8 @@ pub fn compare(golden_name: &str) {
             };
             let theirs = if r["e"] == "x" { json!("x") } else { json!([r["e"], r["n"]]) };
             // A face without an offset beside others: OCCT makes its pipes with directions that are not numbers.
-            if mine != theirs && why.contains("gp_Dir() - input vector has zero norm") {
+            let has_no_direction = why.contains("gp_Dir() - input vector has zero norm") || why.contains("gp_Vec::Normalize() - vector");
+            if mine != theirs && has_no_direction {
                 no_direction += 1;
                 continue;
             }

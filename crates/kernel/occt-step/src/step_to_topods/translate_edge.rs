@@ -273,7 +273,7 @@ fn make_edge(curve: &HCurve, v1: &Vertex, v2: &Vertex, u1: f64, u2: f64) -> Resu
 }
 
 /// `StepToTopoDS_TranslateEdge.cxx GetCartesianPoints`: the points of the two ends along the curve, where they have some.
-fn get_cartesian_points(
+pub(super) fn get_cartesian_points(
     model: &StepModel,
     edge_curve: Ref<ss::EdgeCurve>,
     factors: &StepFactors,

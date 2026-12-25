@@ -82,6 +82,9 @@ impl Drop for Dir {
     }
 }
 
+/// A body that is built, but that no mesh can follow: so far from the origin there is one number every 0.125 mm.
+const TOO_FAR: &str = "move(cylinder(20mm, 5mm, datum_z()), 1000000000000000mm, 0mm, 0mm)";
+
 fn datum(args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_datum"));
     c.args(args).env("DATUM_GEOM_CACHE", "off");
@@ -615,14 +618,13 @@ fn what_cannot_be_placed_or_drawn_is_said_and_the_rest_is_shown() {
         .message
         .ends_with("shown without its bolts, nuts and springs"));
 
-    // A fillet almost as big as the part is thick builds, but has faces no mesh can follow.
-    let bad = "fillet(box(20mm, 20mm, 5mm), 4mm)";
+    let bad = TOO_FAR;
     let s = show_source(&format!(
         "fn main() {{ process fdm; emit box(9mm, 9mm, 9mm); emit {bad}; }}\n"
     ));
     assert_eq!(s.summary.faces, 6);
     let why = s.summary.warnings.last().expect("why it is missing");
-    assert!(why.message.contains("`fillet` cannot be shown"), "{why:?}");
+    assert!(why.message.contains("`move` cannot be shown"), "{why:?}");
     assert_eq!(why.code.as_deref(), Some("E0471"));
     assert_eq!(why.source.as_ref().map(|s| s.excerpt.as_str()), Some(bad));
 }
@@ -642,14 +644,16 @@ fn a_group_that_lacks_something_is_not_measured_as_if_it_were_whole() {
     let dir = Dir::new("lacking");
     let path = dir.write(
         "lacking.datum",
-        "\
-fn pair() -> Solid {
+        &format!(
+            "\
+fn pair() -> Solid {{
     let post = box(9mm, 9mm, 9mm);
-    let bad = fillet(box(20mm, 20mm, 5mm), 4mm);
+    let bad = {TOO_FAR};
     return union(post, bad);
-}
-fn main() { process fdm; emit pair(); let cube = box(1mm, 1mm, 1mm); emit cube; }
-",
+}}
+fn main() {{ process fdm; emit pair(); let cube = box(1mm, 1mm, 1mm); emit cube; }}
+"
+        ),
     );
     let path = path.to_string_lossy().into_owned();
     let s = show(&path, &[]);
@@ -1985,7 +1989,7 @@ fn the_viewers_points_are_the_kernels() {
                 about(Target::Edge { edge: i }, near, Some(&e.curve));
             }
         }
-        for (t, f) in (scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face)).step_by(23) {
+        for (t, f) in (scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face)).step_by(11) {
             let [a, b, c] = t.map(|v| wide(scene.mesh.positions[v as usize]));
             let near = along(along(a, sub(b, a), 0.3), sub(c, a), 0.3);
             about(Target::Face { face: *f }, near, None);
@@ -2003,13 +2007,23 @@ fn the_viewers_points_are_the_kernels() {
         }
         let queries: Vec<Query> = asked.iter().map(|p| Query::Point(*p)).collect();
         let (mut same, mut free, mut beside) = (0, 0, 0);
+        let mut elsewhere = Vec::new();
         for (p, answer) in asked.iter().zip(shown.ask(&queries)) {
             match (solve(scene, p), answer) {
                 (Solved::At(mine), Ok(Answer::Point { at })) => {
                     let d = length(sub(mine, at));
                     // The surface goes on beyond the face, and there the viewer's foot is. The
                     // kernel stays on the face and finds another one, if there is any.
-                    if matches!(p.rule, PointRule::Foot { .. }) && length(sub(at, p.near)) > 0.1 {
+                    let foot = matches!(
+                        p.rule,
+                        PointRule::Foot { .. } | PointRule::FootOnPlane { .. }
+                    );
+                    if foot && length(sub(at, p.near)) > 0.1 {
+                        // (A perpendicular in space may be another one on the face too: the walk
+                        // of the kernel does not always stay with the nearest.)
+                        if matches!(p.rule, PointRule::FootOnPlane { .. }) {
+                            elsewhere.push((*p, mine));
+                        }
                         beside += 1;
                         continue;
                     }
@@ -2022,6 +2036,11 @@ fn the_viewers_points_are_the_kernels() {
                 (Solved::Nowhere, Err(_)) => {}
                 (mine, kernel) => panic!("{p:?}: {mine:?} but {kernel:?}"),
             }
+        }
+        for (p, foot) in elsewhere {
+            let off = shown.measure(p.on, Some(Target::Point { at: foot }));
+            let off = off.distance.expect("a distance");
+            assert!(off > 1e-3, "{p:?}: {foot:?} is on it");
         }
         assert!(same > 40 && beside < same, "{same} {free} {beside}");
         // An arc of a circle goes counter-clockwise about its axis, from its first end.

@@ -219,8 +219,8 @@ impl PaveFiller {
                         let pnew = bt::pnt(&vnew);
 
                         if v_exists {
-                            let p1 = AlgoTools::point_on_edge(e1, at1)?;
-                            let p2 = AlgoTools::point_on_edge(e2, at2)?;
+                            let p1 = BRepAdaptorCurve::new(e1)?.d0(at1)?;
+                            let p2 = BRepAdaptorCurve::new(e2)?.d0(at2)?;
                             if p1.distance(&p2) > precision::intersection() {
                                 continue;
                             }

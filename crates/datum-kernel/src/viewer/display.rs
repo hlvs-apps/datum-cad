@@ -371,7 +371,9 @@ impl LocalFace {
             fail!("face {ordinal} could not be meshed");
         };
         let borders = self.model.edges.iter().flat_map(|e| &e.pcurves);
-        let mut sides: Vec<_> = borders.flat_map(|side| sides_along(&side.indices)).collect();
+        let mut sides: Vec<_> = borders
+            .flat_map(|side| sides_along(&side.indices))
+            .collect();
         sides.sort_unstable();
         sides.dedup();
         meshed.on_edges = Some(sides);

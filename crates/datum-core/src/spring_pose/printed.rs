@@ -792,6 +792,11 @@ pub(crate) fn leaf_views(
                 "E0740",
             ));
         }
+        // (Below, the leaf is measured by the surface that a fuse with its host takes away. A fuse may also weld the solids
+        // of the host, and what that takes away is not the leaf's.)
+        if !backend.valid_single_solid(host).map_err(measure)? {
+            return Err(fail("the leaf host is not one valid solid".into(), "E0845"));
+        }
         let host_frame = frames
             .get(member)
             .copied()

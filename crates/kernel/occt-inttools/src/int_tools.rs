@@ -46,7 +46,7 @@ pub fn remove_identical_roots(seq: &mut Vec<Root>, eps_t: f64) {
 
 /// Sort `seq` in increasing order of root parameter (`IntTools::SortRoots`).
 pub fn sort_roots(seq: &mut [Root], _eps_t: f64) {
-    seq.sort_by(|a, b| a.root().partial_cmp(&b.root()).unwrap_or(std::cmp::Ordering::Equal));
+    seq.sort_by(|a, b| occt_gp::ccmp(a.root(), b.root()));
 }
 
 /// Find the states (before and after) for each root (`IntTools::FindRootStates`).

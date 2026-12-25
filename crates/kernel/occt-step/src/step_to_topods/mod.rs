@@ -10,6 +10,7 @@ pub mod geometric_tool;
 pub mod make_transformed;
 mod nm_tool;
 mod tool;
+mod turned_conic;
 pub mod translate_composite_curve;
 pub mod translate_curve_bounded_surface;
 pub mod translate_edge;

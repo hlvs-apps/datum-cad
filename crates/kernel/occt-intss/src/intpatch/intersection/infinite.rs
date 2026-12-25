@@ -430,7 +430,8 @@ pub fn check_singular_points(s1: &Surface, d1: &mut TopolTool, s2: &Surface, sam
         let mut pmid = occt_gp::XYZ::new(0., 0., 0.);
         let mut nb = 0;
         let mut t = pinf;
-        while t <= psup {
+        // A border without a length is looked at once, where OCCT stays for ever.
+        while t <= psup && nb <= NB_BND_PNTS && (nb == 0 || dt > 0.) {
             let p1 = bnd.value(t)?;
             let d = s1.d1(p1.x(), p1.y())?;
             pp1 = d.p;

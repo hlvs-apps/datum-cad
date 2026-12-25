@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::translate_composite_curve::translate_composite_curve;
+use super::turned_conic::with_meant_half;
 use crate::entities::step_geom as sg;
 use crate::entities::Ref;
 use crate::error::Result;
@@ -22,7 +23,10 @@ pub(super) fn face_surface(
     tp: &mut TransientProcess,
     factors: &StepFactors,
 ) -> Result<Option<HSurface>> {
-    let Some(made) = make_surface(model, surface, factors)? else { return Ok(None) };
+    let Some(mut made) = make_surface(model, surface, factors)? else { return Ok(None) };
+    if let Some(meant) = with_meant_half(model, surface, &made, tp, factors)? {
+        made = meant;
+    }
     let mut made = Arc::new(made);
     if model.cast::<sg::BSplineSurface>(surface).is_some() {
         if let Some(periodic) = occt_shapeprocess::shape_algo::convert_to_periodic(&made)? {
