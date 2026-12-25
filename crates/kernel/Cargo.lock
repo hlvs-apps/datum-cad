@@ -217,6 +217,7 @@ dependencies = [
  "occt-gprop",
  "occt-int2d",
  "occt-intana",
+ "occt-mat2d",
  "occt-math",
  "occt-projapprox",
  "occt-sewing",

@@ -180,6 +180,24 @@ impl<'a> CLProps2d<'a> {
         Ok(self.curvature)
     }
 
+    /// Value()
+    pub fn value(&self) -> Pnt2d {
+        self.pnt
+    }
+
+    /// CentreOfCurvature(P): LProp_NotDefined when the curvature is null.
+    pub fn centre_of_curvature(&mut self) -> Result<Pnt2d> {
+        let k = self.curvature()?;
+        if k.abs() <= self.lin_tol {
+            return Err(Error::LPropNotDefined);
+        }
+        let (d1, d2) = (self.deriv[0], self.deriv[1]);
+        let mut n = d2.multiplied(d1.dot(&d1)).subtracted(&d1.multiplied(d1.dot(&d2)));
+        n.normalize()?;
+        n.divide(k);
+        Ok(self.pnt.translated(&n))
+    }
+
     /// Normal(N): LProp_NotDefined when the curvature is null or infinite.
     pub fn normal(&mut self) -> Result<Dir2d> {
         let k = self.curvature()?;
