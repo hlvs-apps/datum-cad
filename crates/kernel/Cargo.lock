@@ -342,6 +342,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-faircurve"
+version = "0.1.0"
+dependencies = [
+ "occt-approx2",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-math",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-fillet"
 version = "0.1.0"
 dependencies = [
