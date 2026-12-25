@@ -19,6 +19,7 @@
 
 pub mod bopalgo;
 pub mod brepalgoapi;
+pub mod correct_tolerances;
 pub mod error;
 pub mod history;
 pub mod shape_ext;
@@ -26,11 +27,11 @@ pub mod tools;
 
 pub use bopalgo::{
     Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
-    EdgeInfo, Operation, RemoveFeatures, Section, ShellSplitter, Splitter, ToolsProvider,
-    WireEdgeSet, WireSplitter,
+    EdgeInfo, MakerVolume, Operation, RemoveFeatures, Section, ShellSplitter, Splitter,
+    ToolsProvider, WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
-    AlgoState, BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
+    BooleanOperation, BuilderAlgo, Common, Cut, Defeaturing, Fuse, SectionApi,
     SplitterApi,
 };
 pub use error::{BopAlert, BopAlertKind, BopReport, Error, Result};

@@ -31,6 +31,11 @@ impl Section {
         }
     }
 
+    /// The base class `BOPAlgo_Builder`: images, origins and the data structure are read there.
+    pub fn builder(&self) -> &Builder {
+        &self.builder
+    }
+
     pub fn clear(&mut self) {
         self.builder.clear();
     }
@@ -130,6 +135,9 @@ impl Section {
 
     pub fn perform_with_filler(&mut self, pf: PaveFiller) {
         self.builder.report.clear();
+        self.builder.non_destructive = pf.non_destructive();
+        self.builder.fuzzy_value = pf.fuzzy_value();
+        self.builder.glue = pf.glue();
         self.builder.pave_filler = Some(pf);
         self.perform_internal_1();
     }
@@ -143,6 +151,7 @@ impl Section {
     }
 
     fn perform_internal_1(&mut self) {
+        self.builder.take_filler_context();
         self.check_data();
         if self.has_errors() {
             return;
@@ -151,13 +160,13 @@ impl Section {
         if self.has_errors() {
             return;
         }
-        self.builder.context = occt_inttools::Context::new();
-
-        self.builder.fill_images_vertices();
-        self.builder.build_result(ShapeEnum::Vertex);
-        self.builder.fill_images_edges();
-        self.builder.build_result(ShapeEnum::Edge);
-
+        for t in [ShapeEnum::Vertex, ShapeEnum::Edge] {
+            self.builder.fill_images(t);
+            if self.has_errors() {
+                return;
+            }
+            self.builder.build_result(t);
+        }
         self.build_section();
         if self.has_errors() {
             return;

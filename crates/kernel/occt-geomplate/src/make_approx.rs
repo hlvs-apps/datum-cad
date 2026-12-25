@@ -9,7 +9,7 @@ use occt_approx2::adv_approx::DichoCutting;
 use occt_approx2::advapp2var::{
     ApproxAFunc2Var, Context, Criterion, CriterionRepartition, CriterionType, EvalRequest, EvaluatorFunc2Var, IsoType, Patch, Tolerances,
 };
-use occt_approx2::Result as ApproxResult;
+use occt_geom::Result as ApproxResult;
 use occt_bspl::plib::eval_poly2var;
 use occt_geom::{BSplineSurface, Shape};
 use occt_gp::{Vec3, XY, XYZ};
@@ -28,7 +28,7 @@ impl EvaluatorFunc2Var for Eval<'_> {
         result.fill(0.);
         for (out, &par) in result.chunks_exact_mut(3).zip(r.parameters) {
             let (u, v) = if on_u { (r.const_param, par) } else { (par, r.const_param) };
-            let failed = |_| occt_approx2::Error::Failure("GeomPlate_Surface");
+            let failed = |_| occt_geom::Error::Failure("GeomPlate_Surface");
             let x = match (r.u_order, r.v_order) {
                 (0, 0) => self.0.d0(u, v).map_err(failed)?.xyz(),
                 (1, 0) => self.0.d1(u, v).map_err(failed)?.d1u.xyz(),

@@ -5,10 +5,12 @@
 //! The surface is occt-brepadaptor's `SurfaceAdaptor` (Adaptor3d_Surface); domain arcs are `HCurve2d`
 //! (`Arc<Curve2dAdaptor>`, Handle(Adaptor2d_Curve2d)); identity comparisons use `Arc::ptr_eq`.
 
+pub mod arc_domain;
 pub mod hsurface_tool;
 pub mod hvertex;
 pub mod topol_tool;
 
+pub use arc_domain::ArcDomain;
 pub use hvertex::{HVertex, HVertexHandle};
 
 /// Handle(Adaptor2d_Curve2d).

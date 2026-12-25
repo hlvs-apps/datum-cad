@@ -3,8 +3,8 @@
 //! surfaces are from a common curvature (GeomAbs_G2) at a point.
 
 use crate::error::{Error, Result};
-use occt_brepbuilder2::brep_lib::regularity::{compute_curvatures, cslib_normal, Curvatures};
-use occt_geom::SurfD2;
+use occt_geom::lprop::{curvatures, Curvatures};
+use occt_geom::{cslib, SurfD2};
 use occt_gp::Dir;
 
 /// GeomLProp_SLProps with the second derivatives.
@@ -21,10 +21,10 @@ impl LocalProps {
         let tangent = |d1: f64, d2: f64| d1 > tol2 || d2 > tol2;
         let has_tangents = tangent(d2.d1u.square_magnitude(), d2.d2u.square_magnitude())
             && tangent(d2.d1v.square_magnitude(), d2.d2v.square_magnitude());
-        let normal = cslib_normal(&d2.d1u, &d2.d1v, lin_tol).ok().flatten();
+        let normal = cslib::normal(&d2.d1u, &d2.d1v, lin_tol).1;
         let curvatures = normal
             .filter(|_| has_tangents)
-            .and_then(|n| compute_curvatures(&d2.d1u, &d2.d1v, &d2.d2u, &d2.d2v, &d2.d2uv, &n).ok().flatten());
+            .and_then(|n| curvatures(&d2, &n));
         LocalProps { d2, normal, curvatures }
     }
 }

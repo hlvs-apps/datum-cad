@@ -5,16 +5,19 @@ use std::sync::Arc;
 
 use occt_brepbuilder::MakeEdge;
 use occt_brepbuilder2::brep_lib::curves as bl_curves;
-use occt_convert::geom2d_convert;
-use occt_geom::geom2d::{self, Curve2d, GeomCurve2d, HCurve2d, Line2d};
+use occt_convert::ParameterisationType;
+use occt_geom::geom2d::{self, BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::{Curve, GeomCurve, HCurve, HSurface};
 use occt_gp::{elclib, Dir2d, GTrsf2d, Lin2d, Pnt2d, precision, Trsf2d, TrsfForm, Vec2d};
+use occt_projapprox::geom2d_convert_approx::ApproxCurve2dConvert;
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::top_exp;
 use occt_topo::topods::{Edge, Face, Iterator as TIter, Shape};
 use occt_topo::{Builder, Location, Orientation};
 
+use crate::prelude::point_of;
+use crate::shape_construct::curve_to_bspline_2d;
 use crate::Result;
 
 /// `ShapeBuild_Edge`: low-level edge construction and manipulation utilities.
@@ -76,6 +79,16 @@ fn count_pcurves(edge: &Edge, face: &Face) -> i32 {
         }
     }
     0
+}
+
+/// A part of a conic as a polynomial spline, or as a rational one when the approximation has no result.
+pub fn conic_as_spline(conic: &HCurve2d, first: f64, last: f64) -> Result<BSplineCurve2d> {
+    let part = Arc::new(Curve2d::Trimmed(geom2d::TrimmedCurve2d::new(conic.clone(), first, last, true, true)?));
+    let approx = ApproxCurve2dConvert::from_geom(&part, precision::approximation(), occt_geom::Shape::C1, 100, 6)?;
+    match approx.curve() {
+        Some(b) => Ok(b.clone()),
+        None => curve_to_bspline_2d(&part, ParameterisationType::QuasiAngular),
+    }
 }
 
 impl ShapeBuildEdge {
@@ -436,13 +449,12 @@ impl ShapeBuildEdge {
                 let mut bsp = match other {
                     Curve2d::BSpline(b) => b,
                     Curve2d::Circle(_) | Curve2d::Ellipse(_) | Curve2d::Hyperbola(_) | Curve2d::Parabola(_) => {
-                        let tcurve = Curve2d::Trimmed(geom2d::TrimmedCurve2d::new(Arc::new(other), *a_first, *a_last, true, true)?);
-                        let b = geom2d_convert::curve_to_bspline_curve(&tcurve, occt_convert::ParameterisationType::QuasiAngular)?;
+                        let b = conic_as_spline(&Arc::new(other), *a_first, *a_last)?;
                         *a_first = b.first_parameter();
                         *a_last = b.last_parameter();
                         b
                     }
-                    c => geom2d_convert::curve_to_bspline_curve(&c, occt_convert::ParameterisationType::QuasiAngular)?,
+                    c => curve_to_bspline_2d(&Arc::new(c), ParameterisationType::QuasiAngular)?,
                 };
                 let nb_pol = bsp.nb_poles();
                 for i in 1..=nb_pol {
@@ -461,7 +473,7 @@ impl ShapeBuildEdge {
 
     pub fn build_curve3d(&self, edge: &Edge) -> bool {
         let tol = 1e-5_f64.max(bt::tolerance_edge(edge));
-        match bl_curves::build_curve3d(edge, tol, occt_geom::Shape::C1, 14, 16) {
+        match bl_curves::build_curve3d(edge, tol, occt_geom::Shape::C1, 14, 0) {
             Ok(true) => {
                 if bt::same_range(edge) {
                     let (first, last) = bt::range(edge);
@@ -504,8 +516,8 @@ impl ShapeBuildEdge {
             b.update_edge_curve(&e, Some(curve), loc, 0.0)?;
             b.range(&e, p1, p2, false)?;
             let (v1, v2) = top_exp::vertices(&e, false);
-            let p_1 = bt::pnt(&v1).transformed(loc.transformation());
-            let p_2 = bt::pnt(&v2).transformed(loc.transformation());
+            let p_1 = point_of(&v1)?.transformed(loc.transformation());
+            let p_2 = point_of(&v2)?.transformed(loc.transformation());
             b.update_vertex(&v1, &p_1, 0.0)?;
             b.update_vertex(&v2, &p_2, 0.0)?;
         }
@@ -546,8 +558,8 @@ impl ShapeBuildEdge {
             b.update_edge_pcurve(&e, Some(pcurve), Some(&s), loc, 0.0)?;
             b.range_on_surface(&e, Some(&s), loc, p1, p2)?;
             let (v1, v2) = top_exp::vertices(&e, false);
-            let p_1 = bt::pnt(&v1).transformed(loc.transformation());
-            let p_2 = bt::pnt(&v2).transformed(loc.transformation());
+            let p_1 = point_of(&v1)?.transformed(loc.transformation());
+            let p_2 = point_of(&v2)?.transformed(loc.transformation());
             b.update_vertex(&v1, &p_1, 0.0)?;
             b.update_vertex(&v2, &p_2, 0.0)?;
         }

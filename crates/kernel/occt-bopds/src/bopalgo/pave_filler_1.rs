@@ -3,15 +3,14 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntMap;
 use crate::shape_ext::ShapeExt;
-use std::collections::HashMap;
 
-use occt_bnd::BndBox;
 use occt_gp::precision;
 use occt_topo::brep::tool as bt;
 use occt_topo::{ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::AlgoToolsBOP;
 use crate::bopds::{InterfVV, ShapeInfo};
@@ -32,7 +31,7 @@ impl PaveFiller {
 
         let fuzz = self.options.fuzzy_value();
         let mut order: Vec<i32> = Vec::new();
-        let mut mili: HashMap<i32, Vec<i32>> = HashMap::new();
+        let mut mili: IntMap<Vec<i32>> = IntMap::new();
 
         {
             let ds = self.ds();
@@ -96,11 +95,11 @@ impl PaveFiller {
 
         let (nv, vn) = if sd_idx != -1 {
             let vsd = vsd_opt.unwrap();
-            let _ = occt_topo::Builder.update_vertex(
-                &vsd,
-                &bt::pnt(&vn_made),
-                bt::tolerance_vertex(&vn_made),
-            );
+            // The point and the tolerance are set, not widened.
+            if let Some(mut tv) = vsd.as_shape().tshape().and_then(|t| t.vertex_data_mut()) {
+                tv.pnt = bt::pnt(&vn_made);
+                tv.tolerance = bt::tolerance_vertex(&vn_made);
+            }
             (sd_idx, vsd)
         } else {
             let mut si = ShapeInfo::new();
@@ -112,10 +111,10 @@ impl PaveFiller {
 
         {
             let ds = self.ds_mut();
-            let mut bx = BndBox::new();
+            // A vertex that is moved keeps the box it had and adds its new place.
+            let bx = ds.change_shape_info(nv).change_box();
             bx.add_pnt(&bt::pnt(&vn));
             bx.set_gap(bt::tolerance_vertex(&vn) + precision::confusion());
-            ds.change_shape_info(nv).set_box(bx);
         }
 
         for i in 0..vert_indices.len() {
@@ -124,7 +123,7 @@ impl PaveFiller {
             let r1 = self.ds().rank(n1);
             for &n2 in &vert_indices[i + 1..] {
                 if r1 >= 0 && r1 == self.ds().rank(n2) {
-                    self.options.add_warning(AlertKind::SelfInterferingShape);
+                    self.warn_of_pair(AlertKind::SelfInterferingShape, n1, n2);
                 }
                 if add_interfs && self.ds_mut().add_interf(n1, n2) {
                     let mut vv = InterfVV::default();

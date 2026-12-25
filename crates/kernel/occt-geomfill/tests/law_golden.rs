@@ -290,7 +290,7 @@ fn law_golden() {
                 let hc: HCurve = Arc::new(Curve::Circle(circ));
                 let ac = GeomAdaptorCurve::with_bounds(&hc, 0.0, 2.5).unwrap();
                 let bs = reparametrize(
-                    &ac,
+                    &occt_brepadaptor::CurveAdaptor::Geom(ac.clone()),
                     f(&c["f"]),
                     f(&c["l"]),
                     c["hdf"].as_i64().unwrap() != 0,

@@ -1,0 +1,29 @@
+[package]
+name = "occt-brepalgo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OCCT 8.0.2 TKBool/BRepAlgo (AsDes, Image, Loop, FaceRestrictor, NormalProjection, wire concatenation)"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-approx2 = { path = "../occt-approx2" }
+occt-projapprox = { path = "../occt-projapprox" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-classify = { path = "../occt-classify" }
+occt-bop = { path = "../occt-bop" }
+occt-geomfill = { path = "../occt-geomfill" }
+occt-topopebrep = { path = "../occt-topopebrep" }
+occt-extrema = { path = "../occt-extrema" }
+
+[dev-dependencies]
+occt-testkit = { path = "../occt-testkit" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

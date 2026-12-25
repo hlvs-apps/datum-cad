@@ -23,6 +23,12 @@ pub enum Error {
     Math(occt_math::Error),
     Intana(occt_intana::Error),
     Adaptor(occt_brepadaptor::Error),
+    Topo(occt_topo::Error),
+    Extrema(occt_extrema::Error),
+    Extrema2(occt_extrema2::Error),
+    Int2d(occt_int2d::Error),
+    ProjApprox(occt_projapprox::Error),
+    Approx2(occt_approx2::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -46,5 +52,11 @@ from!(occt_geom::Error, Geom);
 from!(occt_math::Error, Math);
 from!(occt_intana::Error, Intana);
 from!(occt_brepadaptor::Error, Adaptor);
+from!(occt_topo::Error, Topo);
+from!(occt_extrema::Error, Extrema);
+from!(occt_extrema2::Error, Extrema2);
+from!(occt_int2d::Error, Int2d);
+from!(occt_projapprox::Error, ProjApprox);
+from!(occt_approx2::Error, Approx2);
 
 pub type Result<T> = std::result::Result<T, Error>;

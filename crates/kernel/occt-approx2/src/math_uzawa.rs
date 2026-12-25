@@ -8,6 +8,7 @@
 //! out); the port returns `Error::NotDone` there. With more rows than columns OCCT writes past its Errinit array
 //! (sized by the columns); the port returns `Error::OutOfRange`.
 
+use occt_gp::{cmax};
 use crate::error::{Error, Result};
 use occt_math::{Crout, Matrix, Vector};
 
@@ -21,15 +22,6 @@ pub struct Uzawa {
     ctcinv: Matrix,
     nb_iter: i32,
     done: bool,
-}
-
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
 }
 
 impl Uzawa {

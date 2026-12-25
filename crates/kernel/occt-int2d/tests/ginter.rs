@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use occt_geom::Geom2dAdaptorCurve;
+use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::{Domain, GInter, InterCurveCurve};
 use occt_testkit::golden;
 
@@ -33,7 +34,7 @@ fn one_curve_with_itself() {
             Some(r) => {
                 let r = occt_testkit::fs(r);
                 let (p0, p1) = (c.value(r[0]).unwrap(), c.value(r[1]).unwrap());
-                g.perform_self_domain(&c, &Domain::new(&p0, r[0], r[2], &p1, r[1], r[3]), tol_conf, tol)
+                g.perform_self_domain(&CurveTool(&c), &Domain::new(&p0, r[0], r[2], &p1, r[1], r[3]), tol_conf, tol)
             }
         };
         let id = format!("case {n} k{}", case["c"][0]);

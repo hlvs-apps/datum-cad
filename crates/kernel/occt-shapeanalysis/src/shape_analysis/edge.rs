@@ -1,12 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `ShapeAnalysis_Edge.{hxx,cxx}`.
 
+use crate::Result;
 use std::ops::Sub;
 use std::sync::Arc;
 
 use occt_brepadaptor::{BRepAdaptorCurve, CurveOnSurface};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
@@ -16,6 +17,7 @@ use occt_topo::top_exp;
 use occt_topo::topods::{Edge, Face, Vertex};
 use occt_topo::{Builder, Location, Orientation};
 
+use crate::prelude::{point_of, tol_of};
 use crate::shape_extend::{decode_status, encode_status, Status};
 
 /// `ShapeAnalysis_Edge`: edge geometry queries and consistency checks.
@@ -156,55 +158,67 @@ impl ShapeAnalysisEdge {
         at_end: bool,
         dparam: f64,
     ) -> Option<(Pnt2d, Vec2d)> {
+        let (mut pnt, mut v) = (Pnt2d::new(0.0, 0.0), Vec2d::new(0.0, 0.0));
+        self.end_tangent2d(edge, s, l, at_end, &mut pnt, &mut v, dparam).then_some((pnt, v))
+    }
+
+    /// `ShapeAnalysis_Edge::GetEndTangent2d` with the results where the caller has them: without a tangent the point
+    /// is still set, without a pcurve it is left as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_tangent2d(&self, edge: &Edge, s: &HSurface, l: &Location, at_end: bool, pnt: &mut Pnt2d, v: &mut Vec2d, dparam: f64) -> bool {
         let (c2d, cf, cl) = self.pcurve(edge, s, l, true);
-        let c2d = c2d?;
-        let mut pnt = Pnt2d::new(0.0, 0.0);
-        let mut v = Vec2d::new(0.0, 0.0);
+        let Some(c2d) = c2d else {
+            *v = Vec2d::new(0.0, 0.0);
+            return false;
+        };
+        self.curve_end_tangent2d(edge, &c2d, (cf, cl), at_end, pnt, v, dparam).unwrap_or(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn curve_end_tangent2d(
+        &self,
+        edge: &Edge,
+        c2d: &HCurve2d,
+        (cf, cl): (f64, f64),
+        at_end: bool,
+        pnt: &mut Pnt2d,
+        v: &mut Vec2d,
+        dparam: f64,
+    ) -> occt_geom::Result<bool> {
         let mut dpnew = dparam;
         let pc2 = precision::p_confusion() * precision::p_confusion();
-
         if dpnew > precision::confusion() {
             let delta = (cl - cf) * dpnew;
             if delta.abs() < precision::p_confusion() {
                 dpnew = 0.0;
             } else {
                 if at_end {
-                    let par1 = cl;
-                    let par2 = cl - delta;
-                    pnt = c2d.d0(par1).ok()?;
-                    let ptmp = c2d.d0(par2).ok()?;
-                    v = Vec2d::from_xy(pnt.xy().sub(ptmp.xy()));
+                    *pnt = c2d.d0(cl)?;
+                    *v = Vec2d::from_xy(pnt.xy().sub(c2d.d0(cl - delta)?.xy()));
                 } else {
-                    let par1 = cf;
-                    let par2 = cf + delta;
-                    pnt = c2d.d0(par1).ok()?;
-                    let ptmp = c2d.d0(par2).ok()?;
-                    v = Vec2d::from_xy(ptmp.xy().sub(pnt.xy()));
+                    *pnt = c2d.d0(cf)?;
+                    *v = Vec2d::from_xy(c2d.d0(cf + delta)?.xy().sub(pnt.xy()));
                 }
                 if v.square_magnitude() < pc2 {
                     dpnew = 0.0;
                 }
             }
         }
-
         if dpnew <= precision::confusion() {
             let par = if at_end { cl } else { cf };
-            let d1 = c2d.d1(par).ok()?;
-            pnt = d1.p;
-            v = d1.d1;
+            let d1 = c2d.d1(par)?;
+            (*pnt, *v) = (d1.p, d1.d1);
             if v.square_magnitude() < pc2 {
-                let d2 = c2d.d2(par).ok()?;
-                pnt = d2.p;
-                v = d2.d2;
+                let d2 = c2d.d2(par)?;
+                (*pnt, *v) = (d2.p, d2.d2);
                 if v.square_magnitude() < pc2 {
-                    let d3 = c2d.d3(par).ok()?;
-                    pnt = d3.p;
-                    v = d3.d3;
+                    let d3 = c2d.d3(par)?;
+                    (*pnt, *v) = (d3.p, d3.d3);
                     if v.square_magnitude() < pc2 {
-                        let p2 = c2d.d0(if at_end { cf } else { cl }).ok()?;
-                        v = Vec2d::from_xy(p2.xy().sub(pnt.xy()));
+                        let p2 = c2d.d0(if at_end { cf } else { cl })?;
+                        *v = Vec2d::from_xy(p2.xy().sub(pnt.xy()));
                         if v.square_magnitude() < pc2 {
-                            return None;
+                            return Ok(false);
                         }
                     }
                 }
@@ -213,54 +227,54 @@ impl ShapeAnalysisEdge {
                 v.reverse();
             }
         }
-        Some((pnt, v))
+        Ok(true)
     }
 
-    pub fn check_curve3d_with_pcurve_face(&mut self, edge: &Edge, face: &Face) -> bool {
+    pub fn check_curve3d_with_pcurve_face(&mut self, edge: &Edge, face: &Face) -> Result<bool> {
         let (s, l) = bt::surface(face);
-        match s {
-            Some(s) => self.check_curve3d_with_pcurve(edge, &s, &l),
+        Ok(match s {
+            Some(s) => self.check_curve3d_with_pcurve(edge, &s, &l)?,
             None => {
                 self.status = encode_status(Status::Fail1);
                 false
             }
-        }
+        })
     }
 
-    pub fn check_curve3d_with_pcurve(&mut self, edge: &Edge, surface: &HSurface, location: &Location) -> bool {
+    pub fn check_curve3d_with_pcurve(&mut self, edge: &Edge, surface: &HSurface, location: &Location) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         if matches!(surface.as_ref(), Surface::Plane(_)) {
-            return false;
+            return Ok(false);
         }
         let (c2d, f2d, l2d) = self.pcurve(edge, surface, location, false);
         let Some(c2d) = c2d else {
             self.status |= encode_status(Status::Fail1);
-            return false;
+            return Ok(false);
         };
         let (c3d, f3d, l3d) = self.curve3d(edge, false);
         let Some(c3d) = c3d else {
             self.status |= encode_status(Status::Fail2);
-            return false;
+            return Ok(false);
         };
         let fv = self.first_vertex(edge);
         let lv = self.last_vertex(edge);
         if fv.as_shape().is_null() || lv.as_shape().is_null() {
-            return false;
+            return Ok(false);
         }
-        let preci1 = bt::tolerance_vertex(&fv);
-        let preci2 = bt::tolerance_vertex(&lv);
+        let preci1 = tol_of(&fv)?;
+        let preci2 = tol_of(&lv)?;
         let (Ok(p2d1), Ok(p2d2)) = (c2d.value(f2d), c2d.value(l2d)) else {
-            return false;
+            return Ok(false);
         };
         let (Ok(p1a), Ok(p1b)) = (c3d.value(f3d), c3d.value(l3d)) else {
-            return false;
+            return Ok(false);
         };
         let (Ok(mut p2a), Ok(mut p2b)) = (surface.value(p2d1.x(), p2d1.y()), surface.value(p2d2.x(), p2d2.y())) else {
-            return false;
+            return Ok(false);
         };
         p2a.transform(location.transformation());
         p2b.transform(location.transformation());
-        self.check_points(&p1a, &p1b, &p2a, &p2b, preci1, preci2)
+        Ok(self.check_points(&p1a, &p1b, &p2a, &p2b, preci1, preci2))
     }
 
     pub fn check_points(&mut self, p1a: &Pnt, p1b: &Pnt, p2a: &Pnt, p2b: &Pnt, preci1: f64, preci2: f64) -> bool {
@@ -275,20 +289,20 @@ impl ShapeAnalysisEdge {
         }
     }
 
-    pub fn check_vertices_with_curve3d(&mut self, edge: &Edge, preci: f64, vtx: i32) -> bool {
+    pub fn check_vertices_with_curve3d(&mut self, edge: &Edge, preci: f64, vtx: i32) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let v1 = self.first_vertex(edge);
         let v2 = self.last_vertex(edge);
-        let p1v = bt::pnt(&v1);
-        let p2v = bt::pnt(&v2);
+        let p1v = point_of(&v1)?;
+        let p2v = point_of(&v2)?;
         let (c3d, cf, cl) = self.curve3d(edge, true);
         let Some(c3d) = c3d else {
             self.status |= encode_status(Status::Fail1);
-            return false;
+            return Ok(false);
         };
         if vtx != 2 {
             if let Ok(p13d) = c3d.value(cf) {
-                let tol = if preci < 0.0 { bt::tolerance_vertex(&v1) } else { preci };
+                let tol = if preci < 0.0 { tol_of(&v1)? } else { preci };
                 if p1v.distance(&p13d) > tol {
                     self.status |= encode_status(Status::Done1);
                 }
@@ -296,24 +310,24 @@ impl ShapeAnalysisEdge {
         }
         if vtx != 1 {
             if let Ok(p23d) = c3d.value(cl) {
-                let tol = if preci < 0.0 { bt::tolerance_vertex(&v2) } else { preci };
+                let tol = if preci < 0.0 { tol_of(&v2)? } else { preci };
                 if p2v.distance(&p23d) > tol {
                     self.status |= encode_status(Status::Done2);
                 }
             }
         }
-        self.status(Status::Done)
+        Ok(self.status(Status::Done))
     }
 
-    pub fn check_vertices_with_pcurve_face(&mut self, edge: &Edge, face: &Face, preci: f64, vtx: i32) -> bool {
+    pub fn check_vertices_with_pcurve_face(&mut self, edge: &Edge, face: &Face, preci: f64, vtx: i32) -> Result<bool> {
         let (s, l) = bt::surface(face);
-        match s {
-            Some(s) => self.check_vertices_with_pcurve(edge, &s, &l, preci, vtx),
+        Ok(match s {
+            Some(s) => self.check_vertices_with_pcurve(edge, &s, &l, preci, vtx)?,
             None => {
                 self.status = encode_status(Status::Fail1);
                 false
             }
-        }
+        })
     }
 
     pub fn check_vertices_with_pcurve(
@@ -323,16 +337,16 @@ impl ShapeAnalysisEdge {
         loc: &Location,
         preci: f64,
         vtx: i32,
-    ) -> bool {
+    ) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let v1 = self.first_vertex(edge);
         let v2 = self.last_vertex(edge);
-        let p1v = bt::pnt(&v1);
-        let p2v = bt::pnt(&v2);
+        let p1v = point_of(&v1)?;
+        let p2v = point_of(&v2)?;
         let (c2d, cf, cl) = self.pcurve(edge, surf, loc, true);
         let Some(c2d) = c2d else {
             self.status |= encode_status(Status::Fail1);
-            return false;
+            return Ok(false);
         };
         if vtx != 2 {
             if let Ok(p1uv) = c2d.value(cf) {
@@ -340,7 +354,7 @@ impl ShapeAnalysisEdge {
                     if !loc.is_identity() {
                         p12d.transform(loc.transformation());
                     }
-                    let tol = if preci < 0.0 { bt::tolerance_vertex(&v1) } else { preci };
+                    let tol = if preci < 0.0 { tol_of(&v1)? } else { preci };
                     if p1v.distance(&p12d) > tol {
                         self.status |= encode_status(Status::Done1);
                     }
@@ -353,28 +367,28 @@ impl ShapeAnalysisEdge {
                     if !loc.is_identity() {
                         p22d.transform(loc.transformation());
                     }
-                    let tol = if preci < 0.0 { bt::tolerance_vertex(&v2) } else { preci };
+                    let tol = if preci < 0.0 { tol_of(&v2)? } else { preci };
                     if p2v.distance(&p22d) > tol {
                         self.status |= encode_status(Status::Done2);
                     }
                 }
             }
         }
-        self.status(Status::Done)
+        Ok(self.status(Status::Done))
     }
 
-    fn check_vertex_tol_impl(&mut self, edge: &Edge, face: Option<&Face>, check_all: bool) -> (bool, f64, f64) {
+    fn check_vertex_tol_impl(&mut self, edge: &Edge, face: Option<&Face>, check_all: bool) -> Result<(bool, f64, f64)> {
         let mut status = encode_status(Status::Ok);
         let v1 = self.first_vertex(edge);
         let v2 = self.last_vertex(edge);
         if v1.as_shape().is_null() || v2.as_shape().is_null() {
             self.status = status | encode_status(Status::Fail1);
-            return (false, 0.0, 0.0);
+            return Ok((false, 0.0, 0.0));
         }
-        let old1 = bt::tolerance_vertex(&v1);
-        let old2 = bt::tolerance_vertex(&v2);
-        let pnt1 = bt::pnt(&v1);
-        let pnt2 = bt::pnt(&v2);
+        let old1 = tol_of(&v1)?;
+        let old2 = tol_of(&v2)?;
+        let pnt1 = point_of(&v1)?;
+        let pnt2 = point_of(&v2)?;
 
         let mut toler1 = 0.0_f64;
         let mut toler2 = 0.0_f64;
@@ -441,15 +455,15 @@ impl ShapeAnalysisEdge {
             status |= encode_status(Status::Done2);
         }
         self.status = status;
-        (self.status(Status::Done), toler1, toler2)
+        Ok((self.status(Status::Done), toler1, toler2))
     }
 
-    pub fn check_vertex_tolerance_face(&mut self, edge: &Edge, face: &Face) -> (bool, f64, f64) {
-        self.check_vertex_tol_impl(edge, Some(face), false)
+    pub fn check_vertex_tolerance_face(&mut self, edge: &Edge, face: &Face) -> Result<(bool, f64, f64)> {
+        Ok(self.check_vertex_tol_impl(edge, Some(face), false)?)
     }
 
-    pub fn check_vertex_tolerance(&mut self, edge: &Edge) -> (bool, f64, f64) {
-        self.check_vertex_tol_impl(edge, None, true)
+    pub fn check_vertex_tolerance(&mut self, edge: &Edge) -> Result<(bool, f64, f64)> {
+        Ok(self.check_vertex_tol_impl(edge, None, true)?)
     }
 
     pub fn check_same_parameter(&mut self, edge: &Edge, nb_control: i32) -> (bool, f64) {
@@ -562,22 +576,22 @@ impl ShapeAnalysisEdge {
         (self.status(Status::Done), maxdev)
     }
 
-    pub fn check_overlapping(&mut self, edge1: &Edge, edge2: &Edge, tol_overlap: &mut f64, domain_dist: f64) -> bool {
+    pub fn check_overlapping(&mut self, edge1: &Edge, edge2: &Edge, tol_overlap: &mut f64, domain_dist: f64) -> Result<bool> {
         let mut is_overlap;
-        let Ok(ac1) = BRepAdaptorCurve::new(edge1) else { return false };
-        let Ok(ac2) = BRepAdaptorCurve::new(edge2) else { return false };
+        let Ok(ac1) = BRepAdaptorCurve::new(edge1) else { return Ok(false) };
+        let Ok(ac2) = BRepAdaptorCurve::new(edge2) else { return Ok(false) };
         let len1 = abscissa_length_brep(&ac1);
         let len2 = abscissa_length_brep(&ac2);
         let (first_edge, sec_edge) = if len1 >= len2 { (edge2, edge1) } else { (edge1, edge2) };
         let length = len1.min(len2);
         let step = length / 2.0;
-        is_overlap = is_overlap_part_edges(first_edge, sec_edge, *tol_overlap, step, 0.0, length);
+        is_overlap = is_overlap_part_edges(first_edge, sec_edge, *tol_overlap, step, 0.0, length)?;
         if is_overlap {
             self.status |= encode_status(Status::Done3);
-            return true;
+            return Ok(true);
         }
         if domain_dist == 0.0 {
-            return false;
+            return Ok(false);
         }
 
         let domain_tol = if domain_dist > length { length } else { domain_dist };
@@ -589,14 +603,14 @@ impl ShapeAnalysisEdge {
         if min_dist.perform().is_ok() && min_dist.is_done() {
             res_tol = min_dist.value().unwrap_or(*tol_overlap);
             if res_tol >= *tol_overlap {
-                return false;
+                return Ok(false);
             }
             let nb_sol = min_dist.nb_solution();
             let mut i = 1;
             while i <= nb_sol && !is_overlap {
                 let st1 = min_dist.support_type_shape1(i).ok();
                 let length_p = match st1 {
-                    Some(occt_extrema2::brep_extrema::SupportType::IsVertex) => {
+                    Some(occt_brepextrema::SupportType::IsVertex) => {
                         let sup = min_dist.support_on_shape1(i).ok();
                         let (v1, _) = top_exp::vertices(first_edge, true);
                         if sup.as_ref().is_some_and(|s| s.is_same(v1.as_shape())) {
@@ -605,7 +619,7 @@ impl ShapeAnalysisEdge {
                             length
                         }
                     }
-                    Some(occt_extrema2::brep_extrema::SupportType::IsOnEdge) => {
+                    Some(occt_brepextrema::SupportType::IsOnEdge) => {
                         let param1 = min_dist.par_on_edge_s1(i).unwrap_or(0.0);
                         let (a_first, _) = bt::range(first_edge);
                         if let Ok(an_ad) = BRepAdaptorCurve::new(first_edge) {
@@ -629,7 +643,7 @@ impl ShapeAnalysisEdge {
                     start_length = end_length - domain_tol;
                 }
                 let step = (end_length - start_length) / 5.0;
-                is_overlap = is_overlap_part_edges(first_edge, sec_edge, *tol_overlap, step, start_length, end_length);
+                is_overlap = is_overlap_part_edges(first_edge, sec_edge, *tol_overlap, step, start_length, end_length)?;
                 i += 1;
             }
         }
@@ -637,7 +651,7 @@ impl ShapeAnalysisEdge {
             self.status |= encode_status(Status::Done4);
         }
         *tol_overlap = res_tol;
-        is_overlap
+        Ok(is_overlap)
     }
 
     pub fn check_pcurve_range(the_first: f64, the_last: f64, the_pc: &HCurve2d) -> bool {
@@ -733,12 +747,12 @@ fn is_overlap_part_edges(
     step: f64,
     start_length: f64,
     end_length: f64,
-) -> bool {
+) -> Result<bool> {
     if step <= 0.0 {
-        return true;
+        return Ok(true);
     }
-    let (Some(c3d), _, f, l) = bt::curve(first_edge) else { return false };
-    let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, f, l) else { return false };
+    let (Some(c3d), _, f, l) = bt::curve(first_edge) else { return Ok(false) };
+    let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, f, l) else { return Ok(false) };
     let mut min_dist = DistShapeShape::default();
     min_dist.load_s1(sec_edge.as_shape());
 
@@ -746,7 +760,7 @@ fn is_overlap_part_edges(
     while a_s <= end_length {
         let a_point = if a_s <= precision::confusion() {
             let v1 = top_exp::first_vertex(first_edge, true);
-            bt::pnt(&v1)
+            point_of(&v1)?
         } else {
             let ap = AbscissaPoint::new_tol(precision::confusion(), &gac, a_s, f);
             match ap {
@@ -766,9 +780,9 @@ fn is_overlap_part_edges(
         let v = Builder.make_vertex(&a_point, precision::confusion());
         min_dist.load_s2(v.as_shape());
         if min_dist.perform().is_ok() && min_dist.is_done() && min_dist.value().unwrap_or(0.0) >= tolerance {
-            return false;
+            return Ok(false);
         }
         a_s += step / 2.0;
     }
-    true
+    Ok(true)
 }

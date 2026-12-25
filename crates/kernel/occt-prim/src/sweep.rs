@@ -216,6 +216,12 @@ pub(crate) fn as_vertex(s: &Shape) -> Vertex {
     Vertex::from_shape_unchecked(s.clone())
 }
 
+/// BRep_Tool::CurveOnSurface. Where a plane has no curve stored, each call makes a new one, as in OCCT.
+pub(crate) fn curve_on_face(e: &Edge, f: &Face) -> Option<occt_geom::geom2d::HCurve2d> {
+    let (c, _, _, stored) = tool::curve_on_surface(e, f);
+    c.map(|c| if stored { c } else { std::sync::Arc::new((*c).clone()) })
+}
+
 /// The virtual methods of BRepSweep_NumLinearRegularSweep and BRepSweep_Trsf.
 #[allow(clippy::too_many_arguments)]
 pub trait SweepKind {

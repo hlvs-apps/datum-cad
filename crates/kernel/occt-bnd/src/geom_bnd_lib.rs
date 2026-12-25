@@ -18,7 +18,7 @@ use occt_gp::{elclib, sin_cos, Circ, Dir, Elips, Hypr, Lin, Parab, Pnt, Vec3, XY
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-const NOT_PORTED: Error = Error::Failure("GeomBndLib: BoxOptimal of free-form curves (MathOpt PSO/Brent) is not ported");
+const NOT_PORTED: Error = Error::NotImplemented("GeomBndLib: BoxOptimal of free-form curves (MathOpt PSO/Brent)");
 
 #[inline]
 fn coord(v: &XYZ, k: usize) -> f64 {
@@ -543,7 +543,7 @@ fn handle_box(c: &HCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
         Curve::Bezier(bz) => bezier_box(bz, u1, u2, tol),
         Curve::BSpline(bs) => bspline_box(bs, u1, u2, tol),
         Curve::Offset(o) => offset_box(o, u1, u2, tol),
-        Curve::Trimmed(_) => Err(Error::Failure("GeomBndLib_Curve: nested trimmed curve (OtherCurve) not ported")),
+        Curve::Trimmed(_) => Err(Error::NotImplemented("GeomBndLib_Curve: nested trimmed curve (OtherCurve)")),
     }
 }
 
@@ -558,7 +558,7 @@ pub fn curve_box(c: &GeomAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<Bnd
         CurveType::BezierCurve => bezier_box(c.bezier().map_err(geom_err)?, u1, u2, tol),
         CurveType::BSplineCurve => bspline_box(c.bspline().map_err(geom_err)?, u1, u2, tol),
         CurveType::OffsetCurve => offset_box(c.offset_curve().map_err(geom_err)?, u1, u2, tol),
-        CurveType::OtherCurve => Err(Error::Failure("GeomBndLib_OtherCurve is not ported")),
+        CurveType::OtherCurve => Err(Error::NotImplemented("GeomBndLib_OtherCurve")),
     }
 }
 

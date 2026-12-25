@@ -1,16 +1,14 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of IntStart_SearchInside.gxx as IntPatch_TheSearchInside (TheFunction = IntPatch_TheSurfFunction,
-//! ThePSurface = Adaptor3d_Surface, TheTopolTool = Adaptor3d_TopolTool): interior starting points of the
-//! intersection of a parametric surface with a quadric, by Newton (math_FunctionSetRoot) from the domain's
+//! Port of IntStart_SearchInside.gxx: IntPatch_TheSearchInside (TheFunction = IntPatch_TheSurfFunction,
+//! TheTopolTool = Adaptor3d_TopolTool) and Contap_TheSearchInside (Contap_SurfFunction, BRepTopAdaptor_TopolTool);
+//! ThePSurface is Adaptor3d_Surface in both. Interior starting points of the solution line, by Newton (math_FunctionSetRoot) from the domain's
 //! sample points and 12 points near the corners.
 
-use crate::adaptor::topol_tool::TopolTool;
-use crate::adaptor::Surface;
-use crate::intpatch::surf_function::SurfFunction;
+use crate::adaptor::{ArcDomain, Surface};
 use crate::intsurf::interior_point::InteriorPoint;
+use crate::intwalk::iwalking::IWFunction;
 use crate::{Error, Result};
 use occt_gp::{precision, Pnt2d, Vec2d};
-use occt_math::function::FunctionSet;
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
@@ -21,15 +19,15 @@ pub struct SearchInside {
     list: Vec<InteriorPoint>,
 }
 
-fn check(func: &mut SurfFunction) -> Result<()> {
+fn check<'a, F: IWFunction<'a>>(func: &mut F) -> Result<()> {
     match func.take_error() {
         Some(e) => Err(e),
         None => Ok(()),
     }
 }
 
-fn interior_point(func: &mut SurfFunction, u: f64, v: f64) -> Result<InteriorPoint> {
-    let psol = *func.point();
+fn interior_point<'a, F: IWFunction<'a>>(func: &mut F, u: f64, v: f64) -> Result<InteriorPoint> {
+    let psol = func.point();
     let d3 = func.direction_3d()?;
     let d2 = func.direction_2d()?;
     Ok(InteriorPoint::new(psol, u, v, d3, Vec2d::new(d2.x(), d2.y())))
@@ -41,7 +39,13 @@ impl SearchInside {
     }
 
     /// Perform(Func, PS, T, Epsilon)
-    pub fn perform<'a>(&mut self, func: &mut SurfFunction<'a>, ps: &'a Surface, t: &mut TopolTool, epsilon: f64) -> Result<()> {
+    pub fn perform<'a, F: IWFunction<'a>, D: ArcDomain>(
+        &mut self,
+        func: &mut F,
+        ps: &'a Surface,
+        t: &mut D,
+        epsilon: f64,
+    ) -> Result<()> {
         self.done = false;
         self.list.clear();
         let mut binf = Vector::new(1, 2);
@@ -78,7 +82,7 @@ impl SearchInside {
         if maxtol > dv * 0.001 {
             maxtol = dv * 0.001;
         }
-        func.set_surface(ps);
+        func.set_psurface(ps);
         let tol = func.tolerance();
         let mut rsnld = FunctionSetRoot::with_tolerance(&*func, &toler, 100);
         umin += du * 0.01;
@@ -135,7 +139,7 @@ impl SearchInside {
             if !rsnld.is_done() || func.root().abs() > tol || func.is_tangent()? {
                 continue;
             }
-            let psol = *func.point();
+            let psol = func.point();
             uvap = rsnld.root()?.clone();
             let mut found = false;
             for ipj in &self.list {
@@ -151,7 +155,7 @@ impl SearchInside {
                 }
             }
             if !found {
-                let situ = t.classify(&Pnt2d::new(uvap[1], uvap[2]), maxtol, false);
+                let situ = t.classify(&Pnt2d::new(uvap[1], uvap[2]), maxtol, false)?;
                 if situ == State::In {
                     let ip = interior_point(func, uvap[1], uvap[2])?;
                     self.list.push(ip);
@@ -163,7 +167,7 @@ impl SearchInside {
     }
 
     /// Perform(Func, PS, UStart, VStart): one Newton search from a given point.
-    pub fn perform_from<'a>(&mut self, func: &mut SurfFunction<'a>, ps: &'a Surface, ustart: f64, vstart: f64) -> Result<()> {
+    pub fn perform_from<'a, F: IWFunction<'a>>(&mut self, func: &mut F, ps: &'a Surface, ustart: f64, vstart: f64) -> Result<()> {
         self.done = false;
         self.list.clear();
         let mut binf = Vector::new(1, 2);
@@ -180,7 +184,7 @@ impl SearchInside {
             && vstart - binf[2] > -toler[2]
             && vstart - bsup[2] < toler[2]
         {
-            func.set_surface(ps);
+            func.set_psurface(ps);
             let mut uvap = Vector::new(1, 2);
             uvap[1] = ustart;
             uvap[2] = vstart;
