@@ -451,6 +451,8 @@ dependencies = [
 name = "occt-gprop"
 version = "0.1.0"
 dependencies = [
+ "occt-bndbase",
+ "occt-brepadaptor",
  "occt-bspl",
  "occt-geom",
  "occt-gp",
@@ -658,11 +660,11 @@ version = "0.1.0"
 name = "occt-prim"
 version = "0.1.0"
 dependencies = [
+ "occt-bnd",
  "occt-check",
  "occt-extrema",
  "occt-geom",
  "occt-gp",
- "occt-gprop",
  "occt-testkit",
  "occt-topo",
  "serde_json",

@@ -15,7 +15,9 @@ use occt_topo::top_loc::Location;
 use occt_topo::topods::{Edge, Face};
 
 use crate::adaptor::{Curve2dAdaptor, CurveType, SurfaceAdaptor, SurfaceType};
-use crate::bnd2d::{add_2d_curve, uv_bounds, Box2d};
+use occt_bndbase::geom_bnd_lib2d::add_curve2d;
+use occt_bndbase::uv_bounds::uv_bounds;
+use occt_bndbase::BndBox2d;
 use crate::{Error, Result};
 
 const PI: f64 = std::f64::consts::PI;
@@ -556,14 +558,9 @@ impl GFace {
     /// LIntOrder(Eps)
     pub fn l_int_order(&self, eps: f64) -> Result<i32> {
         let c = self.c();
-        let mut bx = Box2d::default();
-        add_2d_curve(
-            c.curve(),
-            c.first_parameter(),
-            c.last_parameter(),
-            1.0e-7,
-            &mut bx,
-        )?;
+        let mut bx = BndBox2d::new();
+        let pcurve = occt_geom::Geom2dAdaptorCurve::with_bounds(c.curve(), c.first_parameter(), c.last_parameter())?;
+        add_curve2d(&pcurve, 1.0e-7, &mut bx)?;
         let (_xmin, ymin, _xmax, ymax) = bx.get()?;
         let s = self.s();
         let vmin = s.first_v_parameter();

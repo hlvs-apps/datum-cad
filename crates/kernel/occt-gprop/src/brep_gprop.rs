@@ -22,8 +22,9 @@ use occt_topo::top_loc::Location;
 use occt_topo::top_tools::MapOfShape;
 use occt_topo::topods::{Edge, Face, Shape, Vertex};
 
+use occt_brepadaptor::BRepAdaptorCurve;
+
 use crate::cinert::cinert;
-use crate::curve_adaptor::EdgeCurve;
 use crate::domain::Domain;
 use crate::face::GFace;
 use crate::gprops::GProps;
@@ -72,7 +73,7 @@ pub fn linear_properties(s: &Shape, skip_shared: bool) -> Result<GProps> {
         if !bt::is_geometric_edge(&e) {
             continue;
         }
-        let c = EdgeCurve::new(&e)?;
+        let c = BRepAdaptorCurve::new(&e)?;
         let cg = cinert(&c, p)?;
         props.add(&cg, 1.0)?;
     }
