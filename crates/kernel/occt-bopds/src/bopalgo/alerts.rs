@@ -80,6 +80,14 @@ pub struct Report {
     warnings: Vec<Alert>,
 }
 
+fn together(shapes: &[&Shape]) -> Shape {
+    let c = Builder.make_compound().into_shape();
+    for s in shapes {
+        let _ = Builder.add(&c, s);
+    }
+    c
+}
+
 impl Report {
     pub fn new() -> Self {
         Self::default()
@@ -122,11 +130,11 @@ impl Report {
 
     /// A warning about shapes: `Add(compound, ..)` of all of them, as BOPAlgo hands them over.
     pub fn add_warning_with_shapes(&mut self, kind: AlertKind, shapes: &[&Shape]) {
-        let c = Builder.make_compound().into_shape();
-        for s in shapes {
-            let _ = Builder.add(&c, s);
-        }
-        self.add_warning_with_shape(kind, c);
+        self.add_warning_with_shape(kind, together(shapes));
+    }
+
+    pub fn add_error_with_shapes(&mut self, kind: AlertKind, shapes: &[&Shape]) {
+        self.add_error_with_shape(kind, together(shapes));
     }
 
     pub fn has_errors(&self) -> bool {

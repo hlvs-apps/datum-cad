@@ -19,6 +19,7 @@ use occt_gp::{elclib, elslib, precision, Dir2d, Lin2d, Pnt, Pnt2d, Trsf};
 use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::{Domain, GInter};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
+use occt_classify::pieces::Part;
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
 use occt_intss::intpatch::intersection::seams::Two;
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
@@ -282,64 +283,58 @@ impl FaceFace {
         if f1.as_shape().is_same(f2.as_shape()) {
             self.my_intersector
                 .perform_self(&sa1, &mut dom1, tol_arc, tol_tang)?;
+            self.my_is_done = self.my_intersector.is_done();
+            if self.my_is_done {
+                self.my_tangent_faces = self.my_intersector.tangent_faces()?;
+                if self.my_tangent_faces {
+                    return Ok(());
+                }
+                self.make_curves(&hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
+                self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
+            }
         } else {
-            self.my_intersector.perform_with_points(
-                &sa1,
-                &mut dom1,
-                &sa2,
-                &mut dom2,
-                tol_arc,
-                tol_tang,
-                &mut self.my_list_of_pnts,
-                is_geom_int,
-                false,
-                true,
-            )?;
-        }
-
-        self.my_is_done = self.my_intersector.is_done();
-        if self.my_is_done {
-            self.my_tangent_faces = self.my_intersector.tangent_faces()?;
+            // The search for lost lines needs the curves on both faces, also where nobody asked for them.
+            let asked = [self.my_approx1, self.my_approx2];
+            [self.my_approx1, self.my_approx2] = [true; 2];
+            let mut points = std::mem::take(&mut self.my_list_of_pnts);
+            let done = self.my_intersector.perform_with_points(
+                &sa1, &mut dom1, &sa2, &mut dom2, tol_arc, tol_tang, &mut points, is_geom_int, false, true,
+            );
+            self.my_list_of_pnts = points;
+            self.my_tangent_faces = done.is_ok() && self.my_intersector.is_done() && self.my_intersector.tangent_faces()?;
+            let lines = match done {
+                Ok(()) if self.my_tangent_faces => Ok(true),
+                Ok(()) if self.my_intersector.is_done() => {
+                    let made = self.make_curves(&hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx);
+                    made.and_then(|()| self.mend_curves(&hs1, &hs2))
+                }
+                Ok(()) => Err(Error::NotDone("IntTools_FaceFace")),
+                Err(e) => Err(e.into()),
+            };
+            // What OCCT cannot do, or did wrongly, is done from nothing.
+            let known = matches!(lines, Ok(true));
+            if known && is_conic(type1, type2) {
+                self.my_is_done = true;
+            } else {
+                self.find_lost(known, lines.err(), [hs1.clone(), hs2.clone()], ctx)?;
+                self.my_is_done = true;
+            }
             if self.my_tangent_faces {
                 return Ok(());
             }
-            let nb_lin = self.my_intersector.nb_lines()?;
-            let mut lines = Vec::with_capacity(nb_lin as usize);
-            for i in 1..=nb_lin {
-                lines.push(self.my_intersector.line(i)?.clone());
-            }
-            // The search for lost lines needs the curves on both faces, also where nobody asked for them.
-            let asked = [self.my_approx1, self.my_approx2];
-            let ends = |h: &GeomAdaptorSurface| {
-                let (a, b, c, d) = h.bounds();
-                [a, b, c, d].iter().all(|x| !precision::is_infinite(*x))
-            };
-            let search = !f1.as_shape().is_same(f2.as_shape()) && !is_conic(type1, type2) && ends(&hs1) && ends(&hs2);
-            if search {
-                [self.my_approx1, self.my_approx2] = [true; 2];
-            }
-            for line in &lines {
-                self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
-            }
-            if !f1.as_shape().is_same(f2.as_shape()) {
-                let astray = self.mend_curves(&hs1, &hs2)?;
-                if search {
-                    self.find_lost(&sa1, &sa2, &astray, ctx)?;
-                    [self.my_approx1, self.my_approx2] = asked;
-                }
-            }
             self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
-            if search {
-                for c in &mut self.my_seq_of_curve {
-                    if !asked[0] {
-                        c.set_first_curve2d(None);
-                    }
-                    if !asked[1] {
-                        c.set_second_curve2d(None);
-                    }
+            for c in &mut self.my_seq_of_curve {
+                if !asked[0] {
+                    c.set_first_curve2d(None);
+                }
+                if !asked[1] {
+                    c.set_second_curve2d(None);
                 }
             }
+            [self.my_approx1, self.my_approx2] = asked;
+        }
 
+        if self.my_is_done {
             if b_reverse {
                 for ic in &mut self.my_seq_of_curve {
                     let c1 = ic.first_curve2d().cloned();
@@ -375,20 +370,29 @@ impl FaceFace {
         Ok(())
     }
 
-    /// Not in OCCT: a curve on a surface that leaves the line is made anew. Says of each curve whether it is still astray.
-    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<Vec<bool>> {
-        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(vec![false; self.my_seq_of_curve.len()]) };
-        let mut astray = Vec::with_capacity(self.my_seq_of_curve.len());
+    fn make_curves(
+        &mut self,
+        hs1: &GeomAdaptorSurface,
+        hs2: &GeomAdaptorSurface,
+        dom1: &mut BaseTopolTool,
+        dom2: &mut BaseTopolTool,
+        tol_arc: f64,
+        ctx: &mut Context,
+    ) -> Result<()> {
+        for i in 1..=self.my_intersector.nb_lines()? {
+            let line = self.my_intersector.line(i)?.clone();
+            self.make_curve(&line, hs1, hs2, dom1, dom2, tol_arc, ctx)?;
+        }
+        Ok(())
+    }
+
+    /// Not in OCCT: a curve on a surface that leaves the line is made anew. Whether all of them are good now.
+    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<bool> {
+        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
+        let mut good = true;
         for c in &mut self.my_seq_of_curve {
-            let Some(off) = crossings::off(c, [s1, s2])? else {
-                astray.push(false);
-                continue;
-            };
+            let Some(off) = crossings::off(c, [s1, s2])? else { continue };
             let limit = ASTRAY.max(c.tolerance());
-            if std::env::var_os("SAY").is_some() {
-                eprintln!("  off {off:?} limit {limit:.1e}");
-            }
-            let mut good = true;
             for k in 0..2 {
                 if off[k] <= limit {
                     continue;
@@ -404,55 +408,66 @@ impl FaceFace {
                     None => good = false,
                 }
             }
-            astray.push(!good);
         }
-        Ok(astray)
+        Ok(good)
     }
 
-    /// Not in OCCT: the lines that were not found, and those that the curves `astray` should have been (see
-    /// [`crate::crossings`]).
-    fn find_lost(&mut self, sa1: &SurfaceAdaptor, sa2: &SurfaceAdaptor, astray: &[bool], ctx: &mut Context) -> Result<()> {
+    /// Not in OCCT: the lines that were not found (see [`crate::crossings`]). Without `known` ones all are made anew, so
+    /// that their ends meet; `why` there are none, if that was an error.
+    fn find_lost(&mut self, known: bool, why: Option<Error>, hs: [GeomAdaptorSurface; 2], ctx: &mut Context) -> Result<()> {
         let (Some(face1), Some(face2)) = (self.my_face1.clone(), self.my_face2.clone()) else { return Ok(()) };
-        let (SurfaceAdaptor::Geom(hs1), SurfaceAdaptor::Geom(hs2)) = (sa1, sa2) else { return Ok(()) };
-        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(()) };
-        let pieces = [ctx.pieces(&face1)?, ctx.pieces(&face2)?];
-        let two = Two::new(sa1, sa2, self.my_tol)?;
-        let mut search = Search::new(&two, [s1, s2], self.my_tol);
-        // (Where one is astray all are made anew, so that their ends meet.)
-        let anew = astray.contains(&true);
-        if !anew {
+        // A face without an end is taken as far as the other one may reach.
+        let boxes = [*ctx.bnd_box(face1.as_shape())?, *ctx.bnd_box(face2.as_shape())?];
+        let (Some(cut1), Some(cut2)) = (crossings::cut_to(&hs[0], &boxes[1])?, crossings::cut_to(&hs[1], &boxes[0])?) else {
+            let what = "two faces without an end";
+            return Err(why.unwrap_or_else(|| Error::Undecided(format!("the crossing of {what}"))));
+        };
+        let pieces = |ctx: &mut Context, face: &Face, cut: &crossings::Cut| match cut {
+            crossings::Cut::Whole => ctx.pieces(face),
+            crossings::Cut::Part(h) => {
+                let (u0, u1, v0, v1) = h.bounds();
+                Ok(Arc::new(Part::of_surface(face, [[u0, u1], [v0, v1]])?))
+            }
+        };
+        let parts = [pieces(ctx, &face1, &cut1)?, pieces(ctx, &face2, &cut2)?];
+        let [h1, h2] = [(cut1, &hs[0]), (cut2, &hs[1])].map(|(cut, whole)| match cut {
+            crossings::Cut::Whole => whole.clone(),
+            crossings::Cut::Part(h) => h,
+        });
+        let (Some(s1), Some(s2)) = (h1.surface().cloned(), h2.surface().cloned()) else { return Ok(()) };
+        let (sa1, sa2) = (SurfaceAdaptor::Geom(h1), SurfaceAdaptor::Geom(h2));
+        let two = Two::new(&sa1, &sa2, self.my_tol)?;
+        let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
+        if known {
             for c in &self.my_seq_of_curve {
                 search.know(c)?;
             }
         }
-        let lost = search.run(&pieces[0], &pieces[1])?;
-        let say = std::env::var_os("SAY").is_some();
-        if say {
+        let lost = search.run(&parts[0], &parts[1])?;
+        if std::env::var_os("SAY").is_some() {
             eprintln!(
-                "{:?} {:?}: {} curves, {} astray, {} lost, {} stuck, {} pairs, {} left",
-                hs1.get_type(), hs2.get_type(), self.my_seq_of_curve.len(), astray.iter().filter(|a| **a).count(),
-                lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left
+                "{:?} {:?}: {} curves, {} astray, {} lost, {} stuck, {} pairs, {} left, {} specks",
+                sa1.get_type(), sa2.get_type(), self.my_seq_of_curve.len(), usize::from(!known),
+                lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left, lost.specks
             );
         }
-        if anew && !lost.lines.is_empty() && lost.stuck.is_empty() {
+        if lost.left > 0 {
+            return Err(Error::Undecided(format!("two faces run so near each other that {} pairs of their pieces do not tell their crossing", lost.pairs)));
+        }
+        if let Some(x) = lost.stuck.first().and_then(|at| at.last()) {
+            let p = s1.d0(x[0], x[1])?;
+            return Err(Error::Undecided(format!("a crossing line of two faces cannot be followed beyond ({}, {}, {})", p.x(), p.y(), p.z())));
+        }
+        if !known {
             self.my_seq_of_curve.clear();
         }
+        // (Faces that are said to lie in one place and cross do not.)
+        self.my_tangent_faces &= lost.lines.is_empty();
         for at in &lost.lines {
-            self.my_seq_of_curve.extend(crossings::curve_through(&two, at, 0.5 * precision::confusion())?);
-        }
-        if say {
-            for c in &self.my_seq_of_curve {
-                if let Ok(Some((a, b, p, q))) = c.bounds() {
-                    let f = |p: Pnt| format!("({:.6} {:.6} {:.6})", p.x(), p.y(), p.z());
-                    eprintln!("  curve {a:.5} {b:.5} {} {} tol {:.2e} off {:?}", f(p), f(q), c.tolerance(), crossings::off(c, [s1, s2])?);
-                }
-            }
-        }
-        for x in lost.stuck {
-            let inside = ctx.is_point_in_on_face(&face1, &Pnt2d::new(x[0], x[1]))? && ctx.is_point_in_on_face(&face2, &Pnt2d::new(x[2], x[3]))?;
-            if inside {
-                return Err(Error::NotDone("IntTools_FaceFace: a crossing line of two faces could not be followed"));
-            }
+            let Some(c) = crossings::curve_through(&two, at, 0.5 * precision::confusion())? else {
+                return Err(Error::Undecided("a crossing line of two faces has no curve".into()));
+            };
+            self.my_seq_of_curve.push(c);
         }
         Ok(())
     }

@@ -88,9 +88,19 @@ fn range_of(q: f64, g: [f64; 2], h: [f64; 3]) -> (f64, f64) {
     (low, high)
 }
 
+/// Whether a piece has no width: a surface that is drawn along its own straight edge is a line. What crosses it there
+/// crosses its edges.
+fn is_thread(n: &Node, tol: f64) -> bool {
+    let [a, b, _] = n.axes;
+    length(cross(a, b)) + n.off * n.reach < 1e-3 * tol * length(a).max(length(b))
+}
+
 pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     if apart(a.0, b.0) {
         return Verdict::Apart;
+    }
+    if is_thread(a.0, tol) || is_thread(b.0, tol) {
+        return Verdict::Contact;
     }
     let (Some((m, wide_m)), Some((n, wide_n))) = (normals(a.0, a.1), normals(b.0, b.1)) else { return Verdict::Open };
     let sine = length(cross(m, n));

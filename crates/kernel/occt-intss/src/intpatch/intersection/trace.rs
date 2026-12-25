@@ -59,6 +59,14 @@ impl<'a> Two<'a> {
         Some(Traced { at: back, ends: [end, last] })
     }
 
+    /// The line on from `x`, about where one ends that comes from `beside`. None where the surfaces touch.
+    pub fn follow(&self, x: &Uv, beside: &Uv) -> Option<(Vec<Uv>, End)> {
+        let (p, q) = (self.ders(x)?.p, self.ders(beside)?.p);
+        let out = unit(sub(p, q), 1e-12)?;
+        let on = self.solve(*x, &Fix::Ahead(p, out, 0.0))?;
+        Some(self.one_way(self.stand(on, Some(out))?))
+    }
+
     /// How fast each parameter changes along `t`.
     pub fn rates(g: &Ders, t: V) -> Option<Uv> {
         let mut rate = [0.0; 4];

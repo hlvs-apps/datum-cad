@@ -15,8 +15,9 @@ use std::collections::VecDeque;
 use occt_classify::pieces::vec3::{along, dot, length, sub, times, V};
 use occt_classify::pieces::{Node, Part, Piece};
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomCurve, HSurface};
-use occt_geom::GeomSurface;
+use occt_bnd::BndBox;
+use occt_geom::{GeomAdaptorSurface, GeomCurve, GeomSurface, HSurface, SurfaceType};
+use occt_gp::{Pnt, Vec3};
 use occt_intss::intpatch::intersection::seams::{Fix, Two, Uv};
 use occt_intss::intpatch::intersection::trace::End;
 
@@ -35,11 +36,23 @@ const POINTS: usize = 40;
 pub(crate) struct Lost {
     /// Each by its points, from one end to the other.
     pub lines: Vec<Vec<Uv>>,
-    /// Points on both faces whose line could not be followed.
-    pub stuck: Vec<Uv>,
+    /// Points of lines that could not be followed, with the points that were reached.
+    pub stuck: Vec<Vec<Uv>>,
     /// How many pairs of pieces it took, and how many were left when it ended early.
     pub pairs: usize,
     pub left: usize,
+    /// Pairs too small to cut that may still cross in any way.
+    pub specks: usize,
+}
+
+/// What Newton's method says of two pieces that cross in one stretch at most.
+enum Found {
+    /// A point of the line, well inside both faces.
+    Point(Uv),
+    /// It runs along a border, where the edges of the one face are looked at with the other.
+    Beside,
+    /// No point of it was found, which does not say that there is none.
+    Nothing,
 }
 
 /// The points of a known line, by their parameters on both surfaces.
@@ -67,7 +80,7 @@ impl<'a> Search<'a> {
     pub fn know(&mut self, c: &Curve3d) -> Result<()> {
         let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(()) };
         let (from, to) = (c3.first_parameter(), c3.last_parameter());
-        if !from.is_finite() || !to.is_finite() || from.abs() > 1e50 || to.abs() > 1e50 {
+        if !is_finite(from) || !is_finite(to) {
             return Ok(());
         }
         let knots = match &**c3 {
@@ -123,11 +136,12 @@ impl<'a> Search<'a> {
             if p.count < 2 || q.count < 2 {
                 continue;
             }
+            let small = p.reach < least && q.reach < least;
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
-                Verdict::Single => self.look((p, pp), (q, qq)),
-                Verdict::Open if p.reach < least && q.reach < least => {}
-                Verdict::Open => {
+                Verdict::Single if self.look((p, pp), (q, qq)) || small => {}
+                Verdict::Open if small => self.lost.specks += 1,
+                Verdict::Single | Verdict::Open => {
                     // The one that is bent more, unless it is much smaller already.
                     let first = if p.reach > 4.0 * q.reach {
                         p.off > 0.0 || q.off == 0.0
@@ -144,8 +158,76 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        self.go_on();
         self.over_seams();
         Ok(self.lost)
+    }
+
+    /// Known lines that end inside both faces, where no other line begins and the surfaces do not touch, are followed on.
+    fn go_on(&mut self) {
+        let place = |x: &Uv| self.two.ders(x).map(|g| g.p);
+        let ends_of = |t: &Track| Some([*t.0.first()?, *t.0.last()?]);
+        // (So near to a border or to another end a line is not short of anything.)
+        let near = 100.0 * self.tol;
+        let mut ends: Vec<(usize, Uv, V)> = Vec::new();
+        for (k, t) in self.tracks.iter().enumerate() {
+            for x in ends_of(t).into_iter().flatten() {
+                ends.extend(place(&x).map(|p| (k, x, p)));
+            }
+        }
+        let mut more = Vec::new();
+        for (k, t) in self.tracks.iter().enumerate().filter(|(_, t)| t.0.len() > 1) {
+            let at = &t.0;
+            let last = at.len() - 1;
+            if place(&at[0]).zip(place(&at[last])).is_none_or(|(p, q)| length(sub(p, q)) < near) {
+                continue;
+            }
+            for (x, beside) in [(at[0], at[1]), (at[last], at[last - 1])] {
+                let Some(g) = self.two.ders(&x) else { continue };
+                let at_border = |i: usize| {
+                    let room = (x[i] - self.two.lo[i]).min(self.two.hi[i] - x[i]);
+                    room < 1e-6 * self.two.width(i) || room * length(g.d[i]) < near
+                };
+                let goes_on = |(n, _, p): &(usize, Uv, V)| *n != k && length(sub(*p, g.p)) < near;
+                if (0..4).any(at_border) || ends.iter().any(goes_on) {
+                    continue;
+                }
+                let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
+                let met = self.first_met(&on, &ends);
+                if let Some((n, y)) = met {
+                    on.truncate(n + 1);
+                    on.push(y);
+                }
+                more.push((on, met.is_some() || end != End::Lost));
+            }
+        }
+        for (on, whole) in more.into_iter().filter(|(on, _)| on.len() > 1) {
+            if whole { &mut self.lost.lines } else { &mut self.lost.stuck }.push(on.clone());
+            self.tracks.push(Track(on));
+        }
+    }
+
+    /// The first of the `ends` that `line` runs over, and after which of its points.
+    fn first_met(&self, line: &[Uv], ends: &[(usize, Uv, V)]) -> Option<(usize, Uv)> {
+        let places: Vec<V> = line.iter().map_while(|x| self.two.ders(x).map(|g| g.p)).collect();
+        for (n, w) in places.windows(2).enumerate() {
+            let way = sub(w[1], w[0]);
+            let size = length(way);
+            let over = |p: &V| {
+                let to = sub(*p, w[0]);
+                let part = dot(to, way) / (size * size);
+                let aside = length(along(to, -part, way));
+                let begins = n == 0 && part * size < 100.0 * self.tol;
+                (!begins && part > 0.0 && part <= 1.0 && aside < 0.1 * size + 10.0 * self.tol).then_some(part)
+            };
+            let met = ends.iter().filter_map(|(_, x, p)| over(p).map(|part| (part, *x)));
+            // (Points with other parameters lie on another sheet of the same surface.)
+            let beside = |x: &Uv| (0..4).all(|i| (x[i] - line[n][i]).abs() <= 2.0 * (line[n + 1][i] - line[n][i]).abs() + 1e-3 * self.two.width(i));
+            if let Some((_, x)) = met.filter(|(_, x)| beside(x)).min_by(|a, b| a.0.total_cmp(&b.0)) {
+                return Some((n, x));
+            }
+        }
+        None
     }
 
     /// Lines that end on the seam of a surface go on from its other side. A piece there may be too short to have a pair of
@@ -176,42 +258,40 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Two pieces that cross in one stretch at most.
-    fn look(&mut self, a: (&Node, &Piece), b: (&Node, &Piece)) {
+    /// Two pieces that cross in one stretch at most. Whether that is known now.
+    fn look(&mut self, a: (&Node, &Piece), b: (&Node, &Piece)) -> bool {
         let middle: Uv = [a.1.middle[0], a.1.middle[1], b.1.middle[0], b.1.middle[1]];
         let half: Uv = [a.1.half[0], a.1.half[1], b.1.half[0], b.1.half[1]];
         let within = |x: &Uv| (0..4).all(|i| (x[i] - middle[i]).abs() <= half[i] * 1.000001);
         if self.tracks.iter().any(|t| t.0.iter().any(within)) {
-            return;
+            return true;
         }
-        let Some(x) = self.inside(&middle, &half) else { return };
-        if self.is_known(&x) {
-            return;
+        let x = match self.inside(&middle, &half) {
+            Found::Point(x) => x,
+            Found::Beside => return true,
+            Found::Nothing => return false,
+        };
+        if !self.is_known(&x) {
+            let traced = self.two.trace(&x);
+            let whole = traced.as_ref().is_some_and(|t| !t.ends.contains(&End::Lost));
+            let at = traced.map_or_else(|| vec![x], |t| t.at);
+            if whole { &mut self.lost.lines } else { &mut self.lost.stuck }.push(at.clone());
+            self.tracks.push(Track(at));
         }
-        let traced = self.two.trace(&x);
-        match traced {
-            Some(t) if !t.ends.contains(&End::Lost) => {
-                self.lost.lines.push(t.at.clone());
-                self.tracks.push(Track(t.at));
-            }
-            t => {
-                self.lost.stuck.push(x);
-                self.tracks.push(Track(t.map_or_else(|| vec![x], |t| t.at)));
-            }
-        }
+        true
     }
 
-    /// A point of the line that crosses the two pieces, well inside both faces. None if there is no such point.
-    fn inside(&self, middle: &Uv, half: &Uv) -> Option<Uv> {
-        let on = self.nearest(middle, half, middle)?;
-        let way = self.way(&on, half)?;
+    /// A point of the line that crosses the two pieces, well inside both faces.
+    fn inside(&self, middle: &Uv, half: &Uv) -> Found {
+        let Some(on) = self.nearest(middle, half, middle) else { return Found::Nothing };
+        let Some(way) = self.way(&on, half) else { return Found::Nothing };
         // How far it stays in both pieces, in the units of their halves.
         let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
         for i in 0..4 {
             let at = (on[i] - middle[i]) / half[i];
             if way[i].abs() < 1e-12 {
                 if at.abs() > 1.05 {
-                    return None;
+                    return Found::Nothing;
                 }
                 continue;
             }
@@ -219,18 +299,20 @@ impl<'a> Search<'a> {
             (from, to) = (from.max(x.min(y)), to.min(x.max(y)));
         }
         if from >= to {
-            return None;
+            return Found::Nothing;
         }
+        let mut beside = 0;
         for w in [0.5, 0.15, 0.85] {
             let s = from + (to - from) * w;
             let guess = std::array::from_fn(|i| on[i] + way[i] * half[i] * s);
             if let Some(x) = self.nearest(&guess, half, middle) {
                 if self.is_well_inside(&x) {
-                    return Some(x);
+                    return Found::Point(x);
                 }
+                beside += 1;
             }
         }
-        None
+        if beside == 3 { Found::Beside } else { Found::Nothing }
     }
 
     /// The point on both surfaces that is nearest to `x`, measured in halves of the pieces.
@@ -331,6 +413,67 @@ impl<'a> Search<'a> {
         }
         false
     }
+}
+
+/// How much of a surface is searched.
+pub(crate) enum Cut {
+    Whole,
+    /// It has no end, and beyond this part it is outside of the box of the other face.
+    Part(GeomAdaptorSurface),
+}
+
+/// `h` as far as `other` reaches. None where both have no end, or where that is not known for such a surface.
+pub(crate) fn cut_to(h: &GeomAdaptorSurface, other: &BndBox) -> Result<Option<Cut>> {
+    let (u0, u1, v0, v1) = h.bounds();
+    let old = [[u0, u1], [v0, v1]];
+    let ends = |i: usize| old[i].iter().all(|x| is_finite(*x));
+    if ends(0) && ends(1) {
+        return Ok(Some(Cut::Whole));
+    }
+    let Some(s) = h.surface().filter(|_| !other.is_open()) else { return Ok(None) };
+    let Ok((x0, y0, z0, x1, y1, z1)) = other.get() else { return Ok(None) };
+    // The first derivatives of a plane, and that of a straight line along `v`, are the same everywhere.
+    let at = [0, 1].map(|i| if ends(i) { old[i][0] } else { 0.0 });
+    let g = s.d1(at[0], at[1])?;
+    let straight = match h.get_type() {
+        SurfaceType::Plane => true,
+        SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::SurfaceOfExtrusion => ends(0),
+        _ => false,
+    };
+    if !straight {
+        return Ok(None);
+    }
+    let mut range = old;
+    for i in (0..2).filter(|&i| !ends(i)) {
+        let d = [g.d1u, g.d1v][i];
+        // For a round surface the way along its axis: its lines may lean.
+        let (way, from) = match (h.get_type(), i) {
+            (SurfaceType::Cone, 1) => {
+                let c = h.cone()?;
+                (Vec3::from_dir(c.axis().direction()).multiplied(1.0 / c.semi_angle().cos()), *c.location())
+            }
+            _ => (d.multiplied(1.0 / d.square_magnitude()), g.p),
+        };
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for corner in 0..8 {
+            let pick = |bit: usize, a: f64, b: f64| if corner >> bit & 1 == 0 { a } else { b };
+            let p = Pnt::new(pick(0, x0, x1), pick(1, y0, y1), pick(2, z0, z1));
+            let t = Vec3::from_points(&from, &p).dot(&way);
+            (low, high) = (low.min(t), high.max(t));
+        }
+        // (The point on an extrusion that moves the least may lie anywhere along its curve.)
+        let room = 0.01 * (high - low) + 1.0;
+        range[i] = [old[i][0].max(low - room), old[i][1].min(high + room)];
+        if range[i][0] >= range[i][1] {
+            range[i] = [low - room, high + room];
+        }
+    }
+    let [[u0, u1], [v0, v1]] = range;
+    Ok(Some(Cut::Part(GeomAdaptorSurface::with_bounds(s, u0, u1, v0, v1, 0.0, 0.0)?)))
+}
+
+pub(crate) fn is_finite(x: f64) -> bool {
+    x.abs() < 1e50
 }
 
 /// Which parameter to cut a piece across: the one it is bent along, if that is what matters.

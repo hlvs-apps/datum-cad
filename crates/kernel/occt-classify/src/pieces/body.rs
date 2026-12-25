@@ -31,6 +31,8 @@ pub struct Part {
     pub flat: bool,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
+    /// Which part of its surface to take, if not that in the box of the outline.
+    range: Option<Range>,
     inside: OnceLock<Inside>,
 }
 
@@ -183,12 +185,17 @@ impl Part {
                 (2, surface.is_some_and(|s| is_plane(&s)))
             }
         };
-        Ok(Part { shape, parameters, flat, outlined: true, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, outlined: true, range: None, inside: OnceLock::new() })
     }
 
     /// The surface of a face, as far as the box of its outline goes.
     pub fn without_outline(face: &Face) -> Result<Part> {
         Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })
+    }
+
+    /// This part of the surface of a face, wherever its outline is.
+    pub fn of_surface(face: &Face, range: Range) -> Result<Part> {
+        Ok(Part { range: Some(range), ..Part::without_outline(face)? })
     }
 
     /// Whether `at` on this sheet belongs to the part.
@@ -296,8 +303,13 @@ impl Part {
             _ => {
                 let f = Face::from_shape_unchecked(self.shape.clone());
                 let s = surface(&f)?;
-                let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
-                let mut range = [finite([u0, u1])?, finite([v0, v1])?];
+                let mut range = match self.range {
+                    Some(range) => range,
+                    None => {
+                        let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+                        [finite([u0, u1])?, finite([v0, v1])?]
+                    }
+                };
                 // (The box of the outline may be a little larger than a surface that ends.)
                 let (a0, a1, b0, b1) = s.bounds();
                 for (range, (whole, periodic)) in
