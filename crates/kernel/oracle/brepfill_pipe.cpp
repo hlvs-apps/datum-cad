@@ -85,7 +85,7 @@ int main() {
 
   const TopoDS_Shape vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(1, 0.5, 0)).Vertex();
   const TopoDS_Shape edge = BRepBuilderAPI_MakeEdge(gp_Pnt(1, 0, 0), gp_Pnt(2, 1, 0)).Edge();
-  const TopoDS_Shape half = BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), 2), 0, M_PI).Edge();
+  const TopoDS_Shape half = BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), 2), 0, 2.5).Edge();
   const TopoDS_Shape open = polygon({{-1, 0, 0}, {1, 0, 0}, {2, 1.5, 0}}, false);
   const TopoDS_Shape round = circle(1.5);
   const TopoDS_Shape square = rect(3, 2);
