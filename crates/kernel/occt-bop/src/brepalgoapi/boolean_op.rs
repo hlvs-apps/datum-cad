@@ -5,12 +5,16 @@
 use std::ops::{Deref, DerefMut};
 
 use occt_bopds::{PaveFiller, SectionAttribute};
+use occt_brepbuilder2::brep_lib::make_face;
+use occt_brepbuilder2::make_shell::make_shell;
+use occt_geom::{GeomSurface, HSurface, Plane, Shape as Continuity, Surface};
+use occt_gp::{precision, Pln};
 use occt_topo::Shape;
 
 use crate::bopalgo::{Bop, Operation, Section};
 use crate::brepalgoapi::algo::Built;
 use crate::brepalgoapi::builder_algo::{BuilderAlgo, Options};
-use crate::error::BopAlertKind;
+use crate::error::{BopAlertKind, Error, Result};
 
 /// An operation between a group of objects and a group of tools. The options and the result are those of `BuilderAlgo`.
 pub struct BooleanOperation {
@@ -238,6 +242,31 @@ impl SectionApi {
         Self { inner }
     }
 
+    /// The section of a shape with a whole plane.
+    pub fn with_plane(s: Shape, plane: &Pln, perform_now: bool) -> Result<Self> {
+        Self::with_surface(s, &HSurface::new(Surface::Plane(Plane::from_pln(plane))), perform_now)
+    }
+
+    /// The section of a shape with a whole surface.
+    pub fn with_surface(s: Shape, surface: &HSurface, perform_now: bool) -> Result<Self> {
+        Ok(Self::new(s, shape_of_surface(surface)?, perform_now))
+    }
+
+    /// The section of two surfaces.
+    pub fn with_surfaces(s1: &HSurface, s2: &HSurface, perform_now: bool) -> Result<Self> {
+        Ok(Self::new(shape_of_surface(s1)?, shape_of_surface(s2)?, perform_now))
+    }
+
+    /// `Init1`: another first shape.
+    pub fn init1(&mut self, s: Shape) {
+        self.inner.set_arguments(vec![s]);
+    }
+
+    /// `Init2`: another second shape.
+    pub fn init2(&mut self, s: Shape) {
+        self.inner.set_tools(vec![s]);
+    }
+
     /// Whether section curves are approximated by B-splines.
     pub fn set_approximation(&mut self, flag: bool) {
         self.inner.attribute.approximation = flag;
@@ -249,5 +278,16 @@ impl SectionApi {
 
     pub fn set_compute_pcurve_on2(&mut self, flag: bool) {
         self.inner.attribute.pcurve_on_s2 = flag;
+    }
+}
+
+/// `MakeShape`: a face with the whole surface, or a shell of faces between its kinks.
+pub fn shape_of_surface(s: &HSurface) -> Result<Shape> {
+    if s.continuity() >= Continuity::C2 {
+        let made = make_face(s, precision::confusion())?;
+        Ok(made.face_result()?.as_shape().clone())
+    } else {
+        let (_, shell) = make_shell(s, false)?;
+        shell.map(|s| s.into_shape()).ok_or(Error::Failed("BRepLib_MakeShell"))
     }
 }

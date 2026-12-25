@@ -47,7 +47,7 @@ fn classify_lines_demo() {
             let face = Face::from_shape_unchecked(faces.find_key(fi + 1).clone());
             let qs = qs.as_array().unwrap();
             face_q += qs.len();
-            let mut it = match CurvesFaceIntersector::new(&face, true) {
+            let mut it = match CurvesFaceIntersector::with_options(&face, 1e-7, true, false) {
                 Ok(it) => it,
                 Err(e) => {
                     mismatch += qs.len();

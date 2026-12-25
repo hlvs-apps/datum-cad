@@ -117,8 +117,25 @@ impl Source for In<'_> {
         if let Ok(v) = w.parse::<f64>() {
             return v;
         }
-        // Strtod semantics on a token with trailing garbage: the longest prefix that parses.
-        (1..w.len()).rev().find_map(|n| w[..n].parse::<f64>().ok()).unwrap_or(0.0)
+        // Strtod semantics on a token with trailing garbage: the longest prefix that is a number.
+        let b = w.as_bytes();
+        let digits = |mut k: usize| {
+            while b.get(k).is_some_and(u8::is_ascii_digit) {
+                k += 1;
+            }
+            k
+        };
+        let sign = |k: usize| k + matches!(b.get(k), Some(b'+' | b'-')) as usize;
+        let mut end = digits(sign(0));
+        if b.get(end) == Some(&b'.') {
+            end = digits(end + 1);
+        }
+        if matches!(b.get(end), Some(b'e' | b'E')) {
+            let first = sign(end + 1);
+            let last = digits(first);
+            end = if last > first { last } else { end };
+        }
+        w.get(..end).and_then(|t| t.parse().ok()).unwrap_or(0.0)
     }
 }
 
@@ -128,7 +145,7 @@ fn read_table<'a, T>(i: &mut In<'a>, title: &'static str, mut f: impl FnMut(&mut
         return Err(Error::Format(title));
     }
     let n = i.int();
-    let mut v = Vec::with_capacity(n.max(0) as usize);
+    let mut v = Vec::new();
     for _ in 0..n {
         let x = f(i);
         if i.fail {
@@ -207,6 +224,9 @@ fn read_locations(i: &mut In) -> Result<LocationSet> {
     let mut l = Location::default();
     for _ in 0..n {
         let typ = i.int();
+        if i.fail {
+            return Err(Error::Format("Not a location table"));
+        }
         if typ == 1 {
             let mut v = [0.0; 12];
             for x in v.iter_mut() {
@@ -481,9 +501,7 @@ fn read_ref(i: &mut In, shapes: &[Shape], nb: usize, sets: &Geometry) -> Result<
         return Ok(None);
     }
     // atoi(buffer + 1)
-    let t = &w[1..];
-    let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
-    let k: i64 = t[..end].parse().unwrap_or(0);
+    let k: i64 = w.get(1..).and_then(|t| t.split(|c: char| !c.is_ascii_digit()).next()).and_then(|t| t.parse().ok()).unwrap_or(0);
     let idx = nb as i64 - k + 1;
     if idx < 1 || idx as usize > shapes.len() {
         return Err(Error::Format("shape index"));
@@ -541,7 +559,7 @@ pub fn read(text: &str) -> Result<ReadResult> {
     }
     let nb = i.int();
     let b = Builder;
-    let mut shapes: Vec<Shape> = Vec::with_capacity(nb.max(0) as usize);
+    let mut shapes: Vec<Shape> = Vec::new();
     for _ in 0..nb {
         let t = read_shape_enum(&mut i);
         let s = read_shape_geometry(&b, t, &mut i, &sets, format)?;

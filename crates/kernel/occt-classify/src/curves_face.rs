@@ -1,19 +1,22 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! IntCurvesFace_Intersector with UseBToler false (the way BRepClass3d_SolidExplorer builds it): the points where
-//! a line (or a curve) meets a face, classified IN or ON the face, sorted by curve parameter. Faces on planes,
-//! cylinders, cones, spheres and tori go through HInter::Perform; the others through a polyhedron built once
-//! with the face (sample counts from BRepTopAdaptor_TopolTool), the line's Intf_Tool::LinBox range and a
-//! Bnd_BoundSortBox over the triangles.
+//! IntCurvesFace_Intersector: the points where a line (or a curve) meets a face, classified IN or ON the face, sorted
+//! by curve parameter. Faces on planes, cylinders, cones, spheres and tori go through HInter::Perform; the others
+//! through a polyhedron built once with the face (sample counts from BRepTopAdaptor_TopolTool), the line's
+//! Intf_Tool::LinBox range and a Bnd_BoundSortBox over the triangles.
+//! IntCurvesFace_ShapeIntersector: the same with all faces of a shape.
 
 use std::sync::Arc;
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
+use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_geom::{GeomAdaptorCurve, Shape, SurfaceType};
 use occt_gp::precision::{self, REAL_FIRST, REAL_LAST};
 use occt_gp::{Lin, Pnt, Pnt2d};
-use occt_topo::top_abs::{Orientation, State};
-use occt_topo::topods::Face;
+use occt_topo::brep::tool as bt;
+use occt_topo::top_abs::{Orientation, ShapeEnum, State};
+use occt_topo::top_exp::Explorer;
+use occt_topo::topods::{Edge, Face, Shape as TopoShape};
 
 use occt_extrema2::int_cs::intf::{BoundSortBox, Tool};
 use occt_extrema2::int_cs::polygon::Polygon;
@@ -21,7 +24,18 @@ use occt_extrema2::int_cs::polyhedron::Polyhedron;
 use occt_extrema2::int_cs::{cvtt, nb_samples, real_to_int, Curve, HInter, IntersectionPoint, TransitionOnCurve};
 
 use crate::fclass2d::FClass2d;
-use crate::Result;
+use crate::{Error, Result};
+
+/// The shapes a TopExp_Explorer finds.
+fn sub_shapes(s: &TopoShape, t: ShapeEnum) -> Vec<TopoShape> {
+    let mut v = Vec::new();
+    let mut ex = Explorer::find(s, t);
+    while ex.more() {
+        v.push(ex.current().clone());
+        ex.next();
+    }
+    v
+}
 
 /// BRepTopAdaptor_TopolTool, what Classify needs of it: the FClass2d is made at the first call, with its tolerance.
 pub struct TopolTool {
@@ -185,9 +199,11 @@ fn compute_sample_pars(s: &SurfaceAdaptor, nbsu: i32, nbsv: i32) -> Result<(Vec<
     Ok((one(s.u_intervals(Shape::C2)?, nbsu), one(s.v_intervals(Shape::C2)?, nbsv)))
 }
 
-/// IntCurvesFace_Intersector(Face, Tol, aRestr, UseBToler = false)
+/// IntCurvesFace_Intersector
 pub struct CurvesFaceIntersector {
     face: Face,
+    tol: f64,
+    use_bound_tol: bool,
     surf: SurfaceAdaptor,
     topol: TopolTool,
     polyhedron: Option<Polyhedron>,
@@ -200,11 +216,20 @@ pub struct CurvesFaceIntersector {
 }
 
 impl CurvesFaceIntersector {
-    pub fn new(face: &Face, restr: bool) -> Result<CurvesFaceIntersector> {
+    /// IntCurvesFace_Intersector(Face, aTol), with the defaults of the C++: the surface cut to the face, and the
+    /// tolerances of the face and its edges taken for the border.
+    pub fn new(face: &Face, tol: f64) -> Result<CurvesFaceIntersector> {
+        CurvesFaceIntersector::with_options(face, tol, true, true)
+    }
+
+    /// IntCurvesFace_Intersector(Face, aTol, aRestr, UseBToler)
+    pub fn with_options(face: &Face, tol: f64, restr: bool, use_b_toler: bool) -> Result<CurvesFaceIntersector> {
         let surf = BRepAdaptorSurface::new(face, restr)?.to_surface();
         let topol = TopolTool::new(face);
         let mut me = CurvesFaceIntersector {
             face: face.clone(),
+            tol,
+            use_bound_tol: use_b_toler,
             surf,
             topol,
             polyhedron: None,
@@ -264,8 +289,40 @@ impl CurvesFaceIntersector {
 
     fn internal_call(&mut self, hics: &HInter, parinf: f64, parsup: f64) -> Result<()> {
         if hics.done && !hics.points.is_empty() {
+            // The tolerance of the 2D classifier.
+            let edges: Vec<Edge> =
+                sub_shapes(self.face.as_shape(), ShapeEnum::Edge).into_iter().map(Edge::from_shape_unchecked).collect();
+            let mut mintol3d = bt::tolerance_face(&self.face);
+            let mut maxtol3d = mintol3d;
+            for e in &edges {
+                let curtol = bt::tolerance_edge(e);
+                mintol3d = if curtol < mintol3d { curtol } else { mintol3d };
+                maxtol3d = if maxtol3d < curtol { curtol } else { maxtol3d };
+            }
+            let resolution = |tol: f64| -> Result<f64> { Ok(self.surf.u_resolution(tol)?.max(self.surf.v_resolution(tol)?)) };
+            let mintol2d = resolution(mintol3d)?.max(self.tol);
+            let maxtol2d = resolution(maxtol3d)?.max(self.tol);
+            let mut additional: Option<TopolTool> = None;
             for p in hics.points.iter().rev() {
-                let st = self.topol.classify(&Pnt2d::new(p.u, p.v), 0.0)?;
+                let puv = Pnt2d::new(p.u, p.v);
+                let mut st = self.topol.classify(&puv, if self.use_bound_tol { mintol2d } else { 0.0 })?;
+                if self.use_bound_tol && st == State::Out && maxtol2d > mintol2d {
+                    st = additional.get_or_insert_with(|| TopolTool::new(&self.face)).classify(&puv, maxtol2d)?;
+                    if st == State::On {
+                        // It is on the border only if an edge is as near in space.
+                        st = State::Out;
+                        for e in &edges {
+                            let (Some(c), f, l) = bt::curve_transformed(e)? else {
+                                return Err(Error::NoSuchObject("IntCurvesFace_Intersector: an edge without a curve"));
+                            };
+                            let proj = ProjectPointOnCurve::with_range(&p.p, &c, f, l)?;
+                            if proj.nb_points() > 0 && proj.lower_distance()? <= maxtol3d {
+                                st = State::On;
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (st == State::In || st == State::On) && p.w >= parinf && p.w <= parsup {
                     let mut tr = p.trans;
                     if tr != TransitionOnCurve::Tangent && self.face.orientation() == Orientation::Reversed {
@@ -434,8 +491,150 @@ impl CurvesFaceIntersector {
     pub fn surface(&self) -> &SurfaceAdaptor {
         &self.surf
     }
+    pub fn face(&self) -> &Face {
+        &self.face
+    }
     pub fn polyhedron(&self) -> Option<&Polyhedron> {
         self.polyhedron.as_ref()
     }
 }
 
+/// IntCurvesFace_ShapeIntersector
+#[derive(Default)]
+pub struct ShapeIntersector {
+    done: bool,
+    nb_faces: usize,
+    intersectors: Vec<CurvesFaceIntersector>,
+    /// How often each place of `index_nums` held the nearest face (myPtrNums), with more than two faces only.
+    nums: Vec<i32>,
+    /// The faces in the order in which PerformNearest asks them (myPtrIndexNums), from 0.
+    index_nums: Vec<usize>,
+    /// (face, its point from 1, parameter), sorted by the parameter.
+    points: Vec<(usize, usize, f64)>,
+}
+
+impl ShapeIntersector {
+    pub fn new() -> ShapeIntersector {
+        ShapeIntersector::default()
+    }
+
+    /// Load(theShape, theTol): faces are added to those of an earlier call, but only as many as the last shape has
+    /// are asked.
+    pub fn load(&mut self, s: &TopoShape, tol: f64) -> Result<()> {
+        self.nb_faces = 0;
+        for f in sub_shapes(s, ShapeEnum::Face) {
+            self.nb_faces += 1;
+            self.intersectors.push(CurvesFaceIntersector::new(&Face::from_shape_unchecked(f), tol)?);
+        }
+        Ok(())
+    }
+
+    /// Perform(theL, theParMin, theParMax)
+    pub fn perform(&mut self, l: &Lin, par_min: f64, par_max: f64) -> Result<()> {
+        self.done = false;
+        for i in self.intersectors.iter_mut().take(self.nb_faces) {
+            i.perform(l, par_min, par_max)?;
+        }
+        self.sort_result();
+        Ok(())
+    }
+
+    /// PerformNearest(theL, theParMin, theParMax): faces that lie behind the nearest point found so far are not asked;
+    /// they keep the points of the call before.
+    pub fn perform_nearest(&mut self, l: &Lin, par_min: f64, par_max: f64) -> Result<()> {
+        let nb = self.nb_faces;
+        if nb > 2 && self.nums.is_empty() {
+            self.nums = vec![0; nb];
+            self.index_nums = (0..nb).collect();
+        }
+        let mut index_face = None;
+        let mut nearest = par_max;
+        self.done = false;
+        for ii in 0..nb {
+            let i = self.index_nums.get(ii).copied().unwrap_or(ii);
+            if par_min < nearest {
+                let inter = &mut self.intersectors[i];
+                inter.perform(l, par_min, nearest)?;
+                if !inter.is_done() {
+                    return Ok(());
+                }
+                for j in 1..=inter.nb_pnt() {
+                    let w = inter.w_parameter(j);
+                    if w < nearest {
+                        nearest = w;
+                        index_face = Some(ii);
+                    }
+                }
+            }
+        }
+        // The face that was hit is asked earlier the next time.
+        if let (Some(mut i), false) = (index_face, self.nums.is_empty()) {
+            self.nums[i] += 1;
+            while i >= 1 && self.nums[i] > self.nums[i - 1] {
+                self.index_nums.swap(i, i - 1);
+                self.nums.swap(i, i - 1);
+                i -= 1;
+            }
+        }
+        self.sort_result();
+        Ok(())
+    }
+
+    /// Perform(theHCurve, theParMin, theParMax)
+    pub fn perform_curve<C: Curve + ?Sized>(&mut self, c: &C, par_min: f64, par_max: f64) -> Result<()> {
+        self.done = false;
+        for i in self.intersectors.iter_mut().take(self.nb_faces) {
+            i.perform_curve(c, par_min, par_max)?;
+        }
+        self.sort_result();
+        Ok(())
+    }
+
+    fn sort_result(&mut self) {
+        self.done = true;
+        self.points.clear();
+        for (f, inter) in self.intersectors.iter().take(self.nb_faces).enumerate() {
+            if !inter.is_done() {
+                self.done = false;
+                return;
+            }
+            self.points.extend((1..=inter.nb_pnt()).map(|j| (f, j, inter.w_parameter(j))));
+        }
+        // OCCT swaps neighbours until all are in order, which keeps equal ones as they were.
+        self.points.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+    pub fn nb_pnt(&self) -> usize {
+        self.points.len()
+    }
+    /// The face and the point `i`, 1-based.
+    pub fn face(&self, i: usize) -> &Face {
+        self.intersectors[self.points[i - 1].0].face()
+    }
+    pub fn point(&self, i: usize) -> &IntersectionPoint {
+        let (f, j, _) = self.points[i - 1];
+        self.intersectors[f].point(j)
+    }
+    pub fn u_parameter(&self, i: usize) -> f64 {
+        self.point(i).u
+    }
+    pub fn v_parameter(&self, i: usize) -> f64 {
+        self.point(i).v
+    }
+    pub fn w_parameter(&self, i: usize) -> f64 {
+        self.point(i).w
+    }
+    pub fn pnt(&self, i: usize) -> Pnt {
+        self.point(i).p
+    }
+    pub fn transition(&self, i: usize) -> TransitionOnCurve {
+        self.point(i).trans
+    }
+    pub fn state(&self, i: usize) -> State {
+        let (f, j, _) = self.points[i - 1];
+        self.intersectors[f].state(j)
+    }
+}

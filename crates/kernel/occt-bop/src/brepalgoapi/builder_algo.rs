@@ -1,14 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepAlgoAPI_Algo` and `BRepAlgoAPI_BuilderAlgo`: arguments, options, result and history, which the other operations
-//! share. `SimplifyResult` is not ported.
+//! share.
 
 use std::collections::HashSet;
 
 use occt_bopds::{GlueEnum, PaveFiller, SectionAttribute, DS};
+use occt_shapeupgrade::UnifySameDomain;
 use occt_topo::Shape;
 
 use crate::bopalgo::{Builder, RemoveFeatures};
-use crate::error::BopReport;
+use crate::error::{BopReport, Result};
 use crate::history::History;
 use crate::shape_ext::ShapeKey;
 
@@ -26,6 +27,8 @@ pub struct BuilderAlgo {
     check_inverted: bool,
     fill_history: bool,
     history: Option<History>,
+    /// What `simplify_result` joined.
+    simplifier_history: Option<History>,
     /// The intersections, kept for the questions about section edges.
     filler: Option<PaveFiller>,
 }
@@ -62,6 +65,7 @@ impl BuilderAlgo {
             check_inverted: true,
             fill_history: true,
             history: None,
+            simplifier_history: None,
             filler: None,
         }
     }
@@ -123,6 +127,7 @@ impl BuilderAlgo {
         self.shape = Shape::default();
         self.report.clear();
         self.history = None;
+        self.simplifier_history = None;
         self.filler = None;
     }
 
@@ -156,8 +161,6 @@ impl BuilderAlgo {
 
     pub(crate) fn set_options_of_features(&self, rf: &mut RemoveFeatures) {
         rf.set_run_parallel(self.run_parallel);
-        rf.set_fuzzy_value(self.fuzzy_value);
-        rf.set_use_obb(self.use_obb);
         rf.set_to_fill_history(self.fill_history);
     }
 
@@ -165,7 +168,14 @@ impl BuilderAlgo {
     pub(crate) fn take_result(&mut self, b: &mut Builder) {
         self.report.merge(b.report());
         if !b.has_errors() {
-            self.set_result(b.shape().clone(), b.history().cloned());
+            // Merged into an empty history: a shape that generated something is not removed in that, though nothing of
+            // it is left.
+            let history = b.history().map(|h| {
+                let mut merged = History::new();
+                merged.merge(h);
+                merged
+            });
+            self.set_result(b.shape().clone(), history);
         }
         self.filler = b.pave_filler.take();
     }
@@ -186,6 +196,26 @@ impl BuilderAlgo {
             b.perform_with_filler(pf);
             self.take_result(&mut b);
         }
+    }
+
+    /// `SimplifyResult`: edges on one curve and faces on one surface become one each. The angle is the greatest between
+    /// the normals or the tangents at the place where they are joined.
+    pub fn simplify_result(&mut self, unify_edges: bool, unify_faces: bool, angular_tol: f64) -> Result<()> {
+        if self.has_errors() || (!unify_edges && !unify_faces) {
+            return Ok(());
+        }
+        let mut unifier = UnifySameDomain::from_shape(self.shape.clone(), unify_edges, unify_faces, true);
+        unifier.set_linear_tolerance(self.fuzzy_value);
+        unifier.set_angular_tolerance(angular_tol);
+        unifier.set_safe_input_mode(self.non_destructive);
+        unifier.allow_internal_edges(false);
+        unifier.build()?;
+        self.shape = unifier.shape().clone();
+        if let Some(h) = &mut self.history {
+            h.merge(unifier.history());
+        }
+        self.simplifier_history = Some(unifier.history().clone());
+        Ok(())
     }
 
     pub fn is_done(&self) -> bool {
@@ -251,8 +281,17 @@ impl BuilderAlgo {
         let Some(ds) = self.ds() else { return Vec::new() };
         let mut fence: HashSet<ShapeKey> = HashSet::new();
         let curves = ds.interf_ff().iter().flat_map(|ff| ff.curves());
-        let edges = curves.flat_map(|c| c.pave_blocks()).map(|pb| ds.shape(pb.borrow().edge()));
-        edges.filter(|e| fence.insert(ShapeKey((*e).clone()))).cloned().collect()
+        let mut edges = Vec::new();
+        for e in curves.flat_map(|c| c.pave_blocks()).map(|pb| ds.shape(pb.borrow().edge())) {
+            if !fence.insert(ShapeKey(e.clone())) || self.simplifier_history.as_ref().is_some_and(|h| h.is_removed(e)) {
+                continue;
+            }
+            match self.simplifier_history.as_ref().map_or(&[][..], |h| h.modified(e)) {
+                [] => edges.push(e.clone()),
+                joined => edges.extend(joined.iter().filter(|e| fence.insert(ShapeKey((*e).clone()))).cloned()),
+            }
+        }
+        edges
     }
 
     /// `HasAncestorFaceOn1` and `HasAncestorFaceOn2`: the faces of the first and second argument whose section the edge is.

@@ -205,8 +205,8 @@ fn perform<'a>(c: &Value, ii: &mut Intersection, s1: &'a SurfaceAdaptor, d1: &mu
     }
 }
 
-/// Whether a walking line begins and ends on a seam of one of the surfaces.
-fn between_seams(l: &occt_intss::intpatch::line::Line, s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> bool {
+/// Whether a walking line begins or ends on a seam of one of the surfaces.
+fn from_a_seam(l: &occt_intss::intpatch::line::Line, s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> bool {
     let Some(w) = l.as_wline() else { return false };
     let on_seam = |i: i32| {
         let (u1, _, u2, _) = w.point(i).parameters();
@@ -214,7 +214,7 @@ fn between_seams(l: &occt_intss::intpatch::line::Line, s1: &SurfaceAdaptor, s2: 
             (u - s.first_u_parameter()).abs() < 1e-6 || (u - s.last_u_parameter()).abs() < 1e-6
         })
     };
-    on_seam(1) && on_seam(w.nb_pnts())
+    on_seam(1) || on_seam(w.nb_pnts())
 }
 
 fn run(name: &str) -> Totals {
@@ -271,9 +271,9 @@ fn run(name: &str) -> Totals {
             let op = c["pts"].as_array().unwrap();
             let ol = c["lines"].as_array().unwrap();
             eq("nbpts", ii.points().len() as i64, op.len() as i64, &mut bad);
-            // The pieces between two seams that OCCT leaves out come after its lines (DEPARTURES.md).
+            // The pieces from a seam to the next seam or line that OCCT leaves out come after its lines (DEPARTURES.md).
             let lines = ii.sequence_of_line();
-            let pieces = lines.iter().skip(ol.len()).take_while(|l| between_seams(l, &s1, &s2)).count();
+            let pieces = lines.iter().skip(ol.len()).take_while(|l| from_a_seam(l, &s1, &s2)).count();
             ps.pieces += pieces;
             let lines = &lines[..lines.len() - pieces];
             eq("nblines", lines.len() as i64, ol.len() as i64, &mut bad);
@@ -320,7 +320,7 @@ fn run(name: &str) -> Totals {
     }
     for (p, s) in &t.paths {
         eprintln!(
-            "  {p}: {} cases, {} agree fully, {} same line count/types, {} lines, {} vertices, {} WLine points, {} pieces between seams; {} values, {} bit-identical, worst {} ulps {}",
+            "  {p}: {} cases, {} agree fully, {} same line count/types, {} lines, {} vertices, {} WLine points, {} pieces from seams; {} values, {} bit-identical, worst {} ulps {}",
             s.cases, s.agreed, s.same_lines, s.lines, s.vertices, s.wpoints, s.pieces, s.agr.compared, s.agr.exact, s.agr.max_ulps, s.agr.worst
         );
         for b in s.bad.iter().take(12) {

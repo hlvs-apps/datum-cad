@@ -9,14 +9,53 @@ HERE = pathlib.Path(__file__).resolve().parent
 LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
+DESIGNS = [("plate", 30), ("housing", 20), ("text", 12), ("thread", 12), ("turned", 40), ("gear", 6), ("pair", 100), ("bent", 40),
+           ("wires", 100), ("sheet", 100), ("compound", 80), ("swept", 60)]
+
+
+def designs(first, part, faults, *what):
+    """Arguments of checks_designs: some bodies of each family, from the number `first` on."""
+    return [x for family, count in DESIGNS for x in (family, str(first), str(max(1, count // part)), faults, *what, ",")][:-1]
+
+
 PARTS = {
     "appdef_variational": {"appdef_variational": [], "appdef_variational_small": ["small"]},
     "brepfill_evolved": {"brepfill_evolved": [], "brepfill_evolved_volume": ["volume"]},
     "brepfill_pipeshell": {f"brepfill_pipeshell_{k}": [k] for k in ("datum", "modes", "corners")},
     "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
+    "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
+                  "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
+                  "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
+                  "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
+                  "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
+    "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
+    "gchk_measure": {"gchk_measure": ["40"]},
+    "gchk_query": {"gchk_query": ["json", "cflidDvn2pgsxkjaAPm", "1-3", "4-2"],
+                   "gchk_query_many": ["json", "cflidDvn2pgsxkjaA", *(f"{family}-{seed}" for seed in range(300, 304) for family in range(14) if family != 5)]},
+    "gaps_cells": {"gaps_cells": ["30"], "gaps_cells_many": ["300"]},
+    "gaps_defeature": {"gaps_defeature": ["14"], "gaps_defeature_many": ["240"]},
+    "gaps_periodic": {"gaps_periodic": ["14"], "gaps_periodic_many": ["200"]},
+    "gaps_section": {"gaps_section": ["0-1", "1-2", "4-2", "9-2"],
+                     "gaps_section_many": [f"{family}-{seed}" for seed in range(1, 7) for family in (*range(13), 18, 19, 21)]},
+    "gaps_simplify": {"gaps_simplify": "0-1 0-2 0-3 2-1 2-2 9-1 12-1 13-1 17-1 17-2".split(),
+                      "gaps_simplify_many": [f"{family}-{seed}" for seed in range(1, 11) for family in (*range(20), 24) if family not in (5, 7)]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "check_mutants": {"check_mutants": ["60"], "check_mutants_exact": ["30", "exact"]},
+    "checks_designs": {
+        "checks_designs_whole": designs(500, 1, "0", "boxes", "self", "modes"),
+        "checks_designs_broken": designs(10, 2, "4", "boxes"),
+        "checks_designs_exact": designs(300, 4, "4", "exact"),
+        "checks_designs_aborted": designs(10, 2, "3", "self", "modes"),
+        "checks_designs_conics": ["conic", "0", "60", "0", "self", "modes"],
+        "checks_designs_odd": ["odd", "0", "64", "3", "boxes", "self", "modes"],
+        "checks_designs_beyond": ["beyond", "0", "40", "0", "boxes"],
+        "checks_designs_turned": ["sheet", "503", "1", "0", ",", "pair", "515", "1", "0", ",", "pair", "23", "1", "0"],
+        "checks_designs_slow": ["pair", "21", "1", "3", "boxes"],
+        "checks_designs_few": ["plate", "14", "1", "1", "boxes", "self", ",", "pair", "506", "3", "2", "boxes", "self", ",", "wires", "12", "2", "2",
+                               "self", ",", "sheet", "505", "2", "1", "boxes", "self"],
+    },
+    "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "fillet2d_api": {"fillet2d_api": [], "fillet2d_api_many": ["4000"]},

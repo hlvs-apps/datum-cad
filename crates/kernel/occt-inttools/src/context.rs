@@ -470,37 +470,22 @@ impl Context {
         Ok(self.project_point_on_face(p, f)?.map(|(u, v, d, _)| (u, v, d)))
     }
 
-    fn edge_curve_cached(&mut self, e: &Edge) -> Result<Option<(HCurve, f64, f64)>> {
-        let idx = self.edge_curve_map.find_index(e.as_shape());
+    /// The curve of an edge and its range there, as `ProjPC` keeps it.
+    fn edge_curve_cached(&mut self, e: &Edge) -> Result<(HCurve, f64, f64)> {
+        let mut idx = self.edge_curve_map.find_index(e.as_shape());
         if idx == 0 {
-            let (c_opt, f, l) = bt::curve_transformed(e)?;
-            let Some(c) = c_opt else {
-                return Ok(None);
-            };
-            let idx = self.edge_curve_map.add(e.as_shape(), (c, f, l));
-            let (c, f, l) = self.edge_curve_map.find_from_index(idx);
-            return Ok(Some((c.clone(), *f, *l)));
+            let (c, f, l) = bt::curve_transformed(e)?;
+            let c = c.ok_or(crate::error::Error::NoSuchObject("IntTools_Context::ProjPC: an edge without a curve in space"))?;
+            idx = self.edge_curve_map.add(e.as_shape(), (c, f, l));
         }
-        let (c, f, l) = self.edge_curve_map.find_from_index(idx);
-        Ok(Some((c.clone(), *f, *l)))
+        Ok(self.edge_curve_map.find_from_index(idx).clone())
     }
 
     /// The point of the edge's curve nearest to `p`, as `ProjPC` finds it.
     pub fn nearest_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<Pnt>> {
-        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
-            return Ok(None);
-        };
+        let (c, f, l) = self.edge_curve_cached(e)?;
         let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
         Ok(if proj.nb_points() > 0 { Some(proj.nearest_point()?) } else { None })
-    }
-
-    /// The parameter of that point (`ProjPC`, `LowerDistanceParameter`).
-    pub fn nearest_parameter_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<f64>> {
-        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
-            return Ok(None);
-        };
-        let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
-        Ok(if proj.nb_points() > 0 { Some(proj.lower_distance_parameter()?) } else { None })
     }
 
     /// Port of `IntTools_Context::ComputePE`.
@@ -509,9 +494,7 @@ impl Context {
         if !bt::is_geometric_edge(e2) {
             return Ok((-2, 0.0, 0.0));
         }
-        let (c, f, l) = self
-            .edge_curve_cached(e2)?
-            .ok_or(crate::error::Error::NoSuchObject("ComputePE: null curve"))?;
+        let (c, f, l) = self.edge_curve_cached(e2)?;
         let proj = ProjectPointOnCurve::with_range(p1, &c, f, l)?;
         if proj.nb_points() > 0 {
             let dist = proj.lower_distance()?;
@@ -564,9 +547,7 @@ impl Context {
             return Ok((-2, 0.0, 0.0));
         }
         let p = bt::pnt(v);
-        let (c, f, l) = self
-            .edge_curve_cached(e)?
-            .ok_or(crate::error::Error::NoSuchObject("ComputeVE: null curve"))?;
+        let (c, f, l) = self.edge_curve_cached(e)?;
         let proj = ProjectPointOnCurve::with_range(&p, &c, f, l)?;
         if proj.nb_points() == 0 {
             return Ok((-3, 0.0, 0.0));
@@ -701,9 +682,7 @@ impl Context {
     }
 
     pub fn project_point_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<f64>> {
-        let (c, f, l) = self
-            .edge_curve_cached(e)?
-            .ok_or(crate::error::Error::NoSuchObject("ProjectPointOnEdge: null curve"))?;
+        let (c, f, l) = self.edge_curve_cached(e)?;
         let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
         if proj.nb_points() > 0 {
             Ok(Some(proj.lower_distance_parameter()?))
