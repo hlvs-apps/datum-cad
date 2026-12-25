@@ -12,7 +12,6 @@ issues	162	WRONG	610.46821 for 615.67773	{"area_plain": 5.21}
 issues	165	WRONG	read back: not valid, read back: open, read back: 2 of 300 points on the wrong side	{"read back: valid": 1.0, "read back: open": 1.0, "read back: points": 2.0}
 issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 232.0847 for 899.5215, read back: not valid, re	{"points": 4.0, "read back: volume": 667.0, "read back: valid": 1.0, "read back: open": 1.0, "read back: points": 53.0}
 issues	168	WRONG	mesh 0.2791 mm off	{"mesh off": 0.279}
-issues	180	WRONG	9.0112909 for 8.925197	{"gap": 0.0861}
 issues	222-again	WRONG	volume 323744.3 for 323765.4, not valid, open	{"volume": 21.1, "valid": 1.0, "open": 1.0}
 issues	222-fused	WRONG	volume 323738.9 for 323765.4, not valid	{"volume": 26.6, "valid": 1.0}
 issues	223-common	hang	came to: nothing	{}
@@ -30,7 +29,6 @@ issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 of 300 points on the 
 issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{"volume": 2.0, "points": 5.0}
 calls	chamfer-cylinder	WRONG	volume 864.9852 for 1095.369, not valid	{"volume": 230.0, "valid": 1.0}
 calls	chamfer-spline	refused	chamfer: not done	{}
-calls	distance-cone-cylinder-180	WRONG	9.0112909 for 8.925197	{"gap": 0.0861}
 calls	fillet-boss-on-plate	refused	fillet: not done	{}
 calls	fillet-cone	refused	fillet: not done	{}
 calls	fillet-crossed-pipes	refused	fillet: not done	{}

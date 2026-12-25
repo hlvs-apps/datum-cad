@@ -1,0 +1,439 @@
+//! The corners, edges and faces of a shape, in a tree of ever smaller pieces.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+use occt_bnd::BndBox;
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Shape as Cont};
+use occt_topo::brep::tool as bt;
+use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
+
+use super::geometry::{is_plane, untrimmed, At, Bend, Geometry, Range};
+use super::trim::{Stretch, Trim};
+use super::vec3::{add, dot, length, times, V};
+use crate::{Error, Result};
+
+/// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
+/// next question. Many threads may ask at once.
+pub struct Body {
+    parts: Vec<Part>,
+    root: Option<Node>,
+    /// How many pieces were made of it since.
+    made: AtomicUsize,
+}
+
+/// A corner, an edge or a face.
+pub(super) struct Part {
+    pub shape: Shape,
+    /// The number of its parameters.
+    pub parameters: usize,
+    /// A corner, a straight edge or a plane face.
+    pub flat: bool,
+    inside: OnceLock<Inside>,
+}
+
+struct Inside {
+    /// How many pieces it starts with.
+    count: usize,
+    sheets: Vec<Sheet>,
+    trim: Option<Trim>,
+    pieces: Box<[Node]>,
+}
+
+/// A curve or surface of a part: its own, or a line or a point where that has a kink. (The nearest place may lie on a
+/// kink, and no derivative vanishes there.)
+pub(super) struct Sheet {
+    pub geometry: Geometry,
+    pub range: Range,
+    /// Of a kink in a face: the parameter that does not change, and its value.
+    fixed: Option<(usize, f64)>,
+}
+
+/// Something of a body: all its points are `centre + s0 axes[0] + s1 axes[1] + s2 axes[2] + r`, with the `s` from -1 to
+/// 1 and an `r` no longer than `off`.
+pub(super) struct Node {
+    pub centre: V,
+    pub axes: [V; 3],
+    /// How many of the axes there are.
+    pub count: usize,
+    pub off: f64,
+    /// It lies within a ball of this radius.
+    pub reach: f64,
+    pub what: What,
+    /// What it is made of; a piece may be cut across either parameter.
+    below: [OnceLock<Box<[Node]>>; 2],
+}
+
+pub(super) enum What {
+    /// Several others.
+    Group,
+    /// All of the part with this number.
+    Part(usize),
+    Piece(Piece),
+}
+
+/// A piece of a sheet between two values of each parameter.
+pub(super) struct Piece {
+    pub part: usize,
+    pub sheet: usize,
+    pub middle: At,
+    pub half: At,
+    pub bend: Bend,
+    /// The second derivatives of the middle, scaled like those of `bend`.
+    pub second: [V; 3],
+    /// The outline of the face as far as it may enter the piece.
+    border: Box<[Stretch]>,
+}
+
+impl Node {
+    fn new(centre: V, axes: [V; 3], count: usize, off: f64, what: What) -> Node {
+        let reach = axes[..count].iter().map(|a| length(*a)).sum::<f64>() + off;
+        Node { centre, axes, count, off, reach, what, below: Default::default() }
+    }
+
+    /// The box from `low` to `high`.
+    fn around(low: V, high: V, what: What) -> Node {
+        let half = [0, 1, 2].map(|i| 0.5 * (high[i] - low[i]));
+        let mut node = Node::new(
+            [0, 1, 2].map(|i| 0.5 * (high[i] + low[i])),
+            [[half[0], 0.0, 0.0], [0.0, half[1], 0.0], [0.0, 0.0, half[2]]],
+            3,
+            0.0,
+            what,
+        );
+        node.reach = length(half);
+        node
+    }
+
+    /// The corners of the box around it.
+    fn limits(&self) -> [V; 2] {
+        let half = [0, 1, 2].map(|i| self.axes[..self.count].iter().map(|a| a[i].abs()).sum::<f64>() + self.off);
+        [[0, 1, 2].map(|i| self.centre[i] - half[i]), [0, 1, 2].map(|i| self.centre[i] + half[i])]
+    }
+
+    pub(super) fn piece(&self) -> Option<&Piece> {
+        match &self.what {
+            What::Piece(piece) => Some(piece),
+            _ => None,
+        }
+    }
+
+    /// The part it belongs to, if it is one.
+    pub(super) fn part(&self) -> Option<usize> {
+        match &self.what {
+            What::Group => None,
+            What::Part(part) => Some(*part),
+            What::Piece(piece) => Some(piece.part),
+        }
+    }
+}
+
+/// `nodes` in a tree.
+fn tree(mut nodes: Vec<Node>) -> Option<Node> {
+    if nodes.len() < 2 {
+        return nodes.pop();
+    }
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let (mut from, mut to) = (low, high);
+    for node in &nodes {
+        let [a, b] = node.limits();
+        for i in 0..3 {
+            (low[i], high[i]) = (low[i].min(a[i]), high[i].max(b[i]));
+            (from[i], to[i]) = (from[i].min(node.centre[i]), to[i].max(node.centre[i]));
+        }
+    }
+    let axis = (0..3).max_by(|&i, &j| (to[i] - from[i]).total_cmp(&(to[j] - from[j]))).unwrap_or(0);
+    nodes.sort_by(|a, b| a.centre[axis].total_cmp(&b.centre[axis]));
+    let rest = nodes.split_off(nodes.len() / 2);
+    let node = Node::around(low, high, What::Group);
+    let halves: Vec<Node> = [nodes, rest].into_iter().filter_map(tree).collect();
+    let _ = node.below[0].set(halves.into());
+    Some(node)
+}
+
+fn surface(f: &Face) -> Result<HSurface> {
+    bt::surface_transformed(f)?.ok_or(Error::NotImplemented("the distance from a face without a surface"))
+}
+
+/// The bounds of the pieces of a curve or surface on which it is smooth.
+fn smooth(intervals: impl Fn(Cont) -> occt_geom::Result<Vec<f64>>) -> Result<Vec<f64>> {
+    // (An offset curve cannot say it for all derivatives.)
+    [Cont::CN, Cont::C3].into_iter().find_map(|c| intervals(c).ok()).map_or_else(|| Ok(intervals(Cont::C2)?), Ok)
+}
+
+fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
+    if range.iter().any(|x| occt_gp::precision::is_infinite(*x)) {
+        return Err(Error::NotImplemented("the distance from a shape without an end"));
+    }
+    Ok(range)
+}
+
+impl Part {
+    fn new(shape: Shape) -> Result<Part> {
+        let (parameters, flat) = match shape.shape_type() {
+            ShapeEnum::Vertex => (0, true),
+            ShapeEnum::Edge => {
+                let (curve, _, _, _) = bt::curve(&Edge::from_shape_unchecked(shape.clone()));
+                (1, curve.is_some_and(|c| matches!(untrimmed(&c), Curve::Line(_))))
+            }
+            _ => {
+                let (surface, _) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
+                (2, surface.is_some_and(|s| is_plane(&s)))
+            }
+        };
+        Ok(Part { shape, parameters, flat, inside: OnceLock::new() })
+    }
+
+    /// Whether `at` on this sheet belongs to the part.
+    pub(super) fn has(&self, sheet: &Sheet, at: At) -> Result<bool> {
+        let Some(trim) = self.inside.get().and_then(|inside| inside.trim.as_ref()) else {
+            return Ok(true);
+        };
+        trim.has(match sheet.fixed {
+            None => at,
+            Some((0, u)) => [u, at[0]],
+            Some((_, v)) => [at[0], v],
+        })
+    }
+
+    /// The sheet of `piece`, which is one of this part.
+    pub(super) fn sheet(&self, piece: &Piece) -> Option<&Sheet> {
+        self.inside.get()?.sheets.get(piece.sheet)
+    }
+
+    fn look_inside(&self, number: usize) -> Result<&Inside> {
+        if let Some(inside) = self.inside.get() {
+            return Ok(inside);
+        }
+        let inside = self.make(number)?;
+        Ok(self.inside.get_or_init(|| inside))
+    }
+
+    fn make(&self, number: usize) -> Result<Inside> {
+        let mut sheets = Vec::new();
+        let mut trim = None;
+        // The bounds of its smooth pieces, by sheet and parameter.
+        let mut bounds: Vec<[Vec<f64>; 2]> = Vec::new();
+        let corner = |p: occt_gp::Pnt| Sheet { geometry: Geometry::Corner([p.x(), p.y(), p.z()]), range: [[0.0; 2]; 2], fixed: None };
+        let none = || vec![0.0, 0.0];
+        match self.shape.shape_type() {
+            ShapeEnum::Vertex => {
+                sheets.push(corner(bt::pnt(&Vertex::from_shape_unchecked(self.shape.clone()))));
+                bounds.push([none(), none()]);
+            }
+            ShapeEnum::Edge => {
+                let e = Edge::from_shape_unchecked(self.shape.clone());
+                let (curve, from, to) = bt::curve_transformed(&e)?;
+                let range = [finite([from, to])?, [0.0; 2]];
+                let geometry = match curve {
+                    Some(c) => Geometry::Curve(c),
+                    None => {
+                        let (Some(c), Some(s), place, _, _) = bt::curve_on_surface_first(&e) else {
+                            return Err(Error::NotImplemented("the distance from an edge without a curve"));
+                        };
+                        let s = if place.is_identity() { s } else { s.transformed(place.transformation())?.into() };
+                        Geometry::CurveOnSurface(c, s)
+                    }
+                };
+                let (pieces, kinks) = match &geometry {
+                    Geometry::Curve(c) => {
+                        let c = GeomAdaptorCurve::with_bounds(c, from, to)?;
+                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                    }
+                    Geometry::CurveOnSurface(c, _) => {
+                        let c = occt_geom::Geom2dAdaptorCurve::with_bounds(c, from, to)?;
+                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                    }
+                    _ => (vec![from, to], Vec::new()),
+                };
+                let mut bends = Vec::new();
+                for &t in kinks.iter().take(kinks.len().saturating_sub(1)).skip(1) {
+                    let [x, y, z] = geometry.jet([t, 0.0])?.p;
+                    bends.push(corner(occt_gp::Pnt::new(x, y, z)));
+                }
+                sheets.push(Sheet { geometry, range, fixed: None });
+                bounds.push([pieces, none()]);
+                bounds.extend(bends.iter().map(|_| [none(), none()]));
+                sheets.append(&mut bends);
+            }
+            _ => {
+                let f = Face::from_shape_unchecked(self.shape.clone());
+                let s = surface(&f)?;
+                let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+                let mut range = [finite([u0, u1])?, finite([v0, v1])?];
+                // (The box of the outline may be a little larger than a surface that ends.)
+                let (a0, a1, b0, b1) = s.bounds();
+                for (range, (whole, periodic)) in
+                    range.iter_mut().zip([([a0, a1], s.is_u_periodic()), ([b0, b1], s.is_v_periodic())])
+                {
+                    if !periodic {
+                        *range = [range[0].max(whole[0]), range[1].min(whole[1])];
+                    }
+                }
+                let a = GeomAdaptorSurface::with_bounds(&s, range[0][0], range[0][1], range[1][0], range[1][1], 0.0, 0.0)?;
+                let pieces = [smooth(|k| a.u_intervals(k))?, smooth(|k| a.v_intervals(k))?];
+                let kinks = [a.u_intervals(Cont::C1)?, a.v_intervals(Cont::C1)?];
+                let mut lines: Vec<(HCurve, usize, f64)> = Vec::new();
+                for (i, kinks) in kinks.iter().enumerate() {
+                    for &at in kinks.iter().take(kinks.len().saturating_sub(1)).skip(1) {
+                        let line = if i == 0 { s.u_iso(at)? } else { s.v_iso(at)? };
+                        lines.push((line.into(), i, at));
+                    }
+                }
+                trim = Some(Trim::new(&f)?);
+                sheets.push(Sheet { geometry: Geometry::Surface(s), range, fixed: None });
+                for (line, i, at) in lines {
+                    sheets.push(Sheet { geometry: Geometry::Curve(line), range: [range[1 - i], [0.0; 2]], fixed: Some((i, at)) });
+                    bounds.push([pieces[1 - i].clone(), none()]);
+                }
+                bounds.insert(0, pieces);
+            }
+        }
+        let mut nodes = Vec::new();
+        for (k, (sheet, [us, vs])) in sheets.iter().zip(&bounds).enumerate() {
+            let border = trim.as_ref().filter(|_| sheet.fixed.is_none()).map_or(&[][..], Trim::border);
+            let (us, vs) = (wide_pieces(sheet, us, 0), wide_pieces(sheet, vs, 1));
+            for u in us.windows(2) {
+                for v in vs.windows(2) {
+                    let (middle, half) = ([0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1])], [0.5 * (u[1] - u[0]), 0.5 * (v[1] - v[0])]);
+                    nodes.extend(piece(number, k, sheet, trim.as_ref(), middle, half, border)?);
+                }
+            }
+        }
+        Ok(Inside { count: 2 * nodes.len(), sheets, trim, pieces: tree(nodes).into_iter().collect() })
+    }
+}
+
+/// `bounds`, with two pieces for each one where only a few places tell how it is bent: a whole ellipse may be bent the
+/// same at both ends and in the middle.
+fn wide_pieces(sheet: &Sheet, bounds: &[f64], parameter: usize) -> Vec<f64> {
+    let cuts = match &sheet.geometry {
+        _ if parameter >= sheet.geometry.parameters() || sheet.geometry.is_flat() => 1,
+        Geometry::Surface(occt_surface) if occt_surface.is_u_periodic() || occt_surface.is_v_periodic() => 4,
+        _ if bounds.len() > 2 => 1,
+        _ => 2,
+    };
+    let mut all = Vec::with_capacity(cuts * bounds.len());
+    for b in bounds.windows(2) {
+        all.extend((0..cuts).map(|k| b[0] + (b[1] - b[0]) * k as f64 / cuts as f64));
+    }
+    all.extend(bounds.last());
+    all
+}
+
+/// A piece of a sheet, unless all of it lies outside of the face.
+fn piece(part: usize, number: usize, sheet: &Sheet, trim: Option<&Trim>, middle: At, half: At, border: &[Stretch]) -> Result<Option<Node>> {
+    let border = match trim {
+        Some(trim) if sheet.fixed.is_none() => match trim.inside(middle, half, border)? {
+            Some(near) => near,
+            None => return Ok(None),
+        },
+        _ => Box::default(),
+    };
+    let jet = sheet.geometry.jet(middle)?;
+    let bend = sheet.geometry.bend(middle, half, &jet)?;
+    let [a, b] = half;
+    let axes = [times(jet.d[0], a), times(jet.d[1], b), [0.0; 3]];
+    let second = [times(jet.dd[0], a * a), times(jet.dd[1], a * b), times(jet.dd[2], b * b)];
+    let what = What::Piece(Piece { part, sheet: number, middle, half, bend, second, border });
+    Ok(Some(Node::new(jet.p, axes, sheet.geometry.parameters(), bend.off(), what)))
+}
+
+impl Body {
+    /// The corners, edges and faces of `s`. (An edge without length is a corner.)
+    pub fn new(s: &Shape) -> Result<Body> {
+        let mut parts = Vec::new();
+        let mut nodes = Vec::new();
+        for kind in [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face] {
+            let mut found = IndexedMapOfShape::new();
+            occt_topo::top_exp::map_shapes(s, kind, &mut found);
+            for k in 1..=found.extent() {
+                let shape = found.find_key(k).clone();
+                if kind == ShapeEnum::Edge && bt::degenerated(&Edge::from_shape_unchecked(shape.clone())) {
+                    continue;
+                }
+                let part = Part::new(shape)?;
+                let number = parts.len();
+                if part.flat && part.parameters < 2 {
+                    // Its one piece holds it closer than a box.
+                    nodes.extend(part.make(number)?.pieces);
+                    parts.push(part);
+                    parts[number].look_inside(number)?;
+                    continue;
+                }
+                let mut around = BndBox::default();
+                occt_bnd::brep_bnd_lib::add(&part.shape, &mut around, false)?;
+                let (x0, y0, z0, x1, y1, z1) = around.get().map_err(|_| Error::Construction("Bnd_Box is void"))?;
+                nodes.push(Node::around([x0, y0, z0], [x1, y1, z1], What::Part(number)));
+                parts.push(part);
+            }
+        }
+        Ok(Body { parts, root: tree(nodes), made: AtomicUsize::new(0) })
+    }
+
+    /// The corner, edge or face with this number ([`Place::parts`](super::Place)).
+    pub fn part(&self, number: usize) -> Option<&Shape> {
+        self.parts.get(number).map(|part| &part.shape)
+    }
+
+    /// How much of it is kept: some 400 bytes for each of these.
+    pub fn size(&self) -> usize {
+        2 * self.parts.len() + self.made.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn root(&self) -> Option<&Node> {
+        self.root.as_ref()
+    }
+    pub(super) fn part_of(&self, node: &Node) -> Option<&Part> {
+        self.parts.get(node.part()?)
+    }
+
+    /// What `node` is made of; a piece cut across its parameter `across`.
+    pub(super) fn below<'a>(&'a self, node: &'a Node, across: usize) -> Result<&'a [Node]> {
+        let piece = match &node.what {
+            What::Group => return Ok(node.below[0].get().map_or(&[], |b| b)),
+            What::Part(number) => {
+                let part = &self.parts[*number];
+                if part.inside.get().is_none() {
+                    self.made.fetch_add(part.look_inside(*number)?.count, Ordering::Relaxed);
+                }
+                return Ok(&part.look_inside(*number)?.pieces);
+            }
+            What::Piece(piece) => piece,
+        };
+        let below = &node.below[across];
+        if let Some(below) = below.get() {
+            return Ok(below);
+        }
+        let part = &self.parts[piece.part];
+        let mut halves = Vec::with_capacity(2);
+        if let Some(sheet) = part.sheet(piece) {
+            let trim = part.inside.get().and_then(|inside| inside.trim.as_ref());
+            for side in [-0.5, 0.5] {
+                let (mut middle, mut half) = (piece.middle, piece.half);
+                middle[across] += side * half[across];
+                half[across] *= 0.5;
+                halves.extend(self::piece(piece.part, piece.sheet, sheet, trim, middle, half, &piece.border)?);
+            }
+        }
+        self.made.fetch_add(halves.len(), Ordering::Relaxed);
+        Ok(below.get_or_init(|| halves.into()))
+    }
+}
+
+impl Piece {
+    /// Across which parameter to cut it: the longer way, or that which is bent more.
+    pub(super) fn across(&self, node: &Node, bent: bool) -> usize {
+        if node.count < 2 {
+            return 0;
+        }
+        let [uu, _, vv] = self.bend.most;
+        let long = |k: usize| dot(node.axes[k], node.axes[k]);
+        usize::from(if bent { vv > uu } else { long(1) > long(0) })
+    }
+}
+
+/// A point of `node` by the `s` of its axes.
+pub(super) fn point_of(node: &Node, s: &[f64]) -> V {
+    node.axes.iter().zip(s).fold(node.centre, |p, (axis, s)| add(p, times(*axis, *s)))
+}
