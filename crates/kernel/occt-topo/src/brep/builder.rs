@@ -8,12 +8,14 @@
 
 use super::{CurveRepresentation, PointRepresentation, TEdge, TFace, TVertex};
 use crate::error::{Error, Result};
+use crate::poly::{HTriangulation, Polygon2D, Polygon3D, PolygonOnTriangulation};
 use crate::top_abs::Orientation;
 use crate::top_loc::Location;
 use crate::topods::{Builder, Edge, Face, Iterator as TIterator, Shape, TShape, Vertex};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{HCurve, HSurface};
 use occt_gp::{precision, Pnt, Pnt2d};
+use std::sync::Arc;
 
 fn locked(s: &Shape, what: &'static str) -> Result<()> {
     if s.tshape().is_some_and(|t| t.locked()) {
@@ -471,6 +473,143 @@ impl Builder {
         let (s, l) = super::tool::surface(f);
         self.update_edge_pcurves(e, c1, c2, s.as_ref(), &l, tol)
     }
+    fn edge_mesh_op(&self, e: &Edge, f: impl FnOnce(&mut Vec<CurveRepresentation>) -> bool) -> Result<()> {
+        locked(e, "BRep_Builder::UpdateEdge")?;
+        let ts = tshape(e);
+        let modified = f(&mut ts.edge_mesh_mut().ok_or(Error::TypeMismatch("BRep_TEdge"))?.curves);
+        if modified {
+            ts.set_modified(true);
+        }
+        Ok(())
+    }
+    /// BRep_Builder::UpdateEdge(E, Polygon3D, L): a null `p` removes the polygon. Where there is none to remove, OCCT
+    /// adds an empty one.
+    pub fn update_edge_polygon3d(&self, e: &Edge, p: Option<Arc<Polygon3D>>, l: &Location) -> Result<()> {
+        let l = l.predivided(e.location());
+        self.edge_mesh_op(e, |lcr| {
+            match (lcr.iter().position(|cr| cr.is_polygon3d()), p) {
+                (Some(i), None) => {
+                    lcr.remove(i);
+                }
+                (Some(i), p) => {
+                    if let CurveRepresentation::Polygon3D { polygon, .. } = &mut lcr[i] {
+                        *polygon = p;
+                    }
+                }
+                (None, p) => lcr.push(CurveRepresentation::Polygon3D { location: l, polygon: p }),
+            }
+            true
+        })
+    }
+    /// BRep_Builder::UpdateEdge(E, PolygonOnTriangulation, T, L): the polygon on (T, L); a null `p` removes it.
+    pub fn update_edge_polygon_on_triangulation(
+        &self,
+        e: &Edge,
+        p: Option<Arc<PolygonOnTriangulation>>,
+        t: Option<&HTriangulation>,
+        l: &Location,
+    ) -> Result<()> {
+        let l = l.predivided(e.location());
+        self.edge_mesh_op(e, |lcr| {
+            let found = lcr.iter().position(|cr| cr.is_polygon_on_triangulation_tl(t, &l));
+            if let Some(i) = found {
+                lcr.remove(i);
+            }
+            let adds = p.is_some();
+            if adds {
+                lcr.push(CurveRepresentation::PolygonOnTriangulation { location: l, triangulation: t.cloned(), polygon: p });
+            }
+            found.is_some() || adds
+        })
+    }
+    /// BRep_Builder::UpdateEdge(E, N1, N2, T, L): the two polygons of a seam on (T, L).
+    pub fn update_edge_polygons_on_triangulation(
+        &self,
+        e: &Edge,
+        p1: Option<Arc<PolygonOnTriangulation>>,
+        p2: Option<Arc<PolygonOnTriangulation>>,
+        t: Option<&HTriangulation>,
+        l: &Location,
+    ) -> Result<()> {
+        let l = l.predivided(e.location());
+        self.edge_mesh_op(e, |lcr| {
+            let found = lcr.iter().position(|cr| cr.is_polygon_on_triangulation_tl(t, &l));
+            if let Some(i) = found {
+                lcr.remove(i);
+            }
+            let adds = p1.is_some() && p2.is_some();
+            if adds {
+                lcr.push(CurveRepresentation::PolygonOnClosedTriangulation {
+                    location: l,
+                    triangulation: t.cloned(),
+                    polygon: p1,
+                    polygon2: p2,
+                });
+            }
+            found.is_some() || adds
+        })
+    }
+    /// BRep_Builder::UpdateEdge(E, Polygon2D, S, L): the polygon on (S, L); a null `p` removes it.
+    pub fn update_edge_polygon_on_surface(
+        &self,
+        e: &Edge,
+        p: Option<Arc<Polygon2D>>,
+        s: Option<&HSurface>,
+        l: &Location,
+    ) -> Result<()> {
+        let l = l.predivided(e.location());
+        self.edge_mesh_op(e, |lcr| {
+            if let Some(i) = lcr.iter().position(|cr| cr.is_polygon_on_surface_sl(s, &l)) {
+                lcr.remove(i);
+            }
+            if p.is_some() {
+                lcr.push(CurveRepresentation::PolygonOnSurface { location: l, surface: s.cloned(), polygon: p });
+            }
+            true
+        })
+    }
+    /// BRep_Builder::UpdateEdge(E, P1, P2, S, L): the two polygons of a seam on (S, L).
+    pub fn update_edge_polygons_on_surface(
+        &self,
+        e: &Edge,
+        p1: Option<Arc<Polygon2D>>,
+        p2: Option<Arc<Polygon2D>>,
+        s: Option<&HSurface>,
+        l: &Location,
+    ) -> Result<()> {
+        let l = l.predivided(e.location());
+        self.edge_mesh_op(e, |lcr| {
+            if let Some(i) = lcr.iter().position(|cr| cr.is_polygon_on_surface_sl(s, &l)) {
+                lcr.remove(i);
+            }
+            if p1.is_some() && p2.is_some() {
+                lcr.push(CurveRepresentation::PolygonOnClosedSurface {
+                    location: l,
+                    surface: s.cloned(),
+                    polygon: p1,
+                    polygon2: p2,
+                });
+            }
+            true
+        })
+    }
+    /// BRep_Builder::MakeEdge(E, Polygon3D)
+    pub fn make_edge_polygon3d(&self, p: Option<Arc<Polygon3D>>) -> Result<Edge> {
+        let e = self.make_edge_empty();
+        self.update_edge_polygon3d(&e, p, &Location::default())?;
+        Ok(e)
+    }
+    /// BRep_Builder::MakeEdge(E, PolygonOnTriangulation, T, L)
+    pub fn make_edge_polygon_on_triangulation(
+        &self,
+        p: Option<Arc<PolygonOnTriangulation>>,
+        t: Option<&HTriangulation>,
+        l: &Location,
+    ) -> Result<Edge> {
+        let e = self.make_edge_empty();
+        self.update_edge_polygon_on_triangulation(&e, p, t, l)?;
+        Ok(e)
+    }
     /// BRep_Builder::UpdateEdge(E, Tol)
     pub fn update_edge_tol(&self, e: &Edge, tol: f64) -> Result<()> {
         self.edge_op(e, "BRep_Builder::UpdateEdge", |te| te.update_tolerance(tol))
@@ -588,7 +727,7 @@ impl Builder {
     }
     /// BRep_Builder::MakeFace(F, S, L, Tol)
     pub fn make_face_loc(&self, s: Option<HSurface>, l: &Location, tol: f64) -> Face {
-        let tf = TFace { surface: s, location: l.clone(), tolerance: tol, natural_restriction: false };
+        let tf = TFace { surface: s, location: l.clone(), tolerance: tol, ..TFace::default() };
         Face::from_shape_unchecked(Shape::from_tshape(TShape::new_face(tf)))
     }
     fn face_op(&self, f: &Face, what: &'static str, op: impl FnOnce(&mut TFace)) -> Result<()> {
@@ -610,6 +749,27 @@ impl Builder {
     /// BRep_Builder::UpdateFace(F, Tol): sets the tolerance (it may decrease, unlike edges and vertices).
     pub fn update_face_tol(&self, f: &Face, tol: f64) -> Result<()> {
         self.face_op(f, "BRep_Builder::UpdateFace", |tf| tf.tolerance = tol)
+    }
+    /// BRep_Builder::MakeFace(F, Triangulation): a face without surface.
+    pub fn make_face_triangulation(&self, t: Option<HTriangulation>) -> Face {
+        let mut tf = TFace::default();
+        tf.set_triangulation(t, true);
+        Face::from_shape_unchecked(Shape::from_tshape(TShape::new_face(tf)))
+    }
+    /// BRep_Builder::MakeFace(F, Triangulations, ActiveTriangulation)
+    pub fn make_face_triangulations(&self, list: Vec<HTriangulation>, active: Option<HTriangulation>) -> Result<Face> {
+        let mut tf = TFace::default();
+        tf.set_triangulations(list, active)?;
+        Ok(Face::from_shape_unchecked(Shape::from_tshape(TShape::new_face(tf))))
+    }
+    /// BRep_Builder::UpdateFace(F, Triangulation, ToReset): a null one removes all triangulations. OCCT's default for
+    /// `to_reset` is true.
+    pub fn update_face_triangulation(&self, f: &Face, t: Option<HTriangulation>, to_reset: bool) -> Result<()> {
+        locked(f, "BRep_Builder::UpdateFace")?;
+        let ts = tshape(f);
+        ts.face_mesh_mut().ok_or(Error::TypeMismatch("BRep_TFace"))?.set_triangulation(t, to_reset);
+        ts.set_modified(true);
+        Ok(())
     }
     /// BRep_Builder::NaturalRestriction
     pub fn natural_restriction(&self, f: &Face, n: bool) -> Result<()> {

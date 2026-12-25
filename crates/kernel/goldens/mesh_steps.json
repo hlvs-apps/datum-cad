@@ -1,0 +1,17 @@
+{"oracle":"mesh_steps","occt":"8.0.2","cases":[
+{"file":"gaps-mesh-crossed-pipes","faces":["4b77c7ba2f91e4c7","f21313dec834c964","5e44a566b7e42720","a061c33ce1f2364c","6f38d59c49492f57","5b21e8554890717d","9ce6568015f8b5cf","8fc565605a5bddb8"]},
+{"file":"gaps-mesh-spline","faces":["a8912d3977913aff","63316918a82446ba","aeceadbd72662f94","6184738064411d95","d910fd854bf392d2","1eb17cf9454df8d4","0538f2b286559fdd","e9fb78a5786af1b5","f09e0354ae919a00","f09e0354ae919a00"]},
+{"file":"gen-bezier-ring-3","faces":["1196b802a92c6da1"]},
+{"file":"gen-cone-4","faces":["a9ed1c306ccdd906","c2ff5c6161aa1486","d490054cae815086"]},
+{"file":"gen-copies-3","faces":["7e79967064bbf581","fc1564931e3fd8e4","d669ae956a56174b","aa3a990539ae4b77","cb354b2ac99deaa3","058a328db14e9402","6b2511acfc41bbb9","bf57acb76a6e0f30","4de742ce72bfc5ab","d6e4738d5b216a53","35673bbd7e123d1b","cc80a60b9314247f"]},
+{"file":"gen-extruded-hyperbola","faces":["1f53a1a81994bb22"]},
+{"file":"gen-inside-4","faces":["4cf5a90588b2dab6"]},
+{"file":"gen-offset-of-spline-2","faces":["08c0ba2f9be718fb"]},
+{"file":"gen-plate-4","faces":["1dc2aa11952af18f"]},
+{"file":"gen-revolved-spline-1","faces":["524f80f6a02ac28d"]},
+{"file":"gen-rounded-5","faces":["ded9bca049ab165f","fd1b05ec7831c9ab","c3fe1c51c8345348","45876ff5e87f8457","a2fd14a6c1b02b03","83d2e42f992f7362","923f4a946caaffc8","c653136098db1328","b65299dc6a5fe46c","a0b77a45860df2ca","c46bd25058612619","a0c5b9e4f0a19764"]},
+{"file":"gen-star-3","faces":["18a8cdede3fd4715"]},
+{"file":"gen-torus-2","faces":["fbc228640ab313aa","37cd860e08547e08","c1813f1722dbaf1d"]},
+{"file":"gen-wires-1","faces":[]},
+{"file":"single-159","faces":["1216687d322e924e","de64d5da451a6884","a358b93c28afee04","a9a5a6614574ed18","3d3ef42e82207c04","99d8ce66b56c7744","234c6d552b758280","4af4e5661115c16a","20493d1c68ce27a7"]}
+]}
