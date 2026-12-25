@@ -256,7 +256,7 @@ impl<'a> Search<'a> {
             }
         }
         let (least, flat, at) = gap.measured(limit);
-        if least < limit {
+        if least < limit && !self.beside_a_carrier(a, b, limit) {
             let holds = match (a.piece(), b.piece()) {
                 (Some(p), Some(q)) => gap.holds([p, q], a.count, &self.place, limit),
                 _ => Holds::Unknown,
@@ -274,6 +274,21 @@ impl<'a> Search<'a> {
             self.pairs.push(pair);
         }
         Ok(())
+    }
+
+    /// Whether one of two bent pieces is as far as `limit` from all of the surface of the other.
+    fn beside_a_carrier(&self, a: &'a Node, b: &'a Node, limit: f64) -> bool {
+        let (Some(p), Some(q)) = (a.piece(), b.piece()) else { return false };
+        // (Where nothing is known yet every place counts.)
+        if a.off + b.off < 0.01 * limit || limit == f64::INFINITY {
+            return false;
+        }
+        // (What is left out here is not looked into again, so hardly anything counts as no difference.)
+        let limit = self.best - 0.01 * (self.best - limit);
+        let carrier = |body: &'a Body, node| body.part_of(node).and_then(|part| part.carrier);
+        let place = &self.place;
+        carrier(self.a, a).is_some_and(|c| c.least(b, q, |v| place.point(v), |v| place.turned(v), limit) >= limit)
+            || carrier(self.b, b).is_some_and(|c| c.least(a, p, |v| place.point_back(v), |v| place.turned_back(v), limit) >= limit)
     }
 
     fn sides(&self, a: &'a Node, b: &'a Node) -> Option<Sides<'a>> {

@@ -287,6 +287,29 @@ fn a_plate_in_its_hole() {
     }
 }
 
+/// A ball in its socket, a ring in its groove, a cone in its seat, out of the middle by half of the play: as near all along but
+/// for that.
+#[test]
+fn out_of_the_middle() {
+    for (what, play, outer, inner) in [
+        ("ball", 0.02, Kind::Ball(30.02), Kind::Ball(30.0)),
+        ("ball", 0.2, Kind::Ball(6.2), Kind::Ball(6.0)),
+        ("ring", 0.02, Kind::Ring(15.0, 2.02), Kind::Ring(15.0, 2.0)),
+        ("pin", 0.02, Kind::Cylinder(50.02, 80.0), Kind::Cylinder(50.0, 60.0)),
+    ] {
+        let by = if what == "ring" { [0.0, 0.0, 0.5 * play] } else { [0.5 * play, 0.0, if what == "pin" { 10.0 } else { 0.0 }] };
+        let (x, y) = (Solid::still(outer).shape(), Solid { kind: inner, place: place([0.0, 0.0, 1.0], 0.4, by) }.shape());
+        let (x, y) = (Body::new(&x).unwrap(), Body::new(&y).unwrap());
+        let start = Instant::now();
+        let d = nearest(&x, &y, &Trsf::default()).unwrap().unwrap().distance;
+        assert!((d - 0.5 * play).abs() < 1e-6, "{what}: {d}");
+        let middle = Instant::now();
+        assert!(within(&x, &y, &Trsf::default(), 0.4 * play).unwrap().is_none(), "{what}");
+        println!("{what} {play}: nearest {:?}, within {:?}", middle - start, middle.elapsed());
+        assert!(start.elapsed().as_secs_f64() < 5.0, "{what}: {:?}", start.elapsed());
+    }
+}
+
 /// Whether a point is in a solid, also one near its wall or in a corner of its box.
 #[test]
 fn a_point_in_a_solid() {

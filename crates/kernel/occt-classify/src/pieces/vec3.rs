@@ -49,6 +49,9 @@ impl Move {
     pub fn turned_back(&self, v: V) -> V {
         [0, 1, 2].map(|i| self.rows[0][i] * v[0] + self.rows[1][i] * v[1] + self.rows[2][i] * v[2])
     }
+    pub fn point_back(&self, p: V) -> V {
+        self.turned_back(sub(p, self.by))
+    }
     pub fn point(&self, p: V) -> V {
         add(self.turned(p), self.by)
     }

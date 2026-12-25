@@ -8,6 +8,7 @@ use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
+use super::carrier::Carrier;
 use super::geometry::{normal_of_plane, plane_of_curve, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
 use super::vec3::{add, dot, length, sub, times, Move, V};
@@ -31,6 +32,8 @@ pub struct Part {
     pub flat: bool,
     /// The direction square to all of it, of a plane face or an edge that lies in a plane.
     pub square: Option<V>,
+    /// The whole surface of a face, if it is one with a formula for the distance from it.
+    pub carrier: Option<Carrier>,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
     inside: OnceLock<Inside>,
@@ -199,6 +202,7 @@ fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
 impl Part {
     fn new(shape: Shape) -> Result<Part> {
         let turned = |v: Option<V>, place: &occt_topo::Location| v.map(|v| Move::new(place.transformation()).turned(v));
+        let mut carrier = None;
         let (parameters, flat, square) = match shape.shape_type() {
             ShapeEnum::Vertex => (0, true, None),
             ShapeEnum::Edge => {
@@ -208,11 +212,12 @@ impl Part {
             }
             _ => {
                 let (surface, place) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
+                carrier = surface.as_ref().and_then(|s| Carrier::new(s, &place));
                 let normal = surface.and_then(|s| normal_of_plane(&s));
                 (2, normal.is_some(), turned(normal, &place))
             }
         };
-        Ok(Part { shape, parameters, flat, square, outlined: true, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, square, carrier, outlined: true, inside: OnceLock::new() })
     }
 
     /// The surface of a face, as far as the box of its outline goes.
