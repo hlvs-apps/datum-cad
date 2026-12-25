@@ -83,10 +83,11 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
         }
         "enlarge" => {
             let b = |k: usize| i[k] != 0;
+            let in_place = changed_in_place(&f(0));
             let (changed, bf) =
                 tool::enlarge_face(&f(0), b(0), b(1), b(2), b(3), b(4), i[5] as i32, a[0], a[1], a[2], a[3])?;
             v.push(flag(changed));
-            if changed_in_place(&f(0)) {
+            if in_place {
                 vec![bf.into_shape()]
             } else {
                 vec![s[0].clone(), bf.into_shape()]
