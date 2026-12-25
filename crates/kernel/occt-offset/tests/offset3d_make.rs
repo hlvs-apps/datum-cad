@@ -63,6 +63,9 @@ fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
     let off = r["o"].as_f64().unwrap();
     let mut m = MakeOffset::new();
     m.initialize(s, off, 1e-3, OffsetMode::Skin, r["i"] == 1, false, join, r["t"] == 1, r["r"] == 1);
+    if r["k"] == 1 {
+        m.allow_linearization(false);
+    }
     let closing = r["c"].as_array().unwrap();
     for c in closing {
         m.add_face(&face(c));

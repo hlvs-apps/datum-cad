@@ -1,12 +1,12 @@
 // BRepOffset_MakeOffset on the bodies of offset3d_common.hxx. A run: offset "o", join "j" (0 arc, 1 tangent, 2
 // intersection), "i": all faces with each other, "t": thickening, "r": edges inside faces are removed, "c": the closing
-// faces, "f": [face, offset] of a face with an offset of its own. "e": the error, "x" for an exception. When it is done:
-// "s": the text of the result, "m": what does not depend on the order of the faces (numbers of solids, shells, faces,
-// edges, vertices, closed shells; whether it is valid; volume, area; for each face type, area, centre, sorted), "g",
-// "h": for each subshape of the body the shapes by Generated and Modified, as places in the result, sorted, "d":
-// IsDeleted; "x" for an exception. "other": the same for
-// runs with other addresses in memory, when something comes out different. With an argument only the bodies that have it
-// in their name, "^name$" for one body.
+// faces, "f": [face, offset] of a face with an offset of its own, "k": flat faces are not made plane. "e": the error,
+// "x" for an exception. When it is done: "s": the text of the result, "m": what does not depend on the order of the
+// faces (numbers of solids, shells, faces, edges, vertices, closed shells; whether it is valid; volume, area; for each
+// face type, area, centre, sorted), "g", "h": for each subshape of the body the shapes by Generated and Modified, as
+// places in the result, sorted, "d": IsDeleted; "x" for an exception. "other": the same for runs with other addresses
+// in memory, when something comes out different. With an argument only the bodies that have it in their name, "^name$"
+// for one body.
 #include "offset3d_common.hxx"
 
 #include <BOPAlgo_Builder.hxx>
@@ -34,6 +34,7 @@ struct Run {
   int j, i, t, r;
   std::vector<int> c;
   std::vector<std::pair<int, double>> f;
+  int kept = 0;
 };
 
 static int count(const TopoDS_Shape &s, TopAbs_ShapeEnum t) {
@@ -87,7 +88,7 @@ static void otherAddresses(int variant) {
 static std::string run(const std::string &t, const Run &r, int variant) {
   std::string o = "\"o\":" + num(r.o) + ",\"j\":" + std::to_string(r.j) + ",\"i\":" + std::to_string(r.i) + ",\"t\":" + std::to_string(r.t) + ",\"r\":" + std::to_string(r.r) + ",\"c\":" + iarr(r.c) + ",\"f\":[";
   for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
-  o += "]";
+  o += r.kept ? "],\"k\":1" : "]";
   std::string body = apart([&]() -> std::string {
     alarm(20);
     otherAddresses(variant);
@@ -97,6 +98,7 @@ static std::string run(const std::string &t, const Run &r, int variant) {
       TopExp::MapShapes(s, TopAbs_FACE, fs);
       BRepOffset_MakeOffset m;
       m.Initialize(s, r.o, 1e-3, BRepOffset_Skin, r.i, false, GeomAbs_JoinType(r.j), r.t, r.r);
+      if (r.kept) m.AllowLinearization(false);
       for (int c : r.c) m.AddFace(TopoDS::Face(fs(c)));
       for (auto &f : r.f) m.SetOffsetOnFace(TopoDS::Face(fs(f.first)), f.second);
       if (r.c.empty()) m.MakeOffsetShape(); else m.MakeThickSolid();
@@ -341,6 +343,9 @@ static std::vector<Run> runsOf(const Body &b) {
   // Shells of one solid round another, edges inside a face, pieces of a sphere that end at the seam.
   if (b.name == "u_prism") rs.insert(rs.end(), {{-3, 2, 1, 0, 1, {}, {}}, {5, 2, 1, 0, 1, {}, {}}});
   if (b.name.rfind("y_cone", 0) == 0) rs.insert(rs.end(), {{1, 0, 0, 0, 0, {}, {}}, {1, 0, 0, 0, 0, {1}, {}}, {0.3, 0, 1, 0, 0, {}, {}}, {1, 0, 0, 1, 0, {}, {}}});
+  // Flat faces stay what they are.
+  if (b.name.rfind("x_flat", 0) == 0 || b.name.rfind("y_rim", 0) == 0 || b.name.rfind("y_line", 0) == 0)
+    rs.insert(rs.end(), {{1, 0, 0, 0, 0, {}, {}, 1}, {-1, 2, 1, 0, 0, {}, {}, 1}, {1, 2, 0, 1, 0, {}, {}, 1}});
   int seed = 1;
   for (char c : b.name) seed = seed * 31 % 1000003 + c;
   oracle::Rng g(seed);
