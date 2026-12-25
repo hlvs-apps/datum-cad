@@ -1444,10 +1444,12 @@ impl ShapeFixWire {
         let mut ens = [count, 1];
         let mut check_angle = true;
         while count >= 2 && ens[1] <= count {
-            // An edge that stands twice in the wire is taken out twice; OCCT then reads behind the end.
-            if ens[0].max(ens[1]) > self.nb_edges() {
+            // The last edge may be gone: then the one before it is the last. An edge that stands twice was taken out twice.
+            let nb = self.nb_edges();
+            if ens[1] > nb {
                 break;
             }
+            (count, ens[0]) = (count.min(nb), ens[0].min(nb));
             let es = [self.analyzer.edge(ens[0]), self.analyzer.edge(ens[1])];
             let sine = if check_angle { self.max_tail_angle_sine } else { -1. };
             let step = |ens: &mut [i32; 2], check_angle: &mut bool| {
