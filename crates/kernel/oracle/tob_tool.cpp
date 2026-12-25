@@ -27,6 +27,7 @@
 #include <Bnd_Box.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_Surface.hxx>
 #include <Precision.hxx>
 #include <ProjLib_ProjectedCurve.hxx>
@@ -941,6 +942,97 @@ static void faces_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
   }
 }
 
+// The curves that are remembered after FC2D_Prepare: made for an edge without vertices, moved to another edge of the
+// face, and moved again; and for an edge that has only its curve on one face of the shape.
+static void remembered_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
+  auto pick = [&](int k) { return 1 + int(r.next() % uint64_t(k)); };
+  for (int i = 0; i < n; i++) {
+    int ie = pick(s.edges.Extent()), je = pick(s.edges.Extent()), iff = pick(s.faces.Extent()), jf = pick(s.faces.Extent());
+    double u = r.uniform(-1, 1), v = r.uniform(-1, 1);
+    const TopoDS_Edge &e = s.e(ie), &beside = s.e(je);
+    const TopoDS_Face &f = s.f(iff), &f2 = s.f(jf);
+    double a, z;
+    std::string args = std::to_string(ie) + "," + std::to_string(iff) + "," + std::to_string(je) + "," + std::to_string(jf) + "," + nums(u, v);
+    if (BRep_Tool::Degenerated(e) || !lies_on(e, f)) continue;
+    if (!BRep_Tool::Degenerated(beside) && lies_on(beside, f) && BRepAdaptor_Surface(f).GetType() <= GeomAbs_Torus) c.add("remembered", args, [&] {
+      FC2D_Prepare(s.s, s.s);
+      TopoDS_Edge x = bare(e);
+      check_projection(x, f, true);
+      double tol;
+      auto told = [&](const occ::handle<Geom2d_Curve>& pc) { return nums(a, z, tol) + "," + curve(pc, a, z); };
+      std::string l = told(FC2D_CurveOnSurface(x, f, a, z, tol, true));
+      l += "," + told(FC2D_CurveOnSurface(x, f, beside, a, z, tol, true));
+      occ::handle<Geom2d_Curve> pc;
+      l += "," + b(FC2D_HasNewCurveOnSurface(x, f, pc)) + "," + b(FC2D_HasOldCurveOnSurface(x, f, pc)) + "," + b(FC2D_HasCurveOnSurface(x, f));
+      l += "," + told(FC2D_EditableCurveOnSurface(x, f, a, z, tol));
+      bool ok = TopOpeBRepTool_TOOL::TrslUVModifE(gp_Vec2d(u, v), f, x);
+      return l + "," + b(ok) + "," + told(FC2D_CurveOnSurface(x, f, a, z, tol));
+    });
+    if (!lies_on(e, f2) || BRepAdaptor_Surface(f).GetType() > GeomAbs_Torus || BRepAdaptor_Surface(f2).GetType() > GeomAbs_Torus) continue;
+    c.add("without_c3d", args, [&] {
+      double tol = 0;
+      occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, f, a, z);
+      if (pc.IsNull()) return std::string("null");
+      TopoDS_Edge x;
+      BRep_Builder B;
+      B.MakeEdge(x);
+      B.UpdateEdge(x, pc, f, 1e-7);
+      B.Range(x, a, z);
+      TopoDS_Wire w;
+      B.MakeWire(w);
+      B.Add(w, x);
+      TopoDS_Face with = TopoDS::Face(f.EmptyCopied());
+      B.Add(with, w);
+      FC2D_Prepare(with, s.s);
+      std::string l = b(FC2D_HasC3D(x));
+      if (f2.IsSame(f)) return l;
+      l += "," + curve(FC2D_CurveOnSurface(x, f2, a, z, tol, true), a, z);
+      l += "," + nums(a, z, tol);
+      TopoDS_Edge y = TopoDS::Edge(x.EmptyCopied());
+      return l + "," + b(FC2D_CurveOnSurface(y, f2, a, z, tol, true).IsNull());
+    });
+  }
+}
+
+// Curves whose first or last derivatives are zero, and the tolerances of two faces with all kinds of boxes.
+static void rare_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
+  for (int i = 0; i < n; i++) {
+    int degree = 2 + int(r.next() % 4), same = 1 + int(r.next() % 4), last = int(r.next() % 2);
+    same = std::min(same, degree - 1);
+    std::string args = std::to_string(last);
+    NCollection_Array1<gp_Pnt> p(1, degree + 1);
+    for (int k = 1; k <= degree + 1; k++) p(k) = gp_Pnt(r.uniform(-5, 5), r.uniform(-5, 5), r.uniform(-5, 5));
+    for (int k = 1; k <= same; k++) last ? p(degree + 1 - k) = p(degree + 1) : p(1 + k) = p(1);
+    for (int k = 1; k <= degree + 1; k++) args += "," + pt(p(k));
+    c.add("flat_end", args, [&] {
+      TopoDS_Edge e;
+      BRep_Builder().MakeEdge(e, new Geom_BezierCurve(p), 1e-7);
+      BRep_Builder().Range(e, 0, 1);
+      gp_Dir T(0, 0, 1), N(0, 0, 1);
+      double C = 0;
+      double tol = TopOpeBRepTool_ShapeTool::EdgeData(e, last ? 1.0 : 0.0, T, N, C);
+      return nums(tol, T.X(), T.Y(), T.Z(), C);
+    });
+    int iff = 1 + int(r.next() % uint64_t(s.faces.Extent())), jf = 1 + int(r.next() % uint64_t(s.faces.Extent()));
+    std::string boxes = std::to_string(iff) + "," + std::to_string(jf);
+    Bnd_Box B[2];
+    double size[] = {0.01, 1, 20, 3e7};
+    for (Bnd_Box& x : B) {
+      int kind = int(r.next() % 4);
+      double q[6];
+      for (int k = 0; k < 3; k++) q[k] = r.uniform(-1, 1), q[k + 3] = q[k] + r.uniform(0, 1) * size[r.next() % 4];
+      if (kind != 1) x.Update(q[0], q[1], q[2], q[3], q[4], q[5]);
+      if (kind == 2) x.OpenZmax();
+      boxes += "," + std::to_string(kind) + "," + nums(q[0], q[1], q[2], q[3], q[4], q[5]);
+    }
+    c.add("tolerances", boxes, [&] {
+      double t1, t2, d, uv;
+      FTOL_FaceTolerances(B[0], B[1], s.f(iff), s.f(jf), BRepAdaptor_Surface(s.f(iff)), BRepAdaptor_Surface(s.f(jf)), t1, t2, d, uv);
+      return nums(t1, t2, d, uv);
+    });
+  }
+}
+
 // The table of a boolean, filled by chance.
 static void tables_on(Calls& c, oracle::Rng& r, int n) {
   for (int i = 0; i < n; i++) {
@@ -1004,10 +1096,14 @@ int main(int argc, char** argv) {
     TopExp::MapShapes(s.s, TopAbs_VERTEX, s.vertices);
     Calls c;
     if (rest) {
+      // From here on curves are remembered, but not those of the shape before.
+      FC2D_Prepare(TopoDS_Shape(), TopoDS_Shape());
       rest_on(c, s, t, r, n);
       tables_on(c, r, n / 4 + 1);
       lines_on(c, s, r, n / 2);
       faces_on(c, s, r, name == "many_wires" ? 3 * n : n);
+      remembered_on(c, s, r, 3 * n);
+      rare_on(c, s, r, n / 3 + 1);
     } else {
       calls_on(c, s, r, n);
       sets_on(c, s);

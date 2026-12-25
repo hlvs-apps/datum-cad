@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder2::modifier::Transform;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
-use occt_geom::{Curve, CurveType, GeomCurve, HCurve, SurfaceType};
+use occt_geom::{BezierCurve, Curve, CurveType, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
 use occt_shapediff::brep_write::write;
 use occt_shapediff::read_text;
@@ -731,6 +732,75 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
             }
             r
         }
+        "remembered" => {
+            fc2d_prepare(&b.s, &b.s);
+            let at = |i: usize| topods::edge(b.edges.find_key(int(i) as usize)).unwrap();
+            let (x, fa, beside) = (bare(&at(0)), face(1), at(2));
+            let (mut a1, mut z, mut tol) = (0.0, 0.0, 0.0);
+            let mut r = Vec::new();
+            let pc = fc2d_curve_on_surface(&x, &fa, &mut a1, &mut z, &mut tol, true)?;
+            r.extend([json!(a1), json!(z), json!(tol), curve(pc.as_ref(), a1, z)?]);
+            let pc = fc2d_curve_on_surface_beside(&x, &fa, &beside, &mut a1, &mut z, &mut tol, true)?;
+            r.extend([json!(a1), json!(z), json!(tol), curve(pc.as_ref(), a1, z)?]);
+            r.push(json!(fc2d_has_new_curve_on_surface_of(&x, &fa, &mut None)?));
+            r.push(json!(fc2d_has_old_curve_on_surface_of(&x, &fa, &mut None)?));
+            r.push(json!(fc2d_has_curve_on_surface(&x, &fa)?));
+            let pc = fc2d_editable_curve_on_surface(&x, &fa, &mut a1, &mut z, &mut tol, false)?;
+            r.extend([json!(a1), json!(z), json!(tol), curve(pc.as_ref(), a1, z)?]);
+            r.push(json!(trsl_uv_modif_e(&Vec2d::new(n(4), n(5)), &fa, &x)?));
+            let pc = fc2d_curve_on_surface(&x, &fa, &mut a1, &mut z, &mut tol, false)?;
+            r.extend([json!(a1), json!(z), json!(tol), curve(pc.as_ref(), a1, z)?]);
+            r
+        }
+        "without_c3d" => {
+            let (e, fa, f2) = (topods::edge(b.edges.find_key(int(0) as usize))?, face(1), face(3));
+            let (Some(pc), mut a1, mut z, _) = bt::curve_on_surface(&e, &fa) else {
+                return Ok(vec![Value::Null]);
+            };
+            let x = Builder.make_edge(None, 1.0e-7);
+            Builder.update_edge_pcurve_face(&x, Some(pc), &fa, 1.0e-7)?;
+            Builder.range(&x, a1, z, false)?;
+            let w = Builder.make_wire();
+            Builder.add(&w, &x)?;
+            let with = fa.empty_copied();
+            Builder.add(&with, &w)?;
+            fc2d_prepare(&with, &b.s);
+            let mut r = vec![json!(fc2d_has_c3d(&x))];
+            if !f2.is_same(&fa) {
+                let mut tol = 0.0;
+                let pc = fc2d_curve_on_surface(&x, &f2, &mut a1, &mut z, &mut tol, true)?;
+                r.extend([curve(pc.as_ref(), a1, z)?, json!(a1), json!(z), json!(tol)]);
+                let y = topods::edge(&x.empty_copied())?;
+                r.push(json!(fc2d_curve_on_surface(&y, &f2, &mut a1, &mut z, &mut tol, true)?.is_none()));
+            }
+            r
+        }
+        "flat_end" => {
+            let poles = (0..(a.len() - 1) / 3).map(|k| pnt(1 + 3 * k)).collect();
+            let c = Curve::Bezier(BezierCurve::new(poles)?);
+            let e = Builder.make_edge(Some(std::sync::Arc::new(c)), 1.0e-7);
+            Builder.range(&e, 0.0, 1.0, false)?;
+            let (mut t, mut nn, mut c) = (Dir::DZ, Dir::DZ, 0.0);
+            let tol = edge_data_of_edge(&e, n(0), &mut t, &mut nn, &mut c)?;
+            [tol, t.x(), t.y(), t.z(), c].map(|x| json!(x)).to_vec()
+        }
+        "tolerances" => {
+            let boxes = [2, 9].map(|i| {
+                let mut x = BndBox::default();
+                if int(i) != 1 {
+                    x.update(n(i + 1), n(i + 2), n(i + 3), n(i + 4), n(i + 5), n(i + 6));
+                }
+                if int(i) == 2 {
+                    x.open_z_max();
+                }
+                x
+            });
+            let (f1, f2) = (face(0), face(1));
+            let (s1, s2) = (BRepAdaptorSurface::new(&f1, true)?, BRepAdaptorSurface::new(&f2, true)?);
+            let (mut t1, mut t2, mut d, mut uv) = (0.0, 0.0, 0.0, 0.0);
+            ftol_face_tolerances(&boxes[0], &boxes[1], &f1, &f2, &s1, &s2, &mut t1, &mut t2, &mut d, &mut uv)?;
+            [t1, t2, d, uv].map(|x| json!(x)).to_vec()
+        }
         "make_curves" => {
             let flags = int(2);
             let gt = GeomTool::new(OutCurveType::Approx, true, flags & 1 != 0, flags & 2 != 0);
@@ -801,6 +871,10 @@ fn run(golden_name: &str) {
     for case in golden(golden_name) {
         let body = case["name"].as_str().unwrap();
         let b = Body::new(case["shape"].as_str().unwrap());
+        if golden_name.contains("rest") {
+            // From here on curves are remembered, but not those of the shape before.
+            fc2d_prepare(&Shape::default(), &Shape::default());
+        }
         for c in case["calls"].as_array().unwrap() {
             let name = c[0].as_str().unwrap();
             let r = call(&b, name, c[1].as_array().unwrap());
