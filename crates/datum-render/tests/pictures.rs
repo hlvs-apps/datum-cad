@@ -1,6 +1,5 @@
 //! Pictures of real shapes, read pixel by pixel. They need a graphics device; Mesa's software
 //! driver is one.
-#![cfg(feature = "pictures")]
 
 use std::collections::BTreeMap;
 

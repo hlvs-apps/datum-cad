@@ -1234,6 +1234,7 @@ dependencies = [
  "bytemuck",
  "datum-core",
  "datum-occt",
+ "datum-render",
  "datum-view-proto",
  "pollster",
  "wgpu",

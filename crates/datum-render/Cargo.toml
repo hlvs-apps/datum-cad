@@ -24,5 +24,6 @@ pollster = { version = "1", optional = true }
 [dev-dependencies]
 # tests/pictures.rs: pictures of real shapes.
 datum-occt = { path = "../datum-occt" }
+datum-render = { path = ".", features = ["pictures"] }
 # The tests make the scenes they show.
 datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }

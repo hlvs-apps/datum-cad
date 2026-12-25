@@ -469,9 +469,9 @@ pub fn project_drawing(
 /// The HLR edge projection ALWAYS runs (the line geometry sizes the layout slots and is
 /// the default render mode). With `shade`, each view is ALSO drawn by it at the pixel size and
 /// at the scale of its placed sheet slot, so that the picture lies where the lines would and
-/// what is drawn on top fits it; the raster is stored on [`ProjectedView::shaded`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
-/// (e.g. the stub / no-kernel path, or a single view that fails) leaves `shaded = None`
-/// for that view plus a `note:` warning — never a hard failure. Without `shade`
+/// what is drawn on top fits it; the raster is stored on [`ProjectedView::shaded`]. Like the
+/// edge projection it is PER-VIEW RESILIENT: an `Err` (e.g. a single view that fails) leaves
+/// `shaded = None` for that view plus a `note:` warning — never a hard failure. Without `shade`
 /// (the default [`project_drawing`] path), no render runs and every view's `shaded` is
 /// `None`, so the output is identical to the wireframe-only drawing. In shaded mode the
 /// renderers draw the RASTER (not the lines).
@@ -2640,6 +2640,48 @@ mod tests {
         let tb = layout.sections.last().unwrap();
         assert_eq!(tb.kind, SectionKind::TitleBlock);
         assert!(tb.shaded.is_none(), "the title block carries no raster");
+    }
+
+    /// The picture of a view shows what the sheet has at its place, at the sheet's scale: else
+    /// what is drawn on top of it (grips, axes) lies beside the part.
+    #[test]
+    fn a_shaded_view_lies_where_its_lines_do() {
+        // 20 x 10 mm, away from the origin of the page.
+        let line = |a, b| Segment2D {
+            a,
+            b,
+            kind: EdgeKind::Visible,
+        };
+        let segs = vec![
+            line((5.0, 30.0), (25.0, 30.0)),
+            line((25.0, 30.0), (25.0, 40.0)),
+        ];
+        let mut backend = MockBackend::new(vec![Ok(segs); 4], Some(20.0));
+        let mut asked: Vec<ViewPicture> = Vec::new();
+        let mut shade = |b: &mut MockBackend, h: Handle, p: &ViewPicture| {
+            asked.push(*p);
+            mock_shade(b, h, p)
+        };
+        let (title, version) = ("lies".to_string(), "0".to_string());
+        let drawn = project_drawing_with(&mut backend, Handle(0), title, version, Some(&mut shade));
+        let layout = drawn.expect("projection succeeds").0.layout();
+        assert_eq!(asked.len(), 4);
+        for p in &asked {
+            let section = layout.sections.iter();
+            let section = { section }.find(|s| s.kind == SectionKind::View(p.view));
+            let (x, y, w, h) = section.and_then(|s| s.placed).expect("placed");
+            // Whole pixels of the sheet, one for each of the picture.
+            assert_eq!([x, y, w, h].map(|mm| (mm * PX_PER_MM).fract()), [0.0; 4]);
+            let of_sheet = [w, h].map(|mm| (mm * PX_PER_MM) as u32);
+            assert_eq!([p.w, p.h], of_sheet);
+            // The part is as large as on the sheet and fills it but for the room around it.
+            assert!((p.height * layout.scale - h).abs() < 1e-9);
+            assert!(h - 10.0 * layout.scale <= 2.0 * (PICTURE_ROOM + 1.0) / PX_PER_MM);
+            // The middle of the lines is the middle of the picture, to a pixel.
+            let (cx, cy) = project_to_page(p.view, p.center);
+            let off = (cx - 15.0).abs().max((cy - 35.0).abs());
+            assert!(off * layout.scale * PX_PER_MM <= 1.0, "{p:?}: {off}");
+        }
     }
 
     #[test]
