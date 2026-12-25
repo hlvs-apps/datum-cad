@@ -20,6 +20,8 @@ use crate::history::FaceHist;
 use crate::regions::{curve_of, edges_of_region};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{has_open_surface, volume_of};
+// For what is only declared here.
+use occt_offset as _;
 
 /// The edges listed in a message, and the chains tried on their own.
 const LISTED: usize = 8;
@@ -201,7 +203,7 @@ fn rounded(
 
 /// The edge of `solid` whose middle is nearest to each key `[x, y, z, length]`.
 fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
-    if keys.is_empty() || keys.len() % 4 != 0 {
+    if keys.is_empty() || !keys.len().is_multiple_of(4) {
         fail!("fillet/chamfer_edges: edge keys must be a non-empty multiple of 4 doubles");
     }
     if !keys.iter().all(|k| k.is_finite()) {
@@ -213,7 +215,7 @@ fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
         centres.push((Edge::from_shape_unchecked(edge), centre));
     }
     let mut selected = Vec::new();
-    for key in keys.chunks_exact(4) {
+    for key in keys.as_chunks::<4>().0 {
         let target = Pnt::new(key[0], key[1], key[2]);
         let nearest = centres
             .iter()
@@ -565,12 +567,14 @@ fn describe(edges: &[Edge]) -> Answer<String> {
 impl OcctCtx {
     /// Solid `h` grown by `dist` (mm) on all sides, its corners rounded. An error unless it has
     /// more volume than before.
+    #[allow(unused_variables)] // Not written yet.
     pub fn offset_shape(&mut self, h: usize, dist: f64) -> Result<usize> {
         crate::error::not_yet("offset_shape")
     }
 
     /// Solid `h` hollowed to a wall of `thickness` (mm), without the faces `[x, y, z, nx, ny,
     /// nz]*`: each names the face whose centre is nearest.
+    #[allow(unused_variables, clippy::ptr_arg)] // Not written yet.
     pub fn shell(&mut self, h: usize, open_faces: &[f64], thickness: f64) -> Result<usize> {
         crate::error::not_yet("shell")
     }

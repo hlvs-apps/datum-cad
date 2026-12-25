@@ -344,12 +344,12 @@ impl OcctCtx {
             if !(tol.is_finite() && tol > 0.0) {
                 fail!("the tolerance must be positive and finite");
             }
-            if pts.len() % 3 != 0 {
+            if !pts.len().is_multiple_of(3) {
                 fail!("malformed point buffer");
             }
             let mut solids = load_solids(self.shape(region)?, "", tol)?;
             let mut out = Vec::with_capacity(pts.len() / 3);
-            for (i, p) in pts.chunks_exact(3).enumerate() {
+            for (i, p) in pts.as_chunks::<3>().0.iter().enumerate() {
                 if !p.iter().all(|v| v.is_finite()) {
                     fail!("point {i} is not finite");
                 }
@@ -527,7 +527,7 @@ impl OcctCtx {
                     continue;
                 }
                 let way: XYZ = n1 - n2;
-                if !(way.modulus() > 1e-9) {
+                if way.modulus() <= 1e-9 {
                     continue;
                 }
                 let way = way * (f64::min(1e-2, 0.1 * reach) / way.modulus());
