@@ -409,6 +409,13 @@ impl FaceFace {
         for c in &mut self.my_seq_of_curve {
             let Some(off) = crossings::off(c, [s1, s2])? else { continue };
             let limit = ASTRAY.max(c.tolerance());
+            if off.iter().any(|off| *off > limit) {
+                let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
+                if let Some(new) = crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off[0].max(off[1]))? {
+                    *c = new;
+                    continue;
+                }
+            }
             for k in 0..2 {
                 if off[k] <= limit {
                     continue;

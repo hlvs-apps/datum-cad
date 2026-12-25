@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Curves through the points of a crossing line, with their curves on both surfaces: cubic pieces from point to point
-//! with the right directions, cut in half until the middle of each is where it should be. OCCT's approximations
+//! Curves through the points of a crossing line, with their curves on both surfaces: a spline of degree 5 through as few of
+//! them as will do. Where that does not settle, cubic pieces from point to point with the right directions, cut in half until
+//! the middle of each is where it should be. (A curve of many pieces costs all that is done with it later.) OCCT's approximations
 //! (GeomInt_WLApprox, ProjLib) have a fixed number of pieces, and beside the pole of a ball, where the angle turns by half
 //! a turn within a hair, their curve on the surface leaves the line by millimetres.
 
@@ -20,6 +21,8 @@ const NOWHERE: f64 = 1e-4;
 /// So far a curve may be off where Newton's method finds no point of the line to measure it by.
 const UNMEASURED: f64 = 1e-5;
 const MOST_PIECES: usize = 5_000;
+/// Through more points than this no spline of degree 5 is laid.
+const MOST_POINTS: usize = 200;
 /// Where a whole turn of a parameter moves a point by less (mm), as beside a pole, its speed is rounding.
 const STANDS: f64 = 1e-6;
 
@@ -53,6 +56,130 @@ fn spline<const N: usize>(k: &[Knot<N>]) -> (Vec<[f64; N]>, Vec<f64>, Vec<i32>) 
     mults[0] = 4;
     mults[k.len() - 1] = 4;
     (poles, k.iter().map(|k| k.t).collect(), mults)
+}
+
+/// The poles, knots and multiplicities of a spline.
+type Spline<const N: usize> = (Vec<[f64; N]>, Vec<f64>, Vec<i32>);
+
+/// The spline of degree 5 through the points, with four derivatives everywhere. At least 6 points.
+fn through<const N: usize>(at: &[(f64, [f64; N])]) -> Option<Spline<N>> {
+    const P: usize = 5;
+    let n = at.len();
+    let (first, last) = (at[0].0, at[n - 1].0);
+    let inner = (1..n - P).map(|j| at[j..j + P].iter().map(|x| x.0).sum::<f64>() / P as f64);
+    let knots: Vec<f64> = std::iter::once(first).chain(inner).chain([last]).collect();
+    if knots.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let mut mults = vec![1; knots.len()];
+    let ends = P as i32 + 1;
+    (mults[0], mults[knots.len() - 1]) = (ends, ends);
+    let flat: Vec<f64> = [first; P].into_iter().chain(knots.iter().copied()).chain([last; P]).collect();
+    let mut poles: Vec<f64> = at.iter().flat_map(|x| x.1).collect();
+    let ts: Vec<f64> = at.iter().map(|x| x.0).collect();
+    occt_bspl::bsplclib::interpolate(P as i32, &flat, &ts, &vec![0; n], N, &mut poles).ok()?;
+    let poles = poles.chunks(N).map(|p| std::array::from_fn(|i| p[i])).collect();
+    Some((poles, knots, mults))
+}
+
+/// The point of a spline of degree 5 at `t`.
+fn on_spline<const N: usize>((poles, knots, _): &Spline<N>, t: f64) -> [f64; N] {
+    const P: usize = 5;
+    let last = knots.len() - 1;
+    let span = knots.partition_point(|k| *k <= t).clamp(1, last) - 1;
+    let flat = |i: usize| knots[i.saturating_sub(P).min(last)];
+    let mut d: [[f64; N]; P + 1] = std::array::from_fn(|i| poles[span + i]);
+    for r in 1..=P {
+        for j in (r..=P).rev() {
+            let (a, b) = (flat(span + j), flat(span + j + P + 1 - r));
+            let w = (t - a) / (b - a);
+            d[j] = std::array::from_fn(|i| (1.0 - w) * d[j - 1][i] + w * d[j][i]);
+        }
+    }
+    d[P]
+}
+
+/// The spline through as few of the points as will do. `real`: the right point for `t`, near a guess; `miss`: how far a point
+/// of the spline is off, given the right one. With it how far it is off at most. None if it does not settle.
+fn few<const N: usize>(
+    at: &[(f64, [f64; N])],
+    tol: f64,
+    real: impl Fn(f64, &[f64; N]) -> Option<[f64; N]>,
+    miss: impl Fn(f64, &[f64; N], &[f64; N]) -> Option<f64>,
+) -> Option<(Spline<N>, f64)> {
+    let mut all = at.to_vec();
+    // By how many of the points it begins with.
+    let step = (all.len() / 10).max(1);
+    let mut used: Vec<bool> = (0..all.len()).map(|i| i % step == 0 || i + 1 == at.len()).collect();
+    for _ in 0..12 {
+        loop {
+            // The widest gap gets one more until there are 6, and one that is much wider than its neighbour: such a spline
+            // swings where the points do not come evenly.
+            let on: Vec<usize> = (0..all.len()).filter(|&i| used[i]).collect();
+            let wide = |w: &[usize]| all[w[1]].0 - all[w[0]].0;
+            let gaps: Vec<&[usize]> = on.windows(2).collect();
+            let uneven = |i: usize| {
+                let beside = [i.checked_sub(1), Some(i + 1).filter(|&k| k < gaps.len())];
+                beside.into_iter().flatten().any(|k| wide(gaps[i]) > 3.0 * wide(gaps[k]))
+            };
+            let few = on.len() < 6;
+            let widest = (0..gaps.len()).filter(|&i| few || uneven(i)).max_by(|&i, &k| wide(gaps[i]).total_cmp(&wide(gaps[k])));
+            let Some([i, k]) = widest.map(|i| [gaps[i][0], gaps[i][1]]).filter(|_| on.len() <= MOST_POINTS) else { break };
+            if k - i > 1 {
+                // The one nearest to the middle.
+                let middle = 0.5 * (all[i].0 + all[k].0);
+                let near = (i + 1..k).min_by(|&a, &b| (all[a].0 - middle).abs().total_cmp(&(all[b].0 - middle).abs()))?;
+                used[near] = true;
+                continue;
+            }
+            let t = 0.5 * (all[i].0 + all[k].0);
+            let x = real(t, &std::array::from_fn(|c| 0.5 * (all[i].1[c] + all[k].1[c])))?;
+            all.insert(k, (t, x));
+            used.insert(k, true);
+        }
+        let chosen: Vec<(f64, [f64; N])> = all.iter().zip(&used).filter(|(_, u)| **u).map(|(x, _)| *x).collect();
+        if chosen.len() > MOST_POINTS {
+            return None;
+        }
+        let spline = through(&chosen)?;
+        let mut worst = 0.0f64;
+        // Between two points that it goes through it is held against those left out, or against a new one.
+        let mut next = Vec::with_capacity(all.len());
+        let mut good = true;
+        let mut i = 0;
+        while i < all.len() {
+            next.push((all[i], used[i]));
+            let Some(k) = (i + 1..all.len()).find(|&k| used[k]) else { break };
+            let mut between: Vec<((f64, [f64; N]), bool)> = all[i + 1..k].iter().map(|x| (*x, false)).collect();
+            if between.is_empty() {
+                let t = 0.5 * (all[i].0 + all[k].0);
+                between.push(((t, real(t, &on_spline(&spline, t))?), false));
+            }
+            let mut off = 0.0f64;
+            for (x, _) in &between {
+                off = off.max(miss(x.0, &on_spline(&spline, x.0), &x.1)?);
+            }
+            worst = worst.max(off);
+            if off > tol {
+                good = false;
+                let middle = between.len() / 2;
+                between[middle].1 = true;
+            }
+            next.extend(between);
+            i = k;
+        }
+        if good {
+            return Some((spline, worst));
+        }
+        (all, used) = next.into_iter().unzip();
+    }
+    None
+}
+
+/// Two of the numbers of a spline as a curve on a surface.
+fn on_surface<const N: usize>((poles, knots, mults): &Spline<N>, first: usize) -> Result<HCurve2d> {
+    let poles = poles.iter().map(|p| Pnt2d::new(p[first], p[first + 1])).collect();
+    Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(poles, knots.clone(), mults.clone(), 5, false)?)))
 }
 
 fn curve_2d<const N: usize>(k: &[Knot<N>], first: usize) -> Result<HCurve2d> {
@@ -95,6 +222,28 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     }
     if knots.len() < 2 {
         return Ok(None);
+    }
+    let points: Vec<(f64, [f64; 7])> = knots.iter().map(|k| (k.t, k.x)).collect();
+    let whole = |x: &Uv, p: V| [p[0], p[1], p[2], x[0], x[1], x[2], x[3]];
+    let real = |_: f64, m: &[f64; 7]| {
+        // Across the line, whose way is that of the two normals.
+        let (x, p) = ([m[3], m[4], m[5], m[6]], [m[0], m[1], m[2]]);
+        let g = two.ders(&x)?;
+        let way = cross(cross(g.d[0], g.d[1]), cross(g.d[2], g.d[3]));
+        let on = two.solve(x, &Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0))?;
+        two.ders(&on).map(|g| whole(&on, g.p))
+    };
+    let miss = |_: f64, m: &[f64; 7], real: &[f64; 7]| {
+        let (p, on) = ([m[0], m[1], m[2]], two.ders(&[m[3], m[4], m[5], m[6]])?);
+        let off = length(sub(on.p, p)).max(length(sub(on.q, p)));
+        let aside = length(sub([real[0], real[1], real[2]], p));
+        Some(if off < 0.1 * tol && aside < NOWHERE { off } else { off.max(aside) })
+    };
+    if let Some((spline, worst)) = few(&points, tol, real, miss) {
+        let (first, second) = (on_surface(&spline, 3)?, on_surface(&spline, 5)?);
+        let poles = spline.0.iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
+        let curve: HCurve = Arc::new(Curve::BSpline(BSplineCurve::new(poles, spline.1, spline.2, 5, false)?));
+        return Ok(Some(Curve3d::new(Some(curve), Some(first), Some(second), worst, 0.0)));
     }
     for i in 0..knots.len() {
         let k = knots[i];
@@ -144,6 +293,28 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     let poles = poles.iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
     let curve: HCurve = Arc::new(Curve::BSpline(BSplineCurve::new(poles, k, mults, 3, false)?));
     Ok(Some(Curve3d::new(Some(curve), Some(curve_2d(&done, 3)?), Some(curve_2d(&done, 5)?), worst, 0.0)))
+}
+
+/// The line of which `c` is a rough curve, made anew from its points. None where they do not lie on a line beside it.
+pub(crate) fn anew(two: &Two<'_>, c: &Curve3d, off: f64) -> Result<Option<Curve3d>> {
+    let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(None) };
+    let (from, to) = (c3.first_parameter(), c3.last_parameter());
+    let pieces = 40.max(if let Curve::BSpline(b) = &**c3 { b.knots().len() } else { 0 });
+    let ts: Vec<f64> = (0..=pieces).map(|i| from + (to - from) * i as f64 / pieces as f64).collect();
+    let places = ts.iter().map(|t| c3.d0(*t).map(|p| [p.x(), p.y(), p.z()])).collect::<occt_geom::Result<Vec<V>>>()?;
+    let mut at = Vec::with_capacity(ts.len());
+    for (i, t) in ts.iter().enumerate() {
+        let (a, b, p) = (p1.d0(*t)?, p2.d0(*t)?, places[i]);
+        let way = sub(places[(i + 1).min(pieces)], places[i.saturating_sub(1)]);
+        let on = two.solve([a.x(), a.y(), b.x(), b.y()], &Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0));
+        let Some((x, g)) = on.and_then(|x| Some((x, two.ders(&x)?))) else { return Ok(None) };
+        if length(sub(g.p, p)) > 10.0 * off {
+            return Ok(None);
+        }
+        at.push(x);
+    }
+    let made = curve_through(two, &at, 0.5 * occt_gp::precision::confusion())?;
+    Ok(made.map(|m| Curve3d::new(m.curve().cloned(), m.first_curve2d().cloned(), m.second_curve2d().cloned(), m.tolerance(), c.tangential_tolerance())))
 }
 
 /// The curve on `s` that `c` is from `from` to `to`, if all of it lies within `tol` of the surface. `start` are the parameters
@@ -230,6 +401,12 @@ pub(crate) fn curve_on(h: &GeomAdaptorSurface, c: &HCurve, [from, to]: [f64; 2],
         if closed[i] && (low - turns < middle[i] - 0.500001 * width[i] || high - turns > middle[i] + 0.500001 * width[i]) {
             return Ok(None);
         }
+    }
+    let points: Vec<(f64, [f64; 2])> = done.iter().map(|k| (k.t, k.x)).collect();
+    let real = |t: f64, x: &[f64; 2]| foot(t, *x, false).map(|k| k.x);
+    let miss = |t: f64, x: &[f64; 2], _: &[f64; 2]| Some(length(sub(xyz(&s.d0(x[0], x[1]).ok()?), point(t)?.0)));
+    if let Some((spline, _)) = few(&points, tol, real, miss) {
+        return Ok(Some(on_surface(&spline, 0)?));
     }
     Ok(Some(curve_2d(&done, 0)?))
 }
