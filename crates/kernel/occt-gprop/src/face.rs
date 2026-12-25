@@ -7,7 +7,7 @@
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::adaptor2d::Geom2dAdaptorCurve;
-use occt_geom::{BSplineCurve, Curve, CurveType, GeomAdaptorCurve, HSurface, Surface, SurfaceType};
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, HSurface, Surface, SurfaceType};
 use occt_bnd::geom_bnd_lib2d::add_curve2d_range;
 use occt_bnd::BndBox2d;
 use occt_gp::{cmax, cmin, Ax2d, Dir2d, Pnt, Pnt2d, Vec2d, Vec3, XY};
@@ -125,64 +125,8 @@ fn basis_curve_int_order(c: &Curve) -> i32 {
     match unwrap_basis_curve(c) {
         Curve::Bezier(b) => 9.max(b.degree() + 1),
         Curve::BSpline(b) => 9.max((b.degree() + 1) * (b.nb_knots() - 1)),
-        Curve::Offset(o) => basis_curve_int_order(o.basis_curve()),
         _ => 9,
     }
-}
-
-/// In u and v. OCCT takes 9 for an offset surface whatever lies under it.
-fn surface_int_orders(s: &Surface) -> (i32, i32) {
-    match s {
-        Surface::RectangularTrimmed(t) => surface_int_orders(t.basis_surface()),
-        Surface::Offset(o) => {
-            let (u, v) = surface_int_orders(o.basis_surface());
-            (9.max(u), 9.max(v))
-        }
-        Surface::Plane(_) => (4, 4),
-        Surface::Bezier(b) => (4.max(b.u_degree() + 1), 4.max(b.v_degree() + 1)),
-        Surface::BSpline(b) => {
-            (4.max((b.u_degree() + 1) * (b.nb_u_knots() - 1)), 4.max((b.v_degree() + 1) * (b.nb_v_knots() - 1)))
-        }
-        Surface::LinearExtrusion(e) => (basis_curve_int_order(e.basis_curve()), 9),
-        Surface::Revolution(r) => (9, basis_curve_int_order(r.basis_curve())),
-        _ => (9, 9),
-    }
-}
-
-fn basis_spline(c: &Curve) -> Option<&BSplineCurve> {
-    match unwrap_basis_curve(c) {
-        Curve::BSpline(b) => Some(b),
-        Curve::Offset(o) => basis_spline(o.basis_curve()),
-        _ => None,
-    }
-}
-
-/// The curve that an extrusion runs along in u, and that a revolution runs along in v, under an offset too.
-fn swept_splines(s: &Surface) -> (Option<&BSplineCurve>, Option<&BSplineCurve>) {
-    match s {
-        Surface::RectangularTrimmed(t) => swept_splines(t.basis_surface()),
-        Surface::Offset(o) => swept_splines(o.basis_surface()),
-        Surface::LinearExtrusion(e) => (basis_spline(e.basis_curve()), None),
-        Surface::Revolution(r) => (None, basis_spline(r.basis_curve())),
-        _ => (None, None),
-    }
-}
-
-/// Pieces of a range that get a Gauss rule each, and its order.
-pub type Rule = (Vec<(f64, f64)>, i32);
-
-/// A rule for each span of a curve, where the greatest order is not enough for all of them together. OCCT takes that
-/// order all the same (OCCT #1675). `least` points are to lie in the whole range.
-fn rule_of_spans(first: f64, last: f64, degree: i32, knots: &[f64], least: i32) -> Option<Rule> {
-    let (most, tol) = (gauss_points_max(), occt_gp::precision::confusion());
-    let known = *knots.first()? <= first + tol && *knots.last()? >= last - tol;
-    if 2 * (degree + 1) * (knots.len() as i32 - 1) <= most || !known || last - first <= tol {
-        return None;
-    }
-    let ends = get_real_knots(first, last, knots);
-    let pieces: Vec<_> = ends.windows(2).map(|w| (w[0], w[1])).collect();
-    let order = (2 * (degree + 1)).max(least / pieces.len() as i32 + 1).min(most);
-    Some((pieces, order))
 }
 
 fn basis_curve_s_degree(c: &Curve) -> i32 {
@@ -432,27 +376,48 @@ impl GFace {
         self.c().last_parameter()
     }
 
-    /// Half the Gauss orders in u and v.
-    fn int_orders(&self) -> (i32, i32) {
-        geom_surface(self.s()).map_or((9, 9), surface_int_orders)
-    }
-
     /// UIntegrationOrder
     pub fn u_integration_order(&self) -> i32 {
-        8.max(2 * self.int_orders().0)
-    }
-
-    /// The order in u where a spline is drawn up, else 0.
-    pub fn order_along_extrusion(&self) -> i32 {
-        match geom_surface(self.s()).and_then(|s| swept_splines(s).0) {
-            Some(_) => self.u_integration_order(),
-            None => 0,
-        }
+        let s = self.s();
+        let nu = match s.get_type() {
+            SurfaceType::Plane => 4,
+            SurfaceType::BezierSurface => 4.max(s.bezier().expect("Bezier").u_degree() + 1),
+            SurfaceType::BSplineSurface => {
+                let b = s.bspline().expect("B-spline");
+                4.max((b.u_degree() + 1) * (b.nb_u_knots() - 1))
+            }
+            SurfaceType::SurfaceOfExtrusion => {
+                if let Some(Surface::LinearExtrusion(e)) = geom_surface(s) {
+                    basis_curve_int_order(e.basis_curve())
+                } else {
+                    9
+                }
+            }
+            _ => 9,
+        };
+        8.max(2 * nu)
     }
 
     /// VIntegrationOrder
     pub fn v_integration_order(&self) -> i32 {
-        8.max(2 * self.int_orders().1)
+        let s = self.s();
+        let nv = match s.get_type() {
+            SurfaceType::Plane => 4,
+            SurfaceType::BezierSurface => 4.max(s.bezier().expect("Bezier").v_degree() + 1),
+            SurfaceType::BSplineSurface => {
+                let b = s.bspline().expect("B-spline");
+                4.max((b.v_degree() + 1) * (b.nb_v_knots() - 1))
+            }
+            SurfaceType::SurfaceOfRevolution => {
+                if let Some(Surface::Revolution(r)) = geom_surface(s) {
+                    basis_curve_int_order(r.basis_curve())
+                } else {
+                    9
+                }
+            }
+            _ => 9,
+        };
+        8.max(2 * nv)
     }
 
     /// IntegrationOrder: the Gauss order along the current curve.
@@ -467,33 +432,6 @@ impl GFace {
             _ => 9,
         };
         4.max(2 * n)
-    }
-
-    /// How the current curve is integrated along. The surface asks for `least` points.
-    pub fn curve_rule(&self, least: i32) -> Rule {
-        let (first, last) = (self.first_parameter(), self.last_parameter());
-        let c = self.c();
-        let by_spans = match c.get_type() {
-            CurveType::BSplineCurve => c.bspline().and_then(|b| rule_of_spans(first, last, b.degree(), b.knots(), least)),
-            // A line across the spans of a face that is turned.
-            CurveType::Line => geom_surface(self.s()).and_then(|s| swept_splines(s).1).and_then(|b| {
-                let (from, to) = (self.d12d(first).ok()?.0.y(), self.d12d(last).ok()?.0.y());
-                let at = |v: f64| first + (last - first) * (v - from) / (to - from);
-                let (pieces, order) = rule_of_spans(from.min(to), from.max(to), b.degree(), b.knots(), least)?;
-                let mut pieces: Vec<_> = pieces.into_iter().map(|(p, q)| if from < to { (at(p), at(q)) } else { (at(q), at(p)) }).collect();
-                pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
-                Some((pieces, order))
-            }),
-            _ => None,
-        };
-        by_spans.unwrap_or_else(|| (vec![(first, last)], self.integration_order().max(least).min(gauss_points_max())))
-    }
-
-    /// How a line of the surface in u is integrated along, by `least` points where one rule does.
-    pub fn u_rule(&self, first: f64, last: f64, least: i32) -> Rule {
-        let spline = geom_surface(self.s()).and_then(|s| swept_splines(s).0);
-        let by_spans = spline.and_then(|b| rule_of_spans(first, last, b.degree(), b.knots(), least));
-        by_spans.unwrap_or_else(|| (vec![(first, last)], least))
     }
 
     /// SIntOrder(Eps)
