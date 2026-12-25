@@ -1,9 +1,12 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The tools around the booleans against OCCT, each with its result, its warnings and its history:
 //! BRepAlgoAPI_Defeaturing (`oracle/gaps_defeature.cpp`), BOPAlgo_CellsBuilder (`oracle/gaps_cells.cpp`),
-//! BRepAlgoAPI_BuilderAlgo::SimplifyResult (`oracle/gaps_simplify.cpp`).
-use occt_bop::{BooleanOperation, BopReport, CellsBuilder, Defeaturing, Operation};
+//! BRepAlgoAPI_BuilderAlgo::SimplifyResult (`oracle/gaps_simplify.cpp`), BRepAlgoAPI_Section with whole planes, cylinders
+//! and spheres (`oracle/gaps_section.cpp`).
+use occt_bop::{BooleanOperation, BopReport, CellsBuilder, Defeaturing, Operation, SectionApi};
 use occt_bopds::GlueEnum;
+use occt_geom::{CylindricalSurface, HSurface, SphericalSurface, Surface};
+use occt_gp::{Ax3, Dir, Pln, Pnt};
 use occt_shapediff::{compare, read_text, Options, Verdict};
 use occt_testkit::golden;
 use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
@@ -52,23 +55,30 @@ fn sorted(history: &str) -> Vec<Vec<(char, Vec<u32>)>> {
 
 /// How the shape, the number of warnings or the history differ from those of the case.
 fn difference(c: &Value, result: &Shape, report: &BopReport, history: &str) -> Option<String> {
-    let Some(theirs) = c["result"].as_str() else {
-        return (!report.has_errors()).then(|| "OCCT refused".into());
-    };
-    let kinds = |l: &[occt_bop::BopAlert]| l.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>().join(" ");
-    if report.has_errors() {
-        return Some(format!("refused, {}", kinds(report.errors())));
+    if let d @ Some(_) = other_shape(c, result, report) {
+        return d;
     }
     if report.warnings().len() as u64 != c["warnings"].as_u64().unwrap() {
         return Some(format!("{} warnings of OCCT, here {}", c["warnings"], kinds(report.warnings())));
     }
+    let theirs = c["history"].as_str().unwrap();
+    (!report.has_errors() && sorted(history) != sorted(theirs)).then(|| format!("history\n    {history}\n    {theirs}"))
+}
+
+fn kinds(l: &[occt_bop::BopAlert]) -> String {
+    l.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+fn other_shape(c: &Value, result: &Shape, report: &BopReport) -> Option<String> {
+    let Some(theirs) = c["result"].as_str() else {
+        return (!report.has_errors()).then(|| "OCCT refused".into());
+    };
+    if report.has_errors() {
+        return Some(format!("refused, {}", kinds(report.errors())));
+    }
     let ours = occt_topo::brep_tools::write(result);
     let r = compare(&read_text(theirs).unwrap(), &read_text(&ours).unwrap(), &Options::default());
-    if r.verdict == Verdict::Different {
-        return Some(r.text().lines().take(12).collect::<Vec<_>>().join("\n    "));
-    }
-    let theirs = c["history"].as_str().unwrap();
-    (sorted(history) != sorted(theirs)).then(|| format!("history\n    {history}\n    {theirs}"))
+    (r.verdict == Verdict::Different).then(|| r.text().lines().take(12).collect::<Vec<_>>().join("\n    "))
 }
 
 fn check(name: &str, run: impl Fn(&Value) -> Option<String>) {
@@ -112,6 +122,26 @@ fn simplified(c: &Value) -> Option<String> {
         let ours: String = b.section_edges().iter().map(|e| format!("{},", r.find_index(e))).collect();
         (ours != c["section"].as_str().unwrap()).then(|| format!("section edges {ours} for {}", c["section"]))
     })
+}
+
+fn section(c: &Value) -> Option<String> {
+    let s = read_text(c["brep"].as_str().unwrap()).unwrap();
+    let x: Vec<f64> = c["at"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+    let (o, d) = (Pnt::new(x[0], x[1], x[2]), Dir::new(x[3], x[4], x[5]).unwrap());
+    let frame = Ax3::from_pnt_dir(o, d);
+    let made = match c["kind"].as_u64().unwrap() {
+        0 => SectionApi::with_plane(s, &Pln::from_pnt_dir(o, d), false),
+        1 => SectionApi::with_surface(s, &HSurface::new(Surface::Cylinder(CylindricalSurface::new(frame, x[6]).unwrap())), false),
+        _ => SectionApi::with_surface(s, &HSurface::new(Surface::Sphere(SphericalSurface::new(frame, x[6]).unwrap())), false),
+    };
+    let mut b = match made {
+        Ok(b) => b,
+        Err(e) => return Some(format!("{e}")),
+    };
+    b.set_approximation(true);
+    b.set_non_destructive(true);
+    b.build();
+    other_shape(c, b.shape(), b.report())
 }
 
 fn cells(c: &Value) -> Option<String> {
@@ -163,4 +193,15 @@ fn results_are_simplified_as_in_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn many_results_are_simplified_as_in_occt() {
     check("gaps_simplify_many", simplified);
+}
+
+#[test]
+fn whole_planes_and_surfaces_cut_as_in_occt() {
+    check("gaps_section", section);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_whole_planes_and_surfaces_cut_as_in_occt() {
+    check("gaps_section_many", section);
 }
