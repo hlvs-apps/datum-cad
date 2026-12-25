@@ -102,9 +102,9 @@ impl HDataStructure {
         }
     }
 
-    /// `ChkIntg()`: `TopOpeBRepDS_Check` is for debugging and has no port.
-    pub fn chk_intg(&self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_HDataStructure::ChkIntg"))
+    /// `ChkIntg()`: lets a `Check` look at everything. Like the C++, it does not say what that found.
+    pub fn chk_intg(self: &Rc<Self>) -> Result<()> {
+        super::Check::new(self).chk_intg().map(|_| ())
     }
 
     /// `DS()` and `ChangeDS()`.

@@ -7,7 +7,7 @@
 //! `TopOpeBRepBuild_SolidAreaBuilder.{hxx,cxx}`.
 
 use crate::build::{Area3dBuilder, LoopClassifier, Loops};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// The solids of a set of shells and faces.
 #[derive(Clone, Debug, Default)]
@@ -35,14 +35,13 @@ impl SolidAreaBuilder {
 }
 
 impl SolidAreaBuilder {
-    /// `TopOpeBRepBuild_SolidAreaBuilder::InitSolidAreaBuilder`, TopOpeBRepBuild_SolidAreaBuilder.cxx line 37.
-    /// C++ defaults: `force_class = false`.
+    /// `InitSolidAreaBuilder`. C++ default: `force_class` = false.
     pub fn init_solid_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidAreaBuilder::InitSolidAreaBuilder"))
+        self.base.init_area_builder(ls, lc, force_class)
     }
 }

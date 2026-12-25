@@ -9,7 +9,7 @@
 use occt_brepadaptor::BRepAdaptorCurve2d;
 use occt_classify::brep_class::{BRepClassEdge, FClass2d, FaceClassifier};
 use occt_geom::geom2d::GeomCurve2d;
-use occt_gp::{precision, Dir2d, Lin2d, Pnt2d, Vec2d, Vec3};
+use occt_gp::{precision, Dir2d, Lin2d, Pnt2d, Vec2d, Vec3, XY};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
     top_exp, topods, Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State, Vertex,
@@ -167,7 +167,10 @@ impl CompositeClassifier for WireEdgeClassifier<'_> {
         self.give_pcurve(&e)?;
         if self.first_compare {
             let p2d = self.point_on(&e, 0.33334567)?;
-            let l2d = Lin2d::new(self.point2d, Dir2d::from_vec(&Vec2d::from_points(&self.point2d, &p2d))?);
+            // An edge without length gives the same point twice. The C++ has no check there: its line meets nothing.
+            let d = Dir2d::from_vec(&Vec2d::from_points(&self.point2d, &p2d));
+            let d = d.unwrap_or(Dir2d::from_xy_unchecked(XY::new(f64::NAN, f64::NAN)));
+            let l2d = Lin2d::new(self.point2d, d);
             self.fpc.reset(&l2d, self.point2d.distance(&p2d), precision::p_confusion());
             self.first_compare = false;
         }

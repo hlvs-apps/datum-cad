@@ -407,7 +407,7 @@ impl ProjectedCurve {
                 if self.max_dist > 0. {
                     max_dist = self.max_dist;
                 }
-                let hproj = crate::hcomp::CompProjectedCurve::new(s, &my_curve, tol_u, tol_v, max_dist)?;
+                let hproj = crate::hcomp::CompProjectedCurve::of_curve_on_surface(s, &my_curve, tol_u, tol_v, max_dist, self.tolerance)?;
                 let nb_curves = hproj.nb_curves();
                 if nb_curves <= 0 {
                     self.curve = Some(my_curve);

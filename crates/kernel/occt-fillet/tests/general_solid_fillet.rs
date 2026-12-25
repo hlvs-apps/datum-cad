@@ -14,7 +14,7 @@ use occt_bop::{Cut, Fuse};
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_geom::{CurveType, Plane, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
 use occt_gprop::brep_gprop;
@@ -203,13 +203,13 @@ fn plate_with_hole_vertical_outer_corners_fillet() {
         .collect();
 
     let r = 3.0;
-    let mut mk = MakeFillet::new(plate);
+    let mut mk = MakeFillet::new(&plate, FilletShape::Rational);
     for e in &edges {
-        mk.add_radius(r, e);
+        mk.add_radius(r, e).unwrap();
     }
-    mk.build();
-    assert!(mk.is_done(), "fillet failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "fillet failed");
+    let res = &mk.shape().unwrap();
 
     assert_valid("plate_4_vertical_corners", res);
     let expected = v_base - 4.0 * r * r * (1.0 - PI / 4.0) * h;
@@ -217,7 +217,7 @@ fn plate_with_hole_vertical_outer_corners_fillet() {
 
     for e in &edges {
         assert!(
-            !mk.generated(e.as_shape()).is_empty(),
+            !mk.generated(e.as_shape()).unwrap().is_empty(),
             "expected generated fillet face for vertical corner edge"
         );
     }
@@ -233,16 +233,16 @@ fn plate_with_hole_rim_fillet_and_chamfer() {
     {
         let rim = find_circle_edge(&plate, h, r_hole);
         let r = 2.0;
-        let mut mk = MakeFillet::new(plate.clone());
-        mk.add_radius(r, &rim);
-        mk.build();
-        assert!(mk.is_done(), "hole rim fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&plate, FilletShape::Rational);
+        mk.add_radius(r, &rim).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hole rim fillet failed");
+        let res = &mk.shape().unwrap();
 
         assert_valid("hole_rim_fillet", res);
         let expected = v_base - vol_torus_spandrel_outer(r_hole, r);
         assert_vol("hole_rim_fillet", res, expected, 1e-4);
-        assert!(!mk.generated(rim.as_shape()).is_empty());
+        assert!(!mk.generated(rim.as_shape()).unwrap().is_empty());
     }
 
     // 2. Chamfer top circular hole rim with two-distance (d_plane = 1.5, d_cyl = 2.5)
@@ -250,16 +250,16 @@ fn plate_with_hole_rim_fillet_and_chamfer() {
         let rim = find_circle_edge(&plate, h, r_hole);
         let top_face = find_plane_face_z(&plate, h);
         let (dp, dc) = (1.5, 2.5);
-        let mut mk = MakeChamfer::new(plate.clone());
-        mk.add_two_dist(dp, dc, &rim, &top_face);
-        mk.build();
-        assert!(mk.is_done(), "hole rim chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeChamfer::new(&plate);
+        mk.add_dists(dp, dc, &rim, &top_face).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hole rim chamfer failed");
+        let res = &mk.shape().unwrap();
 
         assert_valid("hole_rim_chamfer_twodist", res);
         let expected = v_base - PI * dp * dc * (r_hole + dp / 3.0);
         assert_vol("hole_rim_chamfer_twodist", res, expected, 1e-4);
-        assert!(!mk.generated(rim.as_shape()).is_empty());
+        assert!(!mk.generated(rim.as_shape()).unwrap().is_empty());
     }
 }
 
@@ -281,38 +281,38 @@ fn l_bracket_concave_fillet_and_convex_chamfer() {
     // 1. Concave inner corner fillet at (10, 10)
     let e_inner = find_line_edge_at_xy(&bracket, 10.0, 10.0);
     let r_in = 3.0;
-    let mut mk_fil = MakeFillet::new(bracket.clone());
-    mk_fil.add_radius(r_in, &e_inner);
-    mk_fil.build();
-    assert!(mk_fil.is_done(), "concave L-bracket fillet failed: {:?}", mk_fil.last_error());
+    let mut mk_fil = MakeFillet::new(&bracket, FilletShape::Rational);
+    mk_fil.add_radius(r_in, &e_inner).unwrap();
+    mk_fil.build().unwrap();
+    assert!(mk_fil.is_done(), "concave L-bracket fillet failed");
     let fil_shape = mk_fil.shape().unwrap().clone();
     assert_valid("l_bracket_concave_fillet", &fil_shape);
     let v_after_fil = v_base + r_in * r_in * (1.0 - PI / 4.0) * h;
     assert_vol("l_bracket_concave_fillet", &fil_shape, v_after_fil, 1e-4);
-    assert!(!mk_fil.generated(e_inner.as_shape()).is_empty());
+    assert!(!mk_fil.generated(e_inner.as_shape()).unwrap().is_empty());
 
     // 2. Convex outer corner chamfer at (0, 0) on top of the filleted L-bracket
     let e_outer = find_line_edge_at_xy(&fil_shape, 0.0, 0.0);
     let d_ch = 4.0;
-    let mut mk_ch = MakeChamfer::new(fil_shape);
-    mk_ch.add_sym(d_ch, &e_outer);
-    mk_ch.build();
-    assert!(mk_ch.is_done(), "convex L-bracket chamfer failed: {:?}", mk_ch.last_error());
-    let ch_shape = mk_ch.shape().unwrap();
+    let mut mk_ch = MakeChamfer::new(&fil_shape);
+    mk_ch.add_dist(d_ch, &e_outer).unwrap();
+    mk_ch.build().unwrap();
+    assert!(mk_ch.is_done(), "convex L-bracket chamfer failed");
+    let ch_shape = &mk_ch.shape().unwrap();
     assert_valid("l_bracket_fillet_then_chamfer", ch_shape);
     let v_after_ch = v_after_fil - 0.5 * d_ch * d_ch * h;
     assert_vol("l_bracket_fillet_then_chamfer", ch_shape, v_after_ch, 1e-4);
-    assert!(!mk_ch.generated(e_outer.as_shape()).is_empty());
+    assert!(!mk_ch.generated(e_outer.as_shape()).unwrap().is_empty());
 
     // 3. Mixed concave + convex fillet in a single MakeFillet call
     let e_in2 = find_line_edge_at_xy(&bracket, 10.0, 10.0);
     let e_out2 = find_line_edge_at_xy(&bracket, 0.0, 0.0);
-    let mut mk_mix = MakeFillet::new(bracket);
-    mk_mix.add_radius(3.0, &e_in2);
-    mk_mix.add_radius(2.0, &e_out2);
-    mk_mix.build();
-    assert!(mk_mix.is_done(), "mixed L-bracket fillet failed: {:?}", mk_mix.last_error());
-    let mix_shape = mk_mix.shape().unwrap();
+    let mut mk_mix = MakeFillet::new(&bracket, FilletShape::Rational);
+    mk_mix.add_radius(3.0, &e_in2).unwrap();
+    mk_mix.add_radius(2.0, &e_out2).unwrap();
+    mk_mix.build().unwrap();
+    assert!(mk_mix.is_done(), "mixed L-bracket fillet failed");
+    let mix_shape = &mk_mix.shape().unwrap();
     assert_valid("l_bracket_mixed_fillet", mix_shape);
     let v_mix = v_base + (9.0 - 4.0) * (1.0 - PI / 4.0) * h;
     assert_vol("l_bracket_mixed_fillet", mix_shape, v_mix, 1e-4);
@@ -345,12 +345,12 @@ fn tube_outer_fillet_and_inner_chamfer() {
     {
         let e_top_out = find_circle_edge(&tube, h, r_out);
         let e_top_in = find_circle_edge(&tube, h, r_in);
-        let mut mk = MakeFillet::new(tube.clone());
-        mk.add_radius(2.0, &e_top_out);
-        mk.add_radius(1.5, &e_top_in);
-        mk.build();
-        assert!(mk.is_done(), "tube dual rim fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&tube, FilletShape::Rational);
+        mk.add_radius(2.0, &e_top_out).unwrap();
+        mk.add_radius(1.5, &e_top_in).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "tube dual rim fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("tube_dual_rim_fillet", res);
         let expected = v_base
             - vol_torus_spandrel_inner(r_out, 2.0)
@@ -361,20 +361,20 @@ fn tube_outer_fillet_and_inner_chamfer() {
     // 2. Fillet top outer rim (r=2.0), then chamfer top inner hole rim (d=1.5)
     {
         let e_top_out = find_circle_edge(&tube, h, r_out);
-        let mut mk_f = MakeFillet::new(tube);
-        mk_f.add_radius(2.0, &e_top_out);
-        mk_f.build();
-        assert!(mk_f.is_done(), "tube outer rim fillet failed: {:?}", mk_f.last_error());
+        let mut mk_f = MakeFillet::new(&tube, FilletShape::Rational);
+        mk_f.add_radius(2.0, &e_top_out).unwrap();
+        mk_f.build().unwrap();
+        assert!(mk_f.is_done(), "tube outer rim fillet failed");
         let after_fil = mk_f.shape().unwrap().clone();
         assert_valid("tube_outer_fillet", &after_fil);
 
         let e_top_in = find_circle_edge(&after_fil, h, r_in);
         let d = 1.5;
-        let mut mk_c = MakeChamfer::new(after_fil);
-        mk_c.add_sym(d, &e_top_in);
-        mk_c.build();
-        assert!(mk_c.is_done(), "tube inner rim chamfer failed: {:?}", mk_c.last_error());
-        let res = mk_c.shape().unwrap();
+        let mut mk_c = MakeChamfer::new(&after_fil);
+        mk_c.add_dist(d, &e_top_in).unwrap();
+        mk_c.build().unwrap();
+        assert!(mk_c.is_done(), "tube inner rim chamfer failed");
+        let res = &mk_c.shape().unwrap();
         assert_valid("tube_outer_fillet_inner_chamfer", res);
         let expected = v_base
             - vol_torus_spandrel_inner(r_out, 2.0)
@@ -409,20 +409,20 @@ fn boss_on_plate_multi_edge_concave_base_and_convex_top_fillet() {
     let e_top = find_circle_edge(&solid, h_plate + h_boss, r_boss);
     let (r_base, r_top) = (2.0, 1.5);
 
-    let mut mk = MakeFillet::new(solid);
-    mk.add_radius(r_base, &e_base);
-    mk.add_radius(r_top, &e_top);
-    mk.build();
-    assert!(mk.is_done(), "boss multi-edge fillet failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&solid, FilletShape::Rational);
+    mk.add_radius(r_base, &e_base).unwrap();
+    mk.add_radius(r_top, &e_top).unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "boss multi-edge fillet failed");
+    let res = &mk.shape().unwrap();
 
     assert_valid("boss_on_plate_dual_fillet", res);
     let expected = v_base
         + vol_torus_spandrel_outer(r_boss, r_base)
         - vol_torus_spandrel_inner(r_boss, r_top);
     assert_vol("boss_on_plate_dual_fillet", res, expected, 1e-3);
-    assert!(!mk.generated(e_base.as_shape()).is_empty());
-    assert!(!mk.generated(e_top.as_shape()).is_empty());
+    assert!(!mk.generated(e_base.as_shape()).unwrap().is_empty());
+    assert!(!mk.generated(e_top.as_shape()).unwrap().is_empty());
 }
 
 #[test]
@@ -446,13 +446,13 @@ fn hex_prism_non_90_deg_fillet_and_chamfer() {
     // 1. Fillet all 6 vertical 120-degree corners (r = 2.0)
     {
         let r = 2.0;
-        let mut mk = MakeFillet::new(hex.clone());
+        let mut mk = MakeFillet::new(&hex, FilletShape::Rational);
         for e in &vert_edges {
-            mk.add_radius(r, e);
+            mk.add_radius(r, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "hex fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hex fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("hex_6_fillet", res);
         let expected = v_base - 6.0 * h * r * r * (1.0 / 3.0_f64.sqrt() - PI / 6.0);
         assert_vol("hex_6_fillet", res, expected, 1e-3);
@@ -461,13 +461,13 @@ fn hex_prism_non_90_deg_fillet_and_chamfer() {
     // 2. Chamfer all 6 vertical 120-degree corners (d = 2.0 sym)
     {
         let d = 2.0;
-        let mut mk = MakeChamfer::new(hex);
+        let mut mk = MakeChamfer::new(&hex);
         for e in &vert_edges {
-            mk.add_sym(d, e);
+            mk.add_dist(d, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "hex chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hex chamfer failed");
+        let res = &mk.shape().unwrap();
         assert_valid("hex_6_chamfer", res);
         let expected = v_base - 6.0 * h * (3.0_f64.sqrt() / 4.0) * d * d;
         assert_vol("hex_6_chamfer", res, expected, 1e-3);
@@ -497,22 +497,22 @@ fn plate_with_hole_connected_top_perimeter_chain_and_error_handling() {
 
     // 1. Fillet all 4 connected top perimeter edges (Steinmetz mitered corners)
     let r = 2.0;
-    let mut mk = MakeFillet::new(plate.clone());
+    let mut mk = MakeFillet::new(&plate, FilletShape::Rational);
     for e in &top_edges {
-        mk.add_radius(r, e);
+        mk.add_radius(r, e).unwrap();
     }
-    mk.build();
-    assert!(mk.is_done(), "connected top perimeter fillet failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "connected top perimeter fillet failed");
+    let res = &mk.shape().unwrap();
     assert_valid("plate_connected_top_perimeter", res);
     let straight_len = 2.0 * (w - 2.0 * r) + 2.0 * (d - 2.0 * r);
     let v_removed = straight_len * r * r * (1.0 - PI / 4.0) + 4.0 * (r * r * r / 3.0);
     assert_vol("plate_connected_top_perimeter", res, v_base - v_removed, 1e-3);
 
     // 2. Radius too large returns clean error (does not corrupt solid or panic)
-    let mut mk_bad = MakeFillet::new(plate);
-    mk_bad.add_radius(50.0, &top_edges[0]);
-    mk_bad.build();
+    let mut mk_bad = MakeFillet::new(&plate, FilletShape::Rational);
+    mk_bad.add_radius(50.0, &top_edges[0]).unwrap();
+    mk_bad.build().unwrap();
     assert!(!mk_bad.is_done(), "expected error for radius exceeding plate thickness");
 }
 
@@ -543,13 +543,13 @@ fn stepped_shaft_three_rims_in_one_fillet() {
     let e_top = find_circle_edge(&shaft, h1 + h2, r2);
 
     let (rf_in, rf_out, rf_top) = (1.5, 1.5, 1.0);
-    let mut mk = MakeFillet::new(shaft);
-    mk.add_radius(rf_in, &e_shoulder_in);
-    mk.add_radius(rf_out, &e_shoulder_out);
-    mk.add_radius(rf_top, &e_top);
-    mk.build();
-    assert!(mk.is_done(), "stepped shaft fillet failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&shaft, FilletShape::Rational);
+    mk.add_radius(rf_in, &e_shoulder_in).unwrap();
+    mk.add_radius(rf_out, &e_shoulder_out).unwrap();
+    mk.add_radius(rf_top, &e_top).unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "stepped shaft fillet failed");
+    let res = &mk.shape().unwrap();
 
     assert_valid("stepped_shaft_3_rims", res);
     let expected = v_base
@@ -585,11 +585,11 @@ fn blind_hole_bottom_concave_and_top_convex_fillet() {
     // 1. Single-edge concave blind-hole bottom fillet (verifies fast path does not hijack it!)
     {
         let r = 1.5;
-        let mut mk = MakeFillet::new(solid.clone());
-        mk.add_radius(r, &e_bot);
-        mk.build();
-        assert!(mk.is_done(), "blind hole bottom fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&solid, FilletShape::Rational);
+        mk.add_radius(r, &e_bot).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "blind hole bottom fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("blind_hole_bottom_only", res);
         let expected = v_base + vol_torus_spandrel_inner(r_hole, r);
         assert_vol("blind_hole_bottom_only", res, expected, 1e-3);
@@ -598,12 +598,12 @@ fn blind_hole_bottom_concave_and_top_convex_fillet() {
     // 2. Both blind-hole bottom (concave) AND top rim (convex) in ONE MakeFillet call
     {
         let (r_b, r_t) = (1.5, 1.5);
-        let mut mk = MakeFillet::new(solid);
-        mk.add_radius(r_b, &e_bot);
-        mk.add_radius(r_t, &e_top);
-        mk.build();
-        assert!(mk.is_done(), "blind hole dual fillet failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeFillet::new(&solid, FilletShape::Rational);
+        mk.add_radius(r_b, &e_bot).unwrap();
+        mk.add_radius(r_t, &e_top).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "blind hole dual fillet failed");
+        let res = &mk.shape().unwrap();
         assert_valid("blind_hole_dual", res);
         let expected = v_base
             + vol_torus_spandrel_inner(r_hole, r_b)
@@ -634,11 +634,11 @@ fn partial_circular_arc_rim_fillet() {
 
     let e_arc = find_circle_edge(&half_cyl, h, r_cyl);
     let r = 2.0;
-    let mut mk = MakeFillet::new(half_cyl);
-    mk.add_radius(r, &e_arc);
-    mk.build();
-    assert!(mk.is_done(), "partial arc rim fillet failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&half_cyl, FilletShape::Rational);
+    mk.add_radius(r, &e_arc).unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "partial arc rim fillet failed");
+    let res = &mk.shape().unwrap();
     assert_valid("half_cyl_arc_fillet", res);
     let expected = v_base - 0.5 * vol_torus_spandrel_inner(r_cyl, r);
     assert_vol("half_cyl_arc_fillet", res, expected, 1e-3);
@@ -665,11 +665,11 @@ fn hex_prism_asymmetric_and_dist_angle_chamfer_and_l_bracket_concave_chamfer() {
 
     // TwoDist (1.5, 3.0) on 120 deg corner: V_removed = h * 0.5 * 1.5 * 3.0 * sin(120 deg)
     {
-        let mut mk = MakeChamfer::new(hex.clone());
-        mk.add_two_dist(1.5, 3.0, &e0, &ref_f);
-        mk.build();
-        assert!(mk.is_done(), "hex twodist chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeChamfer::new(&hex);
+        mk.add_dists(1.5, 3.0, &e0, &ref_f).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hex twodist chamfer failed");
+        let res = &mk.shape().unwrap();
         assert_valid("hex_twodist_chamfer", res);
         let expected = v_base - h * 0.5 * 1.5 * 3.0 * (3.0_f64.sqrt() * 0.5);
         assert_vol("hex_twodist_chamfer", res, expected, 1e-4);
@@ -678,11 +678,11 @@ fn hex_prism_asymmetric_and_dist_angle_chamfer_and_l_bracket_concave_chamfer() {
     // DistAngle (d1 = 2.0, angle = 30 deg = PI/6) on 120 deg corner:
     // Law of sines: d2 = d1 * sin(30) / sin(120 + 30) = 2.0 * 0.5 / 0.5 = 2.0!
     {
-        let mut mk = MakeChamfer::new(hex);
-        mk.add_da(2.0, PI / 6.0, &e0, &ref_f);
-        mk.build();
-        assert!(mk.is_done(), "hex dist_angle chamfer failed: {:?}", mk.last_error());
-        let res = mk.shape().unwrap();
+        let mut mk = MakeChamfer::new(&hex);
+        mk.add_da(2.0, PI / 6.0, &e0, &ref_f).unwrap();
+        mk.build().unwrap();
+        assert!(mk.is_done(), "hex dist_angle chamfer failed");
+        let res = &mk.shape().unwrap();
         assert_valid("hex_da_chamfer", res);
         let expected = v_base - h * 0.5 * 2.0 * 2.0 * (3.0_f64.sqrt() * 0.5);
         assert_vol("hex_da_chamfer", res, expected, 1e-4);
@@ -699,11 +699,11 @@ fn hex_prism_asymmetric_and_dist_angle_chamfer_and_l_bracket_concave_chamfer() {
     ];
     let bracket = extrude_xy_polygon(&l_pts, 10.0);
     let e_in = find_line_edge_at_xy(&bracket, 10.0, 10.0);
-    let mut mk = MakeChamfer::new(bracket);
-    mk.add_sym(3.0, &e_in);
-    mk.build();
-    assert!(mk.is_done(), "l-bracket concave chamfer failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeChamfer::new(&bracket);
+    mk.add_dist(3.0, &e_in).unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "l-bracket concave chamfer failed");
+    let res = &mk.shape().unwrap();
     assert_valid("l_bracket_concave_chamfer", res);
     assert_vol("l_bracket_concave_chamfer", res, 4500.0 + 45.0, 1e-4);
 }

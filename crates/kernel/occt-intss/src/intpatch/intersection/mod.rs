@@ -9,7 +9,7 @@
 //! DefineUVMaxStep and PrepareSurfaces; `engines.rs` the calls into PrmPrm and ImpPrm.
 
 mod engines;
-mod infinite;
+pub(crate) mod infinite;
 mod seams;
 
 pub use infinite::{check_singular_points, define_uv_max_step, prepare_surfaces};

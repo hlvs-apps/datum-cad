@@ -920,8 +920,8 @@ impl Interference {
                         let begp = ph.point(ind1);
                         let endp = ph.point(ind2);
                         let vec_tri = Vec3::from_points(&begp, &endp);
-                        let dir_tri =
-                            occt_gp::Dir::from_vec(vec_tri).map_err(|_| Error::Construction("gp_Dir"))?;
+                        // A side without length lies nowhere: its direction is NaN, and so is the distance.
+                        let dir_tri = dir_nc(vec_tri.x(), vec_tri.y(), vec_tri.z());
                         let lin_tri = Lin::from_pnt_dir(begp, dir_tri);
                         let dist = lin_tri.distance(&sp);
                         if dist <= deflection {

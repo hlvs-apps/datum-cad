@@ -15,6 +15,9 @@ bin/offset3d_splits_steps: CXXFLAGS += -fno-access-control
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
+# These compile files of OCCT into themselves to reach their static functions. The flags are those of the library.
+bin/chfi3d_walk bin/chfi3d_surf bin/chfi3d_corner_parts: CXXFLAGS += -DNo_Exception -fno-access-control -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKFillet/ChFi3d
+bin/chfi3d_stripe bin/chfi3d_compute bin/chfi3d_corner bin/chfi3d_chamfer: CXXFLAGS += -fno-access-control
 # Oracles that take the 3D offset with maps in the order of the port.
 ORDERED := bin/ordered_offset/libordered.a
 WITH_ORDERED := bin/offset3d_make bin/offset3d_splits bin/offset3d_bodies

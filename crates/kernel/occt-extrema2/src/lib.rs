@@ -22,6 +22,7 @@ pub mod ext_elc2d;
 pub mod ext_elcs;
 pub mod ext_pc2d;
 pub mod extrema2d;
+pub mod locate_ext_cc;
 pub mod locate_ext_pc;
 pub mod ext_ps;
 pub mod ext_ss;
