@@ -192,8 +192,8 @@ inline void putBs(Obj &o, const char *key, const occ::handle<Geom_BSplineSurface
 }
 
 /// Runs each case in a process of its own, because OCCT crashes on some of them, and prints the answers of the others as
-/// {"cases": [...]}. With `only` >= 0 one case runs, in this process.
-inline void cases(int n, int only, const std::function<std::string(int)> &one) {
+/// {"cases": [...]}. With `only` >= 0 one case runs, in this process. `input` gives the line for a case that crashes.
+inline void cases(int n, int only, const std::function<std::string(int)> &one, const std::function<std::string(int)> &input = nullptr) {
   std::printf("{\"cases\":[\n");
   if (only >= 0) { std::printf("%s\n]}\n", one(only).c_str()); return; }
   bool first = true;
@@ -219,7 +219,8 @@ inline void cases(int n, int only, const std::function<std::string(int)> &one) {
     close(fd[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    if (status != 0) { std::fprintf(stderr, "case %d: OCCT crashes (%d)\n", c, status); ++crashed; continue; }
+    if (status != 0) { std::fprintf(stderr, "case %d: OCCT crashes (%d)\n", c, status); ++crashed; s = input ? input(c) : std::string(); }
+    if (s.empty()) continue;
     std::printf("%s%s", first ? "" : ",\n", s.c_str());
     first = false;
   }

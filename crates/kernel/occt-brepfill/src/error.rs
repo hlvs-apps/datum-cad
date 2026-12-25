@@ -55,6 +55,8 @@ pub enum Error {
     ProjApprox(occt_projapprox::Error),
     /// `GeomFill` error
     GeomFill(occt_geomfill::Error),
+    /// `GeomPlate` error
+    GeomPlate(occt_geomplate::Error),
     /// `Check` error
     Check(occt_check::Error),
     /// `BRepClass3d` error
@@ -87,6 +89,7 @@ impl fmt::Display for Error {
             Error::Extrema2(e) => write!(f, "extrema2: {e}"),
             Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
+            Error::GeomPlate(e) => write!(f, "geomplate: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
             Error::Classify(e) => write!(f, "classify: {e}"),
         }
@@ -119,6 +122,7 @@ impl_from_err!(occt_extrema::Error, Extrema);
 impl_from_err!(occt_extrema2::Error, Extrema2);
 impl_from_err!(occt_projapprox::Error, ProjApprox);
 impl_from_err!(occt_geomfill::Error, GeomFill);
+impl_from_err!(occt_geomplate::Error, GeomPlate);
 impl_from_err!(occt_check::Error, Check);
 impl_from_err!(occt_classify::Error, Classify);
 

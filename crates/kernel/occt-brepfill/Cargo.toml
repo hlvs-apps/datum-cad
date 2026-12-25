@@ -26,6 +26,7 @@ occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-check = { path = "../occt-check" }
 occt-classify = { path = "../occt-classify" }
 occt-geomfill = { path = "../occt-geomfill" }
+occt-geomplate = { path = "../occt-geomplate" }
 occt-int2d = { path = "../occt-int2d" }
 occt-intana = { path = "../occt-intana" }
 occt-sewing = { path = "../occt-sewing" }

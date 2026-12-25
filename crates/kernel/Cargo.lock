@@ -213,6 +213,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-geomfill",
+ "occt-geomplate",
  "occt-gp",
  "occt-gprop",
  "occt-int2d",
