@@ -971,21 +971,31 @@ pub fn project_pcurv(
 ) -> Result<()> {
     let typ = h_sg.get_type()?;
     if typ != SurfaceType::BezierSurface && typ != SurfaceType::BSplineSurface {
-        let projc = ProjectedCurve::new(h_sg, h_cg, tol)?;
-        *tolreached = projc.get_tolerance();
-        *pcurv = match projc.get_type() {
-            CurveType::Line => Some(Arc::new(Line2d::from_lin2d(&projc.line()?).into())),
-            CurveType::Circle => Some(Arc::new(Circle2d::from_circ2d(&projc.circle()?).into())),
-            CurveType::Ellipse => Some(Arc::new(Ellipse2d::from_elips2d(&projc.ellipse()?).into())),
-            CurveType::Hyperbola => Some(Arc::new(Hyperbola2d::from_hypr2d(&projc.hyperbola()?).into())),
-            CurveType::Parabola => Some(Arc::new(Parabola2d::from_parab2d(&projc.parabola()?).into())),
-            CurveType::BezierCurve => projc.bezier()?,
-            CurveType::BSplineCurve => projc.bspline()?,
-            // The C++ throws Standard_NotImplemented: it is a failure of the projection, not a gap of the port.
-            _ => return Err(Error::Construction("echec approximation de la pcurve ")),
-        };
+        *pcurv = projected(h_cg, h_sg, tol, tolreached)?;
     }
     Ok(())
+}
+
+/// The part of `ChFi3d_ProjectPCurv` that works on every surface.
+pub(crate) fn projected(
+    h_cg: &CurveAdaptor,
+    h_sg: &SurfaceAdaptor,
+    tol: f64,
+    tolreached: &mut f64,
+) -> Result<Option<HCurve2d>> {
+    let projc = ProjectedCurve::new(h_sg, h_cg, tol)?;
+    *tolreached = projc.get_tolerance();
+    Ok(match projc.get_type() {
+        CurveType::Line => Some(Arc::new(Line2d::from_lin2d(&projc.line()?).into())),
+        CurveType::Circle => Some(Arc::new(Circle2d::from_circ2d(&projc.circle()?).into())),
+        CurveType::Ellipse => Some(Arc::new(Ellipse2d::from_elips2d(&projc.ellipse()?).into())),
+        CurveType::Hyperbola => Some(Arc::new(Hyperbola2d::from_hypr2d(&projc.hyperbola()?).into())),
+        CurveType::Parabola => Some(Arc::new(Parabola2d::from_parab2d(&projc.parabola()?).into())),
+        CurveType::BezierCurve => projc.bezier()?,
+        CurveType::BSplineCurve => projc.bspline()?,
+        // The C++ throws Standard_NotImplemented: it is a failure of the projection, not a gap of the port.
+        _ => return Err(Error::Construction("echec approximation de la pcurve ")),
+    })
 }
 
 /// `ChFi3d_CheckSameParameter`, ChFi3d_Builder_0.cxx line 1567: do the curves run together within `tol3d` at 45

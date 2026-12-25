@@ -383,8 +383,8 @@ fn chamfers_of_open_bodies() {
     run("chfi3d_chamfer_open", &[(TEXT, 16)]);
 }
 
-/// Chamfers without the faults of OCCT. Where OCCT makes a sound body there has to be one too, but for `lost` of them, where
-/// a corner fails. `tests/repairs.rs` says how far off OCCT is.
+/// Chamfers without the faults of OCCT. Where OCCT makes a sound body there has to be one too, but for `lost` of them, whose
+/// edges bend with a smaller radius than the chamfer. `tests/repairs.rs` says how far off OCCT is.
 fn repaired(name: &str, lost: usize) {
     let only = std::env::var("ONLY").unwrap_or_default();
     // Sound as OCCT makes them, lost, and sound only here.
@@ -414,7 +414,7 @@ fn repaired(name: &str, lost: usize) {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn repaired_chamfers_are_sound() {
-    repaired("chfi3d_chamfer", 4);
+    repaired("chfi3d_chamfer", 2);
     repaired("chfi3d_chamfer_more", 0);
-    repaired("chfi3d_chamfer_random", 17);
+    repaired("chfi3d_chamfer_random", 11);
 }

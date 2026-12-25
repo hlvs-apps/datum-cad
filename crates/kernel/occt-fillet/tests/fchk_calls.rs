@@ -390,6 +390,23 @@ fn a_chamfer_on_a_cut_ring() {
     made_in_spite_of_the_repairs(&[300_123]);
 }
 
+/// Corners where the sum of the normals of the faces does not tell on which side of the new face the body lies. In the first
+/// body OCCT turns that face round. It lies between rounds of three edges with right angles, one of them hollow; the
+/// other has a vertex between opposite faces.
+#[test]
+fn corners_whose_normals_do_not_tell_the_side() {
+    let made = run("fchk_corners", None);
+    assert!(made.len() == 2 && made.iter().all(|l| l.repaired == "sound"), "{} {}", made[0].text, made[1].text);
+    let before = sizes(&read(&occt_testkit::golden("fchk_corners")[0]["brep"]))[0];
+    // The mean square of the radius along the edges: from 0.6 to 0.3, from 0.6 to 1.2, and by the points of a law.
+    let mean = |a: f64, b: f64| (a * a + a * b + b * b) / 3.0;
+    let (long, short) = (11.106_38, 2.249_03);
+    let rounds = long * mean(0.6, 0.3) - short * mean(0.6, 1.2) + long * (0.6 * mean(0.1, 0.3) + 0.4 * mean(0.3, 0.5));
+    let right = before - (1.0 - std::f64::consts::PI / 4.0) * rounds;
+    let volume = made[0].text[11].as_f64().unwrap();
+    assert!((volume - right).abs() < 0.005, "{volume} instead of {right}, {before} before");
+}
+
 /// Fillets that run into a face without an end: their lines go faster and faster there.
 #[test]
 fn fillets_with_surfaces_of_many_pieces() {

@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
+use occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert;
 use occt_check::Analyzer;
 use occt_convert::conic::ParameterisationType;
 use occt_convert::geom_convert::curve_to_bspline_curve;
@@ -20,8 +21,9 @@ use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool;
 use occt_topo::{top_exp, topods, Edge, IndexedMapOfShape, Shape, ShapeEnum};
 
+/// With a bound for the error: the plain sum is 1e-5 off beside faces that are splines with many knots.
 fn volume(s: &Shape) -> f64 {
-    brep_gprop::volume_properties(s, false, false).unwrap().mass()
+    brep_gprop::volume_properties_eps(s, 1.0e-9, false, false).unwrap().0.mass()
 }
 
 fn is_sound(s: &Shape) -> bool {
@@ -122,6 +124,36 @@ fn a_chamfer_keeps_its_distance_round_corners_of_any_radius() {
     for d in [0.4, 1.0, 1.8] {
         chamfered_rims("rounded rectangle", &outline, area, length, 8.0, d);
     }
+}
+
+/// Chamfers of 0.5 mm on the three edges at a corner of a prism whose walls meet at 135 degrees there. The corner between
+/// them is a plane with four sides, one of them on the upper face, which is a spline like all others.
+#[test]
+fn three_chamfers_meet_on_a_spline_face() {
+    let corners = [(0.0, 0.0), (13.0, 0.0), (13.0, 12.0), (12.0, 13.0), (0.0, 13.0)];
+    let outline: Vec<HCurve> = (0..5).map(|i| line(corners[i], corners[(i + 1) % 5])).collect();
+    let (h, d) = (9.0, 0.5);
+    let s = NurbsConvert::new(&prism(&outline, h)).unwrap().shape().clone();
+    let before = volume(&s);
+    assert!((before - 168.5 * h).abs() < 1.0e-9 * before, "{before}");
+    let mut m = MakeChamfer::new(&s);
+    let at = Pnt::new(13.0, 12.0, h);
+    let mut length = [0.0; 2];
+    for e in edges(&s) {
+        let (a, b) = top_exp::vertices(&e, false);
+        let (a, b) = (tool::pnt(&a), tool::pnt(&b));
+        if a.distance(&at) < 1.0e-6 || b.distance(&at) < 1.0e-6 {
+            m.add_dist(d, &e).unwrap();
+            length[usize::from((a.z() - b.z()).abs() > 1.0)] += a.distance(&b);
+        }
+    }
+    m.build().unwrap();
+    assert!(m.is_done());
+    let made = m.shape().unwrap();
+    assert!(is_sound(&made));
+    // Triangles with two sides `d` along the edges, but for the corners, where the chamfers meet and end.
+    let right = before - d * d / 2.0 * (length[0] + length[1] * (PI / 4.0).sin());
+    assert!((volume(&made) - right).abs() < d.powi(3), "{} instead of {right}", volume(&made));
 }
 
 /// A size that does not fit is refused, and the body that OCCT gives can still be looked at.
