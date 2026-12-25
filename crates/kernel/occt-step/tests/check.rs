@@ -256,3 +256,16 @@ fn a_turned_ellipse_with_a_bore_stays_what_it_is() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A corner of a turned ellipse whose edges meet at its pole, written without curves on the surface. OCCT reads a valid solid. In
+/// the port the edges without length at the pole go once more round than they should (`fix_degenerated_edge` with
+/// `long_at_pole`), and the wires of two faces do not close.
+#[test]
+#[ignore = "fault: a file that OCCT reads as a valid solid gives an invalid one"]
+fn a_corner_of_a_turned_ellipse_is_valid() {
+    for case in golden("step_check").iter().filter(|c| c["file"].is_string()) {
+        let body = read(case["file"].as_str().unwrap()).unwrap();
+        assert!((volume(&body) - case["volume"].as_f64().unwrap()).abs() < 1e-2, "{}", volume(&body));
+        assert!(is_valid(&body), "{}", case["what"]);
+    }
+}
