@@ -456,6 +456,12 @@ impl BuildPlateSurface {
         all
     }
 
+    /// The points that Perform has put on a curve.
+    fn points_on_curve(&self, i: usize) -> Result<&[f64]> {
+        let points = self.par_cont.get(i).filter(|_| i < self.lin_cont.len());
+        points.map(Vec::as_slice).ok_or(Error::OutOfRange("GeomPlate_BuildPlateSurface: no points on the curve"))
+    }
+
     /// Disc2dContour(4, Seq2d): the places of the constraints on the initial surface.
     pub fn disc_2d_contour(&mut self) -> Result<Vec<XY>> {
         let mut seq2d = vec![];
@@ -467,7 +473,7 @@ impl BuildPlateSurface {
         }
         for i in 0..self.lin_cont.len() {
             if self.lin_cont[i].order() != -1 {
-                for u in Self::contour_parameters(&self.par_cont[i]) {
+                for u in Self::contour_parameters(self.points_on_curve(i)?) {
                     seq2d.push(self.place_on_curve(i, u)?.xy());
                 }
             }
@@ -485,9 +491,9 @@ impl BuildPlateSurface {
                 seq3d.push(if iordre == 0 { d.p.xyz() } else { d.d1u.crossed(&d.d1v).xyz() });
             }
         }
-        for (cont, par) in self.lin_cont.iter().zip(&self.par_cont) {
+        for (i, cont) in self.lin_cont.iter().enumerate() {
             if cont.order() != -1 {
-                for u in Self::contour_parameters(par) {
+                for u in Self::contour_parameters(self.points_on_curve(i)?) {
                     seq3d.push(if iordre == 0 {
                         cont.d0(u)?.xyz()
                     } else {
@@ -511,21 +517,28 @@ impl BuildPlateSurface {
     pub fn surf_init(&self) -> Option<&HSurface> {
         self.surf_init.as_ref()
     }
+    /// The places in the contour that Perform has given to the curves that are there now.
+    fn places_in_contour(&self) -> Result<&[usize]> {
+        let n = self.lin_cont.len();
+        let places = self.init_order.get(..n).filter(|places| places.iter().all(|at| *at < n));
+        places.ok_or(Error::OutOfRange("GeomPlate_BuildPlateSurface: a curve has no place in the contour"))
+    }
     /// Sense(): for each curve as it was added whether it runs against the contour (1) or not (0).
-    pub fn sense(&self) -> Vec<i32> {
-        self.init_order.iter().map(|i| self.sense[*i]).collect()
+    pub fn sense(&self) -> Result<Vec<i32>> {
+        Ok(self.places_in_contour()?.iter().map(|at| self.sense[*at]).collect())
     }
     /// Curves2d(): the curves on the initial surface, in the order in which they were added.
     pub fn curves2d(&self) -> Result<Vec<Option<HCurve2d>>> {
-        self.init_order.iter().map(|i| self.lin_cont[*i].curve2d_on_surf()).collect()
+        self.places_in_contour()?.iter().map(|at| self.lin_cont[*at].curve2d_on_surf()).collect()
     }
     /// Order(): for each curve of the contour the place, from 1, at which it was added.
-    pub fn order(&self) -> Vec<usize> {
-        let mut result = vec![0; self.init_order.len()];
-        for (i, at) in self.init_order.iter().enumerate() {
+    pub fn order(&self) -> Result<Vec<usize>> {
+        let places = self.places_in_contour()?;
+        let mut result = vec![0; places.len()];
+        for (i, at) in places.iter().enumerate() {
             result[*at] = i + 1;
         }
-        result
+        Ok(result)
     }
     /// G0Error(): the largest distance from the curves.
     pub fn g0_error(&self) -> f64 {
@@ -542,11 +555,10 @@ impl BuildPlateSurface {
     /// G0Error(Index), G1Error(Index) and G2Error(Index) for one curve of the contour, counted from 1. OCCT keeps the
     /// numbers in a table for NbPtsOnCur points, reads what it has not set there and writes past its end.
     pub fn errors_of(&mut self, index: usize) -> Result<[f64; 3]> {
-        if index < 1 || index > self.par_cont.len() {
-            return Err(Error::OutOfRange("GeomPlate_BuildPlateSurface::G0Error"));
-        }
+        let at = index.checked_sub(1).ok_or(Error::OutOfRange("GeomPlate_BuildPlateSurface::G0Error"))?;
+        self.points_on_curve(at)?;
         let mut max = [0.; 3];
-        for e in self.ecart_contraintes_mil(index - 1)? {
+        for e in self.ecart_contraintes_mil(at)? {
             for (m, x) in max.iter_mut().zip(e) {
                 if x > *m {
                     *m = x;
