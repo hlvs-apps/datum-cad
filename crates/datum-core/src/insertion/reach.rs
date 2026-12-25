@@ -19,7 +19,7 @@ use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch};
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
-use crate::stacked_bolt::{hole_from, places, upper_and_lower, Level, Order, Shank};
+use crate::stacked_bolt::{beside, hole_from, places, upper_and_lower, Level, Order, Shank};
 
 /// Less than this (mm) of a bolt in its part is none.
 const LEAST_MM: f64 = 1e-4;
@@ -359,7 +359,7 @@ fn stacked(
     let known = match found.reach {
         Some(reach) if found.complete || reach.kind().is_none() => reach,
         reach => {
-            let anywhere = wherever_it_is(design, conn, bolt, (upper, lower), backend);
+            let anywhere = wherever_it_is(bolt, (upper, lower), backend);
             let anywhere = anywhere.into(order[1]);
             match (reach, anywhere.kind()) {
                 (None, _) if found.complete => anywhere,
@@ -403,17 +403,23 @@ fn in_their_holes(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<InHoles> {
     let places = places(design, conn, bolt, parts, backend)?;
-    let mut all: Vec<Reach> = Vec::new();
+    let mut found: Vec<(&[[f64; 2]], Reach)> = Vec::new();
     for place in &places.all {
         let w = Transform::translation(place.at[0], place.at[1], 0.0);
-        let tip = place.seat + conn.washer_thickness(design) - bolt.length;
+        let tip = place.seat + bolt.washer - bolt.length;
         let [upper, lower] = place.parts;
         let reach = match engaged(&place.thread, tip) {
             Some(reach) => reach,
             None => measured(bolt, &w, tip, [lower, upper], backend)?,
         };
-        all.push(reach.into(place.order[1]));
+        found.push((&place.alike, reach.into(place.order[1])));
     }
+    // (The bolt has play: right beside a place where it holds it is still in that hole.)
+    let holds = found.iter().filter(|(_, r)| r.kind() == Some(true));
+    let holds: Vec<[f64; 2]> = holds.flat_map(|(at, _)| at.iter().copied()).collect();
+    let near = |at: &[f64; 2]| holds.iter().any(|h| beside(h, at, 0.5 * bolt.nominal));
+    found.retain(|(at, r)| r.kind() == Some(true) || !at.iter().all(near));
+    let all: Vec<Reach> = found.into_iter().map(|(_, r)| r).collect();
     let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));
     let differ = all.iter().any(|r| r.kind() != all[0].kind());
     let reach = match undecided {
@@ -444,13 +450,11 @@ fn in_their_holes(
 /// The [`Reach`] of a bolt that may be anywhere on the two parts: it has to get out of the upper one,
 /// and to the other, as low as that may begin.
 fn wherever_it_is(
-    design: &Design,
-    conn: &Connector,
     bolt: Shank,
     (upper, lower): (Level, Level),
     backend: &mut impl GeometryBackend,
 ) -> Reach {
-    let (length, washer) = (bolt.length, conn.washer_thickness(design));
+    let (length, washer) = (bolt.length, bolt.washer);
     let to = |begins: f64| upper.top - upper.bottom.min(begins) + washer;
     let farthest = lowest_beginning(backend, bolt, (upper, lower)).map(to);
     if let Some(whole) = farthest.filter(|whole| length - whole > LEAST_MM) {

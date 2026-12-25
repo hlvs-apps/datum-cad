@@ -960,10 +960,11 @@ there. The report names both lengths:
 that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
 its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
-where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one of the holes it may be in would do and
-another not, or not all of them could be looked at (an STL on top tells of no hole, and its own may be over a
-wide bore of the other part; one below only of round ones without a draft): give both its interfaces a
-locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one
+of the places it may stand in would do and another not: a round or square hole, a window, any place along a
+slot that is over a thread, or, where there is none, over any opening of the other part. Nor is it decided
+where not all of them could be looked at (an STL on top, and the other part open somewhere under it with no
+thread; a hole of few facets in an STL): give both its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
 the side under a roof, then the bolt through a hole in that) the report says so, and the result is
 INDETERMINATE. One that stands
 beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one

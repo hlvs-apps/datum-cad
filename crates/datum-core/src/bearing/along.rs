@@ -57,16 +57,26 @@ pub(crate) fn along(
     let mut mesh = backend.mesh_triangles(body)?;
     let solids = solids_in(backend, body, &mesh, Some(within.outer), [low, high])?;
     mesh.extend(solids.whole);
+    Ok(of_triangles(&mesh, &solids.cut, within, [low, high]))
+}
+
+/// [`along`] of these triangles: those of a `mesh`, and what a cut through `solids` left.
+pub(crate) fn of_triangles(
+    mesh: &[[[f64; 3]; 3]],
+    solids: &[[[f64; 3]; 3]],
+    within: Footprint,
+    heights: [f64; 2],
+) -> Vec<Stretch> {
     let radius = 0.5 * within.outer;
     // (A round wall of a mesh stands a little inside its circle.)
     let each = (mesh.iter().map(|t| (t, radius - CHORD_MM)))
-        .chain(solids.cut.iter().map(|t| (t, radius)))
+        .chain(solids.iter().map(|t| (t, radius)))
         .filter_map(|(t, radius)| Piece::of(t, radius));
     let section = Section {
         pieces: each.collect(),
         core: 0.5 * within.inner - CHORD_MM,
     };
-    Ok(section.stretches([low, high]))
+    section.stretches(heights)
 }
 
 /// A triangle near the line, and how far from that it counts.

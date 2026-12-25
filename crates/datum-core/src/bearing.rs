@@ -8,7 +8,7 @@
 
 mod along;
 
-pub(crate) use along::{along, Stretch};
+pub(crate) use along::{along, of_triangles, Stretch};
 
 use crate::assembly::Transform;
 use crate::geom::{lower_envelope, GeometryBackend, GeometryError, GeometryResult, Handle};
@@ -17,7 +17,7 @@ use crate::mechanism::place;
 
 /// How far (mm) the wall of a round hole may stand inside its circle in a mesh, whose facets are
 /// chords: a wall that reaches no farther under a head carries nothing.
-const CHORD_MM: f64 = 0.02;
+pub(crate) const CHORD_MM: f64 = 0.02;
 
 /// A mesh rises by more than this (mm) within [`CHORD_MM`] only at a wall.
 const WALL_MM: f64 = 0.1;
@@ -140,15 +140,10 @@ pub(crate) fn lies(
         return Ok(None);
     }
     let mesh = backend.mesh_triangles(body)?;
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    for t in &mesh {
-        points_of_triangle(t, [low, high], &mut points);
-    }
+    let mut points = seen_between(&mesh, [low, high]);
     let solids = solids_in(backend, body, &mesh, None, [low, high])?;
     points.extend(solids.cut.into_iter().flatten().map(|p| [p[0], p[1]]));
-    for t in &solids.whole {
-        points_of_triangle(t, [low, high], &mut points);
-    }
+    points.extend(seen_between(&solids.whole, [low, high]));
     Ok(round(&points))
 }
 
@@ -228,17 +223,29 @@ pub(crate) fn in_triangles(
 /// [`Lies`] of the pieces these `points` are the corners of, none of which reaches half round the
 /// axis: beside it when all of them are within half a turn.
 pub(crate) fn round(points: &[[f64; 2]]) -> Option<Lies> {
-    use std::f64::consts::{PI, TAU};
+    Some(match widest_gap(points)? >= std::f64::consts::PI - 1e-6 {
+        true => Lies::Aside,
+        false => Lies::Round,
+    })
+}
+
+/// The widest angle (radians) about the axis with none of these `points` in it.
+pub(crate) fn widest_gap(points: &[[f64; 2]]) -> Option<f64> {
     let off = points.iter().filter(|p| p[0].hypot(p[1]) > 1e-9);
     let mut turns: Vec<f64> = off.map(|p| p[1].atan2(p[0])).collect();
     turns.sort_by(f64::total_cmp);
     let (first, last) = (*turns.first()?, *turns.last()?);
     let gaps = turns.windows(2).map(|w| w[1] - w[0]);
-    let widest = gaps.fold(first + TAU - last, f64::max);
-    Some(match widest >= PI - 1e-6 {
-        true => Lies::Aside,
-        false => Lies::Round,
-    })
+    Some(gaps.fold(first + std::f64::consts::TAU - last, f64::max))
+}
+
+/// The corners, seen along the axis, of what these triangles have between the two heights.
+pub(crate) fn seen_between(mesh: &[[[f64; 3]; 3]], heights: [f64; 2]) -> Vec<[f64; 2]> {
+    let mut points = Vec::new();
+    for t in mesh {
+        points_of_triangle(t, heights, &mut points);
+    }
+    points
 }
 
 /// The corners, seen along the axis, of what triangle `t` has between the two heights. (Of a piece that
@@ -285,7 +292,11 @@ fn crossings(p: [f64; 3], q: [f64; 3], radius: f64) -> [Option<f64>; 2] {
 
 /// [`highest`] of the triangles of a mesh. A round wall just outside the footprint does not count,
 /// though its chords stand a little inside ([`CHORD_MM`]).
-fn highest_of_mesh(mesh: &[[[f64; 3]; 3]], footprint: Footprint, below: f64) -> Option<f64> {
+pub(crate) fn highest_of_mesh(
+    mesh: &[[[f64; 3]; 3]],
+    footprint: Footprint,
+    below: f64,
+) -> Option<f64> {
     let over = |f: Footprint| {
         let each = mesh.iter().filter_map(|t| highest_of_triangle(t, f, below));
         each.map(|p| p[2]).reduce(f64::max)
@@ -364,7 +375,7 @@ fn plane(t: &[[f64; 3]; 3]) -> Option<(f64, [f64; 2])> {
 }
 
 /// How high `t` is at the point `at`, seen along the axis. `None`: it is not there.
-fn over(t: &[[f64; 3]; 3], at: [f64; 2]) -> Option<f64> {
+pub(crate) fn over(t: &[[f64; 3]; 3], at: [f64; 2]) -> Option<f64> {
     let whole = area(t);
     let at = [at[0], at[1], 0.0];
     let shares = [0, 1, 2].map(|k| area(&[at, t[(k + 1) % 3], t[(k + 2) % 3]]) / whole);

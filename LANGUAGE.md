@@ -2648,20 +2648,24 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   between un-located interfaces stands on the stack's `+Z` axis; only its tool room, its head and its
   length are checked, never its hole or other bolts. Its head is on the part that lies over the other
   one where the bolt is, whichever comes first in `bolt`, and whatever else that part has farther down
-  (a skirt round the other, pins into it). Its length is measured in the round holes along
-  `+Z` that both parts have for it, on that axis or beside it: those of its own width in the lower
-  part, or, where there is none, any that lets it in (so a bore for a cable in the middle is not taken
-  for its hole). One that lets the head through and not its washer is a hole for it too. Where that is
-  the axis alone, the bolt is drawn with its head in its seat there, else on top of the stack. Where
-  the parts have no such hole, it is long enough, or too short, when it is so wherever its hole is:
-  also at the bottom of a recess of the lower part. Else, and where one of several holes would do and
-  another not, the result is INDETERMINATE: a locator says where the hole is. The same where one of
-  the holes that were not looked at may not do: of more than 64 only so many are, and an STL lists
-  none. Under a part that is no STL its round holes are read off its facets, not those with a draft or of
-  few facets (fewer than about 9): under those and under slots the bolt may be left undecided. So
-  two STLs mostly leave it open, and so does one on top of a part that has no thread for the
-  bolt and is open somewhere under it, in a bore wider than its head, a slot or a window. A hole beside
-  the other part is no place for the bolt.
+  (a skirt round the other, pins into it). Its length is measured at every place along `+Z` where the
+  upper part lets it through and holds its head, or its washer, on both sides, and the lower one is
+  open: in round holes, square ones, windows and keyholes, and all along a slot, on that axis or beside
+  it. Places over a hole of the thread's width come first; only where there is none, any that lets it in
+  counts (so a bore for a cable in the middle is not taken for its hole). In a lower hole narrower than
+  its head it stands in the middle, and places nearer to each other than half its width are one. Where
+  the axis alone is such a place, or the slot it is in seats the head at one height, the bolt is drawn
+  with its head in its seat there, else on top of the stack. Where there is no such place, it is long
+  enough, or too short, when it is so wherever its hole is: also at the bottom of a recess of the lower
+  part. Else, and where one of several places would do and another not (a slot that is over a thread
+  at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the
+  result is INDETERMINATE: a locator says where the hole is. The same where one of the places that were
+  not looked at may not do: of more than 64 that differ only so many are. The openings of an STL are read
+  off its facets. A hole of so few (fewer than about 9) that the bolt's core does not get in leaves it
+  undecided. So does an STL on top of a part that has no thread for the bolt and is open somewhere under
+  it, in a bore wider than its head, a slot or a window; and between two STLs a bolt is only ordered
+  when it is long enough wherever its hole is, too. A hole beside the other part is no place for the
+  bolt.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
