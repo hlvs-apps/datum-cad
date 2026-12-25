@@ -880,7 +880,10 @@ impl ActorRead {
         let others = judged.others(model, &tp.sides);
         let (mut best, mut last) = (Sides::default(), Sides::default());
         let (mut least, mut result) = (judged.cost(), shape);
-        for sides in others {
+        for (sides, is_last) in others {
+            if is_last && other_side::is_sound(least) {
+                break;
+            }
             tp.process.forget_after(first);
             tp.sides.clone_from(&sides);
             let made = self.healed_item(model, item, tp, factors, is_manifold);
@@ -889,7 +892,7 @@ impl ActorRead {
             if judged.cost() < least {
                 (least, best, result) = (judged.cost(), sides, Some(shape));
             }
-            if least == (false, 0) {
+            if least == other_side::PERFECT {
                 break;
             }
         }
