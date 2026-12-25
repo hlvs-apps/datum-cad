@@ -12,7 +12,7 @@ use occt_gp::{elclib, precision, Ax2d, Dir2d, Pnt2d, Vec2d};
 use occt_int2d::{Domain, GInter};
 
 use super::{at, at_mut, Circuit, Geometry};
-use crate::bisector::{Bisec, BisectorCurve, Inter, JoinType};
+use crate::bisector::{Bisec, BisectorCurve, Inter, JoinType, Rules};
 use crate::mat::{BisectorId, Pool, Side};
 use crate::{Error, Result};
 
@@ -25,6 +25,9 @@ pub struct Tool2d {
     direction: f64,
     join_type: JoinType,
     circuit: Circuit,
+    /// The parallel of an open line stays open: the ring has two ends.
+    is_open: bool,
+    rules: Rules,
     geom_bisectors: Vec<Bisec>,
     geom_pnts: Vec<Pnt2d>,
     geom_vecs: Vec<Vec2d>,
@@ -117,17 +120,22 @@ fn edge_numbers(pool: &Pool, b: BisectorId) -> Result<(i32, i32)> {
 
 impl Tool2d {
     /// Sense, SetJoinType and InitItems.
-    pub fn new(side: Side, join_type: JoinType, circuit: Circuit) -> Tool2d {
+    pub fn new(side: Side, join_type: JoinType, circuit: Circuit, is_open: bool, rules: Rules) -> Tool2d {
         Tool2d {
             direction: if side == Side::Left { 1. } else { -1. },
             join_type,
             circuit,
+            is_open,
+            rules,
             geom_bisectors: Vec::new(),
             geom_pnts: Vec::new(),
             geom_vecs: Vec::new(),
         }
     }
 
+    pub fn rules(&self) -> Rules {
+        self.rules
+    }
     pub fn number_of_items(&self) -> i32 {
         self.circuit.number_of_items()
     }
@@ -232,7 +240,7 @@ impl Tool2d {
         let d = self.direction;
         let mut bisector = match (elt1, elt2) {
             (Geometry::Curve(c1), Geometry::Curve(c2)) => {
-                Bisec::from_curves(c1, c2, p, v1, v2, d, self.join_type, TOLCONF, on_the_line)?
+                Bisec::from_curves(c1, c2, p, v1, v2, d, self.join_type, TOLCONF, on_the_line, self.rules)?
             }
             (Geometry::Point(p1), Geometry::Point(p2)) => Bisec::from_points(p1, p2, p, v1, v2, d, on_the_line)?,
             (Geometry::Point(p1), Geometry::Curve(c2)) => Bisec::from_point_curve(p1, c2, p, v1, v2, d, on_the_line)?,
@@ -361,9 +369,45 @@ impl Tool2d {
         Ok((true, distance))
     }
 
+    /// A corner is the nearest place of the contour only between the normals of the curves that meet there.
+    fn is_in_sector(&self, iedge: i32, p_com: &Pnt2d) -> Result<bool> {
+        let Geometry::Point(p) = self.circuit.value(iedge)? else { return Ok(true) };
+        let nb = self.number_of_items();
+        let v = Vec2d::from_points(p, p_com);
+        const TOL: f64 = TOLCONF * 300.;
+        // The curves before and behind the corner, unless a connection to another contour lies between.
+        if (iedge > 1 || !self.is_open) && self.circuit.connexion(iedge).is_none() {
+            if let Geometry::Curve(c) = self.circuit.value(if iedge == 1 { nb } else { iedge - 1 })? {
+                let t = c.dn(c.last_parameter(), 1)?;
+                if v.dot(&t) < -TOL * t.magnitude() {
+                    return Ok(false);
+                }
+            }
+        }
+        let next = if iedge == nb { 1 } else { iedge + 1 };
+        if (iedge < nb || !self.is_open) && self.circuit.connexion(next).is_none() {
+            if let Geometry::Curve(c) = self.circuit.value(next)? {
+                let t = c.dn(c.first_parameter(), 1)?;
+                if v.dot(&t) > TOL * t.magnitude() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// IsSameDistance: the point is as far from all elements the two bisectors separate; the distance, infinite when
     /// it is not.
     fn is_same_distance(&self, edges: [i32; 4], p_com: &Pnt2d) -> Result<(bool, f64)> {
+        // OCCT takes the point also where it lies beside the sector of a corner. The two bisectors of the corner then lead
+        // to a point behind it, and the older bisectors that should be taken back stay.
+        if self.rules == Rules::Repaired {
+            for e in edges {
+                if !self.is_in_sector(e, p_com)? {
+                    return Ok((false, INF));
+                }
+            }
+        }
         const EPS: f64 = 1.0e-7;
         let mut dist = [0.; 4];
         let tol = |d: f64| {
@@ -590,6 +634,7 @@ impl Tool2d {
                     self.join_type,
                     TOLCONF,
                     false,
+                    self.rules,
                 )?;
                 let BisectorCurve::CC(b) = BisectorCurve::of_trimmed(bis.value())? else {
                     return Err(Error::NoSuchObject("Bisector_BisecCC"));
@@ -605,12 +650,22 @@ impl Tool2d {
                 let mut bana = bana.clone();
                 // OCCT trims a closed conic too. The curve then takes the length of the trim for its period, and the
                 // next trim moves by multiples of that.
-                if !bana.geom2d_curve().is_periodic() {
+                if !bana.geom2d_curve().is_periodic() || self.rules == Rules::Occt {
                     bana.set_trim(uf1, ul1)?;
                 }
                 Bisec::from_trimmed_ana(bana, uf1, ul1)?
             }
-            BisectorCurve::PC(_) => return Err(Error::NoSuchObject("Bisector_BisecAna")),
+            BisectorCurve::PC(b) => {
+                // The bisector of a curve and a point runs along the whole curve: its trim goes back to the end of the
+                // second. OCCT takes it for a Bisector_BisecAna and follows a null pointer.
+                let uf1 = b.parameter(&bisector2.d0(bisector2.last_parameter())?)?;
+                if uf1 >= bisector1.first_parameter() {
+                    return Err(Error::NoSuchObject("Bisector_BisecAna"));
+                }
+                let mut fused = self.geom_bis(i1)?.clone();
+                fused.change_value().set_trim(uf1, bisector1.last_parameter(), true, true)?;
+                fused
+            }
         };
         *at_mut(&mut self.geom_bisectors, i1)? = fused;
         Ok(())

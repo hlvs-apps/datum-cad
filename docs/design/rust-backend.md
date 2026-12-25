@@ -86,8 +86,8 @@ State: **done**, or **-** only declared: it returns the error "not yet written f
 | `profile`, `extrude` | call | done | `find_surface::make_face_wire`, `MakePrism` |
 | `revolve_profile` | call | done | `MakeRevol`; the profile must not cross the axis. |
 | `profile_outline`, `profile_area` | call | done | `occt_gce` for arcs, `MakeWire`, `MakeFace` |
-| `profile_ellipse` | call | - | The same way: `profiles::outline_wire`, `ground`. |
-| `profile_spline` | call | - | `occt_approx::interpolate`, `occt_int2d::ginter` |
+| `profile_ellipse` | call | done | One edge, which begins at +X. |
+| `profile_spline` | call | done | `GeomApiInterpolate`: closed, C1 at the first point and C2 at the others. `InterCurveCurve` finds where it crosses itself. |
 | `offset_profile` | call | - | `occt_offset::api::MakeOffset` |
 | `fillet_profile` | call | - | `occt_fillet2d::make_fillet2d` |
 | `face_surface_types` | call | done | |
@@ -119,16 +119,18 @@ State: **done**, or **-** only declared: it returns the error "not yet written f
 | `region_overlap` | call | - | A common of a compound of faces with a solid, and its area. |
 | `surface_curvature_near` | own | - | `SLProps`, projections on edges and faces |
 
-### Sweeps, lofts, threads, gears: `sweeps.rs`
+### Sweeps, lofts, threads, gears: `sweeps.rs`, `sweeps/`
 
 | function | kind | state | |
 |---|---|---|---|
-| `gear_prism`, `loft` | call | - | `ThruSections` |
-| `sweep` | own | - | `MakePipeShell`; the spine and the checks of overlap are datum's. |
-| `analytic_sweep_sections` | own | - | The same with several sections. |
-| `sweep_point_path` | own | - | Stretches, stations, the field of the upward direction, folds, self-contact. 900 lines, the largest piece. |
-| `sweep_segment_path` | own | - | Prisms, solids of revolution and pipes, sewn. |
-| `sample_point_path_spine` | call | - | `occt_approx::interpolate` |
+| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. |
+| `sweep`, `analytic_sweep_sections` | own | done | `around.rs`: a circle or a helix in pieces, `MakePipeShell`, sewn. The arc of `sweep` is one pipe. |
+| `sweep_point_path` | own | done | `along.rs`; stations, upward direction and profile in `spine.rs`, walls and sewing in `stretch.rs`. |
+| `sweep_segment_path` | own | done | `segments.rs`: prisms, solids of revolution and pipes, sewn. |
+| `sample_point_path_spine` | call | done | `occt_approx::GeomApiInterpolate` |
+
+Whether a sweep runs into itself (`apart.rs`) is asked of `occt_brepextrema::nearest`. The C++ side asks `BRepExtrema_DistShapeShape` and
+confirms each answer, for that finds a distance of 0 between bodies that are apart.
 
 ### Volumes, areas, boxes: `volumes.rs`, `bounds.rs`
 

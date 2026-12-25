@@ -45,16 +45,21 @@ pub fn common_vertex(e1: &Edge, e2: &Edge) -> Option<Vertex> {
         .find(|v| v.is_same(&first2) || v.is_same(&last2))
 }
 
-/// ChFi2d::FindConnectedEdges: the two edges of the face at the vertex, or `None` (ConnexionError) when there are not
-/// just two.
-pub fn find_connected_edges(f: &Face, v: &Vertex) -> Option<(Edge, Edge)> {
+/// ChFi2d::FindConnectedEdges: the first two edges of the face at the vertex. ConnexionError when there are not just
+/// two; the edges that are missing are null.
+pub fn find_connected_edges(f: &Face, v: &Vertex) -> (ConstructionError, Edge, Edge) {
     let mut vertex_map = IndexedDataMapOfShapeListOfShape::new();
     top_exp::map_shapes_and_ancestors(f.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge, &mut vertex_map);
-    match vertex_map.seek(v.as_shape())?.as_slice() {
-        [e1, e2] => Some((
-            Edge::from_shape_unchecked(e1.clone()),
-            Edge::from_shape_unchecked(e2.clone()),
-        )),
-        _ => None,
-    }
+    let edges = vertex_map.seek(v.as_shape()).map_or(&[][..], |l| l.as_slice());
+    let edge = |i: usize| {
+        edges
+            .get(i)
+            .map_or_else(Edge::default, |e| Edge::from_shape_unchecked(e.clone()))
+    };
+    let status = if edges.len() == 2 {
+        ConstructionError::IsDone
+    } else {
+        ConstructionError::ConnexionError
+    };
+    (status, edge(0), edge(1))
 }

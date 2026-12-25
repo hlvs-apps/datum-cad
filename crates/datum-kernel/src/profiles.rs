@@ -9,6 +9,7 @@ use occt_fillet2d as _;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use occt_approx::interpolate::GeomApiInterpolate;
 use occt_bndbase::BndBox;
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbnd::add_optimal;
@@ -17,14 +18,16 @@ use occt_brepbuilder::{FaceError, MakeEdge, MakeFace, MakePolygon, MakeVertex};
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepbuilder2::make_edge::MakeEdgeP;
 use occt_brepbuilder2::make_wire::MakeWire;
+use occt_extrema::geom_api::to_2d;
 use occt_gce::gc::MakeArcOfCircle;
-use occt_geom::{BezierCurve, Curve, HSurface, SurfaceType};
-use occt_gp::precision::confusion;
-use occt_gp::{gp, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
+use occt_geom::{BezierCurve, Curve, Ellipse, GeomCurve, HCurve, HSurface, SurfaceType};
+use occt_gp::precision::{confusion, p_confusion};
+use occt_gp::{gp, Ax2, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
+use occt_int2d::InterCurveCurve;
 use occt_prim::prism::MakePrism;
 use occt_prim::MakeRevol;
 use occt_topo::brep::tool::{degenerated, is_closed, pnt};
-use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, Vertex, Wire};
+use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
@@ -90,7 +93,7 @@ fn outline_wire(corners: &[[f64; CORNER]], vertices: &mut Vec<Vertex>) -> Answer
         })
         .collect();
     vertices.extend(loop_.iter().cloned());
-    let mut wire = MakeWire::new();
+    let mut edges = Vec::with_capacity(corners.len());
     for (i, &[x, y, kind, ax, ay, bx, by]) in corners.iter().enumerate() {
         let j = (i + 1) % corners.len();
         let [p, a, b] = [(x, y), (ax, ay), (bx, by)].map(|(x, y)| Pnt::new(x, y, 0.0));
@@ -114,15 +117,9 @@ fn outline_wire(corners: &[[f64; CORNER]], vertices: &mut Vec<Vertex>) -> Answer
             None => MakeEdge::from_vertices(&loop_[i], &loop_[j])?,
             Some(curve) => MakeEdgeP::curve_vertices(&Arc::new(curve), &loop_[i], &loop_[j])?,
         };
-        if !edge.is_done() {
-            fail!("could not build an outline edge ({:?})", edge.error());
-        }
-        wire.add_edge(edge.edge()?)?;
-        if !wire.is_done() {
-            fail!("the outline edges do not chain into one wire");
-        }
+        edges.push(edge);
     }
-    let wire = wire.wire()?.clone();
+    let wire = joined(edges)?;
     if !is_closed(&wire) {
         fail!("the outline wire is not closed");
     }
@@ -138,6 +135,79 @@ fn sound_face(face: Shape) -> Answer<Shape> {
         fail!("the outline face has no area");
     }
     Ok(face)
+}
+
+/// The wire along these edges, each of which begins where the one before it ends.
+fn joined(edges: impl IntoIterator<Item = MakeEdge>) -> Answer<Wire> {
+    let mut wire = MakeWire::new();
+    for edge in edges {
+        if !edge.is_done() {
+            fail!("could not build an outline edge ({:?})", edge.error());
+        }
+        wire.add_edge(edge.edge()?)?;
+        if !wire.is_done() {
+            fail!("the outline edges do not chain into one wire");
+        }
+    }
+    Ok(wire.wire()?.clone())
+}
+
+/// The part of the plane z = 0 inside `wire`.
+fn ground_face(wire: &Wire) -> Answer<Shape> {
+    let face = MakeFace::surface_wire(&ground(), wire, true)?;
+    if !face.is_done() {
+        fail!("could not fill the closed profile ({:?})", face.error());
+    }
+    Ok(face.face_result()?.clone().into_shape())
+}
+
+/// `face`, facing up, when it is a valid flat face in a horizontal plane with one outline and an area.
+fn finished_profile(mut face: Shape) -> Answer<Shape> {
+    let loops = Explorer::find(&face, ShapeEnum::Wire).count();
+    if loops != 1 {
+        fail!("the result is not a single closed outline ({loops} loops)");
+    }
+    let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), true)?;
+    if surface.get_type() != SurfaceType::Plane {
+        fail!("the result face is not planar");
+    }
+    let up = surface.plane()?.axis().direction().z();
+    if (up.abs() - 1.0).abs() > 1e-9 {
+        fail!("the result face left the section plane");
+    }
+    if (up < 0.0) != (face.orientation() == Orientation::Reversed) {
+        face.reverse();
+    }
+    if !is_valid(&face)? {
+        fail!("the result face is invalid (self-intersecting)");
+    }
+    // (It is negative when the outline runs the wrong way round.)
+    if signed_area(&face)? <= 1e-9 {
+        fail!("the result has no area");
+    }
+    Ok(face)
+}
+
+/// An error when the closed `curve` in the plane z = 0 crosses or touches itself elsewhere than where it
+/// begins and ends.
+fn meets_itself_only_at_its_ends(curve: &HCurve) -> Answer<()> {
+    let Some(flat) = to_2d(curve, &Pln::new(Ax3::from_ax2(&gp::XOY)))? else {
+        fail!("the curve does not lie in its plane");
+    };
+    let meets = InterCurveCurve::new_self(&flat, confusion())?;
+    if !meets.is_done() || meets.nb_segments() > 0 {
+        fail!("could not establish a simple outline (crossing or tangency)");
+    }
+    for at in meets.intersector().points() {
+        let (a, b) = (at.param_on_first(), at.param_on_second());
+        // A third branch through the ends is still an error: it meets them at another parameter.
+        if (a.min(b) - curve.first_parameter()).abs() > p_confusion()
+            || (a.max(b) - curve.last_parameter()).abs() > p_confusion()
+        {
+            fail!("the outline crosses itself between landmarks");
+        }
+    }
+    Ok(())
 }
 
 /// `s`, when it is a flat face in the plane z = 0. Every edge has to lie there, which also tells of the plane.
@@ -299,13 +369,53 @@ impl OcctCtx {
     /// The face inside an ellipse with these radii along X and Y. It begins at +X, whichever is the
     /// larger.
     pub fn profile_ellipse(&mut self, rx: f64, ry: f64) -> Result<usize> {
-        not_yet("profile_ellipse")
+        called("ellipse_profile", || {
+            if !positive(&[rx, ry]) {
+                fail!("ellipse radii must be positive and finite");
+            }
+            // The kernel counts the angle of an ellipse from its longer axis.
+            let (along, first) = if rx >= ry {
+                (gp::DX, 0.0)
+            } else {
+                (gp::DY, -PI / 2.0)
+            };
+            let axes = Ax2::new(gp::ORIGIN, gp::DZ, along)?;
+            let ellipse = Ellipse::new(axes, rx.max(ry), rx.min(ry))?;
+            let whole = first + 2.0 * PI;
+            let edge = MakeEdge::curve_params(&Arc::new(Curve::Ellipse(ellipse)), first, whole)?;
+            let wire = joined([edge])?;
+            self.push(finished_profile(ground_face(&wire)?)?, FaceHist::New)
+        })
     }
 
-    /// The face inside the closed C2 spline through 3 to 1024 points (x and y each), one edge from
-    /// point to point. An error when it crosses itself.
+    /// The face inside the closed cubic spline through 3 to 1024 points (x and y each), one edge from point to
+    /// point. It is C2 but for its first point, where it is C1. An error when it crosses itself.
     pub fn profile_spline(&mut self, pts: &[f64]) -> Result<usize> {
-        not_yet("profile_spline")
+        called("spline_profile", || {
+            let points = match pts.as_chunks::<2>() {
+                (points, []) if (3..=1024).contains(&points.len()) => points,
+                _ => fail!("needs 3 to 1024 landmarks"),
+            };
+            if !finite(pts) {
+                fail!("non-finite landmark");
+            }
+            let points: Vec<Pnt> = (points.iter()).map(|&[x, y]| Pnt::new(x, y, 0.0)).collect();
+            let mut through = GeomApiInterpolate::new(&points, true, confusion())?;
+            through.perform()?;
+            if !through.is_done() {
+                fail!("could not interpolate the landmarks");
+            }
+            let spline = through.curve()?;
+            let knots = spline.knots().to_vec();
+            let curve = Arc::new(Curve::BSpline(spline));
+            meets_itself_only_at_its_ends(&curve)?;
+            // One edge from knot to knot: each is a polynomial, which the kernel integrates exactly, and
+            // the sections of a loft find each other by them.
+            let spans = knots.windows(2);
+            let edges = spans.map(|span| MakeEdge::curve_params(&curve, span[0], span[1]));
+            let wire = joined(edges.collect::<std::result::Result<Vec<_>, _>>()?)?;
+            self.push(finished_profile(ground_face(&wire)?)?, FaceHist::New)
+        })
     }
 
     /// Face `h` with its outline moved outwards by `distance` (mm), corners rounded; inwards when

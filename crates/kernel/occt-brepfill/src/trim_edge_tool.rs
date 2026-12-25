@@ -35,6 +35,7 @@ pub struct TrimEdgeTool {
     offset: f64,
     bis: Geom2dAdaptorCurve,
     only_nearest: bool,
+    only_met: bool,
 }
 
 /// The distance of a point from a curve or point.
@@ -119,13 +120,19 @@ impl TrimEdgeTool {
     /// BRepFill_TrimEdgeTool(Bisec, S1, S2, Offset)
     pub fn new(bisec: &Bisec, s1: &Geometry, s2: &Geometry, offset: f64) -> Result<TrimEdgeTool> {
         let bis: HCurve2d = Arc::new(Curve2d::Trimmed(simple_expression(bisec)?));
-        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false })
+        Ok(TrimEdgeTool { s1: s1.clone(), s2: s2.clone(), offset, bis: Geom2dAdaptorCurve::new(&bis)?, only_nearest: false, only_met: false })
     }
 
     /// The parallel of a curve that bends more than the offset allows turns back on itself. From now on only those of
     /// its points are crossings that have no nearer point on the curve.
     pub fn only_nearest(mut self, yes: bool) -> TrimEdgeTool {
         self.only_nearest = yes;
+        self
+    }
+
+    /// From now on parallels that pass each other closely do not cross.
+    pub fn only_met(mut self, yes: bool) -> TrimEdgeTool {
+        self.only_met = yes;
         self
     }
 
@@ -203,9 +210,9 @@ impl TrimEdgeTool {
             tries += 1;
         }
 
-        if tries > 0 && simple(&ac1) && simple(&ac2) {
-            // With the large tolerances of the tries, parallels that pass each other closely look like one. OCCT takes
-            // these for crossings.
+        if self.only_met && tries > 0 && simple(&ac1) && simple(&ac2) {
+            // With the large tolerances of the tries, parallels that pass each other closely look as if they met. OCCT
+            // takes these for crossings.
             const FAR: f64 = 100. * precision::confusion();
             for (list, ac) in [(&mut params, &ac1), (&mut points2, &ac2)] {
                 let mut near = Vec::with_capacity(list.len());
@@ -339,25 +346,25 @@ impl TrimEdgeTool {
 
     /// IsInside: the point is nearer to the elements than the offset.
     pub fn is_inside(&self, p: &Pnt2d) -> Result<bool> {
-        let mut dist = f64::MAX;
+        Ok(self.distance(p)? < self.offset.abs() - precision::confusion())
+    }
+
+    /// The two parallels lie on each other from the start of the bisector to its end, and nothing is left between them.
+    /// (Both ends are known to be at the offset.)
+    pub fn is_flat(&self) -> Result<bool> {
+        let middle = (self.bis.first_parameter() + self.bis.last_parameter()) * 0.5;
+        Ok(self.distance(&self.bis.value(middle)?)? < self.offset.abs() + precision::confusion())
+    }
+
+    /// The distance of a point of the bisector from the elements.
+    fn distance(&self, p: &Pnt2d) -> Result<f64> {
         if let Geometry::Point(p1) = &self.s1 {
-            dist = p.distance(p1);
-        } else if let Geometry::Point(p2) = &self.s2 {
-            dist = p.distance(p2);
-        } else {
-            let c1 = self.s1.curve()?;
-            let (f, l) = (c1.first_parameter(), c1.last_parameter());
-            let projector = ProjectPointOnCurve2d::init(p, c1, f, l)?;
-            if projector.nb_points() > 0 {
-                dist = projector.lower_distance()?;
-            }
-            let (df, dl) = (p.distance(&c1.d0(f)?), p.distance(&c1.d0(l)?));
-            let dist_min = if dl < df { dl } else { df };
-            if dist > dist_min {
-                dist = dist_min;
-            }
+            return Ok(p.distance(p1));
         }
-        Ok(dist < self.offset.abs() - precision::confusion())
+        if let Geometry::Point(p2) = &self.s2 {
+            return Ok(p.distance(p2));
+        }
+        distance_to(p, &self.s1)
     }
 }
 

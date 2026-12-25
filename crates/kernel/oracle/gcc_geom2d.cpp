@@ -2,6 +2,8 @@
 // B-spline curves. A curve is written as first last kind and what it is made of:
 //   0 line: x y dx dy | 1 circle: x y, X direction, Y direction, r | 2 ellipse: the same, two radii
 //   3 B-spline: poles, their coordinates, weights or none (count first), knots, multiplicities, degree
+//   4 Bezier curve: poles, their coordinates, weights or none | 5 hyperbola: as 2 | 6 parabola: as 1, focal length
+//   7 offset curve: the distance and the basis curve, a kind and what it is made of | 8 periodic B-spline: as 3
 // Argument: figures per constructor (default 8).
 #include "gcc_common.hxx"
 #include <Geom2dAdaptor_Curve.hxx>
@@ -14,34 +16,46 @@
 #include <Geom2dGcc_Lin2dTanObl.hxx>
 #include <Geom2dGcc_QualifiedCurve.hxx>
 #include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_CartesianPoint.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom2d_Ellipse.hxx>
+#include <Geom2d_Hyperbola.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom2d_OffsetCurve.hxx>
+#include <Geom2d_Parabola.hxx>
 #include <cstdlib>
 using namespace gcc;
 using Point = occ::handle<Geom2d_Point>;
 
+inline void in(V &v, const occ::handle<Geom2d_Curve> &c) {
+  auto poles = [&](const auto &b) {
+    put(v, (double)b->NbPoles());
+    for (int i = 1; i <= b->NbPoles(); i++) put(v, b->Pole(i));
+    put(v, b->IsRational() ? (double)b->NbPoles() : 0.);
+    if (b->IsRational()) for (int i = 1; i <= b->NbPoles(); i++) put(v, b->Weight(i));
+  };
+  if (auto x = occ::down_cast<Geom2d_Line>(c)) { put(v, 0.); put(v, x->Lin2d()); }
+  else if (auto x = occ::down_cast<Geom2d_Circle>(c)) { put(v, 1.); put(v, x->Circ2d()); }
+  else if (auto x = occ::down_cast<Geom2d_Ellipse>(c)) { put(v, 2.); put(v, x->Elips2d()); }
+  else if (auto x = occ::down_cast<Geom2d_BezierCurve>(c)) { put(v, 4.); poles(x); }
+  else if (auto x = occ::down_cast<Geom2d_Hyperbola>(c)) { put(v, 5.); put(v, x->Hypr2d()); }
+  else if (auto x = occ::down_cast<Geom2d_Parabola>(c)) { put(v, 6.); put(v, x->Parab2d()); }
+  else if (auto x = occ::down_cast<Geom2d_OffsetCurve>(c)) { put(v, 7.); put(v, x->Offset()); in(v, x->BasisCurve()); }
+  else {
+    auto b = occ::down_cast<Geom2d_BSplineCurve>(c);
+    put(v, b->IsPeriodic() ? 8. : 3.);
+    poles(b);
+    put(v, (double)b->NbKnots());
+    for (int i = 1; i <= b->NbKnots(); i++) put(v, b->Knot(i));
+    for (int i = 1; i <= b->NbKnots(); i++) put(v, (double)b->Multiplicity(i));
+    put(v, (double)b->Degree());
+  }
+}
 inline void in(V &v, const Geom2dAdaptor_Curve &c) {
   put(v, c.FirstParameter());
   put(v, c.LastParameter());
-  switch (c.GetType()) {
-    case GeomAbs_Line: put(v, 0.); put(v, c.Line()); break;
-    case GeomAbs_Circle: put(v, 1.); put(v, c.Circle()); break;
-    case GeomAbs_Ellipse: put(v, 2.); put(v, c.Ellipse()); break;
-    default: {
-      occ::handle<Geom2d_BSplineCurve> b = c.BSpline();
-      put(v, 3.);
-      put(v, (double)b->NbPoles());
-      for (int i = 1; i <= b->NbPoles(); i++) put(v, b->Pole(i));
-      put(v, b->IsRational() ? (double)b->NbPoles() : 0.);
-      if (b->IsRational()) for (int i = 1; i <= b->NbPoles(); i++) put(v, b->Weight(i));
-      put(v, (double)b->NbKnots());
-      for (int i = 1; i <= b->NbKnots(); i++) put(v, b->Knot(i));
-      for (int i = 1; i <= b->NbKnots(); i++) put(v, (double)b->Multiplicity(i));
-      put(v, (double)b->Degree());
-    }
-  }
+  in(v, c.Curve());
 }
 inline void in(V &v, const Geom2dGcc_QualifiedCurve &c) { in(v, c.Qualified()); put(v, (double)c.Qualifier()); }
 inline void in(V &v, const Point &p) { put(v, p->Pnt2d()); }
@@ -72,8 +86,11 @@ static Geom2dAdaptor_Curve spline(Gen &g) {
   occ::handle<Geom2d_Curve> c = rat ? new Geom2d_BSplineCurve(p, w, K, M, deg) : new Geom2d_BSplineCurve(p, K, M, deg);
   return Geom2dAdaptor_Curve(c);
 }
+/// Another source of curves, when set.
+static std::function<Geom2dAdaptor_Curve(Gen &, bool)> other_curve;
 /// `any`: also a line or a circle.
 static Geom2dAdaptor_Curve curve(Gen &g, bool any = true) {
+  if (other_curve) return other_curve(g, any);
   int k = any ? g.pick(10) : 5 + g.pick(5);
   if (k < 2) {
     gp_Lin2d l = g.lin();
@@ -165,11 +182,9 @@ void answer(V &v, const Geom2dGcc_Lin2dTanObl &s) {
   }
 }
 
-int main(int argc, char **argv) {
-  int n = argc > 1 ? std::atoi(argv[1]) : 8;
-  Gen g(20261226);
+/// Every constructor on `n` figures of the generator.
+void figures(Gen &g, int n) {
   auto point = [&] { return Point(new Geom2d_CartesianPoint(g.pnt())); };
-  out.begin("gcc_geom2d");
 #define EACH for (int k = 0; k < n; k++)
   // The class that rounds corners, twice as often and also on curves that meet.
   EACH { auto a = curve(g), b = curve(g); auto p = qual(g, a), q = qual(g, b); double r = g.radius();
@@ -198,5 +213,13 @@ int main(int argc, char **argv) {
   EACH { auto a = curve(g); auto p = qual(g, a); gp_Pnt2d c = g.pnt(); double u = param(g, a); run<Geom2dGcc_Lin2d2Tan>("Lin2d2Tan.curve_pnt_from", p, c, 1e-6, u); }
   EACH { auto a = curve(g); auto p = qual(g, a); gp_Lin2d c = g.lin(); run<Geom2dGcc_Lin2dTanObl>("Lin2dTanObl.curve_lin", p, c, 1e-6, g.r.uniform(-3, 3)); }
   EACH { auto a = curve(g); auto p = qual(g, a); gp_Lin2d c = g.lin(); double u = param(g, a); run<Geom2dGcc_Lin2dTanObl>("Lin2dTanObl.curve_lin_from", p, c, 1e-6, u, g.r.uniform(-3, 3)); }
+}
+#ifndef GCC_FIGURES_ONLY
+int main(int argc, char **argv) {
+  int n = argc > 1 ? std::atoi(argv[1]) : 8;
+  Gen g(20261226);
+  out.begin("gcc_geom2d");
+  figures(g, n);
   out.end();
 }
+#endif

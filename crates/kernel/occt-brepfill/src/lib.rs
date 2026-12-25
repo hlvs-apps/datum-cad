@@ -42,6 +42,7 @@ pub mod section_law;
 pub mod section_placement;
 pub mod sweep;
 pub mod trim_shell_corner;
+mod spine_distance;
 pub mod trim_edge_tool;
 pub mod wire_to_face;
 
