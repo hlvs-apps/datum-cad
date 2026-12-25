@@ -3,7 +3,7 @@
 
 use super::poly_data::{mask, BiPoint, HidingTriangle, PackedBox, PolyShellData, TOL_PARAM};
 use super::EdgeStatus;
-use crate::{Error, Result};
+use crate::Result;
 use occt_bnd::BndBox;
 use occt_gp::{precision, XYZ};
 
@@ -69,8 +69,8 @@ impl PolyAlgo {
     pub fn update(&mut self) -> Result<()> {
         let mut all = BndBox::new();
         self.shells.iter().for_each(|s| s.update_global_min_max(&mut all));
-        let (x_min, y_min, z_min, x_max, y_max, z_max) =
-            all.get().map_err(|_| Error::ConstructionError("HLRAlgo_PolyAlgo::Update: nothing to draw"))?;
+        // Without a segment and without a triangle that hides there is nothing to do.
+        let Ok((x_min, y_min, z_min, x_max, y_max, z_max)) = all.get() else { return Ok(()) };
         let d = [x_max - x_min, y_max - y_min, z_max - z_min];
         let mut precad = d[0];
         for x in d {

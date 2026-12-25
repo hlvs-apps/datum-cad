@@ -295,7 +295,7 @@ fn drawings(which: impl Fn(u32) -> bool) {
 }
 
 #[test]
-#[ignore = "fault: Algo::hide_by, a body before another does not hide it; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn seen_and_hidden_by_the_equations_of_the_bodies() {
     drawings(|n| !WRONG_IN_OCCT.contains(&n));
 }
@@ -322,7 +322,6 @@ fn block(x: f64, y: f64, z: f64, d: V3) -> Shape {
 /// A small box over one side of a plate, seen from above, at all distances from the plate: 4 of the 10 of that side are
 /// hidden, on the upper and on the lower face.
 #[test]
-#[ignore = "fault: Algo::hide_by turns the test of the boxes round, so a body before another does not hide it"]
 fn a_box_over_a_plate_hides_a_part_of_its_side() {
     for z in [2.0, 2.5, 5.0, 100.0] {
         let (plate, small) = (block(0.0, 0.0, 0.0, [10.0, 10.0, 2.0]), block(3.0, -1.0, z, [4.0, 4.0, 2.0]));
@@ -343,7 +342,6 @@ fn a_box_over_a_plate_hides_a_part_of_its_side() {
 /// The eye is 100 over the corner of a box 10 high, so one edge of the box is a point: the upper face is seen, larger
 /// by 100 / 90.
 #[test]
-#[ignore = "fault: HlrCurve::update gives an error for a line that points at the eye"]
 fn a_box_with_the_eye_over_its_corner() {
     let s = block(0.0, 0.0, 0.0, [10.0, 10.0, 10.0]);
     let mut a = Algo::new();

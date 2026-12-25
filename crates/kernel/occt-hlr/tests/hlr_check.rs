@@ -3,13 +3,14 @@
 //! line; one without lines, where OCCT itself crashes or does not end, only has to end here. `HLR_CHECK=<file>` takes
 //! the cases from another file, `HLR_CHECK_ONE=<id>` one of them, and `HLR_CHECK_LIMIT=<seconds>` is the time for one.
 
-use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, XYZ};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
+use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3, XYZ};
 use occt_hlr::hlralgo::Projector;
 use occt_hlr::hlrappli::ReflectLines;
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_hlr::hlrbrep::{PolyAlgo, PolyHlrToShape};
 use occt_testkit::{f, fa};
-use occt_topo::{Explorer, Shape, ShapeEnum};
+use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum};
 use serde_json::Value;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -200,56 +201,112 @@ fn random_drawings() {
     golden("hlr_check");
 }
 
+/// Drawings with iso lines, or with a line exactly behind another one, in which a flat face has a parallel for a border.
+/// OCCT takes a spline beside it there (DEPARTURES.md, `trimmed_on_plane`), and so other bounds of the face, on which the
+/// places of the iso lines depend. With the parallel stored in the body both draw the same, see
+/// `flat_faces_with_parallels_for_borders`.
+const OTHER_BOUNDS: [&str; 5] = ["offsets-4", "offsets-112", "offsets-114", "offsets-181", "offsets-188"];
+
 #[test]
-#[ignore = "fault: all the drawings that went wrong; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn random_drawings_that_went_wrong() {
-    golden("hlr_check_faulty");
+    let text = std::fs::read_to_string(occt_testkit::golden_path("hlr_check_faulty")).unwrap();
+    let left: Vec<&str> = text.lines().filter(|l| !OTHER_BOUNDS.iter().any(|o| l.contains(&format!("\"{o}\"")))).collect();
+    run(&left.join("\n"), &[]);
 }
 
 #[test]
-#[ignore = "fault: Algo::hide_by turns the test of the boxes round, so a body before another does not hide it"]
+fn flat_faces_with_parallels_for_borders() {
+    golden("hlr_check_parallels_few");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_flat_faces_with_parallels_for_borders() {
+    golden("hlr_check_parallels");
+}
+
+/// Here OCCT leaves out a piece of an outline, because it reads past the end of its list of lines (DEPARTURES.md,
+/// `fill_pnts_in_holes`). An outline runs where the normal of the face turns away from the view, and there it does so
+/// between the parameters 0.0905 and 0.0925. (Of this wild face OCCT and the port both miss other, small outlines.)
+#[test]
+fn an_outline_that_occt_leaves_out() {
+    let text = std::fs::read_to_string(occt_testkit::golden_path("hlr_check_lost_outline")).unwrap();
+    let c: Value = serde_json::from_str(text.lines().find(|l| l.starts_with("{\"id\"")).unwrap().trim_end_matches(',')).unwrap();
+    let body = occt_topo::brep_tools::read(c["bodies"][0].as_str().unwrap()).unwrap().shape;
+    let [x, y, z] = fa(&c["n"]);
+    let view = Vec3::new(x, y, z);
+    let mut a = Algo::new();
+    a.add(&body, 0);
+    let [x, y, z] = fa(&c["x"]);
+    a.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), Dir::from_vec(view).unwrap(), Dir::new(x, y, z).unwrap()).unwrap()));
+    a.update().unwrap();
+    a.hide().unwrap();
+    let mut lines: Vec<Pnt> = Vec::new();
+    for visible in [true, false] {
+        let s = compound_of_edges(&mut a, None, Kind::OutLine, visible, true).unwrap().unwrap();
+        for c in Explorer::find(&s, ShapeEnum::Edge).map(|e| BRepAdaptorCurve::new(&Edge::from_shape_unchecked(e)).unwrap()) {
+            let (f, l) = (c.first_parameter(), c.last_parameter());
+            lines.extend((0..=2000).map(|i| c.d0(f + (l - f) * i as f64 / 2000.0).unwrap()));
+        }
+    }
+    let face = Face::from_shape_unchecked(Explorer::find(&body, ShapeEnum::Face).collect::<Vec<_>>().remove(0));
+    let s = BRepAdaptorSurface::new(&face, true).unwrap();
+    let turned = |u: f64, v: f64| {
+        let d = s.d1(u, v).unwrap();
+        d.d1u.crossed(&d.d1v).dot(&view) > 0.0
+    };
+    for i in 0..10 {
+        let v = 0.553 + 0.004 * i as f64;
+        let (mut lo, mut hi) = (0.0905, 0.0925);
+        let before = turned(lo, v);
+        assert_ne!(before, turned(hi, v), "no outline between {lo} and {hi} at {v}");
+        for _ in 0..50 {
+            let m = 0.5 * (lo + hi);
+            if turned(m, v) == before { lo = m } else { hi = m }
+        }
+        let p = s.d0(lo, v).unwrap();
+        let far = lines.iter().map(|q| p.distance(q)).fold(f64::INFINITY, f64::min);
+        assert!(far < 1e-3, "the outline at ({lo} {v}) is {far} from the next line drawn");
+    }
+}
+
+#[test]
 fn a_body_wholly_before_another() {
     faults(&["groups-40", "groups-47", "groups-39"]);
 }
 
 #[test]
-#[ignore = "fault: HlrCurve::update gives an error for a line that points at the eye"]
 fn an_edge_that_points_at_the_eye() {
     faults(&["prims-6", "groups-9"]);
 }
 
 #[test]
-#[ignore = "fault: occt-extrema2 grid_eval has no offset curves (NotImplemented), the drawing fails"]
 fn faces_swept_from_an_offset_curve() {
     faults(&["offsets-28", "offsets-12", "offsets-33", "offsets-162", "offsets-133"]);
 }
 
 #[test]
-#[ignore = "fault: a flat face bordered by an offset curve leaves the whole body out of the drawing"]
 fn flat_faces_bordered_by_an_offset_curve() {
-    faults(&["offsets-27", "offsets-4", "offsets-122"]);
+    faults(&["offsets-27", "offsets-122"]);
 }
 
 #[test]
-#[ignore = "fault: occt-intss IWalking::fill_pnts_in_holes panics on a line that was given up"]
 fn an_offset_of_a_turned_face_seen_along_its_axis() {
     faults(&["offsets-150"]);
 }
 
 #[test]
-#[ignore = "fault: iso lines on a face whose edge has no vertices panic"]
 fn iso_lines_up_to_an_edge_without_vertices() {
     faults(&["odd-776"]);
 }
 
 #[test]
-#[ignore = "fault: after an iso line that cannot be cut to the face OCCT takes the same parameter again"]
 fn iso_lines_after_one_that_fails() {
     faults(&["solids-157"]);
 }
 
 #[test]
-#[ignore = "fault: occt-int2d finds other crossings of curves that run round many times"]
 fn iso_lines_that_run_round_many_times() {
     faults(&["file:real3/fillet_box.brep-1"]);
 }

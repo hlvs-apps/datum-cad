@@ -1,7 +1,7 @@
 // Random and awkward drawings: hlr_check <family> <first seed> <last seed> [full|bodies]. One case on a line for each
 // seed: the bodies as text, the view, and for every kind of line the number of edges and a sum over the text of the
 // compound; with `full` the texts themselves, with `bodies` no drawing. OCCT crashes or does not end on some seeds, so run
-// a few at a time. Families: plate housing solids splines sheets moved prims sweeps odd offsets known groups, mesh and
+// a few at a time. Families: plate housing solids splines sheets moved prims sweeps odd offsets parallels known groups, mesh and
 // meshes for HLRBRep_PolyAlgo, file:<path> for a .brep file and parts:<path> for its solids as bodies of their own.
 // The goldens hlr_check, hlr_check_few, hlr_check_faults and hlr_check_faulty hold cases of all of them, hlr_known the
 // seeds 1 to 320 of known.
@@ -17,6 +17,8 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom2d_OffsetCurve.hxx>
+#include <GeomAPI.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -504,6 +506,27 @@ TopoDS_Shape offsets(Rnd& r) {
   }
 }
 
+// A body of offsets, and on its flat faces the border curves that are parallels are stored as parallels. Without that
+// OCCT approximates them there, and the port does not.
+TopoDS_Shape parallels(Rnd& r) {
+  const TopoDS_Shape s = offsets(r);
+  for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next()) {
+    const TopoDS_Face face = TopoDS::Face(f.Current());
+    const auto plane = occ::down_cast<Geom_Plane>(BRep_Tool::Surface(face));
+    if (plane.IsNull()) continue;
+    for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+      double a, b;
+      const auto c = occ::down_cast<Geom_OffsetCurve>(BRep_Tool::Curve(edge, a, b));
+      const gp_Dir n = plane->Pln().Axis().Direction();
+      if (c.IsNull() || !c->Direction().IsParallel(n, 1e-9)) continue;
+      const auto basis = GeomAPI::To2d(c->BasisCurve(), plane->Pln());
+      BRep_Builder().UpdateEdge(edge, new Geom2d_OffsetCurve(basis, c->Direction() * n > 0 ? c->Offset() : -c->Offset()), face, 1e-6);
+    }
+  }
+  return s;
+}
+
 // A body with its recipe: [operation, kind, sizes, origin, Z axis, X axis] for each part, so that a test can tell without
 // a kernel which points lie in it. Operations: 0 add, 1 cut, 2 common; kinds: 0 box, 1 cylinder, 2 cone, 3 ball, 4 ring.
 TopoDS_Shape recipe(Rnd& r, const gp_Vec& at, std::string& out) {
@@ -603,7 +626,7 @@ int main(int argc, char** argv) {
   const bool full = argc > 4 && !strcmp(argv[4], "full"), only = argc > 4 && !strcmp(argv[4], "bodies");
   const std::vector<std::pair<std::string, std::function<TopoDS_Shape(Rnd&)>>> families = {
     {"plate", plate}, {"housing", housing}, {"solids", solids}, {"splines", splines}, {"sheets", sheets},
-    {"moved", moved}, {"prims", prims}, {"sweeps", sweeps}, {"odd", odd}, {"offsets", offsets},
+    {"moved", moved}, {"prims", prims}, {"sweeps", sweeps}, {"odd", odd}, {"offsets", offsets}, {"parallels", parallels},
     {"mesh", [](Rnd& r) { return r.one_in(4) ? offsets(r) : r.one_in(6) ? odd(r) : any(r); }}};
   uint64_t base = sum(family);
   Out out;
