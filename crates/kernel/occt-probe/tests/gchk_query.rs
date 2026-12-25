@@ -97,7 +97,7 @@ fn answer(k: &str, x: &[f64], b: &[Body; 2]) -> R<Vec<f64>> {
             }
         }
         "i" | "I" => {
-            let mut i = CurvesFaceIntersector::new(&b[0].face(x[0])?, true)?;
+            let mut i = CurvesFaceIntersector::with_options(&b[0].face(x[0])?, 1e-7, true, k == "I")?;
             i.perform(&Lin::from_pnt_dir(p(1), Dir::new(x[4], x[5], x[6])?), -f64::MAX, f64::MAX)?;
             o.push(i.is_done() as i32 as f64);
             if i.is_done() {
@@ -319,7 +319,6 @@ fn many_questions_have_the_answers_of_occt() {
 }
 
 #[test]
-#[ignore = "fault: CurvesFaceIntersector has no Tol and no UseBToler, which OCCT and datum's rays leave at true: a ray through an edge or a corner of the face finds nothing, or In instead of On"]
 fn a_ray_through_the_border_of_a_face_finds_it() {
     check("gchk_query", "I");
 }

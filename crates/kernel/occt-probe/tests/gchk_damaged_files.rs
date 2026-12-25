@@ -66,7 +66,6 @@ fn damaged_text_files_are_read_or_refused() {
 }
 
 #[test]
-#[ignore = "fault: occt_topo::brep_tools::read cuts its text at bytes and panics where a letter is longer than one"]
 fn text_files_with_foreign_letters_are_read_or_refused() {
     check("text", texts(), |b| brep_tools::read(&String::from_utf8_lossy(b)).is_ok());
 }

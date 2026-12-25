@@ -165,7 +165,14 @@ impl BuilderAlgo {
     pub(crate) fn take_result(&mut self, b: &mut Builder) {
         self.report.merge(b.report());
         if !b.has_errors() {
-            self.set_result(b.shape().clone(), b.history().cloned());
+            // Merged into an empty history: a shape that generated something is not removed in that, though nothing of
+            // it is left.
+            let history = b.history().map(|h| {
+                let mut merged = History::new();
+                merged.merge(h);
+                merged
+            });
+            self.set_result(b.shape().clone(), history);
         }
         self.filler = b.pave_filler.take();
     }

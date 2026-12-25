@@ -175,7 +175,6 @@ fn same_body(ours: &Said, theirs: &Said) -> Option<String> {
 }
 
 #[test]
-#[ignore = "fault: MinStep3D (occt-bop tools.rs, min_step_3d) looks 5e-6 beside an edge of flat faces, OCCT 5e-4: a slab and a bore whose walls are 1e-5 apart lose their common part, without an error"]
 fn walls_a_hair_apart_keep_their_common_part() {
     let bad = differences("gchk_booleans", same_body);
     assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
@@ -209,7 +208,6 @@ fn designs_come_out_as_in_occt() {
 /// BRepAlgoAPI_BuilderAlgo::BuildResult merges the history of the builder into an empty one, and a shape that has
 /// generated something is no longer removed in that.
 #[test]
-#[ignore = "fault: BuilderAlgo::take_result hands on the history without BRepTools_History::Merge, so is_deleted says true for a face that is gone but left section edges, where OCCT says false"]
 fn the_history_is_that_of_occt() {
     let bad = differences("gchk_booleans", |ours, theirs| {
         (ours.counts == theirs.counts && ours.history != theirs.history).then(|| format!("{}\n    OCCT {}", ours.history, theirs.history))

@@ -81,8 +81,8 @@ pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
         6 => {
             let rational = i.boolean();
             let degree = i.degree();
-            let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            let n = degree.saturating_add(1).max(0) as usize;
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt());
                 if rational {
@@ -213,8 +213,8 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
         6 => {
             let rational = i.boolean();
             let degree = i.degree();
-            let n = (degree + 1).max(0) as usize;
-            let (mut poles, mut weights) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            let n = degree.saturating_add(1).max(0) as usize;
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt2d());
                 if rational {
@@ -330,8 +330,8 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
         8 => {
             let (ur, vr) = (i.boolean(), i.boolean());
             let (ud, vd) = (i.degree(), i.degree());
-            let (nu, nv) = ((ud + 1).max(0) as usize, (vd + 1).max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nu * nv), Vec::with_capacity(nu * nv));
+            let (nu, nv) = (ud.saturating_add(1).max(0) as usize, vd.saturating_add(1).max(0) as usize);
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..nu * nv {
                 poles.push(i.pnt());
                 if ur || vr {
@@ -353,7 +353,7 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
             let (ud, vd) = (i.degree(), i.degree());
             let (nup, nvp) = (i.int().max(0) as usize, i.int().max(0) as usize);
             let (nuk, nvk) = (i.int().max(0) as usize, i.int().max(0) as usize);
-            let (mut poles, mut weights) = (Vec::with_capacity(nup * nvp), Vec::with_capacity(nup * nvp));
+            let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..nup * nvp {
                 poles.push(i.pnt());
                 if ur || vr {
@@ -364,10 +364,13 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
                 }
             }
             let knots = |n: usize, i: &mut S| {
-                let (mut k, mut m) = (Vec::with_capacity(n), Vec::with_capacity(n));
+                let (mut k, mut m) = (Vec::new(), Vec::new());
                 for _ in 0..n {
                     k.push(i.real());
                     m.push(i.int());
+                    if i.failed() {
+                        break;
+                    }
                 }
                 (k, m)
             };

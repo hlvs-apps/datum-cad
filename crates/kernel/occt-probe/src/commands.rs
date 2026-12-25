@@ -167,7 +167,7 @@ fn section(s: Shape, x: f64) -> Outcome<Shape> {
 fn ray(s: &Shape, line: &Lin) -> Outcome<Vec<f64>> {
     let mut hits = vec![];
     for f in each(s, ShapeEnum::Face) {
-        let mut i = CurvesFaceIntersector::new(&Face::try_from(f)?, true)?;
+        let mut i = CurvesFaceIntersector::new(&Face::try_from(f)?, 1e-7)?;
         i.perform(line, -1e6, 1e6)?;
         hits.extend((1..=i.nb_pnt()).map(|k| i.w_parameter(k)));
     }
