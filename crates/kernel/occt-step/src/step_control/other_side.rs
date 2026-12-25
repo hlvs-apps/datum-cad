@@ -14,7 +14,7 @@ use crate::step_data::StepModel;
 use crate::transfer::{Sides, UnsureFace};
 use occt_check::Analyzer;
 use occt_geom::HSurface;
-use occt_gprop::volume_properties;
+use occt_gprop::{surface_properties, volume_properties};
 use occt_shapeanalysis::prelude::{as_f, as_v, point_of, surface_of, tol_of};
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisSurface;
 use occt_topo::{Explorer, Orientation, Shape, ShapeEnum};
@@ -25,21 +25,40 @@ const MOST_FACES: usize = 8;
 /// More than any number of wrong flags.
 const NO_BODY: usize = 1_000_000;
 
-/// The faces of a shape: their surfaces, which no two share, and on which side of them the material is.
-pub(super) fn sides_of(shape: &Shape) -> Vec<(HSurface, Orientation)> {
+/// The surface of a face, which no two share, and on which side of it the material is.
+type Side = (HSurface, Orientation);
+
+fn sides(shape: &Shape) -> Vec<Side> {
     let faces = Explorer::new(shape, ShapeEnum::Face, ShapeEnum::Shape);
     faces.filter_map(|f| Some((surface_of(&as_f(&f))?, f.orientation()))).collect()
 }
 
-/// How many faces the healing turned.
-pub(super) fn nb_turned(told: &[(HSurface, Orientation)], healed: &Shape) -> usize {
-    let now: HashMap<_, _> = sides_of(healed).into_iter().map(|(s, o)| (Arc::as_ptr(&s), o)).collect();
-    told.iter().filter(|(s, o)| now.get(&Arc::as_ptr(s)).is_some_and(|n| n != o)).count()
+/// The faces of a shape, shell by shell. With each shell: whether it is a cavity.
+pub(super) fn sides_of(shape: &Shape) -> Vec<(bool, Vec<Side>)> {
+    let mut all = Vec::new();
+    for solid in Explorer::new(shape, ShapeEnum::Solid, ShapeEnum::Shape) {
+        let shells = Explorer::new(&solid, ShapeEnum::Shell, ShapeEnum::Shape);
+        all.extend(shells.enumerate().map(|(i, shell)| (i > 0, sides(&shell))));
+    }
+    all
 }
 
-/// Whether the surfaces look inward.
+/// How many faces the healing turned. A whole cavity is not counted: many programs turn those the other way.
+pub(super) fn nb_turned(told: &[(bool, Vec<Side>)], healed: &Shape) -> usize {
+    let now: HashMap<_, _> = sides(healed).into_iter().map(|(s, o)| (Arc::as_ptr(&s), o)).collect();
+    let of_shell = |(is_cavity, sides): &(bool, Vec<Side>)| {
+        let nb = sides.iter().filter(|(s, o)| now.get(&Arc::as_ptr(s)).is_some_and(|n| n != o)).count();
+        if *is_cavity { nb.min(sides.len() - nb) } else { nb }
+    };
+    told.iter().map(of_shell).sum()
+}
+
+/// Whether the surfaces look inward, or a shell has nothing inside: two halves of a ball that lie on each other are closed,
+/// too.
 fn is_inside_out(body: &Shape) -> bool {
-    volume_properties(body, false, false).is_ok_and(|p| p.mass() < 0.)
+    let volume = |s: &Shape| volume_properties(s, false, false).map_or(0., |p| p.mass());
+    let is_flat = |s: Shape| surface_properties(&s, false).is_ok_and(|p| volume(&s).abs() < 1e-9 * p.mass().powf(1.5));
+    volume(body) <= 0. || Explorer::new(body, ShapeEnum::Shell, ShapeEnum::Shape).any(is_flat)
 }
 
 /// How many flags have to be wrong for this body.

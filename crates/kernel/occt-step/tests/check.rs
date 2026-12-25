@@ -10,7 +10,8 @@ use std::time::Duration;
 use occt_bop::{BooleanOperation, Operation};
 use occt_brepbuilder2::modifier::nurbs_convert::gtransform;
 use occt_check::Analyzer;
-use occt_gp::{Ax1, Dir, GTrsf, Pnt, Trsf, Vec3};
+use occt_geom::{Curve, Ellipse};
+use occt_gp::{Ax1, Ax2, Dir, GTrsf, Pnt, Trsf, Vec3};
 use occt_gprop::volume_properties;
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_step::for_datum::{import_step, write_step};
@@ -128,6 +129,50 @@ fn one_wrong_flag_of_many_is_found() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The top of a ball, a cone and half of a turned ellipse, in files that know no seam: the border of the round face is one
+/// circle, and the pole is somewhere inside.
+#[test]
+fn a_circle_round_a_pole_is_a_border() {
+    let bodies = [
+        ("cone", MakeOneAxis::cone(3., 0., 2.).unwrap().solid().unwrap().into_shape(), PI * 9. * 2. / 3.),
+        ("cone on its tip", MakeOneAxis::cone(0., 3., 2.).unwrap().solid().unwrap().into_shape(), PI * 9. * 2. / 3.),
+        ("half a ball", cut(MakeOneAxis::sphere(4.).solid().unwrap().into_shape(), boxed([9., 9., 9.], [-4.5, -4.5, -9.])), PI * 64. * 2. / 3.),
+        ("half an egg", half_egg(), PI * 9. * 5. * 2. / 3.),
+    ];
+    let mut wrong = Vec::new();
+    for (what, body, truth) in bodies {
+        assert!((volume(&body) - truth).abs() < 1e-3, "{what}: {} {truth}", volume(&body));
+        let mut text = without_pcurves(&text_of(&body));
+        let all = records(&text);
+        let edge_of = |oriented: &str| {
+            let r = all.iter().find(|r| r.starts_with(&format!("{oriented} = "))).unwrap();
+            r.split(',').nth(3).unwrap().to_owned()
+        };
+        let mut nb_seams = 0;
+        for l in all.iter().filter(|r| r.contains("= EDGE_LOOP(")) {
+            let list = l.split_once(",(").unwrap().1.trim_end_matches("));");
+            let edges: Vec<&str> = list.split(',').collect();
+            let once: Vec<&str> = edges.iter().copied().filter(|e| edges.iter().filter(|f| edge_of(f) == edge_of(e)).count() == 1).collect();
+            nb_seams += usize::from(once.len() < edges.len());
+            text = text.replace(&format!(",({list}));"), &format!(",({}));", once.join(",")));
+        }
+        assert_eq!(nb_seams, 1, "{what}");
+        let back = read(&text).unwrap();
+        if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+            wrong.push(format!("{what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An ellipse, 10 high and 6 wide, turned about its long axis, from its middle to the pole.
+fn half_egg() -> Shape {
+    let (side, up) = (Dir::new(0., -1., 0.).unwrap(), Dir::new(0., 0., 1.).unwrap());
+    let ellipse = Ellipse::new(Ax2::new(Pnt::new(0., 0., 0.), side, up).unwrap(), 5., 3.).unwrap();
+    let made = MakeOneAxis::revolution(None, Curve::Ellipse(ellipse).into(), Some((-PI / 2., 0.)), None);
+    made.unwrap().solid().unwrap().into_shape()
 }
 
 /// Whether reading comes to an end within 20 seconds, with whatever result, and without a panic.

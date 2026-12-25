@@ -613,8 +613,8 @@ fn make_dir(model: &StepModel, d: Handle<sg::Direction>) -> Result<Option<Dir>> 
 pub fn make_direction2d(model: &StepModel, d: Ref<sg::Direction>) -> Result<Option<Dir2d>> {
     let c = &model[d].direction_ratios;
     let [x, y, _] = c.xyz;
-    if c.len() >= 2 && is_valid_real(x) && is_valid_real(y) && XY::new(x, y).square_modulus() > gp::resolution() * gp::resolution() {
-        let d = (x * x + y * y).sqrt();
+    let d = (x * x + y * y).sqrt();
+    if c.len() >= 2 && d.is_finite() && XY::new(x, y).square_modulus() > gp::resolution() * gp::resolution() {
         return Ok(Some(Dir2d::new(x / d, y / d)?));
     }
     Ok(None)
