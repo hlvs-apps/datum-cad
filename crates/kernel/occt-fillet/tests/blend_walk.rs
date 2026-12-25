@@ -1904,14 +1904,12 @@ fn nasty_solids_like_occt() {
 }
 
 #[test]
-#[ignore = "fault: CSWalking::complete starts at zero instead of the first section (firstsol is missing)"]
 fn walks_to_a_curve_go_back_to_the_start() {
     let r = run("blend_cs_back");
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
 }
 
 #[test]
-#[ignore = "fault: a contact that ends at a pole of the face is an error (arc_transition wants a normal), OCCT finishes the walk"]
 fn walks_that_end_at_a_pole() {
     let r = run("blend_walk_to_pole");
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));

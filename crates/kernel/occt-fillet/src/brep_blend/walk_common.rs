@@ -9,7 +9,7 @@
 use occt_blend::blend::BlendPoint;
 use occt_blend::blend_func::cslib::{normal_d1, normal_singular, NormalStatus, VecArray2};
 use occt_blend::error::Result;
-use occt_blend::linear::linear2;
+use occt_blend::linear::{dir_unchecked, linear2};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_gp::{Dir, Pnt, Pnt2d, Vec3, XYZ};
 use occt_intss::intsurf::transition::Transition;
@@ -75,11 +75,13 @@ pub(super) fn arc_transition(
     let (u, v) = (at.p.x(), at.p.y());
     let s = surf.d1(u, v)?;
     let tgrst = linear2(at.d1.x(), s.d1u, at.d1.y(), s.d1v);
+    // At a pole the product has no length and no direction: the transition is undecided there, unless the line
+    // touches the restriction.
     let normal = match by {
         NormalBy::Product => s.d1u.crossed(&s.d1v),
         NormalBy::CSLib => Vec3::from_dir(&normal_at(surf, u, v, s.d1u, s.d1v)?),
     };
-    make_transition(&tgline, &tgrst, &Dir::from_vec(normal)?, t_line, t_arc);
+    make_transition(&tgline, &tgrst, &dir_unchecked(normal), t_line, t_arc);
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 //! `gp_Vec::SetLinearForm` and `gp_Vec2d::SetLinearForm` as functions that return the vector, and `std::min` and
 //! `std::max`.
 
-use occt_gp::{Vec2d, Vec3, XYZ};
+use occt_gp::{Dir, Dir2d, Vec2d, Vec3, XY, XYZ};
 
 /// `Normalized` and `Normalize` of `gp_Vec` and `gp_XYZ` as a release build of OCCT has them, without the check for a zero
 /// length: such a vector becomes one of NaN, and the solver goes on to another section.
@@ -28,6 +28,20 @@ impl Unit for Vec3 {
     fn unit(&self) -> Vec3 {
         Vec3::from_xyz(self.xyz().unit())
     }
+}
+
+/// `gp_Dir(V)` as OCCT's release build has it inside its libraries: a vector without length gives coordinates that are
+/// not numbers, and every comparison with the direction is false. For directions that are only compared; one that
+/// becomes an axis has to be a direction.
+#[inline]
+pub fn dir_unchecked(v: Vec3) -> Dir {
+    Dir::from_vec(v).unwrap_or_else(|_| Dir::from_xyz_unchecked(v.xyz().unit()))
+}
+
+/// `gp_Dir2d(X, Y)` in the same way.
+#[inline]
+pub fn dir2d_unchecked(x: f64, y: f64) -> Dir2d {
+    Dir2d::new(x, y).unwrap_or_else(|_| Dir2d::from_xy_unchecked(XY::new(x, y).divided((x * x + y * y).sqrt())))
 }
 
 /// `a1 * v1 + v2`

@@ -404,14 +404,14 @@ fn many_known_parts_with_chance_numbers() {
 }
 
 #[test]
-#[ignore = "fault: make_fillet_pln_con refuses the ball that just fits into a cone (its sphere needs a normal at radius 0)"]
 fn ball_that_fits_into_a_cone() {
     run("blend_ball_in_cone");
 }
 
+/// A chamfer that goes past the tip of its cone, where the circle on the cone gets a negative radius, and a corner whose
+/// spine stands upright on the plane.
 #[test]
-#[ignore = "fault: a chamfer past the tip of a cone and a corner whose spine stands upright are errors, OCCT goes on"]
-fn parts_that_are_refused() {
+fn parts_without_a_sensible_answer() {
     run("blend_kpart_refused");
 }
 

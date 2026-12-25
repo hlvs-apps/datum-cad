@@ -399,7 +399,6 @@ fn calls_in_any_order() {
 }
 
 #[test]
-#[ignore = "fault: compute_law refuses a closed spine whose last edge is shorter than the tolerance"]
 fn closed_spine_with_a_very_short_edge() {
     let wrong = run_ops("blend_ops_short_edge");
     assert!(wrong.is_empty(), "{}", wrong[0]);

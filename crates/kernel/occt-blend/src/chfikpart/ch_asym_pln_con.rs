@@ -16,6 +16,7 @@ use occt_topo::Orientation;
 use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::ChFiKPartDS;
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 /// Port of `ChFiKPart_MakeChAsym` (plane / cone, circular spine).
 #[allow(clippy::too_many_arguments)]
@@ -57,7 +58,7 @@ pub fn make_ch_asym_pln_con(
 
     let (u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt_sp);
     let (_pt_con, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
-    let mut dcon = Dir::from_vec(deru.crossed(&derv))?;
+    let mut dcon = dir_unchecked(deru.crossed(&derv));
     if or2 == Orientation::Reversed {
         dcon.reverse();
     }
@@ -199,10 +200,10 @@ pub fn make_ch_asym_pln_con(
         let g_cir_pln = Curve::Circle(Circle::new(cir_ax2, chamf_rad)?);
         let (u, v) = elslib::plane_parameters(pos_pl, &pt);
         let p2d_pln = Pnt2d::new(u, v);
-        let d2d = Dir2d::new(
+        let d2d = dir2d_unchecked(
             dsp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-        )?;
+        );
         let vx = Dir2d::from_vec(&Vec2d::from_points(&pt2d_pln, &p2d_pln))?;
         let g_cir2d_pln = Curve2d::Circle(Circle2d::from_ax22d(Ax22d::new(pt2d_pln, vx, d2d), chamf_rad)?);
 
@@ -265,7 +266,7 @@ pub fn make_ch_asym_pln_con(
         };
         let g_lin2d_con = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(u, v), d2d_con)));
 
-        let norcon = Dir::from_vec(deru.crossed(&derv))?;
+        let norcon = dir_unchecked(deru.crossed(&derv));
         let mut dir_con = *con.position().direction();
         if ang_con > precision::confusion() {
             dir_con.reverse();
@@ -307,7 +308,7 @@ pub fn make_ch_asym_pln_con(
             -(dis * dis + move_dist * move_dist).sqrt()
         };
         let (_p, deru, derv) = elslib::cone_d1(0.0, v_ch, &chamf_ax3, chamf_rad, semi_angl);
-        let mut norchamf = Dir::from_vec(deru.crossed(&derv))?;
+        let mut norchamf = dir_unchecked(deru.crossed(&derv));
 
         let mut toreverse = norf.dot(&norchamf) < 0.0;
         if is_con_par {
@@ -335,10 +336,10 @@ pub fn make_ch_asym_pln_con(
 
             let (u, v) = elslib::plane_parameters(pos_pl, &pt);
             let p2d_pln = Pnt2d::new(u, v);
-            let d2d = Dir2d::new(
+            let d2d = dir2d_unchecked(
                 dsp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
                 dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-            )?;
+            );
             let vx = Dir2d::from_vec(&Vec2d::from_points(&pt2d_pln, &p2d_pln))?;
             g_cir2d_pln = Some(Curve2d::Circle(Circle2d::from_ax22d(
                 Ax22d::new(pt2d_pln, vx, d2d),
@@ -351,7 +352,7 @@ pub fn make_ch_asym_pln_con(
 
         let norpl = pos_pl.x_direction().crossed(pos_pl.y_direction())?;
         if !pointu {
-            norchamf = Dir::from_vec(deru.crossed(&derv))?;
+            norchamf = dir_unchecked(deru.crossed(&derv));
         }
         let mut toreverse = norchamf.dot(&norpl) <= 0.0;
         if is_con_par {
@@ -381,7 +382,7 @@ pub fn make_ch_asym_pln_con(
         let (_pt, deru, derv) = elslib::cone_d1(0.0, v_ch, &chamf_ax3, chamf_rad, semi_angl);
         let g_lin2d_ch2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(p2dch, Dir2d::DX)));
 
-        norchamf = Dir::from_vec(deru.crossed(&derv))?;
+        norchamf = dir_unchecked(deru.crossed(&derv));
 
         let pt = Pnt::new(
             or_pt.x() + rad * dx.x(),
@@ -410,7 +411,7 @@ pub fn make_ch_asym_pln_con(
         };
         let g_lin2d_con = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(u, v), d2d_con)));
 
-        let norcon = Dir::from_vec(deru.crossed(&derv))?;
+        let norcon = dir_unchecked(deru.crossed(&derv));
         let mut dir_con = *con.position().direction();
         let mut dir_chamf = gcon_dir;
         if ang_con > precision::confusion() {

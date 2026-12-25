@@ -15,6 +15,7 @@ use occt_topo::Orientation;
 use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::ChFiKPartDS;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
 /// Port of `ChFiKPart_MakeFillet` (plane / plane).
 #[allow(clippy::too_many_arguments)]
@@ -64,7 +65,7 @@ pub fn make_fillet_pln_pln(
     data.change_surf(dstr.add_surface(gcyl));
 
     let (p, deru, derv) = elslib::cylinder_d1(0.0, 0.0, &cyl_ax3, radius);
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let norpl = pos1.x_direction().crossed(pos1.y_direction())?;
     let mut norface = norpl;
     if of1 == Orientation::Reversed {
@@ -97,7 +98,7 @@ pub fn make_fillet_pln_pln(
 
     // Face 2.
     let (p2, deru, derv) = elslib::cylinder_d1(ang, 0.0, &cyl_ax3, radius);
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let norpl = pos2.x_direction().crossed(pos2.y_direction())?;
     let toreverse = norcyl.dot(&norpl) <= 0.0;
     let (u, v) = elslib::plane_parameters(pos2, &p2);

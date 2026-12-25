@@ -17,6 +17,7 @@ use occt_topo::Orientation;
 use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::ChFiKPartDS;
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 /// Port of `ChFiKPart_MakeFillet` (plane / cone along a circular spine).
 #[allow(clippy::too_many_arguments)]
@@ -68,7 +69,7 @@ pub fn make_fillet_pln_con(
         c1.radius(),
     );
     let dx = Dir::from_vec(Vec3::from_points(&c_pln, &pv))?;
-    let dy = Dir::from_vec(d_sp)?;
+    let dy = dir_unchecked(d_sp);
 
     let (uc, vc) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pv);
     let (_pt_con, vu, vv) = elslib::cone_d1(uc, vc, con.position(), con.ref_radius(), con.semi_angle());
@@ -129,14 +130,14 @@ pub fn make_fillet_pln_con(
         // Faithful OCCT quirk (FilPlnCon.cxx:183): uses `rad` (near zero) instead of `radius`.
         let (us, vs) = elslib::sphere_parameters(&fil_ax3, rad, &p);
         let (_, deru, derv) = elslib::sphere_d1(us, vs, &fil_ax3, rad);
-        (vs, Dir::from_vec(deru.crossed(&derv))?)
+        (vs, dir_unchecked(deru.crossed(&derv)))
     } else {
         let (ut, mut vt) = elslib::torus_parameters(&fil_ax3, rad, radius, &p);
         let (_, deru, derv) = elslib::torus_d1(ut, vt, &fil_ax3, rad, radius);
         if !plandab && ang < FRAC_PI_2 && dedans {
             vt += 2.0 * PI;
         }
-        (vt, Dir::from_vec(deru.crossed(&derv))?)
+        (vt, dir_unchecked(deru.crossed(&derv)))
     };
     let p2d_fil = Pnt2d::new(0.0, v_fil);
     *data.change_orientation() = if nor_fil.dot(&df) <= 0.0 {
@@ -150,10 +151,10 @@ pub fn make_fillet_pln_con(
     let (g_circ_pln, g_circ2d_pln) = if !c1sphere {
         let (up, vp) = elslib::plane_parameters(pos_pl, &p);
         let p2d_pln = Pnt2d::new(up, vp);
-        let d2d = Dir2d::new(
+        let d2d = dir2d_unchecked(
             d_sp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             d_sp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-        )?;
+        );
         let ax2d_pln = Ax22d::new(c2d_pln, Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?, d2d);
         let gc2d = Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?);
         circ_ax2.set_location(c_pln);
@@ -187,14 +188,14 @@ pub fn make_fillet_pln_con(
     let (v_fil2, nor_fil2) = if c1sphere {
         let (us, vs) = elslib::sphere_parameters(&fil_ax3, radius, &p);
         let (_, deru, derv) = elslib::sphere_d1(us, vs, &fil_ax3, radius);
-        (vs, Dir::from_vec(deru.crossed(&derv))?)
+        (vs, dir_unchecked(deru.crossed(&derv)))
     } else {
         let (ut, mut vt) = elslib::torus_parameters(&fil_ax3, rad, radius, &p);
         let (_, deru, derv) = elslib::torus_d1(ut, vt, &fil_ax3, rad, radius);
         if plandab && ang < FRAC_PI_2 && dedans {
             vt += 2.0 * PI;
         }
-        (vt, Dir::from_vec(deru.crossed(&derv))?)
+        (vt, dir_unchecked(deru.crossed(&derv)))
     };
     let g_lin2d_fil2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(0.0, v_fil2), Dir2d::DX)));
     let (mut uc, vc) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &p);
@@ -210,7 +211,7 @@ pub fn make_fillet_pln_con(
         uc = elclib::in_period(uc, fu, fu + 2.0 * PI);
     }
     let (_, deru, derv) = elslib::cone_d1(uc, vc, con.position(), con.ref_radius(), con.semi_angle());
-    let nor_con = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_con = dir_unchecked(deru.crossed(&derv));
     let mut d2d_con = Dir2d::DX;
     if deru.dot(&Vec3::from_xyz(dy.xyz())) < 0.0 {
         d2d_con.reverse();

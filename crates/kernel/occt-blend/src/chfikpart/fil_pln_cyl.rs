@@ -19,6 +19,7 @@ use occt_topo::Orientation;
 use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::{in_period, ChFiKPartDS};
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 fn reverse_ori(o: Orientation) -> Orientation {
     match o {
@@ -137,7 +138,7 @@ pub fn make_fillet_pln_cyl_lin(
     let l_fac = Curve2d::Line(Line2d::from_lin2d(&lin2d_pln));
     let l_fil = Curve2d::Line(Line2d::from_lin2d(&l_on_fillet));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_fillet, v, &ax_fil, radius);
-    let nor_fil = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_fil = dir_unchecked(deru.crossed(&derv));
     let toreverse = nor_fil.dot(&nor_pln) <= 0.0;
     *data.change_orientation() = if toreverse { reverse_ori(ofpl) } else { ofpl };
 
@@ -172,9 +173,9 @@ pub fn make_fillet_pln_cyl_lin(
     let l_fac = Curve2d::Line(Line2d::from_lin2d(&lin2d_cyl));
     let l_fil = Curve2d::Line(Line2d::from_lin2d(&l_on_fillet));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_fillet, v, &ax_fil, radius);
-    let nor_fil = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_fil = dir_unchecked(deru.crossed(&derv));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
-    let nor_cyl = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_cyl = dir_unchecked(deru.crossed(&derv));
     let toreverse = nor_fil.dot(&nor_cyl) <= 0.0;
     let trans2 = if (toreverse && plandab) || (!toreverse && !plandab) {
         Orientation::Forward
@@ -246,9 +247,9 @@ pub fn make_fillet_pln_cyl_circ(
     }
     let dx_raw = Dir::from_vec(Vec3::from_points(&or, &pt_sp))?;
     let dx = dp.crossed(&dx_raw.crossed(&dp)?)?;
-    let dy = Dir::from_vec(d_sp)?;
+    let dy = dir_unchecked(d_sp);
     let (_pt_cyl, vu, vv) = elslib::cylinder_d1(u, v, cyl.position(), cyl.radius());
-    let mut dc = Dir::from_vec(vu.crossed(&vv))?;
+    let mut dc = dir_unchecked(vu.crossed(&vv));
     if or2 == Orientation::Reversed {
         dc.reverse();
     }
@@ -308,7 +309,7 @@ pub fn make_fillet_pln_cyl_circ(
         nf
     } else {
         let (_, deru, derv) = elslib::torus_d1(u_fil, v_fil, &fil_ax3, rad, radius);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     };
     let p2d_fil = Pnt2d::new(0.0, v_fil);
     *data.change_orientation() = if nor_fil.dot(&df) <= 0.0 {
@@ -322,10 +323,10 @@ pub fn make_fillet_pln_cyl_circ(
     let (g_circ_pln, g_circ2d_pln) = if !c1sphere {
         let (up, vp) = elslib::plane_parameters(pos_pl, &p);
         let p2d_pln = Pnt2d::new(up, vp);
-        let d2d = Dir2d::new(
+        let d2d = dir2d_unchecked(
             d_sp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             d_sp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-        )?;
+        );
         let ax2d_pln = Ax22d::new(c2d_pln, Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?, d2d);
         let gc2d = Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?);
         circ_ax2.set_location(c_pln);
@@ -376,10 +377,10 @@ pub fn make_fillet_pln_cyl_circ(
     let p2d_fil2 = Pnt2d::new(0.0, v_fil2);
     nor_fil = if c1sphere {
         let (_, deru, derv) = elslib::sphere_d1(0.0, v_fil2, &fil_ax3, cylrad);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     } else {
         let (_, deru, derv) = elslib::torus_d1(0.0, v_fil2, &fil_ax3, rad, radius);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     };
     let g_lin2d_fil2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(p2d_fil2, Dir2d::DX)));
     let (mut uc, vc) = elslib::cylinder_parameters(cyl.position(), cyl.radius(), &p);
@@ -395,7 +396,7 @@ pub fn make_fillet_pln_cyl_circ(
         uc = in_period(uc, fu, fu + 2.0 * PI, tol);
     }
     let (_, deru, derv) = elslib::cylinder_d1(uc, vc, cyl.position(), cyl.radius());
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let mut d2d_cyl = Dir2d::DX;
     if deru.dot(&Vec3::from_xyz(dy.xyz())) < 0.0 {
         d2d_cyl.reverse();
