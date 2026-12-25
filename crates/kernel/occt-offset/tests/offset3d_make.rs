@@ -34,10 +34,15 @@ fn measure(s: &Shape) -> Vec<f64> {
     o
 }
 
-/// Equal up to the last digits, faces in any order where sorting by the last digits differs.
-fn close(a: &[f64], b: &[f64]) -> bool {
-    let near = |x: f64, y: f64| (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()));
-    if a.len() != b.len() || !a[..9].iter().zip(&b[..9]).enumerate().all(|(i, (x, y))| near(*x, *y) || i == 6 && x.is_nan()) {
+fn near(x: f64, y: f64) -> bool {
+    (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()))
+}
+
+/// Equal up to the last digits, faces in any order where sorting by the last digits differs. The port's check of the
+/// shape may not know a pcurve (NaN). `any_volume`: the volume of a shape that is not closed depends on the order.
+fn close(a: &[f64], b: &[f64], any_volume: bool) -> bool {
+    let is = |(i, (x, y)): (usize, (&f64, &f64))| near(*x, *y) || i == 6 && x.is_nan() || i == 7 && any_volume;
+    if a.len() != b.len() || !a[..9].iter().zip(&b[..9]).enumerate().all(is) {
         return false;
     }
     let mut rest: Vec<&[f64]> = b[9..].chunks(5).collect();
@@ -126,7 +131,9 @@ fn compare(golden_name: &str) {
             let port = text(&shape);
             let Some(r) = all.iter().find(|r| r["s"] == port) else {
                 let me = measure(&shape);
-                let same = all.iter().any(|r| r["m"] != "x" && close(&me, &numbers(&r["m"])));
+                let theirs: Vec<_> = all.iter().filter(|r| r["m"].is_array()).map(|r| numbers(&r["m"])).collect();
+                let any_volume = theirs.iter().any(|m| !near(m[7], theirs[0][7]));
+                let same = theirs.iter().any(|m| close(&me, m, any_volume));
                 let kind = match (same, all.len()) {
                     (true, 1) => "digits",
                     (true, _) => "order",
