@@ -15,7 +15,7 @@ use occt_geom::{
 use occt_geomint::check_bspline::{check_and_fix_tangent_2d, check_and_fix_tangent_3d};
 use occt_geomint::knot_tools::define_par_type;
 use occt_geomint::{IntSS, LineConstructor, WLApprox};
-use occt_gp::{elclib, elslib, precision, Dir2d, Lin2d, Pnt, Pnt2d};
+use occt_gp::{elclib, elslib, precision, Dir2d, Lin2d, Pnt, Pnt2d, Trsf};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
@@ -1218,6 +1218,22 @@ impl FaceFace {
                 _ => {}
             }
             break;
+        }
+        Ok(())
+    }
+
+    /// Moves the curves and points that were found (`BOPAlgo_FaceFace::ApplyTrsf`).
+    pub fn transform(&mut self, t: &Trsf) -> Result<()> {
+        for ic in &mut self.my_seq_of_curve {
+            let moved = ic.curve().map(|c| c.transformed(t)).transpose()?;
+            ic.set_curve(moved.map(Arc::new));
+        }
+        for p2f in &mut self.my_pnts {
+            let (mut p1, mut p2) = (p2f.p1().clone(), p2f.p2().clone());
+            p1.set_pnt(p1.pnt().transformed(t));
+            p2.set_pnt(p2.pnt().transformed(t));
+            p2f.set_p1(p1);
+            p2f.set_p2(p2);
         }
         Ok(())
     }

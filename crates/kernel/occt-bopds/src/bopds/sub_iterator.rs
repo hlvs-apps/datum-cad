@@ -94,6 +94,7 @@ impl SubIterator {
 
         let mut raw_pairs = Vec::new();
         BoxTree::select_pairs(&trees[0], &trees[1], false, &mut raw_pairs);
+        raw_pairs.sort_unstable();
 
         let mut fence: HashSet<Pair> = HashSet::new();
         for (id1, id2) in raw_pairs {

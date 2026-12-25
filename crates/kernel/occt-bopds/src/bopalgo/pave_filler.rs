@@ -4,13 +4,15 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use occt_topo::nc_map::{IntMap, IntSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_inttools::Context;
 use occt_topo::{Shape, ShapeEnum};
 
 use crate::bopalgo::algo::{Algo, PISteps};
 use crate::bopalgo::options::{AlertKind, Options};
+use crate::error::Result;
 use crate::bopds::{Iterator as BOPDSIterator, Pair, DS};
 
 /// Gluing mode (`BOPAlgo_GlueEnum`).
@@ -75,9 +77,9 @@ pub struct PaveFiller {
     pub(crate) iterator: Option<BOPDSIterator>,
     pub(crate) context: Context,
     pub(crate) section_attribute: SectionAttribute,
-    pub(crate) fpb_done: HashMap<i32, HashSet<u64>>,
-    pub(crate) increased_ss: BTreeSet<i32>,
-    pub(crate) verts_to_avoid_extension: BTreeSet<i32>,
+    pub(crate) fpb_done: IntMap<HashSet<u64>>,
+    pub(crate) increased_ss: IntSet,
+    pub(crate) verts_to_avoid_extension: IntSet,
     pub(crate) distances: HashMap<Pair, Vec<EdgeRangeDistance>>,
     pub(crate) non_destructive: bool,
     pub(crate) is_primary: bool,
@@ -100,9 +102,9 @@ impl PaveFiller {
             iterator: None,
             context: Context::new(),
             section_attribute: SectionAttribute::default(),
-            fpb_done: HashMap::new(),
-            increased_ss: BTreeSet::new(),
-            verts_to_avoid_extension: BTreeSet::new(),
+            fpb_done: IntMap::new(),
+            increased_ss: IntSet::new(),
+            verts_to_avoid_extension: IntSet::new(),
             distances: HashMap::new(),
             non_destructive: false,
             is_primary: true,
@@ -253,43 +255,88 @@ impl PaveFiller {
 
     /// `PerformInternal`, which calls `watch` with the name of each step after it.
     pub fn perform_watched(&mut self, watch: &mut dyn FnMut(&'static str, &Self)) {
-        /// The steps with what OCCT does right after them; the first one with an error ends the work.
-        type Step = (&'static str, fn(&mut PaveFiller));
+        /// The steps with what OCCT does right after them; the first one with an error ends the work. A step that
+        /// fails gives the error that OCCT's `Perform` gives for an exception.
+        type Step = (&'static str, fn(&mut PaveFiller) -> Result<()>);
         const STEPS: [Step; 18] = [
-            ("init", |f| f.init()),
-            ("prepare", |f| f.prepare()),
-            ("vv", |f| f.perform_vv()),
-            ("ve", |f| f.then_update_sd(PaveFiller::perform_ve)),
-            ("ee", |f| f.then_update_sd(PaveFiller::perform_ee)),
-            ("vf", |f| f.then_update_sd(PaveFiller::perform_vf)),
+            ("init", |f| {
+                f.init();
+                Ok(())
+            }),
+            ("prepare", |f| {
+                f.prepare();
+                Ok(())
+            }),
+            ("vv", |f| {
+                f.perform_vv();
+                Ok(())
+            }),
+            ("ve", |f| {
+                f.then_update_sd(PaveFiller::perform_ve);
+                Ok(())
+            }),
+            ("ee", |f| {
+                f.then_update_sd(PaveFiller::perform_ee);
+                Ok(())
+            }),
+            ("vf", |f| {
+                f.then_update_sd(PaveFiller::perform_vf);
+                Ok(())
+            }),
             ("ef", |f| {
                 f.then_update_sd(PaveFiller::perform_ef);
                 if !f.has_errors() {
                     f.update_interfs_with_sd_vertices();
                 }
+                Ok(())
             }),
-            ("repeat", |f| f.repeat_intersection()),
-            ("force_ee", |f| f.force_interf_ee()),
-            ("force_ef", |f| f.force_interf_ef()),
+            ("repeat", |f| {
+                f.repeat_intersection();
+                Ok(())
+            }),
+            ("force_ee", |f| {
+                f.force_interf_ee();
+                Ok(())
+            }),
+            ("force_ef", |f| {
+                f.force_interf_ef();
+                Ok(())
+            }),
             ("ff", |f| f.perform_ff()),
             ("shared", |f| {
-                f.update_blocks_with_shared_vertices();
+                f.update_blocks_with_shared_vertices()?;
                 f.ds_mut().refine_face_info_in();
+                Ok(())
             }),
-            ("split_edges", |f| f.then_update_sd(PaveFiller::make_split_edges)),
+            ("split_edges", |f| {
+                f.then_update_sd(PaveFiller::make_split_edges);
+                Ok(())
+            }),
             ("blocks", |f| f.make_blocks()),
             ("release", |f| {
                 f.check_self_interference();
                 f.update_interfs_with_sd_vertices();
                 f.ds_mut().release_pave_blocks();
                 f.ds_mut().refine_face_info_on();
+                Ok(())
             }),
-            ("micro", |f| f.remove_micro_edges()),
-            ("pcurves", |f| f.make_pcurves()),
-            ("de", |f| f.process_de()),
+            ("micro", |f| {
+                f.remove_micro_edges();
+                Ok(())
+            }),
+            ("pcurves", |f| {
+                f.make_pcurves();
+                Ok(())
+            }),
+            ("de", |f| {
+                f.process_de();
+                Ok(())
+            }),
         ];
         for (name, step) in STEPS {
-            step(self);
+            if step(self).is_err() {
+                self.options.add_error(AlertKind::IntersectionFailed);
+            }
             if self.has_errors() {
                 return;
             }
@@ -305,7 +352,7 @@ impl PaveFiller {
     }
 
     pub(crate) fn repeat_intersection(&mut self) {
-        let mut extra_interf: BTreeSet<i32> = BTreeSet::new();
+        let mut extra_interf: IntSet = IntSet::new();
         {
             let ds = self.ds();
             let nb_s = ds.nb_source_shapes() as i32;

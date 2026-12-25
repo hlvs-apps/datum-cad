@@ -16,7 +16,7 @@
 )]
 
 pub mod bean_face;
-pub(crate) mod bnd_curve_helper;
+pub mod bnd_curve_helper;
 pub mod common_prt;
 pub mod context;
 pub mod curve;

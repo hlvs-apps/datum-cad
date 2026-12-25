@@ -1,8 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_Context.{hxx,cxx}` (OCCT 8.0.2).
 
-use std::collections::HashMap;
-use std::sync::Arc;
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
@@ -81,7 +79,6 @@ pub struct Context {
     proj_pc_map: IndexedDataMapOfShape<ProjectPointOnCurve>,
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
-    proj_pt_map: HashMap<usize, ProjectPointOnCurve>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
@@ -103,7 +100,6 @@ impl Context {
             proj_pc_map: IndexedDataMapOfShape::new(),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
-            proj_pt_map: HashMap::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
@@ -455,15 +451,13 @@ impl Context {
         Ok(self.proj_pc_map.change_from_index(idx))
     }
 
-    pub fn proj_pt(&mut self, c3d: &HCurve) -> Result<&mut ProjectPointOnCurve> {
-        let key = Arc::as_ptr(c3d) as usize;
-        if let std::collections::hash_map::Entry::Vacant(e) = self.proj_pt_map.entry(key) {
-            let f = c3d.first_parameter();
-            let l = c3d.last_parameter();
-            let pc = ProjectPointOnCurve::with_range(&Pnt::default(), c3d, f, l)?;
-            e.insert(pc);
-        }
-        Ok(self.proj_pt_map.get_mut(&key).unwrap())
+    /// The point of the edge's curve nearest to `p`, as `ProjPC` finds it.
+    pub fn nearest_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<Pnt>> {
+        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
+            return Ok(None);
+        };
+        let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
+        Ok(if proj.nb_points() > 0 { Some(proj.nearest_point()?) } else { None })
     }
 
     /// Port of `IntTools_Context::ComputePE`.

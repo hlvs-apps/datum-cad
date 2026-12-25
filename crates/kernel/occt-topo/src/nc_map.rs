@@ -178,6 +178,14 @@ impl<K: NcKey, V> NcMap<K, V> {
         }
     }
 
+    /// The value of the key, which is bound to an empty one if it has none.
+    pub fn or_default(&mut self, key: K) -> &mut V
+    where
+        V: Default,
+    {
+        self.get_or_insert_with(key, V::default)
+    }
+
     /// `UnBind`.
     pub fn remove(&mut self, key: &K) -> Option<V> {
         let at = self.find(key)?;
@@ -336,6 +344,14 @@ impl<'a, K: NcKey> IntoIterator for &'a NcSet<K> {
     type IntoIter = Box<dyn Iterator<Item = &'a K> + 'a>;
     fn into_iter(self) -> Self::IntoIter {
         Box::new(self.iter())
+    }
+}
+
+impl<K: NcKey> IntoIterator for NcSet<K> {
+    type Item = K;
+    type IntoIter = std::vec::IntoIter<K>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter().copied().collect::<Vec<_>>().into_iter()
     }
 }
 
