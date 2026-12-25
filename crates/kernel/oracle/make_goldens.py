@@ -67,6 +67,9 @@ PARTS = {
     },
     "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
+    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{kind}": [kind] for kind in ("more", "open", "random")}},
+    "chfi3d_corner": {"chfi3d_corner_all": [], **{f"chfi3d_corner_{kind}": [kind] for kind in ("more", "prepare", "random", "round")}},
+    "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_more": ["more"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "fillet2d_api": {"fillet2d_api": [], "fillet2d_api_many": ["4000"]},
     "fillet2d_builder": {"fillet2d_builder": [], "fillet2d_builder_many": ["4000"]},
@@ -74,7 +77,7 @@ PARTS = {
     "gcc_geom2d": {"gcc_geom2d": [], "gcc_geom2d_many": ["500"]},
     "gce": {"gce": [], "gce_many": ["200"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
-    "heal_ops": {"heal_many": []},  # Its arguments: see heal_questions.
+    "heal_ops": {"heal_many": []},  # Its arguments: see FROM_FILES.
     **{name: {} for name in ("heal_corpus", "heal_step", "heal_wires")},  # They write the bodies for it.
     "hlr_contour": {"hlr_contour": [], "hlr_contour_draft": ["draft"]},
     "hlr_outliner": {"hlr_outliner": [], "hlr_outliner_iso": ["3"]},
@@ -100,6 +103,14 @@ PARTS = {
     "offset3d_make": {"offset3d_make_ordered": []},
     "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
     "offset3d_splits": {"offset3d_splits_ordered": []},
+    "step_read": {"step_read_files": ["step_read_many.py", "3", "500", "20"]},  # By a script that runs the program.
+    "step_rewrite": {"step_rewrite_all": []},  # These two take files that scripts write: see FROM_FILES.
+    "step_to_geom": {"step_to_geom_many": []},
+    "tob_hbuilder": {"tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_parts": ["parts", "0", "200"],
+                     "tob_hbuilder_approx": ["approx", "0", "100"], "tob_hbuilder_bounded": ["bounded", "0", "100"]},
+    "tob_tool": {"tob_tool_many": ["150"], "tob_tool_rest_many": ["rest", "150"]},
+    "topopebrepds_funcs": {"topopebrepds_funcs": [], "topopebrepds_approx": ["approx"]},
+    "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_fuzz": ["fuzz"], "topopebrepds_rest": ["rest"]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 
@@ -127,11 +138,38 @@ def heal_questions(folder):
     return ["--json", "heal_many", *(f"{operation}:{folder}/{body}.brep" for operation, body in questions)]
 
 
+def written_by(script, folder, *args):
+    """The names of the files that a script writes into the folder."""
+    return subprocess.run([sys.executable, HERE / script, folder, *args], check=True, capture_output=True, text=True).stdout.split()
+
+
+# The arguments of answers about files that are made first, in a folder that is gone afterwards.
+FROM_FILES = {
+    "heal_many": heal_questions,
+    "step_rewrite_all": lambda folder: ["--json", *written_by("step_inputs.py", folder, "2", "4", "2500")],
+    "step_to_geom_many": lambda folder: written_by("step_geom_inputs.py", folder, "2", "400"),
+}
+# Answers that lie in the folder and cannot be made here: picked from many runs, or about files that are not in the repository.
+BY_HAND = {
+    **{f"blend_{part}_all": "cases of many bodies, one after the other, see the heads of blend_nasty.cpp, blend_laws.cpp and blend_rest.cpp"
+       for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
+    "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
+    "check_sweeps_closed_guide": "two cases of check_sweeps",
+    **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
+       for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
+    "offset3d_parts": "parts from STEP files",
+    **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
+    "step_write_booleans": "the bodies of the bench as .brep files",
+    "step_write_corpus": "the bodies of heal_corpus and heal_wires",
+}
+
+
 def make(job, folder):
-    if job[0] != "heal_many":
+    name, program, args = job
+    if name not in FROM_FILES:
         return run(job, folder)
-    with tempfile.TemporaryDirectory(prefix="heal-") as bodies:
-        return run((*job[:2], heal_questions(bodies)), folder)
+    with tempfile.TemporaryDirectory(prefix="goldens-") as files:
+        return run((name, program, FROM_FILES[name](files)), folder)
 
 
 def run(job, folder):
@@ -140,6 +178,8 @@ def run(job, folder):
     command = [HERE / "bin" / program, *args]
     if program in UNWRITTEN:
         command = [sys.executable, HERE / "unwritten.py", HERE / "bin" / program, part, *args]
+    if args and args[0].endswith(".py"):
+        command = [sys.executable, HERE / args[0], *args[1:]]
     try:
         with open(os.devnull if program in UNWRITTEN else part, "w") as out:
             code = subprocess.run(command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
@@ -159,7 +199,7 @@ def main():
     occt, folder, only = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), set(sys.argv[3:])
     todo = [j for j in jobs() if (not only or j[0] in only) and not (folder / f"{j[0]}.json").exists()]
     if unknown := only - {j[0] for j in jobs()}:
-        sys.exit(f"no such answers: {', '.join(sorted(unknown))}")
+        sys.exit("\n".join(f"{name}: {BY_HAND.get(name, 'no such answers')}" for name in sorted(unknown)))
     cores = os.cpu_count() or 4
     programs = {program for _, program, _ in todo}
     if "heal_ops" in programs:
