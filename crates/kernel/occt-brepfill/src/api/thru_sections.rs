@@ -959,7 +959,7 @@ impl ThruSections {
             } else {
                 let first_e = &shapes[(j - 1) * nb_edges];
                 let curv_bs = edge_to_bspline(first_e)?;
-                let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::RationalC1);
+                let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::TgtThetaOver2);
                 let _ = comp.add(&Curve::BSpline(curv_bs), confusion(), true, false, 1)?;
                 for i in 1..nb_edges {
                     let next_e = &shapes[(j - 1) * nb_edges + i];

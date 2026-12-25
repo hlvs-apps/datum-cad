@@ -83,7 +83,7 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
             it.next();
         }
         if nb_edges == 1 {
-            let (co, _lo, _f, _l) = tool::curve(&first_edge);
+            let (co, _f, _l) = tool::curve_transformed(&first_edge)?;
             if let Some(c) = co {
                 let adc = GeomAdaptorCurve::new(&c)?;
                 match adc.get_type() {
@@ -188,7 +188,7 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
                 true
             };
             if test_conti {
-                let cont = brep_lprop_continuity(&c1, &c2, u1, u2, eps, occt_gp::precision::angular())?;
+                let cont = brep_lprop_continuity(e1, e2, u1, u2, eps, occt_gp::precision::angular())?;
                 if (cont as i32) <= (cont_w as i32) {
                     cont_w = cont;
                 }
@@ -207,7 +207,7 @@ fn trim_edge_compat(
 ) -> Result<Vec<Edge>> {
     let mut s = Vec::new();
     let ndec = cut_values.len();
-    let (c_opt, _loc, first, last) = tool::curve(current_edge);
+    let (c_opt, first, last) = tool::curve_transformed(current_edge)?;
     let c = c_opt.ok_or(Error::NullObject("CompatibleWires TrimEdge: null curve"))?;
     let (vf, vl) = top_exp::vertices(current_edge, false);
     let current_orient = current_edge.orientation();
