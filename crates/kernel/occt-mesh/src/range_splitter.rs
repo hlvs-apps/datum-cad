@@ -93,7 +93,7 @@ pub struct RangeSplitter {
 impl RangeSplitter {
     /// Reset
     pub fn new(kind: SplitterKind, face: &FaceData, params: &Parameters) -> Result<Self> {
-        let surface = face.surface.clone().ok_or(Error::Failure("the face has no surface"))?;
+        let surface = face.surface.as_ref().ok_or(Error::Failure("the face has no surface"))?.adaptor();
         let face_tol = bt::tolerance_face(&face.face);
         let mut s = RangeSplitter {
             kind,

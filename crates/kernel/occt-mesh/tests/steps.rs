@@ -70,28 +70,32 @@ fn faces_one_by_one(s: &Shape) -> Vec<String> {
     assert!(discretize_edges(&mut model, &params));
     assert!(heal_model(&mut model, &params));
     assert!(pre_process_model(&mut model, &params).unwrap());
-    (0..model.faces.len())
-        .map(|k| {
-            let mut one = model_of(&model, k);
-            if !model.faces[k].is_set(STATUS_FAILURE) {
-                let kind = one.faces[0].surface.as_ref().unwrap().get_type();
-                let ModelData { faces, edges, .. } = &mut one;
-                let nodes = MeshAlgo::get_algo(kind, &params).perform(&mut faces[0], 0, edges, &params);
-                PCurveNodes::store(nodes, edges);
-            }
-            let mut h = Hash(0xcbf29ce484222325);
-            h.put(model.faces[k].status as u64);
-            h.put(one.faces[0].status as u64);
-            h.put(one.faces[0].deflection.to_bits());
-            one.edges.iter().flat_map(|e| &e.pcurves).flat_map(|p| &p.indices).for_each(|&i| h.put(i as u64));
-            if let (Some(t), _) = bt::triangulation(&one.faces[0].face) {
-                let t = t.read();
-                t.nodes.iter().flat_map(|p| [p.x(), p.y(), p.z()]).for_each(|v| h.put(v.to_bits()));
-                t.triangles.iter().flatten().for_each(|&n| h.put(n as u64));
-            }
-            format!("{:016x}", h.0)
-        })
-        .collect()
+    // All faces at the same time, from one model.
+    let (model, params) = (&model, &params);
+    let of_face = |k: usize| {
+        let mut one = model_of(model, k);
+        if !model.faces[k].is_set(STATUS_FAILURE) {
+            let kind = one.faces[0].surface.as_ref().unwrap().get_type();
+            let ModelData { faces, edges, .. } = &mut one;
+            let nodes = MeshAlgo::get_algo(kind, params).perform(&mut faces[0], 0, edges, params);
+            PCurveNodes::store(nodes, edges);
+        }
+        let mut h = Hash(0xcbf29ce484222325);
+        h.put(model.faces[k].status as u64);
+        h.put(one.faces[0].status as u64);
+        h.put(one.faces[0].deflection.to_bits());
+        one.edges.iter().flat_map(|e| &e.pcurves).flat_map(|p| &p.indices).for_each(|&i| h.put(i as u64));
+        if let (Some(t), _) = bt::triangulation(&one.faces[0].face) {
+            let t = t.read();
+            t.nodes.iter().flat_map(|p| [p.x(), p.y(), p.z()]).for_each(|v| h.put(v.to_bits()));
+            t.triangles.iter().flatten().for_each(|&n| h.put(n as u64));
+        }
+        format!("{:016x}", h.0)
+    };
+    std::thread::scope(|scope| {
+        let all: Vec<_> = (0..model.faces.len()).map(|k| scope.spawn(move || of_face(k))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    })
 }
 
 #[test]

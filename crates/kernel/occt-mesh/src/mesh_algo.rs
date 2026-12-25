@@ -333,9 +333,9 @@ impl Mesher<'_> {
 
     /// getCellsCount
     fn cells_count(&self, face: &FaceData, vertices_nb: usize) -> Result<(i32, i32)> {
-        match (&self.splitter, &face.surface) {
-            (Some(s), Some(surface)) => cells_count(surface, vertices_nb, face.deflection, s.range_u, s.range_v, s.delta),
-            _ => Ok((-1, -1)),
+        match &self.splitter {
+            Some(s) => cells_count(&s.surface, vertices_nb, face.deflection, s.range_u, s.range_v, s.delta),
+            None => Ok((-1, -1)),
         }
     }
     /// generateMesh, of BRepMesh_DelaunayBaseMeshAlgo or BRepMesh_CustomBaseMeshAlgo
@@ -429,7 +429,7 @@ impl Mesher<'_> {
                 break;
             }
             for t in triangles {
-                self.split_triangle_geometry(face, mesher, t, &mut c)?;
+                self.split_triangle_geometry(mesher, t, &mut c)?;
             }
             let is_inserted = self.insert_nodes(&c.control_nodes, mesher)?;
             if !is_inserted || c.is_all_degenerated {
@@ -441,13 +441,8 @@ impl Mesher<'_> {
         }
         Ok(())
     }
-    /// getPoint3d
-    fn point3d(face: &FaceData, uv: &XY) -> Result<Pnt> {
-        let surface = face.surface.as_ref().ok_or(Error::Failure("the face has no surface"))?;
-        Ok(surface.d0(uv.x(), uv.y())?)
-    }
     /// splitTriangleGeometry: a node in the triangle, if that is too far from the surface, and on its links.
-    fn split_triangle_geometry(&self, face: &FaceData, mesher: &mut Delaun, triangle: usize, c: &mut DeflectionControl) -> Result<()> {
+    fn split_triangle_geometry(&self, mesher: &mut Delaun, triangle: usize, c: &mut DeflectionControl) -> Result<()> {
         let Some(splitter) = self.splitter.as_ref() else { return Ok(()) };
         let element = *mesher.mesh_data.get_element(triangle);
         if element.movability == DegreeOfFreedom::Deleted {
@@ -476,7 +471,7 @@ impl Mesher<'_> {
         c.is_all_degenerated = false;
 
         let center = p2[0].added(p2[1]).added(p2[2]).divided(3.0);
-        let p = Self::point3d(face, &center)?;
+        let p = splitter.point(&Pnt2d::from_xy(center))?;
         let deviation = normal.dot(&Vec3::from_points(&p3[0], &p)).abs();
         self.use_point(mesher, splitter, &center, &p, deviation * deviation, c);
 
@@ -492,7 +487,7 @@ impl Mesher<'_> {
                 continue;
             }
             let mid = p2[i].added(p2[j]).divided(2.0);
-            let p = Self::point3d(face, &mid)?;
+            let p = splitter.point(&Pnt2d::from_xy(mid))?;
             let sq_deviation = square_deflection_of_segment(&p3[i], &p3[j], &p);
             if self.use_point(mesher, splitter, &mid, &p, sq_deviation, c) {
                 continue;
@@ -501,15 +496,15 @@ impl Mesher<'_> {
             if p3[i].square_distance(&p) < c.sq_min_size || p3[j].square_distance(&p) < c.sq_min_size {
                 continue;
             }
-            if self.is_turned(face, &p2[i], &p2[j]) {
+            if self.is_turned(splitter, &p2[i], &p2[j]) {
                 c.control_nodes.push(Pnt2d::from_xy(mid));
             }
         }
         Ok(())
     }
     /// checkLinkEndsForAngularDeviation: true where the normals at the ends of a link differ too much.
-    fn is_turned(&self, face: &FaceData, uv1: &XY, uv2: &XY) -> bool {
-        let Some(surface) = face.surface.as_ref().and_then(|s| s.geom_surface()) else { return false };
+    fn is_turned(&self, splitter: &RangeSplitter, uv1: &XY, uv2: &XY) -> bool {
+        let Some(surface) = splitter.surface.geom_surface() else { return false };
         let normal = |uv: &XY| match norm_estim(surface, &Pnt2d::from_xy(*uv), precision::confusion()) {
             (0, n) => n,
             _ => None,
