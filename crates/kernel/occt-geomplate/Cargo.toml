@@ -21,6 +21,8 @@ occt-geomfill = { path = "../occt-geomfill" }
 occt-int2d = { path = "../occt-int2d" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
+occt-topo = { path = "../occt-topo" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
