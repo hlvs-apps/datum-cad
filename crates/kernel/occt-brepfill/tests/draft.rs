@@ -3,7 +3,7 @@
 
 pub mod common;
 
-use common::{check_valid, compare_shape, count, selected, shape, sub_shape, Tally};
+use common::{check_valid, compare_cut, compare_shape, count, selected, shape, sub_shape, Tally};
 use occt_brepfill::api::MakeDraft;
 use occt_brepfill::{Result, TransitionMode};
 use occt_gp::Dir;
@@ -34,12 +34,12 @@ pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     if !mk.is_done() {
         return Ok(());
     }
-    t.add(name, "result", compare_shape(&format!("{name}.result"), mk.shape(), c["result"].as_str().unwrap()));
+    t.add(name, "result", compare_cut(&format!("{name}.result"), mk.shape(), c["result"].as_str().unwrap()));
     t.add(name, "shell", compare_shape(&format!("{name}.shell"), mk.shell().as_shape(), c["shell"].as_str().unwrap()));
     let gen = c["generated"].as_array().unwrap();
     for i in 1..=count(&s, ShapeEnum::Edge) {
         match (mk.generated(&sub_shape(&s, ShapeEnum::Edge, i))?, gen[i - 1].as_str()) {
-            (Some(g), Some(w)) => t.add(name, &format!("generated {i}"), compare_shape(&format!("{name}.g{i}"), &g, w)),
+            (Some(g), Some(w)) => t.add(name, &format!("generated {i}"), compare_cut(&format!("{name}.g{i}"), &g, w)),
             (None, None) => {}
             (g, w) => t.fail(name, &format!("generated {i}"), &format!("{}, OCCT {}", g.is_some(), w.is_some())),
         }

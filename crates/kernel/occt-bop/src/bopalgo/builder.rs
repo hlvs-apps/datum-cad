@@ -1295,12 +1295,12 @@ impl Builder {
         let bb = BRepBuilder;
         for ((sol_s, _), (areas, report, faults)) in tasks.into_iter().zip(split) {
             solids_im.add(ShapeKey(sol_s.clone()), areas);
-            if let Some(f) = faults.over {
+            if let Some(f) = faults.over.filter(|_| proof::has_inside(&sol_s)) {
                 self.fail_at("the pieces of a solid do not fill it", &f);
                 return;
             }
             let ds = self.pave_filler.as_ref().unwrap().ds();
-            if let Some(f) = proof::idle_walls(ds, &faults.idle, &self.images) {
+            if let Some(f) = proof::idle_walls(ds, &faults.idle, &self.images).filter(|_| proof::has_inside(&sol_s)) {
                 self.fail_at("a solid is not divided by a face inside it", &f);
                 return;
             }
@@ -1934,7 +1934,7 @@ impl Builder {
 }
 
 /// The sub-shapes of a type, in the order of TopExp_Explorer.
-fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
+pub(crate) fn explored(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
     let mut exp = Explorer::find(s, t);
     let mut out = Vec::new();
     while exp.more() {

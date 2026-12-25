@@ -146,11 +146,22 @@ fn lines(ds: &DS) -> Vec<(Shape, Vec<i32>)> {
     lines
 }
 
-/// The solids of the arguments by their faces; the faces that lie inside a solid, as walls without a side, are left out.
+/// Whether a solid has an inside: each of its edges is on two of its faces. OCCT takes open skins in the place of solids, too
+/// (`BRepFill_Draft`), and nothing of what is said here holds for them.
+pub(crate) fn has_inside(solid: &Shape) -> bool {
+    let edges = bounds(std::slice::from_ref(solid), ShapeEnum::Edge);
+    let is_free = |(e, uses): (&ShapeKey, &Uses)| {
+        (uses.forward + uses.reversed) % 2 != 0 && !e.0.as_edge().is_some_and(|e| brep_tool::degenerated(&e))
+    };
+    !edges.is_empty() && !edges.iter().any(is_free)
+}
+
+/// The solids of the arguments by their faces; the faces that lie inside a solid, as walls without a side, are left out, and
+/// so are open skins.
 fn solids_of_faces(ds: &DS) -> HashMap<ShapeKey, Vec<Shape>> {
     let mut of: HashMap<ShapeKey, Vec<Shape>> = HashMap::new();
     for i in 0..ds.nb_source_shapes() as i32 {
-        if ds.shape_info(i).shape_type() == ShapeEnum::Solid {
+        if ds.shape_info(i).shape_type() == ShapeEnum::Solid && has_inside(ds.shape(i)) {
             let mut faces = Explorer::find(ds.shape(i), ShapeEnum::Face);
             while faces.more() {
                 if matches!(faces.current().orientation(), Orientation::Forward | Orientation::Reversed) {

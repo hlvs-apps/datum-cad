@@ -108,7 +108,8 @@ impl<'a> Search<'a> {
             ts.extend(knots.iter().chain(knots.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect::<Vec<_>>().iter()));
             ts.retain(|t| *t >= from && *t <= to);
             ts.sort_by(f64::total_cmp);
-            ts.dedup();
+            // (The same place but for rounding says nothing of where the curve comes from.)
+            ts.dedup_by(|t, before| *t - *before < 1e-9 * (to - from));
         }
         let count = ts.len() - 1;
         let mut at = Vec::with_capacity(count + 1);

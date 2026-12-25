@@ -18,7 +18,8 @@ pub(super) const NODE: f64 = 1e-3;
 /// Only where the sine of the angle of the surfaces is less can a node be that near.
 const FLAT: f64 = 1e-2;
 
-/// A curve that is asked by its parameter.
+/// A curve through points that is asked by its parameter. (Straight lines and conics go through their nodes exactly, and
+/// stay what they are.)
 struct Line<'a> {
     two: &'a Two<'a>,
     curve: &'a Curve3d,
@@ -27,7 +28,7 @@ struct Line<'a> {
 
 impl<'a> Line<'a> {
     fn new(two: &'a Two<'a>, curve: &'a Curve3d) -> Option<Line<'a>> {
-        let c = curve.curve()?;
+        let c = curve.curve().filter(|c| matches!(&***c, Curve::BSpline(_)))?;
         (curve.first_curve2d().is_some() && curve.second_curve2d().is_some())
             .then(|| Line { two, curve, range: [c.first_parameter(), c.last_parameter()] })
     }
