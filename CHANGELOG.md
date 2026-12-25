@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.1.0] - 2026-12-25
+
+### Fixed
+
+- **The teeth of strongly twisted helical gears have the right size.** From about a third of a tooth of twist per section
+  on, the corners of neighbouring sections were matched wrongly and the gear came out 0.2 to 1.5 % too large, without a
+  word.
+
+### Internal
+
+- **The Rust kernel in `crates/kernel` is a full port now.** Fillets and chamfers, shells and offsets, STEP with names,
+  colours and assemblies, hidden lines, sweeps, shape repair and the checks of a body follow OpenCASCADE 8.0.2 class by
+  class, where stand-ins were before. datum does not use it yet. `crates/kernel/DEPARTURES.md` lists where it is right
+  and OpenCASCADE is not.
+
 ## [0.44.0.0] - 2026-12-25
 
 ### Changed
