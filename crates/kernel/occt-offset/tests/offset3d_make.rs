@@ -88,7 +88,8 @@ fn history(from: &Index, to: &Index, mut f: impl FnMut(&Shape) -> Vec<Shape>) ->
 /// Runs that end well in OCCT or not by what is in memory that it does not write (`put_in_bounds` in DEPARTURES.md).
 const SHIFTED_AT_RANDOM: &[(&str, usize)] = &[("y_plates_step", 25)];
 
-fn compare(golden_name: &str) {
+/// `one_order`: OCCT was built with maps in the order of the port, so the text has to be the same.
+fn compare(golden_name: &str, one_order: bool) {
     let only = std::env::var("OFFSET_ONLY").unwrap_or_default();
     let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
     let mut t = Tally::default();
@@ -152,6 +153,9 @@ fn compare(golden_name: &str) {
                 }
                 let any_volume = theirs.iter().any(|m| !near(m[7], theirs[0][7]));
                 let same = theirs.iter().any(|m| close(&me, m, any_volume));
+                if one_order {
+                    t.check(format!("{what}: the text is the same"), &json!(false), &json!(true));
+                }
                 let kind = match (same, all.len()) {
                     (true, 1) => "digits",
                     (true, _) => "order",
@@ -197,25 +201,32 @@ fn compare(golden_name: &str) {
 
 #[test]
 fn some_offsets() {
-    compare("offset3d_make_small");
+    compare("offset3d_make_small", false);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn offsets_as_occt() {
-    compare("offset3d_make");
+    compare("offset3d_make", false);
 }
 
 /// Bodies of plane faces with the join by intersection: the pieces of enlarged faces, and rebuilding the invalid ones.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn splits_as_occt() {
-    compare("offset3d_splits");
+    compare("offset3d_splits", false);
 }
 
-/// Random bodies of the kinds that a design has, and parts of real designs (`oracle/offset3d_bodies.cpp`).
+/// Random bodies of the kinds that a design has (`oracle/offset3d_bodies.cpp`).
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn bodies_as_occt() {
-    compare(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_bodies".to_string()));
+    compare(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_bodies".to_string()), true);
+}
+
+/// The parts of real designs.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn parts_as_occt() {
+    compare("offset3d_parts", true);
 }

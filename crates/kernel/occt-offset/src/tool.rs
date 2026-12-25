@@ -1928,8 +1928,17 @@ pub fn check_bounds(f: &Face, analyse: &Analyse) -> Result<(bool, bool, bool)> {
 
 /// C++ changes the basis of an offset surface in place: the face and its edges have the larger surface from then on.
 fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
+    replace_surface_of_edges(f, old, new)?;
+    let ts = f.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
+    let mut tf = ts.face_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
+    tf.surface = Some(new.clone());
+    Ok(())
+}
+
+/// The part of `replace_surface` for the edges and vertices of a shape.
+fn replace_surface_of_edges(s: &Shape, old: &HSurface, new: &HSurface) -> Result<()> {
     let is_old = |s: &Option<HSurface>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, old));
-    for e in Explorer::find(f, ShapeEnum::Edge) {
+    for e in Explorer::find(s, ShapeEnum::Edge) {
         let ts = e.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         let mut te = ts.edge_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         for rep in te.curves.iter_mut() {
@@ -1956,7 +1965,7 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
             }
         }
     }
-    for v in Explorer::find(f, ShapeEnum::Vertex) {
+    for v in Explorer::find(s, ShapeEnum::Vertex) {
         let ts = v.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         let mut tv = ts.vertex_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         for rep in tv.points.iter_mut() {
@@ -1967,9 +1976,6 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
             }
         }
     }
-    let ts = f.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
-    let mut tf = ts.face_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
-    tf.surface = Some(new.clone());
     Ok(())
 }
 
@@ -2176,7 +2182,16 @@ pub fn extent_face(
 ) -> Result<Face> {
     let b = Builder;
     let mut build = DataMapOfShapeShape::new();
+    let old = bt::surface(f).0;
     let (surface_change, ef) = enlarge_face(f, true, false, true, true, true, 1, -1., -1., -1., -1.)?;
+    if let (Some(old), Some(new)) = (old, bt::surface(f).0) {
+        // Edges made with a face beside this one have pcurves on its surface, too.
+        if !Arc::ptr_eq(&old, &new) {
+            for (_, x) in const_shapes.iter() {
+                replace_surface_of_edges(x, &old, &new)?;
+            }
+        }
+    }
     let mut nf = ef.empty_copied();
     nf.set_orientation(Orientation::Forward);
 
