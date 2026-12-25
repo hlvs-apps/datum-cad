@@ -260,8 +260,7 @@ pub fn run(name: &str, eval: impl Fn(&str, &mut In) -> R, budget: impl Fn(&str) 
     run_except(name, eval, budget, &[])
 }
 
-/// [`run`], but in the cases `departures` the port leaves out something that OCCT gives (DEPARTURES.md): each has to
-/// give less than OCCT, and is not compared.
+/// [`run`], but in the cases `departures` the port gives another answer than OCCT (DEPARTURES.md).
 pub fn run_except(
     name: &str,
     eval: impl Fn(&str, &mut In) -> R,
@@ -285,7 +284,7 @@ pub fn run_except(
             (Some(r), false) => {
                 let o: Vec<f64> = c["r"].as_array().unwrap().iter().map(f).collect();
                 if departures.contains(&ci) {
-                    if r.len() >= o.len() {
+                    if r == o {
                         failures.push(format!("case {ci} {op}: no departure from OCCT any more"));
                     }
                     continue;

@@ -619,6 +619,8 @@ fn is_degenerated_zone(p2d: &Pnt2d, s: &HSurface, i_dir: i32) -> Result<bool> {
     }
 }
 
+/// The C++ returns the opposite of what the last look at a border said, or of `true` where the point lies on none:
+/// a point on a border that is no pole counts as degenerated too, one inside does not.
 fn is_point_in_degenerated_zone(p2s: &PntOn2S, f1: &Face, f2: &Face) -> Result<bool> {
     let s1 = bt::surface_transformed(f1)?
         .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S1"))?;
