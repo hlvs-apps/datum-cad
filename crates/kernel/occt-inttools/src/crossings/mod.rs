@@ -371,10 +371,11 @@ impl<'a> Search<'a> {
             if round == 0 && from >= to {
                 return Found::Nothing;
             }
-            let (from, to) = (from.max(first), to.min(last));
+            // (Along a border the stretch inside begins anywhere, but the pieces end.)
+            let (first, last) = (first.clamp(from.min(to), to.max(from)), last.clamp(from.min(to), to.max(from)));
             let mut next = None;
             for w in [0.5, 0.15, 0.85] {
-                let s = from + (to - from) * w;
+                let s = first + (last - first) * w;
                 let guess = std::array::from_fn(|i| on[i] + way[i] * half[i] * s);
                 let Some(x) = self.nearest(&guess, half, middle) else { return Found::Nothing };
                 if self.is_well_inside(&x) {
@@ -382,7 +383,7 @@ impl<'a> Search<'a> {
                 }
                 next = next.or(Some(x));
                 // (Where the two borders leave no stretch, the place between them is the nearest to one.)
-                if from >= to {
+                if first >= last {
                     break;
                 }
             }
