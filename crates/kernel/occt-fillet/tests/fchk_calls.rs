@@ -340,12 +340,13 @@ fn run(name: &str, bodies: Option<&[u64]>) -> Vec<Line> {
 }
 
 /// How many calls the plain port may end in another way than OCCT: where that throws in the projection of a curve
-/// (DEPARTURES.md, `has_seam`), or reads what it never wrote.
-fn check(name: &str, known: usize) {
+/// (DEPARTURES.md, `has_seam`), or reads what it never wrote. `as_wrong` are calls whose volume is wrong in OCCT, too.
+fn check(name: &str, known: usize, as_wrong: &[(u64, u64)]) {
     let lines = run(name, None);
     let list = |bad: &dyn Fn(&Line) -> bool| lines.iter().filter(|l| bad(l)).map(|l| l.text.to_string()).collect::<Vec<_>>();
     let other = list(&|l| !matches!(l.verdict, "same" | "other text" | "no answer of OCCT"));
-    let wrong = list(&|l| l.verdict == "panic" || matches!(l.repaired, "panic" | "wrong"));
+    let is_known = |l: &Line| l.verdict == "same" && as_wrong.iter().any(|&(n, call)| l.text[0] == n && l.text[1] == call);
+    let wrong = list(&|l| l.verdict == "panic" || matches!(l.repaired, "panic" | "wrong") && !is_known(l));
     println!("{name}: {} calls, {} end otherwise\n  {}", lines.len(), other.len(), other.join("\n  "));
     assert!(wrong.is_empty(), "{} panics or wrong volumes:\n  {}", wrong.len(), wrong.join("\n  "));
     assert!(other.len() <= known, "{} end otherwise, at most {known} are known", other.len());
@@ -354,12 +355,33 @@ fn check(name: &str, known: usize) {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn hard_bodies_in_all_ways() {
-    check("fchk_calls", 10);
+    check("fchk_calls", 10, &[]);
+}
+
+/// The same on machine parts of `oracle/fchk2_calls.cpp`.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn machine_parts_in_all_ways() {
+    check("fchk2_calls", 1, &[(1144, 19)]);
+}
+
+/// A chamfer on the edge between a plane and a cone that meet at 75 degrees, 4 mm along the one and 0.966 mm along the
+/// other. Where one distance times the cosine of that angle is longer than the other distance, the chamfer stays as if it
+/// were not.
+#[test]
+#[ignore = "fault, as in OCCT: a chamfer by two distances between a plane and a cone is too small; needs OCCT_GOLDENS"]
+fn a_chamfer_by_two_distances_on_a_cone() {
+    let l = run("fchk2_calls", Some(&[1144])).swap_remove(19);
+    assert!(l.repaired == "right", "{}", l.text);
 }
 
 /// Calls that OCCT and the plain port make sound, on these bodies: the operation as it is given out must make them, too.
 fn made_in_spite_of_the_repairs(bodies: &[u64]) {
-    let lost: Vec<String> = run("fchk_lost", Some(bodies))
+    all_made("fchk_lost", bodies);
+}
+
+fn all_made(name: &str, bodies: &[u64]) {
+    let lost: Vec<String> = run(name, Some(bodies))
         .iter()
         .inspect(|l| assert!(l.verdict == "same" && l.text[9] == 1, "{}", l.text))
         .filter(|l| !matches!(l.repaired, "sound" | "right"))
@@ -388,6 +410,59 @@ fn chamfers_along_rims_whose_curvature_jumps() {
 #[test]
 fn a_chamfer_on_a_cut_ring() {
     made_in_spite_of_the_repairs(&[300_123]);
+}
+
+/// A rod of 2.7 mm that ends beside the axis of another one of 4 mm, with fillets of 0.5 to 1.3 mm where they meet, and a
+/// smaller one with fillets of 0.04 and 0.06 mm. The surface has to be cut finer than 1e-4 mm at its end: the piece that
+/// is taken as it comes has weights near 0, and the spline surface refuses them.
+#[test]
+#[ignore = "fault: SweepApproximation::set_shortest_piece makes fillets fail that OCCT makes sound"]
+fn fillets_between_rods_that_end_in_each_other() {
+    all_made("fchk2_lost", &[3217, 3382]);
+}
+
+/// Chamfers of 0.05 to 0.8 mm on edges that come out of a boolean as splines: a half disk with a round groove, and a loft that is
+/// cut off. The edges bend with 1.8 mm and more. The guide that follows the edge exactly finds no first section (1345), or
+/// the corner of three chamfers finds no common face (9463).
+#[test]
+#[ignore = "fault: chamfers whose guide follows the edge itself are refused where OCCT makes them sound"]
+fn chamfers_on_spline_edges_of_booleans() {
+    all_made("fchk2_lost", &[1345, 9463]);
+}
+
+/// The same on all edges of a raised letter O on a rod of 12.5 mm, by 0.5 mm where the edges bend with 4.8 mm and more, and
+/// on all edges of three lofts.
+#[test]
+#[ignore = "fault: chamfers whose guide follows the edge itself are refused where OCCT makes them sound; needs OCCT_GOLDENS"]
+fn chamfers_on_all_edges_of_lofts_and_letters() {
+    let of = |n: u64, call: u64| run("fchk2_calls", Some(&[n])).swap_remove(call as usize);
+    let lost: Vec<String> = [(1163, 1), (1163, 3), (1348, 1), (1348, 3), (9088, 3), (9148, 1)]
+        .iter()
+        .map(|&(n, call)| of(n, call))
+        .inspect(|l| assert!(l.verdict == "same" && l.text[9] == 1, "{}", l.text))
+        .filter(|l| l.repaired != "sound")
+        .map(|l| l.text.to_string())
+        .collect();
+    assert!(lost.is_empty(), "{} lost:\n  {}", lost.len(), lost.join("\n  "));
+}
+
+/// Chamfers of 0.5 mm on all edges of a rod with another one across. The sections that `dead_end` takes away are missing at the
+/// corner.
+#[test]
+#[ignore = "fault: dead_end cuts a chamfer that OCCT makes sound, and its corner is given up"]
+fn chamfers_that_meet_at_the_end_of_a_rod() {
+    all_made("fchk2_lost", &[9202]);
+}
+
+/// Six rounds of 0.2 to 0.8 mm in the edges of a letter A sunk into a rod, three of them at one vertex. OCCT gives that corner
+/// up. Each round alone changes the volume by less than 0.9 mm3.
+#[test]
+#[ignore = "fault: the corner has a border that crosses itself, and 9 mm3 are gone, but the shape is given out as sound"]
+fn a_corner_that_occt_gives_up() {
+    let made = run("fchk2_lost", Some(&[3383]));
+    let before = fine_volume(&read(&occt_testkit::golden("fchk2_lost").iter().find(|b| b["n"] == 3383).unwrap()["brep"]));
+    let after = made[0].text[11].as_f64().unwrap_or(before);
+    assert!(made[0].repaired == "refused" || made[0].repaired == "damaged" || (after - before).abs() < 3.0, "{before} before, {after} after");
 }
 
 /// Corners where the sum of the normals of the faces does not tell on which side of the new face the body lies. In the first
