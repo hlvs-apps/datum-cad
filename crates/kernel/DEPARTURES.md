@@ -31,6 +31,7 @@
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-topo`, `brep_tools/read.rs`, `bin_tools.rs` | A `.brep` file, text or binary, with a node number that its triangulation does not have is refused. | OCCT keeps the number and reads outside of the array later. |
 | `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
+| `occt-fillet2d`, `builder.rs`, `with_edges_replaced` | A fillet or a chamfer changes the wire that holds its corner. The other wires of the face stay as they are. | OCCT puts the edges of all wires into one: a plate with holes became an invalid face as soon as one corner was rounded. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
 | `occt-brepalgo`, `image.rs`, `image` | A shape without an image gives a list with that shape alone. | OCCT keeps one list for all such questions of the process and appends to it. |
 | `occt-brepalgo`, `loop_.rs`, `perform` | When no edge starts at the vertex where a wire goes on, there is an error. | OCCT starts the same wire again for ever. |
