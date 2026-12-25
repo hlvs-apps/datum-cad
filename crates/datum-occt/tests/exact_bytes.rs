@@ -24,10 +24,16 @@ fn shapes(b: &mut OcctBackend) -> Vec<(&'static str, Handle)> {
     let turned = b.translate(turned, 0.1, -0.2, 0.3).expect("move");
     let turned = b.rotate(turned, 0.0, 0.0, 1.0, 1.5).expect("turn");
     let pair = b.compound(&[part, turned, part]).expect("group");
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/periodic_bspline_cylinder.step");
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/periodic_bspline_cylinder.step");
     let (read, _) = b.import_step(&file).expect("import");
     let read = b.rotate(read, 1.0, 0.0, 0.0, 0.2).expect("turn");
-    vec![("part", part), ("turned", turned), ("pair", pair), ("read", read)]
+    vec![
+        ("part", part),
+        ("turned", turned),
+        ("pair", pair),
+        ("read", read),
+    ]
 }
 
 /// The bytes of the shapes, by name.

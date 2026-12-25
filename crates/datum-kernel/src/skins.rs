@@ -336,7 +336,7 @@ fn xyz(p: &Pnt) -> XYZ {
 }
 
 /// The corners of a flat face with three straight edges, counterclockwise seen from outside.
-fn corners_of(face: &Shape) -> Answer<Option<[Vertex; 3]>> {
+pub(crate) fn corners_of(face: &Shape) -> Answer<Option<[Vertex; 3]>> {
     let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), false)?;
     let mut sides = Vec::new();
     for edge in Explorer::find(face, ShapeEnum::Edge) {

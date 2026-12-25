@@ -157,7 +157,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | `centroid` | bound | done | From the same integral as the volume; refused when it may be off by more than 1e-4 mm. |
 | `survey` | bound | done | Moments with their errors; `skins.rs` for a mesh that runs through itself. |
 | `measure_bbox`, `measure_bbox_tight`, `bounding_extent` | call | done | `brep_bnd_lib::add`, `add_optimal` |
-| `loose_geometry` | bound | - | Boxes that are proven to hold an edge or a face (`bounds.cpp`). |
+| `loose_geometry` | bound | done | A curve or a surface is turned into a spline, exactly, and lies within the box of its poles. No box for the parallel of a curve or a surface. |
 | `measure_mate` | own | done | The largest cylinder or plane, and which of equal ones. |
 
 ### Pairs: `pairs.rs`
@@ -239,8 +239,8 @@ These look into the C++ side. A switch does nothing here and a counter is 0.
 
 These are errors, and go: `check_boolean_volume`, `boolean_volume_allowed`, `overlap`, `face_crossings`, `nearer_than`.
 
-These are declared, and stay if what they look at is translated: `spline_outside` (`bounds.cpp`), `beside_chord` (`chords.cpp`),
-`spline_counts` (how many splines there are; none has anything left to write).
+`spline_outside` (`bounds.cpp`) and `beside_chord` (`chords.cpp`) are errors too: neither file is translated. `spline_counts` (how many
+splines there are; none has anything left to write) is only declared.
 
 ## What the tests show of the kernel
 

@@ -73,7 +73,7 @@ pub(crate) fn shape_of(bytes: &[u8], check: bool) -> Answer<Shape> {
 }
 
 /// The place `at` as the rows of its matrix, each with its part of the move.
-fn pose_of(at: &Location) -> Answer<[f64; 12]> {
+pub(crate) fn pose_of(at: &Location) -> Answer<[f64; 12]> {
     let mut pose = [0.0; 12];
     for (k, x) in (0..).zip(&mut pose) {
         *x = at.transformation().value(k / 4 + 1, k % 4 + 1)?;
