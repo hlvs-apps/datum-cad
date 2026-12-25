@@ -395,3 +395,120 @@ impl<'a> UpField<'a> {
             + self.slope(i + 1) * (h * (s3 - s2))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{new_ctx, Digests};
+
+    const DIGESTS: Digests = Digests {
+        mesh_key: |_, _| false,
+        face_key: |_| [0; 32],
+    };
+
+    #[test]
+    fn four_digits_are_those_of_c() {
+        let of_c = [
+            (28.0, "28"),
+            (30.000000000000004, "30"),
+            (0.12344, "0.1234"),
+            (0.000123456, "0.0001235"),
+            (0.0000123456, "1.235e-05"),
+            (99.996, "100"),
+            (9999.6, "1e+04"),
+            (1234567.0, "1.235e+06"),
+            (1e100, "1e+100"),
+        ];
+        for (v, text) in of_c {
+            assert_eq!(four_digits(v), text);
+        }
+    }
+
+    fn square_path(closed: bool) -> PointPath {
+        let corners = [10., 0., 0., 0., 10., 0., -10., 0., 5., 0., -10., 0.];
+        PointPath::new(&corners, closed).unwrap()
+    }
+
+    #[test]
+    fn up_is_as_given_at_every_point_and_smooth_between_them() {
+        let ups = [0., 0., 1., 0.5, 0., 1., 0., 0.8, 1., -0.3, 0., 1.];
+        for closed in [false, true] {
+            let path = square_path(closed);
+            let up = UpField::new(&ups, &path).unwrap();
+            let far = |a: Vec3, b: Vec3| (a - b).magnitude();
+            for (k, u) in path.params.iter().enumerate() {
+                let [x, y, z] = ups.as_chunks::<3>().0[k % 4];
+                let given = Vec3::new(x, y, z).normalized().unwrap();
+                assert!(far(up.at(*u), given) < 1e-15, "point {k}");
+                // The slope before and behind it.
+                let h = 1e-6;
+                if closed || (1..3).contains(&k) {
+                    let lap = if k == 0 { path.lap() } else { 0.0 };
+                    let before = up.at(u + lap) - up.at(u + lap - h);
+                    let behind = up.at(u + h) - up.at(*u);
+                    assert!(far(before, behind) < 1e-10, "point {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_goes_on_into_its_next_lap() {
+        let path = square_path(true);
+        let up =
+            UpField::new(&[0., 0., 1., 0.5, 0., 1., 0., 0.8, 1., -0.3, 0., 1.], &path).unwrap();
+        let apart = up.at(3.0 + path.lap()) - up.at(3.0);
+        assert!(apart.magnitude() < 1e-14);
+    }
+
+    #[test]
+    fn senseless_paths_and_directions_are_refused() {
+        let why = |points: &[f64], closed, ups: &[f64]| {
+            let path = PointPath::new(points, closed).and_then(|path| {
+                path.require_no_line()?;
+                UpField::new(ups, &path).map(drop)
+            });
+            format!("{:?}", path.err())
+        };
+        let up = [0., 0., 1.];
+        assert!(why(&[0., 0., 0.], false, &up).contains("at least 2 points"));
+        assert!(why(&[0., 0., 0., 1., 0., 0.], true, &up).contains("at least 3 points"));
+        assert!(why(&[0., 0., 0., 1e-5, 0., 0.], false, &up).contains("points 0 and 1 coincide"));
+        assert!(why(&[0., 0., 0., f64::NAN, 0., 0.], false, &up).contains("point 1 is not finite"));
+        let line = [0., 0., 0., 1., 1., 1., 3., 3., 3.];
+        assert!(why(&line, true, &up).contains("collinear"));
+        assert_eq!(why(&line, false, &up), "None");
+        assert!(why(&line, false, &[0.; 3]).contains("non-zero direction"));
+        assert!(why(&line, false, &[1.; 6]).contains("one per point"));
+        let turned = [0., 0., 1., 0., 0., 1., 0., 0., -1.];
+        assert!(why(&line, false, &turned).contains("points 1 and 2 differ by more than 90"));
+    }
+
+    #[test]
+    fn a_profile_reaches_into_a_bend_as_far_as_its_outline_goes() {
+        let mut ctx = new_ctx(DIGESTS);
+        let ellipse = ctx.pin_mut().profile_ellipse(5.0, 2.0).unwrap();
+        let ellipse = Profile::new(ctx.at(ellipse).unwrap()).unwrap();
+        for (bend, reach) in [((0.1, 0.0), 0.5), ((0.0, -0.1), 0.2), ((0.0, 0.0), 0.0)] {
+            let into = ellipse.reach_into(XY::new(bend.0, bend.1));
+            assert!((into - reach).abs() < 1e-15, "{bend:?}: {into}");
+        }
+        assert!((ellipse.reach() - 5.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn the_bend_points_to_the_centre() {
+        // Round the Z axis on a circle of 4 mm, seen from the place (4, 0): the centre is to the left.
+        let here = Station {
+            u: 0.0,
+            p: Pnt::new(4.0, 0.0, 0.0),
+            d1: Vec3::new(0.0, 12.0, 0.0),
+            d2: Vec3::new(-36.0, 7.0, 0.0),
+            along: gp::DY,
+            up: gp::DZ,
+            right: gp::DX,
+        };
+        let bend = here.bend();
+        assert!((bend.x() + 0.25).abs() < 1e-15 && bend.y() == 0.0);
+    }
+}

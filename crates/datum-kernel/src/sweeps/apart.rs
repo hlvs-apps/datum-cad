@@ -128,3 +128,50 @@ fn close_stations([a, b]: [&[Station]; 2], near: f64) -> Option<[[usize; 2]; 2]>
     }
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_gp::{gp, Vec3};
+
+    /// Stations at these points; the rest of them is not looked at.
+    fn stations(points: impl Iterator<Item = [f64; 3]>) -> Vec<Station> {
+        let at = |[x, y, z]: [f64; 3]| Station {
+            u: 0.0,
+            p: Pnt::new(x, y, z),
+            d1: Vec3::default(),
+            d2: Vec3::default(),
+            along: gp::DX,
+            up: gp::DZ,
+            right: gp::DY,
+        };
+        points.map(at).collect()
+    }
+
+    #[test]
+    fn the_grid_finds_the_same_stations_as_a_look_at_all_pairs() {
+        let a = stations((0..200).map(|k| {
+            let u = f64::from(k) * 0.05;
+            [3.0 * u, 4.0 * (1.3 * u).sin(), u]
+        }));
+        let b = stations((0..150).map(|k| {
+            let u = f64::from(k) * 0.07;
+            [30.0 - 3.0 * u, 4.0 * (1.1 * u).cos() - 1.0, 9.0 - u]
+        }));
+        for near in [0.1, 0.5, 1.0, 2.5, 7.0, 50.0] {
+            let mut close = Vec::new();
+            for (k, s) in a.iter().enumerate() {
+                close.extend(
+                    (0..b.len())
+                        .filter(|&m| s.p.distance(&b[m].p) <= near)
+                        .map(|m| (k, m)),
+                );
+            }
+            let span = |of: fn(&(usize, usize)) -> usize| {
+                Some([close.iter().map(of).min()?, close.iter().map(of).max()?])
+            };
+            let all = span(|p| p.0).zip(span(|p| p.1)).map(|(a, b)| [a, b]);
+            assert_eq!(close_stations([&a, &b], near), all, "within {near}");
+        }
+    }
+}
