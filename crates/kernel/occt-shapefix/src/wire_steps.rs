@@ -326,7 +326,7 @@ fn copy_reverse_pcurves(toedge: &Edge, fromedge: &Edge, reverse: bool) {
 const SAME_DIRECTION: f64 = 0.01;
 
 /// Whether `u` is an angle about an axis, which the surface can touch in a pole: that of a ball, the tip of a cone.
-fn is_turned(s: &Surface) -> bool {
+pub(crate) fn is_turned(s: &Surface) -> bool {
     matches!(s, Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_))
 }
 

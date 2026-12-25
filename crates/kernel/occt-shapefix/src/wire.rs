@@ -111,6 +111,8 @@ pub struct ShapeFixWire {
     removed_segment: bool,
     /// The edges whose curve on the surface was made here, and does not say on which side of a pole the face is.
     projected: MapOfShape,
+    /// The curves on the surface say nothing at all about that: a tool has cut and moved them.
+    pub(crate) is_cut: bool,
     /// What `turn_at_poles` leaves for the edges without length.
     pub(crate) long_at_pole: Vec<(Edge, Edge)>,
     pub(crate) max_tail_angle_sine: f64,
@@ -128,6 +130,7 @@ impl Default for ShapeFixWire {
             shape: None,
             removed_segment: false,
             projected: MapOfShape::new(),
+            is_cut: false,
             long_at_pole: Vec::new(),
             max_tail_angle_sine: 0.,
             max_tail_width: -1.,
@@ -183,7 +186,7 @@ impl ShapeFixWire {
 
     /// Whether an edge had one curve on the surface from the beginning. Which one of a seam is on which side is not known.
     pub(crate) fn has_own_pcurve(&self, e: &Edge, face: &Face) -> bool {
-        !self.projected.contains(e) && !bt::is_closed_on_face(e, face)
+        !self.is_cut && !self.projected.contains(e) && !bt::is_closed_on_face(e, face)
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {

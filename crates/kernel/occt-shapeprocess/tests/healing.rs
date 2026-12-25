@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use occt_shapediff::read_text;
 use occt_testkit::golden;
 
+/// A ball that has nothing but its poles as borders. OCCT gives it no seam, and it has no area. A ball whose seam is two edges
+/// at one place is the same to it.
+const BALL_WITHOUT_SEAM: &str = "in-shape sphere_noseam";
+
 /// `better`: where the port repairs what OCCT does not.
 fn replay(name: &str, better: &[&str]) {
     let mut bodies = BTreeMap::new();
@@ -36,7 +40,7 @@ fn replay(name: &str, better: &[&str]) {
 /// ShapeAnalysis, ShapeFix and ShapeConstruct.
 #[test]
 fn analysis_and_fixes() {
-    replay("heal_fix", &[]);
+    replay("heal_fix", &[BALL_WITHOUT_SEAM]);
 }
 
 /// ShapeUpgrade.
@@ -55,6 +59,5 @@ fn custom_and_process() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn many_bodies() {
-    // A ball whose seam is two edges at one place: OCCT makes a face without area of it. Here it is the ball again.
-    replay("heal_many", &["messages-step spherecorner_copyedges"]);
+    replay("heal_many", &["messages-step spherecorner_copyedges", BALL_WITHOUT_SEAM]);
 }
