@@ -1743,6 +1743,8 @@ impl ShapeAnalysisWire {
         Ok(false)
     }
 
+    /// CheckTail: whether two edges lie on each other from their common end on. The parts that lie on each other and
+    /// the rest of both; a part that is not there is a null edge.
     pub fn check_tail(
         &mut self,
         edge1: &Edge,
@@ -1750,10 +1752,10 @@ impl ShapeAnalysisWire {
         max_sine: f64,
         max_width: f64,
         max_tolerance: f64,
-    ) -> Option<(Edge, Edge, Edge, Edge)> {
+    ) -> Result<Option<(Edge, Edge, Edge, Edge)>> {
         let es = [edge1, edge2];
         if !self.is_ready() || bt::degenerated(edge1) || bt::degenerated(edge2) {
-            return None;
+            return Ok(None);
         }
         let tol2 = max_width + 0.5 * precision::confusion();
         let tol3 = max_width + precision::confusion();
@@ -1763,15 +1765,16 @@ impl ShapeAnalysisWire {
         let sae = ShapeAnalysisEdge::new();
         let (c0, f0, l0) = sae.curve3d(edge1, false);
         let (c1, f1, l1) = sae.curve3d(edge2, false);
-        let cs = [c0?, c1?];
+        let (Some(c0), Some(c1)) = (c0, c1) else { return Ok(None) };
+        let cs = [c0, c1];
         let ls = [[f0, l0], [f1, l1]];
         let vis = [
             usize::from(edge1.as_shape().orientation() != Orientation::Reversed),
             usize::from(edge2.as_shape().orientation() == Orientation::Reversed),
         ];
-        let vps = [cs[0].value(ls[0][vis[0]]).ok()?, cs[1].value(ls[1][vis[1]]).ok()?];
+        let vps = [cs[0].value(ls[0][vis[0]])?, cs[1].value(ls[1][vis[1]])?];
         if vps[0].square_distance(&vps[1]) > sq_tol2 {
-            return None;
+            return Ok(None);
         }
 
         if max_sine >= 0.0 {
@@ -1779,24 +1782,24 @@ impl ShapeAnalysisWire {
             let mut ds = [XYZ::new(0.0, 0.0, 0.0); 2];
             let mut rev = 0usize;
             for ei in 0..2 {
-                let ca = GeomAdaptorCurve::new(&cs[ei]).ok()?;
-                if AbscissaPoint::length(&ca, ls[ei][0], ls[ei][1], Some(0.25 * precision::confusion())).unwrap_or(0.0)
+                let ca = GeomAdaptorCurve::new(&cs[ei])?;
+                if AbscissaPoint::length(&ca, ls[ei][0], ls[ei][1], Some(0.25 * precision::confusion()))?
                     < 0.5 * precision::confusion()
                 {
-                    return None;
+                    return Ok(None);
                 }
                 let dist = 0.5 * precision::confusion() * (1.0 - 2.0 * vis[ei] as f64);
-                let ap = AbscissaPoint::new_tol(0.25 * precision::confusion(), &ca, dist, ls[ei][vis[ei]]).ok()?;
+                let ap = AbscissaPoint::new_tol(0.25 * precision::confusion(), &ca, dist, ls[ei][vis[ei]])?;
                 if !ap.is_done() {
-                    return None;
+                    return Ok(None);
                 }
                 let mut ps = [XYZ::new(0.0, 0.0, 0.0); 2];
                 ps[vis[ei]] = vps[ei].xyz();
-                ps[1 - vis[ei]] = cs[ei].value(ap.parameter().ok()?).ok()?.xyz();
+                ps[1 - vis[ei]] = cs[ei].value(ap.parameter()?)?.xyz();
                 ds[ei] = ps[1].sub(ps[0]);
                 let dn = ds[ei].modulus();
                 if dn < 0.1 * precision::confusion() {
-                    return None;
+                    return Ok(None);
                 }
                 ds[ei] = ds[ei].multiplied(1.0 / dn);
                 rev ^= vis[ei];
@@ -1805,7 +1808,7 @@ impl ShapeAnalysisWire {
                 ds[0] = ds[0].multiplied(-1.0);
             }
             if ds[0].dot(ds[1]) < 0.0 || ds[0].crossed(ds[1]).square_modulus() > sq_max_sine {
-                return None;
+                return Ok(None);
             }
         }
 
@@ -1817,7 +1820,7 @@ impl ShapeAnalysisWire {
         for ei in 0..2 {
             let mut param1 = ls[ei][vis[ei]];
             params1[ei] = ls[ei][1 - vis[ei]];
-            ps[ei] = cs[ei].value(params1[ei]).ok()?;
+            ps[ei] = cs[ei].value(params1[ei])?;
             let (d, p2, _) = project_clamped(&cs[1 - ei], ls[1 - ei][0], ls[1 - ei][1], &ps[ei], 0.25 * precision::confusion());
             dists[ei] = d;
             params2[ei] = p2;
@@ -1828,7 +1831,7 @@ impl ShapeAnalysisWire {
             // OCCT halves without a limit; the parameters meet long before.
             for _ in 0..1100 {
                 let param = (param1 + params1[ei]) * 0.5;
-                ps[ei] = cs[ei].value(param).ok()?;
+                ps[ei] = cs[ei].value(param)?;
                 let (d, p2, _) = project_clamped(&cs[1 - ei], ls[1 - ei][0], ls[1 - ei][1], &ps[ei], 0.25 * precision::confusion());
                 params2[ei] = p2;
                 if d <= tol2 {
@@ -1848,16 +1851,16 @@ impl ShapeAnalysisWire {
             let step_l = (param2 - param1) / 23.0;
             for step_n in 1..23 {
                 let param = param1 + step_n as f64 * step_l;
-                let p = cs[ei].value(param).ok()?;
+                let p = cs[ei].value(param)?;
                 let (d, _, _) = project_clamped(&cs[1 - ei], ls[1 - ei][0], ls[1 - ei][1], &p, 0.25 * precision::confusion());
                 if d > tol4 {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
 
         if is_wholes[0] && is_wholes[1] && ps[0].square_distance(&ps[1]) <= sq_tol3 {
-            return Some((edge1.clone(), Edge::default(), edge2.clone(), Edge::default()));
+            return Ok(Some((edge1.clone(), Edge::default(), edge2.clone(), Edge::default())));
         }
 
         let mut fi = 0;
@@ -1890,7 +1893,7 @@ impl ShapeAnalysisWire {
             fe.set_orientation(Orientation::Forward);
             let mut satpp = TransferParametersProj::from_edge_face(&fe, &Face::default());
             satpp.set_max_tolerance(max_tolerance);
-            let split_v = b.make_vertex(&cs[ei].value(params[ei]).ok()?, precision::confusion());
+            let split_v = b.make_vertex(&cs[ei].value(params[ei])?, precision::confusion());
             let mut split_v_rev = split_v.clone();
             split_v_rev.set_orientation(Orientation::Reversed);
             let null = Shape::default();
@@ -1906,12 +1909,12 @@ impl ShapeAnalysisWire {
             let _ = b.same_parameter(&e_parts[1], false);
             satpp.transfer_range(&e_parts[0], ls[ei][0], params[ei], false);
             satpp.transfer_range(&e_parts[1], params[ei], ls[ei][1], false);
-            let m_other = linear_properties(e_parts[1 - vis[ei]].as_shape(), false).map(|p| p.mass()).unwrap_or(0.0);
+            let m_other = linear_properties(e_parts[1 - vis[ei]].as_shape(), false)?.mass();
             if m_other <= precision::confusion() {
                 results[ei] = 2;
                 out[ei].0 = es[ei].clone();
             } else {
-                let m_this = linear_properties(e_parts[vis[ei]].as_shape(), false).map(|p| p.mass()).unwrap_or(0.0);
+                let m_this = linear_properties(e_parts[vis[ei]].as_shape(), false)?.mass();
                 if m_this <= precision::confusion() {
                     results[ei] = 0;
                 } else {
@@ -1919,10 +1922,7 @@ impl ShapeAnalysisWire {
                 }
             }
         }
-        if results[0] + results[1] != 0 {
-            Some((out[0].0.clone(), out[0].1.clone(), out[1].0.clone(), out[1].1.clone()))
-        } else {
-            None
-        }
+        let [(e11, e12), (e21, e22)] = out;
+        Ok((results[0] + results[1] != 0).then_some((e11, e12, e21, e22)))
     }
 }

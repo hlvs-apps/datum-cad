@@ -26,7 +26,7 @@ use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::top_exp;
-use occt_topo::{Builder, Edge, Face, Location, Orientation, ShapeEnum};
+use occt_topo::{Builder, Edge, Face, Location, ShapeEnum};
 
 use occt_shapeanalysis::prelude::tol_of;
 use crate::shape_tolerance::ShapeFixShapeTolerance;

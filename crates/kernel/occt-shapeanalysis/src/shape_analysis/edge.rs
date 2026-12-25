@@ -560,10 +560,8 @@ impl ShapeAnalysisEdge {
 
     pub fn check_overlapping(&mut self, edge1: &Edge, edge2: &Edge, tol_overlap: &mut f64, domain_dist: f64) -> Result<bool> {
         let mut is_overlap;
-        let Ok(ac1) = BRepAdaptorCurve::new(edge1) else { return Ok(false) };
-        let Ok(ac2) = BRepAdaptorCurve::new(edge2) else { return Ok(false) };
-        let len1 = abscissa_length_brep(&ac1);
-        let len2 = abscissa_length_brep(&ac2);
+        let len1 = AbscissaPoint::length_all(&CurveAdaptor::from(BRepAdaptorCurve::new(edge1)?), None)?;
+        let len2 = AbscissaPoint::length_all(&CurveAdaptor::from(BRepAdaptorCurve::new(edge2)?), None)?;
         let (first_edge, sec_edge) = if len1 >= len2 { (edge2, edge1) } else { (edge1, edge2) };
         let length = len1.min(len2);
         let step = length / 2.0;
@@ -582,33 +580,24 @@ impl ShapeAnalysisEdge {
         min_dist.load_s1(first_edge.as_shape());
         min_dist.load_s2(sec_edge.as_shape());
         let mut res_tol = *tol_overlap;
-        if min_dist.perform().is_ok() && min_dist.is_done() {
-            res_tol = min_dist.value().unwrap_or(*tol_overlap);
+        min_dist.perform()?;
+        if min_dist.is_done() {
+            res_tol = min_dist.value()?;
             if res_tol >= *tol_overlap {
                 return Ok(false);
             }
             let nb_sol = min_dist.nb_solution();
             let mut i = 1;
             while i <= nb_sol && !is_overlap {
-                let st1 = min_dist.support_type_shape1(i).ok();
-                let length_p = match st1 {
-                    Some(occt_brepextrema::SupportType::IsVertex) => {
-                        let sup = min_dist.support_on_shape1(i).ok();
+                let length_p = match min_dist.support_type_shape1(i)? {
+                    occt_brepextrema::SupportType::IsVertex => {
                         let (v1, _) = top_exp::vertices(first_edge, true);
-                        if sup.as_ref().is_some_and(|s| s.is_same(v1.as_shape())) {
-                            0.0
-                        } else {
-                            length
-                        }
+                        if v1.is_same(&min_dist.support_on_shape1(i)?) { 0.0 } else { length }
                     }
-                    Some(occt_brepextrema::SupportType::IsOnEdge) => {
-                        let param1 = min_dist.par_on_edge_s1(i).unwrap_or(0.0);
+                    occt_brepextrema::SupportType::IsOnEdge => {
                         let (a_first, _) = bt::range(first_edge);
-                        if let Ok(an_ad) = BRepAdaptorCurve::new(first_edge) {
-                            abscissa_length_brep_range(&an_ad, a_first, param1)
-                        } else {
-                            0.0
-                        }
+                        let curve = CurveAdaptor::from(BRepAdaptorCurve::new(first_edge)?);
+                        AbscissaPoint::length(&curve, a_first, min_dist.par_on_edge_s1(i)?, None)?
                     }
                     _ => {
                         i += 1;
@@ -674,61 +663,29 @@ fn deviation(c3d: &CurveAdaptor, pc: &HCurve2d, f: f64, l: f64, s: &HSurface, sa
     v.is_done().then(|| v.get_max_distance())
 }
 
-fn abscissa_length_brep(c: &BRepAdaptorCurve) -> f64 {
-    let e = c.edge();
-    let (Some(c3d), _, f, l) = bt::curve(e) else { return 0.0 };
-    let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, f, l) else { return 0.0 };
-    AbscissaPoint::length(&gac, f, l, None).unwrap_or(0.0)
-}
-
-fn abscissa_length_brep_range(c: &BRepAdaptorCurve, u1: f64, u2: f64) -> f64 {
-    let e = c.edge();
-    let (Some(c3d), _, f, l) = bt::curve(e) else { return 0.0 };
-    let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, f, l) else { return 0.0 };
-    AbscissaPoint::length(&gac, u1, u2, None).unwrap_or(0.0)
-}
-
-fn is_overlap_part_edges(
-    first_edge: &Edge,
-    sec_edge: &Edge,
-    tolerance: f64,
-    step: f64,
-    start_length: f64,
-    end_length: f64,
-) -> Result<bool> {
-    if step <= 0.0 {
-        return Ok(true);
-    }
-    let (Some(c3d), _, f, l) = bt::curve(first_edge) else { return Ok(false) };
-    let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, f, l) else { return Ok(false) };
+/// Whether the points of `first_edge` between two arc lengths lie on `sec_edge`. A step of nothing asks one point only.
+fn is_overlap_part_edges(first_edge: &Edge, sec_edge: &Edge, tolerance: f64, step: f64, start_length: f64, end_length: f64) -> Result<bool> {
+    let curve = CurveAdaptor::from(BRepAdaptorCurve::new(first_edge)?);
     let mut min_dist = DistShapeShape::default();
     min_dist.load_s1(sec_edge.as_shape());
 
     let mut a_s = start_length;
     while a_s <= end_length {
-        let a_point = if a_s <= precision::confusion() {
-            let v1 = top_exp::first_vertex(first_edge, true);
-            point_of(&v1)?
+        let point = if a_s <= precision::confusion() {
+            Some(point_of(&top_exp::first_vertex(first_edge, true))?)
         } else {
-            let ap = AbscissaPoint::new_tol(precision::confusion(), &gac, a_s, f);
-            match ap {
-                Ok(ap) if ap.is_done() => match ap.parameter().ok().and_then(|u| gac.d0(u).ok()) {
-                    Some(p) => p,
-                    None => {
-                        a_s += step / 2.0;
-                        continue;
-                    }
-                },
-                _ => {
-                    a_s += step / 2.0;
-                    continue;
-                }
-            }
+            let at = AbscissaPoint::new_tol(precision::confusion(), &curve, a_s, curve.first_parameter())?;
+            if at.is_done() { Some(curve.d0(at.parameter()?)?) } else { None }
         };
-        let v = Builder.make_vertex(&a_point, precision::confusion());
-        min_dist.load_s2(v.as_shape());
-        if min_dist.perform().is_ok() && min_dist.is_done() && min_dist.value().unwrap_or(0.0) >= tolerance {
-            return Ok(false);
+        if let Some(p) = point {
+            min_dist.load_s2(Builder.make_vertex(&p, precision::confusion()).as_shape());
+            min_dist.perform()?;
+            if min_dist.is_done() && min_dist.value()? >= tolerance {
+                return Ok(false);
+            }
+        }
+        if step <= 0.0 {
+            break;
         }
         a_s += step / 2.0;
     }

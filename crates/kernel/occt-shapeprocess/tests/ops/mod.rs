@@ -73,7 +73,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
                 }
                 let wd = q.wire_data().unwrap();
                 let (e1, e2) = (wd.edge(i), wd.edge(if i == nb { 1 } else { i + 1 }));
-                if let Some((a, b, c, d)) = q.check_tail(&e1, &e2, 0.1f64.sin(), 1e-2, 1e-2) {
+                if let Some((a, b, c, d)) = q.check_tail(&e1, &e2, 0.1f64.sin(), 1e-2, 1e-2)? {
                     write!(said, "tail{i}:{}{}{}{} ", i32::from(!a.is_null()), i32::from(!b.is_null()), i32::from(!c.is_null()), i32::from(!d.is_null()))?;
                 }
             }
