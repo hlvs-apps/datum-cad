@@ -23,6 +23,7 @@ pub mod curve;
 pub mod curve_on_surface;
 pub mod error;
 pub mod gcpnts;
+pub mod grid_eval;
 pub mod surface;
 pub mod wire_explorer;
 

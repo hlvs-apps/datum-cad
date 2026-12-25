@@ -69,13 +69,25 @@ dependencies = [
 name = "occt-bnd"
 version = "0.1.0"
 dependencies = [
+ "occt-bndbase",
+ "occt-brepadaptor",
+ "occt-bspl",
+ "occt-geom",
+ "occt-gp",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-bndbase"
+version = "0.1.0"
+dependencies = [
  "occt-bspl",
  "occt-geom",
  "occt-gp",
  "occt-math",
- "occt-testkit",
  "occt-topo",
- "serde_json",
 ]
 
 [[package]]
@@ -147,7 +159,7 @@ dependencies = [
 name = "occt-brepadaptor"
 version = "0.1.0"
 dependencies = [
- "occt-bnd",
+ "occt-bndbase",
  "occt-bspl",
  "occt-extrema",
  "occt-geom",

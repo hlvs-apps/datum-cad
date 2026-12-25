@@ -91,7 +91,7 @@ pub(crate) fn compute<B: ComputeBox>(p1: f64, p2: f64, ra: f64, rb: f64, xd: &B:
     }
 }
 
-fn open_min(v: &Dir, b: &mut BndBox) {
+pub fn open_min(v: &Dir, b: &mut BndBox) {
     if v.is_parallel(&Dir::DX, angular()) {
         if v.x() > 0. { b.open_x_min() } else { b.open_x_max() }
     } else if v.is_parallel(&Dir::DY, angular()) {
@@ -104,7 +104,7 @@ fn open_min(v: &Dir, b: &mut BndBox) {
         b.open_z_min();
     }
 }
-fn open_max(v: &Dir, b: &mut BndBox) {
+pub fn open_max(v: &Dir, b: &mut BndBox) {
     if v.is_parallel(&Dir::DX, angular()) {
         if v.x() > 0. { b.open_x_max() } else { b.open_x_min() }
     } else if v.is_parallel(&Dir::DY, angular()) {
@@ -117,7 +117,7 @@ fn open_max(v: &Dir, b: &mut BndBox) {
         b.open_z_max();
     }
 }
-fn open_min_max(v: &Dir, b: &mut BndBox) {
+pub fn open_min_max(v: &Dir, b: &mut BndBox) {
     if v.is_parallel(&Dir::DX, angular()) {
         b.open_x_max();
         b.open_x_min();

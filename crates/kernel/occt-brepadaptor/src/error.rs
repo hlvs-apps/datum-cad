@@ -29,7 +29,7 @@ pub enum Error {
     /// An exception from TopoDS / BRep.
     Topo(occt_topo::Error),
     /// An exception from Bnd / BRepTools::UVBounds.
-    Bnd(occt_bnd::Error),
+    Bnd(occt_bndbase::Error),
     /// An exception from Extrema.
     Extrema(occt_extrema::Error),
 }
@@ -66,9 +66,21 @@ impl From<occt_topo::Error> for Error {
         Error::Topo(e)
     }
 }
-impl From<occt_bnd::Error> for Error {
-    fn from(e: occt_bnd::Error) -> Self {
+impl From<occt_bndbase::Error> for Error {
+    fn from(e: occt_bndbase::Error) -> Self {
         Error::Bnd(e)
+    }
+}
+
+/// For GeomBndLib, which works on the adaptors.
+impl From<Error> for occt_bndbase::Error {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Bnd(e) => e,
+            Error::Geom(e) => e.into(),
+            Error::NotImplemented(what) => occt_bndbase::Error::NotImplemented(what),
+            _ => occt_bndbase::Error::Failure("Bnd: the adaptor has no such point or curve"),
+        }
     }
 }
 

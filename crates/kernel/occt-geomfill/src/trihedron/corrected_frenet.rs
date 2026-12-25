@@ -3,7 +3,6 @@
 
 use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_bnd::bnd_box::BndBox;
-use occt_bnd::geom_bnd_lib::add_curve_range;
 use occt_geom::{CurveType, GeomAdaptorCurve, HCurve, Plane, Shape};
 use occt_gp::precision::{angular, confusion, p_confusion, square_confusion, REAL_SMALL};
 use occt_gp::{Ax3, Pnt, Pnt2d, Vec2d, Vec3};
@@ -297,7 +296,6 @@ impl CorrectedFrenet {
                 b.add_pnt(&p);
             }
         }
-        let _ = add_curve_range; // keeps unused warning away if needed
         let _ = HCurve::clone;
         let length_min = b.get_gap() * 1.0e-4;
 

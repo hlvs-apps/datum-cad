@@ -8,7 +8,7 @@
 //! - Function traits ([`function`]) and solvers: [`DirectPolynomialRoots`], [`FunctionRoot`],
 //!   [`FunctionRoots`], [`BissecNewton`], [`BracketedRoot`], [`NewtonFunctionRoot`], [`FunctionSetRoot`],
 //!   [`NewtonFunctionSetRoot`], [`BracketMinimum`], [`BrentMinimum`], [`Powell`], [`Bfgs`], [`Frpr`],
-//!   [`NewtonMinimum`], [`TrigonometricFunctionRoots`], particle swarms ([`pso`]).
+//!   [`NewtonMinimum`], [`TrigonometricFunctionRoots`], particle swarms ([`pso`]), and the newer minimum methods ([`mathopt`]).
 //! - Integration: Gauss/Kronrod tables and [`GaussSingleIntegration`], [`GaussMultipleIntegration`],
 //!   [`GaussSetIntegration`], [`KronrodSingleIntegration`].
 //!
@@ -25,6 +25,7 @@ pub mod function_roots;
 pub mod function_set_root;
 pub mod integration;
 pub mod linalg;
+pub mod mathopt;
 pub mod matrix;
 pub mod minimum1d;
 pub mod minimum_nd;

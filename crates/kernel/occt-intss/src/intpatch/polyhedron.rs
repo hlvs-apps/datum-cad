@@ -5,7 +5,7 @@
 
 use crate::adaptor::hsurface_tool::{nb_samples_u_range, nb_samples_v_range};
 use crate::adaptor::Surface;
-use crate::intpolyh::grid_eval::surface_grid;
+use occt_brepadaptor::grid_eval::surface_grid;
 use crate::Result;
 use occt_bnd::BndBox;
 use occt_gp::{Pnt, Vec3, XYZ};

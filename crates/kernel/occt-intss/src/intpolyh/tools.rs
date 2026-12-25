@@ -3,7 +3,7 @@
 //! IntCurveSurface_ThePolyhedronOfHInter (with IntCurveSurface_PolyhedronUtils.pxx) that
 //! IntPolyh_Tools::ComputeDeflection uses: the grid, ComputeMaxDeflection and DeflectionOverEstimation.
 
-use super::grid_eval;
+use occt_brepadaptor::grid_eval;
 use super::types::{ArrayOfPointNormal, PointNormal};
 use crate::adaptor::Surface;
 use crate::Result;

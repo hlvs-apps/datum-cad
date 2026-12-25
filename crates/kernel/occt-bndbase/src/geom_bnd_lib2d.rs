@@ -3,25 +3,20 @@
 //! to: GeomBndLib_Curve2d (adaptor constructor), Line2d, Circle2d, Ellipse2d, Hyperbola2d, Parabola2d,
 //! BezierCurve2d, BSplineCurve2d (poles of the segmented copy), OffsetCurve2d (line and circle shortcuts, else
 //! GeomBndLib_OtherCurve2d::Box: 67 samples enlarged by 1.5 times the largest midpoint deflection).
-//! BoxOptimal (math_PSO + math_BrentMinimum) is ported for the analytic curves only, where it is Box.
+//! BoxOptimal is Box for the analytic curves, and by looking for the extreme points for the others (`optimal`).
 
 use crate::bndlib::{open_max_2d, open_min_2d, open_min_max_2d};
 use crate::error::{Error, Result};
+use crate::optimal::{curve_box_optimal, nb_samples, other_curve2d_box_optimal, CurveSource, SplineSize};
 use crate::util::mx;
 use crate::BndBox2d;
 use occt_bspl::epsilon;
-use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, Curve2d, GeomCurve2d, OffsetCurve2d};
+use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, Curve2d, GeomCurve2d, HCurve2d, OffsetCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve};
 use occt_gp::precision::{confusion, is_negative_infinite as neg_inf, is_positive_infinite as pos_inf, p_confusion, square_confusion};
 use occt_gp::{elclib, sin_cos, Circ2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt2d, Vec2d, XY};
 use std::f64::consts::PI;
 
-fn geom_err(_: occt_geom::Error) -> Error {
-    Error::Failure("GeomBndLib: geometry evaluation failed")
-}
-fn gp_err(_: occt_gp::Error) -> Error {
-    Error::Failure("GeomBndLib: gp construction failed")
-}
 #[inline]
 fn c2(v: &XY, k: usize) -> f64 {
     if k == 0 { v.x } else { v.y }
@@ -215,7 +210,7 @@ pub fn bezier2d_box(bz: &BezierCurve2d, u1: f64, u2: f64, tol: f64) -> Result<Bn
     let seg;
     let c = if (f - t1).abs() > p_confusion() || (l - t2).abs() > p_confusion() {
         let mut s = bz.clone();
-        s.segment(t1, t2).map_err(geom_err)?;
+        s.segment(t1, t2)?;
         seg = s;
         &seg
     } else {
@@ -242,8 +237,8 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
                 b.add_pnt(&Pnt2d::new(p[0], p[1]));
             }
         } else if (u2 - u1) <= p_confusion() {
-            b.add_pnt(&bs.d0(u1).map_err(geom_err)?);
-            b.add_pnt(&bs.d0(u2).map_err(geom_err)?);
+            b.add_pnt(&bs.d0(u1)?);
+            b.add_pnt(&bs.d0(u2)?);
         } else {
             let (t1, t2) = elclib::adjust_periodic(f, l, p_confusion(), u1, u2);
             let span = t2 - t1;
@@ -260,7 +255,7 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
                     seg_tol = min_diff * 0.01;
                 }
                 let mut s = bs.clone();
-                s.segment(t1, t2, seg_tol).map_err(geom_err)?;
+                s.segment(t1, t2, seg_tol)?;
                 for p in s.poles_xy() {
                     b.add_pnt(&Pnt2d::new(p[0], p[1]));
                 }
@@ -278,7 +273,7 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
     let seg;
     let c = if (f - t1).abs() > p_confusion() || (l - t2).abs() > p_confusion() {
         let mut s = bs.clone();
-        s.segment(t1, t2, p_confusion()).map_err(geom_err)?;
+        s.segment(t1, t2, p_confusion())?;
         seg = s;
         &seg
     } else {
@@ -293,7 +288,7 @@ pub fn bspline2d_box(bs: &BSplineCurve2d, u1: f64, u2: f64, tol: f64) -> Result<
 
 /// GeomBndLib_OtherCurve2d::Box(U1, U2, Tol) (FillBox2d with N = 33, weakness 1.5).
 fn other2d_box(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox2d> {
-    let d0 = |u: f64| c.d0(u).map_err(geom_err);
+    let d0 = |u: f64| c.d0(u);
     let n = 33;
     let mut b1 = BndBox2d::new();
     let mut p1 = d0(u1)?;
@@ -334,7 +329,7 @@ fn try_offset_line2d(basis: &Curve2d, off: &OffsetCurve2d, u1: f64, u2: f64, tol
     if n.square_magnitude() <= square_confusion() {
         return Ok(BndBox2d::new());
     }
-    n.normalize().map_err(gp_err)?;
+    n.normalize()?;
     n.multiply(off.offset());
     let loc = bl.location().translated(&n);
     let mut b = line2d_box(&Lin2d::new(loc, *d), u1, u2, 0.)?;
@@ -354,12 +349,12 @@ fn try_offset_circle2d(basis: &Curve2d, off: &OffsetCurve2d, u1: f64, u2: f64, t
     if n.square_magnitude() <= square_confusion() {
         return Ok(BndBox2d::new());
     }
-    n.normalize().map_err(gp_err)?;
+    n.normalize()?;
     let mut radial = Vec2d::from_points(bc.location(), &p);
     if radial.square_magnitude() <= square_confusion() {
         return Ok(BndBox2d::new());
     }
-    radial.normalize().map_err(gp_err)?;
+    radial.normalize()?;
     let sign = n.dot(&radial);
     if (sign.abs() - 1.0).abs() > 1e-9 {
         return Ok(BndBox2d::new());
@@ -368,7 +363,7 @@ fn try_offset_circle2d(basis: &Curve2d, off: &OffsetCurve2d, u1: f64, u2: f64, t
     let mut b = BndBox2d::new();
     if new_radius > confusion() {
         let mut oc = bc;
-        oc.set_radius(new_radius).map_err(gp_err)?;
+        oc.set_radius(new_radius)?;
         b = circle2d_box(&oc, u1, u2, 0.);
     } else if new_radius.abs() <= confusion() {
         b.add_pnt(bc.location());
@@ -379,15 +374,19 @@ fn try_offset_circle2d(basis: &Curve2d, off: &OffsetCurve2d, u1: f64, u2: f64, t
     Ok(b)
 }
 
+/// tryOffsetLine2d, then tryOffsetCircle2d.
+fn offset2d_of_line_or_circle(off: &OffsetCurve2d, u1: f64, u2: f64, tol: f64) -> Result<Option<BndBox2d>> {
+    let basis = off.basis_curve();
+    let mut b = try_offset_line2d(basis, off, u1, u2, tol)?;
+    if b.is_void() {
+        b = try_offset_circle2d(basis, off, u1, u2, tol)?;
+    }
+    Ok((!b.is_void()).then_some(b))
+}
+
 /// GeomBndLib_OffsetCurve2d::Box(U1, U2, Tol).
 fn offset2d_box(c: &Geom2dAdaptorCurve, off: &OffsetCurve2d, u1: f64, u2: f64, tol: f64) -> Result<BndBox2d> {
-    let basis = off.basis_curve();
-    let b = try_offset_line2d(basis, off, u1, u2, tol)?;
-    if !b.is_void() {
-        return Ok(b);
-    }
-    let b = try_offset_circle2d(basis, off, u1, u2, tol)?;
-    if !b.is_void() {
+    if let Some(b) = offset2d_of_line_or_circle(off, u1, u2, tol)? {
         return Ok(b);
     }
     // Geom2dAdaptor_Curve(myGeom): the offset curve on its own bounds; only D0 is used, which does not depend on
@@ -399,11 +398,11 @@ fn offset2d_box(c: &Geom2dAdaptorCurve, off: &OffsetCurve2d, u1: f64, u2: f64, t
 pub fn curve2d_box(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox2d> {
     let none = || Error::Failure("Geom2dAdaptor_Curve: no such curve");
     match c.get_type() {
-        CurveType::Line => line2d_box(&c.line().map_err(geom_err)?, u1, u2, tol),
-        CurveType::Circle => Ok(circle2d_box(&c.circle().map_err(geom_err)?, u1, u2, tol)),
-        CurveType::Ellipse => Ok(ellipse2d_box(&c.ellipse().map_err(geom_err)?, u1, u2, tol)),
-        CurveType::Hyperbola => hyperbola2d_box(&c.hyperbola().map_err(geom_err)?, u1, u2, tol),
-        CurveType::Parabola => parabola2d_box(&c.parabola().map_err(geom_err)?, u1, u2, tol),
+        CurveType::Line => line2d_box(&c.line()?, u1, u2, tol),
+        CurveType::Circle => Ok(circle2d_box(&c.circle()?, u1, u2, tol)),
+        CurveType::Ellipse => Ok(ellipse2d_box(&c.ellipse()?, u1, u2, tol)),
+        CurveType::Hyperbola => hyperbola2d_box(&c.hyperbola()?, u1, u2, tol),
+        CurveType::Parabola => parabola2d_box(&c.parabola()?, u1, u2, tol),
         CurveType::BezierCurve => bezier2d_box(c.bezier().ok_or_else(none)?, u1, u2, tol),
         CurveType::BSplineCurve => bspline2d_box(c.bspline().ok_or_else(none)?, u1, u2, tol),
         CurveType::OffsetCurve => offset2d_box(c, c.offset_curve().ok_or_else(none)?, u1, u2, tol),
@@ -421,14 +420,61 @@ pub fn add_curve2d_range(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64, b: 
 pub fn add_curve2d(c: &Geom2dAdaptorCurve, tol: f64, b: &mut BndBox2d) -> Result<()> {
     add_curve2d_range(c, c.first_parameter(), c.last_parameter(), tol, b)
 }
-/// BndLib_Add2dCurve::AddOptimal(C, U1, U2, Tol, B) (analytic curves only).
-pub fn add_curve2d_optimal_range(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64, b: &mut BndBox2d) -> Result<()> {
-    match c.get_type() {
-        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => add_curve2d_range(c, u1, u2, tol, b),
-        _ => Err(Error::NotImplemented("GeomBndLib: BoxOptimal of free-form 2D curves (math_PSO/Brent)")),
-    }
+/// GeomBndLib_BezierCurve2d / _BSplineCurve2d / _OtherCurve2d::BoxOptimal on Geom2dAdaptor_Curve(curve).
+fn sampled2d_box_optimal(c: &HCurve2d, u1: f64, u2: f64, tol: f64) -> Result<BndBox2d> {
+    let a = Geom2dAdaptorCurve::new(c)?;
+    let kind = a.get_type();
+    let size = match (a.bezier(), a.bspline()) {
+        (Some(bz), _) => SplineSize::Bezier { poles: bz.nb_poles() },
+        (_, Some(bs)) => {
+            SplineSize::BSpline { degree: bs.degree(), knots: bs.nb_knots(), first: bs.first_parameter(), last: bs.last_parameter() }
+        }
+        _ => SplineSize::None,
+    };
+    let source = CurveSource {
+        value: |u: f64| {
+            let p = a.d0(u)?;
+            Ok([p.x(), p.y()])
+        },
+        resolution: a.resolution(mx(tol, confusion())),
+        first: a.first_parameter(),
+        last: a.last_parameter(),
+        nb_samples: nb_samples(size, u1, u2, 17, 23),
+    };
+    let (lo, hi, eps) = match kind {
+        CurveType::BezierCurve | CurveType::BSplineCurve => curve_box_optimal(&source, u1, u2, tol)?,
+        _ => other_curve2d_box_optimal(&source, u1, u2, tol)?,
+    };
+    let mut b = BndBox2d::new();
+    b.add_pnt(&Pnt2d::new(lo[0], lo[1]));
+    b.add_pnt(&Pnt2d::new(hi[0], hi[1]));
+    b.enlarge(eps);
+    Ok(b)
 }
-/// BndLib_Add2dCurve::AddOptimal(C, Tol, B) (analytic curves only).
+
+/// GeomBndLib_Curve2d(adaptor).BoxOptimal(U1, U2, Tol).
+pub fn curve2d_box_optimal(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox2d> {
+    match c.get_type() {
+        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => return curve2d_box(c, u1, u2, tol),
+        CurveType::OffsetCurve => {
+            if let Some(off) = c.offset_curve() {
+                if let Some(b) = offset2d_of_line_or_circle(off, u1, u2, tol)? {
+                    return Ok(b);
+                }
+            }
+        }
+        _ => {}
+    }
+    let curve = c.curve().ok_or(Error::Failure("Geom2dAdaptor_Curve: no such curve"))?;
+    sampled2d_box_optimal(curve, u1, u2, tol)
+}
+
+/// BndLib_Add2dCurve::AddOptimal(C, U1, U2, Tol, B).
+pub fn add_curve2d_optimal_range(c: &Geom2dAdaptorCurve, u1: f64, u2: f64, tol: f64, b: &mut BndBox2d) -> Result<()> {
+    b.add(&curve2d_box_optimal(c, u1, u2, tol)?);
+    Ok(())
+}
+/// BndLib_Add2dCurve::AddOptimal(C, Tol, B).
 pub fn add_curve2d_optimal(c: &Geom2dAdaptorCurve, tol: f64, b: &mut BndBox2d) -> Result<()> {
     add_curve2d_optimal_range(c, c.first_parameter(), c.last_parameter(), tol, b)
 }
