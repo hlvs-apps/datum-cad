@@ -18,6 +18,7 @@
 #include <Geom2dAdaptor_Curve.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <Message_Report.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <algorithm>
@@ -102,15 +103,16 @@ static void shape(const TopoDS_Shape& s) {
 
 int main(int n, char** a) {
   if (n < 4) return 2;
-  const std::string op = a[1]; const bool steps = n > 4 && !std::strcmp(a[4], "steps"); const double fuzzy = n > 5 ? std::atof(a[5]) : 0;
+  std::string op = a[1]; const bool many = op.back() == '+'; if (many) op.pop_back(); // "+": every sub-shape of the second file is a tool
+  const bool steps = n > 4 && !std::strcmp(a[4], "steps"); const double fuzzy = n > 5 ? std::atof(a[5]) : 0;
   BRep_Builder b; TopoDS_Shape s, t; if (!BRepTools::Read(s, a[2], b) || !BRepTools::Read(t, a[3], b)) { std::printf("not read\n"); return 1; }
-  NCollection_List<TopoDS_Shape> l; l.Append(s); l.Append(t);
+  NCollection_List<TopoDS_Shape> p, q; p.Append(s); if (many) for (TopoDS_Iterator i(t); i.More(); i.Next()) q.Append(i.Value()); else q.Append(t);
+  NCollection_List<TopoDS_Shape> l; l.Append(s); for (const TopoDS_Shape& x : q) l.Append(x);
   Filler f; f.steps = steps; f.SetArguments(l); f.SetRunParallel(false); f.SetNonDestructive(true); if (fuzzy > 0) f.SetFuzzyValue(fuzzy);
   if (op == "section") { BOPAlgo_SectionAttribute x(true, true, true); f.SetSectionAttribute(x); }
   f.Perform(); alerts("error", f.GetReport(), Message_Fail); alerts("warning", f.GetReport(), Message_Warning);
   if (f.HasErrors()) return 0;
   dump("last", *f.PDS(), true); if (op == "filler") return 0;
-  NCollection_List<TopoDS_Shape> p, q; p.Append(s); q.Append(t);
   BRepAlgoAPI_BooleanOperation o(f); o.SetOperation(op == "common" ? BOPAlgo_COMMON : op == "fuse" ? BOPAlgo_FUSE : op == "cut" ? BOPAlgo_CUT : op == "tuc" ? BOPAlgo_CUT21 : BOPAlgo_SECTION);
   o.SetArguments(p); o.SetTools(q); o.SetRunParallel(false); o.SetNonDestructive(true); if (fuzzy > 0) o.SetFuzzyValue(fuzzy); o.Build();
   alerts("error", o.GetReport(), Message_Fail); alerts("warning", o.GetReport(), Message_Warning); if (o.HasErrors()) return 0; shape(o.Shape());

@@ -84,6 +84,8 @@ pub fn same(a: &Value, b: &Value) -> bool {
 #[derive(Default)]
 pub struct Tally {
     pub same: usize,
+    /// Equal up to the last digits, for a reason that is written down where they are counted.
+    pub near: usize,
     pub other: Vec<String>,
 }
 
@@ -97,8 +99,9 @@ impl Tally {
         }
     }
     pub fn finish(&self, name: &str) {
-        println!("{name}: {} of {} agree", self.same, self.same + self.other.len());
-        for d in self.other.iter().take(20) {
+        let all = self.same + self.near + self.other.len();
+        println!("{name}: {} of {all} agree, {} up to the last digits", self.same, self.near);
+        for d in self.other.iter().take(60) {
             println!("  {d}");
         }
         assert!(self.other.is_empty(), "{name}: {} differ", self.other.len());
@@ -113,4 +116,13 @@ pub fn dump(name: &str, port: &str, occt: &str) {
         std::fs::write(d.join(format!("{name}.port.brep")), port).unwrap();
         std::fs::write(d.join(format!("{name}.occt.brep")), occt).unwrap();
     }
+}
+
+/// The same text up to numbers that differ by no more than `tol`.
+pub fn near(a: &str, b: &str, tol: f64) -> bool {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let same = |(x, y): (&&str, &&str)| {
+        x == y || matches!((x.parse::<f64>(), y.parse::<f64>()), (Ok(x), Ok(y)) if (x - y).abs() <= tol * x.abs().max(1.0))
+    };
+    a.len() == b.len() && a.iter().zip(&b).all(same)
 }

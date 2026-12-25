@@ -18,7 +18,7 @@ use occt_inttools::{CommonPrt, EdgeEdge, Range, ShrunkRange};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Location, ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::{AlgoToolsBOP, OrderedPbMap};
 use crate::bopds::{CoupleOfPaveBlocks, InterfEE, InterfVE, Pave, PaveBlockHandle, ShapeInfo};
@@ -140,7 +140,7 @@ impl PaveFiller {
         });
         for ((task, (pb1, pb2)), cprts) in tasks.into_iter().zip(blocks).zip(done) {
             let Ok(cprts) = cprts else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.e1.as_shape(), task.e2.as_shape());
                 continue;
             };
             if cprts.is_empty() {
@@ -433,21 +433,23 @@ impl PaveFiller {
             let (e_first, e_last) = sr.edge().map(bt::range).unwrap_or((0.0, 0.0));
             let (pb_first, pb_last) = pb.borrow().range();
             let whole_edge = pb_first <= e_first && pb_last >= e_last;
-            if !sr.is_done() {
-                if whole_edge {
-                    self.options.add_warning(AlertKind::TooSmallEdge);
-                } else {
-                    self.options.add_warning(AlertKind::BadPositioning);
-                }
-                let (ts1, ts2) = sr.shrunk_range();
-                pb.borrow_mut()
-                    .set_shrunk_data(ts1, ts2, BndBox::new(), false);
-                return;
+            let kind = match (sr.is_done(), whole_edge) {
+                (_, false) => AlertKind::BadPositioning,
+                (false, true) => AlertKind::TooSmallEdge,
+                (true, true) => AlertKind::NotSplittableEdge,
+            };
+            let edge = sr.edge().map(|e| e.as_shape().clone()).unwrap_or_default();
+            if whole_edge && pb.borrow().original_edge() >= 0 {
+                self.options.report_mut().add_warning_with_shape(kind, edge);
+            } else if let Some(ds) = &self.ds {
+                let (nv1, nv2) = pb.borrow().indices();
+                let shapes = [&edge, ds.shape(nv1), ds.shape(nv2)];
+                self.options.report_mut().add_warning_with_shapes(kind, &shapes);
             }
-            if whole_edge {
-                self.options.add_warning(AlertKind::NotSplittableEdge);
-            } else {
-                self.options.add_warning(AlertKind::BadPositioning);
+            if !sr.is_done() {
+                let (ts1, ts2) = sr.shrunk_range();
+                pb.borrow_mut().set_shrunk_data(ts1, ts2, BndBox::new(), false);
+                return;
             }
         }
         let (ts1, ts2) = sr.shrunk_range();
@@ -505,7 +507,7 @@ impl PaveFiller {
 
             let rv = self.ds().rank(nv);
             if rv >= 0 && rv == self.ds().rank(ne) {
-                self.options.add_warning(AlertKind::SelfInterferingShape);
+                self.warn_of_pair(AlertKind::SelfInterferingShape, nvx, ne);
             }
             return true;
         }
@@ -706,9 +708,9 @@ impl PaveFiller {
             edge_edge([&t.e1, &t.e2], [(t.t11, t.t12), (t.t21, t.t22)], &t.boxes, t.fuzz_use, true)
         });
         let mut mpblpb: OrderedPbMap<Vec<PaveBlockHandle>> = OrderedPbMap::new();
-        for ((pb1, pb2), made) in blocks.into_iter().zip(made) {
+        for (((pb1, pb2), task), made) in blocks.into_iter().zip(&tasks).zip(made) {
             let Ok(cparts) = made else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.e1.as_shape(), task.e2.as_shape());
                 continue;
             };
             if cparts.len() != 1 || cparts[0].shape_type() != ShapeEnum::Edge {
@@ -717,7 +719,7 @@ impl PaveFiller {
             let ne1 = pb1.borrow().original_edge();
             let ne2 = pb2.borrow().original_edge();
             if self.ds().rank(ne1) == self.ds().rank(ne2) {
-                self.options.add_warning(AlertKind::AcquiredSelfIntersection);
+                self.warn_of_pair(AlertKind::AcquiredSelfIntersection, ne1, ne2);
             }
             let mut interf = InterfEE::default();
             interf.set_indices(ne1, ne2);

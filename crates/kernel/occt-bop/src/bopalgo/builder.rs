@@ -256,13 +256,9 @@ impl Builder {
     }
 
     pub(crate) fn check_filler(&mut self) {
-        let Some(ref pf) = self.pave_filler else {
-            self.report.add_error(BopAlertKind::NoFiller);
-            return;
-        };
-        if pf.has_errors() {
-            // Merge errors from PaveFiller's DS/report.
-            self.report.add_error(BopAlertKind::IntersectionFailed);
+        match &self.pave_filler {
+            Some(pf) => self.report.merge(pf.report()),
+            None => self.report.add_error(BopAlertKind::NoFiller),
         }
     }
 
