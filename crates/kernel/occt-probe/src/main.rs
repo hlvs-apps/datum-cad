@@ -371,7 +371,7 @@ fn build(n: &Node) -> R<Shape> {
         .into_shape(),
         "unify" => {
             let mut u = occt_shapeupgrade::UnifySameDomain::from_shape(kid(0)?, true, true, false);
-            u.build();
+            t(u.build())?;
             u.shape().clone()
         }
         "vfillet" | "vchamfer" => {

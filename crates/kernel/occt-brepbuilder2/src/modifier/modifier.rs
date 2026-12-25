@@ -3,8 +3,7 @@
 //! gives, sharing what is not modified. Same traversal order as OCCT (TopExp maps for vertices, edges, faces;
 //! the recursive Rebuild over TopoDS_Iterator), so the new shape's sub-shapes and their order are OCCT's.
 //!
-//! Not ported: the mesh branches (no meshes in occt-topo), progress indicators (never interrupted here), and
-//! the mutable-input mode (BRepTools_Modifier(true), used by no API ported here).
+//! Not ported: the mesh branches (no meshes in occt-topo) and progress indicators (never interrupted here).
 
 use std::sync::Arc;
 
@@ -39,6 +38,8 @@ pub struct Modifier {
     has_new_geom: MapOfShape,
     non_upd_face: MapOfShape,
     done: bool,
+    /// SetMutableInput: vertices that get no new geometry stay the ones of the input.
+    pub mutable_input: bool,
 }
 
 fn set_shape_flags(inp: &Shape, out: &Shape) {
@@ -116,7 +117,9 @@ impl Modifier {
         self.create_new_vertices(&mve, m)?;
         self.fill_new_curve_info(&mef, m)?;
         self.fill_new_surface_info(m)?;
-        self.create_other_vertices(&mve, &mef, m)?;
+        if !self.mutable_input {
+            self.create_other_vertices(&mve, &mef, m)?;
+        }
         let shape = self.shape.clone();
         self.rebuild(&shape, m)?;
         let mut r = self.image(&shape);
@@ -369,7 +372,7 @@ impl Modifier {
                     }
                     let mut lv = vertex(&self.image(v.as_shape()));
                     lv.set_orientation(vtxrelat);
-                    if !lv.is_same(v.as_shape()) {
+                    if self.mutable_input || !lv.is_same(v.as_shape()) {
                         b.update_vertex_on_edge(&lv, param, &edge(&result), tol)?;
                     }
                     ex.next();

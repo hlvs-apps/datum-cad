@@ -18,8 +18,10 @@
 )]
 
 pub mod error;
+pub mod prelude;
 pub mod shape_analysis;
 pub mod shape_build;
+pub mod shape_construct;
 pub mod shape_custom;
 pub mod shape_extend;
 

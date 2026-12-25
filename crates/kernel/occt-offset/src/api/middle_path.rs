@@ -41,10 +41,7 @@ impl MiddlePath {
     /// `start_shape` and `end_shape` are a face or a wire of `a_shape` each.
     pub fn new(a_shape: &Shape, start_shape: &Shape, end_shape: &Shape) -> Result<Self> {
         let mut unifier = UnifySameDomain::from_shape(a_shape.clone(), true, true, false);
-        // C++ leaves the safe mode on, which copies only what it changes. The port's copies everything, and the plane of
-        // a section comes out different in the last digits. Without it the edges of `a_shape` that are joined change.
-        unifier.set_safe_input_mode(false);
-        unifier.build();
+        unifier.build()?;
         let wire_of = |s: &Shape| -> Result<Wire> {
             if !s.is_null() && s.shape_type() == ShapeEnum::Face {
                 Ok(outer_wire(&topods::face(s)?)?)
@@ -680,7 +677,7 @@ pub fn get_unified_wire(the_wire: &Wire, the_unifier: &UnifySameDomain) -> Resul
     let mut generated_edges = MapOfShape::new();
     let mut wexp = WireExplorer::new(the_wire)?;
     while wexp.more() {
-        let ls = the_unifier.history().map_or(&[][..], |h| h.modified(wexp.current()));
+        let ls = the_unifier.history().modified(wexp.current());
         if ls.is_empty() {
             wmaker.add_edge(wexp.current())?;
         }

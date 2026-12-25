@@ -384,7 +384,7 @@ impl AdvancedEvolved {
         unifier.allow_internal_edges(false);
         unifier.set_linear_tolerance(LINEAR_TOLERANCE);
         unifier.set_angular_tolerance(ANGULAR_TOLERANCE);
-        unifier.build();
+        unifier.build()?;
         self.result = unifier.shape().clone();
         remove_internal_wires(&self.result)?;
         self.status = AdvancedEvolvedStatus::Ok;

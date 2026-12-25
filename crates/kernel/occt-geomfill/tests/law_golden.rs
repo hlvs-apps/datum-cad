@@ -288,7 +288,7 @@ fn law_golden() {
             "reparam_circ" => {
                 let circ = Circle::new(Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()), f(&c["rad"])).unwrap();
                 let hc: HCurve = Arc::new(Curve::Circle(circ));
-                let ac = GeomAdaptorCurve::with_bounds(&hc, 0.0, 2.5).unwrap().into();
+                let ac = GeomAdaptorCurve::with_bounds(&hc, 0.0, 2.5).unwrap();
                 let bs = reparametrize(
                     &occt_brepadaptor::CurveAdaptor::Geom(ac.clone()),
                     f(&c["f"]),

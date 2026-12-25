@@ -58,7 +58,9 @@ fn run(c: &Value, volume: bool, t: &mut Tally) -> Result<()> {
     };
     if volume {
         check("result", mk.shape(), &c["result"]);
-        check_valid(t, name, "result", mk.shape(), &c["valid"]);
+        if !mk.shape().is_null() {
+            check_valid(t, name, "result", mk.shape(), &c["valid"]);
+        }
         return Ok(());
     }
     let text = c["result"].as_str().unwrap();

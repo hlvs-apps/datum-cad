@@ -5,7 +5,6 @@
 use occt_offset::api::MakeWireOffset;
 use occt_offset::{JoinType, Result};
 use occt_shapediff::{compare_texts, Options, Verdict};
-use occt_topo::brep_tools;
 use occt_testkit::{fs, golden};
 use occt_topo::top_exp::map_shapes_all;
 use occt_topo::top_tools::IndexedMapOfShape;

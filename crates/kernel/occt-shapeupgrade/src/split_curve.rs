@@ -1,328 +1,285 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of:
-//! - `ShapeUpgrade_SplitCurve.{hxx,cxx}`
-//! - `ShapeUpgrade_SplitCurve2d.{hxx,cxx}`
-//! - `ShapeUpgrade_SplitCurve2dContinuity.{hxx,cxx}`
-//! - `ShapeUpgrade_SplitCurve3d.{hxx,cxx}`
-//! - `ShapeUpgrade_SplitCurve3dContinuity.{hxx,cxx}`
+//! ShapeUpgrade_SplitCurve3d and ShapeUpgrade_SplitCurve2d with their subclasses SplitCurve3dContinuity,
+//! SplitCurve2dContinuity (here) and ConvertCurve3dToBezier, ConvertCurve2dToBezier (`convert_curve`).
+//!
+//! A tool cuts a curve at values. `compute` finds values of its own, `build` makes the pieces. The subclasses are the
+//! values of `Split3d` and `Split2d`.
 
 use std::sync::Arc;
 
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, OffsetCurve2d, TrimmedCurve2d};
-use occt_geom::{Curve, GeomCurve, HCurve, OffsetCurve, Shape as GeomAbsShape, TrimmedCurve};
-use occt_gp::precision;
+use occt_geom::geom2d::{OffsetCurve2d, TrimmedCurve2d};
+use occt_geom::{OffsetCurve, Shape as Continuity, TrimmedCurve};
+use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisCurve;
-use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
 
-/// Continuity ordering helper matching OCCT's `GeomAbs_Shape` comparison.
-#[inline]
-pub(crate) fn continuity_rank(c: GeomAbsShape) -> i32 {
-    match c {
-        GeomAbsShape::C0 => 0,
-        GeomAbsShape::G1 => 1,
-        GeomAbsShape::C1 => 2,
-        GeomAbsShape::G2 => 3,
-        GeomAbsShape::C2 => 4,
-        GeomAbsShape::C3 => 5,
-        GeomAbsShape::CN => 6,
-    }
-}
+use crate::{Error, Result};
 
-#[inline]
-fn criterion_to_cont_order(c: GeomAbsShape) -> i32 {
-    match c {
-        GeomAbsShape::C0 => 0,
-        GeomAbsShape::C1 => 1,
-        GeomAbsShape::C2 => 2,
-        GeomAbsShape::C3 => 3,
-        GeomAbsShape::CN => 4,
+/// The number of derivatives a criterion asks for (`myCont`).
+pub(crate) fn order_of(criterion: Continuity) -> i32 {
+    match criterion {
+        Continuity::C0 => 0,
+        Continuity::C2 => 2,
+        Continuity::C3 => 3,
+        Continuity::CN => 4,
         _ => 1,
     }
 }
 
-/// Port of `ShapeUpgrade_SplitCurve`.
-#[derive(Clone, Debug, Default)]
-pub struct SplitCurve {
-    pub split_values: Vec<f64>,
-    pub nb_curves: usize,
-    pub status: i32,
+/// The criterion for the basis of an offset: one derivative more.
+pub(crate) fn criterion_of_basis(criterion: Continuity) -> Continuity {
+    match criterion {
+        Continuity::C2 => Continuity::C3,
+        Continuity::C3 | Continuity::CN => Continuity::CN,
+        _ => Continuity::C2,
+    }
 }
 
-impl SplitCurve {
-    pub fn new() -> Self {
-        Self::default()
+/// SetSplitValues of the curves and of the surfaces: the values that lie inside, put between those that are there.
+pub(crate) fn insert_values(into: &mut Vec<f64>, values: &[f64]) {
+    if values.is_empty() || into.is_empty() {
+        return;
     }
-
-    pub fn init(&mut self, first: f64, last: f64) {
-        self.status = encode_status(Status::Ok);
-        self.nb_curves = 1;
-        self.split_values = vec![first, last];
-    }
-
-    pub fn set_split_values(&mut self, split_values: &[f64]) {
-        if split_values.is_empty() || self.split_values.is_empty() {
-            return;
-        }
-        let prec = precision::p_confusion();
-        let mut first = self.split_values[0];
-        let mut i = 0_usize;
-        let len = split_values.len();
-        let mut k = 1_usize;
-        while k < self.split_values.len() {
-            let last = self.split_values[k];
-            while i < len {
-                let sv = split_values[i];
-                if (first + prec) >= sv {
-                    i += 1;
-                    continue;
-                }
-                if (last - prec) <= sv {
-                    break;
-                }
-                self.split_values.insert(k, sv);
-                k += 1;
+    let mut first = into[0];
+    let (mut i, mut k) = (0, 1);
+    while k < into.len() {
+        let last = into[k];
+        while i < values.len() {
+            if first + P_CONFUSION >= values[i] {
                 i += 1;
+                continue;
             }
-            first = last;
+            if last - P_CONFUSION <= values[i] {
+                break;
+            }
+            into.insert(k, values[i]);
             k += 1;
+            i += 1;
         }
-    }
-
-    pub fn split_values(&self) -> &[f64] {
-        &self.split_values
-    }
-
-    pub fn status(&self, status: Status) -> bool {
-        decode_status(self.status, status)
-    }
-
-    pub fn status_flags(&self) -> i32 {
-        self.status
+        first = last;
+        k += 1;
     }
 }
 
-/// Port of `ShapeUpgrade_SplitCurve3d` and `ShapeUpgrade_SplitCurve3dContinuity`.
+/// Knots put between the values that are there, except those that `before` finds at or before the value on their left and
+/// those that `behind` finds at or behind the one on their right.
+pub(crate) fn insert_knots(values: &mut Vec<f64>, knots: impl Iterator<Item = f64> + Clone, before: impl Fn(f64, f64) -> bool, behind: impl Fn(f64, f64) -> bool) {
+    let mut first = values[0];
+    let mut j = 1;
+    while j < values.len() {
+        let last = values[j];
+        for knot in knots.clone() {
+            if before(knot, first) {
+                continue;
+            }
+            if behind(knot, last) {
+                break;
+            }
+            values.insert(j, knot);
+            j += 1;
+        }
+        first = last;
+        j += 1;
+    }
+}
+
+/// Values within Precision::PConfusion of a knot are set on it. `from` and `to` are the ends of the range of knots.
+pub(crate) fn snap_to_knots(values: &mut [f64], knots: &[f64], from: i32, to: i32) {
+    let mut j = from;
+    for v in values {
+        let value = *v;
+        while j <= to {
+            let knot = knots[j as usize - 1];
+            if value > knot + P_CONFUSION {
+                j += 1;
+                continue;
+            }
+            if value < knot - P_CONFUSION {
+                break;
+            }
+            *v = knot;
+            j += 1;
+        }
+        if j == to {
+            break;
+        }
+    }
+}
+
+/// The range of an edge kept inside the domain of its curve, and not empty.
+fn range_in_domain(mut first: f64, mut last: f64, f: f64, l: f64) -> (f64, f64) {
+    if (first - f).abs() < P_CONFUSION {
+        first = f;
+    }
+    if (last - l).abs() < P_CONFUSION {
+        last = l;
+    }
+    if first < f {
+        first = f;
+    }
+    if last > l {
+        last = l;
+    }
+    if last - first < P_CONFUSION {
+        last = first + 2. * P_CONFUSION;
+    }
+    (first, last)
+}
+
+/// The class of a tool for curves in space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Split3d {
+    /// ShapeUpgrade_SplitCurve3d: cuts at the values it was given.
+    Plain,
+    /// ShapeUpgrade_SplitCurve3dContinuity: cuts a spline where it is less smooth than the criterion.
+    Continuity { criterion: Continuity, tolerance: f64 },
+    /// ShapeUpgrade_ConvertCurve3dToBezier: the pieces are Bezier curves.
+    Bezier { line_mode: bool, circle_mode: bool, conic_mode: bool },
+}
+
 #[derive(Clone, Debug)]
 pub struct SplitCurve3d {
-    pub base: SplitCurve,
-    pub curve: Option<HCurve>,
-    pub resulting_curves: Vec<HCurve>,
-    pub criterion: Option<GeomAbsShape>,
-    pub tolerance: f64,
-    pub cont: i32,
-}
-
-impl Default for SplitCurve3d {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub kind: Split3d,
+    pub(crate) curve: Option<HCurve>,
+    pub(crate) values: Vec<f64>,
+    pub(crate) status: i32,
+    pub(crate) result: Vec<HCurve>,
+    /// The pieces of the Bezier conversion and their ends.
+    pub(crate) segments: Vec<HCurve>,
+    pub(crate) split_params: Vec<f64>,
 }
 
 impl SplitCurve3d {
-    pub fn new() -> Self {
-        Self {
-            base: SplitCurve::new(),
-            curve: None,
-            resulting_curves: Vec::new(),
-            criterion: None,
-            tolerance: precision::confusion(),
-            cont: 1,
+    pub fn new(kind: Split3d) -> Self {
+        SplitCurve3d { kind, curve: None, values: vec![], status: encode_status(Status::Ok), result: vec![], segments: vec![], split_params: vec![] }
+    }
+
+    pub fn init(&mut self, c: &HCurve, first: f64, last: f64) {
+        self.curve = Some(c.clone());
+        let mut range = (first, last);
+        if !ShapeAnalysisCurve::is_periodic(c) {
+            let basis = if let Curve::Trimmed(t) = &**c { t.basis_curve() } else { c };
+            range = range_in_domain(first, last, basis.first_parameter(), basis.last_parameter());
         }
+        self.status = encode_status(Status::Ok);
+        self.values = vec![range.0, range.1];
     }
 
-    pub fn new_continuity() -> Self {
-        Self {
-            base: SplitCurve::new(),
-            curve: None,
-            resulting_curves: Vec::new(),
-            criterion: Some(GeomAbsShape::C1),
-            tolerance: precision::confusion(),
-            cont: 1,
-        }
-    }
-
-    pub fn init_full(&mut self, c: HCurve) {
-        let f = c.first_parameter();
-        let l = c.last_parameter();
-        self.init(c, f, l);
-    }
-
-    pub fn init(&mut self, c: HCurve, first: f64, last: f64) {
-        let copy: Curve = (*c).clone();
-        self.curve = Some(Arc::new(copy));
-
-        let prec = precision::p_confusion();
-        let mut first_par = first;
-        let mut last_par = last;
-        let basis_curve = match self.curve.as_deref() {
-            Some(Curve::Trimmed(tc)) => tc.basis_curve(),
-            Some(other) => other,
-            None => return,
-        };
-        if !ShapeAnalysisCurve::is_periodic(self.curve.as_ref().unwrap()) {
-            let fp = basis_curve.first_parameter();
-            let lp = basis_curve.last_parameter();
-            if (first_par - fp).abs() < prec {
-                first_par = fp;
-            }
-            if (last_par - lp).abs() < prec {
-                last_par = lp;
-            }
-            if first_par < fp {
-                first_par = fp;
-            }
-            if last_par > lp {
-                last_par = lp;
-            }
-            if (last_par - first_par) < prec {
-                last_par = first_par + 2.0 * prec;
-            }
-        }
-
-        self.base.init(first_par, last_par);
-        self.base.nb_curves = 1;
-        self.resulting_curves.clear();
-    }
-
-    pub fn set_split_values(&mut self, vals: &[f64]) {
-        self.base.set_split_values(vals);
+    pub fn set_split_values(&mut self, values: &[f64]) {
+        insert_values(&mut self.values, values);
     }
 
     pub fn split_values(&self) -> &[f64] {
-        self.base.split_values()
+        &self.values
     }
 
-    pub fn set_criterion(&mut self, criterion: GeomAbsShape) {
-        self.criterion = Some(criterion);
-        self.cont = criterion_to_cont_order(criterion);
-    }
-
-    pub fn set_tolerance(&mut self, tol: f64) {
-        self.tolerance = tol;
-    }
-
-    pub fn status(&self, status: Status) -> bool {
-        self.base.status(status)
-    }
-
-    pub fn status_flags(&self) -> i32 {
-        self.base.status
-    }
-
-    pub fn get_curve(&self) -> Option<&HCurve> {
+    /// The curve; the search for its continuity may have taken knots out of it.
+    pub fn curve(&self) -> Option<&HCurve> {
         self.curve.as_ref()
     }
 
-    pub fn get_curves(&self) -> &[HCurve] {
-        &self.resulting_curves
+    pub fn curves(&self) -> &[HCurve] {
+        &self.result
     }
 
-    pub fn perform(&mut self, segment: bool) {
-        self.compute();
-        self.build(segment);
+    pub fn segments(&self) -> &[HCurve] {
+        &self.segments
     }
 
-    pub fn compute(&mut self) {
-        let Some(criterion) = self.criterion else {
-            self.base.status = encode_status(Status::Ok);
-            return;
+    pub fn split_params(&self) -> &[f64] {
+        &self.split_params
+    }
+
+    pub fn status(&self, s: Status) -> bool {
+        decode_status(self.status, s)
+    }
+
+    pub fn perform(&mut self, segment: bool) -> Result<()> {
+        self.compute()?;
+        self.build(segment)
+    }
+
+    pub(crate) fn loaded(&self) -> Result<(HCurve, f64, f64)> {
+        match (&self.curve, &self.values[..]) {
+            (Some(c), [first, .., last]) => Ok((c.clone(), *first, *last)),
+            _ => Err(Error::InvalidInput("ShapeUpgrade_SplitCurve3d without a curve")),
+        }
+    }
+
+    /// A tool of the same class for the basis of the curve, with the same values.
+    pub(crate) fn for_basis(&self, kind: Split3d, basis: &HCurve, first: f64, last: f64) -> Self {
+        let mut spc = SplitCurve3d::new(kind);
+        spc.init(basis, first, last);
+        spc.set_split_values(&self.values);
+        spc
+    }
+
+    pub fn compute(&mut self) -> Result<()> {
+        match self.kind {
+            Split3d::Plain => self.status = encode_status(Status::Ok),
+            Split3d::Continuity { criterion, tolerance } => self.compute_continuity(criterion, tolerance)?,
+            Split3d::Bezier { line_mode, circle_mode, conic_mode } => self.compute_bezier(line_mode, circle_mode, conic_mode)?,
+        }
+        Ok(())
+    }
+
+    /// ShapeUpgrade_SplitCurve3dContinuity::Compute.
+    fn compute_continuity(&mut self, criterion: Continuity, tolerance: f64) -> Result<()> {
+        let (c, mut first, last) = self.loaded()?;
+        if c.continuity() < criterion {
+            self.status = encode_status(Status::Done2);
+        }
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
+        }
+        let of_basis = match &*c {
+            Curve::Trimmed(t) => Some((t.basis_curve(), criterion)),
+            Curve::Offset(o) => Some((o.basis_curve(), criterion_of_basis(criterion))),
+            _ => None,
         };
-        let Some(curve_arc) = self.curve.clone() else {
-            self.base.status = encode_status(Status::Ok);
-            return;
-        };
-        let prec = precision::p_confusion();
-        let mut first = self.base.split_values[0];
-        let mut last = *self.base.split_values.last().unwrap();
-
-        if continuity_rank(curve_arc.continuity()) < continuity_rank(criterion) {
-            self.base.status = encode_status(Status::Done2);
+        if let Some((basis, criterion)) = of_basis {
+            let mut spc = self.for_basis(Split3d::Continuity { criterion, tolerance }, basis, first, last);
+            spc.compute()?;
+            self.values = spc.values;
+            self.status |= spc.status;
+            return Ok(());
         }
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+        let Curve::BSpline(b) = &*c else { return Ok(()) };
+        let mut b = b.clone();
+        let (deg, order) = (b.degree(), order_of(criterion));
+        if b.nb_knots() <= 2 {
+            return Ok(());
         }
-
-        match curve_arc.as_ref() {
-            Curve::Trimmed(tc) => {
-                let mut spc = SplitCurve3d::new_continuity();
-                spc.init(tc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.set_tolerance(self.tolerance);
-                spc.set_criterion(criterion);
-                spc.compute();
-                self.base.split_values = spc.base.split_values;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            Curve::Offset(oc) => {
-                let bas_crit = match criterion {
-                    GeomAbsShape::C2 => GeomAbsShape::C3,
-                    GeomAbsShape::C3 | GeomAbsShape::CN => GeomAbsShape::CN,
-                    _ => GeomAbsShape::C2,
-                };
-                let mut spc = SplitCurve3d::new_continuity();
-                spc.init(oc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.set_tolerance(self.tolerance);
-                spc.set_criterion(bas_crit);
-                spc.compute();
-                self.base.split_values = spc.base.split_values;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            _ => {}
-        }
-
-        let mut bspline = match curve_arc.as_ref() {
-            Curve::BSpline(bs) => bs.clone(),
-            _ => return,
-        };
-
-        self.base.nb_curves = 1;
-        let deg = bspline.degree();
-        if bspline.nb_knots() <= 2 {
-            return;
-        }
-        let first_ind = bspline.first_u_knot_index() + 1;
-        let mut last_ind = bspline.last_u_knot_index() - 1;
-        let mut j = 1_usize;
-        while j < self.base.split_values.len() {
-            last = self.base.split_values[j];
+        let first_ind = b.first_u_knot_index() + 1;
+        let mut last_ind = b.last_u_knot_index() - 1;
+        let mut j = 1;
+        while j < self.values.len() {
+            let last = self.values[j];
             let mut iknot = first_ind;
             while iknot <= last_ind {
-                let valknot = match bspline.knot(iknot) {
-                    Ok(k) => k,
-                    Err(_) => break,
-                };
-                if valknot <= first + prec {
+                // Past the last knot OCCT reads what lies behind the array.
+                let Ok(knot) = b.knot(iknot) else { break };
+                if knot <= first + P_CONFUSION {
                     iknot += 1;
                     continue;
                 }
-                if valknot > last - prec {
+                if knot > last - P_CONFUSION {
                     break;
                 }
-                let mult = bspline.multiplicity(iknot).unwrap_or(0);
-                let mut cont = deg - mult;
-                if cont < self.cont {
-                    let new_mult = (deg - self.cont).max(0);
-                    let mut corrected = bspline
-                        .remove_knot(iknot, new_mult, self.tolerance)
-                        .unwrap_or(false);
+                if deg - b.multiplicity(iknot)? < order {
+                    let new_mult = (deg - order).max(0);
+                    let mut corrected = b.remove_knot(iknot, new_mult, tolerance).unwrap_or(false);
                     if corrected && new_mult > 0 {
-                        cont = deg - bspline.multiplicity(iknot).unwrap_or(deg);
-                        corrected = cont >= self.cont;
+                        corrected = deg - b.multiplicity(iknot)? >= order;
                     }
                     if corrected {
-                        self.base.status |= encode_status(Status::Done3);
+                        self.status |= encode_status(Status::Done3);
                         if new_mult == 0 {
-                            last_ind = bspline.last_u_knot_index() - 1;
+                            last_ind = b.last_u_knot_index() - 1;
                             iknot -= 1;
                         }
                     } else {
-                        let k_val = bspline.knot(iknot).unwrap_or(valknot);
-                        self.base.split_values.insert(j, k_val);
+                        self.values.insert(j, b.knot(iknot)?);
                         j += 1;
-                        self.base.nb_curves += 1;
                     }
                 }
                 iknot += 1;
@@ -330,441 +287,244 @@ impl SplitCurve3d {
             first = last;
             j += 1;
         }
-
-        self.curve = Some(Arc::new(Curve::BSpline(bspline)));
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+        self.curve = Some(Arc::new(Curve::BSpline(b)));
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
         }
+        Ok(())
     }
 
-    pub fn build(&mut self, segment: bool) {
-        let Some(curve_arc) = self.curve.clone() else {
-            self.resulting_curves.clear();
-            return;
-        };
-        let prec = precision::p_confusion();
-        let mut first = self.base.split_values[0];
-        let mut last = *self.base.split_values.last().unwrap();
-
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+    pub fn build(&mut self, segment: bool) -> Result<()> {
+        if matches!(self.kind, Split3d::Bezier { .. }) {
+            return self.build_bezier();
         }
-
-        match curve_arc.as_ref() {
-            Curve::Trimmed(tc) => {
-                let mut spc = SplitCurve3d::new();
-                spc.init(tc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.build(segment);
-                self.base.nb_curves = spc.resulting_curves.len();
-                if self.base.nb_curves == 1 {
-                    if let Ok(nt) =
-                        TrimmedCurve::new(spc.resulting_curves[0].clone(), first, last, true, false)
-                    {
-                        self.resulting_curves = vec![Arc::new(Curve::Trimmed(nt))];
-                    } else {
-                        self.resulting_curves = spc.resulting_curves;
-                    }
-                } else {
-                    self.resulting_curves = spc.resulting_curves;
-                }
-                self.base.status |= spc.base.status;
-                return;
-            }
-            Curve::Offset(oc) => {
-                let mut spc = SplitCurve3d::new();
-                spc.init(oc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.build(segment);
-                self.base.nb_curves = spc.resulting_curves.len();
-                let mut res = Vec::with_capacity(self.base.nb_curves);
-                for c in &spc.resulting_curves {
-                    if let Ok(no) = OffsetCurve::new(c.clone(), oc.offset(), *oc.direction(), true) {
-                        res.push(Arc::new(Curve::Offset(no)));
-                    } else {
-                        res.push(c.clone());
-                    }
-                }
-                self.resulting_curves = res;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            _ => {}
+        let (c, mut first, mut last) = self.loaded()?;
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
         }
-
-        if !ShapeAnalysisCurve::is_periodic(&curve_arc) {
-            let fp = curve_arc.first_parameter();
-            let lp = curve_arc.last_parameter();
-            if (first - fp).abs() < prec {
-                first = fp;
+        if let Curve::Trimmed(t) = &*c {
+            let mut spc = self.for_basis(Split3d::Plain, t.basis_curve(), first, last);
+            spc.build(segment)?;
+            self.result = match &spc.result[..] {
+                [one] => vec![trimmed(one, first, last)?],
+                _ => spc.result,
+            };
+            self.status |= spc.status;
+            return Ok(());
+        }
+        if let Curve::Offset(o) = &*c {
+            let mut spc = self.for_basis(Split3d::Plain, o.basis_curve(), first, last);
+            spc.build(segment)?;
+            self.result = spc.result.iter().map(|c| offset(c, o.offset(), o.direction())).collect::<Result<_>>()?;
+            self.status |= spc.status;
+            return Ok(());
+        }
+        let (f, l) = (c.first_parameter(), c.last_parameter());
+        if !ShapeAnalysisCurve::is_periodic(&c) {
+            if (first - f).abs() < P_CONFUSION {
+                first = f;
             }
-            if (last - lp).abs() < prec {
-                last = lp;
+            if (last - l).abs() < P_CONFUSION {
+                last = l;
             }
-            if first < fp {
-                first = fp;
-                self.base.split_values[0] = first;
+            if first < f {
+                first = f;
+                self.values[0] = first;
             }
-            if last > lp {
-                last = lp;
-                let n = self.base.split_values.len();
-                self.base.split_values[n - 1] = last;
+            if last > l {
+                last = l;
+                let n = self.values.len() - 1;
+                self.values[n] = last;
             }
         }
-
-        self.base.nb_curves = self.base.split_values.len().saturating_sub(1);
-        self.resulting_curves = Vec::with_capacity(self.base.nb_curves);
-
-        if self.base.nb_curves == 1 {
-            if (curve_arc.first_parameter() - first).abs() < prec
-                && (curve_arc.last_parameter() - last).abs() < prec
-            {
-                self.resulting_curves.push(curve_arc);
-                return;
-            } else if !segment
-                || !matches!(curve_arc.as_ref(), Curve::BSpline(_) | Curve::Bezier(_))
-                || !self.status(Status::Done2)
-            {
-                if let Ok(tc) = TrimmedCurve::new(curve_arc.clone(), first, last, true, false) {
-                    self.resulting_curves.push(Arc::new(Curve::Trimmed(tc)));
-                } else {
-                    self.resulting_curves.push(curve_arc);
-                }
-                return;
+        let is_poly = matches!(&*c, Curve::BSpline(_) | Curve::Bezier(_));
+        if self.values.len() == 2 {
+            if (f - first).abs() < P_CONFUSION && (l - last).abs() < P_CONFUSION {
+                self.result = vec![c];
+                return Ok(());
+            }
+            if !segment || !is_poly || !self.status(Status::Done2) {
+                self.result = vec![trimmed(&c, first, last)?];
+                return Ok(());
             }
         }
-
-        if let Curve::BSpline(bs) = curve_arc.as_ref() {
-            let first_ind = bs.first_u_knot_index();
-            let last_ind = bs.last_u_knot_index();
-            let mut j = first_ind;
-            for ii in 0..self.base.split_values.len() {
-                let spval = self.base.split_values[ii];
-                while j <= last_ind {
-                    let kj = bs.knot(j).unwrap_or(spval);
-                    if spval > kj + prec {
-                        j += 1;
-                        continue;
-                    }
-                    if spval < kj - prec {
-                        break;
-                    }
-                    self.base.split_values[ii] = kj;
-                    j += 1;
-                }
-                if j >= last_ind {
-                    break;
-                }
-            }
+        if let Curve::BSpline(b) = &*c {
+            snap_to_knots(&mut self.values, b.knots(), b.first_u_knot_index(), b.last_u_knot_index());
         }
-
-        for i in 0..self.base.nb_curves {
-            let f_i = self.base.split_values[i];
-            let l_i = self.base.split_values[i + 1];
-            if segment {
-                let seg = match curve_arc.as_ref() {
-                    Curve::BSpline(bs) => {
-                        let mut c = bs.clone();
-                        if c.segment(f_i, l_i, prec).is_ok() {
-                            self.base.status |= encode_status(Status::Done3);
-                            Some(Arc::new(Curve::BSpline(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    Curve::Bezier(bz) => {
-                        let mut c = bz.clone();
-                        if c.segment(f_i, l_i).is_ok() {
-                            self.base.status |= encode_status(Status::Done3);
-                            Some(Arc::new(Curve::Bezier(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(c) = seg {
-                    self.resulting_curves.push(c);
-                } else if let Ok(tc) = TrimmedCurve::new(curve_arc.clone(), f_i, l_i, true, false) {
-                    self.resulting_curves.push(Arc::new(Curve::Trimmed(tc)));
-                } else {
-                    self.resulting_curves.push(curve_arc.clone());
-                }
-            } else if let Ok(tc) = TrimmedCurve::new(curve_arc.clone(), f_i, l_i, true, false) {
-                self.resulting_curves.push(Arc::new(Curve::Trimmed(tc)));
-            } else {
-                self.resulting_curves.push(curve_arc.clone());
+        self.result = vec![];
+        for w in self.values.clone().windows(2) {
+            let piece = if segment && is_poly { self::segment(&c, w[0], w[1]) } else { None };
+            if piece.is_some() {
+                self.status |= encode_status(Status::Done3);
             }
+            self.result.push(match piece {
+                Some(p) => p,
+                None if segment => trimmed(&c, w[0], w[1])?,
+                // OCCT leaves an empty handle here.
+                None => return Err(Error::InvalidInput("ShapeUpgrade_SplitCurve3d::Build without segments")),
+            });
         }
+        Ok(())
     }
 }
 
-/// Port of `ShapeUpgrade_SplitCurve3dContinuity`.
-#[derive(Clone, Debug)]
-pub struct SplitCurve3dContinuity(pub SplitCurve3d);
-
-impl Default for SplitCurve3dContinuity {
-    fn default() -> Self {
-        Self::new()
-    }
+/// new Geom_TrimmedCurve.
+pub(crate) fn trimmed(c: &HCurve, first: f64, last: f64) -> Result<HCurve> {
+    Ok(Arc::new(Curve::Trimmed(TrimmedCurve::new(c.clone(), first, last, true, true)?)))
 }
 
-impl SplitCurve3dContinuity {
-    pub fn new() -> Self {
-        Self(SplitCurve3d::new_continuity())
-    }
-    pub fn init_full(&mut self, c: HCurve) {
-        self.0.init_full(c);
-    }
-    pub fn init(&mut self, c: HCurve, first: f64, last: f64) {
-        self.0.init(c, first, last);
-    }
-    pub fn set_criterion(&mut self, criterion: GeomAbsShape) {
-        self.0.set_criterion(criterion);
-    }
-    pub fn set_tolerance(&mut self, tol: f64) {
-        self.0.set_tolerance(tol);
-    }
-    pub fn set_split_values(&mut self, vals: &[f64]) {
-        self.0.set_split_values(vals);
-    }
-    pub fn compute(&mut self) {
-        self.0.compute();
-    }
-    pub fn build(&mut self, segment: bool) {
-        self.0.build(segment);
-    }
-    pub fn perform(&mut self, segment: bool) {
-        self.0.perform(segment);
-    }
-    pub fn split_values(&self) -> &[f64] {
-        self.0.split_values()
-    }
-    pub fn get_curve(&self) -> Option<&HCurve> {
-        self.0.get_curve()
-    }
-    pub fn get_curves(&self) -> &[HCurve] {
-        self.0.get_curves()
-    }
-    pub fn status(&self, status: Status) -> bool {
-        self.0.status(status)
-    }
+fn offset(c: &HCurve, value: f64, dir: &occt_gp::Dir) -> Result<HCurve> {
+    Ok(Arc::new(Curve::Offset(OffsetCurve::new(c.clone(), value, *dir, false)?)))
 }
 
-/// Port of `ShapeUpgrade_SplitCurve2d` and `ShapeUpgrade_SplitCurve2dContinuity`.
+/// Segment of a copy of a B-spline or a Bezier curve; None where it throws.
+fn segment(c: &HCurve, a: f64, b: f64) -> Option<HCurve> {
+    let mut c = (**c).clone();
+    match &mut c {
+        Curve::BSpline(s) => s.segment(a, b, P_CONFUSION),
+        Curve::Bezier(s) => s.segment(a, b),
+        _ => return None,
+    }
+    .ok()?;
+    Some(Arc::new(c))
+}
+
+/// The class of a tool for curves in the plane of the parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Split2d {
+    /// ShapeUpgrade_SplitCurve2d.
+    Plain,
+    /// ShapeUpgrade_SplitCurve2dContinuity.
+    Continuity { criterion: Continuity, tolerance: f64 },
+    /// ShapeUpgrade_ConvertCurve2dToBezier.
+    Bezier,
+}
+
 #[derive(Clone, Debug)]
 pub struct SplitCurve2d {
-    pub base: SplitCurve,
-    pub curve: Option<HCurve2d>,
-    pub resulting_curves: Vec<HCurve2d>,
-    pub criterion: Option<GeomAbsShape>,
-    pub tolerance: f64,
-    pub cont: i32,
-}
-
-impl Default for SplitCurve2d {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub kind: Split2d,
+    pub(crate) curve: Option<HCurve2d>,
+    pub(crate) values: Vec<f64>,
+    pub(crate) status: i32,
+    pub(crate) result: Vec<HCurve2d>,
+    /// The pieces of the Bezier conversion and their ends.
+    pub(crate) segments: Vec<HCurve2d>,
+    pub(crate) split_params: Vec<f64>,
 }
 
 impl SplitCurve2d {
-    pub fn new() -> Self {
-        Self {
-            base: SplitCurve::new(),
-            curve: None,
-            resulting_curves: Vec::new(),
-            criterion: None,
-            tolerance: precision::p_confusion(),
-            cont: 1,
+    pub fn new(kind: Split2d) -> Self {
+        SplitCurve2d { kind, curve: None, values: vec![], status: encode_status(Status::Ok), result: vec![], segments: vec![], split_params: vec![] }
+    }
+
+    pub fn init(&mut self, c: &HCurve2d, first: f64, last: f64) {
+        self.curve = Some(c.clone());
+        let mut range = (first, last);
+        if !ShapeAnalysisCurve::is_periodic_2d(c) {
+            let basis = if let Curve2d::Trimmed(t) = &**c { t.basis_curve() } else { c };
+            range = range_in_domain(first, last, basis.first_parameter(), basis.last_parameter());
         }
+        self.status = encode_status(Status::Ok);
+        self.values = vec![range.0, range.1];
     }
 
-    pub fn new_continuity() -> Self {
-        Self {
-            base: SplitCurve::new(),
-            curve: None,
-            resulting_curves: Vec::new(),
-            criterion: Some(GeomAbsShape::C1),
-            tolerance: precision::p_confusion(),
-            cont: 1,
-        }
-    }
-
-    pub fn init_full(&mut self, c: HCurve2d) {
-        let f = c.first_parameter();
-        let l = c.last_parameter();
-        self.init(c, f, l);
-    }
-
-    pub fn init(&mut self, c: HCurve2d, first: f64, last: f64) {
-        let copy: Curve2d = (*c).clone();
-        self.curve = Some(Arc::new(copy));
-
-        let prec = precision::p_confusion();
-        let mut first_par = first;
-        let mut last_par = last;
-        let basis_curve = match self.curve.as_deref() {
-            Some(Curve2d::Trimmed(tc)) => tc.basis_curve(),
-            Some(other) => other,
-            None => return,
-        };
-        if !ShapeAnalysisCurve::is_periodic_2d(self.curve.as_ref().unwrap()) {
-            let fp = basis_curve.first_parameter();
-            let lp = basis_curve.last_parameter();
-            if (first_par - fp).abs() < prec {
-                first_par = fp;
-            }
-            if (last_par - lp).abs() < prec {
-                last_par = lp;
-            }
-            if first_par < fp {
-                first_par = fp;
-            }
-            if last_par > lp {
-                last_par = lp;
-            }
-            if (last_par - first_par) < prec {
-                last_par = first_par + 2.0 * prec;
-            }
-        }
-
-        self.base.init(first_par, last_par);
-        self.base.nb_curves = 1;
-        self.resulting_curves.clear();
-    }
-
-    pub fn set_split_values(&mut self, vals: &[f64]) {
-        self.base.set_split_values(vals);
+    pub fn set_split_values(&mut self, values: &[f64]) {
+        insert_values(&mut self.values, values);
     }
 
     pub fn split_values(&self) -> &[f64] {
-        self.base.split_values()
+        &self.values
     }
 
-    pub fn set_criterion(&mut self, criterion: GeomAbsShape) {
-        self.criterion = Some(criterion);
-        self.cont = criterion_to_cont_order(criterion);
+    pub fn curves(&self) -> &[HCurve2d] {
+        &self.result
     }
 
-    pub fn set_tolerance(&mut self, tol: f64) {
-        self.tolerance = tol;
+    pub fn status(&self, s: Status) -> bool {
+        decode_status(self.status, s)
     }
 
-    pub fn status(&self, status: Status) -> bool {
-        self.base.status(status)
+    pub fn perform(&mut self, segment: bool) -> Result<()> {
+        self.compute()?;
+        self.build(segment)
     }
 
-    pub fn status_flags(&self) -> i32 {
-        self.base.status
+    pub(crate) fn loaded(&self) -> Result<(HCurve2d, f64, f64)> {
+        match (&self.curve, &self.values[..]) {
+            (Some(c), [first, .., last]) => Ok((c.clone(), *first, *last)),
+            _ => Err(Error::InvalidInput("ShapeUpgrade_SplitCurve2d without a curve")),
+        }
     }
 
-    pub fn get_curves(&self) -> &[HCurve2d] {
-        &self.resulting_curves
+    pub(crate) fn for_basis(&self, kind: Split2d, basis: &HCurve2d, first: f64, last: f64) -> Self {
+        let mut spc = SplitCurve2d::new(kind);
+        spc.init(basis, first, last);
+        spc.set_split_values(&self.values);
+        spc
     }
 
-    pub fn perform(&mut self, segment: bool) {
-        self.compute();
-        self.build(segment);
+    pub fn compute(&mut self) -> Result<()> {
+        match self.kind {
+            Split2d::Plain => self.status = encode_status(Status::Ok),
+            Split2d::Continuity { criterion, tolerance } => self.compute_continuity(criterion, tolerance)?,
+            Split2d::Bezier => self.compute_bezier()?,
+        }
+        Ok(())
     }
 
-    pub fn compute(&mut self) {
-        let Some(criterion) = self.criterion else {
-            self.base.status = encode_status(Status::Ok);
-            return;
+    /// ShapeUpgrade_SplitCurve2dContinuity::Compute.
+    fn compute_continuity(&mut self, criterion: Continuity, tolerance: f64) -> Result<()> {
+        let (c, mut first, last) = self.loaded()?;
+        if c.continuity() < criterion {
+            self.status = encode_status(Status::Done2);
+        }
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
+        }
+        let of_basis = match &*c {
+            Curve2d::Trimmed(t) => Some((t.basis_curve(), criterion)),
+            Curve2d::Offset(o) => Some((o.basis_curve(), criterion_of_basis(criterion))),
+            _ => None,
         };
-        let Some(curve_arc) = self.curve.clone() else {
-            self.base.status = encode_status(Status::Ok);
-            return;
-        };
-        let prec = precision::p_confusion();
-        let mut first = self.base.split_values[0];
-        let mut last = *self.base.split_values.last().unwrap();
-
-        if continuity_rank(curve_arc.continuity()) < continuity_rank(criterion) {
-            self.base.status = encode_status(Status::Done2);
+        if let Some((basis, criterion)) = of_basis {
+            let mut spc = self.for_basis(Split2d::Continuity { criterion, tolerance }, basis, first, last);
+            spc.compute()?;
+            self.values = spc.values;
+            self.status |= spc.status;
+            return Ok(());
         }
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+        let Curve2d::BSpline(b) = &*c else { return Ok(()) };
+        let mut b = b.clone();
+        let (deg, order) = (b.degree(), order_of(criterion));
+        if b.nb_knots() <= 2 {
+            return Ok(());
         }
-
-        match curve_arc.as_ref() {
-            Curve2d::Trimmed(tc) => {
-                let mut spc = SplitCurve2d::new_continuity();
-                spc.init(tc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.set_tolerance(self.tolerance);
-                spc.set_criterion(criterion);
-                spc.compute();
-                self.base.split_values = spc.base.split_values;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            Curve2d::Offset(oc) => {
-                let bas_crit = match criterion {
-                    GeomAbsShape::C2 => GeomAbsShape::C3,
-                    GeomAbsShape::C3 | GeomAbsShape::CN => GeomAbsShape::CN,
-                    _ => GeomAbsShape::C2,
-                };
-                let mut spc = SplitCurve2d::new_continuity();
-                spc.init(oc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.set_tolerance(self.tolerance);
-                spc.set_criterion(bas_crit);
-                spc.compute();
-                self.base.split_values = spc.base.split_values;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            _ => {}
-        }
-
-        let mut bspline = match curve_arc.as_ref() {
-            Curve2d::BSpline(bs) => bs.clone(),
-            _ => return,
-        };
-
-        self.base.nb_curves = 1;
-        let deg = bspline.degree();
-        if bspline.nb_knots() <= 2 {
-            return;
-        }
-        let first_ind = bspline.first_u_knot_index() + 1;
-        let last_ind = bspline.last_u_knot_index() - 1;
-        let mut iknot = first_ind;
-        let mut j = 1_usize;
-        while j < self.base.split_values.len() {
-            last = self.base.split_values[j];
+        let mut iknot = b.first_u_knot_index() + 1;
+        let last_ind = b.last_u_knot_index() - 1;
+        let mut j = 1;
+        while j < self.values.len() {
+            let last = self.values[j];
             while iknot <= last_ind {
-                let valknot = match bspline.knot(iknot) {
-                    Ok(k) => k,
-                    Err(_) => break,
-                };
-                if valknot <= first + prec {
+                // Past the last knot OCCT reads what lies behind the array.
+                let Ok(knot) = b.knot(iknot) else { break };
+                if knot <= first + P_CONFUSION {
                     iknot += 1;
                     continue;
                 }
-                if valknot >= last - prec {
+                if knot >= last - P_CONFUSION {
                     break;
                 }
-                let mult = bspline.multiplicity(iknot).unwrap_or(0);
-                let mut cont = deg - mult;
-                if cont < self.cont {
-                    let new_mult = (deg - self.cont).max(0);
-                    let mut corrected = bspline
-                        .remove_knot(iknot, new_mult, self.tolerance)
-                        .unwrap_or(false);
+                if deg - b.multiplicity(iknot)? < order {
+                    let new_mult = (deg - order).max(0);
+                    let mut corrected = b.remove_knot(iknot, new_mult, tolerance).unwrap_or(false);
                     if corrected && new_mult > 0 {
-                        cont = deg - bspline.multiplicity(iknot).unwrap_or(deg);
-                        corrected = cont >= self.cont;
+                        corrected = deg - b.multiplicity(iknot)? >= order;
                     }
                     if corrected {
-                        self.base.status |= encode_status(Status::Done3);
+                        self.status |= encode_status(Status::Done3);
                     } else {
-                        let k_val = bspline.knot(iknot).unwrap_or(valknot);
-                        self.base.split_values.insert(j, k_val);
+                        self.values.insert(j, b.knot(iknot)?);
                         j += 1;
-                        self.base.nb_curves += 1;
                     }
                 }
                 iknot += 1;
@@ -772,221 +532,89 @@ impl SplitCurve2d {
             first = last;
             j += 1;
         }
-
-        self.curve = Some(Arc::new(Curve2d::BSpline(bspline)));
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+        self.curve = Some(Arc::new(Curve2d::BSpline(b)));
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
         }
+        Ok(())
     }
 
-    pub fn build(&mut self, segment: bool) {
-        let Some(curve_arc) = self.curve.clone() else {
-            self.resulting_curves.clear();
-            return;
-        };
-        let prec = precision::p_confusion();
-        let first = self.base.split_values[0];
-        let last = *self.base.split_values.last().unwrap();
-
-        if self.base.split_values.len() > 2 {
-            self.base.status = encode_status(Status::Done1);
+    pub fn build(&mut self, segment: bool) -> Result<()> {
+        if self.kind == Split2d::Bezier {
+            return self.build_bezier();
         }
-
-        match curve_arc.as_ref() {
-            Curve2d::Trimmed(tc) => {
-                let mut spc = SplitCurve2d::new();
-                spc.init(tc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.build(segment);
-                self.base.nb_curves = spc.resulting_curves.len();
-                if self.base.nb_curves == 1 {
-                    if let Ok(nt) =
-                        TrimmedCurve2d::new(spc.resulting_curves[0].clone(), first, last, true, false)
-                    {
-                        self.resulting_curves = vec![Arc::new(Curve2d::Trimmed(nt))];
-                    } else {
-                        self.resulting_curves = spc.resulting_curves;
-                    }
-                } else {
-                    self.resulting_curves = spc.resulting_curves;
-                }
-                self.base.status |= spc.base.status;
-                return;
-            }
-            Curve2d::Offset(oc) => {
-                let mut spc = SplitCurve2d::new();
-                spc.init(oc.basis_curve().clone(), first, last);
-                spc.set_split_values(&self.base.split_values);
-                spc.build(segment);
-                self.base.nb_curves = spc.resulting_curves.len();
-                let mut res = Vec::with_capacity(self.base.nb_curves);
-                for c in &spc.resulting_curves {
-                    if let Ok(no) = OffsetCurve2d::new(c.clone(), oc.offset(), true) {
-                        res.push(Arc::new(Curve2d::Offset(no)));
-                    } else {
-                        res.push(c.clone());
-                    }
-                }
-                self.resulting_curves = res;
-                self.base.status |= spc.base.status;
-                return;
-            }
-            _ => {}
+        let (c, first, last) = self.loaded()?;
+        if self.values.len() > 2 {
+            self.status = encode_status(Status::Done1);
         }
-
-        self.base.nb_curves = self.base.split_values.len().saturating_sub(1);
-        self.resulting_curves = Vec::with_capacity(self.base.nb_curves);
-
-        if self.base.nb_curves == 1 {
-            if (curve_arc.first_parameter() - first).abs() < prec
-                && (curve_arc.last_parameter() - last).abs() < prec
-            {
-                self.resulting_curves.push(curve_arc);
-                return;
-            } else if !segment
-                || !matches!(curve_arc.as_ref(), Curve2d::BSpline(_) | Curve2d::Bezier(_))
-                || !self.status(Status::Done2)
-            {
-                let seg = match curve_arc.as_ref() {
-                    Curve2d::BSpline(bs) => {
-                        let mut c = bs.clone();
-                        if c.segment(first, last, prec).is_ok() {
-                            Some(Arc::new(Curve2d::BSpline(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    Curve2d::Bezier(bz) => {
-                        let mut c = bz.clone();
-                        if c.segment(first, last).is_ok() {
-                            Some(Arc::new(Curve2d::Bezier(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(c) = seg {
-                    self.resulting_curves.push(c);
-                } else if let Ok(tc) = TrimmedCurve2d::new(curve_arc.clone(), first, last, true, false) {
-                    self.resulting_curves.push(Arc::new(Curve2d::Trimmed(tc)));
-                } else {
-                    self.resulting_curves.push(curve_arc);
-                }
-                return;
+        if let Curve2d::Trimmed(t) = &*c {
+            let mut spc = self.for_basis(Split2d::Plain, t.basis_curve(), first, last);
+            spc.build(segment)?;
+            self.result = match &spc.result[..] {
+                [one] => vec![trimmed2d(one, first, last)?],
+                _ => spc.result,
+            };
+            self.status |= spc.status;
+            return Ok(());
+        }
+        if let Curve2d::Offset(o) = &*c {
+            let mut spc = self.for_basis(Split2d::Plain, o.basis_curve(), first, last);
+            spc.build(segment)?;
+            self.result = spc.result.iter().map(|c| offset2d(c, o.offset())).collect::<Result<_>>()?;
+            self.status |= spc.status;
+            return Ok(());
+        }
+        let is_poly = matches!(&*c, Curve2d::BSpline(_) | Curve2d::Bezier(_));
+        if self.values.len() == 2 {
+            if (c.first_parameter() - first).abs() < P_CONFUSION && (c.last_parameter() - last).abs() < P_CONFUSION {
+                self.result = vec![c];
+                return Ok(());
+            }
+            if !segment || !is_poly || !self.status(Status::Done2) {
+                let piece = if is_poly { segment2d(&c, first, last) } else { None };
+                self.result = vec![match piece {
+                    Some(p) => p,
+                    None => trimmed2d(&c, first, last)?,
+                }];
+                return Ok(());
             }
         }
-
-        if let Curve2d::BSpline(bs) = curve_arc.as_ref() {
-            let first_ind = bs.first_u_knot_index();
-            let last_ind = bs.last_u_knot_index();
-            let mut j = first_ind;
-            for ii in 0..self.base.split_values.len() {
-                let spval = self.base.split_values[ii];
-                while j <= last_ind {
-                    let kj = bs.knot(j).unwrap_or(spval);
-                    if spval > kj + prec {
-                        j += 1;
-                        continue;
-                    }
-                    if spval < kj - prec {
-                        break;
-                    }
-                    self.base.split_values[ii] = kj;
-                    j += 1;
-                }
-                if j >= last_ind {
-                    break;
-                }
-            }
+        if let Curve2d::BSpline(b) = &*c {
+            snap_to_knots(&mut self.values, b.knots(), b.first_u_knot_index(), b.last_u_knot_index());
         }
-
-        for i in 0..self.base.nb_curves {
-            let f_i = self.base.split_values[i];
-            let l_i = self.base.split_values[i + 1];
-            if segment {
-                let seg = match curve_arc.as_ref() {
-                    Curve2d::BSpline(bs) => {
-                        let mut c = bs.clone();
-                        if c.segment(f_i, l_i, prec).is_ok() {
-                            self.base.status |= encode_status(Status::Done3);
-                            Some(Arc::new(Curve2d::BSpline(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    Curve2d::Bezier(bz) => {
-                        let mut c = bz.clone();
-                        if c.segment(f_i, l_i).is_ok() {
-                            self.base.status |= encode_status(Status::Done3);
-                            Some(Arc::new(Curve2d::Bezier(c)))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(c) = seg {
-                    self.resulting_curves.push(c);
-                } else if let Ok(tc) = TrimmedCurve2d::new(curve_arc.clone(), f_i, l_i, true, false) {
-                    self.resulting_curves.push(Arc::new(Curve2d::Trimmed(tc)));
-                } else {
-                    self.resulting_curves.push(curve_arc.clone());
-                }
-            } else if let Ok(tc) = TrimmedCurve2d::new(curve_arc.clone(), f_i, l_i, true, false) {
-                self.resulting_curves.push(Arc::new(Curve2d::Trimmed(tc)));
-            } else {
-                self.resulting_curves.push(curve_arc.clone());
+        self.result = vec![];
+        for w in self.values.clone().windows(2) {
+            let piece = if segment && is_poly { segment2d(&c, w[0], w[1]) } else { None };
+            if piece.is_some() {
+                self.status |= encode_status(Status::Done3);
             }
+            self.result.push(match piece {
+                Some(p) => p,
+                None if segment => trimmed2d(&c, w[0], w[1])?,
+                // OCCT leaves an empty handle here.
+                None => return Err(Error::InvalidInput("ShapeUpgrade_SplitCurve2d::Build without segments")),
+            });
         }
+        Ok(())
     }
 }
 
-/// Port of `ShapeUpgrade_SplitCurve2dContinuity`.
-#[derive(Clone, Debug)]
-pub struct SplitCurve2dContinuity(pub SplitCurve2d);
-
-impl Default for SplitCurve2dContinuity {
-    fn default() -> Self {
-        Self::new()
-    }
+/// new Geom2d_TrimmedCurve.
+pub(crate) fn trimmed2d(c: &HCurve2d, first: f64, last: f64) -> Result<HCurve2d> {
+    Ok(Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(c.clone(), first, last, true, true)?)))
 }
 
-impl SplitCurve2dContinuity {
-    pub fn new() -> Self {
-        Self(SplitCurve2d::new_continuity())
+fn offset2d(c: &HCurve2d, value: f64) -> Result<HCurve2d> {
+    Ok(Arc::new(Curve2d::Offset(OffsetCurve2d::new(c.clone(), value, false)?)))
+}
+
+fn segment2d(c: &HCurve2d, a: f64, b: f64) -> Option<HCurve2d> {
+    let mut c = (**c).clone();
+    match &mut c {
+        Curve2d::BSpline(s) => s.segment(a, b, P_CONFUSION),
+        Curve2d::Bezier(s) => s.segment(a, b),
+        _ => return None,
     }
-    pub fn init_full(&mut self, c: HCurve2d) {
-        self.0.init_full(c);
-    }
-    pub fn init(&mut self, c: HCurve2d, first: f64, last: f64) {
-        self.0.init(c, first, last);
-    }
-    pub fn set_criterion(&mut self, criterion: GeomAbsShape) {
-        self.0.set_criterion(criterion);
-    }
-    pub fn set_tolerance(&mut self, tol: f64) {
-        self.0.set_tolerance(tol);
-    }
-    pub fn set_split_values(&mut self, vals: &[f64]) {
-        self.0.set_split_values(vals);
-    }
-    pub fn compute(&mut self) {
-        self.0.compute();
-    }
-    pub fn build(&mut self, segment: bool) {
-        self.0.build(segment);
-    }
-    pub fn perform(&mut self, segment: bool) {
-        self.0.perform(segment);
-    }
-    pub fn split_values(&self) -> &[f64] {
-        self.0.split_values()
-    }
-    pub fn get_curves(&self) -> &[HCurve2d] {
-        self.0.get_curves()
-    }
-    pub fn status(&self, status: Status) -> bool {
-        self.0.status(status)
-    }
+    .ok()?;
+    Some(Arc::new(c))
 }

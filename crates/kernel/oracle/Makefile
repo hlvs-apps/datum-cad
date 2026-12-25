@@ -4,7 +4,7 @@ OCCT ?= $(HOME)/.local/opt/occt-8.0.2
 CXX ?= g++
 # -ffp-contract=off: no fused multiply-add, the same arithmetic Rust does, so results can match bit for bit.
 CXXFLAGS ?= -O2 -std=c++17 -ffp-contract=off -fno-fast-math -I$(OCCT)/include/opencascade -Wno-deprecated-declarations -Wno-cpp
-LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKMath -lTKG2d -lTKG3d -lTKGeomBase -lTKBRep -lTKGeomAlgo -lTKTopAlgo -lTKPrim -lTKBO -lTKBool -lTKShHealing -lTKMesh -lTKFillet -lTKOffset -lTKHLR
+LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKMath -lTKG2d -lTKG3d -lTKGeomBase -lTKBRep -lTKGeomAlgo -lTKTopAlgo -lTKPrim -lTKBO -lTKBool -lTKShHealing -lTKMesh -lTKFillet -lTKOffset -lTKHLR -lTKXSBase -lTKDESTEP -lTKDE
 # Oracles that compile a .cxx of OCCT in, to call its static functions.
 OCCT_SOURCE ?= $(OCCT)/../../src/OCCT
 bin/offset3d_tool bin/offset3d_offset bin/offset3d_steps bin/offset3d_splits_steps: CXXFLAGS += -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKOffset/BRepOffset

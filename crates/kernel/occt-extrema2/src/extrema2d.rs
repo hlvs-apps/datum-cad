@@ -405,6 +405,17 @@ impl ProjectPointOnCurve2d {
             0
         }
     }
+    fn found(&self, i: i32) -> Result<&POnCurv2d> {
+        usize::try_from(i - 1).ok().and_then(|i| self.points.get(i)).ok_or(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::Point"))
+    }
+    /// Point(Index), from 1.
+    pub fn point(&self, i: i32) -> Result<Pnt2d> {
+        Ok(self.found(i)?.value())
+    }
+    /// Parameter(Index).
+    pub fn parameter(&self, i: i32) -> Result<f64> {
+        Ok(self.found(i)?.parameter())
+    }
     pub fn nearest_point(&self) -> Result<Pnt2d> {
         if self.index < 1 {
             return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::NearestPoint"));

@@ -1,141 +1,144 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// Port of OCCT 8.0.2 TKShHealing/ShapeFix/ShapeFix_Wire.{hxx,lxx,cxx} and ShapeFix_Wire_1.cxx
-// Copyright (c) 1999-2014 OPEN CASCADE SAS
-// Licensed under LGPL-2.1-only WITH OCCT-exception-1.0
+//! ShapeFix_Wire: order, connections, curves, seams, singular points, crossings and gaps of the edges of a wire.
+//! The gaps are filled in `wire_gaps`.
 
-//! Port of `ShapeFix_Wire.{hxx,lxx,cxx}` and `ShapeFix_Wire_1.cxx`: comprehensive wire healing tool.
-
-use std::sync::Arc;
-
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, Line2d};
-use occt_geom::{GeomCurve, GeomSurface};
-use occt_gp::{precision, Ax2d, Dir2d, Pnt, Vec2d, XY};
-use occt_shapeanalysis::shape_analysis::{
-    ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisSurface, ShapeAnalysisWire,
-    TransferParameters, WireOrder,
-};
-use occt_shapeanalysis::shape_build::{ShapeBuildEdge, ShapeBuildReShape, ShapeBuildVertex};
-use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status, WireData};
-use occt_topo::brep::tool as bt;
-use occt_topo::top_exp::Explorer;
-use occt_topo::{Builder, Edge, Face, Location, Orientation, Shape, ShapeEnum, Wire};
+use occt_geom::GeomAdaptorCurve;
+use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_analysis::{HSurfaceAnalysis, ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisWire, TransferParameters, WireOrder};
 
 use crate::edge::ShapeFixEdge;
 use crate::intersection_tool::ShapeFixIntersectionTool;
 use crate::root::ShapeFixRoot;
+use crate::Result;
 
-/// `ShapeFix_Wire`.
+/// The modes: -1 leaves the choice to the tool, 0 never, 1 always.
+#[derive(Clone, Debug)]
+pub struct WireModes {
+    /// ModifyTopologyMode: edges may be added and removed.
+    pub modify_topology: bool,
+    pub modify_geometry: bool,
+    pub modify_remove_loop: i32,
+    pub closed_wire: bool,
+    pub preference_pcurve: bool,
+    pub fix_gaps_by_ranges: bool,
+    pub fix_reversed_2d: i32,
+    pub fix_remove_pcurve: i32,
+    pub fix_remove_curve3d: i32,
+    pub fix_add_pcurve: i32,
+    pub fix_add_curve3d: i32,
+    pub fix_seam: i32,
+    pub fix_shifted: i32,
+    pub fix_same_parameter: i32,
+    pub fix_vertex_tolerance: i32,
+    pub fix_notched_edges: i32,
+    pub fix_self_intersecting_edge: i32,
+    pub fix_intersecting_edges: i32,
+    pub fix_non_adjacent_intersecting_edges: i32,
+    pub fix_tails: i32,
+    pub fix_reorder: i32,
+    pub fix_small: i32,
+    pub fix_connected: i32,
+    pub fix_edge_curves: i32,
+    pub fix_degenerated: i32,
+    pub fix_self_intersection: i32,
+    pub fix_lacking: i32,
+    pub fix_gaps3d: i32,
+    pub fix_gaps2d: i32,
+}
+
+impl Default for WireModes {
+    fn default() -> Self {
+        WireModes {
+            modify_topology: false,
+            modify_geometry: true,
+            modify_remove_loop: -1,
+            closed_wire: true,
+            preference_pcurve: true,
+            fix_gaps_by_ranges: false,
+            fix_reversed_2d: -1,
+            fix_remove_pcurve: -1,
+            fix_remove_curve3d: -1,
+            fix_add_pcurve: -1,
+            fix_add_curve3d: -1,
+            fix_seam: -1,
+            fix_shifted: -1,
+            fix_same_parameter: -1,
+            fix_vertex_tolerance: -1,
+            fix_notched_edges: -1,
+            fix_self_intersecting_edge: -1,
+            fix_intersecting_edges: -1,
+            fix_non_adjacent_intersecting_edges: -1,
+            fix_tails: 0,
+            fix_reorder: -1,
+            fix_small: -1,
+            fix_connected: -1,
+            fix_edge_curves: -1,
+            fix_degenerated: -1,
+            fix_self_intersection: -1,
+            fix_lacking: -1,
+            fix_gaps3d: -1,
+            fix_gaps2d: -1,
+        }
+    }
+}
+
+/// The statuses of the single steps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireStatuses {
+    pub last_fix: i32,
+    pub reorder: i32,
+    pub small: i32,
+    pub connected: i32,
+    pub edge_curves: i32,
+    pub degenerated: i32,
+    pub self_intersection: i32,
+    pub lacking: i32,
+    pub closed: i32,
+    pub gaps3d: i32,
+    pub gaps2d: i32,
+    pub notches: i32,
+    pub tails: i32,
+}
+
 pub struct ShapeFixWire {
     pub root: ShapeFixRoot,
-    fix_edge: ShapeFixEdge,
-    analyzer: ShapeAnalysisWire,
-
-    geom_mode: bool,
-    topo_mode: bool,
-    closed_mode: bool,
-    preference_2d: bool,
-    fix_gaps_by_ranges: bool,
-
-    remove_loop_mode: i32,
-    fix_reversed_2d_mode: i32,
-    fix_remove_pcurve_mode: i32,
-    fix_add_pcurve_mode: i32,
-    fix_remove_curve3d_mode: i32,
-    fix_add_curve3d_mode: i32,
-    fix_seam_mode: i32,
-    fix_shifted_mode: i32,
-    fix_same_parameter_mode: i32,
-    fix_vertex_tolerance_mode: i32,
-    fix_notched_edges_mode: i32,
-    fix_self_intersecting_edge_mode: i32,
-    fix_intersecting_edges_mode: i32,
-    fix_non_adjacent_intersecting_edges_mode: i32,
-    fix_tail_mode: i32,
-
-    fix_reorder_mode: i32,
-    fix_small_mode: i32,
-    fix_connected_mode: i32,
-    fix_edge_curves_mode: i32,
-    fix_degenerated_mode: i32,
-    fix_self_intersection_mode: i32,
-    fix_lacking_mode: i32,
-    fix_gaps3d_mode: i32,
-    fix_gaps2d_mode: i32,
-
-    last_fix_status: i32,
-    status_reorder: i32,
-    status_small: i32,
-    status_connected: i32,
-    status_edge_curves: i32,
-    status_degenerated: i32,
-    status_closed: i32,
-    status_self_intersection: i32,
-    status_lacking: i32,
-    status_gaps3d: i32,
-    status_gaps2d: i32,
-    status_removed_segment: bool,
-    status_notches: i32,
-    status_fix_tails: i32,
-
-    max_tail_angle_sine: f64,
-    max_tail_width: f64,
+    pub modes: WireModes,
+    pub statuses: WireStatuses,
+    pub(crate) fix_edge: ShapeFixEdge,
+    pub(crate) analyzer: ShapeAnalysisWire,
+    removed_segment: bool,
+    pub(crate) max_tail_angle_sine: f64,
+    pub(crate) max_tail_width: f64,
 }
 
 impl Default for ShapeFixWire {
     fn default() -> Self {
-        let mut s = Self {
+        ShapeFixWire {
             root: ShapeFixRoot::new(),
+            modes: WireModes::default(),
+            statuses: WireStatuses::default(),
             fix_edge: ShapeFixEdge::new(),
             analyzer: ShapeAnalysisWire::new(),
-            geom_mode: true,
-            topo_mode: false,
-            closed_mode: true,
-            preference_2d: true,
-            fix_gaps_by_ranges: false,
-            remove_loop_mode: -1,
-            fix_reversed_2d_mode: -1,
-            fix_remove_pcurve_mode: -1,
-            fix_add_pcurve_mode: -1,
-            fix_remove_curve3d_mode: -1,
-            fix_add_curve3d_mode: -1,
-            fix_seam_mode: -1,
-            fix_shifted_mode: -1,
-            fix_same_parameter_mode: -1,
-            fix_vertex_tolerance_mode: -1,
-            fix_notched_edges_mode: -1,
-            fix_self_intersecting_edge_mode: -1,
-            fix_intersecting_edges_mode: -1,
-            fix_non_adjacent_intersecting_edges_mode: -1,
-            fix_tail_mode: 0,
-            fix_reorder_mode: -1,
-            fix_small_mode: -1,
-            fix_connected_mode: -1,
-            fix_edge_curves_mode: -1,
-            fix_degenerated_mode: -1,
-            fix_self_intersection_mode: -1,
-            fix_lacking_mode: -1,
-            fix_gaps3d_mode: -1,
-            fix_gaps2d_mode: -1,
-            last_fix_status: 0,
-            status_reorder: 0,
-            status_small: 0,
-            status_connected: 0,
-            status_edge_curves: 0,
-            status_degenerated: 0,
-            status_closed: 0,
-            status_self_intersection: 0,
-            status_lacking: 0,
-            status_gaps3d: 0,
-            status_gaps2d: 0,
-            status_removed_segment: false,
-            status_notches: 0,
-            status_fix_tails: 0,
-            max_tail_angle_sine: 0.0,
-            max_tail_width: -1.0,
-        };
-        s.clear_modes();
-        s.clear_statuses();
-        s
+            removed_segment: false,
+            max_tail_angle_sine: 0.,
+            max_tail_width: -1.,
+        }
+    }
+}
+
+const OK: i32 = 0;
+
+fn enc(s: Status) -> i32 {
+    encode_status(s)
+}
+
+/// Adds DONE`d` or FAIL`f` when the tool that ran last says so.
+fn pass_on(status: &mut i32, last: i32, done: Status, fail: Status) {
+    if decode_status(last, Status::Done) {
+        *status |= enc(done);
+    }
+    if decode_status(last, Status::Fail) {
+        *status |= enc(fail);
     }
 }
 
@@ -146,100 +149,9 @@ impl ShapeFixWire {
 
     pub fn from_wire_face(wire: &Wire, face: &Face, prec: f64) -> Self {
         let mut s = Self::default();
-        s.set_max_tolerance(prec);
+        s.root.set_max_tolerance(prec);
         s.init(wire, face, prec);
         s
-    }
-
-    pub fn clear_modes(&mut self) {
-        self.topo_mode = false;
-        self.geom_mode = true;
-        self.closed_mode = true;
-        self.preference_2d = true;
-        self.fix_gaps_by_ranges = false;
-        self.remove_loop_mode = -1;
-        self.fix_reversed_2d_mode = -1;
-        self.fix_remove_pcurve_mode = -1;
-        self.fix_remove_curve3d_mode = -1;
-        self.fix_add_pcurve_mode = -1;
-        self.fix_add_curve3d_mode = -1;
-        self.fix_seam_mode = -1;
-        self.fix_shifted_mode = -1;
-        self.fix_same_parameter_mode = -1;
-        self.fix_vertex_tolerance_mode = -1;
-        self.fix_notched_edges_mode = -1;
-        self.fix_self_intersecting_edge_mode = -1;
-        self.fix_intersecting_edges_mode = -1;
-        self.fix_non_adjacent_intersecting_edges_mode = -1;
-        self.fix_tail_mode = 0;
-        self.fix_reorder_mode = -1;
-        self.fix_small_mode = -1;
-        self.fix_connected_mode = -1;
-        self.fix_edge_curves_mode = -1;
-        self.fix_degenerated_mode = -1;
-        self.fix_self_intersection_mode = -1;
-        self.fix_lacking_mode = -1;
-        self.fix_gaps3d_mode = -1;
-        self.fix_gaps2d_mode = -1;
-    }
-
-    pub fn clear_statuses(&mut self) {
-        let ok = encode_status(Status::Ok);
-        self.last_fix_status = ok;
-        self.status_reorder = ok;
-        self.status_small = ok;
-        self.status_connected = ok;
-        self.status_edge_curves = ok;
-        self.status_degenerated = ok;
-        self.status_self_intersection = ok;
-        self.status_lacking = ok;
-        self.status_gaps3d = ok;
-        self.status_gaps2d = ok;
-        self.status_closed = ok;
-        self.status_notches = ok;
-        self.status_fix_tails = ok;
-    }
-
-    pub fn set_context(&mut self, ctx: Option<ShapeBuildReShape>) {
-        self.root.set_context(ctx);
-    }
-
-    pub fn context(&self) -> Option<&ShapeBuildReShape> {
-        self.root.context()
-    }
-
-    pub fn set_precision(&mut self, prec: f64) {
-        self.root.set_precision(prec);
-        self.analyzer.set_precision(prec);
-    }
-
-    pub fn precision(&self) -> f64 {
-        self.root.precision()
-    }
-
-    pub fn set_min_tolerance(&mut self, mintol: f64) {
-        self.root.set_min_tolerance(mintol);
-    }
-
-    pub fn min_tolerance(&self) -> f64 {
-        self.root.min_tolerance()
-    }
-
-    pub fn set_max_tolerance(&mut self, maxtol: f64) {
-        self.root.set_max_tolerance(maxtol);
-    }
-
-    pub fn max_tolerance(&self) -> f64 {
-        self.root.max_tolerance()
-    }
-
-    pub fn set_max_tail_angle(&mut self, angle: f64) {
-        let s = angle.sin();
-        self.max_tail_angle_sine = if s >= 0.0 { s } else { 0.0 };
-    }
-
-    pub fn set_max_tail_width(&mut self, width: f64) {
-        self.max_tail_width = width;
     }
 
     pub fn init(&mut self, wire: &Wire, face: &Face, prec: f64) {
@@ -248,40 +160,57 @@ impl ShapeFixWire {
         self.set_precision(prec);
     }
 
-    pub fn init_analyzer(&mut self, saw: ShapeAnalysisWire) {
-        self.clear_statuses();
-        self.analyzer = saw;
-        self.root.set_shape(Shape::default());
-    }
-
     pub fn load(&mut self, wire: &Wire) {
-        self.clear_statuses();
-        let mut w = wire.clone();
-        if let Some(ctx) = self.root.context_mut() {
-            let s = ctx.apply(wire.as_shape(), ShapeEnum::Shape);
-            if let Ok(nw) = Wire::try_from(s) {
-                w = nw;
-            }
-        }
+        self.statuses = WireStatuses::default();
+        let w = match self.root.context() {
+            Some(c) => as_w(&c.apply(wire)),
+            None => wire.clone(),
+        };
         self.analyzer.load_wire(&w);
-        self.root.set_shape(wire.as_shape().clone());
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
-        self.clear_statuses();
+        self.statuses = WireStatuses::default();
         self.analyzer.load(sbwd);
         if self.root.context().is_some() {
             self.update_wire();
         }
-        self.root.set_shape(Shape::default());
     }
 
     pub fn set_face(&mut self, face: &Face) {
         self.analyzer.set_face(face);
     }
 
-    pub fn set_surface(&mut self, surf: occt_geom::HSurface, loc: &Location) {
-        self.analyzer.set_surface(surf, loc);
+    /// SetFace(face, surfaceAnalysis).
+    pub fn set_face_analysis(&mut self, face: &Face, surf: &HSurfaceAnalysis) {
+        self.analyzer.set_face(face);
+        self.analyzer.set_surface_analysis(surf);
+    }
+
+    pub fn set_context(&mut self, context: Option<HReShape>) {
+        self.root.set_context(context);
+    }
+
+    pub(crate) fn context(&self) -> Option<HReShape> {
+        self.root.context().cloned()
+    }
+
+    pub fn set_precision(&mut self, prec: f64) {
+        self.root.set_precision(prec);
+        self.analyzer.set_precision(prec);
+    }
+
+    pub fn set_max_tail_angle(&mut self, angle: f64) {
+        let s = angle.sin();
+        self.max_tail_angle_sine = if s >= 0. { s } else { 0. };
+    }
+
+    pub fn set_max_tail_width(&mut self, width: f64) {
+        self.max_tail_width = width;
+    }
+
+    pub fn clear_modes(&mut self) {
+        self.modes = WireModes::default();
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -296,328 +225,160 @@ impl ShapeFixWire {
         self.analyzer.nb_edges()
     }
 
-    pub fn wire(&self) -> Wire {
-        self.analyzer
-            .wire_data()
-            .map(|wd| wd.wire())
-            .unwrap_or_default()
-    }
-
-    pub fn wire_api_make(&self) -> Wire {
-        self.analyzer
-            .wire_data()
-            .map(|wd| wd.wire_api_make())
-            .unwrap_or_default()
-    }
-
     pub fn analyzer(&self) -> &ShapeAnalysisWire {
         &self.analyzer
     }
 
-    pub fn wire_data(&self) -> Option<&WireData> {
-        self.analyzer.wire_data()
+    pub fn analyzer_mut(&mut self) -> &mut ShapeAnalysisWire {
+        &mut self.analyzer
     }
 
-    pub fn wire_data_mut(&mut self) -> Option<&mut WireData> {
-        self.analyzer.wire_data_mut()
+    pub fn wire_data(&mut self) -> &mut WireData {
+        self.analyzer.data()
     }
 
-    pub fn face(&self) -> &Face {
-        self.analyzer.face()
+    /// Wire: the wire as it is now.
+    pub fn wire(&self) -> Wire {
+        self.analyzer.wire_data().map(|w| w.wire()).unwrap_or_default()
     }
 
-    pub fn fix_edge_tool(&self) -> &ShapeFixEdge {
-        &self.fix_edge
+    pub fn wire_api_make(&self) -> Wire {
+        self.analyzer.wire_data().map(|w| w.wire_api_make()).unwrap_or_default()
     }
 
-    pub fn fix_edge_tool_mut(&mut self) -> &mut ShapeFixEdge {
+    pub fn face(&self) -> Face {
+        self.analyzer.face().clone()
+    }
+
+    pub fn fix_edge_tool(&mut self) -> &mut ShapeFixEdge {
         &mut self.fix_edge
     }
 
-    // Mode setters/getters
-    pub fn set_modify_topology_mode(&mut self, v: bool) {
-        self.topo_mode = v;
-    }
-    pub fn modify_topology_mode(&self) -> bool {
-        self.topo_mode
-    }
-    pub fn set_modify_geometry_mode(&mut self, v: bool) {
-        self.geom_mode = v;
-    }
-    pub fn modify_geometry_mode(&self) -> bool {
-        self.geom_mode
-    }
-    pub fn set_modify_remove_loop_mode(&mut self, v: i32) {
-        self.remove_loop_mode = v;
-    }
-    pub fn set_closed_wire_mode(&mut self, v: bool) {
-        self.closed_mode = v;
-    }
-    pub fn closed_wire_mode(&self) -> bool {
-        self.closed_mode
-    }
-    pub fn set_preference_pcurve_mode(&mut self, v: bool) {
-        self.preference_2d = v;
-    }
-    pub fn set_fix_gaps_by_ranges_mode(&mut self, v: bool) {
-        self.fix_gaps_by_ranges = v;
-    }
-    pub fn set_fix_reorder_mode(&mut self, v: i32) {
-        self.fix_reorder_mode = v;
-    }
-    pub fn set_fix_small_mode(&mut self, v: i32) {
-        self.fix_small_mode = v;
-    }
-    pub fn set_fix_connected_mode(&mut self, v: i32) {
-        self.fix_connected_mode = v;
-    }
-    pub fn set_fix_edge_curves_mode(&mut self, v: i32) {
-        self.fix_edge_curves_mode = v;
-    }
-    pub fn set_fix_degenerated_mode(&mut self, v: i32) {
-        self.fix_degenerated_mode = v;
-    }
-    pub fn set_fix_self_intersection_mode(&mut self, v: i32) {
-        self.fix_self_intersection_mode = v;
-    }
-    pub fn set_fix_lacking_mode(&mut self, v: i32) {
-        self.fix_lacking_mode = v;
-    }
-    pub fn set_fix_gaps3d_mode(&mut self, v: i32) {
-        self.fix_gaps3d_mode = v;
-    }
-    pub fn set_fix_gaps2d_mode(&mut self, v: i32) {
-        self.fix_gaps2d_mode = v;
-    }
-    pub fn set_fix_reversed_2d_mode(&mut self, v: i32) {
-        self.fix_reversed_2d_mode = v;
-    }
-    pub fn set_fix_remove_pcurve_mode(&mut self, v: i32) {
-        self.fix_remove_pcurve_mode = v;
-    }
-    pub fn set_fix_add_pcurve_mode(&mut self, v: i32) {
-        self.fix_add_pcurve_mode = v;
-    }
-    pub fn set_fix_remove_curve3d_mode(&mut self, v: i32) {
-        self.fix_remove_curve3d_mode = v;
-    }
-    pub fn set_fix_add_curve3d_mode(&mut self, v: i32) {
-        self.fix_add_curve3d_mode = v;
-    }
-    pub fn set_fix_seam_mode(&mut self, v: i32) {
-        self.fix_seam_mode = v;
-    }
-    pub fn set_fix_shifted_mode(&mut self, v: i32) {
-        self.fix_shifted_mode = v;
-    }
-    pub fn set_fix_same_parameter_mode(&mut self, v: i32) {
-        self.fix_same_parameter_mode = v;
-    }
-    pub fn set_fix_vertex_tolerance_mode(&mut self, v: i32) {
-        self.fix_vertex_tolerance_mode = v;
-    }
-    pub fn set_fix_notched_edges_mode(&mut self, v: i32) {
-        self.fix_notched_edges_mode = v;
-    }
-    pub fn set_fix_self_intersecting_edge_mode(&mut self, v: i32) {
-        self.fix_self_intersecting_edge_mode = v;
-    }
-    pub fn set_fix_intersecting_edges_mode(&mut self, v: i32) {
-        self.fix_intersecting_edges_mode = v;
-    }
-    pub fn set_fix_non_adjacent_intersecting_edges_mode(&mut self, v: i32) {
-        self.fix_non_adjacent_intersecting_edges_mode = v;
-    }
-    pub fn set_fix_tail_mode(&mut self, v: i32) {
-        self.fix_tail_mode = v;
-    }
-
-    // Status getters
-    pub fn status_reorder(&self, s: Status) -> bool {
-        decode_status(self.status_reorder, s)
-    }
-    pub fn status_small(&self, s: Status) -> bool {
-        decode_status(self.status_small, s)
-    }
-    pub fn status_connected(&self, s: Status) -> bool {
-        decode_status(self.status_connected, s)
-    }
-    pub fn status_edge_curves(&self, s: Status) -> bool {
-        decode_status(self.status_edge_curves, s)
-    }
-    pub fn status_degenerated(&self, s: Status) -> bool {
-        decode_status(self.status_degenerated, s)
-    }
-    pub fn status_self_intersection(&self, s: Status) -> bool {
-        decode_status(self.status_self_intersection, s)
-    }
-    pub fn status_lacking(&self, s: Status) -> bool {
-        decode_status(self.status_lacking, s)
-    }
-    pub fn status_closed(&self, s: Status) -> bool {
-        decode_status(self.status_closed, s)
-    }
-    pub fn status_gaps3d(&self, s: Status) -> bool {
-        decode_status(self.status_gaps3d, s)
-    }
-    pub fn status_gaps2d(&self, s: Status) -> bool {
-        decode_status(self.status_gaps2d, s)
-    }
-    pub fn status_notches(&self, s: Status) -> bool {
-        decode_status(self.status_notches, s)
-    }
-    pub fn status_fix_tails(&self, s: Status) -> bool {
-        decode_status(self.status_fix_tails, s)
-    }
-    pub fn status_removed_segment(&self) -> bool {
-        self.status_removed_segment
-    }
     pub fn last_fix_status(&self, s: Status) -> bool {
-        decode_status(self.last_fix_status, s)
+        decode_status(self.statuses.last_fix, s)
     }
 
-    /// `ShapeFix_Wire::Perform`.
-    pub fn perform(&mut self) -> bool {
-        self.clear_statuses();
-        if !self.is_loaded() {
-            return false;
-        }
-        if let Some(ctx) = self.root.context().cloned() {
-            self.fix_edge.set_context(Some(ctx));
-        }
+    /// StatusRemovedSegment: a common piece of two edges was taken out.
+    pub fn status_removed_segment(&self) -> bool {
+        self.removed_segment
+    }
 
+    pub(crate) fn surface(&self) -> Option<HSurfaceAnalysis> {
+        self.analyzer.surface().cloned()
+    }
+
+    fn need_fix(flag: i32, need: bool) -> bool {
+        ShapeFixRoot::need_fix(flag, need)
+    }
+
+    pub fn perform(&mut self) -> Result<bool> {
+        self.statuses = WireStatuses::default();
+        if !self.is_loaded() {
+            return Ok(false);
+        }
+        if let Some(c) = self.context() {
+            self.fix_edge.set_context(Some(c));
+        }
         let mut fixed = false;
         let mut sawo = WireOrder::new();
-        self.analyzer
-            .check_order_with(&mut sawo, self.closed_mode, true, false);
-        let mut reorder_ok = sawo.status() == 0;
-        if ShapeFixRoot::need_fix(self.fix_reorder_mode, !reorder_ok) {
-            if self.fix_reorder(false) {
-                fixed = true;
-            }
-            reorder_ok = !self.status_reorder(Status::Fail);
+        let closed_mode = self.modes.closed_wire;
+        let topo_mode = self.modes.modify_topology;
+        let mut reorder_ok = !self.analyzer.check_order_with(&mut sawo, closed_mode, true, false);
+        if Self::need_fix(self.modes.fix_reorder, !reorder_ok) {
+            fixed |= self.fix_reorder(false);
+            reorder_ok = !decode_status(self.statuses.reorder, Status::Fail);
         }
-
-        if ShapeFixRoot::need_fix(self.fix_small_mode, self.topo_mode)
-            && self.fix_small(!self.topo_mode || !reorder_ok, self.min_tolerance()) > 0
-        {
+        if Self::need_fix(self.modes.fix_small, topo_mode) && self.fix_small(!topo_mode || !reorder_ok, self.root.min_tolerance())? {
             fixed = true;
-            if ShapeFixRoot::need_fix(self.fix_reorder_mode, !reorder_ok) {
+            if Self::need_fix(self.modes.fix_reorder, !reorder_ok) {
                 self.fix_reorder(false);
-                reorder_ok = !self.status_reorder(Status::Fail);
+                reorder_ok = !decode_status(self.statuses.reorder, Status::Fail);
             }
         }
-
-        if ShapeFixRoot::need_fix(self.fix_connected_mode, reorder_ok) && self.fix_connected(-1.0) {
-            fixed = true;
+        if Self::need_fix(self.modes.fix_connected, reorder_ok) {
+            fixed |= self.fix_connected(-1.)?;
         }
-
-        if ShapeFixRoot::need_fix(self.fix_edge_curves_mode, true) {
-            let sav = self.fix_shifted_mode;
-            if self.fix_shifted_mode == -1 && !reorder_ok {
-                self.fix_shifted_mode = 0;
+        if Self::need_fix(self.modes.fix_edge_curves, true) {
+            let sav = self.modes.fix_shifted;
+            // Edges that are out of order cannot be shifted to each other.
+            if sav == -1 && !reorder_ok {
+                self.modes.fix_shifted = 0;
             }
-            if self.fix_edge_curves() {
-                fixed = true;
-            }
-            self.fix_shifted_mode = sav;
+            fixed |= self.fix_edge_curves()?;
+            self.modes.fix_shifted = sav;
         }
-
-        if ShapeFixRoot::need_fix(self.fix_degenerated_mode, true) && self.fix_degenerated() {
-            fixed = true;
+        if Self::need_fix(self.modes.fix_degenerated, true) {
+            fixed |= self.fix_degenerated()?;
         }
-
-        if self.fix_tail_mode <= 0 && ShapeFixRoot::need_fix(self.fix_notched_edges_mode, reorder_ok)
-        {
-            fixed |= self.fix_notched_edges();
+        if self.modes.fix_tails <= 0 && Self::need_fix(self.modes.fix_notched_edges, reorder_ok) {
+            fixed |= self.fix_notched_edges()?;
             if fixed {
-                self.fix_shifted();
+                self.fix_shifted()?;
             }
         }
-
-        if self.fix_tail_mode != 0 && self.fix_tails() {
+        if self.modes.fix_tails != 0 && self.fix_tails()? {
             fixed = true;
-            self.fix_shifted();
+            self.fix_shifted()?;
         }
-
-        if ShapeFixRoot::need_fix(self.fix_self_intersection_mode, self.closed_mode) {
-            let sav = self.fix_intersecting_edges_mode;
-            if self.fix_intersecting_edges_mode == -1 && !reorder_ok {
-                self.fix_intersecting_edges_mode = 0;
+        if Self::need_fix(self.modes.fix_self_intersection, closed_mode) {
+            let sav = self.modes.fix_intersecting_edges;
+            if sav == -1 && !reorder_ok {
+                self.modes.fix_intersecting_edges = 0;
             }
-            if self.fix_self_intersection() {
-                fixed = true;
-            }
+            fixed |= self.fix_self_intersection()?;
             self.fix_reorder(false);
-            self.fix_intersecting_edges_mode = sav;
+            self.modes.fix_intersecting_edges = sav;
         }
-
-        if ShapeFixRoot::need_fix(self.fix_lacking_mode, reorder_ok) && self.fix_lacking(false) {
-            fixed = true;
+        if Self::need_fix(self.modes.fix_lacking, reorder_ok) {
+            fixed |= self.fix_lacking(false)?;
         }
-
-        let face = self.face().clone();
-        let nb = self.nb_edges();
-        for i in 1..=nb {
-            if let Some(edge) = self.wire_data().map(|wd| wd.edge(i)) {
-                if self.fix_edge.fix_vertex_tolerance_face(&edge, &face) {
-                    fixed = true;
-                }
-            }
-        }
-
-        if let Some(ctx) = self.fix_edge.context().cloned() {
-            if self.root.context().is_some() {
-                self.root.set_context(Some(ctx));
-            }
+        let face = self.face();
+        for i in 1..=self.nb_edges() {
+            let e = self.analyzer.edge(i);
+            fixed |= self.fix_edge.fix_vertex_tolerance_face(&e, &face);
         }
         if self.root.context().is_some() {
             self.update_wire();
         }
-
-        fixed
+        Ok(fixed)
     }
 
-    /// `ShapeFix_Wire::FixReorder(theModeBoth)`.
     pub fn fix_reorder(&mut self, mode_both: bool) -> bool {
-        self.status_reorder = encode_status(Status::Ok);
+        self.statuses.reorder = OK;
         if !self.is_loaded() {
             return false;
         }
         let mut sawo = WireOrder::new();
-        // A wire without a face is put in order by its 3D ends.
-        let surf = if self.face().is_null() { None } else { bt::surface(self.face()).0 };
-        let bi_per = surf.is_some_and(|s| s.is_u_periodic() && s.is_v_periodic()) && mode_both;
-        self.analyzer
-            .check_order_with(&mut sawo, self.closed_mode, true, bi_per);
-        self.fix_reorder_with(&sawo);
-
-        if self.last_fix_status(Status::Fail) {
-            self.status_reorder |= encode_status(if self.last_fix_status(Status::Fail1) {
-                Status::Fail1
-            } else {
-                Status::Fail2
+        let both = mode_both
+            && self.surface().is_some_and(|s| {
+                let s = s.borrow();
+                s.surface().is_u_periodic() && s.surface().is_v_periodic()
             });
+        self.analyzer.check_order_with(&mut sawo, self.modes.closed_wire, true, both);
+        self.fix_reorder_with(&sawo);
+        if self.last_fix_status(Status::Fail) {
+            self.statuses.reorder |= enc(if self.last_fix_status(Status::Fail1) { Status::Fail1 } else { Status::Fail2 });
         }
         if !self.last_fix_status(Status::Done) {
             return false;
         }
-        self.status_reorder |= encode_status(Status::Done1);
-        if sawo.status() == 2 || sawo.status() == -2 {
-            self.status_reorder |= encode_status(Status::Done2);
+        self.statuses.reorder |= enc(Status::Done1);
+        let st = sawo.status();
+        if st == 2 || st == -2 {
+            self.statuses.reorder |= enc(Status::Done2);
         }
-        if sawo.status() < 0 {
-            self.status_reorder |= encode_status(Status::Done3);
+        if st < 0 {
+            self.statuses.reorder |= enc(Status::Done3);
         }
-        if sawo.status() == 3 {
-            self.status_reorder |= encode_status(Status::Done5);
+        if st == 3 {
+            self.statuses.reorder |= enc(Status::Done5);
         }
         true
     }
 
-    /// `ShapeFix_Wire::FixReorder(wi)`.
+    /// FixReorder(wi).
     pub fn fix_reorder_with(&mut self, wi: &WireOrder) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
+        self.statuses.last_fix = OK;
         if !self.is_loaded() {
             return false;
         }
@@ -626,958 +387,583 @@ impl ShapeFixWire {
             return false;
         }
         if status <= -10 {
-            self.last_fix_status |= encode_status(Status::Fail1);
+            self.statuses.last_fix |= enc(Status::Fail1);
             return false;
         }
         let nb = self.nb_edges();
         if nb != wi.nb_edges() {
-            self.last_fix_status |= encode_status(Status::Fail2);
+            self.statuses.last_fix |= enc(Status::Fail2);
             return false;
         }
-        for i in 1..=nb {
-            if wi.ordered(i) == 0 {
-                self.last_fix_status |= encode_status(Status::Fail3);
-                return false;
-            }
-        }
-        let Some(sbwd) = self.analyzer.wire_data_mut() else {
+        if (1..=nb).any(|i| wi.ordered(i) == 0) {
+            self.statuses.last_fix |= enc(Status::Fail3);
             return false;
-        };
-        let mut new_edges = Vec::with_capacity(nb as usize);
-        for i in 1..=nb {
-            new_edges.push(sbwd.edge(wi.ordered(i)));
         }
-        for i in 1..=nb {
-            sbwd.set(&new_edges[(i - 1) as usize], i);
+        let edges: Vec<Edge> = (1..=nb).map(|i| self.analyzer.edge(wi.ordered(i))).collect();
+        for (i, e) in edges.iter().enumerate() {
+            self.wire_data().set(e, i as i32 + 1);
         }
-        self.last_fix_status |= encode_status(Status::Done1);
+        self.statuses.last_fix |= enc(Status::Done1);
         true
     }
 
-    /// `ShapeFix_Wire::FixSmall(lockvtx, precsmall)`.
-    pub fn fix_small(&mut self, lockvtx: bool, precsmall: f64) -> i32 {
-        self.status_small = encode_status(Status::Ok);
+    pub fn fix_small(&mut self, lockvtx: bool, precsmall: f64) -> Result<bool> {
+        self.statuses.small = OK;
         if !self.is_loaded() {
-            return 0;
+            return Ok(false);
         }
         for i in (1..=self.nb_edges()).rev() {
-            self.fix_small_edge(i, lockvtx, precsmall);
-            self.status_small |= self.last_fix_status;
+            self.fix_small_edge(i, lockvtx, precsmall)?;
+            self.statuses.small |= self.statuses.last_fix;
         }
-        if self.status_small(Status::Done) {
-            1
-        } else {
-            0
-        }
+        Ok(decode_status(self.statuses.small, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixSmall(num, lockvtx, precsmall)`.
-    pub fn fix_small_edge(&mut self, num: i32, lockvtx: bool, precsmall: f64) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
+    /// FixSmall(num, lockvtx, precsmall): removes the edge when it is shorter.
+    pub fn fix_small_edge(&mut self, num: i32, lockvtx: bool, precsmall: f64) -> Result<bool> {
+        self.statuses.last_fix = OK;
         if !self.is_loaded() || self.nb_edges() <= 1 {
-            return false;
+            return Ok(false);
         }
         let n = if num > 0 { num } else { self.nb_edges() };
         self.analyzer.check_small_edge(n, precsmall);
         if self.analyzer.last_check_status(Status::Fail) {
-            self.last_fix_status |= encode_status(Status::Fail1);
+            self.statuses.last_fix |= enc(Status::Fail1);
         }
         if !self.analyzer.last_check_status(Status::Done) {
-            return false;
+            return Ok(false);
         }
         if self.analyzer.last_check_status(Status::Done2) {
-            if lockvtx || !self.topo_mode {
-                self.last_fix_status |= encode_status(Status::Fail2);
-                return false;
+            if lockvtx || !self.modes.modify_topology {
+                self.statuses.last_fix |= enc(Status::Fail2);
+                return Ok(false);
             }
-            self.last_fix_status |= encode_status(Status::Done2);
+            self.statuses.last_fix |= enc(Status::Done2);
         } else {
-            self.last_fix_status |= encode_status(Status::Done1);
+            self.statuses.last_fix |= enc(Status::Done1);
         }
-
-        let edge = self.wire_data().unwrap().edge(n);
-        if let Some(ctx) = self.root.context_mut() {
-            ctx.remove(edge.as_shape());
+        if let Some(c) = self.context() {
+            c.remove(&self.analyzer.edge(n));
         }
-        self.analyzer.wire_data_mut().unwrap().remove(n);
-
+        self.wire_data().remove(n);
         if self.last_fix_status(Status::Done2) {
-            let sav = self.last_fix_status;
-            let next = if n <= self.nb_edges() { n } else { 1 };
-            self.fix_connected_edge(next, precsmall, true);
+            let mut sav = self.statuses.last_fix;
+            self.fix_connected_edge(if n <= self.nb_edges() { n } else { 1 }, precsmall, true)?;
             if self.last_fix_status(Status::Fail) {
-                self.last_fix_status = sav | encode_status(Status::Fail3);
-            } else {
-                self.last_fix_status = sav;
+                sav |= enc(Status::Fail3);
             }
+            self.statuses.last_fix = sav;
         }
-        true
+        Ok(true)
     }
 
-    /// `ShapeFix_Wire::FixConnected(prec)`.
-    pub fn fix_connected(&mut self, prec: f64) -> bool {
-        self.status_connected = encode_status(Status::Ok);
+    /// FixConnected(prec): below 0 the largest tolerance counts.
+    pub fn fix_connected(&mut self, prec: f64) -> Result<bool> {
+        self.statuses.connected = OK;
         if !self.is_loaded() {
-            return false;
+            return Ok(false);
         }
-        let stop = if self.closed_mode { 0 } else { 1 };
-        let nb = self.nb_edges();
-        for ai in (stop + 1..=nb).rev() {
-            self.fix_connected_edge(ai, prec, false);
-            self.status_connected |= self.last_fix_status;
-            if self.root.context().is_none() || ai - 1 <= stop {
+        let stop = if self.modes.closed_wire { 0 } else { 1 };
+        for i in (stop + 1..=self.nb_edges()).rev() {
+            self.fix_connected_edge(i, prec, false)?;
+            self.statuses.connected |= self.statuses.last_fix;
+            let Some(c) = self.context() else { continue };
+            if i - 1 <= stop {
                 continue;
             }
-            let cur_nb = self.nb_edges();
-            let n1_next = if ai - 1 > 1 { ai - 2 } else { cur_nb };
-            if n1_next == ai || n1_next == ai - 1 {
+            // The edge that is looked at next may have been replaced.
+            let next = if i - 1 > 1 { i - 2 } else { self.nb_edges() };
+            if next == i || next == i - 1 {
                 continue;
             }
-            let Some(e_prev) = self.wire_data().map(|wd| wd.edge(n1_next)) else {
+            let prev = self.analyzer.edge(next);
+            let refresh = c.apply(&prev);
+            if refresh.is_null() || refresh.is_same(&prev) || refresh.shape_type() != ShapeEnum::Edge {
                 continue;
-            };
-            let refresh = self
-                .root
-                .context_mut()
-                .unwrap()
-                .apply(e_prev.as_shape(), ShapeEnum::Shape);
-            if !refresh.is_null()
-                && !refresh.is_same(e_prev.as_shape())
-                && refresh.shape_type() == ShapeEnum::Edge
-            {
-                if let Ok(ne) = Edge::try_from(refresh) {
-                    if let Some(wd) = self.analyzer.wire_data_mut() {
-                        wd.set(&ne, n1_next);
-                    }
-                }
             }
+            self.wire_data().set(&as_e(&refresh), next);
         }
         if self.root.context().is_some() {
             self.update_wire();
         }
-        self.status_connected(Status::Done)
+        Ok(decode_status(self.statuses.connected, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixConnected(num, prec, theUpdateWire)`.
-    pub fn fix_connected_edge(&mut self, num: i32, prec: f64, update_wire: bool) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
+    /// FixConnected(num, prec): the edge starts in the vertex the one before it ends in.
+    pub fn fix_connected_edge(&mut self, num: i32, prec: f64, update_wire: bool) -> Result<bool> {
+        self.statuses.last_fix = OK;
         if !self.is_loaded() || self.nb_edges() <= 0 {
-            return false;
+            return Ok(false);
         }
-        let p = if prec < 0.0 {
-            self.max_tolerance()
-        } else {
-            prec
-        };
-        self.analyzer.check_connected_edge(num, p);
+        self.analyzer.check_connected_edge(num, if prec < 0. { self.root.max_tolerance() } else { prec });
         if self.analyzer.last_check_status(Status::Fail) {
-            self.last_fix_status |= encode_status(Status::Fail1);
+            self.statuses.last_fix |= enc(Status::Fail1);
         }
         if !self.analyzer.last_check_status(Status::Done) {
-            return false;
+            return Ok(false);
         }
-
         let nb = self.nb_edges();
         let n2 = if num > 0 { num } else { nb };
         let n1 = if n2 > 1 { n2 - 1 } else { nb };
-        let e1 = self.wire_data().unwrap().edge(n1);
-        let e2 = self.wire_data().unwrap().edge(n2);
+        let (e1, e2) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
         let sae = ShapeAnalysisEdge::new();
         let v1 = sae.last_vertex(&e1);
         let v2 = sae.first_vertex(&e2);
-        let done1 = self.analyzer.last_check_status(Status::Done1);
-
-        let v = if done1 {
-            self.last_fix_status |= encode_status(Status::Done1);
-            if v2.as_shape().is_same(sae.last_vertex(&e2).as_shape()) {
-                if let Some(ctx) = self.root.context_mut() {
-                    let mut vr = v2.clone();
-                    vr.set_orientation(v1.as_shape().orientation());
-                    ctx.replace(v1.as_shape(), vr.as_shape());
-                }
-                v2.clone()
-            } else {
-                if let Some(ctx) = self.root.context_mut() {
-                    let mut vr = v1.clone();
-                    vr.set_orientation(v2.as_shape().orientation());
-                    ctx.replace(v2.as_shape(), vr.as_shape());
-                }
-                v1.clone()
+        let ctx = self.context();
+        let same_place = self.analyzer.last_check_status(Status::Done1);
+        let v;
+        if same_place {
+            self.statuses.last_fix |= enc(Status::Done1);
+            let (keep, old) = if v2.is_same(&sae.last_vertex(&e2)) { (&v2, &v1) } else { (&v1, &v2) };
+            v = keep.clone();
+            if let Some(c) = &ctx {
+                c.replace(old, &v.oriented(old.orientation()));
             }
         } else {
-            if self.analyzer.last_check_status(Status::Done2) {
-                self.last_fix_status |= encode_status(Status::Done2);
-            } else {
-                self.last_fix_status |= encode_status(Status::Done3);
+            self.statuses.last_fix |= enc(if self.analyzer.last_check_status(Status::Done2) { Status::Done2 } else { Status::Done3 });
+            v = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001);
+            if let Some(c) = &ctx {
+                c.replace(&v1, &v.oriented(v1.orientation()));
+                c.replace(&v2, &v.oriented(v2.orientation()));
             }
-            let vc = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001);
-            if let Some(ctx) = self.root.context_mut() {
-                let mut vr1 = vc.clone();
-                vr1.set_orientation(v1.as_shape().orientation());
-                ctx.replace(v1.as_shape(), vr1.as_shape());
-                let mut vr2 = vc.clone();
-                vr2.set_orientation(v2.as_shape().orientation());
-                ctx.replace(v2.as_shape(), vr2.as_shape());
-            }
-            vc
-        };
-
+        }
         let sbe = ShapeBuildEdge;
         let b = Builder;
+        let null = Shape::default();
+        let topo = self.modes.modify_topology;
+        let (fwd, rev) = (v.oriented(Orientation::Forward), v.oriented(Orientation::Reversed));
         if nb < 2 {
-            if e2.as_shape().free() && self.topo_mode {
-                let _ = b.remove(e2.as_shape(), sae.first_vertex(&e2).as_shape());
-                let _ = b.remove(e2.as_shape(), sae.last_vertex(&e2).as_shape());
-                let mut vf = v.clone();
-                vf.set_orientation(Orientation::Forward);
-                let mut vr = v;
-                vr.set_orientation(Orientation::Reversed);
-                let _ = b.add(e2.as_shape(), vf.as_shape());
-                let _ = b.add(e2.as_shape(), vr.as_shape());
+            if e2.free() && topo {
+                b.remove(&e2, &sae.first_vertex(&e2))?;
+                b.remove(&e2, &sae.last_vertex(&e2))?;
+                b.add(&e2, &fwd)?;
+                b.add(&e2, &rev)?;
             } else {
-                let tmp_e = sbe.copy_replace_vertices(&e2, v.as_shape(), v.as_shape());
-                self.analyzer.wire_data_mut().unwrap().set(&tmp_e, n2);
-                if let Some(ctx) = self.root.context_mut() {
-                    ctx.replace(e2.as_shape(), tmp_e.as_shape());
+                let tmp = sbe.copy_replace_vertices(&e2, &v, &v);
+                self.wire_data().set(&tmp, n2);
+                if let Some(c) = &ctx {
+                    c.replace(&e2, &tmp);
                 }
             }
-        } else if e2.as_shape().free() && e1.as_shape().free() && self.topo_mode {
-            let _ = b.remove(e2.as_shape(), sae.first_vertex(&e2).as_shape());
-            let mut vf = v.clone();
-            vf.set_orientation(Orientation::Forward);
-            let _ = b.add(e2.as_shape(), vf.as_shape());
-            if !done1 || sae.first_vertex(&e2).as_shape().is_same(sae.last_vertex(&e2).as_shape()) {
-                let _ = b.remove(e1.as_shape(), sae.last_vertex(&e1).as_shape());
-                let mut vr = v;
-                vr.set_orientation(Orientation::Reversed);
-                let _ = b.add(e1.as_shape(), vr.as_shape());
+        } else if e2.free() && e1.free() && topo {
+            b.remove(&e2, &sae.first_vertex(&e2))?;
+            b.add(&e2, &fwd)?;
+            if !same_place || sae.first_vertex(&e2).is_same(&sae.last_vertex(&e2)) {
+                b.remove(&e1, &sae.last_vertex(&e1))?;
+                b.add(&e1, &rev)?;
             }
         } else {
-            let empty_v = Shape::default();
-            let tmp_e2 = sbe.copy_replace_vertices(&e2, v.as_shape(), &empty_v);
-            self.analyzer.wire_data_mut().unwrap().set(&tmp_e2, n2);
-            if let Some(ctx) = self.root.context_mut() {
-                ctx.replace(e2.as_shape(), tmp_e2.as_shape());
+            let tmp2 = sbe.copy_replace_vertices(&e2, &v, &null);
+            self.wire_data().set(&tmp2, n2);
+            if let Some(c) = &ctx {
+                c.replace(&e2, &tmp2);
             }
-            if !done1 || sae.first_vertex(&e2).as_shape().is_same(sae.last_vertex(&e2).as_shape()) {
-                let tmp_e1 = sbe.copy_replace_vertices(&e1, &empty_v, v.as_shape());
-                self.analyzer.wire_data_mut().unwrap().set(&tmp_e1, n1);
-                if let Some(ctx) = self.root.context_mut() {
-                    ctx.replace(e1.as_shape(), tmp_e1.as_shape());
+            if !same_place || sae.first_vertex(&e2).is_same(&sae.last_vertex(&e2)) {
+                let tmp1 = sbe.copy_replace_vertices(&e1, &null, &v);
+                self.wire_data().set(&tmp1, n1);
+                if let Some(c) = &ctx {
+                    c.replace(&e1, &tmp1);
                 }
             }
         }
-
-        if update_wire && self.root.context().is_some() {
+        if update_wire && ctx.is_some() {
             self.update_wire();
         }
-        true
+        Ok(true)
     }
 
-    /// `ShapeFix_Wire::FixEdgeCurves`.
-    pub fn fix_edge_curves(&mut self) -> bool {
-        self.status_edge_curves = encode_status(Status::Ok);
+    pub fn fix_edge_curves(&mut self) -> Result<bool> {
+        self.statuses.edge_curves = OK;
         if !self.is_loaded() {
-            return false;
+            return Ok(false);
         }
         let is_ready = self.is_ready();
-        let face = self.face().clone();
         let mut nb = self.nb_edges();
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_reversed_2d_mode, true) {
+        let face = self.face();
+        let mut st = OK;
+        macro_rules! edge_status {
+            ($d:ident, $f:ident) => {
+                pass_on(&mut st, self.fix_edge.status_flags(), Status::$d, Status::$f)
+            };
+        }
+        if is_ready && Self::need_fix(self.modes.fix_reversed_2d, true) {
             for i in 1..=nb {
-                let edge = self.wire_data().unwrap().edge(i);
-                self.fix_edge.fix_reversed_2d_face(&edge, &face);
-                if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done1);
-                }
-                if self.fix_edge.status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail1);
-                }
+                self.fix_edge.fix_reversed_2d_face(&self.analyzer.edge(i), &face);
+                edge_status!(Done1, Fail1);
             }
         }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_remove_pcurve_mode, false) {
+        if is_ready && Self::need_fix(self.modes.fix_remove_pcurve, false) {
             for i in 1..=nb {
-                let edge = self.wire_data().unwrap().edge(i);
-                self.fix_edge.fix_remove_pcurve_face(&edge, &face);
-                if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done2);
-                }
-                if self.fix_edge.status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail2);
-                }
+                self.fix_edge.fix_remove_pcurve_face(&self.analyzer.edge(i), &face);
+                edge_status!(Done2, Fail2);
             }
         }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_add_pcurve_mode, true) {
-            let (surf_opt, loc) = bt::surface(&face);
-            if let Some(surf) = surf_opt {
-                for i in 1..=nb {
-                    let (edge, is_seam) = {
-                        let wd = self.wire_data_mut().unwrap();
-                        (wd.edge(i), wd.is_seam(i))
-                    };
-                    let mut sas = ShapeAnalysisSurface::new(surf.clone());
-                    self.fix_edge.fix_add_pcurve_sas(
-                        &edge,
-                        &surf,
-                        &loc,
-                        is_seam,
-                        &mut sas,
-                        self.precision(),
-                    );
-                    if self.fix_edge.status(Status::Done) {
-                        self.status_edge_curves |= encode_status(Status::Done3);
-                    }
-                    if self.fix_edge.status(Status::Fail) {
-                        self.status_edge_curves |= encode_status(Status::Fail3);
-                    }
-                }
-            }
-        }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_remove_curve3d_mode, false) {
-            for i in 1..=nb {
-                let edge = self.wire_data().unwrap().edge(i);
-                self.fix_edge.fix_remove_curve3d(&edge);
-                if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done4);
-                }
-                if self.fix_edge.status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail4);
-                }
-            }
-        }
-
-        if ShapeFixRoot::need_fix(self.fix_add_curve3d_mode, true) {
+        if let (true, true, Some(surf)) = (is_ready, Self::need_fix(self.modes.fix_add_pcurve, true), self.surface()) {
+            let mut overdegen = 0;
             let mut i = 1;
             while i <= nb {
-                let edge = self.wire_data().unwrap().edge(i);
-                self.fix_edge.fix_add_curve3d(&edge);
+                let is_seam = self.wire_data().is_seam(i);
+                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision());
+                edge_status!(Done3, Fail3);
+                if !is_seam && self.fix_edge.status(Status::Done2) {
+                    if self.split_over_singularity(i, &face, &surf)? {
+                        nb = self.nb_edges();
+                        continue;
+                    }
+                    overdegen = i;
+                }
+                i += 1;
+            }
+            if overdegen != 0 && surf.borrow_mut().is_u_closed(self.root.precision()) {
+                let (suf, sul, _, _) = surf.borrow().bounds();
+                let range = (sul - suf).abs();
+                let sae = ShapeAnalysisEdge::new();
+                let mut x = 0.;
+                let mut all = true;
+                for k in 1..=nb {
+                    let (Some(c), cf, cl) = sae.pcurve_face(&self.analyzer.edge(k), &face, true) else {
+                        all = false;
+                        break;
+                    };
+                    x += c.value(cl)?.x() - c.value(cf)?.x();
+                }
+                if all && (x.abs() - range).abs() < 0.1 * range {
+                    // The wire goes round the pole: the pcurve is laid on the other side.
+                    let e = self.analyzer.edge(overdegen);
+                    ShapeBuildEdge.remove_pcurve_face(&e, &face);
+                    self.fix_edge.projector_mut().set_adjust_over_degen_mode(0);
+                    let is_seam = self.wire_data().is_seam(overdegen);
+                    self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision());
+                }
+            }
+        }
+        if is_ready && Self::need_fix(self.modes.fix_remove_curve3d, false) {
+            for i in 1..=nb {
+                self.fix_edge.fix_remove_curve3d(&self.analyzer.edge(i));
+                edge_status!(Done4, Fail4);
+            }
+        }
+        if Self::need_fix(self.modes.fix_add_curve3d, true) {
+            let mut i = 1;
+            while i <= nb {
+                self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i));
                 if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done5);
+                    st |= enc(Status::Done5);
                 }
                 if self.fix_edge.status(Status::Fail) {
-                    let (c, f, l, _) = bt::curve_on_surface(&edge, &face);
-                    if c.is_none() || (l - f).abs() < precision::p_confusion() {
-                        self.analyzer.wire_data_mut().unwrap().remove(i);
+                    let (c, _, _, first, last) = bt::curve_on_surface_first(&self.analyzer.edge(i));
+                    if c.is_none() || (last - first).abs() < P_CONFUSION {
+                        // An edge without any curve is taken out.
+                        self.wire_data().remove(i);
                         i -= 1;
                         nb -= 1;
-                        self.status_edge_curves |= encode_status(Status::Done5);
+                        st |= enc(Status::Done5);
                         if i == nb {
-                            self.fix_closed(self.precision());
+                            self.fix_closed(self.root.precision())?;
                         } else {
-                            self.fix_connected_edge(i + 1, self.precision(), true);
+                            self.fix_connected_edge(i + 1, self.root.precision(), true)?;
                         }
                     }
-                    self.status_edge_curves |= encode_status(Status::Fail5);
+                    st |= enc(Status::Fail5);
                 }
                 i += 1;
             }
         }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_seam_mode, false) {
+        if is_ready && Self::need_fix(self.modes.fix_seam, false) {
             for i in 1..=nb {
-                self.fix_seam(i);
-                if self.last_fix_status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done6);
-                }
-                if self.last_fix_status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail6);
-                }
+                self.fix_seam(i)?;
+                pass_on(&mut st, self.statuses.last_fix, Status::Done6, Status::Fail6);
             }
         }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_shifted_mode, true) {
-            self.fix_shifted();
-            if self.last_fix_status(Status::Done) {
-                self.status_edge_curves |= encode_status(Status::Done7);
-            }
-            if self.last_fix_status(Status::Fail) {
-                self.status_edge_curves |= encode_status(Status::Fail7);
-            }
+        if is_ready && Self::need_fix(self.modes.fix_shifted, true) {
+            self.fix_shifted()?;
+            pass_on(&mut st, self.statuses.last_fix, Status::Done7, Status::Fail7);
         }
-
-        if is_ready && ShapeFixRoot::need_fix(self.fix_same_parameter_mode, true) {
+        if is_ready && Self::need_fix(self.modes.fix_same_parameter, true) {
+            let sae = ShapeAnalysisEdge::new();
             for i in 1..=nb {
-                let (edge, is_seam) = {
-                    let wd = self.wire_data_mut().unwrap();
-                    (wd.edge(i), wd.is_seam(i))
-                };
-                let sae = ShapeAnalysisEdge::new();
-                let (_, _, first, last) = bt::curve(&edge);
-                if sae.has_pcurve_face(&edge, &face) {
-                    if let (Some(c2d), fp2d, lp2d) = sae.pcurve_face(&edge, &face, false) {
-                        if (first - fp2d).abs() > precision::p_confusion()
-                            || (last - lp2d).abs() > precision::p_confusion()
-                        {
-                            let _ = Builder.same_range(&edge, false);
-                        } else if !ShapeAnalysisEdge::check_pcurve_range(first, last, &c2d) {
-                            let (surf_opt, loc) = bt::surface(&face);
-                            if let Some(surf) = surf_opt {
-                                ShapeBuildEdge.remove_pcurve_surface(&edge, &surf, &loc);
-                                let mut sas = ShapeAnalysisSurface::new(surf.clone());
-                                self.fix_edge.fix_add_pcurve_sas(
-                                    &edge,
-                                    &surf,
-                                    &loc,
-                                    is_seam,
-                                    &mut sas,
-                                    self.precision(),
-                                );
-                                if self.fix_edge.status(Status::Done) {
-                                    self.status_edge_curves |= encode_status(Status::Done3);
-                                }
-                                if self.fix_edge.status(Status::Fail) {
-                                    self.status_edge_curves |= encode_status(Status::Fail3);
-                                }
-                            }
+                let e = self.analyzer.edge(i);
+                let (_, first, last) = curve3d(&e);
+                if let (Some(c2d), fp2d, lp2d) = sae.pcurve_face(&e, &face, false) {
+                    if (first - fp2d).abs() > P_CONFUSION || (last - lp2d).abs() > P_CONFUSION {
+                        Builder.same_range(&e, false)?;
+                    } else if !ShapeAnalysisEdge::check_pcurve_range(first, last, &c2d) {
+                        ShapeBuildEdge.remove_pcurve_face(&e, &face);
+                        if let Some(surf) = self.surface() {
+                            let is_seam = self.wire_data().is_seam(i);
+                            self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision());
+                            edge_status!(Done3, Fail3);
                         }
                     }
                 }
-                self.fix_edge.fix_same_parameter_face(&edge, &face, -1.0);
-                if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done8);
-                }
-                if self.fix_edge.status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail8);
-                }
+                self.fix_edge.fix_same_parameter_face(&e, &face, 0.);
+                edge_status!(Done8, Fail8);
             }
         }
-
-        if ShapeFixRoot::need_fix(self.fix_vertex_tolerance_mode, true) {
+        if Self::need_fix(self.modes.fix_vertex_tolerance, true) {
             for i in 1..=nb {
-                let edge = self.wire_data().unwrap().edge(i);
-                self.fix_edge.fix_vertex_tolerance_face(&edge, &face);
-                if self.fix_edge.status(Status::Done) {
-                    self.status_edge_curves |= encode_status(Status::Done8);
-                }
-                if self.fix_edge.status(Status::Fail) {
-                    self.status_edge_curves |= encode_status(Status::Fail8);
-                }
+                self.fix_edge.fix_vertex_tolerance_face(&self.analyzer.edge(i), &face);
+                edge_status!(Done8, Fail8);
             }
             if self.root.context().is_some() {
                 self.update_wire();
             }
         }
-
-        self.status_edge_curves(Status::Done)
+        self.statuses.edge_curves = st;
+        Ok(decode_status(st, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixSeam(num)`.
-    pub fn fix_seam(&mut self, num: i32) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        if !self.is_ready() {
-            return false;
+    /// An edge that runs through a singular point of the surface is split there, for each side has a pcurve of its own.
+    fn split_over_singularity(&mut self, i: i32, face: &Face, surf: &HSurfaceAnalysis) -> Result<bool> {
+        let Some(ctx) = self.context() else { return Ok(false) };
+        let sbe = ShapeBuildEdge;
+        let b_ = Builder;
+        let whole = self.analyzer.edge(i);
+        let (Some(c), mut a, mut b) = curve3d(&whole) else { return Ok(false) };
+        let min_tol = self.root.min_tolerance();
+        let gac = GeomAdaptorCurve::with_bounds(&c, a, b)?;
+        let mut seq: Vec<f64> = Vec::new();
+        {
+            let mut s = surf.borrow_mut();
+            for j in 1..=s.nb_singularities(min_tol) {
+                let Some((preci, p3d, ..)) = s.singularity(j) else { continue };
+                let (dist, _, split) = ShapeAnalysisCurve::new().project_adaptor(&gac, &p3d, min_tol, true);
+                let near = if preci < min_tol { min_tol } else { preci };
+                if dist >= near || split - a <= P_CONFUSION || b - split <= P_CONFUSION {
+                    continue;
+                }
+                match seq.iter().position(|&x| split < x + P_CONFUSION) {
+                    Some(k) if split < seq[k] - P_CONFUSION => seq.insert(k, split),
+                    Some(_) => {}
+                    None => seq.push(split),
+                }
+            }
         }
-        let Some((c1, c2, cf, cl)) = self.analyzer.check_seam_curves(num) else {
-            return false;
-        };
-        let n = if num > 0 { num } else { self.nb_edges() };
-        let e = self.wire_data().unwrap().edge(n);
-        let face = self.face().clone();
-        if let (Some(surf), loc) = bt::surface(&face) {
-            let b = Builder;
-            let _ = b.update_edge_pcurves(&e, Some(c2), Some(c1), Some(&surf), &loc, 0.0);
-            let _ = b.range_on_surface(&e, Some(&surf), &loc, cf, cl);
+        if seq.is_empty() {
+            return Ok(false);
         }
-        self.last_fix_status |= encode_status(Status::Done1);
-        true
-    }
-
-    /// `ShapeFix_Wire::FixShifted`.
-    pub fn fix_shifted(&mut self) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        if !self.is_ready() {
-            return false;
-        }
-        let face = self.face().clone();
-        let (Some(surf), loc) = bt::surface(&face) else {
-            return false;
-        };
-        let mut sas = ShapeAnalysisSurface::new(surf.clone());
-        let u_closed = sas.is_u_closed(self.precision());
-        let v_closed = sas.is_v_closed(self.precision());
-        if !u_closed && !v_closed {
-            return false;
-        }
-        let (uf, ul, vf, vl) = surf.bounds();
-        let u_range = (ul - uf).abs();
-        let v_range = (vl - vf).abs();
+        let is_fwd = whole.orientation() == Orientation::Forward;
+        let e = whole.oriented(Orientation::Forward);
         let sae = ShapeAnalysisEdge::new();
-        let nb = self.nb_edges();
-        if nb == 0 {
-            return false;
-        }
-
-        let mut fixed = false;
-        for i in 1..=nb {
-            let j = if i == nb { 1 } else { i + 1 };
-            let e1 = self.wire_data().unwrap().edge(i);
-            let e2 = self.wire_data().unwrap().edge(j);
-            let (Some(c1), f1, l1) = sae.pcurve_face(&e1, &face, true) else {
-                continue;
-            };
-            let (Some(c2), f2, l2) = sae.pcurve_face(&e2, &face, true) else {
-                continue;
-            };
-            let (Ok(p1), Ok(p2)) = (c1.value(l1), c2.value(f2)) else {
-                continue;
-            };
-            let mut du = 0.0;
-            let mut dv = 0.0;
-            if u_closed && (p2.x() - p1.x()).abs() > 0.5 * u_range {
-                du = if p2.x() > p1.x() { -u_range } else { u_range };
-            }
-            if v_closed && (p2.y() - p1.y()).abs() > 0.5 * v_range {
-                dv = if p2.y() > p1.y() { -v_range } else { v_range };
-            }
-            if du != 0.0 || dv != 0.0 {
-                let mut shifted = (*c2).clone();
-                let _ = shifted.translate(&Vec2d::new(du, dv));
-                let shifted_arc = Arc::new(shifted);
-                let _ = Builder.update_edge_pcurve(
-                    &e2,
-                    Some(shifted_arc),
-                    Some(&surf),
-                    &loc,
-                    0.0,
-                );
-                let _ = Builder.range_on_surface(&e2, Some(&surf), &loc, f2, l2);
-                let _ = f1;
-                fixed = true;
+        let same_parameter = bt::same_parameter(&whole);
+        if same_parameter {
+            sbe.remove_pcurve_face(&e, face);
+        } else if let (Some(c2d), _, _) = sae.pcurve_face(&e, face, true) {
+            if !matches!(&*c2d, Curve2d::Trimmed(_)) {
+                sbe.remove_pcurve_face(&e, face);
             }
         }
-        if fixed {
-            self.last_fix_status |= encode_status(Status::Done1);
+        let mut v1 = sae.first_vertex(&e);
+        let mut v2 = sae.last_vertex(&e);
+        let mut sw = WireData::new();
+        for k in 0..=seq.len() {
+            let split = seq.get(k).copied().unwrap_or(b);
+            let v;
+            if k < seq.len() {
+                v = b_.make_vertex(&c.value(split)?, bt::tolerance_edge(&e));
+                let dist = bt::pnt(&v1).distance(&bt::pnt(&v));
+                let tol1 = bt::tolerance_vertex(&v1);
+                if dist < tol1 * 1.01 {
+                    b_.update_vertex_tol(&v1, if dist < tol1 { tol1 } else { dist })?;
+                    a = split;
+                    v1 = v;
+                    continue;
+                }
+                let dist = bt::pnt(&v2).distance(&bt::pnt(&v));
+                let tol2 = bt::tolerance_vertex(&v2);
+                if dist < tol2 * 1.01 {
+                    b_.update_vertex_tol(&v, if dist < tol2 { tol2 } else { dist })?;
+                    b = split;
+                    v2 = v;
+                    continue;
+                }
+            } else {
+                v = v2.clone();
+            }
+            let edge = sbe.copy_replace_vertices(&e, &v1, &v);
+            if same_parameter {
+                b_.range(&edge, a, split, false)?;
+            } else {
+                TransferParameters::from_edge_face(&e, face).transfer_range(&edge, a, split, false);
+            }
+            sw.add_edge(&edge, 0);
+            a = split;
+            v1 = v;
         }
-        fixed
+        if !is_fwd {
+            sw.reverse();
+        }
+        ctx.replace(&whole, &sw.wire());
+        self.update_wire();
+        Ok(true)
     }
 
-    /// `ShapeFix_Wire::FixDegenerated()`.
-    pub fn fix_degenerated(&mut self) -> bool {
-        self.status_degenerated = encode_status(Status::Ok);
+    pub fn fix_degenerated(&mut self) -> Result<bool> {
+        self.statuses.degenerated = OK;
         if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
-        let mut lastcoded = -1i32;
-        let mut prevcoded = 0i32;
-        let stop = if self.closed_mode { 0 } else { 1 };
+        // Two edges that became degenerated beside each other are one.
+        let mut lastcoded: Option<bool> = None;
+        let mut prevcoded = false;
+        let stop = if self.modes.closed_wire { 0 } else { 1 };
         let mut i = self.nb_edges();
         while i > stop {
-            self.fix_degenerated_edge(i);
-            self.status_degenerated |= self.last_fix_status;
-            let coded = if self.last_fix_status(Status::Done2) {
-                1
-            } else {
-                0
-            };
-            if lastcoded == -1 {
-                lastcoded = coded;
-            }
-            if coded != 0 && (prevcoded != 0 || (i == 1 && lastcoded != 0)) && self.nb_edges() > 1 {
-                self.analyzer.wire_data_mut().unwrap().remove(i);
-                if prevcoded == 0 {
+            self.fix_degenerated_edge(i)?;
+            self.statuses.degenerated |= self.statuses.last_fix;
+            let coded = self.last_fix_status(Status::Done2);
+            let last = *lastcoded.get_or_insert(coded);
+            if coded && (prevcoded || (i == 1 && last)) && self.nb_edges() > 1 {
+                self.wire_data().remove(i);
+                if !prevcoded {
                     i = self.nb_edges();
                 }
-                let e = self.wire_data().unwrap().edge(i);
-                let _ = Builder.degenerated(&e, false);
+                Builder.degenerated(&self.analyzer.edge(i), false)?;
                 i += 1;
-                prevcoded = 0;
+                prevcoded = false;
             } else {
                 prevcoded = coded;
             }
             i -= 1;
         }
-        self.status_degenerated(Status::Done)
+        Ok(decode_status(self.statuses.degenerated, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixDegenerated(num)`.
-    pub fn fix_degenerated_edge(&mut self, num: i32) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
+    pub fn fix_self_intersection(&mut self) -> Result<bool> {
+        self.statuses.self_intersection = OK;
         if !self.is_ready() {
-            return false;
-        }
-        let (is_deg, p2d1, p2d2) = self.analyzer.check_degenerated_p2d(num);
-        if self.analyzer.last_check_status(Status::Fail) {
-            self.last_fix_status |= encode_status(Status::Fail1);
-        }
-        if !is_deg {
-            return false;
-        }
-        let nb = self.nb_edges();
-        let n2 = if num > 0 { num } else { nb };
-        let n1 = if n2 > 1 { n2 - 1 } else { nb };
-        let e2 = self.wire_data().unwrap().edge(n2);
-        let face = self.face().clone();
-        let (Some(surf), loc) = bt::surface(&face) else {
-            return false;
-        };
-
-        if self.analyzer.last_check_status(Status::Done1) {
-            let e1 = self.wire_data().unwrap().edge(n1);
-            let v = ShapeAnalysisEdge::new().last_vertex(&e1);
-            let vec = Vec2d::from_points(&p2d1, &p2d2);
-            let len = vec.magnitude();
-            if len <= precision::p_confusion() {
-                return false;
-            }
-            let Ok(dir) = Dir2d::new(vec.x(), vec.y()) else {
-                return false;
-            };
-            let line = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(p2d1, dir))));
-            let b = Builder;
-            let deg_e = b.make_edge_empty();
-            let mut vf = v.clone();
-            vf.set_orientation(Orientation::Forward);
-            let mut vr = v;
-            vr.set_orientation(Orientation::Reversed);
-            let _ = b.add(deg_e.as_shape(), vf.as_shape());
-            let _ = b.add(deg_e.as_shape(), vr.as_shape());
-            let _ = b.update_edge_pcurve(&deg_e, Some(line), Some(&surf), &loc, 0.0);
-            let _ = b.range_on_surface(&deg_e, Some(&surf), &loc, 0.0, len);
-            let _ = b.degenerated(&deg_e, true);
-            let _ = b.same_parameter(&deg_e, true);
-            let _ = b.same_range(&deg_e, true);
-            self.analyzer.wire_data_mut().unwrap().add_edge(&deg_e, n2);
-            self.last_fix_status |= encode_status(Status::Done1);
-            true
-        } else {
-            let _ = Builder.degenerated(&e2, true);
-            self.last_fix_status |= encode_status(Status::Done2);
-            true
-        }
-    }
-
-    /// `ShapeFix_Wire::FixSelfIntersection`.
-    pub fn fix_self_intersection(&mut self) -> bool {
-        self.status_self_intersection = encode_status(Status::Ok);
-        if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
         let mut nb = self.nb_edges();
-        if ShapeFixRoot::need_fix(self.fix_self_intersecting_edge_mode, true) {
-            if self.remove_loop_mode < 1 {
-                for num in 1..=nb {
-                    self.fix_self_intersecting_edge(num);
-                    self.status_self_intersection |= self.last_fix_status;
-                }
-            } else if self.remove_loop_mode == 1 {
-                let mut num = 1;
-                while num <= nb {
-                    self.fix_self_intersecting_edge(num);
-                    self.status_self_intersection |= self.last_fix_status;
-                    let cur_nb = self.nb_edges();
-                    if nb < cur_nb {
+        let start = if self.modes.closed_wire { 1 } else { 2 };
+        if Self::need_fix(self.modes.fix_self_intersecting_edge, true) {
+            let split_loops = self.modes.modify_remove_loop == 1;
+            let mut num = 1;
+            // Each split takes a loop out; the limit is far above what an edge can hold.
+            let mut left = 100 * nb + 1000;
+            while num <= nb && left > 0 && self.modes.modify_remove_loop <= 1 {
+                self.fix_self_intersecting_edge(num)?;
+                self.statuses.self_intersection |= self.statuses.last_fix;
+                if split_loops {
+                    if nb < self.nb_edges() {
                         num -= 1;
                     }
-                    nb = cur_nb;
+                    nb = self.nb_edges();
+                }
+                num += 1;
+                left -= 1;
+            }
+            if split_loops {
+                self.fix_closed(self.root.precision())?;
+            }
+        }
+        if Self::need_fix(self.modes.fix_intersecting_edges, true) {
+            let mut num = start;
+            while nb > 1 && num <= nb {
+                self.fix_intersecting_edges_adj(num)?;
+                for (s, d) in [(Status::Fail1, Status::Fail1), (Status::Fail2, Status::Fail2)] {
+                    if self.last_fix_status(s) {
+                        self.statuses.self_intersection |= enc(d);
+                    }
+                }
+                if !self.last_fix_status(Status::Done) {
                     num += 1;
+                    continue;
                 }
-                self.fix_closed(self.precision());
+                for s in [Status::Done1, Status::Done2, Status::Done6] {
+                    if self.last_fix_status(s) {
+                        self.statuses.self_intersection |= enc(s);
+                    }
+                }
+                if nb < 3 {
+                    if self.last_fix_status(Status::Done7) {
+                        self.fix_intersecting_edges_adj(num)?;
+                    }
+                    num += 1;
+                    continue;
+                }
+                let (d3, d4) = (self.last_fix_status(Status::Done3), self.last_fix_status(Status::Done4));
+                if d4 {
+                    self.wire_data().remove(num);
+                }
+                if d3 {
+                    self.wire_data().remove(if num > 1 { num - 1 } else { nb + num - 1 });
+                }
+                if d4 || d3 {
+                    self.statuses.self_intersection |= enc(Status::Done3);
+                    num = start;
+                    nb = self.nb_edges();
+                } else {
+                    self.fix_intersecting_edges_adj(num)?;
+                }
+                num += 1;
+            }
+            if self.root.context().is_some() {
+                self.update_wire();
             }
         }
-
-        if ShapeFixRoot::need_fix(self.fix_non_adjacent_intersecting_edges_mode, true) {
-            if let Some(mut wd) = self.wire_data().cloned() {
-                let face = self.face().clone();
-                let mut tool = ShapeFixIntersectionTool::new(
-                    self.root.context().cloned(),
-                    self.precision(),
-                    self.max_tolerance(),
-                );
-                let (done, _nb_split, _nb_cut, _nb_rem) = tool.fix_self_intersect_wire(&mut wd, &face);
-                if let Some(ctx) = tool.take_context() {
-                    self.root.set_context(Some(ctx));
+        if Self::need_fix(self.modes.fix_non_adjacent_intersecting_edges, true) {
+            let itool = ShapeFixIntersectionTool::new(self.context(), self.root.precision(), 1.0);
+            let (mut nb_split, mut nb_cut, mut nb_removed) = (0, 0, 0);
+            let face = self.face();
+            if itool.fix_self_intersect_wire(self.analyzer.data(), &face, &mut nb_split, &mut nb_cut, &mut nb_removed)? {
+                self.statuses.self_intersection |= enc(Status::Done5);
+            }
+            if nb_split > 0 || nb_removed > 0 {
+                if nb_removed > 0 {
+                    self.removed_segment = true;
                 }
-                if done {
-                    self.analyzer.load(wd);
-                    self.status_self_intersection |= encode_status(Status::Done1);
+                self.analyzer.clear_statuses();
+                if self.root.context().is_some() {
+                    self.update_wire();
                 }
             }
         }
-
-        self.status_self_intersection(Status::Done)
+        Ok(decode_status(self.statuses.self_intersection, Status::Done))
     }
 
-    fn fix_self_intersecting_edge(&mut self, num: i32) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        let (done, _pts, _p3ds) = self.analyzer.check_self_intersecting_edge_pts(num);
-        if done {
-            self.last_fix_status |= encode_status(Status::Fail1);
-        }
-        false
-    }
-
-    /// `ShapeFix_Wire::FixLacking(force)`.
-    pub fn fix_lacking(&mut self, force: bool) -> bool {
-        self.status_lacking = encode_status(Status::Ok);
+    pub fn fix_lacking(&mut self, force: bool) -> Result<bool> {
+        self.statuses.lacking = OK;
         if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
-        let start = if self.closed_mode { 1 } else { 2 };
-        let mut i = start;
+        let mut i = if self.modes.closed_wire { 1 } else { 2 };
         while i <= self.nb_edges() {
-            self.fix_lacking_edge(i, force);
-            self.status_lacking |= self.last_fix_status;
+            self.fix_lacking_edge(i, force)?;
+            self.statuses.lacking |= self.statuses.last_fix;
             i += 1;
         }
-        self.status_lacking(Status::Done)
+        Ok(decode_status(self.statuses.lacking, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixLacking(num, force)`.
-    pub fn fix_lacking_edge(&mut self, num: i32, force: bool) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        if !self.is_ready() {
-            return false;
-        }
-        let n2 = if num > 0 { num } else { self.nb_edges() };
-        let n1 = if n2 > 1 { n2 - 1 } else { self.nb_edges() };
-        let e1 = self.wire_data().unwrap().edge(n1);
-        let v = ShapeAnalysisEdge::new().last_vertex(&e1);
-        let tol = if force {
-            bt::tolerance_vertex(&v).min(self.precision())
-        } else {
-            bt::tolerance_vertex(&v)
-        };
-        let (is_lacking, p2d1, p2d2) = self.analyzer.check_lacking_edge(n2, tol);
-        if !is_lacking {
-            return false;
-        }
-        let gap2d = p2d1.distance(&p2d2);
-        if gap2d <= precision::p_confusion() {
-            return false;
-        }
-        let face = self.face().clone();
-        let (Some(surf), loc) = bt::surface(&face) else {
-            return false;
-        };
-        let vec = Vec2d::from_points(&p2d1, &p2d2);
-        let Ok(dir) = Dir2d::new(vec.x(), vec.y()) else {
-            return false;
-        };
-        let line = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(p2d1, dir))));
-        let b = Builder;
-        let lack_e = b.make_edge_empty();
-        let mut vf = v.clone();
-        vf.set_orientation(Orientation::Forward);
-        let mut vr = v;
-        vr.set_orientation(Orientation::Reversed);
-        let _ = b.add(lack_e.as_shape(), vf.as_shape());
-        let _ = b.add(lack_e.as_shape(), vr.as_shape());
-        let _ = b.update_edge_pcurve(&lack_e, Some(line), Some(&surf), &loc, 0.0);
-        let _ = b.range_on_surface(&lack_e, Some(&surf), &loc, 0.0, gap2d);
-        let _ = b.same_range(&lack_e, true);
-        let _ = b.same_parameter(&lack_e, false);
-        self.fix_edge.fix_add_curve3d(&lack_e);
-        self.analyzer.wire_data_mut().unwrap().add_edge(&lack_e, n2);
-        self.last_fix_status |= encode_status(Status::Done1);
-        true
-    }
-
-    /// `ShapeFix_Wire::FixClosed(prec)`.
-    pub fn fix_closed(&mut self, prec: f64) -> bool {
-        self.status_closed = encode_status(Status::Ok);
+    pub fn fix_closed(&mut self, prec: f64) -> Result<bool> {
+        self.statuses.closed = OK;
         if !self.is_loaded() || self.nb_edges() < 1 {
-            return false;
+            return Ok(false);
         }
-        self.fix_connected_edge(1, prec, true);
-        if self.last_fix_status(Status::Done) {
-            self.status_closed |= encode_status(Status::Done1);
-        }
-        if self.last_fix_status(Status::Fail) {
-            self.status_closed |= encode_status(Status::Fail1);
-        }
-        self.fix_degenerated_edge(1);
-        if self.last_fix_status(Status::Done) {
-            self.status_closed |= encode_status(Status::Done2);
-        }
-        if self.last_fix_status(Status::Fail) {
-            self.status_closed |= encode_status(Status::Fail2);
-        }
-        self.fix_lacking_edge(1, false);
-        if self.last_fix_status(Status::Done) {
-            self.status_closed |= encode_status(Status::Done3);
-        }
-        if self.last_fix_status(Status::Fail) {
-            self.status_closed |= encode_status(Status::Fail3);
-        }
-        self.status_closed(Status::Done)
+        let mut st = OK;
+        self.fix_connected_edge(1, prec, true)?;
+        pass_on(&mut st, self.statuses.last_fix, Status::Done1, Status::Fail1);
+        self.fix_degenerated_edge(1)?;
+        pass_on(&mut st, self.statuses.last_fix, Status::Done2, Status::Fail2);
+        self.fix_lacking_edge(1, false)?;
+        pass_on(&mut st, self.statuses.last_fix, Status::Done3, Status::Fail3);
+        self.statuses.closed = st;
+        Ok(decode_status(st, Status::Done))
     }
 
-    /// `ShapeFix_Wire::FixNotchedEdges`.
-    pub fn fix_notched_edges(&mut self) -> bool {
-        self.status_notches = encode_status(Status::Ok);
-        if !self.is_ready() || self.nb_edges() < 2 {
-            return false;
-        }
-        let mut modified = false;
-        for i in 1..=self.nb_edges() {
-            if self
-                .analyzer
-                .check_notched_edges(i, self.precision())
-                .is_some()
-            {
-                self.status_notches |= encode_status(Status::Fail1);
-                modified = false;
-            }
-        }
-        modified
-    }
-
-    /// `ShapeFix_Wire::FixTails`.
-    pub fn fix_tails(&mut self) -> bool {
-        self.status_fix_tails = encode_status(Status::Ok);
-        false
-    }
-
-    /// `ShapeFix_Wire::FixGaps3d`.
-    pub fn fix_gaps3d(&mut self) -> bool {
-        self.status_gaps3d = encode_status(Status::Ok);
-        if !self.is_loaded() {
-            return false;
-        }
-        let mut fixed = false;
-        let nb = self.nb_edges();
-        let stop = if self.closed_mode { 1 } else { 2 };
-        for i in stop..=nb {
-            if self.analyzer.check_gap_3d(i) {
-                if self.fix_gap3d(i, false) {
-                    self.status_gaps3d |= encode_status(Status::Done1);
-                    fixed = true;
-                } else {
-                    self.status_gaps3d |= encode_status(Status::Fail1);
-                }
-            }
-        }
-        fixed
-    }
-
-    /// `ShapeFix_Wire::FixGap3d(num, convert)`.
-    pub fn fix_gap3d(&mut self, num: i32, _convert: bool) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        if !self.is_loaded() || self.nb_edges() < 2 {
-            return false;
-        }
-        let nb = self.nb_edges();
-        let n2 = if num > 0 { num } else { nb };
-        let n1 = if n2 > 1 { n2 - 1 } else { nb };
-        let e1 = self.wire_data().unwrap().edge(n1);
-        let e2 = self.wire_data().unwrap().edge(n2);
-        let (Some(c1), _, f1, l1) = bt::curve(&e1) else {
-            return false;
-        };
-        let (Some(c2), _, f2, l2) = bt::curve(&e2) else {
-            return false;
-        };
-        let p1 = if e1.as_shape().orientation() == Orientation::Reversed {
-            c1.value(f1)
-        } else {
-            c1.value(l1)
-        };
-        let p2 = if e2.as_shape().orientation() == Orientation::Reversed {
-            c2.value(l2)
-        } else {
-            c2.value(f2)
-        };
-        let (Ok(p1), Ok(p2)) = (p1, p2) else {
-            return false;
-        };
-        let dist = p1.distance(&p2);
-        if dist <= self.precision() {
-            return false;
-        }
-        let mid = Pnt::new(
-            (p1.x() + p2.x()) * 0.5,
-            (p1.y() + p2.y()) * 0.5,
-            (p1.z() + p2.z()) * 0.5,
-        );
-        let sae = ShapeAnalysisEdge::new();
-        let v = sae.last_vertex(&e1);
-        let _ = Builder.update_vertex(&v, &mid, (dist * 0.5 * 1.0001).max(bt::tolerance_vertex(&v)));
-        self.last_fix_status |= encode_status(Status::Done1);
-        true
-    }
-
-    /// `ShapeFix_Wire::FixGaps2d`.
-    pub fn fix_gaps2d(&mut self) -> bool {
-        self.status_gaps2d = encode_status(Status::Ok);
+    /// FixSeam: the two pcurves of a seam change places when they are the wrong way round.
+    pub fn fix_seam(&mut self, num: i32) -> Result<bool> {
+        self.statuses.last_fix = OK;
         if !self.is_ready() {
-            return false;
+            return Ok(false);
         }
-        let mut fixed = false;
-        let nb = self.nb_edges();
-        let stop = if self.closed_mode { 1 } else { 2 };
-        for i in stop..=nb {
-            if self.analyzer.check_gap_2d(i) {
-                if self.fix_gap2d(i, false) {
-                    self.status_gaps2d |= encode_status(Status::Done1);
-                    fixed = true;
-                } else {
-                    self.status_gaps2d |= encode_status(Status::Fail1);
-                }
-            }
-        }
-        fixed
-    }
-
-    /// `ShapeFix_Wire::FixGap2d(num, convert)`.
-    pub fn fix_gap2d(&mut self, num: i32, _convert: bool) -> bool {
-        self.last_fix_status = encode_status(Status::Ok);
-        if !self.is_ready() || self.nb_edges() < 2 {
-            return false;
-        }
-        let nb = self.nb_edges();
-        let n2 = if num > 0 { num } else { nb };
-        let n1 = if n2 > 1 { n2 - 1 } else { nb };
-        let e1 = self.wire_data().unwrap().edge(n1);
-        let e2 = self.wire_data().unwrap().edge(n2);
-        let face = self.face().clone();
-        let sae = ShapeAnalysisEdge::new();
-        let (Some(c1), _, l1) = sae.pcurve_face(&e1, &face, true) else {
-            return false;
-        };
-        let (Some(c2), f2, _) = sae.pcurve_face(&e2, &face, true) else {
-            return false;
-        };
-        let (Ok(p1), Ok(p2)) = (c1.value(l1), c2.value(f2)) else {
-            return false;
-        };
-        if p1.distance(&p2) <= precision::p_confusion() {
-            return false;
-        }
-        let _ = (ShapeAnalysisCurve::new(), TransferParameters::new(), XY::default());
-        self.last_fix_status |= encode_status(Status::Fail1);
-        false
-    }
-
-    /// `ShapeFix_Wire::UpdateWire`.
-    pub fn update_wire(&mut self) {
-        let Some(mut ctx) = self.root.context().cloned() else {
-            return;
-        };
-        let Some(sbwd) = self.analyzer.wire_data_mut() else {
-            return;
-        };
-        let mut i = 1;
-        while i <= sbwd.nb_edges() {
-            let e = sbwd.edge(i);
-            let s = ctx.apply(e.as_shape(), ShapeEnum::Shape);
-            if s.is_same(e.as_shape()) {
-                i += 1;
-                continue;
-            }
-            let mut exp = Explorer::find(&s, ShapeEnum::Edge);
-            while exp.more() {
-                if let Ok(ne) = Edge::try_from(exp.current().clone()) {
-                    sbwd.add_edge(&ne, i);
-                    i += 1;
-                }
-                exp.next();
-            }
-            sbwd.remove(i);
-        }
-        self.root.set_context(Some(ctx));
+        let Some((c1, c2, cf, cl)) = self.analyzer.check_seam_curves(num) else { return Ok(false) };
+        let e = self.analyzer.edge(if num > 0 { num } else { self.nb_edges() });
+        let face = self.face();
+        Builder.update_edge_pcurves_face(&e, Some(c2), Some(c1), &face, 0.)?;
+        Builder.range_face(&e, &face, cf, cl)?;
+        self.statuses.last_fix |= enc(Status::Done1);
+        Ok(true)
     }
 }
