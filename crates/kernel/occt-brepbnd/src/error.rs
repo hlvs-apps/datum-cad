@@ -59,3 +59,8 @@ impl From<occt_gp::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+impl From<occt_topo::Error> for Error {
+    fn from(e: occt_topo::Error) -> Self {
+        Error::Classify(e.into())
+    }
+}

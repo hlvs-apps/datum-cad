@@ -10,7 +10,7 @@ formula    points on the other side of the surface than the formula says
 crossing   triangles run through one another by more than 0.0001 mm
 open       a side of a triangle has no other one
 lacks      the box does not hold the triangles
-excess     a side of the plain box is more than 1 % of the size of the body too far out (and what the triangles are off)
+excess     a side of the close box is more than 0.1 % of the size of the body too far out (and what the triangles are off)
 points     the kernel puts a point on the other side of the surface than the triangles do
 invalid    the kernel calls the body it made not valid; error: it cannot make or mesh it. (Not faults of the mesh.)"""
 import argparse, collections, concurrent.futures, math, os, pathlib, random, subprocess
@@ -148,10 +148,10 @@ def run(probe, shape, deflection):
         faults.append("crossing " + said["mesh_crossings"])
     if int(said["mesh_open"]) or "bare_faces" in said:
         faults.append("open " + said["mesh_open"])
-    if float(said["box_plain_lacks"]) > 1e-6 or float(said["box_tight_lacks"]) > 1e-6:
-        faults.append(f"lacks {said['box_plain_lacks']} {said['box_tight_lacks']}")
-    if float(said["box_plain_excess"]) > 0.01 + 0.2 * float(deflection):
-        faults.append(f"excess {said['box_plain_excess']}")
+    if float(said["box_plain_lacks"]) > 1e-6 or float(said["box_tight_lacks"]) > 1e-6 or float(said["box_snug_lacks"]) > 1e-6:
+        faults.append(f"lacks {said['box_plain_lacks']} {said['box_tight_lacks']} {said['box_snug_lacks']}")
+    if float(said["box_snug_excess"]) > 0.001 + 0.2 * float(deflection):
+        faults.append(f"excess {said['box_snug_excess']}")
     if "right_volume" in said:
         right, by = map(float, said["right_volume"].split())
         if abs(float(said["volume"]) - right) > 1e-4 * right + 4 * by:

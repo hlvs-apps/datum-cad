@@ -84,9 +84,16 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
     let size = norm(sub(most, least));
     let mut plain = occt_bnd::BndBox::new();
     let mut tight = plain;
+    let mut snug = plain;
+    let start = std::time::Instant::now();
     occt_bnd::brep_bnd_lib::add(s, &mut plain, false)?;
+    let plain_done = start.elapsed().as_secs_f64();
     occt_brepbnd::add_optimal(s, &mut tight, false, false)?;
-    for (name, b) in [("plain", plain), ("tight", tight)] {
+    let tight_done = start.elapsed().as_secs_f64();
+    occt_brepbnd::add_snug(s, &mut snug)?;
+    let snug_done = start.elapsed().as_secs_f64();
+    say!("box_ms {:.3} {:.3} {:.3}", 1e3 * plain_done, 1e3 * (tight_done - plain_done), 1e3 * (snug_done - tight_done));
+    for (name, b) in [("plain", plain), ("tight", tight), ("snug", snug)] {
         let (a, b, c, d, e, f) = b.get()?;
         let (low, high) = ([a, b, c], [d, e, f]);
         let lacks = (0..3).map(|k| (low[k] - least[k]).max(most[k] - high[k])).fold(0.0, f64::max);

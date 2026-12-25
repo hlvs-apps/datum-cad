@@ -105,6 +105,11 @@ pub fn say_box(s: &Shape) {
         Ok(()) => say_or_why("", "box_tight", sides(&tight)),
         Err(e) => say!("box_tight unknown: {e}"),
     }
+    let mut snug = occt_bnd::BndBox::new();
+    match occt_brepbnd::add_snug(s, &mut snug) {
+        Ok(()) => say_or_why("", "box_snug", sides(&snug)),
+        Err(e) => say!("box_snug unknown: {e}"),
+    }
 }
 
 /// How many pairs of triangles cross by more than datum lets pass.

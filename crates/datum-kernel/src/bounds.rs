@@ -5,7 +5,7 @@ use std::pin::Pin;
 use occt_bnd::brep_bnd_lib;
 use occt_bndbase::uv_bounds::uv_bounds;
 use occt_bndbase::BndBox;
-use occt_brepbnd::add_optimal;
+use occt_brepbnd::{add_optimal, add_snug};
 use occt_convert::geom_convert::{curve_to_bspline_curve, surface_to_bspline_surface};
 use occt_convert::ParameterisationType;
 use occt_geom::{Curve, HCurve, HSurface, RectangularTrimmedSurface, Surface, TrimmedCurve};
@@ -39,6 +39,11 @@ pub(crate) fn wide_box(s: &Shape) -> Answer<BndBox> {
     box_of(s, |s, out| Ok(brep_bnd_lib::add(s, out, false)?))
 }
 
+/// A box that holds `s` with its tolerances, no more than about a thousandth of its size too large.
+fn close_box(s: &Shape) -> Answer<BndBox> {
+    box_of(s, |s, out| Ok(add_snug(s, out)?))
+}
+
 /// The box of the geometry of `s`, without its tolerances.
 pub(crate) fn tight_box(s: &Shape) -> Answer<BndBox> {
     box_of(s, |s, out| Ok(add_optimal(s, out, false, false)?))
@@ -61,7 +66,7 @@ fn told(b: &BndBox) -> Answer<BBoxResult> {
 
 /// A box that holds shape `h`.
 pub fn measure_bbox(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<BBoxResult> {
-    called("measure_bbox", || told(&wide_box(ctx.shape(h)?)?))
+    called("measure_bbox", || told(&close_box(ctx.shape(h)?)?))
 }
 
 /// The box of the geometry of shape `h`: for a size that is told to the user.
@@ -77,7 +82,7 @@ impl OcctCtx {
                 fail!("the direction must be finite and non-zero");
             }
             let along = Dir::new(dx, dy, dz)?;
-            let b = told(&wide_box(self.shape(h)?)?)?;
+            let b = told(&close_box(self.shape(h)?)?)?;
             // The corners that are farthest out both ways.
             let reach = |d: f64, low: f64, high: f64| d.abs() * (high - low);
             Ok(reach(along.x(), b.min_x, b.max_x)
