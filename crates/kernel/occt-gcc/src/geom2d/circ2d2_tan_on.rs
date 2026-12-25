@@ -422,8 +422,7 @@ impl Circ2d2TanOn {
                     }
                 }
             }
-            let circ =
-                Circ2d2TanOnIter::curve_curve_curve(&qc1, &qc2, on_curve, param1, param2, param_on, tolerance)?;
+            let circ = Circ2d2TanOnIter::curve_curve_curve(&qc1, &qc2, on_curve, param1, param2, param_on, tolerance)?;
             s.well_done = circ.is_done();
             if s.well_done {
                 s.nbr_sol = 1;

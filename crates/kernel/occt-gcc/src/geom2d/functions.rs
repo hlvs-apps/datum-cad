@@ -51,7 +51,14 @@ macro_rules! errors {
         })*
     };
 }
-errors!(FunctionTanCirCu, FunctionTanCuPnt, FunctionTanObl, FunctionTanCuCu, FunctionTanCuCuCu, FunctionTanCuCuOnCu);
+errors!(
+    FunctionTanCirCu,
+    FunctionTanCuPnt,
+    FunctionTanObl,
+    FunctionTanCuCu,
+    FunctionTanCuCuCu,
+    FunctionTanCuCuOnCu
+);
 
 /// math_FunctionWithDerivative from `evaluate` (the value) and `both` (the value and the derivative).
 macro_rules! function {
@@ -98,7 +105,12 @@ impl<'a> FunctionTanCirCu<'a> {
             x += step;
         }
         let my_weight = cmax((loc - the_circ.location().xy()).square_modulus(), the_circ.radius());
-        Ok(FunctionTanCirCu { the_circ, curve, my_weight, err: None })
+        Ok(FunctionTanCirCu {
+            the_circ,
+            curve,
+            my_weight,
+            err: None,
+        })
     }
     /// Value(X)
     pub(super) fn evaluate(&self, x: f64) -> Result<f64> {
@@ -107,9 +119,8 @@ impl<'a> FunctionTanCirCu<'a> {
         let the_direction = Vec2d::from_points(self.the_circ.location(), &point);
         let squaredir = the_direction.dot(&the_direction);
         let r = self.the_circ.radius();
-        let mut fval = squaredir
-            - r * r
-            - (the_direction.dot(&vect1)) * (the_direction.dot(&vect1)) / (norme_d1 * norme_d1);
+        let mut fval =
+            squaredir - r * r - (the_direction.dot(&vect1)) * (the_direction.dot(&vect1)) / (norme_d1 * norme_d1);
         fval /= self.my_weight;
         Ok(fval)
     }
@@ -123,9 +134,8 @@ impl<'a> FunctionTanCirCu<'a> {
         let r = self.the_circ.radius();
         let mut fval = squaredir - r * r - cp1dott * cp1dott / norme_d1;
         fval /= self.my_weight;
-        let mut deriv = -2.0
-            * (cp1dott / norme_d1)
-            * ((the_direction.dot(&vect2)) - cp1dott * vect1.dot(&vect2) / norme_d1);
+        let mut deriv =
+            -2.0 * (cp1dott / norme_d1) * ((the_direction.dot(&vect2)) - cp1dott * vect1.dot(&vect2) / norme_d1);
         deriv /= self.my_weight;
         Ok((fval, deriv))
     }
@@ -140,7 +150,11 @@ pub(super) struct FunctionTanCuPnt<'a> {
 
 impl<'a> FunctionTanCuPnt<'a> {
     pub(super) fn new(the_curv: &'a Geom2dAdaptorCurve, the_point: Pnt2d) -> FunctionTanCuPnt<'a> {
-        FunctionTanCuPnt { the_curv, the_point, err: None }
+        FunctionTanCuPnt {
+            the_curv,
+            the_point,
+            err: None,
+        }
     }
     /// Value(X)
     pub(super) fn evaluate(&self, x: f64) -> Result<f64> {
@@ -173,7 +187,11 @@ pub(super) struct FunctionTanObl<'a> {
 
 impl<'a> FunctionTanObl<'a> {
     pub(super) fn new(the_curv: &'a Geom2dAdaptorCurve, the_direction: Dir2d) -> FunctionTanObl<'a> {
-        FunctionTanObl { the_curv, the_direction, err: None }
+        FunctionTanObl {
+            the_curv,
+            the_direction,
+            err: None,
+        }
     }
     /// Value(X)
     pub(super) fn evaluate(&self, x: f64) -> Result<f64> {
@@ -187,8 +205,7 @@ impl<'a> FunctionTanObl<'a> {
         let norme_d1 = vec1.magnitude();
         let dir = self.the_direction.xy();
         let fval = dir.crossed(vec1.xy()) / norme_d1;
-        let deriv =
-            dir.crossed(vec2.xy()) / norme_d1 - vec1.xy().dot(vec2.xy()) * dir.crossed(vec1.xy()) / norme_d1;
+        let deriv = dir.crossed(vec2.xy()) / norme_d1 - vec1.xy().dot(vec2.xy()) * dir.crossed(vec1.xy()) / norme_d1;
         Ok((fval, deriv))
     }
 }
@@ -239,7 +256,10 @@ pub(super) struct FunctionTanCuCu<'a> {
 
 impl<'a> FunctionTanCuCu<'a> {
     pub(super) fn new(c1: Elem<'a>, c2: Elem<'a>) -> FunctionTanCuCu<'a> {
-        FunctionTanCuCu { elems: [c1, c2], err: None }
+        FunctionTanCuCu {
+            elems: [c1, c2],
+            err: None,
+        }
     }
     /// Value(X, F)
     pub(super) fn evaluate(&self, x: &Vector, fval: &mut Vector) -> Result<()> {
@@ -298,7 +318,10 @@ pub(super) struct FunctionTanCuCuCu<'a> {
 
 impl<'a> FunctionTanCuCuCu<'a> {
     pub(super) fn new(c1: Elem<'a>, c2: Elem<'a>, c3: Elem<'a>) -> FunctionTanCuCuCu<'a> {
-        FunctionTanCuCuCu { elems: [c1, c2, c3], err: None }
+        FunctionTanCuCuCu {
+            elems: [c1, c2, c3],
+            err: None,
+        }
     }
     /// Value(X, F)
     pub(super) fn evaluate(&self, x: &Vector, fval: &mut Vector) -> Result<()> {
@@ -342,7 +365,11 @@ pub(super) struct FunctionTanCuCuOnCu<'a> {
 
 impl<'a> FunctionTanCuCuOnCu<'a> {
     pub(super) fn new(c1: Elem<'a>, c2: Elem<'a>, on: Elem<'a>, first_rad: f64) -> FunctionTanCuCuOnCu<'a> {
-        FunctionTanCuCuOnCu { elems: [c1, c2, on], first_rad, err: None }
+        FunctionTanCuCuOnCu {
+            elems: [c1, c2, on],
+            first_rad,
+            err: None,
+        }
     }
     /// Value(X, F)
     pub(super) fn evaluate(&self, x: &Vector, fval: &mut Vector) -> Result<()> {

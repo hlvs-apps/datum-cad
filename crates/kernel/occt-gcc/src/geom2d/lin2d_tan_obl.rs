@@ -272,8 +272,7 @@ impl Lin2dTanObl {
         }
         let a_lin_dir = *a_lin.direction();
         let a_v_tan: Vec2d;
-        let a_point: Pnt2d;
-        (a_point, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;
+        (_, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;
         if a_lin_dir.crossed(&dir2d_vec(a_v_tan)).abs() > the_tol {
             return Ok(false);
         }

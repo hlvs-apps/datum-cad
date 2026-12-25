@@ -11,7 +11,13 @@ fn solve(name: &str, a: &mut In) -> Result<Vec<f64>> {
     // The arguments in the order of the C++ constructor: qualified curves first.
     let q: Vec<_> = args.split('_').take_while(|k| *k == "curve").map(|_| ()).collect();
     let on = matches!(class, "Circ2d2TanOn" | "Circ2dTanOnRad") as usize;
-    let nq = q.len().saturating_sub(if args.ends_with("curve") && args.split('_').all(|k| k == "curve") { on } else { 0 });
+    let nq = q
+        .len()
+        .saturating_sub(if args.ends_with("curve") && args.split('_').all(|k| k == "curve") {
+            on
+        } else {
+            0
+        });
     let curves: Vec<_> = (0..nq).map(|_| a.qcurve()).collect();
     let q: Vec<QualifiedCurve> = curves.iter().map(|(c, p)| QualifiedCurve::new(c, *p)).collect();
     match class {

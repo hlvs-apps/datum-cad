@@ -75,7 +75,7 @@ impl Circ2d2TanRad {
         let mut rbid = 0.0;
         let mut signe = 0;
         let mut r3: f64;
-        let mut dist: f64;
+        let dist: f64;
         let mut c: Arr1<Circ2d> = Arr1::new(8);
         c.set(1, c1)?;
         c.set(2, c2)?;
@@ -546,9 +546,7 @@ impl Circ2d2TanRad {
                     let p3 = cmax(r1, r2) - cmin(r1, r2) - dist - radius * 2.0;
                     let p4 = dist - r1 - r2;
                     let p5 = radius * 2.0 - dist + r1 + r2;
-                    if p3 > 0.0 {
-                        dist = cmax(r1, r2) - cmin(r1, r2) - radius * 2.0;
-                    } else if p4 > 0.0 && p5 < 0.0 {
+                    if !(p3 > 0.0) && p4 > 0.0 && p5 < 0.0 {
                         r1 = dist - r2 - radius * 2.0;
                     }
                     c.set(1, circ2d(&Ax2d::new(center1, dirx), (radius - r1).abs()))?;
@@ -761,7 +759,6 @@ impl Circ2d2TanRad {
                             cote = 1.0;
                         } else {
                             cote = -1.0;
-                            nbsol = 3;
                         }
                         nbsol = 3;
                         ccote = 1.0;

@@ -8,7 +8,7 @@ use crate::ent::{Position, QualifiedCirc};
 use crate::error::{Error, Result};
 use crate::util::{dir2d, dir2d_vec};
 use occt_gp::{Lin2d, Pnt2d, Vec2d, XY};
-use occt_math::{FunctionRoot, FunctionSetRoot, Vector};
+use occt_math::{FunctionRoot, Vector};
 
 #[derive(Clone, Debug)]
 pub struct Lin2d2TanIter {

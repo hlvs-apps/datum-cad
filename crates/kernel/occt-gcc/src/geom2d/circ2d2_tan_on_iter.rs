@@ -119,9 +119,8 @@ impl Circ2d2TanOnIter {
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            (point1, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
+            (point1, _) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             let tan3 = Vec2d::from_xy(on_line.direction().xy());
             let point3new = Pnt2d::from_xy(on_line.location().xy() + ufirst[3] * tan3.xy());
@@ -362,9 +361,8 @@ impl Circ2d2TanOnIter {
             let point1new: Pnt2d;
             let point3new: Pnt2d;
             let tan1: Vec2d;
-            let tan3: Vec2d;
             (point1new, tan1) = curve_tool::d1(cu1, ufirst[1])?;
-            (point3new, tan3) = elclib::d1_lin2d(ufirst[2], on_line);
+            (point3new, _) = elclib::d1_lin2d(ufirst[2], on_line);
             let dist1 = point3new.distance(&point1new);
             let dist2 = point3new.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
@@ -473,10 +471,8 @@ impl Circ2d2TanOnIter {
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            let nor2: Vec2d;
-            (point1, tan1, nor2) = elclib::d2_circ2d(ufirst[1], &c1);
+            (point1, _, _) = elclib::d2_circ2d(ufirst[1], &c1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_lin2d(ufirst[1], on_line);
             let dist1 = point3.distance(&point1);
@@ -596,9 +592,8 @@ impl Circ2d2TanOnIter {
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            (point1, tan1) = elclib::d1_circ2d(ufirst[1], &c1);
+            (point1, _) = elclib::d1_circ2d(ufirst[1], &c1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_circ2d(ufirst[3], on_circ);
             let dist1 = point3.distance(&point1);
@@ -716,9 +711,8 @@ impl Circ2d2TanOnIter {
             ufirst.assign(root.root()?);
             let point1new: Pnt2d;
             let point2new: Pnt2d;
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            (point1new, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
+            (point1new, _) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2new, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_circ2d(ufirst[3], on_circ);
             let dist1 = point3.distance(&point1new);
@@ -955,9 +949,8 @@ impl Circ2d2TanOnIter {
             let point1new: Pnt2d;
             let point3new: Pnt2d;
             let tan1: Vec2d;
-            let tan3: Vec2d;
             (point1new, tan1) = curve_tool::d1(cu1, ufirst[1])?;
-            (point3new, tan3) = elclib::d1_circ2d(ufirst[2], on_circ);
+            (point3new, _) = elclib::d1_circ2d(ufirst[2], on_circ);
             let dist1 = point3new.distance(&point1new);
             let dist2 = point3new.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
@@ -1067,10 +1060,9 @@ impl Circ2d2TanOnIter {
             ufirst.assign(root.root()?);
             let tan1: Vec2d;
             let tan2: Vec2d;
-            let tan3: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
+            (point3, _) = curve_tool::d1(on_curv, ufirst[3])?;
             let dist1 = point3.distance(&point1);
             let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
@@ -1193,12 +1185,10 @@ impl Circ2d2TanOnIter {
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            let tan3: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
-            (point1, tan1) = elclib::d1_circ2d(ufirst[1], &c1);
+            (point3, _) = curve_tool::d1(on_curv, ufirst[3])?;
+            (point1, _) = elclib::d1_circ2d(ufirst[1], &c1);
             let dist1 = point3.distance(&point1);
             let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
@@ -1313,12 +1303,10 @@ impl Circ2d2TanOnIter {
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let tan1: Vec2d;
             let tan2: Vec2d;
-            let tan3: Vec2d;
-            (point1, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
+            (point1, _) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
+            (point3, _) = curve_tool::d1(on_curv, ufirst[3])?;
             let dist1 = point3.distance(&point1);
             let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
@@ -1423,9 +1411,8 @@ impl Circ2d2TanOnIter {
         if root.is_done() {
             ufirst.assign(root.root()?);
             let tan1: Vec2d;
-            let tan3: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
-            (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
+            (point3, _) = curve_tool::d1(on_curv, ufirst[3])?;
             let dist1 = point3.distance(&point1);
             let dist2 = point3.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {

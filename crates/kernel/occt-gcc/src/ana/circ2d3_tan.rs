@@ -997,7 +997,6 @@ impl Circ2d3Tan {
                                             if (radius.at(ii)? - (r2 - dist2).abs()).abs() < tol {
                                                 radius.set(1, (r2 - dist2).abs())?;
                                                 ok = true;
-                                                nbsol2 = 1;
                                             }
                                         }
                                     }
@@ -1007,7 +1006,6 @@ impl Circ2d3Tan {
                                             if (radius.at(ii)? - (r2 - dist2).abs()).abs() < tol {
                                                 radius.set(1, (r2 - dist2).abs())?;
                                                 ok = true;
-                                                nbsol2 = 1;
                                             }
                                         }
                                     }
@@ -1016,7 +1014,6 @@ impl Circ2d3Tan {
                                         if (radius.at(ii)? - r2 - dist2).abs() < tol {
                                             radius.set(1, r2 + dist2)?;
                                             ok = true;
-                                            nbsol2 = 1;
                                         }
                                     }
                                 } else if qualified2.is_unqualified() && ok {
@@ -2710,8 +2707,7 @@ impl Circ2d3Tan {
                         let mut radius = 0.0;
                         let mut nbsol3 = 0;
                         let mut ok = false;
-                        let difference =
-                            (origin1.x() - center.x()) * -dir1.y() + (origin1.y() - center.y()) * dir1.x();
+                        let difference = (origin1.x() - center.x()) * -dir1.y() + (origin1.y() - center.y()) * dir1.x();
                         if qualified1.is_enclosed() && difference <= 0.0
                             || qualified1.is_outside() && difference >= 0.0
                             || qualified1.is_unqualified()

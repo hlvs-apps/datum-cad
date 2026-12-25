@@ -103,8 +103,8 @@ impl Lin2dTanPer {
         let mut s = Lin2dTanPer::empty(2);
 
         s.well_done = false;
-        let mut nbsol = 0;
-        let mut signe = 0;
+        let nbsol: i32;
+        let mut signe: i32;
         s.nbr_sol = 0;
         let c1 = qualified1.qualified();
         if qualified1.is_enclosed() {

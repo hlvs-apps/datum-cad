@@ -248,7 +248,7 @@ impl Circ2dTanOnRad {
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified()) {
             return Err(Error::BadQualifier);
         }
-        let mut nbsol = 0;
+        let nbsol: i32;
         let mut eps: Arr1<i32> = Arr1::new(2);
         let l1 = qualified1.qualified();
         let origin1 = *l1.location();
@@ -343,7 +343,7 @@ impl Circ2dTanOnRad {
             let mut yc: f64;
             let mut x1 = point1.x();
             let mut y1 = point1.y();
-            let mut xbid = 0.0;
+            let xbid: f64;
             let xdir = on_line.direction().x();
             let ydir = on_line.direction().y();
             let lxloc = on_line.location().x();
@@ -678,14 +678,14 @@ impl Circ2dTanOnRad {
             return Err(Error::BadQualifier);
         }
         // Initialisation of various variables
-        let mut nbsol = 0;
-        let mut sign = 0;
+        let nbsol: i32;
+        let mut sign: i32;
         let mut l1 = qualified1.qualified();
         let origin1 = *l1.location();
         let dir1 = *l1.direction();
         let norm_l1 = dir2d(-dir1.y(), dir1.x());
-        let mut dist1 = l1.distance(on_circ.location()) - on_circ.radius();
-        let mut dist2 = l1.distance(on_circ.location()) + on_circ.radius();
+        let dist1 = l1.distance(on_circ.location()) - on_circ.radius();
+        let dist2 = l1.distance(on_circ.location()) + on_circ.radius();
         if radius < 0.0 {
             return Err(Error::NegativeValue);
         } else {
@@ -693,12 +693,6 @@ impl Circ2dTanOnRad {
             if dist1 - radius > tol || tol < radius - dist2 {
                 s.well_done = true;
             } else {
-                // To modify later
-                if dist1 - radius > 0.0 {
-                    dist1 = radius;
-                } else if dist2 - radius < 0.0 {
-                    dist2 = radius;
-                }
                 if qualified1.is_enclosed() {
                     nbsol = 1;
                     sign = -1;

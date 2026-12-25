@@ -49,8 +49,8 @@ impl Lin2dTanPar {
         let mut s = Lin2dTanPar::empty(2);
 
         s.well_done = false;
-        let mut signe = 0;
-        let mut nbsol = 0;
+        let mut signe: i32;
+        let nbsol: i32;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
             || qualified1.is_enclosing()

@@ -74,8 +74,8 @@ impl Circ2d2TanOnGeo {
         let mut rbid: Arr1<f64> = Arr1::new(2);
         let mut r_bid: Arr1<f64> = Arr1::new(2);
         // OCCT has room for 2 and reads past it. An entry that was never written fits no qualifier.
-            let mut radius: Arr1<f64> = Arr1::new(4);
-            radius.init(f64::INFINITY);
+        let mut radius: Arr1<f64> = Arr1::new(4);
+        radius.init(f64::INFINITY);
         if !(qualified1.is_enclosed()
             || qualified1.is_enclosing()
             || qualified1.is_outside()
@@ -89,8 +89,8 @@ impl Circ2d2TanOnGeo {
         }
         let c1 = qualified1.qualified();
         let c2 = qualified2.qualified();
-        let mut r1 = c1.radius();
-        let mut r2 = c2.radius();
+        let mut r1: f64;
+        let mut r2: f64;
         let dirx = Dir2d::DX;
         let center1 = *c1.location();
         let center2 = *c2.location();

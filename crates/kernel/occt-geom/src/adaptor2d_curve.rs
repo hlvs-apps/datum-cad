@@ -102,15 +102,30 @@ const NO_OBJECT: Error = Error::NoSuchObject("Adaptor2d_OffsetCurve");
 impl<'a> OffsetAdaptorCurve2d<'a> {
     /// Adaptor2d_OffsetCurve(C, Offset): on the whole range of `curve`.
     pub fn new(curve: &'a dyn Adaptor2dCurve, offset: f64) -> OffsetAdaptorCurve2d<'a> {
-        OffsetAdaptorCurve2d { curve, offset, first: curve.first_parameter(), last: curve.last_parameter() }
+        OffsetAdaptorCurve2d {
+            curve,
+            offset,
+            first: curve.first_parameter(),
+            last: curve.last_parameter(),
+        }
     }
     /// Adaptor2d_OffsetCurve(C, Offset, WFirst, WLast).
     pub fn with_bounds(curve: &'a dyn Adaptor2dCurve, offset: f64, first: f64, last: f64) -> OffsetAdaptorCurve2d<'a> {
-        OffsetAdaptorCurve2d { curve, offset, first, last }
+        OffsetAdaptorCurve2d {
+            curve,
+            offset,
+            first,
+            last,
+        }
     }
     /// Adaptor2d_OffsetCurve(C): the curve itself on the empty range [0, 0], until it is loaded.
     pub fn unloaded(curve: &'a dyn Adaptor2dCurve) -> OffsetAdaptorCurve2d<'a> {
-        OffsetAdaptorCurve2d { curve, offset: 0.0, first: 0.0, last: 0.0 }
+        OffsetAdaptorCurve2d {
+            curve,
+            offset: 0.0,
+            first: 0.0,
+            last: 0.0,
+        }
     }
     /// Load(Offset): another distance on the whole range of the basis curve.
     pub fn load(&mut self, offset: f64) {
@@ -183,7 +198,11 @@ impl Adaptor2dCurve for OffsetAdaptorCurve2d<'_> {
             return Ok(vec![self.first, self.last]);
         };
         // OCCT reads past the basis curve's bounds when this range reaches beyond them.
-        let mut ti = first.checked_sub(1).and_then(|f| t.get(f..=last + 1)).ok_or(NO_OBJECT)?.to_vec();
+        let mut ti = first
+            .checked_sub(1)
+            .and_then(|f| t.get(f..=last + 1))
+            .ok_or(NO_OBJECT)?
+            .to_vec();
         if let [begin, .., end] = ti.as_mut_slice() {
             *begin = self.first;
             *end = self.last;
@@ -288,31 +307,63 @@ impl Adaptor2dCurve for OffsetAdaptorCurve2d<'_> {
         }
     }
     fn ellipse(&self) -> Result<Elips2d> {
-        if self.offset == 0.0 { self.curve.ellipse() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.ellipse()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn hyperbola(&self) -> Result<Hypr2d> {
-        if self.offset == 0.0 { self.curve.hyperbola() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.hyperbola()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn parabola(&self) -> Result<Parab2d> {
-        if self.offset == 0.0 { self.curve.parabola() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.parabola()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn degree(&self) -> Result<i32> {
-        if self.offset == 0.0 { self.curve.degree() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.degree()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn is_rational(&self) -> bool {
         self.offset == 0.0 && self.curve.is_rational()
     }
     fn nb_poles(&self) -> Result<i32> {
-        if self.offset == 0.0 { self.curve.nb_poles() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.nb_poles()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn nb_knots(&self) -> Result<i32> {
-        if self.offset == 0.0 { self.curve.nb_knots() } else { Err(NO_OBJECT) }
+        if self.offset == 0.0 {
+            self.curve.nb_knots()
+        } else {
+            Err(NO_OBJECT)
+        }
     }
     fn bezier(&self) -> Option<&BezierCurve2d> {
-        if self.offset == 0.0 { self.curve.bezier() } else { None }
+        if self.offset == 0.0 {
+            self.curve.bezier()
+        } else {
+            None
+        }
     }
     fn bspline(&self) -> Option<&BSplineCurve2d> {
-        if self.offset == 0.0 { self.curve.bspline() } else { None }
+        if self.offset == 0.0 {
+            self.curve.bspline()
+        } else {
+            None
+        }
     }
     /// 20 to 300 points, by the poles or knots of the basis curve.
     fn nb_samples(&self) -> Result<i32> {

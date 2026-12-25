@@ -1,6 +1,8 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Reads the figures of oracle/gcc_common.hxx and writes answers in the same order.
 
+#![allow(dead_code)]
+
 use occt_gcc::{Bisec, Error, Position, QualifiedCirc, QualifiedLin, Result};
 use occt_geom::geom2d::{BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, Line2d};
 use occt_geom::Geom2dAdaptorCurve;
@@ -20,7 +22,10 @@ pub struct In<'a> {
 
 impl<'a> In<'a> {
     pub fn new(v: &'a Value) -> In<'a> {
-        In { v: v.as_array().unwrap(), i: 0 }
+        In {
+            v: v.as_array().unwrap(),
+            i: 0,
+        }
     }
     pub fn num(&mut self) -> f64 {
         self.i += 1;
@@ -224,17 +229,37 @@ pub fn compare(golden: &str, solve: impl Fn(&str, &mut In) -> Result<Vec<f64>>) 
                 numbers += got.len();
                 if let Some(i) = (0..got.len()).find(|&i| diff(i)) {
                     let many = (0..got.len()).filter(|&i| diff(i)).count();
-                    bad.push(format!("{n} {name}: {many} of {}, [{i}] is {:e}, OCCT {:e}", got.len(), got[i], want[i]));
+                    bad.push(format!(
+                        "{n} {name}: {many} of {}, [{i}] is {:e}, OCCT {:e}",
+                        got.len(),
+                        got[i],
+                        want[i]
+                    ));
                 }
             }
-            Ok(got) => bad.push(format!("{n} {name}: {} numbers, OCCT {}: {got:?} {want:?}", got.len(), want.len())),
+            Ok(got) => bad.push(format!(
+                "{n} {name}: {} numbers, OCCT {}: {got:?} {want:?}",
+                got.len(),
+                want.len()
+            )),
             Err(e) => bad.push(format!("{n} {name}: {e}, OCCT {want:?}")),
         }
     }
-    eprintln!("{golden}: {cases} cases, {numbers} numbers, {} differ, {crashes} without an answer of OCCT", bad.len());
+    eprintln!(
+        "{golden}: {cases} cases, {numbers} numbers, {} differ, {crashes} without an answer of OCCT",
+        bad.len()
+    );
     let mut kinds = std::collections::BTreeMap::new();
     for b in &bad {
         *kinds.entry(b.split(' ').nth(1).unwrap().to_string()).or_insert(0) += 1;
     }
-    assert!(bad.is_empty(), "{kinds:?}\n{}", bad.iter().take(25).map(|s| s.chars().take(600).collect()).collect::<Vec<String>>().join("\n"));
+    assert!(
+        bad.is_empty(),
+        "{kinds:?}\n{}",
+        bad.iter()
+            .take(25)
+            .map(|s| s.chars().take(600).collect())
+            .collect::<Vec<String>>()
+            .join("\n")
+    );
 }

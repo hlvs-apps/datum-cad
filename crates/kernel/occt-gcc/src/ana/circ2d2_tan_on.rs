@@ -628,7 +628,7 @@ impl Circ2d2TanOn {
         while i <= s.nbr_sol {
             let pbid = *s.cirsol.at(i)?.location();
             let radius = s.cirsol.at(i)?.radius();
-            let mut ok = false;
+            let mut ok: bool;
             // Solution Outside or Enclosed / L1
             let mut dc1 = dir2d_xy(origin_l1.xy() - pbid.xy());
             let sign1 = dc1.dot(&dir2d(-l1.direction().y(), l1.direction().x()));
@@ -1840,24 +1840,18 @@ impl Circ2d2TanOn {
         let mut nbsol = 0;
         let mut sgn = 1.0;
         let mut s_2 = 1.0;
-        let mut ok = false;
+        let ok: bool;
         let d1 = *l1.direction();
         let d2 = *l2.direction();
         let dnor1 = dir2d(-d1.y(), d1.x());
         let dnor2 = dir2d(-d2.y(), d2.x());
-        let x_ynor1 = XY::new(-d1.y(), d1.x());
+        let _x_ynor1 = XY::new(-d1.y(), d1.x());
         let x_ynor2 = XY::new(-d2.y(), d2.x());
         let origin_l1 = *l1.location();
         let origin_l2 = *l2.location();
         let dloc = origin_l1.xy() - origin_l2.xy();
         if d1.angle(&d2) <= RESOLUTION {
-            if qualified1.is_enclosed() {
-                ok = dloc.dot(x_ynor1) <= 0.0;
-            } else if qualified1.is_outside() {
-                ok = dloc.dot(x_ynor1) >= 0.0;
-            } else {
-                ok = true;
-            }
+            // OCCT looks at the first line too, and then overwrites what it found.
             if qualified2.is_enclosed() {
                 ok = dloc.dot(x_ynor2) >= 0.0;
             } else if qualified2.is_outside() {
@@ -1998,8 +1992,7 @@ impl Circ2d2TanOn {
                     if intp.is_done() {
                         if !intp.is_empty()? {
                             for l in 1..=intp.nb_points()? {
-                                let v =
-                                    Vec2d::from_points(intp.point(l)?.value(), bis.this_solution(k)?.location());
+                                let v = Vec2d::from_points(intp.point(l)?.value(), bis.this_solution(k)?.location());
                                 if kk == 1 && sgn * v.dot(&Vec2d::from_dir(bis.this_solution(k)?.direction())) >= 0.0
                                     || kk == 2
                                         && sgn * s_2 * v.dot(&Vec2d::from_dir(bis.this_solution(k)?.direction())) >= 0.0

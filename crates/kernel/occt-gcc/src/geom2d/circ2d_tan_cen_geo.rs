@@ -46,7 +46,7 @@ impl Circ2dTanCenGeo {
         the_dist2.set(1, f64::MAX)?;
         the_dist2.set(2, 0.0)?;
         let mut i = 1;
-        let mut nbsol = 0;
+        let nbsol: i32;
         let dirx = Dir2d::DX;
         let mut the_par: f64;
         let curve = qualified1.qualified();

@@ -53,7 +53,7 @@ impl Circ2dTanCen {
         let center1 = *c1.location();
         let dist: f64;
         let mut signe = 0;
-        let mut signe1 = 0;
+        let mut signe1: i32;
         if !qualified1.is_unqualified() {
             dist = pcenter.distance(&center1);
             if qualified1.is_enclosed() {

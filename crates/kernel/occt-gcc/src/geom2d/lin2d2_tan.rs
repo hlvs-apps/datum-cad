@@ -97,7 +97,7 @@ impl Lin2d2Tan {
             let a2_l_par = c2.last_parameter();
             let a_nb_samples2 = curve_tool::nb_samples(c2);
             let a_step2 = (a2_l_par - a2_f_par) / a_nb_samples2 as f64;
-            let mut param2 = a2_f_par;
+            let mut param2: f64;
             let mut i: i32;
             let mut j: i32;
             i = 0;
@@ -431,13 +431,12 @@ impl Lin2d2Tan {
         }
         let a_lin_dir = *a_lin.direction();
         let mut a_v_tan: Vec2d;
-        let mut a_point: Pnt2d;
-        (a_point, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;
+        (_, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;
         if a_lin_dir.crossed(&dir2d_vec(a_v_tan)).abs() > the_tol {
             return Ok(false);
         }
         if !!the_c2.is_initialized() {
-            (a_point, a_v_tan) = curve_tool::d1(the_c2, a_par2arg)?;
+            (_, a_v_tan) = curve_tool::d1(the_c2, a_par2arg)?;
             if a_lin_dir.crossed(&dir2d_vec(a_v_tan)).abs() > the_tol {
                 return Ok(false);
             }
