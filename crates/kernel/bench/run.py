@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """run.py [--accept] [-v] [kind or start of a name ...]: measures the kernel on 1241 small cases whose right answers
-come from formulas and from integration along lines (occt-probe/src/truth), not from a kernel.
+come from formulas and from integration along lines (occt-probe/src/truth), or, for 67 of them, from another kernel.
 
 A case is a shape and a call, a text like (cut (box 10 10 10) (cyl 2 12)). occt-probe runs it, one process for each
 case, so that a crash or an endless loop is a result like any other. The kernel measures its own bodies (volume,
@@ -31,7 +31,8 @@ mesh_within      the mesh holds the volume of the body to this part of it; else 
 max_planes       so many flat faces at most
 value, text      a number that the call gives, with how far off it may be; a line that it prints
 refuse           nothing but a refusal is right; may_refuse: that too
-formula          false: occt-probe has no formula for this shape, so no points are asked for"""
+formula          false: occt-probe has no formula for this shape, so no points are asked for
+by               who gives the answer where neither a formula nor lines do"""
 import argparse, collections, concurrent.futures, dataclasses, gzip, json, math, os, pathlib, resource, shutil
 import signal, subprocess, sys, tempfile, time
 
