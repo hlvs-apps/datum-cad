@@ -377,3 +377,27 @@ fn parameters_on_the_offset_of_a_ball() {
         assert!(at.y().abs() <= PI / 2. && (at.y() - v).abs() < 1e-7 && (at.x() - u).abs() < 1e-7, "({u}, {v}): {at:?}");
     }
 }
+
+/// A ring of a cylinder between two circles, without a seam, and nobody gave a context: the result has the seam.
+#[test]
+fn a_seam_without_a_context() {
+    use std::f64::consts::PI;
+    let f = Builder.make_face_loc(Some(cylinder(5.)), &Location::default(), CONFUSION);
+    for (z, o) in [(0., Orientation::Forward), (3., Orientation::Reversed)] {
+        let ax = Ax2::new(Pnt::new(0., 0., z), Dir::DZ, Dir::DX).unwrap();
+        let v = Builder.make_vertex(&Pnt::new(5., 0., z), CONFUSION);
+        let e = Builder.make_edge(Some(Arc::new(Curve::Circle(Circle::new(ax, 5.).unwrap()))), CONFUSION);
+        Builder.add(&e, &v.oriented(Orientation::Forward)).unwrap();
+        Builder.add(&e, &v.oriented(Orientation::Reversed)).unwrap();
+        Builder.range(&e, 0., 2. * PI, false).unwrap();
+        let w = Builder.make_wire();
+        Builder.add(&w, &e.oriented(o)).unwrap();
+        Builder.add(&f, &w).unwrap();
+    }
+    let mut fix = ShapeFixFace::from_face(&f).unwrap();
+    fix.perform().unwrap();
+    let count = |k| Explorer::find(fix.result(), k).count();
+    assert_eq!((count(ShapeEnum::Wire), count(ShapeEnum::Edge)), (1, 4));
+    let area = occt_gprop::brep_gprop::surface_properties(fix.result(), false).unwrap().mass();
+    assert!((area - 30. * PI).abs() < 1e-6, "{area}");
+}

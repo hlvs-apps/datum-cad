@@ -74,3 +74,14 @@ fn bnd_curve2d() {
     assert!(occt_1915_improved > 0, "expected OCCT #1915 periodic wrap cases in golden");
     table.finish("bnd_curve2d", 0);
 }
+
+/// A range without length at the end of a spline: the box is void, as in OCCT. `segment` alone refuses it.
+#[test]
+fn box_of_a_spline_piece_without_length() {
+    use occt_geom::geom2d::BSplineCurve2d;
+    use occt_gp::Pnt2d;
+    let poles = [(0., 0.), (1., 3.), (4., 2.), (6., -1.), (7., 5.)].map(|(x, y)| Pnt2d::new(x, y)).to_vec();
+    let c = BSplineCurve2d::new(poles, vec![0., 1., 3.], vec![4, 1, 4], 3, false).unwrap();
+    assert!(g::bspline2d_box(&c, 3., 3., 0.).unwrap().is_void());
+    assert!(c.clone().segment(3., 3., p_confusion()).is_err());
+}
