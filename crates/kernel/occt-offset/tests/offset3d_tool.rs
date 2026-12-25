@@ -6,6 +6,7 @@ mod offset3d;
 
 use std::collections::BTreeMap;
 
+use occt_geom::{HSurface, Surface};
 use occt_offset::shape_maps::{DataMapOfShapeListOfShape, DataMapOfShapeShape};
 use occt_offset::{tool, Analyse, Result};
 use occt_testkit::{fs, golden};
@@ -28,6 +29,21 @@ fn side(i: i64) -> State {
 
 fn flag(b: bool) -> f64 {
     b as i32 as f64
+}
+
+/// OCCT raises the degree of a B-spline surface of degree 1 in place when it makes the surface larger, and with it the
+/// surface of the argument. The port leaves the argument alone.
+fn changed_in_place(f: &Face) -> bool {
+    let s = tool_surface(f);
+    let s = match s.as_ref() {
+        Surface::Offset(o) => o.basis_surface().clone(),
+        _ => s,
+    };
+    matches!(s.as_ref(), Surface::BSpline(b) if b.u_degree() < 2 || b.v_degree() < 2)
+}
+
+fn tool_surface(f: &Face) -> HSurface {
+    occt_topo::brep::tool::surface(f).0.unwrap()
 }
 
 /// The shapes to compare, and numbers.
@@ -67,10 +83,15 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
         }
         "enlarge" => {
             let b = |k: usize| i[k] != 0;
+            let in_place = changed_in_place(&f(0));
             let (changed, bf) =
                 tool::enlarge_face(&f(0), b(0), b(1), b(2), b(3), b(4), i[5] as i32, a[0], a[1], a[2], a[3])?;
             v.push(flag(changed));
-            vec![s[0].clone(), bf.into_shape()]
+            if in_place {
+                vec![bf.into_shape()]
+            } else {
+                vec![s[0].clone(), bf.into_shape()]
+            }
         }
         "wires" => {
             let ix = Index::new(&s[0]);
