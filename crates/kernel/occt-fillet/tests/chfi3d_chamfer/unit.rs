@@ -147,8 +147,9 @@ fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>
 /// Of a curve along the border of a face of revolution that is cut to a part of its circle OCCT projects only a part
 /// (DEPARTURES.md, `has_seam`): it loses the corner there, or a curve gets a large tolerance. The port's shape is valid.
 const CUT_FACE: &str = "a valid shape that OCCT does not make so";
-/// The same, but the plate at the corner misses its border by 6 mm. OCCT does not come that far.
-const BAD_PLATE: &str = "no valid shape, and OCCT makes none";
+/// The same, but the port makes no valid shape either: mostly the plate at the corner misses its border. OCCT with the
+/// projection repaired in the same way makes the very same shapes.
+const NOT_VALID: &str = "no valid shape, and another failure in OCCT";
 /// OCCT raises the degree of the spline surface of a given face in place (DEPARTURES.md, `extend_surface`). The numbers are
 /// the same but for roundings.
 const RAISED: &str = "OCCT has changed the given face";
@@ -235,7 +236,12 @@ fn run(name: &str, expected: &[(&str, usize)]) {
                         continue;
                     }
                     Err(e) => {
-                        t.check(|| format!("{what} ({e})"), &json!(["throw"]), &y);
+                        let thrown = json!(["throw"]);
+                        if cut_face && y != thrown {
+                            count(NOT_VALID);
+                        } else {
+                            t.check(|| format!("{what} ({e})"), &thrown, &y);
+                        }
                         continue;
                     }
                     Ok(made) => made,
@@ -253,8 +259,8 @@ fn run(name: &str, expected: &[(&str, usize)]) {
                     Some(CUT_FACE)
                 } else if r["k"] != 7 && unset_in_occt(&given, r) {
                     Some(UNSET)
-                } else if (body, n) == ("strips", 84) {
-                    Some(BAD_PLATE)
+                } else if cut_face {
+                    Some(NOT_VALID)
                 } else {
                     None
                 };
@@ -281,7 +287,7 @@ fn run(name: &str, expected: &[(&str, usize)]) {
     t.finish(name);
     assert_eq!(same_shapes, shapes);
     if only.is_empty() {
-        for why in [CUT_FACE, BAD_PLATE, RAISED, UNSET] {
+        for why in [CUT_FACE, NOT_VALID, RAISED, UNSET] {
             let n = expected.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
             assert_eq!(lost.get(why).copied().unwrap_or(0), n, "{why}");
         }
@@ -296,7 +302,7 @@ fn chamfers_of_a_few_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_all_bodies() {
-    run("chfi3d_chamfer", &[(CUT_FACE, 245), (BAD_PLATE, 1)]);
+    run("chfi3d_chamfer", &[(CUT_FACE, 245), (NOT_VALID, 1)]);
 }
 
 #[test]
