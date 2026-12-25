@@ -1,23 +1,16 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `BRepOffset_Tool` against OCCT (`oracle/offset3d_tool.cpp`): each function with the same arguments. The arguments as
-//! they are afterwards and the results have to be the same text.
+//! `BRepOffset_Tool` against OCCT (`oracle/offset3d_tool.cpp`).
 
 mod offset3d;
-
-use std::collections::BTreeMap;
+mod offset3d_calls;
 
 use occt_geom::{HSurface, Surface};
 use occt_offset::shape_maps::{DataMapOfShapeListOfShape, DataMapOfShapeShape};
 use occt_offset::{tool, Analyse, Result};
-use occt_testkit::{fs, golden};
 use occt_topo::topods::{edge, face, vertex, wire, Iterator as TIterator};
 use occt_topo::{Edge, Explorer, Face, MapOfShape, Orientation, Shape, ShapeEnum, State};
-use offset3d::{compound, dump, map, read, text, Index};
-use serde_json::Value;
-
-fn ints(v: &Value) -> Vec<i64> {
-    fs(v).iter().map(|x| *x as i64).collect()
-}
+use offset3d::{compound, map, Index};
+use offset3d_calls::{flag, run};
 
 fn side(i: i64) -> State {
     if i != 0 {
@@ -25,10 +18,6 @@ fn side(i: i64) -> State {
     } else {
         State::In
     }
-}
-
-fn flag(b: bool) -> f64 {
-    b as i32 as f64
 }
 
 /// OCCT raises the degree of a B-spline surface of degree 1 in place when it makes the surface larger, and with it the
@@ -166,60 +155,15 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
     Ok((shapes, v))
 }
 
-fn run(name: &str) {
-    let only = std::env::var("OCCT_CASE").ok();
-    let mut count: BTreeMap<String, [usize; 2]> = BTreeMap::new();
-    let mut fails = Vec::new();
-    for (k, c) in golden(name).iter().enumerate() {
-        let q = c["q"].as_str().unwrap();
-        if only.as_ref().is_some_and(|o| o.parse() != Ok(k) && o != q) {
-            continue;
-        }
-        let args: Vec<Shape> = TIterator::of(&read(&c["in"])).collect();
-        let r = std::panic::catch_unwind(|| call(q, &args, &fs(&c["a"]), &ints(&c["i"])))
-            .unwrap_or(Err(occt_offset::Error::NotDone("panic")));
-        let (port, v) = match &r {
-            Ok((s, v)) => (text(&compound(s)), v.clone()),
-            Err(_) => ("x".to_string(), vec![]),
-        };
-        let occt = c["out"].as_str().unwrap();
-        let n = count.entry(q.to_string()).or_default();
-        n[1] += 1;
-        if port == occt && v == fs(&c["v"]) {
-            n[0] += 1;
-            continue;
-        }
-        let why = match r {
-            Err(e) => format!("{e}"),
-            Ok(_) if occt == "x" => "OCCT throws".to_string(),
-            Ok(_) if port == occt => format!("{v:?} instead of {}", c["v"]),
-            Ok(_) => {
-                let r = occt_shapediff::compare_texts(occt, &port, &occt_shapediff::Options::default()).unwrap();
-                let d: Vec<String> = r.first(2).iter().chain(r.largest(1).iter()).map(|d| d.line()).collect();
-                format!("{:?} {d:?}", r.verdict)
-            }
-        };
-        dump(&format!("tool_{k}"), &port, occt);
-        fails.push(format!("case {k} {q} {} {}: {why}", c["name"], c["i"]));
-    }
-    for (q, [same, all]) in &count {
-        println!("{q}: {same} of {all} agree");
-    }
-    for f in fails.iter().take(600) {
-        println!("  {}", f.chars().take(900).collect::<String>());
-    }
-    assert!(fails.is_empty(), "{} differ", fails.len());
-}
-
 #[test]
 fn some_calls() {
-    run("offset3d_tool_small");
+    run("offset3d_tool_small", call);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_calls() {
-    run("offset3d_tool");
+    run("offset3d_tool", call);
 }
 
 /// A vertex keeps its orientation: the helpers of the tool only change what lies behind it.
