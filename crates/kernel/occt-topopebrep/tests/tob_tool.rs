@@ -9,15 +9,16 @@ use occt_brepbuilder2::modifier::Transform;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{CurveType, SurfaceType};
-use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Trsf, Vec3};
+use occt_gp::{Dir, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
 use occt_shapediff::brep_write::write;
 use occt_shapediff::read_text;
 use occt_testkit::{f, golden, golden_path, ulps};
 use occt_topo::brep::tool as bt;
 use occt_topo::{
-    top_exp, topods, Builder, Edge, Explorer, IndexedMapOfShape, Orientation, Shape, ShapeEnum,
+    top_exp, topods, Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State,
 };
 use occt_topopebrep::build::*;
+use occt_topopebrep::ds::Config;
 use occt_topopebrep::tool::corriso::{Corriso, Recadre};
 use occt_topopebrep::tool::*;
 use occt_topopebrep::Result;
@@ -71,8 +72,85 @@ fn curve(c: Option<&HCurve2d>, first: f64, last: f64) -> Result<Value> {
 
 struct Body {
     s: Shape,
+    text: String,
     faces: IndexedMapOfShape,
     edges: IndexedMapOfShape,
+    vertices: IndexedMapOfShape,
+}
+
+impl Body {
+    fn new(text: &str) -> Self {
+        let s = read_text(text).unwrap();
+        let of = |t| {
+            let mut m = IndexedMapOfShape::new();
+            top_exp::map_shapes(&s, t, &mut m);
+            m
+        };
+        let (faces, edges, vertices) = (of(ShapeEnum::Face), of(ShapeEnum::Edge), of(ShapeEnum::Vertex));
+        Self { s, text: text.to_string(), faces, edges, vertices }
+    }
+
+    /// The number and the orientation of a vertex or an edge.
+    fn number(&self, m: &IndexedMapOfShape, x: &Shape) -> Row {
+        vec![json!(m.find_index(x)), json!(x.orientation() as i32)]
+    }
+}
+
+fn unique(s: &Shape, t: ShapeEnum) -> Vec<Shape> {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes(s, t, &mut m);
+    (1..=m.extent()).map(|i| m.find_key(i).clone()).collect()
+}
+
+/// Does the edge lie on the surface of the face?
+fn lies_on(e: &Edge, fa: &Face) -> Result<bool> {
+    let bc = BRepAdaptorCurve::new(e)?;
+    for t in [0.0, 0.21, 0.5, 0.83, 1.0] {
+        let (mut q, mut d) = (Pnt2d::default(), 0.0);
+        let p = bc.d0(on_edge(e, t))?;
+        if !fun_tool_proj_pon_f(&p, fa, &mut q, &mut d, ExtFlag::MinMax, ExtAlgo::Grad)? || d > 1.0e-5 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+const STATES: [State; 4] = [State::In, State::Out, State::On, State::Unknown];
+
+/// `TopOpeBRepBuild_GTopo` with all its functions.
+fn table(a: &[i64]) -> Result<Row> {
+    let cases = |q: &[i64]| -> [[bool; 3]; 3] { std::array::from_fn(|i| std::array::from_fn(|j| q[3 * i + j] != 0)) };
+    let shape = |i: i64| ShapeEnum::from_i32(i as i32).unwrap();
+    let config = |i: i64| [Config::UnshGeometry, Config::SameOriented, Config::DiffOriented][i as usize];
+    let mut g = GTopo::new(cases(&a[..9]), shape(a[9]), shape(a[10]), config(a[11]), config(a[12]));
+    let at = a[13] as usize;
+    let mut r = Vec::new();
+    let told = |r: &mut Row, g: &GTopo| {
+        let (t1, t2) = g.types();
+        r.extend([t1 as i32, t2 as i32, g.config1() as i32, g.config2() as i32].map(|x| json!(x)));
+        r.extend((0..=9).map(|k| json!(g.value_of_index(k).ok())));
+        for x in STATES {
+            r.extend(STATES[..3].iter().map(|&y| json!(g.value_of_states(x, y).ok())));
+        }
+        r.extend([g.is_to_reverse1(), g.is_to_reverse2(), g.reverse()].map(|x| json!(x.ok())));
+    };
+    told(&mut r, &g);
+    let (i1, i2) = g.index(at);
+    r.extend([json!(i1), json!(i2), json!(g.g_state(i1)? as i32)]);
+    g.change_value(i1, i2, !g.value(i1, i2)?)?;
+    g.change_value_of_states(g.g_state(i2)?, g.g_state(i1)?, true)?;
+    told(&mut r, &g);
+    g.set_reverse(at % 2 == 1);
+    g.change_type(shape(a[10]), ShapeEnum::Edge);
+    g.change_config(config(a[12]), Config::SameOriented);
+    g = g.copy_permuted();
+    told(&mut r, &g);
+    g.reset();
+    let mut back = a[..9].to_vec();
+    back.reverse();
+    g.set(cases(&back));
+    told(&mut r, &g);
+    Ok(r)
 }
 
 fn bare(e: &Edge) -> Edge {
@@ -117,6 +195,7 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
     let edge = |i: usize| {
         topods::edge(b.edges.find_key(int(i) as usize)).unwrap().oriented(Orientation::from_i32(int(i + 1)).unwrap())
     };
+    let vertex = |i: usize| topods::vertex(b.vertices.find_key(int(i) as usize)).unwrap();
     let pnt = |i: usize| Pnt::new(n(i), n(i + 1), n(i + 2));
     let (mut q, mut d, mut p) = (Pnt2d::default(), 0.0, Pnt::default());
     Ok(match name {
@@ -391,6 +470,216 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
             }
             vec![json!(eq), json!(pvs.equal_parameters()), json!(closed), Value::Array(l), Value::Array(edges)]
         }
+        "value_f" => {
+            let ok = fun_tool_value_on_face(&Pnt2d::new(n(1), n(2)), &face(0), &mut p)?;
+            [vec![json!(ok)], pt(&p)].concat()
+        }
+        "orient_v" => vec![json!(fun_tool_orient_vin_e(&vertex(0), &edge(1)))],
+        "orient_in" => {
+            let (v, e, fa, chk) = (vertex(0), edge(1), face(3), a[4].as_bool().unwrap());
+            let mut r = Vec::new();
+            for (x, y) in [(v.as_shape(), e.as_shape()), (&e, &fa), (&v, &fa), (&fa, &b.s), (&e, &b.s)] {
+                r.push(json!(oriin_sor(x, y, chk)?));
+            }
+            r
+        }
+        "closes" => vec![json!(closed_s(&face(2))), json!(is_closing_e(&edge(0), &face(2)))],
+        "e_shared" => {
+            let mut x = Shape::default();
+            let ok = fun_tool_e_shared(&vertex(0), &face(1), &face(2), &mut x);
+            or_false(ok, b.number(&b.edges, &x))
+        }
+        "p_on_f" => {
+            let mut k = ShapeClassifier::new();
+            k.set_same_domain(i32::from(a[4].as_bool().unwrap()));
+            vec![json!(fsc_state_pon_face(&pnt(1), &face(0), &mut k)? as i32)]
+        }
+        "set" => {
+            let (w, e) = (WireEdgeSet::new(&face(2))?, edge(0));
+            vec![json!(w.is_closed(&e)?), json!(w.is_u_closed(&e)?), json!(w.is_v_closed(&e)?)]
+        }
+        "local_d1" => {
+            let v = WireEdgeSet::new(&face(2))?.local_d1(&edge(0), &vertex(3))?;
+            vec![json!(v.x()), json!(v.y())]
+        }
+        "classify" => {
+            let (e, fa, f2, v, kind) = (edge(0), face(2), face(3), vertex(4), int(5));
+            let chk = a[9].as_bool().unwrap();
+            let mut m = Trsf::default();
+            m.set_translation(&(Vec3::new(n(6), n(7), n(8)) * 2.0));
+            let moved = Transform::new(&b.s, &m, true)?.shape()?.clone();
+            let first = |s: &Shape, t| Explorer::find(s, t).current().clone();
+            let of = match kind {
+                0 => v.into_shape(),
+                1 => e.clone().into_shape(),
+                2 => first(&fa, ShapeEnum::Wire),
+                3 => fa.clone().into_shape(),
+                4 => first(&b.s, ShapeEnum::Shell),
+                _ => b.s.clone(),
+            };
+            let mut k = ShapeClassifier::new();
+            let mut r = Vec::new();
+            let mut told = |k: &ShapeClassifier, s: State| {
+                r.push(json!(s as i32));
+                r.extend(k.p3d().map_or(vec![Value::Null], pt));
+                r.extend(k.p2d().map_or(vec![Value::Null], p2));
+            };
+            let one = if chk { e.clone().into_shape() } else { f2.into_shape() };
+            let s = k.state_shape_shape(&of, &moved, 0)?;
+            told(&k, s);
+            let s = k.state_shape_shape_avoiding(&of, &one, &moved)?;
+            told(&k, s);
+            let other = if chk { first(&fa, ShapeEnum::Edge) } else { fa.clone().into_shape() };
+            let s = k.state_shape_shape_avoiding_list(&of, &[one, other], &moved)?;
+            told(&k, s);
+            let s = k.state_shape_shape(&of, &moved.oriented(Orientation::Internal), 0)?;
+            told(&k, s);
+            if kind == 1 || kind == 3 {
+                let on = if kind == 3 { topods::edge(&first(&fa, ShapeEnum::Edge))? } else { e };
+                if !bt::degenerated(&on) && lies_on(&on, &fa)? {
+                    let s = k.state_shape_shape(&of, &fa, 1)?;
+                    told(&k, s);
+                }
+            }
+            r
+        }
+        "ends" => {
+            let e = edge(0);
+            let [v1, v2] = vertices(&e)?;
+            let mut r = [b.number(&b.vertices, &v1), b.number(&b.vertices, &v2)].concat();
+            r.extend([json!(par_e(1, &e)?), json!(par_e(2, &e)?)]);
+            r
+        }
+        "tg_inside" => {
+            let (mut tg, mut ov) = (Vec3::default(), 0);
+            let ok = tg_inside(&vertex(0), &edge(1), &mut tg, &mut ov)?;
+            [vec![json!(ok), json!(ov)], vc(&tg)].concat()
+        }
+        "par_v" => {
+            let (mut v, mut par, off) = (vertex(0), 0.0, Vec3::new(n(3), n(4), n(5)));
+            if off.magnitude() > 0.0 {
+                v = Builder.make_vertex(&bt::pnt(&v).translated(&off), 1.0e-7);
+            }
+            let ok = fun_tool_par_von_e(&v, &edge(1), &mut par)?;
+            or_false(ok, vec![json!(par)])
+        }
+        "proj_c" => {
+            let mut par = 0.0;
+            let ok = fun_tool_proj_pon_c(&pnt(2), &BRepAdaptorCurve::new(&edge(0))?, &mut par, &mut d)?;
+            or_false(ok, vec![json!(par), json!(d)])
+        }
+        "ng_at" | "ng_beside" => {
+            let mut ng = Vec3::default();
+            let e = if name == "ng_at" { edge(0) } else { bare(&edge(0)) };
+            let ok = fun_tool_nggeom_f_at_edge(n(2), &e, &face(3), &mut ng)?;
+            or_false(ok, vc(&ng))
+        }
+        "par_f_near" => {
+            let ok = fun_tool_par_f(&edge(0), n(2), &face(3), &mut q)?;
+            or_false(ok, p2(&q))
+        }
+        "move_uv" => {
+            let b = Body::new(&b.text);
+            let e = topods::edge(b.edges.find_key(int(0) as usize))?;
+            let e = e.oriented(Orientation::from_i32(int(1)).unwrap());
+            let fa = topods::face(b.faces.find_key(int(2) as usize))?;
+            let ok = trsl_uv_modif_e(&Vec2d::new(n(3), n(4)), &fa, &e)?;
+            let (pc, a1, z, _) = bt::curve_on_surface(&e, &fa);
+            vec![json!(ok), json!(a1), json!(z), curve(pc.as_ref(), a1, z)?]
+        }
+        "wires" => {
+            let fa = face(0);
+            let wires: Vec<Shape> = unique(&fa, ShapeEnum::Wire);
+            let bb = BlockBuilder::new();
+            let mut k = WireEdgeClassifier::new(&fa, &bb)?;
+            let mut r = Vec::new();
+            for w1 in &wires {
+                for w2 in &wires {
+                    r.push(json!(k.compare_shapes(w1, w2)? as i32));
+                    let e = Explorer::find(w1, ShapeEnum::Edge).current().clone();
+                    r.push(json!(k.compare_shapes(&e, w2)? as i32));
+                    r.push(json!(k.compare_element_to_shape(&e, w2)? as i32));
+                }
+            }
+            r
+        }
+        "wire_to_face" => {
+            let fa = face(0);
+            let mut w = WireToFace::new();
+            for x in unique(&fa, ShapeEnum::Wire) {
+                w.add_wire(&topods::wire(&x)?);
+            }
+            let mut l = Vec::new();
+            w.make_faces(&fa, &mut l)?;
+            let all = Builder.make_compound();
+            for x in &l {
+                Builder.add(&all, x)?;
+            }
+            vec![json!(write(&all))]
+        }
+        "boxes" => {
+            let mut h = HBoxTool::new();
+            h.add_boxes(&b.s, ShapeEnum::Face, ShapeEnum::Shape)?;
+            let mut r = vec![json!(h.extent())];
+            h.add_boxes(&b.s, ShapeEnum::Vertex, ShapeEnum::Edge)?;
+            r.push(json!(h.extent()));
+            let told = |r: &mut Row, h: &HBoxTool, x: &Shape| {
+                r.push(json!(h.has_box(x)));
+                match h.box_of(x) {
+                    Ok(bx) => {
+                        let (x0, y0, z0, x1, y1, z1) = bx.get().unwrap();
+                        r.extend([x0, y0, z0, x1, y1, z1].map(|x| json!(x)));
+                    }
+                    Err(_) => r.push(Value::Null),
+                }
+            };
+            for i in 1..=b.faces.extent() {
+                told(&mut r, &h, b.faces.find_key(i));
+            }
+            for i in 1..=b.faces.extent() {
+                told(&mut r, &h, &b.faces.find_key(i).reversed());
+            }
+            for i in 1..=b.edges.extent() {
+                let e = b.edges.find_key(i);
+                if i % 2 == 1 && !bt::degenerated(&topods::edge(e)?) {
+                    h.add_box(e)?;
+                }
+                told(&mut r, &h, e);
+            }
+            h.add_box(b.faces.find_key(1))?;
+            h.clear();
+            r.push(json!(h.has_box(b.faces.find_key(1))));
+            r
+        }
+        "shells" => {
+            let mut shells = Vec::new();
+            for k in [1.0, 0.25, 3.0] {
+                for x in [0.0, 1.5, 60.0] {
+                    let (mut m, mut q) = (Trsf::default(), Trsf::default());
+                    m.set_scale(&Pnt::new(1.0, 1.0, 1.5), k)?;
+                    q.set_translation(&Vec3::new(x, 0.3 * x, 0.0));
+                    let s = Transform::new(&b.s, &q.multiplied(&m), true)?.shape()?.clone();
+                    shells.push(Explorer::find(&s, ShapeEnum::Shell).current().clone());
+                }
+            }
+            let bb = BlockBuilder::new();
+            let mut r = Vec::new();
+            for x in &shells {
+                for y in &shells {
+                    if x.is_same(y) {
+                        continue;
+                    }
+                    let mut k = ShellFaceClassifier::new(&bb);
+                    r.push(json!(k.compare_shapes(x, y)? as i32));
+                    let fa = Explorer::find(x, ShapeEnum::Face).current().clone();
+                    r.push(json!(k.compare_element_to_shape(&fa, y)? as i32));
+                    k.clear();
+                    r.push(json!(k.compare_shapes(y, x)? as i32));
+                }
+            }
+            r
+        }
+        "table" => table(&a.iter().map(|x| x.as_i64().unwrap()).collect::<Vec<_>>())?,
         _ => panic!("unknown call {name}"),
     })
 }
@@ -414,11 +703,7 @@ fn run(golden_name: &str) {
     let show = std::env::var("SHOW").unwrap_or_default();
     for case in golden(golden_name) {
         let body = case["name"].as_str().unwrap();
-        let s = read_text(case["shape"].as_str().unwrap()).unwrap();
-        let (mut faces, mut edges) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
-        top_exp::map_shapes(&s, ShapeEnum::Face, &mut faces);
-        top_exp::map_shapes(&s, ShapeEnum::Edge, &mut edges);
-        let b = Body { s, faces, edges };
+        let b = Body::new(case["shape"].as_str().unwrap());
         for c in case["calls"].as_array().unwrap() {
             let name = c[0].as_str().unwrap();
             let r = call(&b, name, c[1].as_array().unwrap());
@@ -447,6 +732,17 @@ fn run(golden_name: &str) {
 #[test]
 fn calls_give_what_occt_gives() {
     run("tob_tool");
+}
+
+#[test]
+fn the_other_calls_give_what_occt_gives() {
+    run("tob_tool_rest");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_of_the_other_calls_give_what_occt_gives() {
+    run("tob_tool_rest_many");
 }
 
 #[test]
