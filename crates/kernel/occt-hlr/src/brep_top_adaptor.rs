@@ -5,7 +5,7 @@
 //! An arc is the curve of the edge on the face; the tool knows the edge behind each of its arcs (OCCT asks the
 //! BRepAdaptor_Curve2d itself). BRepTopAdaptor_HVertex is the vertex: its curve is never read.
 
-use crate::{Error, Result};
+use crate::Result;
 use occt_brepadaptor::{BRepAdaptorCurve2d, BRepAdaptorSurface, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::SurfaceType;
@@ -340,9 +340,4 @@ impl MapOfShapeTool {
     pub fn clear(&mut self) {
         self.0.clear();
     }
-}
-
-/// A shape that has to be there, as TopoDS::Edge and the like of a null shape throw.
-pub(crate) fn no_edge(what: &'static str) -> Error {
-    Error::NoSuchObject(what)
 }

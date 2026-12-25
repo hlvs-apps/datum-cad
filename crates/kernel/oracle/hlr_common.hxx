@@ -41,7 +41,7 @@ struct Body { std::string name; TopoDS_Shape shape; std::string text; };
 
 inline Body body(const std::string& name, const TopoDS_Shape& s) {
   std::ostringstream o;
-  BRepTools::Write(s, o, false, false, TopTools_FormatVersion_VERSION_1);
+  BRepTools::Write(s, o, false, false, TopTools_FormatVersion_VERSION_3);
   Body b{name, TopoDS_Shape(), o.str()};
   std::istringstream i(b.text);
   BRep_Builder bb;

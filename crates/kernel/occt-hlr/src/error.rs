@@ -41,6 +41,10 @@ pub enum Error {
     Extrema2(occt_extrema2::Error),
     /// Propagated error from `occt-brepbuilder`.
     BRepBuilder(occt_brepbuilder::Error),
+    /// Propagated error from `occt-geomint`.
+    GeomInt(occt_geomint::Error),
+    /// Propagated error from `occt-projapprox`.
+    ProjApprox(occt_projapprox::Error),
     /// Propagated error from `occt-classify`.
     Classify(occt_classify::Error),
     /// Propagated error from `occt-brepadaptor`.
@@ -66,6 +70,8 @@ impl fmt::Display for Error {
             Error::Extrema(e) => write!(f, "Extrema: {e}"),
             Error::Extrema2(e) => write!(f, "Extrema2: {e}"),
             Error::BRepBuilder(e) => write!(f, "BRepBuilder: {e}"),
+            Error::GeomInt(e) => write!(f, "GeomInt: {e:?}"),
+            Error::ProjApprox(e) => write!(f, "ProjApprox: {e:?}"),
             Error::Classify(e) => write!(f, "Classify: {e}"),
             Error::BRepAdaptor(e) => write!(f, "BRepAdaptor: {e}"),
         }
@@ -122,6 +128,16 @@ impl From<occt_extrema2::Error> for Error {
 impl From<occt_brepbuilder::Error> for Error {
     fn from(e: occt_brepbuilder::Error) -> Self {
         Error::BRepBuilder(e)
+    }
+}
+impl From<occt_geomint::Error> for Error {
+    fn from(e: occt_geomint::Error) -> Self {
+        Error::GeomInt(e)
+    }
+}
+impl From<occt_projapprox::Error> for Error {
+    fn from(e: occt_projapprox::Error) -> Self {
+        Error::ProjApprox(e)
     }
 }
 impl From<occt_classify::Error> for Error {

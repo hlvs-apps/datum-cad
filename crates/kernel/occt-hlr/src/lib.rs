@@ -29,6 +29,7 @@ pub mod brep_top_adaptor;
 pub mod contap;
 pub mod error;
 pub mod hlralgo;
+pub mod hlrtopobrep;
 // pub mod hlrbrep;
 
 pub use error::{Error, Result};
