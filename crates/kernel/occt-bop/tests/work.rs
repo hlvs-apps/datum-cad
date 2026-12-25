@@ -3,7 +3,6 @@
 
 use occt_parallel::work::{limited, used, TooMuchWork};
 use occt_bop::{Bop, Operation};
-use occt_bopds::bopalgo::Options;
 use occt_gp::{Ax2, Dir, Pnt};
 use occt_gprop::volume_properties;
 use occt_prim::api::{MakeBox, MakeOneAxis};
