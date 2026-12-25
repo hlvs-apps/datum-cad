@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! BRepBndLib::Add / AddClose (ModelingData/TKTopAlgo/BRepBndLib/BRepBndLib.cxx, OCCT 8.0.2) on shapes without
-//! triangulations or polygons (occt-topo does not carry them), with the pieces they need:
+//! BRepBndLib::Add / AddClose (ModelingData/TKTopAlgo/BRepBndLib/BRepBndLib.cxx, OCCT 8.0.2), with the pieces they need:
+//! Poly_Triangulation::MinMax,
 //! BRepTools::UVBounds / AddUVBounds (TKBRep/BRepTools/BRepTools.cxx) for BRepAdaptor_Surface's restriction, and
 //! the BRepAdaptor_Curve / BRepAdaptor_Surface accessors GeomBndLib reads (the edge or face location applied to
 //! the gp object or to a copy of the B-spline/Bezier curve, the parameters left untransformed).
@@ -17,9 +17,10 @@ use crate::{bndlib, BndBox, BndBox2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, Surface, SurfaceType};
 use crate::util::mx;
 use occt_gp::precision::{angular, p_confusion};
-use occt_gp::{elslib, precision, Ax1, Ax2, Circ, Dir, Dir2d, Lin, Pnt, Trsf, Vec3};
+use occt_gp::{elslib, precision, Ax1, Ax2, Circ, Dir, Dir2d, Lin, Pnt, Trsf, TrsfForm, Vec3};
 use std::f64::consts::PI;
 use occt_topo::brep::tool as bt;
+use occt_topo::poly::Triangulation;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::Explorer;
 use occt_topo::topods::{Edge, Face, Shape, Vertex};
@@ -464,13 +465,64 @@ fn surface_type(s: &Arc<Surface>) -> Result<SurfaceType> {
 
 // ------------------------------------------------------------------------------------------- BRepBndLib
 
-/// BRepBndLib::Add(S, B, useTriangulation): the shapes carry no triangulation, so `use_triangulation` changes
-/// nothing (OCCT then falls back to the geometry, as here).
-pub fn add(s: &Shape, b: &mut BndBox, _use_triangulation: bool) -> Result<()> {
+/// Poly_Triangulation::MinMax(Box, Trsf, IsAccurate): false where there is nothing to add. A stored range does for a
+/// transformation that turns nothing, and with `is_accurate` false for any.
+pub fn min_max(t: &Triangulation, b: &mut BndBox, trsf: &Trsf, is_accurate: bool) -> bool {
+    let turns_nothing =
+        matches!(trsf.form(), TrsfForm::Identity | TrsfForm::Translation | TrsfForm::PntMirror | TrsfForm::Scale);
+    let mut own = BndBox::new();
+    match &t.cached_min_max {
+        Some((lo, hi)) if !t.has_geometry() || !is_accurate || turns_nothing => {
+            own.add_pnt(lo);
+            own.add_pnt(hi);
+            own = own.transformed(trsf);
+        }
+        _ => t.nodes.iter().for_each(|p| own.add_pnt(&p.transformed(trsf))),
+    }
+    if own.is_void() {
+        return false;
+    }
+    b.add(&own);
+    true
+}
+
+/// The part of BRepBndLib::Add for an edge that is taken as a polygon. False where it has none.
+fn add_edge_polygon(e: &Edge, b: &mut BndBox) -> bool {
+    let tol = bt::tolerance_edge(e);
+    if let (Some(p), l) = bt::polygon3d(e) {
+        if !p.nodes.is_empty() {
+            p.nodes.iter().for_each(|q| b.add_pnt(&q.transformed(l.transformation())));
+            b.enlarge(p.deflection + tol);
+            return true;
+        }
+    }
+    let Some((Some(p), Some(t), l)) = bt::polygon_on_triangulation_index(e, 1) else { return false };
+    let t = t.read();
+    if t.nodes.is_empty() {
+        return false;
+    }
+    p.nodes.iter().filter_map(|&n| t.node(n)).for_each(|q| b.add_pnt(&q.transformed(l.transformation())));
+    b.enlarge(p.deflection + tol);
+    true
+}
+
+/// BRepBndLib::Add(S, B, useTriangulation): with `use_triangulation` the box of the meshes, where the faces and free edges
+/// have one, enlarged by their deflections.
+pub fn add(s: &Shape, b: &mut BndBox, use_triangulation: bool) -> Result<()> {
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
         let f = Face::from_shape_unchecked(ex.current().clone());
         let (gs_opt, loc) = bt::surface(&f);
+        if use_triangulation || gs_opt.is_none() {
+            if let (Some(t), l) = bt::triangulation(&f) {
+                let t = t.read();
+                if min_max(&t, b, l.transformation(), false) {
+                    b.enlarge(t.deflection + bt::tolerance_face(&f));
+                    ex.next();
+                    continue;
+                }
+            }
+        }
         if let Some(gsurf) = gs_opt {
             let t = *loc.transformation();
             let ftol = bt::tolerance_face(&f);
@@ -497,7 +549,8 @@ pub fn add(s: &Shape, b: &mut BndBox, _use_triangulation: bool) -> Result<()> {
     let mut ex = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Face);
     while ex.more() {
         let e = Edge::from_shape_unchecked(ex.current().clone());
-        if bt::is_geometric_edge(&e) {
+        let is_geometric = bt::is_geometric_edge(&e);
+        if ((is_geometric && !use_triangulation) || !add_edge_polygon(&e, b)) && is_geometric {
             add_edge(&e, bt::tolerance_edge(&e), b)?;
         }
         ex.next();
