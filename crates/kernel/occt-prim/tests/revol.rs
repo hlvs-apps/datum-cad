@@ -245,7 +245,7 @@ fn test_revol_full_hollow_cylinder_tube() {
     // Also verify flipped plane normal (+Y) with CW points in (X, Z) produces identical positive volume
     let pts_rev = [(r_in, 0.0), (r_in, h), (r_out, h), (r_out, 0.0)];
     let (face_flipped, _) = make_xz_polygon_face(&pts_rev, true);
-    let mut rev = MakeRevol::full(&face_flipped, &z_axis(), false).unwrap();
+    let rev = MakeRevol::full(&face_flipped, &z_axis(), false).unwrap();
     assert_valid("tube flipped normal", rev.shape());
     assert_volume("tube flipped normal", rev.shape(), expected_vol, 1e-6);
 }
@@ -303,7 +303,7 @@ fn test_revol_full_cone_and_frustum() {
     // Inverted cone: apex at bottom (0, 0, 0), base at top (0..r, h)
     let pts_inv = [(0.0, 0.0), (r, h), (0.0, h)];
     let (face_inv, _) = make_xz_polygon_face(&pts_inv, false);
-    let mut rev_inv = MakeRevol::full(&face_inv, &z_axis(), false).unwrap();
+    let rev_inv = MakeRevol::full(&face_inv, &z_axis(), false).unwrap();
     assert_valid("full cone apex-bottom", rev_inv.shape());
     assert_volume("full cone apex-bottom", rev_inv.shape(), expected_vol, 1e-6);
 
@@ -311,7 +311,7 @@ fn test_revol_full_cone_and_frustum() {
     let (r1, r2, hf) = (5.0, 2.0, 6.0);
     let pts_frust = [(0.0, 0.0), (r1, 0.0), (r2, hf), (0.0, hf)];
     let (face_frust, _) = make_xz_polygon_face(&pts_frust, false);
-    let mut rev_frust = MakeRevol::full(&face_frust, &z_axis(), false).unwrap();
+    let rev_frust = MakeRevol::full(&face_frust, &z_axis(), false).unwrap();
     let expected_frust = (PI * hf / 3.0) * (r1 * r1 + r1 * r2 + r2 * r2);
     assert_valid("full frustum", rev_frust.shape());
     assert_volume("full frustum", rev_frust.shape(), expected_frust, 1e-6);
@@ -416,7 +416,7 @@ fn test_revol_partial_sectors_positive_and_negative() {
     let (rc, hcone) = (3.0, 6.0);
     let cone_pts = [(0.0, 0.0), (rc, 0.0), (0.0, hcone)];
     let (cone_face, _) = make_xz_polygon_face(&cone_pts, false);
-    let mut rev_cone = MakeRevol::new(&cone_face, &z_axis(), PI, false).unwrap();
+    let rev_cone = MakeRevol::new(&cone_face, &z_axis(), PI, false).unwrap();
     assert_eq!(count_shapes(rev_cone.shape(), ShapeEnum::Face), 4); // cone + base + 2 caps
     assert_valid("partial 180 cone", rev_cone.shape());
     assert_volume("partial 180 cone", rev_cone.shape(), 0.5 * (1.0 / 3.0) * PI * rc * rc * hcone, 1e-6);
@@ -424,7 +424,7 @@ fn test_revol_partial_sectors_positive_and_negative() {
     // 4. Partial 90° torus
     let (maj, min) = (5.0, 1.5);
     let (torus_face, _) = make_xz_circle_face(maj, 0.0, min);
-    let mut rev_torus = MakeRevol::new(&torus_face, &z_axis(), PI / 2.0, false).unwrap();
+    let rev_torus = MakeRevol::new(&torus_face, &z_axis(), PI / 2.0, false).unwrap();
     assert_eq!(count_shapes(rev_torus.shape(), ShapeEnum::Face), 3); // torus + 2 circular caps
     assert_valid("partial 90 torus", rev_torus.shape());
     assert_volume("partial 90 torus", rev_torus.shape(), 0.25 * 2.0 * PI * PI * maj * min * min, 1e-6);
@@ -466,7 +466,7 @@ fn test_revol_stepped_shaft_pulley_profile() {
 
     // Partial 270° cutaway of the same stepped shaft
     let (face2, _) = make_xz_polygon_face(&pts, false);
-    let mut rev_part = MakeRevol::new(&face2, &z_axis(), 1.5 * PI, true).unwrap();
+    let rev_part = MakeRevol::new(&face2, &z_axis(), 1.5 * PI, true).unwrap();
     assert_eq!(count_shapes(rev_part.shape(), ShapeEnum::Face), 9); // 7 swept + 2 caps
     assert_valid("stepped shaft 270deg", rev_part.shape());
     assert_volume("stepped shaft 270deg", rev_part.shape(), 0.75 * expected_full, 1e-6);
@@ -494,14 +494,14 @@ fn test_revol_planar_face_with_hole() {
     let expected_full = v_outer - v_hole;
 
     // Full 360°: produces 2 disjoint closed shells (outer shell + internal cavity shell)
-    let mut rev_full = MakeRevol::full(&face, &z_axis(), true).unwrap();
+    let rev_full = MakeRevol::full(&face, &z_axis(), true).unwrap();
     assert_eq!(count_shapes(rev_full.shape(), ShapeEnum::Shell), 2);
     assert_eq!(count_shapes(rev_full.shape(), ShapeEnum::Face), 8);
     assert_valid("face with hole full 360", rev_full.shape());
     assert_volume("face with hole full 360", rev_full.shape(), expected_full, 1e-6);
 
     // Partial 180°: caps connect outer and inner walls into 1 connected closed shell
-    let mut rev_half = MakeRevol::new(&face, &z_axis(), PI, true).unwrap();
+    let rev_half = MakeRevol::new(&face, &z_axis(), PI, true).unwrap();
     assert_eq!(count_shapes(rev_half.shape(), ShapeEnum::Shell), 1);
     assert_eq!(count_shapes(rev_half.shape(), ShapeEnum::Face), 10);
     assert_valid("face with hole partial 180", rev_half.shape());
@@ -599,7 +599,7 @@ fn test_revol_wire_and_edge() {
     let e_top = make_line_edge(&v1, &v2);
 
     // 1. Edge -> Face (cylinder lateral surface, full 360° and partial 90°)
-    let mut rev_e_full = MakeRevol::full(&e_cyl, &z_axis(), false).unwrap();
+    let rev_e_full = MakeRevol::full(&e_cyl, &z_axis(), false).unwrap();
     assert_eq!(rev_e_full.shape().shape_type(), ShapeEnum::Face);
     assert_valid("edge full cylinder", rev_e_full.shape());
     assert_area("edge full cylinder", rev_e_full.shape(), 2.0 * PI * 3.0 * 5.0, 1e-6);
@@ -616,14 +616,14 @@ fn test_revol_wire_and_edge() {
     b.add(&w, &e_cyl).unwrap();
     b.add(&w, &e_top).unwrap();
 
-    let mut rev_w_full = MakeRevol::full(&w, &z_axis(), false).unwrap();
+    let rev_w_full = MakeRevol::full(&w, &z_axis(), false).unwrap();
     assert_eq!(rev_w_full.shape().shape_type(), ShapeEnum::Shell);
     assert_eq!(count_shapes(rev_w_full.shape(), ShapeEnum::Face), 2);
     assert_valid("wire full shell", rev_w_full.shape());
     let expected_area = 2.0 * PI * 3.0 * 5.0 + PI * (5.0 * 5.0 - 3.0 * 3.0);
     assert_area("wire full shell", rev_w_full.shape(), expected_area, 1e-6);
 
-    let mut rev_w_part = MakeRevol::new(&w, &z_axis(), PI, false).unwrap();
+    let rev_w_part = MakeRevol::new(&w, &z_axis(), PI, false).unwrap();
     assert_eq!(rev_w_part.shape().shape_type(), ShapeEnum::Shell);
     assert_valid("wire partial shell", rev_w_part.shape());
     assert_area("wire partial shell", rev_w_part.shape(), 0.5 * expected_area, 1e-6);
@@ -648,7 +648,7 @@ fn test_revol_tilted_3d_axis() {
     let mut axis = z_axis();
     axis.transform(&combined);
 
-    let mut rev = MakeRevol::new(&face, &axis, 1.2 * PI, true).unwrap();
+    let rev = MakeRevol::new(&face, &axis, 1.2 * PI, true).unwrap();
     let expected_vol = 0.6 * PI * (r_out * r_out - r_in * r_in) * h;
     assert_valid("tilted 3D axis partial tube", rev.shape());
     assert_volume("tilted 3D axis partial tube", rev.shape(), expected_vol, 1e-6);
@@ -721,7 +721,7 @@ fn test_revol_reversed_edges_and_trimmed_curves() {
     assert_valid("trimmed+reversed frustum full", rev_full.shape());
     assert_volume("trimmed+reversed frustum full", rev_full.shape(), expected_full, 1e-6);
 
-    let mut rev_part = MakeRevol::new(&face, &z_axis(), PI / 2.0, true).unwrap();
+    let rev_part = MakeRevol::new(&face, &z_axis(), PI / 2.0, true).unwrap();
     assert_valid("trimmed+reversed frustum 90deg copy=true", rev_part.shape());
     assert_volume("trimmed+reversed frustum 90deg copy=true", rev_part.shape(), 0.25 * expected_full, 1e-6);
 }
@@ -751,13 +751,13 @@ fn test_revol_torus_and_sphere_opposite_circle_orientation() {
     b.add(&face, &w).unwrap();
     occt_prim::builder::update_face(&face);
 
-    let mut rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
+    let rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
     let expected = 2.0 * PI * PI * maj * min * min;
     assert_valid("torus det<0 rotated x_c", rev.shape());
     assert_volume("torus det<0 rotated x_c", rev.shape(), expected, 1e-6);
 
     // Partial -120° revolution of same circle
-    let mut rev_part = MakeRevol::new(&face, &z_axis(), -2.0 * PI / 3.0, true).unwrap();
+    let rev_part = MakeRevol::new(&face, &z_axis(), -2.0 * PI / 3.0, true).unwrap();
     assert_valid("torus det<0 -120deg", rev_part.shape());
     assert_volume("torus det<0 -120deg", rev_part.shape(), expected / 3.0, 1e-6);
 }
@@ -803,7 +803,7 @@ fn test_revol_filleted_profile_tangent_arc_and_skew_line_and_vertex() {
     b.add(&face, &w).unwrap();
     occt_prim::builder::update_face(&face);
 
-    let mut rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
+    let rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
     // Volume = cylinder(r0, 6) + Pappus volume of half-disc(radius rb, centroid at r0 + 4*rb/(3*PI))
     let expected_vol = PI * r0 * r0 * 6.0 + 2.0 * PI * (r0 + 4.0 * rb / (3.0 * PI)) * (0.5 * PI * rb * rb);
     assert_valid("beaded shaft full", rev.shape());
@@ -813,7 +813,7 @@ fn test_revol_filleted_profile_tangent_arc_and_skew_line_and_vertex() {
     let vs0 = b.make_vertex(&Pnt::new(3.0, -2.0, 0.0), TOL);
     let vs1 = b.make_vertex(&Pnt::new(3.0, 2.0, 4.0), TOL);
     let e_skew = make_line_edge(&vs0, &vs1);
-    let mut rev_hyp = MakeRevol::full(&e_skew, &z_axis(), false).unwrap();
+    let rev_hyp = MakeRevol::full(&e_skew, &z_axis(), false).unwrap();
     assert_eq!(rev_hyp.shape().shape_type(), ShapeEnum::Face);
     let hf = Face::from_shape_unchecked(rev_hyp.shape().clone());
     assert!(matches!(tool::surface(&hf).0.as_deref(), Some(Surface::Revolution(_))));
@@ -821,13 +821,13 @@ fn test_revol_filleted_profile_tangent_arc_and_skew_line_and_vertex() {
 
     // 3. Single vertex -> closed circle edge (full) and circular arc edge (partial)
     let vtx = b.make_vertex(&Pnt::new(4.0, 0.0, 2.0), TOL);
-    let mut rev_v_full = MakeRevol::full(&vtx, &z_axis(), false).unwrap();
+    let rev_v_full = MakeRevol::full(&vtx, &z_axis(), false).unwrap();
     assert_eq!(rev_v_full.shape().shape_type(), ShapeEnum::Edge);
     assert_valid("vertex full circle", rev_v_full.shape());
     let len_full = occt_gprop::linear_properties(rev_v_full.shape(), false).unwrap().mass();
     assert!((len_full - 2.0 * PI * 4.0).abs() < 1e-9);
 
-    let mut rev_v_part = MakeRevol::new(&vtx, &z_axis(), PI / 2.0, false).unwrap();
+    let rev_v_part = MakeRevol::new(&vtx, &z_axis(), PI / 2.0, false).unwrap();
     assert_eq!(rev_v_part.shape().shape_type(), ShapeEnum::Edge);
     assert_valid("vertex 90deg arc", rev_v_part.shape());
     let len_part = occt_gprop::linear_properties(rev_v_part.shape(), false).unwrap().mass();
@@ -856,7 +856,7 @@ fn test_revol_face_with_two_holes() {
     let v_h2 = PI * (49.0 - 25.0) * 3.0;
     let expected = v_out - v_h1 - v_h2;
 
-    let mut rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
+    let rev = MakeRevol::full(&face, &z_axis(), false).unwrap();
     assert_eq!(count_shapes(rev.shape(), ShapeEnum::Shell), 3);
     assert_valid("face with two holes full", rev.shape());
     assert_volume("face with two holes full", rev.shape(), expected, 1e-6);

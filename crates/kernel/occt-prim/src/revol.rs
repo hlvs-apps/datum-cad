@@ -11,8 +11,8 @@ use occt_brepbuilder2::reshape::ReShape;
 use occt_extrema2::ext_cc::ExtCC;
 use occt_geom::geom2d::{Circle2d, Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::{
-    Circle, ConicalSurface, Curve, CurveType, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, Line,
-    Plane, SphericalSurface, Surface, SurfaceOfRevolution, SurfaceType, ToroidalSurface, TrimmedCurve,
+    Circle, ConicalSurface, Curve, CurveType, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, Line, Plane,
+    SphericalSurface, Surface, SurfaceOfRevolution, SurfaceType, ToroidalSurface, TrimmedCurve,
 };
 use occt_gp::{elclib, elslib, precision, Ax1, Ax2, Ax22d, Circ2d, Dir, Dir2d, Lin, Pnt, Pnt2d, Trsf, Vec3};
 use occt_sewing::Quilt;
@@ -215,7 +215,16 @@ impl SweepKind for Rotation {
         set_the_pcurve(&as_edge(new_e), &as_face(new_f), o, c.ok_or(Error::Construction("BRepSweep_Rotation: edge without a curve on the face"))?)
     }
 
-    fn set_generating_pcurve(&self, _c: &SweepCore, new_f: &Shape, new_e: &Shape, _gen_e: &Shape, _dir_e: &NumShape, dir_v: &NumShape, o: Orientation) -> Result<()> {
+    fn set_generating_pcurve(
+        &self,
+        _c: &SweepCore,
+        new_f: &Shape,
+        new_e: &Shape,
+        _gen_e: &Shape,
+        _dir_e: &NumShape,
+        dir_v: &NumShape,
+        o: Orientation,
+    ) -> Result<()> {
         let s = adaptor_of(new_f)?;
         let e = as_edge(new_e);
         let line = match s.get_type() {
@@ -268,7 +277,16 @@ impl SweepKind for Rotation {
         set_the_pcurve(&e, &as_face(new_f), o, line)
     }
 
-    fn set_directing_pcurve(&self, _c: &SweepCore, new_f: &Shape, new_e: &Shape, gen_e: &Shape, gen_v: &Shape, _dir_e: &NumShape, o: Orientation) -> Result<()> {
+    fn set_directing_pcurve(
+        &self,
+        _c: &SweepCore,
+        new_f: &Shape,
+        new_e: &Shape,
+        gen_e: &Shape,
+        gen_v: &Shape,
+        _dir_e: &NumShape,
+        o: Orientation,
+    ) -> Result<()> {
         let s = adaptor_of(new_f)?;
         let v = as_vertex(gen_v);
         let par = tool::parameter(&v, &as_edge(gen_e))?;
@@ -341,8 +359,8 @@ impl SweepKind for Rotation {
             return Ok(true);
         }
         let of = [new_s.shape_type(), new_sub.shape_type(), gen_s.shape_type()];
-        let ends = of == [ShapeEnum::Solid, ShapeEnum::Face, ShapeEnum::Face]
-            || (of == [ShapeEnum::Face, ShapeEnum::Edge, ShapeEnum::Edge] && is_plane_like(new_s)?);
+        let ends =
+            of == [ShapeEnum::Solid, ShapeEnum::Face, ShapeEnum::Face] || (of == [ShapeEnum::Face, ShapeEnum::Edge, ShapeEnum::Edge] && is_plane_like(new_s)?);
         Ok(!ends || !self.is_full_turn())
     }
 

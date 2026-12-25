@@ -34,8 +34,8 @@ use crate::trihedron::{
 enum Law {
     /// Sections moved along the path. None when the path has no frame.
     Section(Option<(Box<dyn LocationLaw>, Box<dyn SectionLaw>)>),
-    /// myType 4: arcs round the path between two curves.
-    Between { path: CurveAdaptor, first: CurveAdaptor, last: CurveAdaptor },
+    /// myType 4: arcs round the path (the first of the three) between two curves.
+    Between(Box<[CurveAdaptor; 3]>),
 }
 
 /// `GeomFill_Pipe`.
@@ -191,14 +191,17 @@ impl Pipe {
     /// `GeomFill_Pipe(Path, Curve1, Curve2, Radius)`: the arcs of radius `radius` round the path that go from the first
     /// curve to the second.
     pub fn between(path: &CurveAdaptor, curve1: &CurveAdaptor, curve2: &CurveAdaptor, radius: f64) -> Pipe {
-        Self::of(Law::Between { path: path.clone(), first: curve1.clone(), last: curve2.clone() }, radius)
+        Self::of(Law::Between(Box::new([path.clone(), curve1.clone(), curve2.clone()])), radius)
     }
 
     /// `Perform(WithParameters, Polynomial)`: the arcs of a type 4 pipe are approximated section by section; with
     /// parameters, the sections keep those of the path.
     pub fn perform_sections(&mut self, with_parameters: bool, polynomial: bool) -> Result<()> {
         let (path, first, last) = match &self.law {
-            Law::Between { path, first, last } => (path, first, last),
+            Law::Between(curves) => {
+                let [path, first, last] = &**curves;
+                (path, first, last)
+            }
             Law::Section(Some(_)) => return self.perform(1.0e-4, polynomial, Shape::C1, 11, 30),
             Law::Section(None) => return Err(Error::Construction("GeomFill_Pipe")),
         };
@@ -247,7 +250,8 @@ impl Pipe {
             _ => Shape::C2,
         };
         match &mut self.law {
-            Law::Between { path, first, last } => {
+            Law::Between(curves) => {
+                let [path, first, last] = &**curves;
                 if let Some((surface, exch_uv)) = k_part_t4(path, first, last, self.radius)? {
                     self.surface = Some(Arc::new(surface));
                     self.exch_uv = exch_uv;

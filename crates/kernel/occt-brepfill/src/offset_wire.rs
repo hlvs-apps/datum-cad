@@ -239,24 +239,34 @@ fn k_part_circle(
 }
 
 impl OffsetWire {
-    /// BRepFill_OffsetWire(Spine, Join, IsOpenResult): cuts the spine for the bisectors and computes their map.
-    pub fn new(spine: &Face, join_type: JoinType, is_open_result: bool) -> Result<OffsetWire> {
-        let spine = spine.oriented(Orientation::Forward);
-        let exp = MatExplorer::new(&spine)?;
-        let mut w = OffsetWire {
-            spine: topods::face(&exp.modified_shape(&spine))?,
+    /// BRepFill_OffsetWire(): what [`OffsetWire::perform_with_bilo`] starts from.
+    pub fn empty() -> OffsetWire {
+        OffsetWire {
+            spine: Face::default(),
             work_spine: Face::default(),
             offset: 0.,
-            is_open_result,
+            is_open_result: false,
             shape: Shape::default(),
             is_done: false,
-            join_type,
+            join_type: JoinType::Arc,
             map: OrientedMap::default(),
             bilo: BisectingLocus::default(),
             link: LinkTopoBilo::default(),
             map_spine: IndexedDataMapOfShape::new(),
             call_gen: false,
             error: None,
+        }
+    }
+
+    /// BRepFill_OffsetWire(Spine, Join, IsOpenResult): cuts the spine for the bisectors and computes their map.
+    pub fn new(spine: &Face, join_type: JoinType, is_open_result: bool) -> Result<OffsetWire> {
+        let spine = spine.oriented(Orientation::Forward);
+        let exp = MatExplorer::new(&spine)?;
+        let mut w = OffsetWire {
+            spine: topods::face(&exp.modified_shape(&spine))?,
+            is_open_result,
+            join_type,
+            ..OffsetWire::empty()
         };
         w.prepare_spine()?;
         if k_part_circle(&w.work_spine, 1., is_open_result, 0., &mut OrientedMap::default())?.is_some() {
