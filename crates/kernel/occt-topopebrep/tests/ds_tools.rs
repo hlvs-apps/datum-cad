@@ -462,16 +462,18 @@ fn tools_make_what_occt_makes() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn tools_make_what_occt_makes_on_all_pairs() {
-    compare("topopebrepds_tools", &[]);
+    compare("topopebrepds_tools", &LISTS_BROKEN_OF_PAIRS);
 }
 
 /// Where `FUN_select3dI` of OCCT removes from a list with an iterator of another one: what is left of the interferences
-/// of an edge then is chance.
-const LISTS_BROKEN: [usize; 44] = [
-    22, 44, 50, 200, 206, 237, 242, 386, 392, 408, 566, 744, 788, 793, 942, 948, 974, 1128, 1320, 1342, 1343, 1348,
-    1502, 1523, 1532, 1679, 1683, 1689, 1690, 1706, 1721, 1865, 1869, 1896, 2044, 2046, 2050, 2051, 2066, 2076, 2082,
-    2235, 2241, 2269,
+/// of an edge then is chance. Here in the data structures changed at random, below in those of the pairs.
+const LISTS_BROKEN: [usize; 65] = [
+    13, 29, 30, 46, 163, 165, 169, 175, 185, 259, 281, 378, 380, 390, 392, 393, 476, 607, 618, 621, 641, 706, 738,
+    837, 842, 865, 969, 974, 1067, 1072, 1075, 1079, 1086, 1088, 1104, 1153, 1155, 1191, 1301, 1309, 1311, 1315,
+    1316, 1322, 1331, 1399, 1525, 1538, 1632, 1653, 1662, 1752, 1761, 1764, 1783, 1984, 1989, 1992, 1996, 2072, 2095,
+    2110, 2173, 2221, 2232,
 ];
+const LISTS_BROKEN_OF_PAIRS: [usize; 4] = [158, 159, 164, 165];
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
