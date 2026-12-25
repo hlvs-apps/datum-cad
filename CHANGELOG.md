@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.43.3.0] - 2026-12-25
+
+### Fixed
+
+- **What curved solids share is no longer lost.** The kernel can lose the line in which two curved faces cross, and says
+  nothing: two rings that share 311 mm³ read "no collision", and a `fuse` of a hollow ball and a post kept their overlap
+  twice. datum now finds the places where faces cross by itself and holds every `interference`, `clearance`, collision,
+  insertion and motion check, and every `cut`, `fuse` and `intersect` against them. A result that lost something is made
+  again with the lost line drawn in. Where that does not help, a boolean is E0417, and a check gives the range in which
+  the shared volume lies, or is INDETERMINATE (#66).
+- **`clearance` finds the nearest place on curved faces and edges.** A cone and a cylinder read 9.01 mm where 8.93 mm are
+  right, so an obligation could pass falsely (#180).
+- Two equal curved parts in one place no longer read as 0 mm³ shared.
+- **`fillet_in`, `chamfer_in` and FEM regions** no longer take an edge or a face through a narrow notch in a region with a
+  free-form face (#63).
+- A `fillet_in` that the kernel gives up on is an error (E0430) and no longer a crash.
+- `volume` gives one number for three round STL bars that overlap only in pairs, instead of a range (#75).
+
+### Changed
+
+- Where only a range is known, `interference` and `datum assembly` pass or fail if both of its ends do, and the report
+  shows the range.
+- Some booleans of rings that cross at a small angle are still refused. That takes up to 5 s now, up from 0.1 s (#225).
+- Some plain pairs of rings that were built before are refused (E0417), because the kernel leaves two faces that do not
+  meet; a later cut of such a solid could silently do nothing (#235).
+- An obligation with `==` passes where the whole range of the value lies within its tolerance.
+
 ## [0.43.2.0] - 2026-12-24
 
 ### Fixed
