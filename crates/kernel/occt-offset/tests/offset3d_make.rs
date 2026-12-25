@@ -4,7 +4,8 @@
 //! (`oracle/ordered_offset.py`): every result has to be the same text.
 //!
 //! `OFFSET_ONLY` names a part of the body's name, `^name$` one body; `OFFSET_RUN` the place of one run in its list;
-//! `OFFSET_GOLDEN` other answers for `bodies_as_occt`.
+//! `OFFSET_GOLDEN` other answers for `bodies_as_occt`; with `OFFSET_CRASHES` the random bodies are offset too where OCCT
+//! crashes or takes long.
 
 mod offset3d;
 
@@ -23,9 +24,6 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     // OCCT's pcurve of a section on a torus is off by more than 0.001 (`pcurve_through_points`).
     ("offset3d_bodies_all", "b579", &[24]),
 ];
-
-/// Runs in which edges are intersected with faces for minutes or longer, in OCCT too.
-const FOR_MINUTES: &[(&str, &str, &[usize])] = &[("offset3d_bodies", "b13", &[2]), ("offset3d_bodies_all", "b551", &[1])];
 
 fn is_in(list: &[(&str, &str, &[usize])], golden: &str, body: &str, run: usize) -> bool {
     list.iter().any(|(g, n, runs)| *g == golden && *n == body && runs.contains(&run))
@@ -69,8 +67,9 @@ fn history(from: &Index, to: &Index, mut f: impl FnMut(&Shape) -> Vec<Shape>) ->
 fn compare(golden_name: &str) {
     let only = std::env::var("OFFSET_ONLY").unwrap_or_default();
     let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
+    let with_crashes = std::env::var_os("OFFSET_CRASHES").is_some();
     let mut t = Tally::default();
-    let (mut results, mut crashes, mut on_purpose, mut no_direction) = (0, [0; 2], 0, 0);
+    let (mut results, mut crashes, mut on_purpose, mut no_direction) = (0, [0; 3], 0, 0);
     let mut errors = BTreeMap::<String, usize>::new();
     for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
@@ -82,8 +81,10 @@ fn compare(golden_name: &str) {
                 continue;
             }
             let what = format!("{name} #{k} o{} j{} i{} t{} r{} c{} f{}", r["o"], r["j"], r["i"], r["t"], r["r"], r["c"], r["f"]);
-            if is_in(FOR_MINUTES, golden_name, name, k) {
-                println!("{what}: left out");
+            // OCCT ended there or was stopped after 4 s of computing: some take the port as long as OCCT, up to minutes.
+            let crash = r["e"] == "crash";
+            if crash && golden_name.contains("bodies") && !with_crashes {
+                crashes[2] += 1;
                 continue;
             }
             let s = read(&c["in"]);
@@ -92,7 +93,7 @@ fn compare(golden_name: &str) {
             if start.elapsed().as_secs() > 2 {
                 println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
             }
-            if r["e"] == "crash" {
+            if crash {
                 crashes[usize::from(port.is_ok())] += 1;
                 continue;
             }
@@ -147,7 +148,7 @@ fn compare(golden_name: &str) {
         }
     }
     println!("{golden_name}: {results} results");
-    println!("where OCCT crashes the port has {} errors and {} results", crashes[0], crashes[1]);
+    println!("where OCCT crashes the port has {} errors and {} results, {} not run", crashes[0], crashes[1], crashes[2]);
     println!("{on_purpose} runs with another result on purpose, {no_direction} with an error where OCCT's directions are no numbers");
     for (e, n) in errors {
         println!("  {n} errors as in OCCT: {e}");
