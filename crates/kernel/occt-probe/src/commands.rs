@@ -7,15 +7,12 @@ use crate::shapes::{boolean, build, distinct, each, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
-use occt_brepbuilder::MakeFace;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_classify::curves_face::CurvesFaceIntersector;
-use occt_geom::{HSurface, Plane, Surface};
-use occt_gp::{Ax2, Ax3, Dir, Lin, Pnt};
+use occt_gp::{Dir, Lin, Pln, Pnt};
 use occt_topo::{Face, Shape, ShapeEnum, State};
-use std::sync::Arc;
 use std::time::Instant;
 
 pub fn run(arguments: &[String]) -> Outcome<()> {
@@ -148,10 +145,8 @@ fn read_step(file: &str) -> Outcome<Shape> {
 
 /// The lines in which a shape crosses the plane at `x`.
 fn section(s: Shape, x: f64) -> Outcome<Shape> {
-    let frame = Ax2::new(Pnt::new(x, 0.0, 0.0), Dir::new(1.0, 0.0, 0.0)?, Dir::new(0.0, 1.0, 0.0)?)?;
-    let plane: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::from_ax2(&frame))));
-    let face = MakeFace::surface_bounds(&plane, -500.0, 500.0, -500.0, 500.0, 1e-7)?.face_result()?.clone();
-    let mut m = occt_bop::SectionApi::new(s, face.into_shape(), false);
+    let plane = Pln::from_pnt_dir(Pnt::new(x, 0.0, 0.0), Dir::new(1.0, 0.0, 0.0)?);
+    let mut m = occt_bop::SectionApi::with_plane(s, &plane, false)?;
     m.set_approximation(true);
     m.build();
     if !m.is_done() || m.has_errors() {
