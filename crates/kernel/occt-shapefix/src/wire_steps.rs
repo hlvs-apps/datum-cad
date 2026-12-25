@@ -322,21 +322,38 @@ fn copy_reverse_pcurves(toedge: &Edge, fromedge: &Edge, reverse: bool) {
     }
 }
 
-/// Below this angle two edges leave a pole of a ball in the same direction.
+/// Below this angle two edges leave a pole in the same direction.
 const SAME_DIRECTION: f64 = 0.01;
 
-/// Turns the wire of a face on a ball round at the poles to the side on which its face is. `true`: it went the other way.
+/// Whether `u` is an angle about an axis, which the surface can touch in a pole: that of a ball, the tip of a cone.
+fn is_turned(s: &Surface) -> bool {
+    matches!(s, Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_))
+}
+
+/// On which border of its face a pole is between two edges: 1 the upper, -1 the lower, 0 if they come from both sides of it.
+fn border_at_pole(before: &Edge, after: &Edge, face: &Face) -> Result<f64> {
+    let sae = ShapeAnalysisEdge::new();
+    let ((Some(c), a, b), (Some(d), f, l)) = (sae.pcurve_face(before, face, true), sae.pcurve_face(after, face, true)) else {
+        return Ok(0.);
+    };
+    let from = c.value(b)?.y() - c.value(0.5 * (a + b))?.y();
+    let to = d.value(f)?.y() - d.value(0.5 * (f + l))?.y();
+    Ok(if from * to > 0. { from.signum() } else { 0. })
+}
+
+/// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
+/// other way.
 ///
 /// Where a wire passes a pole, its next edge leaves the pole at another `u`, or at the same one. The face lies to the left of
-/// the wire, so at the upper pole, the upper border of the parameters, the wire goes on at a smaller `u`, and at the lower pole
-/// at a larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. OCCT
-/// does not look at this. It takes the wire as it finds it, and the face becomes what is on the other side.
+/// the wire, so at a pole on the upper border of the face the wire goes on at a smaller `u`, and on the lower border at a
+/// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. OCCT does
+/// not look at this. It takes the wire as it finds it, and the face becomes what is on the other side, or lies over itself.
 fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
     const TURN: f64 = 2. * std::f64::consts::PI;
     let sae = ShapeAnalysisEdge::new();
     let nb = edges.len();
     let before = |i: usize| if i == 0 { nb - 1 } else { i - 1 };
-    // The first and the last u of each edge, and at which pole it begins: 1 the upper, -1 the lower, 0 none.
+    // The first and the last u of each edge, and at which pole it begins, as `border_at_pole` says it. 0: none.
     let (mut ends, mut poles) = (Vec::with_capacity(nb), Vec::with_capacity(nb));
     for (i, e) in edges.iter().enumerate() {
         let v = sae.first_vertex(e);
@@ -345,12 +362,16 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
             return Ok(false);
         }
         ends.push((c.value(a)?.x(), c.value(b)?.x()));
-        let at = surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?));
-        // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
-        if at.is_some() && !sae.last_vertex(&edges[before(i)]).is_same(&v) {
-            return Ok(false);
+        let mut pole = 0.;
+        if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?)).is_some() {
+            let before = &edges[before(i)];
+            pole = border_at_pole(before, e, face)?;
+            // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
+            if pole == 0. || !sae.last_vertex(before).is_same(&v) {
+                return Ok(false);
+            }
         }
-        poles.push(at.map_or(0., |(p, ..)| p.y().signum()));
+        poles.push(pole);
     }
     // From the end of the edge before to the beginning of an edge: as it is, and as it has to be.
     let is: Vec<f64> = (0..nb).map(|i| ends[i].0 - ends[before(i)].1).collect();
@@ -603,7 +624,7 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        if matches!(*gs, Surface::Sphere(_)) && turn_at_poles(&edges, &face, &mut surf, prec)? {
+        if is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec)? {
             self.statuses.last_fix |= enc(Status::Done1);
         }
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
@@ -654,11 +675,12 @@ impl ShapeFixWire {
         let n2 = if num > 0 { num } else { nb };
         let n1 = if n2 > 1 { n2 - 1 } else { nb };
         let lack = self.analyzer.last_check_status(Status::Done1);
-        // At the pole of a ball the face is on the side of `turn_at_poles`, where the file has no such edge of its own.
-        let bare = lack && ![n1, n2].iter().any(|&n| bt::degenerated(&self.analyzer.edge(n)));
-        if bare && matches!(surface_of(&face).as_deref(), Some(Surface::Sphere(_))) {
+        // The face is on the side of `turn_at_poles`, where the file has no such edge of its own.
+        let (before, after) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
+        let bare = lack && !bt::degenerated(&before) && !bt::degenerated(&after);
+        if bare && surface_of(&face).is_some_and(|s| is_turned(&s)) {
             let u = p2d2.x() - p2d1.x();
-            if u.abs() > SAME_DIRECTION && u * p2d1.y() > 0. {
+            if u.abs() > SAME_DIRECTION && u * border_at_pole(&before, &after, &face)? > 0. {
                 p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
             }
         }

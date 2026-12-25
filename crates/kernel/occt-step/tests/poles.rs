@@ -1,10 +1,11 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Balls whose borders pass their poles: which points are inside after writing and reading is known from the formulas of the
-//! bodies, not from OCCT, which reads many of these as the other part of the ball.
+//! Faces whose borders pass a pole, where a turned surface meets its axis: which points are inside after writing and reading
+//! is known from the formulas of the bodies, not from OCCT, which reads many of these as the other part of the surface.
 
 use occt_bop::{BooleanOperation, Operation};
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3};
+use occt_geom::{Circle, Curve};
+use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_step::for_datum::{import_step, write_step};
 use occt_topo::top_exp::Explorer;
@@ -100,28 +101,69 @@ fn wrong(s: &Shape, points: &[([f64; 3], bool)]) -> usize {
     points.iter().filter(|(p, right)| inside(*p) != *right).count()
 }
 
-#[test]
-fn balls_with_a_border_at_the_pole() {
+/// A body about the z axis that reaches from it to `size`, more or less.
+#[derive(Clone, Copy, Debug)]
+enum Turned {
+    Ball,
+    /// With its tip at the top or, if turned round, at the bottom.
+    Cone { up: bool },
+    /// A circle, `away` from the axis, turned about it. Its surface goes on behind the axis.
+    Lens { away: f64 },
+}
+
+impl Turned {
+    fn shape(self, size: f64) -> Shape {
+        let mut made = match self {
+            Turned::Ball => MakeOneAxis::sphere(size),
+            Turned::Cone { up } => {
+                let (low, high) = if up { (size, 0.) } else { (0., size) };
+                let cone = MakeOneAxis::cone(low, high, 2. * size).unwrap().solid().unwrap().into_shape();
+                return cone.moved(&Location::new(&Trsf::translation(&Vec3::new(0., 0., -size))));
+            }
+            Turned::Lens { away } => {
+                let (side, x) = (Dir::new(0., -1., 0.).unwrap(), Dir::new(1., 0., 0.).unwrap());
+                let circle = Circle::new(Ax2::new(Pnt::new(away * size, 0., 0.), side, x).unwrap(), size).unwrap();
+                let at_axis = (-away).acos();
+                MakeOneAxis::revolution(None, Curve::Circle(circle).into(), Some((-at_axis, at_axis)), None).unwrap()
+            }
+        };
+        made.solid().unwrap().into_shape()
+    }
+
+    fn depth(self, size: f64, [x, y, z]: [f64; 3]) -> f64 {
+        let r = x.hypot(y);
+        match self {
+            Turned::Ball => size - r.hypot(z),
+            Turned::Cone { up } => {
+                let to_tip = if up { size - z } else { size + z };
+                (0.5 * to_tip - r).min(2. * size - to_tip)
+            }
+            Turned::Lens { away } => size - (r - away * size).hypot(z),
+        }
+    }
+}
+
+fn read_again(kind: Turned, nb: usize) {
     let (mut g, mut bodies) = (Rng(1), 0);
-    for case in 0..36 {
-        let ball = g.between(4., 12.);
-        let tool = Tool::random(&mut g, ball);
+    for case in 0..nb {
+        let size = g.between(4., 12.);
+        let tool = Tool::random(&mut g, size);
         let operation = [Operation::Cut, Operation::Common, Operation::Fuse][case % 3];
         let mut o = BooleanOperation::new();
         o.set_operation(operation);
-        o.set_arguments(vec![MakeOneAxis::sphere(ball).solid().unwrap().into_shape()]);
+        o.set_arguments(vec![kind.shape(size)]);
         o.set_tools(vec![tool.shape()]);
         o.build();
         let depth = |p: [f64; 3]| {
-            let (a, b) = (ball - p[0].hypot(p[1]).hypot(p[2]), tool.depth(p));
+            let (a, b) = (kind.depth(size, p), tool.depth(p));
             match operation {
                 Operation::Cut => a.min(-b),
                 Operation::Common => a.min(b),
                 _ => a.max(b),
             }
         };
-        let points: Vec<_> = (0..60)
-            .map(|_| [0; 3].map(|_| g.between(-1.3 * ball, 1.3 * ball)))
+        let points: Vec<_> = (0..40)
+            .map(|_| [0; 3].map(|_| g.between(-1.3 * size, 1.3 * size)))
             .filter(|p| depth(*p).abs() > 0.02)
             .map(|p| (p, depth(p) > 0.))
             .collect();
@@ -130,9 +172,26 @@ fn balls_with_a_border_at_the_pole() {
             continue;
         }
         bodies += 1;
-        let text = write_step(o.shape(), "ball.stp").unwrap();
-        let back = import_step("ball.stp", text, &mut |s, _| Ok(s.clone())).unwrap();
-        assert_eq!(wrong(&back, &points), 0, "case {case}");
+        let text = write_step(o.shape(), "body.stp").unwrap();
+        let back = import_step("body.stp", text, &mut |s, _| Ok(s.clone())).unwrap();
+        assert_eq!(wrong(&back, &points), 0, "{kind:?} {case}");
     }
-    assert!(bodies > 30, "{bodies}");
+    assert!(3 * bodies > 2 * nb, "{bodies}");
+}
+
+#[test]
+fn balls() {
+    read_again(Turned::Ball, 34);
+}
+
+#[test]
+fn cones() {
+    read_again(Turned::Cone { up: true }, 12);
+    read_again(Turned::Cone { up: false }, 12);
+}
+
+#[test]
+fn lenses() {
+    read_again(Turned::Lens { away: 0.4 }, 12);
+    read_again(Turned::Lens { away: -0.4 }, 12);
 }

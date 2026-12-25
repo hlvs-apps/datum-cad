@@ -11,13 +11,14 @@ use crate::error::{OrNull, Result};
 use crate::step_data::{StepFactors, StepModel};
 use crate::transfer::FinderProcess;
 use occt_brepadaptor::WireExplorer;
+use occt_geom::{geom2d::GeomCurve2d, Curve, GeomCurve, GeomSurface, Surface};
 use occt_gp::precision;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
 use occt_shapeanalysis::shape_extend::WireData;
 use occt_shapefix::ShapeFixWire;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
-use occt_topo::{Orientation, Vertex, Wire};
+use occt_topo::{Face, Orientation, Vertex, Wire};
 
 type Made = Result<std::result::Result<Ref<ss::TopologicalRepresentationItem>, MakeWireError>>;
 
@@ -70,7 +71,7 @@ fn edge_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderPr
     fix.fix_reorder(true)?;
     let wire = fix.wire_data();
 
-    if let Some(vertex) = vertex_of_seams(wire) {
+    if let Some(vertex) = vertex_of_seams(wire).filter(|_| is_whole_surface(wire, &tool.current_face)) {
         let vertex = make_step_vertex(model, &vertex, tool, fp, factors)?;
         let base = ss::Loop { base: topological_item() };
         let loop_vertex = model.cast(vertex);
@@ -102,6 +103,34 @@ fn edge_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderPr
     let entity = model.make(ss::EdgeLoop { base: ss::Loop { base: topological_item() }, edge_list });
     tool.bind(w, entity);
     Ok(Ok(entity.into()))
+}
+
+/// Whether a wire goes round all of its surface. A circle that is turned about an axis which it crosses is a surface with two
+/// parts: a vertex alone does not say which of them is the face.
+fn is_whole_surface(wire: &WireData, face: &Face) -> bool {
+    let Some(surface) = bt::surface(face).0 else { return true };
+    let sae = ShapeAnalysisEdge::new();
+    let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for i in 1..=wire.nb_edges() {
+        let (Some(c), first, last) = sae.pcurve_face(&wire.edge(i), face, true) else { return true };
+        for p in [first, last].into_iter().filter_map(|t| c.value(t).ok()) {
+            for (k, x) in [p.x(), p.y()].into_iter().enumerate() {
+                low[k] = low[k].min(x);
+                high[k] = high[k].max(x);
+            }
+        }
+    }
+    let (u1, u2, mut v1, mut v2) = surface.bounds();
+    if let Surface::Revolution(s) = &*surface {
+        // The file has the curve without the ends that it was trimmed to.
+        let mut meridian = s.basis_curve();
+        while let Curve::Trimmed(c) = &**meridian {
+            meridian = c.basis_curve();
+        }
+        (v1, v2) = (meridian.first_parameter(), meridian.last_parameter());
+    }
+    let is_all = |k: usize, size: f64| high[k] - low[k] > size * (1. - 1e-6);
+    is_all(0, u2 - u1) && is_all(1, v2 - v1)
 }
 
 /// The first vertex of a wire that only runs along a seam and back, like that of a whole sphere. Such a wire is written as
