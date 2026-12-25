@@ -540,7 +540,7 @@ impl ActorWrite {
         for sub in Iterator::of(start) {
             match sub.shape_type() {
                 ShapeEnum::Vertex if !model.parameters.write_vertex_single => Builder.add(&free_vertices, &sub)?,
-                ShapeEnum::Solid if !is_manifold => push_shells(&sub, &mut components, &mut group)?,
+                ShapeEnum::Solid if !is_manifold => push_shells(&sub, &mut components, &mut group),
                 kind => {
                     if !is_manifold && matches!(kind, ShapeEnum::Shell | ShapeEnum::Face) {
                         group.push(sub.clone());
@@ -748,7 +748,7 @@ fn split_non_manifold(shape: &Shape, is_manifold: bool) -> Result<Parts> {
     let (mut items, mut group) = (Vec::new(), Vec::new());
     for sub in Iterator::of(&non_manifold) {
         match sub.shape_type() {
-            ShapeEnum::Solid => push_shells(&sub, &mut items, &mut group)?,
+            ShapeEnum::Solid => push_shells(&sub, &mut items, &mut group),
             kind => {
                 if !is_manifold && kind == ShapeEnum::Shell {
                     group.push(sub.clone());
@@ -760,15 +760,14 @@ fn split_non_manifold(shape: &Shape, is_manifold: bool) -> Result<Parts> {
     Ok(Parts { manifold: manifold.into(), items, group, is_only_non_manifold })
 }
 
-/// The shells of a solid that is not manifold. They are marked as closed, in the shape itself, as in OCCT.
-fn push_shells(solid: &Shape, items: &mut Vec<Shape>, group: &mut Vec<Shape>) -> Result<()> {
+/// The shells of a solid that is not manifold, and the edges and vertices inside of it. They are marked as closed, in the
+/// shape itself, as in OCCT.
+fn push_shells(solid: &Shape, items: &mut Vec<Shape>, group: &mut Vec<Shape>) {
     for shell in Iterator::of(solid) {
-        let shell = Shape::from(topods::shell(&shell)?);
         shell.set_closed(true);
         items.push(shell.clone());
         group.push(shell);
     }
-    Ok(())
 }
 
 /// `STEPControl_ActorWrite::getNMSSRForGroup`: the representation of a group, and whether it was made just now.
