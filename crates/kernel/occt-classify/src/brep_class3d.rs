@@ -270,12 +270,16 @@ impl CurvesFaceIntersector {
         Ok(self.polyhedron.get())
     }
 
-    /// Lazily computed conservative 3D AABB of the face (only when `restr == true` and finite).
+    /// Lazily computed 3D AABB of the face (only when `restr == true` and finite), which has to hold all of it: a line
+    /// that misses it is not tried. OCCT has no such test. None where the box comes from points on a grid: a periodic
+    /// spline beyond its bounds.
     fn face_bbox(&mut self) -> Option<[f64; 6]> {
         if let Some(cached) = self.face_bbox {
             return cached;
         }
-        let bb = if !self.restr {
+        let periodic = self.surf.get_type() == occt_geom::SurfaceType::BSplineSurface
+            && (self.surf.is_u_periodic() || self.surf.is_v_periodic());
+        let bb = if !self.restr || periodic {
             None
         } else {
             let mut b = BndBox::default();

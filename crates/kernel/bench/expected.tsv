@@ -394,18 +394,18 @@ pairs	pins-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perfo
 pairs	pins-011-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-011-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-011-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-012-common	WRONG	no solid
-pairs	pins-012-cut	WRONG	not cut
-pairs	pins-012-fuse	WRONG	2 solids
+pairs	pins-012-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-012-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-012-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-013-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-013-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-013-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-014-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-014-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-014-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-015-common	WRONG	no solid
-pairs	pins-015-cut	WRONG	volume 554.9532 for 553.7227
-pairs	pins-015-fuse	WRONG	volume 554.9532 for 1349.849, 123 of 300 points on the wrong side
+pairs	pins-015-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-015-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-015-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
@@ -415,9 +415,9 @@ pairs	pins-017-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perfo
 pairs	pins-018-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-018-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-018-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-019-common	WRONG	no solid
-pairs	pins-019-cut	WRONG	volume 186.9845 for 181.3288, 11 of 300 points on the wrong side
-pairs	pins-019-fuse	WRONG	volume 186.9845 for 557.2893, 134 of 300 points on the wrong side
+pairs	pins-019-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-019-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-019-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
@@ -468,10 +468,10 @@ pairs	pins-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perfor
 pairs	pins-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-036-fuse	WRONG	3 of 300 points on the wrong side
+pairs	pins-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-037-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-037-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-037-fuse	WRONG	2 of 300 points on the wrong side
+pairs	pins-037-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-038-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-038-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-038-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc

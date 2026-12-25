@@ -33,7 +33,9 @@ fn ok<T, E>(r: std::result::Result<T, E>) -> Result<T, ()> {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn bnd_lib() {
-    run("bnd_lib", 0, |op, rd| {
+    let ring = std::cell::Cell::new(false);
+    run_with_rings("bnd_lib", 0, &ring, |op, rd| {
+        ring.set(op == "torus");
         let mut v = Vec::new();
         match op {
             "lin" => {

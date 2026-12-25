@@ -69,6 +69,15 @@ pub fn ulps(a: f64, b: f64) -> u64 {
     key(a).abs_diff(key(b))
 }
 
+/// The box of a patch of a ring: OCCT's may be too small (DEPARTURES.md). Where the port's reaches farther, it gets
+/// OCCT's number, so that only the rest is compared. `sides` are the places of the least and the greatest x, y and z.
+pub fn let_ring_box_reach_farther(port: &mut [f64], occt: &[f64], sides: [(usize, usize); 3]) {
+    for (least, greatest) in sides {
+        port[least] = port[least].max(occt[least]);
+        port[greatest] = port[greatest].min(occt[greatest]);
+    }
+}
+
 /// Tracks the worst disagreement over a run of comparisons, so a test can report it and assert a budget. With
 /// `OCCT_DIFFS` set, every number that differs is printed.
 #[derive(Default, Debug)]

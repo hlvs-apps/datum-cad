@@ -29,7 +29,12 @@ fn bnd_brep() {
             (None, Ok(())) => {
                 let mut v = Vec::new();
                 raw3(&mut v, &b);
-                t.check(op, i, &v, &fs(&c["r"]));
+                let occt = fs(&c["r"]);
+                // A line of the file that begins with 5 is a ring among its surfaces.
+                if text.split("\nSurfaces ").nth(1).is_some_and(|s| s.lines().any(|l| l.starts_with("5 "))) {
+                    let_ring_reach_farther(&mut v, &occt);
+                }
+                t.check(op, i, &v, &occt);
             }
         }
     }
