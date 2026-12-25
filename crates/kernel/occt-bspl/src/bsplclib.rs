@@ -1749,8 +1749,29 @@ pub fn poles_coefficients<P: Coords<D>, const D: usize>(
 // Knot insertion and removal, degree elevation, unperiodize, trimming (flat arrays of dimension `dim`)
 // =====================================================================================================
 
+/// How many knots [`insert_knots`] writes: it keeps two knots to add apart that `prepare_insert_knots` takes for one, when
+/// the first of them is within the tolerance of a knot that is there and the second is not.
+fn nb_inserted_knots(degree: i32, knots: &[f64], add_knots: &[f64], add_mults: Option<&[i32]>, tolerance: f64) -> usize {
+    let (mut k, mut nb, mut newest) = (0, 0, f64::NAN);
+    for (i, &u) in add_knots.iter().enumerate() {
+        let eps = tolerance.max(epsilon(u));
+        while k < knots.len() && knots[k] - u <= eps {
+            newest = knots[k];
+            k += 1;
+            nb += 1;
+        }
+        let is_there = (u - newest).abs() <= eps;
+        if !is_there && degree.min(add_mults.map_or(1, |m| m[i])) > 0 {
+            newest = u;
+            nb += 1;
+        }
+    }
+    nb + knots.len() - k
+}
+
 /// BSplCLib::PrepareInsertKnots: the sizes of the result of [`insert_knots`], or None when the knots to add are
-/// out of the parametric range (or not sorted). Returns (NbPoles, NbKnots).
+/// out of the parametric range (or not sorted), or when `insert_knots` would write behind the end of its arrays, as OCCT
+/// does. Returns (NbPoles, NbKnots).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_insert_knots(
     degree: i32,
@@ -1840,8 +1861,19 @@ pub fn prepare_insert_knots(
         nb_knots += 1;
         sigma += mu(k);
     }
+    if nb_inserted_knots(degree, knots, add_knots, add_mults, tolerance) > nb_knots as usize {
+        return None;
+    }
     let nb_poles = if periodic { sigma - last_knot_mult } else { sigma - degree - 1 };
     Some((nb_poles, nb_knots))
+}
+
+#[test]
+fn knots_that_are_one_knot_for_the_count_only() {
+    let (knots, mults) = ([0.0, 4.6, 8.0, 14.2, 16.4, 20.3, 23.502839628426056], [2, 1, 1, 1, 1, 1, 2]);
+    let count = |add: &[f64]| prepare_insert_knots(3, true, &knots, &mults, add, Some(&[3, 3]), 3.552713678800501e-15, false);
+    assert_eq!(count(&[3.552713678800501e-15, 4.263256414560602e-15]), None);
+    assert_eq!(count(&[1.0, 2.0]), Some((13, 9)));
 }
 
 /// The static Copy of BSplCLib.cxx: copies `n` values with wrap-around; `old_first`/`new_first` are 1-based and

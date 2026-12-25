@@ -324,20 +324,26 @@ fn bspline_box(h: &HCurve, bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Res
             }
         }
         let mut seg_tol = 2.0 * p_confusion();
+        let mut is_once_round = false;
         if s.is_periodic() {
             let period = s.last_parameter() - s.first_parameter();
             let direct = (a2 - a1).abs();
             let cross1 = (a2 - period - a1).abs();
             let cross2 = (a1 - period - a2).abs();
             let min_diff = mn(direct, mn(cross1, cross2));
+            is_once_round = direct > 0.5 * period && min_diff <= 100.0 * epsilon(s.last_parameter());
             if min_diff < seg_tol {
                 seg_tol = min_diff * 0.01;
             }
         } else if (a2 - a1).abs() < seg_tol {
             seg_tol = (a2 - a1).abs() * 0.01;
         }
-        s.segment(a1, a2, seg_tol)?;
-        Some(Arc::new(Curve::BSpline(s)))
+        match s.segment(a1, a2, seg_tol) {
+            Ok(()) => Some(Arc::new(Curve::BSpline(s))),
+            // The ends are too near to each other to be two knots: all of the curve too.
+            Err(_) if is_once_round => None,
+            Err(e) => return Err(e.into()),
+        }
     } else {
         None
     };
