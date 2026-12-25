@@ -2272,8 +2272,9 @@ its solids overlap, what they share counts once, and the report names the pairs.
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
 count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
-`clearance` (§9): of a blank only an upper bound is proven, and the volume of a part that nobody emits is
-INDETERMINATE. So is that of such a union if a `move` of the deliverable sets its members apart.
+`clearance` (§9): of a blank an upper bound can only pass and a lower one only fail, and the volume of a part
+that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
+so whatever they share is told.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
@@ -2353,8 +2354,8 @@ by up to one part in ten thousand.
 A value is feasible if `datum verify` passes the design with that value written in: every obligation, joint,
 spring and laser-cut plate. Besides, all that it emits can be built. `best known` instead of `optimal`, and
 a line `not known: …`, say that a value is INDETERMINATE that would be better, or could be: a mass there may
-be known only between two bounds. (Within 0.01 mm of the answer this is not said of an obligation that is
-only too near to its threshold.) Where the compiler rejects each of the 16 values that are tried, `optimize`
+be known only between two bounds. (Within 0.01 mm of the answer this is not said where nothing but an
+obligation too near to its threshold leaves it open.) Where the compiler rejects each of the 16 values that are tried, `optimize`
 shows the errors at the lower end of the range; a value between two of them may still compile.
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
@@ -2549,10 +2550,12 @@ Key semantics:
     Every verdict is decided.
   - **A part of it**: a body that a `cut` or an `intersect` takes something from on the way to the
     deliverable, such as the blank of a part, or both parts of a section view `cut(union(a, b), half)`. It is
-    measured as it was before the cut, and what holds the more the less there is of it holds for what is
-    emitted, too: `clearance >= x`, `interference <= x`, and `volume`, `mass` or `weight <= x`. These pass
-    where they hold, and the report says so. Everything else is INDETERMINATE, also a violation. To decide it, name
-    what is emitted: with `let a2 = cut(a, …)` and `emit assembly(a2, b)` ask for `clearance(a2, b)`.
+    measured as it was before the cut. What is emitted is no nearer to anything than that, shares no more with it
+    and holds no more. So `clearance >= x`, `interference <= x`, and `volume`, `mass` or `weight <= x` pass
+    where they hold for the blank, and `clearance <= x`, `interference >= x`, and `volume`, `mass` or
+    `weight >= x` fail where they do not; so does an `==` that the blank misses on that side. The report says so.
+    Everything else is INDETERMINATE. To decide it, name what is emitted: with `let a2 = cut(a, …)` and
+    `emit assembly(a2, b)` ask for `clearance(a2, b)`.
   - **Something else that was made from it**: a copy that is moved, rounded or cut and not emitted, or a body
     that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
     report says what to name instead.
@@ -2574,9 +2577,12 @@ Key semantics:
   moved. (A pass says so where there is one more copy that no operand names.)
   A body that no deliverable has anything to do with, such as a keep-out room, is measured where it was
   built if the design has neither connectors nor an `assembly`; else it is INDETERMINATE (a mechanism
-  design: §9.5). The part that a `pocket_to_fit` or its bevel is made for is seated in it.
-  A deliverable that cannot be built leaves the obligations on it INDETERMINATE and the design not
-  verified (exit `3`), whatever the obligations on the others come to.
+  design: §9.5). The part that a `pocket_to_fit` or its bevel is made for is seated in it, wherever the
+  deliverable puts the pocket, unless it is a member of the deliverable itself. (Where two pockets are made for one
+  part, or a connector places something, nothing says how it stands to a third body.)
+  A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
+  `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
+  obligations on the others come to.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -3935,7 +3941,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
+  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
+  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
