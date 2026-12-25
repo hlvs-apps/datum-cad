@@ -94,7 +94,13 @@ fn allowed(kind: Operation, volumes: &[f64]) -> (f64, f64) {
 
 /// An error when a `result` of this volume is outside of the `range` that the operands, of the volume `sum` together,
 /// allow. `unsure` is how far all the volumes may be off together. `remedy` ends the message.
-fn require_within((low, high): (f64, f64), sum: f64, unsure: f64, result: f64, remedy: impl FnOnce() -> &'static str) -> Answer<()> {
+fn require_within(
+    (low, high): (f64, f64),
+    sum: f64,
+    unsure: f64,
+    result: f64,
+    remedy: impl FnOnce() -> &'static str,
+) -> Answer<()> {
     let outside = f64::max(low - result, result - high);
     // (An error nobody knows is infinite, and allows everything.)
     if outside > VOLUME_OFF * sum + unsure {
@@ -128,7 +134,13 @@ pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Sh
             _ => return Ok(()),
         }
     }
-    require_within(allowed(kind, &volumes), volumes.iter().sum(), unsure, result.value, || "")
+    require_within(
+        allowed(kind, &volumes),
+        volumes.iter().sum(),
+        unsure,
+        result.value,
+        || "",
+    )
 }
 
 /// The result of a boolean on its way into the arena.
@@ -223,7 +235,9 @@ impl OcctCtx {
                 );
             }
         }
-        require_within(range, sum, unsure, result.value, || remedy_for(&shapes.iter().collect::<Vec<_>>()))
+        require_within(range, sum, unsure, result.value, || {
+            remedy_for(&shapes.iter().collect::<Vec<_>>())
+        })
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {
