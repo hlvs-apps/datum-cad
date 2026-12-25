@@ -714,24 +714,34 @@ impl Builder {
         });
         self.simulated_ends(data, lin, 1)?;
 
-        let ends = |start: bool, at_end: &mut i32| -> Result<()> {
-            let d = data.get();
-            let mut ok = false;
-            for (on_s, s) in [(1, s1), (2, s2)] {
-                let cp = d.vertex(start, on_s);
-                if cp.is_on_arc() && !ok {
-                    let goes_on = self.search_face(Some(spine), cp, s.face(), &mut Face::default())?;
-                    *at_end = i32::from(!goes_on);
-                    ok = !goes_on;
-                }
-            }
-            Ok(())
-        };
         if *intf != 0 && reverse {
-            ends(true, intf)?;
+            self.surface_ends(data, spine, [s1, s2], true, intf)?;
         }
         if *intl != 0 {
-            ends(false, intl)?;
+            self.surface_ends(data, spine, [s1, s2], false, intl)?;
+        }
+        Ok(())
+    }
+
+    /// Says in `at_end` whether a surface that ends on an edge of a face ends there, or goes on over the next face.
+    pub(crate) fn surface_ends(
+        &self,
+        data: &HSurfData,
+        spine: &HSpine,
+        [s1, s2]: [&BRepAdaptorSurface; 2],
+        start: bool,
+        at_end: &mut i32,
+    ) -> Result<()> {
+        let d = data.get();
+        for (on_s, s) in [(1, s1), (2, s2)] {
+            let cp = d.vertex(start, on_s);
+            if cp.is_on_arc() {
+                let goes_on = self.search_face(Some(spine), cp, s.face(), &mut Face::default())?;
+                *at_end = i32::from(!goes_on);
+                if !goes_on {
+                    break;
+                }
+            }
         }
         Ok(())
     }

@@ -6,9 +6,6 @@
 
 //! `FilletSurf`: the surfaces of a fillet of constant radius, without a new shape.
 
-// For the functions that are not ported yet.
-#![allow(dead_code, unused_variables)]
-
 mod builder;
 mod internal_builder;
 

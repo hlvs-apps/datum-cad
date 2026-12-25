@@ -48,7 +48,7 @@ pub mod builder;
 pub mod builder_0;
 mod builder_1;
 pub mod builder_2;
-mod builder_6;
+pub(crate) mod builder_6;
 pub mod builder_c1;
 mod builder_c2;
 mod builder_cn_crn;
