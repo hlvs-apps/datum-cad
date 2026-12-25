@@ -9,6 +9,7 @@
 mod copies;
 mod read;
 mod splines;
+mod unread;
 mod write;
 
 pub use copies::instance_rigid_copies;
@@ -17,4 +18,5 @@ pub use read::{
     products_with_surfaces, Facets, StepRead, StepTree,
 };
 pub use splines::{spline_of, step_contents, Splined, StepShapes};
+pub use unread::Unread;
 pub use write::{pin_step_header, write_step, write_step_assembly, write_step_named, AssemblyItem};

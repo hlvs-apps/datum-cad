@@ -17,6 +17,7 @@ pub mod edge;
 pub mod free_bounds;
 pub mod free_bounds_properties;
 pub mod geom;
+mod offset_iso;
 pub mod shape_contents;
 pub mod shape_tolerance;
 pub mod shell;
@@ -103,7 +104,7 @@ pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> f64 {
     let mut totcross = 0.0;
     for i in 1..=sewd.nb_edges() {
         let edge = sewd.edge(i);
-        let (c2d, f2d, l2d, _) = bt::curve_on_surface(&edge, face);
+        let (c2d, f2d, l2d, _) = crate::prelude::curve_on_surface(&edge, face);
         if let Some(c2d) = c2d {
             nbc += 1;
             let mut seq = Vec::new();

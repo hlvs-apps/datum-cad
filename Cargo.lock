@@ -4055,15 +4055,11 @@ name = "occt-io"
 version = "0.1.0"
 dependencies = [
  "occt-brepbuilder",
- "occt-bspl",
- "occt-extrema",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
  "occt-mesh",
  "occt-sewing",
- "occt-shapeanalysis",
- "occt-shapefix",
  "occt-topo",
 ]
 
@@ -4185,6 +4181,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-topo",
 ]
 
 [[package]]
@@ -4327,6 +4324,7 @@ dependencies = [
  "occt-geomfill",
  "occt-gp",
  "occt-gprop",
+ "occt-projapprox",
  "occt-shapeanalysis",
  "occt-shapefix",
  "occt-shapeprocess",

@@ -1,18 +1,16 @@
 //! The boundary representation itself: exact bytes, descriptions, validity, what shapes share.
 
-// Gone with the last function that is only declared.
-#![allow(unused_variables, clippy::ptr_arg)]
-
 use std::sync::Arc;
 
 use occt_check::Analyzer;
 use occt_topo::brep::tool;
 use occt_topo::topods::Iterator as Children;
-use occt_topo::{Explorer, Face, Shape, ShapeEnum};
+use occt_topo::{exact, Explorer, Face, Location, Shape, ShapeEnum};
 
 use crate::batch::side_by_side;
 use crate::context::OcctCtx;
-use crate::error::{called, fail, not_yet, Answer, Result};
+use crate::error::{called, fail, message, Answer, Result};
+use crate::history::FaceHist;
 
 /// Whether `s` is a valid shape (`BRepCheck_Analyzer`).
 pub(crate) fn is_valid(s: &Shape) -> Answer<bool> {
@@ -45,6 +43,42 @@ fn meet(a: &[usize], b: &[usize]) -> bool {
         }
     }
     false
+}
+
+/// The bytes that tell everything about `s` but its triangles (`occt_topo::exact`): two shapes with the same bytes are
+/// the same to every computation. The same shape has the same bytes in every run. With `check`, an error unless they
+/// read back to a shape with the same bytes.
+pub(crate) fn bytes_of(s: &Shape, check: bool) -> Answer<Vec<u8>> {
+    let bytes = [MAGIC, &exact::write(s)?].concat();
+    if check {
+        shape_of(&bytes, true)?;
+    }
+    Ok(bytes)
+}
+
+/// What the bytes begin with. The number changes with their form. (What the caches keep is also named by all sources of
+/// the kernel, so no run reads what another version wrote.)
+const MAGIC: &[u8] = b"DATUM-BREP 2\n";
+
+/// The shape of such bytes. With `check`, an error unless it has the same bytes again.
+pub(crate) fn shape_of(bytes: &[u8], check: bool) -> Answer<Shape> {
+    let Some(written) = bytes.strip_prefix(MAGIC) else {
+        fail!("the bytes are not a shape written by brep_bytes");
+    };
+    let shape = exact::read(written)?;
+    if check && exact::write(&shape)? != written {
+        fail!("the shape does not read back exactly");
+    }
+    Ok(shape)
+}
+
+/// The place `at` as the rows of its matrix, each with its part of the move.
+fn pose_of(at: &Location) -> Answer<[f64; 12]> {
+    let mut pose = [0.0; 12];
+    for (k, x) in (0..).zip(&mut pose) {
+        *x = at.transformation().value(k / 4 + 1, k % 4 + 1)?;
+    }
+    Ok(pose)
 }
 
 /// Whether a face of `s` has triangles or an edge a polygon. The boxes of a shape are those of its
@@ -102,19 +136,22 @@ impl OcctCtx {
         })
     }
 
-    /// The exact bytes of `h`, without triangles. They may not read back exactly.
+    /// The exact bytes of `h`, without triangles. Nobody has looked yet whether they read back.
     pub fn brep_write(&self, h: usize) -> Result<Vec<u8>> {
-        not_yet("brep_write")
+        called("brep_write", || bytes_of(self.shape(h)?, false))
     }
 
     /// The same. An error unless they read back to a shape with the same bytes.
     pub fn brep_bytes(&self, h: usize) -> Result<Vec<u8>> {
-        not_yet("brep_bytes")
+        called("brep_bytes", || bytes_of(self.shape(h)?, true))
     }
 
     /// Pushes the shape of such bytes. With `check`, an error unless it has the same bytes again.
     pub fn brep_load(&mut self, bytes: &[u8], check: bool) -> Result<usize> {
-        not_yet("brep_load")
+        called("brep_load", || {
+            let shape = shape_of(bytes, check)?;
+            self.push(shape, FaceHist::Unknown)
+        })
     }
 
     /// The bytes of every shape where it stands, one after the other, and how many each has: 0 for
@@ -128,7 +165,28 @@ impl OcctCtx {
         bytes: &mut Vec<u8>,
         lens: &mut Vec<u64>,
     ) -> Result<()> {
-        not_yet("shape_contents")
+        called("shape_contents", || {
+            let costs: Vec<usize> = hs.iter().map(|&h| self.cost(&[h])).collect();
+            let contents = side_by_side(&costs, threads, |k| {
+                let content = message("shape_contents", || {
+                    let s = self.shape(hs[k])?;
+                    let measured_as_written =
+                        Explorer::find(s, ShapeEnum::Face).more() && !carries_mesh(s);
+                    Ok(if measured_as_written {
+                        bytes_of(s, checked)?
+                    } else {
+                        Vec::new()
+                    })
+                });
+                content.unwrap_or_default()
+            });
+            bytes.reserve(contents.iter().map(Vec::len).sum());
+            for content in contents {
+                bytes.extend_from_slice(&content);
+                lens.push(content.len() as u64);
+            }
+            Ok(())
+        })
     }
 
     /// By shape, the digest of its bytes without its place (32 bytes), its place (row-major 3x4),
@@ -142,18 +200,27 @@ impl OcctCtx {
         poses: &mut Vec<f64>,
         ok: &mut Vec<u8>,
     ) -> Result<()> {
-        not_yet("mesh_keys")
-    }
-
-    /// The faces, edges and curves of `h` as numbers. (`brep.rs` of `datum-occt` reads them.)
-    /// `E0511` for a kind of surface or curve that has no description.
-    pub fn describe_brep(&mut self, h: usize) -> Result<Vec<f64>> {
-        not_yet("describe_brep")
-    }
-
-    /// Pushes the shape of such a description.
-    pub fn brep_rebuild(&mut self, data: &[f64]) -> Result<usize> {
-        not_yet("brep_rebuild")
+        called("mesh_keys", || {
+            let costs: Vec<usize> = hs.iter().map(|&h| self.cost(&[h])).collect();
+            let keys = side_by_side(&costs, threads, |k| {
+                let key = message("mesh_keys", || {
+                    let s = self.shape(hs[k])?;
+                    let bytes = bytes_of(&s.located(Location::default()), checked)?;
+                    let mut digest = [0; 32];
+                    let room = (self.digests.mesh_key)(&bytes, &mut digest);
+                    let pose = pose_of(s.location())?;
+                    Ok(room.then_some((digest, pose)))
+                });
+                key.ok().flatten()
+            });
+            for key in keys {
+                ok.push(key.is_some().into());
+                let (digest, pose) = key.unwrap_or_default();
+                digests.extend(digest);
+                poses.extend(pose);
+            }
+            Ok(())
+        })
     }
 }
 

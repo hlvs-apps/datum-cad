@@ -2,8 +2,9 @@
 //! ShapeFix_Solid: repairs the shells of a solid and turns them so that the solid is finite.
 
 use occt_classify::brep_class3d::SolidClassifier;
+use occt_classify::fclass2d::FClass2d;
 use occt_shapeanalysis::prelude::*;
-use occt_shapeanalysis::shape_analysis::FreeBounds;
+use occt_shapeanalysis::shape_analysis::{get_face_uv_bounds, FreeBounds};
 use occt_topo::{IndexedDataMapOfShapeListOfShape, State};
 
 use crate::root::ShapeFixRoot;
@@ -48,6 +49,38 @@ fn has_edges(s: &Shape) -> bool {
 struct Nesting {
     holes: IndexedDataMapOfShape<Vec<Shape>>,
     status: IndexedDataMapOfShape<i32>,
+}
+
+/// Where a shell is of which the first vertices lie on another one, as a bore that touches the walls of its box from inside:
+/// the middles of its edges and points inside of its faces are looked at, too. OCCT takes it for outside.
+fn state_of_touching(shell: &Shape, classifier: &mut SolidClassifier) -> Result<State> {
+    let mut state_at = |p: &Pnt| -> Result<Option<State>> {
+        classifier.perform(p, CONFUSION)?;
+        Ok(Some(classifier.state()).filter(|s| matches!(s, State::In | State::Out)))
+    };
+    for e in Explorer::find(shell, ShapeEnum::Edge) {
+        let (Some(c), first, last) = curve3d(&as_e(&e)) else { continue };
+        if let Some(state) = state_at(&c.value(0.5 * (first + last))?)? {
+            return Ok(state);
+        }
+    }
+    const NB: i32 = 6;
+    for f in Explorer::find(shell, ShapeEnum::Face) {
+        let f = as_f(&f);
+        let Some(s) = surface_of(&f) else { continue };
+        let (u1, u2, v1, v2) = get_face_uv_bounds(&f)?;
+        let inside = FClass2d::new(&f, P_CONFUSION)?;
+        for (i, j) in (1..NB).flat_map(|i| (1..NB).map(move |j| (i, j))) {
+            let at = |a: f64, b: f64, i: i32| a + (b - a) * f64::from(i) / f64::from(NB);
+            let p = Pnt2d::new(at(u1, u2, i), at(v1, v2, j));
+            if inside.perform(&p, true)? == State::In {
+                if let Some(state) = state_at(&s.value(p.x(), p.y())?)? {
+                    return Ok(state);
+                }
+            }
+        }
+    }
+    Ok(State::Out)
 }
 
 /// One turn of CollectSolids: which other shells lie on the finite side of shell `i`.
@@ -100,7 +133,7 @@ fn holes_of_shell(i: usize, shells: &[Shape], n: &mut Nesting, map_holes: &mut M
             }
         }
         if numon == 3 && state == State::On {
-            state = State::Out;
+            state = state_of_touching(shell2, &mut classifier)?;
         }
         if state != inf {
             if let Some(l) = n.holes.change_seek(shell1) {

@@ -288,6 +288,21 @@ pub struct ProjectCurveOnSurface {
     cache: Vec<(Pnt, Pnt2d)>,
 }
 
+/// The image of a point near a pole where the curve begins, looked for beside that of the one before. At the pole every `u` is
+/// as good as any other, so the search may end on the other side of it. Then all of the surface is searched.
+fn point_after_pole(surf: &mut ShapeAnalysisSurface, from: Pnt2d, p: Pnt, preci: f64, farthest: f64) -> Pnt2d {
+    let near = surf.next_value_of_uv(from, p, preci, farthest);
+    let gap = surf.gap();
+    if gap <= farthest + CONFUSION {
+        return near;
+    }
+    let found = surf.value_of_uv(p, preci);
+    if surf.gap() < gap {
+        return found;
+    }
+    surf.next_value_of_uv(from, p, preci, farthest)
+}
+
 impl Default for ProjectCurveOnSurface {
     fn default() -> Self {
         ProjectCurveOnSurface { surf: None, preci: CONFUSION, status: encode_status(Status::Ok), adjust_over_degen: 1, cache: Vec::new() }
@@ -517,6 +532,7 @@ impl ProjectCurveOnSurface {
                 c.0.distance(&pts.p3d[0]) > to_last && to_last < CONFUSION
             })
         };
+        let is_pole = [pts.p3d[0], pts.p3d[nb - 1]].map(|p| surf.degenerated_values(p, self.preci).is_some());
         let (line, is_recompute, is_from_cache_line) = self.get_line(surf, pts)?;
         if line.is_some() {
             let change_cycle = nearer_last(&self.cache, pts);
@@ -575,6 +591,15 @@ impl ProjectCurveOnSurface {
         let mut prev_p3d = Pnt::new(0., 0., 0.);
         let mut prev_p2d = Pnt2d::new(0., 0.);
         let mut p2d = Pnt2d::new(0., 0.);
+        let from_pole = if change_cycle { is_pole[1] } else { is_pole[0] };
+        // The second point is looked for from the first, the third from both.
+        let next = |surf: &mut ShapeAnalysisSurface, ii: usize, from, p, farthest| {
+            if from_pole && ii <= 3 {
+                point_after_pole(surf, from, p, preci, farthest)
+            } else {
+                surf.next_value_of_uv(from, p, preci, farthest)
+            }
+        };
         for ii in 1..=nb {
             let ix = if change_cycle { nb - ii + 1 } else { ii };
             let p3d = pts.p3d[ix - 1];
@@ -597,7 +622,7 @@ impl ProjectCurveOnSurface {
                     } else if ix == nb {
                         p2d = iso.value_p2;
                     } else {
-                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap);
+                        p2d = next(surf, ii, p2d, p3d, CONFUSION + 1000. * gap);
                         gap = surf.gap();
                     }
                 } else if iso.type_u {
@@ -632,7 +657,7 @@ impl ProjectCurveOnSurface {
                             None => p2d = surf.value_of_uv(p3d, preci),
                         }
                     } else {
-                        p2d = surf.next_value_of_uv(p2d, p3d, preci, CONFUSION + 1000. * gap);
+                        p2d = next(surf, ii, p2d, p3d, CONFUSION + 1000. * gap);
                     }
                     gap = surf.gap();
                 }

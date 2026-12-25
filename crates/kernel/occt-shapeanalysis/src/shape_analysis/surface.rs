@@ -14,6 +14,7 @@ use occt_approx2::iso_curve::iso_curve;
 use occt_gp::{elslib, Pnt, Pnt2d, precision, Vec3};
 
 use crate::shape_analysis::curve::ShapeAnalysisCurve;
+use crate::shape_analysis::offset_iso::OffsetIso;
 use crate::shape_analysis::adjust_by_period;
 
 #[inline]
@@ -1261,6 +1262,11 @@ impl ShapeAnalysisSurface {
 
         let mut p_box = BndBox::new();
         p_box.set(&p3d);
+        if self.ad_sur.get_type() == SurfaceType::OffsetSurface {
+            let Ok(found) = self.uv_from_iso_of_offset(&p3d, preci, (*u, *v), the_min, &p_box) else { return precision::REAL_LAST };
+            (the_min, *u, *v) = found;
+            return the_min;
+        }
         let sac = ShapeAnalysisCurve::new();
 
         let mut uv = true;
@@ -1325,6 +1331,67 @@ impl ShapeAnalysisSurface {
         *u = uu;
         *v = vv;
         the_min
+    }
+
+    /// UVFromIso on an offset surface: only the four borders are curves, the other isolines are evaluated on the surface.
+    /// `from` with its distance `the_min` is where the search begins.
+    fn uv_from_iso_of_offset(
+        &self,
+        p3d: &Pnt,
+        preci: f64,
+        from: (f64, f64),
+        mut the_min: f64,
+        p_box: &BndBox,
+    ) -> occt_extrema::Result<(f64, f64, f64)> {
+        let sac = ShapeAnalysisCurve::new();
+        let (mut uu, mut vv) = from;
+        let mut uv = true;
+        for num in 0..6 {
+            uv = num < 3;
+            let (par, border) = match num {
+                0 => (self.uf, Some((&self.iso_uf, &self.bnd_uf))),
+                1 => (self.ul, Some((&self.iso_ul, &self.bnd_ul))),
+                2 => (from.0, None),
+                3 => (self.vf, Some((&self.iso_vf, &self.bnd_vf))),
+                4 => (self.vl, Some((&self.iso_vl, &self.bnd_vl))),
+                _ => (from.1, None),
+            };
+            let (dist, _, other) = if let Some((iso, iso_box)) = border {
+                let Some(iso) = iso else { continue };
+                if iso_box.distance(p_box) > the_min {
+                    continue;
+                }
+                sac.project_adaptor(&GeomAdaptorCurve::new(iso)?, p3d, preci, true)
+            } else {
+                sac.project_adaptor(&OffsetIso::new(&self.ad_sur, uv, par)?, p3d, preci, true)
+            };
+            if dist < the_min {
+                the_min = dist;
+                (uu, vv) = if uv { (par, other) } else { (other, par) };
+            }
+        }
+
+        let (mut prev_u, mut prev_v) = from;
+        for _ in 0..5 {
+            if (prev_u == uu && prev_v == vv) || the_min <= preci {
+                break;
+            }
+            (prev_u, prev_v) = (uu, vv);
+            for is_second in [false, true] {
+                let iso = OffsetIso::new(&self.ad_sur, uv, if uv { uu } else { vv })?;
+                let (dist, _, other) = if is_second {
+                    sac.project_act(&iso, p3d, preci)
+                } else {
+                    sac.project_adaptor(&iso, p3d, preci, true)
+                };
+                if dist < the_min {
+                    the_min = dist;
+                    *(if uv { &mut vv } else { &mut uu }) = other;
+                }
+                uv = !uv;
+            }
+        }
+        Ok((the_min, uu, vv))
     }
 
     pub fn compute_boxes(&mut self) {

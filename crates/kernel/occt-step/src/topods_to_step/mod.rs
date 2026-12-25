@@ -31,7 +31,8 @@ use crate::error::Result;
 use crate::geom_to_step::item;
 use crate::step_data::StepModel;
 use crate::transfer::{Binder, FinderProcess};
-use occt_topo::Shape;
+use occt_geom::geom2d::HCurve2d;
+use occt_topo::{brep, Edge, Face, Shape};
 
 pub use tool::Tool;
 
@@ -108,6 +109,16 @@ pub fn add_result(fp: &mut FinderProcess, shape: &Shape, entity: impl Into<Ref<A
 /// `AddResult` for all shapes of a tool.
 pub fn add_results(fp: &mut FinderProcess, tool: &Tool) -> Result<()> {
     tool.shapes().try_for_each(|(shape, entity)| add_result(fp, shape, entity))
+}
+
+/// `BRep_Tool::CurveOnSurface`: the curve of an edge on a face and its range. On a plane the edge may have none of its own;
+/// then it is projected, and approximated where that gives no line, conic or spline.
+fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f64)> {
+    if let (Some(curve), first, last, true) = brep::tool::curve_on_surface(e, f) {
+        return Ok((Some(curve), first, last));
+    }
+    let (Some(surface), place) = brep::tool::surface(f) else { return Ok((None, 0., 0.)) };
+    Ok(occt_projapprox::brep_tool::curve_on_plane(e, &surface, &place)?)
 }
 
 fn topological_item() -> TopologicalRepresentationItem {

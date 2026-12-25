@@ -40,7 +40,7 @@
 {"group": "STEP out and in", "name": "read-offset_dome", "run": ["read", "{fixtures}/offset_dome.step"], "volume": 684.294485, "within": 0.0147, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-half_offset_turning", "run": ["read", "{fixtures}/half_offset_turning.step"], "volume": 3452.20088, "within": 0.07, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-joined_offset_turning", "run": ["read", "{fixtures}/joined_offset_turning.step"], "volume": 16634.0568, "within": 0.334, "by": "OCCT 7.9.2"}
-{"group": "STEP out and in", "name": "read-offset_spline_wall", "run": ["read", "{fixtures}/offset_spline_wall.step"], "volume": -7107.88854, "within": 0.143, "sheets": 1, "by": "OCCT 7.9.2"}
+{"group": "STEP out and in", "name": "read-offset_spline_wall", "run": ["read", "{fixtures}/offset_spline_wall.step"], "volume": -6652.2903, "within": 1.4, "sheets": 1, "by": "the area inside of 100,000 points of the curve; OCCT 7.9.2 says -7107.9"}
 {"group": "STEP out and in", "name": "read-solid_and_sheet", "run": ["read", "{fixtures}/solid_and_sheet.step"], "volume": 10998.1033, "within": 0.221, "sheets": 1, "by": "OCCT 7.9.2"}
 {"group": "STEP out and in", "name": "read-b16_post_in_swept_track", "run": ["read", "{fixtures}/b16_post_in_swept_track.step"], "volume": 15907152.7, "within": 318.0, "by": "OCCT 7.9.2"}
 {"group": "STL and BREP files", "name": "stl-box-with-bore", "run": ["stl", "(cut (box 10 10 10) (move 5 5 -1 (cyl 2 12)))", "{scratch}"], "value": {"value": [874.336293856, 0.8]}}

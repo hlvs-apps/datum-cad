@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use super::make_step_wire::make_step_wire;
-use super::{topological_item, MakeFaceError, Tool};
+use super::{curve_on_surface, topological_item, MakeFaceError, Tool};
 use crate::entities::step_geom as sg;
 use crate::entities::step_repr::{DefinitionalRepresentation, Representation, RepresentationContext};
 use crate::entities::step_shape as ss;
@@ -175,7 +175,7 @@ fn pcurve(
     tool: &Tool,
     factors: &StepFactors,
 ) -> Result<()> {
-    let (Some(mut c), first, last, _) = bt::curve_on_surface(e, f) else { return Ok(()) };
+    let (Some(mut c), first, last) = curve_on_surface(e, f)? else { return Ok(()) };
     // A wire that became a vertex has no entities for its edges.
     if bt::degenerated(e) || !tool.is_bound(e) {
         return Ok(());

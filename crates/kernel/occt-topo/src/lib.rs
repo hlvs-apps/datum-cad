@@ -8,6 +8,7 @@ pub mod bin_tools;
 pub mod brep;
 pub mod brep_tools;
 pub mod error;
+pub mod exact;
 pub mod nc_map;
 mod shape_set;
 pub mod poly;

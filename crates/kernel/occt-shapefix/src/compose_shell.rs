@@ -26,6 +26,7 @@ use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::wire::ShapeFixWire;
 use crate::wire_segment::ShapeFixWireSegment;
+use crate::wire_steps::is_turned;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
@@ -2118,6 +2119,8 @@ impl ShapeFixComposeShell {
             let mut sfw = ShapeFixWire::new();
             sfw.set_face(&self.face);
             sfw.set_precision(self.root.precision());
+            sfw.is_cut = true;
+            let is_at_poles = surface_of(&self.face).is_some_and(|s| is_turned(&s));
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {
@@ -2129,7 +2132,16 @@ impl ShapeFixComposeShell {
                     wires.remove(i);
                     continue;
                 }
-                sfw.load_wire_data(sbwd.clone());
+                let mut sbwd = sbwd.clone();
+                if is_at_poles {
+                    // Without these edges the wire is laid to the side of the poles on which the face is.
+                    for jl in (1..=sbwd.nb_edges()).rev() {
+                        if bt::degenerated(&sbwd.edge(jl)) {
+                            sbwd.remove(jl);
+                        }
+                    }
+                }
+                sfw.load_wire_data(sbwd);
                 sfw.fix_shifted()?;
                 for jl in 1..=sfw.nb_edges() {
                     let e = sfw.wire_data().edge(jl);

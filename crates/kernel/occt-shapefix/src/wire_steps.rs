@@ -326,7 +326,7 @@ fn copy_reverse_pcurves(toedge: &Edge, fromedge: &Edge, reverse: bool) {
 const SAME_DIRECTION: f64 = 0.01;
 
 /// Whether `u` is an angle about an axis, which the surface can touch in a pole: that of a ball, the tip of a cone.
-fn is_turned(s: &Surface) -> bool {
+pub(crate) fn is_turned(s: &Surface) -> bool {
     matches!(s, Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_))
 }
 
@@ -342,13 +342,16 @@ fn border_at_pole(before: &Edge, after: &Edge, face: &Face) -> Result<f64> {
 }
 
 /// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
-/// other way.
+/// other way. Into `long` come the edges before and after a pole at which it still does: the edge without length between
+/// them has to go the long way round.
 ///
 /// Where a wire passes a pole, its next edge leaves the pole at another `u`, or at the same one. The face lies to the left of
 /// the wire, so at a pole on the upper border of the face the wire goes on at a smaller `u`, and on the lower border at a
 /// larger one. An edge that goes to a pole and back has the face on both sides: there `u` changes by a whole turn. OCCT does
 /// not look at this. It takes the wire as it finds it, and the face becomes what is on the other side, or lies over itself.
-fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
+///
+/// `is_given`: the edge had its curve on the surface before the healing. Between two such edges `u` stays as it is.
+fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64, is_given: impl Fn(&Edge) -> bool, long: &mut Vec<(Edge, Edge)>) -> Result<bool> {
     const TURN: f64 = 2. * std::f64::consts::PI;
     let sae = ShapeAnalysisEdge::new();
     let nb = edges.len();
@@ -381,6 +384,8 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
         let nearest = is[i] - TURN * (is[i] / TURN).round();
         must.push(if poles[i] == 0. {
             nearest
+        } else if is_given(&edges[i]) && is_given(&edges[before(i)]) {
+            is[i]
         } else if nearest.abs() > SAME_DIRECTION {
             -poles[i] * (-poles[i] * is[i]).rem_euclid(TURN)
         } else if edges[i].is_partner(&edges[before(i)]) {
@@ -390,8 +395,17 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
             nearest
         });
     }
-    // Between two edges that touch each other at a pole is nothing, or everything. A wire comes back to the u where it began,
-    // or goes once round the pole at which it is not, and that one is inside the face.
+    // Between two edges that touch each other at a pole is nothing, or everything. If they touch at both poles it is a narrow
+    // strip, or all of the surface, cut open.
+    if touching.iter().all(|&t| t) {
+        for i in 0..nb {
+            let width = (-poles[i] * is[i]).rem_euclid(TURN);
+            must[i] = -poles[i] * if width < precision::parametric(CONFUSION) { TURN } else { width };
+        }
+        touching.fill(false);
+    }
+    // A wire comes back to the u where it began, or goes once round the pole at which it is not, and that one is inside the
+    // face.
     let mut lap = (ends.iter().map(|(a, b)| b - a).chain(must.iter().copied()).sum::<f64>() / TURN).round();
     for i in 0..nb {
         if touching[i] && poles[i] * lap > 0. {
@@ -399,16 +413,20 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
             lap -= poles[i];
         }
     }
+    // More than once round no wire goes: this one has its face on the right, against what the file says.
+    if lap.abs() > 1. {
+        return Ok(false);
+    }
     let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 1.;
     if !(0..nb).any(wrong) {
         return Ok(false);
     }
-    // A wire that goes round does not end where it began: one jump then stays as it is, and `fix_degenerated_edge` makes its
-    // edge the right way round.
+    // A wire that goes round does not end where it began: one jump then stays as it is.
     let ordinary = |i: usize| poles[i] != 0. && !touching[i] && !edges[i].is_partner(&edges[before(i)]);
     let first = (0..nb).find(|&i| ordinary(i)).or_else(|| (0..nb).find(|&i| wrong(i))).unwrap_or(0);
     let sbe = ShapeBuildEdge;
     let (mut du, mut any) = (0., false);
+    let mut turned = vec![0.; nb];
     for i in (first + 1..nb).chain(0..first) {
         du += must[i] - is[i];
         let turns = (du / TURN).round() * TURN;
@@ -416,10 +434,13 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, p
             if let (Some(c), _, _) = sae.pcurve_face(&edges[i], face, true) {
                 sbe.replace_pcurve(&edges[i], shifted(&c, turns, 0.)?, face);
                 update_edge_uv_points(&edges[i], face)?;
+                turned[i] = turns;
                 any = true;
             }
         }
     }
+    let stays = |&i: &usize| poles[i] != 0. && (must[i] - is[i] - turned[i] + turned[before(i)]).abs() > 1.;
+    long.extend((0..nb).filter(stays).map(|i| (edges[before(i)].clone(), edges[i].clone())));
     Ok(any)
 }
 
@@ -624,9 +645,11 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        if is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec)? {
+        let mut long = Vec::new();
+        if is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec, |e| self.has_own_pcurve(e, &face), &mut long)? {
             self.statuses.last_fix |= enc(Status::Done1);
         }
+        self.long_at_pole = long;
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
         if (umin + umax - suf - sul).abs() < u_range && (vmin + vmax - svf - svl).abs() < v_range && !self.last_fix_status(Status::Done) {
             return Ok(false);
@@ -675,14 +698,10 @@ impl ShapeFixWire {
         let n2 = if num > 0 { num } else { nb };
         let n1 = if n2 > 1 { n2 - 1 } else { nb };
         let lack = self.analyzer.last_check_status(Status::Done1);
-        // The face is on the side of `turn_at_poles`, where the file has no such edge of its own.
         let (before, after) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
-        let bare = lack && !bt::degenerated(&before) && !bt::degenerated(&after);
-        if bare && surface_of(&face).is_some_and(|s| is_turned(&s)) {
+        if lack && self.long_at_pole.iter().any(|(a, b)| a.is_same(&before) && b.is_same(&after)) {
             let u = p2d2.x() - p2d1.x();
-            if u.abs() > SAME_DIRECTION && u * border_at_pole(&before, &after, &face)? > 0. {
-                p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
-            }
+            p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
         }
         let vect = Vec2d::from_points(&p2d1, &p2d2);
         let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(p2d1, Dir2d::from_vec(&vect)?)));

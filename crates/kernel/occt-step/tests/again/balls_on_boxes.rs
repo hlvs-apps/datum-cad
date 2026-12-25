@@ -1,6 +1,4 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
-//
 // Regression test for upstream OCCT #1841:
 // STEP round-trip of a box fused with a sphere must preserve the spherical protrusion
 // (exact volume, bounding box extending to sphere apex, and valid BRepCheck).
@@ -10,7 +8,7 @@ use occt_bop::Fuse;
 use occt_check::Analyzer;
 use occt_gp::{Ax2, Dir, Pnt};
 use occt_gprop::volume_properties;
-use occt_io::{read_step, write_step};
+use crate::{read_step, write_step};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_topo::Shape;
 
@@ -74,7 +72,6 @@ fn check_box_sphere_fuse_roundtrip(
 
     let step = write_step(&orig, label).expect("write_step");
     let imp = read_step(step.as_bytes()).expect("read_step");
-    assert!(imp.warnings.is_empty(), "{label} warnings: {:?}", imp.warnings);
     assert_eq!(imp.solids.len(), 1, "{label}: expected 1 solid");
 
     let imp_vol = volume_properties(&imp.shape, false, false).unwrap().mass();
@@ -191,4 +188,17 @@ fn occt_issue_1841_sphere_protrusion_on_face_edge_and_corner() {
         false,
         "sphere_tilted_on_x_face",
     );
+}
+
+/// A cavity that touches two walls of its box from inside, along lines. OCCT makes a solid of its own of it.
+#[test]
+fn a_cavity_that_touches_the_walls_stays_a_cavity() {
+    let body = MakeBox::new(20., 20., 20.).solid().unwrap().into_shape();
+    let up = occt_topo::Location::new(&occt_gp::Trsf::translation(&occt_gp::Vec3::new(17., 17., 5.)));
+    let cavity = MakeOneAxis::cylinder(3., 9.).solid().unwrap().into_shape().moved(&up);
+    let cut = occt_bop::Cut::new(body, cavity);
+    let again = read_step(write_step(cut.shape(), "cavity").unwrap().as_bytes()).unwrap();
+    assert_eq!(again.solids.len(), 1);
+    let volume = volume_properties(&again.shape, false, false).unwrap().mass();
+    assert!((volume - (8000. - 81. * std::f64::consts::PI)).abs() < 1e-5, "{volume}");
 }

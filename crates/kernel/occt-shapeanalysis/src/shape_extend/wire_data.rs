@@ -533,12 +533,12 @@ fn swap_seam(s: &Shape, f: &Face) {
     let mut the_face = f.clone();
     the_face.set_orientation(Orientation::Forward);
 
-    let (c2df, uff, ulf) = match bt::curve_on_surface(&e, &the_face) {
+    let (c2df, uff, ulf) = match crate::prelude::curve_on_surface(&e, &the_face) {
         (Some(c), f1, l1, _) => (c, f1, l1),
         (None, _, _, _) => return,
     };
     e.set_orientation(Orientation::Reversed);
-    let c2dr = match bt::curve_on_surface(&e, &the_face) {
+    let c2dr = match crate::prelude::curve_on_surface(&e, &the_face) {
         (Some(c), _, _, _) => c,
         (None, _, _, _) => return,
     };
