@@ -215,6 +215,7 @@ fn difference(port: &Value, occt: &Value, at: &str) -> Option<String> {
 }
 
 /// Are two values equal to the last bit?
+#[allow(dead_code)] // Not every program with this file asks.
 pub fn equal(port: &Value, occt: &Value) -> bool {
     difference(port, occt, "").is_none()
 }
