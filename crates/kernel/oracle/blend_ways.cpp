@@ -1,7 +1,8 @@
 // The ways a fillet uses the walkers beside a plain walk: a start that lies outside a face, going on past an end, known
 // singular sections, the vertices of the spine, checks switched off, contacts that go back from an edge to its face,
-// welds with penetration and ruled sections, and BRepBlend_AppSurf. Prints blend_ways_all.json; with the argument
-// `small` only the few cases of goldens/blend_ways.json.
+// welds with penetration and ruled sections, and BRepBlend_AppSurf. Prints blend_ways_all.json, with the argument
+// `sections` the sections as circles, lines and points of blend_sections_all.json, and with `small` a few cases of both
+// for goldens/blend_ways.json.
 #include "blend_line.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBlend_AppFunc.hxx>
@@ -70,8 +71,116 @@ static std::vector<double> list(const math_Vector& v) {
   return r;
 }
 
+static void add(std::vector<double>& v, const gp_Circ& c) {
+  add(v, c.Location());
+  for (const gp_Dir& d : {c.Axis().Direction(), c.XAxis().Direction(), c.YAxis().Direction()}) add(v, gp_Vec(d));
+  v.push_back(c.Radius());
+}
+static void add(std::vector<double>& v, const gp_Lin& l) {
+  add(v, l.Location());
+  add(v, gp_Vec(l.Direction()));
+}
+
+/// The section as a curve at three parameters of the guide, whether it is a solution or not. NaN stands for an exception.
+template <class C, class F> static std::string curves(const char* name, const std::vector<double>& at, F section) {
+  std::vector<double> v;
+  for (double w : at) {
+    try {
+      double a = 0, b = 0;
+      C c;
+      section(w, a, b, c);
+      v.push_back(a);
+      v.push_back(b);
+      add(v, c);
+    } catch (Standard_Failure const&) { v.push_back(std::nan("")); }
+  }
+  return std::string(",\"") + name + "\":" + arr(v);
+}
+
+/// Seven points and tangents of the section.
+template <class F> static std::string points(const char* name, const std::vector<double>& at, F section) {
+  std::vector<double> v;
+  for (double w : at) {
+    try {
+      NCollection_Array1<gp_Pnt> p(1, 7);
+      NCollection_Array1<gp_Vec> t(1, 7);
+      bool ok = section(w, p, t);
+      v.push_back(ok);
+      for (int i = 1; i <= 7; i++) add(v, p(i));
+      if (ok) for (int i = 1; i <= 7; i++) add(v, t(i));
+    } catch (Standard_Failure const&) { v.push_back(std::nan("")); }
+  }
+  return std::string(",\"") + name + "\":" + arr(v);
+}
+
+/// The sections beside an edge as circles, lines and points, by all functions that give them.
+static std::string sections(const Beside& b, const Spine& sp, const TopTools_IndexedDataMapOfShapeListOfShape& ef) {
+  double len = sp.last - sp.first;
+  std::vector<double> at{sp.first + 0.2 * len, sp.first + 0.45 * len, sp.first + 0.8 * len};
+  gp_Pnt p;
+  gp_Vec t;
+  sp.el->D1(at[1], p, t);
+  double x[4];
+  if (!beside(b.F1, b.s1, p, t, 0.7, x[0], x[1]) || !beside(b.F2, b.s2, p, t, 0.8, x[2], x[3])) return "";
+  std::string s = ",\"at\":" + arr(at) + ",\"x\":" + arr({x[0], x[1], x[2], x[3]});
+  occ::handle<Law_Linear> law = new Law_Linear();
+  law->Set(sp.first, 0.9, sp.last, 1.1);
+  BlendFunc_ConstRad cr(b.s1, b.s2, sp.el);
+  cr.Set(1.0, b.choix);
+  s += curves<gp_Circ>("const_rad", at, [&](double w, double& i, double& j, gp_Circ& c) { cr.Section(w, x[0], x[1], x[2], x[3], i, j, c); });
+  BlendFunc_EvolRad er(b.s1, b.s2, sp.el, law);
+  er.Set(b.choix);
+  s += curves<gp_Circ>("evol_rad", at, [&](double w, double& i, double& j, gp_Circ& c) { er.Section(w, x[0], x[1], x[2], x[3], i, j, c); });
+  BlendFunc_Chamfer ch(b.s1, b.s2, sp.el);
+  ch.Set(0.7, 0.8, b.choix);
+  s += curves<gp_Lin>("chamfer", at, [&](double w, double& i, double& j, gp_Lin& c) { ch.Section(w, x[0], x[1], x[2], x[3], i, j, c); });
+  BlendFunc_ChAsym ca(b.s1, b.s2, sp.el);
+  ca.Set(0.7, 0.8, b.choix);
+  s += curves<gp_Lin>("ch_asym", at, [&](double w, double& i, double& j, gp_Lin& c) { ca.Section(w, x[0], x[1], x[2], x[3], i, j, c); });
+  BlendFunc_Ruled ru(b.s1, b.s2, sp.el);
+  s += points("ruled", at, [&](double w, NCollection_Array1<gp_Pnt>& q, NCollection_Array1<gp_Vec>& d) { return ru.GetSection(w, x[0], x[1], x[2], x[3], q, d); });
+  occ::handle<BRepAdaptor_Curve> c = new BRepAdaptor_Curve(b.e);
+  BlendFunc_CSConstRad cc(b.s1, c, sp.el);
+  cc.Set(1.0, b.choix);
+  s += curves<gp_Circ>("cs_const_rad", at, [&](double w, double& i, double& j, gp_Circ& k) { cc.Section(w, x[0], x[1], w, i, j, k); });
+  s += points("cs_const_rad_points", at, [&](double w, NCollection_Array1<gp_Pnt>& q, NCollection_Array1<gp_Vec>& d) { return cc.GetSection(w, x[0], x[1], w, q, d); });
+  occ::handle<Law_Linear> along = new Law_Linear();
+  along->Set(sp.first, sp.first, sp.last, sp.last);
+  BlendFunc_CSCircular ci(b.s1, c, sp.el, along);
+  ci.Set(1.0, b.choix);
+  s += curves<gp_Circ>("cs_circular", at, [&](double w, double& i, double& j, gp_Circ& k) { ci.Section(w, x[0], x[1], w, i, j, k); });
+  s += points("cs_circular_points", at, [&](double w, NCollection_Array1<gp_Pnt>& q, NCollection_Array1<gp_Vec>& d) { return ci.GetSection(w, x[0], x[1], w, q, d); });
+  auto on1 = arcsOf(ef, b.F1, b.e), on2 = arcsOf(ef, b.F2, b.e);
+  if (on1.empty() || on2.empty()) return s;
+  occ::handle<BRepTopAdaptor_TopolTool> d1 = new BRepTopAdaptor_TopolTool(b.s1), d2 = new BRepTopAdaptor_TopolTool(b.s2);
+  occ::handle<Adaptor2d_Curve2d> pc1 = arcOf(d1, on1[0].first), pc2 = arcOf(d2, on2[0].first);
+  double y1 = 0.6 * pc1->FirstParameter() + 0.4 * pc1->LastParameter(), y2 = 0.6 * pc2->FirstParameter() + 0.4 * pc2->LastParameter();
+  s += ",\"arcs\":[" + std::to_string(on1[0].first) + "," + std::to_string(on2[0].first) + "],\"y\":" + arr({y1, y2});
+  int petit = b.or1 == TopAbs_REVERSED ? 3 : 1;
+  if (b.choix % 2 == 0) petit++;
+  s += ",\"petit\":" + std::to_string(petit);
+  // These two take the plane of the section from the last Set(Param).
+  BRepBlend_SurfRstConstRad sc(b.s1, b.s2, pc2, sp.el);
+  sc.Set(1.0, petit);
+  s += curves<gp_Circ>("surf_rst_const_rad", at, [&](double w, double& i, double& j, gp_Circ& k) { sc.Set(w); sc.Section(w, x[0], x[1], y2, i, j, k); });
+  BRepBlend_SurfRstEvolRad se(b.s1, b.s2, pc2, sp.el, law);
+  se.Set(petit);
+  s += curves<gp_Circ>("surf_rst_evol_rad", at, [&](double w, double& i, double& j, gp_Circ& k) { se.Set(w); se.Section(w, x[0], x[1], y2, i, j, k); });
+  // Two points of the arcs are far from each other: a radius that reaches both.
+  BRepBlend_RstRstConstRad rc(b.s1, pc1, b.s2, pc2, sp.el);
+  rc.Set(20.0, b.choix);
+  s += curves<gp_Circ>("rst_rst_const_rad", at, [&](double w, double& i, double& j, gp_Circ& k) { rc.Section(w, y1, y2, i, j, k); });
+  occ::handle<Law_Linear> wide = new Law_Linear();
+  wide->Set(sp.first, 20.0, sp.last, 22.0);
+  BRepBlend_RstRstEvolRad re(b.s1, pc1, b.s2, pc2, sp.el, wide);
+  re.Set(b.choix);
+  s += curves<gp_Circ>("rst_rst_evol_rad", at, [&](double w, double& i, double& j, gp_Circ& k) { re.Section(w, y1, y2, i, j, k); });
+  return s;
+}
+
 int main(int argc, char** argv) {
   bool small = argc > 1 && std::string(argv[1]) == "small";
+  bool alone = argc > 1 && std::string(argv[1]) == "sections";
   std::cout.rdbuf(nullptr);  // OCCT writes to it.
   oracle::Out out;
   out.begin("blend_ways");
@@ -88,6 +197,13 @@ int main(int argc, char** argv) {
     TopTools_IndexedDataMapOfShapeListOfShape ef;
     TopExp::MapShapesAndAncestors(solid, TopAbs_EDGE, TopAbs_FACE, ef);
     std::vector<Beside> all = besides(faces, edges, ef);
+    if (small || alone) for (const Beside& b : all) {
+      if (!want(11)) continue;
+      Spine sp = spineOf(b.e, false);
+      std::string s = sections(b, sp, ef);
+      if (!s.empty()) out.case_(headOf(b, "section", name, sp) + s + "}");
+    }
+    if (alone) continue;
     // Between two surfaces.
     const char* ways[] = {"plain", "outside", "go_on", "go_on_first", "go_on_second", "singular", "vertices", "unchecked", "natural", "other_domains"};
     for (const Beside& b : all) {
@@ -95,7 +211,7 @@ int main(int argc, char** argv) {
         for (int what : {0, 4, 6, 7, 8, 12, 13, 10}) {
           if ((way == 0) != (what == 12 || what == 13)) continue;
           for (int longer = 0; longer < 2; longer++) {
-            if (!want(97)) continue;
+            if (!want(113)) continue;
             Spine sp = spineOf(b.e, longer != 0);
             if (longer && (sp.periodic || isSpline(b.e))) continue;
             double len = sp.last - sp.first, pdep = sp.first + (way == 1 ? 0.001 : 0.45) * len, r = what == 10 ? 2.9 : 0.6;
@@ -271,7 +387,7 @@ int main(int argc, char** argv) {
               int j2 = arcOn(e2, N2);
               std::string rest = ",\"evol\":" + flag(evol != 0) + ",\"r\":" + num(r) + ",\"pdep\":" + num(pdep);
               std::vector<int> outside;
-              if (want(59)) {
+              if (want(101)) {
                 occ::handle<BRepTopAdaptor_TopolTool> d1 = new BRepTopAdaptor_TopolTool(b.s1), d2 = new BRepTopAdaptor_TopolTool(n2);
                 occ::handle<Adaptor2d_Curve2d> pc2 = arcOf(d2, j2);
                 math_Vector start(1, 3), sol(1, 3);
@@ -306,7 +422,7 @@ int main(int argc, char** argv) {
                 } catch (Standard_Failure const&) {}
               }
               for (auto& [k1, e1] : arcsOf(ef, b.F1, b.e)) {
-                if (e1.IsSame(e2) || !want(59)) continue;
+                if (e1.IsSame(e2) || !want(101)) continue;
                 TopoDS_Face N1 = TopoDS::Face(otherFace(ef, e1, b.F1).Oriented(TopAbs_FORWARD));
                 occ::handle<BRepAdaptor_Surface> n1 = new BRepAdaptor_Surface(N1);
                 occ::handle<BRepAdaptor_Curve2d> pcr1 = new BRepAdaptor_Curve2d(e1, b.F1);

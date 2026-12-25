@@ -24,7 +24,7 @@ use occt_geom::Shape as Cont;
 use occt_geomfill::app_blend::AppBlendApprox;
 use occt_geomfill::law::{LawFunc, LawLinear, LawS};
 use occt_geomfill::sweep_approx::ApproxSweepFunction;
-use occt_gp::{Ax1, Dir, Pnt, Vec3};
+use occt_gp::{Ax1, Circ, Dir, Lin, Pnt, Vec3};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_testkit::{f, fs, golden, Agreement};
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
@@ -875,6 +875,112 @@ fn to_curve(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     Ok(())
 }
 
+type Ends<C> = Result<(f64, f64, C)>;
+
+fn circle(v: &mut Vec<f64>, r: Ends<Circ>) {
+    let Ok((a, b, c)) = r else { return v.push(f64::NAN) };
+    v.extend([a, b]);
+    push3(v, *c.location());
+    for d in [*c.axis(), c.x_axis(), c.y_axis()] {
+        push_vec(v, Vec3::from_dir(d.direction()));
+    }
+    v.push(c.radius());
+}
+
+fn line(v: &mut Vec<f64>, r: Ends<Lin>) {
+    let Ok((a, b, l)) = r else { return v.push(f64::NAN) };
+    v.extend([a, b]);
+    push3(v, *l.location());
+    push_vec(v, Vec3::from_dir(l.direction()));
+}
+
+fn seven(v: &mut Vec<f64>, section: impl FnOnce(&mut [Pnt], &mut [Vec3]) -> Result<bool>) {
+    let (mut p, mut t) = ([Pnt::default(); 7], [Vec3::default(); 7]);
+    let Ok(ok) = section(&mut p, &mut t) else {
+        return v.push(f64::NAN);
+    };
+    v.push(f64::from(ok as u8));
+    p.iter().for_each(|p| push3(v, *p));
+    if ok {
+        t.iter().for_each(|t| push_vec(v, *t));
+    }
+}
+
+/// The sections as circles, lines and points at three parameters, whether they are solutions or not.
+fn sections(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let at = fs(&v["at"]);
+    let x = fs(&v["x"]);
+    let (u1, v1, u2, v2) = (x[0], x[1], x[2], x[3]);
+    let g = || (s.s1.clone(), s.s2.clone(), s.guide.clone());
+    let radii = |a: f64, b: f64| law("", s.first, a, s.last, b);
+    let mut check = |name: &str, one: &mut dyn FnMut(&mut Vec<f64>, f64)| {
+        let mut n = Vec::new();
+        at.iter().for_each(|w| one(&mut n, *w));
+        c.nums(name, &n, &v[name]);
+    };
+    let (a, b, e) = g();
+    let mut q = BlendFuncConstRad::new(a, b, e);
+    q.set(1.0, s.choix);
+    check("const_rad", &mut |n, w| circle(n, q.section_circ(w, u1, v1, u2, v2)));
+    let (a, b, e) = g();
+    let mut q = BlendFuncEvolRad::new(a, b, e, radii(0.9, 1.1));
+    q.set_choix(s.choix);
+    check("evol_rad", &mut |n, w| circle(n, q.section_circ(w, u1, v1, u2, v2)));
+    let (a, b, e) = g();
+    let mut q = BlendFuncChamfer::new(a, b, e);
+    q.set(0.7, 0.8, s.choix);
+    check("chamfer", &mut |n, w| line(n, q.section_lin(w, u1, v1, u2, v2)));
+    let (a, b, e) = g();
+    let mut q = BlendFuncChAsym::new(a, b, e);
+    q.set(0.7, 0.8, s.choix);
+    check("ch_asym", &mut |n, w| line(n, q.section_lin(w, u1, v1, u2, v2)));
+    let (a, b, e) = g();
+    let mut q = BlendFuncRuled::new(a, b, e);
+    check("ruled", &mut |n, w| {
+        seven(n, |p, t| q.get_section(w, u1, v1, u2, v2, p, t))
+    });
+    let edge = CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(&solid.edge(&v["edge"])).unwrap()));
+    let mut q = BlendFuncCSConstRad::new(s.s1.clone(), edge.clone(), s.guide.clone());
+    q.set(1.0, s.choix);
+    check("cs_const_rad", &mut |n, w| circle(n, q.section_circ(w, u1, v1, w)));
+    check("cs_const_rad_points", &mut |n, w| {
+        seven(n, |p, t| q.get_section(w, u1, v1, w, p, t))
+    });
+    let mut q = BlendFuncCSCircular::new(s.s1.clone(), edge, s.guide.clone(), radii(s.first, s.last));
+    q.set(1.0, s.choix);
+    check("cs_circular", &mut |n, w| circle(n, q.section_circ(w, u1, v1, w)));
+    check("cs_circular_points", &mut |n, w| {
+        seven(n, |p, t| q.get_section(w, u1, v1, w, p, t))
+    });
+    if v["arcs"].is_null() {
+        return Ok(());
+    }
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let (pc1, pc2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
+    let (pc1, pc2) = (pc1.curve(), pc2.curve());
+    let (y1, y2) = (f(&v["y"][0]), f(&v["y"][1]));
+    let petit = v["petit"].as_i64().unwrap() as i32;
+    let (a, b, e) = g();
+    let mut q = SurfRstConstRad::new(a, b, pc2.clone(), e)?;
+    q.set(1.0, petit);
+    let mut at_plane = |w| q.set_param(w).and_then(|()| q.section_circ(w, u1, v1, y2));
+    check("surf_rst_const_rad", &mut |n, w| circle(n, at_plane(w)));
+    let (a, b, e) = g();
+    let mut q = SurfRstEvolRad::new(a, b, pc2.clone(), e, radii(0.9, 1.1))?;
+    q.set_choix(petit);
+    let mut at_plane = |w| q.set_param(w).and_then(|()| q.section_circ(w, u1, v1, y2));
+    check("surf_rst_evol_rad", &mut |n, w| circle(n, at_plane(w)));
+    let (a, b, e) = g();
+    let mut q = RstRstConstRad::new(a, pc1.clone(), b, pc2.clone(), e)?;
+    q.set(20.0, s.choix);
+    check("rst_rst_const_rad", &mut |n, w| circle(n, q.section_circ(w, y1, y2)));
+    let (a, b, e) = g();
+    let mut q = RstRstEvolRad::new(a, pc1.clone(), b, pc2.clone(), e, radii(20.0, 22.0))?;
+    q.set_choix(s.choix);
+    check("rst_rst_evol_rad", &mut |n, w| circle(n, q.section_circ(w, y1, y2)));
+    Ok(())
+}
+
 fn domain_numbers(f: &Face) -> Vec<f64> {
     let d = Domain::from_face(f).unwrap();
     let mut v = Vec::new();
@@ -957,6 +1063,7 @@ fn run(file: &str) -> Report {
             "ss" => between_surfaces(&s, v, &mut c),
             "way" => by_a_way(&s, v, &mut c),
             "cs" => to_curve(solid, &s, v, &mut c),
+            "section" => sections(solid, &s, v, &mut c),
             "sr" | "back" => on_restriction(solid, &s, v, &mut c),
             _ => between_restrictions(solid, &s, v, &mut c),
         };
@@ -997,8 +1104,10 @@ fn ways_of_a_fillet_on_a_few_solids() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn ways_of_a_fillet_like_occt() {
-    let r = run("blend_ways_all");
-    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+    for file in ["blend_ways_all", "blend_sections_all"] {
+        let r = run(file);
+        assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+    }
 }
 
 #[test]
