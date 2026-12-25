@@ -3682,8 +3682,7 @@ disambiguation.
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
 | E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
-| E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
-| E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
+| E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became a shaded render — the code is now unused |
 | E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, a face that is missing or should not be there, or a line in which two faces cross that was lost) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | `a gear's helix angle must be at most 45°` | the same |
@@ -4099,16 +4098,18 @@ disambiguation.
   deliverable `build -o part.step` would export). It can only fire on a solid that projects nothing at all.
   `datum draw --exploded` has one view, so there it also fires when the kernel cannot project it, with the
   kernel's reason.
-- **`E0471` (draw): `--color` shaded render failed for every view.** Fired by `datum draw --color`
-  (`project_drawing_with`, shaded mode) when not **one** of the four views produced a shaded raster —
-  typically no kernel / no GL in a headless run. A no-silent-failure guard: rather than silently degrade to
-  a grayscale line drawing while reporting success, it errors, and the message carries the first
-  shaded-render warning so you can see why. (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped
-  views surface as `note:` lines.) **Fix:** on Linux / FreeBSD the OCCT renderer is GLX (it renders offscreen into an FBO, but needs an X server):
-  with `DISPLAY` unset datum starts its own private Xvfb, so install it (`sudo apt install xvfb`), point
-  `DATUM_XVFB` at an Xvfb executable, or set `DISPLAY` — or drop `--color` to emit the wireframe line
-  drawing. (macOS renders through its own OpenGL and needs neither `DISPLAY` nor Xvfb; there the message
-  names the GL failure itself.)
+- **`E0471` (draw): a picture could not be drawn.** Fired by whatever draws one: `datum draw --color` and
+  `--color-by`, `datum configure --render`, `datum robot-plan`, and the pictures of the viewer.
+  **``no graphics device to draw with``** — the machine has neither a graphics card with a driver nor a
+  software driver. No screen and no X server is needed, but a device is. **Fix:** install Mesa's software
+  driver, which draws without a graphics card: the package `mesa-vulkan-drivers` on Debian and Ubuntu
+  (`sudo apt install mesa-vulkan-drivers`) — or drop `--color` to emit the wireframe line drawing. The
+  message names the devices that were found and why each refused. `WGPU_ADAPTER_NAME=<part of its name>`
+  picks one (`llvmpipe` is the software driver), `WGPU_BACKEND=vulkan` or `gl` a graphics API.
+  **``--color shaded render failed for every view``** — not **one** of the four views produced a shaded
+  raster. A no-silent-failure guard: rather than silently degrade to a grayscale line drawing while
+  reporting success, it errors, and the message carries the first shaded-render warning so you can see why.
+  (A PARTIAL failure — ≥1 view rendered — is allowed; the dropped views surface as `note:` lines.)
   Also, in the viewer and in `datum draw --color-by`: **`` `<part>` cannot be shown: … ``** — the part was
   built, but the kernel could not mesh it, so the picture is without it. A warning as long as anything else
   is shown. **Fix:** change the step that made the bad faces (often a fillet almost as big as the part is
@@ -4380,11 +4381,9 @@ disambiguation.
 
   A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`
   where what they find is not what the faces of a body made of triangles enclose.
-- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414`/`E0416` (geom, stub): unmeasurable/unrenderable without OCCT.**
+- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without OCCT.**
   These appear only on a build **without** the `occt` feature
-  (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`/`render_shaded` — the last is the
-  `datum draw --color` OCCT shaded-render op). **`E0415` is retired** — it was the old `project_faces`
-  painter's-fill stub, removed when `--color` became a shaded render. **They are not source bugs** — see
+  (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`). **They are not source bugs** — see
   §8's invariant.
 
 ---
@@ -4953,7 +4952,7 @@ measured failure — not a false alarm.
 ### Key invariant for the repair loop
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
-**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0414` + `E0416` "unmeasurable" messages) is
+**INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0414` "unmeasurable" messages) is
 **not** a source bug — it means the binary was built without OCCT or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.
@@ -4981,7 +4980,8 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |
 | `E0379` | gap |
-| `E0415` | retired — was the old `project_faces()` painter's-fill stub (see §6) |
+| `E0415` | retired — was the old `project_faces()` painter's-fill stub |
+| `E0416` | retired — was the stub of `render_shaded()`; pictures are no longer drawn by the kernel |
 | `W0421` | retired — a no-op cut is now the hard error `E0468` (see §7) |
 
 `discharge.rs` produces a `Status` (Pass/Fail/Indeterminate) that the CLI renders as the

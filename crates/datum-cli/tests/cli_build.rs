@@ -1845,7 +1845,7 @@ const PNG_COLORTYPE_OFFSET: usize = 25;
 
 #[test]
 fn draw_color_svg_embeds_a_raster_image() {
-    // `--color` is an OCCT SHADED render: the SVG embeds each view's raster as an
+    // `--color` is a SHADED render: the SVG embeds each view's raster as an
     // `<image ... href="data:image/png;base64,...">`.
     let out = unique_tmp("datum_cli_draw_color_box_plate", "svg");
     let _ = std::fs::remove_file(&out);
@@ -1905,7 +1905,7 @@ fn draw_color_png_is_rgb_colortype_two() {
 
 #[test]
 fn draw_color_pdf_embeds_an_image_xobject() {
-    // `--color` is an OCCT SHADED render: the PDF embeds each view's raster as an
+    // `--color` is a SHADED render: the PDF embeds each view's raster as an
     // image XObject (`/Subtype /Image`).
     let out = unique_tmp("datum_cli_draw_color_box_plate_pdf", "pdf");
     let _ = std::fs::remove_file(&out);
@@ -1987,10 +1987,10 @@ fn draw_without_color_stays_grayscale_line_drawing() {
 
 #[test]
 fn draw_color_png_is_a_valid_rgb_render() {
-    // `--color` is an OCCT GPU SHADED render: unlike the deterministic line drawing, the
+    // `--color` is a GPU SHADED render: unlike the deterministic line drawing, the
     // rendered raster is NOT part of the cross-platform byte guarantee, so this asserts
     // STRUCTURE — a valid RGB PNG of the expected sheet size from two runs (each run a
-    // valid render), not byte-identity (a GL render can vary run-to-run / across drivers).
+    // valid render), not byte-identity (it can vary across drivers).
     let out1 = unique_tmp("datum_cli_draw_color_png_render_1", "png");
     let out2 = unique_tmp("datum_cli_draw_color_png_render_2", "png");
     let _ = std::fs::remove_file(&out1);

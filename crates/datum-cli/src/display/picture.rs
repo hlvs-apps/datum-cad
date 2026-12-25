@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::draw_png::font_glyph;
-use datum_core::geom::display::{IdColored, RenderView};
-use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult};
+use datum_core::geom::{GeometryError, GeometryResult};
+use datum_render::pictures::{IdColored, Painter, RenderView};
 use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 
 use super::math::{cross, dot, norm};
@@ -46,9 +46,10 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
     // surfaces of `drawn.items`.
     let mut shown = vec![NOTHING; width as usize * height as usize];
     if !drawn.items.is_empty() {
+        let mut painter = Painter::new()?;
         for t in &tiles {
             let view = camera(&exact.scene, &t.camera, drawn.bbox, t, spec)?;
-            let pixels = drawn.faces_seen(exact, &view, t.width, t.height)?;
+            let pixels = drawn.faces_seen(&mut painter, exact, &view, t.width, t.height)?;
             for (row, line) in pixels.chunks(t.width as usize).enumerate() {
                 let start = (t.y as usize + row) * width as usize + t.x as usize;
                 shown[start..start + line.len()].copy_from_slice(line);
@@ -128,6 +129,7 @@ impl Drawn {
     /// The face every pixel of one view shows.
     fn faces_seen(
         &self,
+        painter: &mut Painter,
         exact: &mut Exact,
         view: &RenderView,
         w: u32,
@@ -154,7 +156,7 @@ impl Drawn {
                 colors: s.faces.clone().map(|f| color(f + 1)).collect(),
             })
             .collect();
-        let rgb = exact.backend.render_ids(&items, view, w, h)?;
+        let rgb = painter.render_ids(&mut exact.backend, &items, view, w, h)?;
         let mut seen: Vec<u32> = rgb.as_chunks().0.iter().map(number).collect();
         if view.clip.is_some() {
             // Where the plane cuts through material no face is seen. Drawn with one colour
@@ -165,7 +167,7 @@ impl Drawn {
                     colors: vec![color(n)],
                 })
                 .collect();
-            let whose = exact.backend.render_ids(&items, view, w, h)?;
+            let whose = painter.render_ids(&mut exact.backend, &items, view, w, h)?;
             for (face, p) in seen.iter_mut().zip(whose.as_chunks().0) {
                 if *face == NOTHING {
                     *face = number(p);

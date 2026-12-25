@@ -1800,38 +1800,6 @@ pub trait GeometryBackend {
         ))
     }
 
-    /// Render solid `h` as a SHADED raster image (M11 — `datum draw --color`): an
-    /// offscreen, white-background, orthographic shaded render `w × hgt` pixels, returned
-    /// as `w * hgt * 3` RGB bytes (top-down rows). `(dx, dy, dz)` is the view DIRECTION and
-    /// `(ux, uy, uz)` the page-UP vector — the same convention as
-    /// [`project_hlr`](GeometryBackend::project_hlr) — so the render frames the part the
-    /// way the line drawing does. Each solid is shaded its own palette color with crisp
-    /// black face boundaries, and holes/HSR come free (it's a real render), so this replaces
-    /// the broken painter's-fill path: surfaces are shaded AND bores cut through.
-    ///
-    /// The real OCCT backend implements it (a GPU render — deterministic per-machine, NOT
-    /// guaranteed byte-identical across platforms, the same category as OCCT-measured
-    /// geometry). The [`StubBackend`] returns a coded Err (no real kernel); the default
-    /// errors so focused test mocks need not implement it (it is only called when `--color`
-    /// is set), mirroring [`project_hlr`](GeometryBackend::project_hlr).
-    #[allow(clippy::too_many_arguments)]
-    fn render_shaded(
-        &mut self,
-        _h: Handle,
-        _dx: f64,
-        _dy: f64,
-        _dz: f64,
-        _ux: f64,
-        _uy: f64,
-        _uz: f64,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        Err(GeometryError::new(
-            "this backend does not render shaded images (render_shaded unimplemented)",
-        ))
-    }
-
     /// SECTION solid `h` by the axis-aligned plane `p[axis] = offset` (`axis` 0/1/2 =
     /// X/Y/Z) for `datum draw --section`: keep the material at `p[axis] >= offset` when
     /// `keep_above`, else at `p[axis] <= offset`, and report the CUT faces (see
@@ -1882,8 +1850,7 @@ pub trait GeometryBackend {
     /// The real OCCT backend implements it (meshing the shape and assembling the
     /// triangles as data instead of writing an STL); the [`StubBackend`] has no real
     /// kernel and the default errors so focused test mocks need not implement it,
-    /// mirroring [`project_hlr`](GeometryBackend::project_hlr) /
-    /// [`render_shaded`](GeometryBackend::render_shaded).
+    /// mirroring [`project_hlr`](GeometryBackend::project_hlr).
     fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
@@ -1972,20 +1939,6 @@ pub trait GeometryBackend {
     fn load_shape(&mut self, _path: &std::path::Path) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not load shapes (load_shape unimplemented)",
-        ))
-    }
-
-    /// Render shapes with a colour per face into a `w` x `hgt` RGB raster (row-major,
-    /// top-down): pictures whose colours a legend names. The default errors.
-    fn render_ids(
-        &mut self,
-        _items: &[display::IdColored],
-        _view: &display::RenderView,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        Err(GeometryError::new(
-            "this backend does not render (render_ids unimplemented)",
         ))
     }
 
@@ -4473,31 +4426,6 @@ impl GeometryBackend for StubBackend {
             "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
         )
         .with_code("E0414"))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_shaded(
-        &mut self,
-        h: Handle,
-        _dx: f64,
-        _dy: f64,
-        _dz: f64,
-        _ux: f64,
-        _uy: f64,
-        _uz: f64,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        // Validate the handle (a bad reference is a clean error, not a panic), but the
-        // stub has no real kernel to render: report it unrenderable so the caller sees a
-        // coded error, never a fabricated (blank) raster — exactly like project_hlr().
-        // E0416 is the next free stub-measurement code after E0415. Push NO node: this is
-        // a query, not a construction.
-        self.require(h)?;
-        Err(GeometryError::new(
-            "stub backend: render_shaded() is unrenderable without a real kernel (built without OCCT)",
-        )
-        .with_code("E0416"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -13800,20 +13728,6 @@ mod tests {
             .expect_err("the stub has no kernel to project");
         assert_eq!(err.code.as_deref(), Some("E0414"));
         assert!(err.message.contains("project_hlr"));
-    }
-
-    #[test]
-    fn stub_render_shaded_returns_the_coded_unrenderable_error() {
-        // The stub has no real kernel, so render_shaded is a coded Err (E0416 — the next
-        // free stub-measurement code after project_hlr's E0414 / the removed E0415), never
-        // a fabricated raster.
-        let mut b = StubBackend::new();
-        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
-        let err = b
-            .render_shaded(h, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 64, 48)
-            .expect_err("the stub has no kernel to render");
-        assert_eq!(err.code.as_deref(), Some("E0416"));
-        assert!(err.message.contains("render_shaded"));
     }
 
     // ---- polygon_profile / offset_profile / fillet_profile (FIX-1) ----------------

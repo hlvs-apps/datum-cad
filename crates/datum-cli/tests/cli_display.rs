@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use datum_render::{camera, exact, math, model, plane, render, section};
 use datum_view_proto::{
     decode_scene, Answer, Body, ChainStep, ChunkId, ColorBy, Curve, Diagnostic, Early, Explosion,
     Found, Measurement, NodeRole, Pieces, Placement, Query, QueryError, Scene, SectionPlane,
@@ -25,29 +26,8 @@ mod external_step;
 #[path = "../../datum-view/src/viewport/border.rs"]
 mod border;
 #[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/bvh.rs"]
-mod bvh;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/camera.rs"]
-mod camera;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/exact.rs"]
-mod exact;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/math.rs"]
-mod math;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/model.rs"]
-mod model;
-#[allow(dead_code)]
 #[path = "../../datum-view/src/viewport/pick.rs"]
 mod pick;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/plane.rs"]
-mod plane;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/section.rs"]
-mod section;
 #[allow(dead_code)]
 #[path = "../../datum-view/src/viewport/snap.rs"]
 mod snap;

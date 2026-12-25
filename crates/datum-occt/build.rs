@@ -33,10 +33,7 @@ const TK_LIBS: &[&str] = &[
     "TKGeomAlgo",
     "TKBRep",
     "TKTopAlgo",
-    "TKHLR",     // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
-    "TKV3d",     // V3d_Viewer / V3d_View / AIS_InteractiveContext (offscreen shaded render)
-    "TKService", // Aspect_NeutralWindow / Aspect_DisplayConnection (the windowing service layer)
-    "TKOpenGl",  // OpenGl_GraphicDriver (the GL renderer backing V3d_View::ToPixMap)
+    "TKHLR", // HLRBRep_Algo (exact hidden-line silhouette for the swept-channel cutter)
     "TKPrim",
     "TKOffset", // BRepOffsetAPI_ThruSections (helical gear loft)
     "TKFillet", // BRepFilletAPI_MakeFillet (the `fillet` builder, round all edges)
@@ -282,7 +279,6 @@ const SHIM_SOURCES: &[&str] = &[
     "src/viewer_faces.cpp",
     "src/viewer_mesh.cpp",
     "src/viewer_point.cpp",
-    "src/viewer_render.cpp",
 ];
 
 /// SHA-256 (hex) over [`SHIM_SOURCES`], in that order, each as (name length, name, content
@@ -332,7 +328,6 @@ fn main() {
         .file("src/viewer_faces.cpp")
         .file("src/viewer_mesh.cpp")
         .file("src/viewer_point.cpp")
-        .file("src/viewer_render.cpp")
         .std("c++17")
         .include(&include)
         .include(&manifest) // so `include!("src/shim.h")` resolves
@@ -371,22 +366,6 @@ fn main() {
         if toolkit_present(&libdir, tk) {
             println!("cargo:rustc-link-lib=dylib={tk}");
         }
-    }
-    // The offscreen shaded render (TKOpenGl, used by `render_shaded`) needs the system
-    // GL stack. On macOS that is the OpenGL + Cocoa frameworks (OCCT's GL driver talks
-    // to the platform GL/windowing through them). Elsewhere `TKOpenGl`
-    // names the GL library it needs itself.
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        println!("cargo:rustc-link-lib=framework=OpenGL");
-        println!("cargo:rustc-link-lib=framework=Cocoa");
-    }
-    // Where the render is GLX (`DATUM_RENDER_XW` in `src/viewer.h`: Linux, FreeBSD), the shim calls
-    // Xlib itself (`XSetAuthorization`, the private Xvfb's cookie — `src/display.rs`).
-    if matches!(
-        env::var("CARGO_CFG_TARGET_OS").as_deref(),
-        Ok("linux") | Ok("freebsd")
-    ) {
-        println!("cargo:rustc-link-lib=dylib=X11");
     }
 
     // So the binary finds the OCCT dylibs at runtime without DYLD_LIBRARY_PATH.

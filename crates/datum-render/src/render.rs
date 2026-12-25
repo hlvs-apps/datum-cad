@@ -1,10 +1,13 @@
-//! Draws the scene with wgpu into a texture of its own, which the widget shows as an image.
+//! Draws the scene with wgpu into a texture of its own.
 //!
 //! ```text
 //! pass 1 (4x MSAA)  faces · caps (stencil) · grid · silhouettes · edges  -> colour with alpha
 //! pass 2 (4x MSAA)  selected / marked / hovered faces, no depth     -> mask
 //! pass 3            background + colour + glow and outlines of the mask -> picture
 //! ```
+//!
+//! A flat picture ([`Renderer::draw_flat`]) is one pass without any smoothing: faces and caps in
+//! exactly their colours.
 //!
 //! What changes with the pointer (colours, hidden, marks) lives in two small textures with
 //! one texel per face and per edge, so the mesh is uploaded once per scene. So does where the
@@ -15,20 +18,22 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use datum_view_proto::{Curve, Scene};
-use egui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use super::camera::View;
-use super::gizmo::axis_colors;
 use super::marks::{flag, CapColor, States};
 use super::math::*;
 use super::model::{Apart, Cut, Model};
-use super::pick::EDGE_LIFT;
 use super::plane::{spacing, Plane, FAR, FLAT};
 use super::section::Section;
+
+/// Edges are drawn this far (in points) in front of their surfaces.
+pub const EDGE_LIFT: f64 = 2.0;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const SAMPLES: u32 = 4;
+/// Of a flat picture: whole numbers, which nothing blends or rounds.
+const FLAT_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 /// Texels per row of a state texture; the shader has the same number.
 const STATE_WIDTH: u32 = 2048;
 /// Beyond this many separate runs of triangles, drawing everything and dropping the rest in
@@ -102,41 +107,120 @@ struct CapVertex {
     plane: [f32; 2],
 }
 
+/// What the corners of a mesh have, each kind of number in a buffer of its own.
+const POSITION: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+const NORMAL: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Snorm16x4];
+const FACE: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![2 => Uint32];
+const MESH: [Option<wgpu::VertexBufferLayout<'static>>; 3] = [
+    per(wgpu::VertexStepMode::Vertex, 12, &POSITION),
+    per(wgpu::VertexStepMode::Vertex, 8, &NORMAL),
+    per(wgpu::VertexStepMode::Vertex, 4, &FACE),
+];
+
+/// Of [`LineVertex`], [`CurvedTriangle`] and [`CapVertex`].
+const ENDS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32, 3 => Float32];
+const LINE: [Option<wgpu::VertexBufferLayout<'static>>; 1] = [per(
+    wgpu::VertexStepMode::Instance,
+    std::mem::size_of::<LineVertex>(),
+    &ENDS,
+)];
+const TRIANGLE: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x3,
+    3 => Snorm16x4, 4 => Snorm16x4, 5 => Snorm16x4,
+    6 => Uint32,
+];
+const CURVED: [Option<wgpu::VertexBufferLayout<'static>>; 1] = [per(
+    wgpu::VertexStepMode::Instance,
+    std::mem::size_of::<CurvedTriangle>(),
+    &TRIANGLE,
+)];
+const CORNER: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32x2];
+const CAP: [Option<wgpu::VertexBufferLayout<'static>>; 1] = [per(
+    wgpu::VertexStepMode::Vertex,
+    std::mem::size_of::<CapVertex>(),
+    &CORNER,
+)];
+
+const fn per(
+    step_mode: wgpu::VertexStepMode,
+    stride: usize,
+    attributes: &'static [wgpu::VertexAttribute],
+) -> Option<wgpu::VertexBufferLayout<'static>> {
+    Some(wgpu::VertexBufferLayout {
+        array_stride: stride as u64,
+        step_mode,
+        attributes,
+    })
+}
+
 /// The colours that depend on the theme, as 0 to 255.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub edge: [u8; 3],
+    /// How much a line covers of what is behind it, up to 1.
+    pub cover: f32,
     pub selected: [u8; 3],
     pub marked: [u8; 3],
     pub hovered: [u8; 3],
     /// What a step of the mounting is about.
     pub moving: [u8; 3],
+    /// How much the light is spread: 0 for one from above, 1 for one from everywhere.
+    pub spread: f32,
+    /// The background.
     pub top: [u8; 3],
     pub bottom: [u8; 3],
+    /// The lines of the grid: how light they are, and how much they cover.
+    pub grid: [f32; 2],
+    /// X, Y and Z.
+    pub axes: [[u8; 3]; 3],
 }
 
 impl Theme {
+    /// Black lines on white, to print or to put on a drawing.
+    pub const PAPER: Theme = Theme {
+        edge: [0; 3],
+        cover: 1.0,
+        spread: 0.35,
+        top: [255; 3],
+        bottom: [255; 3],
+        ..Theme::LIGHT
+    };
+
+    const DARK: Theme = Theme {
+        edge: [14, 17, 21],
+        cover: 0.9,
+        selected: [36, 144, 255],
+        marked: [255, 148, 28],
+        hovered: [150, 205, 255],
+        moving: [40, 210, 140],
+        spread: 0.0,
+        top: [64, 70, 79],
+        bottom: [33, 37, 43],
+        grid: [0.86, 0.14],
+        axes: [[255, 99, 99], [116, 208, 98], [98, 160, 255]],
+    };
+
+    const LIGHT: Theme = Theme {
+        edge: [30, 36, 43],
+        cover: 0.9,
+        selected: [0, 112, 240],
+        marked: [245, 124, 0],
+        hovered: [92, 170, 250],
+        moving: [0, 158, 96],
+        spread: 0.0,
+        top: [250, 251, 253],
+        bottom: [214, 221, 229],
+        grid: [0.16, 0.11],
+        axes: [[214, 48, 49], [42, 148, 48], [32, 98, 220]],
+    };
+
     pub fn new(dark: bool) -> Theme {
         if dark {
-            Theme {
-                edge: [14, 17, 21],
-                selected: [36, 144, 255],
-                marked: [255, 148, 28],
-                hovered: [150, 205, 255],
-                moving: [40, 210, 140],
-                top: [64, 70, 79],
-                bottom: [33, 37, 43],
-            }
+            Theme::DARK
         } else {
-            Theme {
-                edge: [30, 36, 43],
-                selected: [0, 112, 240],
-                marked: [245, 124, 0],
-                hovered: [92, 170, 250],
-                moving: [0, 158, 96],
-                top: [250, 251, 253],
-                bottom: [214, 221, 229],
-            }
+            Theme::LIGHT
         }
     }
 }
@@ -148,7 +232,7 @@ pub struct Shot {
     /// In pixels.
     pub size: [u32; 2],
     pub pixels_per_point: f32,
-    pub dark: bool,
+    pub theme: Theme,
     pub stale: bool,
     pub cut: Option<Cut>,
     /// The plane the grid is drawn on, and whether it goes over a face in the same place.
@@ -157,10 +241,7 @@ pub struct Shot {
 
 struct Pipelines {
     faces: wgpu::RenderPipeline,
-    cap_flush: wgpu::RenderPipeline,
-    cap_count: wgpu::RenderPipeline,
-    cap_fill: wgpu::RenderPipeline,
-    cap_depth: wgpu::RenderPipeline,
+    caps: CapPipelines,
     grid: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
@@ -169,6 +250,27 @@ struct Pipelines {
     marked: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
     compose: wgpu::RenderPipeline,
+}
+
+/// The four steps that fill the cut surfaces.
+struct CapPipelines {
+    flush: wgpu::RenderPipeline,
+    count: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
+    depth: wgpu::RenderPipeline,
+}
+
+/// What draws flat pictures.
+struct Flat {
+    faces: wgpu::RenderPipeline,
+    caps: CapPipelines,
+    targets: Option<FlatTargets>,
+}
+
+struct FlatTargets {
+    size: [u32; 2],
+    picture: wgpu::Texture,
+    depth: wgpu::TextureView,
 }
 
 struct MeshBuffers {
@@ -255,6 +357,9 @@ pub struct Renderer {
     /// By [`Layer`].
     layers: [LayerBuffers; 2],
     targets: Option<Targets>,
+    shader: wgpu::ShaderModule,
+    /// Made by the first flat picture.
+    flat: Option<Flat>,
 }
 
 impl Renderer {
@@ -328,6 +433,8 @@ impl Renderer {
             pipelines,
             layers,
             targets: None,
+            shader,
+            flat: None,
         }
     }
 
@@ -397,6 +504,14 @@ impl Renderer {
             }
         }
 
+        // Every face and edge has a texel of its own.
+        let most = STATE_WIDTH as usize * self.device.limits().max_texture_dimension_2d as usize;
+        if model.scene.faces.len().max(model.scene.edges.len()) > most {
+            return Err(format!(
+                "this model has more than the {most} faces or edges the graphics device can tell \
+                 apart"
+            ));
+        }
         let limit = self.device.limits().max_buffer_size;
         let largest = [
             std::mem::size_of_val(&m.positions[..]),
@@ -448,17 +563,26 @@ impl Renderer {
     }
 
     fn buffer(&self, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                // An empty buffer cannot be bound.
-                contents: if contents.is_empty() {
-                    &[0; 16]
-                } else {
-                    contents
-                },
-                usage,
-            })
+        // An empty buffer cannot be bound.
+        let contents = match contents.is_empty() {
+            true => &[0; 16],
+            false => contents,
+        };
+        let size = contents
+            .len()
+            .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size as u64,
+            usage,
+            mapped_at_creation: true,
+        });
+        // Of a buffer there is no memory for the device has told already.
+        if let Ok(mut all) = buffer.get_mapped_range_mut(..) {
+            all.slice(..contents.len()).copy_from_slice(contents);
+        }
+        buffer.unmap();
+        buffer
     }
 
     fn rebind(&mut self, layer: Layer) {
@@ -592,14 +716,19 @@ impl Renderer {
         });
     }
 
+    /// Whether the device can make a picture of this size.
+    fn can_be(&self, size: [u32; 2]) -> bool {
+        let max = self.device.limits().max_texture_dimension_2d;
+        size.iter().all(|s| (1..=max).contains(s))
+    }
+
     /// The picture [`Self::draw`] writes, and whether it is another texture than last time.
     /// `None` when the size is out of range.
     pub fn picture(
         &mut self,
         size: [u32; 2],
     ) -> Option<(&wgpu::Texture, &wgpu::TextureView, bool)> {
-        let max = self.device.limits().max_texture_dimension_2d;
-        if size.contains(&0) || size.iter().any(|s| *s > max) {
+        if !self.can_be(size) {
             return None;
         }
         let fresh = self.targets.as_ref().is_none_or(|t| t.size != size);
@@ -619,15 +748,7 @@ impl Renderer {
         // Nothing early is ever marked, and there is nothing early while bodies are displaced.
         let scene = &self.layers[Layer::Scene as usize];
         let any_marks = !scene.states.runs.is_empty();
-        let mut bounds = Aabb::EMPTY;
-        let meshes = self.layers.iter().filter_map(|l| l.mesh.as_ref());
-        meshes.for_each(|m| bounds.merge(&m.bounds));
-        let apart = scene.bodies.apart;
-        let mut frame = frame(shot, Some(apart.unwrap_or(bounds)), any_marks);
-        frame.flags[3] = f32::from(u8::from(apart.is_some()));
-        self.queue
-            .write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
-
+        self.send_frame(shot, any_marks);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -637,17 +758,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
                 color_attachments: &[attachment(&targets.color_msaa, Some(&targets.color))],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(FREE | BARE),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                }),
+                depth_stencil_attachment: Some(depth_attachment(&targets.depth)),
                 ..Default::default()
             });
             pass.set_bind_group(0, &scene.bind, &[]);
@@ -682,17 +793,77 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
     }
 
-    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, shot: &Shot) {
-        let shown = || {
-            let shown = self.layers.iter();
-            shown.filter_map(|l| Some((l.mesh.as_ref()?, l, l.caps.as_ref())))
-        };
-        for (mesh, layer, _) in shown().filter(|(mesh, ..)| mesh.count > 0) {
-            pass.set_pipeline(&self.pipelines.faces);
+    /// Draw a picture without light, lines or smoothing: every pixel has exactly the colour of the
+    /// face or of the cap that is seen there, or `background`. What only the other pictures show
+    /// (marks, a grid, a stale scene) must not be asked for. `None` when the size is out of range.
+    pub fn draw_flat(&mut self, shot: &Shot, background: [u8; 3]) -> Option<&wgpu::Texture> {
+        if !self.can_be(shot.size) {
+            return None;
+        }
+        let device = &self.device;
+        let flat =
+            (self.flat).get_or_insert_with(|| flat(device, &self.shader, &self.scene_layout));
+        if flat.targets.as_ref().is_none_or(|t| t.size != shot.size) {
+            flat.targets = Some(flat_targets(device, shot.size));
+        }
+        self.send_frame(shot, false);
+        let flat = self.flat.as_ref()?;
+        let targets = flat.targets.as_ref()?;
+        let [r, g, b] = background.map(f64::from);
+        let mut encoder = (self.device).create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("datum flat picture"),
+        });
+        {
+            let view = targets.picture.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("flat"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 255.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(depth_attachment(&targets.depth)),
+                ..Default::default()
+            });
+            self.draw_faces(&mut pass, &flat.faces);
+            self.draw_caps(&mut pass, &flat.caps, shot);
+        }
+        self.queue.submit([encoder.finish()]);
+        Some(&targets.picture)
+    }
+
+    /// Tell the shaders what the picture is of.
+    fn send_frame(&self, shot: &Shot, any_marks: bool) {
+        let mut bounds = Aabb::EMPTY;
+        let meshes = self.layers.iter().filter_map(|l| l.mesh.as_ref());
+        meshes.for_each(|m| bounds.merge(&m.bounds));
+        let apart = self.layers[Layer::Scene as usize].bodies.apart;
+        let mut frame = frame(shot, Some(apart.unwrap_or(bounds)), any_marks);
+        frame.flags[3] = f32::from(u8::from(apart.is_some()));
+        self.queue
+            .write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
+    }
+
+    /// The layers that have a mesh.
+    fn shown(&self) -> impl Iterator<Item = (&MeshBuffers, &LayerBuffers)> {
+        (self.layers.iter()).filter_map(|l| Some((l.mesh.as_ref()?, l)))
+    }
+
+    fn draw_faces(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
+        for (mesh, layer) in self.shown().filter(|(mesh, _)| mesh.count > 0) {
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &layer.bind, &[]);
             mesh.bind(pass);
             pass.draw_indexed(0..mesh.count, 0, 0..1);
         }
+    }
+
+    /// The filled cut surfaces, without their outlines.
+    fn draw_caps(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &CapPipelines, shot: &Shot) {
         // Seen from the kept side the caps are behind the material.
         let in_front = shot.cut.is_some_and(|c| {
             if shot.view.perspective {
@@ -701,34 +872,40 @@ impl Renderer {
                 dot(shot.view.back, c.normal) > 1e-9
             }
         });
+        if !in_front {
+            return;
+        }
         // The caps of all layers lie in one plane and share the stencil buffer, so each step is
         // for all of them.
-        let caps = || shown().filter_map(|(_, _, caps)| caps);
-        if in_front {
-            pass.set_stencil_reference(FREE);
-            // Whatever hides the face hides the cap in the same place too, so this needs no
-            // look at the depth.
-            for caps in caps() {
-                pass.set_vertex_buffer(0, caps.vertices.slice(..));
-                pass.set_pipeline(&self.pipelines.cap_flush);
-                pass.draw(caps.flush.clone(), 0..1);
-            }
-            for caps in caps() {
-                pass.set_vertex_buffer(0, caps.vertices.slice(..));
-                for (count, fill) in &caps.bodies {
-                    pass.set_pipeline(&self.pipelines.cap_count);
-                    pass.draw(count.clone(), 0..1);
-                    pass.set_pipeline(&self.pipelines.cap_fill);
-                    pass.draw(fill.clone(), 0..1);
-                }
-            }
-            for caps in caps() {
-                pass.set_vertex_buffer(0, caps.vertices.slice(..));
-                pass.set_pipeline(&self.pipelines.cap_depth);
-                pass.draw(caps.all.clone(), 0..1);
+        let caps = || self.shown().filter_map(|(_, layer)| layer.caps.as_ref());
+        pass.set_stencil_reference(FREE);
+        // Whatever hides the face hides the cap in the same place too, so this needs no look at
+        // the depth.
+        for caps in caps() {
+            pass.set_vertex_buffer(0, caps.vertices.slice(..));
+            pass.set_pipeline(&pipelines.flush);
+            pass.draw(caps.flush.clone(), 0..1);
+        }
+        for caps in caps() {
+            pass.set_vertex_buffer(0, caps.vertices.slice(..));
+            for (count, fill) in &caps.bodies {
+                pass.set_pipeline(&pipelines.count);
+                pass.draw(count.clone(), 0..1);
+                pass.set_pipeline(&pipelines.fill);
+                pass.draw(fill.clone(), 0..1);
             }
         }
         for caps in caps() {
+            pass.set_vertex_buffer(0, caps.vertices.slice(..));
+            pass.set_pipeline(&pipelines.depth);
+            pass.draw(caps.all.clone(), 0..1);
+        }
+    }
+
+    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, shot: &Shot) {
+        self.draw_faces(pass, &self.pipelines.faces);
+        self.draw_caps(pass, &self.pipelines.caps, shot);
+        for caps in self.shown().filter_map(|(_, layer)| layer.caps.as_ref()) {
             pass.set_pipeline(&self.pipelines.outline);
             pass.set_vertex_buffer(0, caps.outline.slice(..));
             pass.draw(0..4, 0..caps.outline_count);
@@ -737,7 +914,7 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.grid);
             pass.draw(0..3, 0..1);
         }
-        for (mesh, layer, _) in shown() {
+        for (mesh, layer) in self.shown() {
             if let Some(curved) = &mesh.curved {
                 pass.set_bind_group(0, &layer.bind, &[]);
                 pass.set_pipeline(&self.pipelines.silhouettes);
@@ -745,7 +922,7 @@ impl Renderer {
                 pass.draw(0..4, 0..mesh.curved_count);
             }
         }
-        for (mesh, layer, _) in shown() {
+        for (mesh, layer) in self.shown() {
             if let Some(pieces) = &mesh.pieces {
                 pass.set_bind_group(0, &layer.bind, &[]);
                 self.draw_edges(pass, mesh, pieces, &layer.states);
@@ -831,6 +1008,20 @@ fn attachment<'a>(
     })
 }
 
+fn depth_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store: wgpu::StoreOp::Discard,
+        }),
+        stencil_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(FREE | BARE),
+            store: wgpu::StoreOp::Discard,
+        }),
+    }
+}
+
 fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
     let v = &shot.view;
     let size = shot.size.map(f64::from);
@@ -850,7 +1041,7 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
     // The shader subtracts the rounded origin, so everything else must too.
     let origin = wide(narrow(origin));
     let (clip, near) = v.clip_matrix(origin, size, center, radius);
-    let theme = Theme::new(shot.dark);
+    let theme = shot.theme;
     let with = |a: Vec3, w: f64| [a[0] as f32, a[1] as f32, a[2] as f32, w as f32];
     let rgba = |c: [u8; 3], a: f32| {
         let [r, g, b] = c.map(|x| f32::from(x) / 255.0);
@@ -883,12 +1074,12 @@ fn frame(shot: &Shot, bounds: Option<Aabb>, any_marks: bool) -> Frame {
             f32::from(u8::from(shot.stale)),
             0.0,
         ],
-        edge: rgba(theme.edge, 0.9),
+        edge: rgba(theme.edge, theme.cover),
         selected: rgba(theme.selected, 1.0),
         marked: rgba(theme.marked, 1.0),
         hovered: rgba(theme.hovered, 1.0),
         moving: rgba(theme.moving, 1.0),
-        top: rgba(theme.top, 1.0),
+        top: rgba(theme.top, theme.spread),
         bottom: rgba(theme.bottom, 1.0),
         ..grid
     }
@@ -908,10 +1099,9 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
     let to = sub(plane.origin, origin);
     let with = |a: Vec3, w: f64| [a[0] as f32, a[1] as f32, a[2] as f32, w as f32];
     let (along_u, along_v) = (dot(to, plane.u), dot(to, plane.v));
-    let colors = axis_colors(shot.dark);
     let axis = |dir: Vec3| {
-        let c = colors[plane.axis_of(dir).unwrap_or(0)];
-        [c.r(), c.g(), c.b()].map(|x| f32::from(x) / 255.0)
+        let color = shot.theme.axes[plane.axis_of(dir).unwrap_or(0)];
+        color.map(|x| f32::from(x) / 255.0)
     };
     let ([ur, ug, ub], [vr, vg, vb]) = (axis(plane.u), axis(plane.v));
     // Orthographic there is no horizon.
@@ -919,7 +1109,7 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
         true => FAR.map(|f| f * v.distance()),
         false => [1e30, 2e30],
     };
-    let ink = if shot.dark { 0.86 } else { 0.16 };
+    let [ink, cover] = shot.theme.grid;
     Frame {
         grid_u: with(plane.u, along_u),
         grid_v: with(plane.v, along_v),
@@ -933,7 +1123,7 @@ fn grid(shot: &Shot, origin: Vec3) -> Frame {
             if on_top { 1.0 } else { -1.0 },
         ],
         grid_fade: [FLAT[0], FLAT[1], far[0], far[1]].map(|x| x as f32),
-        grid_ink: [ink, ink, ink, if shot.dark { 0.14 } else { 0.11 }],
+        grid_ink: [ink, ink, ink, cover],
         grid_x: [ur, ug, ub, 0.75],
         grid_y: [vr, vg, vb, 0.75],
         ..none
@@ -1063,22 +1253,8 @@ fn write_texels<T: Pod>(queue: &wgpu::Queue, texture: &wgpu::Texture, mut texels
 }
 
 fn targets(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2]) -> Targets {
-    let texture = |label, format, samples, usage| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: samples,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
-            view_formats: &[],
-        })
-    };
+    let texture =
+        |label, format, samples, usage| target(device, label, size, format, samples, usage);
     let none = wgpu::TextureUsages::empty();
     let read = wgpu::TextureUsages::TEXTURE_BINDING;
     let view = |t: wgpu::Texture| t.create_view(&Default::default());
@@ -1112,143 +1288,148 @@ fn targets(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2]
     }
 }
 
-fn pipelines(
+fn flat_targets(device: &wgpu::Device, size: [u32; 2]) -> FlatTargets {
+    let texture = |label, format, usage| target(device, label, size, format, 1, usage);
+    let depth = texture("flat depth", DEPTH, wgpu::TextureUsages::empty());
+    FlatTargets {
+        size,
+        picture: texture("flat picture", FLAT_COLOR, wgpu::TextureUsages::COPY_SRC),
+        depth: depth.create_view(&Default::default()),
+    }
+}
+
+/// A texture to draw into.
+fn target(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+        view_formats: &[],
+    })
+}
+
+/// What one pipeline differs in from the others.
+struct Kind<'a> {
+    vertex: &'a str,
+    fragment: &'a str,
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    strip: bool,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    writes: wgpu::ColorWrites,
+    depth: Option<wgpu::DepthStencilState>,
+    samples: u32,
+    layout: &'a wgpu::PipelineLayout,
+}
+
+fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
-    scene: &wgpu::BindGroupLayout,
-    compose: &wgpu::BindGroupLayout,
-) -> Pipelines {
-    use wgpu::{CompareFunction as Compare, StencilOperation as Stencil, VertexFormat as Format};
+    k: Kind<'_>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(k.vertex),
+        layout: Some(k.layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(k.vertex),
+            compilation_options: Default::default(),
+            buffers: k.buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: if k.strip {
+                wgpu::PrimitiveTopology::TriangleStrip
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
+            ..Default::default()
+        },
+        depth_stencil: k.depth,
+        multisample: wgpu::MultisampleState {
+            count: k.samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(k.fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: k.format,
+                blend: k.blend,
+                write_mask: k.writes,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
 
-    let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
-        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: groups,
-            immediate_size: 0,
-        })
-    };
-    let scene_only = layout("datum viewport scene", &[Some(scene)]);
-    let both = layout("datum viewport compose", &[Some(scene), Some(compose)]);
+fn pipeline_layout(
+    device: &wgpu::Device,
+    label: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    })
+}
 
-    let attribute = |format, offset, shader_location| wgpu::VertexAttribute {
-        format,
-        offset,
-        shader_location,
-    };
-    let buffer = |stride, step_mode, attributes| {
-        Some(wgpu::VertexBufferLayout {
-            array_stride: stride,
-            step_mode,
-            attributes,
-        })
-    };
-    let position = [attribute(Format::Float32x3, 0, 0)];
-    let normal = [attribute(Format::Snorm16x4, 0, 1)];
-    let face = [attribute(Format::Uint32, 0, 2)];
-    let mesh = [
-        buffer(12, wgpu::VertexStepMode::Vertex, &position[..]),
-        buffer(8, wgpu::VertexStepMode::Vertex, &normal[..]),
-        buffer(4, wgpu::VertexStepMode::Vertex, &face[..]),
-    ];
-    let ends = [
-        attribute(Format::Float32x3, 0, 0),
-        attribute(Format::Float32x3, 12, 1),
-        attribute(Format::Uint32, 24, 2),
-        attribute(Format::Float32, 28, 3),
-    ];
-    let line = [buffer(
-        std::mem::size_of::<LineVertex>() as u64,
-        wgpu::VertexStepMode::Instance,
-        &ends[..],
-    )];
-    let triangle = [
-        attribute(Format::Float32x3, 0, 0),
-        attribute(Format::Float32x3, 12, 1),
-        attribute(Format::Float32x3, 24, 2),
-        attribute(Format::Snorm16x4, 36, 3),
-        attribute(Format::Snorm16x4, 44, 4),
-        attribute(Format::Snorm16x4, 52, 5),
-        attribute(Format::Uint32, 60, 6),
-    ];
-    let curved = [buffer(
-        std::mem::size_of::<CurvedTriangle>() as u64,
-        wgpu::VertexStepMode::Instance,
-        &triangle[..],
-    )];
-    let corner = [
-        attribute(Format::Float32x3, 0, 0),
-        attribute(Format::Unorm8x4, 12, 1),
-        attribute(Format::Float32x2, 16, 2),
-    ];
-    let cap = [buffer(
-        std::mem::size_of::<CapVertex>() as u64,
-        wgpu::VertexStepMode::Vertex,
-        &corner[..],
-    )];
+/// What happens to the stencil buffer on front and back faces, which of its bits are compared
+/// and which are written.
+struct Stencils([wgpu::StencilFaceState; 2], u32, u32);
 
-    struct Kind<'a> {
-        vertex: &'a str,
-        fragment: &'a str,
-        buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
-        strip: bool,
-        blend: Option<wgpu::BlendState>,
-        writes: wgpu::ColorWrites,
-        depth: Option<wgpu::DepthStencilState>,
-        samples: u32,
-        layout: &'a wgpu::PipelineLayout,
-    }
-    let pipeline = |k: Kind<'_>| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(k.vertex),
-            layout: Some(k.layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some(k.vertex),
-                compilation_options: Default::default(),
-                buffers: k.buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: if k.strip {
-                    wgpu::PrimitiveTopology::TriangleStrip
-                } else {
-                    wgpu::PrimitiveTopology::TriangleList
-                },
-                ..Default::default()
-            },
-            depth_stencil: k.depth,
-            multisample: wgpu::MultisampleState {
-                count: k.samples,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(k.fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR,
-                    blend: k.blend,
-                    write_mask: k.writes,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    let depth = |write, compare, stencil: Stencils| {
-        let Stencils([front, back], read_mask, write_mask) = stencil;
-        Some(wgpu::DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(write),
-            depth_compare: Some(compare),
-            stencil: wgpu::StencilState {
-                front,
-                back,
-                read_mask,
-                write_mask,
-            },
-            bias: wgpu::DepthBiasState::default(),
-        })
-    };
+impl Stencils {
+    const KEEP: Stencils = Stencils([wgpu::StencilFaceState::IGNORE; 2], 0, 0);
+}
+
+fn depth(
+    write: bool,
+    compare: wgpu::CompareFunction,
+    stencil: Stencils,
+) -> Option<wgpu::DepthStencilState> {
+    let Stencils([front, back], read_mask, write_mask) = stencil;
+    Some(wgpu::DepthStencilState {
+        format: DEPTH,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(compare),
+        stencil: wgpu::StencilState {
+            front,
+            back,
+            read_mask,
+            write_mask,
+        },
+        bias: wgpu::DepthBiasState::default(),
+    })
+}
+
+/// `fragment` colours the caps of a picture in this `format` with so many `samples`.
+fn cap_pipelines(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    fragment: &str,
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> CapPipelines {
+    use wgpu::{CompareFunction as Compare, StencilOperation as Stencil};
+
     let state = |compare, depth_fail_op, pass_op| wgpu::StencilFaceState {
         compare,
         fail_op: Stencil::Keep,
@@ -1256,7 +1437,103 @@ fn pipelines(
         pass_op,
     };
     let always = |pass_op| state(Compare::Always, Stencil::Keep, pass_op);
-    let keep = || Stencils([wgpu::StencilFaceState::IGNORE; 2], 0, 0);
+    let step = |writes, depth| {
+        let kind = Kind {
+            vertex: "vs_cap",
+            fragment,
+            buffers: &CAP,
+            strip: false,
+            format,
+            blend: None,
+            writes,
+            depth,
+            samples,
+            layout,
+        };
+        pipeline(device, shader, kind)
+    };
+    let uncoloured = |depth| step(wgpu::ColorWrites::empty(), depth);
+    CapPipelines {
+        flush: uncoloured(depth(
+            false,
+            Compare::Always,
+            Stencils([always(Stencil::Zero); 2], 0, FREE),
+        )),
+        count: uncoloured(depth(
+            false,
+            Compare::Always,
+            Stencils(
+                [Stencil::IncrementWrap, Stencil::DecrementWrap].map(always),
+                0,
+                COUNT,
+            ),
+        )),
+        // Where it is free and the count is not 0, so together more than `FREE`. Clears the count
+        // for the next body, which is drawn over this one.
+        fill: step(
+            wgpu::ColorWrites::ALL,
+            depth(
+                false,
+                Compare::Less,
+                Stencils(
+                    [state(Compare::Less, Stencil::Zero, Stencil::Zero); 2],
+                    FREE | COUNT,
+                    BARE | COUNT,
+                ),
+            ),
+        ),
+        // Not `BARE` any more. `FREE`, the reference for all of them, has not that bit.
+        depth: uncoloured(depth(
+            true,
+            Compare::Less,
+            Stencils(
+                [state(Compare::Equal, Stencil::Keep, Stencil::Keep); 2],
+                BARE,
+                0,
+            ),
+        )),
+    }
+}
+
+fn flat(device: &wgpu::Device, shader: &wgpu::ShaderModule, scene: &wgpu::BindGroupLayout) -> Flat {
+    let layout = &pipeline_layout(device, "datum flat picture", &[Some(scene)]);
+    Flat {
+        faces: pipeline(
+            device,
+            shader,
+            Kind {
+                vertex: "vs_face",
+                fragment: "fs_face_flat",
+                buffers: &MESH,
+                strip: false,
+                format: FLAT_COLOR,
+                blend: None,
+                writes: wgpu::ColorWrites::ALL,
+                depth: depth(true, wgpu::CompareFunction::Less, Stencils::KEEP),
+                samples: 1,
+                layout,
+            },
+        ),
+        caps: cap_pipelines(device, shader, layout, "fs_cap_flat", FLAT_COLOR, 1),
+        targets: None,
+    }
+}
+
+fn pipelines(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    scene: &wgpu::BindGroupLayout,
+    compose: &wgpu::BindGroupLayout,
+) -> Pipelines {
+    use wgpu::CompareFunction as Compare;
+
+    let scene_only = pipeline_layout(device, "datum viewport scene", &[Some(scene)]);
+    let both = pipeline_layout(
+        device,
+        "datum viewport compose",
+        &[Some(scene), Some(compose)],
+    );
+    let pipeline = |k| pipeline(device, shader, k);
     let all = wgpu::ColorWrites::ALL;
     let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
     let lines = |vertex, fragment, buffers, compare| {
@@ -1265,22 +1542,10 @@ fn pipelines(
             fragment,
             buffers,
             strip: true,
+            format: COLOR,
             blend: over,
             writes: all,
-            depth: depth(false, compare, keep()),
-            samples: SAMPLES,
-            layout: &scene_only,
-        })
-    };
-    let uncoloured = |depth| {
-        pipeline(Kind {
-            vertex: "vs_cap",
-            fragment: "fs_cap",
-            buffers: &cap,
-            strip: false,
-            blend: None,
-            writes: wgpu::ColorWrites::empty(),
-            depth,
+            depth: depth(false, compare, Stencils::KEEP),
             samples: SAMPLES,
             layout: &scene_only,
         })
@@ -1294,80 +1559,39 @@ fn pipelines(
         faces: pipeline(Kind {
             vertex: "vs_face",
             fragment: "fs_face",
-            buffers: &mesh,
+            buffers: &MESH,
             strip: false,
+            format: COLOR,
             blend: None,
             writes: all,
-            depth: depth(true, Compare::Less, keep()),
+            depth: depth(true, Compare::Less, Stencils::KEEP),
             samples: SAMPLES,
             layout: &scene_only,
         }),
-        cap_flush: uncoloured(depth(
-            false,
-            Compare::Always,
-            Stencils([always(Stencil::Zero); 2], 0, FREE),
-        )),
-        cap_count: uncoloured(depth(
-            false,
-            Compare::Always,
-            Stencils(
-                [Stencil::IncrementWrap, Stencil::DecrementWrap].map(always),
-                0,
-                COUNT,
-            ),
-        )),
-        cap_fill: pipeline(Kind {
-            vertex: "vs_cap",
-            fragment: "fs_cap",
-            buffers: &cap,
-            strip: false,
-            blend: None,
-            writes: all,
-            // Where it is free and the count is not 0, so together more than `FREE`. Clears the
-            // count for the next body, which is drawn over this one.
-            depth: depth(
-                false,
-                Compare::Less,
-                Stencils(
-                    [state(Compare::Less, Stencil::Zero, Stencil::Zero); 2],
-                    FREE | COUNT,
-                    BARE | COUNT,
-                ),
-            ),
-            samples: SAMPLES,
-            layout: &scene_only,
-        }),
-        // Not `BARE` any more. `FREE`, the reference for all of them, has not that bit.
-        cap_depth: uncoloured(depth(
-            true,
-            Compare::Less,
-            Stencils(
-                [state(Compare::Equal, Stencil::Keep, Stencil::Keep); 2],
-                BARE,
-                0,
-            ),
-        )),
+        caps: cap_pipelines(device, shader, &scene_only, "fs_cap", COLOR, SAMPLES),
         grid: pipeline(Kind {
             vertex: "vs_full",
             fragment: "fs_grid",
             buffers: &[],
             strip: false,
+            format: COLOR,
             blend: over,
             writes: all,
-            depth: depth(false, Compare::LessEqual, keep()),
+            depth: depth(false, Compare::LessEqual, Stencils::KEEP),
             samples: SAMPLES,
             layout: &scene_only,
         }),
-        edges: lines("vs_edge", "fs_line", &line, Compare::LessEqual),
-        outline: lines("vs_outline", "fs_line", &line, Compare::LessEqual),
-        silhouettes: lines("vs_silhouette", "fs_line", &curved, Compare::LessEqual),
-        marked_behind: lines("vs_marked_edge", "fs_line_behind", &line, Compare::Always),
-        marked: lines("vs_marked_edge", "fs_line", &line, Compare::LessEqual),
+        edges: lines("vs_edge", "fs_line", &LINE, Compare::LessEqual),
+        outline: lines("vs_outline", "fs_line", &LINE, Compare::LessEqual),
+        silhouettes: lines("vs_silhouette", "fs_line", &CURVED, Compare::LessEqual),
+        marked_behind: lines("vs_marked_edge", "fs_line_behind", &LINE, Compare::Always),
+        marked: lines("vs_marked_edge", "fs_line", &LINE, Compare::LessEqual),
         mask: pipeline(Kind {
             vertex: "vs_mask",
             fragment: "fs_mask",
-            buffers: &mesh,
+            buffers: &MESH,
             strip: false,
+            format: COLOR,
             blend: Some(wgpu::BlendState {
                 color: max,
                 alpha: max,
@@ -1382,6 +1606,7 @@ fn pipelines(
             fragment: "fs_compose",
             buffers: &[],
             strip: false,
+            format: COLOR,
             blend: None,
             writes: all,
             depth: None,
@@ -1390,10 +1615,6 @@ fn pipelines(
         }),
     }
 }
-
-/// What happens to the stencil buffer on front and back faces, which of its bits are compared
-/// and which are written.
-struct Stencils([wgpu::StencilFaceState; 2], u32, u32);
 
 #[cfg(test)]
 mod tests {

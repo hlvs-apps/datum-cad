@@ -12619,12 +12619,12 @@ double OcctCtx::bounding_extent(std::size_t h, double dx, double dy, double dz) 
     }
     Bnd_Box box;
     // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation:
-    // `render_shaded` (and any other display/mesh) stores a deflection-based triangulation
-    // on the shared B-rep, and `BRepBndLib::Add(shape, box)` (default true) would then box
-    // the coarse mesh and inflate the result (e.g. a Ø20 cylinder reads 20.0761 after a
-    // shaded render). The exact-geometry box is tight + measurement-stable regardless of
-    // render order. A mesh-only shape (an imported STL has no analytic surfaces) yields a
-    // void exact box — fall back to the triangulation there so STL still measures.
+    // whatever meshed this shape stored a deflection-based triangulation on the shared B-rep,
+    // and `BRepBndLib::Add(shape, box)` (default true) would then box the coarse mesh and
+    // inflate the result (a Ø20 cylinder once read 20.0761). The exact-geometry box is tight
+    // + measurement-stable whatever was done before. A mesh-only shape (an imported STL has no
+    // analytic surfaces) yields a void exact box — fall back to the triangulation there so STL
+    // still measures.
     add_box(shape, box, Standard_False);
     if (box.IsVoid()) {
       add_box(shape, box, Standard_True);
@@ -14538,9 +14538,8 @@ ImportResult import_stl(OcctCtx& ctx, rust::Str path) {
 // explode helper for the multi-body assembly import (assembly-motion inference M0). A STEP
 // `OneShape` is typically a `TopoDS_Compound` of the file's solids; a single-solid file may
 // hand back the solid directly (no explorer hit for a bare `TopAbs_SOLID` root), so the
-// fallback pushes the shape itself when it IS a solid. Mirrors the empty-shape fallback the
-// shaded-render solid collection uses (shim.cpp render loop). Order here is raw `TopExp`;
-// the caller CANONICALIZES it (never trusting kernel order).
+// fallback pushes the shape itself when it IS a solid. Order here is raw `TopExp`; the caller
+// CANONICALIZES it (never trusting kernel order).
 static std::vector<TopoDS_Shape> explode_solids(const TopoDS_Shape& shape) {
   std::vector<TopoDS_Shape> solids;
   for (TopExp_Explorer ex(shape, TopAbs_SOLID); ex.More(); ex.Next()) {
@@ -14829,7 +14828,7 @@ BBoxResult measure_bbox(OcctCtx& ctx, std::size_t h) {
     }
     Bnd_Box box;
     // Use the EXACT geometry (useTriangulation = false), NOT any cached triangulation —
-    // exactly like `bounding_extent`: a shaded render leaves a coarse mesh on the shared
+    // exactly like `bounding_extent`: a mesher leaves a coarse mesh on the shared
     // B-rep that would inflate a triangulation-based box. A mesh-only shape (an imported
     // STL has no analytic surfaces) yields a void exact box; fall back to the
     // triangulation there so STL still measures.
@@ -14874,7 +14873,7 @@ BBoxResult measure_bbox_tight(OcctCtx& ctx, std::size_t h) {
     }
     Bnd_Box box;
     // The OPTIMAL box of the EXACT geometry (useTriangulation = false, so a mesh cached by
-    // a shaded render never leaks in) with NO tolerance inflation (useShapeTolerance =
+    // a coarse mesh never leaks in) with NO tolerance inflation (useShapeTolerance =
     // false): planar faces are boxed by their edges, curved ones by an extremum search on
     // the surface — not by B-spline poles / UV rectangles as BRepBndLib::Add does. OCCT's
     // search is deterministic (fixed-seed). A mesh-only shape (an imported STL) has no
@@ -18335,33 +18334,6 @@ static void install_kernel_signal_handlers() {
 }
 
 rust::String occt_version() { return rust::String(OCC_VERSION_COMPLETE); }
-
-bool render_uses_x11() {
-#if defined(DATUM_RENDER_XW)
-  return true;
-#else
-  return false;
-#endif
-}
-
-#if defined(DATUM_RENDER_XW)
-// Xlib's own declaration (<X11/Xlib.h> is not included: its macros — `None`, `Status`,
-// `Bool` … — collide with OpenCascade names). libX11 is linked by build.rs.
-extern "C" void XSetAuthorization(char* name, int namelen, char* data, int datalen);
-#endif
-
-void set_x_authorization(rust::Slice<const std::uint8_t> cookie) {
-#if defined(DATUM_RENDER_XW)
-  // Xlib copies both buffers; every later XOpenDisplay (the render's display connection,
-  // `viewer_render.cpp`) presents this cookie instead of looking one up in XAUTHORITY.
-  static char name[] = "MIT-MAGIC-COOKIE-1";
-  std::vector<char> data(cookie.begin(), cookie.end());
-  XSetAuthorization(name, static_cast<int>(sizeof(name) - 1), data.data(),
-                    static_cast<int>(data.size()));
-#else
-  (void)cookie;
-#endif
-}
 
 std::unique_ptr<OcctCtx> new_ctx() {
   // OCCT keeps PROCESS-GLOBAL singletons that are not thread-safe to touch

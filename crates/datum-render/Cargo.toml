@@ -1,0 +1,29 @@
+[package]
+name = "datum-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The renderer of datum: the 3D view of the browser viewer and the pictures of the command line, drawn with wgpu."
+
+[features]
+# A device without a window, and pictures read back from it.
+offscreen = ["dep:pollster", "wgpu/dx12", "wgpu/gles", "wgpu/metal", "wgpu/vulkan"]
+# Pictures of a geometry backend's shapes.
+pictures = ["offscreen", "dep:datum-core"]
+
+[dependencies]
+datum-core = { path = "../datum-core", optional = true }
+datum-view-proto = { path = "../datum-view-proto" }
+# The version of egui-wgpu, whose device the viewer draws with. Which graphics APIs it can use is
+# up to who opens the device.
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = { version = "1", optional = true }
+
+[dev-dependencies]
+# tests/pictures.rs: pictures of real shapes.
+datum-occt = { path = "../datum-occt" }
+datum-render = { path = ".", features = ["pictures"] }
+# The tests make the scenes they show.
+datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }

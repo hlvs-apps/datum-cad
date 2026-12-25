@@ -123,8 +123,7 @@ fn kill_group(leader: Option<u32>) {
 }
 
 /// End what a child started and left behind when it ended by itself. Asked first and killed
-/// only after a second: the X server a picture was drawn with ends in this moment anyway, and
-/// removes its files.
+/// only after a second: it may have files to remove.
 async fn end_leftovers(leader: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = leader.and_then(|id| i32::try_from(id).ok()) {

@@ -1,8 +1,8 @@
 //! What the viewer asks of the kernel, for [`OcctBackend`](crate::OcctBackend): meshes tagged
 //! with face ordinals plus exact face and edge facts ([`Model`]), exact distances
-//! between sub-shapes ([`closest_points`]), exact points of them ([`point_on`]) and pictures with
-//! a colour per face ([`render_ids`]). The C++ side is `viewer.h`, with a bridge of its own so that it stays
-//! apart from the modelling operations in `shim.cpp`.
+//! between sub-shapes ([`closest_points`]) and exact points of them ([`point_on`]). The C++ side is
+//! `viewer.h`, with a bridge of its own so that it stays apart from the modelling operations in
+//! `shim.cpp`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use datum_core::assembly::Transform;
 use datum_core::geom::display::{
-    ClosestPoints, DisplayEdge, DisplayFace, EdgeCurve, FaceSurface, IdColored, PointRule,
-    RenderView, SubShape,
+    ClosestPoints, DisplayEdge, DisplayFace, EdgeCurve, FaceSurface, PointRule, SubShape,
 };
 use datum_core::geom::{BBox, GeometryError, GeometryResult, Handle};
 
@@ -131,18 +130,6 @@ mod bridge {
         at: [f64; 3],
     }
 
-    struct RenderViewRaw {
-        direction: [f64; 3],
-        up: [f64; 3],
-        framed: bool,
-        center: [f64; 3],
-        height: f64,
-        clipped: bool,
-        normal: [f64; 3],
-        offset: f64,
-        flat: bool,
-    }
-
     unsafe extern "C++" {
         include!("src/viewer.h");
 
@@ -166,35 +153,6 @@ mod bridge {
             rule: &PointRuleRaw,
             near: &[f64; 3],
         ) -> Result<PointRaw>;
-        type PictureMeshes;
-        fn new_picture_meshes() -> UniquePtr<PictureMeshes>;
-        fn picture_deflection(
-            ctx: &OcctCtx,
-            handles: &[usize],
-            view: &RenderViewRaw,
-            w: usize,
-            hgt: usize,
-        ) -> Result<f64>;
-        fn picture_mesh(
-            ctx: &OcctCtx,
-            meshes: &PictureMeshes,
-            h: usize,
-            deflection: f64,
-        ) -> Result<()>;
-        /// `colors`: RGB bytes, `color_counts[i]` of them for shape `i`, in order.
-        #[allow(clippy::too_many_arguments)]
-        fn render_ids(
-            ctx: &OcctCtx,
-            meshes: &PictureMeshes,
-            handles: &[usize],
-            colors: &[u8],
-            color_counts: &[u32],
-            view: &RenderViewRaw,
-            deflection: f64,
-            w: usize,
-            hgt: usize,
-            display: &str,
-        ) -> Result<Vec<u8>>;
     }
 
     extern "Rust" {
@@ -204,7 +162,7 @@ mod bridge {
 }
 
 use crate::display_meshes::{face_key, Body, BodyFace, FacePart, Key};
-pub(crate) use bridge::{new_picture_meshes, OcctCtx, PictureMeshes};
+pub(crate) use bridge::OcctCtx;
 use bridge::{PointKindRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 
 /// OCCT's `GeomAbs_SurfaceType` / `GeomAbs_CurveType` from the first kind without a variant
@@ -401,7 +359,7 @@ impl Model {
 struct Shared<'a, T>(&'a T);
 
 // SAFETY: the threads call only `bridge::own_frame`, `bridge::new_display_model`,
-// `bridge::turned_face_boxes`, `bridge::picture_mesh` and `OcctCtx::brep_write` through it. These
+// `bridge::turned_face_boxes` and `OcctCtx::brep_write` through it. These
 // read the arena and its shapes and mesh a private copy, as `MeshCtx` does for the collision
 // meshes, or write a shape to bytes, as `mesh_keys` does; `PictureMeshes` is locked inside. The batch borrows both for its whole run, so nothing else changes them
 // meanwhile.
@@ -543,59 +501,4 @@ pub(crate) fn point_on(
     };
     let found = bridge::point_on(ctx, &raw(on), &rule, &near).map_err(err)?;
     Ok(found.at)
-}
-
-/// `GeometryBackend::render_ids`.
-pub(crate) fn render_ids(
-    ctx: &OcctCtx,
-    meshes: &PictureMeshes,
-    items: &[IdColored],
-    view: &RenderView,
-    w: u32,
-    hgt: u32,
-) -> GeometryResult<Vec<u8>> {
-    let handles: Vec<usize> = items.iter().map(|i| i.shape.0).collect();
-    let colors: Vec<u8> = items
-        .iter()
-        .flat_map(|i| i.colors.iter().flatten().copied())
-        .collect();
-    let counts: Vec<u32> = items
-        .iter()
-        .map(|i| u32::try_from(i.colors.len()))
-        .collect::<Result<_, _>>()
-        .map_err(|_| GeometryError::new("render_ids: too many colours"))?;
-    let (center, height) = view.frame.unwrap_or(([0.0; 3], 0.0));
-    let (normal, offset) = view.clip.unwrap_or(([0.0; 3], 0.0));
-    let raw = bridge::RenderViewRaw {
-        direction: view.direction,
-        up: view.up,
-        framed: view.frame.is_some(),
-        center,
-        height,
-        clipped: view.clip.is_some(),
-        normal,
-        offset,
-        flat: view.flat,
-    };
-    let display = crate::display::for_render().map_err(GeometryError::new)?;
-    let (w, hgt) = (w as usize, hgt as usize);
-    let deflection = bridge::picture_deflection(ctx, &handles, &raw, w, hgt).map_err(err)?;
-    let kept = Shared(meshes);
-    side_by_side(ctx, &handles, |ctx, i| {
-        bridge::picture_mesh(ctx, kept.get(), handles[i], deflection).map_err(err)
-    })
-    .into_iter()
-    .collect::<GeometryResult<()>>()?;
-    let rgb = bridge::render_ids(
-        ctx, meshes, &handles, &colors, &counts, &raw, deflection, w, hgt, &display,
-    )
-    .map_err(err)?;
-    if rgb.len() != w * hgt * 3 {
-        return Err(GeometryError::new(format!(
-            "render_ids: expected {} RGB bytes for {w}x{hgt}, got {}",
-            w * hgt * 3,
-            rgb.len()
-        )));
-    }
-    Ok(rgb)
 }

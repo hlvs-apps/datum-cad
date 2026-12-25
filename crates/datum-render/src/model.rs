@@ -145,7 +145,6 @@ impl std::ops::Deref for Model {
 }
 
 impl Model {
-    #[cfg(test)]
     pub fn new(scene: Arc<Scene>) -> Model {
         Model::after(scene, None)
     }
@@ -641,6 +640,14 @@ impl Cut {
             offset: plane.offset / l,
             eps: (size * 2e-6).max(1e-6),
         })
+    }
+
+    /// The plane as the questions to the kernel take it.
+    pub fn plane(&self) -> SectionPlane {
+        SectionPlane {
+            normal: self.normal,
+            offset: self.offset,
+        }
     }
 
     /// Over the plane: positive is cut away.
