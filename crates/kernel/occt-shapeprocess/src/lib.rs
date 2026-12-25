@@ -2,6 +2,7 @@
 //! ShapeCustom, ShapeProcess, ShapeProcessAPI and ShapeAlgo of TKShHealing.
 
 pub mod error;
+pub mod shape_algo;
 pub mod shape_custom;
 pub mod shape_process;
 

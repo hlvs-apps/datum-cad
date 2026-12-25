@@ -5,7 +5,12 @@
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <ShapeAlgo.hxx>
+#include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
+#include <ShapeExtend_WireData.hxx>
 #include <ShapeAnalysis_CheckSmallFace.hxx>
 #include <ShapeAnalysis_Curve.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
@@ -185,7 +190,77 @@ static TopoDS_Shape process(const std::string &k, const TopoDS_Shape &s) {
   throw Standard_Failure("unknown process");
 }
 
+// algo-<approx, homo, connect, c1>: ShapeAlgo_AlgoContainer
+static TopoDS_Shape algo(const std::string &k, const TopoDS_Shape &s) {
+  occ::handle<ShapeAlgo_AlgoContainer> a = new ShapeAlgo_AlgoContainer;
+  if (k == "c1") return a->C0ShapeToC1Shape(s, 1e-4);
+  TopoDS_Compound all;
+  BRep_Builder b;
+  b.MakeCompound(all);
+  if (k == "approx") {
+    // Polylines along the edges, every third one with a pole that stands twice.
+    int i = 0;
+    for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
+      for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More(); e.Next(), ++i) {
+        double u, v;
+        const int n = 3 + i * 7 % 40;
+        NCollection_Array1<double> knots(1, n);
+        NCollection_Array1<int> mults(1, n);
+        for (int j = 1; j <= n; ++j) { knots(j) = j; mults(j) = j == 1 || j == n ? 2 : 1; }
+        auto at = [&](int j) { return u + (v - u) * (i % 3 == 2 && j > n / 2 ? j - 2 : j - 1) / (n - 1); };
+        occ::handle<Geom_Curve> c = BRep_Tool::Curve(TopoDS::Edge(e.Current()), u, v);
+        if (!c.IsNull()) {
+          NCollection_Array1<gp_Pnt> p(1, n);
+          for (int j = 1; j <= n; ++j) p(j) = c->Value(at(j));
+          NCollection_Sequence<occ::handle<Geom_Curve>> r;
+          a->ApproxBSplineCurve(new Geom_BSplineCurve(p, knots, mults, 1), r);
+          for (const occ::handle<Geom_Curve> &x : r) b.Add(all, BRepBuilderAPI_MakeEdge(x).Edge());
+        }
+        occ::handle<Geom2d_Curve> d = BRep_Tool::CurveOnSurface(TopoDS::Edge(e.Current()), TopoDS::Face(f.Current()), u, v);
+        if (!d.IsNull()) {
+          NCollection_Array1<gp_Pnt2d> p(1, n);
+          for (int j = 1; j <= n; ++j) p(j) = d->Value(at(j));
+          NCollection_Sequence<occ::handle<Geom2d_Curve>> r;
+          a->ApproxBSplineCurve(new Geom2d_BSplineCurve(p, knots, mults, 1), r);
+          said << "\n" << n << ":" << r.Length();
+          for (const occ::handle<Geom2d_Curve> &x : r)
+            for (int j = 0; j < 4; ++j) {
+              gp_Pnt2d q = x->Value(x->FirstParameter() + (x->LastParameter() - x->FirstParameter()) * j / 3.);
+              said << " " << oracle::arr({q.X(), q.Y()});
+            }
+        }
+      }
+    return all;
+  }
+  std::vector<TopoDS_Wire> wires;
+  for (TopExp_Explorer w(s, TopAbs_WIRE); w.More(); w.Next()) wires.push_back(TopoDS::Wire(w.Current()));
+  for (size_t i = 0; i + 1 < wires.size() && i < 12; ++i) {
+    if (k == "homo") {
+      TopoDS_Wire x, y;
+      const bool ok = a->HomoWires(wires[i], wires[i + 1], x, y, false);
+      said << ok << " ";
+      if (ok) { b.Add(all, x); b.Add(all, y); }
+      continue;
+    }
+    occ::handle<ShapeExtend_WireData> whole = new ShapeExtend_WireData(wires[i]);
+    occ::handle<ShapeExtend_WireData> parts[2] = {new ShapeExtend_WireData, new ShapeExtend_WireData};
+    const int half = (whole->NbEdges() + static_cast<int>(i % 2)) / 2;
+    for (int j = 1; j <= whole->NbEdges(); ++j) parts[j > half]->Add(whole->Edge(j));
+    if (i % 3) parts[0]->Reverse();
+    if (i % 4 > 1) parts[1]->Reverse();
+    occ::handle<ShapeAnalysis_Wire> q = new ShapeAnalysis_Wire;
+    q->Load(parts[0]);
+    q->SetPrecision(1e-5);
+    double d = 0;
+    bool r1, r2;
+    said << a->ConnectNextWire(q, parts[1], 1e-2, d, r1, r2) << r1 << r2 << oracle::arr({d}) << " ";
+    b.Add(all, q->WireData()->Wire());
+  }
+  return all;
+}
+
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("algo-", 0) == 0) return algo(op.substr(5), s);
   if (op.rfind("process-", 0) == 0) return process(op.substr(8), s);
   if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);
   if (op.rfind("divide-", 0) == 0) return divide(op.substr(7), s);

@@ -12,6 +12,9 @@ occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
 occt-convert = { path = "../occt-convert" }
+occt-approx = { path = "../occt-approx" }
+occt-geomint = { path = "../occt-geomint" }
+occt-intss = { path = "../occt-intss" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-projapprox = { path = "../occt-projapprox" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }

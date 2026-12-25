@@ -783,6 +783,7 @@ dependencies = [
 name = "occt-shapeprocess"
 version = "0.1.0"
 dependencies = [
+ "occt-approx",
  "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
@@ -790,8 +791,10 @@ dependencies = [
  "occt-brepbuilder2",
  "occt-convert",
  "occt-geom",
+ "occt-geomint",
  "occt-gp",
  "occt-gprop",
+ "occt-intss",
  "occt-projapprox",
  "occt-shapeanalysis",
  "occt-shapediff",
