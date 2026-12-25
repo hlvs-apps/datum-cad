@@ -6,10 +6,18 @@
 #include <TopOpeBRepDS_HDataStructure.hxx>
 
 namespace cf {
+/// Write "#" and the FNV-1a hash of the text of a shape instead of the text.
+inline bool hashes = false;
 inline std::string brep(const TopoDS_Shape &s) {
   std::ostringstream os;
   BRepTools::Write(s, os, false, false, TopTools_FormatVersion_CURRENT);
-  return jstr(os.str());
+  std::string t = os.str();
+  if (!hashes) return jstr(t);
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (unsigned char c : t) h = (h ^ c) * 0x100000001b3ull;
+  char b[24];
+  std::snprintf(b, sizeof b, "\"#%016llx\"", (unsigned long long)h);
+  return b;
 }
 
 /// The state of `B` after Compute; `es` are the edges it was given.

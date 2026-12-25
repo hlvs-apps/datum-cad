@@ -2,7 +2,7 @@
 // contours say, the sections of a simulation, and the shape that Compute makes. Fillets at vertices with many edges for
 // ChFi3d_Builder_CnCrn.cxx are here too.
 // Modes: none (the bodies of the walk), `more` (bodies with corners of many kinds), `random`, `small` (the golden of the
-// repository). A second argument takes one body.
+// repository). A second argument takes one body. `more` and `random` write a hash of each shape unless they get one body.
 // Case: a body with its "runs". A run has a kind "k", the indices of its edges "e", its sizes "a" and the number "f" of the
 // face of each edge that they belong to: 0 one distance, 1 two distances, 2 distance and angle, 3 a throat, 4 a throat
 // that goes into a face, 5 a contour whose distances are set afterwards, 6 one distance on the first edge and two on the
@@ -99,6 +99,7 @@ int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
   std::string only = argc > 2 ? argv[2] : "";
   bool small = mode == "small", random = mode == "random", more = mode == "more";
+  hashes = (random || more) && only.empty();
   static const std::set<std::string> FEW = {"box", "pyramid4"};
   oracle::Out out;
   out.begin("chfi3d_chamfer");
@@ -121,7 +122,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i <= es.Extent(); ++i) {
       if (flat(i)) continue;
       all.push_back(i);
-      if (small && i != 2) continue;
+      if (small && (i != 2 || b.name != "box")) continue;
       runs.push_back({0, {i}, {0.5}, 0});
       runs.push_back({1, {i}, {0.4, 1.3}, i % 2});
       if (random && i % 3) continue;
@@ -147,12 +148,12 @@ int main(int argc, char **argv) {
       if (n > 3) runs.push_back({7, {at[0], at[1], at[2]}, {0.4}, 0});
       for (int j = 0; j < n; ++j) {
         int k = (j + 1) % n;
-        if ((n == 2 && j == 1) || (small && j > 1)) continue;
+        if ((n == 2 && j == 1) || (small && j > 0)) continue;
         runs.push_back({0, {at[j], at[k]}, {0.7}, 0});
         if (!random) runs.push_back({6, {at[j], at[k]}, {0.5, 0.8}, j % 2});
       }
     }
-    runs.push_back({0, all, {0.4}, 0});
+    if (!small) runs.push_back({0, all, {0.4}, 0});
     std::string rs;
     for (auto &r : runs) {
       if (!rs.empty()) rs += ",\n";

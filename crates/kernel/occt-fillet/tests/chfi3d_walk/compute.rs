@@ -99,9 +99,13 @@ pub(crate) fn made(mut o: L, b: &mut Builder, s: &Shape, ix: &Index, es: &[&Edge
 }
 
 /// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers (OCCT raises the degree of some
-/// surfaces of the body in place, which changes the text alone).
+/// surfaces of the body in place, which changes the text alone). Of OCCT's text there may be only a hash.
 pub(crate) fn differs(port: &Shape, occt: &str) -> Option<String> {
     let text = brep_write::write(port);
+    if let Some(hash) = occt.strip_prefix('#') {
+        let h = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3));
+        return (format!("{h:016x}") != hash).then(|| "another text".into());
+    }
     if text == occt {
         return None;
     }

@@ -163,7 +163,7 @@ fn run(name: &str) {
                     continue;
                 }
                 let mut y = y.as_array().unwrap().clone();
-                let brep = y.pop_if(|b| b.as_str().is_some_and(|b| b.len() > 100));
+                let brep = y.pop_if(|b| b.as_str().is_some_and(|b| b.starts_with('#') || b.len() > 100));
                 if y == [json!("throw")] {
                     thrown += 1;
                 }

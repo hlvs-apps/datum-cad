@@ -7,9 +7,9 @@
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKGeomAlgo/FairCurve`, as far as `FairCurve_Batten` needs it: the curve that a
 //! batten takes when it is bent between two points, with given directions there.
 //!
-//! - [`Batten`]: `FairCurve_Batten`.
-//! - `energy`: `FairCurve_Energy` and `FairCurve_EnergyOfBatten`, what the curve minimises.
-//! - `distribution`: `FairCurve_DistributionOfTension` and `FairCurve_DistributionOfSagging`, the energy at one parameter.
+//! - [`Batten`] is `FairCurve_Batten`.
+//! - `energy` has `FairCurve_Energy` and `FairCurve_EnergyOfBatten`, what the curve minimises.
+//! - `distribution` has `FairCurve_DistributionOfTension` and `FairCurve_DistributionOfSagging`, the energy at one parameter.
 //!
 //! Not here: `FairCurve_MinimalVariation` with `FairCurve_EnergyOfMVC` and `FairCurve_DistributionOfJerk`.
 
