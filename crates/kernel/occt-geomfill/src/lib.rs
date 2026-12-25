@@ -21,6 +21,10 @@ pub mod bezier_curves;
 pub mod bspline_curves;
 pub mod error;
 pub mod filling;
+/// `GeomLib::AxeOfInertia`, for the crates that need it too.
+pub mod geomlib {
+    pub use crate::trihedron::inertia::axe_of_inertia;
+}
 pub(crate) mod geom_convert_approx;
 pub mod law;
 pub mod location;

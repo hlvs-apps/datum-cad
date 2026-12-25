@@ -12,6 +12,8 @@ pub enum Error {
     NoSuchObject(&'static str),
     /// StdFail_NotDone
     NotDone(&'static str),
+    /// Standard_NullObject, or a null handle that C++ reads.
+    NullObject(&'static str),
     Gp(occt_gp::Error),
     Geom(occt_geom::Error),
     Topo(occt_topo::Error),
@@ -22,6 +24,8 @@ pub enum Error {
     BRepBuilder2(occt_brepbuilder2::Error),
     Classify(occt_classify::Error),
     Bop(occt_bop::Error),
+    GeomFill(occt_geomfill::Error),
+    Extrema(occt_extrema::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -31,6 +35,7 @@ impl std::fmt::Display for Error {
             Error::Construction(m) => write!(f, "Standard_ConstructionError: {m}"),
             Error::NoSuchObject(m) => write!(f, "Standard_NoSuchObject: {m}"),
             Error::NotDone(m) => write!(f, "StdFail_NotDone: {m}"),
+            Error::NullObject(m) => write!(f, "Standard_NullObject: {m}"),
             Error::Gp(e) => write!(f, "{e}"),
             Error::Geom(e) => write!(f, "{e}"),
             Error::Topo(e) => write!(f, "{e}"),
@@ -41,6 +46,8 @@ impl std::fmt::Display for Error {
             Error::BRepBuilder2(e) => write!(f, "{e}"),
             Error::Classify(e) => write!(f, "{e}"),
             Error::Bop(e) => write!(f, "{e}"),
+            Error::GeomFill(e) => write!(f, "{e}"),
+            Error::Extrema(e) => write!(f, "{e}"),
         }
     }
 }
@@ -67,6 +74,8 @@ from!(
     BRepBuilder2(occt_brepbuilder2::Error),
     Classify(occt_classify::Error),
     Bop(occt_bop::Error),
+    GeomFill(occt_geomfill::Error),
+    Extrema(occt_extrema::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;
