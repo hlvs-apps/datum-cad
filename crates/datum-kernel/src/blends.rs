@@ -1,7 +1,7 @@
 //! Fillets, chamfers, shells and grown solids.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 // For what is only declared here.
 use occt_fillet as _;

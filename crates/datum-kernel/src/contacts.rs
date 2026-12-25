@@ -1,7 +1,7 @@
 //! Where parts bear on each other and guide each other, and what rays hit.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use crate::context::OcctCtx;
 use crate::error::{not_yet, Result};

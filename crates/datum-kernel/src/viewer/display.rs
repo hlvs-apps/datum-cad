@@ -1,7 +1,7 @@
 //! The display mesh of a body, made face by face.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use super::{BodyRaw, FacePartRaw, OcctCtx, OwnFrameRaw};
 use crate::context::UniquePtr;

@@ -1,7 +1,7 @@
 //! The boundary representation itself: exact bytes, descriptions, validity, what shapes share.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use std::sync::Arc;
 

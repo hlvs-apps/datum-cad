@@ -1,7 +1,7 @@
 //! Exact distances between sub-shapes, and exact points of them.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use super::{ClosestRaw, OcctCtx, PointRaw, PointRuleRaw, SubShapeRaw};
 use crate::error::{not_yet, Result};

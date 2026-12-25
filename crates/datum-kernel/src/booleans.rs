@@ -1,7 +1,7 @@
 //! Booleans and compounds.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use occt_bop::{BooleanOperation, Operation};
 use occt_topo::topods::Iterator as Children;

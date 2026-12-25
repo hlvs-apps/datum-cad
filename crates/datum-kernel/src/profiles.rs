@@ -1,7 +1,7 @@
 //! Flat faces in the plane z = 0, and the solids that are drawn or turned from them.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 // For what is only declared here.
 use occt_fillet2d as _;

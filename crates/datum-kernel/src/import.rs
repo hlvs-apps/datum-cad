@@ -1,7 +1,7 @@
 //! Files, read.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use std::pin::Pin;
 

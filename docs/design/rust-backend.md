@@ -227,6 +227,29 @@ These are errors, and go: `check_boolean_volume`, `boolean_volume_allowed`, `ove
 These are declared, and stay if what they look at is translated: `spline_outside` (`bounds.cpp`), `beside_chord` (`chords.cpp`),
 `spline_counts` (how many splines there are; none has anything left to write).
 
+## What the tests show of the kernel
+
+The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here nothing does: **a wrong
+boolean is a wrong part without a word.** So each of these has to be repaired in the kernel before anybody uses the feature for a
+part.
+
+| test (`lost_overlaps.rs`) | what comes out |
+|---|---|
+| `a_hollow_ball_and_a_post_are_one_solid` | The fuse is the post alone, 785.398 mm3 for 1061.7. The kernel's own `occt-probe body "(fuse (cut (sphere 5) (sphere 2.5)) (move 5 0.2 0 (move 0 0 -5 (cyl 5 10))))"` says the same; with `cut` in the place of `fuse` it leaves 0.00008 mm3. |
+| `a_line_beside_an_edge_is_told_by_the_volume` | Two half rings nearly in one place: a boolean holds 194.56 mm3, where 299.58 is right. |
+| `a_result_whose_faces_do_not_meet_their_edges_is_wrong` | A ball on a ring, 0.023 mm deep: 6339.0849 mm3 for 6339.0805. |
+
+Two questions are open, for they are no fault of the kernel:
+
+- **An operand whose own solids overlap** (`union` of two boxes that run through each other). The kernel does not split the solids of
+  one operand against each other, and the result lacks one of them. The C++ side finds that by the volume and says `E0417`
+  (`boolean_operands.rs`, `an_operand_whose_parts_overlap_is_an_error_that_names_it`). Something has to ask this before the boolean:
+  the boxes of the solids of an operand, and where two meet, `common_volume`.
+- **Tests that watch the C++ side** (counters, `overlap`, `check_boolean_volume`) cannot pass. They go with the hooks, or keep to the
+  other build.
+
+A panic of the kernel is an error, but Rust's own message about it still goes to stderr.
+
 ## Parts for several people at once
 
 Each part has files of its own in `crates/datum-kernel/src`. The lines are those of `shim.cpp` unless a file is named. The tests are
@@ -243,8 +266,9 @@ files of `crates/datum-occt/tests`; those of a part need few functions of the ot
 | 7 Files and bytes | `step.rs`, `import.rs`, `brep.rs`, a new `facets.rs` | all of these | 947-1450, 12681-12800, 13292-14133, 14276-14650, 14954-15995, 17919-18040, `facets.cpp`, `step_solids.cpp` | `step_*`, `assembly_import`, `import_cache`, `brep_desc`, `facets*`, `bought_parts`, `geom_cache`, `boolean_batch`, `solid_boolean`, `parallel_lowering`, `write_keeps_destination`, `named_step_determinism` |
 | 8 Drawings, sections, viewer points | `drawings.rs`, `viewer/points.rs` | all of both | 4290-4800, 6332-6705, 14202-14272, `viewer_closest.cpp`, `viewer_point.cpp` | `drawing_views`, `section`, the other half of `viewer`, `retention_windows` |
 
-What others wait for comes first: `volume_error` (4), `brep_write`, `brep_bytes` and `brep_load` (7), `distance` and
-`common_volume` (5), `sweep` (3).
+What others wait for comes first. By the number of tests that stop there: `common_volume`, `distance` and `separation` (5),
+`profile_spline` and `profile_ellipse` (1), `sweep_point_path` and `sweep` (3), `import_step`, `step_contents` and `describe_brep`
+(7), `write_stl` (6), `centroid` and `volume_error` (4). `brep_write` and `brep_bytes` (7) switch the caches on.
 
 `context.rs`, `history.rs`, `error.rs`, `batch.rs`, `primitives.rs` and `transforms.rs` belong to nobody. A helper that two parts need
 goes to where its subject is (`primitives::valid_positive_solid`, `profiles::flat_face`, `volumes::area_of`).

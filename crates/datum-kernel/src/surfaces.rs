@@ -1,7 +1,7 @@
 //! Free-form faces, and solids made of them.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_topo::Face;

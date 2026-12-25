@@ -4,7 +4,7 @@
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 use occt_topo::Shape;
 

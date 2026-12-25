@@ -1,7 +1,7 @@
 //! Drawings, sections and outlines.
 
 // Gone with the last function that is only declared.
-#![allow(unused_variables)]
+#![allow(unused_variables, clippy::ptr_arg)]
 
 // For what is only declared here.
 use occt_hlr as _;
