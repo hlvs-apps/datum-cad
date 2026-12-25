@@ -3281,13 +3281,15 @@ fn vertex_with_tangent(cv: &HCurve, e: &Edge, first: f64, last: f64) -> Result<A
 
 /// `ChFi3d_PerformElSpine`, ChFi3d_Builder_0.cxx line 4813: makes the curve of an elementary spine: the edges of the
 /// spine in its range as one B-spline, longer at the ends where the range goes past the edges, and smooth.
-/// C++ defaults: `is_offset = false`.
+/// C++ defaults: `is_offset = false`. `moves` is how far a knot may move the curve when it is taken out to make the curve
+/// smooth; without it, up to a tenth of the length of the curve, as in OCCT.
 pub fn perform_el_spine(
     hes: &mut HElSpine,
     spine: &mut HSpine,
     continuity: GeomAbsShape,
     tol: f64,
     is_offset: bool,
+    moves: Option<f64>,
 ) -> Result<()> {
     let sp = spine.get();
     let es = hes.get();
@@ -3611,17 +3613,18 @@ pub fn perform_el_spine(
         }
         mult_max = bspline.degree() - 2;
     }
+    let far = |of_length: f64| moves.map_or(of_length, |m| of_length.min(m));
     // correction C2 or C3 (if possible)
-    curve_cleaner(&mut bspline, (wl - wf).abs() * 1.0e-4, 1)?;
-    curve_cleaner(&mut bspline, (wl - wf).abs() * 1.0e-2, mult_max)?;
+    curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-4), 1)?;
+    curve_cleaner(&mut bspline, far((wl - wf).abs() * 1.0e-2), mult_max)?;
     let mult_min = (bspline.degree() - 4).max(1);
     for ii in fk..=lk {
         if bspline.multiplicity(ii)? > mult_max {
-            bspline.remove_knot(ii, mult_max, (wl - wf).abs() / 10.0)?;
+            bspline.remove_knot(ii, mult_max, far((wl - wf).abs() / 10.0))?;
         }
         // See C4
         if bspline.multiplicity(ii)? > mult_min {
-            bspline.remove_knot(ii, mult_min, (wl - wf).abs() * 1.0e-4)?;
+            bspline.remove_knot(ii, mult_min, far((wl - wf).abs() * 1.0e-4))?;
         }
     }
     // elspine periodic => BSpline Periodic
@@ -3633,7 +3636,7 @@ pub fn perform_el_spine(
                 && (i_to_approx_by_c2 != 0 || !is_g2_closed(&Arc::new(bspline.clone().into()), tol)?);
             bspline.set_periodic();
             if should_smooth_closure {
-                bspline.remove_knot(1, mult_max, (wl - wf).abs() / 10.0)?;
+                bspline.remove_knot(1, mult_max, far((wl - wf).abs() / 10.0))?;
             }
         }
     } else {

@@ -30,6 +30,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{top_exp, topods, Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 use occt_topopebrep::ds;
 
+use super::builder::MOST_PIECES;
 use super::builder_0::{check_same_parameter, fil_common_point, same_parameter, trsf_trans};
 use super::unchecked;
 use super::Builder;
@@ -391,7 +392,8 @@ impl Builder {
         degmax: i32,
         segmax: i32,
     ) -> Result<AppSurface<'a>> {
-        Ok(AppSurface::new(
+        let segmax = if self.repaired { segmax.min(MOST_PIECES) } else { segmax };
+        let mut approx = AppSurface::new(
             the_func,
             guide_parameter(lin, 1)?,
             guide_parameter(lin, lin.nb_points())?,
@@ -401,7 +403,12 @@ impl Builder {
             self.my_conti,
             degmax,
             segmax,
-        )?)
+        )?;
+        // The last piece takes what is left when there may be no more, however bad it fits.
+        if self.repaired && approx.surf_v_knots()?.len() > MOST_PIECES as usize {
+            approx.give_up();
+        }
+        Ok(approx)
     }
 
     /// `ChFi3d_Builder::StoreData`, ChFi3d_Builder_6.cxx line 631: puts an approximation into the data structure and

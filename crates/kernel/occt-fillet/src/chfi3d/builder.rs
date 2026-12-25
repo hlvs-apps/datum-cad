@@ -87,7 +87,12 @@ pub struct Builder {
     pub(crate) my_generated: Vec<Shape>,
     pub(crate) my_shape_result: Shape,
     pub(crate) bad_shape: Shape,
+    /// Without the faults of OCCT that DEPARTURES.md names. The operations of `BRepFilletAPI` ask for that.
+    pub(crate) repaired: bool,
 }
+
+/// So many pieces a repaired builder allows a surface to have along its edge.
+pub(crate) const MOST_PIECES: i32 = 1000;
 
 /// `Bind(K, I)` of a data map: takes the place of what the map has for the key.
 pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, item: V) {
@@ -309,6 +314,16 @@ fn adjust_tolerances(hds: &HDataStructure) -> Result<()> {
 }
 
 impl Builder {
+    /// From now on without the faults of OCCT that DEPARTURES.md names.
+    pub fn repair(&mut self) {
+        self.repaired = true;
+    }
+
+    /// `myShape`: the body that gets the fillets.
+    pub fn given_shape(&self) -> &Shape {
+        &self.my_shape
+    }
+
     /// `ChFi3d_Builder::ExtentAnalyse`, ChFi3d_Builder.cxx line 144.
     pub fn extent_analyse(&mut self) -> Result<()> {
         for iv in 1..=self.my_v_data_map.extent() {

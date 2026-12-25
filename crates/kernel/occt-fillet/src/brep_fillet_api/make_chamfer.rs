@@ -62,7 +62,9 @@ impl LocalOperation for MakeChamfer {
 impl MakeChamfer {
     /// `BRepFilletAPI_MakeChamfer(S)`.
     pub fn new(s: &Shape) -> Self {
-        Self { builder: ChBuilder::new(s, 1.0e-2), make_shape: MakeShape::default() }
+        let mut builder = ChBuilder::new(s, 1.0e-2);
+        builder.repair();
+        Self { builder, make_shape: MakeShape::default() }
     }
 
     /// `Add(Dis, E)`: the same distance on both faces.
