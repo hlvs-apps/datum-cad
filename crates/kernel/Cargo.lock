@@ -837,6 +837,7 @@ dependencies = [
  "occt-math",
  "occt-prim",
  "occt-projapprox",
+ "occt-shapediff",
  "occt-testkit",
  "occt-topo",
  "serde_json",

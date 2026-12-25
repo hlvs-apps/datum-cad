@@ -348,6 +348,42 @@ fn answers(hds: &Rc<HDataStructure>, shapes: &Shapes, esp: &DataMapOfShapeListOf
     json!({"connex": connex, "samdom": samdom, "shareg": shareg, "esd": esd, "tr": tr, "check": check})
 }
 
+/// Changes the interferences of each shape of one type.
+fn each(
+    hds: &HDataStructure,
+    t: ShapeEnum,
+    f: impl Fn(&mut Vec<HInterference>, i32),
+) -> occt_topopebrep::Result<()> {
+    let d = hds.ds();
+    for i in 1..=d.nb_shapes() {
+        if d.keep_shape(i, true) && d.shape(i, true).shape_type() == t {
+            d.change_shape_interferences(i, |l| f(l, i))?;
+        }
+    }
+    Ok(())
+}
+
+/// The selections that none of the tools uses, one after the other on the interferences of each shape.
+fn select(hds: &HDataStructure) -> occt_topopebrep::Result<()> {
+    let d = hds.ds();
+    for i in 1..=d.nb_shapes() {
+        d.change_shape_interferences(i, |l| {
+            let (Some(first), Some(last)) = (l.first().cloned(), l.last().cloned()) else {
+                return;
+            };
+            let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+            ds::fun_select_g_iinterference(l, last.get().geometry(), &mut a);
+            ds::fun_select_s_iinterference(l, first.get().support(), &mut b);
+            ds::fun_select_traor_iinterference(l, Orientation::Reversed, &mut c).unwrap();
+            c.append(l);
+            l.append(&mut b);
+            l.append(&mut c);
+            l.append(&mut a);
+        })?;
+    }
+    Ok(())
+}
+
 /// The lists of interferences of a data structure: a tool that does something changes them.
 fn lists(v: &Value) -> [&Value; 3] {
     [&v["shapes"], &v["curves"], &v["interferences"]]
@@ -378,6 +414,13 @@ fn compare(name: &str, skip: &[usize]) {
                 "reducer_edge" => reducer.process_edge_interferences(),
                 "filter_face" => filter.process_face_interferences(&esp),
                 "reducer_face" => reducer.process_face_interferences(&esp),
+                "symmetric" => each(&hds, ShapeEnum::Edge, |l, i| {
+                    ds::fun_unkeep_e_symetrictransitions(l, hds.ds(), i).unwrap();
+                }),
+                "double_bound" => each(&hds, ShapeEnum::Face, |l, i| {
+                    ds::fun_unkeep_f_double_g_bound_interferences(l, hds.ds(), i);
+                }),
+                "select" => select(&hds),
                 _ => panic!("the stage {stage}"),
             };
             let what = format!("case {n} ({}) {stage}", c["name"].as_str().unwrap());

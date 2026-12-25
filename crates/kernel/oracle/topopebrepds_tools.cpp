@@ -38,6 +38,7 @@
 #include <TopOpeBRepDS_Filter.hxx>
 #include <TopOpeBRepDS_GapFiller.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
+#include <TopOpeBRepDS_ProcessInterferencesTool.hxx>
 #include <TopOpeBRepDS_Reducer.hxx>
 #include <TopOpeBRepDS_SolidSurfaceInterference.hxx>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
@@ -408,7 +409,7 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
     }
     return;
   }
-  bool face = tool == "filter_face" || tool == "reducer_face";
+  bool face = tool == "filter_face" || tool == "reducer_face" || tool == "double_bound";
   for (int s : face ? F : E) {
     LI &l = D.ChangeShapeInterferences(s);
     std::vector<int> geo;  // the geometries here, so that interferences meet
@@ -441,8 +442,17 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
       std::vector<int> ef;
       for (TopExp_Explorer x(D.Shape(f), TopAbs_EDGE); x.More(); x.Next()) { int k = D.Shape(x.Current()); if (k) ef.push_back(k); }
       int kind = (int)(g.next() % 4);
-      if (kind == 0) {
+      // an edge with the domain of this one, at one of its vertices
+      const TopTools_ListOfShape &sd = D.ShapeSameDomain(s);
+      if (kind == 0 || (!sd.IsEmpty() && g.next() % 2)) {
         int e = pick(E);
+        if (!sd.IsEmpty() && g.next() % 5) {
+          TopTools_ListOfShape::Iterator x(sd);
+          for (int skip = (int)(g.next() % sd.Extent()); skip > 0; --skip) x.Next();
+          e = D.Shape(x.Value());
+          TopExp_Explorer v(x.Value(), TopAbs_VERTEX);
+          if (v.More() && D.Shape(v.Current()) && g.next() % 3) G = D.Shape(v.Current());
+        }
         t = TopOpeBRepDS_Transition(st(), st(), TopAbs_EDGE, TopAbs_EDGE);
         t.Index(e);
         l.Append(new TopOpeBRepDS_EdgeVertexInterference(t, e, G, g.next() % 3 == 0, c, p));
@@ -465,6 +475,43 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
       }
     }
     if (g.next() % 3 == 0 && !l.IsEmpty()) l.Append(HI(l.First()));
+    if (tool == "symmetric" || tool == "double_bound") {
+      // the same again, from the other side or with another face
+      LI add;
+      for (LI::Iterator it(l); it.More(); it.Next()) {
+        if (g.next() % 3 == 0) continue;
+        TopOpeBRepDS_Transition t = it.Value()->Transition();
+        int S = it.Value()->Support(), G = it.Value()->Geometry();
+        auto fe = occ::down_cast<TopOpeBRepDS_FaceEdgeInterference>(it.Value());
+        auto ev = occ::down_cast<TopOpeBRepDS_EdgeVertexInterference>(it.Value());
+        if (!fe.IsNull()) add.Append(new TopOpeBRepDS_FaceEdgeInterference(t, pick(F), G, g.next() % 2, fe->Config()));
+        if (!ev.IsNull()) {
+          t.Set(g.next() % 4 ? t.After() : t.Before(), t.Before(), t.ShapeBefore(), t.ShapeAfter());
+          add.Append(new TopOpeBRepDS_EdgeVertexInterference(t, ev->SupportType(), S, G, ev->GBound(), ev->Config(), ev->Parameter()));
+        }
+      }
+      l.Append(add);
+    }
+  }
+}
+
+Standard_EXPORT void FUN_unkeepEsymetrictransitions(LI &LI, const TopOpeBRepDS_DataStructure &BDS, const int SIX);
+Standard_EXPORT void FUN_unkeepFdoubleGBoundinterferences(LI &LI, const TopOpeBRepDS_DataStructure &BDS, const int SIX);
+
+// The selections that none of the tools uses, one after the other on the interferences of each shape
+static void select(const HDS &h) {
+  TopOpeBRepDS_DataStructure &D = h->ChangeDS();
+  for (int i = 1; i <= D.NbShapes(); ++i) {
+    LI &l = D.ChangeShapeInterferences(i), a, b, c;
+    if (l.IsEmpty()) continue;
+    int G = l.Last()->Geometry(), S = l.First()->Support();
+    FUN_selectGIinterference(l, G, a);
+    FUN_selectSIinterference(l, S, b);
+    FUN_selectTRAORIinterference(l, TopAbs_REVERSED, c);
+    c.Append(l);
+    l.Append(b);
+    l.Append(c);
+    l.Append(a);
   }
 }
 
@@ -520,10 +567,11 @@ static std::string run(const Case &c, int fuzz = -1) {
   TopoDS_Shape S1 = it.Value();
   it.Next();
   TopoDS_Shape S2 = it.Value();
-  static const char *TOOLS[] = {"gap_filler", "filter_edge", "filter_curve", "reducer_edge", "filter_face", "reducer_face"};
+  static const char *TOOLS[] = {"gap_filler", "filter_edge", "filter_curve", "reducer_edge", "filter_face", "reducer_face",
+                                "symmetric", "double_bound", "select"};
   Rng g(1000003 + fuzz);
   // the tools for edges and faces have more to do
-  const std::string tool = fuzz < 0 ? "" : TOOLS[std::vector<int>{0, 1, 3, 4, 5, 1, 3, 5, 3, 5, 2, 4}[fuzz % 12]];
+  const std::string tool = fuzz < 0 ? "" : TOOLS[std::vector<int>{0, 1, 3, 4, 5, 1, 3, 5, 3, 5, 2, 4, 3, 3, 6, 7, 8}[fuzz % 17]];
   TopOpeBRep_DSFiller F;
   HDS h = new TopOpeBRepDS_HDataStructure();
   F.InsertIntersection(S1, S2, h);
@@ -566,6 +614,16 @@ static std::string run(const Case &c, int fuzz = -1) {
   stage("filter_edge", [&] { fi.ProcessEdgeInterferences(); });
   stage("filter_curve", [&] { fi.ProcessCurveInterferences(); });
   stage("reducer_edge", [&] { re.ProcessEdgeInterferences(); });
+  if (fuzz >= 0) {
+    auto each = [&](TopAbs_ShapeEnum t, auto &&f) {
+      TopOpeBRepDS_DataStructure &D = h->ChangeDS();
+      for (int i = 1; i <= D.NbShapes(); ++i)
+        if (D.KeepShape(i) && D.Shape(i).ShapeType() == t) f(D.ChangeShapeInterferences(i), D, i);
+    };
+    stage("symmetric", [&] { each(TopAbs_EDGE, FUN_unkeepEsymetrictransitions); });
+    stage("double_bound", [&] { each(TopAbs_FACE, FUN_unkeepFdoubleGBoundinterferences); });
+    stage("select", [&] { select(h); });
+  }
   stage("filter_face", [&] { fi.ProcessFaceInterferences(esp); });
   stage("reducer_face", [&] { re.ProcessFaceInterferences(esp); });
   std::string ask = answers(d, h, esp);
@@ -577,13 +635,13 @@ int main(int argc, char **argv) {
   bool small = argc > 1 && std::string(argv[1]) == "small";
   bool fuzz = argc > 1 && std::string(argv[1]) == "fuzz";
   std::vector<Case> cs = cases();
-  size_t total = fuzz ? 1500 : cs.size();
+  size_t total = fuzz ? 2400 : cs.size();
   Out out;
   out.begin("topopebrepds_tools");
   int failed = 0;
   std::fflush(stdout);
   for (size_t k = 0; k < total; ++k) {
-    // 191 and 12 have no common factor: each pair meets each tool
+    // 191 and 17 have no common factor: each pair meets each tool
     size_t i = k % cs.size();
     if (small && i % 37 != 5) continue;
     int fd[2];

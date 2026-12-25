@@ -5,7 +5,7 @@ use occt_extrema2::ext_ps::ProjectPointOnSurf;
 use occt_extrema2::gen_ext_ps::ExtAlgo;
 use occt_geom::{GeomCurve, GeomSurface};
 use occt_gp::{precision, Dir, Pnt, Pnt2d, Vec3};
-use occt_projapprox::geom_proj_lib;
+use occt_projapprox::{geom_proj_lib, Error as ProjError};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{top_exp, Builder, Edge, Explorer, Face, Orientation, ShapeEnum, State};
 
@@ -88,6 +88,7 @@ pub fn fun_unk_fstasta(
     let (fu_min, fu_max, fv_min, fv_max) = uv_bounds(ff)?;
 
     // the bounds of EE in FF
+    let mut no_direction = false;
     let (eu_min, eu_max, ev_min, ev_max);
     if e_eof_ff {
         (eu_min, eu_max, ev_min, ev_max) = uv_bounds_of_edge(ff, ee)?;
@@ -102,9 +103,17 @@ pub fn fun_unk_fstasta(
             an_exp.next();
         }
         if cee_ffx.is_none() {
-            cee_ffx = geom_proj_lib::curve2d_fl(&cee, f_e, l_e, &sff)?;
+            cee_ffx = match geom_proj_lib::curve2d_fl(&cee, f_e, l_e, &sff) {
+                // A line that stands on a plane has no direction there. The C++ goes on with one that is not a number,
+                // and finds that the edge runs neither along U nor along V.
+                Err(ProjError::Extrema(occt_extrema::Error::Gp(occt_gp::Error::Construction(_)))) => {
+                    no_direction = true;
+                    None
+                }
+                r => r?,
+            };
         }
-        if cee_ffx.is_none() {
+        if cee_ffx.is_none() && !no_direction {
             return Ok(());
         }
 
@@ -123,8 +132,8 @@ pub fn fun_unk_fstasta(
         (eu_min, eu_max, ev_min, ev_max) = uv_bounds_of_edge(&ffx, &eex)?;
     }
 
-    let eiso_u = (ev_max - ev_min).abs() < precision::confusion();
-    let eiso_v = (eu_max - eu_min).abs() < precision::confusion();
+    let eiso_u = !no_direction && (ev_max - ev_min).abs() < precision::confusion();
+    let eiso_v = !no_direction && (eu_max - eu_min).abs() < precision::confusion();
     let ttu = 1.0e-2;
     let paru = (ttu * (fu_max - fu_min)).abs();
     let ttv = 1.0e-2;
