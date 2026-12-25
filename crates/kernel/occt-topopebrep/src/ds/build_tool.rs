@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{HCurve, HSurface};
-use occt_topo::{Builder as BRepBuilder, Edge, Face, Orientation, Shape, Vertex};
+use occt_topo::brep::tool as bt;
+use occt_topo::{topods, Builder as BRepBuilder, Edge, Face, Location, Orientation, Shape, Vertex};
 
 use crate::ds::{Curve, DataStructure, HDataStructure, Point, Surface};
 use crate::error::{Error, Result};
@@ -102,7 +103,8 @@ impl BuildTool {
 
     /// `TopOpeBRepDS_BuildTool::MakeWire`, TopOpeBRepDS_BuildTool.cxx line 265.
     pub fn make_wire(&self, w: &mut Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::MakeWire"))
+        *w = BRepBuilder.make_wire().into_shape();
+        Ok(())
     }
 
     /// `TopOpeBRepDS_BuildTool::MakeFace`, TopOpeBRepDS_BuildTool.cxx line 272.
@@ -191,7 +193,8 @@ impl BuildTool {
 
     /// `TopOpeBRepDS_BuildTool::CopyFace`, TopOpeBRepDS_BuildTool.cxx line 895.
     pub fn copy_face(&self, fin: &Shape, fou: &mut Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::CopyFace"))
+        *fou = fin.empty_copied();
+        Ok(())
     }
 
     /// `TopOpeBRepDS_BuildTool::AddEdgeVertex`, TopOpeBRepDS_BuildTool.cxx line 915.
@@ -201,12 +204,12 @@ impl BuildTool {
 
     /// `TopOpeBRepDS_BuildTool::AddWireEdge`, TopOpeBRepDS_BuildTool.cxx line 922.
     pub fn add_wire_edge(&self, w: &mut Shape, e: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::AddWireEdge"))
+        Ok(BRepBuilder.add(w, e)?)
     }
 
     /// `TopOpeBRepDS_BuildTool::AddFaceWire`, TopOpeBRepDS_BuildTool.cxx line 929.
     pub fn add_face_wire(&self, f: &mut Shape, w: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::AddFaceWire"))
+        Ok(BRepBuilder.add(f, w)?)
     }
 
     /// `TopOpeBRepDS_BuildTool::AddShellFace`, TopOpeBRepDS_BuildTool.cxx line 936.
@@ -271,16 +274,21 @@ impl BuildTool {
 
     /// `TopOpeBRepDS_BuildTool::Closed`, TopOpeBRepDS_BuildTool.cxx line 1308.
     pub fn closed(&self, s: &mut Shape, b: bool) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::Closed"))
+        s.set_closed(b);
+        Ok(())
     }
 
     /// `TopOpeBRepDS_BuildTool::UpdateSurface`, TopOpeBRepDS_BuildTool.cxx line 1320.
     pub fn update_surface(&self, f: &Shape, su: &HSurface) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::UpdateSurface"))
+        let f = topods::face(f)?;
+        Ok(BRepBuilder.update_face(&f, Some(su.clone()), &Location::default(), bt::tolerance_face(&f))?)
     }
 
     /// `TopOpeBRepDS_BuildTool::UpdateSurface`, TopOpeBRepDS_BuildTool.cxx line 1329.
     pub fn update_surface_of_edge(&self, e: &Shape, old_f: &Shape, new_f: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_BuildTool::UpdateSurface"))
+        let (e, old_f) = (topods::edge(e)?, topods::face(old_f)?);
+        let pc = bt::curve_on_surface(&e, &old_f).0;
+        let tol = bt::tolerance_face(&old_f);
+        Ok(BRepBuilder.update_edge_pcurve_face(&e, pc, &topods::face(new_f)?, tol)?)
     }
 }

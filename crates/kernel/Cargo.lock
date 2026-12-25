@@ -173,6 +173,7 @@ dependencies = [
  "occt-projapprox",
  "occt-testkit",
  "occt-topo",
+ "occt-topopebrep",
  "serde_json",
 ]
 

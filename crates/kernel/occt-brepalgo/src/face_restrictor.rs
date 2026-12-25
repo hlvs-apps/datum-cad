@@ -1,8 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepAlgo_FaceRestrictor.{hxx,cxx}`: the faces that a set of closed wires bounds on a surface.
-//!
-//! `perform` without the correction of orientations hands the wires to `TopOpeBRepBuild_WireToFace`, which is not
-//! ported.
 
 use std::sync::Arc;
 
@@ -15,8 +12,9 @@ use occt_topo::{
     top_exp, topods, Builder, DataMapOfShape, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, State,
     Wire,
 };
+use occt_topopebrep::build::WireToFace;
 
-use crate::error::{Error, Error::NoSuchObject, Error::NotImplemented, Result};
+use crate::error::{Error, Error::NoSuchObject, Result};
 
 /// `BRepAlgo_FaceRestrictor`
 #[derive(Default)]
@@ -97,7 +95,11 @@ impl FaceRestrictor {
                 }
             }
         }
-        self.faces = wire_to_face(&self.face, &self.wires)?;
+        let mut wtf = WireToFace::new();
+        for w in &self.wires {
+            wtf.add_wire(&topods::wire(w)?);
+        }
+        wtf.make_faces(&self.face, &mut self.faces)?;
         self.done = true;
         Ok(())
     }
@@ -155,11 +157,6 @@ impl FaceRestrictor {
         self.done = true;
         Ok(())
     }
-}
-
-/// `TopOpeBRepBuild_WireToFace`: the faces on the surface of `f` that the wires bound.
-fn wire_to_face(_f: &Face, _wires: &[Shape]) -> Result<Vec<Shape>> {
-    Err(NotImplemented("TopOpeBRepBuild_WireToFace::MakeFaces"))
 }
 
 /// `ChangePCurve`: the first pcurve of the edge becomes the one on the surface. True when the edge has none.

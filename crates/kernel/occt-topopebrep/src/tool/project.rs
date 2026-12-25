@@ -25,9 +25,12 @@ pub fn fun_tool_getindex(square_distances: &[f64]) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
-/// `FUN_tool_bounds`, TopOpeBRepTool_PROJECT.cxx line 33.
+/// `FUN_tool_bounds`: the range of the edge.
 pub fn fun_tool_bounds(e: &Edge, f: &mut f64, l: &mut f64) -> Result<()> {
-    Err(Error::NotImplemented("FUN_tool_bounds"))
+    let bac = BRepAdaptorCurve::new(e)?;
+    *f = bac.first_parameter();
+    *l = bac.last_parameter();
+    Ok(())
 }
 
 /// `FUN_tool_projPonC`, TopOpeBRepTool_PROJECT.cxx line 77.

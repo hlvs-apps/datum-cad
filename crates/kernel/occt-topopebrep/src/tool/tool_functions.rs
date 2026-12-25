@@ -8,14 +8,31 @@
 
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_geom::geom2d::HCurve2d;
-use occt_gp::{Dir, Dir2d, Pnt2d, Vec2d, Vec3};
-use occt_topo::{Edge, Face, Shape, Vertex};
+use occt_gp::{precision, Dir, Dir2d, Pnt2d, Vec2d, Vec3};
+use occt_topo::brep::tool as bt;
+use occt_topo::{top_exp, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
 use crate::error::{Error, Result};
 
-/// `CheckEdgeLength`, TopOpeBRepTool_TOOL.cxx line 96.
+/// `CheckEdgeLength`: is an edge with one vertex longer than nothing?
 pub(crate) fn check_edge_length(e: &Edge) -> Result<bool> {
-    Err(Error::NotImplemented("CheckEdgeLength"))
+    let bc = BRepAdaptorCurve::new(e)?;
+    let mut a_m = IndexedMapOfShape::new();
+    top_exp::map_shapes(e, ShapeEnum::Vertex, &mut a_m);
+    if a_m.extent() != 1 {
+        return Ok(true);
+    }
+    const N: i32 = 10;
+    let (f, l) = (bc.first_parameter(), bc.last_parameter());
+    let dt = (l - f) / f64::from(N);
+    let mut ln = 0.0;
+    let mut p1 = bc.d0(f)?;
+    for i in 1..=N {
+        let p2 = bc.d0(if i == N { l } else { f + f64::from(i) * dt })?;
+        ln += p1.distance(&p2);
+        p1 = p2;
+    }
+    Ok(ln > precision::confusion())
 }
 
 /// `TopOpeBRepTool_TOOL::ClosedE`, TopOpeBRepTool_TOOL.cxx line 256.
@@ -33,14 +50,27 @@ pub fn split_e(eanc: &Edge, splits: &mut Vec<Shape>) -> Result<bool> {
     Err(Error::NotImplemented("TopOpeBRepTool_TOOL::SplitE"))
 }
 
-/// `TopOpeBRepTool_TOOL::TggeomE`, TopOpeBRepTool_TOOL.cxx line 665.
+/// `TopOpeBRepTool_TOOL::TggeomE`: the tangent at the parameter, which has to be on the curve.
 pub fn tggeom_e_on_curve(par: f64, bc: &BRepAdaptorCurve, tg: &mut Vec3) -> Result<bool> {
-    Err(Error::NotImplemented("TopOpeBRepTool_TOOL::TggeomE"))
+    let (f, l) = (bc.first_parameter(), bc.last_parameter());
+    let tolp = bc.resolution(bc.tolerance())?;
+    let onf = (f - par).abs() < tolp;
+    let onl = (l - par).abs() < tolp;
+    let inbounds = f < par && par < l;
+    if !inbounds && !onf && !onl {
+        return Ok(false);
+    }
+    *tg = bc.d1(par)?.d1;
+    tg.normalize()?;
+    Ok(true)
 }
 
-/// `TopOpeBRepTool_TOOL::TggeomE`, TopOpeBRepTool_TOOL.cxx line 697.
+/// `TopOpeBRepTool_TOOL::TggeomE` of an edge. False for a degenerated one and one without length.
 pub fn tggeom_e(par: f64, e: &Edge, tg: &mut Vec3) -> Result<bool> {
-    Err(Error::NotImplemented("TopOpeBRepTool_TOOL::TggeomE"))
+    if bt::degenerated(e) || !check_edge_length(e)? {
+        return Ok(false);
+    }
+    tggeom_e_on_curve(par, &BRepAdaptorCurve::new(e)?, tg)
 }
 
 /// `TopOpeBRepTool_TOOL::UVISO`, TopOpeBRepTool_TOOL.cxx line 1191.

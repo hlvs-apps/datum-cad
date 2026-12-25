@@ -6,6 +6,7 @@
 
 //! `TopOpeBRepBuild_WireEdgeSet.{hxx,cxx}`.
 
+use occt_brepadaptor::BRepAdaptorSurface;
 use occt_gp::{Pnt2d, Vec2d};
 use occt_topo::{Edge, Face, Orientation, Shape, ShapeEnum};
 
@@ -40,9 +41,17 @@ impl ShapeSetClass for WireEdgeSet {
         &mut self.base
     }
 
-    /// `TopOpeBRepBuild_WireEdgeSet::AddShape`, TopOpeBRepBuild_WireEdgeSet.cxx line 59.
+    /// `AddShape`: a wire on a closed surface is not checked.
     fn add_shape(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_WireEdgeSet::AddShape"))
+        let mut to_check = true;
+        if s.shape_type() == ShapeEnum::Wire {
+            let bas = BRepAdaptorSurface::new(&self.face, false)?;
+            to_check = !(bas.is_u_closed() || bas.is_v_closed());
+        }
+        if !to_check || self.base.check_shape_of(s, false)? {
+            self.base.process_add_shape(s);
+        }
+        Ok(())
     }
 
     /// `TopOpeBRepBuild_WireEdgeSet::AddStartElement`, line 88.

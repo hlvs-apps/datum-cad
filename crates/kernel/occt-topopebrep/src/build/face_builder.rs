@@ -6,9 +6,11 @@
 
 //! `TopOpeBRepBuild_FaceBuilder.{hxx,cxx}`.
 
-use occt_topo::{Face, IndexedDataMapOfShape, Shape};
+use occt_topo::{topods, Face, IndexedDataMapOfShape, Shape};
 
-use crate::build::{BlockBuilder, BlockIterator, FaceAreaBuilder, LoopSet, ShapeSetClass, WireEdgeSet};
+use crate::build::{
+    BlockBuilder, BlockIterator, FaceAreaBuilder, Loop, LoopSet, ShapeSetClass, WireEdgeClassifier, WireEdgeSet,
+};
 use crate::error::{Error, Result};
 
 /// Builds the faces that a set of wires and edges bounds on a face.
@@ -34,84 +36,113 @@ impl FaceBuilder {
 }
 
 impl FaceBuilder {
-    /// `TopOpeBRepBuild_FaceBuilder::TopOpeBRepBuild_FaceBuilder`, TopOpeBRepBuild_FaceBuilder.cxx line 63.
-    /// C++ defaults: `force_class = false`.
+    /// `TopOpeBRepBuild_FaceBuilder(WES, F, ForceClass)`. C++ default: `force_class` = false.
     pub fn from_wire_edge_set(wes: &mut WireEdgeSet, f: &Shape, force_class: bool) -> Result<Self> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::TopOpeBRepBuild_FaceBuilder"))
+        let mut b = Self::new();
+        b.init_face_builder(wes, f, force_class)?;
+        Ok(b)
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::InitFaceBuilder`, TopOpeBRepBuild_FaceBuilder.cxx line 72.
+    /// `InitFaceBuilder`: finds which wires and edges bound which face. `force_class`: the wires are classified like
+    /// blocks of edges, so that one inside another is its hole.
     pub fn init_face_builder(&mut self, wes: &mut WireEdgeSet, f: &Shape, force_class: bool) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::InitFaceBuilder"))
+        self.face = topods::face(f)?;
+        self.make_loops(wes)?;
+        let mut wec = WireEdgeClassifier::new(f, &self.block_builder)?;
+        self.face_area_builder.init_face_area_builder(&mut self.loop_set, &mut wec, force_class)
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::InitFace`, TopOpeBRepBuild_FaceBuilder.cxx line 458.
-    pub fn init_face(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::InitFace"))
+    /// `InitFace`: the number of faces.
+    pub fn init_face(&mut self) -> i32 {
+        self.face_area_builder.init_area()
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::MoreFace`, TopOpeBRepBuild_FaceBuilder.cxx line 466.
-    pub fn more_face(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::MoreFace"))
+    pub fn more_face(&self) -> bool {
+        self.face_area_builder.more_area()
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::NextFace`, TopOpeBRepBuild_FaceBuilder.cxx line 474.
-    pub fn next_face(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::NextFace"))
+    pub fn next_face(&mut self) {
+        self.face_area_builder.next_area();
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::InitWire`, TopOpeBRepBuild_FaceBuilder.cxx line 481.
-    pub fn init_wire(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::InitWire"))
+    /// `InitWire`: the number of wires of the current face.
+    pub fn init_wire(&mut self) -> i32 {
+        self.face_area_builder.init_loop()
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::MoreWire`, TopOpeBRepBuild_FaceBuilder.cxx line 489.
-    pub fn more_wire(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::MoreWire"))
+    pub fn more_wire(&self) -> bool {
+        self.face_area_builder.more_loop()
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::NextWire`, TopOpeBRepBuild_FaceBuilder.cxx line 497.
-    pub fn next_wire(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::NextWire"))
+    pub fn next_wire(&mut self) {
+        self.face_area_builder.next_loop();
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::IsOldWire`, TopOpeBRepBuild_FaceBuilder.cxx line 504.
+    /// `IsOldWire`: is the current wire one that was given, and not a block of edges?
     pub fn is_old_wire(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::IsOldWire"))
+        Ok(self.face_area_builder.current_loop()?.get().is_shape())
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::OldWire`, TopOpeBRepBuild_FaceBuilder.cxx line 513.
+    /// `OldWire`.
     pub fn old_wire(&self) -> Result<Shape> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::OldWire"))
+        Ok(self.face_area_builder.current_loop()?.get().shape().clone())
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::FindNextValidElement`, TopOpeBRepBuild_FaceBuilder.cxx line 522.
-    pub fn find_next_valid_element(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::FindNextValidElement"))
+    /// `FindNextValidElement`: goes on to an element that was not taken out.
+    pub fn find_next_valid_element(&mut self) {
+        while self.block_iterator.more() && !self.block_builder.element_is_valid(self.block_iterator.value()) {
+            self.block_iterator.next();
+        }
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::InitEdge`, TopOpeBRepBuild_FaceBuilder.cxx line 545.
+    /// `InitEdge`: the number of edges of the current wire, which has to be a block of edges.
     pub fn init_edge(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::InitEdge"))
+        let l = self.face_area_builder.current_loop()?.get();
+        if l.is_shape() {
+            return Err(Error::Domain("TopOpeBRepBuild_FaceBuilder:InitEdge"));
+        }
+        self.block_iterator = *l.block_iterator();
+        self.block_iterator.initialize();
+        self.find_next_valid_element();
+        Ok(self.block_iterator.extent())
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::MoreEdge`, TopOpeBRepBuild_FaceBuilder.cxx line 564.
-    pub fn more_edge(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::MoreEdge"))
+    pub fn more_edge(&self) -> bool {
+        self.block_iterator.more()
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::NextEdge`, TopOpeBRepBuild_FaceBuilder.cxx line 572.
-    pub fn next_edge(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::NextEdge"))
+    pub fn next_edge(&mut self) {
+        self.block_iterator.next();
+        self.find_next_valid_element();
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::Edge`, TopOpeBRepBuild_FaceBuilder.cxx line 580.
+    /// `Edge()`.
     pub fn edge(&self) -> Result<Shape> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::Edge"))
+        if !self.block_iterator.more() {
+            return Err(Error::Failure("OutOfRange"));
+        }
+        let i = self.block_iterator.value();
+        if !self.block_builder.element_is_valid(i) {
+            return Err(Error::Failure("Edge not Valid"));
+        }
+        Ok(self.block_builder.element(i)?.clone())
     }
 
-    /// `TopOpeBRepBuild_FaceBuilder::MakeLoops`, TopOpeBRepBuild_FaceBuilder.cxx line 633.
+    /// `MakeLoops`: one loop for each shape of the set, then one for each block of connected elements.
     pub fn make_loops(&mut self, ss: &mut dyn ShapeSetClass) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceBuilder::MakeLoops"))
+        self.block_builder.make_block(ss)?;
+        let ll = self.loop_set.change_list_of_loop();
+        ll.clear();
+        ss.base_mut().init_shapes();
+        while ss.base().more_shapes() {
+            ll.push(Loop::new(ss.base().shape()?));
+            ss.base_mut().next_shape();
+        }
+        self.block_builder.init_block();
+        while self.block_builder.more_block() {
+            ll.push(Loop::from_block(self.block_builder.block_iterator()?));
+            self.block_builder.next_block();
+        }
+        Ok(())
     }
 }

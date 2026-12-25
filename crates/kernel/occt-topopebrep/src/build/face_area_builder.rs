@@ -7,7 +7,7 @@
 //! `TopOpeBRepBuild_FaceAreaBuilder.{hxx,cxx}`.
 
 use crate::build::{Area2dBuilder, LoopClassifier, Loops};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// The faces of a set of wires and edges.
 #[derive(Clone, Debug, Default)]
@@ -35,14 +35,13 @@ impl FaceAreaBuilder {
 }
 
 impl FaceAreaBuilder {
-    /// `TopOpeBRepBuild_FaceAreaBuilder::InitFaceAreaBuilder`, TopOpeBRepBuild_FaceAreaBuilder.cxx line 36.
-    /// C++ defaults: `force_class = false`.
+    /// `InitFaceAreaBuilder`. C++ default: `force_class` = false.
     pub fn init_face_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_FaceAreaBuilder::InitFaceAreaBuilder"))
+        self.base.init_area_builder(ls, lc, force_class)
     }
 }

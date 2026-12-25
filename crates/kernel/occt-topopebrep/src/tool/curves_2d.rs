@@ -10,6 +10,7 @@
 //! them in a `thread_local`
 
 use occt_geom::geom2d::HCurve2d;
+use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face};
 
 use crate::error::{Error, Result};
@@ -25,12 +26,13 @@ pub fn fc2d_has_c3d(e: &Edge) -> Result<bool> {
     Err(Error::NotImplemented("FC2D_HasC3D"))
 }
 
-/// `FC2D_HasCurveOnSurface`, TopOpeBRepTool_2d.cxx line 147.
+/// `FC2D_HasCurveOnSurface`: has the edge a pcurve on the face, or was one made for it?
 pub fn fc2d_has_curve_on_surface(e: &Edge, f: &Face) -> Result<bool> {
-    Err(Error::NotImplemented("FC2D_HasCurveOnSurface"))
+    let mut c2d = None;
+    Ok(fc2d_has_old_curve_on_surface_of(e, f, &mut c2d)? || fc2d_has_new_curve_on_surface_of(e, f, &mut c2d)?)
 }
 
-/// `FC2D_HasOldCurveOnSurface`, TopOpeBRepTool_2d.cxx line 157.
+/// `FC2D_HasOldCurveOnSurface`: the pcurve of the edge on the face, its range and the tolerance of the edge.
 pub fn fc2d_has_old_curve_on_surface(
     e: &Edge,
     f: &Face,
@@ -39,12 +41,14 @@ pub fn fc2d_has_old_curve_on_surface(
     l2d: &mut f64,
     tol: &mut f64,
 ) -> Result<bool> {
-    Err(Error::NotImplemented("FC2D_HasOldCurveOnSurface"))
+    *tol = bt::tolerance_edge(e);
+    (*c2d, *f2d, *l2d, _) = bt::curve_on_surface(e, f);
+    Ok(c2d.is_some())
 }
 
-/// `FC2D_HasOldCurveOnSurface`, TopOpeBRepTool_2d.cxx line 171.
+/// `FC2D_HasOldCurveOnSurface` without the range.
 pub fn fc2d_has_old_curve_on_surface_of(e: &Edge, f: &Face, c2d: &mut Option<HCurve2d>) -> Result<bool> {
-    Err(Error::NotImplemented("FC2D_HasOldCurveOnSurface"))
+    fc2d_has_old_curve_on_surface(e, f, c2d, &mut 0.0, &mut 0.0, &mut 0.0)
 }
 
 /// `FC2D_PNewCurveOnSurface`, TopOpeBRepTool_2d.cxx line 181.
@@ -99,8 +103,8 @@ pub fn fc2d_make_curve_on_surface(
     Err(Error::NotImplemented("FC2D_MakeCurveOnSurface"))
 }
 
-/// `FC2D_CurveOnSurface`, TopOpeBRepTool_2d.cxx line 356.
-/// C++ defaults: `trim3d = false`.
+/// `FC2D_CurveOnSurface`: the pcurve of the edge on the face; one is made when there is none. C++ default: `trim3d` =
+/// false.
 pub fn fc2d_curve_on_surface(
     e: &Edge,
     f: &Face,
@@ -109,7 +113,13 @@ pub fn fc2d_curve_on_surface(
     tol: &mut f64,
     trim3d: bool,
 ) -> Result<Option<HCurve2d>> {
-    Err(Error::NotImplemented("FC2D_CurveOnSurface"))
+    let mut c2d = None;
+    if fc2d_has_old_curve_on_surface(e, f, &mut c2d, first, l, tol)?
+        || fc2d_has_new_curve_on_surface(e, f, &mut c2d, first, l, tol)?
+    {
+        return Ok(c2d);
+    }
+    fc2d_make_curve_on_surface(e, f, first, l, tol, trim3d)
 }
 
 /// `FC2D_EditableCurveOnSurface`, TopOpeBRepTool_2d.cxx line 379.

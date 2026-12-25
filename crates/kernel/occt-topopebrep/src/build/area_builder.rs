@@ -30,7 +30,8 @@ impl AreaBuilder {
 }
 
 impl AreaBuilder {
-    /// `TopOpeBRepBuild_AreaBuilder::CompareLoopWithListOfLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 59.
+    /// `CompareLoopWithListOfLoop`: the state of the loop `l` in the area `lol`. `what` says which loops of the area
+    /// count. OUT when the area is empty or `l` is outside one of them; UNKNOWN when nothing counts.
     pub fn compare_loop_with_list_of_loop(
         &self,
         lc: &mut dyn LoopClassifier,
@@ -38,75 +39,167 @@ impl AreaBuilder {
         lol: &[HLoop],
         what: LoopEnum,
     ) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::CompareLoopWithListOfLoop"))
+        if lol.is_empty() {
+            return Ok(State::Out);
+        }
+        let mut state = State::Unknown;
+        for cur_l in lol {
+            let to_test = match what {
+                LoopEnum::AnyLoop => true,
+                LoopEnum::Boundary => cur_l.get().is_shape(),
+                LoopEnum::Block => !cur_l.get().is_shape(),
+            };
+            if to_test {
+                state = lc.compare(l, cur_l)?;
+                if state == State::Out {
+                    break;
+                }
+            }
+        }
+        Ok(state)
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::Atomize`, TopOpeBRepBuild_AreaBuilder.cxx line 111.
-    pub fn atomize(&self, state: &mut State, newstate: State) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::Atomize"))
+    /// `Atomize`: gives an unknown state a new value. (The check of `myUNKNOWNRaise` is not in OCCT's release build.)
+    pub fn atomize(&self, state: &mut State, newstate: State) {
+        if !self.unknown_raise {
+            *state = newstate;
+        }
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::InitAreaBuilder`, TopOpeBRepBuild_AreaBuilder.cxx line 125.
-    /// C++ defaults: `force_class = false`.
+    /// Is the first loop inside the second? An unknown state counts as inside.
+    fn is_inside(&self, lc: &mut dyn LoopClassifier, l1: &HLoop, l2: &HLoop) -> Result<bool> {
+        let mut state = lc.compare(l1, l2)?;
+        if state == State::Unknown {
+            self.atomize(&mut state, State::In);
+        }
+        Ok(state == State::In)
+    }
+
+    /// `InitAreaBuilder`. C++ default: `force_class` = false.
     pub fn init_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::InitAreaBuilder"))
+        self.make_areas(ls, lc, force_class)?;
+        self.init_area();
+        Ok(())
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::InitArea`, TopOpeBRepBuild_AreaBuilder.cxx line 334.
-    pub fn init_area(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::InitArea"))
+    /// The body of `InitAreaBuilder`: puts the loops into areas, and gives back the boundary loops that are in none.
+    /// `force_class`: a shape is treated like a block of elements.
+    pub(crate) fn make_areas(
+        &mut self,
+        ls: &mut dyn Loops,
+        lc: &mut dyn LoopClassifier,
+        force_class: bool,
+    ) -> Result<ListOfLoop> {
+        let mut boundaryloops = ListOfLoop::new();
+        self.area.clear();
+        ls.init_loop()?;
+        while ls.more_loop() {
+            let l = ls.current_loop()?;
+            let as_block = !l.get().is_shape() || force_class;
+            let what = if as_block { LoopEnum::AnyLoop } else { LoopEnum::Block };
+            // The first area the loop lies in.
+            let mut inside = None;
+            for (i, a_area) in self.area.iter().enumerate() {
+                if a_area.is_empty() {
+                    continue;
+                }
+                let mut state = self.compare_loop_with_list_of_loop(lc, &l, a_area, what)?;
+                if state == State::Unknown {
+                    self.atomize(&mut state, State::In);
+                }
+                if state == State::In {
+                    inside = Some(i);
+                    break;
+                }
+            }
+            match inside {
+                Some(i) if !as_block => self.area[i].push(l),
+                None if !as_block => boundaryloops.push(l),
+                Some(i) => {
+                    // The loops of the area that are outside the new one leave it.
+                    let mut removed_loops = ListOfLoop::new();
+                    let mut kept = ListOfLoop::new();
+                    let mut all_shape = true;
+                    for cur_l in std::mem::take(&mut self.area[i]) {
+                        let mut state = lc.compare(&cur_l, &l)?;
+                        if state == State::Unknown {
+                            self.atomize(&mut state, State::In);
+                        }
+                        if state == State::Out {
+                            all_shape = all_shape && cur_l.get().is_shape();
+                            removed_loops.push(cur_l);
+                        } else {
+                            kept.push(cur_l);
+                        }
+                    }
+                    kept.push(l);
+                    self.area[i] = kept;
+                    if !removed_loops.is_empty() {
+                        if all_shape {
+                            boundaryloops.append(&mut removed_loops);
+                        } else {
+                            self.area.push(removed_loops);
+                        }
+                    }
+                }
+                None => {
+                    // A new area, with the boundary loops that lie in it.
+                    let mut new_area = vec![l.clone()];
+                    let mut others = ListOfLoop::new();
+                    for lb in boundaryloops {
+                        if self.is_inside(lc, &lb, &l)? && self.is_inside(lc, &l, &lb)? {
+                            new_area.push(lb);
+                        } else {
+                            others.push(lb);
+                        }
+                    }
+                    boundaryloops = others;
+                    self.area.push(new_area);
+                }
+            }
+            ls.next_loop()?;
+        }
+        Ok(boundaryloops)
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::MoreArea`, TopOpeBRepBuild_AreaBuilder.cxx line 344.
-    pub fn more_area(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::MoreArea"))
+    /// `InitArea`: the number of areas.
+    pub fn init_area(&mut self) -> i32 {
+        self.area_index = 0;
+        self.init_loop();
+        self.area.len() as i32
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::NextArea`, TopOpeBRepBuild_AreaBuilder.cxx line 352.
-    pub fn next_area(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::NextArea"))
+    pub fn more_area(&self) -> bool {
+        self.area_index < self.area.len()
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::InitLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 360.
-    pub fn init_loop(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::InitLoop"))
+    pub fn next_area(&mut self) {
+        self.area_index += 1;
+        self.init_loop();
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::MoreLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 378.
-    pub fn more_loop(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::MoreLoop"))
+    /// `InitLoop`: the number of loops of the current area.
+    pub fn init_loop(&mut self) -> i32 {
+        self.loop_index = 0;
+        self.area.get(self.area_index).map_or(0, |a| a.len() as i32)
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::NextLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 386.
-    pub fn next_loop(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::NextLoop"))
+    pub fn more_loop(&self) -> bool {
+        self.area.get(self.area_index).is_some_and(|a| self.loop_index < a.len())
     }
 
-    /// `TopOpeBRepBuild_AreaBuilder::Loop`, TopOpeBRepBuild_AreaBuilder.cxx line 393.
+    pub fn next_loop(&mut self) {
+        self.loop_index += 1;
+    }
+
+    /// `Loop()`.
     pub fn current_loop(&self) -> Result<HLoop> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::Loop"))
-    }
-
-    /// `TopOpeBRepBuild_AreaBuilder::ADD_Loop_TO_LISTOFLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 401.
-    /// C++ defaults: `s = nullptr`.
-    pub fn add_loop_to_list_of_loop(&self, l: &HLoop, lol: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::ADD_Loop_TO_LISTOFLoop"))
-    }
-
-    /// `TopOpeBRepBuild_AreaBuilder::REM_Loop_FROM_LISTOFLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 411.
-    /// C++ defaults: `s = nullptr`.
-    pub fn rem_loop_from_list_of_loop(&self, it: usize, a: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::REM_Loop_FROM_LISTOFLoop"))
-    }
-
-    /// `TopOpeBRepBuild_AreaBuilder::ADD_LISTOFLoop_TO_LISTOFLoop`, TopOpeBRepBuild_AreaBuilder.cxx line 421.
-    /// C++ defaults: `s = nullptr`, `s1 = nullptr`, `s2 = nullptr`.
-    pub fn add_list_of_loop_to_list_of_loop(&self, a1: &mut Vec<HLoop>, a2: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_AreaBuilder::ADD_LISTOFLoop_TO_LISTOFLoop"))
+        let l = self.area.get(self.area_index).and_then(|a| a.get(self.loop_index)).cloned();
+        l.ok_or(Error::NoSuchObject("TopOpeBRepBuild_AreaBuilder::Loop"))
     }
 }
