@@ -962,16 +962,18 @@ head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut 
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
 where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when
 one of the places it may stand in would do and another not: a round or square hole, a window, any place
-along a slot that is over a thread, or, where there is none, over any opening of the other part. Nor is it
-ordered where it is long enough at every place that was found, but not shown to be so at all others there
-may be: right beside a wall it can be too close to call, and very many walls end the proof at its limit. And
-where not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the
-other part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is
-too short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
-which only one was measured, or so many walls that the search for openings ended at its limit. Give both its
-interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets in
-(the washer from the side under a roof, then the bolt through a hole in that) the report says so, and the
-result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
+along a slot that is over a thread, or, where there is none, over any opening of the other part. (What is
+under the corner of a window, where the head falls through right beside it, is none.) Nor is it ordered,
+or told to be too short, where it is so at every place that was found, but not shown to be so at all
+others there may be: right beside a wall it can be too close to call, very many walls end the proof at
+its limit, and of a face that is hard to bound nobody knows how far its triangles are from it. And where
+not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the other
+part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is too
+short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
+which only one was measured, or so many walls that the search for openings ended at its limit. Give both
+its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets
+in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
+the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
 interface to where the hole is. So is one that points away from that part: name the part with the thread
 first in `bolt`, and let the `+Z` of both markers point to the head.
 

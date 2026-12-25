@@ -2654,26 +2654,30 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   not matter). In a lower hole narrower than its head it stands in the middle, and places nearer to each
   other than half its width are one (where the thread of a groove is cut away over so short a piece, the
   bolt holds there too). Right beside a spot where its head falls through the upper part nothing holds it:
-  not at the wall of a wide window or bore, nor in a corner of one, nor beside the round end of a keyhole.
-  And where there is no thread, it is not where its core would cut into the lower part before its tip is in
-  place. The bolt is drawn with its head in its seat on the axis where that is its place and no other is as
-  good: none at all, or only others along the same slot with the head as high; else on top of the stack.
-  Where there is no such place, it is long enough, or too short, when it is so wherever its hole is: also at
-  the bottom of a recess of the lower part. Else, and where one of several places would do and another not
-  (a slot that is over a thread at one end and over a deep recess at the other), or it may hang in a bore
-  wider than its head, the result is INDETERMINATE: a locator says where the hole is. Before a bolt is
-  ordered it is shown that no place was missed: all of the plane is gone over in squares, and at every point
-  of each the bolt gets no hold, or finds no hole that counts, or is long enough, or is right beside a point
-  where it is. Where that cannot be shown (it is too close to call, or the parts have too many walls for it)
-  the result is INDETERMINATE, and the report says so. Only some of the places are measured: of those where
-  the tip, the thread and the seat are the same way round, the ones where it gets in the least and the most
-  (so both ends of a slot in a sloped lid). A bolt that is too short at all of them is told so only when
-  they are all there are; the report says why not all were looked at: more than 64 that differ, or parts
-  with so many walls that the search for their openings ends at its limit. The openings of an STL are read
-  off its facets. A hole of so few (fewer than about 9) that the bolt's core does not get in leaves it
-  undecided. So does an STL on top of a part that has no thread for the bolt and is open somewhere under it,
-  in a bore wider than its head, a slot or a window; and between two STLs a bolt is only ordered when it is
-  long enough wherever its hole is, too. A hole beside the other part is no place for the bolt.
+  not at the wall of a wide window or bore, nor in a corner of one, nor beside the round end of a keyhole
+  (so a hole under that does not count, with a thread or without). And where there is no thread, it is not
+  where its core would cut into the lower part before its tip is in place. The bolt is drawn with its head
+  in its seat on the axis where that is its place and no other is as good: none at all, or only others
+  along the same slot with the head as high; else on top of the stack. Where there is no such place, it is
+  long enough, or too short, when it is so wherever its hole is: also at the bottom of a recess of the
+  lower part. Else, and where one of several places would do and another not (a slot that is over a thread
+  at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
+  is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place
+  was missed: all of the plane is gone over in squares, and at every point of each the bolt gets no hold,
+  or finds no hole that counts, or is long enough, or is right beside a point where it is. Before a bolt is
+  told to be too short it is shown in the same way that it gets into no hole that counts at any point. (One
+  that ends over all of the lower part, wherever its head sits, needs no such proof.) Where that cannot be
+  shown (it is too close to call, the parts have too many walls for it, or nobody knows how far the
+  triangles of a part are from its faces) the result is INDETERMINATE, and the report says so. Only some of
+  the places are measured: of those where the tip, the thread and the seat are the same way round, the ones
+  where it gets in the least and the most (so both ends of a slot in a sloped lid). A bolt that is too
+  short at all of them is told so only when they are all there are; the report says why not all were looked
+  at: more than 64 that differ, or parts with so many walls that the search for their openings ends at its
+  limit. The openings of an STL are read off its facets. A hole of so few (fewer than about 9) that the
+  bolt's core does not get in leaves it undecided. So does an STL on top of a part that has no thread for
+  the bolt and is open somewhere under it, in a bore wider than its head, a slot or a window; and between
+  two STLs a bolt is only ordered when it is long enough wherever its hole is, too. A hole beside the other
+  part is no place for the bolt.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
