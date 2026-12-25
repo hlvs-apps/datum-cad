@@ -253,6 +253,16 @@ impl ShapeAnalysisWire {
         self.wire.as_mut()
     }
 
+    /// The edges, for the tools that change them. An empty wire when none was loaded.
+    pub fn data(&mut self) -> &mut WireData {
+        self.wire.get_or_insert_with(WireData::new)
+    }
+
+    /// Edge `num` of the wire, null when there is none.
+    pub fn edge(&self, num: i32) -> Edge {
+        self.wire.as_ref().map(|w| w.edge(num)).unwrap_or_default()
+    }
+
     /// Surface(): the analysis of the surface of the face.
     pub fn surface(&self) -> Option<&HSurfaceAnalysis> {
         self.surf.as_ref()

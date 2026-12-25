@@ -15,6 +15,7 @@ use crate::prelude::*;
 use crate::{Error, Result};
 
 pub mod curve;
+pub mod geom_api;
 pub mod project_curve_on_surface;
 
 pub use project_curve_on_surface::ProjectCurveOnSurface;

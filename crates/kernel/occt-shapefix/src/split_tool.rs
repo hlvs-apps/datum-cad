@@ -11,7 +11,7 @@ use occt_gp::precision;
 use occt_shapeanalysis::shape_analysis::{
     ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisSurface, TransferParametersProj,
 };
-use occt_shapeanalysis::shape_build::{ShapeBuildEdge, ShapeBuildReShape};
+use occt_shapeanalysis::shape_build::{HReShape, ShapeBuildEdge};
 use occt_shapeanalysis::shape_extend::WireData;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::Explorer;
@@ -189,7 +189,7 @@ impl ShapeFixSplitTool {
             return (false, false);
         }
 
-        let (c, _, _, _) = bt::curve(edge);
+        let (c, _, _) = occt_shapeanalysis::prelude::curve3d(edge);
         let a = pend.min(cut);
         let b = pend.max(cut);
         let mut na = a;
@@ -227,7 +227,7 @@ impl ShapeFixSplitTool {
         lp: f64,
         v2: &Vertex,
         face: &Face,
-        context: &mut ShapeBuildReShape,
+        context: &HReShape,
         tol3d: f64,
         tol2d: f64,
     ) -> Option<(Vec<Edge>, i32)> {
@@ -257,7 +257,7 @@ impl ShapeFixSplitTool {
             (lp, fp, true)
         };
 
-        let replace_v = |ctx: &mut ShapeBuildReShape, old_v: &Vertex, target: &Vertex, newtol: f64, old_tol: f64| {
+        let replace_v = |ctx: &HReShape, old_v: &Vertex, target: &Vertex, newtol: f64, old_tol: f64| {
             if old_tol < newtol {
                 let _ = builder.update_vertex_tol(target, newtol);
             }

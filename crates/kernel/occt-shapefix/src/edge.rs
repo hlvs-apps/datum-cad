@@ -16,16 +16,17 @@ use occt_geom::geom2d::{
 use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};
 use occt_gp::{precision, Pnt2d, Trsf2d, Vec2d};
 use occt_shapeanalysis::shape_analysis::{
-    ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisSurface,
+    HSurfaceAnalysis, ShapeAnalysisCurve, ShapeAnalysisEdge,
 };
-use occt_shapeanalysis::shape_build::{ShapeBuildEdge, ShapeBuildReShape};
+use occt_shapeanalysis::prelude::curve3d;
+use occt_shapeanalysis::shape_build::{HReShape, ShapeBuildEdge};
+use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::top_exp;
 use occt_topo::{Builder, Edge, Face, Location, Orientation, ShapeEnum};
 
-use crate::project_curve::ProjectCurveOnSurface;
 use crate::shape_tolerance::ShapeFixShapeTolerance;
 
 /// `ShapeFix_Edge`.
@@ -33,7 +34,7 @@ use crate::shape_tolerance::ShapeFixShapeTolerance;
 pub struct ShapeFixEdge {
     status: i32,
     projector: ProjectCurveOnSurface,
-    context: Option<ShapeBuildReShape>,
+    context: Option<HReShape>,
 }
 
 impl Default for ShapeFixEdge {
@@ -67,11 +68,11 @@ impl ShapeFixEdge {
         self.status
     }
 
-    pub fn context(&self) -> Option<&ShapeBuildReShape> {
+    pub fn context(&self) -> Option<&HReShape> {
         self.context.as_ref()
     }
 
-    pub fn set_context(&mut self, context: Option<ShapeBuildReShape>) {
+    pub fn set_context(&mut self, context: Option<HReShape>) {
         self.context = context;
     }
 
@@ -135,8 +136,7 @@ impl ShapeFixEdge {
             let _ = s.transform(loc.transformation());
             Arc::new(s)
         };
-        let mut sas = ShapeAnalysisSurface::new(trans_surf);
-        self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &mut sas, prec)
+        self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &HSurfaceAnalysis::from_surface(&trans_surf), prec)
     }
 
     /// `ShapeFix_Edge::FixAddPCurve(edge, face, isSeam, surfana, prec)`.
@@ -145,7 +145,7 @@ impl ShapeFixEdge {
         edge: &Edge,
         face: &Face,
         is_seam: bool,
-        sas: &mut ShapeAnalysisSurface,
+        sas: &HSurfaceAnalysis,
         prec: f64,
     ) -> bool {
         let (Some(surf), loc) = bt::surface(face) else {
@@ -161,7 +161,7 @@ impl ShapeFixEdge {
         surf: &HSurface,
         loc: &Location,
         is_seam: bool,
-        sas: &mut ShapeAnalysisSurface,
+        sas: &HSurfaceAnalysis,
         prec: f64,
     ) -> bool {
         let sae = ShapeAnalysisEdge::new();
@@ -181,7 +181,7 @@ impl ShapeFixEdge {
         } else {
             bt::tolerance_edge(edge)
         };
-        let (Some(c3d), _, first, last) = bt::curve(edge) else {
+        let (Some(c3d), first, last) = curve3d(edge) else {
             self.status |= encode_status(Status::Fail1);
             return false;
         };
@@ -199,11 +199,23 @@ impl ShapeFixEdge {
             } else {
                 bt::tolerance_vertex(&v2)
             };
-            self.projector.init_surface(sas.surface().clone(), preci);
-            let Some(proj) = self.projector.perform(&c3d, first, last, tol_first, tol_last) else {
-                self.status |= encode_status(Status::Fail2);
-                self.status |= encode_status(Status::Done1);
-                return true;
+            self.projector.init_analysis(sas, preci);
+            let proj = match self.projector.perform(&c3d, first, last, tol_first, tol_last) {
+                Ok(Some(c)) => c,
+                // No curve was found: OCCT takes a pcurve that is there away and says that it added one.
+                Ok(None) if !is_seam => {
+                    if self.projector.status(Status::Done4) {
+                        self.status |= encode_status(Status::Done2);
+                    }
+                    let _ = b.update_edge_pcurve(edge, None, Some(surf), loc, 0.0);
+                    self.status |= encode_status(Status::Done1);
+                    return true;
+                }
+                _ => {
+                    self.status |= encode_status(Status::Fail2);
+                    self.status |= encode_status(Status::Done1);
+                    return true;
+                }
             };
             if self.projector.status(Status::Done4) {
                 self.status |= encode_status(Status::Done2);
@@ -221,8 +233,9 @@ impl ShapeFixEdge {
         if is_seam {
             let mut c2d2 = Arc::new((*c2d).clone());
             let (uf, ul, vf, vl) = surf.bounds();
-            let u_closed = sas.is_u_closed(preci);
-            let v_closed = sas.is_v_closed(preci);
+            let mut sas = sas.borrow_mut();
+            let u_closed = sas.is_u_closed(prec);
+            let v_closed = sas.is_v_closed(prec);
             if u_closed && !v_closed {
                 let mut inner = (*c2d2).clone();
                 let _ = inner.translate(&Vec2d::new(ul - uf, 0.0));
@@ -232,7 +245,7 @@ impl ShapeFixEdge {
                 let _ = inner.translate(&Vec2d::new(0.0, vl - vf));
                 c2d2 = Arc::new(inner);
             } else if sas.is_u_closed(-1.0) && sas.is_v_closed(-1.0) {
-                c2d2 = translate_pcurve(sas.surface(), &c2d2, preci);
+                c2d2 = translate_pcurve(sas.surface(), &c2d2, prec);
             }
             let _ = b.update_edge_pcurves(edge, Some(c2d), Some(c2d2), Some(&surf.clone()), loc, 0.0);
             let _ = b.range_on_surface(edge, Some(&surf.clone()), loc, a1, b1);
@@ -274,7 +287,7 @@ impl ShapeFixEdge {
         self.status = encode_status(Status::Ok);
         let mut edge_copy = edge.clone();
         if let Some(ctx) = self.context.as_mut() {
-            let sh = ctx.apply(edge.as_shape(), ShapeEnum::Shape);
+            let sh = ctx.apply(edge);
             if sh.is_null() || sh.shape_type() != ShapeEnum::Edge {
                 return false;
             }
@@ -298,8 +311,8 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.base_mut().copy_vertex(&v1, tol1);
-            let _ = ctx.base_mut().copy_vertex(&v2, tol2);
+            let _ = ctx.copy_vertex(&v1, tol1);
+            let _ = ctx.copy_vertex(&v2, tol2);
         } else {
             let b = Builder;
             let _ = b.update_vertex_tol(&v1, tol1);
@@ -313,7 +326,7 @@ impl ShapeFixEdge {
         self.status = encode_status(Status::Ok);
         let mut edge_copy = edge.clone();
         if let Some(ctx) = self.context.as_mut() {
-            let sh = ctx.apply(edge.as_shape(), ShapeEnum::Shape);
+            let sh = ctx.apply(edge);
             if sh.is_null() || sh.shape_type() != ShapeEnum::Edge {
                 return false;
             }
@@ -337,8 +350,8 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.base_mut().copy_vertex(&v1, tol1);
-            let _ = ctx.base_mut().copy_vertex(&v2, tol2);
+            let _ = ctx.copy_vertex(&v1, tol1);
+            let _ = ctx.copy_vertex(&v2, tol2);
         } else {
             let b = Builder;
             let _ = b.update_vertex_tol(&v1, tol1);
