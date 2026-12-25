@@ -291,6 +291,12 @@ impl StepModel {
         self.idents[num - 1] = ident;
     }
 
+    /// The number under which `r` stood in the file (`IdentLabel`), 0 if it stood in none.
+    pub fn ident_label(&self, r: impl ToAny) -> i32 {
+        let num = self.number(r) as usize;
+        num.checked_sub(1).and_then(|i| self.idents.get(i)).copied().unwrap_or(0)
+    }
+
     // ---- units ----
 
     /// The length unit of the program, in millimetres.

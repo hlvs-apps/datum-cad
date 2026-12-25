@@ -104,6 +104,8 @@ struct Pair<'a> {
     at: [f64; 6],
     /// The size of both, and whether one is more than a piece of a part.
     size: f64,
+    /// Where a reach is asked for, the distance of the flat pieces. Else 0.
+    hope: f64,
     /// Of a pair that holds several parts.
     whole: bool,
     number: usize,

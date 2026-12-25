@@ -482,7 +482,7 @@ impl OcctCtx {
                     continue;
                 };
                 let q = q.transformed(&place.transformation().inverted()?);
-                let uv = ShapeAnalysisSurface::new(surface.clone()).value_of_uv(q, confusion());
+                let uv = ShapeAnalysisSurface::new(surface.clone())?.value_of_uv(q, confusion())?;
                 let mut props = SLProps::new(surface, 2, confusion())?;
                 props.set_parameters(uv.x(), uv.y())?;
                 if !props.is_curvature_defined()? {
@@ -513,7 +513,7 @@ impl OcctCtx {
                     continue;
                 };
                 let (t, on, _) =
-                    ShapeAnalysisCurve::new().project_adaptor(&curve, &q, confusion(), true);
+                    ShapeAnalysisCurve::new().project_adaptor(&curve, &q, confusion(), true)?;
                 let part = ((t - first) / (last - first)).clamp(0.0, 1.0);
                 let f1 = Face::from_shape_unchecked(f1.clone());
                 let f2 = Face::from_shape_unchecked(f2.clone());
