@@ -103,7 +103,7 @@ pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> Result<f64> {
     let mut totcross = 0.0;
     for i in 1..=sewd.nb_edges() {
         let edge = sewd.edge(i);
-        let (c2d, f2d, l2d, _) = bt::curve_on_surface(&edge, face);
+        let (c2d, f2d, l2d, _) = crate::prelude::curve_on_surface(&edge, face);
         if let Some(c2d) = c2d {
             nbc += 1;
             let mut seq = Vec::new();

@@ -23,18 +23,13 @@ pub use styles::{ColorMap, StyleColours, Styles};
 pub use unit_context::UnitContext;
 pub use validation_props::ValidationProps;
 
-use crate::entities::step_basic::{ProductDefinition, ProductDefinitionRelationship};
+use crate::entities::step_basic::ProductDefinition;
 use crate::entities::step_repr::{PropertyDefinition, RepresentationItem};
-use crate::entities::step_shape::{ContextDependentShapeRepresentation, ShapeDefinitionRepresentation};
+use crate::entities::step_shape::ShapeDefinitionRepresentation;
 use crate::entities::{Handle, Ref};
 use crate::step_data::StepModel;
-use crate::transfer::{Binder, FinderProcess, TransientProcess};
+use crate::transfer::{FinderProcess, TransientProcess};
 use occt_topo::{Location, Shape};
-
-/// `STEPConstruct::FindEntity`: the item that was written for a shape.
-pub fn find_entity(model: &StepModel, fp: &FinderProcess, shape: &Shape) -> Handle<RepresentationItem> {
-    fp.find_typed(model, shape)
-}
 
 /// `STEPConstruct::FindEntity` with a location: if there is no item for the shape where it stands, the one of the shape
 /// without its location. The location that comes back is the one with which the item was found.
@@ -52,21 +47,6 @@ pub fn find_entity_at(model: &StepModel, fp: &FinderProcess, shape: &Shape) -> (
 /// `STEPConstruct::FindShape`: the shape that was made of an item.
 pub fn find_shape(tp: &TransientProcess, item: Ref<RepresentationItem>) -> Option<Shape> {
     tp.shape_result(item).cloned()
-}
-
-/// `STEPConstruct::FindCDSR`: among the results of a component, the one that puts it into this assembly.
-pub fn find_cdsr(
-    model: &StepModel,
-    component: &Binder,
-    assembly_sdr: Ref<ShapeDefinitionRepresentation>,
-) -> Handle<ContextDependentShapeRepresentation> {
-    let assembly = product_definition(model, assembly_sdr)?;
-    component.transients().find_map(|r| {
-        let cdsr = model.cast::<ContextDependentShapeRepresentation>(r)?;
-        let shape = model[cdsr].represented_product_relation?;
-        let usage = model.get::<ProductDefinitionRelationship>(model.get::<PropertyDefinition>(shape)?.definition)?;
-        (model.cast(usage.relating_product_definition) == Some(assembly)).then_some(cdsr)
-    })
 }
 
 /// The product definition of a representation: `SDR->Definition().PropertyDefinition()->Definition().ProductDefinition()`.

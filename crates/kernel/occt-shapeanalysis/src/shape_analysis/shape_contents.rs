@@ -240,7 +240,7 @@ impl ShapeContents {
                                 }
                             }
                         }
-                        let (c2d, _, _, _) = bt::curve_on_surface(&edge, &face);
+                        let (c2d, _, _, _) = crate::prelude::curve_on_surface(&edge, &face);
                         match c2d {
                             None => self.nb_no_pcurve += 1,
                             Some(c) => match c.as_ref() {

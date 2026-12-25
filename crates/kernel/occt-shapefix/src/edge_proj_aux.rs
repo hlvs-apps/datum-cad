@@ -14,7 +14,6 @@ use occt_gp::{elclib, precision, Pnt, Pnt2d};
 use occt_shapeanalysis::shape_analysis::{
     adjust_to_period, ShapeAnalysisCurve, ShapeAnalysisEdge, ShapeAnalysisSurface,
 };
-use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::{Edge, Face};
 use occt_shapeanalysis::prelude::surface_of;
@@ -101,7 +100,7 @@ impl ShapeFixEdgeProjAux {
         let Some(surface) = surface_of(&self.face) else {
             return Ok(());
         };
-        let (Some(mut curve2d), mut cf, mut cl, _) = bt::curve_on_surface(&self.edge, &self.face)
+        let (Some(mut curve2d), mut cf, mut cl, _) = occt_shapeanalysis::prelude::curve_on_surface(&self.edge, &self.face)
         else {
             return Ok(());
         };

@@ -18,7 +18,7 @@ use occt_shapeanalysis::shape_extend::WireData;
 use occt_shapefix::ShapeFixWire;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
-use occt_topo::{Face, Orientation, Vertex, Wire};
+use occt_topo::{Face, Orientation, ShapeEnum, Vertex, Wire};
 
 type Made = Result<std::result::Result<Ref<ss::TopologicalRepresentationItem>, MakeWireError>>;
 
@@ -105,10 +105,14 @@ fn edge_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderPr
     Ok(Ok(entity.into()))
 }
 
-/// Whether a wire goes round all of its surface. A circle that is turned about an axis which it crosses is a surface with two
-/// parts: a vertex alone does not say which of them is the face.
+/// Whether a wire goes round all of its surface, and a reader sees that from a vertex alone. A circle that is turned about an
+/// axis which it crosses is a surface with two parts: the vertex does not say which of them is the face. If there are holes
+/// beside the vertex, OCCT's reader takes only a sphere for whole.
 fn is_whole_surface(wire: &WireData, face: &Face) -> bool {
     let Some(surface) = bt::surface(face).0 else { return true };
+    if !matches!(&*surface, Surface::Sphere(_)) && top_exp::Explorer::find(face, ShapeEnum::Wire).count() > 1 {
+        return false;
+    }
     let sae = ShapeAnalysisEdge::new();
     let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
     for i in 1..=wire.nb_edges() {

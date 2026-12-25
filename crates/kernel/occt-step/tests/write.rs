@@ -3,10 +3,12 @@
 //! shape (`oracle/step_write.cpp`).
 
 use occt_step::destep::*;
+use occt_gp::Pnt;
+use occt_step::step_construct::ValidationProps;
 use occt_step::step_control::{ReturnStatus, Writer};
 use occt_step::transfer::BinderResult;
 use occt_testkit::golden;
-use occt_topo::{top_exp, IndexedMapOfShape, Shape};
+use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::Value;
 
 fn parameters(set: &Value) -> Parameters {
@@ -44,6 +46,7 @@ fn parameters(set: &Value) -> Parameters {
             "angle" => p.angle_unit = [AngleUnit::File, AngleUnit::Rad, AngleUnit::Deg][v as usize],
             "scaling" => p.write_scaling_trsf = v != 0.,
             "clean" => p.clean_duplicates = v != 0.,
+            "validation" => {}
             _ => panic!("no setting {name}"),
         }
     }
@@ -93,6 +96,9 @@ fn write(case: &Value) -> Written {
     if parameters.clean_duplicates {
         writer.clean_duplicate_entities();
     }
+    for _ in 0..case["set"]["validation"].as_f64().unwrap_or(0.) as usize {
+        status.extend(add_validation(&mut writer, first.as_ref().unwrap()));
+    }
     let text = String::from_utf8(writer.write_text().unwrap().0).unwrap();
     let mut map = IndexedMapOfShape::new();
     top_exp::map_shapes_all(&first.unwrap(), &mut map, true, true);
@@ -103,6 +109,26 @@ fn write(case: &Value) -> Written {
         messages.extend(binder.check.fails.iter().map(|m| format!("fail on {:?}: {m}", shape.shape_type())));
     }
     Written { status, text, parts, messages }
+}
+
+/// Numbers for a check beside the first two parts of each kind. What was written: 1 a volume, 2 an area, 4 a centre.
+fn add_validation(writer: &mut Writer, shape: &Shape) -> Vec<i64> {
+    let ws = &mut writer.ws;
+    ws.compute_graph();
+    let mut props = ValidationProps::default();
+    let mut out = Vec::new();
+    for kind in [ShapeEnum::Compound, ShapeEnum::Solid, ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Edge] {
+        let mut of = IndexedMapOfShape::new();
+        top_exp::map_shapes(shape, kind, &mut of);
+        for (i, part) in (1..).zip(of.iter().take(2)) {
+            let i = f64::from(i);
+            let volume = props.add_volume(ws, part, 1.5 * i).unwrap();
+            let area = props.add_area(ws, part, 2.5 * i).unwrap();
+            let centre = ValidationProps::add_centroid(ws, part, &Pnt::new(i, 2., 3.), false).unwrap();
+            out.push(i64::from(volume) + 2 * i64::from(area) + 4 * i64::from(centre));
+        }
+    }
+    out
 }
 
 fn results(writer: &Writer, s: &Shape) -> String {
@@ -134,7 +160,8 @@ fn firsts(part: &str) -> Vec<&str> {
     all
 }
 
-fn compare(name: &str) {
+/// `strict`: a shape has to have become entities of the same classes, not only no other ones.
+fn compare(name: &str, strict: bool) {
     let only = std::env::var("ONLY").ok();
     let (mut nb, mut wrong, mut crashed) = (0, Vec::new(), 0);
     for case in golden(name) {
@@ -163,19 +190,24 @@ fn compare(name: &str) {
         let line = line.map(|(i, (a, b))| format!("line {}:\n  Rust {a}\n  OCCT {b}", i + 1));
         let status: Vec<i64> = case["status"].as_array().unwrap().iter().map(|s| s.as_i64().unwrap()).collect();
         let parts = case["parts"].as_array().unwrap();
-        let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| firsts(a) != firsts(b.as_str().unwrap()));
+        let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| {
+            let (a, b) = (firsts(a), firsts(b.as_str().unwrap()));
+            if strict { a != b } else { a.iter().any(|a| !b.contains(a)) }
+        });
         let part = part.map(|(i, (a, b))| format!("part {}:\n  Rust {a}\n  OCCT {}", i + 1, b.as_str().unwrap()));
         if rust_text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
             wrong.push(title.clone());
             println!("{title}: status {:?} {status:?}, {} and {} letters", rust.status, rust.text.len(), occt.len());
             [line, part].iter().flatten().for_each(|l| println!("  {l}"));
             rust.messages.iter().for_each(|m| println!("  {m}"));
+            case["messages"].as_array().into_iter().flatten().for_each(|m| println!("  OCCT {m}"));
             if let Ok(folder) = std::env::var("KEEP") {
-                std::fs::write(format!("{folder}/rust.step"), &rust.text).unwrap();
-                std::fs::write(format!("{folder}/occt.step"), occt).unwrap();
-                std::fs::write(format!("{folder}/rust.parts"), rust.parts.join("\n")).unwrap();
-                let parts: Vec<_> = parts.iter().map(|p| p.as_str().unwrap()).collect();
-                std::fs::write(format!("{folder}/occt.parts"), parts.join("\n")).unwrap();
+                let name = case["name"].as_str().unwrap().trim_end_matches(".brep");
+                let keep = |what: &str, text: &str| std::fs::write(format!("{folder}/{name}.{what}"), text).unwrap();
+                keep("rust.step", &rust.text);
+                keep("occt.step", case["output"].as_str().unwrap());
+                keep("rust.parts", &rust.parts.join("\n"));
+                keep("occt.parts", &parts.iter().map(|p| p.as_str().unwrap()).collect::<Vec<_>>().join("\n"));
             }
         }
     }
@@ -214,25 +246,40 @@ fn no_shape_gives_no_file() {
 
 #[test]
 fn same_files_as_occt() {
-    compare("step_write");
+    compare("step_write", true);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_all() {
-    compare("step_write_own");
+    compare("step_write_own", true);
 }
 
 /// Sound and broken bodies (`oracle/heal_corpus.cpp`).
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_of_a_corpus() {
-    compare("step_write_corpus");
+    compare("step_write_corpus", true);
 }
 
 /// What booleans left behind.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_files_as_occt_of_booleans() {
-    compare("step_write_booleans");
+    compare("step_write_booleans", true);
+}
+
+/// The answers of `oracle/step_corpus.py` for a folder of shapes, named in `STEP_WRITE_GOLDEN`.
+#[test]
+#[ignore = "needs STEP_WRITE_GOLDEN"]
+fn files_of_a_folder() {
+    if let Ok(path) = std::env::var("STEP_WRITE_GOLDEN") {
+        compare(path.trim_end_matches(".json"), false);
+    }
+}
+
+/// `STEPConstruct_ValidationProps`.
+#[test]
+fn validation_properties_as_occt() {
+    compare("step_validation", true);
 }

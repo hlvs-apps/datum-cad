@@ -64,8 +64,6 @@ impl StyleSet {
 pub struct Styles {
     styles: StyleSet,
     root_styles: StyleSet,
-    /// `myMapOfStyles`.
-    of_color: BTreeMap<Ref<Colour>, Ref<PresentationStyleAssignment>>,
     /// `myPSA`: what [`Styles::add_for_item`] got.
     assignments: Vec<Ref<PresentationStyleAssignment>>,
 }
@@ -126,18 +124,6 @@ impl Styles {
         self.styles.add(style);
         self.assignments.push(psa);
         style
-    }
-
-    /// `AddStyle` for the item that was written for a shape. `None`: there is none.
-    pub fn add_for_shape(
-        &mut self,
-        ws: &mut WorkSession,
-        shape: &Shape,
-        psa: Ref<PresentationStyleAssignment>,
-        over: Handle<StyledItem>,
-    ) -> Handle<StyledItem> {
-        let item = super::find_entity(&ws.model, &ws.fp, shape)?;
-        Some(self.add_for_item(&mut ws.model, item, psa, over))
     }
 
     /// `CreateMDGPR`: puts all styles into one representation, which the caller puts into the model. `None`: there are no
@@ -283,16 +269,6 @@ impl Styles {
         } else {
             model.make(base)
         })
-    }
-
-    /// `GetColorPSA`: the style that was made for this colour before, or a new one.
-    pub fn color_psa(&mut self, model: &mut StepModel, color: Ref<Colour>) -> Handle<PresentationStyleAssignment> {
-        if let Some(&psa) = self.of_color.get(&color) {
-            return Some(psa);
-        }
-        let psa = Self::make_color_psa(model, Some(color), Some(color), &RenderingProperties::default(), false)?;
-        self.of_color.insert(color, psa);
-        Some(psa)
     }
 
     /// `GetColors`: the colours of a style.

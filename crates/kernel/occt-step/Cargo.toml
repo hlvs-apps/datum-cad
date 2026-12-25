@@ -27,10 +27,13 @@ occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
 occt-geomfill = { path = "../occt-geomfill" }
 occt-gprop = { path = "../occt-gprop" }
+occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
 occt-bop = { path = "../occt-bop" }
+occt-io = { path = "../occt-io" }
 occt-prim = { path = "../occt-prim" }
+occt-sewing = { path = "../occt-sewing" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = "1"

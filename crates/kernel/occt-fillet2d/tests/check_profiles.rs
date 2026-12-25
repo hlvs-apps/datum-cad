@@ -3,7 +3,8 @@
 //! operation, the same descendants and basis edges, and a face that is written as the same text.
 
 use occt_fillet2d::{find_connected_edges, Builder, ConstructionError, Result};
-use occt_shapediff::{brep_write::write, read_text};
+use occt_shapediff::read_text;
+use occt_topo::brep_tools::write;
 use occt_testkit::fs;
 use occt_topo::top_exp;
 use occt_topo::topods::{self, Edge, Face};

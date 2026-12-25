@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `TopoDSToStep_FacetedTool`.
 
-use super::FacetedError;
+use super::{curve_on_surface, FacetedError};
 use crate::error::{OrNull, Result};
 use occt_geom::geom2d::Curve2d;
 use occt_geom::Surface;
@@ -24,7 +24,7 @@ pub fn check_topods_shape(shape: &Shape) -> Result<std::result::Result<(), Facet
             return Ok(Err(FacetedError::SurfaceNotPlane));
         }
         for edge in Explorer::find(&face, ShapeEnum::Edge) {
-            let curve = bt::curve_on_surface(&topods::edge(&edge)?, &face).0.or_null("the curve of an edge on a face")?;
+            let curve = curve_on_surface(&topods::edge(&edge)?, &face)?.0.or_null("the curve of an edge on a face")?;
             let is_straight = match &*curve {
                 Curve2d::Line(_) => return Ok(Ok(())),
                 Curve2d::BSpline(c) => (c.degree(), c.nb_poles()) == (1, 2),

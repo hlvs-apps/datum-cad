@@ -97,7 +97,7 @@ impl ShapeAnalysisEdge {
     }
 
     pub fn has_pcurve(&self, edge: &Edge, surface: &HSurface, location: &Location) -> bool {
-        let (c2d, _, _, _) = bt::curve_on_surface_sl(edge, Some(surface), location);
+        let (c2d, _, _, _) = crate::prelude::curve_on_surface_sl(edge, Some(surface), location);
         c2d.is_some()
     }
 
@@ -110,7 +110,7 @@ impl ShapeAnalysisEdge {
     }
 
     pub fn pcurve(&self, edge: &Edge, surface: &HSurface, location: &Location, orient: bool) -> (Option<HCurve2d>, f64, f64) {
-        let (c2d, mut cf, mut cl, _) = bt::curve_on_surface_sl(edge, Some(surface), location);
+        let (c2d, mut cf, mut cl, _) = crate::prelude::curve_on_surface_sl(edge, Some(surface), location);
         if orient && edge.as_shape().orientation() == Orientation::Reversed {
             std::mem::swap(&mut cf, &mut cl);
         }

@@ -116,11 +116,6 @@ impl StepModel {
 
     // ---- select types ----
 
-    /// `CaseNumber` of a select type.
-    pub fn case_number<S: SelectType>(&self, select: S) -> i32 {
-        select.value().map_or(0, |r| S::case_num(self.class_of(r)))
-    }
-
     /// `Matches`: whether a select type takes this value.
     pub fn matches<S: SelectType>(&self, value: impl ToAny) -> bool {
         let Some(r) = value.to_any() else { return false };
@@ -203,14 +198,6 @@ impl StepModel {
             self.numbers[old.index()] = 0;
             self.numbers[new.index()] = num as u32;
             self.list[num as usize - 1] = new;
-        }
-    }
-
-    /// Takes everything off the list and puts `list` there (`ClearEntities`, then `AddEntity` for each).
-    pub fn set_entities(&mut self, list: impl IntoIterator<Item = Ref<Any>>) {
-        self.clear_entities();
-        for r in list {
-            self.add_entity(r);
         }
     }
 
@@ -304,21 +291,6 @@ impl StepModel {
         self.idents[num - 1] = ident;
     }
 
-    /// The number of an entity in the file, 0 if there is none.
-    pub fn ident_label(&self, r: impl ToAny) -> i32 {
-        let num = self.number(r) as usize;
-        num.checked_sub(1).and_then(|i| self.idents.get(i)).copied().unwrap_or(0)
-    }
-
-    /// `#12`, or `(#12)` with the number on the list if the file gave none.
-    pub fn string_label(&self, r: impl ToAny) -> String {
-        match (self.ident_label(r), self.number(r)) {
-            (id, _) if id > 0 => format!("#{id}"),
-            (_, num) if num > 0 => format!("(#{num})"),
-            _ => "(#0..)".into(),
-        }
-    }
-
     // ---- units ----
 
     /// The length unit of the program, in millimetres.
@@ -349,10 +321,6 @@ impl StepModel {
             LengthUnit::Centimeter => 10.0,
             LengthUnit::Microinch => 0.0000254,
         })
-    }
-
-    pub fn set_write_length_unit(&mut self, unit: f64) {
-        self.write_length_unit = Some(unit);
     }
 
     /// Stores what a record says that could not be read, and hands out its place.

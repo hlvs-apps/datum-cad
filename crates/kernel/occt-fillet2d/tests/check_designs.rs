@@ -8,7 +8,8 @@ use occt_fillet2d::{
     find_connected_edges, Builder, ConstructionError, Error, MakeFillet2d, Result,
 };
 use occt_gp::Vec3;
-use occt_shapediff::{brep_write::write, read_text};
+use occt_shapediff::read_text;
+use occt_topo::brep_tools::write;
 use occt_testkit::fs;
 use occt_topo::brep::tool;
 use occt_topo::top_exp;

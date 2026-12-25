@@ -718,9 +718,4 @@ impl Document {
         self.layers.push(Layer { name: name.into(), visible: true, members: Vec::new() });
         self.layers.len() - 1
     }
-
-    /// The layers of a label (`XCAFDoc_LayerTool::GetLayers`).
-    pub fn layers_of(&self, label: Label) -> impl Iterator<Item = &Layer> {
-        self.layers.iter().filter(move |l| l.members.contains(&label))
-    }
 }
