@@ -205,7 +205,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | function | kind | state | |
 |---|---|---|---|
 | `write_step`, `write_step_named`, `write_step_assembly`, `step_contents` | call | done | `occt_step::for_datum` has them under the same names. |
-| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | done | The same. `facets.rs` makes surfaces for bodies of triangles, with `nested.rs`. A product or all bodies are read together with the files that the file names; a whole file or its members are not, and a product that is in another file is an error there. |
+| `import_step`, `import_assembly`, `import_step_product`, `import_step_product_with`, `inspect_step` | call | done | The same. `facets.rs` makes surfaces for bodies of triangles, with `nested.rs`. A product or all bodies are read together with the files that the file names; a whole file or its members are not, and a product that is in another file is an error there. What cannot be read of a body (a number, a face, a whole body) is an error that names the entity and its product; OpenCASCADE leaves it out without a word. |
 | `import_stl` | own | done | `stl.rs` reads the triangles, `make_shape_on_mesh` makes a face of each. The reader of `occt-io` passes over what it cannot read; here that is an error. |
 | `xcaf_open_documents` | hook | done | Always 0. |
 
