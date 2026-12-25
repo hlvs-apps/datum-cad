@@ -229,7 +229,9 @@ fn run(name: &str) {
                     // ones: OCCT integrates the volume below a spline outline with too few points.
                     if (what.starts_with("obb01") || what.starts_with("obb") && id.starts_with("extruded spline")) && mine != occt {
                         let points = points_of(&s);
-                        if !is_round(&points, &mine) || (area(&mine) > 1.02 * area(&occt) && is_round(&points, &occt)) {
+                        // Added to another box, the corners of both decide the axes.
+                        let larger = what != "obbadd" && area(&mine) > 1.02 * area(&occt);
+                        if !is_round(&points, &mine) || (larger && is_round(&points, &occt)) {
                             bad.push(format!("{id}, {what}: {mine:?}, OCCT {occt:?}"));
                         }
                         continue;

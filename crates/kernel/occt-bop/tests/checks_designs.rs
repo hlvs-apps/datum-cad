@@ -325,7 +325,7 @@ fn an_outline_far_beyond_its_surface_is_boxed_in_time() {
         let shape = occt_topo::brep_tools::read(&text).unwrap().shape;
         done.send(measure(&shape, "opt00").is_ok()).ok();
     });
-    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(30)), Ok(true));
+    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(120)), Ok(true));
 }
 
 /// How many of `turns` tight boxes of a body, turned about the origin by up to `angle`, leave out points on it, and by

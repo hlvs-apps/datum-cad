@@ -362,35 +362,35 @@ pub struct SurfacePeaks {
     us: Vec<f64>,
     vs: Vec<f64>,
     points: Vec<[f64; 3]>,
-    /// Which of the points count, as far as they have been asked for.
-    counts: Vec<Option<bool>>,
+    /// Which of the points count.
+    counts: Vec<bool>,
 }
 
 impl SurfacePeaks {
-    /// `grid` gives the points on the parameters, all V of the first U first; there are `nu` times `nv`.
+    /// `grid` gives the points on the parameters, all V of the first U first; there are `nu` times `nv`. `counts` says in
+    /// the same order which of them count: a few wrong ones do no harm.
     pub fn new(
         (nu, nv): (i32, i32),
         grid: impl FnOnce(&[f64], &[f64]) -> Result<Vec<[f64; 3]>>,
+        counts: impl FnOnce(&[f64], &[f64]) -> Vec<bool>,
         [umin, umax, vmin, vmax]: [f64; 4],
     ) -> Result<Self> {
         let along = |a: f64, b: f64, n: i32| -> Vec<f64> { (0..n).map(|i| a + (b - a) * f64::from(i) / f64::from(n - 1)).collect() };
         let (us, vs) = (along(umin, umax, nu), along(vmin, vmax, nv));
         let points = grid(&us, &vs)?;
-        let counts = vec![None; points.len()];
+        let counts = counts(&us, &vs);
         Ok(SurfacePeaks { us, vs, points, counts })
     }
 
     /// The largest value of a coordinate (0, 1, 2) times `sign` at the places where it is larger than at those around
     /// them and that `is_inside` accepts; `value` gives a point of the surface. `None` where none is above `least`. What
-    /// is larger at the border of the places that count is not looked for. Without `asks_points` only the ends of the
-    /// ways up are asked for, for an `is_inside` that takes long.
+    /// is larger at the border of the places that count is not looked for.
     pub fn farthest<E>(
-        &mut self,
+        &self,
         value: impl Fn(f64, f64) -> std::result::Result<[f64; 3], E>,
         coordinate: usize,
         sign: f64,
         least: f64,
-        asks_points: bool,
         mut is_inside: impl FnMut(f64, f64) -> std::result::Result<bool, E>,
     ) -> std::result::Result<Option<f64>, E> {
         let (nu, nv) = (self.us.len(), self.vs.len());
@@ -404,12 +404,7 @@ impl SurfacePeaks {
         };
         let all = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j)));
         let mut starts: Vec<(usize, usize, f64)> = all.map(|(i, j)| (i, j, reach(i, j))).filter(|n| n.2 > least).collect();
-        for &(i, j, _) in &starts {
-            if asks_points && self.counts[i * nv + j].is_none() {
-                self.counts[i * nv + j] = Some(is_inside(self.us[i], self.vs[j])?);
-            }
-        }
-        let counts = |i: usize, j: usize| self.counts[i * nv + j] == Some(true);
+        let counts = |i: usize, j: usize| self.counts.get(i * nv + j) == Some(&true);
         // The highest among all points around, or among those that count: beside the border the way up may lead out.
         // Of points as high as each other every one is a start, for a ridge may go in and out.
         let is_top = |i: usize, j: usize, only: bool| {
@@ -422,9 +417,6 @@ impl SurfacePeaks {
         let mut highest = least;
         let mut outside: Vec<[f64; 2]> = Vec::new();
         for (i, j, reach) in starts {
-            if counts(i, j) {
-                highest = mx(highest, height(i, j));
-            }
             if reach <= highest {
                 continue;
             }

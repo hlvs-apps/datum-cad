@@ -355,15 +355,15 @@ pub fn surface_behind<S: Adaptor3dSurface + ?Sized>(s: &S) -> Result<GeomAdaptor
 }
 
 /// How far a part of a surface reaches where only some places of it count. OCCT has no such function; `occt-brepbnd`
-/// needs it for the outlines of faces.
-pub fn peaks(a: &GeomAdaptorSurface, part: Part) -> Result<SurfacePeaks> {
+/// needs it for the outlines of faces. `counts` says for a grid of parameters which points count.
+pub fn peaks(a: &GeomAdaptorSurface, part: Part, counts: impl FnOnce(&[f64], &[f64]) -> Vec<bool>) -> Result<SurfacePeaks> {
     let h = a.surface().ok_or(Error::Failure("GeomBndLib_Surface: an adaptor without a surface"))?;
     let [u1, u2, v1, v2] = part;
     // A hill inside an outline may be small beside a higher one outside: finer than for the box of the surface.
     let (nu, nv) = nb_samples_of_part(h, u1, u2, v1, v2);
     let (nu, nv) = ((2 * nu).clamp(33, 100), (2 * nv).clamp(33, 100));
     let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid_geom(h, us, vs)?.pts.iter().map(coordinates).collect());
-    SurfacePeaks::new((nu, nv), grid, part)
+    SurfacePeaks::new((nu, nv), grid, counts, part)
 }
 
 /// GeomBndLib_OtherSurface on a swept adaptor, which holds no Geom surface.
