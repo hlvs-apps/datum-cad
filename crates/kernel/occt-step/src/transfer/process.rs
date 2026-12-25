@@ -191,7 +191,7 @@ fn transferring<K: ProcessKey, P>(
             }
             Ok(None)
         }
-        Err(e @ (StepError::NotImplemented(_) | StepError::Limit(_))) => Err(e),
+        Err(e) if e.is_unported() || matches!(e, StepError::Limit(_)) => Err(e),
         Err(e) => {
             results.add_fail(start, "Transfer stopped by exception raising");
             results.add_fail(start, e.to_string());
@@ -277,8 +277,6 @@ impl TransientProcess {
 #[derive(Default)]
 pub struct FinderProcess {
     pub process: Process<Shape>,
-    /// The triangulation of each face that has one, where OCCT finds it on the face.
-    pub meshes: IndexedDataMapOfShape<Triangulation>,
 }
 
 impl FinderProcess {
@@ -301,6 +299,12 @@ impl FinderProcess {
 
     pub fn find(&self, shape: &Shape) -> Option<&Binder> {
         self.process.find(shape)
+    }
+
+    /// `TransferBRep::ShapeMapper`: the shape as it was when it came in first, or `shape` itself. The two may be turned
+    /// against each other.
+    pub fn mapped(&self, shape: &Shape) -> Shape {
+        self.process.map_item(self.process.map_index(shape)).map_or(shape, |(s, _)| s).clone()
     }
 
     /// `FindTypedTransient`: the first entity of class `T` among the results of a shape.
