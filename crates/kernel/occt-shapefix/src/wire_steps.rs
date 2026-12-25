@@ -650,11 +650,17 @@ impl ShapeFixWire {
             return Ok(false);
         }
         let face = self.face();
-        // At the pole of a ball the face is on the side of `turn_at_poles`.
-        let u = p2d2.x() - p2d1.x();
-        let on_a_ball = self.analyzer.last_check_status(Status::Done1) && matches!(surface_of(&face).as_deref(), Some(Surface::Sphere(_)));
-        if on_a_ball && u.abs() > SAME_DIRECTION && u * p2d1.y() > 0. {
-            p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
+        let nb = self.nb_edges();
+        let n2 = if num > 0 { num } else { nb };
+        let n1 = if n2 > 1 { n2 - 1 } else { nb };
+        let lack = self.analyzer.last_check_status(Status::Done1);
+        // At the pole of a ball the face is on the side of `turn_at_poles`, where the file has no such edge of its own.
+        let bare = lack && ![n1, n2].iter().any(|&n| bt::degenerated(&self.analyzer.edge(n)));
+        if bare && matches!(surface_of(&face).as_deref(), Some(Surface::Sphere(_))) {
+            let u = p2d2.x() - p2d1.x();
+            if u.abs() > SAME_DIRECTION && u * p2d1.y() > 0. {
+                p2d2.set_x(p2d2.x() - u.signum() * 2. * std::f64::consts::PI);
+            }
         }
         let vect = Vec2d::from_points(&p2d1, &p2d2);
         let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(p2d1, Dir2d::from_vec(&vect)?)));
@@ -663,10 +669,6 @@ impl ShapeFixWire {
         b.degenerated(&deg, true)?;
         b.update_edge_pcurve_face(&deg, Some(line), &face, CONFUSION)?;
         b.range_face(&deg, &face, 0., vect.magnitude())?;
-        let nb = self.nb_edges();
-        let n2 = if num > 0 { num } else { nb };
-        let n1 = if n2 > 1 { n2 - 1 } else { nb };
-        let lack = self.analyzer.last_check_status(Status::Done1);
         let n3 = if lack {
             n2
         } else if n2 < nb {
