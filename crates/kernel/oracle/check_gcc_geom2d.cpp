@@ -2,8 +2,9 @@
 // parabolas, offset curves, periodic and closed splines, splines without a tangent at a point, pieces of
 // all of them, arcs over the seam.
 // Case: as gcc_geom2d.cpp says. Arguments: figures per constructor (default 8), seed.
-// Which numbers OCCT never wrote: unwritten.py. In the goldens "fault" marks figures on which the port panics
-// (occt-gcc/tests/check_faults.rs) or on which OCCT reads outside an array (Adaptor2d_OffsetCurve on an empty range).
+// Which numbers OCCT never wrote: unwritten.py. In the goldens "fault" marks figures whose function is 0 / 0
+// ("panic", occt-gcc/tests/no_number.rs) or on which OCCT reads outside an array ("range", Adaptor2d_OffsetCurve on an
+// empty range).
 #define GCC_FIGURES_ONLY
 #include "gcc_geom2d.cpp"
 #include "check_gcc.hxx"

@@ -239,12 +239,12 @@ fn limited(solve: Solve, name: &str, input: &Value) -> std::result::Result<Resul
 }
 
 /// Compares the answers of a golden with those of `solve(name, inputs)`: 0 ulps. Figures on which OCCT breaks its
-/// memory have to give any answer; numbers it never wrote are not compared.
+/// memory have to give any answer (outside_the_arrays.rs looks at some); numbers it never wrote are not compared.
 pub fn compare(golden: &str, solve: Solve) {
     let (mut cases, mut numbers, mut crashes) = (0, 0, 0);
     let mut bad: Vec<String> = Vec::new();
-    // Cases with a fault that has a test of its own (check_faults.rs) or that DEPARTURES.md would name are left out.
-    let known = |c: &&Value| c.get("fault").is_none();
+    // OCCT reads outside an array on these: DEPARTURES.md, Adaptor2d_OffsetCurve.
+    let known = |c: &&Value| c.get("fault").and_then(Value::as_str) != Some("range");
     for (n, case) in occt_testkit::golden(golden).iter().filter(known).enumerate() {
         let name = case["f"].as_str().unwrap();
         let r = match limited(solve, name, &case["a"]) {

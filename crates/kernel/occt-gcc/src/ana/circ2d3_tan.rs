@@ -2491,7 +2491,10 @@ impl Circ2d3Tan {
                                     s.the_same3.set(s.nbr_sol, 0)?;
                                     s.par3sol.set(
                                         s.nbr_sol,
-                                        elclib::parameter_circ2d(&s.cirsol.at(s.nbr_sol)?, &s.pnttg3sol.at(s.nbr_sol)?),
+                                        elclib::parameter_circ2d(
+                                            &s.cirsol.at(s.nbr_sol)?,
+                                            s.pnttg3sol.at_mut(s.nbr_sol)?,
+                                        ),
                                     )?;
                                     s.pararg3.set(s.nbr_sol, 0.0)?;
                                 }

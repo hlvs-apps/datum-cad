@@ -1,5 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Faults found by the check of the port that are not repaired yet, as small as they get.
+//! Curves on which the function to solve is 0 / 0: the singular values of its derivative are no numbers.
 
 use occt_gcc::geom2d::{Lin2d2Tan, Lin2dTanObl, QualifiedCurve};
 use occt_geom::geom2d::{BezierCurve2d, Curve2d};
@@ -12,10 +12,8 @@ fn bezier(p: &[(f64, f64)]) -> Geom2dAdaptorCurve {
     Geom2dAdaptorCurve::new(&Arc::new(Curve2d::Bezier(BezierCurve2d::new(poles).unwrap()))).unwrap()
 }
 
-/// The tangents of a Bezier curve through a point of the curve: the function to solve is 0 / 0 there. OCCT finds
-/// them; here they are known from the poles.
+/// The tangents of a Bezier curve through one of its ends; they are known from the poles.
 #[test]
-#[ignore = "fault: panics in occt-math linalg.rs, Svd::zero_small, on a derivative that is no number"]
 fn tangent_through_a_point_of_the_curve() {
     let c = bezier(&[(0.0, 0.0), (1.0, 2.0), (3.0, 3.0), (5.0, 1.0)]);
     for (p, x, y) in [(Pnt2d::new(0.0, 0.0), -1.0, -2.0), (Pnt2d::new(5.0, 1.0), 1.0, -1.0)] {
@@ -31,7 +29,6 @@ fn tangent_through_a_point_of_the_curve() {
 
 /// Tangents of a given direction of a Bezier curve whose first two poles are the same.
 #[test]
-#[ignore = "fault: panics in occt-math linalg.rs, Svd::zero_small, on a derivative that is no number"]
 fn tangent_of_a_curve_that_starts_without_one() {
     let c = bezier(&[(0.0, 0.0), (0.0, 0.0), (3.0, 3.0), (5.0, 1.0)]);
     let q = QualifiedCurve::unqualified(&c);
