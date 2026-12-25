@@ -587,7 +587,8 @@ impl<'a> Writer<'a> {
                 None => ("read_grid", i.trim_end_matches("]]")),
             };
             let v = self.read_value(i, item, item, &Attr::default());
-            return format!("cx.{how}(num, @, \"{msg}\", |cx, num, i| {})", v.replace('@', "i"));
+            let part = a.flags.iter().find_map(|f| f.strip_prefix("part=")).unwrap_or(msg);
+            return format!("cx.{how}(num, @, \"{msg}\", \"{part}\", |cx, num, i| {})", v.replace('@', "i"));
         }
         if let Some(i) = ty.strip_prefix('[') {
             let v = self.read_value(i.trim_end_matches(']'), item, item, &Attr::default());
@@ -605,7 +606,8 @@ impl<'a> Writer<'a> {
             _ if self.is_select(ty) => format!("cx.read_select::<{}>(num, @, \"{msg}\")", self.path(ty)),
             _ if self.is_enum(ty) => {
                 let no = a.flags.iter().find_map(|f| f.strip_prefix("no=")).unwrap_or("@");
-                format!("cx.read_enum::<{}>(num, @, {no}, \"{msg}\", {})", self.path(ty), flag("enum2"))
+                let how = if a.read_optional { "read_optional_enum" } else { "read_enum" };
+                format!("cx.{how}::<{}>(num, @, {no}, \"{msg}\", {})", self.path(ty), flag("enum2"))
             }
             _ => format!("cx.read_entity::<{}>(num, @, \"{msg}\")", self.path(ty)),
         }
@@ -645,7 +647,7 @@ impl<'a> Writer<'a> {
             v = v.replace('@', &i);
             let strict = a.flags.iter().any(|f| f == "strict");
             let is_option = self.is_plain(&ty) && field(self.t, k, name).unwrap().2.read_optional;
-            let v = if is_option { format!("Some({v})") } else { v };
+            let v = if is_option && !(self.is_enum(&ty) && a.read_optional) { format!("Some({v})") } else { v };
             let set = if strict {
                 format!("let fails = cx.check.nb_fails();\n        self.{name} = {v};\n        if cx.check.nb_fails() > fails {{\n            return;\n        }}")
             } else {
@@ -707,7 +709,7 @@ impl<'a> Writer<'a> {
             "bool" => format!("w.send_boolean({x});"),
             "logical" => format!("w.send_logical({x});"),
             "coords" => format!("w.send_coords(&{x});"),
-            _ if self.is_enum(ty) => format!("w.send_enum(({x}).text());"),
+            _ if self.is_enum(ty) => format!("w.send_enum({}.text());", if x.starts_with('*') { format!("({x})") } else { x.into() }),
             _ => format!("w.send_handle(({x}).to_any());"),
         }
     }
@@ -729,7 +731,7 @@ impl<'a> Writer<'a> {
             }
             let is_option = self.is_plain(ty) && decl.read_optional;
             if is_option {
-                let s = self.send(ty, "(*x)", &a);
+                let s = self.send(ty, if ty.starts_with('[') { "(*x)" } else { "*x" }, &a);
                 line!(self, "        match &self.{name} {{\n            Some(x) => {{ {s} }}\n            None => w.send_undef(),\n        }}");
             } else if a.write_optional {
                 let s = self.send(ty, &format!("self.{name}"), &a);

@@ -781,7 +781,7 @@ class StepBasic_SiUnitAndRatioUnit : StepBasic_SiUnit
   read next
   rpart NAMED_UNIT *dimensions
   rpart RATIO_UNIT
-  rpart SI_UNIT prefix, name
+  rpart SI_UNIT prefix?|strict, name|strict
   wpart RATIO_UNIT
   wpart NAMED_UNIT *dimensions
   wpart SI_UNIT prefix, name

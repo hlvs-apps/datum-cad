@@ -36,8 +36,9 @@ impl UndefinedEntity {
     pub(crate) fn read_record(data: &StepReaderData, num: i32, check: &mut Check) -> Self {
         let mut records = Vec::new();
         let mut next = num;
+        let mut room = Room { depth: DEEPEST, params: data.total_params() };
         while next != 0 {
-            records.push(UndefinedRecord::read(data, next, check));
+            records.push(UndefinedRecord::read(data, next, check, &mut room));
             next = data.next_for_complex(next);
         }
         Self { records }
@@ -62,11 +63,21 @@ impl UndefinedEntity {
     }
 }
 
+/// How deep lists may lie in each other: a little more than the parser allows.
+const DEEPEST: usize = 250;
+
+/// What is left to read. After an error in the text a list may be used twice, and by lists that others use twice, so that
+/// a short file could say something very long.
+struct Room {
+    depth: usize,
+    params: usize,
+}
+
 impl UndefinedRecord {
-    /// The parser has a limit for the depth of lists, so this goes no deeper.
-    fn read(data: &StepReaderData, num: i32, check: &mut Check) -> Self {
+    fn read(data: &StepReaderData, num: i32, check: &mut Check, room: &mut Room) -> Self {
         let nb = data.nb_params(num);
         let mut params = Vec::with_capacity(nb as usize);
+        room.params = room.params.saturating_sub(nb as usize);
         for i in 1..=nb {
             let (kind, text) = (data.param_type(num, i), data.param_value(num, i));
             params.push(match kind {
@@ -77,8 +88,11 @@ impl UndefinedRecord {
                         UndefinedParam::Literal(ParamType::Void, text.into())
                     }
                 },
-                ParamType::Sub if data.param_number(num, i) > 0 => {
-                    UndefinedParam::List(Self::read(data, data.param_number(num, i), check))
+                ParamType::Sub if data.param_number(num, i) > 0 && room.depth > 0 && room.params > 0 => {
+                    room.depth -= 1;
+                    let list = Self::read(data, data.param_number(num, i), check, room);
+                    room.depth += 1;
+                    UndefinedParam::List(list)
                 }
                 ParamType::Text => {
                     UndefinedParam::Literal(kind, text.iter().copied().filter(|&b| b != b'\n').collect())

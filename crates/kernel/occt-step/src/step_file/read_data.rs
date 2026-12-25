@@ -134,7 +134,8 @@ impl<'a> ReadData<'a> {
             let end = self.slice(new).iter().position(|&b| b == 0);
             new.len = end.map_or(new.len, |e| e as u32);
         }
-        if self.error_arg {
+        // This word is never put together with others.
+        if self.error_arg && self.slice(new) != b"CARTESIAN_POINT" {
             let both = [self.slice(self.result), self.slice(new)].concat();
             // A wrong argument that goes on and on would be copied again with each word.
             if self.made.len() + both.len() > self.file.len().max(1 << 20).min(u32::MAX as usize / 8) * 4 {
@@ -218,8 +219,14 @@ impl<'a> ReadData<'a> {
                 let sub = self.make(format!("${}", self.subs.len() + 1).as_bytes());
                 self.subs.push(sub);
             }
+            let mut ident = self.subs[self.num_sub - 1];
+            if self.error_arg && self.num_sub > 2 {
+                // `RecordNewText` puts the number behind the text of the wrong argument, too.
+                let both = [self.slice(self.result), self.slice(ident)].concat();
+                ident = self.make(&both);
+            }
             let around = self.curr_rec;
-            let sub = self.create_new_record(self.subs[self.num_sub - 1], self.curr_type);
+            let sub = self.create_new_record(ident, self.curr_type);
             self.curr_type = self.fixed.sub_list;
             self.records[sub as usize].next = around;
             self.curr_rec = sub;

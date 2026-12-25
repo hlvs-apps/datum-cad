@@ -3,10 +3,12 @@
 //
 //   step_rewrite OUT_FOLDER FILE...   writes OUT_FOLDER/<n>.stp for each file and prints a line for each:
 //                                     n, status, entities, fails of the file, seconds to read, seconds to write
+//   step_rewrite --json FILE...       prints the inputs and the results as a golden, every byte as a character
 // Each file is read by a process of its own, since OCCT crashes on some that are wrong: then there is no line for it.
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 #include <csignal>
@@ -24,7 +26,34 @@
 #include <Message_Messenger.hxx>
 #include <Standard_Failure.hxx>
 
+// Bytes as the characters of the same numbers, so that any text can stand in JSON.
+static std::string json(const std::string& bytes) {
+  std::string out = "\"";
+  char hex[8];
+  for (const unsigned char c : bytes) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c >= 32 && c < 127) {
+      out += static_cast<char>(c);
+    } else {
+      std::snprintf(hex, sizeof hex, "\\u%04x", c);
+      out += hex;
+    }
+  }
+  return out + "\"";
+}
+
+static std::string contents(const char* path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
 int main(int argc, char** argv) {
+  const bool as_json = argc > 1 && std::string(argv[1]) == "--json";
+  if (as_json) {
+    std::printf("{\"oracle\":\"step_rewrite\",\"occt\":\"8.0.2\",\"cases\":[\nnull");
+  }
   STEPControl_Controller::Init();
   Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Standard_Transient));
   Message::DefaultMessenger()->ChangePrinters().Clear();
@@ -49,6 +78,19 @@ int main(int argc, char** argv) {
       status = 2;
     }
     const auto t1 = clock::now();
+    if (as_json) {
+      std::string text;
+      if (status == 0) {
+        StepData_StepWriter writer(model);
+        writer.SendModel(protocol);
+        std::ostringstream all;
+        writer.Print(all);
+        text = all.str();
+      }
+      std::printf(",\n{\"input\":%s,\"output\":%s}", json(contents(argv[i])).c_str(), status == 0 ? json(text).c_str() : "null");
+      std::fflush(stdout);
+      _exit(0);
+    }
     const std::string out = std::string(argv[1]) + "/" + std::to_string(i - 2) + ".stp";
     if (status == 0) {
       try {
@@ -66,5 +108,8 @@ int main(int argc, char** argv) {
                 seconds(t0, t1), seconds(t1, t2));
     std::fflush(stdout);
     _exit(0);
+  }
+  if (as_json) {
+    std::printf("\n]}\n");
   }
 }

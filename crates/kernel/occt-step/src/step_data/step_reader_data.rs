@@ -172,17 +172,23 @@ impl StepReaderData {
         let (mut last_sub, mut nb_scop) = (self.last_sub, self.nb_scop);
         let id = match ident.first() {
             Some(b'$') => {
-                let sub = atoi(&ident[1..]);
-                last_sub = last_sub.max(sub);
-                -2 - sub
+                // Lists are counted from 1 in their entity, from the outside to the inside, so there are not more than
+                // records before this one and lists around it. Something else only comes from an error in the text.
+                match atoi(&ident[1..]) {
+                    sub if (1..=num.saturating_add(1000)).contains(&sub) => {
+                        last_sub = last_sub.max(sub);
+                        ENDSCOPE - sub
+                    }
+                    _ => ENDSCOPE,
+                }
             }
             Some(b'#') => atoi(&ident[1..]),
             _ if ident == b"SCOPE" => {
                 nb_scop += 1;
                 SCOPE
             }
-            _ if ident == b"ENDSCOPE" => ENDSCOPE,
-            _ => 0,
+            // A text that begins otherwise comes from an error, too. OCCT leaves the number as it is in the memory.
+            _ => ENDSCOPE,
         };
         (self.last_sub, self.nb_scop) = (last_sub, nb_scop);
         let further_part = id == 0 && further && num > self.nb_head;
@@ -303,6 +309,11 @@ impl StepReaderData {
         self.param_type(num, nump) != ParamType::Void
     }
 
+    /// How many parameters all records have together.
+    pub(crate) fn total_params(&self) -> usize {
+        self.params.len()
+    }
+
     /// The record of a list, 0 if the parameter is none.
     pub fn sub_list_number(&self, num: i32, nump: i32) -> i32 {
         self.param(num, nump).filter(|p| p.kind == ParamType::Sub).map_or(0, |p| p.number)
@@ -337,9 +348,10 @@ impl StepReaderData {
                 let p = self.params[at as usize];
                 match p.kind {
                     ParamType::Sub => {
-                        if let Some(&n) = usize::try_from(p.number).ok().and_then(|n| subs.get(n)) {
-                            self.params[at as usize].number = n;
-                        }
+                        // A list stands before the record that uses it. After an error in the text a record may seem to
+                        // hold itself, where OCCT goes round in circles.
+                        let n = usize::try_from(p.number).ok().and_then(|n| subs.get(n)).copied().unwrap_or(0);
+                        self.params[at as usize].number = if n < num { n } else { 0 };
                     }
                     ParamType::Ident => {
                         let id = p.number;
@@ -497,7 +509,7 @@ impl StepReaderData {
                 let at = (self.ends[num as usize - 1] + nump as u32 - 1) as usize;
                 let p = self.params[at];
                 if p.kind == ParamType::Sub {
-                    self.params[at].number = pile.pop().unwrap_or(0);
+                    self.params[at].number = pile.pop().filter(|&n| n < num).unwrap_or(0);
                     continue;
                 }
                 let id = -p.number;
@@ -681,10 +693,15 @@ impl ReadCx<'_> {
         (1..=nb).map(|i| item(self, sub, i)).collect()
     }
 
-    /// A list of lists. The first one says how long all of them are.
-    pub fn read_grid<T: Default>(&mut self, num: i32, nump: i32, name: &str, item: impl Fn(&mut Self, i32, i32) -> T) -> Grid<T> {
+    /// A list of lists, called `part` in messages. The first one says how long all of them are.
+    pub fn read_grid<T: Default>(&mut self, num: i32, nump: i32, name: &str, part: &str, item: impl Fn(&mut Self, i32, i32) -> T) -> Grid<T> {
         let Some(sub) = self.read_sub_list(num, nump, name) else { return Grid::default() };
-        let (rows, columns) = (self.data.nb_params(sub), self.data.nb_params(self.data.param_number(sub, 1)));
+        let rows = self.data.nb_params(sub);
+        // Where the first item is no list, OCCT asks for record 0, which has all parameters of the file.
+        let columns = match self.data.param_number(sub, 1) {
+            0 => self.data.params.len() as i32,
+            first => self.data.nb_params(first),
+        };
         // One long row and many empty ones would make a grid that is far larger than the file.
         const SPARE: usize = 10_000;
         if columns as usize * rows as usize > self.data.params.len() + SPARE {
@@ -692,7 +709,7 @@ impl ReadCx<'_> {
             return Grid::default();
         }
         let mut data = Vec::with_capacity(columns as usize * rows as usize);
-        let part = format!("sub-part({name})");
+        let part = format!("sub-part({part})");
         for i in 1..=rows {
             match self.read_sub_list(sub, i, &part) {
                 Some(row) => data.extend((1..=columns).map(|j| item(self, row, j))),
@@ -703,9 +720,9 @@ impl ReadCx<'_> {
     }
 
     /// A list of lists of any length.
-    pub fn read_rows<T>(&mut self, num: i32, nump: i32, name: &str, item: impl Fn(&mut Self, i32, i32) -> T) -> Vec<Vec<T>> {
+    pub fn read_rows<T>(&mut self, num: i32, nump: i32, name: &str, part: &str, item: impl Fn(&mut Self, i32, i32) -> T) -> Vec<Vec<T>> {
         let Some(sub) = self.read_sub_list(num, nump, name) else { return Vec::new() };
-        let part = format!("sub-part({name})");
+        let part = format!("sub-part({part})");
         let mut rows = Vec::new();
         for i in 1..=self.data.nb_params(sub) {
             let row = self.read_sub_list(sub, i, &part);
@@ -796,6 +813,13 @@ impl ReadCx<'_> {
             });
             E::default()
         })
+    }
+
+    /// An enumeration that may be missing, and is taken as missing if its value is wrong.
+    pub fn read_optional_enum<E: EnumText>(&mut self, num: i32, nump: i32, no: i32, name: &str, other: bool) -> Option<E> {
+        let fails = self.check.nb_fails();
+        let value = self.read_enum(num, nump, no, name, other);
+        (self.check.nb_fails() == fails).then_some(value)
     }
 
     /// The entity of a parameter `#12`, if its class is `class`; also if its class is not known, but then with a fail.

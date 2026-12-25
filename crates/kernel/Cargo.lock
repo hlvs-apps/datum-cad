@@ -812,7 +812,9 @@ dependencies = [
  "occt-shapeanalysis",
  "occt-shapefix",
  "occt-shapeupgrade",
+ "occt-testkit",
  "occt-topo",
+ "serde_json",
 ]
 
 [[package]]
