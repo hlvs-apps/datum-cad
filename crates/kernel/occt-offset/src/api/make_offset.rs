@@ -284,16 +284,16 @@ impl MakeWireOffset {
         }
         let side = self.side();
         let mut shapes = Vec::new();
-        let mut error = None;
         for algo in &mut side.algos {
             algo.perform(offset.abs(), alt)?;
+            // OCCT leaves out the wires of a face whose algorithm failed, and says done if there is another face.
+            if let Some(e) = algo.error() {
+                return Err(e.clone().into());
+            }
             if algo.is_done() && !algo.shape().is_null() {
                 shapes.push(if side.was_reversed { algo.shape().reversed() } else { algo.shape().clone() });
-            } else if error.is_none() {
-                error = algo.error().cloned().map(Error::from);
             }
         }
-        self.error = error;
         // A single result goes into the compound too: that clears its flag Free.
         let res = Builder.make_compound();
         for s in &shapes {
@@ -318,13 +318,13 @@ impl MakeWireOffset {
         self.done
     }
 
-    /// The failure of the last `perform`. OCCT keeps it to itself. When there are several faces, a face without a
-    /// result can stand here although `is_done` is true: its wires are missing in the shape.
+    /// The failure of the last `perform`, which OCCT keeps to itself. None when nothing is left of a circle: this is not
+    /// done either.
     pub fn error(&self) -> Option<&Error> {
         self.error.as_ref()
     }
 
-    /// A wire, or a compound of wires. Null when not done.
+    /// A wire, or a compound of wires, without any where the distance leaves nothing of them. Null when not done.
     pub fn shape(&self) -> &Shape {
         &self.shape
     }

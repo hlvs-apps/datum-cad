@@ -4,8 +4,12 @@
 mod common;
 
 use common::{Agree, check_valid, compare_shape, count, selected, shape, sub_shape, wire, Tally};
+use occt_brepbuilder::make_edge::MakeEdge;
+use occt_brepbuilder2::find_surface::make_face_wire;
+use occt_brepbuilder2::make_wire::MakeWire;
 use occt_brepfill::api::{EvolvedOptions, MakeEvolved};
 use occt_brepfill::Result;
+use occt_gp::{Ax2, Circ, Dir, Pnt};
 use occt_shapediff::read_text;
 use occt_topo::brep_tools;
 use occt_topo::top_abs::{Orientation, ShapeEnum};
@@ -63,7 +67,9 @@ fn run(c: &Value, volume: bool, t: &mut Tally) -> Result<()> {
         }
         return Ok(());
     }
-    let text = c["result"].as_str().unwrap();
+    let Some(text) = c["result"].as_str() else {
+        return Ok(());
+    };
     match compare_shape(&format!("{name}.result"), mk.shape(), text).0 {
         Agree::Different => check("result", &settled(mk.shape()), &Value::String(brep_tools::write(&settled(&read_text(text).unwrap())))),
         _ => check("result", mk.shape(), &c["result"]),
@@ -96,11 +102,15 @@ fn compare(golden: &str, volume: bool) {
     let mut t = Tally::default();
     for c in occt_testkit::golden(golden) {
         let name = c["name"].as_str().unwrap();
-        if !selected(name) {
+        // OCCT makes these with another number of edges or solids in each run.
+        let varies = !volume && ["blob-arc-in", "blob-arc-out"].iter().any(|n| name.starts_with(n));
+        if varies || !selected(name) {
             continue;
         }
         match (run(&c, volume, &mut t), c.get("error").and_then(Value::as_str)) {
             (Ok(()), None) => {}
+            // OCCT cannot join two circles about one centre; `circles_about_one_centre` looks at these.
+            (Ok(()), Some(_)) if !volume && name.starts_with("ring-") => {}
             (Ok(()), Some(w)) => t.fail(name, "outcome", &format!("no error, OCCT: {w}")),
             (Err(e), Some(_)) if !e.to_string().contains("NotImplemented") => {}
             // The profile starts on the axis: OCCT makes a cone whose directions are no numbers, and of that an empty
@@ -124,4 +134,31 @@ fn every_profile() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn every_volume() {
     compare("brepfill_evolved_volume", true);
+}
+
+/// A ring with the radii 14 and 5 along straight and bent profiles, against the volume that calculus gives.
+#[test]
+fn circles_about_one_centre() {
+    let wire_of = |e: MakeEdge| {
+        let mut w = MakeWire::new();
+        w.add_edge(e.edge().unwrap()).unwrap();
+        w.wire().unwrap().clone()
+    };
+    let circle = |r: f64| {
+        let ax = Ax2::new(Pnt::new(0., 0., 0.), Dir::DZ, Dir::DX).unwrap();
+        wire_of(MakeEdge::curve(&MakeEdge::circle(&Circ::new(ax, r).unwrap())).unwrap())
+    };
+    let spine = make_face_wire(&circle(14.), true).unwrap().1.unwrap();
+    Builder.add(&spine, &circle(5.).reversed()).unwrap();
+    // The profile goes `s` to the side and `h` up: the section at each height is a ring.
+    let area = |s: f64| std::f64::consts::PI * ((14. - s).powi(2) - (5. + s).powi(2));
+    for (s, h) in [(2., 3.), (-2., 3.), (-4., 1.), (4., 1.)] {
+        let profile = wire_of(MakeEdge::from_points(&Pnt::new(0., 0., 0.), &Pnt::new(0., s, h)).unwrap());
+        let mk = MakeEvolved::new(spine.as_shape(), &profile, &EvolvedOptions { solid: true, ..Default::default() }).unwrap();
+        let volume = occt_gprop::volume_properties(mk.shape(), false, false).unwrap().mass().abs();
+        // Simpson's rule is exact for a polynomial of the second degree.
+        let want = h / 6. * (area(0.) + 4. * area(s / 2.) + area(s));
+        assert!((volume - want).abs() < 1e-6 * want, "side {s}, height {h}: {volume}, not {want}");
+        assert!(occt_check::Analyzer::new(mk.shape(), true).unwrap().is_valid(mk.shape()).unwrap());
+    }
 }

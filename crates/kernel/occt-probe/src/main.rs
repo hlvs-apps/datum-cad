@@ -292,13 +292,15 @@ fn build(n: &Node) -> R<Shape> {
             );
             t(m.perform(x(0), 0.0))?;
             if !m.is_done() {
-                return Err("offset: not done".into());
+                return Err(m.error().map_or("offset: not done".into(), |e| format!("offset: not done: {e}")));
             }
             let w = each(m.shape(), ShapeEnum::Wire);
             if w.len() != 1 {
                 return Err(format!("offset: {} wires", w.len()));
             }
-            face_of(&d(Wire::try_from(w[0].clone()))?)?
+            // BRepBuilderAPI_MakeFace(W, OnlyPlane), as datum has it: the plane that the edges have pcurves on.
+            let (_, f) = t(occt_brepbuilder2::find_surface::make_face_wire(&d(Wire::try_from(w[0].clone()))?, true))?;
+            f.ok_or("offset: no face")?.into_shape()
         }
         "arcsweep" => {
             let (r, a) = (x(0), x(1) * PI / 180.0);

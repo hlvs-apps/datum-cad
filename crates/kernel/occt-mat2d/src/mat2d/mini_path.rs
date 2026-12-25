@@ -193,10 +193,11 @@ impl MiniPath {
     }
 }
 
+/// The tolerance that Extrema_ExtPC2d and Extrema_ExtCC2d have by default.
+const TOL_F: f64 = 1.0e-10;
+
 /// MinimumL1L2: the shortest connection of two lines (indices from 0).
 fn minimum_l1_l2(figure: &[Vec<Geometry>], il1: usize, il2: usize) -> Result<Connexion> {
-    /// The tolerance that Extrema_ExtPC2d and Extrema_ExtCC2d have by default.
-    const TOL_F: f64 = 1.0e-10;
     let mut best = Connexion {
         first_line: il1 as i32 + 1,
         second_line: il2 as i32 + 1,
@@ -259,5 +260,65 @@ fn minimum_l1_l2(figure: &[Vec<Geometry>], il1: usize, il2: usize) -> Result<Con
         }
     }
     best.distance = dist.sqrt();
+    if best.item_on_first == 0 {
+        // OCCT leaves out curves that are parallel, and goes on with an empty connection when all are.
+        if let Some(c) = parallel_l1_l2(figure, il1, il2)? {
+            return Ok(c);
+        }
+    }
+    Ok(best)
+}
+
+/// The shortest common perpendicular of parallel curves of two lines, at an end of one of them.
+fn parallel_l1_l2(figure: &[Vec<Geometry>], il1: usize, il2: usize) -> Result<Option<Connexion>> {
+    let mut best: Option<Connexion> = None;
+    for (ic1, g1) in figure[il1].iter().enumerate() {
+        for (ic2, g2) in figure[il2].iter().enumerate() {
+            let (Geometry::Curve(c1), Geometry::Curve(c2)) = (g1, g2) else { continue };
+            let (a1, a2) = (Geom2dAdaptorCurve::new(c1)?, Geom2dAdaptorCurve::new(c2)?);
+            let ext = ExtCC2d::new(&a1, &a2, TOL_F, TOL_F)?;
+            if !ext.is_done() || !ext.is_parallel()? {
+                continue;
+            }
+            for (a, b, swapped) in [(&a1, &a2, false), (&a2, &a1, true)] {
+                for u in [a.first_parameter(), a.last_parameter()] {
+                    let p = a.d0(u)?;
+                    let ext = ExtPC2d::new(&p, b, TOL_F)?;
+                    if !ext.is_done() {
+                        continue;
+                    }
+                    for i in 1..=ext.nb_ext()? {
+                        let q = ext.point(i)?;
+                        let distance = ext.square_distance(i)?.sqrt();
+                        if best.as_ref().is_some_and(|c| c.distance <= distance) {
+                            continue;
+                        }
+                        let c = Connexion {
+                            first_line: il1 as i32 + 1,
+                            second_line: il2 as i32 + 1,
+                            item_on_first: ic1 as i32 + 1,
+                            item_on_second: ic2 as i32 + 1,
+                            distance,
+                            parameter_on_first: u,
+                            parameter_on_second: q.parameter(),
+                            point_on_first: p,
+                            point_on_second: q.value(),
+                        };
+                        best = Some(if swapped {
+                            Connexion {
+                                parameter_on_first: q.parameter(),
+                                parameter_on_second: u,
+                                point_on_first: q.value(),
+                                point_on_second: p,
+                                ..c
+                            }
+                        } else {
+                            c
+                        });
+                    }
+                }
+            }
+        }
+    }
     Ok(best)
 }

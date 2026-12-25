@@ -616,6 +616,7 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-math",
+ "occt-projapprox",
  "occt-testkit",
  "occt-topo",
  "serde_json",
