@@ -12,7 +12,9 @@ mod reader;
 mod writer;
 
 pub use color::Color;
-pub use document::{Component, Document, InstanceStyle, Label, Product, Style, SubShape};
+pub use document::{
+    ColorRgba, ColorType, Component, Document, InstanceStyle, Label, Layer, Product, Style, Styled, SubShape,
+};
 pub use extern_file::ExternFile;
 pub use reader::Reader;
 pub use writer::Writer;

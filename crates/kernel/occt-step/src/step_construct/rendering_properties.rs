@@ -7,7 +7,7 @@ use super::Styles;
 use crate::entities::step_visual::*;
 use crate::entities::{Handle, Ref, ToAny};
 use crate::error::Result;
-use crate::step_caf_control::Color;
+use crate::step_caf_control::{Color, ColorRgba};
 use crate::step_data::StepModel;
 
 /// A reflectance that is `None` is not defined.
@@ -41,6 +41,11 @@ impl Default for RenderingProperties {
 }
 
 impl RenderingProperties {
+    /// `GetRGBAColor`.
+    pub fn rgba(&self) -> ColorRgba {
+        ColorRgba { rgb: self.surface_color, alpha: (1. - self.transparency) as f32 }
+    }
+
     /// `Init` for a colour. The opacity of a `Quantity_ColorRGBA` is one minus the transparency.
     pub fn from_color(surface_color: Color, transparency: f64) -> Self {
         Self { surface_color, transparency, is_defined: true, ..Self::default() }

@@ -12,7 +12,7 @@ pub struct Color {
 }
 
 /// Two colours are the same if they are not further apart than this (`Quantity_Color::Epsilon`).
-const EPSILON: f64 = 0.0001;
+pub(super) const EPSILON: f64 = 0.0001;
 
 impl PartialEq for Color {
     fn eq(&self, other: &Self) -> bool {

@@ -1,23 +1,37 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `STEPCAFControl_Reader`: reads a file into a [`Document`].
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Document, ExternFile, Label};
+use super::document::{bind, Styled};
+use super::{Color, ColorRgba, ColorType, Document, ExternFile, Label, Style};
 use crate::destep::Parameters;
-use crate::entities::step_basic::{Product, ProductDefinition};
-use crate::entities::step_repr::{NextAssemblyUsageOccurrence, RepresentationItem, SpecifiedHigherUsageOccurrence};
-use crate::entities::step_shape::{ConnectedFaceSet, ShapeRepresentation};
-use crate::entities::step_visual::{ContextDependentOverRidingStyledItem, StyledItem};
-use crate::entities::{Handle, Ref};
+use crate::entities::step_basic::{Product, ProductDefinition, ProductDefinitionRelationship, ProductDefinitionWithAssociatedDocuments};
+use crate::entities::step_geom::Axis2Placement3d;
+use crate::entities::step_repr::{
+    AssemblyComponentUsage, ItemDefinedTransformation, NextAssemblyUsageOccurrence, ProductDefinitionShape, RepresentationItem,
+    RepresentationRelationship, ShapeRepresentationRelationship, ShapeRepresentationRelationshipWithTransformation,
+    SpecifiedHigherUsageOccurrence,
+};
+use crate::entities::step_shape::{
+    ClosedShell, ConnectedFaceSet, EdgeLoop, ManifoldSolidBrep, OpenShell, ShapeDefinitionRepresentation, ShapeRepresentation,
+    ShellBasedSurfaceModel,
+};
+use crate::entities::step_visual::{
+    ContextDependentOverRidingStyledItem, Invisibility, OverRidingStyledItem, PresentationLayerAssignment,
+    PresentationStyleByContext, StyledItem, StyledItemTarget,
+};
+use crate::entities::{EntityClass, Handle, Ref, SelectType, Text, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
-use crate::step_construct::Styles;
+use crate::step_construct::{ExternRefs, StyleColours, Styles};
 use crate::step_control::{self, WorkSession};
 use crate::step_data::{StepFactors, StepModel};
+use crate::step_to_geom::make_axis2_placement;
 use crate::transfer::TransientProcess;
-use occt_topo::{IndexedDataMapOfShape, MapOfShape, Shape};
+use occt_gp::{Ax3, Trsf};
+use occt_topo::topods::Iterator as Children;
+use occt_topo::{IndexedDataMapOfShape, Location, MapOfShape, Shape, ShapeEnum};
 
 /// `ShapeLabelMap`.
 type ShapeLabels = IndexedDataMapOfShape<Label>;
@@ -61,25 +75,117 @@ impl Reader {
         Ok(self.transfer_root(Some(num), doc, false)?.is_some())
     }
 
-    /// The protected `Transfer`: one root or all. The labels of what was added.
-    /// `STEPCAFControl_Reader::Transfer`.
-    fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document, as_one: bool) -> Result<Option<Vec<Label>>> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::Transfer"))
+    /// The protected `Transfer`: one root or all. The labels of what was added. `as_one`: all shapes as one.
+    pub fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document, as_one: bool) -> Result<Option<Vec<Label>>> {
+        self.reader.clear_shapes();
+        let mut factors = StepFactors::default();
+        self.prepare_units(doc, &mut factors);
+
+        let nb = self.reader.roots_for_transfer()?.len();
+        let roots = match num {
+            None => 1..=nb,
+            Some(n) => n..=n,
+        };
+        if roots.is_empty() || *roots.end() > nb {
+            return Ok(None);
+        }
+        for i in roots {
+            self.reader.transfer_one_root(i)?;
+        }
+        if self.reader.shapes().is_empty() {
+            return Ok(None);
+        }
+
+        let mut all_shapes = MapOfShape::new();
+        for shape in self.reader.shapes() {
+            fill_shapes_map(shape, &mut all_shapes);
+        }
+
+        // Which of the shapes are those of products and representations: it tells the compounds that are assemblies from those
+        // that are only a set of shapes.
+        let mut new_shapes = MapOfShape::new();
+        let mut products = ShapeProducts::new();
+        let mut files = PdFiles::new();
+        let ws = &mut self.reader.ws;
+        for r in ws.model.entities() {
+            let pd = ws.model.cast::<ProductDefinition>(r);
+            if pd.is_none() && !ws.model.is_kind(r, ShapeRepresentation::CLASS) {
+                continue;
+            }
+            let Some(shape) = ws.tp.shape_result(r).filter(|s| !s.is_null() && all_shapes.contains(s)) else { continue };
+            new_shapes.add(shape);
+            if let Some(pd) = pd {
+                bind(&mut products, shape, pd);
+                files.insert(pd, None);
+            }
+        }
+
+        let mut refs = ExternRefs::default();
+        refs.load(ws);
+        for i in 0..refs.refs.len() {
+            let known = |f: &str| f.eq_ignore_ascii_case("STEP AP203") || f.eq_ignore_ascii_case("STEP AP214");
+            if refs.format(&self.reader.ws.model, i).is_some_and(|f| !known(f)) {
+                continue;
+            }
+            let name = refs.file_name(&mut self.reader.ws, i);
+            if name.is_empty() {
+                continue;
+            }
+            if self.is_main_file(&name) {
+                if let Some(file) = refs.doc_file(i) {
+                    self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
+                }
+                continue;
+            }
+            let Some(pd) = refs.prod_def(i).filter(|pd| files.contains_key(pd)) else { continue };
+            files.insert(pd, Some(self.read_extern_file(&name)));
+        }
+
+        let shapes = if as_one { vec![self.reader.one_shape()?] } else { self.reader.shapes().to_vec() };
+        let mut labels = Vec::new();
+        for shape in &shapes {
+            labels.extend(self.add_shape(shape, doc, &new_shapes, &products, &files)?);
+        }
+
+        let parameters = &self.reader.ws.model.parameters;
+        let (color, name, layer) = (parameters.read_color, parameters.read_name, parameters.read_layer);
+        if color {
+            self.read_colors(doc, &factors)?;
+        }
+        if name {
+            self.read_names(doc);
+        }
+        if layer {
+            self.read_layers(doc);
+        }
+        if self.shuo_mode {
+            self.read_shuos(doc)?;
+        }
+        self.expand_sub_shapes(doc, &products)?;
+        doc.update_assemblies()?;
+        Ok(Some(labels))
     }
 
-    /// The label of a component. `None`: its product was not translated.
-    /// `STEPCAFControl_Reader::FindInstance`.
+    /// Whether a reference leads to the file in which it stands.
+    fn is_main_file(&self, name: &str) -> bool {
+        let main = &self.reader.ws.loaded_file;
+        let folder = main.rfind('/').map_or("", |i| &main[..=i]);
+        let full = if name.starts_with('/') { name.to_string() } else { format!("{folder}{name}") };
+        full.eq_ignore_ascii_case(main)
+    }
+
+    /// `FindInstance`: the label of a component. `None`: its product was not translated.
     pub fn find_instance(
         nauo: Ref<NextAssemblyUsageOccurrence>,
         doc: &Document,
         ws: &WorkSession,
         labels: &ShapeLabels,
-    ) -> Result<Option<Label>> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::FindInstance"))
+    ) -> Option<Label> {
+        let shape = ws.tp.shape_result(nauo)?;
+        labels.seek(shape).copied().or_else(|| doc.search(shape, true))
     }
 
-    /// Adds a shape and, if it is an assembly, its components.
-    /// `STEPCAFControl_Reader::AddShape`.
+    /// `AddShape`: adds a shape and, if it is an assembly, its components.
     fn add_shape(
         &mut self,
         shape: &Shape,
@@ -87,61 +193,220 @@ impl Reader {
         new_shapes: &MapOfShape,
         products: &ShapeProducts,
         files: &PdFiles,
-    ) -> Result<Label> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::AddShape"))
+    ) -> Result<Option<Label>> {
+        if shape.is_null() {
+            return Ok(None);
+        }
+        if let Some(&label) = self.shape_labels.seek(shape) {
+            return Ok(Some(label));
+        }
+        if !shape.location().is_identity() {
+            self.add_shape(&shape.located(Location::default()), doc, new_shapes, products, files)?;
+            let label = doc.add_shape(shape);
+            note(&mut self.shape_labels, shape, label);
+            return Ok(label);
+        }
+        if shape.shape_type() != ShapeEnum::Compound {
+            let label = doc.add_shape(shape);
+            note(&mut self.shape_labels, shape, label);
+            return Ok(label);
+        }
+
+        let parts: Vec<Shape> = Children::of(shape).collect();
+        let is_assembly = parts.iter().any(|p| new_shapes.contains(&p.located(Location::default())));
+        let file = products.seek(shape).and_then(|pd| files.get(pd)?.clone());
+        let label = if is_assembly {
+            let assembly = doc.new_shape();
+            for part in &parts {
+                let at_origin = part.located(Location::default());
+                let below = self.add_shape(&at_origin, doc, new_shapes, products, files)?;
+                if let Some(product) = below.and_then(|l| doc.product_of(l)) {
+                    let component = doc.add_component(assembly, product, part.location().clone());
+                    note(&mut self.shape_labels, part, component);
+                }
+            }
+            Some(Label::Product(assembly))
+        } else {
+            doc.add_shape(shape)
+        };
+        if let (Some(Label::Product(p)), Some(file)) = (label, file) {
+            if let Some(entry) = self.files.get_mut(&file) {
+                entry.product = Some(p);
+            }
+            doc.products[p].extern_file = Some(file);
+        }
+        note(&mut self.shape_labels, shape, label);
+        Ok(label)
     }
 
-    /// Notes that a shape is in another file.
-    /// `STEPCAFControl_Reader::ReadExternFile`.
-    fn read_extern_file(&mut self, file: &str, doc: &mut Document) -> Result<String> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ReadExternFile"))
+    /// `ReadExternFile`: notes that a shape is in another file.
+    fn read_extern_file(&mut self, name: &str) -> String {
+        self.files.entry(name.into()).or_insert_with(|| ExternFile { name: name.into(), ..ExternFile::default() });
+        name.into()
     }
 
-    /// `STEPCAFControl_Reader::ReadColors`.
+    /// `ReadColors`. `false`: there are none.
     fn read_colors(&self, doc: &mut Document, factors: &StepFactors) -> Result<bool> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ReadColors"))
+        let ws = &self.reader.ws;
+        let mut styles = Styles::default();
+        if !styles.load_styles(&ws.model) {
+            return Ok(false);
+        }
+        let invisible: BTreeSet<_> = Styles::load_invis_styles(&ws.model).into_iter().collect();
+        // Those of whole representations first: the others override them.
+        for (list, is_root) in [(styles.root_styles(), true), (styles.styles(), false)] {
+            for &style in list {
+                if !is_overriden(&ws.model, &ws.tp.graph, style, is_root) {
+                    set_style(ws, &self.shape_labels, doc, &invisible, style, factors)?;
+                }
+            }
+        }
+        propagate_color_to_parts(doc);
+        Ok(true)
     }
 
-    /// `STEPCAFControl_Reader::ReadNames`.
-    fn read_names(&self, doc: &mut Document, files: &PdFiles) -> Result<bool> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ReadNames"))
+    /// `ReadNames`.
+    fn read_names(&self, doc: &mut Document) {
+        let ws = &self.reader.ws;
+        let model = &ws.model;
+        let filled = |t: &Text| t.as_deref().filter(|t| t.chars().any(|c| c.is_ascii_graphic() || !c.is_ascii())).map(String::from);
+        let or_id = |id: &Text| id.as_deref().unwrap_or("").to_string();
+        // A component without a `ProductDefinitionShape` gets the name of what came before it.
+        let mut name = String::new();
+        for r in model.entities() {
+            let class = model.class_of(r);
+            if class == NextAssemblyUsageOccurrence::CLASS {
+                let Some(nauo) = model.cast::<NextAssemblyUsageOccurrence>(r) else { continue };
+                for pds in ws.tp.graph.sharings_of::<ProductDefinitionShape>(model, nauo) {
+                    let Some(link) = model.get::<ProductDefinitionRelationship>(model[pds].definition) else { continue };
+                    name = filled(&link.description).or_else(|| filled(&link.name)).unwrap_or_else(|| or_id(&link.id));
+                }
+                if let Some(label) = Self::find_instance(nauo, doc, ws, &self.shape_labels) {
+                    doc.set_name(label, &*name);
+                }
+            } else if class == ProductDefinition::CLASS || class == ProductDefinitionWithAssociatedDocuments::CLASS {
+                let Some(pd) = model.cast::<ProductDefinition>(r) else { continue };
+                name = Self::product_of(model, pd).map_or_else(String::new, |p| {
+                    let product = &model[p];
+                    filled(&product.name).unwrap_or_else(|| or_id(&product.id))
+                });
+                if let Some(label) = label_from_pd(pd, doc, &ws.tp, &self.shape_labels) {
+                    doc.set_name(label, &*name);
+                }
+            }
+        }
     }
 
-    /// `STEPCAFControl_Reader::ReadLayers`.
-    fn read_layers(&self, doc: &mut Document) -> Result<bool> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ReadLayers"))
+    /// `ReadLayers`.
+    fn read_layers(&self, doc: &mut Document) {
+        let ws = &self.reader.ws;
+        for assignment in ws.model.entities_of::<PresentationLayerAssignment>() {
+            let visible = ws.tp.graph.sharings_of::<Invisibility>(&ws.model, assignment).next().is_none();
+            let mut layer = None;
+            for &item in &ws.model[assignment].assigned_items {
+                let Some(shape) = ws.tp.shape_result(item) else { continue };
+                let Some(label) = doc.search_part(shape) else { continue };
+                let name = ws.model[assignment].name.as_deref().unwrap_or("");
+                let layer = *layer.get_or_insert_with(|| doc.add_layer(name, visible));
+                doc.layers[layer].members.push(label);
+            }
+            if let Some(layer) = layer {
+                doc.layers[layer].visible = visible;
+            }
+        }
     }
 
-    /// `STEPCAFControl_Reader::ReadSHUOs`.
-    fn read_shuos(&self, doc: &mut Document, files: &PdFiles) -> Result<bool> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ReadSHUOs"))
+    /// `ReadSHUOs`: the styles of components for one place in the tree only. `false`: there are no styles.
+    fn read_shuos(&self, doc: &mut Document) -> Result<bool> {
+        let ws = &self.reader.ws;
+        let model = &ws.model;
+        let mut styles = Styles::default();
+        if !styles.load_styles(model) {
+            return Ok(false);
+        }
+        let invisible: BTreeSet<_> = Styles::load_invis_styles(model).into_iter().collect();
+        for &style in styles.styles() {
+            let visible = !invisible.contains(&style);
+            let colours = Styles::colors(model, style)?;
+            if !colours.is_any() && visible || !colours.is_component {
+                continue;
+            }
+            let Some(sr) = find_styled_sr(model, style) else { continue };
+            for shuo in usages(model, &ws.tp.graph, sr).filter_map(|u| model.cast::<SpecifiedHigherUsageOccurrence>(u)) {
+                let Some(place) = set_shuo_into_doc(ws, shuo, doc, &self.shape_labels) else { continue };
+                set_colours(model, doc, Styled::InstanceStyle(place), &colours)?;
+                if !visible {
+                    doc.set_visibility(Styled::InstanceStyle(place), false);
+                }
+            }
+        }
+        Ok(true)
     }
 
-    /// The label of an item's shape with the name of the item. `None`: it has no shape.
-    /// `STEPCAFControl_Reader::SettleShapeData`.
-    fn settle_shape_data(&self, item: Ref<RepresentationItem>, label: Label, doc: &mut Document) -> Result<Option<Label>> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::SettleShapeData"))
+    /// `SettleShapeData`: gives an item's shape a label with the name of the item, if it has one.
+    fn settle_shape_data(&self, item: Handle<RepresentationItem>, product: usize, doc: &mut Document) {
+        let ws = &self.reader.ws;
+        let Some(name) = item.and_then(|i| ws.model[i].name.as_deref()).filter(|n| !n.is_empty()) else { return };
+        let Some(shape) = ws.tp.shape_result(item) else { return };
+        if let Some(label) = doc.add_sub_shape(product, shape) {
+            doc.set_name(label, name);
+            doc.set_sub_shape(label, shape);
+        }
     }
 
-    /// Adds the parts of all shapes that have a name of their own (`read_subshape_names`).
-    /// `STEPCAFControl_Reader::ExpandSubShapes`.
+    /// `ExpandSubShapes`: adds the parts of all shapes that have a name of their own (`read_subshape_names`).
     fn expand_sub_shapes(&self, doc: &mut Document, products: &ShapeProducts) -> Result<()> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ExpandSubShapes"))
+        let (model, graph) = (&self.reader.ws.model, &self.reader.ws.tp.graph);
+        if !model.parameters.read_subshape_names {
+            return Ok(());
+        }
+        for (shape, &pd) in products.iter() {
+            let Some(&sdr) = graph.typed_sharings::<ShapeDefinitionRepresentation>(model, pd)?.first() else { continue };
+            let Some(representation) = model.cast::<ShapeRepresentation>(model[sdr].base.used_representation) else { continue };
+            let items = collect_representation_items(model, graph, representation)?;
+            let Some(&Label::Product(product)) = self.shape_labels.seek(shape) else { continue };
+            // The parts of an assembly belong to its components.
+            if doc.is_assembly(Label::Product(product)) {
+                continue;
+            }
+            let solids: Vec<_> = items.iter().filter_map(|&i| model.cast::<ManifoldSolidBrep>(i)).collect();
+            for &solid in &solids {
+                if solids.len() > 1 {
+                    self.settle_shape_data(Some(solid.into()), product, doc);
+                }
+                self.expand_shell(model[solid].outer.map(Into::into), product, doc);
+            }
+            for surfaces in items.iter().filter_map(|&i| model.get::<ShellBasedSurfaceModel>(i)) {
+                for &shell in &surfaces.sbsm_boundary {
+                    let open = model.cast::<OpenShell>(shell).map(Into::into);
+                    self.expand_shell(open.or(model.cast::<ClosedShell>(shell).map(Into::into)), product, doc);
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// `STEPCAFControl_Reader::ExpandManifoldSolidBrep`.
-    fn expand_manifold_solid_brep(&self, label: Label, item: Ref<RepresentationItem>, doc: &mut Document) -> Result<()> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ExpandManifoldSolidBrep"))
-    }
-
-    /// `STEPCAFControl_Reader::ExpandSBSM`.
-    fn expand_sbsm(&self, label: Label, item: Ref<RepresentationItem>, doc: &mut Document) -> Result<()> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ExpandSBSM"))
-    }
-
-    /// `STEPCAFControl_Reader::ExpandShell`.
-    fn expand_shell(&self, shell: Ref<ConnectedFaceSet>, label: Label, doc: &mut Document) -> Result<()> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::ExpandShell"))
+    /// `ExpandShell`: the shell, its faces, loops, edges and vertices.
+    fn expand_shell(&self, shell: Handle<ConnectedFaceSet>, product: usize, doc: &mut Document) {
+        let model = &self.reader.ws.model;
+        let Some(shell) = shell else { return };
+        self.settle_shape_data(Some(shell.into()), product, doc);
+        for &face in model[shell].cfs_faces.iter().flatten() {
+            self.settle_shape_data(Some(face.into()), product, doc);
+            for bound in model[face].bounds.iter().flatten() {
+                let Some(wire) = model[*bound].bound else { continue };
+                self.settle_shape_data(Some(wire.into()), product, doc);
+                let Some(edges) = model.get::<EdgeLoop>(wire).filter(|_| model.class_of(wire) == EdgeLoop::CLASS) else {
+                    continue;
+                };
+                for edge in edges.edge_list.iter().flatten().filter_map(|&e| model[e].edge_element) {
+                    self.settle_shape_data(Some(edge.into()), product, doc);
+                    for vertex in [model[edge].edge_start, model[edge].edge_end] {
+                        self.settle_shape_data(vertex.map(Into::into), product, doc);
+                    }
+                }
+            }
+        }
     }
 
     /// `prepareUnits`: the unit of the document is that in which the shapes are read.
@@ -155,109 +420,281 @@ impl Reader {
     fn product_of(model: &StepModel, pd: Ref<ProductDefinition>) -> Handle<Product> {
         model[model[pd].formation?].of_product
     }
+}
 
-    /// `STEPCAFControl_Reader::getShapeLabelFromProductDefinition`.
-    fn label_from_product_definition(&self, pd: Ref<ProductDefinition>, doc: &Document) -> Result<Option<Label>> {
-        Err(StepError::NotImplemented("STEPCAFControl_Reader::getShapeLabelFromProductDefinition"))
+/// `if (!map.IsBound(shape)) map.Bind(shape, label)`.
+fn note(labels: &mut ShapeLabels, shape: &Shape, label: Option<Label>) {
+    if let Some(label) = label {
+        labels.add(shape, label);
     }
 }
 
-/// The shape and, if it is a compound, what is in it.
-/// `STEPCAFControl_Reader.cxx FillShapesMap`.
-fn fill_shapes_map(shape: &Shape, map: &mut MapOfShape) -> Result<()> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx FillShapesMap"))
+/// `FillShapesMap`: the shape without its location and, if it is a compound, what is in it.
+fn fill_shapes_map(shape: &Shape, map: &mut MapOfShape) {
+    let mut todo = vec![shape.located(Location::default())];
+    while let Some(shape) = todo.pop() {
+        if !shape.is_null() && map.add(&shape) && shape.shape_type() == ShapeEnum::Compound {
+            todo.extend(Children::of(&shape).map(|s| s.located(Location::default())));
+        }
+    }
 }
 
-/// The representation for whose shape a style is.
-/// `STEPCAFControl_Reader.cxx findStyledSR`.
-fn find_styled_sr(model: &StepModel, style: Ref<StyledItem>) -> Result<Handle<ShapeRepresentation>> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx findStyledSR"))
+/// `findStyledSR`: the representation of the component that a style is for.
+fn find_styled_sr(model: &StepModel, style: Ref<StyledItem>) -> Handle<ShapeRepresentation> {
+    let contexts = model[style].styles.iter().filter_map(|&s| model.get::<PresentationStyleByContext>(s));
+    contexts.map(|c| c.style_context).find_map(|c| model.cast(c))
 }
 
-/// Gives the components of an assembly its colour, where they have none.
-/// `STEPCAFControl_Reader.cxx propagateColorToParts`.
-fn propagate_color_to_parts(doc: &mut Document, root: Label) -> Result<()> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx propagateColorToParts"))
+/// The usages of products that a representation is for.
+fn usages<'a>(
+    model: &'a StepModel,
+    graph: &'a Graph,
+    sr: Ref<ShapeRepresentation>,
+) -> impl Iterator<Item = Ref<AssemblyComponentUsage>> + 'a {
+    graph
+        .sharings_of::<ShapeDefinitionRepresentation>(model, sr)
+        .filter_map(|sdr| model.get::<ProductDefinitionShape>(model[sdr].base.definition))
+        .filter_map(|pds| model.cast(pds.definition))
 }
 
-/// `STEPCAFControl_Reader.cxx SetAssemblyComponentStyle`.
+/// `propagateColorToParts`: gives the components of assemblies the colours of these, where they have none.
+///
+/// The C++ goes down again each time an assembly is used. That changes nothing if its style is what it was the last time.
+fn propagate_color_to_parts(doc: &mut Document) {
+    let mut last: BTreeMap<usize, Style> = BTreeMap::new();
+    for label in doc.free_shapes() {
+        let mut way: Vec<(usize, usize)> = doc.product_of(label).map(|p| (p, 0)).into_iter().collect();
+        while let Some((assembly, i)) = way.last_mut() {
+            let above = &doc.products[*assembly];
+            let Some(part) = above.components.get(*i).map(|c| c.product) else {
+                way.pop();
+                continue;
+            };
+            *i += 1;
+            let style = above.style;
+            for kind in [ColorType::Surface, ColorType::Curve, ColorType::Generic] {
+                if let Some(color) = style.color(kind).filter(|_| doc.products[part].style.color(kind).is_none()) {
+                    doc.set_color(Label::Product(part), color, kind);
+                }
+            }
+            if !style.visible {
+                doc.set_visibility(Label::Product(part), false);
+            }
+            let style = doc.products[part].style;
+            if last.insert(part, style) != Some(style) {
+                way.push((part, 0));
+            }
+        }
+    }
+}
+
+/// `DecodeColor` into a `Quantity_Color` that is yellow before.
+fn decode(model: &StepModel, color: Handle<crate::entities::step_visual::Colour>) -> Result<Color> {
+    Ok(Styles::decode_color(model, color)?.unwrap_or(Color::YELLOW))
+}
+
+/// The colours of a style as `SetStyle`, `SetAssemblyComponentStyle` and `ReadSHUOs` set them: that of the surface, and that
+/// of the curves, for which the one of the boundary stands in.
+fn decode_all(model: &StepModel, colours: &StyleColours) -> Result<(Option<ColorRgba>, Vec<Color>)> {
+    let mut surface = colours.surface.map(|c| decode(model, Some(c))).transpose()?.map(ColorRgba::from);
+    if colours.rendering.is_defined {
+        surface = Some(colours.rendering.rgba());
+    }
+    let curves = [colours.boundary, colours.curve].into_iter().flatten().map(|c| decode(model, Some(c)));
+    Ok((surface, curves.collect::<Result<_>>()?))
+}
+
+fn set_colours(model: &StepModel, doc: &mut Document, of: Styled, colours: &StyleColours) -> Result<()> {
+    let (surface, curves) = decode_all(model, colours)?;
+    if let Some(color) = surface {
+        doc.set_color(of, color, ColorType::Surface);
+    }
+    for color in curves {
+        doc.set_color(of, color, ColorType::Curve);
+    }
+    Ok(())
+}
+
+/// `SetAssemblyComponentStyle`: the style of a component where it lies in the whole tree.
 fn set_assembly_component_style(
     model: &StepModel,
     tp: &TransientProcess,
     doc: &mut Document,
-    styles: &Styles,
     style: Ref<ContextDependentOverRidingStyledItem>,
     factors: &StepFactors,
 ) -> Result<()> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx SetAssemblyComponentStyle"))
+    let colours = Styles::colors(model, style.into())?;
+    if !colours.is_any() {
+        return Ok(());
+    }
+    let Some(representation) = model.cast::<ShapeRepresentation>(model[style].item_ap242) else { return Ok(()) };
+    let link = tp.graph.sharings_of::<ShapeRepresentationRelationship>(model, representation).last();
+    let Some(shape) = tp.shape_result(link).filter(|s| !s.is_null()) else { return Ok(()) };
+
+    let mut location = Location::default();
+    for used in tp.graph.shareds(model, style) {
+        let relation = model.get::<ShapeRepresentationRelationshipWithTransformation>(used);
+        let Some(transformation) = relation.and_then(|r| model.get::<ItemDefinedTransformation>(r.transformation_operator)) else {
+            continue;
+        };
+        let axes = |item| {
+            let Some(axis) = model.cast::<Axis2Placement3d>(item) else { return Ok(None) };
+            make_axis2_placement(model, axis, factors)
+        };
+        let (Some(origin), Some(target)) = (axes(transformation.transform_item1)?, axes(transformation.transform_item2)?) else {
+            continue;
+        };
+        let mut trsf = Trsf::default();
+        trsf.set_transformation(&Ax3::from(&target), &Ax3::from(&origin));
+        location = location.multiplied(&Location::new(&trsf));
+    }
+    let shape = shape.located(location);
+
+    let (surface, curves) = decode_all(model, &colours)?;
+    if let Some(color) = surface {
+        doc.set_instance_color(&shape, ColorType::Surface, color)?;
+    }
+    for color in curves {
+        doc.set_instance_color(&shape, ColorType::Curve, color)?;
+    }
+    Ok(())
 }
 
-/// `STEPCAFControl_Reader.cxx SetStyle`.
+/// `SetStyle`: the style of a part or a component, after those that it overrides.
 fn set_style(
     ws: &WorkSession,
     labels: &ShapeLabels,
     doc: &mut Document,
-    styles: &Styles,
-    invisible: &[Ref<StyledItem>],
+    invisible: &BTreeSet<Ref<StyledItem>>,
     style: Ref<StyledItem>,
     factors: &StepFactors,
 ) -> Result<()> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx SetStyle"))
+    // Styles that override each other in a ring would go on for ever.
+    let mut chain = vec![style];
+    let mut there = BTreeSet::from([style]);
+    while let Some(over) = chain.last().and_then(|&s| ws.model.get::<OverRidingStyledItem>(s)?.over_ridden_style) {
+        if !there.insert(over) {
+            break;
+        }
+        chain.push(over);
+    }
+    for style in chain.into_iter().rev() {
+        match ws.model.cast::<ContextDependentOverRidingStyledItem>(style) {
+            Some(of_component) => set_assembly_component_style(&ws.model, &ws.tp, doc, of_component, factors)?,
+            None => set_one_style(ws, labels, doc, !invisible.contains(&style), style)?,
+        }
+    }
+    Ok(())
 }
 
-/// `STEPCAFControl_Reader.cxx IsOverriden`.
-fn is_overriden(model: &StepModel, graph: &Graph, style: Ref<StyledItem>, is_root: bool) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx IsOverriden"))
-}
-
-/// `STEPCAFControl_Reader.cxx GetLabelFromPD`.
-fn label_from_pd(
-    pd: Ref<ProductDefinition>,
-    doc: &Document,
-    tp: &TransientProcess,
-    files: &PdFiles,
-    labels: &ShapeLabels,
-) -> Result<Option<Label>> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx GetLabelFromPD"))
-}
-
-/// The labels from the top down; `false`: one of them is missing.
-/// `STEPCAFControl_Reader.cxx findNextSHUOlevel`.
-fn find_next_shuo_level(
+fn set_one_style(
     ws: &WorkSession,
-    shuo: Ref<SpecifiedHigherUsageOccurrence>,
-    doc: &Document,
-    files: &PdFiles,
     labels: &ShapeLabels,
-    found: &mut Vec<Label>,
-) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx findNextSHUOlevel"))
+    doc: &mut Document,
+    visible: bool,
+    style: Ref<StyledItem>,
+) -> Result<()> {
+    let model = &ws.model;
+    let colours = Styles::colors(model, style)?;
+    if !colours.is_any() && visible {
+        return Ok(());
+    }
+    let item = model[style].item_ap242;
+    if item.map_or(true, |i| StyledItemTarget::case_num(model.class_of(i)) == 0) {
+        return Ok(());
+    }
+    let mut shape = ws.tp.shape_result(item).cloned();
+    if colours.is_component {
+        // The shape where the component lies.
+        if let Some(sr) = find_styled_sr(model, style) {
+            for usage in usages(model, &ws.tp.graph, sr) {
+                if model.is_kind(usage, SpecifiedHigherUsageOccurrence::CLASS) {
+                    return Ok(());
+                }
+                let nauo = model.cast::<NextAssemblyUsageOccurrence>(usage);
+                let label = nauo.and_then(|n| Reader::find_instance(n, doc, ws, labels));
+                if let Some(there) = label.and_then(|l| doc.shape_of(l)) {
+                    shape = Some(there);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(shape) = shape.filter(|s| !s.is_null()) else { return Ok(()) };
+    let found = doc.search_using_map(&shape, false, true);
+    if let Some(label) = found {
+        set_colours(model, doc, label.into(), &colours)?;
+        if !visible {
+            doc.set_visibility(label, false);
+        }
+    } else if colours.is_any() {
+        for part in Children::of(&shape) {
+            if let Some(label) = doc.search_using_map(&part, false, true) {
+                set_colours(model, doc, label.into(), &colours)?;
+            }
+        }
+    }
+    Ok(())
 }
 
-/// The place of the style in [`Document::instance_styles`].
-/// `STEPCAFControl_Reader.cxx setSHUOintoDoc`.
+/// `IsOverriden`. A style of a whole representation is only overridden by another one of a whole representation.
+fn is_overriden(model: &StepModel, graph: &Graph, style: Ref<StyledItem>, is_root: bool) -> bool {
+    graph
+        .sharings_of::<OverRidingStyledItem>(model, style)
+        .any(|over| !is_root || model.is_kind(model[over].item_ap242, ShapeRepresentation::CLASS))
+}
+
+/// `GetLabelFromPD`.
+fn label_from_pd(pd: Ref<ProductDefinition>, doc: &Document, tp: &TransientProcess, labels: &ShapeLabels) -> Option<Label> {
+    let shape = tp.shape_result(pd).filter(|s| !s.is_null())?;
+    labels.seek(shape).copied().or_else(|| doc.search(shape, true))
+}
+
+/// `setSHUOintoDoc` with `findNextSHUOlevel`: the place of the style in [`Document::instance_styles`].
 fn set_shuo_into_doc(
     ws: &WorkSession,
     shuo: Ref<SpecifiedHigherUsageOccurrence>,
     doc: &mut Document,
-    files: &PdFiles,
     labels: &ShapeLabels,
-) -> Result<Option<usize>> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx setSHUOintoDoc"))
+) -> Option<usize> {
+    let model = &ws.model;
+    let upper = model.cast::<NextAssemblyUsageOccurrence>(model[shuo].upper_usage)?;
+    let next = model[shuo].next_usage?;
+    let mut path = vec![
+        Reader::find_instance(upper, doc, ws, labels)?,
+        Reader::find_instance(next, doc, ws, labels)?,
+    ];
+    let mut there = BTreeSet::from([shuo]);
+    let mut at = shuo;
+    while let Some(below) = ws.tp.graph.sharings_of::<SpecifiedHigherUsageOccurrence>(model, at).next() {
+        let label = model[below].next_usage.and_then(|n| Reader::find_instance(n, doc, ws, labels));
+        let Some(label) = label.filter(|_| there.insert(below)) else { break };
+        path.push(label);
+        at = below;
+    }
+    doc.set_shuo(path)
 }
 
-/// `STEPCAFControl_Reader.cxx getShapeLabel`.
-fn shape_label(item: Ref<RepresentationItem>, ws: &WorkSession, doc: &Document) -> Result<Option<Label>> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx getShapeLabel"))
-}
-
-/// The items of a representation and of all that are related to it.
-/// `STEPCAFControl_Reader.cxx collectRepresentationItems`.
+/// `collectRepresentationItems`: the items of a representation and of all that are related to it.
 fn collect_representation_items(
     model: &StepModel,
     graph: &Graph,
     representation: Ref<ShapeRepresentation>,
-    items: &mut Vec<Ref<RepresentationItem>>,
-) -> Result<()> {
-    Err(StepError::NotImplemented("STEPCAFControl_Reader.cxx collectRepresentationItems"))
+) -> Result<Vec<Ref<RepresentationItem>>> {
+    const MOST: usize = 100_000;
+    let mut items = Vec::new();
+    let mut todo = vec![representation];
+    let mut nb = 0;
+    while let Some(representation) = todo.pop() {
+        nb += 1;
+        if nb > MOST {
+            return Err(StepError::Limit("too many representations are related to each other".into()));
+        }
+        items.extend(model[representation].items.iter().flatten().copied());
+        let relations = graph.typed_sharings::<RepresentationRelationship>(model, representation)?;
+        let first = relations.into_iter().filter(|&r| model[r].rep1.to_any() == representation.to_any());
+        let related: Vec<_> = first.filter_map(|r| model.cast::<ShapeRepresentation>(model[r].rep2)).collect();
+        todo.extend(related.into_iter().rev());
+    }
+    Ok(items)
 }
