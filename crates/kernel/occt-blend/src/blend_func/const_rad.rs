@@ -11,13 +11,13 @@ use std::f64::consts::PI;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
+use occt_geomfill::geom_fill_circle;
 use occt_gp::{elclib, gp, precision, Ax1, Ax2, Circ, Dir, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{Gauss, Matrix, Svd, Vector};
 
 use crate::blend::BlendPoint;
 use crate::blend_func::{
-    compute_d_normal, compute_normal, geom_fill_circle, get_minimal_weights, get_shape, next_shape, BlendFuncTensor,
-    SectionShape,
+    compute_d_normal, compute_normal, get_minimal_weights, get_shape, next_shape, BlendFuncTensor, SectionShape,
 };
 use crate::error::{Error, Result};
 use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min, Unit};
@@ -1433,7 +1433,7 @@ impl BlendFuncConstRad {
             dnp.reverse();
         }
         if !istgt {
-            return geom_fill_circle::get_circle_d1(
+            return Ok(geom_fill_circle::get_circle_d1(
                 self.my_t_conv,
                 &ns1,
                 &ns2,
@@ -1453,7 +1453,7 @@ impl BlendFuncConstRad {
                 d_poles,
                 weights,
                 d_weights,
-            );
+            )?);
         } else {
             geom_fill_circle::get_circle(
                 self.my_t_conv,
@@ -1647,7 +1647,7 @@ impl BlendFuncConstRad {
             d2np.reverse();
         }
         if !istgt {
-            return geom_fill_circle::get_circle_d2(
+            return Ok(geom_fill_circle::get_circle_d2(
                 self.my_t_conv,
                 &ns1,
                 &ns2,
@@ -1676,7 +1676,7 @@ impl BlendFuncConstRad {
                 weights,
                 d_weights,
                 d2weights,
-            );
+            )?);
         } else {
             geom_fill_circle::get_circle(
                 self.my_t_conv,

@@ -4,12 +4,10 @@
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //!
 //! - `remove_locations_compound`: port of `ShapeUpgrade_RemoveLocations.cxx`
-//! - `GeomConvertApproxCurve`: port of `GeomConvert_ApproxCurve.cxx` (follow-up: move to `occt-convert`/`occt-projapprox`)
 //! - `edge_to_bspline`: shared helper from `BRepFill_NSections.cxx` / `BRepOffsetAPI_ThruSections.cxx`
 //! - `brep_lprop_continuity`: port of `BRepLProp::Continuity` for two `BRepAdaptorCurve`s
 //! - `GcBRepCurve`: `GcCurve` adapter wrapping `BRepAdaptorCurve` (follow-up: move to `occt-brepbuilder2`)
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_brepadaptor::brep::BRepAdaptorCurve;
@@ -33,18 +31,6 @@ use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Face, Iterator as TIterator, Shape, Vertex, Wire};
 
 use crate::{Error, Result};
-
-// ---------------------------------------------------------------------------
-// Shape identity key (for HashMaps / deduplication)
-// ---------------------------------------------------------------------------
-
-#[inline]
-pub(crate) fn tshape_key(s: &Shape) -> usize {
-    match s.tshape() {
-        Some(t) => Arc::as_ptr(t) as usize,
-        None => 0,
-    }
-}
 
 /// `NCollection_DataMap::Bound`: an empty list for `key`, whatever was there.
 pub(crate) fn bound<'a>(map: &'a mut IndexedDataMapOfShape<Vec<Shape>>, key: &Shape) -> &'a mut Vec<Shape> {
@@ -82,10 +68,6 @@ pub(crate) fn children(s: &Shape) -> Vec<Shape> {
 /// Wraps a `BRepAdaptorCurve` so it implements `occt_brepbuilder2::gcpnts::curve::GcCurve`.
 pub(crate) struct GcBRepCurve(pub(crate) BRepAdaptorCurve);
 
-fn b2_err(e: impl std::fmt::Display) -> occt_brepbuilder2::Error {
-    occt_brepbuilder2::Error::Failure(Box::leak(e.to_string().into_boxed_str()))
-}
-
 impl GcCurve for GcBRepCurve {
     const IS_3D: bool = true;
     #[inline]
@@ -100,61 +82,61 @@ impl GcCurve for GcBRepCurve {
     fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
-    fn nb_intervals(&self, s: GeomShape) -> occt_brepbuilder2::Result<i32> {
-        self.0.nb_intervals(s).map_err(b2_err)
+    fn nb_intervals(&self, s: GeomShape) -> occt_extrema::Result<i32> {
+        self.0.nb_intervals(s).map_err(occt_extrema::Error::from)
     }
-    fn intervals(&self, s: GeomShape) -> occt_brepbuilder2::Result<Vec<f64>> {
-        self.0.intervals(s).map_err(b2_err)
+    fn intervals(&self, s: GeomShape) -> occt_extrema::Result<Vec<f64>> {
+        self.0.intervals(s).map_err(occt_extrema::Error::from)
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
-        self.0.resolution(r).map_err(b2_err)
+    fn resolution(&self, r: f64) -> occt_extrema::Result<f64> {
+        self.0.resolution(r).map_err(occt_extrema::Error::from)
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
-        self.0.is_periodic().map_err(b2_err)
+    fn is_periodic(&self) -> occt_extrema::Result<bool> {
+        self.0.is_periodic().map_err(occt_extrema::Error::from)
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_rational(&self) -> occt_extrema::Result<bool> {
         if self.0.is_3d_curve() {
             GcCurve::is_rational(self.0.curve())
         } else {
             Ok(false)
         }
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
+    fn degree(&self) -> occt_extrema::Result<i32> {
         if self.0.is_3d_curve() {
             GcCurve::degree(self.0.curve())
         } else {
-            self.0.degree().map_err(b2_err)
+            self.0.degree().map_err(occt_extrema::Error::from)
         }
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
+    fn nb_poles(&self) -> occt_extrema::Result<i32> {
         if self.0.is_3d_curve() {
             GcCurve::nb_poles(self.0.curve())
         } else {
-            self.0.nb_poles().map_err(b2_err)
+            self.0.nb_poles().map_err(occt_extrema::Error::from)
         }
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
-        self.0.circle().map(|c| c.radius()).map_err(b2_err)
+    fn circle_radius(&self) -> occt_extrema::Result<f64> {
+        self.0.circle().map(|c| c.radius()).map_err(occt_extrema::Error::from)
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
-        self.0.d0(u).map_err(b2_err)
+    fn d0(&self, u: f64) -> occt_extrema::Result<Pnt> {
+        self.0.d0(u).map_err(occt_extrema::Error::from)
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
-        let d = self.0.d1(u).map_err(b2_err)?;
+    fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
+        let d = self.0.d1(u).map_err(occt_extrema::Error::from)?;
         Ok((d.p, d.d1))
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
-        let d = self.0.d2(u).map_err(b2_err)?;
+    fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
+        let d = self.0.d2(u).map_err(occt_extrema::Error::from)?;
         Ok((d.p, d.d1, d.d2))
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.dn(u, n).map_err(b2_err)
+    fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
+        self.0.dn(u, n).map_err(occt_extrema::Error::from)
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bezier_facts(&self) -> occt_extrema::Result<PolyFacts> {
         if self.0.is_3d_curve() {
             GcCurve::bezier_facts(self.0.curve())
         } else {
-            let bz = self.0.bezier().map_err(b2_err)?;
+            let bz = self.0.bezier().map_err(occt_extrema::Error::from)?;
             Ok(PolyFacts {
                 nb_poles: bz.nb_poles(),
                 degree: bz.degree(),
@@ -163,11 +145,11 @@ impl GcCurve for GcBRepCurve {
             })
         }
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bspline_facts(&self) -> occt_extrema::Result<PolyFacts> {
         if self.0.is_3d_curve() {
             GcCurve::bspline_facts(self.0.curve())
         } else {
-            let bs = self.0.bspline().map_err(b2_err)?;
+            let bs = self.0.bspline().map_err(occt_extrema::Error::from)?;
             Ok(PolyFacts {
                 nb_poles: bs.nb_poles(),
                 degree: bs.degree(),
@@ -176,20 +158,20 @@ impl GcCurve for GcBRepCurve {
             })
         }
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bezier_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         if self.0.is_3d_curve() {
             GcCurve::bezier_dn(self.0.curve(), u, n)
         } else {
-            let bz = self.0.bezier().map_err(b2_err)?;
-            bz.dn(u, n).map_err(b2_err)
+            let bz = self.0.bezier().map_err(occt_extrema::Error::from)?;
+            bz.dn(u, n).map_err(occt_extrema::Error::from)
         }
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bspline_dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> {
         if self.0.is_3d_curve() {
             GcCurve::bspline_dn(self.0.curve(), u, n)
         } else {
-            let bs = self.0.bspline().map_err(b2_err)?;
-            bs.dn(u, n).map_err(b2_err)
+            let bs = self.0.bspline().map_err(occt_extrema::Error::from)?;
+            bs.dn(u, n).map_err(occt_extrema::Error::from)
         }
     }
 }
@@ -203,7 +185,7 @@ pub(crate) fn remove_locations_compound(shape: &Shape) -> Result<Shape> {
     if shape.is_null() {
         return Ok(shape.clone());
     }
-    let mut map: HashMap<usize, Shape> = HashMap::new();
+    let mut map = IndexedDataMapOfShape::new();
     let st = shape.shape_type();
     let is_remove_loc = ShapeEnum::Compound as i32 <= st as i32;
     let (_, res) = make_new_shape_no_loc(shape, None, is_remove_loc, &mut map)?;
@@ -214,7 +196,7 @@ fn make_new_shape_no_loc(
     shape: &Shape,
     anc_shape: Option<&Face>,
     the_remove_loc: bool,
-    map: &mut HashMap<usize, Shape>,
+    map: &mut IndexedDataMapOfShape<Shape>,
 ) -> Result<(bool, Shape)> {
     if shape.is_null() {
         return Ok((false, shape.clone()));
@@ -225,11 +207,10 @@ fn make_new_shape_no_loc(
     if !the_remove_loc && !shape.location().is_identity() {
         a_shape = shape.located(Location::default());
     }
-    let key = tshape_key(&a_shape);
-    let is_bound = map.contains_key(&key);
-    let mut a_new_shape = if is_bound {
-        let mut s = map[&key].clone();
-        s = s.oriented(shape.orientation());
+    let known = map.seek(&a_shape).cloned();
+    let is_bound = known.is_some();
+    let mut a_new_shape = if let Some(s) = known {
+        let mut s = s.oriented(shape.orientation());
         if !the_remove_loc && !shape.location().is_identity() {
             s = s.located(shape.location().clone());
         }
@@ -268,7 +249,7 @@ fn make_new_shape_no_loc(
                     let new_surf = surf.transformed(loc.transformation())?;
                     let nf = b.make_face(Some(Arc::new(new_surf)), tool::tolerance_face(&old_face));
                     a_new_shape = nf.into_shape();
-                    map.insert(key, a_new_shape.clone());
+                    bind(map, &a_shape, a_new_shape.clone());
                     a_rebuild = true;
                 }
             }
@@ -301,11 +282,7 @@ fn make_new_shape_no_loc(
                 ne
             };
             if let Some(f) = anc_for_children {
-                let fk = tshape_key(f.as_shape());
-                let new_face = map
-                    .get(&fk)
-                    .and_then(|s| occt_topo::topods::face(s).ok())
-                    .unwrap_or_else(|| f.clone());
+                let new_face = map.seek(f.as_shape()).and_then(|s| occt_topo::topods::face(s).ok()).unwrap_or_else(|| f.clone());
                 let (surf_opt, _) = tool::surface(f);
                 let is_plane = matches!(surf_opt.as_deref(), Some(Surface::Plane(_)));
                 if !is_plane {
@@ -379,7 +356,7 @@ fn make_new_shape_no_loc(
         } else {
             a_new_shape = a_shape.clone();
         }
-        map.insert(key, a_new_shape.clone());
+        bind(map, &a_shape, a_new_shape.clone());
         if !the_remove_loc && !old_loc.is_identity() {
             a_new_shape = a_new_shape.located(old_loc);
         }

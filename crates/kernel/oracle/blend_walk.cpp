@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
   out.begin("blend_walk");
 
   int ncase = 0;
-  auto want = [&](int every) { return !small || ncase % every == 0; };
+  auto want = [&](int every) { return ncase % (small ? every : thin()) == 0; };
   for (auto& [name, built] : solids()) {
     Written written = asWritten(built);
     const TopoDS_Shape& solid = written.shape;
@@ -207,4 +207,5 @@ int main(int argc, char** argv) {
     }
   }
   out.end();
+  return 0;
 }

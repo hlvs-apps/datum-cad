@@ -34,6 +34,23 @@ pub struct TransformedSurface {
     face: Option<Face>,
 }
 
+/// For BRepLProp_SLProps, which is `occt_geom::SLProps` on the adaptor of a face.
+impl occt_geom::PropsSurface for TransformedSurface {
+    type Error = crate::Error;
+    fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
+        TransformedSurface::d0(self, u, v)
+    }
+    fn d1(&self, u: f64, v: f64) -> Result<SurfD1> {
+        TransformedSurface::d1(self, u, v)
+    }
+    fn d2(&self, u: f64, v: f64) -> Result<SurfD2> {
+        TransformedSurface::d2(self, u, v)
+    }
+    fn ranges(&self) -> ((f64, f64), (f64, f64)) {
+        ((self.first_u_parameter(), self.last_u_parameter()), (self.first_v_parameter(), self.last_v_parameter()))
+    }
+}
+
 impl TransformedSurface {
     /// The same surface, known to belong to a face.
     pub(crate) fn of_face(mut self, f: &Face) -> TransformedSurface {
@@ -1299,3 +1316,10 @@ impl SurfaceAdaptor {
     }
 }
 
+
+occt_convert::approximated_surface!(SurfaceAdaptor, |e| match e {
+    Error::Geom(e) => e,
+    Error::Gp(e) => e.into(),
+    Error::NotImplemented(what) => occt_geom::Error::NotImplemented(what),
+    _ => occt_geom::Error::Failure("Adaptor3d_Surface"),
+});

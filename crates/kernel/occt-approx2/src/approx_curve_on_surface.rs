@@ -6,8 +6,10 @@
 //! Also Adaptor3d_HSurfaceTool::IsSurfG1 (Adaptor3d_HSurfaceTool.cxx), which picks the 2D tolerances on C0
 //! surfaces.
 
+use occt_gp::{cmax, cmin};
 use crate::adv_approx::{ApproxAFunction, Cutting, DichoCutting, EvaluatorFunction, PrefAndRec};
 use crate::error::{Error, Result};
+use crate::iso_curve::iso_curve;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_bspl::bsplclib;
 use occt_convert::conic::ParameterisationType;
@@ -16,41 +18,6 @@ use occt_geom::surface::{GeomSurface, Surface};
 use occt_geom::{BSplineCurve, Curve, CurveType, GeomCurve, Shape, SurfaceType};
 use occt_gp::{precision, Dir2d, Pnt, Pnt2d, Vec2d};
 use std::sync::Arc;
-
-/// Geom_OffsetSurface_UIsoEvaluator and Geom_OffsetSurface_VIsoEvaluator.
-struct IsoEvaluator<'a> {
-    surface: &'a Surface,
-    iso_par: f64,
-    in_u: bool,
-}
-
-impl EvaluatorFunction for IsoEvaluator<'_> {
-    fn evaluate(&mut self, _: i32, _: [f64; 2], parameter: f64, request: i32, result: &mut [f64]) -> Result<i32> {
-        let (u, v) = if self.in_u { (self.iso_par, parameter) } else { (parameter, self.iso_par) };
-        let p = if request == 0 {
-            self.surface.d0(u, v)?.xyz()
-        } else {
-            let d = self.surface.d1(u, v)?;
-            if self.in_u { d.d1v.xyz() } else { d.d1u.xyz() }
-        };
-        result[..3].copy_from_slice(&[p.x(), p.y(), p.z()]);
-        Ok(0)
-    }
-}
-
-/// UIso(U) or VIso(V) of a surface. The part of Geom_OffsetSurface that approximates lies here and not in `occt-geom`, which
-/// is below AdvApprox.
-fn iso(s: &Surface, param: f64, in_u: bool) -> Result<Curve> {
-    match if in_u { s.u_iso(param) } else { s.v_iso(param) } {
-        Err(occt_geom::Error::NotImplemented(_)) if matches!(s, Surface::Offset(_)) => {}
-        c => return Ok(c?),
-    }
-    let (u1, u2, v1, v2) = s.bounds();
-    let (first, last) = if in_u { (v1, v2) } else { (u1, u2) };
-    let mut ev = IsoEvaluator { surface: s, iso_par: param, in_u };
-    let a = ApproxAFunction::new(0, 0, 1, &[], &[], &[precision::approximation()], first, last, Shape::C1, 14, 100, &mut ev)?;
-    Ok(BSplineCurve::new(a.poles(1), a.knots().to_vec(), a.multiplicities().to_vec(), a.degree(), false)?.into())
-}
 
 /// Adaptor3d_HSurfaceTool::IsSurfG1(Surf, AlongU, AngTol)
 pub fn is_surf_g1(surf: &SurfaceAdaptor, along_u: bool, ang_tol: f64) -> Result<bool> {
@@ -109,6 +76,7 @@ struct CosEval {
 }
 
 impl EvaluatorFunction for CosEval {
+    type Error = crate::Error;
     fn evaluate(&mut self, dimension: i32, start_end: [f64; 2], par: f64, order: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let mut error_code = 0;
@@ -418,25 +386,6 @@ impl ApproxCurveOnSurface {
     }
 }
 
-/// std::min(a, b): b < a ? b : a.
-#[inline]
-fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-/// std::max(a, b): a < b ? b : a.
-#[inline]
-fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-
 /// isIsoLine (Approx_CurveOnSurface and GeomLib, identical): a line (or a degree-1 two-pole Bezier / B-spline) parallel to an axis of the UV plane.
 /// Some((isU, Param, isForward)).
 pub fn is_iso_line(c2d: &Curve2dAdaptor) -> Result<Option<(bool, f64, bool)>> {
@@ -531,7 +480,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = iso(&surf, param, true)?;
+        let iso = iso_curve(&surf, true, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), av1, av2, true, true)?) } else { iso };
     } else {
         let mut au1 = cmin(f2d.x(), l2d.x());
@@ -551,7 +500,7 @@ is_forward: bool,
                 return Ok(None);
             }
         }
-        let iso = iso(&surf, param, false)?;
+        let iso = iso_curve(&surf, false, param)?;
         c3d = if is_to_trim { Curve::Trimmed(occt_geom::TrimmedCurve::new(Arc::new(iso), au1, au2, true, true)?) } else { iso };
     }
     let mut bs = occt_convert::geom_convert::curve_to_bspline_curve(&c3d, ParameterisationType::QuasiAngular)?;

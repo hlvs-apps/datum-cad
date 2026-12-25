@@ -257,9 +257,10 @@ impl TrihedronLaw for ConstantBiNormal {
     }
 
     fn set_interval(&mut self, first: f64, last: f64) -> Result<()> {
+        // The Frenet frame inside keeps the whole curve.
         let c = self.my_curve.as_ref().ok_or(Error::NullObject("GeomFill_ConstantBiNormal"))?;
         self.my_trimmed = Some(c.trim(first, last, 0.0)?);
-        self.frenet.set_interval(first, last)
+        Ok(())
     }
 
     fn get_interval(&self) -> (f64, f64) {
@@ -781,11 +782,9 @@ impl TrihedronLaw for DiscreteTrihedron {
     }
 
     fn set_interval(&mut self, first: f64, last: f64) -> Result<()> {
+        // The Frenet frame inside keeps the whole curve.
         let c = self.my_curve.as_ref().ok_or(Error::NullObject("GeomFill_DiscreteTrihedron"))?;
         self.my_trimmed = Some(c.trim(first, last, 0.0)?);
-        if self.my_use_frenet {
-            self.my_frenet.set_interval(first, last)?;
-        }
         Ok(())
     }
 

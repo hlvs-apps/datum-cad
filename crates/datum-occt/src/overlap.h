@@ -1,4 +1,5 @@
-// The volume two shapes share, measured without a boolean (see overlap.cpp).
+// The volume two shapes share, measured without a boolean (see overlap.cpp), and
+// where it is (see shared_box.cpp).
 #pragma once
 
 #include <array>
@@ -58,10 +59,17 @@ enum class Along { First, Second, Third };
 // against where a volume counts twice what solids share. Reads only the shapes.
 class Overlap {
  public:
+  // The direction it looks along: such that no wall of a usual part stands upright along it (that of
+  // `Along::First`).
+  static const gp_XYZ VIEW;
+
   // (An open surface bounds nothing: then nothing can be told.) `a_box`, `b_box`: the box of a shape that
   // is one body (`bodies_of`), from who holds it against many others.
   Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Along along = Along::First,
           const Bnd_Box* a_box = nullptr, const Bnd_Box* b_box = nullptr);
+
+  // The same along `view`: a thin lens between two faces is not seen well where they stand nearly along it.
+  Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, const gp_XYZ& view);
 
   // The volume (mm^3) that the two share, and how far it may be off.
   const Integral& measured() const { return measured_; }
@@ -82,12 +90,21 @@ class Overlap {
   bool open() const { return open_; }
 
  private:
+  // Along the directions u, v and w.
+  void measure(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins,
+               const std::array<gp_XYZ, 3>& axes, const Bnd_Box* a_box, const Bnd_Box* b_box);
+
   Integral measured_;
   double surface_ = 0.0;
   gp_XYZ centre_;
   bool told_ = false;
   bool open_ = false;
 };
+
+// A box (xmin, ymin, zmin, xmax, ymax, zmax) that holds what the bodies `a` and `b` share, tightly.
+// Neither may have a curved face (`Skins::flat`). Nothing where that would take long.
+std::optional<std::array<double, 6>> shared_box(const TopoDS_Shape& a, const TopoDS_Shape& b,
+                                                Skins& skins);
 
 // Between which volumes (mm^3) lies what the solids `a` and `b` share, and near which centre: for two
 // that no boolean can take. Their triangles alone bound two bodies that share a volume known as closely

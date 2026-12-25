@@ -257,6 +257,17 @@ pub type R = Option<Vec<f64>>;
 /// Runs every case of `goldens/<name>.json` through `eval` (panics on an unknown op). Asserts per op that errors
 /// agree, output lengths agree, and that the worst ulps is within `budget(op)`. Returns the per-op agreements.
 pub fn run(name: &str, eval: impl Fn(&str, &mut In) -> R, budget: impl Fn(&str) -> u64) -> BTreeMap<String, Agreement> {
+    run_except(name, eval, budget, &[])
+}
+
+/// [`run`], but in the cases `departures` the port leaves out something that OCCT gives (DEPARTURES.md): each has to
+/// give less than OCCT, and is not compared.
+pub fn run_except(
+    name: &str,
+    eval: impl Fn(&str, &mut In) -> R,
+    budget: impl Fn(&str) -> u64,
+    departures: &[usize],
+) -> BTreeMap<String, Agreement> {
     let cases = golden(name);
     let mut stats: BTreeMap<String, Agreement> = BTreeMap::new();
     let mut failures = Vec::new();
@@ -273,6 +284,12 @@ pub fn run(name: &str, eval: impl Fn(&str, &mut In) -> R, budget: impl Fn(&str) 
             (Some(_), true) => failures.push(format!("case {ci} {op}: OCCT raised, rust returned a value")),
             (Some(r), false) => {
                 let o: Vec<f64> = c["r"].as_array().unwrap().iter().map(f).collect();
+                if departures.contains(&ci) {
+                    if r.len() >= o.len() {
+                        failures.push(format!("case {ci} {op}: no departure from OCCT any more"));
+                    }
+                    continue;
+                }
                 if r.len() != o.len() {
                     let k = r.iter().zip(&o).position(|(x, y)| occt_testkit::ulps(*x, *y) != 0).unwrap_or(r.len().min(o.len()));
                     failures.push(format!(

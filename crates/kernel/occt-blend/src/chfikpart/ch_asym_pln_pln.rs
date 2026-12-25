@@ -16,6 +16,7 @@ use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
 use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
 /// Port of `ChFiKPart_MakeChAsym` (plane / plane).
 #[allow(clippy::too_many_arguments)]
@@ -118,7 +119,7 @@ pub fn make_ch_asym_pln_pln(
         norface1.reverse();
     }
 
-    let dir_ch12 = Dir::from_vec(Vec3::from_points(&p1, &p2))?;
+    let dir_ch12 = dir_unchecked(Vec3::from_points(&p1, &p2));
     let mut toreverse = norplch.dot(&norface1) <= 0.0;
     if vec_transl1.dot(&dir_ch12) > 0.0 {
         toreverse = !toreverse;

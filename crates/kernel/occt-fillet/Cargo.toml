@@ -12,6 +12,7 @@ occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-convert = { path = "../occt-convert" }
+occt-gce = { path = "../occt-gce" }
 occt-bnd = { path = "../occt-bnd" }
 occt-gprop = { path = "../occt-gprop" }
 occt-topo = { path = "../occt-topo" }
@@ -33,8 +34,6 @@ occt-faircurve = { path = "../occt-faircurve" }
 occt-classify = { path = "../occt-classify" }
 occt-check = { path = "../occt-check" }
 occt-sewing = { path = "../occt-sewing" }
-occt-shapeanalysis = { path = "../occt-shapeanalysis" }
-occt-shapefix = { path = "../occt-shapefix" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }

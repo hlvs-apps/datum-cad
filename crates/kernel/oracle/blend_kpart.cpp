@@ -81,8 +81,10 @@ int main(int argc, char** argv) {
   out.begin("blend_kpart");
   int n = 0;
   std::vector<std::pair<std::string, TopoDS_Shape>> all;
+  bool own = argc > 1 && std::string(argv[1]) == "own";
   for (auto& [name, s] : solids())
-    if (name == "box" || name == "cylinder" || name == "cone" || name == "boss" || name == "cone_cut" || name == "wedge") all.push_back({name, s});
+    if (own || name == "box" || name == "cylinder" || name == "cone" || name == "boss" || name == "cone_cut" || name == "wedge") all.push_back({name, s});
+  if (!own) {
   // Cylinder walls that meet planes in lines, from inside and outside, at right and at other angles.
   TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 5, 9).Solid();
   all.push_back({"flat_out", BRepAlgoAPI_Cut(cyl, boxAt(3, -10, -1, 10, 20, 20)).Shape()});
@@ -91,6 +93,7 @@ int main(int argc, char** argv) {
   all.push_back({"rail", BRepAlgoAPI_Fuse(boxAt(-8, -9, 0, 16, 12, 9), cyl).Shape()});
   size_t plain = all.size();
   for (size_t i = 0; i < plain; i++) all.push_back({all[i].first + "_turned", turned(all[i].second)});
+  }
   for (auto& [name, built] : all) {
     Written w = asWritten(built);
     TopTools_IndexedMapOfShape faces, edges;
@@ -110,7 +113,7 @@ int main(int argc, char** argv) {
         bool swap = c & 1, o1 = c & 2, o2 = c & 4, of = c & 8;
         int what = c >> 4;
         n++;
-        if (small && n % 37) continue;
+        if (n % (small ? 37 : thin())) continue;
         TopoDS_Face a = TopoDS::Face(swap ? l.Last() : l.First()), b = TopoDS::Face(swap ? l.First() : l.Last());
         a.Orientation(of ? TopAbs_REVERSED : TopAbs_FORWARD);
         b.Orientation(o1 ? TopAbs_REVERSED : TopAbs_FORWARD);
@@ -149,7 +152,7 @@ int main(int argc, char** argv) {
   }
   // Corners. The surfaces are made from numbers, so that the test can build the same ones.
   oracle::Rng rng(77);
-  for (int c = 0; c < (small ? 24 : 600); c++) {
+  for (int c = 0; c < (small ? 24 : own ? 0 : 600); c++) {
     int kind = c % 3;
     std::vector<double> in;
     // Location, main direction and X direction, as they go into the constructors.
@@ -199,4 +202,5 @@ int main(int argc, char** argv) {
     out.case_("{\"kind\":\"corner\",\"what\":" + std::to_string(kind) + ",\"in\":" + arr(in) + ",\"out\":" + s + "}");
   }
   out.end();
+  return 0;
 }

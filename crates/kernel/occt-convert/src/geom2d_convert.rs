@@ -1,13 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Geom2dConvert (2D curves to B-splines, splitting) and its tools (ModelingData/TKGeomBase/Geom2dConvert:
 //! Geom2dConvert.cxx, Geom2dConvert_CompCurveToBSplineCurve.cxx, Geom2dConvert_BSplineCurveKnotSplitting.cxx,
-//! Geom2dConvert_BSplineCurveToBezierCurve.cxx). Offset curves need Geom2dConvert_ApproxCurve: not ported.
+//! Geom2dConvert_BSplineCurveToBezierCurve.cxx).
 
+use crate::approx_curve::ApproxCurve2dConvert;
 use crate::conic::{ConicToBSplineCurve, ParameterisationType};
 use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, Curve2d, GeomCurve2d};
-use occt_geom::{Error, Result};
+use occt_geom::{Error, Result, Shape};
 use occt_gp::gp2d::{Ax22d, Trsf2d, OX2D};
 use occt_gp::{precision, Ax2d, Circ2d, Elips2d, Hypr2d, Parab2d};
+use std::sync::Arc;
 
 const PCONF: f64 = precision::p_confusion();
 
@@ -46,6 +48,13 @@ fn conic_arc(position: &Ax22d, x_axis: &Ax2d, make: &dyn Fn(f64, f64) -> Result<
     let mut cc = CompCurveToBSplineCurve2d::with_curve(&Curve2d::BSpline(c1), p)?;
     cc.add(&Curve2d::BSpline(c2), PCONF, true)?;
     Ok(cc.bspline_curve().expect("curve").clone())
+}
+
+/// The offset curves of CurveToBSplineCurve, which are approximated.
+fn approximated_offset(c: &Curve2d) -> Result<BSplineCurve2d> {
+    ApproxCurve2dConvert::from_geom(&Arc::new(c.clone()), 1e-4, Shape::C2, 16, 14)?
+        .into_curve()
+        .ok_or(Error::Construction("Geom2dConvert::CurveToBSplineCurve"))
 }
 
 /// Geom2dConvert::CurveToBSplineCurve.
@@ -94,7 +103,7 @@ pub fn curve_to_bspline_curve(c: &Curve2d, p: ParameterisationType) -> Result<BS
                 tc.segment(u1, u2, PCONF)?;
                 Ok(tc)
             }
-            Curve2d::Offset(_) => Err(Error::NotImplemented("Geom2dConvert_ApproxCurve (offset curve)")),
+            Curve2d::Offset(_) => approximated_offset(c),
             _ => Err(Error::Domain("No such curve")),
         };
     }
@@ -113,7 +122,7 @@ pub fn curve_to_bspline_curve(c: &Curve2d, p: ParameterisationType) -> Result<BS
         }
         Curve2d::Bezier(b) => bezier_to_bspline(b),
         Curve2d::BSpline(b) => Ok(b.clone()),
-        Curve2d::Offset(_) => Err(Error::NotImplemented("Geom2dConvert_ApproxCurve (offset curve)")),
+        Curve2d::Offset(_) => approximated_offset(c),
         _ => Err(Error::Domain("No such curve")),
     }
 }

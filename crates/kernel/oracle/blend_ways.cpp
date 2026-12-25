@@ -1,8 +1,9 @@
 // The ways a fillet uses the walkers beside a plain walk: a start that lies outside a face, going on past an end, known
 // singular sections, the vertices of the spine, checks switched off, contacts that go back from an edge to its face,
 // welds with penetration and ruled sections, and BRepBlend_AppSurf. Prints blend_ways_all.json, with the argument
-// `sections` the sections as circles, lines and points of blend_sections_all.json, and with `small` a few cases of both
-// for goldens/blend_ways.json.
+// `sections` the sections as circles, lines and points of blend_sections_all.json, with `small` a few cases of both for
+// goldens/blend_ways.json. With `smooth_all` it prints BRepBlend_AppSurf::PerformSmoothing on plain walks, with `smooth` two
+// of them.
 #include "blend_line.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBlend_AppFunc.hxx>
@@ -24,13 +25,17 @@ using namespace blend;
 
 static std::string flag(bool b) { return b ? "true" : "false"; }
 
-/// The surface through the sections as they are.
+static bool smooth = false;
+
+/// The surface through the sections as they are. In place of the greatest number of points, -1 stands for smoothing.
 static std::string throughLine(const occ::handle<BRepBlend_Line>& l, Blend_AppFunction& f, bool spline, bool known, int nbMax) {
   if (l->NbPoints() < 2) return "";
+  if (smooth) nbMax = -1;
   std::string s = ",\"through\":{\"how\":[" + std::to_string(spline) + "," + std::to_string(known) + "," + std::to_string(nbMax) + "]";
   try {
     BRepBlend_AppSurf a(2, 8, TOL3D, TOL2D, 5, known);
-    if (nbMax) a.Perform(l, f, nbMax);
+    if (smooth) a.PerformSmoothing(l, f);
+    else if (nbMax) a.Perform(l, f, nbMax);
     else a.Perform(l, f, spline);
     if (!a.IsDone()) return s + ",\"done\":false}";
     int ud, vd, nu, nv, ku, kv;
@@ -181,13 +186,16 @@ static std::string sections(const Beside& b, const Spine& sp, const TopTools_Ind
 int main(int argc, char** argv) {
   bool small = argc > 1 && std::string(argv[1]) == "small";
   bool alone = argc > 1 && std::string(argv[1]) == "sections";
+  bool two = argc > 1 && std::string(argv[1]) == "smooth";
+  smooth = two || (argc > 1 && std::string(argv[1]) == "smooth_all");
   std::cout.rdbuf(nullptr);  // OCCT writes to it.
   oracle::Out out;
   out.begin("blend_ways");
   int ncase = 0;
-  auto want = [&](int every) { ncase++; return !small || ncase % every == 0; };
+  auto want = [&](int every) { ncase++; return ncase % (small ? every : thin()) == 0; };
   for (auto& [name, built] : solids()) {
     if (small && name != "wedge" && name != "boss" && name != "tilted") continue;
+    if (two && name != "tilted") continue;
     Written written = asWritten(built);
     const TopoDS_Shape& solid = written.shape;
     TopTools_IndexedMapOfShape faces, edges;
@@ -207,9 +215,10 @@ int main(int argc, char** argv) {
     // Between two surfaces.
     const char* ways[] = {"plain", "outside", "go_on", "go_on_first", "go_on_second", "singular", "vertices", "unchecked", "natural", "other_domains"};
     for (const Beside& b : all) {
-      for (int way = 0; way < 10; way++) {
+      for (int way = 0; way < (smooth ? 1 : 10); way++) {
         for (int what : {0, 4, 6, 7, 8, 12, 13, 10}) {
-          if ((way == 0) != (what == 12 || what == 13)) continue;
+          if (!smooth && (way == 0) != (what == 12 || what == 13)) continue;
+          if (two && (BRepAdaptor_Curve(b.e).GetType() == GeomAbs_Line || (what != 0 && what != 6))) continue;
           for (int longer = 0; longer < 2; longer++) {
             if (!want(113)) continue;
             Spine sp = spineOf(b.e, longer != 0);
@@ -302,7 +311,7 @@ int main(int argc, char** argv) {
                   }
                   walk.Complete(*w.f, *w.fi, sp.first);
                   s += "," + lineOf(l = walk.Line()) + ",\"twist\":[" + std::to_string(walk.TwistOnS1()) + "," + std::to_string(walk.TwistOnS2()) + "]";
-                  if (way < 3 || way == 5 || way == 7) s += approx(new BRepBlend_AppFunc(l, *w.f, TOL3D, TOL2D), l);
+                  if (!smooth && (way < 3 || way == 5 || way == 7)) s += approx(new BRepBlend_AppFunc(l, *w.f, TOL3D, TOL2D), l);
                   if (way == 0 || way == 7 || way == 8) s += throughLine(l, *w.f, way == 7, longer != 0, way == 8 ? 5 : 0);
                 }
               }
@@ -311,6 +320,7 @@ int main(int argc, char** argv) {
           }
         }
       }
+      if (smooth) continue;
       // From the edge of a face to the other face, by the functions of a curve and a surface.
       for (int circular = 0; circular < 2; circular++) {
         if (!want(7)) continue;
@@ -353,6 +363,7 @@ int main(int argc, char** argv) {
         out.case_(s + "}");
       }
     }
+    if (smooth) continue;
     // A contact on an edge of the neighbour face, with the face it came from as the reference: it may go back there.
     std::vector<Beside> both = all;
     for (Beside b : all) {
@@ -466,4 +477,5 @@ int main(int argc, char** argv) {
     }
   }
   out.end();
+  return 0;
 }

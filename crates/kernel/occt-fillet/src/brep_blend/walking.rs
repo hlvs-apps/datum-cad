@@ -12,7 +12,7 @@ use std::rc::Rc;
 use occt_blend::blend::{raised, BlendFuncInv, BlendFunction, BlendPoint, BlendStatus};
 use occt_blend::chfids::ChFiDSElSpine;
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{std_max, std_min, Unit};
+use occt_blend::linear::{std_max, std_min, Unit, MAX_TURNS};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema::ExtPC;
 use occt_extrema2::ext_ps::ExtPS;
@@ -1634,7 +1634,7 @@ impl Walking {
                                     continue;
                                 }
                                 dir0.divide(length);
-                                let Some(dir_plane) = plane_normal(&pnt0, &pnt1, &pnt2)? else {
+                                let Some(dir_plane) = plane_normal(&pnt0, &pnt1, &pnt2) else {
                                     continue;
                                 };
                                 let the_prod = dir0.crossed(&Vec3::from_dir(&dir_plane));
@@ -2102,7 +2102,7 @@ impl Walking {
         // The old section has to lie in a plane that is nearly normal to the guide at the vertex.
         let old_p_on_guide = guide.value(the_param)?;
         let pnt_on_surf2 = another_surf.value(the_u, the_v)?;
-        let Some(old_dir) = plane_normal(the_pnt_on_rst, &old_p_on_guide, &pnt_on_surf2)? else {
+        let Some(old_dir) = plane_normal(the_pnt_on_rst, &old_p_on_guide, &pnt_on_surf2) else {
             return Ok(None);
         };
         let mut angle = old_dir.angle(&dir0);
@@ -2117,7 +2117,7 @@ impl Walking {
         let a_vec = Vec3::from_points(&pnt0, &pnt_on_surf2);
         let a_translation = Vec3::from_xyz(dir0.xyz() * a_vec.xyz().dot(dir0.xyz()));
         let pnt_on_plane = pnt_on_surf2.translated(&-a_translation);
-        let Some(dir_of_new_plane) = plane_normal(the_pnt_on_rst, &pnt0, &pnt_on_plane)? else {
+        let Some(dir_of_new_plane) = plane_normal(the_pnt_on_rst, &pnt0, &pnt_on_plane) else {
             return Ok(None);
         };
         angle = dir0.angle(&dir_of_new_plane);
@@ -2165,20 +2165,28 @@ impl Walking {
         } else {
             0.0
         };
-        recadre_if_periodic(&mut new_u, the_u, uperiod);
-        recadre_if_periodic(&mut new_v, the_v, vperiod);
+        recadre_if_periodic(&mut new_u, the_u, uperiod)?;
+        recadre_if_periodic(&mut new_v, the_v, vperiod)?;
         Ok(Some((new_u, new_v, new_p_on_surf2.value(), new_param)))
     }
 }
 
-/// `RecadreIfPeriodic` for one parameter: moves it by whole periods next to the old one. A period of 0 means none.
-fn recadre_if_periodic(new: &mut f64, old: f64, period: f64) {
+/// `RecadreIfPeriodic` for one parameter: moves it by whole periods next to the old one. A period of 0 means none. A
+/// parameter further away than `MAX_TURNS` periods is an error: the C++ goes on for ever where a period no longer
+/// changes the number.
+fn recadre_if_periodic(new: &mut f64, old: f64, period: f64) -> Result<()> {
     if period > 0.0 {
         let sign = if *new < old { 1.0 } else { -1.0 };
+        let mut turns = 0;
         while (*new - old).abs() > period / 2.0 {
+            if turns == MAX_TURNS {
+                return Err(Error::OutOfRange("BRepBlend_Walking: RecadreIfPeriodic"));
+            }
             *new += sign * period;
+            turns += 1;
         }
     }
+    Ok(())
 }
 
 fn evalpinit(

@@ -329,9 +329,10 @@ impl ChFiDSFilSpine {
             spinedeb = deb;
             fin = deb + self.spine.period()?;
             spinefin = fin;
-            for l in 1..=len {
-                *ind.get_mut(l as usize - 1)
-                    .ok_or(Error::OutOfRange("ChFiDS_FilSpine::ComputeLaw"))? = (k + l - 2) % len + 1;
+            // An edge at the end that is shorter than the tolerance is not below the elementary spine. The C++ writes
+            // all edges behind the end of the shorter array and never reads that.
+            for (l, i) in (0..len).zip(ind.iter_mut()) {
+                *i = (k + l - 1) % len + 1;
             }
             rdeb = self.radius_on_index(k)?;
             rfin = rdeb;

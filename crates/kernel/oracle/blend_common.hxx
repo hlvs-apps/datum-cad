@@ -30,6 +30,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <cstdlib>
 #include <functional>
 #include <gp_Ax2.hxx>
 #include <sstream>
@@ -54,6 +55,13 @@ inline TopoDS_Wire rect(double cx, double cy, double z, double a, double b, doub
   return p.Wire();
 }
 
+/// One case of so many is printed: the variable BLEND_THIN, or all.
+inline int thin() {
+  const char* s = std::getenv("BLEND_THIN");
+  return s ? std::max(1, std::atoi(s)) : 1;
+}
+
+#ifndef BLEND_OWN_SOLIDS
 /// The solids by name. Every surface type meets a plane, and two free-form faces meet each other.
 inline std::vector<std::pair<std::string, TopoDS_Shape>> solids() {
   std::vector<std::pair<std::string, TopoDS_Shape>> r;
@@ -102,6 +110,9 @@ inline std::vector<std::pair<std::string, TopoDS_Shape>> solids() {
   }
   return r;
 }
+#else
+std::vector<std::pair<std::string, TopoDS_Shape>> solids();
+#endif
 
 /// The spine of one edge: its curve as it is, a little longer where the curve allows it.
 struct Spine {

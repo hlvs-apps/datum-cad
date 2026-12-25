@@ -11,7 +11,7 @@ use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::gcpnts::uniform_abscissa::UniformAbscissa;
 use occt_brepbuilder2::reshape::ReShape;
-use occt_extrema2::brep_extrema::ExtCC;
+use occt_brepextrema::ExtCC;
 use occt_geomfill::geomlib::axe_of_inertia;
 use occt_gp::precision::{confusion, square_confusion};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Pln, Pnt, Pnt2d, Vec3};
@@ -342,7 +342,7 @@ impl TrimShellCorner {
                 if p1.distance(&r1) > p1.distance(&r2) && p2.distance(&r2) > p2.distance(&r1) {
                     *e = e.reversed();
                 }
-                ShapeFixEdge::new().fix_add_pcurve_face(e, &topods::face(&face)?, false, 0.0);
+                ShapeFixEdge::new().fix_add_pcurve_face(e, &topods::face(&face)?, false, 0.0)?;
             }
 
             let mut ordered: Vec<Shape> = Vec::new();

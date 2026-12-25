@@ -12,6 +12,7 @@ occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-convert = { path = "../occt-convert" }
+occt-gce = { path = "../occt-gce" }
 occt-topo = { path = "../occt-topo" }
 occt-topopebrep = { path = "../occt-topopebrep" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }

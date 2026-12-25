@@ -9,7 +9,8 @@ use occt_brepfill::filling::FillingSettings;
 use occt_brepfill::Result;
 use occt_geom::Shape as GeomShape;
 use occt_gp::Pnt;
-use occt_shapediff::{brep_write, read_text};
+use occt_shapediff::read_text;
+use occt_topo::brep_tools;
 use occt_testkit::{fa, fs, golden, Agreement};
 use occt_topo::topods::Iterator as TIter;
 use occt_topo::{top_exp, Edge, Face, IndexedMapOfShape, Shape};
@@ -121,7 +122,7 @@ fn compare(name: &str) {
         let mut agr_c = Agreement::default();
         // The input shapes, whose vertices the wires can make larger.
         let after = c.get("in2").unwrap_or(&c["in"]).as_str().unwrap();
-        if !compare_text(&mut agr_c, "input", &brep_write::write(&input), after) && c.get("x").is_none() {
+        if !compare_text(&mut agr_c, "input", &brep_tools::write(&input), after) && c.get("x").is_none() {
             fails.push(format!("{who}: the input differs afterwards"));
         }
         let b = match built {
@@ -152,10 +153,10 @@ fn compare(name: &str) {
         let errors = [f.g0_error().unwrap(), f.g1_error().unwrap(), f.g2_error().unwrap()];
         agr_c.check_all("errors", &errors, &fs(&c["err"]));
         let face = f.shape().unwrap();
-        if !compare_text(&mut agr_c, "face", &brep_write::write(face), c["out"].as_str().unwrap()) {
+        if !compare_text(&mut agr_c, "face", &brep_tools::write(face), c["out"].as_str().unwrap()) {
             fails.push(format!("{who}: the faces are not built alike"));
             if only.is_some() {
-                eprintln!("{}\n---- OCCT\n{}", brep_write::write(face), c["out"].as_str().unwrap());
+                eprintln!("{}\n---- OCCT\n{}", brep_tools::write(face), c["out"].as_str().unwrap());
             }
             continue;
         }

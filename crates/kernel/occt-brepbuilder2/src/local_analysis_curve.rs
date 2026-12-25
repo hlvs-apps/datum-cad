@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use occt_geom::lprop::CLProps;
+use occt_geom::CLProps;
 use occt_geom::{HCurve, Shape};
 
 use crate::error::{Error, Result};

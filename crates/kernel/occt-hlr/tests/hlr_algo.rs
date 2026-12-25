@@ -80,7 +80,7 @@ fn hlr_algo_differential() {
                     let (x, y, z) = pr.project_xyz(&p);
                     let v = Vec3::new(1.5, -0.7, 2.3);
                     let (p2d1, vd1) = pr.project_d1(&p, &v);
-                    let ray = pr.shoot(p2.x(), p2.y());
+                    let ray = pr.shoot(p2.x(), p2.y()).unwrap();
                     let ep2 = fa::<2>(&cp["p2"]);
                     let exyz = fa::<3>(&cp["xyz"]);
                     let ed1p = fa::<2>(&cp["d1p"]);
@@ -198,5 +198,5 @@ fn hlr_algo_differential() {
     ag_mm.assert_within("hlr_algo/minmax", 0);
     ag_intrv.assert_within("hlr_algo/intrv", 0);
     ag_es.assert_within("hlr_algo/edge_status", 0);
-    ag_proj.assert_within("hlr_algo/projector", 4);
+    ag_proj.assert_within("hlr_algo/projector", 0);
 }

@@ -18,7 +18,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface,
 use occt_bspl::bsplclib;
 use occt_convert::{geom2d_convert, ParameterisationType};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::lprop::CLProps;
+use occt_geom::CLProps;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
 use occt_gp::{Dir, Pnt2d, Vec2d};
 use occt_topo::brep::tool as brep_tool;

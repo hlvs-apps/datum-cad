@@ -15,6 +15,7 @@ use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topopebrep::ds::{self, DataStructure};
 
 use crate::error::{Error, Result};
+use crate::linear::MAX_TURNS;
 
 /// `ChFiKPart_IndexSurfaceInDS`: puts a surface into the data structure and gives its index.
 pub fn index_surface_in_ds(s: Surface, dstr: &DataStructure) -> i32 {
@@ -26,20 +27,27 @@ pub fn index_curve_in_ds(c: Option<Curve>, dstr: &DataStructure) -> i32 {
     dstr.add_curve(&mut ds::Curve::new(c.map(Arc::new), 0.0, false))
 }
 
-/// `ChFiKPart_InPeriod`.
-pub fn in_period(u: f64, u_first: f64, u_last: f64, eps: f64) -> f64 {
+/// `ChFiKPart_InPeriod`. A parameter further away than `MAX_TURNS` periods is an error: the C++ goes on for ever where a
+/// period no longer changes the number.
+pub fn in_period(u: f64, u_first: f64, u_last: f64, eps: f64) -> Result<f64> {
     let mut u_val = u;
     let period = u_last - u_first;
-    while eps < (u_first - u_val) {
+    let mut turns = 0;
+    while eps < (u_first - u_val) && turns < MAX_TURNS {
         u_val += period;
+        turns += 1;
     }
-    while eps > (u_last - u_val) {
+    while eps > (u_last - u_val) && turns < MAX_TURNS {
         u_val -= period;
+        turns += 1;
+    }
+    if turns == MAX_TURNS {
+        return Err(Error::OutOfRange("ChFiKPart_InPeriod"));
     }
     if u_val < u_first {
         u_val = u_first;
     }
-    u_val
+    Ok(u_val)
 }
 
 /// `ChFiKPart_PCurve`: straight line in BSpline form to guarantee parameters.

@@ -8,7 +8,8 @@ use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{GeomSurface, HSurface, Shape};
 use occt_gp::{Dir, Pnt, Vec3};
 
-use crate::brep_lib::regularity::{compute_curvatures, cslib_normal, Curvatures};
+use occt_geom::lprop::{curvatures, Curvatures};
+use occt_geom::{cslib, SurfD2};
 use crate::error::{Error, Result};
 
 /// `LocalAnalysis_StatusErrorType`
@@ -70,21 +71,20 @@ impl SLProps {
     }
 
     /// `IsNormalDefined` and `Normal`
-    fn normal(&self) -> Result<Option<Dir>> {
-        cslib_normal(&self.d1u, &self.d1v, self.lin_tol)
+    fn normal(&self) -> Option<Dir> {
+        cslib::normal(&self.d1u, &self.d1v, self.lin_tol).1
     }
 
     /// `IsCurvatureDefined` and what it computes. The second derivatives are needed.
     fn curvature(&self) -> Result<Option<Curvatures>> {
-        let Some(normal) = self.normal()? else {
-            return Ok(None);
-        };
+        let Some(normal) = self.normal() else { return Ok(None) };
         let tol2 = self.lin_tol * self.lin_tol;
         let tangent = |d1: &Vec3, d2: &Vec3| d1.square_magnitude() > tol2 || d2.square_magnitude() > tol2;
         if !tangent(&self.d1u, &self.d2u) || !tangent(&self.d1v, &self.d2v) {
             return Ok(None);
         }
-        compute_curvatures(&self.d1u, &self.d1v, &self.d2u, &self.d2v, &self.duv, &normal)
+        let d = SurfD2 { p: self.p, d1u: self.d1u, d1v: self.d1v, d2u: self.d2u, d2v: self.d2v, d2uv: self.duv };
+        Ok(curvatures(&d, &normal))
     }
 }
 
@@ -264,7 +264,7 @@ impl SurfaceContinuity {
 
     /// `SurfG1`
     fn surf_g1(&mut self, s1: &SLProps, s2: &SLProps) -> Result<()> {
-        match (s1.normal()?, s2.normal()?) {
+        match (s1.normal(), s2.normal()) {
             (Some(d1), Some(d2)) => self.cont_g1 = acute(d1.angle(&d2)),
             _ => self.fail(StatusErrorType::NormalNotDefined),
         }

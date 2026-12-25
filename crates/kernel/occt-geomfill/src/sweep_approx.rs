@@ -761,6 +761,7 @@ struct SweepEval<'a, 'b> {
 }
 
 impl EvaluatorFunction for SweepEval<'_, '_> {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         _dimension: i32,

@@ -12,16 +12,11 @@ use std::f64::consts::PI;
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_convert::ParameterisationType;
+use occt_geom::cslib::{dnnormal, dnnuv, normal_singular, NormalStatus, VecArray2};
 use occt_geom::{Circle, Curve, Shape as GeomAbsShape, TrimmedCurve};
 use occt_gp::{Ax2, Circ, Dir, Pnt, Pnt2d, Vec3};
 
 use crate::error::Result;
-
-use self::cslib::{dnnormal, dnnuv, normal_singular, NormalStatus, VecArray2};
-
-#[allow(dead_code, clippy::all)]
-pub mod cslib;
-pub mod geom_fill_circle;
 
 pub mod ch_asym;
 pub mod ch_asym_inv;
@@ -162,7 +157,7 @@ fn singular_normal(surf: &SurfaceAdaptor, p2d: Pnt2d) -> Result<(NormalStatus, O
     let mut der_nuv = VecArray2::new(MAX_ORDER + 1, MAX_ORDER + 1);
     for i in 0..=MAX_ORDER {
         for j in 0..=MAX_ORDER {
-            der_nuv.set(i, j, dnnuv(i, j, &der_surf));
+            der_nuv.set(i, j, dnnuv(i, j, &der_surf, &der_surf));
         }
     }
     let (stat, normal, order_u, order_v) = normal_singular(

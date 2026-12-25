@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, Curve, Surface, ToroidalSurface};
-use occt_gp::{elclib, elslib, precision, Ax22d, Ax3, Dir, Dir2d, Lin2d, Pln, Pnt, Pnt2d};
+use occt_gp::{elclib, elslib, precision, Ax22d, Ax3, Dir2d, Lin2d, Pln, Pnt, Pnt2d};
 use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
@@ -19,6 +19,7 @@ use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
 use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 /// Port of `ChFiKPart_MakeRotule`.
 #[allow(clippy::too_many_arguments)]
@@ -76,7 +77,7 @@ pub fn make_rotule(
     data.change_surf(index_surface_in_ds(gtor, dstr));
 
     let (mut pp, du, dv) = elslib::torus_d1(0.0, FRAC_PI_2, &ppos, r, r);
-    let drot = Dir::from_vec(du.crossed(&dv))?;
+    let drot = dir_unchecked(du.crossed(&dv));
     let reversecur = drot.dot(&dpl_nat) <= 0.0;
     let reversefil = drot.dot(&dfpl) <= 0.0;
     *data.change_orientation() = if reversefil {
@@ -91,10 +92,10 @@ pub fn make_rotule(
     let (u, v) = elslib::plane_parameters(pl.position(), &pcirc);
     let p2dcirc = Pnt2d::new(u, v);
     let dx2d = Dir2d::new(dpl1.dot(pos.x_direction()), dpl1.dot(pos.y_direction()))?;
-    let dy2d = Dir2d::new(
+    let dy2d = dir2d_unchecked(
         ppos.y_direction().dot(pos.x_direction()),
         ppos.y_direction().dot(pos.y_direction()),
-    )?;
+    );
     let circ2dax = Ax22d::new(p2dcirc, dx2d, dy2d);
     let gc2d = Curve2d::Circle(Circle2d::from_ax22d(circ2dax, r)?);
     let gl2d = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(Pnt2d::new(0.0, FRAC_PI_2), Dir2d::DX)));

@@ -32,6 +32,7 @@ pub struct CSWalking {
     fleche: f64,
     param: f64,
     firstparam: f64,
+    firstsol: Option<Vector>,
     previous_p: BlendPoint,
     rebrou: bool,
     iscomplete: bool,
@@ -53,6 +54,7 @@ impl CSWalking {
             fleche: 0.0,
             param: 0.0,
             firstparam: 0.0,
+            firstsol: None,
             previous_p: BlendPoint::default(),
             rebrou: false,
             iscomplete: false,
@@ -128,7 +130,7 @@ impl CSWalking {
         } else {
             sol = par_dep.clone();
         }
-        for _i in 1..=nbvar {}
+        self.firstsol = Some(sol.clone());
         let state = self.test_arret(func, &sol, false, BlendStatus::Ok)?;
         if state != BlendStatus::Ok {
             return Ok(());
@@ -168,9 +170,7 @@ impl CSWalking {
             return Ok(true);
         }
         self.sens = -self.sens;
-        let nbvar = func.nb_variables();
-        let mut sol = Vector::new(1, nbvar);
-        for _i in 1..=nbvar {}
+        let mut sol = self.firstsol.clone().ok_or(NULL)?;
         self.param = self.firstparam;
         self.internal_perform(func, &mut sol, pmin)?;
         self.sens = -self.sens;

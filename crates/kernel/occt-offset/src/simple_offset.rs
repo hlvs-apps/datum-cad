@@ -1,31 +1,31 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `BRepOffset_SimpleOffset.hxx` / `BRepOffset_SimpleOffset.cxx`.
-//!
-//! Topology-preserving simple offset modification without surface intersection.
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! `BRepOffset_SimpleOffset.{hxx,cxx}`: moves each face along its normal and keeps the topology. Nothing is intersected.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use occt_bop::{IndexedDataMap, ShapeKey};
-use occt_brepadaptor::curve::CurveAdaptor;
-use occt_brepadaptor::curve_on_surface::CurveOnSurface;
-use occt_brepadaptor::surface::SurfaceAdaptor;
+use occt_bop::OrientedShapeKey;
+use occt_brepadaptor::{CurveAdaptor, CurveOnSurface};
 use occt_brepbuilder::MakeEdge;
-use occt_brepbuilder2::brep_lib::curves::build_curves3d;
+use occt_brepbuilder2::brep_lib::build_curves3d;
 use occt_brepbuilder2::modifier::{Modification, NewSurface};
 use occt_check::validate_edge::ValidateEdge;
+use occt_geom::geom2d::HCurve2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, HSurface};
 use occt_gp::{Pnt, XYZ};
 use occt_topo::brep::{tool as bt, Continuity};
-use occt_topo::{top_exp, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{
+    top_exp, topods, Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Location, Orientation, Shape, ShapeEnum,
+    Vertex,
+};
 
 use crate::brep_offset;
+use crate::error::{Error, Result};
 
 #[derive(Clone)]
 struct NewFaceData {
     offset_s: HSurface,
-    loc: Location,
+    l: Location,
     tol: f64,
     rev_wires: bool,
     rev_face: bool,
@@ -34,295 +34,206 @@ struct NewFaceData {
 #[derive(Clone)]
 struct NewEdgeData {
     offset_c: Option<HCurve>,
-    loc: Location,
+    l: Location,
     tol: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct NewVertexData {
-    pnt: Pnt,
+    p: Pnt,
     tol: f64,
 }
 
-/// Port of `BRepOffset_SimpleOffset`.
+/// `BRepOffset_SimpleOffset`. The maps tell orientations apart, as those of C++ do: an edge is found the way round in
+/// which the shape has it first.
 pub struct SimpleOffset {
-    face_info: HashMap<ShapeKey, NewFaceData>,
-    edge_info: HashMap<ShapeKey, NewEdgeData>,
-    vertex_info: HashMap<ShapeKey, NewVertexData>,
+    face_info: HashMap<OrientedShapeKey, NewFaceData>,
+    edge_info: HashMap<OrientedShapeKey, NewEdgeData>,
+    vertex_info: HashMap<OrientedShapeKey, NewVertexData>,
     offset_value: f64,
     tolerance: f64,
 }
 
+fn key(s: &Shape) -> OrientedShapeKey {
+    OrientedShapeKey(s.clone())
+}
+
 impl SimpleOffset {
-    pub fn new(input_shape: &Shape, offset_value: f64, tolerance: f64) -> Self {
+    /// `the_tolerance`: how close the poles of one side of a B-spline surface have to be to count as one point.
+    pub fn new(the_input_shape: &Shape, the_offset_value: f64, the_tolerance: f64) -> Result<Self> {
         let mut s = Self {
             face_info: HashMap::new(),
             edge_info: HashMap::new(),
             vertex_info: HashMap::new(),
-            offset_value,
-            tolerance,
+            offset_value: the_offset_value,
+            tolerance: the_tolerance,
         };
-        s.fill_offset_data(input_shape);
-        s
+        s.fill_offset_data(the_input_shape)?;
+        Ok(s)
     }
 
-    fn fill_offset_data(&mut self, shape: &Shape) {
-        self.face_info.clear();
-        self.edge_info.clear();
-        self.vertex_info.clear();
-
-        let mut exp_f = Explorer::find(shape, ShapeEnum::Face);
-        while exp_f.more() {
-            if let Ok(face) = Face::try_from(exp_f.current().clone()) {
-                self.fill_face_data(&face);
-            }
-            exp_f.next();
+    /// `BRepOffset_SimpleOffset::FillOffsetData`
+    fn fill_offset_data(&mut self, the_shape: &Shape) -> Result<()> {
+        for f in Explorer::find(the_shape, ShapeEnum::Face) {
+            self.fill_face_data(&topods::face(&f)?)?;
         }
-
-        let mut edge_face_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
-        map_shapes_and_ancestors(shape, ShapeEnum::Edge, ShapeEnum::Face, &mut edge_face_map);
-        for idx in 0..edge_face_map.len() {
-            let (ek, faces) = edge_face_map.get_index(idx).unwrap();
-            if let Ok(edge) = Edge::try_from(ek.0.clone()) {
-                self.fill_edge_data(&edge, faces);
-            }
+        let mut edge_face_map = IndexedDataMapOfShapeListOfShape::new();
+        top_exp::map_shapes_and_ancestors(the_shape, ShapeEnum::Edge, ShapeEnum::Face, &mut edge_face_map);
+        for (e, faces) in edge_face_map.iter() {
+            self.fill_edge_data(&topods::edge(e)?, faces)?;
         }
-
-        let mut vertex_edge_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
-        map_shapes_and_ancestors(
-            shape,
-            ShapeEnum::Vertex,
-            ShapeEnum::Edge,
-            &mut vertex_edge_map,
-        );
-        for idx in 0..vertex_edge_map.len() {
-            let (vk, edges) = vertex_edge_map.get_index(idx).unwrap();
-            if let Ok(vertex) = Vertex::try_from(vk.0.clone()) {
-                self.fill_vertex_data(&vertex, edges);
-            }
+        let mut vertex_edge_map = IndexedDataMapOfShapeListOfShape::new();
+        top_exp::map_shapes_and_ancestors(the_shape, ShapeEnum::Vertex, ShapeEnum::Edge, &mut vertex_edge_map);
+        for (v, edges) in vertex_edge_map.iter() {
+            self.fill_vertex_data(&topods::vertex(v)?, edges)?;
         }
+        Ok(())
     }
 
-    fn fill_face_data(&mut self, face: &Face) {
-        let (Some(surf), _loc) = bt::surface(face) else {
-            return;
-        };
-        let surf = brep_offset::collapse_singularities(&surf, face, self.tolerance);
-        let mult = if face.orientation() == Orientation::Reversed {
-            -1.0
-        } else {
-            1.0
-        };
-        let Ok((offset_s, _status)) =
-            brep_offset::surface(&surf, mult * self.offset_value, true)
-        else {
-            return;
-        };
+    /// `BRepOffset_SimpleOffset::FillFaceData`
+    fn fill_face_data(&mut self, the_face: &Face) -> Result<()> {
+        // The surface takes the location of the face, the new face has none.
+        let s = bt::surface_transformed(the_face)?.ok_or(Error::NullObject("BRepOffset_SimpleOffset::FillFaceData"))?;
+        let s = brep_offset::collapse_singularities(&s, the_face, self.tolerance);
+        let mult = if the_face.orientation() == Orientation::Reversed { -1.0 } else { 1.0 };
+        let (offset_s, _status) = brep_offset::surface(&s, mult * self.offset_value, true)?;
         let nfd = NewFaceData {
             offset_s,
-            loc: Location::default(),
-            tol: bt::tolerance_face(face),
+            l: Location::default(),
+            tol: bt::tolerance_face(the_face),
             rev_wires: false,
             rev_face: false,
         };
-        self.face_info.insert(ShapeKey(face.as_shape().clone()), nfd);
+        self.face_info.insert(key(the_face), nfd);
+        Ok(())
     }
 
-    fn fill_edge_data(&mut self, edge: &Edge, faces: &[Shape]) {
-        if faces.is_empty() {
-            return;
-        }
-        let Ok(first_face) = Face::try_from(faces[0].clone()) else {
-            return;
+    /// `BRepOffset_SimpleOffset::FillEdgeData`
+    fn fill_edge_data(&mut self, the_edge: &Edge, faces_list: &[Shape]) -> Result<()> {
+        let null = || Error::NullObject("BRepOffset_SimpleOffset::FillEdgeData");
+        let Some(first) = faces_list.first() else {
+            return Ok(());
         };
-        let Some(nfd) = self.face_info.get(&ShapeKey(first_face.as_shape().clone())) else {
-            return;
+        let Some(nfd) = self.face_info.get(&key(first)) else {
+            return Ok(());
         };
-        let offset_surf = Arc::clone(&nfd.offset_s);
-
-        let (c2d_opt, f, l, _) = bt::curve_on_surface(edge, &first_face);
-        let Some(c2d) = c2d_opt else {
-            return;
-        };
-
-        let Ok(me) = MakeEdge::pcurve_params(&c2d, &offset_surf, f, l) else {
-            return;
-        };
-        let Ok(new_edge) = me.edge() else {
-            return;
-        };
-
-        let tol = max_vertex_tolerance(edge.as_shape());
-        let _ = build_curves3d(new_edge.as_shape(), tol, Continuity::C1, 14, 16);
-
+        // The curve in space is made from the pcurve on the first face.
+        let (c2d, f, l, _) = bt::curve_on_surface(the_edge, &topods::face(first)?);
+        let edge_maker = MakeEdge::pcurve_params(&c2d.ok_or_else(null)?, &nfd.offset_s, f, l)?;
+        let new_edge = edge_maker.edge()?;
+        let tol = bt::max_tolerance(the_edge, ShapeEnum::Vertex);
+        build_curves3d(new_edge, tol, Continuity::C1, 14, 0)?;
         let (offset_c, loc, _, _) = bt::curve(new_edge);
-        let mut edge_tol = 0.0f64;
 
-        if let Some(ref c3d) = offset_c {
-            for fshape in faces {
-                let Ok(cur_face) = Face::try_from(fshape.clone()) else {
+        // How far it is from the curves on the other faces.
+        let mut edge_tol = 0.0;
+        if let Some(offset_c) = &offset_c {
+            for x in faces_list {
+                let Some(nfd) = self.face_info.get(&key(x)) else {
                     continue;
                 };
-                let Some(cur_nfd) = self.face_info.get(&ShapeKey(cur_face.as_shape().clone()))
-                else {
-                    continue;
-                };
-                let (c2d_cur_opt, cf, cl, _) = bt::curve_on_surface(edge, &cur_face);
-                let Some(c2d_cur) = c2d_cur_opt else {
-                    continue;
-                };
-                let Ok(c2d_ad) = Geom2dAdaptorCurve::with_bounds(&c2d_cur, cf, cl) else {
-                    continue;
-                };
-                let Ok(ga_surf) = GeomAdaptorSurface::new(&cur_nfd.offset_s) else {
-                    continue;
-                };
-                let Ok(cos) =
-                    CurveOnSurface::new(c2d_ad.into(), SurfaceAdaptor::Geom(ga_surf))
-                else {
-                    continue;
-                };
-                let Ok(c3d_ad) = GeomAdaptorCurve::with_bounds(c3d, cf, cl) else {
-                    continue;
-                };
-                let c3d_wrap = CurveAdaptor::Geom(c3d_ad);
-                let mut ve = ValidateEdge::new(&c3d_wrap, &cos, true);
-                if ve.process().is_ok() && ve.is_done() {
-                    edge_tol = edge_tol.max(ve.get_max_distance());
+                let (c2d_new, f, l, _) = bt::curve_on_surface(the_edge, &topods::face(x)?);
+                let h_curve2d = Geom2dAdaptorCurve::with_bounds(&c2d_new.ok_or_else(null)?, f, l)?;
+                let h_surface = GeomAdaptorSurface::new(&nfd.offset_s)?;
+                let curve_on_surf = CurveOnSurface::new(h_curve2d.into(), h_surface.into())?;
+                let curve3d = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(offset_c, f, l)?);
+                let mut validate_edge = ValidateEdge::new(&curve3d, &curve_on_surf, true);
+                validate_edge.process()?;
+                if validate_edge.is_done() {
+                    edge_tol = f64::max(edge_tol, validate_edge.get_max_distance());
                 }
             }
         }
-
-        let ned = NewEdgeData {
-            offset_c,
-            loc,
-            tol: bt::tolerance_edge(new_edge).max(edge_tol),
-        };
-        self.edge_info.insert(ShapeKey(edge.as_shape().clone()), ned);
+        let ned = NewEdgeData { offset_c, l: loc, tol: f64::max(bt::tolerance_edge(new_edge), edge_tol) };
+        self.edge_info.insert(key(the_edge), ned);
+        Ok(())
     }
 
-    fn fill_vertex_data(&mut self, vertex: &Vertex, edges: &[Shape]) {
-        if edges.is_empty() {
-            return;
+    /// `BRepOffset_SimpleOffset::FillVertexData`: the vertex goes to the middle of the ends of its edges.
+    fn fill_vertex_data(&mut self, the_vertex: &Vertex, edges_list: &[Shape]) -> Result<()> {
+        if edges_list.is_empty() {
+            return Ok(());
         }
-        let curr_pnt = bt::pnt(vertex);
-        let mut offset_pnts: Vec<Pnt> = Vec::new();
-        let mut max_edge_tol = 0.0f64;
-
-        for eshape in edges {
-            let Ok(edge) = Edge::try_from(eshape.clone()) else {
+        let curr_pnt = bt::pnt(the_vertex);
+        let mut offset_points: Vec<Pnt> = Vec::new();
+        let mut max_edge_tol = 0.0;
+        for x in edges_list {
+            let Some(ned) = self.edge_info.get(&key(x)) else {
                 continue;
             };
-            let Some(ned) = self.edge_info.get(&ShapeKey(edge.as_shape().clone())) else {
+            let edge = topods::edge(x)?;
+            let (Some(c3d), f, l) = bt::curve_transformed(&edge)? else {
                 continue;
             };
-            let (c3d_opt, _l, f, l) = bt::curve(&edge);
-            let Some(c3d) = c3d_opt else {
-                continue;
-            };
-            let (Ok(pnt_f), Ok(pnt_l)) = (c3d.value(f), c3d.value(l)) else {
-                continue;
-            };
-            let sq_f = pnt_f.square_distance(&curr_pnt);
-            let sq_l = pnt_l.square_distance(&curr_pnt);
-            let (min_par, max_par) = if sq_l < sq_f { (l, f) } else { (f, l) };
-
-            if let Some(ref off_c) = ned.offset_c {
-                if let Ok(off_p) = off_c.value(min_par) {
-                    offset_pnts.push(off_p);
-                }
-                let (v1, v2) = top_exp::vertices(&edge, false);
-                if !v1.is_null() && !v2.is_null() && v1.is_same(&v2) {
-                    if let Ok(off_p_last) = off_c.value(max_par) {
-                        offset_pnts.push(off_p_last);
-                    }
-                }
+            let sq_dist_f = c3d.value(f)?.square_distance(&curr_pnt);
+            let sq_dist_l = c3d.value(l)?.square_distance(&curr_pnt);
+            let (min_param, max_param) = if sq_dist_l < sq_dist_f { (l, f) } else { (f, l) };
+            let offset_c = ned.offset_c.as_ref();
+            let offset_c = offset_c.ok_or(Error::NullObject("BRepOffset_SimpleOffset::FillVertexData"))?;
+            offset_points.push(offset_c.value(min_param)?);
+            let (v1, v2) = top_exp::vertices(&edge, false);
+            if v1.is_same(&v2) {
+                offset_points.push(offset_c.value(max_param)?);
             }
-            max_edge_tol = max_edge_tol.max(ned.tol);
+            max_edge_tol = f64::max(max_edge_tol, ned.tol);
         }
-
-        if offset_pnts.is_empty() {
-            return;
+        let mut center = XYZ::default();
+        for p in &offset_points {
+            center += p.xyz();
         }
-
-        let mut sum = XYZ::default();
-        for p in &offset_pnts {
-            sum += p.xyz();
-        }
-        let center = Pnt::from_xyz(sum.divided(offset_pnts.len() as f64));
-
-        let mut sq_max_dist = 0.0f64;
-        for p in &offset_pnts {
-            let d2 = center.square_distance(p);
-            if d2 > sq_max_dist {
-                sq_max_dist = d2;
+        let center = Pnt::from_xyz(center.divided(offset_points.len() as f64));
+        let mut sq_max_dist = 0.0;
+        for p in &offset_points {
+            let sq_dist = center.square_distance(p);
+            if sq_dist > sq_max_dist {
+                sq_max_dist = sq_dist;
             }
         }
-
-        let res_tol = max_edge_tol.max(sq_max_dist.sqrt());
+        let res_tol = f64::max(max_edge_tol, sq_max_dist.sqrt());
         let mult_coeff = 1.001;
-        self.vertex_info.insert(
-            ShapeKey(vertex.as_shape().clone()),
-            NewVertexData {
-                pnt: center,
-                tol: res_tol * mult_coeff,
-            },
-        );
+        self.vertex_info.insert(key(the_vertex), NewVertexData { p: center, tol: res_tol * mult_coeff });
+        Ok(())
     }
 }
 
 impl Modification for SimpleOffset {
     fn new_surface(&self, f: &Face) -> occt_brepbuilder2::Result<Option<NewSurface>> {
-        let Some(nfd) = self.face_info.get(&ShapeKey(f.as_shape().clone())) else {
-            return Ok(None);
-        };
-        Ok(Some(NewSurface {
-            surface: Some(Arc::clone(&nfd.offset_s)),
-            loc: nfd.loc.clone(),
+        Ok(self.face_info.get(&key(f)).map(|nfd| NewSurface {
+            surface: Some(nfd.offset_s.clone()),
+            loc: nfd.l.clone(),
             tol: nfd.tol,
             rev_wires: nfd.rev_wires,
             rev_face: nfd.rev_face,
         }))
     }
 
-    fn new_curve(
-        &self,
-        e: &Edge,
-    ) -> occt_brepbuilder2::Result<Option<(Option<HCurve>, Location, f64)>> {
-        let Some(ned) = self.edge_info.get(&ShapeKey(e.as_shape().clone())) else {
-            return Ok(None);
-        };
-        Ok(Some((ned.offset_c.clone(), ned.loc.clone(), ned.tol)))
+    fn new_curve(&self, e: &Edge) -> occt_brepbuilder2::Result<Option<(Option<HCurve>, Location, f64)>> {
+        Ok(self.edge_info.get(&key(e)).map(|ned| (ned.offset_c.clone(), ned.l.clone(), ned.tol)))
     }
 
     fn new_point(&self, v: &Vertex) -> occt_brepbuilder2::Result<Option<(Pnt, f64)>> {
-        let Some(nvd) = self.vertex_info.get(&ShapeKey(v.as_shape().clone())) else {
-            return Ok(None);
-        };
-        Ok(Some((nvd.pnt, nvd.tol)))
+        Ok(self.vertex_info.get(&key(v)).map(|nvd| (nvd.p, nvd.tol)))
     }
 
+    /// The pcurve stays.
     fn new_curve2d(
         &self,
         e: &Edge,
         f: &Face,
         _new_e: &Edge,
         _new_f: Option<&Face>,
-    ) -> occt_brepbuilder2::Result<Option<(Option<occt_geom::geom2d::HCurve2d>, f64)>> {
-        let (c2d, _, _, _) = bt::curve_on_surface(e, f);
-        let mut tol = bt::tolerance_edge(e);
-        if let Some(ned) = self.edge_info.get(&ShapeKey(e.as_shape().clone())) {
-            tol = ned.tol;
-        }
+    ) -> occt_brepbuilder2::Result<Option<(Option<HCurve2d>, f64)>> {
+        let tol = self.edge_info.get(&key(e)).map_or_else(|| bt::tolerance_edge(e), |ned| ned.tol);
+        let (c2d, _, _, stored) = bt::curve_on_surface(e, f);
+        // On a plane without a stored pcurve C++ computes a new curve each time, here two faces could share one.
+        let c2d = if stored { c2d } else { c2d.map(|c| Arc::new(c.as_ref().clone())) };
         Ok(Some((c2d, tol)))
     }
 
+    /// The parameter stays.
     fn new_parameter(&self, v: &Vertex, e: &Edge) -> occt_brepbuilder2::Result<Option<(f64, f64)>> {
-        let p = bt::parameter(v, e).unwrap_or(0.0);
-        let mut tol = bt::tolerance_vertex(v);
-        if let Some(nvd) = self.vertex_info.get(&ShapeKey(v.as_shape().clone())) {
-            tol = nvd.tol;
-        }
+        let p = bt::parameter(v, e)?;
+        let tol = self.vertex_info.get(&key(v)).map_or_else(|| bt::tolerance_vertex(v), |nvd| nvd.tol);
         Ok(Some((p, tol)))
     }
 
@@ -337,37 +248,4 @@ impl Modification for SimpleOffset {
     ) -> occt_brepbuilder2::Result<Continuity> {
         Ok(bt::continuity_faces(e, f1, f2))
     }
-}
-
-/// Helper equivalent to `TopExp::MapShapesAndAncestors`.
-pub(crate) fn map_shapes_and_ancestors(
-    shape: &Shape,
-    ts: ShapeEnum,
-    ta: ShapeEnum,
-    out: &mut IndexedDataMap<ShapeKey, Vec<Shape>>,
-) {
-    let mut exp_a = Explorer::find(shape, ta);
-    while exp_a.more() {
-        let anc = exp_a.current().clone();
-        let mut exp_s = Explorer::find(&anc, ts);
-        while exp_s.more() {
-            let k = ShapeKey(exp_s.current().clone());
-            out.entry_or_default(k).push(anc.clone());
-            exp_s.next();
-        }
-        exp_a.next();
-    }
-}
-
-/// Helper equivalent to `BRep_Tool::MaxTolerance(shape, TopAbs_VERTEX)`.
-pub(crate) fn max_vertex_tolerance(shape: &Shape) -> f64 {
-    let mut max_tol = 0.0f64;
-    let mut exp = Explorer::find(shape, ShapeEnum::Vertex);
-    while exp.more() {
-        if let Ok(v) = Vertex::try_from(exp.current().clone()) {
-            max_tol = max_tol.max(bt::tolerance_vertex(&v));
-        }
-        exp.next();
-    }
-    max_tol
 }

@@ -18,7 +18,8 @@ use crate::chfids::ChFiDSSurfData;
 use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds, pcurve, proj_pc, translate_curve2d};
 use occt_topopebrep::ds::DataStructure;
 use crate::error::{Error, Result};
-use occt_extrema2::gce::gce_make_circ_3p;
+use crate::linear::dir_unchecked;
+use occt_gce::gce::MakeCirc;
 
 /// Port of `ChFiKPart_Sphere`.
 #[allow(clippy::too_many_arguments)]
@@ -42,7 +43,7 @@ pub fn make_sphere(
         d1u: v1,
         d1v: v2,
     } = s1.d1(ps1.x(), ps1.y())?;
-    let dnat1 = Dir::from_vec(v1.crossed(&v2))?;
+    let dnat1 = dir_unchecked(v1.crossed(&v2));
     let mut ds1 = dnat1;
     let mut df1 = dnat1;
     if or1 == Orientation::Reversed {
@@ -53,7 +54,7 @@ pub fn make_sphere(
     }
     let p2 = s2.value(p1s2.x(), p1s2.y())?;
     let p3 = s2.value(p2s2.x(), p2s2.y())?;
-    let ci = gce_make_circ_3p(&p1, &p2, &p3).map_err(|_| Error::NotDone("gce_MakeCirc"))?;
+    let ci = MakeCirc::pnt_pnt_pnt(&p1, &p2, &p3).map_err(|_| Error::NotDone("gce_MakeCirc"))?;
     let di = *ci.axis().direction();
     let pp = *ci.location();
     let rr = ci.radius();
@@ -136,7 +137,7 @@ pub fn make_sphere(
         d1u: v1,
         d1v: v2,
     } = s2.d1(p1s2.x(), p1s2.y())?;
-    let ds2 = Dir::from_vec(v1.crossed(&v2))?;
+    let ds2 = dir_unchecked(v1.crossed(&v2));
     let trans2 = if ds2.dot(&dddx) <= 0.0 {
         Orientation::Reversed
     } else {

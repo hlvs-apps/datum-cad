@@ -113,7 +113,7 @@ impl BRepAdaptorCurve {
 }
 
 /// For BRepLProp_CLProps.
-impl occt_geom::lprop::LPropCurve for BRepAdaptorCurve {
+impl occt_geom::LPropCurve for BRepAdaptorCurve {
     fn first_parameter(&self) -> f64 {
         self.tc.first_parameter()
     }

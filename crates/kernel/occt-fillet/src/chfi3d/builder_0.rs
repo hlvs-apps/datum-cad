@@ -40,7 +40,7 @@ use occt_geom::geom2d::{
     BSplineCurve2d, BezierCurve2d, Circle2d, Curve2d, Ellipse2d, GeomCurve2d, HCurve2d, Hyperbola2d, Line2d, Parabola2d,
     TrimmedCurve2d,
 };
-use occt_geom::lprop::CLProps;
+use occt_geom::CLProps;
 use occt_geom::{
     BSplineCurve, BezierCurve, Circle, Curve, CurveType, Ellipse, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface,
     GeomCurve, GeomSurface, HCurve, HSurface, Line, RectangularTrimmedSurface, Shape as GeomAbsShape, Surface, SurfaceType,

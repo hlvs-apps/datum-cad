@@ -20,9 +20,9 @@
 pub mod brep_lib;
 pub mod curvlin;
 pub mod error;
-pub mod extrema;
 pub mod find_surface;
-pub mod gcpnts;
+pub use occt_extrema::gcpnts;
+pub mod history;
 pub mod local_analysis;
 pub mod local_analysis_curve;
 pub mod make_edge;

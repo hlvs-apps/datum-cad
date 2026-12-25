@@ -57,7 +57,7 @@ impl PaveFiller {
         let is_new = self.ds().is_new_shape(nv);
         let sd_opt = self.ds().has_shape_sd(nv);
         if is_new || sd_opt.is_some() || !self.non_destructive {
-            let nv_new = sd_opt.unwrap_or(nv);
+            let nv_new = if is_new { nv } else { sd_opt.unwrap_or(nv) };
             if let Some(v_sd) = self.ds().shape(nv_new).as_vertex() {
                 let tol_v = bt::tolerance_vertex(&v_sd);
                 if tol_v < tol_new {

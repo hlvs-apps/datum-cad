@@ -1,489 +1,417 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `ShapeUpgrade_WireDivide.{hxx,cxx}`.
+//! ShapeUpgrade_WireDivide: cuts the edges of a wire, and gives the pieces their curves, ranges and vertices.
 
-use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomCurve, GeomSurface};
-use occt_gp::precision;
-use occt_shapeanalysis::shape_analysis::{ShapeAnalysisEdge, TransferParameters};
-use occt_shapeanalysis::shape_build::ShapeBuildEdge;
-use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
-use occt_topo::brep::tool;
-use occt_topo::{top_exp, Builder, Edge, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
+use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
+use occt_brepbuilder::make_face::MakeFace;
+use occt_brepbuilder::MakeWire;
+use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface};
+use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_analysis::curve::AdaptorCurveTool;
+use occt_shapeanalysis::shape_analysis::{ShapeAnalysisCurve, ShapeAnalysisEdge, TransferParametersProj};
+use occt_shapefix::compose_shell::TransferParamTool;
 
-use crate::edge_divide::EdgeDivide;
-use crate::split_curve::{SplitCurve2d, SplitCurve3d};
+use crate::edge_divide::{split_curve2d, split_curve3d, EdgeDivide, HSplitCurve2d, HSplitCurve3d};
+use crate::fix_small_curves::SmallCurves;
+use crate::split_curve::{Split2d, Split3d};
 use crate::tool::ShapeUpgradeTool;
+use crate::{Error, Result};
 
-/// Port of `ShapeUpgrade_WireDivide`.
-#[derive(Clone, Debug)]
 pub struct WireDivide {
     pub tool: ShapeUpgradeTool,
+    pub face: Face,
     pub wire: Wire,
-    pub face: Option<Face>,
+    pub split3d: HSplitCurve3d,
+    pub split2d: HSplitCurve2d,
     pub edge_divide: EdgeDivide,
-    pub transfer_param_tool: TransferParameters,
+    pub transfer: TransferParamTool,
+    /// 0: only curves in the parameters, 1: only curves in space, 2: both.
     pub edge_mode: i32,
-    pub status: i32,
+    /// The tool for small curves is ShapeUpgrade_FixSmallBezierCurves.
+    pub small_bezier: bool,
+    pub(crate) status: i32,
 }
 
 impl Default for WireDivide {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl WireDivide {
-    pub fn new() -> Self {
-        Self {
-            tool: ShapeUpgradeTool::new(),
+        WireDivide {
+            tool: ShapeUpgradeTool::default(),
+            face: Face::default(),
             wire: Wire::default(),
-            face: None,
-            edge_divide: EdgeDivide::new(),
-            transfer_param_tool: TransferParameters::new(),
+            split3d: split_curve3d(Split3d::Plain),
+            split2d: split_curve2d(Split2d::Plain),
+            edge_divide: EdgeDivide::new(false),
+            transfer: TransferParamTool::Proj(Box::default()),
             edge_mode: 2,
+            small_bezier: false,
             status: 0,
         }
     }
+}
 
-    pub fn init(&mut self, w: Wire, f: Option<Face>) {
-        self.wire = w;
-        self.face = f;
-        self.status = encode_status(Status::Ok);
-    }
-
-    pub fn load_wire(&mut self, w: Wire) {
-        self.wire = w;
-    }
-
-    pub fn load_edge(&mut self, e: &Edge) {
-        let mut mw = occt_brepbuilder2::make_wire::MakeWire::new();
-        let _ = mw.add_edge(e);
-        if mw.is_done() {
-            if let Ok(w) = mw.wire() {
-                self.load_wire(w.clone());
+/// CorrectSplitValues: the values moved from one curve to the other are set on the ones that are there, and kept in order.
+fn correct_split_values(orig3d: &[f64], orig2d: &[f64], new2d: &mut [f64], new3d: &mut [f64]) {
+    let (mut fix2d, mut fix3d) = (vec![false; orig3d.len()], vec![false; orig2d.len()]);
+    fn take(from: &[f64], other: &[f64], new: &mut [f64], back: &mut [f64], fixed: &mut [bool], fixed_back: &mut [bool]) {
+        for i in 0..other.len() {
+            let found = from.iter().position(|v| (new[i] - v).abs() < P_CONFUSION);
+            if let Some(k) = found.filter(|&k| !fixed_back[k]) {
+                new[i] = from[k];
+                fixed[i] = true;
+                back[k] = other[i];
+                fixed_back[k] = true;
             }
         }
     }
+    take(orig2d, orig3d, new2d, new3d, &mut fix2d, &mut fix3d);
+    take(orig3d, orig2d, new3d, new2d, &mut fix3d, &mut fix2d);
+    in_order(new2d, &mut fix2d, orig3d[orig3d.len() - 1]);
+    in_order(new3d, &mut fix3d, orig2d[orig2d.len() - 1]);
+}
 
-    pub fn set_face(&mut self, f: Option<Face>) {
-        self.face = f;
+/// Values closer together than the precision are moved apart. `end` is the last value of the other curve, as in OCCT.
+fn in_order(v: &mut [f64], fixed: &mut [bool], end: f64) {
+    const STEP: f64 = 2. * P_CONFUSION;
+    let n = v.len();
+    for i in 0..n - 1 {
+        if v[i + 1] - v[i] < P_CONFUSION {
+            if fixed[i + 1] {
+                let tmp = v[i + 1];
+                v[i + 1] = v[i] + STEP;
+                v[i] = tmp;
+                fixed[i] = true;
+                fixed[i + 1] = false;
+            } else {
+                v[i + 1] = v[i] + STEP;
+            }
+        }
+    }
+    if v[n - 1] > end {
+        let mut ind = n - 1;
+        while ind > 0 && !fixed[ind] {
+            ind -= 1;
+        }
+        let mut last = v[ind];
+        for x in v[ind..].iter_mut().rev() {
+            *x = last;
+            last -= STEP;
+        }
+    }
+}
+
+fn is_bounded(c: &Curve) -> bool {
+    matches!(c, Curve::BSpline(_) | Curve::Bezier(_) | Curve::Trimmed(_))
+}
+
+fn is_bounded_2d(c: &Curve2d) -> bool {
+    matches!(c, Curve2d::BSpline(_) | Curve2d::Bezier(_) | Curve2d::Trimmed(_))
+}
+
+/// The pieces of the curves of an edge, and the values at their ends.
+struct Pieces {
+    curves3d: Vec<HCurve>,
+    curves2d: Vec<HCurve2d>,
+    /// For a seam: the pieces of the second curve.
+    reversed: Option<Vec<HCurve2d>>,
+    knots3d: Vec<f64>,
+    knots2d: Vec<f64>,
+    same_range: bool,
+}
+
+/// Vertices inside an edge, with their parameters.
+type InnerVertices = Vec<(Vertex, f64)>;
+
+impl WireDivide {
+    pub fn load_wire(&mut self, w: &Wire) {
+        self.wire = w.clone();
     }
 
-    pub fn set_edge_mode(&mut self, mode: i32) {
-        self.edge_mode = mode;
+    pub fn load_edge(&mut self, e: &Edge) -> Result<()> {
+        if let Ok(w) = MakeWire::from_edges(std::slice::from_ref(e))?.wire() {
+            self.wire = w.clone();
+        }
+        Ok(())
     }
 
-    pub fn set_edge_divide_tool(&mut self, ed: EdgeDivide) {
-        self.edge_divide = ed;
-    }
-
-    pub fn set_split_curve3d_tool(&mut self, t: SplitCurve3d) {
-        self.edge_divide.set_split_curve3d_tool(t);
-    }
-
-    pub fn set_split_curve2d_tool(&mut self, t: SplitCurve2d) {
-        self.edge_divide.set_split_curve2d_tool(t);
-    }
-
-    pub fn set_transfer_param_tool(&mut self, tp: TransferParameters) {
-        self.transfer_param_tool = tp;
-    }
-
-    pub fn wire(&self) -> &Wire {
-        &self.wire
+    pub fn set_surface(&mut self, s: &HSurface) -> Result<()> {
+        self.face = MakeFace::surface(s, CONFUSION)?.face_result()?.clone();
+        Ok(())
     }
 
     pub fn status(&self, s: Status) -> bool {
         decode_status(self.status, s)
     }
 
-    pub fn perform(&mut self) {
+    pub fn perform(&mut self) -> Result<()> {
         self.status = encode_status(Status::Ok);
-        let b = Builder;
-        let sae = ShapeAnalysisEdge::new();
-        let sbe = ShapeBuildEdge::new();
-
-        let new_wire = b.make_wire();
-        let is_split_3d = match self.edge_mode {
-            0 => self.face.is_none(),
-            1 => self.face.is_some(),
+        let ctx = self.tool.context();
+        let new_wire = Builder.make_wire();
+        let is_split3d = match self.edge_mode {
+            0 => self.face.is_null(),
+            1 => !self.face.is_null(),
             _ => true,
         };
-        self.edge_divide.set_face(self.face.clone());
-        self.edge_divide.tool.set(&self.tool);
-        if !is_split_3d {
-            self.edge_divide.split_curve3d_tool.criterion = None;
+        self.edge_divide.face = self.face.clone();
+        if is_split3d {
+            self.edge_divide.split3d = self.split3d.clone();
         }
-
-        let children = crate::children(self.wire.as_shape());
-        for child in children {
-            let sh = self.tool.ensure_context().apply(&child, ShapeEnum::Shape);
-            let mut exp = top_exp::Explorer::new(&sh, ShapeEnum::Edge, ShapeEnum::Shape);
-            while exp.more() {
-                let Some(e) = crate::as_edge(exp.current()) else {
-                    exp.next();
-                    continue;
-                };
-                exp.next();
-
-                if matches!(e.orientation(), Orientation::Internal | Orientation::External) {
-                    let _ = b.add(&new_wire, &e.into());
+        self.edge_divide.split2d = self.split2d.clone();
+        for x in TIter::new(&self.wire, false, true) {
+            for e in Explorer::find(&ctx.apply(&x), ShapeEnum::Edge) {
+                let edge = as_e(&e);
+                let bounds = matches!(e.orientation(), Orientation::Forward | Orientation::Reversed);
+                if !bounds || !self.edge_divide.compute(&edge)? {
+                    Builder.add(&new_wire, &e)?;
                     continue;
                 }
-
-                if !self.edge_divide.compute(&e) {
-                    let _ = b.add(&new_wire, &e.into());
-                    continue;
-                }
-
-                let has_3d = self.edge_divide.has_curve3d;
-                let has_2d = self.edge_divide.has_curve2d;
-
-                self.transfer_param_tool.set_max_tolerance(self.tool.max_tolerance());
-                if let Some(ref f) = self.face {
-                    self.transfer_param_tool.init(&e, f);
-                } else {
-                    self.transfer_param_tool.init(&e, &Face::default());
-                }
-                let was_sr = self.transfer_param_tool.is_same_range();
-
-                let orig3d = self.edge_divide.knots3d.clone();
-                let orig2d = self.edge_divide.knots2d.clone();
-
-                let mut split2d_from_3d = Vec::new();
-                let mut split3d_from_2d = Vec::new();
-                if has_2d && has_3d {
-                    split2d_from_3d = self.transfer_param_tool.perform_seq(&orig3d, true);
-                    split3d_from_2d = self.transfer_param_tool.perform_seq(&orig2d, false);
-                    correct_split_values(&orig3d, &orig2d, &mut split2d_from_3d, &mut split3d_from_2d);
-                }
-
-                if has_2d {
-                    if !orig3d.is_empty() && split2d_from_3d.len() > 2 {
-                        let inner = &split2d_from_3d[1..split2d_from_3d.len() - 1];
-                        self.edge_divide.split_curve2d_tool.set_split_values(inner);
-                    }
-                    self.edge_divide.split_curve2d_tool.build(true);
-                }
-                if has_3d {
-                    if !orig2d.is_empty() && split3d_from_2d.len() > 2 {
-                        let inner = &split3d_from_2d[1..split3d_from_2d.len() - 1];
-                        self.edge_divide.split_curve3d_tool.set_split_values(inner);
-                    }
-                    self.edge_divide.split_curve3d_tool.build(true);
-                }
-
-                let knots2d = self.edge_divide.split_curve2d_tool.split_values().to_vec();
-                let knots3d = self.edge_divide.split_curve3d_tool.split_values().to_vec();
-
-                let mut is_seam = if let Some(ref f) = self.face {
-                    tool::is_closed_on_face(&e, f)
-                } else {
-                    false
-                };
-
-                let segs2d = if has_2d {
-                    self.edge_divide.split_curve2d_tool.get_curves().to_vec()
-                } else {
-                    Vec::new()
-                };
-                let mut segs2d_r = Vec::new();
-                if is_seam {
-                    if let Some(ref f) = self.face {
-                        let erev = e.reversed();
-                        let (c2, f2, l2) = sae.pcurve_face(&erev, f, false);
-                        if let Some(c2) = c2 {
-                            let mut rev_tool = self.edge_divide.split_curve2d_tool.clone();
-                            rev_tool.init(c2, f2, l2);
-                            rev_tool.set_split_values(&knots2d);
-                            rev_tool.perform(true);
-                            if rev_tool.split_values().len() == knots2d.len() {
-                                segs2d_r = rev_tool.get_curves().to_vec();
-                            } else {
-                                is_seam = false;
-                            }
-                        } else {
-                            is_seam = false;
-                        }
-                    }
-                }
-
-                let segs3d = if has_3d {
-                    self.edge_divide.split_curve3d_tool.get_curves().to_vec()
-                } else {
-                    Vec::new()
-                };
-
-                let nbc = if !segs3d.is_empty() && !segs2d.is_empty() {
-                    segs3d.len().min(segs2d.len())
-                } else if !segs3d.is_empty() {
-                    segs3d.len()
-                } else {
-                    segs2d.len()
-                };
-
-                if nbc <= 1
-                    && !self.edge_divide.split_curve3d_tool.status(Status::Done)
-                    && !self.edge_divide.split_curve2d_tool.status(Status::Done)
-                {
-                    let _ = b.add(&new_wire, &e.into());
-                    continue;
-                }
-
-                self.status |= encode_status(Status::Done1);
-
-                let v1o = top_exp::first_vertex(&e, false);
-                let v2o = top_exp::last_vertex(&e, false);
-                let is_forward = e.orientation() == Orientation::Forward;
-                let tol_edge = tool::tolerance_edge(&e);
-                let is_deg = tool::degenerated(&e);
-
-                let v1_copied = Vertex::from_shape_unchecked(v1o.as_shape().empty_copied());
-                self.tool.ensure_context().replace(&v1o.clone().into(), &v1_copied.clone().into());
-                let v2_copied = if v1o.is_same(&v2o) {
-                    v1_copied.oriented(v2o.orientation())
-                } else {
-                    let vc = Vertex::from_shape_unchecked(v2o.as_shape().empty_copied());
-                    self.tool.ensure_context().replace(&v2o.clone().into(), &vc.clone().into());
-                    vc
-                };
-
-                let res_wire = b.make_wire();
-                let mut cur_v1 = v1_copied;
-                let mut num_e = 0usize;
-
-                for icurv in 0..nbc {
-                    let c3d_opt = segs3d.get(icurv).cloned();
-                    let c2d_opt = segs2d.get(icurv).cloned();
-                    let c2d_rev_opt = if is_seam {
-                        segs2d_r.get(icurv).cloned()
-                    } else {
-                        None
-                    };
-
-                    let next_v = if icurv + 1 < nbc && !is_deg {
-                        let p = if let Some(ref c3) = c3d_opt {
-                            let par = if knots3d.len() > icurv + 1 {
-                                knots3d[icurv + 1]
-                            } else {
-                                c3.last_parameter()
-                            };
-                            c3.d0(par).unwrap_or_default()
-                        } else if let (Some(ref c2), Some(ref f)) = (&c2d_opt, &self.face) {
-                            let (surf, loc) = tool::surface(f);
-                            let par = if knots2d.len() > icurv + 1 {
-                                knots2d[icurv + 1]
-                            } else {
-                                c2.last_parameter()
-                            };
-                            if let (Some(s), Ok(p2)) = (surf, c2.d0(par)) {
-                                let p3 = s.d0(p2.x(), p2.y()).unwrap_or_default();
-                                p3.transformed(loc.transformation())
-                            } else {
-                                occt_gp::Pnt::new(0.0, 0.0, 0.0)
-                            }
-                        } else {
-                            occt_gp::Pnt::new(0.0, 0.0, 0.0)
-                        };
-                        b.make_vertex(&p, tol_edge)
-                    } else {
-                        v2_copied.clone()
-                    };
-
-                    let new_edge = if is_forward {
-                        let va = cur_v1.oriented(Orientation::Forward);
-                        let vb = next_v.oriented(Orientation::Reversed);
-                        sbe.copy_replace_vertices(&e, &va, &vb)
-                    } else {
-                        let va = next_v.oriented(Orientation::Forward);
-                        let vb = cur_v1.oriented(Orientation::Reversed);
-                        sbe.copy_replace_vertices(&e, &va, &vb)
-                    };
-
-                    sbe.copy_pcurves(&new_edge, &e);
-                    if let Some(ref c3) = c3d_opt {
-                        let _ = b.update_edge_curve(&new_edge, Some(c3.clone()), &Location::default(), 0.0);
-                    } else if is_deg {
-                        let _ = b.degenerated(&new_edge, true);
-                    }
-
-                    let (f3d, l3d) = if let Some(ref c3) = c3d_opt {
-                        if knots3d.len() > icurv + 1 {
-                            (knots3d[icurv], knots3d[icurv + 1])
-                        } else {
-                            (c3.first_parameter(), c3.last_parameter())
-                        }
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    let (f2d, l2d) = if let Some(ref _c2) = c2d_opt {
-                        if knots2d.len() > icurv + 1 {
-                            (knots2d[icurv], knots2d[icurv + 1])
-                        } else {
-                            (0.0, 0.0)
-                        }
-                    } else {
-                        (0.0, 0.0)
-                    };
-
-                    if let Some(ref f) = self.face {
-                        if is_seam {
-                            if let (Some(ref c1), Some(ref c2)) = (&c2d_opt, &c2d_rev_opt) {
-                                if new_edge.orientation() == Orientation::Forward {
-                                    let _ = b.update_edge_pcurves_face(&new_edge, Some(c1.clone()), Some(c2.clone()), f, 0.0);
-                                } else {
-                                    let _ = b.update_edge_pcurves_face(&new_edge, Some(c2.clone()), Some(c1.clone()), f, 0.0);
-                                }
-                            }
-                        } else if let Some(ref c1) = c2d_opt {
-                            let _ = b.update_edge_pcurve_face(&new_edge, Some(c1.clone()), f, 0.0);
-                        }
-                    }
-
-                    if c3d_opt.is_some() {
-                        sbe.set_range_3d(&new_edge, f3d, l3d);
-                    }
-                    if let (Some(ref f), Some(_)) = (&self.face, &c2d_opt) {
-                        let _ = b.range_face(&new_edge, f, f2d, l2d);
-                    }
-                    if !was_sr && !tool::degenerated(&new_edge) {
-                        let _ = b.same_range(&new_edge, false);
-                    }
-
-                    let _ = b.add(&res_wire, &new_edge.clone().into());
-                    let _ = b.add(&new_wire, &new_edge.into());
-                    num_e += 1;
-                    cur_v1 = next_v;
-                }
-
-                if num_e > 0 {
-                    let rw_shape: Shape = res_wire.clone().into();
-                    rw_shape.set_closed(tool::is_closed(&rw_shape));
-                    self.tool.ensure_context().replace(&e.into(), &rw_shape);
-                } else {
-                    self.tool.ensure_context().remove(&e.into());
-                }
+                let pieces = self.cut(&edge)?;
+                self.make_edges(&edge, pieces, &new_wire, &ctx)?;
             }
         }
-
         if self.status(Status::Done) {
-            let nw_shape: Shape = new_wire.into();
-            nw_shape.set_closed(tool::is_closed(&nw_shape));
-            let applied = self
-                .tool
-                .ensure_context()
-                .apply(&nw_shape, ShapeEnum::Shape)
-                .oriented(self.wire.orientation());
-            if let Some(w) = crate::as_wire(&applied) {
-                self.wire = w;
+            new_wire.set_closed(bt::is_closed(&new_wire));
+            self.wire = as_w(&ctx.apply(&new_wire).oriented(self.wire.orientation()));
+        }
+        Ok(())
+    }
+
+    /// The values of both curves put together, and the curves cut at them.
+    fn cut(&mut self, e: &Edge) -> Result<Pieces> {
+        self.transfer.set_max_tolerance(self.tool.max_tolerance());
+        self.transfer.init(e, &self.face);
+        let same_range = self.transfer.is_same_range();
+        let d = &self.edge_divide;
+        let (mut knots3d, mut knots2d) = (d.knots3d.clone(), d.knots2d.clone());
+        let (mut values2d, mut values3d) = (vec![], vec![]);
+        if d.has_curve2d && d.has_curve3d {
+            values2d = self.transfer.perform_seq(&knots3d, true);
+            values3d = self.transfer.perform_seq(&knots2d, false);
+            correct_split_values(&knots3d, &knots2d, &mut values2d, &mut values3d);
+        }
+        let inner = |v: &[f64]| if v.len() > 2 { v[1..v.len() - 1].to_vec() } else { vec![] };
+        let (mut curves3d, mut curves2d) = (vec![], vec![]);
+        if d.has_curve2d {
+            let mut t = d.split2d.borrow_mut();
+            t.set_split_values(&inner(&values2d));
+            t.build(true)?;
+            curves2d = t.curves().to_vec();
+            knots2d = t.split_values().to_vec();
+        }
+        if d.has_curve3d {
+            let mut t = d.split3d.borrow_mut();
+            t.set_split_values(&inner(&values3d));
+            t.build(true)?;
+            curves3d = t.curves().to_vec();
+            knots3d = t.split_values().to_vec();
+        }
+        let mut reversed = None;
+        if !self.face.is_null() && bt::is_closed_on_face(e, &self.face) {
+            let back = as_e(&e.as_shape().reversed());
+            if let (Some(c), f, l) = ShapeAnalysisEdge::new().pcurve_face(&back, &self.face, false) {
+                let mut t = d.split2d.borrow_mut();
+                t.init(&c, f, l);
+                t.set_split_values(&knots2d);
+                t.perform(true)?;
+                if t.split_values().len() == knots2d.len() {
+                    reversed = Some(t.curves().to_vec());
+                }
             }
         }
+        Ok(Pieces { curves3d, curves2d, reversed, knots3d, knots2d, same_range })
+    }
+
+    /// The vertices inside an edge, projected on its curve.
+    fn inner_vertices(&self, e: &Edge) -> Result<InnerVertices> {
+        let sae = ShapeAnalysisEdge::new();
+        let d = &self.edge_divide;
+        let (mut c3, mut on_surface, mut af, mut al) = (None, None, 0., 0.);
+        if d.has_curve3d {
+            (c3, af, al) = sae.curve3d(e, false);
+        } else if let (true, Some(s)) = (d.has_curve2d && !self.face.is_null(), bt::surface(&self.face).0) {
+            if let (Some(c), f, l) = sae.pcurve_face(e, &self.face, false) {
+                let c2 = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(&c, f, l)?);
+                let c = CurveOnSurface::new(c2, SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s)?))?;
+                on_surface = Some(AdaptorCurveTool::new(CurveAdaptor::OnSurface(Box::new(c))));
+            }
+        }
+        let mut found = vec![];
+        for x in TIter::new(e, false, true) {
+            if matches!(x.orientation(), Orientation::Forward | Orientation::Reversed) {
+                continue;
+            }
+            let v = as_v(&x);
+            let (p, sac) = (point_of(&v)?, ShapeAnalysisCurve::new());
+            let par = match (&c3, &on_surface) {
+                (Some(c), _) => sac.project_range(c, &p, self.tool.precision(), af, al, false).2,
+                (None, Some(c)) => sac.project_adaptor(c, &p, self.tool.precision(), true).2,
+                _ => return Err(Error::InvalidInput("ShapeUpgrade_WireDivide: an edge without curves")),
+            };
+            found.push((v, par));
+        }
+        Ok(found)
+    }
+
+    fn make_edges(&mut self, e: &Edge, mut p: Pieces, new_wire: &Wire, ctx: &HReShape) -> Result<()> {
+        let sae = ShapeAnalysisEdge::new();
+        let sbe = ShapeBuildEdge::new();
+        let min_tol = self.tool.min_tolerance();
+        let has_curve3d = self.edge_divide.has_curve3d;
+        let (surf, loc) = if self.face.is_null() { (None, Location::default()) } else { bt::surface(&self.face) };
+        let (v1o, v2o) = (top_exp::first_vertex(e, false), top_exp::last_vertex(e, false));
+        if v1o.is_null() || v2o.is_null() {
+            return Err(Error::InvalidInput("ShapeUpgrade_WireDivide: an edge without vertices"));
+        }
+        let is_forward = e.orientation() == Orientation::Forward;
+        let tol_edge = bt::tolerance_edge(e);
+        let is_deg = bt::degenerated(e);
+        let mut v1 = as_v(&v1o.empty_copied());
+        ctx.replace(&v1o, &v1);
+        let v2 = if v1o.is_same(&v2o) {
+            as_v(&v1.oriented(v2o.orientation()))
+        } else {
+            let v2 = as_v(&v2o.empty_copied());
+            ctx.replace(&v2o, &v2);
+            v2
+        };
+        let mut inner = self.inner_vertices(e)?;
+        let nbc = match (p.curves3d.len(), p.curves2d.len()) {
+            (0, n) | (n, 0) => n,
+            (a, b) => a.min(b),
+        };
+        let (split3d, split2d) = (self.edge_divide.split3d.clone(), self.edge_divide.split2d.clone());
+        if nbc <= 1 && !split3d.borrow().status(Status::Done) && !split2d.borrow().status(Status::Done) {
+            Builder.add(new_wire, e)?;
+            return Ok(());
+        }
+        self.status |= encode_status(Status::Done1);
+        let res_wire = Builder.make_wire();
+        let mut nb_edges = 0;
+        let mut pnt_v1 = point_of(&v1)?;
+        let small = SmallCurves { edge: e, face: &self.face, precision: min_tol, split3d: &split3d, split2d: &split2d };
+        // The first piece of a run of small ones: its number and its first parameter.
+        let mut run: Option<(usize, f64)> = None;
+        let mut start = None;
+        for i in 0..nbc {
+            let mut curve3 = p.curves3d.get(i).cloned();
+            let mut curve2 = p.curves2d.get(i).cloned();
+            let mut rev = p.reversed.as_ref().and_then(|r| r.get(i).cloned());
+            let mut v = Vertex::default();
+            if nbc != 1 && !is_deg {
+                let (parf, par, [pf, pm, pl]) = ends(&curve3, &curve2, &p, i, surf.as_ref(), &loc)?;
+                if pl.distance(&pnt_v1) < min_tol && pl.distance(&pm) < min_tol && !self.face.is_null() {
+                    if run.is_none() {
+                        run = Some((i, parf));
+                        start = Some(i);
+                    }
+                    if i == nbc - 1 {
+                        ctx.replace(&v2, &v1.oriented(v2.orientation()));
+                    }
+                    continue;
+                }
+                if let Some((_, from)) = run.take() {
+                    let is_small = pl.distance(&pf) <= min_tol && pl.distance(&pm) <= min_tol;
+                    let joined = if is_small && self.small_bezier { small.approx_bezier(from, par)? } else { None };
+                    match joined {
+                        Some(j) => (curve3, curve2, rev) = (j.curve3d, j.curve2d, j.reversed),
+                        None => Builder.update_vertex(&v1, &Pnt::from_xyz(pnt_v1.xyz().added(pf.xyz()).multiplied(0.5)), 0.)?,
+                    }
+                }
+                if i != nbc - 1 {
+                    v = Builder.make_vertex(&pl, tol_edge);
+                    pnt_v1 = pl;
+                } else {
+                    v = v2.clone();
+                }
+            }
+            let (o1, o) = if is_forward { (Orientation::Forward, Orientation::Reversed) } else { (Orientation::Reversed, Orientation::Forward) };
+            v1.set_orientation(o1);
+            v.set_orientation(o);
+            let new_edge = if is_forward { sbe.copy_replace_vertices(e, &v1, &v) } else { sbe.copy_replace_vertices(e, &v, &v1) };
+            sbe.copy_pcurves(&new_edge, e);
+            if curve3.is_some() {
+                Builder.update_edge_curve(&new_edge, curve3.clone(), &Location::default(), 0.)?;
+            } else if is_deg {
+                Builder.degenerated(&new_edge, true)?;
+            }
+            let from = start.take().unwrap_or(i);
+            let mut same_range = true;
+            let mut range = |bounded: bool, f: f64, l: f64, knots: &[f64]| {
+                let (a, b) = (knots[from], knots[i + 1]);
+                if !bounded {
+                    return (a, b);
+                }
+                same_range &= f == a && l == b;
+                (f, l)
+            };
+            let (f3, l3) = curve3.as_ref().map_or((0., 0.), |c| range(is_bounded(c), c.first_parameter(), c.last_parameter(), &p.knots3d));
+            let (f2, l2) = curve2.as_ref().map_or((0., 0.), |c| range(is_bounded_2d(c), c.first_parameter(), c.last_parameter(), &p.knots2d));
+            let knots = if curve3.is_some() { &p.knots3d } else { &p.knots2d };
+            self.transfer.transfer_range(&new_edge, knots[from], knots[i + 1], curve3.is_none());
+            if !self.face.is_null() {
+                if let (Some(_), f, l) = sae.pcurve_face(&new_edge, &self.face, false) {
+                    same_range &= f == f2 && l == l2;
+                }
+                if p.reversed.is_some() {
+                    let (a, b) = if new_edge.orientation() == Orientation::Forward { (curve2.clone(), rev) } else { (rev, curve2.clone()) };
+                    Builder.update_edge_pcurves_face(&new_edge, a, b, &self.face, 0.)?;
+                } else {
+                    Builder.update_edge_pcurve_face(&new_edge, curve2.clone(), &self.face, 0.)?;
+                }
+            }
+            if curve3.is_some() {
+                sbe.set_range_3d(&new_edge, f3, l3);
+            }
+            if curve2.is_some() {
+                Builder.range_face(&new_edge, &self.face, f2, l2)?;
+            }
+            if (!p.same_range || !same_range) && !bt::degenerated(&new_edge) {
+                Builder.same_range(&new_edge, false)?;
+            }
+            let (a, b) = if has_curve3d { (f3, l3) } else { (f2, l2) };
+            let mut kept = InnerVertices::new();
+            for (old, par) in inner {
+                let new = TransferParametersProj::copy_nm_vertex_edge(&old, &new_edge, e)?;
+                ctx.replace(&old, &new);
+                if (par - a).abs() <= P_CONFUSION {
+                    ctx.replace(&new, &v1);
+                } else if (par - b).abs() <= P_CONFUSION {
+                    ctx.replace(&new, &v);
+                } else if par > a && par < b {
+                    Builder.add(&new_edge, &new)?;
+                } else {
+                    kept.push((old, par));
+                }
+            }
+            inner = kept;
+            Builder.add(&res_wire, &new_edge)?;
+            Builder.add(new_wire, &new_edge)?;
+            nb_edges += 1;
+            v1 = v;
+        }
+        p.curves3d.clear();
+        if nb_edges > 0 {
+            res_wire.set_closed(bt::is_closed(&res_wire));
+            ctx.replace(e, &res_wire);
+        } else {
+            ctx.remove(e);
+        }
+        Ok(())
     }
 }
 
-fn correct_split_values(
-    orig3d: &[f64],
-    orig2d: &[f64],
-    new2d: &mut [f64],
-    new3d: &mut [f64],
-) {
-    let preci = precision::p_confusion();
-    let len3d = orig3d.len();
-    let len2d = orig2d.len();
-    if len3d == 0 || len2d == 0 || new2d.len() != len3d || new3d.len() != len2d {
-        return;
+/// The range of a piece, and its first point, the one in the middle and the last one.
+fn ends(c3: &Option<HCurve>, c2: &Option<HCurve2d>, p: &Pieces, i: usize, s: Option<&HSurface>, l: &Location) -> Result<(f64, f64, [Pnt; 3])> {
+    let at = |a: f64, b: f64| [a, (a + b) / 2., b];
+    if let Some(c) = c3 {
+        let (a, b) = if is_bounded(c) { (c.first_parameter(), c.last_parameter()) } else { (p.knots3d[i], p.knots3d[i + 1]) };
+        let [x, y, z] = at(a, b);
+        return Ok((a, b, [c.value(x)?, c.value(y)?, c.value(z)?]));
     }
-    let mut fix_new2d = vec![false; len3d];
-    let mut fix_new3d = vec![false; len2d];
-    let last3d = orig3d[len3d - 1];
-    let last2d = orig2d[len2d - 1];
-
-    for i in 0..len3d {
-        let par = new2d[i];
-        let mut index = None;
-        for j in 0..len2d {
-            if (par - orig2d[j]).abs() < preci {
-                index = Some(j);
-                break;
-            }
-        }
-        if let Some(j) = index {
-            if !fix_new3d[j] {
-                new2d[i] = orig2d[j];
-                fix_new2d[i] = true;
-                new3d[j] = orig3d[i];
-                fix_new3d[j] = true;
-            }
-        }
-    }
-
-    for i in 0..len2d {
-        let par = new3d[i];
-        let mut index = None;
-        for j in 0..len3d {
-            if (par - orig3d[j]).abs() < preci {
-                index = Some(j);
-                break;
-            }
-        }
-        if let Some(j) = index {
-            if !fix_new2d[j] {
-                new3d[i] = orig3d[j];
-                fix_new3d[i] = true;
-                new2d[j] = orig2d[i];
-                fix_new2d[j] = true;
-            }
-        }
-    }
-
-    let dpreci = 2.0 * preci;
-    for i in 0..len3d - 1 {
-        if new2d[i + 1] - new2d[i] < preci {
-            if fix_new2d[i + 1] {
-                let tmp = new2d[i + 1];
-                new2d[i + 1] = new2d[i] + dpreci;
-                new2d[i] = tmp;
-                fix_new2d[i] = true;
-                fix_new2d[i + 1] = false;
-            } else {
-                new2d[i + 1] = new2d[i] + dpreci;
-            }
-        }
-    }
-    if new2d[len3d - 1] > last3d {
-        let mut ind = len3d - 1;
-        while ind > 0 && !fix_new2d[ind] {
-            ind -= 1;
-        }
-        let mut last_fix = new2d[ind];
-        for i in (ind..len3d).rev() {
-            new2d[i] = last_fix;
-            last_fix -= dpreci;
-        }
-    }
-
-    for i in 0..len2d - 1 {
-        if new3d[i + 1] - new3d[i] < preci {
-            if fix_new3d[i + 1] {
-                let tmp = new3d[i + 1];
-                new3d[i + 1] = new3d[i] + dpreci;
-                new3d[i] = tmp;
-                fix_new3d[i] = true;
-                fix_new3d[i + 1] = false;
-            } else {
-                new3d[i + 1] = new3d[i] + dpreci;
-            }
-        }
-    }
-    if new3d[len2d - 1] > last2d {
-        let mut ind = len2d - 1;
-        while ind > 0 && !fix_new3d[ind] {
-            ind -= 1;
-        }
-        let mut last_fix = new3d[ind];
-        for i in (ind..len2d).rev() {
-            new3d[i] = last_fix;
-            last_fix -= dpreci;
-        }
-    }
+    let (Some(c), Some(s)) = (c2, s) else { return Err(Error::InvalidInput("ShapeUpgrade_WireDivide: an edge without curves")) };
+    let (a, b) = if is_bounded_2d(c) { (c.first_parameter(), c.last_parameter()) } else { (p.knots2d[i], p.knots2d[i + 1]) };
+    let point = |t: f64| -> Result<Pnt> {
+        let q = c.value(t)?;
+        Ok(s.value(q.x(), q.y())?.transformed(l.transformation()))
+    };
+    let [x, y, z] = at(a, b);
+    Ok((a, b, [point(x)?, point(y)?, point(z)?]))
 }

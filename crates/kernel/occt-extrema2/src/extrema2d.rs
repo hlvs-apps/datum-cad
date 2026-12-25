@@ -9,7 +9,7 @@
 
 use std::f64::consts::PI;
 
-use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, GeomCurve2d, HCurve2d};
+use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, HCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, Shape};
 use occt_gp::{elclib, precision, Circ2d, Dir2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt2d, Vec2d};
 use occt_math::{DirectPolynomialRoots, TrigonometricFunctionRoots};
@@ -48,7 +48,7 @@ pub trait Curve2dTool {
 
 impl Curve2dTool for Geom2dAdaptorCurve {
     fn tangential_parameters(&self, ang: f64, defl: f64, min_pts: i32, utol: f64, min_len: f64) -> Result<Vec<f64>> {
-        let g = crate::gcpnts_td::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
+        let g = occt_extrema::gcpnts::TangentialDeflection::new_all(self, ang, defl, min_pts, utol, min_len)?;
         Ok(g.parameters().to_vec())
     }
     #[inline]
@@ -359,7 +359,7 @@ impl ExtPElC2d {
     }
 }
 
-/// Geom2dAPI_ProjectPointOnCurve.
+/// Geom2dAPI_ProjectPointOnCurve (Init(P, Curve, Umin, Usup)).
 #[derive(Clone, Debug, Default)]
 pub struct ProjectPointOnCurve2d {
     is_done: bool,
@@ -372,9 +372,9 @@ pub struct ProjectPointOnCurve2d {
 impl ProjectPointOnCurve2d {
     /// Init(P, Curve): on the whole curve.
     pub fn new(p: &Pnt2d, curve: &HCurve2d) -> Result<Self> {
+        use occt_geom::geom2d::GeomCurve2d;
         Self::init(p, curve, curve.first_parameter(), curve.last_parameter())
     }
-
     /// Init(P, Curve, Umin, Usup)
     pub fn init(p: &Pnt2d, curve: &HCurve2d, umin: f64, usup: f64) -> Result<Self> {
         let c = Geom2dAdaptorCurve::with_bounds(curve, umin, usup)?;
@@ -416,16 +416,33 @@ impl ProjectPointOnCurve2d {
         }
         Ok(self.points[self.index as usize - 1].value())
     }
-    pub fn lower_distance_parameter(&self) -> Result<f64> {
-        if self.index < 1 {
-            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistanceParameter"));
-        }
-        Ok(self.points[self.index as usize - 1].parameter())
-    }
     pub fn lower_distance(&self) -> Result<f64> {
         if self.index < 1 {
             return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistance"));
         }
         Ok(self.sq_dist[self.index as usize - 1].sqrt())
+    }
+    /// LowerDistanceParameter()
+    pub fn lower_distance_parameter(&self) -> Result<f64> {
+        self.parameter(self.index)
+    }
+    /// The place of the projection `i`, from 1.
+    fn at(&self, i: i32) -> Result<usize> {
+        if i < 1 || i > self.nb_points() {
+            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve"));
+        }
+        Ok(i as usize - 1)
+    }
+    /// Point(Index)
+    pub fn point(&self, i: i32) -> Result<Pnt2d> {
+        Ok(self.points[self.at(i)?].value())
+    }
+    /// Parameter(Index)
+    pub fn parameter(&self, i: i32) -> Result<f64> {
+        Ok(self.points[self.at(i)?].parameter())
+    }
+    /// Distance(Index)
+    pub fn distance(&self, i: i32) -> Result<f64> {
+        Ok(self.sq_dist[self.at(i)?].sqrt())
     }
 }
