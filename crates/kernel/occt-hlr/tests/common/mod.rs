@@ -60,10 +60,18 @@ pub fn first_difference(want: &str, got: &str) -> Option<String> {
     Some(format!("line {i}: OCCT {:?}, here {:?}", line(want), line(got)))
 }
 
-/// Drawings that OCCT gets wrong: the body and the view. From the front the seam is an outline (DEPARTURES.md,
+/// Drawings that OCCT gets wrong: the body and the view. From the front or the right the seam is an outline (DEPARTURES.md,
 /// `vertex_along`; `a_ring_from_the_side` says what is right), from below and above a closed curve behind the face is
 /// drawn as seen (`intersect_edges`; `the_seam_of_a_ball_from_above_and_below`).
-const WRONG_IN_OCCT: [(&str, &str); 4] = [("torus", "front"), ("dished-box", "front"), ("sphere", "bottom"), ("spline-turned", "top")];
+const WRONG_IN_OCCT: [(&str, &str); 7] = [
+    ("torus", "front"),
+    ("dished-box", "front"),
+    ("ring-in-box", "front"),
+    ("nurbs-ring", "front"),
+    ("drilled-ball", "right"),
+    ("sphere", "bottom"),
+    ("spline-turned", "top"),
+];
 
 /// Fails when something is different, and shows the first of it. A `wrong` begins with the bodies and the view: "a+b from
 /// top". Of `WRONG_IN_OCCT` it is said only.
@@ -72,6 +80,7 @@ pub fn report(what: &str, cases: usize, wrong: &[String]) {
         let Some((on, rest)) = w.split_once(" from ") else { return false };
         let view = match rest.split([' ', ':']).next().unwrap_or("") {
             "[0,-1,0]" => "front",
+            "[1,0,0]" => "right",
             "[0,0,-1]" => "bottom",
             "[0,0,1]" => "top",
             v => v,

@@ -16,7 +16,8 @@ fn reflect_lines() {
     let mut wrong = Vec::new();
     for c in &cases {
         let on = c["on"].as_str().unwrap();
-        let [nx, ny, nz, x, y, z, ux, uy, uz] = fa(&c["axes"]);
+        let axes = fa(&c["axes"]);
+        let [nx, ny, nz, x, y, z, ux, uy, uz] = axes;
         let mut r = ReflectLines::new(&bodies[on]);
         r.set_axes(&Dir::new(nx, ny, nz).unwrap(), &Pnt::new(x, y, z), &Dir::new(ux, uy, uz).unwrap()).unwrap();
         r.perform().unwrap();
@@ -28,7 +29,7 @@ fn reflect_lines() {
                 Err(e) => e.to_string(),
             };
             // The axes of ReflectLines turn a view from the front into (0 1 0).
-            let from = if c["axes"].to_string() == "[0,1,0,0,0,0,0,0,1]" { "front".into() } else { c["axes"].to_string() };
+            let from = if axes == [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] { "front".into() } else { c["axes"].to_string() };
             wrong.extend(first_difference(want.as_str().unwrap_or(""), &got).map(|d| format!("{on} from {from} {typ:?} visible {visible} 3d {in_3d}: {d}")));
         }
     }
