@@ -4,6 +4,7 @@
 //! math_FunctionRoot on Extrema_GFuncExtPC), private 2D ports of the Extrema templates.
 
 use crate::error::{Error, Result};
+use crate::ginter::Conic2d;
 use crate::pconic::ParCurve;
 use occt_geom::{CurveType, Geom2dAdaptorCurve, Shape};
 use occt_gp::{precision, Pnt2d, Vec2d};
@@ -21,33 +22,70 @@ fn real_to_int(x: f64) -> i32 {
     }
 }
 
+/// What the templates of IntCurve ask of `TheCurve` through `TheCurveTool`, beyond [`ParCurve`].
+pub trait InterCurve: ParCurve {
+    fn get_type(&self) -> CurveType;
+    fn first_parameter(&self) -> f64;
+    fn last_parameter(&self) -> f64;
+    /// NbIntervals (GeomAbs_C1).
+    fn nb_intervals(&self) -> Result<i32>;
+    /// Intervals (GeomAbs_C1): NbIntervals + 1 parameters.
+    fn intervals(&self) -> Result<Vec<f64>>;
+    /// NbSamples(C)
+    fn nb_samples_all(&self) -> Result<i32>;
+    fn dn(&self, u: f64, n: i32) -> Result<Vec2d>;
+    /// Line, Circle, Ellipse, Parabola or Hyperbola, whichever `get_type` names.
+    fn conic(&self) -> Result<Option<Conic2d>>;
+    /// The poles of a B-spline or Bezier curve, for a rejection by their hull.
+    fn poles_xy(&self) -> Option<&[[f64; 2]]> {
+        None
+    }
+}
+
 /// A Geom2dAdaptor_Curve seen through Geom2dInt_Geom2dCurveTool.
 #[derive(Clone, Copy)]
 pub struct CurveTool<'a>(pub &'a Geom2dAdaptorCurve);
 
-impl CurveTool<'_> {
+impl InterCurve for CurveTool<'_> {
     #[inline]
-    pub fn get_type(&self) -> CurveType {
+    fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
     #[inline]
-    pub fn first_parameter(&self) -> f64 {
+    fn first_parameter(&self) -> f64 {
         self.0.first_parameter()
     }
     #[inline]
-    pub fn last_parameter(&self) -> f64 {
+    fn last_parameter(&self) -> f64 {
         self.0.last_parameter()
     }
-    /// NbIntervals (GeomAbs_C1).
-    pub fn nb_intervals(&self) -> Result<i32> {
+    fn nb_intervals(&self) -> Result<i32> {
         Ok(self.0.nb_intervals(Shape::C1)?)
     }
-    /// Intervals (GeomAbs_C1): NbIntervals + 1 parameters.
-    pub fn intervals(&self) -> Result<Vec<f64>> {
+    fn intervals(&self) -> Result<Vec<f64>> {
         Ok(self.0.intervals(Shape::C1)?)
     }
-    /// NbSamples(C)
-    pub fn nb_samples_all(&self) -> Result<i32> {
+    fn dn(&self, u: f64, n: i32) -> Result<Vec2d> {
+        Ok(self.0.dn(u, n)?)
+    }
+    fn conic(&self) -> Result<Option<Conic2d>> {
+        Ok(match self.get_type() {
+            CurveType::Line => Some(Conic2d::Lin(self.0.line()?)),
+            CurveType::Circle => Some(Conic2d::Circ(self.0.circle()?)),
+            CurveType::Ellipse => Some(Conic2d::Elips(self.0.ellipse()?)),
+            CurveType::Parabola => Some(Conic2d::Parab(self.0.parabola()?)),
+            CurveType::Hyperbola => Some(Conic2d::Hypr(self.0.hyperbola()?)),
+            _ => None,
+        })
+    }
+    fn poles_xy(&self) -> Option<&[[f64; 2]]> {
+        match self.get_type() {
+            CurveType::BSplineCurve => self.0.bspline().map(|bs| bs.poles_xy()),
+            CurveType::BezierCurve => self.0.bezier().map(|bz| bz.poles_xy()),
+            _ => None,
+        }
+    }
+    fn nb_samples_all(&self) -> Result<i32> {
         let mut nbs = self.0.nb_samples()?;
         if self.get_type() == CurveType::Circle {
             let min_r = 1.0;
@@ -60,6 +98,9 @@ impl CurveTool<'_> {
         }
         Ok(nbs)
     }
+}
+
+impl CurveTool<'_> {
     /// NbSamples(C, U0, U1)
     pub fn nb_samples_range(&self, u0: f64, u1: f64) -> Result<i32> {
         let typ = self.get_type();
@@ -98,7 +139,7 @@ impl CurveTool<'_> {
 
 /// Extrema_GCurveLocator::Locate(P, C, NbU, Umin, Usup): the best of NbU - 1 samples (the last one is never
 /// evaluated, as in OCCT).
-fn locate(p: &Pnt2d, c: &Geom2dAdaptorCurve, nb_u: i32, umin: f64, usup: f64) -> Result<(f64, Pnt2d)> {
+fn locate<C: InterCurve + ?Sized>(p: &Pnt2d, c: &C, nb_u: i32, umin: f64, usup: f64) -> Result<(f64, Pnt2d)> {
     if nb_u < 2 {
         return Err(Error::OutOfRange("Extrema_GCurveLocator::Locate"));
     }
@@ -138,9 +179,9 @@ const MIN_STEP: f64 = 1.0e-7;
 const MAX_ORDER: i32 = 3;
 
 /// Extrema_GFuncExtPC on a 2D curve (Geom2dInt_PCLocFOfTheLocateExtPCOfTheProjPCurOfGInter).
-struct FuncExtPC2d<'a> {
+struct FuncExtPC2d<'a, C: InterCurve + ?Sized> {
     p: Pnt2d,
-    c: &'a Geom2dAdaptorCurve,
+    c: &'a C,
     u: f64,
     pc: Pnt2d,
     d1f: f64,
@@ -154,9 +195,9 @@ struct FuncExtPC2d<'a> {
     err: Option<Error>,
 }
 
-impl<'a> FuncExtPC2d<'a> {
+impl<'a, C: InterCurve + ?Sized> FuncExtPC2d<'a, C> {
     /// The default object followed by Initialize(C).
-    fn initialized(c: &'a Geom2dAdaptorCurve) -> Result<Self> {
+    fn initialized(c: &'a C) -> Result<Self> {
         let mut f = FuncExtPC2d {
             p: Pnt2d::default(),
             c,
@@ -201,7 +242,7 @@ impl<'a> FuncExtPC2d<'a> {
             if u > self.usupremum {
                 u = self.usupremum;
             }
-            let vder = self.c.d1(u)?.d1;
+            let (_, vder) = self.c.d1(u)?;
             if precision::is_infinite(vder.x()) || precision::is_infinite(vder.y()) {
                 continue;
             }
@@ -215,9 +256,8 @@ impl<'a> FuncExtPC2d<'a> {
 
     fn try_value(&mut self, uu: f64, f: &mut f64) -> Result<bool> {
         self.u = uu;
-        let r = self.c.d1(self.u)?;
-        self.pc = r.p;
-        let mut d1c = r.d1;
+        let mut d1c;
+        (self.pc, d1c) = self.c.d1(self.u)?;
         if precision::is_infinite(d1c.x()) || precision::is_infinite(d1c.y()) {
             *f = precision::infinite();
             return Ok(false);
@@ -292,9 +332,9 @@ impl<'a> FuncExtPC2d<'a> {
         self.u = uu;
         self.pc = pc_old;
         self.p = p_old;
-        let r = self.c.d2(self.u)?;
-        self.pc = r.p;
-        let (d1c, d2c) = (r.d1, r.d2);
+        let d1c;
+        let mut d2c = Vec2d::default();
+        (self.pc, d1c) = self.c.d2(self.u, &mut d2c)?;
         let ndu = d1c.magnitude();
         if ndu <= self.tol {
             const DIVISION_FACTOR: f64 = 0.01;
@@ -344,7 +384,7 @@ impl<'a> FuncExtPC2d<'a> {
     }
 }
 
-impl Function for FuncExtPC2d<'_> {
+impl<C: InterCurve + ?Sized> Function for FuncExtPC2d<'_, C> {
     fn value(&mut self, x: f64, f: &mut f64) -> bool {
         let r = self.try_value(x, f);
         self.record(r, false)
@@ -361,7 +401,7 @@ impl Function for FuncExtPC2d<'_> {
     }
 }
 
-impl FunctionWithDerivative for FuncExtPC2d<'_> {
+impl<C: InterCurve + ?Sized> FunctionWithDerivative for FuncExtPC2d<'_, C> {
     fn derivative(&mut self, x: f64, d: &mut f64) -> bool {
         let mut f = 0.0;
         self.values(x, &mut f, d)
@@ -373,9 +413,8 @@ impl FunctionWithDerivative for FuncExtPC2d<'_> {
 }
 
 /// Geom2dInt_TheProjPCurOfGInter::FindParameter(C, P, LowParameter, HighParameter, Tol)
-pub fn proj_find_parameter(c: &Geom2dAdaptorCurve, p: &Pnt2d, low: f64, high: f64) -> Result<f64> {
-    let tool = CurveTool(c);
-    let nb_pts = tool.nb_samples_all()?;
+pub fn proj_find_parameter<C: InterCurve + ?Sized>(c: &C, p: &Pnt2d, low: f64, high: f64) -> Result<f64> {
+    let nb_pts = c.nb_samples_all()?;
     let eps_x = 1.0e-10;
     let (defaultparam, _) = locate(p, c, nb_pts, low, high)?;
     // Extrema_GenLocateExtPC(P, C, U0, TolU) on the curve's own range.
@@ -431,9 +470,9 @@ impl ParCurve for CurveTool<'_> {
         self.nb_samples_range(u0, u1)
     }
     fn find_parameter(&self, p: &Pnt2d, _tol: f64) -> Result<f64> {
-        proj_find_parameter(self.0, p, self.first_parameter(), self.last_parameter())
+        proj_find_parameter(self, p, self.first_parameter(), self.last_parameter())
     }
     fn find_parameter_in(&self, p: &Pnt2d, lo: f64, hi: f64, _tol: f64) -> Result<f64> {
-        proj_find_parameter(self.0, p, lo, hi)
+        proj_find_parameter(self, p, lo, hi)
     }
 }
