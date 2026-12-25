@@ -488,13 +488,10 @@ impl FaceFace {
         }
         if !known {
             self.my_seq_of_curve.clear();
-        } else if !lost.lines.is_empty() {
+        } else {
             // (A curve that is hardly longer than a point is all that OCCT found of a line that is there now.)
-            for &i in &lost.anew {
-                long[i] = false;
-            }
-            let mut long = long.into_iter();
-            self.my_seq_of_curve.retain(|_| long.next() != Some(false));
+            let mut number = 0..;
+            self.my_seq_of_curve.retain(|_| number.next().is_none_or(|i| !lost.gone.contains(&i) && (long[i] || lost.lines.is_empty())));
         }
         // (Faces that are said to lie in one place and cross do not.)
         self.my_tangent_faces &= lost.lines.is_empty();

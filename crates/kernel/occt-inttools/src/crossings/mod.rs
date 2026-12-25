@@ -51,8 +51,8 @@ pub(crate) struct Lost {
     /// How many pairs of pieces it took, and how many were left when it ended early.
     pub pairs: usize,
     pub left: usize,
-    /// Which of the known curves are among the lines again, because they were not whole.
-    pub anew: Vec<usize>,
+    /// Which of the known curves are to go: they are among the lines again, because they were not whole, or run along another one.
+    pub gone: Vec<usize>,
     /// Pairs too small to cut that may still cross in any way.
     pub specks: usize,
 }
@@ -182,6 +182,7 @@ impl<'a> Search<'a> {
 
     /// `parts`: the pieces of both. None if all of the first surface has its twin.
     pub fn run(mut self, parts: Option<[&Part; 2]>, twins: Option<&Twins>) -> Result<Lost> {
+        self.once();
         if let Some(twins) = twins {
             self.look_at_twins(twins);
         }
@@ -259,6 +260,23 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
+    /// OCCT may walk round a loop again and again, or give a part of a line a second time: such a known curve is dropped.
+    fn once(&mut self) {
+        let mut k = 0;
+        while k < self.tracks.len() {
+            let track = self.tracks.remove(k);
+            let (at, middle) = (&track.0, track.0.len() / 2);
+            let again = self.runs_through(&track, &at[middle]).any(|n| n + 2 < middle || n > middle + 1);
+            let inner = at.get(1..at.len() - 1).filter(|_| at.len() > 2);
+            if again || self.is_known(&at[middle]) && inner.is_some_and(|at| at.iter().all(|x| self.is_known(x))) {
+                self.lost.gone.push(self.known.remove(k));
+            } else {
+                self.tracks.insert(k, track);
+                k += 1;
+            }
+        }
+    }
+
     /// Known lines that end inside both faces, where no other line begins and the surfaces do not touch, are followed on.
     fn go_on(&mut self) {
         let place = |x: &Uv| self.two.ders(x).map(|g| g.p);
@@ -312,7 +330,7 @@ impl<'a> Search<'a> {
             }
         }
         for (k, number, at) in loops {
-            self.lost.anew.push(number);
+            self.lost.gone.push(number);
             self.lost.lines.push(at.clone());
             self.tracks[k] = Track(at);
         }
@@ -579,48 +597,49 @@ impl<'a> Search<'a> {
 
     /// Whether one of the known lines goes through `x`.
     fn is_known(&self, x: &Uv) -> bool {
-        let Some(g) = self.two.ders(x) else { return false };
+        self.tracks.iter().any(|t| self.runs_through(t, x).next().is_some())
+    }
+
+    /// The numbers of the steps of a line that go through `x`.
+    fn runs_through<'b>(&'b self, t: &'b Track, x: &'b Uv) -> impl Iterator<Item = usize> + 'b {
         let at = |x: &Uv| self.two.ders(x).map(|g| g.p);
-        for t in &self.tracks {
-            // (Which points are near is seen by the parameters: a chord is short beside the surface.)
-            for (n, w) in t.0.windows(2).enumerate() {
-                let (a, mut b) = (w[0], w[1]);
-                for i in 0..4 {
-                    if let Some(period) = self.period[i] {
-                        b[i] -= ((b[i] - a[i]) / period).round() * period;
-                    }
-                }
-                let near = (0..4).all(|i| {
-                    let (low, high) = (a[i].min(b[i]), a[i].max(b[i]));
-                    let room = 0.5 * (high - low) + 0.02 * self.two.width(i);
-                    let off = |x: f64| x >= low - room && x <= high + room;
-                    off(x[i]) || self.period[i].is_some_and(|p| off(x[i] - p) || off(x[i] + p))
-                });
-                if !near {
-                    continue;
-                }
-                let (Some(p), Some(q)) = (at(&a), at(&b)) else { continue };
-                let chord = sub(q, p);
-                let size = length(chord);
-                if size < 1e-12 {
-                    continue;
-                }
-                let dir = times(chord, 1.0 / size);
-                let part = dot(sub(g.p, p), dir) / size;
-                // (Beyond its ends a line is not known.)
-                let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
-                let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
-                if !ends.contains(&part) || length(along(sub(g.p, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
-                    continue;
-                }
-                let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
-                let Some(y) = self.two.solve(guess, &Fix::Ahead(g.p, dir, 0.0)) else { continue };
-                if at(&y).is_some_and(|y| length(sub(y, g.p)) < 2.0 * self.tol + 1e-3 * size.min(1e-3)) {
-                    return true;
+        let place = at(x);
+        let goes = move |n: usize, w: &[Uv]| -> Option<bool> {
+            let (a, mut b, here) = (w[0], w[1], place?);
+            for i in 0..4 {
+                if let Some(period) = self.period[i] {
+                    b[i] -= ((b[i] - a[i]) / period).round() * period;
                 }
             }
-        }
-        false
+            // (Which points are near is seen by the parameters: a chord is short beside the surface.)
+            let near = (0..4).all(|i| {
+                let (low, high) = (a[i].min(b[i]), a[i].max(b[i]));
+                let room = 0.5 * (high - low) + 0.02 * self.two.width(i);
+                let off = |x: f64| x >= low - room && x <= high + room;
+                off(x[i]) || self.period[i].is_some_and(|p| off(x[i] - p) || off(x[i] + p))
+            });
+            if !near {
+                return None;
+            }
+            let p = at(&a)?;
+            let chord = sub(at(&b)?, p);
+            let size = length(chord);
+            if size < 1e-12 {
+                return None;
+            }
+            let dir = times(chord, 1.0 / size);
+            let part = dot(sub(here, p), dir) / size;
+            // (Beyond its ends a line is not known.)
+            let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
+            let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
+            if !ends.contains(&part) || length(along(sub(here, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
+                return None;
+            }
+            let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
+            let y = self.two.solve(guess, &Fix::Ahead(here, dir, 0.0)).and_then(|y| at(&y))?;
+            Some(length(sub(y, here)) < 2.0 * self.tol + 1e-3 * size.min(1e-3))
+        };
+        t.0.windows(2).enumerate().filter(move |(n, w)| goes(*n, w) == Some(true)).map(|(n, _)| n)
     }
 }
 
