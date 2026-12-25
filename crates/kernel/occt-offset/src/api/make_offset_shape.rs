@@ -40,16 +40,17 @@ impl MakeOffsetShape {
 
     /// `PerformBySimple`: moves each face and keeps the topology. Good for shapes whose faces are tangent to each
     /// other.
-    pub fn perform_by_simple(&mut self, the_s: &Shape, the_offset_value: f64) {
+    pub fn perform_by_simple(&mut self, the_s: &Shape, the_offset_value: f64) -> Result<()> {
         self.done = false;
         self.last_used_algo = OffsetAlgoKind::Simple;
         self.simple_offset_shape.initialize(the_s, the_offset_value);
-        self.simple_offset_shape.perform();
+        self.simple_offset_shape.perform()?;
         if !self.simple_offset_shape.is_done() {
-            return;
+            return Ok(());
         }
         self.shape = self.simple_offset_shape.get_result_shape().clone();
         self.done = true;
+        Ok(())
     }
 
     /// `PerformByJoin`. `offset` > 0 is outwards. `tol`: how close points count as one. `mode`: only Skin is made.
@@ -84,6 +85,11 @@ impl MakeOffsetShape {
         &self.offset_shape
     }
 
+    /// The algorithm of `perform_by_simple`, for its error and its options. C++ has it as a protected member.
+    pub fn make_simple_offset(&mut self) -> &mut MakeSimpleOffset {
+        &mut self.simple_offset_shape
+    }
+
     pub fn is_done(&self) -> bool {
         self.done
     }
@@ -97,7 +103,7 @@ impl MakeOffsetShape {
     pub fn generated(&mut self, s: &Shape) -> Result<&[Shape]> {
         self.generated = match self.last_used_algo {
             OffsetAlgoKind::Join => self.offset_shape.generated(s)?.to_vec(),
-            OffsetAlgoKind::Simple => single(self.simple_offset_shape.generated(s), s),
+            OffsetAlgoKind::Simple => single(self.simple_offset_shape.generated(s)?, s),
             OffsetAlgoKind::None => Vec::new(),
         };
         Ok(&self.generated)
