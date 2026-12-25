@@ -97,6 +97,47 @@ fn balls_whose_wires_run_the_wrong_way() {
 
 // ---- where OCCT is wrong too ----
 
+/// Faces round a pole, with all but a wedge of the surface, caps, and mirrored and stacked designs, against their formulas.
+#[test]
+fn healed_and_joined_bodies_have_their_size() {
+    for c in &golden("heal_check3_sizes") {
+        let (op, on) = (c["op"].as_str().unwrap(), c["body"].as_str().unwrap());
+        let s = ops::run(op, &read_text(c["text"].as_str().unwrap()).unwrap(), &mut String::new()).unwrap();
+        assert!(occt_check::Analyzer::new(&s, true).unwrap().is_valid_shape().unwrap(), "{op} {on} is not valid");
+        let (got, right) = match (c["area"].as_f64(), c["volume"].as_f64()) {
+            (Some(a), _) => (occt_gprop::brep_gprop::surface_properties(&s, false).unwrap().mass(), a),
+            (_, v) => (occt_gprop::brep_gprop::volume_properties(&s, false, false).unwrap().mass(), v.unwrap()),
+        };
+        // The area of a turned spline is only measured to three or four digits.
+        assert!((got - right).abs() < 1e-3 * right, "{op} {on}: {got}, right is {right}");
+    }
+}
+
+/// Two caps of a cone, each with one wire that goes round and no seam to the tip. The area lies between the wire, whose
+/// pcurves are straight, and the tip.
+#[test]
+fn a_cap_of_a_cone_reaches_to_its_tip() {
+    let cases = golden("heal_check2");
+    let c = cases.iter().find(|c| c["body"] == "cap-cone-014_nested_noseam").unwrap();
+    let s = read_text(c["text"].as_str().unwrap()).unwrap();
+    let mut right = 0.;
+    for f in Explorer::find(&s, ShapeEnum::Face) {
+        let f = as_f(&f.oriented(Orientation::Forward));
+        let surf = surface_of(&f).unwrap();
+        let Surface::Cone(cone) = &*surf else { panic!("no cone") };
+        let (r, slope) = (cone.ref_radius(), cone.semi_angle().sin());
+        // From the axis outwards, for one unit of the angle.
+        let to_tip = |v: f64| (r + slope * v).powi(2) / (2. * slope.abs());
+        for e in Explorer::find(&f, ShapeEnum::Edge) {
+            let (c, a, b) = pcurve(&as_e(&e), &f);
+            let c = c.unwrap();
+            let [p, m, q] = [a, (a + b) / 2., b].map(|t| c.value(t).unwrap());
+            right += (q.x() - p.x()).abs() * (to_tip(p.y()) + 4. * to_tip(m.y()) + to_tip(q.y())) / 6.;
+        }
+    }
+    area_is(&ops::run("faces", &s, &mut String::new()).unwrap(), right);
+}
+
 const BOTH: &str = "heal_check2_occt_wrong_too";
 
 /// Two cones, one on the other, that are pieces of one. V runs along the slant, the pcurves are moved by the way along the axis.

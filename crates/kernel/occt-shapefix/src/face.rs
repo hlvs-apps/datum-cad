@@ -1096,6 +1096,25 @@ impl ShapeFixFace {
         Ok(done)
     }
 
+    /// The V of the pole that comes next above or below a wire, on a surface that is turned about an axis.
+    fn pole_beyond(&self, wire: &Shape, above: bool) -> Result<Option<f64>> {
+        let Some(surf) = &self.surf else { return Ok(None) };
+        let alone = as_f(&self.face.empty_copied());
+        Builder.add(&alone, wire)?;
+        let (_, _, lowest, highest) = sa::get_face_uv_bounds(&alone)?;
+        let mut surf = surf.borrow_mut();
+        let mut next: Option<f64> = None;
+        for i in 1..=surf.nb_singularities(self.root.precision())? {
+            let Some((_, _, first, _, _, _, false)) = surf.singularity(i)? else { continue };
+            let v = first.y();
+            let beyond = if above { v > highest + P_CONFUSION } else { v < lowest - P_CONFUSION };
+            if beyond && next.is_none_or(|n| (v < n) == above) {
+                next = Some(v);
+            }
+        }
+        Ok(next)
+    }
+
     /// FixMissingSeam: two wires that go round a closed surface get a seam between them.
     pub fn fix_missing_seam(&mut self) -> Result<bool> {
         let Some(handle) = self.surf.clone() else { return Ok(false) };
@@ -1194,6 +1213,11 @@ impl ShapeFixFace {
         }
         if w2.is_null() {
             // The other wire is the singular point of the surface.
+            let pole = if ismodeu != 0 && matches!(*gs, Surface::Cone(_) | Surface::Revolution(_)) {
+                self.pole_beyond(&w1, ismodeu > 0)?
+            } else {
+                None
+            };
             let s = handle.borrow();
             let same = |a: (f64, f64), b: (f64, f64)| -> Result<bool> { Ok(s.value(a.0, a.1)?.distance(&s.value(b.0, b.1)?) < CONFUSION) };
             let is_spline = matches!(*gs, Surface::BSpline(_));
@@ -1205,6 +1229,10 @@ impl ShapeFixFace {
                 range = 2. * PI;
             } else if ismodeu != 0 && matches!(*gs, Surface::Sphere(_)) {
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { 2. * PI }, f64::from(ismodeu) * 0.5 * PI);
+                d = (-f64::from(ismodeu), 0.);
+                range = 2. * PI;
+            } else if let Some(v) = pole {
+                p = Pnt2d::new(if ismodeu < 0 { 0. } else { 2. * PI }, v);
                 d = (-f64::from(ismodeu), 0.);
                 range = 2. * PI;
             } else if ismodev != 0 && is_spline {
@@ -1404,6 +1432,7 @@ impl ShapeFixFace {
         let mut comp = ShapeFixComposeShell::new();
         comp.init(grid, &Location::default(), &tmp_f, CONFUSION)?;
         comp.closed_mode = true;
+        comp.doubtful = self.doubtful;
         comp.root.set_context(Some(ctx.clone()));
         comp.root.set_max_tolerance(self.root.max_tolerance());
         comp.perform()?;

@@ -424,7 +424,10 @@ fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, 
         if here.len() < 2 {
             continue;
         }
-        let right = -pole * (-pole * here.iter().map(|j| j.must).sum::<f64>()).rem_euclid(TURN);
+        let mut right = -pole * (-pole * here.iter().map(|j| j.must).sum::<f64>()).rem_euclid(TURN);
+        if right.abs() < P_CONFUSION {
+            right = -pole * TURN;
+        }
         // As it is, the wire may already go the right way in all. If not, those jumps change that would be wrong alone.
         let mut turns = ((right - here.iter().map(|j| if j.settled { j.must } else { j.is }).sum::<f64>()) / TURN).round();
         for j in here.iter_mut().filter(|j| !j.settled) {
@@ -687,9 +690,8 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        if self.side_is_known && is_turned(&gs) && turn_at_poles(&edges, &face, &mut surf, prec)? {
-            self.statuses.last_fix |= enc(Status::Done1);
-        }
+        drop(surf);
+        self.turn_at_poles(&edges)?;
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
         if (umin + umax - suf - sul).abs() < u_range && (vmin + vmax - svf - svl).abs() < v_range && !self.last_fix_status(Status::Done) {
             return Ok(false);
@@ -713,6 +715,17 @@ impl ShapeFixWire {
             shift(e, du, dv)?;
         }
         Ok(true)
+    }
+
+    /// Turns the wire at the poles to the side of its face, where that is known.
+    pub(crate) fn turn_at_poles(&mut self, edges: &[Edge]) -> Result<()> {
+        if let (true, Some(surf)) = (self.side_is_known, self.surface()) {
+            let mut surf = surf.borrow_mut();
+            if is_turned(surf.surface()) && turn_at_poles(edges, &self.face(), &mut surf, self.root.precision())? {
+                self.statuses.last_fix |= enc(Status::Done1);
+            }
+        }
+        Ok(())
     }
 
     /// FixDegenerated(num): adds the edge without length at a singular point, or turns the edge into one.

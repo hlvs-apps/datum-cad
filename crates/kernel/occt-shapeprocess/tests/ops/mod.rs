@@ -773,6 +773,13 @@ const CUT: [(&str, &str); 8] = [
 ];
 /// An edge that is kept inside of a new face and has no pcurve there in OCCT.
 const KEPT_INSIDE: (&str, &str) = ("unify-b-i-t-k", "ribs8_nested_slit");
+/// Cones that a single wire goes round, without the seam to the tip. OCCT adds an edge that closes the wire, or gives up.
+const CAPS: [(&str, &str); 4] = [
+    ("faces", "cap-cone-014_nested_noseam"),
+    ("shape_all", "cap-cone-014_nested_noseam"),
+    ("process-step", "cap-cone-014_nested_sound"),
+    ("process-step", "cap-cone-140_nested_bridge"),
+];
 /// Bodies with faces whose pcurves do not hang together. Nothing sound comes of them, here or in OCCT.
 const BROKEN: [(&str, &str); 6] = [
     ("unify-e", "spherehalves_shift"),
@@ -788,6 +795,15 @@ const BROKEN: [(&str, &str); 6] = [
 pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> Option<String> {
     if BROKEN.contains(&(op, on)) {
         return got.as_ref().err().cloned();
+    }
+    if CAPS.contains(&(op, on)) {
+        let to_the_tip = |f: Shape| Explorer::find(&f, ShapeEnum::Edge).any(|e| bt::degenerated(&as_e(&e)));
+        // `faces` leaves the flags of the new seam as they are: the body is not valid until `ShapeFix_Shape` has looked at it.
+        let sound = got.as_ref().is_ok_and(|s| {
+            let valid = || occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid_shape()).unwrap_or(false);
+            Explorer::find(s, ShapeEnum::Face).all(to_the_tip) && (op == "faces" || valid())
+        });
+        return (!sound).then(|| "not a sound cap".into());
     }
     if (op, on) == KEPT_INSIDE {
         let bare = |s: &Shape| {

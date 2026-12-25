@@ -93,6 +93,8 @@ pub struct ShapeFixComposeShell {
     pub closed_mode: bool,
     /// A neighbour of the face lies on the same surface and needs the pcurves of their common edges there.
     pub keeps_pcurves: bool,
+    /// The wires of the face may be the wrong way round.
+    pub(crate) doubtful: bool,
     transfer_param_tool: TransferParamTool,
     grid: CompositeSurface,
     loc: Location,
@@ -115,6 +117,7 @@ impl Default for ShapeFixComposeShell {
             root: ShapeFixRoot::new(),
             closed_mode: false,
             keeps_pcurves: false,
+            doubtful: false,
             transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
@@ -2123,6 +2126,7 @@ impl ShapeFixComposeShell {
             let mut sfw = ShapeFixWire::new();
             sfw.set_face(&self.face)?;
             sfw.set_precision(self.root.precision());
+            sfw.side_is_known = !self.doubtful;
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {
@@ -2136,12 +2140,10 @@ impl ShapeFixComposeShell {
                 }
                 sfw.load_wire_data(sbwd.clone());
                 sfw.fix_shifted()?;
-                for jl in 1..=sfw.nb_edges() {
-                    let e = sfw.wire_data().edge(jl);
-                    if bt::degenerated(&e) {
-                        sbe.remove_pcurve_face(&e, &self.face);
-                    }
-                }
+                let edges: Vec<Edge> = (1..=sfw.nb_edges()).map(|i| sfw.wire_data().edge(i)).collect();
+                let (without_length, others): (Vec<Edge>, Vec<Edge>) = edges.into_iter().partition(bt::degenerated);
+                without_length.iter().for_each(|e| sbe.remove_pcurve_face(e, &self.face));
+                sfw.turn_at_poles(&others)?;
                 sfw.fix_degenerated()?;
                 *wires[i].wire_data_mut() = sfw.wire_data().clone();
                 i += 1;
