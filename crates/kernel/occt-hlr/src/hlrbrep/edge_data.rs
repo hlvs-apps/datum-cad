@@ -20,6 +20,8 @@ pub struct EdgeData {
     pub rgn_line: bool,
     /// Seen as a point.
     pub vertical: bool,
+    /// An outline inside a face, of which only an approximation is known.
+    pub outline: bool,
     pub simple: bool,
     pub out_lv_sta: bool,
     pub out_lv_end: bool,
@@ -46,6 +48,7 @@ impl Default for EdgeData {
             rg1_line: false,
             rgn_line: false,
             vertical: false,
+            outline: false,
             simple: false,
             out_lv_sta: false,
             out_lv_end: false,

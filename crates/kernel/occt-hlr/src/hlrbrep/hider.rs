@@ -6,18 +6,19 @@ use super::edge_builder::{add_interference, process_complex, EdgeBuilder, EdgeIn
 use crate::brep_top_adaptor::MapOfShapeTool;
 use crate::hlralgo::Interference;
 use crate::{Error, Result};
+use occt_gp::precision;
 use occt_topo::top_abs::{Orientation, State};
 
 /// Hide(FI, MST). An edge that fails keeps what was hidden of it so far, and its error goes to `errors`; code that is
-/// not ported stops everything.
-pub fn hide(ds: &mut HlrData, fi: usize, mst: &mut MapOfShapeTool, errors: &mut Vec<Error>) -> Result<()> {
+/// not ported stops everything. With `as_occt` the count of the crossings is not checked with rays.
+pub fn hide(ds: &mut HlrData, fi: usize, mst: &mut MapOfShapeTool, as_occt: bool, errors: &mut Vec<Error>) -> Result<()> {
     ds.init_edge(fi, mst)?;
     if !ds.more_edge()? || ds.is_bad_face()? {
         return Ok(());
     }
     while ds.more_edge()? {
         let e = ds.edge();
-        if let Err(err) = hide_edge(ds, e) {
+        if let Err(err) = hide_edge(ds, e, as_occt) {
             if err.is_not_implemented() {
                 return Err(err);
             }
@@ -29,7 +30,7 @@ pub fn hide(ds: &mut HlrData, fi: usize, mst: &mut MapOfShapeTool, errors: &mut 
 }
 
 /// The body of the loop over the edges.
-fn hide_edge(ds: &mut HlrData, e: usize) -> Result<()> {
+fn hide_edge(ds: &mut HlrData, e: usize, as_occt: bool) -> Result<()> {
     let mut has_out = false;
     let mut hidden: Vec<Interference> = Vec::new();
     let mut on: Vec<Interference> = Vec::new();
@@ -57,65 +58,18 @@ fn hide_edge(ds: &mut HlrData, e: usize) -> Result<()> {
         resolve_on(&mut on, &mut hidden);
     }
 
-    if hidden.is_empty() && on.is_empty() && !has_out {
-        if matches!(ds.compare(e)?, State::In | State::On) {
-            ds.edges[e].status.hide_all();
-        }
-        return Ok(());
+    let cuts: Vec<f64> = hidden.iter().chain(&on).map(|i| i.intersection.parameter).collect();
+    let hiding = if hidden.is_empty() && on.is_empty() && !has_out {
+        Hiding { all: matches!(ds.compare(e)?, State::In | State::On), parts: Vec::new(), asked: Vec::new() }
+    } else {
+        by_count(ds, e, &eit, &mut hidden, &mut on)?
+    };
+    let hiding = if as_occt { hiding } else { checked(ds, e, cuts, hiding)? };
+    if hiding.all {
+        ds.edges[e].status.hide_all();
     }
-    let mut found_hidden = false;
-    if !hidden.is_empty() {
-        process_complex(&mut hidden, ds)?;
-        let mut level = 0;
-        if ds.simple_hiding_face() {
-            drop_repeated(&mut hidden);
-        } else {
-            level = ds.hiding_start_level(e, &hidden)?;
-        }
-        drop_inside(&mut hidden, level);
-        if hidden.is_empty() {
-            ds.edges[e].status.hide_all();
-        } else {
-            found_hidden = true;
-        }
-    }
-    if !hidden.is_empty() {
-        let (mut pmin, mut pmax) = (f64::MAX, -f64::MAX);
-        let all_int = hidden.len() > 1 && hidden.iter().all(|i| i.transition == Orientation::Internal);
-        for i in &hidden {
-            let p = i.intersection.parameter;
-            if p < pmin {
-                pmin = p;
-            }
-            if p > pmax {
-                pmax = p;
-            }
-        }
-        let mut eb = EdgeBuilder::new(&eit, &hidden);
-        for (state, on_boundary) in [(State::In, false), (State::On, true)] {
-            for (mut p1, tol1, mut p2, tol2) in eb.parts(state) {
-                if all_int && !on_boundary {
-                    if p1 < pmin {
-                        p1 = pmin;
-                    }
-                    if p2 > pmax {
-                        p2 = pmax;
-                    }
-                }
-                if ds.classify(e, Some((p1 + p2) / 2.0))?.0 != State::Out {
-                    ds.edges[e].status.hide(p1, tol1, p2, tol2, false, on_boundary);
-                }
-            }
-        }
-    }
-    if !on.is_empty() {
-        let level = if ds.simple_hiding_face() { 0 } else { ds.hiding_start_level(e, &on)? };
-        if level > 0 {
-            drop_inside(&mut on, level);
-            if on.is_empty() && !found_hidden {
-                ds.edges[e].status.hide_all();
-            }
-        }
+    for (p1, tol1, p2, tol2, on_boundary) in hiding.parts {
+        ds.edges[e].status.hide(p1, tol1, p2, tol2, false, on_boundary);
     }
     if !on.is_empty() {
         let mut eb = EdgeBuilder::new(&eit, &on);
@@ -126,6 +80,165 @@ fn hide_edge(ds: &mut HlrData, e: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What one face hides of an edge: all, or parts, each with the tolerances of its ends and whether it lies on the border
+/// of the face.
+struct Hiding {
+    all: bool,
+    parts: Vec<(f64, f32, f64, f32, bool)>,
+    /// Where rays were asked already, and whether the edge is behind the face there.
+    asked: Vec<(f64, bool)>,
+}
+
+/// What the crossings say, behind the face (`hidden`) and on it.
+fn by_count(ds: &mut HlrData, e: usize, eit: &EdgeInterferenceTool, hidden: &mut Vec<Interference>, on: &mut Vec<Interference>) -> Result<Hiding> {
+    let mut hiding = Hiding { all: false, parts: Vec::new(), asked: Vec::new() };
+    let mut found_hidden = false;
+    if !hidden.is_empty() {
+        process_complex(hidden, ds)?;
+        let mut level = 0;
+        if ds.simple_hiding_face() {
+            drop_repeated(hidden);
+        } else {
+            level = ds.hiding_start_level(e, hidden, &mut hiding.asked)?;
+        }
+        drop_inside(hidden, level);
+        if hidden.is_empty() {
+            hiding.all = true;
+        } else {
+            found_hidden = true;
+        }
+    }
+    if !hidden.is_empty() {
+        let (mut pmin, mut pmax) = (f64::MAX, -f64::MAX);
+        let all_int = hidden.len() > 1 && hidden.iter().all(|i| i.transition == Orientation::Internal);
+        for i in hidden.iter() {
+            let p = i.intersection.parameter;
+            if p < pmin {
+                pmin = p;
+            }
+            if p > pmax {
+                pmax = p;
+            }
+        }
+        let mut eb = EdgeBuilder::new(eit, hidden);
+        for (state, on_boundary) in [(State::In, false), (State::On, true)] {
+            for (mut p1, tol1, mut p2, tol2) in eb.parts(state) {
+                if all_int && !on_boundary {
+                    if p1 < pmin {
+                        p1 = pmin;
+                    }
+                    if p2 > pmax {
+                        p2 = pmax;
+                    }
+                }
+                let behind = ds.classify(e, Some((p1 + p2) / 2.0))?.0 != State::Out;
+                hiding.asked.push(((p1 + p2) / 2.0, behind));
+                if behind {
+                    hiding.parts.push((p1, tol1, p2, tol2, on_boundary));
+                }
+            }
+        }
+    }
+    if !on.is_empty() {
+        let level = if ds.simple_hiding_face() { 0 } else { ds.hiding_start_level(e, on, &mut hiding.asked)? };
+        if level > 0 {
+            drop_inside(on, level);
+            if on.is_empty() && !found_hidden {
+                hiding.all = true;
+            }
+        }
+    }
+    Ok(hiding)
+}
+
+/// What the crossings at `cuts` said, checked with rays from points between them. The place of an outline is known to
+/// about a thousandth of the face, so of a line that runs nearer beside it some crossings are found twice and others not
+/// at all, and the count goes wrong.
+fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> Result<Hiding> {
+    // An edge of the face goes behind the face without a crossing where it runs along an outline, and other crossings may
+    // not have been looked for.
+    let unsure = ds.hides_itself() || ds.passed_over();
+    let hidden_outline = ds.edges[e].outline && (counted.all || !counted.parts.is_empty());
+    if !unsure && !hidden_outline && (ds.simple_hiding_face() || cuts.is_empty()) {
+        return Ok(counted);
+    }
+    let (start, tol_start, end, tol_end) = ds.edges[e].status.bounds();
+    let length = end - start;
+    if !(length > 0.0 && length < precision::infinite()) {
+        return Ok(counted);
+    }
+    let least = 1e-3 * length;
+    cuts.retain(|p| *p > start + least && *p < end - least);
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|b, a| *b - *a < least);
+    cuts.insert(0, start);
+    cuts.push(end);
+    let by_count = |p: f64| counted.all || counted.parts.iter().any(|h| h.0 <= p && p <= h.2);
+    // Places in every stretch, more of them in a long one.
+    let places = |many: &'static [f64]| {
+        let some = move |w: &[f64]| if w[1] - w[0] > 0.05 * length { many } else { &[0.5] };
+        move |w: &[f64]| -> Vec<f64> { some(w).iter().map(|k| w[0] + (w[1] - w[0]) * k).collect() }
+    };
+    let mut right = counted.asked.iter().all(|(p, state)| *state == by_count(*p));
+    let to_ask: Vec<f64> = if unsure || hidden_outline {
+        cuts.windows(2).flat_map(places(&[0.2, 0.8])).collect()
+    } else {
+        // The longest stretch that no ray was sent from yet.
+        let new = |w: &&[f64]| !counted.asked.iter().any(|(p, _)| w[0] <= *p && *p <= w[1]);
+        let longest = cuts.windows(2).filter(new).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+        longest.map(|w| 0.5 * (w[0] + w[1])).into_iter().collect()
+    };
+    for p in to_ask {
+        right = right && ds.is_behind(e, p, true)?.is_none_or(|state| state == by_count(p));
+    }
+    if right {
+        return Ok(counted);
+    }
+
+    let mut right = true;
+    let mut behind = |p: f64| -> Result<bool> { Ok(ds.is_behind(e, p, false)?.unwrap_or(by_count(p))) };
+    // Where the state changes or a crossing lies, and the state before it.
+    let mut ends: Vec<(f64, bool)> = Vec::new();
+    for w in cuts.windows(2) {
+        let mut last: Option<(f64, bool)> = None;
+        for p in places(&[0.1, 0.35, 0.6, 0.9])(w) {
+            let state = behind(p)?;
+            right &= state == by_count(p);
+            if let Some((mut lo, was)) = last.filter(|l| l.1 != state) {
+                let mut hi = p;
+                while hi - lo > 1e-6 * length {
+                    let mid = 0.5 * (lo + hi);
+                    if behind(mid)? == was {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                ends.push((0.5 * (lo + hi), was));
+            }
+            last = Some((p, state));
+        }
+        ends.push((w[1], last.is_some_and(|l| l.1)));
+    }
+    if right {
+        return Ok(counted);
+    }
+    let tol = ds.edges[e].tolerance;
+    let mut hiding = Hiding { all: ends.iter().all(|x| x.1), parts: Vec::new(), asked: Vec::new() };
+    let mut from = (start, tol_start);
+    for (to, hidden) in ends {
+        let to = (to, if to == end { tol_end } else { tol });
+        if hidden && !hiding.all {
+            match hiding.parts.last_mut() {
+                Some(l) if l.2 == from.0 => (l.2, l.3) = to,
+                _ => hiding.parts.push((from.0, from.1, to.0, to.1, false)),
+            }
+        }
+        from = to;
+    }
+    Ok(hiding)
 }
 
 /// The two ends of a segment along which the edge runs behind the border, where nothing changes at either: one

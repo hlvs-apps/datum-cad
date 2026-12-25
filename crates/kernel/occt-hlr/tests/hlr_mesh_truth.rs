@@ -2,8 +2,8 @@
 //! Drawings of any bodies against a fine mesh of them: a line drawn as seen has to have a free sight on one side of it
 //! at least, a line drawn as hidden has to have something before it, and where the bodies end there is a seen line. The
 //! lengths that are wrong, and not under a line that is rightly seen, are measured in the port's drawing and in OCCT's,
-//! which the golden holds (oracle/hlr_check.cpp with `full`; here cases of its family seams). `HLR_MESH_TRUTH=<file>`
-//! takes the cases from another file.
+//! which is what the port draws with `set_as_occt` (hlr_check.rs compares that). The bodies and views come from
+//! oracle/hlr_check.cpp, here its family seams; `HLR_MESH_TRUTH=<files, with : between>` takes others.
 
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, XYZ};
@@ -279,7 +279,7 @@ fn judge(m: &Mesh, view: &View, lines: &Lines) -> Wrong {
     w
 }
 
-const KINDS: [(Kind, &str); 5] = [(Kind::IsoLine, ""), (Kind::OutLine, "outline"), (Kind::Rg1Line, "smooth"), (Kind::RgNLine, "seam"), (Kind::Sharp, "sharp")];
+const KINDS: [(Kind, &str); 4] = [(Kind::OutLine, "outline"), (Kind::Rg1Line, "smooth"), (Kind::RgNLine, "seam"), (Kind::Sharp, "sharp")];
 
 struct Judged {
     id: String,
@@ -292,9 +292,10 @@ fn look(c: &Value) -> Option<Judged> {
     let bodies: Vec<Shape> = c["bodies"].as_array().unwrap().iter().map(|t| occt_shapediff::read_text(t.as_str().unwrap()).expect("a shape")).collect();
     let view = View::new(c);
     let m = Mesh::new(&bodies, &view)?;
-    let draw = || -> Result<Lines, String> {
+    let draw = |as_occt: bool| -> Result<Lines, String> {
         let e = |e: occt_hlr::Error| e.to_string();
         let mut a = Algo::new();
+        a.set_as_occt(as_occt);
         bodies.iter().for_each(|b| a.add(b, f(&c["iso"]) as i32));
         a.set_projector(view.projector());
         a.update().map_err(e)?;
@@ -303,39 +304,26 @@ fn look(c: &Value) -> Option<Judged> {
             println!("{}: passed over: {e}", c["id"]);
         }
         let mut out: Lines = Default::default();
-        for (kind, name) in &KINDS[1..] {
+        for (kind, name) in KINDS {
             for (k, visible) in [true, false].into_iter().enumerate() {
-                out[k].extend(compound_of_edges(&mut a, None, *kind, visible, true).map_err(e)?.map(|s| (*name, s)));
+                out[k].extend(compound_of_edges(&mut a, None, kind, visible, true).map_err(e)?.map(|s| (name, s)));
             }
         }
         Ok(out)
     };
-    let drawn = catch_unwind(AssertUnwindSafe(draw)).unwrap_or_else(|_| Err("PANIC".into()));
-    // Without `full` the golden has only sums over the texts.
-    let texts = c.get("lines").and_then(|l| l.as_array()).filter(|l| l.iter().any(|t| t.as_str().is_some_and(|t| t.len() > 40)));
-    let occt = texts.map(|l| {
-        let mut out: Lines = Default::default();
-        for (i, (_, name)) in KINDS.iter().enumerate().skip(1) {
-            for k in 0..2 {
-                let t = l[4 * i + 2 * k + 1].as_str().unwrap();
-                if t.len() > 40 {
-                    out[k].push((*name, occt_shapediff::read_text(t).expect("lines")));
-                }
-            }
-        }
-        out
+    let [port, occt] = [false, true].map(|as_occt| {
+        let drawn = catch_unwind(AssertUnwindSafe(|| draw(as_occt))).unwrap_or_else(|_| Err("PANIC".into()));
+        drawn.map(|l| judge(&m, &view, &l))
     });
-    Some(Judged {
-        id: c["id"].as_str().unwrap().into(),
-        port: drawn.map(|l| judge(&m, &view, &l)),
-        occt: occt.map(|l| judge(&m, &view, &l)),
-        size: m.size,
-    })
+    Some(Judged { id: c["id"].as_str().unwrap().into(), port, occt: occt.ok(), size: m.size })
 }
 
 fn cases(name: &str) -> Vec<Value> {
-    let p = std::env::var("HLR_MESH_TRUTH").map(Into::into).unwrap_or_else(|_| occt_testkit::golden_path(name));
-    let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let files = match std::env::var("HLR_MESH_TRUTH") {
+        Ok(files) => files.split(':').map(Into::into).collect(),
+        Err(_) => vec![occt_testkit::golden_path(name)],
+    };
+    let text: String = files.iter().map(|p| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).collect();
     text.lines().map(|l| l.trim_end_matches(',')).filter(|l| l.starts_with("{\"id\"")).map(|l| serde_json::from_str(l).expect("a case")).collect()
 }
 

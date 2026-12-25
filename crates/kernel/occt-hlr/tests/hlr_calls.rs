@@ -23,6 +23,7 @@ fn play(c: &Value) -> Result<Vec<(usize, String)>, String> {
     let bodies: Vec<Shape> = c["bodies"].as_array().unwrap().iter().map(|t| occt_shapediff::read_text(t.as_str().unwrap()).unwrap()).collect();
     let views: Vec<[f64; 3]> = c["views"].as_array().unwrap().iter().map(fa).collect();
     let mut a = Algo::new();
+    a.set_as_occt(true);
     let mut answers = Vec::new();
     for (n, call) in c["calls"].as_array().unwrap().iter().enumerate() {
         let call = fs(call);
