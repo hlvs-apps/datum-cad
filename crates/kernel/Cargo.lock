@@ -368,6 +368,8 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-intana",
+ "occt-projapprox",
+ "occt-shapeanalysis",
  "occt-shapediff",
  "occt-testkit",
  "occt-topo",

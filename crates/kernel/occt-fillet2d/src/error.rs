@@ -15,6 +15,8 @@ pub enum Error {
     Construction(&'static str),
     /// Standard_OutOfRange.
     OutOfRange(&'static str),
+    /// Standard_Failure.
+    Failure(&'static str),
     Gp(occt_gp::Error),
     Geom(occt_geom::Error),
     Topo(occt_topo::Error),
@@ -25,6 +27,7 @@ pub enum Error {
     Extrema2(occt_extrema2::Error),
     IntAna(occt_intana::Error),
     Int2d(occt_int2d::Error),
+    ProjApprox(occt_projapprox::Error),
     Gcc(occt_gcc::Error),
 }
 
@@ -37,6 +40,7 @@ impl std::fmt::Display for Error {
             Error::TypeMismatch(m) => write!(f, "Standard_TypeMismatch: {m}"),
             Error::Construction(m) => write!(f, "Standard_ConstructionError: {m}"),
             Error::OutOfRange(m) => write!(f, "Standard_OutOfRange: {m}"),
+            Error::Failure(m) => write!(f, "Standard_Failure: {m}"),
             Error::Gp(e) => write!(f, "{e}"),
             Error::Geom(e) => write!(f, "{e}"),
             Error::Topo(e) => write!(f, "{e}"),
@@ -47,6 +51,7 @@ impl std::fmt::Display for Error {
             Error::Extrema2(e) => write!(f, "{e}"),
             Error::IntAna(e) => write!(f, "{e}"),
             Error::Int2d(e) => write!(f, "{e}"),
+            Error::ProjApprox(e) => write!(f, "{e}"),
             Error::Gcc(e) => write!(f, "{e}"),
         }
     }
@@ -74,6 +79,7 @@ from!(
     Extrema2: occt_extrema2::Error,
     IntAna: occt_intana::Error,
     Int2d: occt_int2d::Error,
+    ProjApprox: occt_projapprox::Error,
     Gcc: occt_gcc::Error
 );
 
