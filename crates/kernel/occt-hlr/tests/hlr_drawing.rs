@@ -58,6 +58,7 @@ fn compare(golden: &str) {
         let on: Vec<&str> = c["on"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
         let at = format!("{} from {} with {} iso lines", on.join("+"), c["view"].as_str().unwrap(), c["iso"]);
         let mut a = Algo::new();
+        a.set_as_occt(true);
         for n in &on {
             a.add(&bodies[*n], occt_testkit::f(&c["iso"]) as i32);
         }

@@ -46,6 +46,7 @@ fn drawing(c: &Value, on: &[&str], bodies: &BTreeMap<String, Shape>) -> occt_hlr
         Dir::from_xyz_unchecked(XYZ::new(x, y, z))
     };
     let mut a = Algo::new();
+    a.set_as_occt(true);
     for n in on {
         a.add(&bodies[*n], 0);
     }

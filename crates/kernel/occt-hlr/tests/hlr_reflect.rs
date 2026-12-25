@@ -19,6 +19,7 @@ fn reflect_lines() {
         let axes = fa(&c["axes"]);
         let [nx, ny, nz, x, y, z, ux, uy, uz] = axes;
         let mut r = ReflectLines::new(&bodies[on]);
+        r.set_as_occt(true);
         r.set_axes(&Dir::new(nx, ny, nz).unwrap(), &Pnt::new(x, y, z), &Dir::new(ux, uy, uz).unwrap()).unwrap();
         r.perform().unwrap();
         let lines =

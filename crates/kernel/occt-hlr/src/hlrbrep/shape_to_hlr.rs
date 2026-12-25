@@ -151,10 +151,13 @@ fn explore_face(
         let mut eb = EdgesBlock::new(edges.len());
         for (ne, e) in edges.iter().enumerate() {
             let ne = ne + 1;
-            eb.set_edge(ne, em.find_index(e) as i32);
+            let number = em.find_index(e);
+            eb.set_edge(ne, number as i32);
             eb.set_orientation(ne, e.orientation());
             eb.set_out_line(ne, top_ds.is_out_l_face_edge(f, e));
-            eb.set_internal(ne, top_ds.is_int_l_face_edge(f, e));
+            let internal = top_ds.is_int_l_face_edge(f, e);
+            eb.set_internal(ne, internal);
+            ds.edges[number].outline |= internal;
             eb.set_double(ne, is_really_closed(e, &the_face));
             eb.set_iso_line(ne, top_ds.is_iso_l_face_edge(f, e));
         }

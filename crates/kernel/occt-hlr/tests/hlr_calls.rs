@@ -6,7 +6,8 @@ use occt_gp::{Ax2, Dir, Pnt, XYZ};
 use occt_hlr::hlralgo::Projector;
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_testkit::{fa, fs};
-use occt_topo::{Explorer, Shape, ShapeEnum};
+use occt_prim::api::MakeBox;
+use occt_topo::{Builder, Explorer, Shape, ShapeEnum};
 use serde_json::Value;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -23,6 +24,7 @@ fn play(c: &Value) -> Result<Vec<(usize, String)>, String> {
     let bodies: Vec<Shape> = c["bodies"].as_array().unwrap().iter().map(|t| occt_shapediff::read_text(t.as_str().unwrap()).unwrap()).collect();
     let views: Vec<[f64; 3]> = c["views"].as_array().unwrap().iter().map(fa).collect();
     let mut a = Algo::new();
+    a.set_as_occt(true);
     let mut answers = Vec::new();
     for (n, call) in c["calls"].as_array().unwrap().iter().enumerate() {
         let call = fs(call);
@@ -87,6 +89,27 @@ fn compare(name: &str) {
     println!("{cases} sequences of calls, {answers} answers, {} different", wrong.len());
     wrong.iter().for_each(|w| println!("WRONG {}", w.chars().take(500).collect::<String>()));
     assert!(wrong.is_empty(), "{} of {cases} different", wrong.len());
+}
+
+/// The list of what was passed over holds that of the last drawing only.
+#[test]
+fn failures_of_the_last_drawing() {
+    // An edge without a curve cannot be loaded.
+    let broken = Builder.make_edge(None, 1e-7).into_shape();
+    let block = MakeBox::new(1.0, 2.0, 3.0).solid().unwrap().into_shape();
+    let mut a = Algo::new();
+    let draw = |a: &mut Algo| {
+        a.set_projector(Projector::from_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ)));
+        a.update().unwrap();
+        a.hide().unwrap();
+        a.failures().len()
+    };
+    a.add(&block, 0);
+    a.add(&broken, 0);
+    assert_eq!([draw(&mut a), draw(&mut a)], [1, 1]);
+    a.remove(2).unwrap();
+    assert!(a.failures().is_empty());
+    assert_eq!(draw(&mut a), 0);
 }
 
 #[test]

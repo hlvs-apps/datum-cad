@@ -67,6 +67,7 @@ fn draw(c: &Value) -> Result<(Vec<Named>, Vec<String>), String> {
         return Ok((out, Vec::new()));
     }
     let mut a = Algo::new();
+    a.set_as_occt(true);
     for b in &bodies {
         a.add(b, f(&c["iso"]) as i32);
     }
@@ -84,6 +85,7 @@ fn draw(c: &Value) -> Result<(Vec<Named>, Vec<String>), String> {
     }
     if c.get("reflect").is_some() {
         let mut r = ReflectLines::new(&bodies[0]);
+        r.set_as_occt(true);
         // OCCT makes its directions of the three numbers again.
         let again = |k: &str| {
             let [x, y, z] = fa(&c[k]);
@@ -202,10 +204,8 @@ fn a_few_random_drawings() {
     golden("hlr_check_few");
 }
 
-/// Drawings that OCCT gets wrong: outlines end on a border of a face that is an outline itself, which stays in one piece
-/// (solids; DEPARTURES.md, `vertex_along`), or a closed curve behind a face is drawn as seen (the others;
-/// `intersect_edges`).
-const WRONG_IN_OCCT: [&str; 5] = ["solids-40", "solids-49", "sheets-29", "offsets-34", "offsets-89"];
+/// Drawings that OCCT gets wrong: a closed curve behind a face is drawn as seen (DEPARTURES.md, `intersect_edges`).
+const WRONG_IN_OCCT: [&str; 3] = ["sheets-29", "offsets-34", "offsets-89"];
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]

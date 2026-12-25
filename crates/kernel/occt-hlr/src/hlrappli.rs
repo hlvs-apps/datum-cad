@@ -13,11 +13,17 @@ pub struct ReflectLines {
     shape: Shape,
     proj: Projector,
     algo: Option<Algo>,
+    as_occt: bool,
 }
 
 impl ReflectLines {
     pub fn new(shape: &Shape) -> Self {
-        ReflectLines { shape: shape.clone(), proj: Projector::default(), algo: None }
+        ReflectLines { shape: shape.clone(), proj: Projector::default(), algo: None, as_occt: false }
+    }
+
+    /// `Algo::set_as_occt`
+    pub fn set_as_occt(&mut self, on: bool) {
+        self.as_occt = on;
     }
 
     /// SetAxes(Nx, Ny, Nz, XAt, YAt, ZAt, XUp, YUp, ZUp): the direction to the eye, the point looked at, and the
@@ -33,6 +39,7 @@ impl ReflectLines {
     /// Perform()
     pub fn perform(&mut self) -> Result<()> {
         let mut a = Algo::new();
+        a.set_as_occt(self.as_occt);
         a.add(&self.shape, 0);
         a.set_projector(self.proj.clone());
         a.update()?;
