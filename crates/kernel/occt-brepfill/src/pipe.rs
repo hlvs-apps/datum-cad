@@ -241,17 +241,18 @@ impl Pipe {
         Err(Error::Domain("BRepFill_Pipe::Edge  : Edge not in the Spine"))
     }
 
-    /// The face that an edge of the profile makes along an edge of the path.
-    pub fn face(&self, e_spine: &Edge, e_profile: &Edge) -> Result<Face> {
+    /// The face that an edge of the profile makes along an edge of the path. Where a sweep about an axis turns an edge
+    /// into itself there is no face, and the edge that stands in the grid is given.
+    pub fn face(&self, e_spine: &Edge, e_profile: &Edge) -> Result<Shape> {
         if tool::degenerated(e_profile) {
-            return Ok(Face::default());
+            return Ok(Shape::default());
         }
         let iprof = find_edge(&self.my_profile, e_profile, &mut 0)?;
         if iprof == 0 {
             return Err(Error::Domain("BRepFill_Pipe::Face : Edge not in the Profile"));
         }
         let ispin = self.spine_index(e_spine)?;
-        Ok(topods::face(self.my_faces.as_ref().ok_or(NOT_DONE)?.get(iprof, ispin))?)
+        Ok(self.my_faces.as_ref().ok_or(NOT_DONE)?.get(iprof, ispin).clone())
     }
 
     /// The edge that a vertex of the profile makes along an edge of the path.

@@ -25,7 +25,7 @@ use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfSha
 use occt_topo::topods::{self, Builder, Edge, Face, Shape, Vertex, Wire};
 
 use crate::enums::TransitionStyle;
-use crate::helpers::{bound, children, GcBRepCurve};
+use crate::helpers::{GcBRepCurve, bound, children, point, vertex_tolerance};
 use crate::sweep::ShapeGrid;
 use crate::{Error, Result};
 
@@ -161,7 +161,7 @@ impl TrimShellCorner {
             shell.set_closed(tool::is_closed(shell.as_shape()));
             let mut exp = Explorer::new(shell.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
             while exp.more() {
-                max_tol = max_tol.max(tool::tolerance_vertex(&topods::vertex(exp.current())?));
+                max_tol = max_tol.max(vertex_tolerance(&topods::vertex(exp.current())?)?);
                 exp.next();
             }
             shells.push(shell.into_shape());
@@ -343,10 +343,10 @@ impl TrimShellCorner {
             if let Some(e) = &mut new_edge {
                 // The new edge runs as the edge of the section does.
                 *e = e.oriented(Orientation::Forward);
-                let p1 = tool::pnt(&top_exp::first_vertex(e, false));
-                let p2 = tool::pnt(&top_exp::last_vertex(e, false));
-                let r1 = tool::pnt(&top_exp::first_vertex(&bounds[fit], false));
-                let r2 = tool::pnt(&top_exp::last_vertex(&bounds[fit], false));
+                let p1 = point(&top_exp::first_vertex(e, false))?;
+                let p2 = point(&top_exp::last_vertex(e, false))?;
+                let r1 = point(&top_exp::first_vertex(&bounds[fit], false))?;
+                let r2 = point(&top_exp::last_vertex(&bounds[fit], false))?;
                 if p1.distance(&r1) > p1.distance(&r2) && p2.distance(&r2) > p2.distance(&r1) {
                     *e = e.reversed();
                 }
@@ -469,7 +469,7 @@ impl TrimShellCorner {
         let pf = c2.value(tool::range(&b.edge).0)?;
         let v = if rank == 0 { top_exp::last_vertex(&e1, false) } else { top_exp::first_vertex(&e1, false) };
         let s = BRepAdaptorSurface::new(&b.face, false)?.to_surface();
-        if pf.distance(&pu1) > s.u_resolution(tool::tolerance_vertex(&v))? {
+        if pf.distance(&pu1) > s.u_resolution(vertex_tolerance(&v)?)? {
             std::mem::swap(&mut e1, &mut e2);
         }
         Ok(Some([e1, e2]))
@@ -814,7 +814,7 @@ fn fill_gap(first: &Vertex, last: &Vertex, p1: &Pnt2d, p2: &Pnt2d, face: &Face, 
 /// `CheckAndOrientEdges`: the edges one after the other, if they lead from the first point to the last.
 fn check_and_orient_edges(list: &[Shape], first: &Pnt2d, last: &Pnt2d, face: &Face) -> Result<Option<Vec<Shape>>> {
     let s = BRepAdaptorSurface::new(face, false)?.to_surface();
-    let tol_of = |v: &Vertex| resolution(&s, if v.is_null() { confusion() } else { tool::tolerance_vertex(v) });
+    let tol_of = |v: &Vertex| resolution(&s, if v.is_null() { confusion() } else { vertex_tolerance(v)? });
     let mut oriented: Vec<Shape> = Vec::new();
     let mut first_found = false;
     let mut last_found = false;
@@ -1054,7 +1054,7 @@ impl BoundOnFace<'_> {
                 }
                 let v = topods::vertex(shape_at(ds, pave2.index())?)?;
                 let s = BRepAdaptorSurface::new(&self.face, false)?.to_surface();
-                Ok(p2.distance(&end_point(&b.last)?) < resolution(&s, tool::tolerance_vertex(&v))?)
+                Ok(p2.distance(&end_point(&b.last)?) < resolution(&s, vertex_tolerance(&v)?)?)
             };
             if let Some(i) = inside(&pave1, &pave2, &meets_path)? {
                 take(i, &mut wire_edges);

@@ -104,10 +104,8 @@ fn plates_with_offset_outlines() {
     assert_eq!(plates(false), Vec::<String>::new());
 }
 
-/// `BRep_Tool::CurveOnPlane` (`trimmed_on_plane`) lays the parallel to the other side when the plane of a mirrored face
-/// has a left-handed frame. The tolerance of the edge then grows to twice the offset.
+/// The plane of a mirrored face has a left-handed frame: the parallel lies on its other side (`trimmed_on_plane`).
 #[test]
-#[ignore = "fault: the curve of an offset outline on a mirrored plane lies on the wrong side, twice the offset away"]
 fn mirrored_plates_with_offset_outlines() {
     assert_eq!(plates(true), Vec::<String>::new());
 }
@@ -128,10 +126,9 @@ fn free_and_round() -> [Wire; 2] {
     [wire(&[edge(Curve::BSpline(free))]), wire(&[edge(Curve::BSpline(round))])]
 }
 
-/// Both curves are periodic. When the knots of one fall on those of the other but for the last digit,
-/// `GeomFill_Profiler` cannot give them the same poles. OCCT is not done then.
+/// Both curves are periodic, and the knots of one fall on those of the other but for the last digit. OCCT counts a pole
+/// too many then (`PrepareInsertKnots`) and is not done, or takes a pole that nobody set.
 #[test]
-#[ignore = "fault: index out of bounds in GeomFillGenerator::perform, from ThruSections and brep_fill::shell"]
 fn a_rational_circle_and_a_closed_spline() {
     let mut bad = Vec::new();
     for how in 0..18 {
@@ -161,7 +158,6 @@ fn a_rational_circle_and_a_closed_spline() {
 /// `BRepFill::Axe`: the frame stands where the spine is nearest to the profile. OCCT takes the first minimum among the
 /// extrema of the distance, not the first extremum.
 #[test]
-#[ignore = "fault: the place of the profile is the first extremum of the distance, also when it is the farthest point"]
 fn the_place_of_a_profile_at_a_curved_spine() {
     let mut bad = Vec::new();
     let (a, b) = (8., 5.);
@@ -185,7 +181,6 @@ fn the_place_of_a_profile_at_a_curved_spine() {
 /// A section that shrinks to a point: a cone and a pyramid, straight and bent. The centre of the section runs along the
 /// path, so the volume is a third of the area times the length.
 #[test]
-#[ignore = "fault: a law that ends or begins at 0 is refused, 'gp_Trsf::SetScaleFactor'"]
 fn sections_that_shrink_to_a_point() {
     let mut bad = Vec::new();
     let straight = wire(&[line(Pnt::new(0., 0., 0.), Pnt::new(0., 0., 10.))]);
@@ -221,10 +216,9 @@ fn sections_that_shrink_to_a_point() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// Two sections at the same place. OCCT makes a ruled loft with walls of no height; the direction from one to the other
-/// is asked for here, and there is none.
+/// Two sections at the same place: a ruled loft with walls of no height, as in OCCT. There is no direction from one to
+/// the other.
 #[test]
-#[ignore = "fault: ruled lofts with two equal arcs at one place are refused, 'gp_Vec::Angle'"]
 fn ruled_lofts_with_a_section_twice() {
     let circle = |z: f64, r: f64| wire(&[edge(Curve::Circle(Circle::new(Ax2::new(Pnt::new(0., 0., z), Dir::DZ, Dir::DX).unwrap(), r).unwrap()))]);
     let mut mk = ThruSections::new(true, true, 1e-6);
@@ -251,9 +245,8 @@ fn as_occt(fault: &str) {
 }
 
 /// A skin at an angle, cut by a plane. `IntTools_FaceFace::MakeCurve` asks of each 2D curve whether it crosses itself
-/// (`IsCurveValid`), and approximates once more, without the surfaces, if it does. Only for planes; that is left out.
+/// (`IsCurveValid`), and approximates once more, without the surfaces, if it does.
 #[test]
-#[ignore = "fault: IntTools_FaceFace leaves out IsCurveValid, so the crossing of a plane and a spline surface is another curve"]
 fn a_spline_wall_cut_by_a_plane() {
     as_occt("section");
 }
@@ -261,7 +254,6 @@ fn a_spline_wall_cut_by_a_plane() {
 /// A skin on an offset curve up to a body. `ComputeTrsf` takes the box of the edge as BRepAdaptor_Curve gives it, by
 /// points on the curve, not that of the moved curve.
 #[test]
-#[ignore = "fault: the skin on an offset curve reaches less far than OCCT's"]
 fn a_skin_on_an_offset_curve() {
     as_occt("reach");
 }
@@ -284,7 +276,6 @@ fn pipe_shells(fault: &str) -> Vec<Result<Shape, String>> {
 
 /// Round the rim of a plate with round corners and mitred bends. A vertex of the grid is missing: OCCT raises.
 #[test]
-#[ignore = "fault: Sweep::update_vertex asks a vertex that is not there for its point and panics"]
 fn a_rim_with_a_missing_vertex() {
     let r = pipe_shells("no vertex");
     assert!(r.len() == 1 && !matches!(&r[0], Err(e) if e == "panic"), "panics");
@@ -292,7 +283,6 @@ fn a_rim_with_a_missing_vertex() {
 
 /// A path with a bend of 0.0107 rad among others, mitred. OCCT makes a valid solid of it.
 #[test]
-#[ignore = "fault: round walls that meet at less than 0.02 rad (occt-intss, near_parallel_starts) leave a body that is not valid"]
 fn a_mitred_path_with_a_small_bend() {
     for s in pipe_shells("bend") {
         let s = s.unwrap();

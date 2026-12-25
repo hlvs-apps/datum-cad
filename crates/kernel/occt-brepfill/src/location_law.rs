@@ -17,7 +17,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Builder, Edge, Shape, Vertex, Wire};
 
-use crate::helpers::{trsf_from_mat_vec, wire_edges};
+use crate::helpers::{point, trsf_from_mat_vec, vertex_tolerance, wire_edges};
 use crate::{Error, Result};
 
 /// The largest sum of absolute values in a row.
@@ -380,7 +380,7 @@ impl LocationLaw {
             }
         }
 
-        let p = tool::pnt(input);
+        let p = point(input)?;
         if is_bary {
             let mut p1 = p.xyz();
             let mut p2 = p.xyz();
@@ -528,7 +528,7 @@ impl LocationLaw {
         } else {
             top_exp::first_vertex(&e, false)
         };
-        let tol_eps = spatial_tolerance + 2.0 * tool::tolerance_vertex(&v);
+        let tol_eps = spatial_tolerance + 2.0 * vertex_tolerance(&v)?;
 
         let mut is_g0 = true;
         let mut is_g1 = true;

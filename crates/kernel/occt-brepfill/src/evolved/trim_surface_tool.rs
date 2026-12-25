@@ -18,6 +18,7 @@ use occt_topo::top_exp;
 use occt_topo::{Edge, Explorer, Face, ShapeEnum, State};
 
 use super::multi_line::{on_plane, plane_xoy, surface_of, Common, MultiLine};
+use crate::helpers::point;
 use crate::{Error, Result};
 
 /// A crossing: its parameters on the bisector and on the edges of the two faces (a gp_Pnt in OCCT).
@@ -121,7 +122,7 @@ impl TrimSurfaceTool<'_> {
     /// The crossing with a degenerated edge, which is a point: there is one when the bisector ends there.
     fn eval_degenerated(&self, edge: &Edge, face: &Face) -> Result<Vec<(f64, f64)>> {
         const TOL: f64 = 1.0e-6;
-        let p = tool::pnt(&top_exp::first_vertex(edge, false));
+        let p = point(&top_exp::first_vertex(edge, false))?;
         let p = Pnt2d::new(p.x(), p.y());
         let far = |x: f64| precision::is_positive_infinite(x.abs());
         let mut u_bis = self.bis.first_parameter();

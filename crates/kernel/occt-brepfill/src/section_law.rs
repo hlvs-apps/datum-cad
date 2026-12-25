@@ -32,7 +32,7 @@ use occt_topo::top_exp;
 use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Shape, Vertex, Wire};
 
-use crate::helpers::{bind, brep_lprop_continuity, edge_to_bspline, wire_edges};
+use crate::helpers::{bind, brep_lprop_continuity, edge_to_bspline, point, vertex_tolerance, wire_edges};
 use crate::{Error, Result};
 
 /// Trait porting `BRepFill_SectionLaw`.
@@ -135,7 +135,7 @@ fn check_wire_u_closed(w: &Wire, first_e: &Edge, last_e: &Edge) -> Result<bool> 
     let c2 = BRepAdaptorCurve::new(first_e)?;
     let u1 = tool::parameter(&v1, last_e)?;
     let u2 = tool::parameter(&v2, first_e)?;
-    let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
+    let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
     Ok(c1.d0(u1)?.is_equal(&c2.d0(u2)?, eps))
 }
 
@@ -163,8 +163,8 @@ impl ShapeLaw {
         let mut my_laws: Vec<Box<dyn GeomSectionLaw>> = Vec::new();
         if build {
             let d = Dir::new(1.0, 0.0, 0.0)?;
-            let l: HCurve = Arc::new(Curve::Line(Line::new(occt_gp::Ax1::new(tool::pnt(v), d))));
-            let last = 2.0 * tool::tolerance_vertex(v) + p_confusion();
+            let l: HCurve = Arc::new(Curve::Line(Line::new(occt_gp::Ax1::new(point(v)?, d))));
+            let last = 2.0 * vertex_tolerance(v)? + p_confusion();
             let tc: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(
                 l, 0.0, last, true, true,
             )?));
@@ -336,7 +336,7 @@ impl SectionLaw for ShapeLaw {
 
         if let Some(ref mut lf) = self.the_law {
             let mut t = Trsf::default();
-            t.set_scale(&Pnt::new(0.0, 0.0, 0.0), lf.value(param)?)?;
+            t.set_scale_nc(&Pnt::new(0.0, 0.0, 0.0), lf.value(param)?);
             let tr = Transform::new(v.as_shape(), &t, false)?;
             v = occt_topo::topods::vertex(tr.shape()?)?;
         }
@@ -361,7 +361,7 @@ impl SectionLaw for ShapeLaw {
         for pair in edges.windows(2) {
             let tc = trimmed(&pair[1])?;
             let eps_v = match top_exp::common_vertex(&pair[0], &pair[1]) {
-                Some(v) => tool::tolerance_vertex(&v),
+                Some(v) => vertex_tolerance(&v)?,
                 None => 10.0 * p_confusion(),
             };
             if !concat.add(&tc, eps_v, true, false, 20)? && !concat.add(&tc, 200.0 * eps_v, true, false, 20)? {
@@ -404,14 +404,14 @@ impl SectionLaw for ShapeLaw {
         };
         let u1 = tool::parameter(&v1, &e1)?;
         let u2 = tool::parameter(&v2, &e2)?;
-        let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
+        let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
         brep_lprop_continuity(&e1, &e2, u1, u2, eps, tol_angular)
     }
 
     fn d0(&mut self, u: f64) -> Result<Shape> {
         if let Some(ref mut lf) = self.the_law {
             let mut t = Trsf::default();
-            t.set_scale(&Pnt::new(0.0, 0.0, 0.0), lf.value(u)?)?;
+            t.set_scale_nc(&Pnt::new(0.0, 0.0, 0.0), lf.value(u)?);
             let tr = Transform::new(&self.my_shape, &t, false)?;
             Ok(tr.shape()?.clone())
         } else {
@@ -486,7 +486,7 @@ fn totalsurf(
 
     let make_point_bs = |edge: &Edge| -> Result<BSplineCurve> {
         let (vl, vf) = top_exp::vertices(edge, false);
-        let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
+        let poles = vec![point(&vf)?, point(&vl)?];
         let knots = vec![0.0, 1.0];
         let mults = vec![2, 2];
         Ok(BSplineCurve::new(poles, knots, mults, 1, false)?)
@@ -518,7 +518,7 @@ fn totalsurf(
                 let next_bs = edge_to_bspline(&next_edge, false)?.ok_or_else(no_curve)?;
                 let c_next = Curve::BSpline(next_bs);
                 let eps_v = match top_exp::common_vertex(&prev_edge, &next_edge) {
-                    Some(v) => tool::tolerance_vertex(&v),
+                    Some(v) => vertex_tolerance(&v)?,
                     None => confusion(),
                 };
                 if !comp.add(&c_next, eps_v, true, false, 1)? {
@@ -793,7 +793,7 @@ impl NSections {
                     let e = &self.my_edges[ii][jj];
                     let c: Curve = if tool::degenerated(e) {
                         let (vl, vf) = top_exp::vertices(e, false);
-                        let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
+                        let poles = vec![point(&vf)?, point(&vl)?];
                         let knots = vec![0.0, 1.0];
                         let mults = vec![2, 2];
                         Curve::BSpline(BSplineCurve::new(poles, knots, mults, 1, false)?)
@@ -961,7 +961,7 @@ impl SectionLaw for NSections {
             } else {
                 let u1 = tool::parameter(&v1, e1)?;
                 let u2 = tool::parameter(&v2, e2)?;
-                let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
+                let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
                 brep_lprop_continuity(e1, e2, u1, u2, eps, tol_angular)?
             };
             if jj == 0 || (cont as i32) > (cont_jj as i32) {

@@ -24,8 +24,14 @@ use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedMapOfShape};
 use occt_topo::topods::{Builder, Edge, Shape, Shell, Vertex, Wire};
 
 use crate::enums::ThruSectionErrorStatus;
-use crate::helpers::{bind, children, curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace};
+use crate::helpers::{bind, children, curve_copy_trimmed, curve_reverse_inplace, curve_transform_inplace, point};
 use crate::{Error, Result};
+
+/// The direction of a vector without the check for a null one, as OCCT's libraries take it: no comparison with such a
+/// direction holds, so two sections at one place are no particular case.
+fn direction(v: &Vec3) -> Dir {
+    Dir::new_nc(v.x(), v.y(), v.z())
+}
 
 /// Port of `DetectKPart` in `BRepFill_Generator.cxx`.
 /// Returns: -1 null 3d curve error, 0 general, 1 cylinder, 2 cone, -2 cone (degen start), 4 plane.
@@ -42,7 +48,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
     if degen1 {
         i_type = -2;
         let (v1, _) = top_exp::vertices(edge1, false);
-        pos1 = tool::pnt(&v1);
+        pos1 = point(&v1)?;
     } else {
         let (c_opt, loc, f1, l1) = tool::curve(edge1);
         let Some(c_raw) = c_opt else {
@@ -75,7 +81,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                 let pl = ac1.d0(last1)?;
                 dist1 = pf.distance(&pl);
                 let vec = Vec3::from_points(&pf, &pl);
-                let dir = Dir::from_xyz(vec.xyz())?;
+                let dir = direction(&vec);
                 axe1 = Ax1::new(pf, dir);
             }
             _ => {
@@ -89,13 +95,13 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
         let degen2 = tool::degenerated(edge2);
         if degen2 {
             let (v1, _) = top_exp::vertices(edge2, false);
-            let pos = tool::pnt(&v1);
+            let pos = point(&v1)?;
             if i_type == 1 {
                 if pos.is_equal(&pos1, confusion()) {
                     i_type = 0;
                 } else {
                     let vec = Vec3::from_points(&pos1, &pos);
-                    let dir = Dir::from_xyz(vec.xyz())?;
+                    let dir = direction(&vec);
                     let axe = Ax1::new(pos1, dir);
                     if axe.is_parallel(&axe1, angular()) {
                         i_type = 2;
@@ -136,7 +142,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                         let d1 = ac1.d1(m1)?;
                         let p2 = adc.d0(m2)?;
                         let same = same_param_len
-                            && Vec3::from_points(&d1.p, &p2).is_normal(&d1.d1, angular())?;
+                            && direction(&Vec3::from_points(&d1.p, &p2)).is_normal(&direction(&d1.d1), angular());
                         if (circ2.radius() - dist1).abs() < confusion() {
                             i_type = if same { 1 } else { 0 };
                         } else {
@@ -159,14 +165,12 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                     let pl2 = adc.d0(last2)?;
                     let dist = pf2.distance(&pl2);
                     let vec = Vec3::from_points(&pf2, &pl2);
-                    let a_dir = Dir::from_xyz(vec.xyz())?;
+                    let a_dir = direction(&vec);
                     let axe = Ax1::new(pf2, a_dir);
                     if axe.is_parallel(&axe1, angular()) {
                         if (dist - dist1).abs() < confusion() {
                             let ac1 = adc1.as_ref().unwrap();
-                            let dir = Dir::from_xyz(
-                                Vec3::from_points(&ac1.d0(first1)?, &pf2).xyz(),
-                            )?;
+                            let dir = direction(&Vec3::from_points(&ac1.d0(first1)?, &pf2));
                             if dir.is_normal(&a_dir, angular()) {
                                 i_type = 4;
                             } else {
@@ -190,7 +194,7 @@ fn detect_kpart(edge1: &Edge, edge2: &Edge) -> Result<i32> {
                         i_type = 0;
                     } else {
                         let vec = Vec3::from_points(&pos1, &pos);
-                        let dir = Dir::from_xyz(vec.xyz())?;
+                        let dir = direction(&vec);
                         let axe1_c = Ax1::new(pos1, dir);
                         if axe.is_parallel(&axe1_c, angular()) {
                             i_type = -2;
@@ -308,7 +312,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
             let mut ak1 = Ax3::from_ax2(k1.position());
             let (mut v, rad) = if degen2 {
                 (
-                    Vec3::from_points(k1.location(), &tool::pnt(&v2f))
+                    Vec3::from_points(k1.location(), &point(&v2f)?)
                         .dot(&Vec3::from_dir(ak1.direction())),
                     -k1.radius(),
                 )
@@ -338,7 +342,7 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
         -2 => {
             let k2 = ac2.as_ref().unwrap().circle()?;
             let mut ak2 = Ax3::from_ax2(k2.position());
-            let p1 = tool::pnt(&v1f);
+            let p1 = point(&v1f)?;
             ak2.set_location(p1);
             let mut v = Vec3::from_points(&p1, k2.location())
                 .dot(&Vec3::from_dir(ak2.direction()));
@@ -361,12 +365,12 @@ fn create_kpart(edge1: &Edge, edge2: &Edge, i_type: i32) -> Result<Option<HSurfa
                 ac1.as_ref().unwrap().line()?
             };
             let p1 = if degen1 {
-                tool::pnt(&v1f)
+                point(&v1f)?
             } else {
                 *ac1.as_ref().unwrap().line()?.location()
             };
             let p2 = if degen2 {
-                tool::pnt(&v2f)
+                point(&v2f)?
             } else {
                 *ac2.as_ref().unwrap().line()?.location()
             };
@@ -582,8 +586,8 @@ impl Generator {
 
                     let c1_raw: HCurve = if degen1 {
                         Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                            tool::pnt(&v1f),
-                            tool::pnt(&v1l),
+                            point(&v1f)?,
+                            point(&v1l)?,
                         ])?))
                     } else {
                         let (co, lo, ff, ll) = tool::curve(&edge1);
@@ -599,8 +603,8 @@ impl Generator {
 
                     let c2_raw: HCurve = if degen2 {
                         Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                            tool::pnt(&v2l),
-                            tool::pnt(&v2f),
+                            point(&v2l)?,
+                            point(&v2f)?,
                         ])?))
                     } else {
                         let (co, lo, ff, ll) = tool::curve(&edge2);
@@ -668,8 +672,8 @@ impl Generator {
                             Arc::new(surf.u_iso(sf1)?)
                         } else {
                             Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                                tool::pnt(&v1f),
-                                tool::pnt(&v2f),
+                                point(&v1f)?,
+                                point(&v2f)?,
                             ])?))
                         };
                         b.make_edge(Some(cc), confusion())
@@ -698,8 +702,8 @@ impl Generator {
                             Arc::new(surf.u_iso(sl1)?)
                         } else {
                             Arc::new(Curve::Bezier(BezierCurve::new(vec![
-                                tool::pnt(&v1l),
-                                tool::pnt(&v2l),
+                                point(&v1l)?,
+                                point(&v2l)?,
                             ])?))
                         };
                         b.make_edge(Some(cc), confusion())

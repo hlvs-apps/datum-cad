@@ -29,7 +29,7 @@ use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Vertex, Wir
 
 use crate::brep_fill::{compute_acr, insert_acr};
 use crate::enums::ThruSectionErrorStatus;
-use crate::helpers::{bind, bound, brep_lprop_continuity, wire_edges_and_vertices};
+use crate::helpers::{bind, bound, brep_lprop_continuity, point, vertex_tolerance, wire_edges_and_vertices};
 use crate::{Error, Result};
 
 type ListMap = IndexedDataMapOfShape<Vec<Shape>>;
@@ -179,7 +179,7 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
             let u2 = tool::parameter(&v2, e2)?;
             let c1 = BRepAdaptorCurve::new(e1)?;
             let c2 = BRepAdaptorCurve::new(e2)?;
-            let eps = tool::tolerance_vertex(&v2) + tool::tolerance_vertex(&v1);
+            let eps = vertex_tolerance(&v2)? + vertex_tolerance(&v1)?;
             let test_conti = if j + 1 == nb {
                 c1.d0(u1)?.is_equal(&c2.d0(u2)?, eps)
             } else {
@@ -695,12 +695,12 @@ impl CompatibleWires {
         }
         if self.my_d1 {
             let sv = seq_of_vertices(&self.my_work[0])?;
-            pos[0] = tool::pnt(&sv[0]);
+            pos[0] = point(&sv[0])?;
             axe[0] = axe[ideb];
         }
         if self.my_d2 {
             let sv = seq_of_vertices(&self.my_work[nb_sects - 1])?;
-            pos[nb_sects - 1] = tool::pnt(&sv[0]);
+            pos[nb_sects - 1] = point(&sv[0])?;
             axe[nb_sects - 1] = axe[ifin];
         }
 
@@ -714,7 +714,7 @@ impl CompatibleWires {
             }
             for vi in seq_v {
                 bound(&mut r_map, vi.as_shape());
-                let pi = tool::pnt(&vi);
+                let pi = point(&vi)?;
                 let pnew = transform_pnt_plane(
                     with_rotation,
                     &pi,
@@ -769,7 +769,7 @@ impl CompatibleWires {
                     intersect = !has_vertex_of(list, &self.my_work[i + 1])?;
                 }
                 if intersect {
-                    let pi = tool::pnt(&vi);
+                    let pi = point(&vi)?;
                     let pnew = transform_pnt_plane(
                         with_rotation,
                         &pi,
@@ -1037,16 +1037,16 @@ impl CompatibleWires {
     fn note_pieces(&mut self, oldwire: &Wire, newwire: &Wire) -> Result<()> {
         let (old, new) = (wire_edges_and_vertices(oldwire)?, wire_edges_and_vertices(newwire)?);
         // The end that is not the current vertex.
-        let far_end = |(e, v): &(Edge, Vertex)| {
+        let far_end = |(e, v): &(Edge, Vertex)| -> Result<Pnt> {
             let (f, l) = top_exp::vertices(e, true);
             let mut p = Pnt::default();
             if v.is_same(&f) {
-                p = tool::pnt(&l);
+                p = point(&l)?;
             }
             if v.is_same(&l) {
-                p = tool::pnt(&f);
+                p = point(&f)?;
             }
-            p
+            Ok(p)
         };
         let past_end = || Error::NoSuchObject("BRepTools_WireExplorer::Current");
         let mut k = 0;
@@ -1055,14 +1055,14 @@ impl CompatibleWires {
                 k += 1;
                 continue;
             }
-            let p1 = far_end(step);
+            let p1 = far_end(step)?;
             let mut pieces = Vec::new();
             // (OCCT notes nothing when the first piece ends where the edge does.)
-            if p1.distance(&far_end(&new[k])) > 1.0e-3 {
+            if p1.distance(&far_end(&new[k])?) > 1.0e-3 {
                 loop {
                     pieces.push(new[k].0.as_shape().clone());
                     k += 1;
-                    if p1.distance(&far_end(new.get(k).ok_or_else(past_end)?)) <= 1.0e-3 {
+                    if p1.distance(&far_end(new.get(k).ok_or_else(past_end)?)?) <= 1.0e-3 {
                         pieces.push(new[k].0.as_shape().clone());
                         k += 1;
                         break;
@@ -1157,8 +1157,8 @@ impl CompatibleWires {
                     let mut sum_dist = 0.0_f64;
                     for n in 0..the_length {
                         let k = (j + n) % the_length;
-                        let p_prev = tool::pnt(&prev_seq[n]);
-                        let p = Pnt(tool::pnt(&seq_v[k]).xyz() + offset.xyz());
+                        let p_prev = point(&prev_seq[n])?;
+                        let p = Pnt(point(&seq_v[k])?.xyz() + offset.xyz());
                         sum_dist += p_prev.distance(&p);
                         if nb_samples > 0 {
                             let pe = &prev_eseq[n];
@@ -1194,8 +1194,8 @@ impl CompatibleWires {
                     sum_dist = 0.0;
                     for n in 0..the_length {
                         let k = (j + the_length - n) % the_length;
-                        let p_prev = tool::pnt(&prev_seq[n]);
-                        let p = Pnt(tool::pnt(&seq_v[k]).xyz() + offset.xyz());
+                        let p_prev = point(&prev_seq[n])?;
+                        let p = Pnt(point(&seq_v[k])?.xyz() + offset.xyz());
                         sum_dist += p_prev.distance(&p);
                         if nb_samples > 0 {
                             let k_cur = if k == 0 { the_length - 1 } else { k - 1 };
@@ -1297,8 +1297,8 @@ impl CompatibleWires {
 
         let wire1 = self.my_work[ideb].oriented(Orientation::Forward);
         let (vdeb0, vfin0) = top_exp::wire_vertices(&wire1);
-        let mut pdeb = tool::pnt(&vdeb0);
-        let mut pfin = tool::pnt(&vfin0);
+        let mut pdeb = point(&vdeb0)?;
+        let mut pfin = point(&vfin0)?;
         let mut isline0 = plane_of_wire(&wire1)?.is_none();
         self.my_work[ideb] = wire1.clone();
         let mut e0 = WireExplorer::new(&wire1)?.current().clone();
@@ -1316,15 +1316,15 @@ impl CompatibleWires {
             let isline = plane_of_wire(&wire)?.is_none();
 
             let parcours = if isline0 || isline {
-                let p1 = tool::pnt(&vdeb);
-                let p2 = tool::pnt(&vfin);
+                let p1 = point(&vdeb)?;
+                let p2 = point(&vfin)?;
                 let dist1 = pdeb.distance(&p1) + pfin.distance(&p2);
                 let dist2 = pdeb.distance(&p2) + pfin.distance(&p1);
                 dist2 >= dist1
             } else {
-                let p1 = tool::pnt(&vdeb);
+                let p1 = point(&vdeb)?;
                 let p1o = pdeb;
-                let mut p2 = tool::pnt(&vfin);
+                let mut p2 = point(&vfin)?;
                 let mut p2o = pfin;
                 if p1.is_equal(&p2, confusion()) || p1o.is_equal(&p2o, confusion()) {
                     let c0 = BRepAdaptorCurve::new(&e0)?;
@@ -1343,14 +1343,14 @@ impl CompatibleWires {
                 for ed in &seq_edges {
                     bw.add(newwire.as_shape(), ed.as_shape())?;
                 }
-                pdeb = tool::pnt(&vdeb);
-                pfin = tool::pnt(&vfin);
+                pdeb = point(&vdeb)?;
+                pfin = point(&vfin)?;
             } else {
                 for ed in seq_edges.iter().rev() {
                     bw.add(newwire.as_shape(), ed.reversed().as_shape())?;
                 }
-                pfin = tool::pnt(&vdeb);
-                pdeb = tool::pnt(&vfin);
+                pfin = point(&vdeb)?;
+                pdeb = point(&vfin)?;
             }
             self.my_work[i] = newwire.oriented(Orientation::Forward);
             isline0 = isline;
