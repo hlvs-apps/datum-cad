@@ -83,6 +83,11 @@ impl RemoveLocations {
         Ok(done)
     }
 
+    /// GetModifiedShapesMap: the shapes that were made anew, by what they were made of.
+    pub fn modified_shapes(&self) -> &IndexedDataMapOfShape<Shape> {
+        &self.new_shapes
+    }
+
     pub fn result(&self) -> &Shape {
         &self.shape
     }

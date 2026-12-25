@@ -24,7 +24,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
-use occt_topo::topods::{Edge, Face, Shape, Vertex};
+use occt_topo::topods::{Edge, Face, Shape, Shell, Solid, Vertex};
 
 use crate::brep_class::{BRepClassEdge, FClass2d as PassiveClassifier, FaceClassifier};
 use crate::ext_cc::ext_cc_line;
@@ -1764,4 +1764,31 @@ impl SolidClassifier {
         }
         Ok(())
     }
+}
+
+/// BRepClass3d::OuterShell: the shell of a solid that is around all others. The only shell is taken as it is. None: the
+/// solid has no shell, or none that bounds a finite space from outside.
+pub fn outer_shell(solid: &Solid) -> Result<Option<Shell>> {
+    let shells = || occt_topo::topods::Iterator::of(solid).filter(|s| s.shape_type() == ShapeEnum::Shell);
+    let mut first = shells();
+    match (first.next(), first.next()) {
+        (None, _) => return Ok(None),
+        (Some(only), None) => return Ok(Some(occt_topo::topods::shell(&only)?)),
+        _ => {}
+    }
+    for shell in shells() {
+        // A shell whose first face is inside of the material.
+        let is_internal = occt_topo::topods::Iterator::of(&shell).take(1).any(|f| f.orientation() == Orientation::Internal);
+        if is_internal {
+            continue;
+        }
+        let alone = solid.empty_copied();
+        occt_topo::Builder.add(&alone, &shell)?;
+        let mut classifier = SolidClassifier::new(&alone)?;
+        classifier.perform_infinite_point()?;
+        if classifier.state() == State::Out {
+            return Ok(Some(occt_topo::topods::shell(&shell)?));
+        }
+    }
+    Ok(None)
 }
