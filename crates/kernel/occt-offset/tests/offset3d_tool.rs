@@ -195,16 +195,12 @@ fn sides() {
     run("offset3d_sides_tool", call);
 }
 
-/// Pairs of random faces. The line that `IntTools_FaceFace` walks between the known ones has other digits than OCCT's, or
-/// a few points more or less.
+/// Pairs of random faces. In pair 395 the line ends at a seam, and the port follows it on the other side
+/// (`close_seam_gaps` in DEPARTURES.md).
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_pairs() {
-    let known = [
-        "2", "4", "14", "38", "55", "57", "79", "98", "112", "135", "168", "179", "200", "207", "222", "226", "228", "231",
-        "278", "303", "304", "363", "365", "368", "395",
-    ];
-    run_but("offset3d_random_pairs", call, &known);
+    run_but("offset3d_random_pairs", call, &["395"]);
 }
 
 #[test]
