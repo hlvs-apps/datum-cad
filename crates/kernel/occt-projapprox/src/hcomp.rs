@@ -1191,6 +1191,7 @@ struct CompCosEval<'a> {
 }
 
 impl EvaluatorFunction for CompCosEval<'_> {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,

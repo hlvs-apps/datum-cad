@@ -32,6 +32,7 @@ struct SpEvaluator<'a> {
 }
 
 impl EvaluatorFunction for SpEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _dimension: i32, _start_end: [f64; 2], parameter: f64, derivative_request: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let degree = 3;

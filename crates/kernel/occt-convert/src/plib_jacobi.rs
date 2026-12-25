@@ -6,7 +6,7 @@
 //! Arrays keep OCCT's flat layouts: Jacobi coefficients are `(degree + 1) * dimension` doubles, coefficient-major
 //! (`c[k * dim + d]`); the Gauss weight table is `(nb_gauss / 2 + 1) x (degree + 1)` row-major.
 
-use crate::error::{Error, Result};
+use crate::{Error, Result};
 use crate::plib_jacobi_data as data;
 use occt_geom::Shape;
 use occt_math::{Gauss, Matrix, Vector};

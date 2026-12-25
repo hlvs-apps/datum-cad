@@ -413,3 +413,6 @@ impl CurveAdaptor {
         dispatch!(self, c => Ok(c.dn(u, n)?), c.dn(u, n))
     }
 }
+
+occt_convert::approximated!(CurveAdaptor, 3, Error, x, y, z);
+occt_convert::approximated!(crate::adaptor2d::Curve2dAdaptor, 2, Error, x, y);

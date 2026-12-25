@@ -146,6 +146,7 @@ struct CosEvaluator<'a> {
 }
 
 impl EvaluatorFunction for CosEvaluator<'_> {
+    type Error = crate::Error;
     fn evaluate(&mut self, _dimension: i32, se: [f64; 2], parameter: f64, deriv: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         if se[0] != self.first || se[1] != self.last {

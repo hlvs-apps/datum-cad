@@ -4,7 +4,6 @@
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //!
 //! - `remove_locations_compound`: port of `ShapeUpgrade_RemoveLocations.cxx`
-//! - `GeomConvertApproxCurve`: port of `GeomConvert_ApproxCurve.cxx` (follow-up: move to `occt-convert`/`occt-projapprox`)
 //! - `edge_to_bspline`: shared helper from `BRepFill_NSections.cxx` / `BRepOffsetAPI_ThruSections.cxx`
 //! - `brep_lprop_continuity`: port of `BRepLProp::Continuity` for two `BRepAdaptorCurve`s
 //! - `GcBRepCurve`: `GcCurve` adapter wrapping `BRepAdaptorCurve` (follow-up: move to `occt-brepbuilder2`)
@@ -12,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use occt_approx2::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
+use occt_convert::approx_curve::GeomConvertApproxCurve;
 use occt_brepadaptor::brep::BRepAdaptorCurve;
 use occt_brepbuilder2::gcpnts::curve::{GcCurve, PolyFacts};
 use occt_bspl::bsplclib::reparametrize;
@@ -354,149 +353,6 @@ fn make_new_shape_no_loc(
 }
 
 // ---------------------------------------------------------------------------
-// GeomConvert_ApproxCurve (private copy using occt-approx2::adv_approx)
-// ---------------------------------------------------------------------------
-
-struct GeomConvertApproxCurveEval {
-    fonct: GeomAdaptorCurve,
-    start_end_sav: [f64; 2],
-}
-
-impl EvaluatorFunction for GeomConvertApproxCurveEval {
-    fn evaluate(
-        &mut self,
-        dimension: i32,
-        start_end: [f64; 2],
-        parameter: f64,
-        derivative_request: i32,
-        result: &mut [f64],
-    ) -> occt_approx2::Result<i32> {
-        let mut error_code = 0;
-        if dimension != 3 {
-            error_code = 1;
-        }
-        if start_end[0] != self.start_end_sav[0] || start_end[1] != self.start_end_sav[1] {
-            if let Ok(t) = self.fonct.trim(start_end[0], start_end[1], p_confusion()) {
-                self.fonct = t;
-            }
-            self.start_end_sav = start_end;
-        }
-        match derivative_request {
-            0 => match self.fonct.d0(parameter) {
-                Ok(pnt) => {
-                    result[0] = pnt.x();
-                    result[1] = pnt.y();
-                    result[2] = pnt.z();
-                }
-                Err(_) => error_code = 1,
-            },
-            1 => match self.fonct.d1(parameter) {
-                Ok(d) => {
-                    result[0] = d.d1.x();
-                    result[1] = d.d1.y();
-                    result[2] = d.d1.z();
-                }
-                Err(_) => error_code = 1,
-            },
-            2 => match self.fonct.d2(parameter) {
-                Ok(d) => {
-                    result[0] = d.d2.x();
-                    result[1] = d.d2.y();
-                    result[2] = d.d2.z();
-                }
-                Err(_) => error_code = 1,
-            },
-            _ => {
-                result[0] = 0.0;
-                result[1] = 0.0;
-                result[2] = 0.0;
-                error_code = 3;
-            }
-        }
-        Ok(error_code)
-    }
-}
-
-pub(crate) struct GeomConvertApproxCurve {
-    is_done: bool,
-    has_result: bool,
-    bspl_curve: Option<BSplineCurve>,
-    max_error: f64,
-}
-
-impl GeomConvertApproxCurve {
-    pub(crate) fn new(
-        curve: &HCurve,
-        tol3d: f64,
-        order: GeomShape,
-        max_segments: i32,
-        max_degree: i32,
-    ) -> Result<Self> {
-        let adaptor = GeomAdaptorCurve::new(curve)?;
-        let first = adaptor.first_parameter();
-        let last = adaptor.last_parameter();
-        let cut_c2 = adaptor.intervals(GeomShape::C2)?;
-        let cut_c3 = adaptor.intervals(GeomShape::C3)?;
-        let cut_tool = PrefAndRec::new(&cut_c2, &cut_c3, 5.0)?;
-        let mut ev = GeomConvertApproxCurveEval {
-            fonct: adaptor,
-            start_end_sav: [first, last],
-        };
-        let approx = ApproxAFunction::with_cutting(
-            0,
-            0,
-            1,
-            &[],
-            &[],
-            &[tol3d],
-            first,
-            last,
-            order,
-            max_degree,
-            max_segments,
-            &mut ev,
-            &cut_tool,
-        )?;
-        let is_done = approx.is_done();
-        let has_result = approx.has_result();
-        let mut bspl_curve = None;
-        let mut max_error = 0.0;
-        if has_result {
-            let poles: Vec<Pnt> = approx.poles(1);
-            let knots = approx.knots().to_vec();
-            let mults = approx.multiplicities().to_vec();
-            let degree = approx.degree();
-            bspl_curve = Some(BSplineCurve::new(poles, knots, mults, degree, false)?);
-            max_error = approx.max_error(3, 1)?;
-        }
-        Ok(Self {
-            is_done,
-            has_result,
-            bspl_curve,
-            max_error,
-        })
-    }
-
-    pub(crate) fn has_result(&self) -> bool {
-        self.has_result
-    }
-
-    pub(crate) fn curve(&self) -> Option<&BSplineCurve> {
-        self.bspl_curve.as_ref()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_done(&self) -> bool {
-        self.is_done
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn max_error(&self) -> f64 {
-        self.max_error
-    }
-}
-
-// ---------------------------------------------------------------------------
 // EdgeToBSpline (from BRepFill_NSections.cxx & BRepOffsetAPI_ThruSections.cxx)
 // ---------------------------------------------------------------------------
 
@@ -513,7 +369,7 @@ pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
         let trim_c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(
             c, first, last, true, false,
         )?));
-        let appr = GeomConvertApproxCurve::new(&trim_c, confusion(), GeomShape::C1, 16, 14);
+        let appr = GeomConvertApproxCurve::from_curve(&trim_c, confusion(), GeomShape::C1, 16, 14);
         let mut res = match appr {
             Ok(a) if a.has_result() => a.curve().cloned(),
             _ => None,

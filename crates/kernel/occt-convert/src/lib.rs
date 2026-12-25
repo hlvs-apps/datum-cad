@@ -1,7 +1,8 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 Convert (FoundationClasses/TKMath/Convert), GeomConvert and Geom2dConvert
 //! (ModelingData/TKGeomBase): exact B-spline forms of conics and elementary surfaces, composite Bezier and
-//! polynomial curves to B-splines, and the Geom-level conversion, splitting and concatenation tools.
+//! polynomial curves to B-splines, and the Geom-level conversion, splitting and concatenation tools; AdvApprox
+//! (TKG3d) and the approximation of curves by it.
 //!
 //! Arithmetic follows OCCT's operation order, and libm calls follow what OCCT's binary calls (glibc `sincos`
 //! where GCC merged `sin` and `cos` of one argument, lone `sin`/`cos` otherwise, compile-time folded constants
@@ -19,6 +20,10 @@ pub mod grid_polynomial;
 pub mod geom_convert;
 pub mod geom2d_convert;
 pub mod comp_bezier_surfaces;
+pub mod adv_approx;
+pub mod approx_curve;
+pub mod plib_jacobi;
+mod plib_jacobi_data;
 mod trig;
 
 pub use conic::{ConicToBSplineCurve, ParameterisationType};

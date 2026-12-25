@@ -33,7 +33,9 @@ pub mod prj_resolve;
 pub mod project_on_surface;
 pub mod hcomp;
 pub mod check_curve_on_surface;
-pub mod geom2d_convert_approx;
+pub mod geom2d_convert_approx {
+    pub use occt_convert::approx_curve::ApproxCurve2dConvert;
+}
 pub mod curvlin;
 
 pub use error::{Error, Result};

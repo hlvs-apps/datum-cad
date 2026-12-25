@@ -21,7 +21,9 @@ pub mod bezier_curves;
 pub mod bspline_curves;
 pub mod error;
 pub mod filling;
-pub(crate) mod geom_convert_approx;
+pub mod geom_convert_approx {
+    pub use occt_convert::approx_curve::GeomConvertApproxCurve;
+}
 pub mod law;
 pub mod location;
 pub(crate) mod plib;

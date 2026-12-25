@@ -75,6 +75,7 @@ struct CosEval {
 }
 
 impl EvaluatorFunction for CosEval {
+    type Error = crate::Error;
     fn evaluate(&mut self, dimension: i32, start_end: [f64; 2], par: f64, order: i32, result: &mut [f64]) -> Result<i32> {
         self.calls += 1;
         let mut error_code = 0;

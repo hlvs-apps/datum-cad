@@ -148,6 +148,7 @@ name = "occt-brepadaptor"
 version = "0.1.0"
 dependencies = [
  "occt-bnd",
+ "occt-convert",
  "occt-extrema",
  "occt-geom",
  "occt-gp",
@@ -301,6 +302,7 @@ dependencies = [
  "occt-bspl",
  "occt-geom",
  "occt-gp",
+ "occt-math",
  "occt-testkit",
  "serde_json",
 ]

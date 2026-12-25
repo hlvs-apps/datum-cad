@@ -18,11 +18,9 @@
 )]
 
 pub mod error;
-pub(crate) mod plib_jacobi_data;
 
 pub use error::{Error, Result};
-pub mod adv_approx;
-pub mod plib_jacobi;
+pub use occt_convert::{adv_approx, plib_jacobi};
 pub mod geomlib;
 pub mod extrema_pc;
 pub mod approx_same_parameter;

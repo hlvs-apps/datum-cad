@@ -668,6 +668,7 @@ struct EvalCurv {
 }
 
 impl EvaluatorFunction for EvalCurv {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,
@@ -707,6 +708,7 @@ struct EvalCurvOnSurf {
 }
 
 impl EvaluatorFunction for EvalCurvOnSurf {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,
@@ -745,6 +747,7 @@ struct EvalCurvOn2Surf {
 }
 
 impl EvaluatorFunction for EvalCurvOn2Surf {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,

@@ -7,17 +7,26 @@
 //!
 //! Flat arrays keep OCCT's layouts; comments give the OCCT index each 0-based index stands for.
 
-use crate::error::{Error, Result};
+use crate::{Error, Result};
 use crate::plib_jacobi::{hermite_interpolate, jacobi_parameters, JacobiPolynomial};
 use occt_bspl::{bsplclib, plib};
-use occt_convert::comp_polynomial::CompPolynomialToPoles;
+use crate::comp_polynomial::CompPolynomialToPoles;
 use occt_geom::Shape;
 use occt_gp::{precision, Pnt, Pnt2d};
 
 /// AdvApprox_EvaluatorFunction: the function to approximate. `result` has `dimension` entries; the return value
 /// is OCCT's ErrorCode (0 = fine). An `Err` is an OCCT exception escaping the evaluation.
 pub trait EvaluatorFunction {
-    fn evaluate(&mut self, dimension: i32, start_end: [f64; 2], parameter: f64, derivative_request: i32, result: &mut [f64]) -> Result<i32>;
+    /// What the function may fail with.
+    type Error: From<Error>;
+    fn evaluate(
+        &mut self,
+        dimension: i32,
+        start_end: [f64; 2],
+        parameter: f64,
+        derivative_request: i32,
+        result: &mut [f64],
+    ) -> std::result::Result<i32, Self::Error>;
 }
 
 /// AdvApprox_Cutting: where to cut an interval that is not approximated well enough.
@@ -178,15 +187,15 @@ impl SimpleApprox {
     }
 
     /// Perform(LocalDimension, LocalTolerancesArray, First, Last, MaxDegree)
-    pub fn perform(
+    pub fn perform<E: From<Error>>(
         &mut self,
         local_dimension: &[i32],
         local_tolerances: &[f64],
         first: f64,
         last: f64,
         max_degree: i32,
-        evaluator: &mut dyn EvaluatorFunction,
-    ) -> Result<()> {
+        evaluator: &mut dyn EvaluatorFunction<Error = E>,
+    ) -> std::result::Result<(), E> {
         self.done = false;
         let dimension = self.total_dimension;
         let td = self.total_dimension as usize;
@@ -549,20 +558,20 @@ fn prepare_convert(
 }
 
 /// AdvApprox_ApproxAFunction::Approximation (the static cutting loop).
-pub fn approximation(
+pub fn approximation<E: From<Error>>(
     total_dimension: i32,
     total_num_ss: i32,
     local_dimension: &[i32],
     first: f64,
     last: f64,
-    evaluator: &mut dyn EvaluatorFunction,
+    evaluator: &mut dyn EvaluatorFunction<Error = E>,
     cut_tool: &dyn Cutting,
     continuity_order: i32,
     num_max_coeffs: i32,
     max_segments: i32,
     local_tolerances: &[f64],
     code_precis: i32,
-) -> Result<ApproximationResult> {
+) -> std::result::Result<ApproximationResult, E> {
     let ms = max_segments.max(0) as usize;
     let td = total_dimension as usize;
     let nss = total_num_ss as usize;
@@ -589,7 +598,7 @@ pub fn approximation(
         0 => Shape::C0,
         1 => Shape::C1,
         2 => Shape::C2,
-        _ => return Err(Error::Construction("AdvApprox_ApproxAFunction::Approximation")),
+        _ => return Err(Error::Construction("AdvApprox_ApproxAFunction::Approximation").into()),
     };
     let (nb_gauss_points, work_degree) = jacobi_parameters(continuity, num_max_coeffs - 1, code_precis)?;
     // TABINT[k] = IntervalsArray(k + 1)
@@ -685,7 +694,7 @@ pub struct ApproxAFunction {
 impl ApproxAFunction {
     /// AdvApprox_ApproxAFunction(Num1DSS, Num2DSS, Num3DSS, OneDTol, TwoDTol, ThreeDTol, First, Last, Continuity,
     /// MaxDeg, MaxSeg, Func): dichotomic cutting.
-    pub fn new(
+    pub fn new<E: From<Error>>(
         num1dss: i32,
         num2dss: i32,
         num3dss: i32,
@@ -697,13 +706,13 @@ impl ApproxAFunction {
         continuity: Shape,
         max_deg: i32,
         max_seg: i32,
-        func: &mut dyn EvaluatorFunction,
-    ) -> Result<Self> {
+        func: &mut dyn EvaluatorFunction<Error = E>,
+    ) -> std::result::Result<Self, E> {
         Self::with_cutting(num1dss, num2dss, num3dss, one_d_tol, two_d_tol, three_d_tol, first, last, continuity, max_deg, max_seg, func, &DichoCutting)
     }
 
     /// The constructor with a CutTool.
-    pub fn with_cutting(
+    pub fn with_cutting<E: From<Error>>(
         num1dss: i32,
         num2dss: i32,
         num3dss: i32,
@@ -715,15 +724,15 @@ impl ApproxAFunction {
         continuity: Shape,
         max_deg: i32,
         max_seg: i32,
-        func: &mut dyn EvaluatorFunction,
+        func: &mut dyn EvaluatorFunction<Error = E>,
         cut_tool: &dyn Cutting,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, E> {
         let mut a = ApproxAFunction::default();
         a.perform(num1dss, num2dss, num3dss, one_d_tol, two_d_tol, three_d_tol, first, last, continuity, max_deg, max_seg, func, cut_tool)?;
         Ok(a)
     }
 
-    fn perform(
+    fn perform<E: From<Error>>(
         &mut self,
         num1dss: i32,
         num2dss: i32,
@@ -736,11 +745,11 @@ impl ApproxAFunction {
         continuity: Shape,
         mut max_degree: i32,
         max_segments: i32,
-        func: &mut dyn EvaluatorFunction,
+        func: &mut dyn EvaluatorFunction<Error = E>,
         cut_tool: &dyn Cutting,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), E> {
         if num1dss < 0 || num2dss < 0 || num3dss < 0 || num1dss + num2dss + num3dss <= 0 || last < first || max_degree < 1 || max_segments < 0 {
-            return Err(Error::Construction("AdvApprox_ApproxAFunction"));
+            return Err(Error::Construction("AdvApprox_ApproxAFunction").into());
         }
         if max_degree > 14 {
             max_degree = 14;
@@ -752,7 +761,7 @@ impl ApproxAFunction {
             Shape::C0 => 0,
             Shape::C1 => 1,
             Shape::C2 => 2,
-            _ => return Err(Error::Construction("AdvApprox_ApproxAFunction")),
+            _ => return Err(Error::Construction("AdvApprox_ApproxAFunction").into()),
         };
         let num_max_coeffs = (max_degree + 1).max(2 * continuity_order + 2);
         max_degree = num_max_coeffs - 1;
@@ -823,7 +832,7 @@ impl ApproxAFunction {
             );
             let conv = match conv {
                 Ok(c) => Some(c),
-                Err(occt_geom::Error::Construction(m)) => return Err(Error::Construction(m)),
+                Err(Error::Construction(m)) => return Err(Error::Construction(m).into()),
                 Err(_) => None,
             };
             if let Some(conv) = conv {

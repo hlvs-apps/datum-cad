@@ -5,15 +5,18 @@
 //! GeomConvert_BSplineSurfaceKnotSplitting.cxx, GeomConvert_BSplineSurfaceToBezierSurface.cxx).
 //!
 //! OCCT's handles become owned values: a converter returns a new `BSplineCurve` / `BSplineSurface`; inputs are
-//! never modified. The branches that need GeomConvert_ApproxCurve / GeomConvert_ApproxSurface (offset curves,
-//! offset surfaces without an equivalent elementary surface) are not ported and return
-//! `Error::NotImplemented`.
+//! never modified. The branches that need GeomConvert_ApproxSurface (offset surfaces without an equivalent
+//! elementary surface) return `Error::NotImplemented`.
 
+use crate::approx_curve::GeomConvertApproxCurve;
 use crate::conic::{ConicToBSplineCurve, ParameterisationType};
 use crate::elementary::ElementarySurfaceToBSplineSurface;
 use crate::trig::cos1;
 use occt_bspl::bsplclib;
-use occt_geom::{BSplineCurve, BSplineSurface, BezierCurve, BezierSurface, Curve, Error, GeomCurve, GeomSurface, Result, Surface, TrimmedCurve};
+use occt_geom::{
+    BSplineCurve, BSplineSurface, BezierCurve, BezierSurface, Curve, Error, GeomCurve, GeomSurface, Result, Shape, Surface,
+    TrimmedCurve,
+};
 use occt_gp::{elclib, gp, precision, Ax3, Circ2d, Elips2d, GTrsf, Hypr2d, Parab2d, Pnt, Trsf, Vec3};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -53,6 +56,13 @@ fn conic_arc(position: &occt_gp::Ax2, make: &dyn Fn(f64, f64) -> Result<ConicToB
     let mut cc = CompCurveToBSplineCurve::with_curve(&Curve::BSpline(c1), p)?;
     cc.add(&Curve::BSpline(c2), PCONF, true, true, 0)?;
     Ok(cc.bspline_curve().expect("curve").clone())
+}
+
+/// The offset curves of CurveToBSplineCurve, which are approximated.
+fn approximated_offset(c: &Curve) -> Result<BSplineCurve> {
+    GeomConvertApproxCurve::from_curve(&Arc::new(c.clone()), 1e-4, Shape::C2, 16, 14)?
+        .into_curve()
+        .ok_or(Error::Construction("GeomConvert::CurveToBSplineCurve"))
 }
 
 /// GeomConvert::CurveToBSplineCurve: the B-spline form of a bounded or closed curve.
@@ -111,7 +121,7 @@ pub fn curve_to_bspline_curve(c: &Curve, p: ParameterisationType) -> Result<BSpl
                 tc.segment(u1, u2, PCONF)?;
                 Ok(tc)
             }
-            Curve::Offset(_) => Err(Error::NotImplemented("GeomConvert_ApproxCurve (offset curve)")),
+            Curve::Offset(_) => approximated_offset(c),
             _ => Err(Error::Domain("No such curve")),
         };
     }
@@ -130,7 +140,7 @@ pub fn curve_to_bspline_curve(c: &Curve, p: ParameterisationType) -> Result<BSpl
         }
         Curve::Bezier(b) => bezier_to_bspline(b),
         Curve::BSpline(b) => Ok(b.clone()),
-        Curve::Offset(_) => Err(Error::NotImplemented("GeomConvert_ApproxCurve (offset curve)")),
+        Curve::Offset(_) => approximated_offset(c),
         _ => Err(Error::Domain("No such curve")),
     }
 }
