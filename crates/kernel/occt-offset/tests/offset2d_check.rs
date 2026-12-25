@@ -191,7 +191,7 @@ fn check(c: &Value) -> Tally {
         {
             continue;
         }
-        let join = if j == 0. { JoinType::Arc } else { JoinType::Intersection };
+        let join = [JoinType::Arc, JoinType::Tangent, JoinType::Intersection][j as usize];
         let label = format!("{name} kind={kind} {join:?} open={open} {d}");
         t.n += 1;
         let input = c[if kind & 1 == 1 { "wires" } else { "face" }].as_str().unwrap();
