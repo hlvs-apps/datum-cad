@@ -29,7 +29,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Explorer, Face, Orientation, ShapeEnum, State};
 
 use crate::context::Context;
-use crate::crossings::Search;
+use crate::crossings::{self, Search};
 use crate::curve::Curve3d;
 use occt_extrema::proj_lib::{project_plane, Elementary};
 
@@ -38,6 +38,9 @@ use occt_gp::{cmax, cmin};
 use crate::pnt_on_face::{PntOn2Faces, PntOnFace};
 use crate::tools::Tools;
 use crate::wline_tool::WLineTool;
+
+/// A curve on a surface that is farther than this from the crossing line is made anew.
+const ASTRAY: f64 = 1e-5;
 
 /// Intersects the underlying surfaces of two faces (`IntTools_FaceFace`).
 pub struct FaceFace {
@@ -308,8 +311,11 @@ impl FaceFace {
             for line in &lines {
                 self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
             }
-            if !f1.as_shape().is_same(f2.as_shape()) && !is_conic(type1, type2) {
-                self.find_lost(&sa1, &sa2, &mut dom1, &mut dom2, ctx)?;
+            if !f1.as_shape().is_same(f2.as_shape()) {
+                let astray = self.mend_curves(&hs1, &hs2)?;
+                if !is_conic(type1, type2) {
+                    self.find_lost(&sa1, &sa2, &astray, ctx)?;
+                }
             }
             self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
 
@@ -348,38 +354,74 @@ impl FaceFace {
         Ok(())
     }
 
-    /// Not in OCCT: the lines that were not found (see [`crate::crossings`]).
-    fn find_lost(
-        &mut self,
-        sa1: &SurfaceAdaptor,
-        sa2: &SurfaceAdaptor,
-        dom1: &mut BaseTopolTool<'_>,
-        dom2: &mut BaseTopolTool<'_>,
-        ctx: &mut Context,
-    ) -> Result<()> {
+    /// Not in OCCT: a curve on a surface that leaves the line is made anew. Says of each curve whether it is still astray.
+    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<Vec<bool>> {
+        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(vec![false; self.my_seq_of_curve.len()]) };
+        let widths = [hs1, hs2].map(|h| {
+            [h.last_u_parameter() - h.first_u_parameter(), h.last_v_parameter() - h.first_v_parameter()]
+        });
+        let mut astray = Vec::with_capacity(self.my_seq_of_curve.len());
+        for c in &mut self.my_seq_of_curve {
+            let Some(off) = crossings::off(c, [s1, s2])? else {
+                astray.push(false);
+                continue;
+            };
+            let limit = ASTRAY.max(c.tolerance());
+            let mut good = true;
+            for k in 0..2 {
+                if off[k] <= limit {
+                    continue;
+                }
+                let old = if k == 0 { c.first_curve2d() } else { c.second_curve2d() };
+                let (Some(c3), Some(old)) = (c.curve().cloned(), old) else { continue };
+                let range = [c3.first_parameter(), c3.last_parameter()];
+                let start = old.d0(range[0])?;
+                let new = crossings::curve_on([s1, s2][k], &c3, range, [start.x(), start.y()], widths[k], self.my_tol)?;
+                match new {
+                    Some(new) if k == 0 => c.set_first_curve2d(Some(new)),
+                    Some(new) => c.set_second_curve2d(Some(new)),
+                    None => good = false,
+                }
+            }
+            astray.push(!good);
+        }
+        Ok(astray)
+    }
+
+    /// Not in OCCT: the lines that were not found, and those that the curves `astray` should have been (see
+    /// [`crate::crossings`]).
+    fn find_lost(&mut self, sa1: &SurfaceAdaptor, sa2: &SurfaceAdaptor, astray: &[bool], ctx: &mut Context) -> Result<()> {
         let (Some(face1), Some(face2)) = (self.my_face1.clone(), self.my_face2.clone()) else { return Ok(()) };
-        let (Some(hs1), Some(hs2)) = (self.my_hs1.clone(), self.my_hs2.clone()) else { return Ok(()) };
+        let (SurfaceAdaptor::Geom(hs1), SurfaceAdaptor::Geom(hs2)) = (sa1, sa2) else { return Ok(()) };
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(()) };
         let pieces = [ctx.pieces(&face1)?, ctx.pieces(&face2)?];
         let two = Two::new(sa1, sa2, self.my_tol)?;
         let mut search = Search::new(&two, [s1, s2], self.my_tol);
-        for c in &self.my_seq_of_curve {
+        for (c, _) in self.my_seq_of_curve.iter().zip(astray).filter(|(_, astray)| !**astray) {
             search.know(c)?;
         }
         let lost = search.run(&pieces[0], &pieces[1])?;
-        if std::env::var_os("SAY").is_some() {
+        let say = std::env::var_os("SAY").is_some();
+        if say {
             eprintln!(
-                "{:?} {:?}: {} curves, {} lost, {} stuck, {} pairs, {} left",
-                hs1.get_type(), hs2.get_type(), self.my_seq_of_curve.len(), lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left
+                "{:?} {:?}: {} curves, {} astray, {} lost, {} stuck, {} pairs, {} left",
+                hs1.get_type(), hs2.get_type(), self.my_seq_of_curve.len(), astray.iter().filter(|a| **a).count(),
+                lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left
             );
         }
-        let known = self.my_seq_of_curve.len();
-        for w in lost.lines {
-            self.make_curve(&PatchLine::W(w), &hs1, &hs2, dom1, dom2, self.my_tol, ctx)?;
+        if !lost.lines.is_empty() && lost.stuck.is_empty() {
+            let mut good = astray.iter().map(|a| !a);
+            self.my_seq_of_curve.retain(|_| good.next().unwrap_or(true));
         }
-        if std::env::var_os("SAY").is_some() {
-            for c in &self.my_seq_of_curve[known..] {
-                eprintln!("  new {:?}", c.bounds());
+        for at in &lost.lines {
+            self.my_seq_of_curve.extend(crossings::curve_through(&two, at, 0.5 * precision::confusion())?);
+        }
+        if say {
+            for c in &self.my_seq_of_curve {
+                if let Ok(Some((a, b, p, q))) = c.bounds() {
+                    let f = |p: Pnt| format!("({:.6} {:.6} {:.6})", p.x(), p.y(), p.z());
+                    eprintln!("  curve {a:.5} {b:.5} {} {} tol {:.2e} off {:?}", f(p), f(q), c.tolerance(), crossings::off(c, [s1, s2])?);
+                }
             }
         }
         for x in lost.stuck {

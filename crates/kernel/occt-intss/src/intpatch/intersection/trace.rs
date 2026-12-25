@@ -5,7 +5,6 @@
 
 use super::seams::{Ders, Fix, Two, Uv, V};
 use super::seams::{along, cross, dot, norm, sub, unit};
-use crate::intpatch::wline::WLine;
 
 /// Where a line ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +60,7 @@ impl<'a> Two<'a> {
     }
 
     /// How fast each parameter changes along `t`.
-    fn rates(g: &Ders, t: V) -> Option<Uv> {
+    pub fn rates(g: &Ders, t: V) -> Option<Uv> {
         let mut rate = [0.0; 4];
         for s in [0, 2] {
             let (a, b) = (g.d[s], g.d[s + 1]);
@@ -223,10 +222,5 @@ impl<'a> Two<'a> {
         }
         let g = self.ders(&x)?;
         Some((x, g.p, norm(sub(g.p, g.q))))
-    }
-
-    /// The traced line as one that `IntTools_FaceFace` makes a curve of.
-    pub fn line_of(&self, traced: &Traced) -> Option<WLine> {
-        self.line(&traced.at)
     }
 }

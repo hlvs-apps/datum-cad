@@ -7,6 +7,7 @@
 //! apart, only touch, or cross in one stretch of a line at most. Each such stretch has to have a point of a line that is
 //! known. Where it has none the line is followed from there to both ends. What cannot be followed is told.
 
+mod fit;
 mod pair;
 
 use std::collections::VecDeque;
@@ -18,10 +19,10 @@ use occt_geom::{GeomCurve, HSurface};
 use occt_geom::GeomSurface;
 use occt_intss::intpatch::intersection::seams::{Fix, Two, Uv};
 use occt_intss::intpatch::intersection::trace::End;
-use occt_intss::intpatch::wline::WLine;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
+pub(crate) use fit::{curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
 
 /// So many pairs of pieces are looked at. Faces that nearly touch along all of a face have no end of them.
@@ -32,7 +33,8 @@ const POINTS: usize = 40;
 /// What the search found besides the known lines.
 #[derive(Default)]
 pub(crate) struct Lost {
-    pub lines: Vec<WLine>,
+    /// Each by its points, from one end to the other.
+    pub lines: Vec<Vec<Uv>>,
     /// Points on both faces whose line could not be followed.
     pub stuck: Vec<Uv>,
     /// How many pairs of pieces it took, and how many were left when it ended early.
@@ -142,7 +144,36 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        self.over_seams();
         Ok(self.lost)
+    }
+
+    /// Lines that end on the seam of a surface go on from its other side. A piece there may be too short to have a pair of
+    /// pieces of its own.
+    fn over_seams(&mut self) {
+        let mut next = 0;
+        while next < self.tracks.len() && next < 1000 {
+            let at = &self.tracks[next].0;
+            next += 1;
+            let count = at.len();
+            if count < 2 || self.two.same(&at[0], &at[count - 1]) {
+                continue;
+            }
+            for (x, beside) in [(at[0], at[1]), (at[count - 1], at[count - 2])] {
+                let Some(over) = self.two.over_seam(&x, &beside) else { continue };
+                let ends = self.tracks.iter().flat_map(|t| t.0.first().into_iter().chain(t.0.last()));
+                if ends.into_iter().any(|e| self.two.same(e, &over)) {
+                    continue;
+                }
+                let Some(i) = (0..4).find(|&i| over[i] != x[i]) else { continue };
+                let Some(mut on) = self.two.solve(over, &Fix::Param(i, over[i])) else { continue };
+                on[i] = over[i];
+                let Some(t) = self.two.trace(&on).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else { continue };
+                self.lost.lines.push(t.at.clone());
+                self.tracks.push(Track(t.at));
+                break;
+            }
+        }
     }
 
     /// Two pieces that cross in one stretch at most.
@@ -160,9 +191,7 @@ impl<'a> Search<'a> {
         let traced = self.two.trace(&x);
         match traced {
             Some(t) if !t.ends.contains(&End::Lost) => {
-                if let Some(line) = self.two.line_of(&t) {
-                    self.lost.lines.push(line);
-                }
+                self.lost.lines.push(t.at.clone());
                 self.tracks.push(Track(t.at));
             }
             t => {

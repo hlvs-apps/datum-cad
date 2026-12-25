@@ -155,7 +155,7 @@ impl<'a> Two<'a> {
 
     /// The end `x` of a line from the other side of the seams it lies on. None where it lies on none, or where the line,
     /// which has the point `next` before, runs along the seam.
-    fn over_seam(&self, x: &Uv, next: &Uv) -> Option<Uv> {
+    pub fn over_seam(&self, x: &Uv, next: &Uv) -> Option<Uv> {
         let (mut o, mut any) = (*x, false);
         for i in (0..4).filter(|&i| self.closed[i]) {
             let e = 1e-7 * self.width(i);
@@ -171,7 +171,7 @@ impl<'a> Two<'a> {
         any.then_some(o)
     }
 
-    fn same(&self, a: &Uv, b: &Uv) -> bool {
+    pub fn same(&self, a: &Uv, b: &Uv) -> bool {
         (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6 * self.width(i))
     }
 
@@ -283,7 +283,7 @@ impl<'a> Two<'a> {
         None
     }
 
-    pub(super) fn line(&self, at: &[Uv]) -> Option<WLine> {
+    fn line(&self, at: &[Uv]) -> Option<WLine> {
         let mut l = LineOn2S::new();
         for x in at {
             let mut p = PntOn2S::new();
