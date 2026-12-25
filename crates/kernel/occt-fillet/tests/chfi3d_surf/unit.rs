@@ -8,8 +8,10 @@
 //! fillets along the edges of every body, as surfaces and as a simulation, and the functions below them.
 
 #[path = "../chfi3d_core/common.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 mod common;
+#[path = "parts.rs"]
+mod parts;
 
 use occt_blend::chfids::{AnySpine, ChFiDSCommonPoint, ChFiDSFaceInterference, HSurfData};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
@@ -288,9 +290,38 @@ fn run(golden: &str) {
     t.finish(golden);
 }
 
+fn run_parts(golden: &str) {
+    let mut t = Tally::default();
+    for c in occt_testkit::golden(golden) {
+        let name = c["name"].as_str().unwrap();
+        if std::env::var("BODY").is_ok_and(|b| b != name) {
+            continue;
+        }
+        parts::check(&mut t, name, &c["brep"], &c["parts"]);
+    }
+    t.finish(golden);
+}
+
 #[test]
 fn few_fillets() {
     run("chfi3d_surf_small");
+}
+
+#[test]
+fn few_parts() {
+    run_parts("chfi3d_surf_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn all_parts() {
+    run_parts("chfi3d_surf");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn more_parts() {
+    run_parts("chfi3d_surf_more");
 }
 
 #[test]

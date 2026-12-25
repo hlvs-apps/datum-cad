@@ -8,7 +8,12 @@
 //
 // With `approx` it does the same and approximates the curves of the section.
 //
-// Arguments: [pairs|approx] the first and the number of the cases.
+// With `parts` the two are shells, open shells, faces, compounds or solids, and often lie on one cylinder.
+//
+// With `bounded` it is a fillet or chamfer again, on a body whose faces are B-splines: ChFi3d extends the surface of a
+// face at the end of the fillet and gives it to the data structure.
+//
+// Arguments: [pairs|approx|parts|bounded] the first and the number of the cases.
 #include "oracle.hxx"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -18,6 +23,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -246,9 +252,16 @@ struct Copy {
       section.push_back(pack.add(DS.SectionEdge(i, false)));
       sections += (i == 1 ? "" : ",") + n(section.back());
     }
+    std::string extended;
+    std::vector<int> extension(size_t(DS.NbShapes() + 1));
+    for (int i = 1; i <= DS.NbShapes(); i++) {
+      if (!DS.HasNewSurface(DS.Shape(i, false))) continue;
+      extension[size_t(i)] = pack.add(DS.NewSurface(DS.Shape(i, false)));
+      extended += (extended.empty() ? "" : ",") + std::string("[") + n(i) + "," + n(extension[size_t(i)]) + "]";
+    }
     text = text_of(pack.all);
     json = "\"interferences\":" + interferences + "],\"shapes\":" + shapes + "],\"surfaces\":" + surfaces + "],\"curves\":" + curves + "],\"points\":" +
-           points + "],\"sections\":" + sections + "],\"isfafa\":" + b(DS.Isfafa()) + ",\"text\":" + esc(text);
+           points + "],\"sections\":" + sections + "],\"isfafa\":" + b(DS.Isfafa()) + (extended.empty() ? "" : ",\"new_surfaces\":[" + extended + "]") + ",\"text\":" + esc(text);
 
     std::istringstream is(text);
     TopoDS_Shape all;
@@ -265,6 +278,8 @@ struct Copy {
       TO.SameDomainOri(i, DS.SameDomainOri(i));
       TO.AncestorRank(i, DS.AncestorRank(i));
       TO.ChangeKeepShape(i, DS.KeepShape(i, false));
+      TopLoc_Location L;
+      if (int k = extension[size_t(i)]) TO.SetNewSurface(read[size_t(i)], BRep_Tool::Surface(TopoDS::Face(read[size_t(k)]), L));
     }
     for (int i = 1; i <= DS.NbSurfaces(); i++) {
       const TopOpeBRepDS_Surface& s = DS.Surface(i);
@@ -481,17 +496,53 @@ static void make(const std::string& name, const TopoDS_Shape& s, uint64_t seed) 
   if (!record.empty()) std::printf("{\"name\":%s,%s]}", esc(what).c_str(), record.c_str());
 }
 
+// A shape of another type made from a solid.
+static std::pair<std::string, TopoDS_Shape> part_of(const std::pair<std::string, TopoDS_Shape>& body, oracle::Rng& r) {
+  const TopoDS_Shape shell = TopExp_Explorer(body.second, TopAbs_SHELL).Current();
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+  TopExp::MapShapes(shell, TopAbs_FACE, faces);
+  int chosen = 1 + int(r.next() % uint64_t(faces.Extent()));
+  BRep_Builder B;
+  switch (r.next() % 5) {
+    case 0: return {"shell of " + body.first, shell};
+    case 1: {
+      TopoDS_Shell open;
+      B.MakeShell(open);
+      for (int i = 1; i <= faces.Extent(); i++)
+        if (i != chosen) B.Add(open, faces(i));
+      return {"open " + body.first, open};
+    }
+    case 2: return {"face of " + body.first, faces(chosen)};
+    case 3: {
+      gp_Trsf t;
+      t.SetTranslation(gp_Vec(100, 0, 0));
+      TopoDS_Compound two;
+      B.MakeCompound(two);
+      B.Add(two, body.second);
+      B.Add(two, BRepBuilderAPI_Transform(body.second, t, true).Shape());
+      return {"two " + body.first, two};
+    }
+    default: return body;
+  }
+}
+
 // Two bodies whose faces and edges often lie on each other.
-static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed, bool approx) {
+static void pair(const std::string& name, const std::vector<std::pair<std::string, TopoDS_Shape>>& l, uint64_t seed, bool approx, bool parts) {
   oracle::Rng r(seed);
-  auto pick = [&]() -> const std::pair<std::string, TopoDS_Shape>& { return l[size_t(r.next() % l.size())]; };
-  auto& [na, a] = pick();
-  auto& [nb, c0] = pick();
+  // On the cylinder: the bodies of radius 6 around the axis z.
+  bool round = parts && r.next() % 2;
+  auto pick = [&]() -> std::pair<std::string, TopoDS_Shape> {
+    const auto& body = l[round ? 8 + 2 * size_t(r.next() % 2) + size_t(r.next() % 2) : size_t(r.next() % l.size())];
+    return parts ? part_of(body, r) : body;
+  };
+  auto [na, a] = pick();
+  auto [nb, c0] = pick();
   double steps[] = {-6, -4, 0, 0, 2, 4, 6, 9};
   auto step = [&] { return r.next() % 4 == 0 ? r.uniform(-7, 7) : steps[r.next() % 8]; };
   gp_Trsf t, u;
   t.SetTranslation(gp_Vec(step(), step(), step()));
-  if (r.next() % 3 == 0) u.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), M_PI / 2 * double(r.next() % 4));
+  if (round) t.SetTranslation(gp_Vec(0, 0, step()));
+  if (r.next() % 3 == 0 || round) u.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), M_PI / 2 * double(r.next() % 4));
   TopoDS_Shape c = BRepBuilderAPI_Transform(c0, t * u, true).Shape();
   occ::handle<TopOpeBRepDS_HDataStructure> HDS = new TopOpeBRepDS_HDataStructure();
   TopOpeBRep_DSFiller filler;
@@ -521,11 +572,14 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
 
 int main(int argc, char** argv) {
   bool approx = argc > 1 && std::string(argv[1]) == "approx";
-  bool pairs = approx || (argc > 1 && std::string(argv[1]) == "pairs");
-  if (pairs) argc--, argv++;
+  bool parts = argc > 1 && std::string(argv[1]) == "parts";
+  bool bounded = argc > 1 && std::string(argv[1]) == "bounded";
+  bool pairs = approx || parts || (argc > 1 && std::string(argv[1]) == "pairs");
+  if (pairs || bounded) argc--, argv++;
   std::vector<int> cases;
   for (int i = 0; argc > 2 && i < std::atoi(argv[2]); i++) cases.push_back(std::atoi(argv[1]) + i);
   auto l = bodies();
+  if (bounded) for (auto& [name, body] : l) body = BRepBuilderAPI_NurbsConvert(body, true).Shape();
   std::printf("{\"oracle\":\"tob_hbuilder\",\"occt\":\"8.0.2\",\"cases\":[\n");
   bool first = true;
   for (int c : cases) {
@@ -538,7 +592,7 @@ int main(int argc, char** argv) {
       close(fd[0]);
       dup2(fd[1], 1);
       alarm(20);
-      if (pairs) pair(n(c), l, 5000 + uint64_t(c), approx);
+      if (pairs) pair(n(c), l, (parts ? 9000 : 5000) + uint64_t(c), approx, parts);
       else make(n(c) + " " + l[size_t(c) % l.size()].first, l[size_t(c) % l.size()].second, 1000 + uint64_t(c));
       std::fflush(stdout);
       _exit(0);

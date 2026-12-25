@@ -219,7 +219,8 @@ static void cuts(L &l, const Body &b, const Index &ix) {
               });
           for (int first = 0; first < 2; ++first) {
             int v = -5;
-            o.i(YaUnVoisin(sp, e, v, first)).i(v);
+            bool r = YaUnVoisin(sp, e, v, first);
+            o.i(r).i(r ? v : -5);
             for (int cntl = -1; cntl < 3; ++cntl)
               o.t([&](L &q) {
                 HSD d = CpSD(ds, sd);
@@ -315,6 +316,8 @@ static void contours(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
       for (int k = 1; k <= f.NbElements(); ++k) {
         o.i(f.IsConstant(k));
         o.t([&](L &q) { q.n(f.Radius(k)); });
+        // For an edge of another contour OCCT reads in front of an array.
+        if (f.Contains(E) != k) continue;
         o.t([&](L &q) { q.i(f.IsConstant(k, E)); });
         o.t([&](L &q) { q.n(f.Radius(k, E)); });
       }
@@ -323,6 +326,8 @@ static void contours(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
     // The laws, once the spines are split.
     for (NCollection_List<HStripe>::Iterator it(f.myListStripe); it.More(); it.Next()) {
       HStripe st = it.Value();
+      // OCCT reads the first radius of a contour without one.
+      if (occ::down_cast<ChFiDS_FilSpine>(st->Spine())->parandrad.IsEmpty()) continue;
       int ic = 0;
       for (int k = 1; k <= es.Extent() && ic == 0; ++k)
         if (st->Spine()->Index(TopoDS::Edge(es(k)))) ic = f.Contains(TopoDS::Edge(es(k)));
@@ -347,6 +352,40 @@ static void contours(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
       }
     }
     c.raw(o.str());
+    l.raw(c.str());
+  }
+}
+
+/// Whole fillets, for what SetRegul writes on the edges of the result.
+static void regularities(L &l, const Body &b) {
+  IMap es;
+  TopExp::MapShapes(b.s, TopAbs_EDGE, es);
+  for (int i = 1; i <= std::min(es.Extent(), 8); ++i) {
+    if (BRep_Tool::Degenerated(TopoDS::Edge(es(i)))) continue;
+    L c;
+    c.i(i);
+    c.raw(o3::apart([&] {
+      alarm(5);
+      L q;
+      q.t([&](L &o) {
+        Fil f(b.s, ChFi3d_Rational, 1.e-2);
+        f.Add(0.6, TopoDS::Edge(es(i)));
+        f.Compute();
+        o.i(f.IsDone());
+        if (!f.IsDone()) return;
+        o.i(f.myRegul.Extent());
+        for (NCollection_List<ChFiDS_Regul>::Iterator it(f.myRegul); it.More(); it.Next())
+          o.i(it.Value().Curve()).i(it.Value().S1()).i(it.Value().S2()).i(it.Value().IsSurface1()).i(it.Value().IsSurface2());
+        IMap r;
+        TopExp::MapShapes(f.Shape(), TopAbs_EDGE, r);
+        o.i(r.Extent());
+        for (int k = 1; k <= r.Extent(); ++k) o.i(BRep_Tool::MaxContinuity(TopoDS::Edge(r(k)))).n(BRep_Tool::Tolerance(TopoDS::Edge(r(k))));
+        IMap v;
+        TopExp::MapShapes(f.Shape(), TopAbs_VERTEX, v);
+        for (int k = 1; k <= v.Extent(); ++k) o.p(BRep_Tool::Pnt(TopoDS::Vertex(v(k)))).n(BRep_Tool::Tolerance(TopoDS::Vertex(v(k))));
+      });
+      return q.s;
+    }));
     l.raw(c.str());
   }
 }
@@ -439,15 +478,15 @@ static void shrunk(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
 static void parts(L &l, const Body &b, const Index &ix, bool small) {
   oracle::Rng rng(20261225);
   auto part = [&](auto &&f) {
-    std::string s = o3::apart([&] {
-      alarm(20);
+    auto run = [&] {
+      alarm(60);
       L o;
       f(o);
       return o.str();
-    });
-    l.raw(s);
+    };
+    l.raw(getenv("NOFORK") ? run() : o3::apart(run));
   };
-  if (small && b.name != "l_prism" && b.name != "cylinder" && b.name != "box_hole") return;
+  if (small && b.name != "cylinder" && b.name != "box_hole") return;
   part([&](L &o) { hatchings(o, b, rng); });
   part([&](L &o) { params(o, b, rng); });
   part([&](L &o) { vertices(o, b, ix); });
@@ -456,6 +495,7 @@ static void parts(L &l, const Body &b, const Index &ix, bool small) {
   part([&](L &o) { cuts(o, b, ix); });
   part([&](L &o) { fillings(o, b, ix); });
   part([&](L &o) { contours(o, b, ix, rng); });
+  part([&](L &o) { regularities(o, b); });
   if (b.name != "box") return;
   part([&](L &o) { lines(o, rng); });
   part([&](L &o) { shrunk(o, b, ix, rng); });

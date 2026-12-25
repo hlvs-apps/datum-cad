@@ -322,6 +322,7 @@ int main(int argc, char **argv) {
     for (auto &b : surfBodies({"notches", "hinge_middle"})) bs.push_back(b);
   for (auto &b : bs) {
     if (!only.empty() && b.name != only) continue;
+    if (small && (b.name == "box_open" || b.name == "cone_apex" || b.name == "half_sphere")) continue;
     Index ix(b.s);
     IMap es;
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);

@@ -1,15 +1,12 @@
 // ChFi3d_Builder::PerformSetOfSurf (ChFi3d_Builder_2.cxx) as Compute calls it: the surfaces of a fillet along the contour
 // of every edge of every body, before the corners. Everything that a contour then holds is printed, and the geometry in the
 // data structure. `chfi3d_stripe small` writes the golden of the repository.
-#include "chfi3d_common.hxx"
+#include "chfi3d_bodies.hxx"
 
 #include <ChFi3d_FilBuilder.hxx>
 #include <ChFiDS_CircSection.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
-#include <csignal>
-#include <sys/wait.h>
-#include <unistd.h>
 
 using namespace cf;
 
@@ -105,40 +102,15 @@ static std::string stripe(const Index &ix, ChFi3d_FilBuilder &B, bool simul) {
   return r.str();
 }
 
-/// What `f` writes, from a process of its own: OCCT reads through null handles on some of the contours.
-template <class F> static std::string apart(F &&f) {
-  int fd[2];
-  if (pipe(fd) != 0) std::abort();
-  pid_t pid = fork();
-  if (pid == 0) {
-    close(fd[0]);
-    alarm(60);
-    L o;
-    o.t(f);
-    for (size_t i = 0; i < o.s.size();) {
-      ssize_t n = write(fd[1], o.s.data() + i, o.s.size() - i);
-      if (n <= 0) break;
-      i += n;
-    }
-    _exit(0);
-  }
-  close(fd[1]);
-  std::string r;
-  char b[65536];
-  for (ssize_t n; (n = read(fd[0], b, sizeof b)) > 0;) r.append(b, n);
-  close(fd[0]);
-  int status;
-  waitpid(pid, &status, 0);
-  return status == 0 ? r : WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM ? "[\"hangs\"]" : "[\"crash\"]";
-}
-
 int main(int argc, char **argv) {
   bool small = argc > 1 && std::string(argv[1]) == "small";
   std::string only = argc > 1 && !small ? argv[1] : "";
   oracle::Out out;
   out.begin("chfi3d_stripe");
   std::fflush(stdout);
-  for (auto &b : allBodies(false)) {
+  std::vector<Body> bodies = allBodies(false);
+  for (auto &b : walkBodies()) bodies.push_back(b);
+  for (auto &b : bodies) {
     if (small && b.name != "box" && b.name != "cylinder") continue;
     if (!only.empty() && b.name != only) continue;
     Index ix(b.s);
@@ -146,14 +118,15 @@ int main(int argc, char **argv) {
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
     L all;
     for (int i = 1; i <= es.Extent(); i += small ? 5 : 1)
-      for (int k = 0; k < 4; ++k) {
+      for (int k = 0; k < 6; ++k) {
         TopoDS_Edge E = TopoDS::Edge(es(i));
         if (BRep_Tool::Degenerated(E)) continue;
         all.raw(apart([&](L &o) {
           ChFi3d_FilletShape shape = k == 1 ? ChFi3d_QuasiAngular : k == 2 ? ChFi3d_Polynomial : ChFi3d_Rational;
           ChFi3d_FilBuilder B(b.s, shape, 1.e-2);
-          // A small radius, a larger one, one that changes, and the first one simulated.
-          B.Add(k == 1 ? 2.5 : 0.5, E);
+          bool simul = k == 3 || k == 4;
+          // A small radius, a larger one, one that changes, the first two simulated, and a large one.
+          B.Add(k == 5 ? 5 : k == 1 || k == 4 ? 2.5 : 0.5, E);
           o.i(B.NbElements());
           if (B.NbElements() == 0) return;
           if (k == 2) {
@@ -176,7 +149,7 @@ int main(int argc, char **argv) {
           });
           sp->SetErrorStatus(ChFiDS_Ok);
           try {
-            B.PerformSetOfSurf(st, k == 3);
+            B.PerformSetOfSurf(st, simul);
           } catch (const Standard_Failure &) {
             B.badstripes.Append(st);
             B.done = true;
@@ -184,7 +157,7 @@ int main(int argc, char **argv) {
           }
           if (!B.done) B.badstripes.Append(st);
           B.done = B.badstripes.IsEmpty();
-          o.raw(stripe(ix, B, k == 3));
+          o.raw(stripe(ix, B, simul));
         }));
       }
     out.case_("{\"name\":\"" + b.name + "\",\"brep\":" + jstr(b.text) + ",\"stripes\":" + all.str() + "}");

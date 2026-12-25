@@ -7,7 +7,7 @@
 //! `ChFi3d_Builder::PerformSetOfSurf` against OCCT (`oracle/chfi3d_stripe.cpp`): the surfaces of a fillet along the contour
 //! of every edge of every body, before the corners, and the geometry they leave in the data structure.
 
-use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus, HStripe, State as ChFiDSState};
+use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus, HStripe};
 use occt_geom::{GeomSurface, HSurface, Surface};
 use occt_gp::XY;
 use occt_topo::brep::tool as bt;
@@ -137,7 +137,8 @@ fn stripe(ix: &Index, b: &FilBuilder, st: &HStripe, simul: bool) -> Result<Value
     Ok(r.list())
 }
 
-/// The fillet of one edge up to its corners: a small radius, a larger one, one that changes, and the first one simulated.
+/// The fillet of one edge up to its corners: a small radius, a larger one, one that changes, the
+/// first two simulated, and a large one.
 fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i32) -> Result<()> {
     let shape = match k {
         1 => FilletShape::QuasiAngular,
@@ -145,7 +146,13 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
         _ => FilletShape::Rational,
     };
     let mut b = FilBuilder::new(s, shape, 1.0e-2);
-    b.add(if k == 1 { 2.5 } else { 0.5 }, e)?;
+    let radius = match k {
+        1 | 4 => 2.5,
+        5 => 5.0,
+        _ => 0.5,
+    };
+    b.add(radius, e)?;
+    let simul = k == 3 || k == 4;
     o.i(b.nb_elements());
     if b.nb_elements() == 0 {
         return Ok(());
@@ -165,7 +172,7 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
         Ok(())
     });
     sp.change(|s| s.set_error_status(ErrorStatus::Ok));
-    match b.perform_set_of_surf(&mut st, k == 3) {
+    match b.perform_set_of_surf(&mut st, simul) {
         Err(Error::NotImplemented(e)) => return Err(Error::NotImplemented(e)),
         Err(e) => {
             if std::env::var_os("SHOW_ERRORS").is_some() {
@@ -183,14 +190,15 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
         b.badstripes.push(st.clone());
     }
     b.done = b.badstripes.is_empty();
-    o.raw(stripe(ix, &b, &st, k == 3)?);
+    o.raw(stripe(ix, &b, &st, simul)?);
     Ok(())
 }
 
 fn run(name: &str, step: usize) {
     let mut t = Tally::default();
     let only = std::env::var("ONLY").unwrap_or_default();
-    let mut not_ported = Vec::new();
+    // What cannot be compared: OCCT crashes, hangs or gives surfaces of numbers that are none, or a part has no port.
+    let mut left_out = Vec::new();
     for c in occt_testkit::golden(name) {
         let body = c["name"].as_str().unwrap();
         if !only.is_empty() && body != only {
@@ -204,21 +212,32 @@ fn run(name: &str, step: usize) {
             if bt::degenerated(&e) {
                 continue;
             }
-            for k in 0..4 {
+            for k in 0..6 {
                 let y = theirs.next().unwrap();
                 let what = format!("{body} edge {} way {k}", i + 1);
                 let mut o = L::new();
                 match fillet(&mut o, &ix, &s, &e, k) {
-                    Err(Error::NotImplemented(f)) => not_ported.push(format!("{what}: {f}")),
+                    Err(Error::NotImplemented(f)) => left_out.push(format!("{what}: not ported: {f}")),
+                    _ if y == &serde_json::json!(["crash"]) || y == &serde_json::json!(["hangs"]) => {
+                        left_out.push(format!("{what}: OCCT {y}"))
+                    }
                     Err(e) => t.check(|| format!("{what} ({e})"), &serde_json::json!(["throw"]), y),
-                    Ok(()) => t.check(|| what.clone(), &o.list(), y),
+                    Ok(()) => {
+                        let o = o.list();
+                        if y.to_string().contains("\"nan\"") {
+                            let ours = o.to_string().contains("\"nan\"");
+                            left_out.push(format!("{what}: OCCT gives NaN, the port too: {ours}"));
+                        } else {
+                            t.check(|| what.clone(), &o, y);
+                        }
+                    }
                 }
             }
         }
         assert!(theirs.next().is_none(), "{body}");
     }
-    for n in &not_ported {
-        println!("not ported: {n}");
+    for n in &left_out {
+        println!("{n}");
     }
     t.finish(name);
 }
