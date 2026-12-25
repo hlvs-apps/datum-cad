@@ -999,6 +999,12 @@ impl OffsetWire {
 
         self.make_wires()?;
         if !open {
+            // Two corners that touch are one vertex already.
+            for w in Explorer::find(&self.shape, ShapeEnum::Wire) {
+                let mut seen = MapOfShape::new();
+                let twice = ends_in_order(&w)?.into_iter().flatten().filter(|v| !seen.add(v));
+                touches.extend(twice.map(|v| Touch { vertex: v.into_shape(), sides: Vec::new() }));
+            }
             for t in &touches {
                 self.split_at_touch(t)?;
             }
@@ -1329,10 +1335,9 @@ impl OffsetWire {
         }
         let mut wires: Vec<Shape> = Explorer::find(&self.shape, ShapeEnum::Wire).collect();
         let Some((i, leaves)) = wires.iter().enumerate().find_map(|(i, w)| {
-            let is_cut = |x: &Shape| found.iter().any(|c| c.2.is_same(x));
             let leaves = ends_in_order(w).ok().flatten()?;
-            let nb = TIterator::of(w).filter(is_cut).count() + leaves.iter().filter(|v| v.is_same(&t.vertex)).count();
-            (nb > 1 && TIterator::of(w).any(|x| is_cut(&x))).then_some((i, leaves))
+            let nb_cuts = TIterator::of(w).filter(|x| found.iter().any(|c| c.2.is_same(x))).count();
+            (nb_cuts + leaves.iter().filter(|v| v.is_same(&t.vertex)).count() > 1).then_some((i, leaves))
         }) else {
             return Ok(());
         };

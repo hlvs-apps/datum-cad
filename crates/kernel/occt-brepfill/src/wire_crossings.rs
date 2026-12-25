@@ -7,13 +7,13 @@ use occt_int2d::GInter;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::vertices;
 use occt_topo::topods::Iterator as TIterator;
-use occt_topo::{topods, Explorer, Shape, ShapeEnum};
+use occt_topo::{topods, Explorer, Shape, ShapeEnum, Vertex};
 
 use crate::spine_distance::SpineDistance;
 use crate::trim_edge_tool::pcurve;
 use crate::{Error, Result};
 
-/// How the edges of wires meet beside the vertices that they share.
+/// How the edges of wires meet beside their ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Meeting {
     No,
@@ -38,11 +38,15 @@ pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
     // Edges that leave their vertex without an angle are apart when they have gone on by about the root of the tolerance.
     let cusp = 12. * (CONF * edges.size()).sqrt();
     let edges = edges.edges;
+    // The ends of the edges with the distance in which a place counts as the end.
     let mut ends = Vec::with_capacity(edges.len());
     for e in &edges {
         let (v1, v2) = vertices(&topods::edge(&e.edge)?, false);
-        let place = |u: f64| e.adaptor.value(u);
-        ends.push([(v1, place(e.adaptor.first_parameter())?), (v2, place(e.adaptor.last_parameter())?)]);
+        let end = |v: Vertex, u: f64| -> Result<(Vertex, Pnt2d, f64)> {
+            let tol = 10. * CONF + 1.5 * bt::tolerance_vertex(&v);
+            Ok((v, e.adaptor.value(u)?, tol))
+        };
+        ends.push([end(v1, e.adaptor.first_parameter())?, end(v2, e.adaptor.last_parameter())?]);
     }
     let mut r = Meeting::No;
     for i in 0..edges.len() {
@@ -50,11 +54,10 @@ pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
             if !edges[i].may_meet(&edges[j]) {
                 continue;
             }
-            let shared: Vec<(Pnt2d, f64)> = ends[i]
-                .iter()
-                .filter(|(v, _)| ends[j].iter().any(|(w, _)| w.is_same(v)))
-                .map(|(v, p)| (*p, 10. * CONF + 1.5 * bt::tolerance_vertex(v)))
-                .collect();
+            let is_end = |p: &Pnt2d, k: usize| ends[k].iter().any(|(_, q, tol)| q.distance(p) <= *tol);
+            let is_near_shared = |p: &Pnt2d| {
+                ends[i].iter().any(|(v, q, _)| ends[j].iter().any(|(w, _, _)| w.is_same(v)) && q.distance(p) <= cusp)
+            };
             let mut inter = GInter::new();
             inter.perform(&edges[i].adaptor, &edges[j].adaptor, CONF, CONF)?;
             if !inter.is_done() {
@@ -64,7 +67,7 @@ pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
                 let crosses = |t: TypeTrans| matches!(t, TypeTrans::In | TypeTrans::Out);
                 if crosses(p.transition_of_first().transition_type())
                     && crosses(p.transition_of_second().transition_type())
-                    && !shared.iter().any(|(q, tol)| q.distance(p.value()) <= *tol)
+                    && !(is_end(p.value(), i) && is_end(p.value(), j))
                 {
                     return Ok(Meeting::Crossing);
                 }
@@ -74,7 +77,7 @@ pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
                 for s in inter.segments() {
                     places.extend([*s.first_point()?.value(), *s.last_point()?.value()]);
                 }
-                if places.iter().any(|p| !shared.iter().any(|(q, tol)| q.distance(p) <= tol.max(cusp))) {
+                if places.iter().any(|p| !is_near_shared(p) && !(is_end(p, i) && is_end(p, j))) {
                     r = Meeting::Touch;
                 }
             }
