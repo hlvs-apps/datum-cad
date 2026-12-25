@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{bodies_and_cases, projector};
+use common::{bodies_and_cases, first_difference, projector, report};
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_testkit::fs;
 use occt_topo::{Explorer, Shape, ShapeEnum};
@@ -25,10 +25,8 @@ fn compare_lines(a: &mut Algo, s: Option<&Shape>, want: &Value) -> Option<String
                 Err(e) => return Some(format!("{at}: {e}")),
                 Ok(s) => s.map_or(String::new(), |s| occt_shapediff::brep_write::write(&s)),
             };
-            if got != want {
-                let i = want.lines().zip(got.lines()).position(|(a, b)| a != b).unwrap_or(0);
-                let line = |t: &str| t.lines().nth(i).unwrap_or_default().to_string();
-                return Some(format!("{at}: line {i}: OCCT {:?}, here {:?}", line(want), line(&got)));
+            if let Some(d) = first_difference(want, &got) {
+                return Some(format!("{at}: {d}"));
             }
         }
     }
@@ -85,7 +83,5 @@ fn drawings() {
             wrong.push(format!("{at}: {b}"));
         }
     }
-    println!("{} drawings with {edges} edges, {} different", cases.len(), wrong.len());
-    let shown: Vec<_> = wrong.iter().map(|w| w.chars().take(400).collect::<String>()).take(40).collect();
-    assert!(wrong.is_empty(), "{}", shown.join("\n"));
+    report(&format!("drawings with {edges} edges"), cases.len(), &wrong);
 }

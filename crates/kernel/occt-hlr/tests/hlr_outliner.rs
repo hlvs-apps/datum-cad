@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{bodies_and_cases, projector};
+use common::{bodies_and_cases, first_difference, projector, report};
 use occt_hlr::brep_top_adaptor::MapOfShapeTool;
 use occt_hlr::hlrtopobrep::OutLiner;
 use occt_testkit::fs;
@@ -48,15 +48,13 @@ fn compare(golden: &str, nb_iso: i32) {
         };
         let want = want.as_str().unwrap();
         let got = occt_shapediff::brep_write::write(l.outlined_shape());
-        if got != want {
-            let i = want.lines().zip(got.lines()).position(|(a, b)| a != b).unwrap_or(0);
-            let line = |t: &str| t.lines().nth(i).unwrap_or_default().to_string();
-            wrong.push(format!("{at}: line {i}: OCCT {:?}, here {:?}", line(want), line(&got)));
+        if let Some(d) = first_difference(want, &got) {
+            wrong.push(format!("{at}: {d}"));
         } else if flags(&l, &bodies[on]) != fs(&c["flags"]) {
             wrong.push(format!("{at}: flags"));
         }
     }
-    assert!(wrong.is_empty(), "{} of {} shapes are different:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    report("outlined shapes", cases.len(), &wrong);
 }
 
 #[test]

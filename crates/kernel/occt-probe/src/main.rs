@@ -927,42 +927,28 @@ fn run(a: &[String]) -> R<()> {
         "hlr" => {
             let s = build(&node(&a[2]))?;
             let v: Vec<f64> = a[3..6].iter().map(|q| q.parse().unwrap()).collect();
-            let mut h = occt_hlr::hlrbrep::HlrAlgo::new();
-            h.add(s, 0);
+            let mut h = occt_hlr::hlrbrep::Algo::new();
+            h.add(&s, 0);
             h.set_projector(occt_hlr::hlralgo::Projector::from_ax2(&Ax2::from_pnt_dir(
                 origin(),
                 dir(v[0], v[1], v[2]),
             )));
             t(h.update())?;
-            h.hide();
-            let to = occt_hlr::hlrbrep::HlrToShape::new(&h);
-            let len = |e: &[occt_hlr::hlrbrep::HlrEdge2d]| {
-                e.iter()
-                    .map(|e| match &e.kind {
-                        occt_hlr::hlrbrep::HlrEdge2dKind::Line(_) => e.p_start.distance(&e.p_end),
-                        occt_hlr::hlrbrep::HlrEdge2dKind::Circle(c) => {
-                            c.radius() * (e.u2 - e.u1).abs()
-                        }
-                        occt_hlr::hlrbrep::HlrEdge2dKind::Ellipse(c) => {
-                            let (p, q) = (c.major_radius(), c.minor_radius());
-                            (0..2000)
-                                .map(|i| {
-                                    let u = e.u1 + (e.u2 - e.u1) * (i as f64 + 0.5) / 2000.0;
-                                    (p * u.sin()).hypot(q * u.cos()) * (e.u2 - e.u1).abs() / 2000.0
-                                })
-                                .sum()
-                        }
-                        occt_hlr::hlrbrep::HlrEdge2dKind::Polyline(p) => {
-                            p.windows(2).map(|w| w[0].distance(&w[1])).sum()
-                        }
-                    })
-                    .sum::<f64>()
+            t(h.hide())?;
+            let mut length = |visible: bool| -> R<f64> {
+                use occt_hlr::hlrbrep::TypeOfResultingEdge as Kind;
+                let mut l = 0.0;
+                for kind in [Kind::Sharp, Kind::OutLine] {
+                    let c = t(occt_hlr::hlrbrep::compound_of_edges(&mut h, None, kind, visible, false))?;
+                    if let Some(c) = c {
+                        t(occt_brepbuilder2::brep_lib::build_curves3d(&c, 1e-5, occt_geom::Shape::C1, 14, 0))?;
+                        l += t(occt_gprop::brep_gprop::linear_properties(&c, false))?.mass();
+                    }
+                }
+                Ok(l)
             };
-            say!(
-                "text {:.4}/{:.4}",
-                len(&to.v_compound()) + len(&to.out_line_v_compound()),
-                len(&to.h_compound()) + len(&to.out_line_h_compound())
-            );
+            let (v, h) = (length(true)?, length(false)?);
+            say!("text {v:.4}/{h:.4}");
         }
         "strip" => {
             // the sheet of issue 162: degree 5, 300 poles, pole 80 raised by 2 mm; its area added up from chords by cpp/probe.cpp

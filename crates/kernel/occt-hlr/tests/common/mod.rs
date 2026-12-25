@@ -49,3 +49,20 @@ pub fn projector(c: &Value) -> Projector {
         _ => Projector::from_ax2(&ax),
     }
 }
+
+/// The first line in which two texts are different.
+pub fn first_difference(want: &str, got: &str) -> Option<String> {
+    if want == got {
+        return None;
+    }
+    let i = want.lines().zip(got.lines()).position(|(a, b)| a != b).unwrap_or(0);
+    let line = |t: &str| t.lines().nth(i).unwrap_or_default().chars().take(150).collect::<String>();
+    Some(format!("line {i}: OCCT {:?}, here {:?}", line(want), line(got)))
+}
+
+/// Fails when something is different, and shows the first of it.
+pub fn report(what: &str, cases: usize, wrong: &[String]) {
+    println!("{cases} {what}, {} different", wrong.len());
+    let shown: Vec<_> = wrong.iter().map(|w| w.chars().take(400).collect::<String>()).take(40).collect();
+    assert!(wrong.is_empty(), "{}", shown.join("\n"));
+}
