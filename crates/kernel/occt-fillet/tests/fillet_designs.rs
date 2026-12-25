@@ -86,7 +86,7 @@ struct Counts {
 }
 
 /// Compares the calls of one body.
-fn body(b: &Value) -> Counts {
+fn body(b: &Value, tolerance: f64) -> Counts {
     let env = |k: &str| std::env::var(k).ok().map(|n| n.parse::<u64>().unwrap());
     let mut n = Counts::default();
     if env("ONLY").is_some_and(|o| b["n"] != o) {
@@ -133,7 +133,7 @@ fn body(b: &Value) -> Counts {
                 } else {
                     let [v2, a2] = sizes(&s);
                     let line = format!("{what}: {v2} {a2}, OCCT {v} {a}");
-                    if (v - v2).abs() < 1.0e-9 * v.abs() && (a - a2).abs() < 1.0e-9 * a { &mut n.other_text } else { &mut n.different }
+                    if (v - v2).abs() < tolerance * v.abs() && (a - a2).abs() < tolerance * a { &mut n.other_text } else { &mut n.different }
                         .push(line);
                 }
             }
@@ -142,9 +142,9 @@ fn body(b: &Value) -> Counts {
     n
 }
 
-fn run(name: &str, known: usize) {
+fn run(name: &str, known: usize, tolerance: f64) {
     let mut n = Counts::default();
-    for c in side_by_side(&occt_testkit::golden(name), body) {
+    for c in side_by_side(&occt_testkit::golden(name), |b| body(b, tolerance)) {
         n.same += c.same;
         n.sound += c.sound;
         n.lost.extend(c.lost);
@@ -162,7 +162,9 @@ fn run(name: &str, known: usize) {
 
 #[test]
 fn a_few_random_parts() {
-    run("fillet_designs_small", 0);
+    // `sizes` integrates without an error bound. For the chamfer of all 48 edges of the first body it is 2e-8 off the
+    // integral with a bound on OCCT's shape and 1e-8 off it on ours; the two shapes agree to 1e-9 in that integral.
+    run("fillet_designs_small", 0, 1.0e-7);
 }
 
 /// Four calls differ: OCCT cannot project a curve onto a face that is cut out of a cylinder (DEPARTURES.md, `has_seam`), and
@@ -170,5 +172,5 @@ fn a_few_random_parts() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_parts() {
-    run("fillet_designs", 4);
+    run("fillet_designs", 4, 1.0e-9);
 }
