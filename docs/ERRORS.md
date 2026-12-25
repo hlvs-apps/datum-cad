@@ -4817,7 +4817,8 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
 - **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
-  **3**. An "unsupported obligation predicate" is one that is not ONE measurement call compared
+  **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
+  no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
   sides.
@@ -4901,8 +4902,8 @@ measured failure — not a false alarm.
   `E0951`, an export without `[tree]` rules `E0952`, an ambiguous tree `E0953`; `--hub`: no such
   hub `E0955`, no such project in it `E0956`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
-  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
-  obligations verifies at **0**.
+  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate, or an emitted deliverable
+  that cannot be built. A design with **no** obligations verifies at **0**.
 - **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
   and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
@@ -4926,14 +4927,15 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **0** a value or a material was found; **2** on argument-spec errors; **3** when
-  the answer is not known: no value of the range is feasible for sure and some were INDETERMINATE (an
-  obligation that could not be decided, a design that could not be built), or the best value or material
-  cannot be told, because a mass is known only between two bounds or up to an unknown infill
-  (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
-  range violates an obligation, every material is over the budget), for a design that is rejected or, with
-  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
-  the larger one.
+- **`datum optimize …`** — **0** a value or a material was found (a value passes `datum verify`; the first
+  line says `best known` instead of `optimal` where a better one is INDETERMINATE); **2** on argument-spec
+  errors; **3** when the answer is not known: no value of the range is feasible for sure and some were
+  INDETERMINATE (an obligation that could not be decided, a design that could not be built), or the best
+  value or material cannot be told, because a mass is known only between two bounds or up to an unknown
+  infill (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of
+  the range violates an obligation, every material is over the budget), for a design that is rejected (with
+  `--var` at every value of the range; the errors are shown) or, with `--material`, cannot be built, for a
+  `--var` that names no argument, and for a range whose first number is the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).

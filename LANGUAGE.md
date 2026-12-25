@@ -2311,11 +2311,20 @@ never a number; so is one on
 
 A solid whose surface passes through itself is not noticed: where it does, the volume counts twice.
 The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
-of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
-an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
-report), never a pass on an overstated value. An upper bound that the solid part exceeds is
-INDETERMINATE too: how much lighter the print is, datum does not know. It FAILS only where the members
-of an assembly without sparse infill exceed it alone. Masses report in grams, weights in N.
+of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, and how much less
+datum does not know. It weighs something between what the members of an assembly without sparse infill
+hold and that. So an upper bound (`<=` / `<`) passes where the solid part meets it, a lower bound (`>=` /
+`>`) FAILS where not even the solid part does, and either is decided where the members without sparse
+infill decide it alone. All else is INDETERMINATE (named in the report), never a pass on an overstated
+value. Masses report in grams, weights in N.
+
+`reference(…)` geometry (§9.5) in the measured part is not made, and in a design with printed screws or
+mechanism joints an import is not either. Whether the obligation means it (a carriage has to carry its
+workpiece) or not (the field a machine stands on), datum does not know. So `volume`, `mass` and `weight`
+are measured without it and with it, the report gives both and names it, and the obligation passes or
+fails only where both do; else it is INDETERMINATE. To decide it, ask for the part without its
+reference geometry, or for each by itself: a part that is nothing but reference geometry is measured as
+any other.
 
 `datum optimize` (`--material`, `--minimize mass`) and the size of a part in the viewer count what solids
 share in the same way. Where the volume lies between two bounds, the viewer gives both, and
@@ -2334,6 +2343,15 @@ best one, is not found, nor is one nearer than that to an end. Where the masses 
 two bounds, a value inside the range is the answer only if it is the best wherever between its bounds each
 mass lies. An end has to be that against the other end; against the values between them it is enough that it
 is the best at either bound.
+
+Two solids that enter each other by less than 0.001 mm share something between nothing and that. Where the
+best value is the one at which they just touch, it is the answer although a value beside it might be better
+by up to one part in ten thousand.
+
+A value is feasible if `datum verify` passes the design with that value written in: every obligation, joint,
+spring and laser-cut plate. Besides, all that it emits can be built. `best known` instead of `optimal`, and
+a line `not known: …`, say that a better value is INDETERMINATE. Where the compiler rejects every value,
+`optimize` shows the errors at the lower end of the range.
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
@@ -2518,14 +2536,22 @@ Key semantics:
   `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
-  An operand is measured where the emitted deliverable places it. In a design without
-  connectors (every shape stays where it was built) an operand that is not a member of the
-  emitted `union` — the layout inside `emit move(layout, …)`, a sub-group of a member — is
-  measured on its own geometry, where it was built — so only when the deliverable moves both
-  operands alike: one a `move` / `rotate` / `mirror` / pattern of the deliverable places
-  differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`) leaves the
-  obligation INDETERMINATE; with connectors it must be a member of the emitted deliverable,
-  else the obligation is INDETERMINATE.
+  An operand is measured where the emitted deliverables place it, and nothing else that stands in
+  the source changes a verdict. Of several deliverables each is measured by itself, never a part of
+  one against a part of another: the obligation is measured in every one that holds both operands,
+  and the worst verdict is reported; two parts that only different ones hold are INDETERMINATE. In a
+  design without connectors every shape stays where it was built. So there an operand that is no
+  member of a deliverable (the layout inside `emit move(layout, …)`, a sub-group of a member) is
+  measured on its own geometry, and so are parts of different deliverables. With connectors it must be
+  a member of a deliverable or a `union` of members, else the obligation is INDETERMINATE (a mechanism
+  design: §9.5).
+  Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
+  deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
+  leaves the obligation INDETERMINATE. A part and its copy are two parts: with `let b = move(a, …)`
+  and `emit union(a, b)`, `a` is the one that was not moved. (A pass says so where there is one more
+  copy that no operand names.)
+  A deliverable that cannot be built leaves the obligations on it INDETERMINATE and the design not
+  verified (exit `3`), whatever the obligations on the others come to.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -3927,8 +3953,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   proof); a clearance between them is also measured on the real parts (the thread's own gap),
   the worse verdict reported. Every other obligation is measured on the real parts. Exports
   always use the real geometry.
-- **Obligations** of a mechanism design are measured within ONE emitted pose, never a member of
-  one pose against a member of another. An operand stands in every pose that holds it (a
+- **Obligations** of a mechanism design are measured as in every design (§9) within ONE emitted
+  pose, never a member of one pose against a member of another. An operand stands in every pose
+  that holds it (a
   member, a part of one, a `union(...)` of members — measured as the compound of their solved
   geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
   obligation is measured in each pose that holds its operands and the worst verdict is
