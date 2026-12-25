@@ -433,6 +433,7 @@ dependencies = [
 name = "occt-hlr"
 version = "0.1.0"
 dependencies = [
+ "occt-approx",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-brepbuilder",
@@ -442,13 +443,17 @@ dependencies = [
  "occt-extrema",
  "occt-extrema2",
  "occt-geom",
+ "occt-geomint",
  "occt-gp",
+ "occt-gprop",
  "occt-int2d",
  "occt-intana",
  "occt-intss",
+ "occt-inttools",
  "occt-math",
  "occt-mesh",
  "occt-prim",
+ "occt-projapprox",
  "occt-shapediff",
  "occt-testkit",
  "occt-topo",
@@ -559,6 +564,7 @@ dependencies = [
 name = "occt-mesh"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-brepbuilder",
@@ -572,7 +578,6 @@ dependencies = [
  "occt-math",
  "occt-parallel",
  "occt-prim",
- "occt-sewing",
  "occt-shapeanalysis",
  "occt-testkit",
  "occt-topo",

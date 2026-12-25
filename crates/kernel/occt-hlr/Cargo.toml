@@ -21,6 +21,11 @@ occt-classify = { path = "../occt-classify" }
 occt-int2d = { path = "../occt-int2d" }
 occt-intana = { path = "../occt-intana" }
 occt-intss = { path = "../occt-intss" }
+occt-approx = { path = "../occt-approx" }
+occt-inttools = { path = "../occt-inttools" }
+occt-gprop = { path = "../occt-gprop" }
+occt-geomint = { path = "../occt-geomint" }
+occt-projapprox = { path = "../occt-projapprox" }
 occt-mesh = { path = "../occt-mesh" }
 
 [dev-dependencies]
