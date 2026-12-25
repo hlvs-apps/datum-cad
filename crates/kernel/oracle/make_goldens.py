@@ -138,6 +138,11 @@ PARTS = {
                               "meshcheck_odd")},
     # Ten kinds of bodies in turn; "all": with all joins and options.
     "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    # Bodies of thirteen kinds in turn, and from 10000 on of seven with poles.
+    "offset3d_check": {"offset3d_check": ["0", "259"], "offset3d_check_poles": ["10000", "10209"]},
+    "offset3d_check_more": {f"offset3d_check_{k}": [k, "0", last] for k, last in
+                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]},
+    "offset3d_known": {"offset3d_known": ["0", "199"]},
     "offset3d_make": {"offset3d_make_ordered": []},
     "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
     "offset3d_splits": {"offset3d_splits_ordered": []},
@@ -196,6 +201,7 @@ BY_HAND = {
     **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
        for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
     "offset3d_parts": "parts from STEP files",
+    **{f"offset3d_fault_{k}": "runs of offset3d_check and offset3d_bodies" for k in ("panic", "crash", "hang", "other")},
     **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
     "step_write_booleans": "the bodies of the bench as .brep files",
     "step_write_corpus": "the bodies of heal_corpus and heal_wires",

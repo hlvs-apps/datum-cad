@@ -65,4 +65,5 @@ int main() {
     out.case_("{\"name\":" + oracle::str(b.name) + ",\"in\":" + jstr(b.text) + ",\"runs\":[" + runs + "]}");
   }
   out.end();
+  return 0;
 }
