@@ -95,9 +95,11 @@ struct State {
   /// The parallel faces, and what is in them: BRepOffset_Offset::Generated reads no more for a face.
   void offsets(const std::string &n, const Offsets &m) {
     IMap sub;
-    List comp = byPlace("comp");
-    for (List::Iterator it(comp); it.More(); it.Next())
-      if (m.IsBound(it.Value())) TopExp::MapShapes(m(it.Value()).Face(), sub);
+    for (const char *k : {"comp", "added"}) {
+      List l = byPlace(k);
+      for (List::Iterator it(l); it.More(); it.Next())
+        if (m.IsBound(it.Value())) TopExp::MapShapes(m(it.Value()).Face(), sub);
+    }
     list(n + ".sub", listOf(sub));
     rels.push_back({n, int(m.Extent()), [&m](const TopoDS_Shape &s, List &l) {
                       if (!m.IsBound(s)) return false;
@@ -221,9 +223,11 @@ struct Case {
   GeomAbs_JoinType join;
   double tol = 0, tolAngle = 0;
   bool planar = false, solid = false;
+  /// Faces with an offset of their own, by their place in the compound of faces.
+  std::vector<std::pair<int, double>> own = {};
 };
 
-static void seeds(State &s, const TopoDS_Shape &comp, const IMap &caps) {
+static void seeds(State &s, const TopoDS_Shape &comp, const IMap &caps, const List &added = List()) {
   List l;
   for (TopExp_Explorer x(comp, TopAbs_FACE); x.More(); x.Next()) l.Append(x.Current());
   s.list("comp", l);
@@ -232,6 +236,8 @@ static void seeds(State &s, const TopoDS_Shape &comp, const IMap &caps) {
   TopExp::MapShapes(comp, TopAbs_VERTEX, m);
   s.list("sub", listOf(m));
   s.list("caps", listOf(caps));
+  // The faces that BRepOffset_Analyse puts between tangent faces with different offsets.
+  s.list("added", added);
 }
 
 struct Steps {
@@ -243,6 +249,10 @@ static BRepOffset_Analyse analyse(const Case &c, const TopoDS_Shape &comp) {
   BRepOffset_Analyse a;
   if (c.join == GeomAbs_Intersection && c.inter && c.planar) {
     NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> m;
+    int i = 0;
+    for (TopExp_Explorer x(comp, TopAbs_FACE); x.More(); x.Next(), ++i)
+      for (auto &o : c.own)
+        if (o.first == i) m.Bind(x.Current(), o.second);
     a.SetOffsetValue(c.off);
     a.SetFaceOffsetMap(m);
   }
@@ -260,9 +270,9 @@ static void guarded(Steps &st, const std::function<void()> &f) {
 }
 
 /// BRepOffset_MakeOffset::BuildOffsetByInter up to the cut faces.
-static std::string byInter(const Case &c, const TopoDS_Shape &comp0, const IMap &caps0, const Offsets &sf0) {
+static std::string byInter(const Case &c, const TopoDS_Shape &comp0, const IMap &caps0, const List &added0, const Offsets &sf0) {
   State b;
-  seeds(b, comp0, caps0);
+  seeds(b, comp0, caps0, added0);
   b.offsets("sf", sf0);
   Steps st;
   st.o = "{\"before\":" + b.json(true);
@@ -272,15 +282,24 @@ static std::string byInter(const Case &c, const TopoDS_Shape &comp0, const IMap 
     IMap caps = b.getMap("caps");
     Offsets sf = b.getOffsets("sf");
     BRepOffset_Analyse an = analyse(c, comp);
+    // The added faces are made again.
+    List added = an.NewFaces(), read = b.getList("added");
+    for (List::Iterator it(added), old(read); it.More() && old.More(); it.Next(), old.Next()) {
+      BRepOffset_Offset o = sf(old.Value());
+      o.myShape = it.Value();
+      sf.UnBind(old.Value());
+      sf.Bind(it.Value(), o);
+    }
     ShapeMap mes, build;
     List failed, faces = b.getList("comp");
+    for (List::Iterator it(added); it.More(); it.Next()) faces.Append(it.Value());
     occ::handle<BRepAlgo_AsDes> d = new BRepAlgo_AsDes(), d2 = new BRepAlgo_AsDes();
     BRepOffset_Inter3d i3(d, TopAbs_IN, c.tol);
     BRepAlgo_Image vv;
     ListMap ee;
     auto snap = [&](const char *n) {
       State s;
-      seeds(s, comp, caps);
+      seeds(s, comp, caps, added);
       s.offsets("sf", sf);
       s.list("touched", listOf(i3.TouchedFaces()));
       s.list("new", listOf(i3.NewEdges()));
@@ -323,7 +342,7 @@ static std::string byInter(const Case &c, const TopoDS_Shape &comp0, const IMap 
     BRepAlgo_Image imoe;
     GetEnlargedFaces(faces, sf, mes, fOrigins, imoe, lfe);
     auto cut = [&](State &s) {
-      seeds(s, comp, caps);
+      seeds(s, comp, caps, added);
       s.list("new", listOf(news));
       s.list("lfe", lfe);
       s.offsets("sf", sf);
@@ -339,6 +358,7 @@ static std::string byInter(const Case &c, const TopoDS_Shape &comp0, const IMap 
     t.readBack();
     comp = compound(t.getList("comp"));
     caps = t.getMap("caps");
+    added = t.getList("added");
     news = t.getMap("new");
     lfe = t.getList("lfe");
     sf = t.getOffsets("sf");
@@ -452,6 +472,7 @@ static std::string after(const Case &c, const BRepOffset_MakeOffset &m) {
 static std::string run(Case c, const TopoDS_Shape &s, const std::vector<int> &caps) {
   BRepOffset_MakeOffset m;
   m.Initialize(s, c.off, 1e-3, BRepOffset_Skin, c.inter, false, c.join);
+  for (auto &o : c.own) m.SetOffsetOnFace(TopoDS::Face(face(s, o.first)), o.second);
   for (int i : caps) m.AddFace(TopoDS::Face(face(s, i)));
   try {
     m.myIsPlanar = m.IsPlanar();
@@ -468,19 +489,24 @@ static std::string run(Case c, const TopoDS_Shape &s, const std::vector<int> &ca
     c.tolAngle = 4 * std::asin(std::min(m.myTol / (std::abs(m.myOffset * 0.5) + Precision::Confusion()), 1.0));
     c.planar = m.myIsPlanar;
     c.solid = IsSolid(m.myShape);
+    c.own.clear();
+    int at = 0;
+    for (TopExp_Explorer x(m.myFaceComp, TopAbs_FACE); x.More(); x.Next(), ++at)
+      if (m.myFaceOffset.IsBound(x.Current())) c.own.push_back({at, m.myFaceOffset(x.Current())});
     m.myAnalyse = analyse(c, m.myFaceComp);
     for (TopExp_Explorer x(m.myFaceComp, TopAbs_EDGE); x.More(); x.Next()) {
       const auto &l = m.myAnalyse.Type(TopoDS::Edge(x.Current()));
       if (!l.IsEmpty() && l.Last().Type() == ChFiDS_Mixed) return "\"mixed\"";
     }
-    if (!m.myAnalyse.NewFaces().IsEmpty()) return "\"new faces\"";
     m.UpdateFaceOffset();
-    std::string o = "{\"tol\":" + oracle::num(c.tol) + ",\"angle\":" + oracle::num(c.tolAngle) + ",\"planar\":" + std::to_string(c.planar) + ",\"solid\":" + std::to_string(c.solid);
+    std::string o = "{\"tol\":" + oracle::num(c.tol) + ",\"angle\":" + oracle::num(c.tolAngle) + ",\"planar\":" + std::to_string(c.planar) + ",\"solid\":" + std::to_string(c.solid) + ",\"own\":[";
+    for (size_t i = 0; i < c.own.size(); ++i) o += (i ? ",[" : "[") + std::to_string(c.own[i].first) + "," + oracle::num(c.own[i].second) + "]";
+    o += "]";
     if (c.join == GeomAbs_Arc) m.BuildOffsetByArc(none);
     else {
       Offsets sf;
       m.MakeOffsetFaces(sf, none);
-      o += ",\"by_inter\":" + byInter(c, m.myFaceComp, m.myFaces, sf);
+      o += ",\"by_inter\":" + byInter(c, m.myFaceComp, m.myFaces, m.myAnalyse.NewFaces(), sf);
       m.BuildOffsetByInter(none);
     }
     if (m.myError == BRepOffset_NoError) o += ",\"after\":" + after(c, m);
@@ -493,19 +519,23 @@ static std::string run(Case c, const TopoDS_Shape &s, const std::vector<int> &ca
 int main() {
   const char *only = std::getenv("O3_FULL");
   oracle::Out out;
-  out.begin("offset3d_steps");
+  out.begin("offset3d_chain");
   oracle::Rng rng(20261226);
   for (auto &b : bodies()) {
     IMap m;
     TopExp::MapShapes(b.s, TopAbs_FACE, m);
     int n = m.Extent();
-    for (int k = 0; k < 14; ++k) {
+    for (int k = 0; k < 24; ++k) {
       Case c;
-      c.inter = k % 4 == 1 || k % 4 == 3;
-      c.join = k % 4 < 2 ? GeomAbs_Arc : GeomAbs_Intersection;
+      c.inter = k % 4 == 1 || k % 4 == 3 || (k > 13 && k < 18);
+      c.join = k % 4 < 2 && (k < 14 || k > 17) ? GeomAbs_Arc : GeomAbs_Intersection;
       c.off = (k / 4 % 2 ? -1 : 1) * (k < 8 ? 0.6 : rng.uniform(0.2, 1.4));
       std::vector<int> caps;
-      if (k >= 4 && n > 1) {
+      // From 14 on some faces have an offset of their own.
+      if (k > 13)
+        for (int i = 1; i <= n; ++i)
+          if (rng.next() % 3 == 0) c.own.push_back({i, rng.next() % 2 ? 0.0 : c.off * rng.uniform(0.3, 1.8)});
+      if (k >= 4 && n > 1 && (k < 14 || k % 2)) {
         caps.push_back(1 + int(rng.next() % n));
         if (k >= 10 && n > 3) {
           int o = 1 + int(rng.next() % n);
@@ -514,7 +544,8 @@ int main() {
       }
       std::string name = b.name + "/" + std::to_string(k);
       if (only && name != only) continue;
-      full = only != nullptr;
+      // The port differs there in the last digits of a pcurve, which a hash cannot show.
+      full = only != nullptr || name == "loft_ruled/19";
       out.case_("{\"name\":" + oracle::str(name) + ",\"off\":" + oracle::num(c.off) + ",\"inter\":" + std::to_string(c.inter) + ",\"arc\":" + std::to_string(c.join == GeomAbs_Arc) + ",\"r\":" + apart([&] { return run(c, b.s, caps); }) + "}");
     }
   }

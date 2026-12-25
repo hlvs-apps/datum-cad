@@ -209,10 +209,11 @@ inline TopoDS_Shape compound(const List &l) {
 }
 }  // namespace o3
 
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 namespace o3 {
-/// The text f gives, made in a process of its own: "crash" where OCCT ends it.
+/// The text f gives, made in a process of its own: "crash" where OCCT ends it, does not come to an end or takes all memory.
 inline std::string apart(const std::function<std::string()> &f) {
   int p[2];
   if (pipe(p) != 0) return "\"crash\"";
@@ -220,6 +221,9 @@ inline std::string apart(const std::function<std::string()> &f) {
   pid_t pid = fork();
   if (pid == 0) {
     close(p[0]);
+    rlimit seconds{4, 4}, bytes{rlim_t(6) << 30, rlim_t(6) << 30};
+    setrlimit(RLIMIT_CPU, &seconds);
+    setrlimit(RLIMIT_AS, &bytes);
     std::string s = f();
     size_t at = 0;
     while (at < s.size()) {
