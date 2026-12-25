@@ -42,11 +42,16 @@ fn more_fillings() {
     compare("check_filling");
 }
 
-/// Fillings whose curves on the plate have corners: BRepLib::SameParameter returns NotImplemented for them.
+/// Fillings whose curves on the plate have corners, which BRepLib::SameParameter makes smooth in their parameter.
 #[test]
-#[ignore = "fault: BRepLib::SameParameter refuses a C0 B-spline pcurve, OCCT builds the faces"]
-fn fillings_with_corners_in_a_pcurve() {
+fn some_fillings_with_corners_in_a_pcurve() {
     compare("check_filling_c0");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn fillings_with_corners_in_a_pcurve() {
+    compare("check_filling_c0_all");
 }
 
 fn order(x: f64) -> GeomShape {
