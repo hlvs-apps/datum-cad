@@ -30,6 +30,7 @@ pub enum Error {
     ProjApprox(occt_projapprox::Error),
     Gcc(occt_gcc::Error),
     Gce(occt_gce::Error),
+    ShapeAnalysis(occt_shapeanalysis::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -55,6 +56,7 @@ impl std::fmt::Display for Error {
             Error::ProjApprox(e) => write!(f, "{e}"),
             Error::Gcc(e) => write!(f, "{e}"),
             Error::Gce(e) => write!(f, "{e}"),
+            Error::ShapeAnalysis(e) => write!(f, "{e}"),
         }
     }
 }
@@ -83,7 +85,8 @@ from!(
     Int2d: occt_int2d::Error,
     ProjApprox: occt_projapprox::Error,
     Gcc: occt_gcc::Error,
-    Gce: occt_gce::Error
+    Gce: occt_gce::Error,
+    ShapeAnalysis: occt_shapeanalysis::Error
 );
 
 pub type Result<T> = std::result::Result<T, Error>;
