@@ -66,7 +66,8 @@ pub fn same_range(e: &Edge, tolerance: f64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
+/// PCurve(C), and with `i` = 1 PCurve2(C), of a curve on a surface.
+pub fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
     match (cr, i) {
         (CurveRepresentation::CurveOnSurface { pcurve, .. }, 0)
         | (CurveRepresentation::CurveOnClosedSurface { pcurve, .. }, 0)
@@ -76,7 +77,7 @@ pub(crate) fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
 }
 
 /// evaluateMaxSegment: MaxSegment, or when 0, 30 + the largest knot count of a B-spline surface and pcurve.
-fn evaluate_max_segment(max_segment: i32, cos: &CurveOnSurface) -> Result<i32> {
+pub fn evaluate_max_segment(max_segment: i32, cos: &CurveOnSurface) -> Result<i32> {
     if max_segment != 0 {
         return Ok(max_segment);
     }

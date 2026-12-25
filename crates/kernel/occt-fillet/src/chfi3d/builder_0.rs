@@ -65,6 +65,7 @@ use occt_topopebrep::ds::{
     Curve as DSCurve, CurvePointInterference, DataStructure, HInterference, Kind, Point as DSPoint, SolidSurfaceInterference,
     SurfaceCurveInterference, Transition,
 };
+use occt_topopebrep::Handle;
 
 use super::ch_fi3d;
 use super::unchecked::{self, normalize};
@@ -1213,9 +1214,9 @@ pub fn mkbound_curve(
     let hc = Geom2dAdaptorCurve::new(curv)?;
     let con_s = CurveOnSurface::new(hc.into(), hs.clone())?;
     if isfreeboundary {
-        return Ok(Boundary::simple_bound(con_s.into(), t3d, ta));
+        return Ok(Handle::new(Boundary::simple(con_s.into(), t3d, ta)));
     }
-    Ok(Boundary::bound_with_surf(con_s, t3d, ta))
+    Ok(Handle::new(Boundary::with_surf(con_s, t3d, ta)))
 }
 
 /// `ChFi3d_mkbound`, ChFi3d_Builder_0.cxx line 1851.

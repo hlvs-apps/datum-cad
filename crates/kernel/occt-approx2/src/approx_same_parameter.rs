@@ -307,6 +307,8 @@ fn make_curve(c: &Curve2dAdaptor) -> Result<HCurve2d> {
             let g = Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?;
             Ok(occt_geom::adaptor2d::make_curve(&g)?)
         }
+        // Geom2dAdaptor::MakeCurve has no case for it.
+        Curve2dAdaptor::Other(_) => Err(Error::Domain("Geom2dAdaptor::MakeCurve : OtherCurve")),
     }
 }
 

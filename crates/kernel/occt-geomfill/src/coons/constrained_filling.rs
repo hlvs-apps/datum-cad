@@ -364,6 +364,12 @@ impl ConstrainedFilling {
         self.patch.as_ref().map(|p| p.bound(i))
     }
 
+    /// Border number `border` of the call of `init` as that left it: its parameter goes from 0 to 1, along the patch.
+    pub fn given(&self, border: usize) -> Option<&Boundary> {
+        let side = self.order.iter().position(|&o| o == Some(border))?;
+        self.boundary(side)
+    }
+
     pub fn surface(&self) -> Option<&BSplineSurface> {
         self.surf.as_ref()
     }

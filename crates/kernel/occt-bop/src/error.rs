@@ -20,6 +20,8 @@ pub enum Error {
     Extrema(occt_extrema::Error),
     InvalidInput(&'static str),
     Failed(&'static str),
+    /// The named C++ function is not ported.
+    NotImplemented(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -35,6 +37,7 @@ impl std::fmt::Display for Error {
             Error::Extrema(e) => write!(f, "extrema: {e}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Error::Failed(msg) => write!(f, "failed: {msg}"),
+            Error::NotImplemented(msg) => write!(f, "not implemented: {msg}"),
         }
     }
 }
