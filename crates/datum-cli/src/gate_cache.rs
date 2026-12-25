@@ -74,7 +74,7 @@ use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 8;
+pub const CACHE_FORMAT_VERSION: u32 = 9;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -310,6 +310,7 @@ struct HardwareRec {
     displaced: usize,
     legs: Vec<LegRec>,
     engaged: u64,
+    turning: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<RigidPathRec>,
 }
@@ -882,6 +883,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         displaced: h.displaced,
                         legs: h.legs.iter().copied().map(leg_bits).collect(),
                         engaged: h.engaged.to_bits(),
+                        turning: h.turning.to_bits(),
                         path: h.path.as_ref().map(|p| rigid_path_rec(0, p)),
                     })
                     .collect(),
@@ -1115,6 +1117,7 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         displaced: h.displaced,
                         legs: h.legs.into_iter().map(leg_of_bits).collect(),
                         engaged: f64::from_bits(h.engaged),
+                        turning: f64::from_bits(h.turning),
                         path: h.path.map(rigid_path_of),
                     })
                     .collect(),
@@ -1611,6 +1614,7 @@ mod tests {
                             displaced: 1,
                             legs: vec![([0.0, tight, -0.0], tight), ([1.0, 0.0, 0.0], f64::NAN)],
                             engaged: tight,
+                            turning: 2.0 * tight,
                             path: Some(datum_core::insertion::RigidPath {
                                 pivot: [tight, 0.0, 1.0],
                                 threaded_lead: true,
@@ -1631,6 +1635,7 @@ mod tests {
                             displaced: 0,
                             legs: vec![([0.0, 0.0, -1.0], 2.0)],
                             engaged: 0.1 + 0.2,
+                            turning: 0.7 + 0.1,
                             path: None,
                         },
                     ],

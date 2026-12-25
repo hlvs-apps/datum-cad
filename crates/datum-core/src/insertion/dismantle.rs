@@ -3,10 +3,9 @@
 
 use super::hardware::{HardwareKind, HardwareStep, StuckHardware};
 use super::{
-    member_from_pairs, parent_touch, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo,
-    PendingPairs, RigidPath,
+    member_from_pairs, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo, PendingPairs,
+    RigidPath,
 };
-use crate::assembly::AssemblyGraph;
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
 
@@ -48,7 +47,7 @@ impl Judge {
         present: &[bool],
     ) -> Status {
         let present = &geom.with_own_reference(m, present);
-        match &mut self.pruned {
+        let status = match &mut self.pruned {
             None => geom.status_exhaustive(backend, m, present),
             Some(p) => geom.status_pruned(
                 backend,
@@ -58,7 +57,12 @@ impl Judge {
                 m,
                 present,
             ),
+        };
+        // (None of its ways has a bolt after its washer: what may get in so is not ruled out.)
+        if status == Status::Fail && geom.one_after_the_other(backend, m, present) != status {
+            return Status::Indeterminate;
         }
+        status
     }
 
     /// The first of `m`'s ways out of the state `present` that is clear.
@@ -98,14 +102,34 @@ impl Judge {
             return Status::Fail;
         }
         let mv = *p.movers[m].get_or_insert_with(|| geom.mover(backend, m));
-        let seed = match geom.extra[m].press_status(present) {
-            Status::Pass if mv.taint => Status::Indeterminate,
+        let own = geom.to_pass(m, present);
+        let seed = match geom.extra[m].press_status(&own) {
+            Status::Pass if mv.taint || geom.aboard.turns(m, present) => Status::Indeterminate,
             press => press,
         };
         let pending = &mut p.pending;
-        member_from_pairs(&mut p.memos[k], m, present, seed, |o| {
+        let alone = member_from_pairs(&mut p.memos[k], m, &own, seed, |o| {
             geom.pair_settled(backend, pending, &mv, m, k, o)
-        })
+        });
+        if alone == Status::Fail {
+            return alone;
+        }
+        worst(
+            alone,
+            geom.status_of_the_load(backend, &mut p.memos[k], (m, k), present),
+        )
+    }
+
+    /// Forget what is known of the ways of `bodies`.
+    pub(super) fn forget(&mut self, bodies: &[usize]) {
+        let Some(p) = &mut self.pruned else { return };
+        for &m in bodies {
+            for memo in &mut p.memos {
+                (0..p.movers.len()).for_each(|o| memo.clear(m, o));
+            }
+            p.movers[m] = None;
+            p.pending.map.retain(|&(_, x, _), _| x != m);
+        }
     }
 
     /// The verdict of a way `(m, k)` past `o` alone.
@@ -119,6 +143,9 @@ impl Judge {
         let mut pair = vec![false; geom.handles.len()];
         pair[way.0] = true;
         pair[o] = true;
+        for &r in geom.aboard.on(way.0) {
+            pair[r] = true;
+        }
         self.along(geom, backend, way, &pair)
     }
 
@@ -130,6 +157,19 @@ impl Judge {
         o: usize,
     ) -> bool {
         self.past(geom, backend, way, o) == Status::Pass
+    }
+
+    /// What of the state `present` is in `m`'s first way out, first of all.
+    pub(super) fn in_the_way_of(
+        &mut self,
+        geom: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        present: &[bool],
+    ) -> Option<usize> {
+        let there = geom.without(m, present);
+        let mut others = (0..there.len()).filter(|&o| there[o]);
+        others.find(|&o| !self.passes(geom, backend, (m, 0), o))
     }
 
     /// Whether `x` can leave the state `present`, its own hardware first.
@@ -159,7 +199,8 @@ impl Judge {
             .filter(|&h| present[h])
             .filter(|&h| self.status(geom, backend, h, present) == Status::Pass)
             .collect();
-        for x in (1..present.len()).filter(|&x| present[x]) {
+        let waits = |x: &usize| present[*x] && !geom.aboard.goes_along(*x);
+        for x in (1..present.len()).filter(waits) {
             let own = geom.fittings(x, present);
             let others: Vec<usize> = free
                 .iter()
@@ -208,16 +249,9 @@ struct Fitting {
 }
 
 /// An assembly being taken apart.
-pub(super) struct Dismantling<'a> {
-    graph: &'a AssemblyGraph,
-    parents: &'a [Option<usize>],
+pub(super) struct Dismantling {
     /// What is still in: the members, then the hardware.
     pub(super) present: Vec<bool>,
-    /// How many PRESENT members depend on each member (their BFS parent edge touches it): a
-    /// member with none is a leaf, preferred for removal so the reversed order lists a part
-    /// after the part it mates onto. Kept as counts (decremented on removal) rather than
-    /// rescanned per candidate per pass.
-    pub(super) dependents: Vec<usize>,
     /// The members taken out, in that order.
     pub(super) removed: Vec<usize>,
     taken: Vec<Taken>,
@@ -225,48 +259,20 @@ pub(super) struct Dismantling<'a> {
     since: usize,
 }
 
-impl<'a> Dismantling<'a> {
-    pub(super) fn new(
-        graph: &'a AssemblyGraph,
-        parents: &'a [Option<usize>],
-        present: Vec<bool>,
-    ) -> Self {
-        let n = graph.parts.len();
-        let mut dependents = vec![0usize; n];
-        for c in 1..n {
-            for m in parent_touch(graph, parents, c).into_iter().flatten() {
-                if let Some(d) = dependents.get_mut(m) {
-                    *d += 1;
-                }
-            }
-        }
+impl Dismantling {
+    pub(super) fn new(present: Vec<bool>) -> Self {
         Dismantling {
-            graph,
-            parents,
             present,
-            dependents,
             removed: Vec::new(),
             taken: Vec::new(),
             since: 0,
         }
     }
 
-    /// Leave member `m` out of the search: it is never mounted.
-    pub(super) fn leave_out(&mut self, m: usize) {
-        self.present[m] = false;
-        for p in parent_touch(self.graph, self.parents, m)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(d) = self.dependents.get_mut(p) {
-                *d = d.saturating_sub(1);
-            }
-        }
-    }
-
-    /// Take member `m` out, along its candidate way `way` (else some other one).
-    pub(super) fn take(&mut self, m: usize, way: Option<usize>) {
-        self.leave_out(m);
+    /// Take member `m` out with what is aboard it, along its candidate way `way` (else some other
+    /// one).
+    pub(super) fn take(&mut self, geom: &LocatedGeom<'_>, m: usize, way: Option<usize>) {
+        self.present = geom.without(m, &self.present);
         self.removed.push(m);
         self.taken.push(Taken::Member(m, way));
     }
@@ -341,7 +347,8 @@ impl<'a> Dismantling<'a> {
                 bench: false,
                 displaced,
                 legs,
-                engaged: item.engaged,
+                engaged: item.engaged[0],
+                turning: item.engaged[1],
                 path,
             },
         })));
@@ -430,6 +437,11 @@ impl<'a> Dismantling<'a> {
     }
 }
 
+/// What is said of a bolt that goes in only after its washer.
+pub(super) const WASHER_FIRST: &str =
+    "bolt and washer are only tried as one piece, which does not fit; \
+     the washer alone gets to its place from the side, and the bolt alone after it";
+
 /// Why each piece of hardware still in the state `present` cannot leave it, along its
 /// straight way: what its tool or itself runs into. (Read in the mounting order: what keeps
 /// it out.)
@@ -445,7 +457,30 @@ pub(super) fn stuck_hardware(
     for h in fitted {
         let present = &geom.with_own_reference(h, present);
         let Some(item) = geom.item(h) else { continue };
-        if judge.status(geom, backend, h, present) == Status::Pass {
+        if let Some((blocker, why)) = item.short.clone() {
+            out.push(StuckHardware {
+                connector: item.connector,
+                kind: item.kind,
+                blocker,
+                why,
+            });
+            continue;
+        }
+        let status = judge.status(geom, backend, h, present);
+        if status == Status::Pass {
+            continue;
+        }
+        let apart = match status {
+            Status::Indeterminate => geom.one_after_the_other(backend, h, present),
+            _ => Status::Fail,
+        };
+        if apart == Status::Pass {
+            out.push(StuckHardware {
+                connector: item.connector,
+                kind: item.kind,
+                blocker: None,
+                why: format!("`{}` is not shown to go in: {WASHER_FIRST}", item.name),
+            });
             continue;
         }
         // The parts first: hardware in its way could often leave before it.
@@ -472,7 +507,13 @@ pub(super) fn stuck_hardware(
             connector: item.connector,
             kind: item.kind,
             blocker,
-            why: if let Some([hole, thick]) = narrow {
+            why: if !unsure && apart == Status::Indeterminate {
+                format!(
+                    "`{}` is not shown to go in: it does not fit as one piece with its washer, and whether \
+                     it gets in after that could not be measured",
+                    item.name
+                )
+            } else if let Some([hole, thick]) = narrow {
                 format!(
                     "`{}` cannot be put in: its shank is {} mm thick, and {who} leaves it a hole \
                      of only {} mm",
@@ -481,11 +522,7 @@ pub(super) fn stuck_hardware(
                     crate::mounting::fmt(hole)
                 )
             } else if shank {
-                format!(
-                    "`{}` cannot be put in: {who} has no hole for its shank there, or not one \
-                     long and wide enough",
-                    item.name
-                )
+                super::reach::no_hole(&item.name, &who)
             } else if unsure {
                 format!(
                     "`{}` is not shown to go in: {what} past {who} could not be measured",
@@ -541,9 +578,13 @@ pub(super) fn hopeless_bolts(
 }
 
 /// Body `o` in words, and its number when it is a member.
-fn called(geom: &LocatedGeom<'_>, names: &[String], o: usize) -> (Option<usize>, String) {
+pub(super) fn called(
+    geom: &LocatedGeom<'_>,
+    names: &[String],
+    o: usize,
+) -> (Option<usize>, String) {
     match (names.get(o), geom.item(o)) {
-        (Some(name), _) => (Some(o), format!("`{name}` (part #{o})")),
+        (Some(_), _) => (Some(o), crate::assembly::member_in_words(names, o)),
         (None, Some(other)) => (None, format!("`{}`", other.name)),
         (None, None) => (None, "another part".to_string()),
     }
@@ -561,7 +602,7 @@ pub(super) fn hits_the_chain(
 ) -> Option<(Status, StuckHardware)> {
     let item = geom.item(h)?;
     let on_the_chain = |o: &usize| match geom.item(*o) {
-        Some(other) => other.mounted.iter().any(|m| chain.contains(m)),
+        Some(_) => geom.is_on(*o).iter().any(|m| chain.contains(m)),
         None => chain.contains(o),
     };
     let (_, st, o) = (0..geom.handles.len())

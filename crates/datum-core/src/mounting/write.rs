@@ -126,6 +126,8 @@ impl<'a> Writer<'a> {
             true => Vec::new(),
             false => crate::ride_assembly::chain_links(design, graph),
         };
+        let mounted = |m: usize| position[m].is_some();
+        let on = crate::insertion::aboard::on_the_parts(design, graph, &mounted);
         Writer {
             design,
             graph,
@@ -137,6 +139,7 @@ impl<'a> Writer<'a> {
                 solved,
                 order,
                 position: position.clone(),
+                on,
                 springs: crate::spring_pose::resolve_poses(design, graph, solved),
             },
             names: names.collect(),
@@ -159,15 +162,17 @@ impl<'a> Writer<'a> {
         }
         let mut base = Step::said(format!("Place `{}` (the base).", self.name(ground)));
         base.brings = vec![Come::onto(Item::Member(ground), None)];
+        self.with_what_is_on(ground, &mut base);
         self.fastening = self.fastenings();
         for (at, &m) in self.order.order.iter().enumerate().skip(1) {
-            if self.link(m).is_none() {
+            if self.link(m).is_none() || self.group(m).is_some() {
                 self.member(at, m);
             } else if self.put_on_a_link(m) {
-                let step = Step {
+                let mut step = Step {
                     place: Place::Bench,
                     ..self.part(at, m, None)
                 };
+                self.with_what_is_on(m, &mut step);
                 self.lines.push(Line {
                     at,
                     kind: LineKind::Part,
@@ -209,11 +214,13 @@ impl<'a> Writer<'a> {
         link?.first().copied()
     }
 
-    /// The first part of what `item` is put together with, when that is done on the bench.
+    /// The first part of what `item` is put together with, when that is done on the bench. (A group
+    /// on a link of a chain goes to the machine with that.)
     fn begins(&self, item: Item) -> Option<usize> {
         let first = |m: usize| {
             let group = self.group(m).and_then(|g| self.order.subassemblies.get(g));
-            group.map_or_else(|| self.link(m), |sub| sub.members.first().copied())
+            let base = || group.and_then(|sub| sub.members.first().copied());
+            self.link(m).or_else(base)
         };
         match item {
             Item::Member(m) => first(m),
@@ -247,7 +254,8 @@ impl<'a> Writer<'a> {
     /// Whether `m`, a part of a chain, has a step of its own before the chain goes in: it is
     /// known how it goes onto its link, before or after the link's bolts.
     fn put_on_a_link(&self, m: usize) -> bool {
-        self.order.withdrawals.get(m).is_some_and(Option::is_some)
+        let straight = self.order.withdrawals.get(m).is_some_and(Option::is_some);
+        straight || self.order.rigid_paths.contains_key(&m)
     }
 
     /// Parts besides the base.
@@ -299,7 +307,8 @@ impl<'a> Writer<'a> {
             .iter()
             .find(|c| group.is_none() && (c.closer == m || c.carriers.contains(&m)));
         if let Some(c) = carry {
-            let step = self.carried(at, m, c);
+            let mut step = self.carried(at, m, c);
+            self.with_what_is_on(m, &mut step);
             self.lines.push(Line {
                 at,
                 kind: LineKind::Part,
@@ -308,29 +317,40 @@ impl<'a> Writer<'a> {
             return;
         }
         let sub = group.and_then(|g| order.subassemblies.get(g));
-        let step = match sub.filter(|sub| sub.members.first() == Some(&m)) {
+        let mut step = match sub.filter(|sub| sub.members.first() == Some(&m)) {
             Some(sub) => self.bench_base(m, sub),
             None => self.part(at, m, group),
         };
+        self.with_what_is_on(m, &mut step);
         self.lines.push(Line {
             at,
             kind: LineKind::Part,
             step,
         });
-        // (What is fastened on the bench is, before the group goes in.)
+        // (What is fastened on the bench is, before the group goes in: but for what holds it to
+        // something else there, a link of a chain, which is after it.)
         let fastened = self.fastening.iter();
         let fastened = fastened.filter(|f| f.bench && f.at == at);
-        let fastened: Vec<Line> = fastened.map(Fastening::line).collect();
-        self.lines.extend(fastened);
+        let (own, others): (Vec<&Fastening>, Vec<&Fastening>) = fastened.partition(|f| {
+            let within = |sub: &Subassembly| f.holds.iter().all(|m| sub.members.contains(m));
+            sub.is_none_or(within)
+        });
+        let [own, others] = [own, others].map(|f| f.into_iter().map(Fastening::line));
+        let (own, others): (Vec<Line>, Vec<Line>) = (own.collect(), others.collect());
+        self.lines.extend(own);
         // The last member of a pre-assembled group: the whole group goes in.
         if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
-            let step = self.unit(at, sub);
+            let mut step = self.unit(at, sub);
+            if self.link(m).is_some() {
+                step.place = Place::Bench;
+            }
             self.lines.push(Line {
                 at,
                 kind: LineKind::Group,
                 step,
             });
         }
+        self.lines.extend(others);
     }
 
     /// The first member of a group that is put together on its own.
@@ -360,11 +380,12 @@ impl<'a> Writer<'a> {
         };
         let bought = |k: usize| self.bought_on(k, m, &sub.members);
         let threading = self.order.threadings.get(&m);
-        let first = put_on_first(threading, &bought);
+        let with = threading.map_or(&[][..], |th| &th.with);
+        let first = put_on_first("The way in", with, &bought);
         Step {
             place: Place::Bench,
             brings: vec![Come::onto(Item::Member(m), onto)],
-            references: threading.map_or(Vec::new(), |th| self.not_mounted(&th.with)),
+            references: self.not_mounted(with),
             ..Step::said(begin + &first)
         }
     }
@@ -599,7 +620,7 @@ impl<'a> Writer<'a> {
             if i == 0 {
                 let threading = threaded.filter(|th| th.connector == c);
                 let line = threading.and_then(|th| self.threading_line(th, &[m]));
-                let first = || put_on_first(threading, &|k| format!("`{}`", name(k)));
+                let first = || put_on_first("The way in", with, &|k| format!("`{}`", name(k)));
                 parts.push(match line {
                     Some(line) => line + &first(),
                     None => format!("{}{moving}.", self.action(c, m, o)),

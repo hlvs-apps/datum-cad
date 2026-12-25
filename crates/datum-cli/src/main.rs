@@ -3770,7 +3770,10 @@ fn report_checks(
         );
         ExitCode::FAILURE
     } else if access.has_obstruction() {
-        eprintln!("error: the assembly has OBSTRUCTED fastener(s) (a tool cannot reach the head)");
+        eprintln!(
+            "error: the assembly has OBSTRUCTED fastener(s) (one cannot be put in and tightened, or \
+             does not reach its thread)"
+        );
         ExitCode::FAILURE
     } else if order.has_no_order() {
         eprintln!("error: the assembly has no collision-free insertion order");

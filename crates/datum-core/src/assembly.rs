@@ -3205,6 +3205,14 @@ fn source_member_name(design: &Design, shape: ShapeId) -> Option<&str> {
         .map(|(_, n)| n.as_str())
 }
 
+/// Member `m` in the words of a report: its name of [`member_display_names`] and its number.
+pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
+    match names.get(m) {
+        Some(name) => format!("`{name}` (part #{m})"),
+        None => format!("part #{m}"),
+    }
+}
+
 /// The UNIQUE display name of every member, in member order: the source binding name
 /// (`coil`, `br/a`), else the name a `union(...)` member was written as, else `part-<i>`,
 /// de-duplicated deterministically by appending

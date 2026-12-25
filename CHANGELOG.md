@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.43.2.0] - 2026-12-24
+
+### Fixed
+
+- **A bought part goes along with what it is fixed to.** `datum assembly` led a sled with a bought servo on it through
+  a portal too low for the servo and said ORDERED. `reference(…)` parts and imports that are glued, bolted, nested or
+  otherwise fixed to a part now move with it and are in the way wherever it stands, in every step of the order. The
+  place the machine stands in is still left out: what the ground part is bolted or attached to, or goes through (#67).
+- **A bolt has to reach its thread.** `cap_screw(M3, 12)` through a 16 mm lid ended inside the lid and was ORDERED. The
+  bolt is now measured from where its head or washer really sits to where the material closes round it, height by
+  height. One that ends before is NO-ORDER and names the lengths. Without locators, every place where the holes of
+  the two parts lie in line is looked at; where they disagree, or one cannot be seen, the order is INDETERMINATE and
+  asks for a locator (#72).
+- **A part has to get onto the chain link that carries it.** One that the link closes in on all sides was ORDERED. What
+  sits on a link is now led onto it, alone or as a group with its bolts, and the steps say how (#76).
+- **An STL under a bolt is treated like the STEP of the same part.** A washer on one was refused (E0504), and a bare head
+  sat on the highest point instead of in its counterbore (#71).
+- `volume`, `mass` and `weight` have close bounds where a round STL with long triangles meets a curved face; they were
+  INDETERMINATE (#71).
+- A bolt without a locator sits in its counterbore in the STEP, the check for tool access and the Fusion export alike.
+- A step of the mounting instructions no longer names a part as standing there that comes later (#75).
+- The turns a bolt makes in the mounting animation are counted from where its thread begins.
+
+### Changed
+
+- Some designs that were ORDERED are refused or INDETERMINATE now: a bolt that is too short, a part shut in with what is
+  bought, a bolt without a locator whose hole cannot be told. The message says what is missing. A washer that has to be
+  slid in from the side before its bolt is INDETERMINATE (#217).
+
 ## [0.43.1.0] - 2026-12-24
 
 ### Fixed

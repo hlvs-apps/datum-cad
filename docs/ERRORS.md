@@ -949,9 +949,31 @@ of the two parts it holds: a roof over its head, a hole that is missing or too s
 or one in the part under the head that is narrower than the bolt (only the part it is screwed into
 may have a core hole).
 
+So is a bolt that is too short: one that ends before the part it is screwed into begins, from where its
+head really comes to rest (on a wall beside its seat, say, or on a washer). No tool and no order helps
+there. The report names both lengths:
+```
+`ISO 4762 M3x12` does not reach its thread: it is 12 mm long, and its head comes to rest on `lid`
+(part #1) 16 mm from where `base` (part #0) begins
+```
+**Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
+its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one of the holes it may be in would do and
+another not, or not all of them could be looked at (an STL on top tells of no hole, and its own may be over a
+wide bore of the other part; one below only of round ones without a draft): give both its interfaces a
+locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
+the side under a roof, then the bolt through a hole in that) the report says so, and the result is
+INDETERMINATE. One that stands
+beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
+that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
+markers point to the head.
+
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
-nor while the part is moved aside, and its way and its tool have to pass the reference too. With no
+nor while the part is moved aside, and its way and its tool have to pass the reference too. (One that
+nothing else holds is taken to be on the part and to come in with it.) With no
 room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
@@ -3453,9 +3475,11 @@ transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) is not mounted, so the search neither orders nor avoids it,
-as the rigid order search does — unless a moving part carries it (`attach`), a spring
-bears on it, or it is the one a bolt or panel nut goes into (that has to pass it).
+(`reference(…)`, imports) is not mounted. What is fixed to one part or nested with it goes along with that
+part and is in the way like it. The rest is neither ordered nor avoided: the place the machine stands in
+(`attach`ed to the ground part, or a panel that goes through), a workpiece, a plate that several parts
+stand on; but a spring that bears on it keeps it there, and a bolt or panel nut that goes into it has to
+pass it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

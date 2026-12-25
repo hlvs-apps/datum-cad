@@ -3,7 +3,9 @@
 use super::bench::{Piece, Workbench};
 use super::rigid_path::{self, JointTrial, Solid};
 use super::threading::Threading;
-use super::{BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint};
+use super::{
+    BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Subassembly,
+};
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
 use crate::ir::ConnectorKind;
@@ -43,10 +45,13 @@ pub(super) fn remaining<'a>(
         .map(|(m, _)| m)
 }
 
-pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], moving: &[usize]) -> bool {
-    moving
+/// Whether the members `group` may leave the state `present` along a path, with what goes along.
+pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], group: &[usize]) -> bool {
+    let load = group.iter().flat_map(|&m| geom.along(m, present));
+    let moving: Vec<usize> = group.iter().copied().chain(load).collect();
+    group
         .iter()
-        .all(|&m| plain(geom, m) && !geom.design.is_environment(geom.graph.parts[m].shape))
+        .all(|&m| plain(geom, m) && !geom.aboard.stands(m) && !geom.aboard.turns(m, present))
         && geom
             .graph
             .edges
@@ -66,7 +71,6 @@ pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], moving: &
                             | ConnectorKind::Bolted { .. }
                             | ConnectorKind::BoltedWithWasher { .. }
                             | ConnectorKind::PanelMount
-                            | ConnectorKind::Attach
                     )
                     && crate::assembly::connector_is_located(geom.design, c)
             })
@@ -79,22 +83,18 @@ fn has_missing_attachment(geom: &LocatedGeom<'_>, present: &[bool], member: usiz
     })
 }
 
-pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<usize>> {
+/// The parts in the state `present` that are fastened together, but for what only `base` holds
+/// together: that is the member that stays.
+pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool], base: usize) -> Vec<Vec<usize>> {
     let mut groups = BTreeMap::<usize, Vec<usize>>::new();
     let mut labels: Vec<_> = (0..present.len()).collect();
     for e in &geom.graph.edges {
-        if e.a == 0 || e.b == 0 {
+        // (What is on the base stays with that, and holds nothing else together.)
+        let fastened = geom.fastened(e, present);
+        let Some(parts) = fastened.filter(|parts| !parts.contains(&base)) else {
             continue;
-        }
-        if !(present[e.a]
-            && present[e.b]
-            && super::binds(geom.design.connectors[e.connector].kind)
-            && geom.joined(e, present))
-        {
-            continue;
-        }
-        let a = labels[e.a];
-        let b = labels[e.b];
+        };
+        let [a, b] = parts.map(|m| labels[m]);
         if a != b {
             for id in &mut labels {
                 if *id == b {
@@ -103,8 +103,9 @@ pub(super) fn components(geom: &LocatedGeom<'_>, present: &[bool]) -> Vec<Vec<us
             }
         }
     }
+    // (What is aboard a part goes along with it.)
     for (m, &here) in present.iter().enumerate() {
-        if here {
+        if here && !geom.aboard.goes_along(m) {
             groups.entry(labels[m]).or_default().push(m);
         }
     }
@@ -124,6 +125,20 @@ pub(super) struct Removal {
     pub threadings: Vec<(usize, Threading)>,
     /// The parts a threading leaves behind with nothing that holds them.
     pub left: Vec<usize>,
+}
+
+impl Removal {
+    /// The group that leaves as one, its base first: `None` for a part alone.
+    pub(super) fn group(&self) -> Option<Subassembly> {
+        let members = self.bench.iter().rev().filter_map(|p| match p {
+            Piece::Member(m, _) => Some(*m),
+            Piece::Hardware(..) => None,
+        });
+        (!self.bench.is_empty()).then(|| Subassembly {
+            members: std::iter::once(self.base).chain(members).collect(),
+            axis: [0.0; 3],
+        })
+    }
 }
 
 /// How the search for a path with turns ended without one.
@@ -148,6 +163,8 @@ struct Blocker {
 pub(super) struct RigidAssembly<'a, 'g> {
     pub geom: &'a LocatedGeom<'g>,
     pub solved: &'a SolveResult,
+    /// The member that stays whatever leaves: the ground, or the base of a group on the bench.
+    pub base: usize,
     /// What is in: the members, then the hardware.
     pub present: &'a [bool],
     /// The members earlier maneuvers moved off their seated poses.
@@ -162,15 +179,16 @@ impl RigidAssembly<'_, '_> {
         backend: &mut impl GeometryBackend,
     ) -> Result<Removal, NoPath> {
         let geom = self.geom;
-        let members = self.members();
-        let groups: Vec<_> = (1..members)
-            .filter(|&m| self.present[m])
+        let groups: Vec<_> = geom
+            .steps(self.present)
+            .into_iter()
             .map(|m| vec![m])
             .chain(
-                components(geom, self.present)
+                components(geom, self.present, self.base)
                     .into_iter()
-                    .filter(|g| g.len() > 1 && !g.contains(&0)),
+                    .filter(|g| g.len() > 1 && !g.contains(&self.base)),
             )
+            .filter(|g| g[..] != [self.base])
             // A path's offsets are measured from the seated pose.
             .filter(|g| !g.iter().any(|&m| self.moved[m]))
             .filter_map(|g| {
@@ -340,6 +358,7 @@ impl RigidAssembly<'_, '_> {
         let joints = crate::mechanism::joint_values(geom.design, geom.graph, self.solved);
         let clusters =
             crate::retention::rigid_clusters_present(geom.design, geom.graph, self.present);
+        let clusters = geom.aboard.with_what_is_on_them(clusters);
         let mut seen = Vec::new();
         let mut result = Vec::new();
         let in_place = &self.present[..self.members()];
@@ -352,12 +371,15 @@ impl RigidAssembly<'_, '_> {
             let members: Vec<_> = (1..self.members())
                 .filter(|&i| self.present[i] && clusters[i] == cluster)
                 .collect();
-            if members.iter().any(|&i| {
+            let parts = members.iter().filter(|&&i| !geom.aboard.goes_along(i));
+            let parts: Vec<usize> = parts.copied().collect();
+            if parts.iter().any(|&i| {
                 moving.contains(&i)
                     || !plain(geom, i)
                     || has_missing_attachment(geom, self.present, i)
                     || geom.tied_down(&[i], self.present)
-                    || geom.design.is_environment(geom.graph.parts[i].shape)
+                    || geom.aboard.stands(i)
+                    || geom.aboard.turns(i, self.present)
             }) {
                 continue;
             }
@@ -369,7 +391,8 @@ impl RigidAssembly<'_, '_> {
             let Some(e) = edges.next() else {
                 continue;
             };
-            if edges.next().is_some() || !members.contains(&e.b) || moving.contains(&e.a) {
+            let anchor = geom.aboard.part(e.a).unwrap_or(e.a);
+            if edges.next().is_some() || !members.contains(&e.b) || moving.contains(&anchor) {
                 continue;
             }
             let conn = &geom.design.connectors[e.connector];
@@ -413,14 +436,14 @@ impl RigidAssembly<'_, '_> {
                 gap,
                 Blocker {
                     motion: PathJoint {
-                        members,
+                        members: parts,
                         connector: e.connector,
                         angular,
                         axis: frame.z_axis(),
                         origin: frame.trans,
                     },
                     limits: ((lo - q).min(0.0), (hi - q).max(0.0)),
-                    anchor: e.a,
+                    anchor,
                 },
             ));
         }

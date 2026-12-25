@@ -1,5 +1,6 @@
 // `key` lies in a closed chamber of `base` and leaves it turned, through the slit. Two bolts hold
-// it to `field`, which is not mounted: they are the key's alone, and the roof covers their heads.
+// it to `field`, which is not mounted: they are the key's alone, and the roof covers their heads. The
+// field stands where the base does.
 struct Seat { d: Length }
 fn main() {
     process fdm;
@@ -36,5 +37,7 @@ fn main() {
     let at2 = move(marker, -24mm, 40mm, 3.5mm);
     bolt(provide(field.one, Seat { d: 3mm }, at1), provide(key.one, Seat { d: 3mm }, at1), cap_screw(M3, 8));
     bolt(provide(field.two, Seat { d: 3mm }, at2), provide(key.two, Seat { d: 3mm }, at2), cap_screw(M3, 8));
+    let ground = move(marker, -38mm, 38mm, 0mm);
+    attach(provide(base.field, Seat { d: 1mm }, ground), provide(field.base, Seat { d: 1mm }, ground));
     emit assembly(base, key, cap, field);
 }

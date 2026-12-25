@@ -495,3 +495,55 @@ fn a_full_turn_pivot_at_its_upper_stop_is_exported_at_that_turn() {
     ));
     assert!(dev.is_empty(), "{dev:#?}");
 }
+
+// Value: protects=a bolt without a locator has its head in its counterbore in the parametric export as in
+// the assembled STEP, also where nothing else of the assembly has to be measured, and stays there when a
+// parameter moves, or the export says so; fails_when=the solids are not asked and the head is put on top
+// of the stack; why_new=only a located bolt was measured; seam=the replay (OCCT); no_claim=real Fusion
+#[test]
+fn a_bolt_without_a_locator_sits_in_its_counterbore() {
+    let design = |lid: &str, screws: &str| {
+        format!(
+            "struct Hole {{ d: Length }}
+fn bar(d: Length, from: Length, to: Length) -> Solid {{
+    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
+}}
+fn plate(w: Length, from: Length, to: Length) -> Solid {{
+    return move(box(w, w, to - from), -w / 2, -w / 2, from);
+}}
+fn main() {{ process fdm; emit bolted(); }}
+pub fn bolted(thick: Length = 9mm, seat: Length = 5mm) -> Part {{
+    let base = cut(plate(60mm, -20mm, 0mm), fuse(bar(2.5mm, -15mm, 1mm), move(bar(3mm, -15mm, 1mm), 25mm, 0mm, 0mm)));
+    let lid = {lid};
+    bolt(provide(base.h, Hole {{ d: 3mm }}), provide(lid.h, Hole {{ d: 3mm }}), {screws});
+    return assembly(base, lid);
+}}
+"
+        )
+    };
+    let sunk = "cut(plate(20mm, 0mm, thick), fuse(bar(3.4mm, -1mm, thick + 1mm), bar(8mm, seat, thick + 1mm)))";
+    let flat = "bore_hole(cylinder(20mm, thick, datum_z()), 3.4mm, datum_z())";
+    let dir = std::env::temp_dir().join(format!("datum_sunk_bolt_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, lid, screws, tip) in [
+        ("sunk", sunk, "cap_screw(M3, 8)", -3.0),
+        ("washer", sunk, "cap_screw(M3, 8), plain_washer(M3)", -2.5),
+        ("flat", flat, "cap_screw(M3, 12)", -3.0),
+    ] {
+        let path = dir.join(format!("{name}.datum"));
+        std::fs::write(&path, design(lid, screws)).unwrap();
+        let l = lowered(&path).expect("lowered");
+        let placed = l.plan.occurrences.iter().zip(&l.deliverable.paths);
+        let screw = placed
+            .clone()
+            .find(|(o, _)| o.path[0].starts_with("ISO 4762"));
+        let at = screw.expect("a screw").0.pose.trans;
+        assert!(
+            at[0].hypot(at[1]).hypot(at[2] - tip) < 1e-6,
+            "{name}: its tip at {at:?}, not {tip} mm"
+        );
+        let failures = follows(name, &path).expect("checked");
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,286 @@
+//! Where ALONG a bolt's line the material of a part closes round it.
+//!
+//! What stands at different heights is no thread together: a lip on one side at the mouth of a
+//! recess, and the bore in its floor. So a part is looked at height by height ([`along`]): cut square to
+//! the line, is its material round that, is the line itself in it, or neither? The section changes its
+//! kind at the corners of the triangles and where they meet the footprint; between two of those a few
+//! heights are looked at, and where they differ the change is halved down to.
+
+use super::{area, crossings, dot, over, plane, solids_in, Footprint, CHORD_MM};
+use crate::geom::{GeometryBackend, GeometryResult, Handle};
+use std::f64::consts::{PI, TAU};
+
+/// Heights nearer to each other than this (mm) are one: the kernel's noise on a flat face.
+const SAME_MM: f64 = 2e-6;
+
+/// Between two corners a section is looked at once in so many mm at least.
+const STEP_MM: f64 = 0.25;
+
+/// A line right beside the axis, seen along it (mm): on that itself the triangles have their corners.
+const ON_THE_LINE: [f64; 2] = [1.1e-6, 0.7e-6];
+
+/// From where to where (mm) a part has the same round the line. (None: nothing within the footprint, or
+/// only material on one side.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stretch {
+    /// Its material is round the line, or the line in it.
+    pub round: bool,
+    /// It is not, but there is some on two sides that face each other: two ribs, the walls of a slot that
+    /// is as wide as the footprint.
+    pub facing: bool,
+    /// Nothing of it is within the inner width.
+    pub free: bool,
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Stretch {
+    /// Nothing gets on through it. (What only reaches in on one side is no end of a hole.)
+    pub(crate) fn floor(&self) -> bool {
+        (self.round || self.facing) && !self.free
+    }
+}
+
+/// The [`Stretch`]es of `body` between the heights `low` and `high` (mm), the highest first, of what it
+/// has within the outer width.
+pub(crate) fn along(
+    backend: &mut impl GeometryBackend,
+    body: Handle,
+    within: Footprint,
+    [low, high]: [f64; 2],
+) -> GeometryResult<Vec<Stretch>> {
+    let bounds = backend.measure_bbox(body)?;
+    let [low, high] = [low.max(bounds.min[2] - 1.0), high.min(bounds.max[2] + 1.0)];
+    if high - low <= SAME_MM {
+        return Ok(Vec::new());
+    }
+    let mesh = backend.mesh_triangles(body)?;
+    let solids = solids_in(backend, body, &mesh, Some(within.outer), [low, high])?;
+    let radius = 0.5 * within.outer;
+    // (A round wall of a mesh stands a little inside its circle.)
+    let each = (mesh.iter().map(|t| (t, radius - CHORD_MM)))
+        .chain(solids.iter().map(|t| (t, radius)))
+        .filter_map(|(t, radius)| Piece::of(t, radius));
+    let section = Section {
+        pieces: each.collect(),
+        core: 0.5 * within.inner - CHORD_MM,
+    };
+    Ok(section.stretches([low, high]))
+}
+
+/// A triangle near the line, and how far from that it counts.
+struct Piece {
+    t: [[f64; 3]; 3],
+    radius: f64,
+    low: f64,
+    high: f64,
+}
+
+impl Piece {
+    fn of(t: &[[f64; 3]; 3], radius: f64) -> Option<Piece> {
+        let z = t.map(|p| p[2]);
+        let near = over(t, [0.0; 2]).is_some()
+            || (0..3).any(|k| from_axis(t[k], t[(k + 1) % 3]) <= radius);
+        near.then(|| Piece {
+            t: *t,
+            radius,
+            low: z.into_iter().fold(f64::INFINITY, f64::min),
+            high: z.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        })
+    }
+
+    /// The heights at which the section through it changes its kind within the radius `r`.
+    fn heights(&self, r: f64) -> impl Iterator<Item = f64> + '_ {
+        let edges = (0..3).map(move |k| (self.t[k], self.t[(k + 1) % 3]));
+        let crossed = edges.flat_map(move |(p, q)| {
+            let at = crossings(p, q, r).into_iter().flatten();
+            at.map(move |s| p[2] + s * (q[2] - p[2]))
+        });
+        // (Where a section inside it only touches the circle.)
+        let touched = plane(&self.t).into_iter().flat_map(move |(z, slope)| {
+            let up = r * dot(slope, slope).sqrt();
+            [z - up, z + up]
+        });
+        crossed.chain(touched.filter(|z| (self.low..=self.high).contains(z)))
+    }
+
+    /// Where the plane at the height `z` cuts it.
+    fn cut(&self, z: f64) -> Option<[[f64; 3]; 2]> {
+        let mut ends = (0..3).filter_map(|k| {
+            let (p, q) = (self.t[k], self.t[(k + 1) % 3]);
+            let s = (z - p[2]) / (q[2] - p[2]);
+            ((p[2] < z) != (q[2] < z)).then(|| std::array::from_fn(|i| p[i] + s * (q[i] - p[i])))
+        });
+        Some([ends.next()?, ends.next()?])
+    }
+}
+
+/// Where material is round the axis at one height ([`sides`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sides {
+    /// On one side of it at most.
+    One,
+    Two,
+    All,
+}
+
+/// What a section is: its [`Sides`], and [`Stretch::free`].
+type Kind = (Sides, bool);
+
+struct Section {
+    pieces: Vec<Piece>,
+    core: f64,
+}
+
+impl Section {
+    fn stretches(mut self, [low, high]: [f64; 2]) -> Vec<Stretch> {
+        self.pieces.sort_by(|a, b| a.low.total_cmp(&b.low));
+        let mut heights = vec![low, high];
+        for p in &self.pieces {
+            heights.extend(p.t.map(|c| c[2]));
+            heights.extend(p.heights(p.radius));
+            heights.extend(p.heights(self.core));
+        }
+        heights.retain(|z| (low..=high).contains(z));
+        heights.sort_by(f64::total_cmp);
+        heights.dedup_by(|b, a| *b - *a < SAME_MM);
+        // Where the line goes into the material, and out of it.
+        let crossed = self.pieces.iter().filter_map(|p| {
+            let z = over(&p.t, ON_THE_LINE)?;
+            Some((z, area(&p.t).signum()))
+        });
+        let crossed: Vec<(f64, f64)> = crossed.collect();
+        let mut found: Vec<Stretch> = Vec::new();
+        let mut add = |(sides, free): Kind, low: f64, high: f64| {
+            let next = Stretch {
+                round: sides == Sides::All,
+                facing: sides == Sides::Two,
+                free,
+                low,
+                high,
+            };
+            let alike = |s: &Stretch| {
+                [s.round, s.facing, s.free] == [next.round, next.facing, free]
+                    && low - s.high < 2.0 * SAME_MM
+            };
+            match found.last_mut().filter(|s| alike(s)) {
+                Some(s) => s.high = high,
+                None if free && sides == Sides::One => {}
+                None => found.push(next),
+            }
+        };
+        let (mut next, mut there) = (0, Vec::new());
+        for ends in heights.windows(2) {
+            let [from, to] = [ends[0], ends[1]];
+            there.retain(|&k: &usize| self.pieces[k].high > from + 0.5 * SAME_MM);
+            while (self.pieces.get(next)).is_some_and(|p| p.low <= from + 0.5 * SAME_MM) {
+                if self.pieces[next].high > from + 0.5 * SAME_MM {
+                    there.push(next);
+                }
+                next += 1;
+            }
+            let at = |z: f64| self.at(z, &there, &crossed);
+            let inset = (0.25 * (to - from)).min(1e-5);
+            let steps = ((to - from) / STEP_MM).ceil().clamp(2.0, 1e4);
+            let looked = (0..=steps as usize)
+                .map(|k| from + inset + (to - from - 2.0 * inset) * k as f64 / steps);
+            let looked: Vec<(f64, Kind)> = looked.map(|z| (z, at(z))).collect();
+            let mut begun = from;
+            for pair in looked.windows(2) {
+                let [(mut a, of_a), (mut b, of_b)] = [pair[0], pair[1]];
+                if of_a == of_b {
+                    continue;
+                }
+                while b - a > 1e-7 {
+                    let middle = 0.5 * (a + b);
+                    match at(middle) == of_a {
+                        true => a = middle,
+                        false => b = middle,
+                    }
+                }
+                add(of_a, begun, a);
+                begun = a;
+            }
+            looked.last().into_iter().for_each(|l| add(l.1, begun, to));
+        }
+        found.retain(|s| s.high - s.low > 4.0 * SAME_MM);
+        found.reverse();
+        found
+    }
+
+    /// The [`Kind`] at the height `z`, where the pieces `there` are.
+    fn at(&self, z: f64, there: &[usize], crossed: &[(f64, f64)]) -> Kind {
+        // (In the material as often as the surfaces over it lead in and not out again.)
+        let into: f64 = crossed.iter().filter(|c| c.0 > z).map(|c| c.1).sum();
+        if into != 0.0 {
+            return (Sides::All, false);
+        }
+        let mut free = true;
+        let mut walls = Vec::new();
+        for piece in there.iter().map(|&k| &self.pieces[k]) {
+            if let Some([p, q]) = piece.cut(z) {
+                free &= turned_over(p, q, self.core).is_none();
+                walls.extend(turned_over(p, q, piece.radius));
+            }
+        }
+        (sides(walls), free)
+    }
+}
+
+/// From where to where (radians, the second one the larger, less than half a turn on) what the line from
+/// `p` to `q` has within the radius `r` lies, seen from the axis. `None`: it has nothing there.
+fn turned_over(p: [f64; 3], q: [f64; 3], r: f64) -> Option<[f64; 2]> {
+    let ends = [p, q].map(|p| [p[0], p[1]]);
+    let inside = ends.into_iter().filter(|p| p[0].hypot(p[1]) <= r);
+    let cut = crossings(p, q, r).into_iter().flatten();
+    let cut = cut.map(|s| [p[0] + s * (q[0] - p[0]), p[1] + s * (q[1] - p[1])]);
+    let mut turns = inside.chain(cut).map(|p| p[1].atan2(p[0]));
+    let first = turns.next()?;
+    let [mut low, mut high] = [0.0_f64; 2];
+    for turn in turns {
+        let by = (turn - first + PI).rem_euclid(TAU) - PI;
+        (low, high) = (low.min(by), high.max(by));
+    }
+    let start = (first + low).rem_euclid(TAU);
+    Some([start, start + high - low])
+}
+
+/// On how many sides of the axis walls are that lie so ([`turned_over`]): on two, where nowhere half a turn
+/// is open, and all round it, where no two gaps are three quarters of one together either. (So two ribs that
+/// face each other are no hole; the walls of a slot are one, as long as they reach well into the footprint.)
+fn sides(mut walls: Vec<[f64; 2]>) -> Sides {
+    walls.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // (What goes on past a whole turn is at its beginning, too.)
+    let last = walls.iter().map(|w| w[1]).reduce(f64::max);
+    let Some(mut to) = last.map(|end| end - TAU) else {
+        return Sides::One;
+    };
+    let [mut widest, mut second] = [0.0_f64; 2];
+    for [start, end] in walls {
+        let open = start - to;
+        if open > widest {
+            (widest, second) = (open, widest);
+        } else {
+            second = second.max(open);
+        }
+        to = to.max(end);
+    }
+    if widest >= PI - 1e-6 {
+        Sides::One
+    } else if widest + second >= 1.5 * PI {
+        Sides::Two
+    } else {
+        Sides::All
+    }
+}
+
+/// How near the line from `p` to `q` comes to the axis.
+fn from_axis(p: [f64; 3], q: [f64; 3]) -> f64 {
+    let d = [q[0] - p[0], q[1] - p[1]];
+    let long = dot(d, d);
+    let s = match long > 0.0 {
+        true => (-dot([p[0], p[1]], d) / long).clamp(0.0, 1.0),
+        false => 0.0,
+    };
+    (p[0] + s * d[0]).hypot(p[1] + s * d[1])
+}

@@ -29,6 +29,8 @@
 
 #include "src/overlap.h"
 
+#include "src/shim.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -796,6 +798,15 @@ struct Shared {
   double close = 0.0;  // the area of the places where the two come too close to tell
   double area = 0.0;   // of those and of the surface of what is shared
   bool open = false;   // one of those that meet is an open surface
+
+  // The centre of mass, where the bodies were measured from `from` along `axes`.
+  gp_XYZ centre(const gp_XYZ& from, const Frame& axes) const {
+    gp_XYZ out = from;
+    for (int c = 0; c < 3; ++c) {
+      out += axes[c] * (moment.Coord(c + 1) / volume);
+    }
+    return out;
+  }
 };
 
 // Adds what `a` and `b` share, and marks the triangles that leave it in doubt.
@@ -1106,10 +1117,7 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Alo
   surface_ = shared.area;
   open_ = shared.open;
   if (shared.volume != 0.0) {
-    centre_ = from;
-    for (int c = 0; c < 3; ++c) {
-      centre_ += axes[c] * (shared.moment.Coord(c + 1) / shared.volume);
-    }
+    centre_ = shared.centre(from, axes);
   }
   told_ = sharp();
 }
@@ -1117,6 +1125,93 @@ Overlap::Overlap(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins, Alo
 bool Overlap::can_be(double volume) const {
   // (Less than a cube of 0.01 mm is nothing.)
   return told_ && std::fabs(volume - measured_.value) <= measured_.error + 1e-6;
+}
+
+// The volume (mm^3) that can lie between the faces of `body` and its triangles, and in `other`, the
+// box of the other shape: over each triangle no more than its area times the farthest the face is from
+// it (`Tile::most`). Marks the triangles of curved faces it comes from.
+static double between(Placed& body, const Bnd_Box& other) {
+  std::array<double, 6> o;
+  other.Get(o[0], o[1], o[2], o[3], o[4], o[5]);
+  double sum = 0.0;
+  const std::vector<Patch>& patches = body.patches();
+  for (std::size_t i = 0; i < patches.size(); ++i) {
+    const Patch& p = patches[i];
+    const double bulge =
+        std::max({std::fabs(p.bulge[0]), std::fabs(p.bulge[1]), std::fabs(p.bulge[2])});
+    const double most = 4.0 / 3.0 * bulge + p.rest;
+    std::array<gp_XYZ, 3> at = p.at;
+    for (gp_XYZ& x : at) {
+      body.stand.Transforms(x);
+    }
+    bool meets = true;
+    for (int k = 0; k < 3; ++k) {
+      const auto [low, high] =
+          std::minmax({at[0].Coord(k + 1), at[1].Coord(k + 1), at[2].Coord(k + 1)});
+      meets = meets && low - most <= o[k + 3] && high + most >= o[k];
+    }
+    body.doubted[i] = meets && p.face >= 0;
+    if (meets) {
+      sum += 0.5 * (p.at[1] - p.at[0]).Crossed(p.at[2] - p.at[0]).Modulus() * most;
+    }
+  }
+  return sum;
+}
+
+std::optional<Bounds> shared_bounds(const TopoDS_Shape& a, const TopoDS_Shape& b, Skins& skins) {
+  // How finely a curved face is cut up here: until so little (mm^3) lies between, or into so many.
+  constexpr double LITTLE = 0.01;
+  constexpr std::size_t ENOUGH = 10000;
+  const Frame& axes = frame(Along::First);
+  std::vector<Body> as = boxed(a, nullptr), bs = boxed(b, nullptr);
+  Bnd_Box box_a, box_b;
+  BRepBndLib::Add(a, box_a);
+  BRepBndLib::Add(b, box_b);
+  if (box_a.IsVoid() || box_a.IsOpen() || box_b.IsVoid() || box_b.IsOpen()) {
+    return std::nullopt;
+  }
+  const gp_XYZ from = box_a.CornerMin().XYZ();
+  double error = 0.0;
+  for (std::vector<Body>* side : {&as, &bs}) {
+    const Bnd_Box& other = side == &as ? box_b : box_a;
+    for (Body& body : *side) {
+      const std::shared_ptr<const Skin> skin = skins.of(body.shape);
+      if (!skin->usable) {
+        return std::nullopt;
+      }
+      Placed cut = place(body.shape, skin, from, axes);
+      double left = between(cut, other);
+      while (left > LITTLE && cut.at.size() < ENOUGH && cut_doubted(cut)) {
+        left = between(cut, other);
+      }
+      error += left + skin->off;
+      auto flat = std::make_shared<Skin>(Skin{cut.patches(), {}, skin->open, 0.0, true, false});
+      for (Patch& p : flat->patches) {
+        p.bulge = {0.0, 0.0, 0.0};
+        p.rest = p.own;
+        p.lean = 0.0;
+        p.face = -1;
+      }
+      body.placed = std::make_unique<Placed>(place(body.shape, flat, from, axes));
+    }
+  }
+  const Shared shared = look(as, bs, from, axes, skins);
+  if (!std::isfinite(shared.error)) {
+    return std::nullopt;
+  }
+  error += shared.error;
+  Bounds out;
+  out.least = std::max(0.0, shared.volume - error);
+  out.most = std::max(0.0, shared.volume + error);
+  out.centre = shared.volume != 0.0 ? shared.centre(from, axes) : from;
+  return out;
+}
+
+double least_shared(const OcctCtx& ctx, std::size_t a, std::size_t b, double& most) {
+  Skins skins;
+  const std::optional<Bounds> bounds = shared_bounds(ctx.at(a), ctx.at(b), skins);
+  most = bounds ? bounds->most : INF;
+  return bounds ? bounds->least : 0.0;
 }
 
 }  // namespace datum_occt

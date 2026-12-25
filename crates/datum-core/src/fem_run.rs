@@ -769,9 +769,10 @@ fn assemble_assembly_case(
                 ) else {
                     return Err(invalid("its norm dimensions are incomplete"));
                 };
-                let clamped = crate::geom::placement_of(&placements, graph.parts[e.b].shape);
+                let solids = [e.a, e.b]
+                    .map(|m| crate::geom::placement_of(&placements, graph.parts[m].shape));
                 let pose = crate::assembly_export::fastener_pose(
-                    design, &graph, &solved, e, part, clamped, backend,
+                    design, &graph, &solved, e, part, solids, backend,
                 )
                 .map_err(|why| invalid(&why))?;
                 let w =

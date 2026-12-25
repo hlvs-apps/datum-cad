@@ -121,6 +121,13 @@
 //! there is no order ([`InsertionOrder::stuck_hardware`]); hardware that could not be placed or
 //! measured leaves the order INDETERMINATE.
 //!
+//! ## Bought parts
+//!
+//! Environment geometry (`reference(…)`, an import in a mechanism design) is never mounted. What is
+//! rigidly fixed to a part is on it from the start: it goes along on every way of that part and is in
+//! the way of whatever comes later ([`aboard`]). What stands without being fixed to a part is left
+//! out.
+//!
 //! ## Determinism
 //!
 //! The ground is placed first; at each step the not-yet-placed parts are scanned in
@@ -198,15 +205,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod aboard;
 mod advanced;
 mod bench;
 mod dismantle;
 mod fastener_path;
 pub(crate) mod hardware;
+mod links;
+mod pieces;
+mod reach;
 mod rigid_path;
 mod stack;
 pub mod threading;
-use bench::{Piece, Workbench};
+use aboard::{Aboard, Count};
+use bench::Piece;
 use dismantle::{
     cannot_leave, hardware_status, hits_the_chain, hopeless_bolts, stuck_hardware, Dismantling,
     Judge, Pruned,
@@ -553,9 +565,13 @@ impl InsertionOrder {
         self.outcome == OrderOutcome::Indeterminate
     }
 
-    /// The order of what is mounted ([`Design::is_environment`]). The located searches leave out
-    /// what is not; the one along `+Z` brings it in like a part.
+    /// The order of what is mounted ([`Design::is_environment`]). The search along `+Z` brings the
+    /// rest in like a part. (The located ones have a step only for a bought part that has to go on
+    /// later than the part it is fixed to, and that is one.)
     pub fn without_environment(mut self, design: &Design, graph: &AssemblyGraph) -> Self {
+        if along_the_mates(design) {
+            return self;
+        }
         let mounted = |m: usize| {
             let part = graph.parts.get(m);
             m == 0 || part.is_some_and(|p| !design.is_environment(p.shape))
@@ -568,6 +584,14 @@ impl InsertionOrder {
         self.order.retain(|&m| mounted(m));
         self
     }
+}
+
+/// Whether the parts go in along their mates, searched by taking the assembly apart, and not along
+/// `+Z` alone.
+fn along_the_mates(design: &Design) -> bool {
+    let mut connectors = design.connectors.iter();
+    !design.spring_sites.is_empty()
+        || connectors.any(|c| crate::assembly::connector_is_located(design, c))
 }
 
 /// SEARCH for a collision-free insertion ORDER over the SOLVED assembly.
@@ -737,12 +761,7 @@ fn solve_order_legacy(
     // An assembly with LOCATED (frame-mated) connectors inserts each such part along
     // its own mate axis — a general direction, not `+Z` — via the disassembly search
     // below. A legacy-only assembly takes the exact historical `+Z` path.
-    if !design.spring_sites.is_empty()
-        || design
-            .connectors
-            .iter()
-            .any(|c| crate::assembly::connector_is_located(design, c))
-    {
+    if along_the_mates(design) {
         return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
 
@@ -893,6 +912,7 @@ fn solve_order_legacy(
                     hardware,
                     ..Default::default()
                 },
+                stack::Fitted::Short(order) => *order,
                 stack::Fitted::Stuck(status, blocked, stuck_hardware) => {
                     let (outcome, lead) = if status == Status::Fail {
                         (OrderOutcome::Blocked, "no insertion order")
@@ -1022,20 +1042,47 @@ fn solve_order_located(
     seed_trials: bool,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let order = solve_order_located_on(
-        design,
-        graph,
-        solved,
-        backend,
-        uncertified,
-        (search, seed_trials),
-        &mut untraced,
-    );
+    let mut solve = |count: Count, backend: &mut _| {
+        solve_order_located_on(
+            design,
+            graph,
+            solved,
+            backend,
+            uncertified,
+            (search, seed_trials),
+            count,
+            &mut untraced,
+        )
+    };
+    let mut order = solve(Count::Aboard, backend);
+    // The search with springs has no way back to a bought part that has to go on later than its
+    // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
+    let springs = !design.spring_sites.is_empty();
+    let bought = Aboard::read(design, graph);
+    if springs && bought.any() {
+        let several = bought.of_several_bodies(design, graph);
+        for count in [Some(Count::Apart), several.then_some(Count::Each)] {
+            let Some(count) = count.filter(|_| !order.is_ordered()) else {
+                break;
+            };
+            let with_steps = solve(count, backend);
+            if with_steps.is_ordered() {
+                order = with_steps;
+            }
+        }
+    }
+    let place = bought.maybe_the_place(design, graph);
+    if let Some(place) = place.filter(|_| !order.is_ordered()) {
+        if solve(Count::WithoutThePlace, backend).is_ordered() {
+            order = order.but_for(&place);
+        }
+    }
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
 /// parts the view could not turn in `untraced`.
+#[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1043,6 +1090,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
+    count: Count,
     untraced: &mut Vec<crate::mechanism::UntracedTurn>,
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1136,6 +1184,22 @@ fn solve_order_located_on(
         handles.push(h);
         boxes.push(b);
     }
+    // What is bought and fixed to a part goes along with it ([`aboard`]).
+    let aboard = Aboard::counted(design, graph, count);
+    let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
+    let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
+    if let Some(none) = hardware::out_of_reach(design, graph, &hardware, &aboard) {
+        return none;
+    }
+    if with_springs {
+        if let Err(e) = aboard.bolt_together(&hardware, (&mut handles, &mut boxes), backend) {
+            return indeterminate(format!(
+                "insertion order is indeterminate: a bought part with its bolts could not be built \
+                 ({}); not silently reported as assemblable",
+                e.message
+            ));
+        }
+    }
     // RETAINED JOINTS (W5): a member withdrawn through its parent JOINT moves the way
     // that joint is assembled — a keyed joint turns to its assembly pose first (the
     // turn itself swept against every present part), a snap joint passes its partner's
@@ -1145,18 +1209,20 @@ fn solve_order_located_on(
     // the joint's two parts cannot be withdrawn (the fingers cannot spread).
     // W6b: a ride's chain is never withdrawn part by part here (`ride_assembly` proves its
     // open assembly): its members' joint motions, snaps and collar slides are not built.
+    // (What a link carries is taken off it, on the bench, like a part of the structure.)
     let links = crate::ride_assembly::chain_links(design, graph);
     let chain = links.concat();
+    let slides = crate::joint::lock_slides(design, graph, solved);
+    let (collars, slides): (Vec<_>, Vec<_>) =
+        (slides.into_iter()).partition(|sl| chain.contains(&sl.lock));
+    let collars: Vec<usize> = collars.iter().map(|sl| sl.lock).collect();
     let mut skip = vec![false; n];
-    for &m in &chain {
+    let its_own = links.iter().filter_map(|link| link.first());
+    for &m in its_own.chain(&collars) {
         if let Some(x) = skip.get_mut(m) {
             *x = true;
         }
     }
-    let slides: Vec<crate::joint::LockSlide> = crate::joint::lock_slides(design, graph, solved)
-        .into_iter()
-        .filter(|sl| !skip.get(sl.lock).copied().unwrap_or(false))
-        .collect();
     for sl in &slides {
         if let Some(a) = axes.get_mut(sl.lock) {
             *a = sl.axis;
@@ -1216,34 +1282,14 @@ fn solve_order_located_on(
             }
         }
     }
-    let project = |b: &crate::geom::BBox, d: [f64; 3]| -> (f64, f64) {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for &x in &[b.min[0], b.max[0]] {
-            for &y in &[b.min[1], b.max[1]] {
-                for &z in &[b.min[2], b.max[2]] {
-                    let p = x * d[0] + y * d[1] + z * d[2];
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
-            }
-        }
-        (lo, hi)
-    };
+    // (A part leaves with what is aboard it.)
+    let reach = aboard.reach(&boxes);
     // Each member's retraction: the whole assembly's extent along its axis + the margin
     // (over EVERY member's box, present or not). A maneuver that moves a cluster changes
     // the extent: [`apply_move`] refreshes it then — every member's but a lock collar's,
     // whose retraction is its slide travel (constant).
     let mut retractions: Vec<f64> = (0..n)
-        .map(|m| {
-            let d = axes[m];
-            let (lo, _) = project(&boxes[m], d);
-            let far = boxes
-                .iter()
-                .map(|b| project(b, d).1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            (far - lo).max(0.0) + RETRACTION_MARGIN_MM
-        })
+        .map(|m| retraction_along(&boxes, &reach[m], axes[m]))
         .collect();
     // The slide: the first collar's travel; a longer one of the same part is swept too.
     let mut slid = vec![false; n];
@@ -1264,27 +1310,19 @@ fn solve_order_located_on(
     // (a retained joint's motion, a lock collar's slide, a legacy `+Z` drop).
     // (Of a chain only what a link carries is taken off it, on the bench.)
     let mut both_ways = vec![false; n];
-    let on_a_link = |m: usize| links.iter().any(|link| link[1..].contains(&m));
-    let cands: Vec<Vec<Candidate>> = (0..n)
+    let mut cands: Vec<Vec<Candidate>> = (0..n)
         .map(|m| {
-            let dirs = (m > 0 && (!skip[m] || on_a_link(m)) && !slid[m])
+            let dirs = (m > 0 && !skip[m] && !slid[m])
                 .then(|| both_ways_axes(design, graph, solved, &boxes, m))
                 .flatten();
             match dirs {
                 Some(dirs) => {
                     both_ways[m] = true;
                     dirs.into_iter()
-                        .map(|axis| {
-                            let (lo, _) = project(&boxes[m], axis);
-                            let far = boxes
-                                .iter()
-                                .map(|b| project(b, axis).1)
-                                .fold(f64::NEG_INFINITY, f64::max);
-                            Candidate {
-                                axis,
-                                retraction: (far - lo).max(0.0) + RETRACTION_MARGIN_MM,
-                                pre: None,
-                            }
+                        .map(|axis| Candidate {
+                            axis,
+                            retraction: retraction_along(&boxes, &reach[m], axis),
+                            pre: None,
                         })
                         .collect()
                 }
@@ -1296,6 +1334,42 @@ fn solve_order_located_on(
             }
         })
         .collect();
+    let straight_on = |cands: &mut Vec<Candidate>, m: usize, w: [f64; 3]| {
+        let same = |c: &Candidate| c.pre.is_none() && fastener_path::dot(c.axis, w) > 1.0 - 1e-9;
+        if !cands.iter().any(same) {
+            cands.push(Candidate {
+                axis: w,
+                retraction: retraction_along(&boxes, &reach[m], w),
+                pre: None,
+            });
+        }
+    };
+    // (What a link carries goes on where what is round it there leads it, however that stands in the
+    // track.)
+    let mut between: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n];
+    let mut minor = vec![0..0; n];
+    for link in &links {
+        let Some((_, carried)) = link.split_first() else {
+            continue;
+        };
+        let carried: Vec<usize> = carried.iter().copied().filter(|&m| both_ways[m]).collect();
+        if carried.is_empty() {
+            continue;
+        }
+        let bodies: Vec<(usize, Handle)> = link.iter().map(|&m| (m, handles[m])).collect();
+        let leads = links::Leads::read(backend, &bodies);
+        for &m in &carried {
+            let ways = leads.ways(m, &boxes[m]);
+            // (The largest faces round it are those of its link, and tell how that stands.)
+            let (major, others) = ways.faces.split_at(ways.faces.len().min(links::MAJOR_WAYS));
+            major.iter().for_each(|&w| straight_on(&mut cands[m], m, w));
+            let from = cands[m].len();
+            let others = others.iter().chain(&ways.between);
+            others.for_each(|&w| straight_on(&mut cands[m], m, w));
+            minor[m] = from..cands[m].len();
+            between[m] = ways.between;
+        }
+    }
     // Printed screws: each hole part with the region its screw's THREAD engages cut away
     // (the thread turns in through it; the region is fixed to the hole part, so the same
     // cut serves either one moving). Only the thread: the region leaves out every place the
@@ -1376,17 +1450,8 @@ fn solve_order_located_on(
     // along one of its mate axes by its own extent + 2 mm (out of what it sits in), then
     // along any world axis across it, or along a horizontal diagonal. Existing designs keep
     // their straight candidates only.
-    let mut cands = cands;
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
     if crate::mounting::applies(design) {
-        let retraction_from = |b: &BBox, w: [f64; 3]| {
-            let (lo, _) = project(b, w);
-            let far = boxes
-                .iter()
-                .map(|b| project(b, w).1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            (far - lo).max(0.0) + RETRACTION_MARGIN_MM
-        };
         let spring_seats: std::collections::BTreeSet<_> = spring_poses
             .elements
             .iter()
@@ -1401,17 +1466,7 @@ fn solve_order_located_on(
             // The world axes as straight withdrawals too (a part whose connectors are all
             // gone still drops out downward).
             for w in WORLD {
-                let dup = cands[m].iter().any(|c| {
-                    c.pre.is_none()
-                        && c.axis[0] * w[0] + c.axis[1] * w[1] + c.axis[2] * w[2] > 1.0 - 1e-9
-                });
-                if !dup {
-                    cands[m].push(Candidate {
-                        axis: w,
-                        retraction: retraction_from(&boxes[m], w),
-                        pre: None,
-                    });
-                }
+                straight_on(&mut cands[m], m, w);
             }
             // First legs: along every straight axis (mate axes and world axes) by the part's
             // own extent + 2 mm; second legs: the world axes across it — then the four
@@ -1419,15 +1474,16 @@ fn solve_order_located_on(
             // past what both axis-aligned legs run into (a screw under two overhanging funnel
             // walls, with a flange tower beyond either straight way out). The diagonal legs
             // come after every axis-aligned candidate, so a part that leaves on one keeps it.
-            let straight: Vec<Candidate> = cands[m].clone();
+            // (Of the ways along two faces alone there are many: straight on they are enough.)
+            let mut straight: Vec<Candidate> = cands[m].clone();
+            straight.retain(|c| !between[m].contains(&c.axis));
             for (tier, second) in [&WORLD[..], &DIAGONALS[..]].into_iter().enumerate() {
                 if tier == 1 {
                     diag_from[m] = cands[m].len();
                 }
                 for c in &straight {
-                    let (lo0, hi0) = project(&boxes[m], c.axis);
-                    let l = (hi0 - lo0).max(0.0) + 2.0;
-                    let corner = shifted_box(&boxes[m], c.axis, l);
+                    let l = first_leg_length(&reach[m], c.axis);
+                    let corner = shifted_box(&reach[m], c.axis, l);
                     for &w in second {
                         let dot = w[0] * c.axis[0] + w[1] * c.axis[1] + w[2] * c.axis[2];
                         if dot.abs() > 0.99 {
@@ -1435,7 +1491,7 @@ fn solve_order_located_on(
                         }
                         cands[m].push(Candidate {
                             axis: w,
-                            retraction: retraction_from(&corner, w),
+                            retraction: retraction_along(&boxes, &corner, w),
                             pre: Some((c.axis, l)),
                         });
                     }
@@ -1444,8 +1500,6 @@ fn solve_order_located_on(
         }
     }
     // The hardware, each piece an item with an index after the members' ([`hardware`]).
-    let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
-    let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
     let mut items = Vec::with_capacity(hardware.len());
     for built in hardware::items(
         design,
@@ -1453,7 +1507,7 @@ fn solve_order_located_on(
         solved,
         &hardware,
         (&handles, &boxes),
-        |m| m == 0 || !design.is_environment(graph.parts[m].shape),
+        &aboard,
         backend,
     ) {
         // (An unmeasured one keeps its index, and is never in.)
@@ -1465,6 +1519,7 @@ fn solve_order_located_on(
         handles.push(solid.0);
         boxes.push(solid.1);
         diag_from.push(ways.len());
+        minor.push(0..0);
         cands.push(ways);
         slid.push(false);
         both_ways.push(true);
@@ -1475,10 +1530,12 @@ fn solve_order_located_on(
         design,
         graph,
         items,
+        aboard,
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
         cands,
+        minor,
         slid,
         diag_from,
         both_ways,
@@ -1490,10 +1547,13 @@ fn solve_order_located_on(
         plans: PlanMemo::default(),
         resolves: ResolveMemo::default(),
         corner_meshes: CornerMeshes::default(),
+        pieces: Default::default(),
     };
     if with_springs {
         return solve_spring_order(&mut geom, solved, spring_poses, hardware, backend);
     }
+    // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
+    geom.reload_hardware();
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
@@ -1502,9 +1562,9 @@ fn solve_order_located_on(
     let mut judge = Judge::new(&geom, search);
     // What is in: every member, and the hardware that joins a mounted one.
     let everything: Vec<bool> = (0..geom.handles.len())
-        .map(|x| x < n || geom.item(x).is_some_and(|i| !i.mounted.is_empty()))
+        .map(|x| x < n || geom.is_in(x))
         .collect();
-    let mut state = Dismantling::new(graph, &parents, everything);
+    let mut state = Dismantling::new(everything);
     // The certified withdrawal direction of every member taken out (for the mounting
     // instructions: it goes in along the opposite direction).
     let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
@@ -1513,15 +1573,16 @@ fn solve_order_located_on(
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
     let mut subassemblies = Vec::new();
+    // Whether something could not be measured with every bought part on its part ([`aboard`]).
+    let mut unsure_aboard = false;
     // The parts that lost their hold when another one was threaded out, each with that one.
     let mut left_behind: Vec<(usize, usize)> = Vec::new();
-    let clusters = crate::retention::rigid_clusters(design, graph);
-    // ENVIRONMENT geometry (`reference(…)`, imports: the field the machine stands on, the
-    // workpieces, a plug's room) is not mounted: absent from the search and the order.
-    for (m, part) in graph.parts.iter().enumerate().skip(1) {
-        if design.is_environment(part.shape) {
-            state.leave_out(m);
-        }
+    let held_together = crate::retention::rigid_clusters(design, graph);
+    // ENVIRONMENT geometry (`reference(…)`, imports) is not mounted. What stands about (the field,
+    // the workpieces) is absent from the search and the order; what is fixed to a part is there
+    // with that part and has no step of its own ([`aboard`]).
+    for m in (1..n).filter(|&m| geom.aboard.stands(m)) {
+        state.present[m] = false;
     }
     // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
@@ -1546,45 +1607,45 @@ fn solve_order_located_on(
             }
         }
     }
+    let mut shut_in: Vec<(Status, String)> = Vec::new();
     for link in links.iter().rev() {
-        let on_it: Vec<usize> = link
-            .iter()
-            .rev()
-            .copied()
-            .filter(|&m| state.present[m])
-            .collect();
-        let Some(&base) = on_it.last() else { continue };
-        let unit = geom.with_hardware(&on_it, &state.present);
-        let Some(hardware) = unit.get(on_it.len()..).filter(|h| !h.is_empty()) else {
-            on_it.into_iter().for_each(|m| state.take(m, None));
+        let on_it = geom.steps(&state.present).into_iter();
+        let on_it: Vec<usize> = on_it.filter(|m| link.contains(m)).collect();
+        let Some(&base) = link.first().filter(|l| on_it.contains(l)) else {
             continue;
         };
-        for &h in hardware {
+        let unit = geom.with_hardware(&on_it, &state.present);
+        let put_in = |&x: &usize| geom.item(x).is_some() && !geom.aboard.goes_along(x);
+        let hardware: Vec<usize> = unit.iter().copied().filter(put_in).collect();
+        for &h in &hardware {
             chain_stuck.extend(hits_the_chain(&geom, backend, h, &unit, &chain));
         }
-        let mut bench = Workbench::new(&geom, base, &unit, Vec::new());
-        if bench.take_apart(backend) {
-            let pieces = bench.off;
+        // (One that cannot be put together says enough; one that is not decided does not.)
+        let mut found = links::OnTheLink::default();
+        if !shut_in.iter().any(|(st, _)| *st == Status::Fail) {
+            let of_link = (base, &unit[..], &collars[..]);
+            found = links::take_apart(&mut geom, solved, &mut judge, backend, of_link);
+        }
+        // What only hangs on its link is told with the link: where nothing is bolted there, nor led
+        // on round a corner, no step has to come before another.
+        if !(hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty()) {
+            let pieces = found.off;
             take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
-            state.take(base, None);
-            continue;
         }
-        // (Whether what it carries can be put onto a link is not judged; a bolt has to go in with
-        // all of that there.)
-        let bench: Vec<bool> = (0..state.present.len())
-            .map(|x| unit.contains(&x))
-            .collect();
-        for m in on_it {
-            for h in geom.fittings(m, &state.present) {
-                if let Some(way) = judge.first_clear(&geom, backend, h, &bench) {
-                    state.take_bench_hardware(&geom, h, way, 0);
-                    continue;
-                }
-                chain_stuck.extend(cannot_leave(&geom, &mut judge, backend, h, &bench));
-                state.present[h] = false;
+        rigid_paths.extend(found.paths);
+        subassemblies.extend(found.groups);
+        chain_stuck.extend(found.stuck);
+        shut_in.extend(found.shut_in);
+        // (Also what became hardware to put in when a bought part on the link came apart.)
+        for h in unit.into_iter().filter(|&x| geom.item(x).is_some()) {
+            state.present[h] = false;
+        }
+        for m in on_it.into_iter().rev().filter(|&m| m != base) {
+            if state.present[m] {
+                state.take(&geom, m, None);
             }
-            state.take(m, None);
         }
+        state.take(&geom, base, None);
     }
     loop {
         // A panel nut whose part is out lies loose in its room: it follows at once, so that in
@@ -1598,7 +1659,7 @@ fn solve_order_located_on(
             state.take_hardware(&geom, h, way, maneuvers.len());
             continue;
         }
-        let remaining: Vec<usize> = (1..n).filter(|&m| state.present[m]).collect();
+        let remaining: Vec<usize> = geom.steps(&state.present);
         let fitted = geom.hardware().any(|h| state.present[h]);
         if remaining.is_empty() && !fitted {
             state.settle(&geom, &mut judge, backend);
@@ -1662,21 +1723,23 @@ fn solve_order_located_on(
                     )
                 };
             }
-            // A bolt on the chain that cannot go in, and hardware nobody could measure: the
-            // order found says nothing about them.
-            for (st, stuck) in &chain_stuck {
-                detail = format!("no insertion order: {} ({detail})", stuck.why);
+            // What cannot go onto the chain, and hardware nobody could measure: the order found
+            // says nothing about them.
+            let stuck = chain_stuck.iter().map(|(st, stuck)| (st, &stuck.why));
+            for (st, why) in stuck.chain(shut_in.iter().map(|(st, why)| (st, why))) {
+                let lead = match st {
+                    Status::Fail => "no insertion order",
+                    _ => "insertion order is indeterminate",
+                };
+                detail = format!("{lead}: {why} ({detail})");
                 outcome = match (st, outcome) {
                     (_, OrderOutcome::Blocked) | (Status::Fail, _) => OrderOutcome::Blocked,
                     _ => OrderOutcome::Indeterminate,
                 };
             }
-            if let Some(h) = hardware
-                .iter()
-                .zip(&geom.items)
-                .find_map(|(h, item)| item.is_none().then_some(h))
-            {
-                detail = unmeasured_detail(h, &detail);
+            let undecided = geom.undecided(&hardware);
+            if let Some(first) = undecided.first() {
+                detail = undecided_detail(&first.why, &detail);
                 if outcome == OrderOutcome::Ordered {
                     outcome = OrderOutcome::Indeterminate;
                 }
@@ -1699,7 +1762,9 @@ fn solve_order_located_on(
                 subassemblies,
                 threadings,
                 hardware: if ordered { hardware_steps } else { Vec::new() },
-                stuck_hardware: chain_stuck.into_iter().map(|(_, s)| s).collect(),
+                stuck_hardware: (chain_stuck.into_iter().map(|(_, s)| s))
+                    .chain(undecided)
+                    .collect(),
                 chain_ways: if ordered { chain_ways } else { Vec::new() },
                 joint_ways: geom.joint_ways(&maneuvers),
                 ..Default::default()
@@ -1710,12 +1775,11 @@ fn solve_order_located_on(
         let t_pick = std::time::Instant::now();
         let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
+        let mut in_order = remaining.clone();
+        in_order.sort_by_key(|&m| !geom.bought(m));
         let (pick, mut any_indeterminate) = pick_candidate(
-            &remaining,
-            |m| match search {
-                OrderSearch::Exhaustive => !has_dependents(graph, &parents, &state.present[..n], m),
-                OrderSearch::Pruned => state.dependents[m] == 0,
-            },
+            &in_order,
+            |m| !geom.has_dependents(&parents, &remaining, m),
             search,
             |m| {
                 tried += 1;
@@ -1777,6 +1841,16 @@ fn solve_order_located_on(
                 threading::Thread::No => {}
             }
         }
+        // A bought part that would go on later, and is all that keeps something in.
+        if removal.is_none() {
+            let there = (0, &state.present[..]);
+            let done = &mut maneuvers[..];
+            let apart =
+                aboard::set_apart_where_it_helps(&mut geom, &mut judge, backend, there, done);
+            if !apart.is_empty() {
+                continue;
+            }
+        }
         // (Debug) why is each remaining member stuck: its blocking parts per candidate.
         if removal.is_none() && insertion_debug() {
             for x in (1..state.present.len()).filter(|&x| state.present[x]) {
@@ -1807,6 +1881,7 @@ fn solve_order_located_on(
                 .as_ref()
                 .filter(|_| seed_trials)
                 .map(|p| p.memos.as_slice());
+            let clusters = geom.aboard.with_what_is_on_them(held_together.clone());
             let found = find_maneuver(
                 design,
                 graph,
@@ -1870,8 +1945,11 @@ fn solve_order_located_on(
                     pending,
                 }) = &mut judge.pruned
                 {
-                    let row_stale =
-                        |k: usize, m: usize| moved[m] || before[m].get(k) != geom.cands[m].get(k);
+                    // (A row of what goes along is about the ways of its part.)
+                    let row_stale = |k: usize, m: usize| {
+                        let lead = geom.aboard.part(m).unwrap_or(m);
+                        moved[m] || before[lead].get(k) != geom.cands[lead].get(k)
+                    };
                     let stale = |k: usize, m: usize, o: usize| row_stale(k, m) || moved[o];
                     for (k, memo) in memos.iter_mut().enumerate() {
                         for m in 0..bodies {
@@ -1900,6 +1978,7 @@ fn solve_order_located_on(
             let found = advanced::RigidAssembly {
                 geom: &geom,
                 solved,
+                base: 0,
                 present: &state.present,
                 moved: &moved,
             }
@@ -1914,18 +1993,9 @@ fn solve_order_located_on(
         if let Some(out) = removal {
             let base = out.base;
             let displaced = maneuvers.len();
+            subassemblies.extend(out.group());
             for (h, way) in out.first {
                 state.take_hardware(&geom, h, way, displaced);
-            }
-            if !out.bench.is_empty() {
-                let members = out.bench.iter().rev().filter_map(|p| match p {
-                    Piece::Member(m, _) => Some(*m),
-                    Piece::Hardware(..) => None,
-                });
-                subassemblies.push(Subassembly {
-                    members: std::iter::once(base).chain(members).collect(),
-                    axis: [0.0; 3],
-                });
             }
             rigid_paths.extend(out.path.map(|path| (base, path)));
             threadings.extend(out.threadings);
@@ -1938,7 +2008,7 @@ fn solve_order_located_on(
                 &mut chosen,
                 &mut chosen_pre,
             );
-            state.take(base, None);
+            state.take(&geom, base, None);
             continue;
         }
         // Nothing more leaves with this hardware in: what can come out of it does, and
@@ -1969,6 +2039,17 @@ fn solve_order_located_on(
         }
         any_indeterminate |=
             hardware_status(&geom, &mut judge, backend, &state.present) == Status::Indeterminate;
+        // Nothing gets out with the bought parts on theirs: every one is a part like the others
+        // from here on, and everything is tried once more.
+        if thread_unsure.is_none() && unapplied.is_none() {
+            let done = &mut maneuvers[..];
+            let apart = aboard::set_all_apart(&mut geom, &mut judge, &state.present, done);
+            if !apart.is_empty() {
+                unsure_aboard |= any_indeterminate;
+                continue;
+            }
+        }
+        any_indeterminate |= unsure_aboard;
         let stuck = stuck_hardware(&geom, &mut judge, backend, &state.present);
         // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
         if crate::ride_assembly::profiling() && !chain.is_empty() {
@@ -2011,12 +2092,16 @@ fn solve_order_located_on(
                 ),
             )
         } else if any_indeterminate {
+            let measured = (stuck.iter()).any(|s| s.why.ends_with(dismantle::WASHER_FIRST));
+            let why = match measured {
+                true => "",
+                false => " (some sample overlap could not be measured — e.g. no kernel)",
+            };
             (
                 OrderOutcome::Indeterminate,
                 format!(
                     "insertion order is indeterminate: parts {} could not be confidently \
-                     withdrawn (some sample overlap could not be measured — e.g. no kernel); \
-                     not silently reported as assemblable",
+                     withdrawn{why}; not silently reported as assemblable",
                     member_list(&remaining)
                 ),
             )
@@ -2083,7 +2168,7 @@ fn take_out(
     geom: &LocatedGeom<'_>,
     judge: &mut Judge,
     backend: &mut impl GeometryBackend,
-    state: &mut Dismantling<'_>,
+    state: &mut Dismantling,
     m: usize,
     displaced: usize,
 ) -> Option<Candidate> {
@@ -2093,14 +2178,14 @@ fn take_out(
         }
     }
     let way = judge.first_clear(geom, backend, m, &state.present);
-    state.take(m, way);
+    state.take(geom, m, way);
     way.map(|k| geom.cands[m][k])
 }
 
 /// Take the pieces of a group on the bench off it, in this order, each along its way.
 fn take_off_the_bench(
     geom: &LocatedGeom<'_>,
-    state: &mut Dismantling<'_>,
+    state: &mut Dismantling,
     pieces: Vec<Piece>,
     displaced: usize,
     chosen: &mut [Option<[f64; 3]>],
@@ -2112,7 +2197,7 @@ fn take_off_the_bench(
                 let way = way.map(|k| geom.cands[m][k]);
                 chosen[m] = way.map(|c| c.axis);
                 chosen_pre[m] = way.and_then(|c| c.pre);
-                state.take(m, None);
+                state.take(geom, m, None);
             }
             Piece::Hardware(h, way) => {
                 state.take_bench_hardware(geom, h, way, displaced);
@@ -2177,7 +2262,7 @@ fn chain_assemblies(
     let passes =
         |c: &[crate::ride_assembly::ChainAssembly]| c.iter().all(|a| a.status() == Status::Pass);
     let first = check(None, backend)?;
-    if passes(&first.0) || geom.hardware().is_empty() {
+    if passes(&first.0) || geom.hardware().next().is_none() {
         return Ok(first);
     }
     // (Less is in the way then: what is still wrong is what keeps the chain out.)
@@ -2185,12 +2270,10 @@ fn chain_assemblies(
     Ok(if second.1.is_empty() { first } else { second })
 }
 
-/// `detail`, and that hardware `h` could not be measured, so nothing is proven about it.
-fn unmeasured_detail(h: &hardware::Hardware, detail: &str) -> String {
+/// `detail`, and `why` nothing is proven about some hardware.
+fn undecided_detail(why: &str, detail: &str) -> String {
     format!(
-        "insertion order is indeterminate: `{}` could not be placed or measured, so its way in \
-         is not shown; not silently reported as assemblable ({detail})",
-        h.name()
+        "insertion order is indeterminate: {why}; not silently reported as assemblable ({detail})"
     )
 }
 
@@ -2209,10 +2292,7 @@ fn solve_spring_order(
     let n = geom.graph.parts.len();
     // The members, then the hardware ([`hardware`]).
     let bodies = geom.handles.len();
-    let unmeasured = hardware
-        .iter()
-        .zip(&geom.items)
-        .find_map(|(h, item)| item.is_none().then(|| unmeasured_detail(h, "springs")));
+    let undecided = geom.undecided(&hardware);
     let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
         outcome: if diagnostic.severity == crate::diag::Severity::Error {
             OrderOutcome::Blocked
@@ -2283,74 +2363,19 @@ fn solve_spring_order(
         .parts
         .iter()
         .enumerate()
-        .map(|(m, part)| m == 0 || geom.design.is_environment(part.shape))
+        .map(|(m, _)| m == 0 || geom.aboard.stands(m) || geom.aboard.goes_along(m))
         .collect();
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
     }
     fixed.resize(bodies, false);
-    let mut attached = vec![vec![]; bodies];
-    let mut attach_neighbors = vec![vec![]; n];
+    let attached: Vec<Vec<usize>> = (0..bodies).map(|x| geom.aboard.on(x).to_vec()).collect();
     let mut joint_neighbors = vec![vec![]; n];
     for e in &geom.graph.edges {
-        let neighbors = if geom.design.connectors[e.connector].kind == ConnectorKind::Attach {
-            &mut attach_neighbors
-        } else {
-            &mut joint_neighbors
-        };
-        neighbors[e.a].push(e.b);
-        neighbors[e.b].push(e.a);
-    }
-    let mut visited = vec![false; n];
-    for start in 0..n {
-        if visited[start] || attach_neighbors[start].is_empty() {
-            continue;
+        if geom.design.connectors[e.connector].kind != ConnectorKind::Attach {
+            joint_neighbors[e.a].push(e.b);
+            joint_neighbors[e.b].push(e.a);
         }
-        let mut group = vec![start];
-        visited[start] = true;
-        let mut i = 0;
-        while let Some(&next) = group.get(i) {
-            for &neighbor in &attach_neighbors[next] {
-                if !visited[neighbor] {
-                    visited[neighbor] = true;
-                    group.push(neighbor);
-                }
-            }
-            i += 1;
-        }
-        let mut owners = group.iter().copied().filter(|&m| !fixed[m] || m == 0);
-        let Some(owner) = owners.next() else {
-            continue;
-        };
-        if owners.next().is_some() {
-            return failure(first.diagnostic(
-                geom.design,
-                "attached reference geometry has multiple mounting owners",
-                "W0832",
-            ));
-        }
-        if owner == 0 {
-            continue;
-        }
-        group.retain(|&m| m != owner);
-        for candidate in &mut geom.cands[owner] {
-            // Withdraw far enough for the entire cluster to clear the assembly.
-            let min = |b: &BBox| -> f64 {
-                candidate
-                    .axis
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &d)| d * if d < 0.0 { b.max[k] } else { b.min[k] })
-                    .sum()
-            };
-            let own_min = min(&geom.boxes[owner]);
-            let cluster_min = group
-                .iter()
-                .map(|&m| min(&geom.boxes[m]))
-                .fold(own_min, f64::min);
-            candidate.retraction += own_min - cluster_min;
-        }
-        attached[owner] = group;
     }
     let mut screws = vec![Vec::new(); bodies];
     for e in &geom.graph.edges {
@@ -2440,29 +2465,13 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
-    // ENVIRONMENT geometry (`reference(…)`, imports: the field, a string drawn for one pose)
-    // is not mounted, so it is absent from this search as from the rigid one
-    // ([`solve_order_located_on`]): neither a step nor an obstacle — unless a moving part
-    // carries it (attached: a claim swept with its owner, gone with it) or a spring bears on
-    // it, whose seat must stay where the spring is installed.
-    let carried: Vec<bool> = (0..n)
-        .map(|m| search.attached.iter().any(|group| group.contains(&m)))
-        .collect();
-    let present: Vec<bool> = geom
-        .graph
-        .parts
-        .iter()
-        .enumerate()
-        .map(|(m, part)| {
-            m == 0
-                || !geom.design.is_environment(part.shape)
-                || carried[m]
-                || search.scene.is_spring_seat(m)
-        })
-        .chain(
-            geom.hardware()
-                .map(|h| geom.item(h).is_some_and(|i| !i.mounted.is_empty())),
-        )
+    // ENVIRONMENT geometry that stands about (the field, a string drawn for one pose) is absent
+    // from this search as from the rigid one ([`solve_order_located_on`]), unless a spring bears on
+    // it, whose seat must stay where the spring is installed. What is aboard a part is there with it
+    // ([`aboard`]).
+    let present: Vec<bool> = (0..n)
+        .map(|m| !search.geom.aboard.stands(m) || search.scene.is_spring_seat(m))
+        .chain(geom.pieces().map(|h| geom.is_in(h)))
         .collect();
     crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
     let t_holds = std::time::Instant::now();
@@ -2624,11 +2633,12 @@ fn solve_spring_order(
             for (closer, until) in holds {
                 detail.push_str(&format!("; #{closer} is held until #{until} is in"));
             }
-            if let Some(why) = unmeasured {
+            if let Some(first) = undecided.first() {
                 return InsertionOrder {
                     outcome: OrderOutcome::Indeterminate,
                     blocked: (1..n).collect(),
-                    detail: why,
+                    detail: undecided_detail(&first.why, "springs"),
+                    stuck_hardware: undecided,
                     ..Default::default()
                 };
             }
@@ -2746,7 +2756,8 @@ impl Mounted {
                 bench,
                 displaced: 0,
                 legs: c.pre.into_iter().chain([(c.axis, c.retraction)]).collect(),
-                engaged: item.engaged,
+                engaged: item.engaged[0],
+                turning: item.engaged[1],
                 path: None,
             });
         }
@@ -2870,14 +2881,15 @@ fn group_base(geom: &LocatedGeom<'_>, group: &[usize]) -> usize {
 }
 
 /// The straight axes a subassembly may leave along: its members' straight candidate axes
-/// (in member order, deduplicated), then the world axes.
+/// (in member order, deduplicated), then the world axes. (A path with turns is searched along all of
+/// them at every corner: not along the [`LocatedGeom::minor`] ones.)
 fn group_axes(geom: &LocatedGeom<'_>, group: &[usize]) -> Vec<[f64; 3]> {
     let mut axes: Vec<[f64; 3]> = Vec::new();
     let own = group.iter().flat_map(|&m| {
-        geom.cands[m]
-            .iter()
-            .filter(|c| c.pre.is_none())
-            .map(|c| c.axis)
+        let straight = geom.cands[m].iter().enumerate();
+        let minor = &geom.minor[m];
+        let straight = straight.filter(move |(k, c)| c.pre.is_none() && !minor.contains(k));
+        straight.map(|(_, c)| c.axis)
     });
     for a in own.chain(WORLD) {
         let dup = axes
@@ -2921,29 +2933,37 @@ fn box_union(boxes: &[BBox], members: &[usize]) -> BBox {
     union
 }
 
+/// From where to where box `b` reaches along `axis`.
+fn extent(b: &BBox, axis: [f64; 3]) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &x in &[b.min[0], b.max[0]] {
+        for &y in &[b.min[1], b.max[1]] {
+            for &z in &[b.min[2], b.max[2]] {
+                let p = x * axis[0] + y * axis[1] + z * axis[2];
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    (lo, hi)
+}
+
 /// How far a part with box `b` withdraws along unit `axis` to clear every box in `boxes`
 /// (the whole assembly's extent along it) plus the margin — the straight candidates' rule.
 fn retraction_along(boxes: &[BBox], b: &BBox, axis: [f64; 3]) -> f64 {
-    let project = |b: &BBox| -> (f64, f64) {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for &x in &[b.min[0], b.max[0]] {
-            for &y in &[b.min[1], b.max[1]] {
-                for &z in &[b.min[2], b.max[2]] {
-                    let p = x * axis[0] + y * axis[1] + z * axis[2];
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
-            }
-        }
-        (lo, hi)
-    };
-    let (lo, _) = project(b);
+    let (lo, _) = extent(b, axis);
     let far = boxes
         .iter()
-        .map(|b| project(b).1)
+        .map(|b| extent(b, axis).1)
         .fold(f64::NEG_INFINITY, f64::max);
     (far - lo).max(0.0) + RETRACTION_MARGIN_MM
+}
+
+/// How far (mm) a part with box `b` goes along `axis` before it turns aside: out of what it sits in.
+fn first_leg_length(b: &BBox, axis: [f64; 3]) -> f64 {
+    let (lo, hi) = extent(b, axis);
+    (hi - lo).max(0.0) + 2.0
 }
 
 /// All that a search of the spring mounting took out ([`SpringSearch::withdraw`]), in
@@ -3104,18 +3124,18 @@ impl SpringSearch<'_> {
         }
         let mut has_dependents = vec![false; present.len()];
         for &child in &members {
-            for member in parent_touch(self.geom.graph, &self.parents, child)
-                .into_iter()
-                .flatten()
-            {
-                has_dependents[member] = true;
+            if let Some(m) = self.geom.leans_on(&self.parents, child) {
+                has_dependents[m] = true;
             }
         }
         // A held closing member ([`crate::spring_mount`]'s holds) is tried first: taking it
         // out ends its hold in this reverse search, so in the mounting order the hold spans
         // as few steps as the geometry allows.
         let held = self.scene.held(&present);
-        members.sort_by_key(|&m| (!held.contains(&m), has_dependents[m]));
+        members.sort_by_key(|&m| {
+            let last = (!self.geom.bought(m), has_dependents[m]);
+            (!held.contains(&m), last)
+        });
         // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
         // held closing member) is tried after every other one, for the same reason.
         let begins: Vec<bool> = (0..present.len())
@@ -3511,6 +3531,7 @@ impl SpringSearch<'_> {
                     if rigid == Status::Fail {
                         break;
                     }
+                    let along = geom.mover_along(backend, r, m);
                     rigid = worst(
                         rigid,
                         geom.row_verdict(
@@ -3519,10 +3540,7 @@ impl SpringSearch<'_> {
                             r,
                             &statics,
                             Status::Pass,
-                            &|o| PairSpecs {
-                                twist: None,
-                                sweeps: geom.reference_specs(r, o, candidate),
-                            },
+                            &|o| geom.specs_along(&along, r, (m, k), o),
                         ),
                     );
                 }
@@ -3733,16 +3751,32 @@ impl SpringSearch<'_> {
     ) -> bool {
         let mut others = present.to_vec();
         others[m] = false;
+        for &r in &self.attached[m] {
+            others[r] = false;
+        }
         let Some(hardware) = self.scene.carried_hardware(&others) else {
             return false;
         };
         if hardware.is_empty() {
             return true;
         }
-        let Some(mut bounds) = self.geom.sboxes[m] else {
+        let clear = |x: &usize| self.clears_solids(backend, *x, way, &hardware);
+        self.geom.with_load(&[m]).iter().all(clear)
+    }
+
+    /// Whether body `x` moves along `way` past the solids `hardware`, certified continuously along
+    /// each leg.
+    fn clears_solids(
+        &self,
+        backend: &mut impl GeometryBackend,
+        x: usize,
+        way: &Candidate,
+        hardware: &[(Handle, BBox)],
+    ) -> bool {
+        let Some(mut bounds) = self.geom.sboxes[x] else {
             return false;
         };
-        let mut body = self.geom.handles[m];
+        let mut body = self.geom.handles[x];
         let legs = way
             .pre
             .into_iter()
@@ -3792,7 +3826,7 @@ impl SpringSearch<'_> {
             .filter(|&m| !tried[m])
             .map(|m| vec![m])
             .chain(
-                advanced::components(self.geom, present)
+                advanced::components(self.geom, present, 0)
                     .into_iter()
                     .filter(|g| {
                         self.sub_base.is_none()
@@ -3804,7 +3838,6 @@ impl SpringSearch<'_> {
             .filter(|g| {
                 g.iter().all(|&m| {
                     !self.scene.is_spring_seat(m)
-                        && self.attached[m].is_empty()
                         && self.scene.installed_coil_guided_by(present, m).is_none()
                 })
             })
@@ -3836,7 +3869,8 @@ impl SpringSearch<'_> {
                 let Ok(releases) = self.scene.hold_transition(present, &after) else {
                     continue;
                 };
-                let Some(mut moving) = advanced::solids(self.geom, group.iter().copied()) else {
+                let Some(mut moving) = advanced::solids(self.geom, self.geom.with_load(group))
+                else {
                     continue;
                 };
                 let Some(hardware) = self.scene.carried_hardware(&inside) else {
@@ -4206,7 +4240,8 @@ impl SpringSearch<'_> {
         let mut rules: BTreeMap<usize, Result<(), crate::spring_mount::CarryRefusal>> =
             BTreeMap::new();
         for (i, a, b, g) in self.scene.third_part_coil_guides() {
-            let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
+            // (What is on the ground stays with it.)
+            let carried = |m: usize| self.attached[1..].iter().any(|group| group.contains(&m));
             let here = |m: usize| present.get(m).copied().unwrap_or(false);
             if self.fixed[b]
                 || ![a, b, g].into_iter().all(here)
@@ -4344,8 +4379,8 @@ impl SpringSearch<'_> {
     /// The groups are the connected components of the present parts under the fastening
     /// connectors ([`binds`]: screws, bonds, bolts, panel mounts, dovetails, pegs, locks,
     /// bayonets) — so no fastener joins a group to a part that stays — without a fixed part,
-    /// a spring seat, attached reference geometry or a member whose withdrawal is not a
-    /// plain straight one. A group leaves along a straight axis (its members' straight
+    /// a spring seat or a member whose withdrawal is not a
+    /// plain straight one. What is aboard its members ([`aboard`]) goes along. A group leaves along a straight axis (its members' straight
     /// candidate axes, then the world axes): every member's sweep along it, over its own
     /// retraction (past the whole assembly's extent), is certified clear of every present
     /// part outside the group — on the sampled sweeps and CONTINUOUSLY
@@ -4402,7 +4437,8 @@ impl SpringSearch<'_> {
                     .unwrap_or_else(|| PairMemo::new(n));
                 let mark = backend.arena_mark();
                 let mut status = Status::Pass;
-                for &i in &group {
+                let moving = self.geom.with_load(&group);
+                for &i in &moving {
                     let r = retraction(i);
                     let row = geom.row_verdict(backend, &mut memo, i, &after, Status::Pass, &|o| {
                         PairSpecs {
@@ -4427,7 +4463,7 @@ impl SpringSearch<'_> {
                 // excused at the seat by the collision check (`CoaxialPairs`); every other
                 // pose of the pair, and every other pair, is certified.
                 if status == Status::Pass {
-                    'members: for &i in &group {
+                    'members: for &i in &moving {
                         let r = retraction(i);
                         for o in (0..n).filter(|&o| after[o]) {
                             let slide_key = (i, o, key, r.to_bits());
@@ -4498,7 +4534,7 @@ impl SpringSearch<'_> {
                     }
                 }
                 let springs_clear = status == Status::Pass
-                    && group.iter().all(|&i| {
+                    && moving.iter().all(|&i| {
                         self.scene
                             .transition(backend, &fitted, i, axis, retraction(i), true)
                             .is_ok_and(|steps| steps.is_empty())
@@ -4518,7 +4554,7 @@ impl SpringSearch<'_> {
                     break;
                 };
                 let base = group_base(geom, &group);
-                let travel = group.iter().map(|&i| retraction(i)).fold(0.0, f64::max);
+                let travel = moving.iter().map(|&i| retraction(i)).fold(0.0, f64::max);
                 tried.push(group.clone());
                 self.steps.push(StepRec {
                     member: base,
@@ -5067,19 +5103,8 @@ impl SpringSearch<'_> {
         inside[b] = true;
         let mut todo = vec![b];
         while let Some(m) = todo.pop() {
-            for e in &self.geom.graph.edges {
-                if !(e.a == m || e.b == m) {
-                    continue;
-                }
-                let other = if e.a == m { e.b } else { e.a };
-                let fastened = self.geom.joined(e, present)
-                    && self
-                        .geom
-                        .design
-                        .connectors
-                        .get(e.connector)
-                        .is_some_and(|c| binds(c.kind));
-                if !fastened || other >= n || !present[other] || inside[other] {
+            for other in self.geom.fastened_to(m, present) {
+                if inside[other] {
                     continue;
                 }
                 if carriers.contains(&other) || self.fixed[other] {
@@ -5201,19 +5226,8 @@ impl SpringSearch<'_> {
             seen[c] = true;
             let mut todo = vec![c];
             while let Some(m) = todo.pop() {
-                for e in &self.geom.graph.edges {
-                    if !(e.a == m || e.b == m) {
-                        continue;
-                    }
-                    let other = if e.a == m { e.b } else { e.a };
-                    let fastened = self.geom.joined(e, present)
-                        && self
-                            .geom
-                            .design
-                            .connectors
-                            .get(e.connector)
-                            .is_some_and(|k| binds(k.kind));
-                    if !fastened || other >= n || !present[other] || inside[other] {
+                for other in self.geom.fastened_to(m, present) {
+                    if inside[other] {
                         continue;
                     }
                     if group.contains(&other) {
@@ -5327,26 +5341,19 @@ impl SpringSearch<'_> {
             x
         }
         for e in &self.geom.graph.edges {
-            let fastened = self.geom.joined(e, present)
-                && self
-                    .geom
-                    .design
-                    .connectors
-                    .get(e.connector)
-                    .is_some_and(|c| binds(c.kind));
-            if fastened && e.a < n && e.b < n && present[e.a] && present[e.b] {
-                let (ra, rb) = (find(&mut root, e.a), find(&mut root, e.b));
+            if let Some([a, b]) = self.geom.fastened(e, present) {
+                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
                 if ra != rb {
                     root[ra.max(rb)] = ra.min(rb);
                 }
             }
         }
         let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for m in (0..n).filter(|&m| present[m]) {
+        // (What is aboard a part goes along with it.)
+        for m in (0..n).filter(|&m| present[m] && !self.geom.aboard.goes_along(m)) {
             let r = find(&mut root, m);
             components.entry(r).or_default().push(m);
         }
-        let carried = |m: usize| self.attached.iter().any(|group| group.contains(&m));
         let plain = |m: usize| {
             matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
                 && self.geom.extra.get(m).is_some_and(|extra| {
@@ -5364,9 +5371,8 @@ impl SpringSearch<'_> {
                     && group.iter().all(|&m| {
                         !self.fixed[m]
                             && !self.scene.is_spring_seat(m)
-                            && self.attached[m].is_empty()
-                            && !carried(m)
                             && plain(m)
+                            && !self.geom.aboard.turns(m, present)
                     })
             })
             .collect()
@@ -5375,7 +5381,9 @@ impl SpringSearch<'_> {
     /// Whether `group` is put together on its own before it goes in: several parts, or one with
     /// hardware of its own (the nut of a `reference(…)` in it, which is not mounted).
     fn pre_assembled(&self, group: &[usize], present: &[bool]) -> bool {
-        self.geom.with_hardware(group, present).len() > 1
+        let unit = self.geom.with_hardware(group, present).into_iter();
+        let pieces = unit.filter(|&x| !self.geom.aboard.goes_along(x));
+        pieces.count() > 1
     }
 
     /// A subassembly's own mounting order: the search on `group` alone with its base
@@ -5615,7 +5623,11 @@ impl SpringSearch<'_> {
             if let Err(e) = backend.arena_truncate(mark) {
                 return Err(self.warning(&e.message));
             }
-            if row != Status::Pass {
+            for &r in &self.attached[m] {
+                alone[r] = present[r];
+            }
+            let load = geom.status_of_the_load(backend, &mut self.rigid_pairs[k], (m, k), &alone);
+            if worst(row, load) != Status::Pass {
                 waiting.push(h);
             }
         }
@@ -7373,39 +7385,6 @@ fn placed_neighbor_or_isolated(nb: &[Vec<usize>], member: usize, placed: &[bool]
         .is_none_or(|l| l.is_empty() || l.iter().any(|&x| placed.get(x).copied().unwrap_or(false)))
 }
 
-/// Whether a still-`present` member depends on `m` (its BFS parent edge touches `m`) —
-/// the located search's leaf test, as the exhaustive reference scans it.
-fn has_dependents(
-    graph: &AssemblyGraph,
-    parents: &[Option<usize>],
-    present: &[bool],
-    m: usize,
-) -> bool {
-    (1..present.len()).any(|c| {
-        present[c]
-            && parents[c]
-                .and_then(|ei| graph.edges.get(ei))
-                .is_some_and(|e| (e.a == m || e.b == m) && c != m)
-    })
-}
-
-/// The members `c`'s BFS parent edge makes depend-targets of `c` (the edge's endpoints
-/// other than `c`, deduplicated) — the incremental form of [`has_dependents`].
-fn parent_touch(graph: &AssemblyGraph, parents: &[Option<usize>], c: usize) -> [Option<usize>; 2] {
-    let Some(e) = parents
-        .get(c)
-        .copied()
-        .flatten()
-        .and_then(|ei| graph.edges.get(ei))
-    else {
-        return [None, None];
-    };
-    [
-        (e.a != c).then_some(e.a),
-        (e.b != c && e.b != e.a).then_some(e.b),
-    ]
-}
-
 /// The `+Z` search's pruned tables: each member's seated handle and conservative box,
 /// the coaxial seats, and the per-pair memo.
 struct PlusZTables {
@@ -7458,6 +7437,8 @@ struct LocatedGeom<'a> {
     /// The hardware ([`hardware`]). Every table below has an entry per member, then one per
     /// item (`None`: unmeasured, never in).
     items: Vec<Option<hardware::Item>>,
+    /// The environment geometry that goes along with a part ([`aboard`]).
+    aboard: Aboard,
     /// Each member's seated handle.
     handles: Vec<Handle>,
     /// Each member's measured box (the retraction is derived from it).
@@ -7470,6 +7451,9 @@ struct LocatedGeom<'a> {
     /// assembly's extent, so a maneuver refreshes them ([`apply_move`]) — all but a lock
     /// collar's slide travel.
     cands: Vec<Vec<Candidate>>,
+    /// Which of each member's candidates lead along minor faces round it on its link only
+    /// ([`links::Leads`]).
+    minor: Vec<std::ops::Range<usize>>,
     /// Whether the member's retraction is a lock collar's slide travel (constant).
     slid: Vec<bool>,
     /// Where each member's DIAGONAL second legs start in `cands` (its length when it has
@@ -7496,6 +7480,8 @@ struct LocatedGeom<'a> {
     resolves: ResolveMemo,
     /// The corners' collision meshes ([`CornerMeshes`]).
     corner_meshes: CornerMeshes,
+    /// What was cut out of bodies without a collision mesh ([`pieces`]).
+    pieces: pieces::Pieces,
 }
 
 /// Where a memoized sweep's moving body starts ([`LocatedGeom::swept`]): a shape itself, or
@@ -7790,7 +7776,7 @@ impl LocatedGeom<'_> {
 
     /// The direction member `m` leaves its seat in along candidate slot `k`: an L-shaped
     /// withdrawal's first leg, else its axis.
-    fn first_leg(&self, m: usize, k: usize) -> [f64; 3] {
+    fn first_leg(&self, (m, k): (usize, usize)) -> [f64; 3] {
         let c = self.cands[m][k];
         c.pre.map_or(c.axis, |(a, _)| a)
     }
@@ -7998,10 +7984,20 @@ fn debug_blockers(
     let mut why = Vec::new();
     for k in 0..geom.cands[m].len() {
         let c = geom.cands[m][k];
-        let blockers: Vec<usize> = (0..present.len())
-            .filter(|&o| o != m && present[o])
+        let there = geom.without(m, present);
+        let mut blockers: Vec<usize> = (0..there.len())
+            .filter(|&o| there[o])
             .filter(|&o| geom.pair_pruned(backend, &mv, m, k, o) != Status::Pass)
             .collect();
+        for r in geom.along(m, present) {
+            let mv = geom.mover_along(backend, r, m);
+            blockers.extend((0..there.len()).filter(|&o| {
+                let sweeps = geom.specs_along(&mv, r, (m, k), o).sweeps;
+                there[o] && geom.sweeps_until_fail(backend, &sweeps) != Status::Pass
+            }));
+        }
+        blockers.sort_unstable();
+        blockers.dedup();
         why.push(format!(
             "{:?}{} → {}",
             r(c.axis),
@@ -8114,7 +8110,7 @@ fn apply_move(
             cuts.push((i, out, deeper));
         }
     }
-    let moves = |m: usize| mv.members.contains(&m);
+    let moves = |m: usize| bodies.contains(&m);
     // The carved bodies: `(member, its joint's carved partner, its joint's carved self)`
     // relocated, `(member, extra partner slot, relocated)`, `(member, relocated carved self)`.
     let mut snaps: Vec<(usize, Option<Handle>, Option<Handle>)> = Vec::new();
@@ -8205,37 +8201,9 @@ fn apply_move(
             }
         }
     }
-    let project = |b: &BBox, d: [f64; 3]| -> (f64, f64) {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for &x in &[b.min[0], b.max[0]] {
-            for &y in &[b.min[1], b.max[1]] {
-                for &z in &[b.min[2], b.max[2]] {
-                    let p = x * d[0] + y * d[1] + z * d[2];
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
-            }
-        }
-        (lo, hi)
-    };
-    let boxes = geom.boxes.clone();
-    for (m, cands) in geom.cands.iter_mut().enumerate() {
-        if geom.slid.get(m).copied().unwrap_or(false) {
-            continue;
-        }
-        for c in cands.iter_mut() {
-            let b = match c.pre {
-                Some((a, l)) => shifted_box(&boxes[m], a, l),
-                None => boxes[m],
-            };
-            let (lo, _) = project(&b, c.axis);
-            let far = boxes
-                .iter()
-                .map(|b| project(b, c.axis).1)
-                .fold(f64::NEG_INFINITY, f64::max);
-            c.retraction = (far - lo).max(0.0) + RETRACTION_MARGIN_MM;
-        }
+    let reach = geom.aboard.reach(&geom.boxes);
+    for (m, reach) in reach.iter().enumerate() {
+        geom.lead_past_everything(m, reach, false);
     }
     Ok(())
 }
@@ -8271,8 +8239,12 @@ fn some_withdrawable(
     let carry = |from: &[PairMemo], to: &mut [PairMemo]| {
         let Some((stall, _)) = known else { return };
         for (k, (src, dst)) in from.iter().zip(to.iter_mut()).enumerate() {
-            for m in (0..n).filter(|&m| unmoved[m] && stall.cands[m].get(k) == geom.cands[m].get(k))
-            {
+            // (A row of what goes along is about the ways of its part.)
+            let same_way = |m: usize| {
+                let lead = geom.aboard.part(m).unwrap_or(m);
+                stall.cands[lead].get(k) == geom.cands[lead].get(k)
+            };
+            for m in (0..n).filter(|&m| unmoved[m] && same_way(m)) {
                 for o in (0..n).filter(|&o| unmoved[o]) {
                     if let Some(st) = src.get(m, o) {
                         dst.set(m, o, st);
@@ -8314,6 +8286,7 @@ fn maneuver_tests(
     let moved: Vec<usize> = (0..n)
         .filter(|&o| stall.handles.get(o) != trial.handles.get(o))
         .collect();
+    let reach = stall.aboard.reach(&stall.boxes);
     let union = |a: &BBox, b: &BBox| BBox {
         min: std::array::from_fn(|k| a.min[k].min(b.min[k])),
         max: std::array::from_fn(|k| a.max[k].max(b.max[k])),
@@ -8324,7 +8297,7 @@ fn maneuver_tests(
     };
     let mut out: Vec<usize> = members.to_vec();
     for m in 1..n {
-        if !present[m] || members.contains(&m) || idle.contains(&m) {
+        if !present[m] || members.contains(&m) || idle.contains(&m) || stall.aboard.goes_along(m) {
             continue;
         }
         let e = &stall.extra[m];
@@ -8335,8 +8308,10 @@ fn maneuver_tests(
             && e.press.is_empty()
             && e.locked_by.is_empty()
             && stall.cands.get(m) == trial.cands.get(m);
-        let matters = match stall.sboxes[m] {
-            Some(b) if plain => stall.cands[m].iter().any(|c| {
+        let load = stall.aboard.on(m);
+        let trusted = load.iter().all(|&r| stall.sboxes[r].is_some());
+        let matters = match stall.sboxes[m].map(|_| reach[m]) {
+            Some(b) if plain && trusted => stall.cands[m].iter().any(|c| {
                 let swept = match c.pre {
                     Some((a, l)) => {
                         let corner = shifted_box(&b, a, l);
@@ -8386,7 +8361,15 @@ fn find_maneuver(
     // [`some_withdrawable`]); a copy: the trials never write to the search's memos.
     let known = known.map(|memos| std::cell::RefCell::new(memos.to_vec()));
     let known = known.as_ref().map(|memos| (geom, memos));
-    let mut moves = free_moves(design, graph, solved, present, clusters, applied);
+    // (What is aboard a cluster moves with it, and may be what joins it to others.)
+    let mut loaded = applied.to_vec();
+    for mv in &mut loaded {
+        mv.members = geom.with_load(&mv.members);
+    }
+    let mut moves = free_moves(design, graph, solved, present, clusters, &loaded);
+    for (members, ..) in &mut moves {
+        members.retain(|&m| !geom.aboard.goes_along(m));
+    }
     moves.retain(|(members, ..)| !geom.tied_down(members, present));
     if moves.is_empty() {
         return Ok(None);
@@ -8721,8 +8704,28 @@ impl LocatedGeom<'_> {
 
     /// Member `m`'s verdict along its candidate `k` — the original per-pass computation:
     /// the keyed turn against all present statics, then one sweep against all of them (and
-    /// a both-ways member's [`near_seat`] sweep).
+    /// a both-ways member's [`near_seat`] sweep), and what goes along with it ([`aboard`]).
     fn status_exhaustive_along(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        k: usize,
+        present: &[bool],
+    ) -> Status {
+        let own = self.status_exhaustive_alone(backend, m, k, &self.to_pass(m, present));
+        if own == Status::Fail {
+            return own;
+        }
+        let turns = match self.aboard.turns(m, present) {
+            true => Status::Indeterminate,
+            false => Status::Pass,
+        };
+        let load = self.status_of_the_load_exhaustive(backend, (m, k), present);
+        worst(own, worst(turns, load))
+    }
+
+    /// [`Self::status_exhaustive_along`] of the member alone.
+    fn status_exhaustive_alone(
         &self,
         backend: &mut impl GeometryBackend,
         m: usize,
@@ -8903,25 +8906,10 @@ impl LocatedGeom<'_> {
         let mv = self.mover(backend, m);
         let mut worst_yet = Status::Pass;
         for o in (0..present.len()).filter(|&o| o != m && present[o]) {
-            for spec in self.pair_specs(&mv, m, k, o).sweeps {
-                let st = match spec.from.build(backend) {
-                    Ok(moving) => sweep_overlap_status(
-                        backend,
-                        moving,
-                        spec.axis,
-                        spec.travel,
-                        spec.samples,
-                        &[spec.stat],
-                        &[spec.excused],
-                        false,
-                        spec.allowance,
-                    ),
-                    Err(()) => Status::Indeterminate,
-                };
-                worst_yet = worst(worst_yet, st);
-                if worst_yet == Status::Fail {
-                    return Status::Fail;
-                }
+            let sweeps = self.pair_specs(&mv, m, k, o).sweeps;
+            worst_yet = worst(worst_yet, self.every_sample(backend, &sweeps));
+            if worst_yet == Status::Fail {
+                break;
             }
         }
         worst_yet
@@ -8937,7 +8925,7 @@ impl LocatedGeom<'_> {
         movers: &mut [Option<Mover>],
         pending: &mut PendingPairs,
         m: usize,
-        present: &[bool],
+        all: &[bool],
     ) -> Status {
         let mv = match movers[m] {
             Some(mv) => mv,
@@ -8947,6 +8935,8 @@ impl LocatedGeom<'_> {
                 mv
             }
         };
+        // (What goes along with it is judged once its own body gets out.)
+        let present = &self.to_pass(m, all)[..];
         // Every way of a bolt needs its tool in place: judged once, not again along each.
         let no_tool = |o| {
             self.tool_spec(m, o)
@@ -8963,7 +8953,8 @@ impl LocatedGeom<'_> {
         if press == Status::Fail {
             return Status::Fail;
         }
-        let seed = if mv.taint || press == Status::Indeterminate {
+        let turns = self.aboard.turns(m, all);
+        let seed = if mv.taint || turns || press == Status::Indeterminate {
             Status::Indeterminate
         } else {
             Status::Pass
@@ -8990,12 +8981,14 @@ impl LocatedGeom<'_> {
             if self.on_its_thread(m, k, present) {
                 continue;
             }
-            best = better(
-                best,
-                member_from_pairs(&mut memos[k], m, present, seed, |o| {
-                    self.pair_settled(backend, pending, &mv, m, k, o)
-                }),
-            );
+            let mut along = member_from_pairs(&mut memos[k], m, present, seed, |o| {
+                self.pair_settled(backend, pending, &mv, m, k, o)
+            });
+            if along != Status::Fail {
+                let load = self.status_of_the_load(backend, &mut memos[k], (m, k), all);
+                along = worst(along, load);
+            }
+            best = better(best, along);
             if best == Status::Pass {
                 break;
             }
@@ -9012,7 +9005,7 @@ impl LocatedGeom<'_> {
         movers: &mut [Option<Mover>],
         pending: &mut PendingPairs,
         m: usize,
-        present: &[bool],
+        all: &[bool],
     ) -> Option<usize> {
         let mv = match movers[m] {
             Some(mv) => mv,
@@ -9022,6 +9015,7 @@ impl LocatedGeom<'_> {
                 mv
             }
         };
+        let present = &self.to_pass(m, all)[..];
         for (k, memo) in memos.iter_mut().enumerate().take(self.cands[m].len()) {
             if self.on_its_thread(m, k, present) {
                 continue;
@@ -9029,7 +9023,9 @@ impl LocatedGeom<'_> {
             let st = member_from_pairs(memo, m, present, Status::Pass, |o| {
                 self.pair_settled(backend, pending, &mv, m, k, o)
             });
-            if st == Status::Pass {
+            if st == Status::Pass
+                && self.status_of_the_load(backend, memo, (m, k), all) == Status::Pass
+            {
                 return Some(k);
             }
         }
@@ -9078,24 +9074,7 @@ impl LocatedGeom<'_> {
                 ..
             } => mv.taint = true,
             JointMotion::Keyed { axis, loc, angle } => {
-                let r = crate::joint::reach_from(*loc, &self.boxes[m]).max(1.0);
-                match rotate_about_axis(backend, self.handles[m], *axis, *loc, *angle) {
-                    Ok(h) => {
-                        mv.moving = h;
-                        mv.bbox = member_box(backend, h).or_else(|| {
-                            self.sboxes[m].and_then(|b| rotated_box(&b, *axis, *loc, *angle))
-                        });
-                        mv.twist = Some(Twist {
-                            axis: *axis,
-                            loc: *loc,
-                            angle: *angle,
-                            step: JOINT_TWIST_SAFE_STEP_MM / r,
-                        });
-                    }
-                    // The final pose cannot be built: the reference discards the turn's
-                    // verdict (indeterminate) and sweeps the UNROTATED body — the same here.
-                    Err(_) => mv.taint = true,
-                }
+                self.turn(backend, &mut mv, m, (*axis, *loc, *angle));
             }
             _ => {}
         }
@@ -9108,6 +9087,33 @@ impl LocatedGeom<'_> {
             mv.carved_partner = Some((*partner, *c, member_box(backend, *c)));
         }
         mv
+    }
+
+    /// `mv` of body `x` with a keyed joint's assembly turn about `axis` through `loc` first.
+    fn turn(
+        &self,
+        backend: &mut impl GeometryBackend,
+        mv: &mut Mover,
+        x: usize,
+        (axis, loc, angle): ([f64; 3], [f64; 3], f64),
+    ) {
+        let r = crate::joint::reach_from(loc, &self.boxes[x]).max(1.0);
+        match rotate_about_axis(backend, self.handles[x], axis, loc, angle) {
+            Ok(h) => {
+                mv.moving = h;
+                mv.bbox = member_box(backend, h)
+                    .or_else(|| self.sboxes[x].and_then(|b| rotated_box(&b, axis, loc, angle)));
+                mv.twist = Some(Twist {
+                    axis,
+                    loc,
+                    angle,
+                    step: JOINT_TWIST_SAFE_STEP_MM / r,
+                });
+            }
+            // The final pose cannot be built: the reference discards the turn's
+            // verdict (indeterminate) and sweeps the UNROTATED body — the same here.
+            Err(_) => mv.taint = true,
+        }
     }
 
     /// [`Self::uncarved_spec`] judged on its own (the reference the spring search's pair is
@@ -9171,62 +9177,6 @@ impl LocatedGeom<'_> {
         vec![spec(travel, sample_count(travel)), spec(near, samples)]
     }
 
-    /// [`Self::reference_specs`] judged in order (the reference the spring search's
-    /// reference rows are tested against).
-    #[cfg(test)]
-    fn reference_sweep(
-        &self,
-        backend: &mut impl GeometryBackend,
-        reference: usize,
-        other: usize,
-        candidate: &Candidate,
-    ) -> Status {
-        self.sweeps_until_fail(backend, &self.reference_specs(reference, other, candidate))
-    }
-
-    // A reference uses its owner's translation and allows no intentional
-    // overlap with the bodies outside the moving cluster.
-    /// The sweeps of attached reference `reference` carried along its owner's `candidate`
-    /// against `other`, in order: each leg's sweep, then its near-seat sweep — the first leg
-    /// from the seat, the second from the corner (the reference carried along the first;
-    /// one the backend cannot build leaves the sweep indeterminate).
-    fn reference_specs(
-        &self,
-        reference: usize,
-        other: usize,
-        candidate: &Candidate,
-    ) -> Vec<SweepSpec> {
-        let leg = |from, mbox: Option<BBox>, axis, travel: f64| {
-            let spec = |travel, samples| SweepSpec {
-                from,
-                mbox,
-                axis,
-                travel,
-                samples,
-                stat: self.handles[other],
-                sbox: self.sboxes[other],
-                excused: false,
-                allowance: NEAR_BOUNDARY_EPSILON,
-            };
-            let (near, samples) = near_seat(travel);
-            [spec(travel, sample_count(travel)), spec(near, samples)]
-        };
-        let moving = self.handles[reference];
-        let bounds = self.sboxes[reference];
-        let mut specs = Vec::with_capacity(4);
-        let (from, bounds) = if let Some((axis, length)) = candidate.pre {
-            specs.extend(leg(SweepFrom::Seat(moving), bounds, axis, length));
-            (
-                SweepFrom::corner(moving, axis, length),
-                bounds.map(|b| shifted_box(&b, axis, length)),
-            )
-        } else {
-            (SweepFrom::Seat(moving), bounds)
-        };
-        specs.extend(leg(from, bounds, candidate.axis, candidate.retraction));
-        specs
-    }
-
     /// The worst verdict of `specs` judged in order ([`Self::swept`]), stopping at the
     /// first `Fail` (the worst cannot get worse).
     fn sweeps_until_fail(&self, backend: &mut impl GeometryBackend, specs: &[SweepSpec]) -> Status {
@@ -9269,7 +9219,7 @@ impl LocatedGeom<'_> {
                 })
                 .unwrap_or(f64::NAN)
             };
-            let (_, sbox) = self.static_of(mv, m, k, o);
+            let (_, sbox) = self.static_of(mv, m, (m, k), o);
             let Candidate {
                 axis,
                 retraction: r,
@@ -9295,14 +9245,20 @@ impl LocatedGeom<'_> {
     /// excused any more); a straight one's sweep and, for a both-ways member, its near-seat
     /// sweep.
     fn pair_specs(&self, mv: &Mover, m: usize, k: usize, o: usize) -> PairSpecs {
+        self.specs_along(mv, m, (m, k), o)
+    }
+
+    /// [`Self::pair_specs`] of `m` on the way `k` of `lead`: of its own, or, for a body that goes
+    /// along ([`aboard`]), of its part's.
+    fn specs_along(&self, mv: &Mover, m: usize, way: (usize, usize), o: usize) -> PairSpecs {
         if self.unjudged(m, o) {
             return PairSpecs {
                 twist: None,
                 sweeps: Vec::new(),
             };
         }
-        let (stat, sbox) = self.static_of(mv, m, k, o);
-        let (moving, mbox) = self.moving_of(mv, m, k, o);
+        let (stat, sbox) = self.static_of(mv, m, way, o);
+        let (moving, mbox) = self.moving_of(mv, m, way, o);
         let twist = mv.twist.map(|twist| TwistSpec {
             body: self.handles[m],
             body_box: self.sboxes[m],
@@ -9314,7 +9270,7 @@ impl LocatedGeom<'_> {
             axis,
             retraction: r,
             pre,
-        } = self.cands[m][k];
+        } = self.cands[way.0][way.1];
         let excused = self.coax.contains(m, o);
         let spec = |from, mbox, axis, travel, samples, excused| SweepSpec {
             from,
@@ -9373,7 +9329,7 @@ impl LocatedGeom<'_> {
                     sample_count(r),
                     excused,
                 ));
-                if self.both_ways[m] {
+                if self.both_ways[way.0] {
                     let (near, samples) = near_seat(r);
                     sweeps.push(spec(
                         SweepFrom::Seat(moving),
@@ -9429,43 +9385,85 @@ impl LocatedGeom<'_> {
                 spec.allowance,
                 Some((spec.from, &self.resolves)),
             ),
-            None => sweep_pair_from(
-                backend,
-                moving,
-                Some((spec.from, &self.resolves)),
-                spec.mbox.as_ref(),
-                spec.axis,
-                spec.travel,
-                spec.samples,
-                spec.stat,
-                spec.sbox.as_ref(),
-                spec.excused,
-                spec.allowance,
-            ),
+            None => {
+                // (Nothing of it where the moving body goes: clear.)
+                let Some(stat) = self.piece_of(backend, spec).unwrap_or(Some(spec.stat)) else {
+                    return Status::Pass;
+                };
+                sweep_pair_from(
+                    backend,
+                    moving,
+                    (stat == spec.stat).then_some((spec.from, &self.resolves)),
+                    spec.mbox.as_ref(),
+                    spec.axis,
+                    spec.travel,
+                    spec.samples,
+                    stat,
+                    spec.sbox.as_ref(),
+                    spec.excused,
+                    spec.allowance,
+                )
+            }
         }
     }
 
-    /// The static body `m` meets as `o` along candidate slot `k` and its box (a snap
+    /// The part of `spec`'s static body that its moving one can meet at a sample, where the static
+    /// one has no collision mesh ([`pieces`]). `None`: the whole of it is measured.
+    fn piece_of(
+        &self,
+        backend: &mut impl GeometryBackend,
+        spec: &SweepSpec,
+    ) -> Option<Option<Handle>> {
+        let (from, whole) = (spec.mbox?, spec.sbox?);
+        let sound = spec.travel.is_finite() && spec.axis.iter().all(|x| x.is_finite());
+        if !crate::collide::enabled() || !sound || backend.collision_mesh(spec.stat).is_some() {
+            return None;
+        }
+        let window = sweep_window(&from, &whole, spec.axis, spec.travel, spec.samples)?;
+        let at = |s| {
+            let offset = sample_offset(spec.travel, spec.samples, s);
+            shifted_box(&from, spec.axis, offset)
+        };
+        let ends = [at(window.start), at(window.end.saturating_sub(1))];
+        let space = box_union(&ends, &[0, 1]);
+        self.pieces.within(backend, spec.stat, &whole, &space)
+    }
+
+    /// The static body `m` meets as `o` along the `way` ([`Self::specs_along`]) and its box (a snap
     /// partner's carved static, a hole part with `m`'s thread zone cut for the way `m`
     /// leaves, an extra snap partner, else `o` itself) — the choice of [`Self::pair_pruned`]
     /// from the seat (the second leg of an L-shaped withdrawal: [`Self::corner_bodies`]).
-    fn static_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
+    fn static_of(
+        &self,
+        mv: &Mover,
+        m: usize,
+        way: (usize, usize),
+        o: usize,
+    ) -> (Handle, Option<BBox>) {
+        // (A snap is certified for the way its own part leaves.)
+        let snapped = || self.extra[m].partner(o).filter(|_| way.0 == m);
         match mv.carved_partner {
             Some((p, c, b)) if p == o => (c, b),
             _ => self
                 .threaded(o, m)
-                .or_else(|| self.hole_cut(o, m, self.first_leg(m, k)))
-                .or_else(|| self.extra[m].partner(o))
+                .or_else(|| self.hole_cut(o, m, self.first_leg(way)))
+                .or_else(snapped)
                 .unwrap_or((self.handles[o], self.sboxes[o])),
         }
     }
 
-    /// The body `m` moves as against `o` along candidate slot `k` and its box: its own (a
+    /// The body `m` moves as against `o` along the `way` and its box: its own (a
     /// hole part withdrawn from its seated screw carries its thread zone along — the screw
     /// moves the opposite way relative to it) — the same choice as [`Self::pair_pruned`].
-    fn moving_of(&self, mv: &Mover, m: usize, k: usize, o: usize) -> (Handle, Option<BBox>) {
+    fn moving_of(
+        &self,
+        mv: &Mover,
+        m: usize,
+        way: (usize, usize),
+        o: usize,
+    ) -> (Handle, Option<BBox>) {
         self.threaded(m, o)
-            .or_else(|| self.hole_cut(m, o, self.first_leg(m, k).map(|x| -x)))
+            .or_else(|| self.hole_cut(m, o, self.first_leg(way).map(|x| -x)))
             .unwrap_or((mv.moving, mv.bbox))
     }
 
@@ -10561,6 +10559,7 @@ fn sweep_pair_from(
     // distance to the whole one is at least min(distance to the clipped one, the margin) —
     // the kernel then works on the part of a big body (a track segment, a frame) that can
     // matter, not on all of it. A clip the kernel cannot build keeps the whole body.
+    let whole = [moving, stat];
     let (mut stat, mut moving) = (stat, moving);
     let mut clip_margin = f64::INFINITY;
     let mut mark = None;
@@ -10651,6 +10650,25 @@ fn sweep_pair_from(
                     _ => {}
                 }
             }
+        }
+    }
+    // What is left of a body without a collision mesh (a bought plate with one face the mesher cannot
+    // follow) mostly has one, and its common volumes are the whole body's. (Not beside a loose sheet:
+    // [`pieces`].)
+    if clip_margin.is_finite()
+        && crate::collide::enabled()
+        && whole.iter().all(|&h| backend.all_solid(h))
+    {
+        let meshes = (backend.collision_mesh(moving), backend.collision_mesh(stat));
+        if let (Some(mi), Some(si)) = meshes {
+            let plan = mesh_sweep_plan(
+                &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance, 1,
+            );
+            let st = settle(backend, plan, moving, axis, stat, allowance, None);
+            if let Some(mk) = mark {
+                let _ = backend.arena_truncate(mk);
+            }
+            return st;
         }
     }
     // Offsets certified clear by a measured DISTANCE: a translation by Δ along the unit axis
@@ -12267,6 +12285,20 @@ mod tests {
         /// How much material is under its head (`None`: the kernel cannot measure it).
         under_head: Option<f64>,
     }
+    impl NoBolt {
+        /// Whether `h` is what a body shares with the ring under the head, and not with a full
+        /// disc about the bolt's line.
+        fn is_under_the_head(&self, h: Handle) -> bool {
+            match self.inner.inner.node(h) {
+                Some(crate::geom::StubNode::Intersect { b, .. }) => self.is_under_the_head(*b),
+                Some(crate::geom::StubNode::Translate { inner, .. }) => {
+                    self.is_under_the_head(*inner)
+                }
+                Some(crate::geom::StubNode::Cut { .. }) => true,
+                _ => false,
+            }
+        }
+    }
     impl GeometryBackend for NoBolt {
         fn cylinder(&mut self, d: f64, h: f64) -> GeometryResult<Handle> {
             if (self.fails)(d, h) {
@@ -12317,11 +12349,35 @@ mod tests {
         fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.inner.intersect(a, b)
         }
+        // (What two bodies share is as high as every box here, about the bolt's line.)
+        fn collision_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+            let node = self.inner.inner.node(h);
+            node.filter(|n| matches!(n, crate::geom::StubNode::Intersect { .. }))?;
+            let corners: Vec<[f64; 3]> = (0..8)
+                .map(|i| [0, 1, 2].map(|k| f64::from(i >> k & 1)))
+                .map(|[x, y, z]| [2.0 * x - 1.0, 2.0 * y - 1.0, z])
+                .collect();
+            let sides = [
+                [0, 2, 3, 1],
+                [4, 5, 7, 6],
+                [0, 1, 5, 4],
+                [2, 6, 7, 3],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+            ];
+            let halves = sides.map(|[a, b, c, d]| [[a, b, c], [a, c, d]]);
+            let mesh = crate::collide::CollisionMesh::new(&corners, &halves.concat(), 0.0)?;
+            Some(crate::collide::MeshInstance {
+                mesh: std::sync::Arc::new(mesh),
+                pose: Transform::IDENTITY,
+            })
+        }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
             match self.inner.inner.node(h) {
-                Some(crate::geom::StubNode::Intersect { .. }) => self
+                Some(crate::geom::StubNode::Intersect { .. }) if self.is_under_the_head(h) => self
                     .under_head
                     .ok_or_else(|| GeometryError::new("no volume")),
+                Some(crate::geom::StubNode::Intersect { .. }) => Ok(1.0),
                 _ => self.inner.volume(h),
             }
         }
@@ -13895,6 +13951,7 @@ mod tests {
             design,
             graph,
             items: Vec::new(),
+            aboard: Aboard::default(),
             sboxes: boxes.iter().map(trusted_box).collect(),
             handles,
             boxes,
@@ -13906,6 +13963,7 @@ mod tests {
                 }];
                 n
             ],
+            minor: vec![0..0; n],
             slid: vec![false; n],
             diag_from: vec![1; n],
             both_ways: vec![false; n],
@@ -13917,6 +13975,7 @@ mod tests {
             plans: PlanMemo::default(),
             resolves: ResolveMemo::default(),
             corner_meshes: CornerMeshes::default(),
+            pieces: Default::default(),
         }
     }
 
@@ -14691,7 +14750,7 @@ fn main() {
         );
     }
 
-    // Value: protects=an L-shaped withdrawal's pair with its printed screw mate judges the second leg against the mate's whole body, and a staged pair (and a reference's pair) judges as the reference pair does; fails_when=mover_specs drops or misplaces the uncarved departure, or pair_value differs from pair_pruned + uncarved_departure / reference_sweep; why_new=the screw-mate departure was added inside the member scan's closure; seam=none; no_claim=does not build screw thread cuts
+    // Value: protects=an L-shaped withdrawal's pair with its printed screw mate judges the second leg against the mate's whole body, and a staged pair (and the pair of what goes along) judges as the reference pair does; fails_when=mover_specs drops or misplaces the uncarved departure, or pair_value differs from pair_pruned + uncarved_departure / the sweeps one by one; why_new=the screw-mate departure was added inside the member scan's closure; seam=none; no_claim=does not build screw thread cuts
     #[test]
     fn an_l_shaped_pair_judges_its_screw_mate_after_the_bend_as_the_reference_does() {
         let d = design_of(BOLTED);
@@ -14741,16 +14800,19 @@ fn main() {
                 reference,
                 "pair (1, {o})"
             );
-            // #6 carried along as an attached reference of #1.
-            let reference = rgeom.reference_sweep(&mut rb, 6, o, &bent);
-            let specs = PairSpecs {
-                twist: None,
-                sweeps: sgeom.reference_specs(6, o, &bent),
-            };
+            // #6 goes along with #1.
+            let (ralong, salong) = (
+                rgeom.mover_along(&mut rb, 6, 1),
+                sgeom.mover_along(&mut sb, 6, 1),
+            );
+            let specs = rgeom.specs_along(&ralong, 6, (1, 0), o);
+            assert_eq!(specs.sweeps[0].from, SweepFrom::Seat(rgeom.handles[6]));
+            let reference = rgeom.sweeps_until_fail(&mut rb, &specs.sweeps);
+            let specs = sgeom.specs_along(&salong, 6, (1, 0), o);
             assert_eq!(
                 sgeom.pair_value(&mut sb, &specs, &mut corners),
                 reference,
-                "reference (6, {o})"
+                "along (6, {o})"
             );
         }
     }

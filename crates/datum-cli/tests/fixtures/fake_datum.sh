@@ -13,8 +13,14 @@ here=   # the design's folder
 out=    # the build's output folder
 png= legend=    # the picture's files
 
-# Wait at pause point $1 until the test lets go. The test sees that we arrived.
-meet() { read -r _ < "$here/$1"; }
+# Wait at pause point $1 until the test lets go. The test sees that we arrived. Only a line lets
+# go: a process that another test starts holds the test's end, too, until it runs its own program,
+# and when that closes without a line, the pipe is only at its end.
+meet() {
+    until read -r _ < "$here/$1"; do
+        [ -p "$here/$1" ] || return
+    done
+}
 
 # A good build: what the test put beside the design.
 good() { cp "$here/scene.bin" "$here/summary.json" "$out/"; }
