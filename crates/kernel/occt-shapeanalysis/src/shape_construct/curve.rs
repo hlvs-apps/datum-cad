@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use occt_approx2::approx_curve::{ApproxCurve2d, ApproxCurve3d};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor};
-use occt_convert::{geom2d_convert, geom_convert, ParameterisationType};
+use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{BSplineCurve2d, TrimmedCurve2d};
 use occt_geom::{BSplineCurve, Geom2dAdaptorCurve, GeomAdaptorCurve, TrimmedCurve};
 use occt_gp::{elclib, Dir, Dir2d, Lin, Lin2d};
 
+use super::{curve_to_bspline, curve_to_bspline_2d};
 use crate::prelude::*;
 use crate::Result;
 
@@ -113,7 +114,7 @@ pub fn convert_to_bspline(c: &HCurve, first: f64, last: f64, prec: f64) -> Optio
         Curve::BSpline(b) => Some(b.clone()),
         Curve::Bezier(_) | Curve::Line(_) => TrimmedCurve::new(c.clone(), first, last, true, true)
             .ok()
-            .and_then(|t| geom_convert::curve_to_bspline_curve(&Curve::Trimmed(t), ParameterisationType::TgtThetaOver2).ok()),
+            .and_then(|t| curve_to_bspline(&Arc::new(Curve::Trimmed(t)), ParameterisationType::TgtThetaOver2).ok()),
         _ => None,
     };
     if let Some(b) = &mut bspl {
@@ -139,7 +140,7 @@ pub fn convert_to_bspline_2d(c: &HCurve2d, first: f64, last: f64, prec: f64) -> 
         Curve2d::BSpline(b) => Some(b.clone()),
         Curve2d::Bezier(_) | Curve2d::Line(_) => TrimmedCurve2d::new(c.clone(), first, last, true, true)
             .ok()
-            .and_then(|t| geom2d_convert::curve_to_bspline_curve(&Curve2d::Trimmed(t), ParameterisationType::TgtThetaOver2).ok()),
+            .and_then(|t| curve_to_bspline_2d(&Arc::new(Curve2d::Trimmed(t)), ParameterisationType::TgtThetaOver2).ok()),
         _ => None,
     };
     if let Some(b) = &mut bspl {

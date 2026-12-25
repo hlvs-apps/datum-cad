@@ -1538,7 +1538,7 @@ impl ShapeFixComposeShell {
                     self.split_by_line(seqw, &line_at(x + sh), by_u, cut_index)?;
                     sh += period;
                     turns += 1;
-                    if turns > 100_000 {
+                    if turns > 1_000 {
                         return Err(Error::OutOfRange("ShapeFix_ComposeShell::SplitByGrid: the face goes round without end"));
                     }
                 }

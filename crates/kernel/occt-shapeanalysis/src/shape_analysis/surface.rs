@@ -10,6 +10,7 @@ use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::ExtFlag;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface, SurfaceType};
+use occt_approx2::iso_curve::iso_curve;
 use occt_gp::{elslib, Pnt, Pnt2d, precision, Vec3};
 
 use crate::shape_analysis::curve::ShapeAnalysisCurve;
@@ -38,8 +39,7 @@ fn restrict_bounds(uf: &mut f64, ul: &mut f64, vf: &mut f64, vl: &mut f64) {
 }
 
 fn compute_iso(surf: &HSurface, utype: bool, par: f64) -> Option<HCurve> {
-    let res = if utype { surf.u_iso(par) } else { surf.v_iso(par) };
-    res.ok().map(Arc::new)
+    iso_curve(surf, utype, par).ok().map(Arc::new)
 }
 
 /// `ShapeAnalysis_Surface`: surface analysis, singularity detection, closedness checks,

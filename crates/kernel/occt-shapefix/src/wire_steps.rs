@@ -7,14 +7,14 @@ use std::sync::Arc;
 use occt_brepadaptor::{Curve2dAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_brepbuilder::MakeEdge;
 use occt_convert::geom_convert::CompCurveToBSplineCurve;
-use occt_convert::{geom2d_convert, ParameterisationType};
+use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{BSplineCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{BSplineCurve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, TrimmedCurve};
 use occt_gp::{Dir2d, Lin, Trsf2d};
 use occt_int2d::intres2d::IntersectionPoint;
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::{adjust_by_period, adjust_to_period, ShapeAnalysisEdge, TransferParametersProj};
-use occt_shapeanalysis::shape_construct::geom_api;
+use occt_shapeanalysis::shape_construct::{curve_to_bspline_2d, geom_api};
 use occt_topo::brep::CurveRepresentation;
 
 use crate::edge::ShapeFixEdge;
@@ -273,7 +273,7 @@ fn try_bending_pcurve(e: &Edge, face: &Face, p2d: &Pnt2d, end: bool, bent: &mut 
             Curve2d::BSpline(b) => b.clone(),
             _ => {
                 let trim = TrimmedCurve2d::new(c2d.clone(), first, last, true, true)?;
-                geom2d_convert::curve_to_bspline_curve(&Curve2d::Trimmed(trim), ParameterisationType::TgtThetaOver2)?
+                curve_to_bspline_2d(&Arc::new(Curve2d::Trimmed(trim)), ParameterisationType::TgtThetaOver2)?
             }
         };
         let par = if end { last } else { first };

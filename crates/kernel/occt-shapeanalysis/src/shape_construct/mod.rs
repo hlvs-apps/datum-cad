@@ -6,7 +6,8 @@ use std::sync::Arc;
 use occt_convert::geom_convert::{self, CompCurveToBSplineCurve};
 use occt_convert::{geom2d_convert, ParameterisationType};
 use occt_geom::geom2d::{BSplineCurve2d, TrimmedCurve2d};
-use occt_geom::{BSplineCurve, BSplineSurface, RectangularTrimmedSurface, Shape as Continuity, TrimmedCurve};
+use occt_approx2::approx_surface::ApproxSurface;
+use occt_geom::{BSplineCurve, BSplineSurface, RectangularTrimmedSurface, Shape as Continuity, SurfaceOfRevolution, TrimmedCurve};
 use occt_geomfill::geom_convert_approx::GeomConvertApproxCurve;
 use occt_gp::Trsf;
 use occt_projapprox::geom2d_convert_approx::ApproxCurve2dConvert;
@@ -19,6 +20,26 @@ pub mod geom_api;
 pub mod project_curve_on_surface;
 
 pub use project_curve_on_surface::ProjectCurveOnSurface;
+
+/// GeomConvert::CurveToBSplineCurve for every curve. `occt-convert` lies below the approximation of an offset curve.
+pub fn curve_to_bspline(c: &HCurve, p: ParameterisationType) -> Result<BSplineCurve> {
+    let basis = if let Curve::Trimmed(t) = &**c { t.basis_curve() } else { c };
+    if !matches!(&**basis, Curve::Offset(_)) {
+        return Ok(geom_convert::curve_to_bspline_curve(c, p)?);
+    }
+    let approx = GeomConvertApproxCurve::from_curve(c, 1e-4, Continuity::C2, 16, 14)?;
+    approx.into_curve().ok_or(Error::Construction("GeomConvert::CurveToBSplineCurve: an offset curve without approximation"))
+}
+
+/// Geom2dConvert::CurveToBSplineCurve for every curve.
+pub fn curve_to_bspline_2d(c: &HCurve2d, p: ParameterisationType) -> Result<BSplineCurve2d> {
+    let basis = if let Curve2d::Trimmed(t) = &**c { t.basis_curve() } else { c };
+    if !matches!(&**basis, Curve2d::Offset(_)) {
+        return Ok(geom2d_convert::curve_to_bspline_curve(c, p)?);
+    }
+    let approx = ApproxCurve2dConvert::from_geom(c, 1e-4, Continuity::C2, 16, 14)?;
+    approx.curve().cloned().ok_or(Error::Construction("Geom2dConvert::CurveToBSplineCurve: an offset curve without approximation"))
+}
 
 /// ConvertCurveToBSpline.
 pub fn convert_curve_to_bspline(c3d: &HCurve, first: f64, last: f64, tol3d: f64, continuity: Continuity, max_segments: i32, max_degree: i32) -> Result<BSplineCurve> {
@@ -36,7 +57,7 @@ pub fn convert_curve_to_bspline(c3d: &HCurve, first: f64, last: f64, tol3d: f64,
             }
         }
     }
-    Ok(geom_convert::curve_to_bspline_curve(c3d, ParameterisationType::QuasiAngular)?)
+    curve_to_bspline(c3d, ParameterisationType::QuasiAngular)
 }
 
 /// ConvertCurveToBSpline of a 2D curve.
@@ -48,24 +69,25 @@ pub fn convert_curve_to_bspline_2d(c2d: &HCurve2d, first: f64, last: f64, tol2d:
             let approx = ApproxCurve2dConvert::from_geom(&tcurve, tol2d, continuity, max_segments, max_degree)?;
             match approx.curve() {
                 Some(b) if approx.has_result() => Ok(b.clone()),
-                _ => Ok(geom2d_convert::curve_to_bspline_curve(&tcurve, ParameterisationType::QuasiAngular)?),
+                _ => curve_to_bspline_2d(&tcurve, ParameterisationType::QuasiAngular),
             }
         }
-        _ => Ok(geom2d_convert::curve_to_bspline_curve(c2d, ParameterisationType::QuasiAngular)?),
+        _ => curve_to_bspline_2d(c2d, ParameterisationType::QuasiAngular),
     }
 }
 
-/// ConvertSurfaceToBSpline. Surfaces that need GeomConvert_ApproxSurface are not converted: that class is not ported.
+/// ConvertSurfaceToBSpline. When no approximation reaches the tolerance, the last one that gave a surface is taken; None
+/// when there is none.
 #[allow(clippy::too_many_arguments)]
-pub fn convert_surface_to_bspline(surf: &HSurface, uf: f64, ul: f64, vf: f64, vl: f64, tol3d: f64, continuity: Continuity, max_segments: i32, max_degree: i32) -> Result<BSplineSurface> {
-    let s = match &**surf {
+pub fn convert_surface_to_bspline(surf: &HSurface, uf: f64, ul: f64, vf: f64, vl: f64, tol3d: f64, continuity: Continuity, max_segments: i32, max_degree: i32) -> Result<Option<BSplineSurface>> {
+    let mut s = match &**surf {
         Surface::RectangularTrimmed(t) => t.basis_surface().clone(),
         _ => surf.clone(),
     };
     match &*s {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
             let t = RectangularTrimmedSurface::new(s.clone(), uf, ul, vf, vl, true, true)?;
-            Ok(geom_convert::surface_to_bspline_surface(&Surface::RectangularTrimmed(t))?)
+            return Ok(Some(geom_convert::surface_to_bspline_surface(&Surface::RectangularTrimmed(t))?));
         }
         Surface::LinearExtrusion(extr) => {
             let cnt = if (continuity as i32) > Continuity::C2 as i32 { Continuity::C2 } else { continuity };
@@ -85,10 +107,26 @@ pub fn convert_surface_to_bspline(surf: &HSurface, uf: f64, ul: f64, vf: f64, vl
                 poles.extend([p.transformed(&shift_f), p.transformed(&shift_l)]);
                 weights.extend([bspl.weight(j)?; 2]);
             }
-            Ok(BSplineSurface::new_rational(&poles, &weights, 2, bspl.knots(), &[vf, vl], bspl.multiplicities(), &[2, 2], bspl.degree(), 1, bspl.is_periodic(), false)?)
+            return Ok(Some(BSplineSurface::new_rational(&poles, &weights, 2, bspl.knots(), &[vf, vl], bspl.multiplicities(), &[2, 2], bspl.degree(), 1, bspl.is_periodic(), false)?));
         }
-        _ => Err(Error::NotImplemented("GeomConvert_ApproxSurface (ShapeConstruct::ConvertSurfaceToBSpline)")),
+        Surface::Revolution(r) if matches!(&**r.basis_curve(), Curve::Offset(_)) => {
+            let cnt = r.basis_curve().continuity().min(Continuity::C2);
+            let b = convert_curve_to_bspline(r.basis_curve(), vf, vl, tol3d, cnt, max_segments, max_degree)?;
+            s = Arc::new(Surface::Revolution(SurfaceOfRevolution::new(Curve::BSpline(b), &r.axis())));
+        }
+        _ => {}
     }
+    let part: HSurface = Arc::new(Surface::RectangularTrimmed(RectangularTrimmedSurface::with_bounds(s, uf, ul, vf, vl)?));
+    // An exception asks for less continuity. OCCT tries C0 again and again.
+    for cnt in [Continuity::C3, Continuity::C2, Continuity::G2, Continuity::C1, Continuity::G1, Continuity::C0] {
+        if cnt > continuity {
+            continue;
+        }
+        if let Ok(approx) = ApproxSurface::new(&part, tol3d / 2., [cnt; 2], [max_degree.max(0) as usize; 2], max_segments.max(0) as usize, 0) {
+            return Ok(approx.surface().cloned());
+        }
+    }
+    Ok(None)
 }
 
 /// GetReversedParameters: which of two curves has to be turned so that the end of the first meets the start of the

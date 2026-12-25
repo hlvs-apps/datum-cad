@@ -19,6 +19,7 @@ use occt_int2d::ginter::GInter;
 use occt_int2d::intres2d::{Domain, IntersectionPoint};
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::{ShapeAnalysisCurve, ShapeAnalysisEdge, TransferParametersProj};
+use occt_shapeanalysis::shape_construct::{curve_to_bspline, curve_to_bspline_2d};
 
 use crate::shape_tolerance::ShapeFixShapeTolerance;
 use crate::wire::ShapeFixWire;
@@ -126,7 +127,7 @@ impl End3 {
                 let (f, l) = if self.period().is_some() { (first, last) } else { (max(first, c.first_parameter()), min(last, c.last_parameter())) };
                 TrimmedCurve::new(self.curve.clone(), f, l, true, true)
                     .ok()
-                    .and_then(|t| geom_convert::curve_to_bspline_curve(&Curve::Trimmed(t), ParameterisationType::TgtThetaOver2).ok())
+                    .and_then(|t| curve_to_bspline(&Arc::new(Curve::Trimmed(t)), ParameterisationType::TgtThetaOver2).ok())
             }
         })
     }
@@ -174,7 +175,7 @@ impl End2 {
                 let (f, l) = if self.period().is_some() { (first, last) } else { (max(first, c.first_parameter()), min(last, c.last_parameter())) };
                 TrimmedCurve2d::new(self.curve.clone(), f, l, true, true)
                     .ok()
-                    .and_then(|t| geom2d_convert::curve_to_bspline_curve(&Curve2d::Trimmed(t), ParameterisationType::TgtThetaOver2).ok())
+                    .and_then(|t| curve_to_bspline_2d(&Arc::new(Curve2d::Trimmed(t)), ParameterisationType::TgtThetaOver2).ok())
             }
         })
     }
