@@ -6,10 +6,14 @@ mod common;
 
 use common::splines::{plate, Spline};
 use common::tessellated::read;
+#[cfg(not(feature = "rust-kernel"))]
 use common::Numbers;
 use datum_core::geom::GeometryBackend;
-use datum_occt::{beside_chord, OcctBackend};
+#[cfg(not(feature = "rust-kernel"))]
+use datum_occt::beside_chord;
+use datum_occt::OcctBackend;
 
+#[cfg(not(feature = "rust-kernel"))]
 fn bound(s: &Spline, part: [f64; 2], aside: f64) -> f64 {
     let poles: Vec<[f64; 4]> = s.poles.iter().map(|[x, y, w]| [*x, *y, 0.0, *w]).collect();
     beside_chord(&poles, &s.inner, part, aside).expect("told")
@@ -19,6 +23,8 @@ fn bound(s: &Spline, part: [f64; 2], aside: f64) -> f64 {
 // short piece of it not much closer; fails_when=a few places between the ends of a chord are taken for the
 // curve: one that winds meets the chord there and leaves it in between; why_new=the shapes of the other
 // tests bend one way between two places; seam=Chords::off; no_claim=none
+// (The Rust kernel has no chords: `src/chords.cpp` serves the checks of the C++ side.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn a_curve_is_never_further_from_its_chord_than_told() {
     // On the chord at both ends and in the middle, 0.046875 beside it at a quarter; and a curve of degree 12
@@ -134,12 +140,12 @@ fn a_ball_in_a_tooth_of_an_edge_crosses_the_plate() {
             let [x, _] = edge.at(middle);
             let ball = b.sphere(0.12).expect("ball");
             let ball = b.translate(ball, x, -0.55, 2.01).expect("placed");
-            let places = b.face_crossings(body, ball).expect("looked");
-            assert_eq!(
-                !places.is_empty(),
-                on_it,
-                "{n} teeth, tooth {tooth}: {places:?}"
-            );
+            #[cfg(not(feature = "rust-kernel"))]
+            let crosses = !b.face_crossings(body, ball).expect("looked").is_empty();
+            // (Nothing but the boolean looks for crossings there.)
+            #[cfg(feature = "rust-kernel")]
+            let crosses = b.common_volume(body, ball).expect("measured") > 0.0;
+            assert_eq!(crosses, on_it, "{n} teeth, tooth {tooth}");
         }
     }
 }

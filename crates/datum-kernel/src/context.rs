@@ -118,6 +118,15 @@ pub fn new_ctx(digests: Digests) -> UniquePtr<OcctCtx> {
     })
 }
 
+/// A context for the tests inside of this crate, without caches.
+#[cfg(test)]
+pub(crate) fn empty_ctx() -> UniquePtr<OcctCtx> {
+    new_ctx(Digests {
+        mesh_key: |_, _| false,
+        face_key: |_| [0; 32],
+    })
+}
+
 /// A copy of `s` that shares nothing with it, without its triangles.
 ///
 /// Fillets, shells, prisms and the mesher write into the shape they are given: tolerances, curves on
