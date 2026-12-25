@@ -18,6 +18,7 @@ use occt_topo::Shape;
 
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
+use crate::integral::Integral;
 use crate::operands::Operands;
 
 const SLOT_BITS: u32 = 32;
@@ -78,7 +79,7 @@ pub(crate) struct Slot {
     /// Where its faces come from.
     hist: FaceHist,
     /// Its volume, once measured. Whoever has a boolean checked asks for it again.
-    volume: OnceLock<f64>,
+    volume: OnceLock<Integral>,
 }
 
 /// The arena, and what is kept outside of it.
@@ -178,7 +179,7 @@ impl OcctCtx {
     pub(crate) fn hist(&self, h: usize) -> Answer<&FaceHist> {
         Ok(&self.slot(h)?.hist)
     }
-    pub(crate) fn volume_of_slot(&self, h: usize) -> Answer<&OnceLock<f64>> {
+    pub(crate) fn volume_of_slot(&self, h: usize) -> Answer<&OnceLock<Integral>> {
         Ok(&self.slot(h)?.volume)
     }
 

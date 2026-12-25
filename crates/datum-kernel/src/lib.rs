@@ -44,6 +44,7 @@ mod error;
 mod facets;
 mod history;
 mod import;
+mod integral;
 mod meshes;
 mod nested;
 mod operands;
