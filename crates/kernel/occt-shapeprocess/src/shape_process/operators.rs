@@ -5,14 +5,14 @@ use std::f64::consts::PI;
 
 use occt_brepbuilder::brep_lib::update_tolerances;
 use occt_brepbuilder2::brep_lib::regularity::encode_regularity;
-use occt_brepbuilder2::modifier::{Modification, Modifier};
+use occt_brepbuilder2::modifier::{Modification, Modifier, NewSurface};
 use occt_geom::Shape as Continuity;
 use occt_shapeanalysis::prelude::*;
 use occt_shapefix::{shapefix, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixSplitCommonVertex, ShapeFixWireframe};
 use occt_shapeupgrade::{BezierModes, ContinuityOptions, ShapeDivide};
 
 use super::{Operation, ShapeContext};
-use crate::shape_custom::{BSplineRestriction, ConvertToBSpline, ConvertToRevolution, DirectModification, Restriction, RestrictionParameters, SweptToElementary};
+use crate::shape_custom::{Answer, BSplineRestriction, ConvertToBSpline, ConvertToRevolution, DirectModification, NewCurve, Restriction, RestrictionParameters, SweptToElementary};
 use crate::Result;
 
 /// ApplyModifier: the modification goes through the parts of compounds one by one, and what became of the parts into
@@ -27,7 +27,11 @@ fn apply_modifier(s: &Shape, ctx: &mut ShapeContext, m: &dyn Modification, map: 
             let mut res = match map.seek(&part) {
                 Some(r) => r.oriented(part.orientation()),
                 None => {
-                    let r = apply_modifier(&part, ctx, m, map)?;
+                    // The parts are recorded without messages; these follow with the whole.
+                    let said = std::mem::take(&mut ctx.said);
+                    let r = apply_modifier(&part, ctx, m, map);
+                    ctx.said = said;
+                    let r = r?;
                     bind(map, &part, r.clone());
                     r
                 }
@@ -49,7 +53,63 @@ fn apply_modifier(s: &Shape, ctx: &mut ShapeContext, m: &dyn Modification, map: 
     Ok(md.modified_shape(&sf)?.oriented(s.orientation()))
 }
 
-fn modify(ctx: &mut ShapeContext, m: &dyn Modification) -> Result<bool> {
+/// A modification that says for which faces and edges it has something new. The names are for a surface or a curve that was
+/// something else and for one that was a spline already.
+struct Telling<'a> {
+    modification: &'a dyn Modification,
+    said: HMessages,
+    surface: [&'static str; 2],
+    curve: Option<[&'static str; 2]>,
+}
+
+impl Modification for Telling<'_> {
+    fn new_surface(&self, f: &Face) -> Answer<NewSurface> {
+        let new = self.modification.new_surface(f)?;
+        if new.is_some() {
+            let old = bt::surface(f).0;
+            let is_spline = old.is_some_and(|s| match &*s {
+                Surface::RectangularTrimmed(t) => matches!(&**t.basis_surface(), Surface::BSpline(_)),
+                s => matches!(s, Surface::BSpline(_)),
+            });
+            self.said.send(f, self.surface[usize::from(is_spline)]);
+        }
+        Ok(new)
+    }
+
+    fn new_curve(&self, e: &Edge) -> Answer<NewCurve> {
+        let new = self.modification.new_curve(e)?;
+        if let (Some(_), Some(names)) = (&new, &self.curve) {
+            let old = bt::curve(e).0;
+            let is_spline = old.as_ref().is_some_and(|c| match &**c {
+                Curve::Trimmed(t) => matches!(&**t.basis_curve(), Curve::BSpline(_)),
+                c => matches!(c, Curve::BSpline(_)),
+            });
+            if old.is_some() || names[0] == names[1] {
+                self.said.send(e, names[usize::from(is_spline)]);
+            }
+        }
+        Ok(new)
+    }
+
+    fn new_point(&self, v: &Vertex) -> Answer<(Pnt, f64)> {
+        self.modification.new_point(v)
+    }
+
+    fn new_curve2d(&self, e: &Edge, f: &Face, new_e: &Edge, new_f: Option<&Face>) -> Answer<(Option<HCurve2d>, f64)> {
+        self.modification.new_curve2d(e, f, new_e, new_f)
+    }
+
+    fn new_parameter(&self, v: &Vertex, e: &Edge) -> Answer<(f64, f64)> {
+        self.modification.new_parameter(v, e)
+    }
+
+    fn continuity(&self, e: &Edge, f1: &Face, f2: &Face, new_e: &Edge, new_f1: &Face, new_f2: &Face) -> occt_brepbuilder2::Result<Continuity> {
+        self.modification.continuity(e, f1, f2, new_e, new_f1, new_f2)
+    }
+}
+
+fn modify(ctx: &mut ShapeContext, m: &dyn Modification, surface: [&'static str; 2], curve: Option<[&'static str; 2]>) -> Result<bool> {
+    let m = &Telling { modification: m, said: ctx.said.clone(), surface, curve };
     let mut map = IndexedDataMapOfShape::new();
     let res = apply_modifier(&ctx.result().clone(), ctx, m, &mut map)?;
     ctx.record_map(&map)?;
@@ -61,6 +121,11 @@ fn divide(ctx: &mut ShapeContext, mut tool: ShapeDivide) -> Result<bool> {
     if let Some(t) = ctx.real("MaxTolerance") {
         tool.max_tol = t;
     }
+    split(ctx, tool)
+}
+
+fn split(ctx: &mut ShapeContext, mut tool: ShapeDivide) -> Result<bool> {
+    tool.messages = Some(ctx.said.clone());
     if !tool.perform(true)? && tool.status(Status::Fail) {
         return Ok(false);
     }
@@ -80,10 +145,11 @@ fn changed(ctx: &mut ShapeContext, new: &Shape, reshape: &HReShape) -> bool {
 
 pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
     let whole = ctx.result().clone();
+    ctx.said = HMessages::new();
     match op {
-        Operation::DirectFaces => modify(ctx, &DirectModification),
-        Operation::ElementaryToRevolution => modify(ctx, &ConvertToRevolution),
-        Operation::SweptToElementary => modify(ctx, &SweptToElementary),
+        Operation::DirectFaces => modify(ctx, &DirectModification, ["DirectModification.NewSurface.MSG0"; 2], None),
+        Operation::ElementaryToRevolution => modify(ctx, &ConvertToRevolution, ["ConvertToRevolution.NewSurface.MSG0"; 2], None),
+        Operation::SweptToElementary => modify(ctx, &SweptToElementary, ["SweptToElementary.NewSurface.MSG0"; 2], None),
         Operation::SurfaceToBSpline => {
             let m = ConvertToBSpline {
                 extrusion: ctx.boolean("LinearExtrusionMode").unwrap_or(true),
@@ -91,14 +157,15 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
                 offset: ctx.boolean("OffsetMode").unwrap_or(true),
                 plane: false,
             };
-            modify(ctx, &m)
+            modify(ctx, &m, ["ConvertToBSpline.NewSurface.MSG0"; 2], Some(["ConvertToBSpline.NewCurve.MSG0"; 2]))
         }
         Operation::BSplineRestriction => {
             let m = BSplineRestriction::new(restriction(ctx));
-            modify(ctx, &m)
+            let surface = ["BSplineRestriction.NewSurface.MSG0", "BSplineRestriction.NewSurface.MSG1"];
+            modify(ctx, &m, surface, Some(["BSplineRestriction.NewCurve.MSG0", "BSplineRestriction.NewCurve.MSG1"]))
         }
         Operation::SameParameter => {
-            shapefix::same_parameter(&whole, ctx.boolean("Force").unwrap_or(false), ctx.real("Tolerance3d").unwrap_or(CONFUSION))?;
+            shapefix::same_parameter(&whole, ctx.boolean("Force").unwrap_or(false), ctx.real("Tolerance3d").unwrap_or(CONFUSION), Some(&ctx.said))?;
             ctx.record(&HReShape::new());
             Ok(true)
         }
@@ -135,15 +202,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
             tool.segment_mode = ctx.boolean("SegmentSurfaceMode").unwrap_or(true);
             divide(ctx, tool)
         }
-        Operation::SplitClosedEdges => {
-            let mut tool = ShapeDivide::closed_edges(&whole);
-            if !tool.perform(true)? && tool.status(Status::Fail) {
-                return Ok(false);
-            }
-            ctx.record(tool.context());
-            ctx.set_result(tool.result());
-            Ok(true)
-        }
+        Operation::SplitClosedEdges => split(ctx, ShapeDivide::closed_edges(&whole)),
         Operation::ToBezier => {
             let tool = to_bezier(ctx, &whole);
             divide(ctx, tool)
@@ -151,6 +210,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
         Operation::FixWireGaps | Operation::DropSmallEdges => {
             let reshape = HReShape::new();
             let mut f = ShapeFixWireframe::from_shape(&whole);
+            f.root.messages = Some(ctx.said.clone());
             f.root.set_context(Some(reshape.clone()));
             f.root.set_precision(ctx.real("Tolerance3d").unwrap_or(CONFUSION));
             if op == Operation::FixWireGaps {
@@ -165,6 +225,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
         Operation::FixFaceSize => {
             let reshape = HReShape::new();
             let mut f = ShapeFixFixSmallFace::new();
+            f.root.messages = Some(ctx.said.clone());
             f.root.set_context(Some(reshape.clone()));
             f.init(&whole);
             if let Some(t) = ctx.real("Tolerance") {
@@ -175,6 +236,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
         }
         Operation::DropSmallSolids => {
             let mut f = ShapeFixFixSmallSolid::new();
+            f.messages = Some(ctx.said.clone());
             if let Some(m) = ctx.integer("FixMode") {
                 f.set_fix_mode(m);
             }
@@ -193,6 +255,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
         Operation::SplitCommonVertex => {
             let reshape = HReShape::new();
             let mut f = ShapeFixSplitCommonVertex::new();
+            f.root.messages = Some(ctx.said.clone());
             f.root.set_context(Some(reshape.clone()));
             f.init(&whole);
             f.perform()?;
@@ -265,6 +328,7 @@ fn to_bezier(ctx: &ShapeContext, s: &Shape) -> ShapeDivide {
 
 fn fix_shape(ctx: &mut ShapeContext) -> Result<bool> {
     let mut sfs = ShapeFixShape::new();
+    sfs.set_messages(Some(ctx.said.clone()));
     let mode = |name| ctx.integer(name).unwrap_or(-1);
     let on = |name, default| ctx.boolean(name).unwrap_or(default);
     sfs.set_precision(ctx.real("Tolerance3d").unwrap_or(CONFUSION));
@@ -331,7 +395,10 @@ fn fix_shape(ctx: &mut ShapeContext) -> Result<bool> {
         sfs.init(ctx.result());
         sfs.perform()?;
         let new = sfs.shape();
-        changed(ctx, &new, &sfs.context().unwrap_or_default());
+        if !new.is_equal(ctx.result()) || !ctx.said.is_empty() {
+            ctx.record(&sfs.context().unwrap_or_default());
+            ctx.set_result(&new);
+        }
     }
     Ok(true)
 }

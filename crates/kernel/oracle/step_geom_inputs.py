@@ -3,7 +3,7 @@
 of them odd: axes that are parallel or have no length, radii that are negative, knots that are repeated or in the wrong
 order, trims by points and by angles. Prints the names of the files.
 
-The goldens are made with 1 4 (step_to_geom) and 2 400 (step_to_geom_all)."""
+The goldens are made with 1 4 (step_to_geom) and 2 400 (step_to_geom_many)."""
 import pathlib, random, sys
 
 folder, seed, files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])

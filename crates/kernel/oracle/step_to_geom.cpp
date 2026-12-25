@@ -26,6 +26,7 @@
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <StepData_Factors.hxx>
+#include <StepGeom_OffsetCurve3d.hxx>
 #include <StepData_StepModel.hxx>
 #include <StepGeom_Axis1Placement.hxx>
 #include <StepGeom_Axis2Placement2d.hxx>
@@ -126,6 +127,9 @@ int main(int argc, char** argv) {
     const double lengths[] = {1., 25.4, 1000., 0.1}, angles[] = {1., M_PI / 180.};
     c.factors.InitializeFactors(lengths[n % 4], angles[n / 4 % 2], 1.);
     const StepData_Factors& f = c.factors;
+    // OCCT forgets the unit of length for the distance of an offset curve.
+    for (int i = 1; i <= model->NbEntities(); ++i)
+      if (Handle(StepGeom_OffsetCurve3d) o = Handle(StepGeom_OffsetCurve3d)::DownCast(model->Value(i))) o->SetDistance(o->Distance() * f.LengthFactor());
     for (int i = 1; i <= model->NbEntities(); ++i) {
       const Handle(Standard_Transient) e = model->Value(i);
       if (Handle(StepGeom_Curve) x = Handle(StepGeom_Curve)::DownCast(e)) {

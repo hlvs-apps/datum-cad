@@ -23,7 +23,7 @@
 #   ="NAME"/"ITEM" the names in messages, then |FLAGS. `name!`: none of what the field says. `*name` is derived. `-name` is
 #   written but not read. The flags:
 #     read=F write=F fill=F   the function F of special.rs, with this word before its name (fill: sets several fields)
-#     as=CLASS                a select type that only takes this class when it is read
+#     as=CLASS                only this class is taken when it is read
 #     noparam                 no parameter of the file
 #     strict                  nothing more is read after a wrong value
 #     no=N                    the number of the parameter in messages, if it is another one
@@ -1542,6 +1542,7 @@ class StepShape_BoxedHalfSpace : StepShape_HalfSpaceSolid
 class StepShape_BrepWithVoids : StepShape_ManifoldSolidBrep
   voids: [StepShape_OrientedClosedShell]
   step BREP_WITH_VOIDS BRWTVD
+  params name, outer |as=StepShape_ClosedShell, voids
 
 class StepShape_ClosedShell : StepShape_ConnectedFaceSet
   step CLOSED_SHELL CLSSHL
@@ -1675,6 +1676,7 @@ class StepShape_FaceSurface : StepShape_Face
 
 class StepShape_FacetedBrep : StepShape_ManifoldSolidBrep
   step FACETED_BREP FCTBR
+  params name, outer |as=StepShape_ClosedShell
 
 class StepShape_FacetedBrepAndBrepWithVoids : StepShape_ManifoldSolidBrep
   voids: [StepShape_OrientedClosedShell]
@@ -1683,7 +1685,7 @@ class StepShape_FacetedBrepAndBrepWithVoids : StepShape_ManifoldSolidBrep
   part BREP_WITH_VOIDS voids
   part FACETED_BREP
   part GEOMETRIC_REPRESENTATION_ITEM
-  part MANIFOLD_SOLID_BREP outer
+  part MANIFOLD_SOLID_BREP outer |as=StepShape_ClosedShell
   part REPRESENTATION_ITEM name
   part SOLID_MODEL
   share outer, voids
@@ -1729,7 +1731,7 @@ class StepShape_LoopAndPath : StepShape_TopologicalRepresentationItem
   part TOPOLOGICAL_REPRESENTATION_ITEM
 
 class StepShape_ManifoldSolidBrep : StepShape_SolidModel
-  outer: StepShape_ClosedShell
+  outer: StepShape_ConnectedFaceSet
   step MANIFOLD_SOLID_BREP MNSLBR
 
 class StepShape_ManifoldSurfaceShapeRepresentation : StepShape_ShapeRepresentation

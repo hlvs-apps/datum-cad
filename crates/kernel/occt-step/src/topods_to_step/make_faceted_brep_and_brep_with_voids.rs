@@ -50,6 +50,6 @@ pub fn make_faceted_brep_and_brep_with_voids(
         fp.add_warning(s, " Solid contains no Shell to be mapped to FacetedBrepAndBrepWithVoids");
         return Ok(None);
     }
-    let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer };
+    let base = ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer: outer.map(Into::into) };
     Ok(Some(model.make(ss::FacetedBrepAndBrepWithVoids { base, voids })))
 }

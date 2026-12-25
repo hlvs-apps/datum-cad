@@ -21,7 +21,7 @@ fn make(model: &mut StepModel, s: &Shell, fp: &mut FinderProcess, factors: &Step
     add_results(fp, &tool)?;
     let Ok(built) = built else { return Ok((None, None)) };
     let brep = closed_shell(model, built.item).map(|outer| {
-        model.make(ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer: Some(outer) })
+        model.make(ss::ManifoldSolidBrep { base: ss::SolidModel { base: item() }, outer: Some(outer.into()) })
     });
     Ok((brep, built.tessellated))
 }

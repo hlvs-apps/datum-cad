@@ -703,6 +703,7 @@ impl ShapeFixWire {
         }
         let at = if num > 0 { num } else { self.nb_edges() };
         let e = self.analyzer.edge(at);
+        let given = e.clone();
         let face = self.face();
         let sae = ShapeAnalysisEdge::new();
         let b = Builder;
@@ -795,6 +796,9 @@ impl ShapeFixWire {
             if split {
                 self.statuses.last_fix |= enc(Status::Done8);
             }
+        }
+        if self.last_fix_status(Status::Done) && self.shape.is_some() {
+            self.root.warn(&given, "FixAdvWire.FixIntersection.MSG5");
         }
         Ok(self.last_fix_status(Status::Done))
     }
@@ -944,7 +948,14 @@ impl ShapeFixWire {
         if cut_edge1 || cut_edge2 {
             self.statuses.last_fix |= enc(Status::Done7);
         }
+        self.warn_crossing();
         Ok(true)
+    }
+
+    fn warn_crossing(&self) {
+        if let Some(w) = &self.shape {
+            self.root.warn(w, "FixAdvWire.FixIntersection.MSG10");
+        }
     }
 
     /// FixIntersectingEdges(num1, num2): tolerances that cover the crossing of two edges that are no neighbours.
@@ -1059,6 +1070,7 @@ impl ShapeFixWire {
                 b.update_vertex_tol(v, t)?;
             }
         }
+        self.warn_crossing();
         Ok(true)
     }
 

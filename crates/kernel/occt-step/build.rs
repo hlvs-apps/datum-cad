@@ -640,7 +640,10 @@ impl<'a> Writer<'a> {
             let source = a.flags.iter().find_map(|f| f.strip_prefix("as="));
             let mut v = match (hook, source) {
                 (Some(h), _) => format!("special::read_{h}(cx, num, @, \"{msg}\")"),
-                (_, Some(s)) => format!("cx.read_entity::<{}>(num, @, \"{msg}\").into()", self.path(s)),
+                (_, Some(s)) => {
+                    let into = if self.is_select(&ty) { ".into()" } else { ".map(Into::into)" };
+                    format!("cx.read_entity::<{}>(num, @, \"{msg}\"){into}", self.path(s))
+                }
                 _ => self.read_value(&ty, &msg, &item, a),
             };
             // `@` stands for the number of the parameter.

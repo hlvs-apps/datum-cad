@@ -7,8 +7,9 @@ use occt_shapeanalysis::prelude::*;
 
 use crate::{Error, Result};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ShapeFixFixSmallSolid {
+    pub messages: Option<HMessages>,
     fix_mode: i32,
     volume_threshold: f64,
     width_factor_threshold: f64,
@@ -16,7 +17,7 @@ pub struct ShapeFixFixSmallSolid {
 
 impl Default for ShapeFixFixSmallSolid {
     fn default() -> Self {
-        ShapeFixFixSmallSolid { fix_mode: 0, volume_threshold: INFINITE, width_factor_threshold: INFINITE }
+        ShapeFixFixSmallSolid { messages: None, fix_mode: 0, volume_threshold: INFINITE, width_factor_threshold: INFINITE }
     }
 }
 
@@ -151,6 +152,12 @@ impl ShapeFixFixSmallSolid {
         Ok(true)
     }
 
+    fn warn(&self, s: &Shape, message: &'static str) {
+        if let Some(m) = &self.messages {
+            m.send(s, message);
+        }
+    }
+
     /// Remove: the shape without its small solids.
     pub fn remove(&self, shape: &Shape, context: &HReShape) -> Result<Shape> {
         if !self.is_thresholds_set() || !is_valid_input(shape) {
@@ -159,6 +166,7 @@ impl ShapeFixFixSmallSolid {
         for solid in Explorer::find(shape, ShapeEnum::Solid) {
             if self.is_small(&solid)? {
                 context.remove(&solid);
+                self.warn(&solid, "ShapeFix.FixSmallSolid.MSG0");
             }
         }
         Ok(context.apply(shape))
@@ -191,6 +199,7 @@ impl ShapeFixFixSmallSolid {
                             bound_list(&mut to_add, &outer).extend(others);
                         }
                         context.remove(&solid);
+                        self.warn(&solid, "ShapeFix.FixSmallSolid.MSG1");
                     }
                     None => left.push(solid),
                 }

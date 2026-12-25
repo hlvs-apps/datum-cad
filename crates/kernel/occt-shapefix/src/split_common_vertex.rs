@@ -87,6 +87,9 @@ impl ShapeFixSplitCommonVertex {
                     }
                 }
             }
+            if !new_vertices.is_empty() {
+                self.root.warn(&self.shape, "Fix.SplitCommonVertex.MSG0");
+            }
         }
         self.shape = ctx.apply(&self.shape);
         Ok(())

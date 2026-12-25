@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use occt_geom::geom2d::{Curve2d, Line2d};
-use occt_geom::{Curve, Line, Plane, Surface};
+use occt_geom::{GeomCurve, Curve, Line, Plane, Surface};
 use occt_gp::{Ax3, Pnt, Trsf};
 use occt_step::destep::Parameters;
 use occt_step::entities::{step_geom as sg, Any, Ref};
@@ -177,7 +177,22 @@ fn same_geometry_as_occt() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_geometry_as_occt_for_many_files() {
-    compare("step_to_geom_all", 2, 3);
+    compare("step_to_geom_many", 2, 3);
+}
+
+/// A circle of 1 inch and its offset by half an inch: the distance is a length of the file as the radius is.
+#[test]
+fn the_distance_of_an_offset_curve_is_in_the_unit_of_the_file() {
+    let text = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n\
+        #3=DIRECTION('',(1.,0.,0.));\n#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5=CIRCLE('',#4,1.);\n\
+        #6=OFFSET_CURVE_3D('',#5,-0.5,.F.,#2);\nENDSEC;\nEND-ISO-10303-21;\n";
+    let mut model = StepModel::new(Parameters::from_static());
+    step_file_read(text.as_bytes().to_vec(), &mut model).unwrap();
+    let mut inches = StepFactors::default();
+    inches.initialize(25.4, 1., 1.);
+    let made = to_geom::make_curve(&model, model.cast(model.value(6)).unwrap(), &inches).unwrap().unwrap();
+    let radius = made.value(1.).unwrap().distance(&Pnt::new(0., 0., 0.));
+    assert!((radius - 1.5 * 25.4).abs() < 1e-12, "{radius}");
 }
 
 /// Curves and surfaces that are made of each other, which OCCT follows until it has no stack left.
