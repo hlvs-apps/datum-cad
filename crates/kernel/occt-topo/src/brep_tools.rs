@@ -999,4 +999,3 @@ pub fn read(text: &str) -> Result<ReadResult> {
     let shape = read_ref(&mut i, &shapes, shapes.len(), &sets)?.unwrap_or_default();
     Ok(ReadResult { shape, shapes, locations: sets.locations })
 }
-
