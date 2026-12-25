@@ -10,4 +10,4 @@
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
-| `occt-topopebrep`, `ds/tki.rs` | Goes through the indices of a kind in ascending order. | OCCT goes by the buckets of its hash map. The orders are the same as long as no index is larger than the number of buckets. |
+| `occt-topopebrep`, `ds/process_interferences_tool.rs`, `fun_select3d_i` | An interference that another one stands for leaves the list it is in. | OCCT removes it from another list, with an iterator of this one. That breaks both lists, and other interferences get lost. Fillets do not reach it. |

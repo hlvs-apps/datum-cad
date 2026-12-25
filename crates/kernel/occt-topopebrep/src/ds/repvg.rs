@@ -9,7 +9,7 @@ use crate::ds::{fds_parameter, fun_ds_getoov, DataStructure, HInterference, Kind
 use crate::error::{Error, Result};
 use crate::maps::DataMapOfInteger;
 
-/// `FDS_repvg2`, TopOpeBRepDS_repvg.cxx line 41: `li` -> `rli` (the reduced ones) + `li`.
+/// `FDS_repvg2`, TopOpeBRepDS_repvg.cxx line 39: `li` -> `rli` (the reduced ones) + `li`.
 pub fn fds_repvg2(
     bds: &DataStructure,
     eix: i32,
@@ -126,7 +126,7 @@ pub fn fds_repvg2(
     Ok(())
 }
 
-/// `FDS_repvg`, TopOpeBRepDS_repvg.cxx line 247: `loi` -> `rloi` + `loi`, face by face. An interference that is alone on
+/// `FDS_repvg`, TopOpeBRepDS_repvg.cxx line 246: `loi` -> `rloi` + `loi`, face by face. An interference that is alone on
 /// its face is dropped.
 pub fn fds_repvg(
     bds: &DataStructure,

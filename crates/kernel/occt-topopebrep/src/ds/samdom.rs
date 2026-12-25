@@ -15,7 +15,7 @@ pub struct SameDomains {
 }
 
 impl SameDomains {
-    /// `FDSSDM_prepare`, TopOpeBRepDS_samdom.cxx line 54.
+    /// `FDSSDM_prepare`, TopOpeBRepDS_samdom.cxx line 50.
     pub fn prepare(hds: &Rc<HDataStructure>) -> Self {
         let mut r = Self { hds: Rc::clone(hds), gps: IndexedDataMapOfShape::new() };
         for i in 1..=hds.nb_shapes() {
@@ -35,7 +35,7 @@ impl SameDomains {
         r
     }
 
-    /// `FDSSDM_makes1s2`, TopOpeBRepDS_samdom.cxx line 105: `l1` gets `s`, and both lists are completed with the shapes
+    /// `FDSSDM_makes1s2`, TopOpeBRepDS_samdom.cxx line 102: `l1` gets `s`, and both lists are completed with the shapes
     /// of the data structure that have the same domain. New shapes come first.
     pub fn makes1s2(&self, s: &Shape, l1: &mut Vec<Shape>, l2: &mut Vec<Shape>) {
         l1.push(s.clone());
@@ -61,7 +61,7 @@ impl SameDomains {
         added
     }
 
-    /// `FDSSDM_s1s2makesordor`, TopOpeBRepDS_samdom.cxx line 171: sorts the shapes of both lists into those oriented like
+    /// `FDSSDM_s1s2makesordor`, TopOpeBRepDS_samdom.cxx line 166: sorts the shapes of both lists into those oriented like
     /// the first shape of `ls1`, and the others.
     pub fn s1s2makesordor(&self, ls1: &[Shape], ls2: &[Shape], lso: &mut Vec<Shape>, ldo: &mut Vec<Shape>) {
         let Some(sref) = ls1.first() else {
@@ -76,12 +76,12 @@ impl SameDomains {
         }
     }
 
-    /// `FDSSDM_hass1s2`, TopOpeBRepDS_samdom.cxx line 228.
+    /// `FDSSDM_hass1s2`, TopOpeBRepDS_samdom.cxx line 215.
     pub fn hass1s2(&self, s: &Shape) -> bool {
         self.gps.contains(s)
     }
 
-    /// `FDSSDM_s1s2`, TopOpeBRepDS_samdom.cxx line 236.
+    /// `FDSSDM_s1s2`, TopOpeBRepDS_samdom.cxx line 223.
     pub fn s1s2(&self, s: &Shape, ls1: &mut Vec<Shape>, ls2: &mut Vec<Shape>) {
         ls1.clear();
         ls2.clear();
@@ -94,7 +94,7 @@ impl SameDomains {
         }
     }
 
-    /// `FDSSDM_sordor`, TopOpeBRepDS_samdom.cxx line 254: the shapes with the domain of `s`, those oriented like it and
+    /// `FDSSDM_sordor`, TopOpeBRepDS_samdom.cxx line 241: the shapes with the domain of `s`, those oriented like it and
     /// the others.
     pub fn sordor(&self, s: &Shape, lso: &mut Vec<Shape>, ldo: &mut Vec<Shape>) {
         lso.clear();
@@ -105,17 +105,17 @@ impl SameDomains {
     }
 }
 
-/// `FDSSDM_contains`, TopOpeBRepDS_samdom.cxx line 264: is `s` one of the shapes?
+/// `FDSSDM_contains`, TopOpeBRepDS_samdom.cxx line 252: is `s` one of the shapes?
 pub fn contains(s: &Shape, l: &[Shape]) -> bool {
     l.iter().any(|sl| sl.is_same(s))
 }
 
-/// `FDSSDM_copylist`, TopOpeBRepDS_samdom.cxx line 278: appends the elements `i1` to `i2` of a list, counted from 1.
+/// `FDSSDM_copylist`, TopOpeBRepDS_samdom.cxx line 267: appends the elements `i1` to `i2` of a list, counted from 1.
 pub fn copylist_range(lin: &[Shape], i1: usize, i2: usize, lou: &mut Vec<Shape>) {
     lou.extend(lin.iter().take(i2).skip(i1.saturating_sub(1)).cloned());
 }
 
-/// `FDSSDM_copylist`, TopOpeBRepDS_samdom.cxx line 294: appends a list.
+/// `FDSSDM_copylist`, TopOpeBRepDS_samdom.cxx line 284: appends a list.
 pub fn copylist(lin: &[Shape], lou: &mut Vec<Shape>) {
     copylist_range(lin, 1, lin.len(), lou);
 }

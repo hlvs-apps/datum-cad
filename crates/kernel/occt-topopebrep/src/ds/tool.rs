@@ -37,7 +37,7 @@ fn fds_sort_gb(
     }
 }
 
-/// `TopOpeBRepDS_TOOL::EShareG`, TopOpeBRepDS_TOOL.cxx line 86: the edges that share the geometry of `e`, and their
+/// `TopOpeBRepDS_TOOL::EShareG`, TopOpeBRepDS_TOOL.cxx line 82: the edges that share the geometry of `e`, and their
 /// number. The C++ gives them in the order of a hash of addresses, this in the order they are found.
 pub fn e_share_g(hds: &Rc<HDataStructure>, e: &Edge, l_esd: &mut Vec<Shape>) -> Result<i32> {
     l_esd.clear();
@@ -98,14 +98,14 @@ pub fn e_share_g(hds: &Rc<HDataStructure>, e: &Edge, l_esd: &mut Vec<Shape>) -> 
     Ok(l_esd.len() as i32)
 }
 
-/// `TopOpeBRepDS_TOOL::ShareG`, TopOpeBRepDS_TOOL.cxx line 202: have the two shapes the same domain?
+/// `TopOpeBRepDS_TOOL::ShareG`, TopOpeBRepDS_TOOL.cxx line 189: have the two shapes the same domain?
 pub fn share_g(hds: &Rc<HDataStructure>, i1: i32, i2: i32) -> bool {
     let s1 = hds.shape(i1, true);
     let s2 = hds.shape(i2, true);
     hds.has_same_domain(&s1, true) && hds.same_domain(&s1).iter().any(|s| s.is_same(&s2))
 }
 
-/// `TopOpeBRepDS_TOOL::GetEsd`, TopOpeBRepDS_TOOL.cxx line 231: an edge of `s` with the domain of the edge `ie`.
+/// `TopOpeBRepDS_TOOL::GetEsd`, TopOpeBRepDS_TOOL.cxx line 216: an edge of `s` with the domain of the edge `ie`.
 pub fn get_esd(hds: &Rc<HDataStructure>, s: &Shape, ie: i32, iesd: &mut i32) -> bool {
     *iesd = 0;
     let mut mesd_s = IndexedMapOfShape::new();
@@ -126,7 +126,7 @@ pub fn get_esd(hds: &Rc<HDataStructure>, s: &Shape, ie: i32, iesd: &mut i32) -> 
     }
 }
 
-/// `TopOpeBRepDS_TOOL::ShareSplitON`, TopOpeBRepDS_TOOL.cxx line 280: a split ON that two edges of one domain have in
+/// `TopOpeBRepDS_TOOL::ShareSplitON`, TopOpeBRepDS_TOOL.cxx line 261: a split ON that two edges of one domain have in
 /// common.
 pub fn share_split_on(
     hds: &Rc<HDataStructure>,
@@ -160,7 +160,7 @@ pub fn share_split_on(
     }
 }
 
-/// `TopOpeBRepDS_TOOL::GetConfig`, TopOpeBRepDS_TOOL.cxx line 363: how two edges with the same domain lie to each other.
+/// `TopOpeBRepDS_TOOL::GetConfig`, TopOpeBRepDS_TOOL.cxx line 333: how two edges with the same domain lie to each other.
 /// `config` is 1 (same) or 2 (different), 0 where it returns `false`.
 pub fn get_config(
     hds: &Rc<HDataStructure>,

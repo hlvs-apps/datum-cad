@@ -35,7 +35,7 @@ fn orientation_in(i: &HInterference) -> Orientation {
     i.get().transition().orientation(State::In)
 }
 
-/// `FDS_reduceONFACEinterferences`, TopOpeBRepDS_EIR.cxx line 47: when a transition at a point is (ON,FACE), those at
+/// `FDS_reduceONFACEinterferences`, TopOpeBRepDS_EIR.cxx line 49: when a transition at a point is (ON,FACE), those at
 /// points that are not go.
 fn fds_reduce_onface_interferences(li: &mut Vec<HInterference>) {
     let is_point = |i: &Interference| i.geometry_type() == Kind::Point;
@@ -57,7 +57,7 @@ fn transition_of(tool: &Edge3dInterferenceTool) -> Result<Transition> {
     Ok(t)
 }
 
-/// `FUN_ReducerEdge3d`, TopOpeBRepDS_EIR.cxx line 106.
+/// `FUN_ReducerEdge3d`, TopOpeBRepDS_EIR.cxx line 107.
 ///
 /// `li = { I3d = (TonFACE, G=POINT/VERTEX, S=EDGE) }`;
 /// `{I3d}` --reducing processing-> `I3d' = (TonFACE, G=POINT/VERTEX, S=FACE)`; `li` -> `reduced_li` + `li`.
@@ -200,7 +200,7 @@ fn fun_reducer_edge3d(
     Ok(())
 }
 
-/// `FUN_ReducerEdge`, TopOpeBRepDS_EIR.cxx line 372.
+/// `FUN_ReducerEdge`, TopOpeBRepDS_EIR.cxx line 377.
 fn fun_reducer_edge(
     six: i32,
     bds: &DataStructure,
@@ -216,7 +216,7 @@ fn is_forward_reversed(o1: Orientation, o2: Orientation) -> bool {
     o1 == Orientation::Forward && o2 == Orientation::Reversed
 }
 
-/// `FUN_ReducerSDEdge`, TopOpeBRepDS_EIR.cxx line 385.
+/// `FUN_ReducerSDEdge`, TopOpeBRepDS_EIR.cxx line 389.
 fn fun_reducer_sd_edge(
     six: i32,
     bds: &DataStructure,
@@ -299,7 +299,7 @@ fn fun_reducer_sd_edge(
     Ok(())
 }
 
-/// `FUN_reclSE2`, TopOpeBRepDS_EIR.cxx line 510: reducing `li = {I = (T(edge),G0,edge)}`.
+/// `FUN_reclSE2`, TopOpeBRepDS_EIR.cxx line 507: reducing `li = {I = (T(edge),G0,edge)}`.
 ///
 /// The edge `six` is same domain with the edge SE: `{I1 = (OU/IN(SE),VG,SE), I2 = (IN/OU(SE),VG,SE))}` ->
 /// `Ir = (IN/IN(SE),VG,SE)`.
@@ -342,7 +342,7 @@ fn fun_recl_se2(
     Ok(())
 }
 
-/// `FUN_reclSE`, TopOpeBRepDS_EIR.cxx line 616.
+/// `FUN_reclSE`, TopOpeBRepDS_EIR.cxx line 610.
 pub fn fun_recl_se(
     eix: i32,
     bds: &DataStructure,
@@ -368,7 +368,7 @@ pub fn fun_recl_se(
     Ok(())
 }
 
-/// `FUN_unkeepEVIonGb1`, TopOpeBRepDS_EIR.cxx line 654: of `li = {I attached to <E> = (T,G,S)}`, unkeeps `I = EVI` with
+/// `FUN_unkeepEVIonGb1`, TopOpeBRepDS_EIR.cxx line 651: of `li = {I attached to <E> = (T,G,S)}`, unkeeps `I = EVI` with
 /// `G` = vertex of E.
 fn fun_unkeep_evi_on_gb1(bds: &DataStructure, eix: i32, li: &mut Vec<HInterference>) -> Result<()> {
     let e = topods::edge(&bds.shape(eix, true))?;
@@ -386,7 +386,7 @@ fn fun_unkeep_evi_on_gb1(bds: &DataStructure, eix: i32, li: &mut Vec<HInterferen
     Ok(())
 }
 
-/// `FUN_keepl3dF`, TopOpeBRepDS_EIR.cxx line 696: `l3dfkeep` gets the interferences of `l3df` whose geometry has none in
+/// `FUN_keepl3dF`, TopOpeBRepDS_EIR.cxx line 690: `l3dfkeep` gets the interferences of `l3df` whose geometry has none in
 /// `lr3dfe`.
 fn fun_keepl3d_f(l3df: &[HInterference], lr3dfe: &[HInterference], l3dfkeep: &mut Vec<HInterference>) -> Result<()> {
     let mut tki = Tki::new();
@@ -401,7 +401,7 @@ fn fun_keepl3d_f(l3df: &[HInterference], lr3dfe: &[HInterference], l3dfkeep: &mu
     Ok(())
 }
 
-/// `FUN_reducepure2dI0`, TopOpeBRepDS_EIR.cxx line 726: `li` is attached to a section edge.
+/// `FUN_reducepure2dI0`, TopOpeBRepDS_EIR.cxx line 719: `li` is attached to a section edge.
 ///
 /// `2dI1=(REVERSED(ftrasha1),G,ES)`, `2dI2=(FORWARD(ftrasha2),G,ES)`: for the compute of splitON(EIX), reduce
 /// `2dI1+2dI2 -> 2dR=(IN(ftrasha1,ftrasha2)`. `li` -> `rli` + `li`.
@@ -436,7 +436,7 @@ fn fun_reducepure2d_i0(li: &mut Vec<HInterference>, rli: &mut Vec<HInterference>
     li.clear();
 }
 
-/// `FUN_reducepure2dI`, TopOpeBRepDS_EIR.cxx line 787.
+/// `FUN_reducepure2dI`, TopOpeBRepDS_EIR.cxx line 774.
 fn fun_reducepure2d_i(li: &mut Vec<HInterference>, rli: &mut Vec<HInterference>) -> Result<()> {
     let mut tki = Tki::new();
     tki.fill_on_geometry(li)?;
@@ -451,7 +451,7 @@ fn fun_reducepure2d_i(li: &mut Vec<HInterference>, rli: &mut Vec<HInterference>)
     Ok(())
 }
 
-/// `FUN_ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 846: for the interferences `li` of the edge `eix` at one
+/// `FUN_ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 827: for the interferences `li` of the edge `eix` at one
 /// geometry.
 fn fun_process_edge_interferences(eix: i32, hds: &Rc<HDataStructure>, li: &mut Vec<HInterference>) -> Result<()> {
     let bds = hds.ds();
@@ -578,7 +578,7 @@ impl Eir {
         Self { hds: Rc::clone(hds) }
     }
 
-    /// `TopOpeBRepDS_EIR::ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 826.
+    /// `TopOpeBRepDS_EIR::ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 809.
     pub fn process_edge_interferences(&mut self) -> Result<()> {
         for i in indices_of_type(self.hds.ds(), ShapeEnum::Edge) {
             self.process_edge_interferences_of(i)?;
@@ -586,7 +586,7 @@ impl Eir {
         Ok(())
     }
 
-    /// `TopOpeBRepDS_EIR::ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 993. What the C++ does behind
+    /// `TopOpeBRepDS_EIR::ProcessEdgeInterferences`, TopOpeBRepDS_EIR.cxx line 962. What the C++ does behind
     /// `if (!performPNC) return`, with `performPNC` false, never runs and is left out.
     pub fn process_edge_interferences_of(&mut self, eix: i32) -> Result<()> {
         let bds = self.hds.ds();
@@ -661,7 +661,7 @@ impl Eir {
     }
 }
 
-/// `CheckInterferenceIsValid`, TopOpeBRepDS_EIR.cxx line 1165: is the point of the interference on both edges?
+/// `CheckInterferenceIsValid`, TopOpeBRepDS_EIR.cxx line 1163: is the point of the interference on both edges?
 fn check_interference_is_valid(
     i: &HInterference,
     the_edge: &Edge,

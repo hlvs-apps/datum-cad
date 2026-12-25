@@ -40,7 +40,7 @@ pub fn make_epv_interference(t: &Transition, si: i32, gi: i32, p: f64, gk: Kind,
     }
 }
 
-/// `MakeEPVInterference`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 83: with the kind `sk` of the support `s`.
+/// `MakeEPVInterference`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 81: with the kind `sk` of the support `s`.
 pub fn make_epv_interference_on(
     t: &Transition,
     s: i32,
@@ -84,7 +84,7 @@ pub fn fun_select_trash_ainterference(
     Ok(select(l1, l2, |i| i.transition().shape_before() == sha2 || i.transition().shape_after() == sha2))
 }
 
-/// `FUN_selectITRASHAinterference`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 142.
+/// `FUN_selectITRASHAinterference`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 141.
 pub fn fun_select_itrash_ainterference(
     l1: &mut Vec<HInterference>,
     index: i32,
@@ -239,7 +239,7 @@ impl VertexOnShapes {
     }
 }
 
-/// `FUN_select3dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 530.
+/// `FUN_select3dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 531.
 ///
 /// Attached to a given edge, `lfe = {I=(T(face),G=POINT,S=EDGE)}/ {I=(T(face),G=VERTEX,S=EDGE)}` is a set of
 /// interferences of the same kind of geometry. It is split into `l3dfe`, sets of interferences with the same geometry
@@ -361,7 +361,7 @@ fn fun_find3d_ise_same_isf(i1: &HInterference, l: &[HInterference]) -> Option<us
     })
 }
 
-/// `FUN_select3dISEsameISF`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 778.
+/// `FUN_select3dISEsameISF`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 773.
 ///
 /// To each `I3d = (T(face),G=POINT/VERTEX,S=EDGE)` of `l3dfe` belongs an `I3d' = (T(face),G=POINT/VERTEX,S=FACE)` in
 /// `l3df`:
@@ -397,7 +397,7 @@ fn fun_select3d_ise_same_isf(
     l3df.len() as i32
 }
 
-/// `FUN_select2dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 850: `li` -> `l2di` + `li`.
+/// `FUN_select2dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 847: `li` -> `l2di` + `li`.
 ///
 /// - `trasha_k` is a face: `l2di = {I2d = (T on same domain faces, G,S)}`;
 /// - `trasha_k` is an edge: `l2di = {I2d = (T on same edge, G,S)}`.
@@ -460,7 +460,7 @@ pub fn fun_select2d_i(
     Ok(l2di.len() as i32)
 }
 
-/// `FUN_selectpure2dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 971: `lfe` -> `lfe` + `l2dfe`, with
+/// `FUN_selectpure2dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 981: `lfe` -> `lfe` + `l2dfe`, with
 /// `l2dfe = {I2dFE = (T(face),G,S=edge) / we cannot find (T(face),G,face)}`.
 pub fn fun_selectpure2d_i(lf: &[HInterference], lfe: &mut Vec<HInterference>, l2dfe: &mut Vec<HInterference>) -> i32 {
     l2dfe.clear();
@@ -470,7 +470,7 @@ pub fn fun_selectpure2d_i(lf: &[HInterference], lfe: &mut Vec<HInterference>, l2
     })
 }
 
-/// `FUN_select1dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 1015: attached to an edge E,
+/// `FUN_select1dI`, TopOpeBRepDS_ProcessInterferencesTool.cxx line 1028: attached to an edge E,
 /// `li = {I=(T(ES),G,ES)}` -> `l1di` + `li`.
 ///
 /// `l1di` contains `{(I1,I2) / I1=(T1(ES1),VG,ES1), I2=(T2(ES2),VG,ES2), E sdm ES1, ES2}`.
