@@ -11,7 +11,7 @@ use occt_int2d::GInter;
 
 use super::mini_path::{Connexion, ConnexionId, MiniPath};
 use super::{at, at_mut, Geometry};
-use crate::bisector::JoinType;
+use crate::bisector::{JoinType, Rules};
 use crate::offset_adaptor::offset_adaptor;
 use crate::{Error, Result};
 
@@ -62,6 +62,7 @@ impl Circuit {
         is_closed: &[bool],
         ind_ref_line: i32,
         trigo: bool,
+        rules: Rules,
     ) -> Result<Circuit> {
         let mut c = Circuit {
             direction: if trigo { 1. } else { -1. },
@@ -104,7 +105,7 @@ impl Circuit {
         }
 
         // Several lines: the connections that join them.
-        let mut road = MiniPath::new(&fig, ind_ref_line, trigo)?;
+        let mut road = MiniPath::new(&fig, ind_ref_line, trigo, rules)?;
         for (i, line) in fig.iter_mut().enumerate() {
             if open[i] {
                 let index = i as i32 + 1;

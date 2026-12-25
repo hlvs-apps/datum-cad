@@ -144,12 +144,14 @@ impl MakeWireOffset {
                 f
             }
         };
+        // OCCT keeps the turned wires, and the other side is then built from them.
+        let mut wires = self.wires.clone();
         let wires2 = Explorer::find(face.as_shape(), ShapeEnum::Wire);
         if wires2.more() {
             let (o1, o2) = (first.orientation(), wires2.current().orientation());
             if (o1 == o2 && is_positive) || (o1 == o2.complement() && !is_positive) {
                 side.was_reversed = true;
-                for w in &mut self.wires {
+                for w in &mut wires {
                     *w = w.reversed();
                 }
             }
@@ -157,7 +159,7 @@ impl MakeWireOffset {
 
         let mut closed = Vec::new();
         let mut open = Vec::new();
-        for w in &self.wires {
+        for w in &wires {
             let (vf, vl) = wire_vertices(&topods::wire(w)?);
             if w.closed() || vf.is_same(&vl) {
                 closed.push(w.clone());

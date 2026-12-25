@@ -306,20 +306,17 @@ fn check(c: &Value) -> Tally {
 }
 
 macro_rules! families {
-    ($($why:literal: $($name:ident)*;)*) => { $($(
+    ($($name:ident)*) => { $(
         #[test]
-        #[ignore = $why]
+        #[ignore = "needs OCCT_GOLDENS"]
         fn $name() {
             run(stringify!($name));
         }
-    )*)* };
+    )* };
 }
-families! {
-    "needs OCCT_GOLDENS": housings plates texts polygons booleans sections moved curves opens;
-    "fault: an ellipse whose axes differ by the last digit is refused (needs OCCT_GOLDENS)": gears covers;
-}
+families! { housings gears plates covers texts polygons booleans sections moved curves opens }
 
-/// One call of the file of faults: here the answer has to be right, whatever OCCT says.
+/// Single calls out of longer runs that once came out wrong. The answer has to be right, whatever OCCT says.
 fn right(name: &str) {
     let cases = golden("offset2d_check_faults");
     let c = cases.iter().find(|c| c["name"] == name).unwrap();
@@ -328,37 +325,42 @@ fn right(name: &str) {
     assert!(t.n == 1 && wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-macro_rules! faults {
-    ($($why:literal: $($name:ident $case:literal)*;)*) => { $($(
+macro_rules! single_calls {
+    ($($name:ident $case:literal)*) => { $(
         #[test]
-        #[ignore = $why]
         fn $name() {
             right($case);
         }
-    )*)* };
+    )* };
 }
-faults! {
-    // GccAna_Circ2dBisec::ThisSolution: OCCT's release build makes the ellipse, gp_Elips2d here refuses it.
-    "fault: refused, two circles about nearly the same centre": gear_with_a_bore "gear-with-bore" cover_with_a_bolt_circle "cover-with-bolt-circle";
-    // The same with gp_Dir2d.
-    "fault: refused, a hole that touches the border": plate_with_a_hole_at_the_border "plate-hole-at-the-border";
-    // circles_that_meet of offset_wire.rs
-    "fault: wrong wire, a bore cut in three": six_teeth_with_a_bore "six-teeth-with-bore" disc_with_a_notch_and_a_hole "disc-notch-and-hole";
-    "fault: wrong wire with sharp corners, circles cut in three": sharp_disc_with_an_eccentric_bore "disc-eccentric-bore-sharp";
-    // parallel_l1_l2 of mat2d/mini_path.rs, where OCCT goes on without a connection
-    "fault: refused with tangent corners, openings that have only parallel sides": tangent_plate_with_openings "plate-with-openings-tangent";
-    // Tool2d::create_bisector asks for item 0. OCCT's release build does not check that and takes the first one.
-    "fault: refused with sharp corners, where OCCT reads out of range and is right": sharp_cover_with_seven_holes "cover-with-seven-holes-sharp";
-    // Sector::by_reference of bisector/ana.rs
-    "fault: wrong wires, a bisector runs the wrong way": disc_with_a_square_hole_and_a_bay "disc-square-hole-and-bay" disc_with_two_openings "disc-two-openings" disc_with_a_bay_and_a_step "disc-bay-and-step";
-    // The constant FAR of trim_edge_tool.rs
-    "fault: sharp corners, a crossing found with a widened tolerance is thrown away": sharp_disc_with_a_lug "disc-with-lug-sharp" sharp_disc_with_a_keyhole "disc-keyhole-sharp";
+single_calls! {
+    // An ellipse whose minor axis is the longer one by the last digit.
+    gear_with_a_bore "gear-with-bore"
+    cover_with_a_bolt_circle "cover-with-bolt-circle"
+    // The connection of two contours that touch has no length.
+    plate_with_a_hole_at_the_border "plate-hole-at-the-border"
+    // The number of edges is that of ten rounds before by chance.
+    six_teeth_with_a_bore "six-teeth-with-bore"
+    // The point where two bisectors meet lies beside a corner that is not nearest there.
+    disc_with_a_notch_and_a_hole "disc-notch-and-hole"
+    disc_with_a_square_hole_and_a_bay "disc-square-hole-and-bay"
+    disc_with_two_openings "disc-two-openings"
+    disc_with_a_bay_and_a_step "disc-bay-and-step"
+    // The parallel of a whole circle has a piece that runs over the start of the circle.
+    sharp_disc_with_an_eccentric_bore "disc-eccentric-bore-sharp"
+    // Openings that have only parallel sides with others.
+    tangent_plate_with_openings "plate-with-openings-tangent"
+    // Bisectors that do not meet keep the point of the edge before.
+    sharp_cover_with_seven_holes "cover-with-seven-holes-sharp"
+    // Crossings that are found with a wide tolerance only.
+    sharp_disc_with_a_lug "disc-with-lug-sharp"
+    sharp_disc_with_a_keyhole "disc-keyhole-sharp"
 }
 
 /// One object asked for one distance after the other gives what a new object gives, and tells the same origin of the
 /// edges.
 #[test]
-#[ignore = "fault: the origin of an edge is lost after a call that replaced it (needs OCCT_GOLDENS)"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn one_object_for_all_distances() {
     let (mut n, mut bad) = (0, Vec::new());
     for family in ["housings", "covers", "curves", "booleans", "gears"] {
@@ -374,7 +376,7 @@ fn one_object_for_all_distances() {
                     .flat_map(|k| Explorer::find(f, k))
                     .map(|s| m.generated(&s).len())
                     .collect();
-                m.is_done().then(|| (brep_write::write(m.shape()), brep_write::write(&m.shape().reversed()), origin))
+                m.is_done().then(|| (brep_write::write(m.shape()), origin))
             };
             let f = read();
             let mut one = MakeWireOffset::from_face(&f, JoinType::Arc, false);
@@ -386,10 +388,8 @@ fn one_object_for_all_distances() {
                 let e = match (&a, &b) {
                     (None, None) => continue,
                     (Some(a), Some(b)) if a == b => continue,
-                    (Some((a, _, x)), Some((b, turned, y))) => {
-                        // As in OCCT the sense of the wires depends on the sign of the first distance.
-                        let same = |b| compare_texts(b, a, &Options::default()).unwrap().verdict != Verdict::Different;
-                        if !same(b) && !same(turned) {
+                    (Some((a, x)), Some((b, y))) => {
+                        if compare_texts(b, a, &Options::default()).unwrap().verdict == Verdict::Different {
                             let plane = plane_of(f.as_shape());
                             let c = Contour::new(f.as_shape(), &plane);
                             let off = |t: &str| {

@@ -120,7 +120,6 @@ fn distances_that_are_none() {
 
 /// The faces of a cylinder: the ends are discs, the side is no plane. OCCT 8.0.2 crashes on the side.
 #[test]
-#[ignore = "fault: panics on a face that is not planar"]
 fn faces_of_a_cylinder() {
     let mut slow = Vec::new();
     let mut c = occt_prim::api::MakeOneAxis::cylinder(5., 10.);
@@ -148,7 +147,6 @@ fn faces_without_an_edge() {
 
 /// A disc of radius 5, moved by 10 through a location of the face: the parallel has to lie about the same centre.
 #[test]
-#[ignore = "fault: a whole circle in a face with a location is moved twice, as in OCCT"]
 fn a_disc_with_a_location() {
     let mut t = Trsf::new();
     t.set_translation(&Vec3::new(10., 0., 0.));
@@ -164,9 +162,8 @@ fn a_disc_with_a_location() {
 }
 
 /// A plate with a bore 4 from two sides. At 1 the parallel of the bore is a whole circle, at 2.5 it is cut by those of
-/// the sides: the edge of the bore gives 1, 2 and again 2 edges in OCCT 8.0.2. Here a piece may be cut once more.
+/// the sides: the edge of the bore gives 1, 2 and again 2 edges.
 #[test]
-#[ignore = "fault: the origin of the parallel of a bore is lost once the bore was cut in three"]
 fn origin_of_the_parallel_of_a_bore() {
     let border = raw_wire(&[(0., 0.), (40., 0.), (40., 30.), (0., 30.)], true);
     let bore = circle_edge(4., 8., 8., false);
@@ -178,5 +175,5 @@ fn origin_of_the_parallel_of_a_bore() {
         assert!(m.is_done());
         got.push(m.generated(bore.as_shape()).len());
     }
-    assert!(got[0] == 1 && got[1] >= 2 && got[2] == got[1], "the bore gave {got:?} edges");
+    assert_eq!(got, [1, 2, 2]);
 }

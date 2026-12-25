@@ -12,7 +12,6 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::brep_lib::{build_curve3d, build_curves3d};
 use occt_brepbuilder2::reshape::Substitution;
 use occt_classify::lprop::CLProps2d;
-use occt_extrema2::ext_pc2d::ExtPC2d;
 use occt_geom::geom2d::{Circle2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, OffsetCurve2d, TrimmedCurve2d};
 use occt_geom::{
     Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomCurve, GeomSurface, HSurface, Shape as Continuity,
@@ -22,16 +21,17 @@ use occt_gp::{gp, precision, Ax2d, Circ2d, Dir2d, Pnt, Pnt2d, Trsf, Vec2d, Vec3,
 use occt_mat2d::bisector::Bisec;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer as MatExplorer, LinkTopoBilo};
 use occt_mat2d::mat::{NodeId, Side};
-use occt_mat2d::mat2d::{cut_curve, Geometry};
+use occt_mat2d::mat2d::cut_curve;
 use occt_mat2d::offset_adaptor::{offset_circle, offset_line};
-use occt_mat2d::JoinType;
+use occt_mat2d::{JoinType, Rules};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{map_shapes, map_shapes_and_ancestors, vertices, wire_vertices};
 use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape};
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
-use crate::trim_edge_tool::{distance_to, extends, Crossing, Ends, TrimEdgeTool};
+use crate::spine_distance::SpineDistance;
+use crate::trim_edge_tool::{extends, Crossing, Ends, TrimEdgeTool};
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -112,9 +112,14 @@ fn bind(m: &mut IndexedDataMapOfShape<Shape>, k: &Shape, v: &Shape) {
 }
 
 /// `BRep_Tool::CurveOnSurface(E, F, f, l)`
-fn curve_on_face(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+pub(crate) fn curve_on_face(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, first, last, _) = bt::curve_on_surface(e, f);
     Ok((c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, first, last))
+}
+
+/// The pcurve of an edge that has only one.
+fn parallel_curve(e: &Edge) -> Result<HCurve2d> {
+    bt::curve_on_surface_first(e).0.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))
 }
 
 /// The surface of the face, which has to be a plane.
@@ -154,20 +159,82 @@ fn segment(v1: &Vertex, v2: &Vertex) -> Result<Edge> {
 pub struct OffsetWire {
     spine: Face,
     work_spine: Face,
+    /// The work spine of the last Perform, with the chains that stood in for edges.
+    last_spine: Face,
     offset: f64,
     is_open_result: bool,
     shape: Shape,
     is_done: bool,
     join_type: JoinType,
     map: OrientedMap<Vec<Shape>>,
-    bilo: BisectingLocus,
-    link: LinkTopoBilo,
+    /// The maps of the work spine by OCCT's rules and with the repairs, as far as they were asked for.
+    maps: [Option<Result<Arc<Map>>>; 2],
     /// The shape of the spine each shape of the work spine comes from. OCCT walks this map in the order of addresses.
     map_spine: IndexedDataMapOfShape<Shape>,
+    /// The map as it was before the last Perform put chains for edges into it.
+    prepared_map_spine: Option<IndexedDataMapOfShape<Shape>>,
     call_gen: bool,
     error: Option<Error>,
     /// Edges that bend more than the offset allows are in the spine.
     beyond_bend: bool,
+    rules: Rules,
+}
+
+/// The map of the bisectors on the left of a spine.
+struct Map {
+    bilo: BisectingLocus,
+    link: LinkTopoBilo,
+}
+
+impl Map {
+    fn new(spine: &Face, join_type: JoinType, is_open_result: bool, rules: Rules) -> Result<Map> {
+        let exp = MatExplorer::new(spine)?;
+        let bilo = BisectingLocus::new(&exp, 1, Side::Left, join_type, is_open_result, rules)?;
+        let link = LinkTopoBilo::new(&exp, &bilo)?;
+        Ok(Map { bilo, link })
+    }
+}
+
+/// How the edges are treated that the map of bisectors or the parallel has trouble with.
+#[derive(Clone, Copy)]
+struct Way {
+    /// Edges that bend more than the offset allows keep their parallels, which turn back on themselves: only the parts
+    /// that no other point of the edge is nearer to count.
+    beyond_bend: bool,
+    /// These edges become chains of segments.
+    segments: bool,
+    /// Whole circles are cut in parts: the map breaks off at some of them.
+    cut_circles: bool,
+}
+
+impl Way {
+    const NONE: Way = Way { beyond_bend: false, segments: false, cut_circles: false };
+    const OCCT: Way = Way { segments: true, ..Way::NONE };
+}
+
+/// What a Perform leaves behind.
+struct Answer {
+    shape: Shape,
+    is_done: bool,
+    map: OrientedMap<Vec<Shape>>,
+    map_spine: IndexedDataMapOfShape<Shape>,
+    last_spine: Face,
+}
+
+/// What [`OffsetWire::whole_circle`] finds out about a parallel.
+enum Circle {
+    /// It is not that of a whole circle.
+    None,
+    /// All of it counts.
+    Whole,
+    /// The vertices that are left end its pieces, two each.
+    Cut,
+}
+
+/// A point where the parallels of two shapes of the spine touch, with its parameters on them.
+struct Touch {
+    vertex: Shape,
+    sides: [(Shape, f64); 2],
 }
 
 /// What KPartCircle makes: nothing when the radius would vanish.
@@ -191,7 +258,7 @@ fn k_part_circle(
     if exp.more() {
         return Ok(None);
     }
-    let (c, loc, _, _) = bt::curve(&e);
+    let (c, _, _, _) = bt::curve(&e);
     let Some(c) = c else { return Ok(None) };
     let is_circle = match match &*c {
         Curve::Trimmed(t) => &**t.basis_curve(),
@@ -239,8 +306,8 @@ fn k_part_circle(
     let plane = plane_of(spine)?;
     let mut edge = MakeEdge::pcurve_params(&Arc::new(oc), &plane, f, l)?.edge()?.clone();
     build_curve3d(&edge, 1.0e-5, Continuity::C1, 14, 0)?;
+    // The plane has the location of the face already. OCCT gives the edge that of the old edge as well.
     edge.set_orientation(e.orientation());
-    edge.set_location(loc);
     if alt.abs() > gp::resolution() {
         let nor = *BRepAdaptorSurface::new(spine, false)?.plane()?.axis();
         let mut t = Trsf::new();
@@ -258,24 +325,28 @@ impl OffsetWire {
         OffsetWire {
             spine: Face::default(),
             work_spine: Face::default(),
+            last_spine: Face::default(),
             offset: 0.,
             is_open_result: false,
             shape: Shape::default(),
             is_done: false,
             join_type: JoinType::Arc,
             map: OrientedMap::default(),
-            bilo: BisectingLocus::default(),
-            link: LinkTopoBilo::default(),
+            maps: [None, None],
             map_spine: IndexedDataMapOfShape::new(),
+            prepared_map_spine: None,
             call_gen: false,
             error: None,
             beyond_bend: false,
+            rules: Rules::Occt,
         }
     }
 
-    /// BRepFill_OffsetWire(Spine, Join, IsOpenResult): cuts the spine for the bisectors and computes their map.
+    /// BRepFill_OffsetWire(Spine, Join, IsOpenResult): cuts the spine for the bisectors. OCCT computes their map here,
+    /// this is done in the first Perform that needs it.
     pub fn new(spine: &Face, join_type: JoinType, is_open_result: bool) -> Result<OffsetWire> {
         let spine = spine.oriented(Orientation::Forward);
+        plane_of(&spine)?;
         let exp = MatExplorer::new(&spine)?;
         let mut w = OffsetWire {
             spine: topods::face(&exp.modified_shape(&spine))?,
@@ -284,12 +355,6 @@ impl OffsetWire {
             ..OffsetWire::empty()
         };
         w.prepare_spine()?;
-        if k_part_circle(&w.work_spine, 1., is_open_result, 0., &mut OrientedMap::default())?.is_some() {
-            return Ok(w);
-        }
-        let exp = MatExplorer::new(&w.work_spine)?;
-        w.bilo = BisectingLocus::new(&exp, 1, Side::Left, join_type, is_open_result)?;
-        w.link = LinkTopoBilo::new(&exp, &w.bilo)?;
         Ok(w)
     }
 
@@ -366,6 +431,7 @@ impl OffsetWire {
     /// The guarded part of Perform; true where OCCT returns from Perform at once.
     fn perform_all(&mut self, offset: f64, alt: f64) -> Result<bool> {
         self.call_gen = false;
+        self.forget_last_perform();
         if let Some(r) = k_part_circle(&self.work_spine, offset, self.is_open_result, alt, &mut self.map)? {
             self.is_done = r.is_some();
             if let Some(s) = r {
@@ -374,49 +440,152 @@ impl OffsetWire {
             return Ok(true);
         }
 
-        let bad_edges = check_bad_edges(&self.work_spine, offset, &self.bilo, &self.link)?;
-        let mut chains = Vec::new();
-        for c in circles_that_meet(&self.work_spine, offset)? {
-            let e = topods::edge(&c.oriented(Orientation::Forward))?;
-            let (_, ct2d) = trimmed_on_face(&e, &self.work_spine)?;
-            let parts = edges_of_cuts(&e, &cut_equally(&ct2d, 3)?)?;
-            chains.push((c, parts.into_iter().map(Edge::into_shape).collect()));
+        if offset < CONF {
+            return self.attempt(Rules::Occt, Way::OCCT, offset, alt);
         }
-        if bad_edges.is_empty() {
-            return self.perform_with_chains(&chains, offset, alt);
+        const TOL: f64 = 1.0e-5;
+        // Only the parallel with round corners is known without an algorithm: all points at the offset. Of the others it
+        // is known that no point is nearer, and as a rule the points at the offset belong to them too.
+        if self.join_type != JoinType::Arc || self.is_open_result {
+            let mut answers = Vec::with_capacity(2);
+            for rules in [Rules::Occt, Rules::Repaired] {
+                let r = self.attempt(rules, Way::OCCT, offset, alt);
+                if self.is_right(&r, offset, TOL, true) {
+                    return r;
+                }
+                answers.push((self.is_right(&r, offset, TOL, false), r, self.answer()));
+            }
+            // That of OCCT, unless only the other one can be right.
+            let i = usize::from(!answers[0].0 && answers[1].0);
+            let (_, r, answer) = answers.swap_remove(i);
+            self.set_answer(answer);
+            return r;
         }
 
-        // Edges that bend more than the offset allows. Their parallels turn back on themselves: the parts that count
-        // are looked for first, and if that does not give the whole parallel, the edges become chains of segments. OCCT
-        // takes the segments always.
-        if self.join_type == JoinType::Arc && !self.is_open_result {
-            let (map_spine, work_spine) = (self.map_spine.clone(), self.work_spine.clone());
-            self.beyond_bend = true;
-            let r = self.perform_with_chains(&chains, offset, alt);
-            self.beyond_bend = false;
-            if r.is_ok_and(|_| self.is_done) && self.is_whole_parallel(offset).unwrap_or(false) {
-                return Ok(false);
+        // What OCCT does fails here and there. The answer is held against the definition, and other ways are tried.
+        let bad_edges = !self.bad_edges(Rules::Occt, offset).is_ok_and(|b| b.is_empty());
+        let circles = !whole_circles(&self.work_spine)?.is_empty();
+        let mut near = None;
+        let mut error = None;
+        for (rules, way, is_of_use) in [
+            (Rules::Occt, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
+            (Rules::Repaired, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
+            (Rules::Occt, Way::OCCT, true),
+            (Rules::Repaired, Way::OCCT, true),
+            (Rules::Repaired, Way { cut_circles: true, ..Way::OCCT }, circles),
+        ] {
+            if !is_of_use {
+                continue;
             }
-            (self.map_spine, self.work_spine) = (map_spine, work_spine);
+            let r = self.attempt(rules, way, offset, alt);
+            if self.is_right(&r, offset, TOL, true) {
+                return r;
+            }
+            // Off by no more than segments may be that stand in for a curve.
+            if near.is_none() && self.is_right(&r, offset, 0.01 * offset, true) {
+                near = Some((r.clone(), self.answer()));
+            }
+            error = error.or(r.err());
         }
-        for an_e in bad_edges {
-            let chain = self.segments_of(&topods::edge(&an_e)?, offset)?;
-            chains.push((an_e, chain));
+        if let Some((r, answer)) = near {
+            self.set_answer(answer);
+            return r;
         }
-        self.perform_with_chains(&chains, offset, alt)
+        Err(error.unwrap_or(Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel")))
+    }
+
+    /// The map of the work spine.
+    fn map_of_bisectors(&mut self, rules: Rules) -> Result<Arc<Map>> {
+        let i = usize::from(rules == Rules::Repaired);
+        if self.maps[i].is_none() {
+            let map = Map::new(&self.work_spine, self.join_type, self.is_open_result, rules);
+            self.maps[i] = Some(map.map(Arc::new));
+        }
+        self.maps[i].clone().unwrap_or(Err(NOT_FOUND))
+    }
+
+    /// CheckBadEdges of the work spine.
+    fn bad_edges(&mut self, rules: Rules, offset: f64) -> Result<Vec<Shape>> {
+        let map = self.map_of_bisectors(rules)?;
+        check_bad_edges(&self.work_spine, offset, &map.bilo, &map.link)
+    }
+
+    /// One way to the parallel; true where OCCT returns from Perform at once.
+    fn attempt(&mut self, rules: Rules, way: Way, offset: f64, alt: f64) -> Result<bool> {
+        self.forget_last_perform();
+        self.is_done = false;
+        self.shape = Shape::default();
+        let mut chains = Vec::new();
+        if way.segments {
+            for e in self.bad_edges(rules, offset)? {
+                let chain = self.segments_of(&topods::edge(&e)?, offset)?;
+                chains.push((e, chain));
+            }
+        }
+        if way.cut_circles {
+            chains.extend(whole_circles(&self.work_spine)?);
+        }
+        (self.beyond_bend, self.rules) = (way.beyond_bend, rules);
+        let work_spine = self.work_spine.clone();
+        let r = self.perform_on_chains(&work_spine, &chains, offset, alt);
+        self.last_spine = std::mem::replace(&mut self.work_spine, work_spine);
+        (self.beyond_bend, self.rules) = (false, Rules::Occt);
+        r
+    }
+
+    /// Whether an attempt has succeeded, with closed wires that are the parallel (`whole`) or at least no nearer.
+    fn is_right(&self, r: &Result<bool>, offset: f64, tolerance: f64, whole: bool) -> bool {
+        let is_closed = || self.is_open_result || Explorer::find(&self.shape, ShapeEnum::Wire).all(|w| w.closed());
+        r.is_ok()
+            && self.is_done
+            && is_closed()
+            && self.is_parallel(&self.last_spine, offset, tolerance, whole).unwrap_or(false)
+    }
+
+    /// What a Perform leaves behind.
+    fn answer(&self) -> Answer {
+        Answer {
+            shape: self.shape.clone(),
+            is_done: self.is_done,
+            map: self.map.clone(),
+            map_spine: self.map_spine.clone(),
+            last_spine: self.last_spine.clone(),
+        }
+    }
+    fn set_answer(&mut self, a: Answer) {
+        self.shape = a.shape;
+        self.is_done = a.is_done;
+        self.map = a.map;
+        self.map_spine = a.map_spine;
+        self.last_spine = a.last_spine;
+    }
+
+    /// Each Perform starts from the spine as it was prepared. In OCCT an edge that was replaced once is no longer an
+    /// origin of anything, and a circle keeps the edge that it gave first.
+    fn forget_last_perform(&mut self) {
+        self.map.clear();
+        if let Some(m) = self.prepared_map_spine.take() {
+            self.map_spine = m;
+        }
     }
 
     /// Perform with some edges replaced by others; true where OCCT returns from Perform at once.
-    fn perform_with_chains(&mut self, chains: &[(Shape, Vec<Shape>)], offset: f64, alt: f64) -> Result<bool> {
-        let old_work_spine = self.work_spine.clone();
+    fn perform_on_chains(
+        &mut self,
+        work_spine: &Face,
+        chains: &[(Shape, Vec<Shape>)],
+        offset: f64,
+        alt: f64,
+    ) -> Result<bool> {
         if !chains.is_empty() {
             let mut subst = Substitution::new();
+            self.prepared_map_spine = Some(self.map_spine.clone());
             for (an_e, chain) in chains {
                 self.update_map_spine(an_e, chain)?;
                 subst.substitute(an_e, chain);
             }
             let mut wires = Vec::new();
-            for wire in TIterator::of(&self.work_spine) {
+            for wire in TIterator::of(work_spine) {
                 subst.build(&wire)?;
                 if subst.is_copied(&wire) {
                     let new_wire = subst.copy(&wire)?.first().ok_or(NOT_FOUND)?.clone();
@@ -428,78 +597,69 @@ impl OffsetWire {
             for (wire, new_wire) in wires {
                 subst.substitute(&wire, &[new_wire]);
             }
-            subst.build(&self.work_spine)?;
-            if subst.is_copied(&self.work_spine) {
-                let changed = subst.copy(&self.work_spine)?.first().ok_or(NOT_FOUND)?.clone();
-                self.work_spine = topods::face(&changed)?;
-                let exp = MatExplorer::new(&self.work_spine)?;
-                let bilo = BisectingLocus::new(&exp, 1, Side::Left, self.join_type, self.is_open_result)?;
-                if !bilo.is_done() {
-                    self.shape = Shape::default();
-                    self.is_done = false;
+            subst.build(work_spine)?;
+            if subst.is_copied(work_spine) {
+                let changed = topods::face(subst.copy(work_spine)?.first().ok_or(NOT_FOUND)?)?;
+                let map = Map::new(&changed, self.join_type, self.is_open_result, self.rules)?;
+                if !map.bilo.is_done() {
                     return Ok(true);
                 }
-                let link = LinkTopoBilo::new(&exp, &bilo)?;
-                let work_spine = self.work_spine.clone();
-                self.perform_with_bilo(&work_spine, offset, &bilo, &link, self.join_type, alt)?;
-                self.work_spine = old_work_spine;
+                self.perform_with_bilo(&changed, offset, &map.bilo, &map.link, self.join_type, alt)?;
                 return Ok(false);
             }
         }
-        // The map stays with the object.
-        let (bilo, link) = (std::mem::take(&mut self.bilo), std::mem::take(&mut self.link));
-        let r = self.perform_with_bilo(&old_work_spine, offset, &bilo, &link, self.join_type, alt);
-        (self.bilo, self.link) = (bilo, link);
-        r.map(|()| false)
+        let map = self.map_of_bisectors(self.rules)?;
+        self.perform_with_bilo(work_spine, offset, &map.bilo, &map.link, self.join_type, alt)?;
+        Ok(false)
     }
 
-    /// Whether the pieces in the map are the parallel of the spine at the offset, all of it, as far as points on every
+    /// Whether the pieces in the map are the parallel of a spine at the offset, all of it, as far as points on every
     /// edge can tell: a point of a piece has no point of the spine nearer than the offset, and a point at the offset
-    /// from an edge that has none nearer lies on a piece.
-    fn is_whole_parallel(&self, offset: f64) -> Result<bool> {
-        const TOL: f64 = 1.0e-5;
-        const N: i32 = 16;
-        let mut spine = Vec::new();
-        for x in Explorer::find(&self.work_spine, ShapeEnum::Edge) {
-            let e = topods::edge(&x)?;
-            let (c, f, l) = curve_on_face(&e, &self.work_spine)?;
-            let c: HCurve2d = Arc::new(TrimmedCurve2d::with_defaults(c, f, l)?.into());
-            spine.push((x, c));
-        }
-        let is_near = |p: &Pnt2d| -> Result<bool> {
-            for (_, c) in &spine {
-                if distance_to(p, &Geometry::Curve(c.clone()))? < offset - TOL {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        };
-        let share = |f: f64, l: f64, i: i32| f + (l - f) * (f64::from(i) + 0.5) / f64::from(N);
+    /// from an edge that has none nearer lies on a piece. Without `whole` the second is not asked for.
+    fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
+        let spine = SpineDistance::new(spine)?;
         for x in self.map.values.iter().flatten() {
             let (c, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
-            let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
-            for i in 0..N {
-                if is_near(&c.d0(share(f, l, i))?)? {
+            let c = Geom2dAdaptorCurve::with_bounds(&c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, f, l)?;
+            for u in spine.stations(&c, f, l, offset)? {
+                if spine.is_nearer(&c.value(u)?, offset - tolerance)? {
                     return Ok(false);
                 }
             }
         }
-        for (x, c) in &spine {
+        for e in spine.edges.iter().take_while(|_| whole) {
             let mut ranges = Vec::new();
-            for piece in self.map.get(x).into_iter().flatten() {
+            for piece in self.map.get(&e.edge).into_iter().flatten() {
                 let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(piece)?);
                 ranges.push((f, l));
             }
+            let c = e.curve.curve()?;
+            let circle = if e.adaptor.get_type() == CurveType::Circle { Some(e.adaptor.circle()?) } else { None };
+            // The trimmed parallel of an arc may lie a turn farther on its circle.
+            let turn = if circle.is_some() { 2. * PI } else { 0. };
             let (f, l) = (c.first_parameter(), c.last_parameter());
-            let side = if x.orientation() == Orientation::Reversed { offset } else { -offset };
-            for i in 0..N {
-                let u = share(f, l, i);
+            let side = if e.edge.orientation() == Orientation::Reversed { 1. } else { -1. };
+            for u in spine.stations(&e.adaptor, f, l, 2. * offset)? {
+                // Where a piece starts depends on the neighbour of the edge.
+                let margin = 0.01 * (l - f);
+                let is_on = |u: f64| ranges.iter().any(|r| u > r.0 - margin && u < r.1 + margin);
+                if u < f + margin || u > l - margin || is_on(u) || is_on(u + turn) || is_on(u - turn) {
+                    continue;
+                }
                 let d = c.d1(u)?;
                 let t = Dir2d::from_vec(&d.d1)?;
-                let q = Pnt2d::new(d.p.x() + side * t.y(), d.p.y() - side * t.x());
-                let margin = 1.0e-3 * (l - f);
-                let at_end = ranges.iter().any(|r| (u - r.0).abs() < margin || (u - r.1).abs() < margin);
-                if !at_end && is_near(&q)? == ranges.iter().any(|r| u > r.0 && u < r.1) {
+                // Where the parallel only touches others, nothing of it counts: a point a little farther is near them.
+                let mut is_free = true;
+                for at in [offset, offset + 4. * tolerance] {
+                    let q = Pnt2d::new(d.p.x() + side * at * t.y(), d.p.y() - side * at * t.x());
+                    is_free = is_free && !spine.is_nearer(&q, at - tolerance)?;
+                    if let Some(c) = &circle {
+                        // An arc shrinks to its centre.
+                        let (from_p, from_q) = (Vec2d::from_points(c.location(), &d.p), Vec2d::from_points(c.location(), &q));
+                        is_free = is_free && from_p.dot(&from_q) > tolerance * c.radius();
+                    }
+                }
+                if is_free {
                     return Ok(false);
                 }
             }
@@ -630,6 +790,7 @@ impl OffsetWire {
         let mut map_node_vertex: Vec<(NodeId, Vertex)> = Vec::new();
         let mut on_edges: IndexedDataMapOfShape<Vec<(Shape, f64)>> = IndexedDataMapOfShape::new();
         let mut detromp: OrientedMap<Vec<Shape>> = OrientedMap::default();
+        let mut touches: Vec<Touch> = Vec::new();
         let graph = locus.graph();
         for i in 1..=graph.number_of_arcs() {
             let arc_id = graph.arc(i)?;
@@ -665,7 +826,9 @@ impl OffsetWire {
             }
 
             let (g1, g2) = (locus.geom_elt(arc.first_element)?, locus.geom_elt(arc.second_element)?);
-            let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?.only_nearest(self.beyond_bend);
+            let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?
+                .only_nearest(self.beyond_bend)
+                .only_met(self.rules == Rules::Repaired && self.join_type == JoinType::Arc);
             let mut params = trim.intersect_with(&e[0], &e[1], s[0], s[1], &ends, self.join_type, open)?;
             let mut verts: Vec<Shape> = Vec::new();
             for p in &params {
@@ -691,7 +854,33 @@ impl OffsetWire {
 
             detromp.add(s[0], Vec::new());
             detromp.add(s[1], Vec::new());
-            for v in self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)? {
+            // Between the two sides of a wall as thick as twice the offset OCCT leaves both parallels, on each other.
+            let is_flat = vs.is_some() && ve.is_some() && trim.is_flat()?;
+            let counted = if is_flat {
+                Vec::new()
+            } else {
+                self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)?
+            };
+            for (v, p) in verts.iter().zip(&params) {
+                if verts.len() != params.len() || counted.iter().filter(|x| x.is_same(v)).count() != 2 {
+                    continue;
+                }
+                let place = pnt(&topods::vertex(v)?)?;
+                // Crossings that were found with a wide tolerance may be apart.
+                let mut is_touch = true;
+                for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
+                    let q = parallel_curve(e)?.d0(u)?;
+                    is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
+                }
+                // Curves that touch may give two crossings beside each other.
+                if let Some(t) = touches.last() {
+                    is_touch = is_touch && pnt(&topods::vertex(&t.vertex)?)?.distance(&place) > 10. * CONF;
+                }
+                if is_touch {
+                    touches.push(Touch { vertex: v.clone(), sides: [(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                }
+            }
+            for v in counted {
                 for x in s {
                     detromp.get_mut(x).ok_or(NOT_FOUND)?.push(v.clone());
                 }
@@ -719,6 +908,7 @@ impl OffsetWire {
 
         // The pieces of the parallels.
         let mut map_vv: IndexedDataMapOfShape<Shape> = IndexedDataMapOfShape::new();
+        let mut distance = None;
         for j in 0..self.map.len() {
             let current_spine = self.map.keys[j].clone();
             let current_edge = topods::edge(self.map.values[j].first().ok_or(NOT_FOUND)?)?;
@@ -736,6 +926,23 @@ impl OffsetWire {
                 _ => None,
             };
             let counted = detromp.get(&current_spine).ok_or(NOT_FOUND)?;
+            let mut counted = counted.as_slice();
+            let vertices;
+            // With sharp corners a part may be cut off although nothing is nearer to it.
+            if at_end.is_none() && (join == JoinType::Arc || self.rules == Rules::Repaired) {
+                match self.whole_circle(&current_spine, &current_edge, on_edge, &mut distance)? {
+                    Circle::None => {}
+                    Circle::Whole => {
+                        self.map.values[j].push(current_edge.into_shape());
+                        continue;
+                    }
+                    Circle::Cut => {
+                        let mut seen = MapOfShape::new();
+                        vertices = on_edge.iter().map(|(v, _)| v.clone()).filter(|v| seen.add(v)).collect::<Vec<_>>();
+                        counted = &vertices;
+                    }
+                }
+            }
             self.map.values[j] =
                 trim_edge(&current_edge, &current_spine, &self.spine, counted, on_edge, &mut map_vv, at_end)?;
         }
@@ -759,6 +966,11 @@ impl OffsetWire {
         }
 
         self.make_wires()?;
+        if !open {
+            for t in &touches {
+                self.split_at_touch(t)?;
+            }
+        }
 
         // The vertices were made in the plane z = 0.
         let mut done = MapOfShape::new();
@@ -802,6 +1014,59 @@ impl OffsetWire {
         }
         self.is_done = true;
         Ok(())
+    }
+
+    /// The parallel of a whole circle, whose vertices do not tell where a piece starts: it may run over the start of the
+    /// circle, and where two circles make up a face each vertex is found on both their bisectors. The middle of each
+    /// part between two vertices tells whether the part counts. OCCT makes pieces from the first vertex on.
+    fn whole_circle(
+        &self,
+        spine: &Shape,
+        parallel: &Edge,
+        on_edge: &mut Vec<(Shape, f64)>,
+        distance: &mut Option<SpineDistance>,
+    ) -> Result<Circle> {
+        const TURN: f64 = 2. * PI;
+        if spine.shape_type() != ShapeEnum::Edge || !bt::is_closed(spine) {
+            return Ok(Circle::None);
+        }
+        let (c, _, _, f, l) = bt::curve_on_surface_first(parallel);
+        let c = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?;
+        if !matches!(&*c, Curve2d::Circle(_)) || (l - f - TURN).abs() > P_CONF {
+            return Ok(Circle::None);
+        }
+        let distance = match distance {
+            Some(d) => d,
+            None => distance.insert(SpineDistance::new(&self.work_spine)?),
+        };
+        // The places of the vertices, and whether the part behind each one counts.
+        let mut places: Vec<f64> = on_edge.iter().map(|(_, u)| *u).collect();
+        places.sort_by(f64::total_cmp);
+        places.dedup_by(|a, b| (*a - *b).abs() <= PAR_TOL);
+        let mut counts = Vec::with_capacity(places.len());
+        for (i, u) in places.iter().enumerate() {
+            let next = places.get(i + 1).copied().unwrap_or(places[0] + TURN);
+            counts.push(!distance.is_nearer(&c.d0((u + next) / 2.)?, self.offset.abs() - 1.0e-5)?);
+        }
+        if counts.iter().all(|c| *c) {
+            return Ok(Circle::Whole);
+        }
+        // The other vertices are places where the circle only touches something.
+        let n = places.len();
+        let ends = |u: f64| {
+            let i = places.partition_point(|p| *p < u - PAR_TOL).min(n - 1);
+            counts[i] != counts[(i + n - 1) % n]
+        };
+        on_edge.retain(|(_, u)| ends(*u));
+        if let Some(first) = places.iter().copied().find(|u| ends(*u)) {
+            // The first place ends the piece that runs over the start.
+            if counts[n - 1] && counts[..places.partition_point(|p| *p < first)].iter().all(|c| *c) {
+                for x in on_edge.iter_mut().filter(|x| x.1 <= first + PAR_TOL) {
+                    x.1 += TURN;
+                }
+            }
+        }
+        Ok(Circle::Cut)
     }
 
     /// Compute: without an offset the wires are copied, lifted by `alt` along Z.
@@ -996,6 +1261,96 @@ impl OffsetWire {
             }
             r.into_shape()
         };
+        Ok(())
+    }
+
+    /// Where two parallels touch, nothing of the region is left between them. If they belong to one wire, it goes through
+    /// the point twice, and becomes two wires there. OCCT leaves it as it is, which is no border of a face.
+    fn split_at_touch(&mut self, t: &Touch) -> Result<()> {
+        // The pieces that have the point inside.
+        let mut found = Vec::new();
+        for (spine, u) in &t.sides {
+            for (k, x) in self.map.get(spine).into_iter().flatten().enumerate() {
+                let (_, _, _, f, l) = bt::curve_on_surface_first(&topods::edge(x)?);
+                // The piece of a circle may run over its start.
+                let inside = [*u, *u + 2. * PI].into_iter().find(|u| *u > f + PAR_TOL && *u < l - PAR_TOL);
+                if let (Some(u), true) = (inside, l - f < 2. * PI - PAR_TOL) {
+                    found.push((spine, k, x.clone(), u, f, l));
+                }
+            }
+        }
+        let [a, b] = found.as_slice() else { return Ok(()) };
+        if a.2.is_same(&b.2) {
+            return Ok(());
+        }
+        let mut wires: Vec<Shape> = Explorer::find(&self.shape, ShapeEnum::Wire).collect();
+        let holds = |w: &Shape, x: &Shape| TIterator::of(w).any(|e| e.is_same(x));
+        let Some(i) = wires.iter().position(|w| holds(w, &a.2) && holds(w, &b.2)) else { return Ok(()) };
+        let edges: Vec<Shape> = TIterator::of(&wires[i]).collect();
+
+        // The edges of the wire follow each other: find out in which vertex each one ends.
+        let ends = |x: &Shape| -> Result<(Vertex, Vertex)> { Ok(vertices(&topods::edge(x)?, false)) };
+        let n = edges.len();
+        let mut leaves: Vec<Vertex> = Vec::with_capacity(n);
+        for (k, x) in edges.iter().enumerate() {
+            let (v1, v2) = ends(x)?;
+            let next = ends(&edges[(k + 1) % n])?;
+            let shared = |v: &Vertex| v.is_same(&next.0) || v.is_same(&next.1);
+            let v = match leaves.last() {
+                Some(from) if from.is_same(&v1) => v2,
+                Some(from) if from.is_same(&v2) => v1,
+                Some(_) => return Ok(()),
+                None if shared(&v2) => v2,
+                None if shared(&v1) => v1,
+                None => return Ok(()),
+            };
+            leaves.push(v);
+        }
+
+        let builder = Builder;
+        let mut rings: [Vec<Shape>; 2] = Default::default();
+        let mut ring = 0;
+        for (x, leave) in edges.iter().zip(&leaves) {
+            let Some((spine, k, _, u, f, l)) = [a, b].into_iter().find(|c| c.2.is_same(x)) else {
+                rings[ring].push(x.clone());
+                continue;
+            };
+            let e = topods::edge(x)?;
+            let (v1, v2) = vertices(&e, false);
+            let part = |from: &Shape, to: &Shape, f: f64, l: f64| -> Result<Shape> {
+                let new = e.empty_copied().oriented(Orientation::Forward);
+                builder.add(&new, &from.oriented(Orientation::Forward))?;
+                builder.add(&new, &to.oriented(Orientation::Reversed))?;
+                builder.range(&new, f, l, false)?;
+                Ok(new.oriented(e.orientation()).into_shape())
+            };
+            let parts = [part(&v1, &t.vertex, *f, *u)?, part(&t.vertex, &v2, *u, *l)?];
+            let to_second = leave.is_same(&v2);
+            let (before, behind) = if to_second { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
+            rings[ring].push(before.clone());
+            ring = 1 - ring;
+            rings[ring].push(behind.clone());
+            if let Some(list) = self.map.get_mut(spine) {
+                // The parts stand at the end: the places of other pieces do not move.
+                list[*k] = parts[0].clone();
+                list.push(parts[1].clone());
+            }
+        }
+        let mut new = Vec::with_capacity(2);
+        for r in &rings {
+            let w = builder.make_wire();
+            for x in r {
+                builder.add(&w, x)?;
+            }
+            w.set_closed(true);
+            new.push(w.into_shape());
+        }
+        wires.splice(i..=i, new);
+        let r = builder.make_compound();
+        for w in &wires {
+            builder.add(&r, w)?;
+        }
+        self.shape = r.into_shape();
         Ok(())
     }
 
@@ -1393,6 +1748,14 @@ fn store_in_map(v1: &Shape, v2: &Shape, map_vv: &mut IndexedDataMapOfShape<Shape
     map_vv.add(v1, new_v);
 }
 
+/// Two parameters on a parallel are one.
+const PAR_TOL: f64 = 2.0 * P_CONF;
+
+/// DoubleOrNotInside, the other way round.
+fn stands_once(list: &[Shape], v: &Shape) -> bool {
+    list.iter().filter(|x| x.is_same(v)).count() == 1
+}
+
 /// TrimEdge: the pieces of a parallel between every two of its vertices. `at_end`: it is the first (true) or last
 /// parallel of an open result and has one vertex only.
 fn trim_edge(
@@ -1407,10 +1770,9 @@ fn trim_edge(
     let builder = Builder;
     on_edge.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
     if !bt::degenerated(e) {
-        // DoubleOrNotInside: a vertex counts if it stands once in the list.
-        on_edge.retain(|(v, _)| detromp.iter().filter(|x| x.is_same(v)).count() == 1);
+        // A vertex counts if it stands once in the list.
+        on_edge.retain(|(v, _)| stands_once(detromp, v));
         // Of two vertices at one place one stays.
-        const PAR_TOL: f64 = 2.0 * P_CONF;
         let mut k = 0;
         while k + 1 < on_edge.len() {
             if on_edge[k].0.is_same(&on_edge[k + 1].0) || (on_edge[k].1 - on_edge[k + 1].1).abs() <= PAR_TOL {
@@ -1583,50 +1945,17 @@ fn check_bad_edges(spine: &Face, offset: f64, locus: &BisectingLocus, link: &Lin
     Ok(bad)
 }
 
-/// The whole circles whose parallel meets the parallel of another wire. The map of bisectors takes a circle for one
-/// element, which can only stay whole or vanish: these circles have to be cut. OCCT does not cut them, and gives
-/// whole circles that cross each other or trims them at wrong points.
-fn circles_that_meet(spine: &Face, offset: f64) -> Result<Vec<Shape>> {
-    let wires: Vec<Shape> = TIterator::of(spine).collect();
+/// The whole circles of a face, each with the parts it can be cut into.
+fn whole_circles(spine: &Face) -> Result<Vec<(Shape, Vec<Shape>)>> {
     let mut r = Vec::new();
-    if wires.len() < 2 {
-        return Ok(r);
-    }
-    let mut curves = Vec::with_capacity(wires.len());
-    for w in &wires {
-        let edges: Vec<Shape> = TIterator::of(w).collect();
-        let mut c = Vec::with_capacity(edges.len());
-        for e in &edges {
-            let (g, f, l) = curve_on_face(&topods::edge(e)?, spine)?;
-            c.push(Geom2dAdaptorCurve::with_bounds(&g, f, l)?);
-        }
-        curves.push((edges, c));
-    }
-    for (i, (edges, c)) in curves.iter().enumerate() {
-        let ([e], [circle]) = (edges.as_slice(), c.as_slice()) else { continue };
-        if circle.get_type() != CurveType::Circle || !bt::is_closed(e) {
-            continue;
-        }
-        let circ = circle.circle()?;
-        // The wires do not cross: the points of another one that are nearest to the circle are nearest to its centre
-        // or farthest from it.
-        let mut gap = f64::MAX;
-        for (_, c) in curves.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c) {
-            for c in c {
-                let mut points = vec![c.d0(c.first_parameter())?, c.d0(c.last_parameter())?];
-                let ext = ExtPC2d::new(circ.location(), c, 1.0e-10)?;
-                if ext.is_done() {
-                    for k in 1..=ext.nb_ext()? {
-                        points.push(ext.point(k)?.value());
-                    }
-                }
-                for p in points {
-                    gap = gap.min((p.distance(circ.location()) - circ.radius()).abs());
-                }
+    for x in Explorer::find(spine, ShapeEnum::Edge) {
+        if bt::is_closed(&x) {
+            let e = topods::edge(&x.oriented(Orientation::Forward))?;
+            let (_, ct2d) = trimmed_on_face(&e, spine)?;
+            if matches!(&**ct2d.basis_curve(), Curve2d::Circle(_)) {
+                let parts = edges_of_cuts(&e, &cut_equally(&ct2d, 3)?)?;
+                r.push((x, parts.into_iter().map(Edge::into_shape).collect()));
             }
-        }
-        if gap <= 2. * offset + CONF {
-            r.push(e.clone());
         }
     }
     Ok(r)
