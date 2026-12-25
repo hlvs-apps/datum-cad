@@ -15396,7 +15396,7 @@ fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
-fn is_builtin(name: &str) -> bool {
+pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "datum_z"

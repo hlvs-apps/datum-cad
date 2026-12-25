@@ -485,6 +485,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     accessibility.rs         tool access of the finished machine, read by the mounting order (`judge_in_order`: a bolt covered later W0369), and a bolt's tool room (`ToolRoom`)
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
     discharge/held.rs        what an obligation is measured on, the one answer for pairs, single operands, volumes and masses: which pieces of an operand a deliverable holds, how much of them (`Kept`) and where each is measured (`At`), as a `Told`; a measurement takes its shapes from that and nowhere else
+    discharge/held/fit.rs    … of a pocket and the part that it is made for: both as and where the deliverable has them, the part seated in the pocket only where it has it not
     discharge/references.rs  what is not made: `reference(…)` geometry, also moved, mirrored, copied or in a group with a part (`groups_as_made`); obligations, `optimize` and the print files ask it
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     fem_run/springs.rs       the requested printed-spring FEM cross-check (`spring_fem`: deflection and root strain against the analytic law)

@@ -58,7 +58,9 @@ use crate::units::approx_eq;
 
 mod held;
 mod references;
-use held::{copies, is_union, moves, At, Frame, Frames, Held, NotHeld, Piece, Sure, Told};
+use held::{
+    copies, has_loose_members, is_union, moves, At, Frame, Frames, Held, NotHeld, Piece, Sure, Told,
+};
 pub use references::groups_as_made;
 pub(crate) use references::{not_made, references_in};
 
@@ -1131,7 +1133,7 @@ impl Poses {
         let (broken, n) = self.broken(design, pred);
         let built = self.poses.iter().filter(|pose| pose.error.is_none());
         let built: Vec<_> = built.map(|pose| (pose.root, &pose.frames)).collect();
-        let told = (self.held).told_of_volume(design, &built, broken.is_none(), pred);
+        let told = (self.held).told_of_volume(design, &built, broken.is_none(), pred, resolver);
         let mut results = Vec::new();
         match told {
             // (What is left open there says no more than that one could not be built.)
@@ -1182,18 +1184,30 @@ impl Poses {
             let told = (self.held).told_in(design, pose.root, &pose.frames, pred);
             each.extend(told.map(|told| (i, told)));
         }
-        if each.is_empty() {
-            let told = match self.held.told_of_all(design, pred) {
-                Err(why) => return self.not_held(design, obligation, pred, why),
-                Ok(told) => told,
-            };
-            if let (Some(why), _) = self.broken(design, pred) {
-                return unbuilt_obligation(obligation, why);
-            }
-            let measured = self.measure(design, obligation, pred, &told, backend);
-            return self.as_sure(design, obligation, pred, told.sure, measured);
+        // One that has only some members of an operand says nothing beside one that has them all, nor where
+        // connectors place the others somewhere.
+        let is_some = |told: &Result<Told, NotHeld>| told.as_ref().is_ok_and(|told| told.some);
+        let is_all = |told: &Result<Told, NotHeld>| told.as_ref().is_ok_and(|told| !told.some);
+        if !self.held.built || each.iter().any(|(_, told)| is_all(told)) {
+            each.retain(|(_, told)| !is_some(told));
         }
-        // One solid part by itself is the same in every deliverable that holds it as it is.
+        // Where none has them all, what they say together.
+        let mut results: Vec<ObligationResult> = Vec::with_capacity(each.len());
+        let together = each.iter().all(|(_, told)| is_some(told));
+        if together {
+            results.push(match self.held.told_of_all(design, pred) {
+                Err(why) => self.not_held(design, obligation, pred, why),
+                Ok(told) => match self.broken(design, pred) {
+                    (Some(why), _) => unbuilt_obligation(obligation, why),
+                    _ => {
+                        let measured = self.measure(design, obligation, pred, &told, backend);
+                        self.as_sure(design, obligation, pred, told.sure, measured)
+                    }
+                },
+            });
+        }
+        // One solid part by itself is the same in every deliverable that holds it as it is, unless connectors may put
+        // something in it somewhere else.
         if pred.a == pred.b && !is_union(design, pred.a) {
             let known = |sure: fn(&Sure) -> bool| {
                 let mut each = each.iter();
@@ -1202,13 +1216,20 @@ impl Poses {
             };
             let whole = known(|sure| matches!(sure, Sure::Exactly));
             if let Some(&(one, _)) = whole.or_else(|| known(|_| true)) {
-                each.retain(|(i, _)| *i == one || self.poses[*i].error.is_some());
+                let loose = !self.held.built && has_loose_members(design, pred.a);
+                let is_whole = |told: &Result<Told, NotHeld>| {
+                    loose && told.as_ref().is_ok_and(|told| told.sure == Sure::Exactly)
+                };
+                let broken = |i: usize| self.poses[i].error.is_some();
+                each.retain(|(i, told)| *i == one || broken(*i) || is_whole(told));
             }
         }
-        let n = each.len();
+        let n = match together {
+            true => self.broken(design, pred).1,
+            false => each.len(),
+        };
         // (Where every shape stays as built, one deliverable measures what the others would.)
         let mut last: Option<(Told, ObligationResult)> = None;
-        let mut results: Vec<ObligationResult> = Vec::with_capacity(n);
         for (i, told) in each {
             let pose = &self.poses[i];
             if let Some(e) = &pose.error {
@@ -1235,8 +1256,10 @@ impl Poses {
                 _ => self.measure(design, obligation, pred, &told, backend),
             };
             let result = self.as_sure(design, obligation, pred, told.sure, measured.clone());
+            // (Of some members alone nothing is decided, but they may leave it open.)
+            let tells = !told.some || result.status == Status::Indeterminate;
             last = Some((told, measured));
-            if !results.contains(&result) {
+            if tells && !results.contains(&result) {
                 results.push(result);
             }
         }
@@ -1267,9 +1290,9 @@ impl Poses {
         sure: Sure,
         mut measured: ObligationResult,
     ) -> ObligationResult {
-        let Sure::ForLess(id) = sure else {
+        if sure == Sure::Exactly {
             return measured;
-        };
+        }
         // Whether the value for what is emitted is this one or larger; else it is this one or smaller.
         let larger = pred.metric == Metric::Clearance;
         let at_least = matches!(pred.op, CompareOp::Ge | CompareOp::Gt);
@@ -1277,15 +1300,23 @@ impl Poses {
         let further = |value: f64| (value > pred.threshold.value) == larger;
         let proven = match measured.status {
             Status::Pass => at_least && larger || at_most && !larger,
-            Status::Fail => measured.measured.is_some_and(further),
+            Status::Fail => match sure {
+                Sure::Exactly | Sure::AsItWas(_) => true,
+                Sure::ForLess(_) => measured.measured.is_some_and(further),
+                // (Some two copies are as near as the nearest, and share no less than the mean.)
+                Sure::ForAll(_, pairs) => measured.measured.is_some_and(|value| {
+                    let of_some = larger || value > pred.threshold.value * pairs as f64;
+                    further(value) || of_some && pred.op != CompareOp::Eq
+                }),
+            },
             Status::Indeterminate => false,
         };
         let held = &self.held;
-        measured.detail += &held.before_the_cut(
+        measured.detail += &held.how_sure(
             design,
             obligation,
             pred,
-            id,
+            sure,
             proven.then_some(measured.status),
         );
         if !proven {
@@ -1356,6 +1387,10 @@ impl Poses {
                 }
                 placement_of(&placed, id)
             }
+            At::With(body) => held::moved_with(design, body, id).and_then(|(design, moved)| {
+                let lowered = crate::geom::lower_shape_to(&design, backend, moved);
+                lowered.ok().map(|(h, _)| h)
+            }),
             // (Where no connector places anything, a deliverable has its members there as well.)
             _ => self.as_member(id).or_else(|| {
                 let alone = crate::geom::lower_shape_to(design, backend, id);
@@ -1487,7 +1522,9 @@ impl Poses {
         })();
         match measured {
             Ok((pairs, unproven)) => {
-                let tree = crate::step_names::flat_tree(design, x, "");
+                let mut tree = crate::step_names::flat_tree(design, x, "");
+                let mut all = crate::assembly::leaf_members(design, x).into_iter();
+                (tree.children).retain(|_| all.next().is_none_or(|leaf| leaves.contains(&leaf)));
                 within_result(obligation, pred, &pairs, Some(&tree), unproven.as_deref())
             }
             Err(e) => unmeasured(format!(
@@ -1655,7 +1692,10 @@ fn unbuilt_obligation(obligation: &Obligation, why: &str) -> ObligationResult {
 
 /// Where an obligation was measured that `n` deliverables hold.
 fn in_each(n: usize) -> String {
-    format!("the worst of the {n} emitted deliverables that hold the operands is shown")
+    match n {
+        0 | 1 => "the worst of what the emitted deliverable says of it is shown".to_string(),
+        _ => format!("the worst of the {n} emitted deliverables that hold the operands is shown"),
+    }
 }
 
 /// Why a `screw`'s thread exemption is missing.
@@ -1714,14 +1754,14 @@ fn worst_of(
     r
 }
 
-/// The end of a verdict on a member of which there are copies ([`Frame::is_whole_at_home`]).
+/// The end of a verdict on a shape of which there are copies ([`Frame::is_home`]).
 const COPIED: &str = "; the deliverable also holds a copy of an operand that it moves elsewhere, \
                       which is a part of its own and not measured here";
 
-/// Whether the deliverable moves a copy of its member `id` elsewhere, other than as `other` or a part
+/// Whether the deliverable moves a copy of the shape `id` elsewhere, other than as `other` or a part
 /// of it.
 fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool {
-    if !(pose.frames.get(&id)).is_some_and(Frame::is_whole_at_home) {
+    if !(pose.frames.get(&id)).is_some_and(Frame::is_home) {
         return false;
     }
     let mut open: Vec<(ShapeId, bool)> = pose.root.into_iter().map(|root| (root, false)).collect();

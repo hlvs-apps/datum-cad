@@ -1130,6 +1130,463 @@ fn only_its_own_part_is_seated_in_a_pocket() {
     }
 }
 
+/// Assert that `verify` says these verdicts of these claims.
+fn assert_says(source: &str, claims: &[(&str, &str)]) {
+    assert_said(source, &verify(source).1, claims);
+}
+
+/// [`assert_says`] where it `said` that of the `source`.
+fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
+    for (claim, verdict) in claims {
+        let line = format!("{verdict}: {claim} [");
+        let line = said.lines().find(|l| l.starts_with(&line));
+        assert!(line.is_some(), "{verdict}: {claim}\n{source}\n{said}");
+    }
+}
+
+/// The obligations of these claims.
+fn obligations(claims: &[(&str, &str)]) -> String {
+    let told = claims.iter();
+    told.map(|(claim, _)| format!("obligation({claim}, fdm);\n"))
+        .collect()
+}
+
+// Value: protects=a deliverable that has some members of a union decides nothing of it: that is what one with all of
+// them says, and where there is none the members have to stand to each other as they are measured; fails_when=a
+// clearance of 10 mm passes for a part that is emitted where the other one stands (one of the members is cut, moved
+// and without the third), or a machine is INDETERMINATE since a subassembly of it is emitted as well; why_new=the
+// designs above hold a union as a whole or one member of it; seam=Told::some; no_claim=-
+#[test]
+fn some_members_of_a_union_decide_nothing_of_it() {
+    let boxes = "let a = box(10mm, 10mm, 10mm);
+        let c = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+        let b = move(box(10mm, 10mm, 10mm), 120mm, 0mm, 0mm);
+        let made = cut(a, box(1mm, 1mm, 1mm));
+        let both = union(a, b);";
+    let [open, sure] = [["INDETERMINATE", "INDETERMINATE"], ["PASS", "FAIL"]];
+    for (emit, [near, far]) in [
+        // `b` stands in `c`, or nowhere.
+        ("move(union(made, c), 100mm, 0mm, 0mm); emit b", open),
+        ("union(made, c); emit move(b, -100mm, 0mm, 0mm)", open),
+        ("assembly(made, c)", open),
+        ("union(made, c); emit b", sure),
+        ("union(made, b, c)", sure),
+        (
+            "move(union(a, b, c), 0mm, 9mm, 0mm); emit union(made, c)",
+            sure,
+        ),
+    ] {
+        let claims = [
+            ("clearance(both, c) >= 1mm", near),
+            ("clearance(both, c) <= 4mm", far),
+        ];
+        let told = obligations(&claims);
+        let source = format!("fn main() {{ process fdm; {boxes} {told} emit {emit}; }}");
+        assert_says(&source, &claims);
+    }
+    // Three boxes, which connectors set on each other.
+    let set = |on: &str, part: &str| {
+        format!(
+            "glue(provide({on}.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 5mm)),
+                provide({part}.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));"
+        )
+    };
+    let machine = format!(
+        "let base = box(20mm, 20mm, 5mm);
+        let lid = box(20mm, 20mm, 5mm);
+        let knob = box(10mm, 10mm, 5mm);
+        {} {}
+        let unit = union(lid, knob);
+        let machine = union(base, unit);",
+        set("base", "lid"),
+        set("lid", "knob")
+    );
+    for (emit, [passes, fails]) in [
+        ("machine; emit unit", sure),
+        ("unit; emit machine", sure),
+        ("assembly(base, lid, knob); emit unit; emit lid", sure),
+        ("unit; emit base", open),
+    ] {
+        let claims = [
+            ("interference(machine) <= 0", passes),
+            ("interference(machine) >= 5", fails),
+            ("clearance(knob, lid) >= 1mm", "FAIL"),
+        ];
+        let told = obligations(&claims);
+        let source = format!(
+            "struct Seat {{ d: Length }} fn main() {{ process fdm; {machine} {told} emit {emit}; }}"
+        );
+        assert_says(&source, &claims);
+    }
+}
+
+// Value: protects=a group that is moved as one part is measured in every deliverable that has it, since connectors may
+// put its members somewhere else in another one; fails_when=it passes as the machine has it although it is emitted by
+// itself as well, where the two boxes in it are one in the other; why_new=every part above is the same in each
+// deliverable; seam=Poses::pose_by_pose; no_claim=-
+#[test]
+fn a_moved_group_is_measured_in_every_deliverable() {
+    for (emit, verdict) in [
+        ("assembly(a, b, group)", "PASS"),
+        ("group", "FAIL"),
+        ("assembly(a, b, group); emit group", "FAIL"),
+        ("group; emit assembly(a, b, group)", "FAIL"),
+    ] {
+        let claims = [("interference(group) <= 0", verdict)];
+        let told = obligations(&claims);
+        let source = format!(
+            "struct Seat {{ d: Length }}
+            fn main() {{
+                process fdm;
+                let a = box(10mm, 10mm, 10mm);
+                let b = box(10mm, 10mm, 10mm);
+                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                    provide(b.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));
+                let group = move(union(a, b), 0mm, 0mm, 5mm);
+                {told}
+                emit {emit};
+            }}"
+        );
+        assert_says(&source, &claims);
+    }
+}
+
+// Value: protects=of a part and its copy the one that is not moved is measured, also for a piece of it, what it was cut
+// from and its holes, and of a linear pattern the first; fails_when=they are INDETERMINATE since the deliverable has
+// them at two places; why_new=the copies above are of whole parts; seam=Frame::of; no_claim=a circular pattern, of
+// which no copy is where the part was built
+#[test]
+fn a_piece_a_blank_and_a_hole_are_measured_in_the_part_and_not_in_its_copy() {
+    let parts = "let blank = box(60mm, 20mm, 4mm);
+        let h1 = move(cylinder(4mm, 8mm, datum_z()), 10mm, 10mm, -2mm);
+        let h2 = move(cylinder(4mm, 8mm, datum_z()), 50mm, 10mm, -2mm);
+        let rib = move(box(60mm, 2mm, 5mm), 0mm, 0mm, 3mm);
+        let plate = cut(cut(fuse(blank, rib), h1), h2);
+        let lid = move(box(60mm, 20mm, 3mm), 0mm, 0mm, 20mm);";
+    // 36 mm between the holes, 16 mm from the blank and 12 mm from the rib to the lid.
+    let claims = [
+        ("clearance(h1, h2) >= 30mm", "PASS"),
+        ("clearance(h1, h2) >= 37mm", "FAIL"),
+        ("clearance(blank, lid) >= 10mm", "PASS"),
+        ("clearance(blank, lid) <= 10mm", "FAIL"),
+        ("clearance(blank, lid) <= 17mm", "INDETERMINATE"),
+        ("clearance(rib, lid) >= 11mm", "PASS"),
+        ("clearance(rib, lid) >= 13mm", "INDETERMINATE"),
+        ("interference(rib, lid) <= 0", "PASS"),
+        ("interference(rib, lid) >= 5", "FAIL"),
+    ];
+    let told = obligations(&claims);
+    for emit in [
+        "assembly(plate, lid, move(plate, 0mm, 0mm, 40mm))",
+        "assembly(move(plate, 0mm, 0mm, 40mm), lid, plate)",
+        "union(linear_pattern(plate, 2, 40mm, datum_z()), lid)",
+        "assembly(plate, lid); emit move(plate, 0mm, 0mm, 40mm)",
+    ] {
+        let source = format!("fn main() {{ process fdm; {parts} {told} emit {emit}; }}");
+        assert_says(&source, &claims);
+        let (_, said) = verify(&source);
+        let passes = said.lines().filter(|l| l.starts_with("PASS: "));
+        let copy = passes
+            .filter(|l| l.contains("also holds a copy of an operand"))
+            .count();
+        assert_eq!(copy, if emit.contains("lid);") { 0 } else { 4 }, "{said}");
+    }
+}
+
+// Value: protects=an obligation that is not measured says what to name instead, and that is measured; fails_when=it
+// names nothing, a function (`move`) or the shape that it was asked for; why_new=one such text was looked at above, and
+// nobody did what it says; seam=Held::explain, Held::emitted_instead; no_claim=a shape without a name of its own
+#[test]
+fn what_an_open_verdict_says_to_name_instead_is_measured() {
+    let glue = "let base = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 90mm);
+        glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 100mm)),
+            provide(made.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));";
+    for (made, glue, emit, claim) in [
+        (
+            "move(a, 0mm, 0mm, 40mm)",
+            "",
+            "assembly(made, b)",
+            "clearance(a, b) >= 1mm",
+        ),
+        (
+            "move(a, 0mm, 0mm, 40mm)",
+            "",
+            "union(made, b)",
+            "clearance(a, b) >= 1mm",
+        ),
+        (
+            "move(a, 0mm, 0mm, 40mm)",
+            "",
+            "union(b, made)",
+            "clearance(b, a) >= 1mm",
+        ),
+        (
+            "fillet(a, 1mm)",
+            "",
+            "assembly(made, b)",
+            "clearance(a, b) >= 1mm",
+        ),
+        (
+            "cut(a, box(1mm, 1mm, 1mm))",
+            "",
+            "union(made, b)",
+            "clearance(a, b) <= 11mm",
+        ),
+        (
+            "fuse(a, move(box(1mm, 1mm, 1mm), 10mm, 0mm, 0mm))",
+            glue,
+            "assembly(base, made, b)",
+            "clearance(a, base) <= 11mm",
+        ),
+        (
+            "cut(a, box(1mm, 1mm, 1mm))",
+            "made.material = abs;",
+            "union(made, b)",
+            "weight(a) <= 9N",
+        ),
+    ] {
+        let verify = |claim: &str| {
+            let source = format!(
+                "struct Seat {{ d: Length }}
+                fn main() {{ process fdm;
+                    let a = box(10mm, 10mm, 10mm);
+                    let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+                    let made = {made};
+                    a.material = pla; b.material = pla;
+                    {glue}
+                    obligation({claim}, fdm);
+                    emit {emit}; }}"
+            );
+            verify(&source).1
+        };
+        let said = verify(claim);
+        let open = said.lines().find(|l| l.starts_with("INDETERMINATE: "));
+        let told = open.is_some_and(|l| l.contains("name `made`, which is emitted, instead"));
+        assert!(told, "{emit}\n{said}");
+        let named = claim.replace("(a", "(made").replace(", a)", ", made)");
+        let said = verify(&named);
+        assert!(!said.contains("INDETERMINATE: "), "{emit}\n{said}");
+    }
+}
+
+// Value: protects=the mass of a blank or of a piece says nothing of a part that is made of another material, by
+// another process or with another infill, its volume does; fails_when=the weight of the blank passes for a denser
+// part or fails for one, as if what is cut from it weighed less; why_new=every part above is of one material;
+// seam=is_made_otherwise; no_claim=the mass of the part itself
+#[test]
+fn a_mass_says_nothing_of_a_part_that_is_made_otherwise() {
+    let open = ["INDETERMINATE"; 2];
+    // The blank weighs 0.0102 N in ABS and 0.0122 N in PLA.
+    for (made, blank, part, [light, heavy]) in [
+        ("cut(x, tool)", "abs", "pla", open),
+        ("cut(x, tool)", "pla", "abs", open),
+        ("cut(x, tool)", "pla", "pla", ["PASS", "FAIL"]),
+        ("fuse(x, more)", "abs", "pla", open),
+        ("fuse(x, more)", "pla", "pla", ["PASS", "FAIL"]),
+        ("move(x, 5mm, 0mm, 0mm)", "abs", "pla", open),
+        (
+            "cut(x, tool)",
+            "pla",
+            "pla; y.process = fdm { infill: 0.2 }",
+            open,
+        ),
+        (
+            "cut(x, tool)",
+            "pla",
+            "aluminium_6061; y.process = cnc_mill",
+            open,
+        ),
+    ] {
+        let claims = [
+            ("weight(x) <= 0.013N", light),
+            ("weight(x) >= 0.013N", heavy),
+            ("volume(x) <= 1100 * 1mm * 1mm * 1mm", "PASS"),
+            ("volume(x) >= 1100 * 1mm * 1mm * 1mm", "FAIL"),
+        ];
+        let told = obligations(&claims);
+        let source = format!(
+            "fn main() {{ process fdm {{ infill: 1.0 }};
+                let x = box(10mm, 10mm, 10mm); let tool = box(1mm, 1mm, 10mm);
+                let more = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm);
+                let y = {made}; x.material = {blank}; y.material = {part};
+                {told} emit y; }}"
+        );
+        assert_says(&source, &claims);
+    }
+}
+
+// Value: protects=a pocket and the part that it is made for are measured as the deliverable makes them and where it
+// puts them, and the part is seated in the pocket only where the deliverable does not have it; fails_when=a part that
+// stands in the wall of its tray, or far above it, passes as if it were seated, a jig that is cut with the part
+// decides where it is, or a tray whose wall is cut away is as near to the part as the whole one; why_new=the part was
+// never a member of the deliverable; seam=Held::fit_in; no_claim=the seat itself (cli_build)
+#[test]
+fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
+    let dir = tempfile::tempdir().unwrap();
+    // A cylinder of 12 mm, 18 mm high; seated it stands at (30, 20, 7) with 0.0085 mm of clearance.
+    let plug = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/plug.step"
+    );
+    std::fs::copy(plug, dir.path().join("plug.step")).unwrap();
+    let on = |x: i32| {
+        format!(
+            "glue(provide(base.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                provide(tray.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));
+            glue(provide(base.lid, Seat {{ d: 2mm }}, move(cylinder(1mm, 1mm, datum_z()), {x}mm, 20mm, 17mm)),
+                provide(plug.foot, Seat {{ d: 2mm }}, cylinder(1mm, 1mm, datum_z())));"
+        )
+    };
+    let (straight, shifted) = (on(30), on(33));
+    // What `interference <= 0.5` and `clearance <= 5mm` come to: seated, in the wall, and far from it.
+    let (seated, wall, far) = (["PASS", "PASS"], ["FAIL", "PASS"], ["PASS", "FAIL"]);
+    let assert_fit = |fit: &str, glue: &str, emit: &str, claims: &[(&str, &str)]| {
+        let told = obligations(claims);
+        let source = format!(
+            "import_geometry plug \"plug.step\";
+            struct Seat {{ d: Length }}
+            fn main() {{
+                process fdm;
+                let pocket = pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, {fit});
+                let hole = move(cylinder(4mm, 40mm, datum_z()), 5mm, 5mm, -5mm);
+                let tray = cut(pocket, hole);
+                let rib = move(box(4mm, 40mm, 5mm), 58mm, 0mm, 0mm);
+                let ribs = cut(fuse(pocket, rib), hole);
+                let seated = move(plug, 30mm, 20mm, 7mm);
+                let pin = move(cylinder(3mm, 30mm, datum_z()), 0mm, 0mm, 9mm);
+                let slab = move(box(90mm, 90mm, 5mm), -9mm, -9mm, 15mm);
+                let far = move(box(4mm, 4mm, 90mm), 70mm, 70mm, 0mm);
+                let base = box(80mm, 80mm, 10mm);
+                let lid = move(box(60mm, 40mm, 3mm), 0mm, 0mm, 60mm);
+                {glue}
+                {told}
+                emit {emit};
+            }}"
+        );
+        std::fs::write(dir.path().join("main.datum"), &source).unwrap();
+        let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
+        let datum = datum.args(["verify", "main.datum"]).current_dir(dir.path());
+        let out = datum.env("DATUM_GATE_CACHE", "off").output().unwrap();
+        let said = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+        assert_said(&source, &said, claims);
+    };
+    for (fit, glue, emit, verdicts) in [
+        // Where the deliverable puts it.
+        (
+            "g6",
+            "",
+            "assembly(plug, move(pocket, 1mm, 0mm, 0mm))",
+            wall,
+        ),
+        ("g6", "", "union(move(pocket, 0mm, 0mm, 100mm), plug)", far),
+        ("g6", "", "assembly(pocket, seated)", seated),
+        (
+            "g6",
+            "",
+            "assembly(tray, move(plug, 33mm, 20mm, 7mm))",
+            wall,
+        ),
+        (
+            "g6",
+            "",
+            "assembly(pocket, move(seated, 0mm, 0mm, 90mm))",
+            far,
+        ),
+        ("g6", &straight, "assembly(base, plug, tray)", seated),
+        ("g6", &shifted, "assembly(base, plug, tray)", wall),
+        // In a group that is moved, and in one body with something else.
+        (
+            "g6",
+            "",
+            "union(move(union(tray, seated), 0mm, 9mm, 50mm), far)",
+            seated,
+        ),
+        (
+            "g6",
+            "",
+            "linear_pattern(union(tray, seated), 2, 90mm, datum_z())",
+            seated,
+        ),
+        (
+            "g6",
+            "",
+            "union(move(ribs, 9mm, 0mm, 0mm), move(seated, 9mm, 0mm, 0mm))",
+            ["PASS", "INDETERMINATE"],
+        ),
+        (
+            "g6",
+            "",
+            "union(move(ribs, 9mm, 0mm, 0mm), seated)",
+            ["FAIL", "INDETERMINATE"],
+        ),
+        (
+            "g6",
+            "",
+            "union(move(fuse(pocket, rib), 9mm, 0mm, 0mm), move(fuse(plug, pin), 39mm, 20mm, 7mm))",
+            seated,
+        ),
+        // Two trays, one of them with the part in its wall.
+        (
+            "g6",
+            "",
+            "union(tray, seated, move(tray, 90mm, 0mm, 0mm), move(seated, 90mm, 0mm, 0mm))",
+            ["PASS", "INDETERMINATE"],
+        ),
+        (
+            "g6",
+            "",
+            "union(tray, seated, move(tray, 90mm, 0mm, 0mm), move(seated, 93mm, 0mm, 0mm))",
+            ["FAIL", "INDETERMINATE"],
+        ),
+        // In the pocket.
+        ("g6", "", "assembly(tray)", seated),
+        ("p6", "", "move(tray, 9mm, 0mm, 0mm)", wall),
+        (
+            "p6",
+            "",
+            "assembly(pocket, cut(slab, union(plug, far)))",
+            wall,
+        ),
+        (
+            "g6",
+            "",
+            "assembly(pocket, cut(slab, fuse(plug, pin)))",
+            seated,
+        ),
+        ("p6", "", "assembly(ribs)", ["FAIL", "INDETERMINATE"]),
+        (
+            "g6",
+            "",
+            "union(cut(pocket, move(box(70mm, 40mm, 60mm), -5mm, -5mm, -5mm)), far)",
+            far,
+        ),
+        // Nobody emits the pocket.
+        (
+            "g6",
+            "",
+            "assembly(box(60mm, 40mm, 25mm))",
+            ["INDETERMINATE"; 2],
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[1]),
+        ];
+        assert_fit(fit, glue, emit, &claims);
+    }
+    // The tray that is cut from the pocket, and a third body, whatever they are put together with.
+    let of_others = [
+        ("interference(tray, plug) <= 0.1", "PASS"),
+        ("interference(tray, plug) >= 5", "FAIL"),
+        ("clearance(plug, lid) >= 10mm", "PASS"),
+        ("clearance(plug, lid) >= 40mm", "FAIL"),
+    ];
+    for emit in ["assembly(tray, lid)", "union(lid, tray)", "tray; emit lid"] {
+        assert_fit("g6", "", emit, &of_others);
+    }
+    assert_fit("g6", "", "assembly(tray)", &of_others[..2]);
+}
+
 // Value: protects=a part, or some of the parts, of a machine that is emitted by itself as well says nothing of
 // what the whole machine has to keep; fails_when=`emit machine; emit lid;` leaves the obligations on the machine
 // INDETERMINATE since the second deliverable has only one member of it; why_new=the operands above are single
@@ -1540,6 +1997,8 @@ enum Says {
     /// What holds the more the less there is of it.
     Less,
     Nothing,
+    /// The same of some members of an operand alone: it may leave the obligation open, and decides nothing.
+    Some,
 }
 
 /// One box in one deliverable, moved by the `move` of this number or where it was built.
@@ -1648,6 +2107,21 @@ impl Boxes {
             let one = home.all(|has| has.seat == first.seat);
             return (Says::All, one.then_some(*first));
         }
+        // A part of it that is not moved, or the hole of it.
+        let rounded = |has: &Has| has.how == How::Rounded && has.moved.is_none();
+        let open = emitted && all.iter().any(rounded);
+        let less = |has: &&Has| {
+            has.moved.is_none()
+                && match emitted {
+                    true => has.how.says() == Says::Less,
+                    false => has.how == How::Tool,
+                }
+        };
+        let mut home = all.iter().filter(|has| !open && less(has));
+        if let Some(first) = home.next() {
+            let one = home.all(|has| has.seat == first.seat);
+            return (first.how.says(), one.then_some(*first));
+        }
         let moved = all.iter().any(|has| whole(&has));
         let counts = |has: &&Has| match (emitted, moved) {
             (true, true) => has.how.says() != Says::Nothing && !has.how.is_tool(),
@@ -1696,7 +2170,7 @@ impl Boxes {
             let best = known.fold(Says::Nothing, |a, b| if a < b { a } else { b });
             return vec![(best, as_built)];
         }
-        let mut told = Vec::new();
+        let (mut told, mut some_told, mut whole) = (Vec::new(), Vec::new(), false);
         for d in self.deliverables.iter().filter(|_| !all_free) {
             let some = |parts: &[usize]| parts.iter().any(|&part| self.has(d, part).is_some());
             if !some(a.1) || !some(b.1) {
@@ -1721,13 +2195,15 @@ impl Boxes {
                 Some(has.place(How::Itself.emitted(part)))
             };
             if there.len() == of.len() {
+                whole |= says != Says::Nothing;
                 told.push((says, measure(&at)));
             } else if there.iter().any(|(part, _)| *part != there[0].0) {
-                // Some of the members of a union: as they were built they say nothing else than the rest.
+                // Some of the members of a union: they say nothing where another deliverable has all of them, and as
+                // they were built nothing else than the rest.
                 match says {
-                    Says::All if !self.glued => {}
-                    Says::Less if !self.glued => told.push((says, as_built)),
-                    _ => told.push((Says::Nothing, as_built)),
+                    Says::Nothing => told.push((says, as_built)),
+                    Says::Less if !self.glued => some_told.push((Says::Some, as_built)),
+                    _ => {}
                 }
             }
         }
@@ -1739,6 +2215,9 @@ impl Boxes {
                 false => self.together(&of),
             };
             told.push((says, as_built));
+        }
+        if !whole {
+            told.extend(some_told);
         }
         told
     }
@@ -1953,12 +2432,28 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
             (0, ["cut(plank, p)", "cut(plank, both)", "cut(p, half)"]),
             (1, ["cut(plank, q)", "cut(plank, group)", "cut(both, half)"]),
         ] {
+            // (Boxes that a connector sets into one another are no tool.)
+            let into = seated.is_some_and(|(.., by)| by[1] == 7.0);
             let others = uses.map(|text| {
-                !text.contains("both") && !text.contains("group") || as_it_is(1 - part)
+                let two = text.contains("both") || text.contains("group");
+                !two || as_it_is(1 - part) && !into
             });
             let k = r.below(6);
             if as_it_is(part) && k < 3 && others[k] {
                 members.push(uses[k].to_string());
+            }
+        }
+        // So is a copy of a piece, of what is left of a part or of a hole, also as the second of a pattern.
+        for at in 0..members.len() {
+            let text = &members[at];
+            let made = text.starts_with("fuse(")
+                || text.starts_with("cut(")
+                || text.starts_with("intersect(");
+            if made && r.below(5) == 0 {
+                match r.below(2) {
+                    0 => members.push(format!("move({text}, 0mm, 0mm, 300mm)")),
+                    _ => members[at] = format!("linear_pattern({text}, 2, 300mm, datum_z())"),
+                }
             }
         }
         // A copy beside the part is one more part.
@@ -2113,6 +2608,8 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                         (Says::All, false) => 1,
                         (Says::Less, true) if at_least == lower => 0,
                         (Says::Less, false) if at_least != lower => 1,
+                        // (These two decide nothing.)
+                        (Says::Some, holds) if holds == (at_least == lower) => 0,
                         _ => 2,
                     };
                 let verdicts: Vec<usize> = says.iter().map(verdict).collect();
@@ -2124,16 +2621,6 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                 // And it is so: a pass holds for what every deliverable has of the operands, and a failure is one of what
                 // some deliverable has. (A volume is that of the part as one of them has all of it.)
                 let of_volume = metric.starts_with("volume");
-                let so = |d: &[Option<Has>; 3]| {
-                    let at = |part: usize| {
-                        let has = boxes.has(d, part)?;
-                        Some(has.place(has.how.emitted(part)))
-                    };
-                    let there = |of: &[usize]| of.iter().any(|&part| at(part).is_some());
-                    let there = there(a.1) && (of_volume || there(b.1));
-                    there.then(|| (measure(&at) >= bound) == at_least)
-                };
-                let so: Vec<bool> = boxes.deliverables.iter().filter_map(so).collect();
                 let of: Vec<usize> = match of_volume {
                     true => a.1.to_vec(),
                     false => a.1.iter().chain(b.1).copied().collect(),
@@ -2144,6 +2631,20 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                     of.iter().all(|&part| boxes.has(d, part).is_some_and(tells))
                 };
                 let at_once = boxes.deliverables.iter().any(all_of);
+                let so = |d: &[Option<Has>; 3]| {
+                    let at = |part: usize| {
+                        let has = boxes.has(d, part)?;
+                        Some(has.place(has.how.emitted(part)))
+                    };
+                    let there = |of: &[usize]| match at_once {
+                        // (Some members of a union say nothing then.)
+                        true => of.iter().all(|&part| at(part).is_some()),
+                        false => of.iter().any(|&part| at(part).is_some()),
+                    };
+                    let there = there(a.1) && (of_volume || there(b.1));
+                    there.then(|| (measure(&at) >= bound) == at_least)
+                };
+                let so: Vec<bool> = boxes.deliverables.iter().filter_map(so).collect();
                 let wrong = match worst {
                     // (Some members of a union are no more than the rest of it: they may be further away.)
                     0 if at_least == lower => so.contains(&false),
