@@ -1,10 +1,12 @@
 // Random and awkward drawings: hlr_check <family> <first seed> <last seed> [full|bodies]. One case on a line for each
 // seed: the bodies as text, the view, and for every kind of line the number of edges and a sum over the text of the
 // compound; with `full` the texts themselves, with `bodies` no drawing. OCCT crashes or does not end on some seeds, so run
-// a few at a time. Families: plate housing solids splines sheets moved prims sweeps odd offsets parallels known groups, mesh and
-// meshes for HLRBRep_PolyAlgo, file:<path> for a .brep file and parts:<path> for its solids as bodies of their own.
+// a few at a time. Families: plate housing solids splines sheets moved prims sweeps odd offsets parallels known groups, mesh
+// and meshes for HLRBRep_PolyAlgo, file:<path> for a .brep file and parts:<path> for its solids as bodies of their own.
 // The goldens hlr_check, hlr_check_few, hlr_check_faults and hlr_check_faulty hold cases of all of them, hlr_known the
-// seeds 1 to 320 of known.
+// seeds 1 to 320 of known and hlr_known_few 39 91 134 156 190 193 277 of them, hlr_check_parallels those of the seeds 1 to
+// 400 of parallels that have a parallel on a flat face, hlr_check_parallels_few some of these, and hlr_check_lost_outline
+// seed 330.
 #include "hlr_common.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
