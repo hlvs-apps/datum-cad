@@ -28,6 +28,16 @@ impl StepError {
     pub fn raised(text: impl Into<String>) -> Self {
         Self::Raised(text.into())
     }
+
+    /// Whether it says that something is not ported. Where the C++ catches exceptions, this one goes on.
+    pub fn is_unported(&self) -> bool {
+        match self {
+            Self::NotImplemented(_) => true,
+            // `Standard_NotImplemented` of the geometry is an exception of OCCT.
+            Self::Kernel(name, text) => !matches!(*name, "occt_gp" | "occt_geom") && text.contains("NotImplemented"),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for StepError {
@@ -53,7 +63,9 @@ macro_rules! from_kernel {
         }
     )* };
 }
-from_kernel!(occt_gp occt_geom occt_topo occt_brepbuilder);
+from_kernel!(
+    occt_gp occt_geom occt_topo occt_brepbuilder occt_brepbuilder2 occt_shapeanalysis occt_shapefix occt_shapeprocess
+);
 
 /// Follows a handle, or says what is missing.
 pub trait OrNull<T> {
