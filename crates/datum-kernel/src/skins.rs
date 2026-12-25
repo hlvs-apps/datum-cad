@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepextrema::nearest::{within, Body};
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_geom::{CurveType, SurfaceType};
+use occt_geom::{CurveType, Surface, SurfaceType};
 use occt_gp::{Ax2, Pnt, Trsf, Vec3, XYZ};
 use occt_topo::brep::tool::{degenerated, pnt};
 use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors, vertices};
@@ -17,6 +17,7 @@ use occt_topo::{
 };
 
 use crate::error::Answer;
+use crate::facets::without_seams;
 use crate::nested::{ClosedMesh, Stand, Triangle};
 use crate::volumes::{has_open_surface, signed_volume};
 
@@ -35,6 +36,31 @@ const INSIDE_ONE_ANOTHER: Why = "closed surfaces inside one another (a mesh that
 
 /// Two faces less than this apart (rad) lie on one another: the corners of a mesh are rounded.
 const ONE_WAY: f64 = 1e-4;
+
+/// What to tell somebody whose boolean of these went wrong: something where one is made of triangles, else nothing.
+pub(crate) fn remedy_for(operands: &[&Shape]) -> &'static str {
+    // Many flat faces of three edges, or nearly all of them.
+    let is_of_triangles = |s: &&Shape| {
+        let (mut faces, mut edges) = (0, 0);
+        for face in Explorer::find(s, ShapeEnum::Face) {
+            let surface =
+                occt_topo::brep::tool::surface(&Face::from_shape_unchecked(face.clone())).0;
+            if !surface.is_some_and(|s| matches!(*s, Surface::Plane(_))) {
+                return false;
+            }
+            faces += 1;
+            edges += Explorer::find(&face, ShapeEnum::Edge).count();
+        }
+        faces > 50 && edges < 4 * faces
+    };
+    if operands.iter().any(is_of_triangles) {
+        ". One of them is made of triangles (an STL, or a STEP file that holds triangles only) or of plane faces as \
+         small, and the kernel's booleans lose parts of such a body: where it comes from a file, bring it as a STEP file \
+         with surfaces"
+    } else {
+        ""
+    }
+}
 
 /// A closed surface of a mesh.
 struct Skin {
@@ -149,6 +175,7 @@ fn solids_of(
         }
     }
     let mut solids: BTreeMap<usize, Shape> = BTreeMap::new();
+    let mut turned: BTreeMap<usize, Shape> = BTreeMap::new();
     for (k, skin) in skins.iter().enumerate().filter(|(k, _)| !is_cavity(*k)) {
         let solid: Shape = Builder.make_solid().into();
         Builder.add(&solid, &skin.shell)?;
@@ -156,11 +183,22 @@ fn solids_of(
     }
     for (k, skin) in skins.iter().enumerate().filter(|(k, _)| is_cavity(*k)) {
         let Some(solid) = around[k].and_then(|outer| solids.get(&outer)) else {
-            return Ok(Err(NO_CAVITY));
+            if overlap || around[k].is_some() {
+                return Ok(Err(NO_CAVITY));
+            }
+            // (It stands on its own: a body with its faces the wrong way round.)
+            let solid: Shape = Builder.make_solid().into();
+            Builder.add(&solid, &skin.shell.reversed())?;
+            turned.insert(k, solid);
+            continue;
         };
         Builder.add(solid, &skin.shell)?;
     }
-    Ok(Ok(solids.into_values().collect()))
+    solids.append(&mut turned);
+    // (The flat end of a round mesh is a fan of long triangles that all meet in one corner. A boolean would cross each of
+    // them with every other.)
+    let solids = solids.values().map(without_seams);
+    Ok(Ok(solids.collect::<Answer<_>>()?))
 }
 
 /// How two surfaces stand to one another that are no triangles. (Where they touch nobody can say it.)

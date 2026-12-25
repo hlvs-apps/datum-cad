@@ -79,6 +79,11 @@ impl Trim {
         Ok(self.class.perform(&Pnt2d::new(at[0], at[1]), false)? != State::Out)
     }
 
+    /// Whether `at` is on the face and not on its outline.
+    pub fn is_within(&self, at: At) -> Result<bool> {
+        Ok(self.class.perform(&Pnt2d::new(at[0], at[1]), false)? == State::In)
+    }
+
     pub fn border(&self) -> &[Stretch] {
         &self.border
     }

@@ -270,6 +270,105 @@ fn within_reach_or_not() {
     }
 }
 
+/// A plate in a hole that is hardly larger, with their faces in one plane: the edge of the hole lies in the plane of the plate,
+/// 0.02 mm beside it all round.
+#[test]
+fn a_plate_in_its_hole() {
+    let up = occt_gp::Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, -2.0), Dir::DZ);
+    let hole = MakeOneAxis::cylinder_axes(up, 150.02, 24.0).solid().unwrap().into_shape();
+    let block = MakeOneAxis::cylinder(170.0, 20.0).solid().unwrap().into_shape();
+    let mut op = occt_bop::BooleanOperation::with_multi(vec![block], vec![hole], occt_bop::Operation::Cut);
+    op.build();
+    let block = Body::new(op.shape()).unwrap();
+    let plate = Body::new(MakeOneAxis::cylinder(150.0, 20.0).solid().unwrap().as_shape()).unwrap();
+    assert!((nearest(&plate, &block, &Trsf::default()).unwrap().unwrap().distance - 0.02).abs() < 1e-9);
+    for (reach, want) in [(1e-6, false), (0.008, false), (0.022, true)] {
+        assert_eq!(within(&plate, &block, &Trsf::default(), reach).unwrap().is_some(), want, "{reach}");
+    }
+}
+
+/// A ball in its socket, a ring in its groove, a cone in its seat, out of the middle by half of the play: as near all along but
+/// for that.
+#[test]
+fn out_of_the_middle() {
+    for (what, play, outer, inner) in [
+        ("ball", 0.02, Kind::Ball(30.02), Kind::Ball(30.0)),
+        ("ball", 0.2, Kind::Ball(6.2), Kind::Ball(6.0)),
+        ("ring", 0.02, Kind::Ring(15.0, 2.02), Kind::Ring(15.0, 2.0)),
+        ("pin", 0.02, Kind::Cylinder(50.02, 80.0), Kind::Cylinder(50.0, 60.0)),
+    ] {
+        let by = if what == "ring" { [0.0, 0.0, 0.5 * play] } else { [0.5 * play, 0.0, if what == "pin" { 10.0 } else { 0.0 }] };
+        let (x, y) = (Solid::still(outer).shape(), Solid { kind: inner, place: place([0.0, 0.0, 1.0], 0.4, by) }.shape());
+        let (x, y) = (Body::new(&x).unwrap(), Body::new(&y).unwrap());
+        let start = Instant::now();
+        let d = nearest(&x, &y, &Trsf::default()).unwrap().unwrap().distance;
+        assert!((d - 0.5 * play).abs() < 1e-6, "{what}: {d}");
+        let middle = Instant::now();
+        assert!(within(&x, &y, &Trsf::default(), 0.4 * play).unwrap().is_none(), "{what}");
+        println!("{what} {play}: nearest {:?}, within {:?}", middle - start, middle.elapsed());
+        assert!(start.elapsed().as_secs_f64() < 5.0, "{what}: {:?}", start.elapsed());
+    }
+}
+
+/// Whether a point is in a solid, also one near its wall or in a corner of its box.
+#[test]
+fn a_point_in_a_solid() {
+    let mut r = Random(41);
+    let (mut inside, mut told) = (0, 0);
+    for k in 0..300 {
+        let a = r.solid(4.0);
+        let body = Body::new(&a.shape()).unwrap();
+        let on = a.points(12);
+        for i in 0..40 {
+            let p = on[(r.next() * on.len() as f64) as usize];
+            let off = if i % 2 == 0 { 3.0 } else { 1e-3 };
+            let p = [0, 1, 2].map(|j| p[j] + r.within(-off, off));
+            let (near, right) = a.from(p);
+            if near < 1e-6 {
+                continue;
+            }
+            let Some(said) = body.holds(p).unwrap() else { continue };
+            assert_eq!(said, right, "{k}: {p:?}, {near} from\n{a:?}");
+            inside += usize::from(right);
+            told += 1;
+        }
+    }
+    assert!(told > 11_900 && inside > 2000, "{told} told, {inside} inside");
+}
+
+/// Two that nearly touch, anywhere on them, are told from two that do. (Of long pieces that lie nearly in one plane the
+/// search once never saw the end.)
+#[test]
+fn a_thousandth_apart() {
+    let mut r = Random(33);
+    let mut told = 0;
+    for k in 0..400 {
+        let (a, b) = (r.solid(4.0), r.solid(14.0));
+        let far = measured(&a, &b);
+        let gap = [1e-3, 2e-4][k % 2];
+        if far.distance < 2.0 * gap {
+            continue;
+        }
+        let [p, q] = far.points.map(point);
+        let way = [0, 1, 2].map(|i| (p[i] - q[i]) * (1.0 - gap / far.distance));
+        let near = Solid { place: Trsf::translation(&Vec3::new(way[0], way[1], way[2])).multiplied(&b.place), ..b };
+        let d = measured(&a, &near).distance;
+        assert!(d <= gap * (1.0 + 1e-6), "{k}: {d}");
+        if d < 0.1 * gap {
+            continue;
+        }
+        let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&near.shape()).unwrap());
+        let start = Instant::now();
+        for (part, want) in [(0.5, false), (0.95, false), (1.05, true)] {
+            let said = within(&x, &y, &Trsf::default(), part * d).unwrap();
+            assert_eq!(said.is_some(), want, "{k}: {d} apart, asked for {part} of it\n{a:?}\n{near:?}");
+        }
+        assert!(start.elapsed().as_secs_f64() < 2.0, "{k}: {:?}\n{a:?}\n{near:?}", start.elapsed());
+        told += 1;
+    }
+    assert!(told > 200, "{told}");
+}
+
 /// Two solids that cross have a place where they do, with material of both around it; two that touch or are apart have none.
 #[test]
 fn a_crossing_or_none() {
@@ -303,6 +402,42 @@ fn a_crossing_or_none() {
     ] {
         let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
         assert!(crossing(&x, &y, &Trsf::default()).unwrap().is_none(), "{a:?}\n{b:?}");
+    }
+}
+
+/// A prism along Z from `z` to `z + h` over this polygon.
+fn prism(corners: &[[f64; 2]], z: f64, h: f64) -> Shape {
+    use occt_brepbuilder::{MakeFace, MakePolygon};
+    let corners: Vec<Pnt> = corners.iter().map(|[x, y]| Pnt::new(*x, *y, z)).collect();
+    let plane = std::sync::Arc::new(occt_geom::Surface::Plane(occt_geom::Plane::from_pnt_dir(corners[0], Dir::DZ)));
+    let outline = MakePolygon::from_points(&corners, true).unwrap();
+    let face = MakeFace::surface_wire(&plane, outline.wire().unwrap(), true).unwrap();
+    occt_prim::prism::MakePrism::new(face.face_result().unwrap().as_shape(), &Vec3::new(0.0, 0.0, h), false, true).unwrap().shape
+}
+
+/// Two bars of many flat faces, one through the other: they cross, however many pairs of faces there are.
+#[test]
+fn bars_of_many_faces() {
+    let round: Vec<[f64; 2]> = (0..600).map(|k| (k as f64 * TAU / 600.0).sin_cos()).map(|(s, c)| [5.0 * c, 5.0 * s]).collect();
+    let bar = Body::new(&prism(&round, -30.0, 60.0)).unwrap();
+    for (off, near) in [(0.0, 0.0), (9.99, 0.0), (10.5, 0.5)] {
+        let lying = place([1.0, 0.01, 0.0], PI / 3.0, [off, 0.0, 0.0]);
+        let gap = nearest(&bar, &bar, &lying).unwrap().unwrap().distance;
+        assert!((gap - near).abs() < 1e-3, "{gap}, not {near}");
+        assert_eq!(within(&bar, &bar, &lying, 1e-7).unwrap().is_some(), near == 0.0, "{off}");
+        assert_eq!(crossing(&bar, &bar, &lying).unwrap().is_some(), near == 0.0, "{off}");
+    }
+}
+
+/// A post in the inner corner of an angle touches it along an edge, which goes through the plane of its top at a corner of it.
+#[test]
+fn an_edge_in_a_corner_goes_through_nothing() {
+    let corners = [[0.0, 0.0], [9.0, 0.0], [9.0, 4.0], [4.0, 4.0], [4.0, 9.0], [0.0, 9.0]];
+    let angle = Body::new(&prism(&corners, 0.0, 3.0)).unwrap();
+    for (at, crosses) in [([4.0, 4.0], false), ([3.99, 4.0], true)] {
+        let post = Solid { kind: Kind::Block([3.0, 3.0, 6.0]), place: place([0.0, 0.0, 1.0], 0.0, [at[0], at[1], -1.0]) };
+        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default()).unwrap();
+        assert_eq!(found.is_some(), crosses, "{at:?}: {found:?}");
     }
 }
 

@@ -4,6 +4,8 @@
 //! side has none of it, so a switch does nothing, a counter stays 0 and a check is an error. Each goes away
 //! with the C++ side, and its tests with it.
 
+use occt_brepextrema::nearest::{crossing, nearest};
+
 use crate::context::OcctCtx;
 use crate::error::{called, fail, not_yet, Result};
 
@@ -102,15 +104,29 @@ pub fn beside_chord(
 
 impl OcctCtx {
     /// The volume that two shapes share, measured without a boolean, and how far that may be off.
-    pub fn overlap(&self, _a: usize, _b: usize, _error: &mut f64) -> Result<f64> {
-        gone("overlap")
+    pub fn overlap(&self, a: usize, b: usize, error: &mut f64) -> Result<f64> {
+        let volume = self.common_volume(a, b)?;
+        // (That is not for sums to the last digit.)
+        *error = 1e-9 * volume;
+        Ok(volume)
     }
-    /// Where faces of two shapes cross, found without the kernel's intersections.
-    pub fn face_crossings(&self, _a: usize, _b: usize) -> Result<Vec<f64>> {
-        gone("face_crossings")
+    /// A place where faces of two shapes cross, if there is one (three numbers).
+    pub fn face_crossings(&self, a: usize, b: usize) -> Result<Vec<f64>> {
+        called("face_crossings", || {
+            let (a, b) = (self.operand(a)?, self.operand(b)?);
+            let place = crossing(&a.known.body, &b.known.body, &a.towards(&b))?;
+            let here = a.place().transformation();
+            let points = place.map(|p| p.points[0].transformed(here));
+            Ok(points.map_or(Vec::new(), |p| vec![p.x(), p.y(), p.z()]))
+        })
     }
-    /// How near two shapes come, found without the kernel's distances.
-    pub fn nearer_than(&self, _a: usize, _b: usize, _gap: f64) -> Result<f64> {
-        gone("nearer_than")
+    /// How near two shapes come if that is within `gap` (mm), else -1.
+    pub fn nearer_than(&self, a: usize, b: usize, gap: f64) -> Result<f64> {
+        called("nearer_than", || {
+            let (a, b) = (self.operand(a)?, self.operand(b)?);
+            let place = nearest(&a.known.body, &b.known.body, &a.towards(&b))?;
+            let near = place.filter(|p| p.distance <= gap);
+            Ok(near.map_or(-1.0, |p| p.distance))
+        })
     }
 }

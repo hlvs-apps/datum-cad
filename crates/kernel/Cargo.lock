@@ -251,6 +251,7 @@ name = "occt-brepextrema"
 version = "0.1.0"
 dependencies = [
  "occt-bnd",
+ "occt-bop",
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-classify",

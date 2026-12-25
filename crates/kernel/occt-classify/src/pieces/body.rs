@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use occt_bnd::BndBox;
-use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Shape as Cont};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Shape as Cont, Surface};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
-use super::geometry::{is_plane, untrimmed, At, Bend, Geometry, Range};
+use super::carrier::Carrier;
+use super::geometry::{normal_of_plane, plane_of_curve, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
-use super::vec3::{add, dot, length, times, V};
+use super::vec3::{add, dot, length, sub, times, Move, V};
 use crate::{Error, Result};
 
 /// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
@@ -29,6 +30,10 @@ pub struct Part {
     pub parameters: usize,
     /// A corner, a straight edge or a plane face.
     pub flat: bool,
+    /// The direction square to all of it, of a plane face or an edge that lies in a plane.
+    pub square: Option<V>,
+    /// The whole surface of a face, if it is one with a formula for the distance from it.
+    pub carrier: Option<Carrier>,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
     inside: OnceLock<Inside>,
@@ -49,6 +54,17 @@ pub struct Sheet {
     pub range: Range,
     /// Of a kink in a face: the parameter that does not change, and its value.
     fixed: Option<(usize, f64)>,
+}
+
+impl Sheet {
+    /// The parameters on the surface of the face that `at` stands for.
+    fn on_surface(&self, at: At) -> At {
+        match self.fixed {
+            None => at,
+            Some((0, u)) => [u, at[0]],
+            Some((_, v)) => [at[0], v],
+        }
+    }
 }
 
 /// Something of a body: all its points are `centre + s0 axes[0] + s1 axes[1] + s2 axes[2] + r`, with the `s` from -1 to
@@ -157,6 +173,19 @@ fn surface(f: &Face) -> Result<HSurface> {
     bt::surface_transformed(f)?.ok_or(Error::NotImplemented("the distance from a face without a surface"))
 }
 
+/// Where a surface ends in each parameter, if it does. (A trim within an offset surface is no end of it: a face may go on
+/// past it, and OCCT leaves such ones when it joins faces.)
+fn ends_of(s: &Surface) -> [Option<[f64; 2]>; 2] {
+    match s {
+        Surface::RectangularTrimmed(t) => ends_of(t.basis_surface()),
+        Surface::Offset(o) => ends_of(o.basis_surface()),
+        s => {
+            let (u0, u1, v0, v1) = s.bounds();
+            [(!s.is_u_periodic()).then_some([u0, u1]), (!s.is_v_periodic()).then_some([v0, v1])]
+        }
+    }
+}
+
 /// The bounds of the pieces of a curve or surface on which it is smooth.
 fn smooth(intervals: impl Fn(Cont) -> occt_geom::Result<Vec<f64>>) -> Result<Vec<f64>> {
     // (An offset curve cannot say it for all derivatives.)
@@ -172,18 +201,23 @@ fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
 
 impl Part {
     fn new(shape: Shape) -> Result<Part> {
-        let (parameters, flat) = match shape.shape_type() {
-            ShapeEnum::Vertex => (0, true),
+        let turned = |v: Option<V>, place: &occt_topo::Location| v.map(|v| Move::new(place.transformation()).turned(v));
+        let mut carrier = None;
+        let (parameters, flat, square) = match shape.shape_type() {
+            ShapeEnum::Vertex => (0, true, None),
             ShapeEnum::Edge => {
-                let (curve, _, _, _) = bt::curve(&Edge::from_shape_unchecked(shape.clone()));
-                (1, curve.is_some_and(|c| matches!(untrimmed(&c), Curve::Line(_))))
+                let (curve, place, _, _) = bt::curve(&Edge::from_shape_unchecked(shape.clone()));
+                let straight = curve.as_ref().is_some_and(|c| matches!(untrimmed(c), Curve::Line(_)));
+                (1, straight, turned(curve.and_then(|c| plane_of_curve(&c)), &place))
             }
             _ => {
-                let (surface, _) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
-                (2, surface.is_some_and(|s| is_plane(&s)))
+                let (surface, place) = bt::surface(&Face::from_shape_unchecked(shape.clone()));
+                carrier = surface.as_ref().and_then(|s| Carrier::new(s, &place));
+                let normal = surface.and_then(|s| normal_of_plane(&s));
+                (2, normal.is_some(), turned(normal, &place))
             }
         };
-        Ok(Part { shape, parameters, flat, outlined: true, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, square, carrier, outlined: true, inside: OnceLock::new() })
     }
 
     /// The surface of a face, as far as the box of its outline goes.
@@ -193,14 +227,41 @@ impl Part {
 
     /// Whether `at` on this sheet belongs to the part.
     pub fn has(&self, sheet: &Sheet, at: At) -> Result<bool> {
-        let Some(trim) = self.inside.get().and_then(|inside| inside.trim.as_ref()) else {
-            return Ok(true);
-        };
-        trim.has(match sheet.fixed {
-            None => at,
-            Some((0, u)) => [u, at[0]],
-            Some((_, v)) => [at[0], v],
-        })
+        self.trim().map_or(Ok(true), |trim| trim.has(sheet.on_surface(at)))
+    }
+
+    /// The same, and not on the outline of the face.
+    pub fn is_within(&self, sheet: &Sheet, at: At) -> Result<bool> {
+        self.trim().map_or(Ok(true), |trim| trim.is_within(sheet.on_surface(at)))
+    }
+
+    /// Whether the face goes on around `at`, or not. Nothing where its outline is nearer than `room` (mm).
+    pub fn is_clear(&self, sheet: &Sheet, at: At, room: f64) -> Result<Option<bool>> {
+        let jet = sheet.geometry.jet(at)?;
+        let within = self.is_within(sheet, at)?;
+        for i in 0..2 {
+            for side in [-room, room] {
+                let mut beside = at;
+                beside[i] += side / length(jet.d[i]).max(1e-12);
+                let [from, to] = sheet.range[i];
+                if beside[i] < from || beside[i] > to {
+                    // Past the seam of a surface that closes on itself it goes on; else here is its edge.
+                    let mut other = at;
+                    (beside[i], other[i]) = (from, to);
+                    let step = sub(sheet.geometry.jet(beside)?.p, sheet.geometry.jet(other)?.p);
+                    if within && length(step) > 1e-6 {
+                        return Ok(None);
+                    }
+                } else if self.is_within(sheet, beside)? != within {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(within))
+    }
+
+    fn trim(&self) -> Option<&Trim> {
+        self.inside.get()?.trim.as_ref()
     }
 
     /// The sheet of `piece`, which is one of this part.
@@ -227,7 +288,7 @@ impl Part {
         }
         let mut halves = Vec::with_capacity(2);
         if let Some(sheet) = self.sheet(piece) {
-            let trim = self.inside.get().and_then(|inside| inside.trim.as_ref());
+            let trim = self.trim();
             for side in [-0.5, 0.5] {
                 let (mut middle, mut half) = (piece.middle, piece.half);
                 middle[across] += side * half[across];
@@ -299,12 +360,9 @@ impl Part {
                 let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
                 let mut range = [finite([u0, u1])?, finite([v0, v1])?];
                 // (The box of the outline may be a little larger than a surface that ends.)
-                let (a0, a1, b0, b1) = s.bounds();
-                for (range, (whole, periodic)) in
-                    range.iter_mut().zip([([a0, a1], s.is_u_periodic()), ([b0, b1], s.is_v_periodic())])
-                {
-                    if !periodic {
-                        *range = [range[0].max(whole[0]), range[1].min(whole[1])];
+                for (range, end) in range.iter_mut().zip(ends_of(&s)) {
+                    if let Some([from, to]) = end {
+                        *range = [range[0].max(from), range[1].min(to)];
                     }
                 }
                 let a = GeomAdaptorSurface::with_bounds(&s, range[0][0], range[0][1], range[1][0], range[1][1], 0.0, 0.0)?;

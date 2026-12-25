@@ -7,7 +7,7 @@ use occt_gp::{Pnt, Trsf};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
 use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Sheet, What};
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// Two points of two bodies.
 #[derive(Clone, Copy, Debug)]
@@ -30,10 +30,16 @@ pub fn nearest(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
     Search::new(a, b, place, f64::INFINITY, 0.0).run()
 }
 
-/// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest.
+/// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest. An error where
+/// that cannot be told: the two are just as far apart all along.
 pub fn within(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<Option<Place>> {
     // (The first number above it: two that are just as far apart as it are within it.)
-    Search::new(a, b, place, reach.next_up(), reach).run()
+    let mut search = Search::new(a, b, place, reach.next_up(), reach);
+    let found = search.run()?;
+    if found.is_none() && search.looks > MOST {
+        return Err(Error::NotDone("whether two shapes come so near could not be told"));
+    }
+    Ok(found)
 }
 
 /// A place where a face of the one goes through a face or an edge of the other, well within both: there the insides of two
@@ -62,6 +68,8 @@ const CAREFUL: usize = 5_000;
 const AS_NEAR: usize = 50;
 /// And after so many the best place found is the answer.
 const MOST: usize = 1_000_000;
+/// For pieces of two parts that come for the first time.
+const TRY_NOW: u8 = u8::MAX;
 /// Pieces smaller than this (mm) are points.
 const POINT: f64 = 1e-8;
 /// The distances that may come nearer to a place than this are the same (mm).
@@ -77,7 +85,9 @@ struct Search<'a> {
     best: f64,
     enough: f64,
     found: Option<Place>,
+    /// How many pairs of bent pieces were looked at, and how many pairs came at all.
     looks: usize,
+    count: usize,
     as_near: usize,
     /// Only places count where they go through one another.
     through: bool,
@@ -92,12 +102,10 @@ struct Pair<'a> {
     flat: f64,
     /// Where on the axes of both those are the nearest.
     at: [f64; 6],
-    /// The size of both: where nothing else decides the larger come first, so that no corner is left out if the search has to
-    /// end early.
+    /// The size of both, and whether one is more than a piece of a part.
     size: f64,
-    /// Where a reach is asked for, the distance of the flat pieces: of those that may be as near as that, those that look
-    /// nearest come first. Else 0.
-    hope: f64,
+    /// Of a pair that holds several parts.
+    whole: bool,
     number: usize,
     /// So many cuts to wait before Newton's method is tried again.
     wait: u8,
@@ -117,7 +125,16 @@ enum Holds {
 impl Ord for Pair<'_> {
     fn cmp(&self, o: &Self) -> Ordering {
         // (The heap gives the greatest first.)
-        o.least.total_cmp(&self.least).then(o.hope.total_cmp(&self.hope)).then(self.size.total_cmp(&o.size)).then(o.number.cmp(&self.number))
+        let nearer = o.least.total_cmp(&self.least);
+        // Bodies that overlap have many pairs that may be at one place. First comes what holds several parts, and of that the
+        // smallest: it leads straight down to two faces that may cross. Of two pieces those that look nearest come first
+        // (`hope`), then the larger, so that no corner is left out if the search has to end early.
+        let size = match (self.whole, o.whole) {
+            (true, true) => o.size.total_cmp(&self.size),
+            (false, false) => o.hope.total_cmp(&self.hope).then(self.size.total_cmp(&o.size)),
+            (whole, _) => whole.cmp(&!whole),
+        };
+        nearer.then(size).then(o.number.cmp(&self.number))
     }
 }
 impl PartialOrd for Pair<'_> {
@@ -137,15 +154,15 @@ type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
     }
 
-    fn run(mut self) -> Result<Option<Place>> {
+    fn run(&mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
         let most = if self.through { FOR_A_CROSSING } else { MOST };
-        self.consider(a, b, 0)?;
+        self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.pop() {
             if self.is_enough() || pair.least >= self.limit() || self.looks > most {
                 break;
@@ -160,6 +177,10 @@ impl<'a> Search<'a> {
         let mut ways = Vec::with_capacity(4);
         for (k, ((part, sheet, _), at)) in sides.iter().zip(at).enumerate() {
             let jet = sheet.geometry.jet(at)?;
+            // (On the outline: at a corner of a pocket the face goes on every way along its edges.)
+            if !part.is_within(sheet, at)? {
+                return Ok(false);
+            }
             for i in 0..sheet.geometry.parameters() {
                 let size = length(jet.d[i]);
                 if size < 1e-12 {
@@ -169,7 +190,7 @@ impl<'a> Search<'a> {
                     let mut beside = at;
                     beside[i] += off;
                     let [from, to] = sheet.range[i];
-                    if beside[i] < from || beside[i] > to || !part.has(sheet, beside)? {
+                    if beside[i] < from || beside[i] > to || !part.is_within(sheet, beside)? {
                         return Ok(false);
                     }
                 }
@@ -194,8 +215,12 @@ impl<'a> Search<'a> {
 
     /// What cannot come nearer than this is left out.
     fn limit(&self) -> f64 {
-        let same = if self.found.is_some() { SAME.max(1e-4 * self.best.min(1.0)) } else { 0.0 };
+        // (As long as there is no place nothing is left out that may be one.)
+        if self.found.is_none() {
+            return self.best;
+        }
         let tired = (self.looks as f64 / CAREFUL as f64).max(self.as_near as f64 / AS_NEAR as f64);
+        let same = SAME.max(1e-4 * self.best.min(1.0));
         self.best - if tired > 1.0 { same + 1e-6 * tired * tired * tired } else { same }
     }
 
@@ -206,8 +231,16 @@ impl<'a> Search<'a> {
             if p.flat && q.flat && p.parameters + q.parameters == 4 {
                 return Ok(());
             }
+            // An edge as high above a plane face all along is nearest at one of its ends or above an edge of the face.
+            if p.parameters + q.parameters == 3 {
+                if let (Some(n), Some(m)) = (p.square, q.square) {
+                    if length(cross(n, self.place.turned(m))) < 1e-9 {
+                        return Ok(());
+                    }
+                }
+            }
         }
-        self.looks += 1;
+        self.count += 1;
         let between = sub(a.centre, self.place.point(b.centre));
         let limit = self.limit();
         if length(between) - a.reach - b.reach >= limit {
@@ -218,21 +251,46 @@ impl<'a> Search<'a> {
             if gap.off == 0.0 {
                 return self.meet_flat(a, b, &gap);
             }
+            self.looks += 1;
             if gap.falls_across(0, p, limit) || gap.falls_across(a.count, q, limit) {
                 return Ok(());
             }
         }
         let (least, flat, at) = gap.measured(limit);
-        if least < limit {
+        if least < limit && !self.beside_a_carrier(a, b, limit) {
             let holds = match (a.piece(), b.piece()) {
                 (Some(p), Some(q)) => gap.holds([p, q], a.count, &self.place, limit),
                 _ => Holds::Unknown,
             };
-            let number = self.looks;
+            let number = self.count;
+            let whole = a.piece().is_none() || b.piece().is_none();
             let hope = if self.enough > 0.0 { flat } else { 0.0 };
-            self.pairs.push(Pair { a, b, least, flat, at, size: a.reach + b.reach, hope, number, wait, holds });
+            let pair = Pair { a, b, least, flat, at, size: a.reach + b.reach, hope, whole, number, wait, holds };
+            // The first pieces of two parts are tried at once: where the bodies cross that is often all.
+            if !whole && wait == TRY_NOW {
+                if let Some(pair) = self.solve(pair)? {
+                    self.pairs.push(pair);
+                }
+                return Ok(());
+            }
+            self.pairs.push(pair);
         }
         Ok(())
+    }
+
+    /// Whether one of two bent pieces is as far as `limit` from all of the surface of the other.
+    fn beside_a_carrier(&self, a: &'a Node, b: &'a Node, limit: f64) -> bool {
+        let (Some(p), Some(q)) = (a.piece(), b.piece()) else { return false };
+        // (Where nothing is known yet every place counts.)
+        if a.off + b.off < 0.01 * limit || limit == f64::INFINITY {
+            return false;
+        }
+        // (What is left out here is not looked into again, so hardly anything counts as no difference.)
+        let limit = self.best - 0.01 * (self.best - limit);
+        let carrier = |body: &'a Body, node| body.part_of(node).and_then(|part| part.carrier);
+        let place = &self.place;
+        carrier(self.a, a).is_some_and(|c| c.least(b, q, |v| place.point(v), |v| place.turned(v), limit) >= limit)
+            || carrier(self.b, b).is_some_and(|c| c.least(a, p, |v| place.point_back(v), |v| place.turned_back(v), limit) >= limit)
     }
 
     fn sides(&self, a: &'a Node, b: &'a Node) -> Option<Sides<'a>> {
@@ -280,33 +338,50 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    fn look_into(&mut self, pair: Pair<'a>) -> Result<()> {
-        let mut wait = pair.wait;
-        if let Some(sides) = self.sides(pair.a, pair.b) {
-            if wait == 0 || pair.holds != Holds::Unknown {
-                let from = [at_of(sides[0].2, &pair.at[..pair.a.count]), at_of(sides[1].2, &pair.at[pair.a.count..])];
-                let (at, points) = descend(&sides, &self.place, from)?;
-                self.offer(&sides, at, points)?;
-                self.as_near += usize::from((length(sub(points[0], points[1])) - self.best).abs() < SAME);
-                let told = match pair.holds {
-                    Holds::Unknown => false,
-                    Holds::One => true,
-                    // Where they cross is known by one place: if the line went into both faces from there it would cross an
-                    // edge of one of them, and that is found with the edge.
-                    Holds::Crossing => length(sub(points[0], points[1])) < 1e-10 && sides.iter().zip(at).all(|(side, at)| is_beside(side.2, at)),
-                };
-                if told || self.is_enough() || pair.least >= self.limit() {
+    /// Looks for the nearest place from where the flat pieces in the middle of two pieces are nearest. Nothing if that is all
+    /// that the two may hold.
+    fn solve(&mut self, mut pair: Pair<'a>) -> Result<Option<Pair<'a>>> {
+        let Some(sides) = self.sides(pair.a, pair.b) else { return Ok(None) };
+        let from = [at_of(sides[0].2, &pair.at[..pair.a.count]), at_of(sides[1].2, &pair.at[pair.a.count..])];
+        let (at, points) = descend(&sides, &self.place, from)?;
+        self.offer(&sides, at, points)?;
+        let distance = length(sub(points[0], points[1]));
+        self.as_near += usize::from((distance - self.best).abs() < SAME);
+        let told = match pair.holds {
+            Holds::Unknown => false,
+            Holds::One => true,
+            // Where they cross is known by one place: if the line went into both faces from there it would cross an edge of one
+            // of them, and that is found with the edge.
+            Holds::Crossing => distance < 1e-10 && sides.iter().zip(at).all(|(side, at)| is_beside(side.2, at)),
+        };
+        pair.wait = (pair.a.count + pair.b.count) as u8;
+        Ok(if told { None } else { Some(pair) })
+    }
+
+    fn look_into(&mut self, mut pair: Pair<'a>) -> Result<()> {
+        if !pair.whole {
+            if pair.wait == 0 || pair.holds != Holds::Unknown {
+                match self.solve(pair)? {
+                    Some(unsolved) => pair = unsolved,
+                    None => return Ok(()),
+                }
+                if self.is_enough() || pair.least >= self.limit() {
                     return Ok(());
                 }
-                wait = 1 + (pair.a.count + pair.b.count) as u8;
             }
-            wait = wait.saturating_sub(1);
             if pair.size < POINT {
                 return Ok(());
             }
         }
+        // (A pair of two parts leads to their first pieces.)
+        let wait = if pair.whole { TRY_NOW } else { pair.wait.saturating_sub(1) };
         // The flat pieces are far enough apart, only their bends are not: the one that is bent more is cut. Else the larger.
-        let bent = pair.flat >= self.limit();
+        let limit = self.limit();
+        let off = pair.a.off + pair.b.off;
+        // (Beside each other on two round walls the flat pieces lean and meet though the walls do not: then that and the size
+        // take turns.)
+        let lean = pair.flat < limit && off > 0.5 * limit && wait % 2 == 0;
+        let bent = lean || (pair.flat >= limit && pair.flat - off < limit);
         let (a, b) = (pair.a, pair.b);
         let rank = |n: &Node| match n.what {
             What::Piece(_) if bent => n.off,
@@ -461,8 +536,10 @@ impl Gap {
         let mut s = [0.0; 6];
         let mut least: f64 = 0.0;
         let mut flat = f64::INFINITY;
-        for round in 0..40 {
-            let mut moved: f64 = 0.0;
+        for round in 0..30 {
+            // Step by step along the axes, and then at once along all that are not at their ends: axes that lie nearly along
+            // one line need many small steps.
+            let mut moved = if round > 0 { self.all_at_once(&mut s) } else { 0.0 };
             for i in 0..n {
                 let own = self.products[i][i];
                 if own <= 0.0 {
@@ -486,6 +563,50 @@ impl Gap {
             }
         }
         (least, flat, s)
+    }
+
+    /// Moves `s` to where the way is shortest over all axes that may still move, or towards there until one ends. How far.
+    fn all_at_once(&self, s: &mut [f64; 6]) -> f64 {
+        let n = self.count;
+        let mut free = [0; 6];
+        let mut count = 0;
+        let mut slope = [0.0; 6];
+        for i in 0..n {
+            if self.products[i][i] <= 0.0 {
+                continue;
+            }
+            slope[i] = self.towards[i] + (0..n).map(|j| self.products[i][j] * s[j]).sum::<f64>();
+            if !(s[i] >= 1.0 && slope[i] <= 0.0 || s[i] <= -1.0 && slope[i] >= 0.0) {
+                free[count] = i;
+                count += 1;
+            }
+        }
+        let size = |i: usize| self.products[i][i].sqrt();
+        let mut m = [[0.0; 7]; 6];
+        for (r, &i) in free[..count].iter().enumerate() {
+            for (c, &j) in free[..count].iter().enumerate() {
+                m[r][c] = self.products[i][j] / (size(i) * size(j));
+            }
+            m[r][r] += 1e-9;
+            m[r][6] = -slope[i] / size(i);
+        }
+        let Some(step) = solve(m, count) else { return 0.0 };
+        let step = |r: usize| step[r] / size(free[r]);
+        // Up to the first end.
+        let mut part: f64 = 1.0;
+        for (r, &i) in free[..count].iter().enumerate() {
+            let to = s[i] + step(r);
+            if to.abs() > 1.0 {
+                part = part.min((to.signum() - s[i]) / step(r)).max(0.0);
+            }
+        }
+        let mut moved: f64 = 0.0;
+        for (r, &i) in free[..count].iter().enumerate() {
+            let to = (s[i] + part * step(r)).clamp(-1.0, 1.0);
+            moved = moved.max((to - s[i]).abs());
+            s[i] = to;
+        }
+        moved
     }
 
     /// Where the way stands square on every axis. Nothing where that is no one place.
@@ -584,9 +705,9 @@ fn descend(sides: &Sides, place: &Move, at: [At; 2]) -> Result<([At; 2], [V; 2])
                 m += 1;
             }
         }
-        // How far the first order says it can go down still: nothing worth a step?
+        // The way stands square on both: how far it leans enters the distance by the square only.
         let steep = free[..m].iter().map(|&i| slope[i].abs() / size[i]).fold(0.0, f64::max);
-        if m == 0 || steep <= 1e-14 * value.sqrt().max(1e-3) || value < 1e-26 {
+        if m == 0 || steep <= 1e-8 * value.sqrt() || value < 1e-26 {
             break;
         }
         let mut matrix = [[0.0; 7]; 6];

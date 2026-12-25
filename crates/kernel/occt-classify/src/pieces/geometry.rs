@@ -2,9 +2,9 @@
 
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
-use occt_gp::{Pnt, Vec3};
+use occt_gp::{Ax1, Pnt, Vec3};
 
-use super::vec3::{add, length, sub, times, V};
+use super::vec3::{add, cross, dot, length, sub, times, V};
 use crate::Result;
 
 /// A place in the parameters of a part. A curve has only the first, a corner none.
@@ -149,9 +149,40 @@ impl Geometry {
         match self {
             Geometry::Corner(_) => true,
             Geometry::Curve(c) => matches!(untrimmed(c), Curve::Line(_)),
-            Geometry::CurveOnSurface(c, s) => matches!(&**c, Curve2d::Line(_)) && is_plane(s),
-            Geometry::Surface(s) => is_plane(s),
+            Geometry::CurveOnSurface(c, s) => matches!(&**c, Curve2d::Line(_)) && normal_of_plane(s).is_some(),
+            Geometry::Surface(s) => normal_of_plane(s).is_some(),
         }
+    }
+}
+
+/// The direction square to all of the curve, if it lies in one plane and not on one line.
+pub fn plane_of_curve(c: &Curve) -> Option<V> {
+    let axis = |a: &Ax1| vector(Vec3::from_dir(a.direction()));
+    let poles: Vec<V> = match untrimmed(c) {
+        Curve::Circle(c) => return Some(axis(c.axis())),
+        Curve::Ellipse(c) => return Some(axis(c.axis())),
+        Curve::Bezier(c) => c.poles().iter().map(|p| point(*p)).collect(),
+        Curve::BSpline(c) => c.poles().iter().map(|p| point(*p)).collect(),
+        _ => return None,
+    };
+    let from = *poles.first()?;
+    // The two ways from there that span the most.
+    let far = poles.iter().map(|p| sub(*p, from)).max_by(|a, b| length(*a).total_cmp(&length(*b)))?;
+    let square = poles.iter().map(|p| cross(far, sub(*p, from))).max_by(|a, b| length(*a).total_cmp(&length(*b)))?;
+    let size = length(square);
+    if size <= 1e-9 * length(far) {
+        return None;
+    }
+    let square = times(square, 1.0 / size);
+    poles.iter().all(|p| dot(square, sub(*p, from)).abs() < 1e-9).then_some(square)
+}
+
+/// The direction square to a plane.
+pub fn normal_of_plane(s: &Surface) -> Option<V> {
+    match s {
+        Surface::Plane(p) => Some(vector(Vec3::from_dir(p.axis().direction()))),
+        Surface::RectangularTrimmed(t) => normal_of_plane(t.basis_surface()),
+        _ => None,
     }
 }
 
@@ -159,14 +190,6 @@ pub fn untrimmed(c: &Curve) -> &Curve {
     match c {
         Curve::Trimmed(t) => untrimmed(t.basis_curve()),
         c => c,
-    }
-}
-
-pub fn is_plane(s: &Surface) -> bool {
-    match s {
-        Surface::Plane(_) => true,
-        Surface::RectangularTrimmed(t) => is_plane(t.basis_surface()),
-        _ => false,
     }
 }
 

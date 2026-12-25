@@ -47,7 +47,7 @@ Still there, for another reason than in C++:
 | `lost_lines.cpp`, `crossings.cpp`, `sheet.cpp`, `carriers.cpp`, `hulls.cpp` | 3097 | Not translated. The kernel has to find every crossing line and every nearest place itself. |
 | `shim.cpp` 1865-3160: witnesses, volume checks, imprinted lines | 1300 | Not translated. |
 | `shim.cpp` 8620-9380: the gap engine | 760 | Not translated. The kernel's `DistShapeShape`; what is slow is made fast there. |
-| `overlap.cpp`, `triangle_bodies.cpp`, `doubts.cpp`, `shared_box.cpp` | 2193 | Not translated as checks of a boolean. `overlap.cpp` is kept only if the kernel's boolean cannot take bodies of many triangles: that is measured first. |
+| `overlap.cpp`, `triangle_bodies.cpp`, `doubts.cpp`, `shared_box.cpp` | 2193 | Not translated as checks of a boolean. `overlap.cpp` is not needed for bodies of many triangles: once the triangles of a flat wall are one face (`facets::without_seams`), two discs of 4000 long triangles take 5 s instead of 140. More than 5 million pairs of faces are an error. |
 | `nested.cpp`, `facets.cpp`, `mesh_part.cpp`, `step_solids.cpp` | 1276 | Translated: which bodies a heap of triangles bounds is not asked of a kernel. |
 | `rays.cpp` | 1167 | Not translated. The kernel's `curves_face::Intersector`, repaired where it loses a crossing (#53). |
 | `bounds.cpp`, `shape_box.cpp`, `boxes.h`, `chords.cpp` | 1425 | Only what proves a box or a chord: for `loose_geometry` and the bands of the collision mesh. The kernel's boxes were repaired, but nothing proves them. |
@@ -160,25 +160,24 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | `loose_geometry` | bound | done | A curve or a surface is turned into a spline, exactly, and lies within the box of its poles. No box for the parallel of a curve or a surface. |
 | `measure_mate` | own | done | The largest cylinder or plane, and which of equal ones. |
 
-### Pairs: `pairs.rs`
+### Pairs: `pairs.rs`, `operands.rs`, `skins.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `distance` | call | - | `DistShapeShape`. Its search between two free faces starts from a coarse grid: it can miss a crossing and the nearest place. |
-| `separation`, `separation_exceeds` | own | - | The distance, and whether one lies in the other. |
-| `common_volume` | own | - | A common for every two solids whose boxes meet, and what counts twice. |
-| `pair_query`, `exact_pairs` | own | part | Written, on top of the three above. |
-| `interference_within`, `volume_overlaps` | own | - | Every pair within a shape, with its place and box. |
-| `least_shared` | bound | - | From the triangles of both: `shared_bounds` in `overlap.cpp`. |
-| `new_solid_facts` | own | done | Empty. |
+| `distance`, `separation`, `separation_exceeds` | call | done | `occt_brepextrema::nearest`: `nearest`, `within`. Not `DistShapeShape`, which starts from a coarse grid (#180). One in the other: a corner of each piece, `Body::holds`. |
+| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though the faces cross (`crossing`). |
+| `pair_query`, `exact_pairs` | own | done | On top of these. |
+| `interference_within`, `volume_overlaps` | own | done | Every pair within a shape, with its centre and box. The bodies of a mesh come from `skins.rs`, as solids with their cavities: the C++ side refuses a mesh with a cavity. |
+| `least_shared` | bound | done | The common itself. |
+| `new_solid_facts` | own | done | Empty. What is known of a shape is kept by the context (`operands.rs`), without its place. |
 
 ### Bearings and rays: `contacts.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `planar_bearing`, `planar_bearing_measure` | own | - | Thin prisms of both flat faces and their common. |
-| `cylindrical_spans`, `conical_spans` | own | - | |
-| `ray_hits` | call | - | `curves_face::Intersector`. On a free face it looks at 40 x 40 points and loses narrow openings. An `Err` where it cannot tell, never a hit left out. |
+| `planar_bearing`, `planar_bearing_measure` | own | done | Thin prisms of both flat faces and their common. |
+| `cylindrical_spans`, `conical_spans` | own | done | |
+| `ray_hits` | call | done | `CurvesFaceIntersector`. A free face is crossed by bounds on its pieces (`occt_classify::pieces`), and a line that touches one is asked again beside it. |
 
 ### Meshes: `meshes.rs`, `meshed.rs`, `mesh_bounds.rs`
 

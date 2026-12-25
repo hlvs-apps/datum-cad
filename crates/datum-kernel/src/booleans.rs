@@ -25,7 +25,9 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
+use crate::pairs::seen_shared;
 use crate::primitives::{finite, valid_positive_solid};
+use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
@@ -90,18 +92,17 @@ fn allowed(kind: Operation, volumes: &[f64]) -> (f64, f64) {
     }
 }
 
-/// An error when a `result` of this volume is none that operands of these `volumes` allow. `unsure` is how far
-/// all the volumes may be off together.
-fn require_within(kind: Operation, volumes: &[f64], unsure: f64, result: f64) -> Answer<()> {
-    let sum: f64 = volumes.iter().sum();
-    let (low, high) = allowed(kind, volumes);
+/// An error when a `result` of this volume is outside of the `range` that the operands, of the volume `sum` together,
+/// allow. `unsure` is how far all the volumes may be off together. `remedy` ends the message.
+fn require_within((low, high): (f64, f64), sum: f64, unsure: f64, result: f64, remedy: impl FnOnce() -> &'static str) -> Answer<()> {
     let outside = f64::max(low - result, result - high);
     // (An error nobody knows is infinite, and allows everything.)
     if outside > VOLUME_OFF * sum + unsure {
         fail!(
             code "E0417",
             "the geometry kernel returned a wrong solid: its volume is {result:.3} mm^3, and the operands allow \
-             only {low:.3} to {high:.3} mm^3"
+             only {low:.3} to {high:.3} mm^3{}",
+            remedy()
         );
     }
     Ok(())
@@ -127,7 +128,7 @@ pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Sh
             _ => return Ok(()),
         }
     }
-    require_within(kind, &volumes, unsure, result.value)
+    require_within(allowed(kind, &volumes), volumes.iter().sum(), unsure, result.value, || "")
 }
 
 /// The result of a boolean on its way into the arena.
@@ -199,7 +200,30 @@ impl OcctCtx {
                 _ => return Ok(()),
             }
         }
-        require_within(kind, &volumes, unsure, result.value)
+        let sum: f64 = volumes.iter().sum();
+        let mut range = allowed(kind, &volumes);
+        if let [a, b] = shapes {
+            // What it says that the two share, and what they do share.
+            let said = match kind {
+                Operation::Cut => volumes[0] - result.value,
+                Operation::Fuse => sum - result.value,
+                _ => result.value,
+            };
+            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
+            match kind {
+                Operation::Common => range.0 = 0.99 * least,
+                _ => range.1 -= 0.99 * least,
+            }
+            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+                fail!(
+                    code "E0417",
+                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                     cross at ({x:.4}, {y:.4}, {z:.4}){}",
+                    remedy_for(&[a, b])
+                );
+            }
+        }
+        require_within(range, sum, unsure, result.value, || remedy_for(&shapes.iter().collect::<Vec<_>>()))
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {
