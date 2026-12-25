@@ -6,6 +6,7 @@ use crate::brep_top_adaptor::{MapOfShapeTool, TopolTool};
 use crate::contap::{ContapLine, ContapPoint, Contour, IType};
 use crate::{Error, Result};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
+use occt_extrema::geom_api::ProjectPointOnCurve;
 use occt_geom::{BSplineCurve, Circle, Curve, HCurve, HSurface, Line};
 use occt_geomint::wl_approx::WLApprox;
 use occt_gp::{precision, Pnt, Pnt2d};
@@ -45,6 +46,8 @@ fn insert_face(f: &Face, fo: &Contour, domain: &TopolTool, ds: &mut Data) -> Res
     let tol = brep_tool::tolerance_face(f);
     ds.face_data(f);
     let mut int_l: Vec<Edge> = Vec::new();
+    let restrictions = fo.lines().iter().filter(|l| l.type_contour() == IType::Restriction);
+    let along: Vec<Edge> = restrictions.filter_map(|l| domain.edge_of(l.arc().ok()?).cloned()).collect();
     for line in fo.lines() {
         if line.type_contour() == IType::Restriction {
             let e = domain.edge_of(line.arc()?).ok_or(Error::NoSuchObject("HLRTopoBRep_DSFiller: the edge of an arc"))?;
@@ -66,13 +69,13 @@ fn insert_face(f: &Face, fo: &Contour, domain: &TopolTool, ds: &mut Data) -> Res
         let mut vl = Vertex::default();
         for cur in 1..=nb_points {
             let pf = line.vertex(cur);
-            let vf = if pf.is_internal() && cur != 1 { vl.clone() } else { make_vertex(pf, tol, domain, ds)? };
+            let vf = if pf.is_internal() && cur != 1 { vl.clone() } else { make_vertex(pf, tol, domain, &along, ds)? };
             let par_f = pf.parameter_on_line();
             if cur == nb_points {
                 continue;
             }
             let pl = line.vertex(cur + 1);
-            vl = make_vertex(pl, tol, domain, ds)?;
+            vl = make_vertex(pl, tol, domain, &along, ds)?;
             let par_l = pl.parameter_on_line();
             if par_l - par_f <= precision::p_confusion() {
                 continue;
@@ -241,8 +244,29 @@ fn unite_ends(int_l: &[Edge], tol: f64) -> Result<()> {
     Ok(())
 }
 
+/// A vertex at `p` on one of the borders of the face that are outlines themselves, if it lies on one. The contour does
+/// not say so: a line that ends on such a border ends nowhere for it, and OCCT leaves that border in one piece. Of a
+/// ring seen from the side half of the seam is the border of the drawing, and the other half is hidden.
+fn vertex_along(p: &Pnt, tol: f64, along: &[Edge], ds: &mut Data) -> Result<Option<Vertex>> {
+    for e in along {
+        let (Some(c), first, last) = brep_tool::curve_transformed(e)? else { continue };
+        let on = ProjectPointOnCurve::with_range(p, &c, first, last)?;
+        if on.nb_points() == 0 || on.lower_distance()? > tol {
+            continue;
+        }
+        let (vf, vl) = top_exp::vertices(e, false);
+        for v in [vf, vl] {
+            if is_at(p, &v)? {
+                return Ok(Some(v));
+            }
+        }
+        return ds.vertex_on_edge(e, p, on.lower_distance_parameter()?, tol, Orientation::Forward).map(Some);
+    }
+    Ok(None)
+}
+
 /// MakeVertex(P, tol, DS)
-fn make_vertex(p: &ContapPoint, tol: f64, domain: &TopolTool, ds: &mut Data) -> Result<Vertex> {
+fn make_vertex(p: &ContapPoint, tol: f64, domain: &TopolTool, along: &[Edge], ds: &mut Data) -> Result<Vertex> {
     if p.is_vertex() {
         let v = p.vertex()?.clone();
         ds.add_out_v(&v);
@@ -254,12 +278,16 @@ fn make_vertex(p: &ContapPoint, tol: f64, domain: &TopolTool, ds: &mut Data) -> 
         ds.add_out_v(&v);
         return Ok(v);
     }
-    let v = Builder.make_vertex(&p.value(), tol);
     if p.is_internal() {
+        let v = Builder.make_vertex(&p.value(), tol);
         ds.add_int_v(&v);
-    } else {
-        ds.add_out_v(&v);
+        return Ok(v);
     }
+    let v = match vertex_along(&p.value(), tol, along, ds)? {
+        Some(v) => v,
+        None => Builder.make_vertex(&p.value(), tol),
+    };
+    ds.add_out_v(&v);
     Ok(v)
 }
 

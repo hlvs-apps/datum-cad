@@ -4,13 +4,16 @@
 //! and where the bodies end, or one ends before another, there is a seen line.
 
 use occt_brepadaptor::BRepAdaptorCurve;
-use occt_gp::{Ax2, Dir, Pnt, XYZ};
+use occt_geom::Circle;
+use occt_gp::{Ax2, Circ, Dir, Pnt, XYZ};
 use occt_hlr::hlralgo::Projector;
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_testkit::{f, fa, fs};
-use occt_prim::api::MakeBox;
-use occt_topo::{Edge, Explorer, Shape, ShapeEnum};
+use occt_prim::api::{MakeBox, MakeOneAxis};
+use occt_topo::{Builder, Edge, Explorer, Shape, ShapeEnum};
 use serde_json::Value;
+use std::f64::consts::PI;
+use std::sync::Arc;
 
 type V3 = [f64; 3];
 fn dot(a: V3, b: V3) -> f64 {
@@ -253,8 +256,8 @@ fn check(c: &Value, n: &mut Count) -> Result<(), String> {
 }
 
 /// Drawings that OCCT itself gets wrong at some points, and the port in the same way.
-const WRONG_IN_OCCT: [u32; 30] = [
-    3, 7, 13, 19, 32, 35, 39, 42, 63, 86, 91, 95, 106, 128, 134, 156, 190, 193, 201, 203, 222, 230, 236, 243, 254, 261, 277, 291, 300, 305,
+const WRONG_IN_OCCT: [u32; 27] = [
+    3, 7, 13, 19, 32, 35, 39, 42, 63, 86, 91, 95, 106, 128, 134, 201, 203, 222, 230, 236, 243, 254, 261, 277, 291, 300, 305,
 ];
 
 fn drawings(which: impl Fn(u32) -> bool) {
@@ -335,6 +338,69 @@ fn a_box_over_a_plate_hides_a_part_of_its_side() {
             assert!((seen - 36.0).abs() < 1e-6, "the plate shows {seen} of its border with a box {z} over it, not 36");
             let [seen, _] = lengths(&mut a, &small);
             assert!((seen - 16.0).abs() < 1e-6, "the box shows {seen} of its border, not 16");
+        }
+    }
+}
+
+/// A whole ring seen exactly from the side shows two half circles and a line above and below, from the front too, where
+/// the outline runs along its seam.
+#[test]
+fn a_ring_from_the_side() {
+    for (big, small) in [(5.0, 2.0), (3.5, 2.483), (3.0, 1.0), (10.0, 1.0), (2.0, 1.5), (4.5, 1.0)] {
+        let ring = MakeOneAxis::torus(big, small).solid().unwrap().into_shape();
+        for view in [Dir::DX, Dir::DY, Dir::DX.reversed(), Dir::DY.reversed()] {
+            let mut a = Algo::new();
+            a.add(&ring, 0);
+            let right = Dir::DZ.crossed(&view).unwrap();
+            a.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), view, right).unwrap()));
+            a.update().unwrap();
+            a.hide().unwrap();
+            let mut seen = [0.0, 0.0];
+            // The outline along the seam is an edge of the body, so it is among the sharp lines.
+            let lines = [Kind::OutLine, Kind::Sharp].map(|k| compound_of_edges(&mut a, None, k, true, false).unwrap());
+            for c in lines.iter().flatten().flat_map(edges) {
+                let at = |i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 1000.0).unwrap();
+                let end = at(500).y().abs() < small - 1e-3;
+                seen[end as usize] += (0..1000).map(|i| at(i).distance(&at(i + 1))).sum::<f64>();
+            }
+            let want = [4.0 * big, 2.0 * PI * small];
+            assert!((0..2).all(|k| (seen[k] - want[k]).abs() < 1e-2), "ring {big} {small} from {view:?}: {seen:?}, not {want:?}");
+        }
+    }
+}
+
+/// A circle of radius 1 without vertices, beside, below and half below a box, seen from above.
+#[test]
+fn a_circle_without_vertices() {
+    let small = block(0.0, 0.0, 0.0, [3.0, 3.0, 3.0]);
+    let all = 2.0 * PI;
+    for (x, z, part, hidden) in [
+        (8.0, -1.0, all, 0.0),
+        (1.5, 5.0, all, 0.0),
+        (1.5, -1.0, all, all),
+        (3.0, -1.0, all, PI),
+        (0.0, -1.0, all, PI),
+        // Arcs.
+        (3.0, -1.0, 2.0, 2.0 - PI / 2.0),
+        (0.0, -1.0, 4.0, PI / 2.0),
+    ] {
+        let circle = Circ::new(Ax2::from_pnt_dir(Pnt::new(x, 1.5, z), Dir::DZ), 1.0).unwrap();
+        let bare = Builder.make_edge(Some(Arc::new(Circle::from_circ(&circle).into())), 1e-7);
+        Builder.range(&bare, 0.0, part, false).unwrap();
+        let bare = bare.into_shape();
+        for first in [true, false] {
+            let mut a = Algo::new();
+            a.add(if first { &bare } else { &small }, 0);
+            a.add(if first { &small } else { &bare }, 0);
+            a.set_projector(Projector::from_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ)));
+            a.update().unwrap();
+            a.hide().unwrap();
+            let round = |visible| -> f64 {
+                let s = compound_of_edges(&mut a, Some(&bare), Kind::Sharp, visible, false).unwrap();
+                s.map_or(0.0, |s| edges(&s).iter().map(|c| c.last_parameter() - c.first_parameter()).sum())
+            };
+            let got = [true, false].map(round);
+            assert!((got[0] - (part - hidden)).abs() < 1e-6 && (got[1] - hidden).abs() < 1e-6, "at {x} {z}: {got:?}");
         }
     }
 }

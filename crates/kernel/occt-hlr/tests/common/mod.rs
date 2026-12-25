@@ -60,9 +60,19 @@ pub fn first_difference(want: &str, got: &str) -> Option<String> {
     Some(format!("line {i}: OCCT {:?}, here {:?}", line(want), line(got)))
 }
 
-/// Fails when something is different, and shows the first of it.
+/// Bodies whose seam is an outline when they are seen from the front. OCCT leaves that seam in one piece where other
+/// outlines end on it (DEPARTURES.md, `vertex_along`; `a_ring_from_the_side` says what is right).
+pub const SEAM_IS_OUTLINE: [&str; 2] = ["torus", "dished-box"];
+
+/// Fails when something is different, and shows the first of it. Of `SEAM_IS_OUTLINE` it is said only.
 pub fn report(what: &str, cases: usize, wrong: &[String]) {
-    println!("{cases} {what}, {} different", wrong.len());
+    let expected = |w: &&String| {
+        let (on, rest) = w.split_once(' ').unwrap_or((w, ""));
+        let front = rest.starts_with("from front") || rest.starts_with("from [0,-1,0]") || rest.contains("[0,1,0,0,0,0,0,0,1]");
+        front && on.split('+').any(|b| SEAM_IS_OUTLINE.contains(&b))
+    };
+    let (known, wrong): (Vec<_>, Vec<_>) = wrong.iter().partition(expected);
+    println!("{cases} {what}, {} different, and {} where the seam is an outline", wrong.len(), known.len());
     let shown: Vec<_> = wrong.iter().map(|w| w.chars().take(400).collect::<String>()).take(40).collect();
     assert!(wrong.is_empty(), "{}", shown.join("\n"));
 }
