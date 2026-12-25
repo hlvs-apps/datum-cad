@@ -4,11 +4,10 @@
 //! continuous multi-line with AppCont_LeastSquare, cutting the parameter interval in halves until the tolerances
 //! are reached. One generic port serves both instantiations (the template code is the same).
 
-use occt_approx::app_par_curves::{Constraint, MultiCurve};
+use crate::app_par_curves::{Constraint, MultiCurve};
 use occt_gp::precision;
 
 use crate::app_cont::{AppContFunction, LeastSquare};
-use crate::Result;
 
 const MAXSEGM: i32 = 1000;
 
@@ -85,14 +84,14 @@ impl ComputeCLine {
         cutting: bool,
         first_c: Constraint,
         last_c: Constraint,
-    ) -> Result<Self> {
+    ) -> Result<Self, F::Error> {
         let mut c = Self::new(degreemin, degreemax, tolerance3d, tolerance2d, cutting, first_c, last_c);
         c.perform(line)?;
         Ok(c)
     }
 
     /// Perform(Line)
-    pub fn perform<F: AppContFunction + ?Sized>(&mut self, line: &F) -> Result<()> {
+    pub fn perform<F: AppContFunction + ?Sized>(&mut self, line: &F) -> Result<(), F::Error> {
         let mut begin = true;
         let mut ok = false;
         let mut thetol3d = precision::confusion();
@@ -203,7 +202,7 @@ impl ComputeCLine {
         ulast: f64,
         the_tol3d: &mut f64,
         the_tol2d: &mut f64,
-    ) -> Result<bool> {
+    ) -> Result<bool, F::Error> {
         let nb_points_max = 24;
         let min_ratio = 0.05;
         let max_deg = 8;

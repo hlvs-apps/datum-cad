@@ -153,7 +153,7 @@ impl Inter3d {
     ) -> Result<()> {
         let ot = if self.side == State::Out { TypeOfConcavity::Convex } else { TypeOfConcavity::Concave };
         let (mut l_int1, mut l_int2) = (Vec::new(), Vec::new());
-        let image_of = |s: &Shape| -> Result<Face> { Ok(topods::face(&init_offset_face.image(s)[0])?) };
+        let image_of = |s: &Shape| -> Result<Face> { Ok(topods::face(&first_image(init_offset_face, s)?)?) };
 
         // The faces beside an edge that is concave for an offset outwards, convex for one inwards.
         for x in Explorer::find(shape_init, ShapeEnum::Edge) {
@@ -537,7 +537,7 @@ impl Inter3d {
         for cf in context_faces.iter() {
             self.touched.add(cf);
         }
-        let face_of = |s: &Shape| -> Result<Face> { Ok(topods::face(&init_offset_face.image(s)[0])?) };
+        let face_of = |s: &Shape| -> Result<Face> { Ok(topods::face(&first_image(init_offset_face, s)?)?) };
         for cf in context_faces.iter() {
             let cf = topods::face(cf)?;
             let cf_forward = cf.oriented(Orientation::Forward);
@@ -550,7 +550,7 @@ impl Inter3d {
                         let ne = self.extent_context_edge(&cf, &e)?;
                         init_offset_edge.bind(&e, &ne)?;
                     } else {
-                        let ne = &init_offset_edge.image(&e)[0];
+                        let ne = first_image(init_offset_edge, &e)?;
                         self.as_des.add(&cf, &ne.oriented(e.orientation()));
                     }
                     continue;
@@ -558,7 +558,7 @@ impl Inter3d {
                 // The offset face beside the edge.
                 let si = analyse.ancestors(&e)?.first().ok_or(Error::NoSuchObject("BRepOffset_Inter3d::ContextIntByArc"))?;
                 let of1 = face_of(si)?;
-                let oe = topods::edge(&init_offset_edge.image(&e)[0])?;
+                let oe = topods::edge(&first_image(init_offset_edge, &e)?)?;
                 if !self.store_trace(&cf, &of1, &oe)? {
                     continue;
                 }
@@ -571,7 +571,7 @@ impl Inter3d {
                     for ev in analyse.ancestors(&v)? {
                         if init_offset_face.has_image(ev) {
                             let of1 = face_of(ev)?;
-                            let oe = topods::edge(&init_offset_edge.image(&v)[0])?;
+                            let oe = topods::edge(&first_image(init_offset_edge, &v)?)?;
                             self.store_trace(&cf, &of1, &oe)?;
                         }
                     }
@@ -609,7 +609,7 @@ impl Inter3d {
     /// Stores `oe`, an edge of the offset face `of1`, as an edge of the cap `cf`. False when it has no pcurve on one of
     /// them.
     fn store_trace(&mut self, cf: &Face, of1: &Face, oe: &Edge) -> Result<bool> {
-        if bt::curve_on_surface(oe, cf).0.is_none() || bt::curve_on_surface(oe, of1).0.is_none() {
+        if tool::curve_on_surface(oe, cf)?.0.is_none() || tool::curve_on_surface(oe, of1)?.0.is_none() {
             return Ok(false);
         }
         let (o1, _) = tool::orient_section(oe, cf, of1)?;
@@ -805,4 +805,9 @@ pub fn extent_edge(e: &Edge) -> Result<Edge> {
     Builder.add(&ne, &v1.oriented(Orientation::Forward))?;
     Builder.add(&ne, &v2.oriented(Orientation::Reversed))?;
     Ok(ne.oriented(e.orientation()))
+}
+
+/// `Image(S).First()`
+fn first_image(image: &Image, s: &Shape) -> Result<Shape> {
+    image.image(s).into_iter().next().ok_or(Error::NoSuchObject("BRepAlgo_Image::Image"))
 }

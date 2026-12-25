@@ -12,9 +12,14 @@ use occt_brepalgo::{AsDes, HAsDes, Image};
 use occt_offset::analyse::Analyse;
 use occt_offset::inter3d::Inter3d;
 use occt_offset::make_loops::MakeLoops;
-use occt_offset::shape_maps::{DataMapOfShapeListOfShape, DataMapOfShapeReal};
+use occt_offset::enums::OffsetStatus;
+use occt_offset::offset::Offset;
+use occt_offset::shape_maps::{
+    DataMapOfShapeListOfShape, DataMapOfShapeOffset, DataMapOfShapeReal, DataMapOfShapeShape,
+};
 use occt_offset::{inter2d, tool};
 use occt_testkit::{f, golden};
+use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{
     topods, DataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, Shape, ShapeEnum, State,
@@ -79,6 +84,20 @@ impl<'a> Snap<'a> {
         self.list(&format!("{n}.roots"), i.roots());
         self.rel(&format!("{n}.down"), |s| i.has_image(s).then(|| i.image(s)));
         self.rel(&format!("{n}.up"), |s| i.is_image(s).then(|| vec![i.image_from(s).unwrap().clone()]));
+    }
+    fn map(&mut self, n: &str, m: &'a DataMapOfShapeShape) {
+        self.rel(n, |s| m.seek(s).map(|x| vec![x.clone()]));
+    }
+    /// The parallel faces, and what is in them.
+    fn offsets(&mut self, n: &str, m: &'a DataMapOfShapeOffset) {
+        let mut sub = IndexedMapOfShape::new();
+        for i in &self.lists["comp"] {
+            if let Some(o) = m.seek(&self.w.v[*i as usize]) {
+                occt_topo::top_exp::map_shapes_all(o.face(), &mut sub, true, true);
+            }
+        }
+        self.list(&format!("{n}.sub"), sub.keys());
+        self.rel(n, |s| m.seek(s).map(|o| vec![o.face().as_shape().clone()]));
     }
     /// The faces, their edges and vertices, and the closing faces.
     fn seeds(&mut self, comp: &Shape, caps: &IndexedMapOfShape) {
@@ -149,10 +168,30 @@ impl<'a> Before<'a> {
         }
         m
     }
+    fn shape_map(&self, n: &str) -> DataMapOfShapeShape {
+        let mut m = DataMapOfShapeShape::new();
+        for (k, l) in self.rel(n) {
+            m.bind(&k, l[0].clone());
+        }
+        m
+    }
+    fn offsets(&self, n: &str) -> DataMapOfShapeOffset {
+        let mut m = DataMapOfShapeOffset::new();
+        for (k, l) in self.rel(n) {
+            m.bind(&k, Offset::from_parts(&k, OffsetStatus::Good, &topods::face(&l[0]).unwrap()));
+        }
+        m
+    }
     /// The pairs in an order that both lists of a pair were made in.
     fn as_des(&self, n: &str) -> HAsDes {
         let d = AsDes::new();
         let mut down = self.rel(&format!("{n}.down"));
+        for (s, _) in down.iter().filter(|(_, l)| l.is_empty()) {
+            // A list from which all was taken.
+            let x = compound(&[]);
+            d.add(s, &x);
+            d.remove(&x).unwrap();
+        }
         let mut up: DataMapOfShapeListOfShape = self.list_map(&format!("{n}.up"));
         loop {
             let (mut left, mut moved) = (false, false);
@@ -243,6 +282,11 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
+    /// OCCT ended here as well, or not.
+    fn end(&mut self, occt_too: bool) {
+        self.t.entry("end".to_string()).or_default().check(format!("{} ends early", self.c.name), &json!(occt_too), &json!(true));
+        self.good = false;
+    }
     /// Compares a state; the text of the shapes, or its hash.
     fn step(&mut self, n: &str, s: Snap) {
         let occt = &self.steps[n];
@@ -280,6 +324,109 @@ impl Check<'_> {
     }
 }
 
+/// `BRepOffset_MakeOffset::BuildOffsetByInter` up to the cut faces.
+fn by_inter(t: &mut Check) -> Res<()> {
+    let c = t.c;
+    let b = Before::new(&t.steps["before"]);
+    let comp = compound(&b.list("comp"));
+    let caps = b.map("caps");
+    let mut sf = b.offsets("sf");
+    let an = c.analyse(&comp)?;
+    let (mut mes, mut build) = (DataMapOfShapeShape::new(), DataMapOfShapeShape::new());
+    let (mut failed, faces) = (Vec::new(), b.list("comp"));
+    let (d, d2) = (AsDes::new(), AsDes::new());
+    let mut i3 = Inter3d::new(&d, State::In, c.tol);
+    let mut vv = Image::new();
+    let mut ee = DataMapOfShapeListOfShape::new();
+    macro_rules! snap {
+        ($n:expr) => {{
+            let mut s = Snap::default();
+            s.seeds(&comp, &caps);
+            s.offsets("sf", &sf);
+            s.list("touched", i3.touched.keys());
+            s.list("new", i3.new_edges.keys());
+            s.list("failed", &failed);
+            s.map("mes", &mes);
+            s.map("build", &build);
+            s.as_des("d", &d);
+            s.as_des("d2", &d2);
+            s.image("vv", &vv);
+            s.rel("ee", |x| ee.seek(x).cloned());
+            t.step($n, s);
+            if !t.good {
+                return Ok(());
+            }
+        }};
+    }
+    i3.connex_int_by_int(&comp, &sf, &an, &mut mes, &mut build, &mut failed, c.planar)?;
+    snap!("connex_int");
+    i3.context_int_by_int(&caps, c.off > 0.0, &sf, &an, &mut mes, &mut build, &mut failed, c.planar)?;
+    snap!("context_int");
+    let mut dmvv = IndexedDataMapOfShapeListOfShape::new();
+    let mut fv = IndexedMapOfShape::new();
+    for x in &faces {
+        let x = topods::face(x)?;
+        let (o, tol) = (sf.change_find(&x)?, bt::tolerance_face(&x));
+        let done = inter2d::connex_int_by_int(
+            &x, o, &mut mes, &build, &d, &d2, c.off, tol, &an, &mut fv, &mut vv, &mut ee, &mut dmvv,
+        )?;
+        if !done {
+            t.end(t.steps["extent"] == json!(false));
+            return Ok(());
+        }
+    }
+    for x in fv.iter() {
+        let x = topods::face(x)?;
+        let (o, tol) = (sf.change_find(&x)?, bt::tolerance_face(&x));
+        inter2d::connex_int_by_int_in_vert(&x, o, &mut mes, &build, &d, &d2, tol, &an, &mut dmvv)?;
+    }
+    snap!("connex_2d");
+    let ok = inter2d::fuse_vertices(&dmvv, &d2, &mut vv)?;
+    snap!(if ok { "fused_2d" } else { "not_fused_2d" });
+
+    // The edges were cut by functions of BRepOffset_MakeOffset: the state after that.
+    let trimmed = &t.steps["trimmed"];
+    if trimmed.is_null() {
+        return Ok(());
+    }
+    let b = Before::new(trimmed);
+    let comp = compound(&b.list("comp"));
+    let (caps, news, lfe) = (b.map("caps"), b.map("new"), b.list("lfe"));
+    let (sf, mes, d, ee) = (b.offsets("sf"), b.shape_map("mes"), b.as_des("d"), b.list_map("ee"));
+    let (mut imoe, mut vv) = (b.image("imoe"), b.image("vv"));
+    macro_rules! cut {
+        ($n:expr) => {{
+            let mut s = Snap::default();
+            s.seeds(&comp, &caps);
+            s.list("new", news.keys());
+            s.list("lfe", &lfe);
+            s.offsets("sf", &sf);
+            s.map("mes", &mes);
+            s.as_des("d", &d);
+            s.image("imoe", &imoe);
+            s.image("vv", &vv);
+            s.rel("ee", |x| ee.seek(x).cloned());
+            t.step($n, s);
+            if !t.good {
+                return Ok(());
+            }
+        }};
+    }
+    let mut dmvv = IndexedDataMapOfShapeListOfShape::new();
+    for x in lfe.iter().chain(caps.iter()) {
+        let x = topods::face(x)?;
+        inter2d::compute(&d, &x, &news, bt::tolerance_face(&x), &ee, &mut dmvv)?;
+    }
+    inter2d::fuse_vertices(&dmvv, &d, &mut vv)?;
+    cut!("compute");
+    if c.inter && c.planar {
+        return Ok(());
+    }
+    MakeLoops::new().build(&lfe, &d, &mut imoe, &mut vv)?;
+    cut!("build");
+    Ok(())
+}
+
 /// `BRepOffset_MakeOffset::Intersection3D`, `Intersection2D`, `MakeLoops` and `MakeFaces`.
 fn after(t: &mut Check) -> Res<()> {
     let c = t.c;
@@ -298,9 +445,8 @@ fn after(t: &mut Check) -> Res<()> {
         ($n:expr) => {{
             let mut s = Snap::default();
             s.seeds(&comp, &caps);
-            let (touched, new) = (i3.touched.keys().to_vec(), i3.new_edges.keys().to_vec());
-            s.list("touched", &touched);
-            s.list("new", &new);
+            s.list("touched", i3.touched.keys());
+            s.list("new", i3.new_edges.keys());
             s.as_des("d", &d);
             s.image("iof", &iof);
             s.image("ioe", &ioe);
@@ -366,6 +512,12 @@ fn steps_after_the_parallel_faces() {
     run("after", after);
 }
 
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn steps_by_intersection() {
+    run("by_inter", by_inter);
+}
+
 fn run(part: &str, steps: fn(&mut Check) -> Res<()>) {
     let mut t = BTreeMap::new();
     let mut n = 0;
@@ -386,6 +538,11 @@ fn run(part: &str, steps: fn(&mut Check) -> Res<()>) {
         };
         let mut k = Check { c: &c, steps: &r[part], t: &mut t, n: &mut n, good: true };
         let e = steps(&mut k);
+        // A box of a face on which `occt-bnd` lacks a kind of pcurve. The steps before it count.
+        if e.as_ref().is_err_and(|e| e.to_string().contains("not ported: BRepBndLib")) {
+            println!("{part} {}: {}", c.name, e.unwrap_err());
+            continue;
+        }
         if k.good {
             let port = e.as_ref().err().map_or(String::new(), |e| format!(": {e}"));
             let end = t.entry("end".to_string()).or_default();

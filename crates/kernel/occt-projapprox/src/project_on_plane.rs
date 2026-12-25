@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use occt_approx::fit_on_plane::{fit_on_plane, joined_pieces, OnPlane};
 use occt_brepadaptor::CurveAdaptor;
 use occt_bspl::bsplclib;
 use occt_extrema::proj_lib::project_on_plane::{geomlib_tool_parameter, project_pnt, project_vec};
@@ -16,8 +17,7 @@ use occt_geom::{
 use occt_gp::{elclib, precision, Ax1, Ax2, Ax3, Circ, Dir, Elips, Hypr, Lin, Parab, Pnt, Trsf, Trsf2d, Vec3};
 use occt_math::{BrentMinimum, Function, Jacobi, Matrix};
 
-use crate::app_cont::{cmax, cmin, AppContFunction};
-use crate::compute_cline::ComputeCLine;
+use crate::app_cont::{cmax, cmin};
 use crate::curve::Curve3d;
 use crate::{Error, Result};
 
@@ -75,36 +75,6 @@ fn on_plane_d3<C: Curve3d + ?Sized>(u: f64, c: &C, pl: &Ax3, d: &Dir) -> Result<
     })
 }
 
-/// ProjLib_OnPlane: the AppCont_Function of PerformApprox.
-struct OnPlaneFunction<'a, C: Curve3d + ?Sized> {
-    curve: &'a C,
-    plane: Ax3,
-    dir: Dir,
-}
-
-impl<C: Curve3d + ?Sized> AppContFunction for OnPlaneFunction<'_, C> {
-    fn nb_pnt(&self) -> i32 {
-        1
-    }
-    fn nb_pnt2d(&self) -> i32 {
-        0
-    }
-    fn first_parameter(&self) -> f64 {
-        self.curve.c_first()
-    }
-    fn last_parameter(&self) -> f64 {
-        self.curve.c_last()
-    }
-    fn value(&self, t: f64, _p2d: &mut [occt_gp::Pnt2d], p: &mut [Pnt]) -> Result<bool> {
-        p[0] = on_plane_value(t, self.curve, &self.plane, &self.dir)?;
-        Ok(true)
-    }
-    fn d1(&self, t: f64, _v2d: &mut [occt_gp::Vec2d], v: &mut [Vec3]) -> Result<bool> {
-        v[0] = on_plane_d1(t, self.curve, &self.plane, &self.dir)?.d1;
-        Ok(true)
-    }
-}
-
 /// What PerformApprox did, for the tests.
 #[derive(Clone, Debug, Default)]
 pub struct PerformApproxTrace {
@@ -121,84 +91,22 @@ pub fn perform_approx<C: Curve3d + ?Sized>(
     d: &Dir,
     trace: Option<&mut PerformApproxTrace>,
 ) -> Result<Option<BSplineCurve>> {
-    let f = OnPlaneFunction { curve: c, plane: *pl, dir: *d };
-    let mut deg1 = 8;
-    let mut deg2 = 8;
-    if c.c_type() == CurveType::Parabola {
-        deg1 = 2;
-        deg2 = 2;
-    }
-    let mut nb_segm = 100;
-    if c.c_type() == CurveType::Hyperbola {
-        deg1 = 14;
-        deg2 = 14;
-        nb_segm = 1000;
-    }
-    let mut fit = ComputeCLine::new(
-        deg1,
-        deg2,
-        precision::approximation(),
-        precision::p_approximation(),
-        true,
-        occt_approx::app_par_curves::Constraint::TangencyPoint,
-        occt_approx::app_par_curves::Constraint::TangencyPoint,
-    );
-    fit.set_max_segments(nb_segm);
-    fit.perform(&f)?;
+    let f = OnPlane {
+        first: c.c_first(),
+        last: c.c_last(),
+        value: |t| c.value(t),
+        d1: |t| c.deriv1(t).map(|r| r.d1),
+        plane: pl,
+        dir: d,
+    };
+    let fit = fit_on_plane(&f, c.c_type())?;
     if let Some(t) = trace {
         t.all_approximated = fit.is_all_approximated();
         t.nb_curves = fit.nb_multi_curves();
         t.nb_lsq = fit.nb_lsq;
         t.degrees = (1..=fit.nb_multi_curves()).map(|i| fit.value(i).degree()).collect();
     }
-    if !fit.is_all_approximated() {
-        return Ok(None);
-    }
-    let nb_curves = fit.nb_multi_curves();
-    let mut max_deg = 0;
-    for i in 1..=nb_curves {
-        max_deg = max_deg.max(fit.value(i).degree());
-    }
-    let nb_poles = (max_deg * nb_curves + 1) as usize;
-    let mut poles = vec![Pnt::default(); nb_poles];
-    let mut knots = vec![0.0; (nb_curves + 1) as usize];
-    let mut compt = 1usize;
-    let mut err_max = 0.0f64;
-    for i in 1..=nb_curves {
-        let (a, b) = fit.parameters(i);
-        knots[(i - 1) as usize] = a;
-        knots[i as usize] = b;
-        let (e3, _) = fit.error(i);
-        err_max = cmax(err_max, e3);
-        let mc = fit.value(i);
-        let local: Vec<Pnt> = mc.curve3(1).iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
-        if max_deg > mc.degree() {
-            let mut temp = vec![Pnt::default(); (max_deg + 1) as usize];
-            bsplclib::bezier_increase_degree::<Pnt, 3>(max_deg, &local, None, &mut temp, None);
-            for p in temp.iter().take((max_deg + 1) as usize) {
-                poles[compt - 1] = *p;
-                compt += 1;
-            }
-        } else {
-            for p in local.iter().take((max_deg + 1) as usize) {
-                poles[compt - 1] = *p;
-                compt += 1;
-            }
-        }
-        compt -= 1;
-    }
-    let nb_knots = nb_curves + 1;
-    let mut mults = vec![max_deg; nb_knots as usize];
-    mults[0] = max_deg + 1;
-    mults[(nb_knots - 1) as usize] = max_deg + 1;
-    let mut bs = BSplineCurve::new(poles, knots, mults, max_deg, false)?;
-    let m1 = max_deg - 1;
-    for i in 2..nb_knots {
-        if bs.multiplicity(i)? == max_deg {
-            bs.remove_knot(i, m1, err_max)?;
-        }
-    }
-    Ok(Some(bs))
+    Ok(joined_pieces(&fit)?)
 }
 
 /// LProp_CLProps3d on an Adaptor3d_Curve (the GeomLProp_CLPropsBase template with its LProp_CurveUtils), which is

@@ -57,4 +57,24 @@ impl From<occt_math::Error> for Error {
     }
 }
 
+impl From<occt_approx::Error> for Error {
+    fn from(e: occt_approx::Error) -> Self {
+        use occt_approx::Error as E;
+        match e {
+            E::NotDone(m) => Error::NotDone(m),
+            E::Construction(m) => Error::Construction(m),
+            E::OutOfRange(m) => Error::OutOfRange(m),
+            E::Domain(m) => Error::Domain(m),
+            E::NoSuchObject(m) => Error::NoSuchObject(m),
+            E::NotImplemented(m) => Error::NotImplemented(m),
+            E::Dimension(m) => Error::Geom(occt_geom::Error::Dimension(m)),
+            E::Failure(m) => Error::Geom(occt_geom::Error::Failure(m)),
+            E::Gp(e) => Error::Gp(e),
+            E::Geom(e) => Error::Geom(e),
+            E::Math(e) => Error::Math(e),
+            E::Bspl(e) => Error::Geom(e.into()),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
