@@ -103,7 +103,9 @@ fn wires_alone(face: &Face, join: occt_mat2d::JoinType, offset: f64, alt: f64) -
         if algo.error().is_some() || !algo.is_done() || !algo.keeps_away_from(face, offset)? {
             return Ok(None);
         }
-        Builder.add(all.as_shape(), algo.shape())?;
+        if !algo.shape().is_null() {
+            Builder.add(all.as_shape(), algo.shape())?;
+        }
         algos.push(algo);
     }
     Ok((edges_meet(all.as_shape())? != Meeting::Crossing).then_some(algos))

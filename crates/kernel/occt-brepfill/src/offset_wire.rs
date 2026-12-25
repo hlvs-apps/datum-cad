@@ -950,7 +950,7 @@ impl OffsetWire {
             let Some(on_edge) = on_edges.change_seek(&current_edge) else { continue };
             if on_edge.is_empty() {
                 // A whole circle.
-                vertex_to_z0(&current_edge)?;
+                vertices_to_z0(&current_edge)?;
                 self.map.values[j].push(current_edge.into_shape());
                 continue;
             }
@@ -968,7 +968,7 @@ impl OffsetWire {
                 match self.whole_circle(&current_spine, &current_edge, on_edge, &mut distance)? {
                     Circle::None => {}
                     Circle::Whole => {
-                        vertex_to_z0(&current_edge)?;
+                        vertices_to_z0(&current_edge)?;
                         self.map.values[j].push(current_edge.into_shape());
                         continue;
                     }
@@ -1397,6 +1397,13 @@ impl OffsetWire {
 
         let mut new = Vec::with_capacity(rings.len());
         for r in &rings {
+            // Edges that do not leave the point: crossings beside each other.
+            if r.iter().map(|x| is_at(x, &t.vertex)).collect::<Result<Vec<_>>>()?.into_iter().all(|x| x) {
+                for list in &mut self.map.values {
+                    list.retain(|x| !r.iter().any(|y| y.is_same(x)));
+                }
+                continue;
+            }
             let w = builder.make_wire();
             for x in r {
                 builder.add(&w, x)?;
@@ -1405,6 +1412,10 @@ impl OffsetWire {
             new.push(w.into_shape());
         }
         wires.splice(i..=i, new);
+        if let [one] = wires.as_slice() {
+            self.shape = one.clone();
+            return Ok(());
+        }
         let r = builder.make_compound();
         for w in &wires {
             builder.add(&r, w)?;
@@ -1571,12 +1582,33 @@ fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Re
     Ok(false)
 }
 
-/// The vertex of a whole circle is in its place already. All others are made in the plane z = 0 and go to their places at
-/// the end. OCCT moves this one a second time, and the way back becomes its tolerance.
-fn vertex_to_z0(circle: &Edge) -> Result<()> {
-    let (c, f, _) = pcurve(circle)?;
-    let p = c.d0(f)?;
-    Ok(Builder.update_vertex(&vertices(circle, false).0, &Pnt::new(p.x(), p.y(), 0.), CONF)?)
+/// The vertices of a parallel that stays whole, as a rule a circle, are in their places already. All others are made in
+/// the plane z = 0 and go to their places at the end. OCCT moves these a second time, and the way back becomes their
+/// tolerance.
+fn vertices_to_z0(edge: &Edge) -> Result<()> {
+    let (c, f, l) = pcurve(edge)?;
+    let (v1, v2) = vertices(edge, false);
+    for (v, u) in [(v1, f), (v2, l)] {
+        // The parallel of a line with sharp corners has no ends.
+        if !v.is_null() {
+            let p = c.d0(u)?;
+            Builder.update_vertex(&v, &Pnt::new(p.x(), p.y(), 0.), CONF)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an edge of the parallel lies in a point, before the vertices go to their places in space.
+fn is_at(edge: &Shape, vertex: &Shape) -> Result<bool> {
+    let p = pnt(&topods::vertex(vertex)?)?;
+    let (c, f, l) = pcurve(&topods::edge(edge)?)?;
+    for u in [f, (f + l) / 2., l] {
+        let q = c.d0(u)?;
+        if q.distance(&Pnt2d::new(p.x(), p.y())) > 10. * CONF {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The vertex in which each edge of a closed wire ends when one follows the other. None if they do not.
