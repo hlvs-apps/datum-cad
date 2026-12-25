@@ -47,8 +47,6 @@ fn steps(a: f64, b: f64) -> impl Iterator<Item = f64> {
 /// How a box is compared.
 enum Truth {
     Occt,
-    /// The numbers of OCCT but for their last digits.
-    LastDigits,
     /// OCCT's box may leave out a piece (DEPARTURES.md). The port's is the same or holds these points.
     Points(Vec<Vec<f64>>),
 }
@@ -79,11 +77,6 @@ fn is_ring(s: &Surface) -> bool {
         Surface::Offset(o) => is_ring(o.basis_surface()),
         _ => false,
     }
-}
-/// Points on a grid of an offset surface that lies on a swept one are not evaluated on the grid of the basis
-/// (GeomGridEval_SurfaceOfRevolution::EvaluateGridD1), but one by one.
-fn is_offset_of_swept(s: &Surface) -> bool {
-    matches!(s, Surface::Offset(o) if matches!(&**o.basis_surface(), Surface::Revolution(_) | Surface::LinearExtrusion(_)))
 }
 /// Where the range leaves the period of a B-spline curve, OCCT cuts it off there.
 fn leaves_period(c: &Curve2d, u1: f64, u2: f64) -> bool {
@@ -135,7 +128,6 @@ fn run(name: &str) {
             count.0 += 1;
             let right = match (&mine, &occt, truth) {
                 (Some(a), Some(b), Truth::Occt) => is_same(a, b),
-                (Some(a), Some(b), Truth::LastDigits) => a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-13 * x.abs().max(1.)),
                 (Some(a), Some(b), Truth::Points(points)) => {
                     count.1 += usize::from(!is_same(a, b));
                     is_same(a, b) || holds(a, &points)
@@ -189,7 +181,7 @@ fn run(name: &str) {
                     };
                     compare("add", filled(add), box_, truth);
                     let add = |b: &mut BndBox| add_surface_optimal_range(&a, u[0], u[1], u[2], u[3], u[4], b);
-                    compare("optimal", filled(add), optimal, if is_offset_of_swept(&s) { Truth::LastDigits } else { Truth::Occt });
+                    compare("optimal", filled(add), optimal, Truth::Occt);
                 }
             }
         }
