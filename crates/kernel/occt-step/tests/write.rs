@@ -43,6 +43,7 @@ fn parameters(set: &Value) -> Parameters {
             "precision_val" => p.write_precision_val = v,
             "angle" => p.angle_unit = [AngleUnit::File, AngleUnit::Rad, AngleUnit::Deg][v as usize],
             "scaling" => p.write_scaling_trsf = v != 0.,
+            "clean" => p.clean_duplicates = v != 0.,
             _ => panic!("no setting {name}"),
         }
     }
@@ -88,6 +89,9 @@ fn write(case: &Value) -> Written {
             Err(e) => panic!("{}: {e}", case["name"]),
         });
         first.get_or_insert(shape);
+    }
+    if parameters.clean_duplicates {
+        writer.clean_duplicate_entities();
     }
     let text = String::from_utf8(writer.write_text().unwrap().0).unwrap();
     let mut map = IndexedMapOfShape::new();
@@ -151,13 +155,17 @@ fn compare(name: &str) {
             assert!(rust.text.contains("TESSELLATED_SOLID") && !occt.contains("TESSELLATED_SOLID"), "{title}");
             continue;
         }
-        let line = rust.text.lines().zip(occt.lines()).enumerate().find(|(_, (a, b))| a != b);
+        // OCCT forgets the schema when it takes out what is there twice, and writes the default one into the header.
+        let is_cleaned = case["set"]["clean"] == 1. && case["set"]["schema"] == 5.;
+        let of_file = |text: &str| text.find("DATA;").filter(|_| is_cleaned).map_or(0, |at| at);
+        let (rust_text, occt) = (&rust.text[of_file(&rust.text)..], &occt[of_file(occt)..]);
+        let line = rust_text.lines().zip(occt.lines()).enumerate().find(|(_, (a, b))| a != b);
         let line = line.map(|(i, (a, b))| format!("line {}:\n  Rust {a}\n  OCCT {b}", i + 1));
         let status: Vec<i64> = case["status"].as_array().unwrap().iter().map(|s| s.as_i64().unwrap()).collect();
         let parts = case["parts"].as_array().unwrap();
         let part = rust.parts.iter().zip(parts).enumerate().find(|(_, (a, b))| firsts(a) != firsts(b.as_str().unwrap()));
         let part = part.map(|(i, (a, b))| format!("part {}:\n  Rust {a}\n  OCCT {}", i + 1, b.as_str().unwrap()));
-        if rust.text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
+        if rust_text != occt || rust.status != status || part.is_some() || rust.parts.len() != parts.len() {
             wrong.push(title.clone());
             println!("{title}: status {:?} {status:?}, {} and {} letters", rust.status, rust.text.len(), occt.len());
             [line, part].iter().flatten().for_each(|l| println!("  {l}"));

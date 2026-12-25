@@ -15,7 +15,10 @@
 #include <BRepPrimAPI_MakeWedge.hxx>
 #include <BRep_Tool.hxx>
 #include <DESTEP_Parameters.hxx>
-#include <Geom_BezierSurface.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_OffsetSurface.hxx>
+#include <Geom_ToroidalSurface.hxx>
 #include <STEPControl_ActorWrite.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepData_Factors.hxx>
@@ -120,7 +123,18 @@ int main() {
     for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next()) B.UpdateEdge(TopoDS::Edge(e.Current()), occ::handle<Geom_Curve>(), 1e-7);
     shapes.push_back({"no curves", s});
   }
-  shapes.push_back({"vertex", BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape()});
+  {
+    // Surfaces of left-handed axes, which the healing turns over before they get this far.
+    gp_Ax3 left(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2));
+    left.YReverse();
+    TopoDS_Shell shell;
+    B.MakeShell(shell);
+    const occ::handle<Geom_Surface> spindle = new Geom_ToroidalSurface(left, 3, 5), offset = new Geom_OffsetSurface(spindle, 0.5), rod = new Geom_CylindricalSurface(left, 2),
+                                    cone = new Geom_ConicalSurface(left, 0.3, 2), against = new Geom_ConicalSurface(left, -0.3, 2);
+    for (const occ::handle<Geom_Surface> &s : {spindle, offset, rod, cone, against}) B.Add(shell, BRepBuilderAPI_MakeFace(s, 0, 1, -1, 1, 1e-7).Shape());
+    shapes.push_back({"left", shell});
+  }
+  shapes.push_back({"vertex",BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape()});
   shapes.push_back({"wire", TopExp_Explorer(cube, TopAbs_WIRE).Current()});
   shapes.push_back({"face", TopExp_Explorer(cube, TopAbs_FACE).Current()});
   shapes.push_back({"shell", TopExp_Explorer(cube, TopAbs_SHELL).Current()});

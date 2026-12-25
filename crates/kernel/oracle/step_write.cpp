@@ -59,6 +59,7 @@
 #include <TopoDS_Iterator.hxx>
 #include <TransferBRep.hxx>
 #include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
 #include <TransferBRep_ShapeBinder.hxx>
 #include <TransferBRep_ShapeMapper.hxx>
 #include <Transfer_FinderProcess.hxx>
@@ -101,6 +102,7 @@ static DESTEP_Parameters parameters(const Settings &set) {
     else if (name == "precision_val") p.WritePrecisionVal = v;
     else if (name == "angle") p.AngleUnit = DESTEP_Parameters::AngleUnitMode(i);
     else if (name == "scaling") p.WriteScalingTrsf = i != 0;
+    else if (name == "clean") p.CleanDuplicates = i != 0;
     else std::fprintf(stderr, "no setting %s\n", name.c_str()), std::exit(2);
   }
   return p;
@@ -165,6 +167,7 @@ static std::string run(const Case &c) {
     const DESTEP_Parameters p = parameters(c.set);
     std::string answer = ",\"status\":[";
     for (size_t i = 0; i < shapes.size(); ++i) answer += (i ? "," : "") + std::to_string(int(writer.Transfer(shapes[i], STEPControl_StepModelType(c.modes[i]), p)));
+    if (p.CleanDuplicates) writer.CleanDuplicateEntities();
     const occ::handle<StepData_StepModel> model = writer.Model();
     APIHeaderSection_MakeHeader().Apply(model);
     APIHeaderSection_MakeHeader header(model);
@@ -358,6 +361,64 @@ static std::vector<Case> own() {
           });
         }
 
+  // What does not belong into a manifold.
+  auto with_internal = [&](TopAbs_Orientation edge, TopAbs_Orientation wire) {
+    const TopoDS_Shape s = heal::read(heal::text(box));
+    const TopoDS_Shape face = face_of(s, 0);
+    double u1, u2, v1, v2;
+    BRepTools::UVBounds(TopoDS::Face(face), u1, u2, v1, v2);
+    const occ::handle<Geom_Surface> plane = BRep_Tool::Surface(TopoDS::Face(face));
+    const TopoDS_Edge e = BRepBuilderAPI_MakeEdge(plane->Value(0.7 * u1 + 0.3 * u2, 0.5 * (v1 + v2)), plane->Value(0.3 * u1 + 0.7 * u2, 0.5 * (v1 + v2)));
+    TopoDS_Wire w;
+    B.MakeWire(w);
+    B.Add(w, e.Oriented(edge));
+    TopoDS_Shape changed = face.Oriented(TopAbs_FORWARD);
+    changed.TShape()->Free(true);
+    B.Add(changed, w.Oriented(wire));
+    return s;
+  };
+  add("internal edge", [&] { return with_internal(TopAbs_INTERNAL, TopAbs_FORWARD); });
+  add("internal wire", [&] { return with_internal(TopAbs_FORWARD, TopAbs_INTERNAL); });
+  add("internal edge as curves", [&] { return with_internal(TopAbs_INTERNAL, TopAbs_FORWARD); }, 6);
+  add("face twice", [&] {
+    TopoDS_Shell shell;
+    B.MakeShell(shell);
+    B.Add(shell, face_of(box, 0));
+    B.Add(shell, face_of(box, 1));
+    B.Add(shell, face_of(box, 0).Reversed());
+    return shell;
+  });
+  add("wire twice", [&] {
+    const TopoDS_Shape one = face_of(box, 0);
+    TopoDS_Face other;
+    B.MakeFace(other, BRep_Tool::Surface(TopoDS::Face(one)), 1e-7);
+    B.Add(other, TopExp_Explorer(one.Oriented(TopAbs_FORWARD), TopAbs_WIRE).Current());
+    TopoDS_Shell shell;
+    B.MakeShell(shell);
+    B.Add(shell, one);
+    B.Add(shell, other);
+    return shell;
+  });
+  add("face without surface", [&] {
+    TopoDS_Face f;
+    B.MakeFace(f);
+    B.Add(f, TopExp_Explorer(box, TopAbs_WIRE).Current());
+    return f;
+  });
+  add("inside out", [&] {
+    TopoDS_Solid s;
+    B.MakeSolid(s);
+    B.Add(s, shell_of(box).Reversed());
+    B.Add(s, shell_of(cube));
+    return s;
+  });
+  for (const int schema : {4, 5}) {
+    const Settings set = {{"clean", 1}, {"schema", double(schema)}};
+    add("cleaned box " + std::to_string(schema), [&] { return box; }, 0, set);
+    add("cleaned hollow " + std::to_string(schema), hollow, 0, set);
+    add("cleaned tree " + std::to_string(schema), [&] { return compound({moved(box, place(40, 1)), moved(box, place(80, 2)), rod}); }, 0, set);
+  }
+
   // Surfaces that are written as something else.
   const occ::handle<Geom_Surface> spindle = new Geom_ToroidalSurface(gp_Ax3(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2)), 3, 5);
   gp_Ax3 left(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2));
@@ -424,6 +485,49 @@ static std::vector<Case> own() {
       add("compsolid" + n, [&] { return cells(true); }, 0, set);
       add("cells and more" + n, [&] { return compound({cells(false), rod, compound({ball, cells(false)}), face_of(box, 1)}); }, 0, set);
       add("cells as shells" + n, [&] { return cells(false); }, 5, set);
+    }
+
+  // Faces that meet in one edge, solids whose surfaces are turned over by the healing, solids that lie in place.
+  auto sheets = [&](bool shells) {
+    BRepAlgoAPI_BuilderAlgo f;
+    NCollection_List<TopoDS_Shape> l;
+    l.Append(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(), gp_Dir(0, 0, 1)), 0, 1, 0, 1).Shape());
+    l.Append(BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3(gp_Pnt(0.5, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0))), 0, 1, 0, 1).Shape());
+    f.SetArguments(l);
+    f.Build();
+    if (!shells) return f.Shape();
+    TopoDS_Compound c;
+    B.MakeCompound(c);
+    for (TopExp_Explorer e(f.Shape(), TopAbs_FACE); e.More(); e.Next()) {
+      TopoDS_Shell shell;
+      B.MakeShell(shell);
+      B.Add(shell, e.Current());
+      B.Add(c, shell);
+    }
+    return TopoDS_Shape(c);
+  };
+  auto rods = [&] {
+    BRepAlgoAPI_BuilderAlgo f;
+    NCollection_List<TopoDS_Shape> l;
+    l.Append(BRepPrimAPI_MakeCylinder(2, 3).Shape());
+    l.Append(BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(3, 3).Shape(), BRepPrimAPI_MakeCylinder(2, 3).Shape()).Shape());
+    f.SetArguments(l);
+    f.Build();
+    return f.Shape();
+  };
+  for (const int assembly : {0, 2})
+    for (const int mode : {0, 5}) {
+      const Settings set = {{"assembly", double(assembly)}, {"nonmanifold", 1}};
+      const std::string n = " " + std::to_string(assembly) + std::to_string(mode);
+      add("sheets" + n, [&] { return sheets(false); }, mode, set);
+      add("sheets as shells" + n, [&] { return sheets(true); }, mode, set);
+      add("rods" + n, rods, mode, set);
+      add("mirrored rods" + n, [&] {
+        gp_Trsf t;
+        t.SetMirror(ax(1, 2, 3, 1, 2, 2));
+        return BRepBuilderAPI_Transform(rods(), t, true).Shape();
+      }, mode, set);
+      add("moved rods" + n, [&] { return compound({moved(rods(), place(4, 1)), moved(rods(), place(14, 2))}); }, mode, set);
     }
 
   // Triangles.
