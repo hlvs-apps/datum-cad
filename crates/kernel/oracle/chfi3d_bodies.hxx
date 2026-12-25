@@ -3,6 +3,7 @@
 #include "chfi3d_common.hxx"
 
 #include <GeomAPI_Interpolate.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -83,6 +84,15 @@ inline std::vector<Body> walkBodies() {
        }},
       {"twist_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, 5}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
       {"twist_down_open", [] { return withoutFaces(loft({section(0, {{-5, -5}, {5, -5}, {5, 0}, {0, 0}, {-5, 0}}), section(12, {{-5, -5}, {5, -5}, {5, -4}, {0, 0}, {-5, 0}})}, true, true), {6, 7}); }},
+      {"bezier_dome", [] {
+         const double Z[4][4] = {{4, 6, 7, 5}, {6, 14, 12, 7}, {5, 13, 16, 8}, {3, 6, 8, 6}};
+         NCollection_Array2<gp_Pnt> q(1, 4, 1, 4);
+         for (int i = 0; i < 4; ++i)
+           for (int j = 0; j < 4; ++j) q(i + 1, j + 1) = gp_Pnt(20. * i / 3, 20. * j / 3, Z[i][j]);
+         occ::handle<Geom_BezierSurface> f = new Geom_BezierSurface(q);
+         TopoDS_Shape column = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(f, 1e-9).Face(), gp_Vec(0, 0, -40)).Shape();
+         return BRepAlgoAPI_Common(column, box(-1, -1, 0, 22, 22, 41)).Shape();
+       }},
       // A sharp seam: one face on both sides of the edge, which ends at closed edges.
       {"teardrop", [] {
          occ::handle<NCollection_HArray1<gp_Pnt>> q = new NCollection_HArray1<gp_Pnt>(1, 6);
