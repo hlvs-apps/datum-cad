@@ -15,7 +15,7 @@ mod twins;
 
 use std::collections::VecDeque;
 
-use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, V};
+use occt_classify::pieces::vec3::{add as sum, along, cross, dot, length, sub, times, V};
 use occt_classify::pieces::{Node, Part, Piece};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_bnd::BndBox;
@@ -341,6 +341,8 @@ impl<'a> Search<'a> {
     /// pieces of its own.
     fn over_seams(&mut self) {
         let mut next = 0;
+        // Where a line goes over a seam and comes back at once: no step from there stays on that side.
+        let mut turns: Vec<(usize, Uv)> = Vec::new();
         while next < self.tracks.len() && next < 1000 {
             let at = &self.tracks[next].0;
             next += 1;
@@ -364,12 +366,32 @@ impl<'a> Search<'a> {
                 let Some(i) = (0..4).find(|&i| over[i] != x[i]) else { continue };
                 let Some(mut on) = self.two.solve(over, &Fix::Param(i, over[i])) else { continue };
                 on[i] = over[i];
-                let Some(t) = self.two.trace(&on).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else { continue };
+                let Some(t) = self.two.trace(&on).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else {
+                    let back = turns.iter().position(|(k, from)| *k == i && from[i] == on[i] && self.turn(from, &on).is_some());
+                    if let Some(at) = back.and_then(|n| self.turn(&turns.swap_remove(n).1, &on)) {
+                        self.lost.lines.push(at.clone());
+                        self.tracks.push(Track(at));
+                    } else {
+                        turns.push((i, on));
+                    }
+                    continue;
+                };
                 self.lost.lines.push(t.at.clone());
                 self.tracks.push(Track(t.at));
                 break;
             }
         }
+    }
+
+    /// The short line from `a` to `b`, two places on a seam, if its middle lies inside both faces.
+    fn turn(&self, a: &Uv, b: &Uv) -> Option<Vec<Uv>> {
+        let (p, q) = (self.two.ders(a)?.p, self.two.ders(b)?.p);
+        let (chord, half) = (sub(q, p), std::array::from_fn(|i| 0.5 * (a[i] + b[i])));
+        let size = length(chord);
+        let middle = self.two.solve(half, &Fix::Ahead(times(sum(p, q), 0.5), times(chord, 1.0 / size), 0.0))?;
+        let is_inside = (0..4).all(|i| middle[i] >= self.two.lo[i] && middle[i] <= self.two.hi[i]);
+        let is_beside = length(sub(self.two.ders(&middle)?.p, p)) < size;
+        (is_inside && is_beside).then(|| vec![*a, middle, *b])
     }
 
     /// Two pieces that cross in one stretch at most. Whether that is known now.

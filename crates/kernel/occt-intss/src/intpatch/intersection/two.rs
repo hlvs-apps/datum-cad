@@ -70,6 +70,10 @@ pub enum Fix {
 }
 
 impl<'a> Two<'a> {
+    pub fn tol(&self) -> f64 {
+        self.tol
+    }
+
     pub fn new(s1: &'a Surface, s2: &'a Surface, tol: f64) -> Result<Two<'a>> {
         let lo = [s1.first_u_parameter(), s1.first_v_parameter(), s2.first_u_parameter(), s2.first_v_parameter()];
         let hi = [s1.last_u_parameter(), s1.last_v_parameter(), s2.last_u_parameter(), s2.last_v_parameter()];

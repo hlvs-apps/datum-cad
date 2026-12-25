@@ -21,6 +21,8 @@ const NOWHERE: f64 = 1e-4;
 /// So far a curve may be off where Newton's method finds no point of the line to measure it by.
 const UNMEASURED: f64 = 1e-5;
 const MOST_PIECES: usize = 5_000;
+/// Where the sine of the angle of two surfaces is less, the place of their line is known from its direction alone.
+const CLEAR: f64 = 3e-3;
 /// Through more points than this no spline of degree 5 is laid.
 const MOST_POINTS: usize = 200;
 /// Where a whole turn of a parameter moves a point by less (mm), as beside a pole, its speed is rounding.
@@ -239,7 +241,13 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         let aside = length(sub([real[0], real[1], real[2]], p));
         Some(if off < 0.1 * tol && aside < NOWHERE { off } else { off.max(aside) })
     };
-    if let Some((spline, worst)) = few(&points, tol, real, miss) {
+    // (Where the surfaces hardly cross the points lie beside the line by chance, and a spline through them swings.)
+    let clear = |x: &Uv| two.ders(x).is_some_and(|g| {
+        let (m, n) = (cross(g.d[0], g.d[1]), cross(g.d[2], g.d[3]));
+        length(cross(m, n)) > CLEAR * length(m) * length(n)
+    });
+    let fit = if at.iter().all(clear) { few(&points, tol, real, miss) } else { None };
+    if let Some((spline, worst)) = fit {
         let (first, second) = (on_surface(&spline, 3)?, on_surface(&spline, 5)?);
         let poles = spline.0.iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
         let curve: HCurve = Arc::new(Curve::BSpline(BSplineCurve::new(poles, spline.1, spline.2, 5, false)?));
@@ -305,8 +313,17 @@ pub(crate) fn anew(two: &Two<'_>, c: &Curve3d, off: f64) -> Result<Option<Curve3
     let mut at = Vec::with_capacity(ts.len());
     for (i, t) in ts.iter().enumerate() {
         let (a, b, p) = (p1.d0(*t)?, p2.d0(*t)?, places[i]);
-        let way = sub(places[(i + 1).min(pieces)], places[i.saturating_sub(1)]);
-        let on = two.solve([a.x(), a.y(), b.x(), b.y()], &Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0));
+        // (A ring ends in the very point where it begins.)
+        let i = if i == pieces && length(sub(places[0], places[pieces])) < two.tol() { 0 } else { i };
+        let way = sub(places[i + usize::from(i < pieces)], places[i.saturating_sub(1)]);
+        let x = [a.x(), a.y(), b.x(), b.y()];
+        let ahead = Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0);
+        // An end on the border of a face stays there: an edge of the face passes, and the two have to meet.
+        let border = (0..4).filter(|_| i == 0 || i == pieces).find_map(|k| {
+            let speed = length(two.ders(&x)?.d[k]);
+            [two.lo[k], two.hi[k]].into_iter().find(|end| (x[k] - end).abs() * speed <= off).map(|end| Fix::Param(k, end))
+        });
+        let on = border.and_then(|fix| two.solve(x, &fix)).or_else(|| two.solve(x, &ahead));
         let Some((x, g)) = on.and_then(|x| Some((x, two.ders(&x)?))) else { return Ok(None) };
         if length(sub(g.p, p)) > 10.0 * off {
             return Ok(None);
