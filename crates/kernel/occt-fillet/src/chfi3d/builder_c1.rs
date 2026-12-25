@@ -164,7 +164,7 @@ pub(crate) fn remove_surf_data(stripe: &HStripe, from: i32, to: i32) -> Result<(
 }
 
 /// `recadre`, ChFi3d_Builder_C1.cxx line 118: the parameter or the one a period further, whichever is nearer to `ref_`.
-fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
+pub(crate) fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
     let pp = if isfirst { p - (last - first) } else { p + (last - first) };
     if (pp - ref_).abs() < (p - ref_).abs() {
         pp
@@ -175,7 +175,7 @@ fn recadre(p: f64, ref_: f64, isfirst: bool, first: f64, last: f64) -> f64 {
 
 /// `Update`, ChFi3d_Builder_C1.cxx line 147: where a line of a fillet comes nearest to a curve on the end face. The line
 /// ends there when it is nearer than `tol`.
-fn update_curves(
+pub(crate) fn update_curves(
     fb: &SurfaceAdaptor,
     pcfb: &Curve2dAdaptor,
     surf: &SurfaceAdaptor,
@@ -271,7 +271,7 @@ pub(crate) fn update_surface_curve(
 ///
 /// `h_gs` is the surface of the fillet, `fop` the face at the line, `vtx` the vertex of the corner. The parameters on
 /// `fprol` and on the line come back in `fprol_uv` and `c3d_u`.
-fn inters_update_on_same(
+pub(crate) fn inters_update_on_same(
     h_gs: &SurfaceAdaptor,
     h_bs: &SurfaceAdaptor,
     c3d_fi: &HCurve,
@@ -309,7 +309,7 @@ fn inters_update_on_same(
 
 /// `Update`, ChFi3d_Builder_C1.cxx line 349: moves the end of a line of a fillet and its point on an edge to where the
 /// curves of both on their surfaces are nearest to each other.
-fn update_edge(
+pub(crate) fn update_edge(
     face: &SurfaceAdaptor,
     edonface: &Curve2dAdaptor,
     surf: &SurfaceAdaptor,
@@ -493,7 +493,7 @@ fn contain_e(f1: &Face, e: &Edge) -> bool {
 }
 
 /// `IsShrink`, ChFi3d_Builder_C1.cxx line 1792: does a curve stay at one U (`is_u`) or V between two parameters?
-fn is_shrink(pc: &Geom2dAdaptorCurve, pf: f64, pl: f64, param: f64, is_u: bool, tol: f64) -> Result<bool> {
+pub(crate) fn is_shrink(pc: &Geom2dAdaptorCurve, pf: f64, pl: f64, param: f64, is_u: bool, tol: f64) -> Result<bool> {
     let away = |u: f64| -> Result<f64> {
         let p = pc.value(u)?;
         Ok((if is_u { p.x() } else { p.y() } - param).abs())
@@ -2849,8 +2849,11 @@ impl Builder {
         let (at1, at2) = (*a_cp1on_arc.point(), *a_cp2on_arc.point());
 
         // determination of neighbor surface
+        // The C++ takes it from the first stripe of all, not from this one. When that one is shorter, it gets its last
+        // surface, for `NCollection_Sequence::Value` does not look at the length.
         let first_stripe = there(self.my_list_stripe.first(), "ChFi3d_Builder: no stripe")?.get();
-        let ind_surface = surf_data_at(first_stripe.set_of_surf_data(), an_ind)?.get().index(side1);
+        let first_set = first_stripe.set_of_surf_data();
+        let ind_surface = surf_data_at(first_set, an_ind.min(first_set.len() as i32))?.get().index(side1);
         let a_neighbor_face = topods::face(&hds.shape(ind_surface, true))?;
 
         // calculation of intersections
