@@ -18,7 +18,9 @@
 //                                              other shapes. With a fourth number the shapes whose files are smaller than that,
 //                                              and one of `every` only, with their text (goldens/meshcheck_small.json)
 //   meshcheck cases <specs> <file.brep> ...    JSON: these specs for these files, with their text where EMBED is set
-//                                              (goldens/meshcheck_relative.json, meshcheck_relative_small.json)
+//                                              (goldens/meshcheck_relative.json: D0.01A0.5R,D0.003A0.5d0.01a0.3RS for all
+//                                              but the needles; meshcheck_relative_small.json: D0.005A0.5R and
+//                                              D0.01A0.5d0.02S+D0.03A0.3R for some small ones)
 //
 // Here some steps give another shape: "copy", "copymesh" and "sharemesh" are BRepBuilderAPI_Copy, "turn", "turnmesh", "grow",
 // "growmesh", "mirror" and "mirrormesh" BRepBuilderAPI_Transform with a copy, "move" and "back" move the shape, "reverse" turns
