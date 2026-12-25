@@ -17,23 +17,6 @@
 
 using namespace gpo;
 
-// Angles where glibc's sincos differs from sin/cos: the conics' evaluators call sincos.
-static std::vector<double> sincosSensitive() {
-  std::vector<double> out;
-  Rng g(0x51C05u);
-  volatile double vx;
-  while (out.size() < 64) {
-    vx = g.uniform(-10, 10);
-    double x = vx, s, c;
-    sincos(x, &s, &c);
-    vx = x;
-    double s1 = std::sin(vx);
-    vx = x;
-    double c1 = std::cos(vx);
-    if (s != s1 || c != c1) out.push_back(x);
-  }
-  return out;
-}
 
 // ---------------------------------------------------------------------------------------------- curve encoding
 // kind: 0 line (ax1), 1 circle (ax2 r), 2 ellipse (ax2 R r), 3 hyperbola (ax2 R r), 4 parabola (ax2 f),
