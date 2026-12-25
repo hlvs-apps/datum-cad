@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use occt_approx2::approx_curve_on_surface::ApproxCurveOnSurface;
 use occt_approx2::approx_same_parameter::SameParameter;
+use occt_approx2::geomlib::extend_surf_by_length;
 use occt_approx2::geomlib::tools::same_range as geomlib_same_range;
 use occt_bnd::BndBox;
 use occt_brepadaptor::brep::BRepAdaptorCurve;
@@ -31,7 +32,6 @@ use occt_geom::{
     GeomSurface, HCurve, HSurface, Plane, Shape as GeomShape, Surface,
 };
 use occt_geomfill::geomlib::planar_surface;
-use occt_geomfill::geomlib_extend::extend_surf_by_length;
 use occt_geomfill::sweep::{ApproxStyle, Sweep as GeomFillSweep};
 use occt_gp::precision::{angular, confusion, p_confusion};
 use occt_gp::{Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
@@ -1511,17 +1511,14 @@ impl<'a> Sweep<'a> {
                 if !sw.is_done() {
                     return Ok(false);
                 }
-                let mut surf = sw
-                    .surface()
-                    .cloned()
-                    .ok_or(Error::Failure("BRepFill_Sweep: null surface"))?;
+                let mut surf = Arc::new(sw.surface().cloned().ok_or(Error::Failure("BRepFill_Sweep: null surface"))?);
                 for (len, after) in [(extend_first, false), (extend_last, true)] {
                     if len > 0.0 && ipath == if after { nb_path } else { 1 } {
-                        surf = extend_surf_by_length(&surf, len, 1, sw.exchange_uv(), after)?;
+                        extend_surf_by_length(&mut surf, len, 1, sw.exchange_uv(), after)?;
                     }
                 }
                 let k = idx(isec, ipath, nb_path);
-                tab_s[k] = Some(Arc::new(surf));
+                tab_s[k] = Some(surf);
                 tab_err[k] = sw.error_on_surface();
                 exch_uv[k] = sw.exchange_uv();
                 u_reverse[k] = sw.u_reversed();
