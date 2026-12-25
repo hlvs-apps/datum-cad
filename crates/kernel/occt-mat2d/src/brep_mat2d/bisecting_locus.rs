@@ -8,7 +8,7 @@ use occt_geom::geom2d::{Curve2d, GeomCurve2d};
 use occt_gp::{precision, Pnt2d};
 
 use super::Explorer;
-use crate::bisector::{Bisec, JoinType};
+use crate::bisector::{Bisec, JoinType, Rules};
 use crate::mat::{ArcId, EltId, Graph, NodeId, Side};
 use crate::mat2d::{cut_curve, Circuit, Geometry, Mat2d, Tool2d};
 use crate::{Error, Result};
@@ -51,6 +51,7 @@ impl BisectingLocus {
         side: Side,
         join_type: JoinType,
         is_open_result: bool,
+        rules: Rules,
     ) -> Result<BisectingLocus> {
         let mut b = BisectingLocus { nb_contours: explo.number_of_contours(), ..BisectingLocus::default() };
         if b.nb_contours == 0 {
@@ -62,8 +63,8 @@ impl BisectingLocus {
         }
         let figure = cut_sketch(figure, &mut b.nb_sect)?;
         let circuit =
-            Circuit::new(join_type, is_open_result, figure, explo.is_closed(), index_line, side == Side::Left)?;
-        let mut tool = Tool2d::new(side, join_type, circuit);
+            Circuit::new(join_type, is_open_result, figure, explo.is_closed(), index_line, side == Side::Left, rules)?;
+        let mut tool = Tool2d::new(side, join_type, circuit, is_open_result, rules);
         let mut mat = Mat2d::new(&mut tool, is_open_result)?;
         b.is_done = mat.is_done();
         if b.is_done {

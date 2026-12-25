@@ -6,8 +6,8 @@ use occt_offset::api::MakeWireOffset;
 use occt_offset::{JoinType, Result};
 use occt_shapediff::{compare_texts, Options, Verdict};
 use occt_testkit::{fs, golden};
-use occt_topo::top_exp::map_shapes_all;
-use occt_topo::top_tools::IndexedMapOfShape;
+use occt_topo::top_exp::{map_shapes_all, map_shapes_and_ancestors};
+use occt_topo::top_tools::{IndexedDataMapOfShape, IndexedMapOfShape};
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{brep_tools, topods, Explorer, Shape, ShapeEnum};
 use serde_json::Value;
@@ -19,10 +19,11 @@ type Gen = Vec<Vec<f64>>;
 /// Cases where OCCT is wrong (DEPARTURES.md): a circle that runs clockwise goes to the wrong side or whole circles
 /// that meet cross each other; a bisector runs the wrong way and the wires do not close; sharp corners with a hole,
 /// where OCCT leaves wires out or gives none.
-const OCCT_WRONG: [&str; 10] = [
+const OCCT_WRONG: [&str; 12] = [
     "ring",
     "ring-off",
     "circle-in-square",
+    "square-in-circle",
     "three-holes",
     "ellipse-hole",
     "two-circles",
@@ -30,6 +31,7 @@ const OCCT_WRONG: [&str; 10] = [
     "hole1",
     "island",
     "inner-first",
+    "two-squares",
 ];
 
 enum Answer {
@@ -94,14 +96,15 @@ fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool
     let face = topods::face(&brep_tools::read(face).unwrap().shape).unwrap();
     // Curves that bend more than the distance allows: segments in OCCT, the parallel itself here.
     let curved = ["ellipse", "ell", "spline", "bezier", "open-spline"].iter().any(|o| name.starts_with(o));
-    if curved && matches!(kind, 0 | 1 | 4) {
+    if curved && (matches!(kind, 0 | 1 | 4) || join == JoinType::Arc) {
         let mut spine = face.as_shape().clone();
         let mut sides = if name.starts_with("open") { vec![d, -d] } else { vec![d] };
         let mut m = MakeWireOffset::from_face(&face, join, false);
+        m.set_approx(kind & 2 != 0);
         m.perform(d, 0.0).unwrap();
         if kind != 4 {
-            // With sharp corners such curves are segments here too.
-            let tol = if join == JoinType::Arc { 1e-3 } else { 0.02 * d.abs() };
+            // With sharp corners such curves are segments here too, and with SetApprox segments and arcs.
+            let tol = if join == JoinType::Arc && kind < 2 { 1e-3 } else { 1e-3 + 0.02 * d.abs() };
             return common::fault_shape(m.shape(), &spine, &sides, tol).is_none();
         }
         spine = Explorer::find(m.shape(), ShapeEnum::Wire).current().clone();
@@ -117,9 +120,26 @@ fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool
         && (join != JoinType::Arc || kind > 1 || common::fault(&face, d, 1e-3 + 0.01 * d.abs()).is_none())
 }
 
+/// Whether an answer of OCCT with closed wires has one that does not close.
+fn is_open(w: &Value) -> bool {
+    let ends = |w: &Shape| {
+        let mut map = IndexedDataMapOfShape::new();
+        map_shapes_and_ancestors(w, ShapeEnum::Vertex, ShapeEnum::Edge, &mut map);
+        map.values().iter().any(|l| l.len() == 1)
+    };
+    let brep = w["brep"].as_str().map(|t| brep_tools::read(t).unwrap().shape);
+    brep.is_some_and(|s| Explorer::find(&s, ShapeEnum::Wire).any(|w| ends(&w)))
+}
+
+/// Whether an answer of OCCT is not the parallel.
+fn is_wrong(face: &str, w: &Value, d: f64) -> bool {
+    let read = |t: &str| brep_tools::read(t).unwrap().shape;
+    w["brep"].as_str().is_some_and(|t| common::fault_shape(&read(t), &read(face), &[d], 1e-3 + 0.02 * d.abs()).is_some())
+}
+
 fn run(name: &str) {
     let only = std::env::var("CASE").ok();
-    let (mut n, mut equal, mut crashes, mut repaired) = (0, 0, 0, 0);
+    let (mut n, mut equal, mut crashes, mut repaired, mut refused) = (0, 0, 0, 0, 0);
     let (mut close, mut bad) = (Vec::new(), Vec::new());
     for c in golden(name) {
         let name = c["name"].as_str().unwrap();
@@ -160,6 +180,8 @@ fn run(name: &str) {
                 (Value::String(_), Ok(_)) if may_differ(name, c["face"].as_str().unwrap(), kind, join, d) => repaired += 1,
                 (w, Ok(Answer::None)) => bad.push(format!("{label}: the first is not done, OCCT done {}", w["done"])),
                 (w, Ok(Answer::NotDone(_))) if w["done"] == 0 => equal += 1,
+                (w, Ok(Answer::NotDone(_))) if join == JoinType::Arc && kind < 4 && !open && is_wrong(c["face"].as_str().unwrap(), w, d) => refused += 1,
+                (w, Ok(Answer::NotDone(_))) if !open && is_open(w) => refused += 1,
                 (w, Ok(Answer::NotDone(e))) => bad.push(format!("{label}: not done, OCCT done {}: {e}", w["done"])),
                 (w, Ok(Answer::Done(text, gen))) => {
                     let Some(t) = w["brep"].as_str() else {
@@ -198,7 +220,7 @@ fn run(name: &str) {
         }
     }
     println!(
-        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different; OCCT is wrong in {repaired} and crashes in {crashes}",
+        "{n} offsets, {equal} equal to the last bit, {} equivalent, {} different; OCCT is wrong in {repaired} and in {refused} that are refused, and crashes in {crashes}",
         close.len(),
         bad.len()
     );

@@ -5,7 +5,7 @@ use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, 
 use occt_gp::{gp, precision, Ax2d, Dir2d, Pnt2d, Vec2d};
 
 use super::ana::basis;
-use super::{is_convex, trimmed, BisecAna, BisecCC, BisecPC, JoinType};
+use super::{is_convex, trimmed, BisecAna, BisecCC, BisecPC, JoinType, Rules};
 use crate::{Error, Result};
 
 const INF: f64 = precision::infinite();
@@ -102,6 +102,7 @@ impl Bisec {
         join_type: JoinType,
         tolerance: f64,
         on_curve: bool,
+        rules: Rules,
     ) -> Result<Bisec> {
         let mut segments = [None, None];
         for (c, s) in [first_curve, second_curve].into_iter().zip(&mut segments) {
@@ -123,6 +124,7 @@ impl Bisec {
                 join_type,
                 tolerance,
                 on_curve,
+                rules,
             )?)
         } else {
             let mut is_line = false;

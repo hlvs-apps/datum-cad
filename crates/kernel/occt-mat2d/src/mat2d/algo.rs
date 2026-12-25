@@ -3,9 +3,12 @@
 //! with each other, an element whose two bisectors meet leaves the contour, and its neighbours get a new bisector. A
 //! new bisector that cuts older ones takes those back.
 
+use std::collections::BTreeMap;
+
 use occt_gp::precision;
 
 use super::Tool2d;
+use crate::bisector::Rules;
 use crate::mat::{BisectorId, EdgeId, Pool, TList};
 use crate::{Error, Result};
 
@@ -13,8 +16,10 @@ const INF: f64 = precision::infinite();
 const NO_BISECTOR: Error = Error::NoSuchObject("MAT_Edge: no bisector");
 const NO_EDGE: Error = Error::NoSuchObject("MAT_Bisector: no edge");
 
-/// How far back the number of edges is compared, to stop a removal that repeats itself.
-const EVEN_NB_ITER_BIS: usize = 10;
+/// Edges that leave the contour and come back in an endless exchange: from the time on that the contour has the same
+/// edges so often, no bisector is taken back. OCCT gives up as soon as the number of edges is that of ten rounds before,
+/// which happens in gears where nothing repeats itself.
+const MAX_TIMES: i32 = 3;
 
 /// A bisector to take back, down to which of its descendants, and on which side (1 the first, 2 the last ones).
 #[derive(Clone, Copy, Debug)]
@@ -151,9 +156,12 @@ impl Mat2d {
 
     fn create(&mut self, tool: &mut Tool2d) -> Result<()> {
         let mut interrupt = false;
-        let mut nb_iter_bis = 0;
-        let mut edge_numbers = [-1; EVEN_NB_ITER_BIS + 1];
         let mut give_up_removal = false;
+        // Bisectors that do not meet leave the point of the edge before.
+        let mut point = 0;
+        // How often the contour has had the same edges, and the number of its edges in each round.
+        let mut rings: BTreeMap<Vec<i32>, i32> = BTreeMap::new();
+        let mut numbers = Vec::new();
         // To see a contour that loses one edge at a time and gets it back for ever.
         let mut nb_of_narea1 = 0;
         let mut pref_narea = 0;
@@ -211,24 +219,25 @@ impl Mat2d {
 
             // Steps 2.2 to 2.4: cut neighbouring bisectors; take back the older ones that a new one cuts.
             loop {
-                nb_iter_bis += 1;
                 self.to_remove.clear();
-                if nb_iter_bis <= EVEN_NB_ITER_BIS + 1 {
-                    edge_numbers[nb_iter_bis - 1] = self.edge_list.number();
-                } else {
-                    edge_numbers.rotate_left(1);
-                    edge_numbers[EVEN_NB_ITER_BIS] = self.edge_list.number();
-                }
-                if edge_numbers[EVEN_NB_ITER_BIS] == edge_numbers[0] {
-                    give_up_removal = true;
-                }
+                let repeats = match tool.rules() {
+                    Rules::Repaired => {
+                        let times = rings.entry(self.ring()?).or_insert(0);
+                        *times += 1;
+                        *times == MAX_TIMES
+                    }
+                    Rules::Occt => {
+                        numbers.push(self.edge_list.number());
+                        numbers.len().checked_sub(11).is_some_and(|i| numbers.get(i) == numbers.last())
+                    }
+                };
+                give_up_removal = give_up_removal || repeats;
 
                 self.first_edge();
                 for _ in 0..self.inner_edges() {
                     let edge = self.edge_list.current()?;
                     if self.pool[edge].distance == -1. {
                         let (first, second) = (self.first_bis(edge)?, self.second_bis(edge)?);
-                        let mut point = self.pool[edge].intersection_point;
                         let distance = tool.intersect_bisector(&mut self.pool, first, second, &mut point)?;
                         self.pool[edge].distance = distance;
                         self.pool[edge].intersection_point = point;
@@ -311,6 +320,19 @@ impl Mat2d {
             }
         }
         Ok(())
+    }
+
+    /// The numbers of the edges in the contour, from the lowest one on.
+    fn ring(&mut self) -> Result<Vec<i32>> {
+        self.edge_list.first();
+        let mut r = Vec::with_capacity(self.edge_list.number() as usize);
+        for _ in 0..self.edge_list.number() {
+            r.push(self.pool[self.edge_list.current()?].edge_number);
+            self.edge_list.next();
+        }
+        let start = r.iter().enumerate().min_by_key(|(_, n)| **n).map_or(0, |(i, _)| i);
+        r.rotate_left(start);
+        Ok(r)
     }
 
     /// Step 2.4: a bisector and its descendants down to a given one go, and their edges come back into the contour.

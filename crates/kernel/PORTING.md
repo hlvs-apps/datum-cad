@@ -37,4 +37,6 @@ The source is OCCT 8.0.2 (tag `V8_0_2`), the answer key a build of it. `OCCT_SOU
 - GCC merges `sin(x)` and `cos(x)` of one argument into the C library's `sincos`, which differs in the last digit on some
   arguments: call `occt_gp::sin_cos` where OCCT's binary does.
 - Never `mul_add`: OCCT is built without it. Some C++ compares in 80 bits (`long double`).
-- OCCT's release build leaves out `*_Raise_if` in `.cxx` files, but keeps the checks in headers.
+- OCCT's release build leaves out every `*_Raise_if` of its libraries (`No_Exception`), those in headers too: `gp_Dir2d` of
+  a null vector is no number there, and `gp_Elips2d` takes a minor radius that is the longer one. A program that includes
+  the headers has the checks. `throw` stays.
