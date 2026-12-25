@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 
-use occt_brepextrema::nearest::{nearest, within, Body, Place};
+use occt_brepextrema::nearest::{crossing, nearest, within, Body, Place};
 use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_topo::{Location, Shape};
@@ -267,6 +267,42 @@ fn within_reach_or_not() {
             assert_eq!(said.is_some(), want, "{k}: {d} apart, asked for {reach}\n{a:?}\n{b:?}");
             assert!(said.is_none_or(|p| p.distance <= reach));
         }
+    }
+}
+
+/// Two solids that cross have a place where they do, with material of both around it; two that touch or are apart have none.
+#[test]
+fn a_crossing_or_none() {
+    let mut r = Random(21);
+    let (mut deep, mut none) = (0, 0);
+    for k in 0..300 {
+        let (a, b) = (r.solid(4.0), r.solid(12.0));
+        let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
+        let found = crossing(&x, &y, &Trsf::default()).unwrap();
+        let in_both = a.points(40).iter().filter(|p| b.from(**p).1 && b.from(**p).0 > 0.05).count() > 0;
+        let out = a.points(40).iter().any(|p| !b.from(*p).1);
+        if let Some(place) = found {
+            let p = point(place.points[0]);
+            assert!(a.from(p).0 < 1e-7 && b.from(p).0 < 1e-7, "{k}: {p:?}\n{a:?}\n{b:?}");
+            // Around it some point is in both.
+            let near = |i: usize| [0, 1, 2].map(|j| p[j] + 2e-3 * ((i / [1, 7, 49][j] % 7) as f64 - 3.0) / 3.0);
+            assert!((0..343).any(|i| a.from(near(i)).1 && b.from(near(i)).1), "{k}: nothing in both\n{a:?}\n{b:?}");
+        } else {
+            none += 1;
+            assert!(!(in_both && out), "{k}: they cross\n{a:?}\n{b:?}");
+        }
+        deep += usize::from(in_both);
+    }
+    assert!(deep > 50 && none > 100, "{deep} deep, {none} without");
+    let up = |z: f64| place([0.0, 0.0, 1.0], 0.3, [1.0, 0.5, z]);
+    for (a, b) in [
+        (Solid::still(Kind::Block([9.0, 9.0, 3.0])), Solid { kind: Kind::Block([4.0, 5.0, 6.0]), place: up(3.0) }),
+        (Solid::still(Kind::Block([9.0, 9.0, 3.0])), Solid { kind: Kind::Cylinder(2.0, 5.0), place: up(3.0 - 1e-9) }),
+        (Solid::still(Kind::Block([20.0, 20.0, 3.0])), Solid { kind: Kind::Cylinder(5.0, 12.0), place: place([1.0, 0.0, 0.0], -PI / 2.0, [9.0, 2.0, 8.0 - 1e-9]) }),
+        (Solid::still(Kind::Cylinder(4.0, 9.0)), Solid::still(Kind::Cylinder(4.0, 9.0))),
+    ] {
+        let (x, y) = (Body::new(&a.shape()).unwrap(), Body::new(&b.shape()).unwrap());
+        assert!(crossing(&x, &y, &Trsf::default()).unwrap().is_none(), "{a:?}\n{b:?}");
     }
 }
 

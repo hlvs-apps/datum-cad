@@ -6,7 +6,7 @@
 use std::slice::from_ref;
 
 use occt_bop::Operation;
-use occt_brepextrema::nearest::{nearest, within};
+use occt_brepextrema::nearest::{crossing, nearest, within};
 use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::batch::side_by_side;
@@ -123,7 +123,23 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
             (true, true) => {}
         }
     }
-    in_both(from_ref(a), from_ref(b))
+    let shared = in_both(from_ref(a), from_ref(b))?;
+    let most = a.known.volume()?.min(b.known.volume()?);
+    if shared.volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
+        fail!(
+            "the boolean says that they share {} mm3, and one has only {most}",
+            shared.volume
+        );
+    }
+    if shared.volume <= NOTHING_SHARED {
+        // (Then a collision would pass for none.)
+        if let Some(place) = crossing(&a.known.body, &b.known.body, &a.towards(b))? {
+            let p = place.points[0].transformed(a.place().transformation());
+            let (x, y, z) = (p.x(), p.y(), p.z());
+            fail!("the boolean says that they share nothing, but their faces cross at ({x:.4}, {y:.4}, {z:.4})");
+        }
+    }
+    Ok(shared)
 }
 
 /// What two bodies share. An error of `what` where one is no body and may meet the other.

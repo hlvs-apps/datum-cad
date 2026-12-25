@@ -14,4 +14,4 @@
 mod search;
 
 pub use occt_classify::pieces::Body;
-pub use search::{nearest, within, Place};
+pub use search::{crossing, nearest, within, Place};

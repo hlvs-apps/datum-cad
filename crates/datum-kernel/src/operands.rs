@@ -201,6 +201,10 @@ fn add_corners(s: &Shape, corners: &mut Vec<Pnt>) {
 }
 
 impl Placed {
+    pub fn place(&self) -> &Location {
+        &self.place
+    }
+
     /// Where `other` stands, seen from here.
     pub fn towards(&self, other: &Placed) -> Trsf {
         let place = self.place.inverted().multiplied(&other.place);
