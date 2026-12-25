@@ -1,8 +1,8 @@
 // ChFi3d_ChBuilder.cxx, _C2 and _C3: chamfers of every kind along the edges of every body and at its vertices, what the
 // contours say, the sections of a simulation, and the shape that Compute makes. Fillets at vertices with many edges for
 // ChFi3d_Builder_CnCrn.cxx are here too.
-// Modes: none (the bodies of the walk), `more` (bodies with corners of many kinds), `random`, `small` (the golden of the
-// repository). A second argument takes one body. All but `small` write a hash of each
+// Modes: none (the bodies of the walk), `more` (bodies with corners of many kinds), `open` (these without one of their
+// faces), `random`, `small` (the golden of the repository). A second argument takes one body. All but `small` write a hash of each
 // shape unless they get one body.
 // Case: a body with its "runs". A run has a kind "k", the indices of its edges "e", its sizes "a" and the number "f" of the
 // face of each edge that they belong to: 0 one distance, 1 two distances, 2 distance and angle, 3 a throat, 4 a throat
@@ -96,12 +96,39 @@ static void chamfer(L &o, const Body &b, const Index &ix, const IMap &m, const R
   cf::made(o, B, b, ix, es);
 }
 
+/// The body without one of the faces at a vertex with four edges or more, for each such face: a shell with a free border.
+static std::vector<Body> openBodies(const Body &b) {
+  IMap fs, vs;
+  TopExp::MapShapes(b.s, TopAbs_FACE, fs);
+  TopExp::MapShapes(b.s, TopAbs_VERTEX, vs);
+  ChFiDS_Map VE;
+  VE.Fill(b.s, TopAbs_VERTEX, TopAbs_EDGE);
+  Makers r;
+  for (int i = 1; i <= fs.Extent(); ++i) {
+    bool corner = false;
+    for (TopExp_Explorer x(fs(i), TopAbs_VERTEX); x.More(); x.Next()) {
+      IMap at;
+      for (List::Iterator it(VE(x.Current())); it.More(); it.Next()) at.Add(it.Value());
+      corner = corner || at.Extent() > 3;
+    }
+    if (!corner) continue;
+    TopoDS_Shell sh;
+    BRep_Builder bb;
+    bb.MakeShell(sh);
+    for (int j = 1; j <= fs.Extent(); ++j)
+      if (j != i) bb.Add(sh, fs(j));
+    r.push_back({b.name + "_without_" + std::to_string(i), [sh] { return sh; }});
+  }
+  return made(r);
+}
+
 int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
   std::string only = argc > 2 ? argv[2] : "";
-  bool small = mode == "small", random = mode == "random", more = mode == "more";
-  // On these OCCT raises the degree of a surface in place, so that only the numbers can be compared, not the texts.
-  static const std::set<std::string> RAISED = {"taper_round", "twist", "narrow_taper"};
+  bool small = mode == "small", random = mode == "random", more = mode == "more", open = mode == "open";
+  // Of these the whole texts are written. OCCT raises the degree of a surface of them in place, or stores pcurves on their
+  // plane faces, so that only the numbers can be compared.
+  static const std::set<std::string> CHANGED = {"taper_round", "twist", "narrow_taper"};
   static const std::set<std::string> FEW = {"box", "pyramid4"};
   oracle::Out out;
   out.begin("chfi3d_chamfer");
@@ -110,9 +137,10 @@ int main(int argc, char **argv) {
   auto add = [&](const std::vector<Body> &x) { for (auto &b : x) if ((only.empty() || b.name == only) && (!small || FEW.count(b.name))) bs.push_back(b); };
   if (random) add(randomBodies(200));
   if (more || small) add(cornerBodies());
-  if (!random && !more) { add(allBodies(false)); if (!small) add(walkBodies()); }
+  if (open) for (auto &b : cornerBodies()) add(openBodies(b));
+  if (!random && !more && !open) { add(allBodies(false)); if (!small) add(walkBodies()); }
   for (auto &b : bs) {
-    hashes = !small && only.empty() && !RAISED.count(b.name);
+    hashes = !small && only.empty() && !CHANGED.count(b.name) && b.name.rfind("pyramid5_", 0) != 0;
     Index ix(b.s);
     IMap es, vs;
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
@@ -136,7 +164,35 @@ int main(int argc, char **argv) {
       runs.push_back({4, {i}, {0.9, 0.4}, i % 2});
       runs.push_back({5, {i}, {0.8, 0.45}, i % 2});
     }
-    for (int v = 1; v <= vs.Extent(); ++v) {
+    if (open) {
+      // Fillets and chamfers of all edges with two faces at a vertex of the border, and of all but one.
+      runs.clear();
+      all.clear();
+      ChFiDS_Map EF;
+      EF.Fill(b.s, TopAbs_EDGE, TopAbs_FACE);
+      auto freeEdge = [&](int i) { return EF(es(i)).Extent() < 2; };
+      for (int v = 1; v <= vs.Extent(); ++v) {
+        IMap at;
+        bool border = false;
+        for (List::Iterator it(VE(vs(v))); it.More(); it.Next()) at.Add(it.Value());
+        std::vector<int> e;
+        for (int i = 1; i <= at.Extent(); ++i) {
+          int k = es.FindIndex(at(i));
+          border = border || freeEdge(k);
+          if (!freeEdge(k) && !flat(k)) e.push_back(k);
+        }
+        if (!border || e.empty()) continue;
+        for (size_t without = 0; without <= e.size(); ++without) {
+          std::vector<int> some;
+          for (size_t i = 0; i < e.size(); ++i)
+            if (i + 1 != without) some.push_back(e[i]);
+          if (some.empty()) continue;
+          runs.push_back({7, some, {0.5}, 0});
+          runs.push_back({0, some, {0.4}, 0});
+        }
+      }
+    }
+    for (int v = 1; !open && v <= vs.Extent(); ++v) {
       
       std::vector<int> at;
       for (List::Iterator it(VE(vs(v))); it.More(); it.Next()) {
@@ -156,7 +212,7 @@ int main(int argc, char **argv) {
         if (!random) runs.push_back({6, {at[j], at[k]}, {0.5, 0.8}, j % 2});
       }
     }
-    if (!small) runs.push_back({0, all, {0.4}, 0});
+    if (!small && !open) runs.push_back({0, all, {0.4}, 0});
     std::string rs;
     for (auto &r : runs) {
       if (!rs.empty()) rs += ",\n";

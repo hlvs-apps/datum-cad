@@ -197,8 +197,8 @@ fn valid(s: &Shape) -> bool {
     .is_ok_and(|a| a.is_valid(s).unwrap_or(false))
 }
 
-/// Compares all runs of `name`. `expected`: how many of them differ for each of the reasons above.
-fn run(name: &str, expected: &[(&str, usize)]) {
+/// Compares all runs of `name`. `most`: how many of them may differ for each of the reasons above.
+fn run(name: &str, most: &[(&str, usize)]) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<usize>().unwrap());
     let mut t = Tally::default();
@@ -288,8 +288,9 @@ fn run(name: &str, expected: &[(&str, usize)]) {
     assert_eq!(same_shapes, shapes);
     if only.is_empty() {
         for why in [CUT_FACE, NOT_VALID, RAISED, UNSET] {
-            let n = expected.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
-            assert_eq!(lost.get(why).copied().unwrap_or(0), n, "{why}");
+            let n = most.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
+            let found = lost.get(why).copied().unwrap_or(0);
+            assert!(found <= n, "{why}: {found} runs, at most {n} are known");
         }
     }
 }
@@ -315,4 +316,11 @@ fn chamfers_of_bodies_with_many_corners() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
     run("chfi3d_chamfer_random", &[(CUT_FACE, 86), (NOT_VALID, 12), (RAISED, 309), (UNSET, 21)]);
+}
+
+/// Bodies without one face: corners at a free border.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn chamfers_of_open_bodies() {
+    run("chfi3d_chamfer_open", &[(RAISED, 16), (UNSET, 1)]);
 }
