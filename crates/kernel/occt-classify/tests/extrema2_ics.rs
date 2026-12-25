@@ -3,12 +3,13 @@
 //! IntCurveSurface_HInter (IntAna, quadric/curve root finder, polyhedral path), its pieces
 //! (ThePolyhedronOfHInter, ThePolygonOfHInter, TheInterferenceOfHInter), GeomAPI_IntCS and
 //! IntCurvesFace_Intersector (UseBToler false, restricted or not).
+#[path = "../../occt-extrema2/tests/common/mod.rs"]
 mod common;
 use common::curves::{build_curve, In};
 use common::*;
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorSurface;
-use occt_extrema2::int_cs::curves_face::CurvesFaceIntersector;
+use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_extrema2::int_cs::intf::{Interference, PIType};
 use occt_extrema2::int_cs::polygon::Polygon;
 use occt_extrema2::int_cs::polyhedron::Polyhedron;

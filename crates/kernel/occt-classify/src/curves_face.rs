@@ -9,20 +9,41 @@ use std::sync::Arc;
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
-use occt_classify::brep_class3d::TopolTool;
 use occt_geom::{GeomAdaptorCurve, Shape, SurfaceType};
-use occt_gp::{precision, Lin, Pnt, Pnt2d};
+use occt_gp::precision::{self, REAL_FIRST, REAL_LAST};
+use occt_gp::{Lin, Pnt, Pnt2d};
 use occt_topo::top_abs::{Orientation, State};
 use occt_topo::topods::Face;
 
-use super::intf::{BoundSortBox, Tool};
-use super::polygon::Polygon;
-use super::polyhedron::Polyhedron;
-use super::{cvtt, nb_samples, Curve, HInter, IntersectionPoint, TransitionOnCurve};
+use occt_extrema2::int_cs::intf::{BoundSortBox, Tool};
+use occt_extrema2::int_cs::polygon::Polygon;
+use occt_extrema2::int_cs::polyhedron::Polyhedron;
+use occt_extrema2::int_cs::{cvtt, nb_samples, real_to_int, Curve, HInter, IntersectionPoint, TransitionOnCurve};
+
+use crate::fclass2d::FClass2d;
 use crate::Result;
 
-const REAL_FIRST: f64 = -f64::MAX;
-const REAL_LAST: f64 = f64::MAX;
+/// BRepTopAdaptor_TopolTool, what Classify needs of it: the FClass2d is made at the first call, with its tolerance.
+pub struct TopolTool {
+    face: Face,
+    fclass: Option<FClass2d>,
+}
+
+impl TopolTool {
+    pub fn new(f: &Face) -> TopolTool {
+        TopolTool { face: f.oriented(Orientation::Forward), fclass: None }
+    }
+    /// Classify(P, Tol, RecadreOnPeriodic = true)
+    pub fn classify(&mut self, p: &Pnt2d, tol: f64) -> Result<State> {
+        let fclass = match self.fclass.take() {
+            Some(c) => c,
+            None => FClass2d::new(&self.face, tol)?,
+        };
+        let state = fclass.perform(p, true);
+        self.fclass = Some(fclass);
+        state
+    }
+}
 
 /// BRepTopAdaptor_TopolTool::NbSamplesU / NbSamplesV (ComputeSamplePoints, the counts only).
 pub fn topol_nb_samples(s: &SurfaceAdaptor) -> Result<(i32, i32)> {
@@ -147,7 +168,7 @@ fn compute_sample_pars(s: &SurfaceAdaptor, nbsu: i32, nbsv: i32) -> Result<(Vec<
         let nb = ints.len() - 1;
         let t = 1.0 / (ints[nb] - ints[0]);
         let subs: Vec<i32> =
-            (0..nb).map(|i| (crate::int_cs::real_to_int(nbs as f64 * (ints[i + 1] - ints[i]) * t)) + 1).collect();
+            (0..nb).map(|i| (real_to_int(nbs as f64 * (ints[i + 1] - ints[i]) * t)) + 1).collect();
         let mut out = Vec::new();
         for i in 0..nb {
             out.push(ints[i]);

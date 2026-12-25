@@ -802,7 +802,7 @@ fn run(a: &[String]) -> R<()> {
         }
         "gap" => {
             let (p, q) = (build(&node(&a[2]))?, build(&node(&a[3]))?);
-            let v = t(occt_extrema2::brep_extrema::DistShapeShape::new(
+            let v = t(occt_brepextrema::DistShapeShape::new(
                 &p,
                 &q,
                 occt_extrema2::gen_ext_ps::ExtFlag::MinMax,
@@ -876,7 +876,7 @@ fn run(a: &[String]) -> R<()> {
             let mut w = vec![];
             for f in each(&s, ShapeEnum::Face) {
                 let mut i = t(
-                    occt_extrema2::int_cs::curves_face::CurvesFaceIntersector::new(
+                    occt_classify::curves_face::CurvesFaceIntersector::new(
                         &d(Face::try_from(f))?,
                         true,
                     ),

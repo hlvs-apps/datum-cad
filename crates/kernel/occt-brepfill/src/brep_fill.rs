@@ -12,7 +12,7 @@ use occt_brepbuilder::make_wire::MakeWire;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
 use occt_brepbuilder2::find_surface::{make_face_wire, FindSurface};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
-use occt_extrema2::brep_extrema::{DistShapeShape, ExtPC, SupportType};
+use occt_brepextrema::{DistShapeShape, ExtPC, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};

@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Demo test: runs occt-extrema2's IntCurvesFace_Intersector (with the polyhedral path) on every face and line
 //! query of goldens/classify_lines.json, including the free-form faces that occt-classify skips.
-use occt_extrema2::int_cs::curves_face::CurvesFaceIntersector;
+use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_extrema2::int_cs::TransitionOnCurve;
 use occt_gp::{Dir, Lin, Pnt};
 use occt_testkit::{fs, golden, Agreement};

@@ -23,20 +23,14 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, State, Vertex};
 use std::sync::Arc;
 
-use crate::curve::AdCurve;
-use crate::ext_cc::ExtCC as ExtremaExtCC;
-use crate::ext_cs::ExtCS as ExtremaExtCS;
-use crate::ext_ps::ExtPS as ExtremaExtPS;
-use crate::ext_ss::ExtSS as ExtremaExtSS;
-use crate::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_extrema2::curve::AdCurve;
+use occt_extrema2::ext_cc::ExtCC as ExtremaExtCC;
+use occt_extrema2::ext_cs::ExtCS as ExtremaExtCS;
+use occt_extrema2::ext_ps::ExtPS as ExtremaExtPS;
+use occt_extrema2::ext_ss::ExtSS as ExtremaExtSS;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use crate::{Error, Result};
 
-fn cls(e: occt_classify::Error) -> Error {
-    match e {
-        occt_classify::Error::NotImplemented(m) => Error::NotImplemented(m),
-        e => Error::Classify(e),
-    }
-}
 fn bld(e: occt_brepbuilder::Error) -> Error {
     match e {
         occt_brepbuilder::Error::NotImplemented(m) => Error::NotImplemented(m),
@@ -202,7 +196,7 @@ impl ExtPF {
             for i in 1..=x.nb_ext()? {
                 let pt = x.point(i)?;
                 let (u, v) = pt.parameter();
-                classifier.perform(f, &Pnt2d::new(u, v), ftol, false, 0.1).map_err(cls)?;
+                classifier.perform(f, &Pnt2d::new(u, v), ftol, false, 0.1)?;
                 let st = classifier.state();
                 if st == State::On || st == State::In {
                     r.sq.push(x.square_distance(i)?);
@@ -346,11 +340,11 @@ impl ExtCF {
         if r.parallel {
             r.sq.push(x.square_distance(1)?);
         } else {
-            let classifier = FClass2d::new(f, bt::tolerance_face(f)).map_err(cls)?;
+            let classifier = FClass2d::new(f, bt::tolerance_face(f))?;
             for i in 1..=x.nb_ext()? {
                 let (p1, p2) = x.points(i)?;
                 let (u, v) = p2.parameter();
-                let st = classifier.perform(&Pnt2d::new(u, v), false).map_err(cls)?;
+                let st = classifier.perform(&Pnt2d::new(u, v), false)?;
                 if st == State::On || st == State::In {
                     r.sq.push(x.square_distance(i)?);
                     r.pc.push(p1);
@@ -421,11 +415,11 @@ impl ExtFF {
                 let (p1, p2) = x.points(i)?;
                 let (u, v) = p1.parameter();
                 // OCCT classifies on F1 with the parametric tolerance Tol1, on F2 with the face's tolerance.
-                classifier.perform(f1, &Pnt2d::new(u, v), tol1, false, 0.1).map_err(cls)?;
+                classifier.perform(f1, &Pnt2d::new(u, v), tol1, false, 0.1)?;
                 let st1 = classifier.state();
                 if st1 == State::On || st1 == State::In {
                     let (u, v) = p2.parameter();
-                    classifier.perform(f2, &Pnt2d::new(u, v), tol2, false, 0.1).map_err(cls)?;
+                    classifier.perform(f2, &Pnt2d::new(u, v), tol2, false, 0.1)?;
                     let st2 = classifier.state();
                     if st2 == State::On || st2 == State::In {
                         r.sq.push(x.square_distance(i)?);
@@ -557,10 +551,10 @@ fn trim_infinit_edge(s1: &Edge, s2: &Edge) -> Result<(Option<Edge>, bool, bool)>
     }
     let mut ebox = BndBox::new();
     if t1 {
-        crate::brep_bnd::add(s2.as_shape(), &mut ebox)?;
+        occt_extrema2::brep_bnd::add(s2.as_shape(), &mut ebox)?;
     }
     if t2 {
-        crate::brep_bnd::add(s1.as_shape(), &mut ebox)?;
+        occt_extrema2::brep_bnd::add(s1.as_shape(), &mut ebox)?;
     }
     let pts = box_corners(&ebox)?;
     let mut arr = [0.0; 8];
@@ -661,7 +655,7 @@ fn trim_infinit_face(s1: &Shape, s2: &Shape) -> Result<Option<Face>> {
         return Ok(None);
     }
     let mut ebox = BndBox::new();
-    crate::brep_bnd::add(e.as_shape(), &mut ebox)?;
+    occt_extrema2::brep_bnd::add(e.as_shape(), &mut ebox)?;
     if ebox.is_whole() {
         return Ok(None);
     }
@@ -669,7 +663,7 @@ fn trim_infinit_face(s1: &Shape, s2: &Shape) -> Result<Option<Face>> {
     // arrU / arrV are uninitialised in OCCT where a projection is not done; the oracle keeps such cases out.
     let mut au = [0.0; 8];
     let mut av = [0.0; 8];
-    let mut proj = crate::ext_ps::ProjectPointOnSurf::new(&pts[0], &psurf, ExtAlgo::Grad)?;
+    let mut proj = occt_extrema2::ext_ps::ProjectPointOnSurf::new(&pts[0], &psurf, ExtAlgo::Grad)?;
     for i in 0..8 {
         if i > 0 {
             proj.perform(&pts[i])?;
@@ -884,7 +878,7 @@ impl DistanceSS {
                         let pt = ext.point(i)?;
                         if tri_solution(q2, &pt) {
                             let (u, v) = ext.parameter(i)?;
-                            classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1).map_err(cls)?;
+                            classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1)?;
                             if classifier.state() == State::In {
                                 if self.dst_ref > dmin {
                                     self.dst_ref = dmin;
@@ -1002,7 +996,7 @@ impl DistanceSS {
                             let t1 = ext.parameter_on_edge(i)?;
                             if !is_on_boundary(s1, &pt1, t1, epsp)? {
                                 let (u, v) = ext.parameter_on_face(i)?;
-                                classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1).map_err(cls)?;
+                                classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1)?;
                                 if classifier.state() == State::In {
                                     if self.dst_ref > dmin {
                                         self.dst_ref = dmin;
@@ -1044,7 +1038,7 @@ impl DistanceSS {
                         for ii in 1..=n {
                             if (dmin - epf.square_distance(ii)?.sqrt()).abs() < self.eps {
                                 let (u, v) = epf.parameter(ii)?;
-                                classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1).map_err(cls)?;
+                                classifier.perform(s2, &Pnt2d::new(u, v), tol, false, 0.1)?;
                                 if classifier.state() == State::In {
                                     if self.dst_ref > dmin {
                                         self.dst_ref = dmin;
@@ -1100,10 +1094,10 @@ impl DistanceSS {
                         let pt2 = ext.point_on_face2(i)?;
                         if tri_solution(q1, &pt1) || tri_solution(q2, &pt2) {
                             let (u1, v1) = ext.parameter_on_face1(i)?;
-                            classifier.perform(s1, &Pnt2d::new(u1, v1), tol1, false, 0.1).map_err(cls)?;
+                            classifier.perform(s1, &Pnt2d::new(u1, v1), tol1, false, 0.1)?;
                             if classifier.state() == State::In {
                                 let (u2, v2) = ext.parameter_on_face2(i)?;
-                                classifier.perform(s2, &Pnt2d::new(u2, v2), tol2, false, 0.1).map_err(cls)?;
+                                classifier.perform(s2, &Pnt2d::new(u2, v2), tol2, false, 0.1)?;
                                 if classifier.state() == State::In {
                                     if self.dst_ref > dmin {
                                         self.dst_ref = dmin;
@@ -1299,7 +1293,7 @@ fn box_calculation(m: &IndexedMapOfShape) -> Result<Vec<BndBox>> {
     let mut v = Vec::with_capacity(m.extent());
     for i in 1..=m.extent() {
         let mut b = BndBox::new();
-        crate::brep_bnd::add(m.find_key(i), &mut b)?;
+        occt_extrema2::brep_bnd::add(m.find_key(i), &mut b)?;
         v.push(b);
     }
     Ok(v)
@@ -1537,13 +1531,13 @@ impl DistShapeShape {
         for arr in &arrays {
             // Each task builds its classifier, then checks IsDone before each vertex: a task run after the
             // inner point was found stops at once.
-            let mut classifier = occt_classify::brep_class3d::SolidClassifier::new(shape).map_err(cls)?;
+            let mut classifier = occt_classify::brep_class3d::SolidClassifier::new(shape)?;
             for v in arr {
                 if self.done {
                     break;
                 }
                 let p = bt::pnt(v);
-                classifier.perform(&p, TOLERANCE).map_err(cls)?;
+                classifier.perform(&p, TOLERANCE)?;
                 if classifier.state() == State::In {
                     self.inner_sol = true;
                     self.dist_ref = 0.;

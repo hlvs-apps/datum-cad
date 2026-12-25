@@ -7,7 +7,7 @@ use std::sync::Arc;
 use occt_bnd::geom_bnd_lib;
 use occt_bnd::BndBox;
 use occt_extrema::ExtPC;
-use occt_classify::ubtree::{Selector, UBTree, UBTreeFiller};
+use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
 use occt_geom::{GeomAdaptorCurve, HCurve};
 use occt_gp::{precision, Pnt};
 use occt_topo::brep::tool as bt;
@@ -39,11 +39,12 @@ impl BndBoxTreeSelector {
     }
 }
 
-impl Selector for BndBoxTreeSelector {
-    fn reject(&self, b: &BndBox) -> bool {
+impl Selector<BndBox> for BndBoxTreeSelector {
+    type Error = std::convert::Infallible;
+    fn reject(&mut self, b: &BndBox) -> bool {
         self.bbox.is_out(b)
     }
-    fn accept(&mut self, obj: i32) -> occt_classify::Result<bool> {
+    fn accept(&mut self, obj: i32) -> std::result::Result<bool, Self::Error> {
         self.res_ind.push(obj);
         Ok(true)
     }
@@ -144,7 +145,7 @@ impl Sewing {
                     let adpt = GeomAdaptorCurve::with_bounds(&c3d, first, last)?;
                     geom_bnd_lib::add_curve(&adpt, self.tolerance, &mut global)?;
                     selector.set_current(global);
-                    tree.select(&mut selector)?;
+                    let Ok(_) = tree.select(&mut selector);
                     if selector.res_ind().is_empty() {
                         continue;
                     }

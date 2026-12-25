@@ -2,10 +2,11 @@
 //! BRepExtrema against goldens/extrema2_dss.json (oracle/extrema2_dss.cpp): BRepExtrema_DistShapeShape over the
 //! task splits of 1, 3 and 16 pool threads (run single-threaded), BRepBndLib::Add on every sub-shape, and on
 //! sub-shape pairs BRepExtrema_ExtPC / ExtPF / ExtCC / ExtCF / ExtFF and BRepExtrema_DistanceSS.
+#[path = "../../occt-extrema2/tests/common/mod.rs"]
 mod common;
 use common::*;
 use occt_bnd::BndBox;
-use occt_extrema2::brep_extrema::{DistShapeShape, DistanceSS, ExtCC, ExtCF, ExtFF, ExtPC, ExtPF, SolutionElem, SupportType};
+use occt_brepextrema::{DistShapeShape, DistanceSS, ExtCC, ExtCF, ExtFF, ExtPC, ExtPF, SolutionElem, SupportType};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_gp::{precision, Pnt};
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};

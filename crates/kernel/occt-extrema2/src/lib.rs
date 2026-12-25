@@ -12,7 +12,6 @@
 
 pub mod bnd_surface;
 pub mod brep_bnd;
-pub mod brep_extrema;
 pub mod curve;
 pub mod error;
 pub mod ext_cc;
