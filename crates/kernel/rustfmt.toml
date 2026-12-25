@@ -1,0 +1,3 @@
+# `cargo fmt --all` at the top of the repository also takes the crates that datum depends on by path. The code here
+# follows the C++ line by line and is laid out by hand.
+disable_all_formatting = true

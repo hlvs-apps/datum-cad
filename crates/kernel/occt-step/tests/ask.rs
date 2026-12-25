@@ -126,7 +126,7 @@ fn found(ws: &mut WorkSession) -> Map<String, Value> {
     refs.load(ws);
     let rows: Value = (0..refs.refs.len())
         .map(|i| {
-            let name = refs.file_name(ws, i);
+            let name = refs.file_name(ws, i, &mut |_| false);
             let model = &ws.model;
             let format = refs.format(model, i).map_or(Value::Null, bytes);
             json!([bytes(&name), model.number(refs.prod_def(i)), model.number(refs.doc_file(i)), format])

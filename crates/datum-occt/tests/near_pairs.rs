@@ -26,8 +26,10 @@ use datum_core::route::Route;
 use datum_core::spring_pose::{pose_geometry, resolve_poses};
 use datum_occt::{
     common_pairs_left_out, measure_commons_by_reference, measure_gaps_by_reference, piece_looks,
-    separation_pairs_measured, spline_outside, OcctBackend, TestSpline,
+    separation_pairs_measured, OcctBackend,
 };
+#[cfg(not(feature = "rust-kernel"))]
+use datum_occt::{spline_outside, TestSpline};
 
 /// xorshift64*.
 struct Dice(u64);
@@ -204,7 +206,11 @@ fn what_a_stop_shares_with_a_curved_track_is_exact() {
             assert_eq!(apart, above > 0.0, "{case}: {gap} mm apart");
         }
     }
-    assert!(left_out > 500, "only {left_out} pairs were left out");
+    // (The Rust kernel has no such counters: its search leaves out what its bounds say.)
+    assert!(
+        cfg!(feature = "rust-kernel") || left_out > 500,
+        "only {left_out} pairs were left out"
+    );
     assert!(
         measured < 600,
         "the kernel measured {measured} pairs for the separations"
@@ -368,6 +374,8 @@ fn a_coil_round_a_rod_needs_no_search() {
 // (`part_poles`), the knots of a Bézier one (`bezier_knots`) or the weights are wrong: a pair that meets
 // is then proven apart; why_new=no other test has a curve or surface with weights, and an answer that is
 // wrong by a box is rare; seam=spline_outside; no_claim=that the boxes are tight.
+// The hook reads the boxes of the C++ side (bounds.cpp). The Rust kernel bounds pieces in occt_classify::pieces.
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn the_boxes_of_spline_pieces_hold_them() {
     let mut dice = Dice::new(5);
@@ -539,5 +547,9 @@ fn letters_and_rational_faces_are_measured_as_by_the_kernel() {
         );
     }
     std::fs::remove_dir_all(&dir).expect("clean up");
-    assert!(left_out[0] > 300 && left_out[1] > 50, "{left_out:?}");
+    // (The Rust kernel does not count them.)
+    assert!(
+        cfg!(feature = "rust-kernel") || (left_out[0] > 300 && left_out[1] > 50),
+        "{left_out:?}"
+    );
 }

@@ -2,6 +2,7 @@
 //!
 //! Compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
+//! With the feature `rust-kernel` it does neither, and only hashes the sources ([`rust_kernel`]).
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
 //!   1. `$DATUM_OCCT_PREFIX` (explicit override)
@@ -19,7 +20,7 @@
 //! `libTKernel`, falling back to `<prefix>/lib`.
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// OCCT 7.8+ "DE" (Data Exchange) modularization renamed the STEP/STL toolkits:
@@ -153,48 +154,11 @@ fn toolkit_present(libdir: &str, tk: &str) -> bool {
         .any(|ext| Path::new(libdir).join(format!("lib{tk}.{ext}")).exists())
 }
 
-/// SHA-256 (hex) over the sources that decide FEM region selection, in a fixed
-/// order, each as (name length, name, content length, content).
-fn fem_source_hash(manifest: &str) -> String {
+/// SHA-256 (hex) over files in their order, each as (name length, name, content length, content).
+fn hash_of(files: impl IntoIterator<Item = (String, PathBuf)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    for name in [
-        "src/shim.cpp",
-        "src/shim.h",
-        "src/boolean.cpp",
-        "src/boolean.h",
-        "src/bounds.cpp",
-        "src/bounds.h",
-        "src/carriers.cpp",
-        "src/carriers.h",
-        "src/chords.cpp",
-        "src/chords.h",
-        "src/cone_crossing.cpp",
-        "src/cone_crossing.h",
-        "src/crossings.cpp",
-        "src/crossings.h",
-        "src/hulls.cpp",
-        "src/hulls.h",
-        "src/lost_lines.cpp",
-        "src/lost_lines.h",
-        "src/measure.cpp",
-        "src/measure.h",
-        "src/near_filler.cpp",
-        "src/near_filler.h",
-        "src/overlap.cpp",
-        "src/overlap.h",
-        "src/rays.cpp",
-        "src/rays.h",
-        "src/shape_box.cpp",
-        "src/shape_box.h",
-        "src/sheet.cpp",
-        "src/sheet.h",
-        "src/skin.h",
-        "src/step_file.cpp",
-        "src/step_file.h",
-        "src/fem.rs",
-    ] {
-        let path = Path::new(manifest).join(name);
+    for (name, path) in files {
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
         hasher.update((name.len() as u64).to_le_bytes());
@@ -207,6 +171,55 @@ fn fem_source_hash(manifest: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// [`hash_of`] files of this crate.
+fn hash_of_own(manifest: &str, names: &[&str]) -> String {
+    let path = |name: &&str| (name.to_string(), Path::new(manifest).join(name));
+    hash_of(names.iter().map(path))
+}
+
+/// [`hash_of`] the sources that decide FEM region selection.
+fn fem_source_hash(manifest: &str) -> String {
+    hash_of_own(
+        manifest,
+        &[
+            "src/shim.cpp",
+            "src/shim.h",
+            "src/boolean.cpp",
+            "src/boolean.h",
+            "src/bounds.cpp",
+            "src/bounds.h",
+            "src/carriers.cpp",
+            "src/carriers.h",
+            "src/chords.cpp",
+            "src/chords.h",
+            "src/cone_crossing.cpp",
+            "src/cone_crossing.h",
+            "src/crossings.cpp",
+            "src/crossings.h",
+            "src/hulls.cpp",
+            "src/hulls.h",
+            "src/lost_lines.cpp",
+            "src/lost_lines.h",
+            "src/measure.cpp",
+            "src/measure.h",
+            "src/near_filler.cpp",
+            "src/near_filler.h",
+            "src/overlap.cpp",
+            "src/overlap.h",
+            "src/rays.cpp",
+            "src/rays.h",
+            "src/shape_box.cpp",
+            "src/shape_box.h",
+            "src/sheet.cpp",
+            "src/sheet.h",
+            "src/skin.h",
+            "src/step_file.cpp",
+            "src/step_file.h",
+            "src/fem.rs",
+        ],
+    )
 }
 
 /// The files of this crate whose change reruns this build script anyway (it compiles the
@@ -281,28 +294,66 @@ const SHIM_SOURCES: &[&str] = &[
     "src/viewer_point.cpp",
 ];
 
-/// SHA-256 (hex) over [`SHIM_SOURCES`], in that order, each as (name length, name, content
-/// length, content).
+/// [`hash_of`] the [`SHIM_SOURCES`].
 fn shim_source_hash(manifest: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    for name in SHIM_SOURCES {
-        let path = Path::new(manifest).join(name);
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("datum-occt build: read {}: {e}", path.display()));
-        hasher.update((name.len() as u64).to_le_bytes());
-        hasher.update(name.as_bytes());
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+    hash_of_own(manifest, SHIM_SOURCES)
+}
+
+/// Every file below `dir` that a build of the Rust kernel reads: sources and manifests.
+fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
+    // Neither the kernel's own tests and answers nor what cargo built there.
+    const OTHER: &[&str] = &["target", "tests", "examples", "goldens", "oracle", "bench"];
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("datum-occt build: read {dir:?}: {e}"));
+    for entry in entries {
+        let path = entry.expect("a directory entry").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_dir() {
+            if !OTHER.contains(&name.as_ref()) {
+                sources_below(&path, out);
+            }
+        } else if name.ends_with(".rs") || name == "Cargo.toml" {
+            out.push(path);
+        }
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+}
+
+/// The build with the feature `rust-kernel`: no C++ and no OpenCascade. What keys the caches is the
+/// hash of the kernel, of `datum-kernel` and of those sources of this crate that the other build
+/// hashes here too.
+fn rust_kernel(manifest: &str) {
+    let here = Path::new(manifest);
+    let crates = here.parent().expect("datum-occt lives in crates/");
+    let mut files = Vec::new();
+    for dir in ["kernel", "datum-kernel"] {
+        sources_below(&crates.join(dir), &mut files);
+    }
+    for own in ["build.rs", "src/fem.rs", "src/lib.rs", "src/viewer.rs"] {
+        files.push(here.join(own));
+    }
+    files.sort();
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let named = files.iter().map(|path| {
+        let name = path.strip_prefix(crates).unwrap_or(path);
+        (name.to_string_lossy().into_owned(), path.clone())
+    });
+    let hash = hash_of(named);
+    println!("cargo:rustc-env=DATUM_OCCT_FEM_SOURCE_HASH={hash}");
+    println!("cargo:rustc-env=DATUM_OCCT_SHIM_SOURCE_HASH={hash}");
+    // (A test asks whether every file of `src/` is in one of the hashes. The C++ is in the other build's.)
+    println!(
+        "cargo:rustc-env=DATUM_OCCT_SHIM_SOURCES={}",
+        SHIM_SOURCES.join(",")
+    );
 }
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_RUST_KERNEL").is_some() {
+        rust_kernel(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        return;
+    }
     let prefix = occt_prefix();
     let include = format!("{prefix}/include/opencascade");
     let libdir = occt_libdir(&prefix);

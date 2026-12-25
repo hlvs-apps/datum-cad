@@ -8,11 +8,13 @@ use common::entities;
 use occt_step::for_datum::{
     import_assembly, import_step, step_contents, write_step, write_step_assembly, write_step_named, AssemblyItem, StepTree,
 };
+use occt_step::step_caf_control::Files;
 use occt_step::Result;
 use occt_testkit::golden;
 use occt_topo::topods::Iterator as Children;
 use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::{json, Value};
+use std::rc::Rc;
 
 const TYPES: [ShapeEnum; 8] = [
     ShapeEnum::Compound,
@@ -60,7 +62,7 @@ fn read(case: &Value) -> Vec<(&'static str, Value)> {
     let members = import_assembly("main.stp", text.clone(), as_it_is);
     let left_out = members.as_ref().map_or(Value::Null, |m| m.1.clone().into());
     let members = members.map(|m| m.0.iter().map(measure).collect());
-    let tree = StepTree::new("main.stp", text);
+    let tree = StepTree::new("main.stp", text, None);
     let bodies = match &tree {
         Ok(t) => t.bodies(as_it_is).map(|b| b.iter().map(|(s, n)| json!([n, measure(s)])).collect()),
         Err(e) => Err(e.clone()),
@@ -176,7 +178,7 @@ fn trees_that_explode_are_refused() {
         let text = products_and_links(nb, links);
         let as_it_is = &mut |s: &Shape, _: &_| Ok(s.clone());
         let one = import_step("main.stp", text.clone(), as_it_is).err().map(|e| e.to_string()).unwrap_or_default();
-        let tree = StepTree::new("main.stp", text).err().map(|e| e.to_string()).unwrap_or_default();
+        let tree = StepTree::new("main.stp", text, None).err().map(|e| e.to_string()).unwrap_or_default();
         assert_eq!(one, tree);
         tree
     };
@@ -188,22 +190,41 @@ fn trees_that_explode_are_refused() {
     assert!(refused(4, &[(3, 0), (0, 1), (1, 0)]).contains("contains itself"));
 }
 
-/// The shape of a product may be in another file. Nobody opens that: who asks for the shape gets an error that names it.
+/// The files that a case of the oracle was written to.
+struct Written(Value);
+
+impl Files for Written {
+    fn exists(&self, path: &str) -> bool {
+        self.0[path].is_string()
+    }
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        Ok(self.0[path].as_str().unwrap().into())
+    }
+}
+
+/// The shape of a product may be in another file. Without that, who asks for the shape gets an error that names it.
 #[test]
 fn shapes_in_other_files_are_an_error() {
     let mut nb = 0;
     for case in golden("step_caf").iter().filter(|c| c["multi"] == true) {
-        let tree = StepTree::new("main.stp", case["text"].as_str().unwrap().into()).unwrap();
+        let tree = StepTree::new("main.stp", case["text"].as_str().unwrap().into(), None).unwrap();
         let as_it_is = &mut |s: &Shape, _: &_| Ok(s.clone());
         for product in tree.doc.products.iter().filter(|p| p.extern_file.is_some() && !p.is_assembly()) {
             let file = product.extern_file.as_deref().unwrap();
             assert!(case["files"][file].is_string(), "{file}");
-            assert!(tree.reader.files.contains_key(file));
+            assert!(tree.reader.files.values().any(|f| f.name == file));
             let error = tree.product(&product.name, as_it_is).unwrap_err().to_string();
             assert!(error.contains("is in another file") && error.contains(file), "{error}");
             nb += 1;
         }
         assert!(tree.bodies(as_it_is).unwrap_err().to_string().contains("is in another file"));
+        // With it every product has its shape.
+        let files = Rc::new(Written(case["files"].clone()));
+        let whole = StepTree::new("main.stp", case["text"].as_str().unwrap().into(), Some(files)).unwrap();
+        assert!(!whole.bodies(as_it_is).unwrap().is_empty());
+        for product in tree.doc.products.iter().filter(|p| p.extern_file.is_some() && !p.is_assembly()) {
+            whole.find(&product.name).unwrap().unwrap();
+        }
     }
     assert!(nb > 1);
 }

@@ -156,7 +156,7 @@ impl CurveRepresentation {
         }
     }
     #[inline]
-    fn gcurve_mut(&mut self) -> Option<&mut GCurve> {
+    pub(crate) fn gcurve_mut(&mut self) -> Option<&mut GCurve> {
         match self {
             CurveRepresentation::Curve3D { g, .. }
             | CurveRepresentation::CurveOnSurface { g, .. }

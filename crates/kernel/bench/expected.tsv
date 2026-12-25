@@ -17,7 +17,6 @@ issues	223-common	hang	came to: nothing	{}
 issues	223-cut	hang	came to: nothing	{}
 issues	223-fuse	hang	came to: nothing	{}
 issues	224	WRONG	it should be refused	{"not refused": 1.0}
-issues	225-fuse	WRONG	1 of 300 points on the wrong side	{"points": 1.0}
 issues	228-common	WRONG	no solid	{"solid": 1.0}
 issues	228-cut	WRONG	volume 199244.8 for 99623.93, open	{"volume": 99600.0, "open": 1.0}
 issues	231-pole-common	inexact	plain volume 0.3657487 for 0.3661354, plain area 4.859626 for 4.849806	{"plain volume": 0.000387, "plain area": 0.00982}

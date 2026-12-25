@@ -2,14 +2,17 @@
 //! Reading: a whole file, one product of it by its name, all its bodies, the members of an assembly.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use occt_topo::{Builder, Explorer, IndexedDataMapOfShape, Location, Orientation, Shape, ShapeEnum};
 
 use crate::destep::Parameters;
 use crate::entities::step_basic::ProductDefinition;
 use crate::entities::step_repr::NextAssemblyUsageOccurrence;
+use super::unread::{all_unread, Unread};
 use crate::error::{Result, StepError};
-use crate::step_caf_control::{Document, Label, Reader};
+use crate::step_caf_control::{Document, Files, Label, Reader};
+use crate::step_construct::{names_step, ExternRefs};
 use crate::step_control::{self, WorkSession};
 use crate::step_data::StepModel;
 
@@ -110,6 +113,40 @@ fn read_failed(e: StepError) -> StepError {
     }
 }
 
+/// An error where the shape of a product is in another file. The reader of a whole file follows no such name, and the product
+/// would be missing without a word.
+fn require_shapes_here(ws: &mut WorkSession) -> Result<()> {
+    let mut refs = ExternRefs::default();
+    refs.load(ws);
+    for i in 0..refs.refs.len() {
+        let Some(says_step) = refs.is_step(&ws.model, i) else { continue };
+        let name = refs.file_name(ws, i, &mut |_| false);
+        if name.is_empty() || !(says_step || names_step(&name)) {
+            continue;
+        }
+        let Some(pd) = refs.prod_def(i) else { continue };
+        if ws.tp.shape_result(pd).is_some_and(|s| !has(s, ShapeEnum::Vertex)) {
+            let product = ws.model[pd].formation.and_then(|f| ws.model[f].of_product);
+            let product = product.and_then(|p| ws.model[p].name.as_deref()).unwrap_or("");
+            return Err(StepError::raised(format!(
+                "the shape of the product `{product}` is in another file, `{name}`, which is read only for a product that is \
+                 asked for by its name"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// An error where something in the file could not be read that belongs to a product that `is_wanted`.
+fn require_whole(unread: &[Unread], is_wanted: impl Fn(&String) -> bool) -> Result<()> {
+    let Some(first) = unread.iter().find(|u| u.products.is_empty() || u.products.iter().any(&is_wanted)) else {
+        return Ok(());
+    };
+    let of: Vec<String> = first.products.iter().map(|p| format!("`{p}`")).collect();
+    let of = if of.is_empty() { String::new() } else { format!(" of {}", of.join(", ")) };
+    Err(StepError::raised(format!("STEP read failed: a part{of} cannot be read: {}", first.what)))
+}
+
 /// A file with all its shapes as one.
 pub struct StepRead {
     pub reader: step_control::Reader,
@@ -132,6 +169,8 @@ impl StepRead {
         if read.is_null() {
             return Err(StepError::raised("STEP read produced a null shape"));
         }
+        require_shapes_here(&mut reader.ws)?;
+        require_whole(&all_unread(&reader.ws), |_| true)?;
         let shape = facets(&read, &reader.ws)?;
         Ok(Self { reader, read, shape })
     }
@@ -255,28 +294,43 @@ struct Search<'a> {
 pub struct StepTree {
     pub reader: Reader,
     pub doc: Document,
+    /// What could not be read, in this file and in those that it names.
+    pub unread: Vec<Unread>,
 }
 
 impl StepTree {
-    pub fn new(name: &str, bytes: Vec<u8>) -> Result<Self> {
+    /// `others`: where the files are that this one names for the shapes of its products. `None`: they are not read.
+    pub fn new(name: &str, bytes: Vec<u8>, others: Option<Rc<dyn Files>>) -> Result<Self> {
         let mut reader = Reader::default();
+        reader.others = others;
         reader.read(name, bytes, Parameters::from_static()).map_err(read_failed)?;
         check_step_instance_tree(&reader.reader.ws.model)?;
         let mut doc = Document::default();
         if !reader.transfer(&mut doc)? {
             return Err(StepError::raised("STEP transfer failed"));
         }
-        Ok(Self { reader, doc })
+        let mut unread = all_unread(&reader.reader.ws);
+        unread.extend(reader.files.values().flat_map(|file| all_unread(&file.ws)));
+        Ok(Self { reader, doc, unread })
     }
 
-    /// The shape of a product. An error if it is in another file: nobody opens that.
+    /// The shape of a product. An error if it is in another file that was not read.
     fn shape_of(&self, product: usize) -> Result<Shape> {
         let product = &self.doc.products[product];
         match &product.extern_file {
-            Some(file) if !has(&product.shape, ShapeEnum::Vertex) => Err(StepError::raised(format!(
-                "the shape of the product `{}` is in another file, `{file}`, which is not read",
-                product.name
-            ))),
+            Some(name) if !has(&product.shape, ShapeEnum::Vertex) => {
+                let file = self.reader.files.values().find(|f| f.name == *name);
+                if file.is_some_and(|f| f.is_document) {
+                    return Ok(product.shape.clone());
+                }
+                let was_read = file.is_some_and(|f| f.load_status == step_control::ReturnStatus::Done);
+                let or = if was_read { "that is the file itself" } else { "it is not read" };
+                let why = file.and_then(|f| f.why.as_deref()).unwrap_or(or);
+                Err(StepError::raised(format!(
+                    "the shape of the product `{}` is in another file, `{name}`: {why}",
+                    product.name
+                )))
+            }
             _ => Ok(product.shape.clone()),
         }
     }
@@ -298,7 +352,10 @@ impl StepTree {
         let Some(product) = self.doc.product_of(label) else { return Ok(None) };
         let here = at.multiplied(&self.doc.location(label));
         if self.doc.name(label) == Some(search.want) || self.doc.products[product].name == search.want {
-            self.require_whole(product, &mut BTreeSet::new())?;
+            let mut below = BTreeSet::new();
+            self.require_shapes(product, &mut below)?;
+            let names: BTreeSet<&String> = below.iter().map(|&p| &self.doc.products[p].name).collect();
+            require_whole(&self.unread, |name| names.contains(name))?;
             return Ok(Some(self.doc.products[product].shape.moved(&here)));
         }
         if self.doc.products[product].is_assembly() && !search.searched.contains(&product) {
@@ -312,12 +369,12 @@ impl StepTree {
         Ok(None)
     }
 
-    /// An error if a part of a product is in another file.
-    fn require_whole(&self, product: usize, seen: &mut BTreeSet<usize>) -> Result<()> {
+    /// An error if a part of a product is in another file that was not read. `seen` gets all that is below it.
+    fn require_shapes(&self, product: usize, seen: &mut BTreeSet<usize>) -> Result<()> {
         if seen.insert(product) {
             self.shape_of(product)?;
             for component in &self.doc.products[product].components {
-                self.require_whole(component.product, seen)?;
+                self.require_shapes(component.product, seen)?;
             }
         }
         Ok(())
@@ -336,6 +393,7 @@ impl StepTree {
     /// `inspect_step`: every solid at its place, with the names above it: `assembly/part`, and `part #2` for the second solid
     /// of a product. The faces outside of solids are one body.
     pub fn bodies(&self, facets: &mut Facets) -> Result<Vec<(Shape, String)>> {
+        require_whole(&self.unread, |_| true)?;
         let mut out = Vec::new();
         let mut bounds = Bounds::default();
         // What is still to be looked at, the next one last.
@@ -393,10 +451,10 @@ fn bodies_of(shape: Shape) -> Result<Vec<Shape>> {
 
 /// `import_step_product`. Who wants more than one product of a file asks a [`StepTree`] (`import_step_product_among`).
 pub fn import_step_product(name: &str, bytes: Vec<u8>, product: &str, facets: &mut Facets) -> Result<Shape> {
-    StepTree::new(name, bytes)?.product(product, facets)
+    StepTree::new(name, bytes, None)?.product(product, facets)
 }
 
 /// `import_step_bodies`.
 pub fn import_step_bodies(name: &str, bytes: Vec<u8>, facets: &mut Facets) -> Result<Vec<(Shape, String)>> {
-    StepTree::new(name, bytes)?.bodies(facets)
+    StepTree::new(name, bytes, None)?.bodies(facets)
 }

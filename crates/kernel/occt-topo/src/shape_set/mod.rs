@@ -95,7 +95,7 @@ impl LocationSet {
         if i == 0 {
             return Ok(Location::default());
         }
-        usize::try_from(i - 1).ok().and_then(|i| self.items.get(i)).cloned().ok_or(Error::Format("location index"))
+        usize::try_from(i.wrapping_sub(1)).ok().and_then(|i| self.items.get(i)).cloned().ok_or(Error::Format("location index"))
     }
     /// Index(L)
     pub fn index(&self, l: &Location) -> usize {
@@ -315,7 +315,7 @@ pub(crate) struct Geometry {
 }
 
 pub(crate) fn get<T: Clone>(v: &[Option<T>], i: i32) -> Option<T> {
-    usize::try_from(i - 1).ok().and_then(|i| v.get(i)).cloned().flatten()
+    usize::try_from(i.wrapping_sub(1)).ok().and_then(|i| v.get(i)).cloned().flatten()
 }
 
 impl Geometry {

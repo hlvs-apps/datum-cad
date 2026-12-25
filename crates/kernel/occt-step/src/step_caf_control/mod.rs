@@ -15,6 +15,6 @@ pub use color::Color;
 pub use document::{
     ColorRgba, ColorType, Component, Document, InstanceStyle, Label, Layer, Product, Style, Styled, SubShape,
 };
-pub use extern_file::ExternFile;
+pub use extern_file::{path_beside, ExternFile, Files};
 pub use reader::Reader;
 pub use writer::Writer;

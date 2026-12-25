@@ -206,6 +206,12 @@ pub fn may_split() -> bool {
     INSIDE.with(Cell::get) == Some(true)
 }
 
+/// Is this thread running items of a loop, whether it started the loop or helps with it? Not in OCCT: who catches the panics
+/// of the kernel wants to know which threads are the kernel's.
+pub fn is_running_items() -> bool {
+    INSIDE.try_with(Cell::get).ok().flatten().is_some()
+}
+
 fn run<T, S, R>(
     parallel: bool,
     helper_at_once: bool,

@@ -238,7 +238,8 @@ impl ShapeFixEdge {
             } else if sas.is_v_closed(prec)? && !sas.is_u_closed(prec)? {
                 shifted(0.0, vl - vf)?
             } else if sas.is_u_closed(-1.0)? && sas.is_v_closed(-1.0)? {
-                translate_pcurve(sas.surface(), &c2d, prec)?
+                // Of a copy: a curve that is no isoline comes back as it is, and the two sides must not share one.
+                translate_pcurve(sas.surface(), &Arc::new((*c2d).clone()), prec)?
             } else {
                 shifted(0.0, 0.0)?
             };

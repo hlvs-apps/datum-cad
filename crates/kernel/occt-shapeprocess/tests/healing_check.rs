@@ -18,8 +18,12 @@ use occt_shapefix::{ShapeFixEdge, ShapeFixFace, ShapeFixWireVertex};
 use occt_shapeupgrade::UnifySameDomain;
 use occt_testkit::golden;
 
-/// Runs the cases of a golden that `wanted` chooses, and tells which differ from OCCT.
-fn replay(name: &str, asks_units: bool, wanted: impl Fn(&str, &str) -> bool) {
+fn replay(name: &str, wanted: impl Fn(&str, &str) -> bool) {
+    ops::replay(&golden(name), wanted);
+}
+
+/// Asks the small classes what a golden asks them, and tells which answers differ from OCCT.
+fn replay_units(name: &str) {
     let mut bodies = BTreeMap::new();
     let (mut nb, mut wrong) = (0, vec![]);
     let cases = golden(name);
@@ -30,25 +34,15 @@ fn replay(name: &str, asks_units: bool, wanted: impl Fn(&str, &str) -> bool) {
             continue;
         }
         let (op, on) = (text("op"), text("on"));
-        if !wanted(op, on) {
-            continue;
-        }
         nb += 1;
-        let s = read_text(bodies[on]).unwrap();
         let mut said = String::new();
-        let differs = if asks_units {
-            let made = units::run(op, &s, on, &mut said);
-            let shape = match (text("out"), made) {
-                ("", _) => None,
-                (want, Some(m)) => Some(ops::judge(want, "", "", &Ok(m))).filter(|v| !v.starts_with("same")),
-                _ => Some("no shape".into()),
-            };
-            first_far(text("says"), &said).or(shape)
-        } else {
-            let got = ops::run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
-            Some(ops::judge(text("out"), text("says").trim(), said.trim(), &got)).filter(|v| !v.starts_with("same") || v.contains("SAYS"))
+        let made = units::run(op, &read_text(bodies[on]).unwrap(), on, &mut said);
+        let shape = match (text("out"), made) {
+            ("", _) => None,
+            (want, Some(m)) => Some(ops::judge(want, "", "", &Ok(m))).filter(|v| !v.starts_with("same")),
+            _ => Some("no shape".into()),
         };
-        if let Some(d) = differs {
+        if let Some(d) = first_far(text("says"), &said).or(shape) {
             wrong.push(format!("{op} {on}: {d}"));
         }
     }
@@ -82,57 +76,57 @@ const FAULTS: &str = "heal_check_faults";
 
 #[test]
 fn random_designs() {
-    replay("heal_check", false, |_, _| true);
+    replay("heal_check", |_, _| true);
 }
 
 #[test]
 fn small_classes() {
-    replay("heal_check_units", true, |_, _| true);
+    replay_units("heal_check_units");
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn many_random_designs() {
-    replay("heal_check_many", false, |_, _| true);
+    replay("heal_check_many", |_, _| true);
 }
 
 /// ShapeFix_Edge::FixReversed2d finds the pcurve of an edge that has a place of its own.
 #[test]
 fn reversed_pcurves_of_placed_bodies() {
-    replay(FAULTS, false, |_, on| on.ends_with("_placed_smooth"));
+    replay(FAULTS, |_, on| on.ends_with("_placed_smooth"));
 }
 
 /// BRepLib::SameParameter of pcurves that are only C0.
 #[test]
 fn pcurves_with_kinks_at_another_speed() {
-    replay(FAULTS, false, |_, on| on.ends_with("_speed"));
+    replay(FAULTS, |_, on| on.ends_with("_speed"));
 }
 
 #[test]
 fn unify_across_offset_curves() {
-    replay(FAULTS, false, |_, on| on.ends_with("_offset_curves"));
+    replay(FAULTS, |_, on| on.ends_with("_offset_curves"));
 }
 
 /// Canonical forms where the centre of an ellipse is far away, a half cone whose wire runs the wrong way, offset curves on a
 /// mirrored plane, and a range that runs backwards.
 #[test]
 fn degenerate_and_mirrored_bodies() {
-    replay("heal_check_repairs", false, |_, _| true);
+    replay("heal_check_repairs", |_, _| true);
 }
 
 #[test]
 fn bare_face_on_an_offset_surface() {
-    replay(FAULTS, false, |_, on| on.ends_with("_bare"));
+    replay(FAULTS, |_, on| on.ends_with("_bare"));
 }
 
 #[test]
 fn unify_with_an_edge_without_length() {
-    replay(FAULTS, false, |op, on| op == "unify" && on.ends_with("_numbers"));
+    replay(FAULTS, |op, on| op == "unify" && on.ends_with("_numbers"));
 }
 
 #[test]
 fn a_curve_range_far_out() {
-    replay(FAULTS, false, |op, _| op == "projaux");
+    replay(FAULTS, |op, _| op == "projaux");
 }
 
 /// OCCT crashes on this body. Here it is an answer or an error.

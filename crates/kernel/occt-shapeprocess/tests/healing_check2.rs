@@ -5,39 +5,19 @@
 
 mod ops;
 
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_geom::geom2d::BSplineCurve2d;
-use occt_geom::{Line, SphericalSurface, ToroidalSurface};
-use occt_gp::{Ax3, Dir};
+use occt_geom::{Circle, Line, SphericalSurface, ToroidalSurface};
+use occt_gp::{Ax2, Ax3, Dir};
 use occt_shapeanalysis::prelude::*;
 use occt_shapediff::read_text;
 use occt_shapefix::{ShapeFixEdge, ShapeFixWire};
 use occt_testkit::golden;
 
-/// Runs the cases of a golden and tells which differ from OCCT.
 fn replay(name: &str) {
-    let mut bodies = BTreeMap::new();
-    let (mut nb, mut wrong) = (0, vec![]);
-    for c in &golden(name) {
-        let text = |k: &str| c[k].as_str().unwrap();
-        if !c["body"].is_null() {
-            bodies.insert(text("body").to_string(), text("text").to_string());
-            continue;
-        }
-        let (op, on) = (text("op"), text("on"));
-        nb += 1;
-        let s = read_text(&bodies[on]).unwrap();
-        let mut said = String::new();
-        let got = ops::run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
-        let v = ops::judge(text("out"), text("says").trim(), said.trim(), &got);
-        if !v.starts_with("same") || v.contains("SAYS") {
-            wrong.push(format!("{op} {on}: {v}"));
-        }
-    }
-    assert!(nb > 0 && wrong.is_empty(), "{} of {nb} differ:\n{}", wrong.len(), wrong.join("\n"));
+    ops::replay(&golden(name), |_, _| true);
 }
 
 #[test]
@@ -51,9 +31,12 @@ fn many_more_random_designs() {
     replay("heal_check2_many");
 }
 
-/// A body of the faults after the operation that OCCT does right.
+/// A body of the faults after an operation.
 fn after(op: &str, name: &str) -> Shape {
-    let cases = golden("heal_check2_faults");
+    after_in("heal_check2_faults", op, name)
+}
+fn after_in(golden_name: &str, op: &str, name: &str) -> Shape {
+    let cases = golden(golden_name);
     let c = cases.iter().find(|c| c["body"] == name).unwrap();
     ops::run(op, &read_text(c["text"].as_str().unwrap()).unwrap(), &mut String::new()).unwrap()
 }
@@ -68,14 +51,12 @@ fn area_is(s: &Shape, right: f64) {
 
 /// Half a plate with bosses, joined with its mirror image: valid, and OCCT makes the same valid body of fewer faces.
 #[test]
-#[ignore = "fault: UnifySameDomain puts the pcurves of a mirrored face one period beside its neighbours"]
 fn mirrored_halves_keep_their_volume() {
     volume_is(&after("unify", "halves8_small_sound"), 0.0071058150979997174);
 }
 
 /// A nut with chamfered corners from two mirrored halves.
 #[test]
-#[ignore = "fault: UnifySameDomain puts the pcurves of a mirrored face one period beside its neighbours"]
 fn a_mirrored_nut_keeps_its_volume() {
     volume_is(&after("unify", "nut2035_far_sound"), 530.5174136615873);
 }
@@ -83,7 +64,6 @@ fn a_mirrored_nut_keeps_its_volume() {
 /// The two rims of a ring on a torus, or on the offset of one, in a single wire: an edge that is no isoline ties them and is
 /// run there and back.
 #[test]
-#[ignore = "fault: FixAddPCurve gives a seam that is no isoline one pcurve instead of two"]
 fn a_slanted_seam_on_a_torus() {
     area_is(&after("process-step", "ring-torus-015_here_bridge"), 86.94250463673774);
     area_is(&after("process-step", "ring-offset-147_tiny_bridge"), 0.0004545174926532112);
@@ -91,7 +71,6 @@ fn a_slanted_seam_on_a_torus() {
 
 /// Two wedges of a ball that meet at its pole, in one wire: not the rest of the ball.
 #[test]
-#[ignore = "fault: a wire that passes a pole twice gets the other side of the ball"]
 fn two_wedges_that_meet_at_a_pole() {
     area_is(&after("process-step", "pole-ball-pair-bare-0158_placed_sound"), 38.36858420672125);
     area_is(&after("process-step", "pole-ball-pair-nodeg-25054_far_sound"), 80.0414728613256);
@@ -99,7 +78,6 @@ fn two_wedges_that_meet_at_a_pole() {
 
 /// The same on a turned spline. The area is right, but the pcurves have to meet too.
 #[test]
-#[ignore = "fault: a wire that passes a pole twice does not close in the parameters"]
 fn two_wedges_on_a_turned_spline_close() {
     let s = after("process-step", "pole-turnedspline-pair-bare-0184_turned_sound");
     for f in Explorer::find(&s, ShapeEnum::Face) {
@@ -112,10 +90,78 @@ fn two_wedges_on_a_turned_spline_close() {
 
 /// STEP files whose wires on some balls run the wrong way round. OCCT keeps the small face, as the solid needs it.
 #[test]
-#[ignore = "fault: a wire that runs the wrong way on a ball gives the rest of the ball, OCCT turns it"]
 fn balls_whose_wires_run_the_wrong_way() {
     volume_is(&after("process-step", "halves6_tiny_steplike_turned"), 3.023688418166794e-06);
     volume_is(&after("process-step", "polecuts6_tiny_steplike_turned"), 4.452826750448053e-07);
+}
+
+// ---- where OCCT is wrong too ----
+
+/// Faces round a pole, with all but a wedge of the surface, caps, and mirrored and stacked designs, against their formulas.
+#[test]
+fn healed_and_joined_bodies_have_their_size() {
+    for c in &golden("heal_check3_sizes") {
+        let (op, on) = (c["op"].as_str().unwrap(), c["body"].as_str().unwrap());
+        let s = ops::run(op, &read_text(c["text"].as_str().unwrap()).unwrap(), &mut String::new()).unwrap();
+        assert!(occt_check::Analyzer::new(&s, true).unwrap().is_valid_shape().unwrap(), "{op} {on} is not valid");
+        let (got, right) = match (c["area"].as_f64(), c["volume"].as_f64()) {
+            (Some(a), _) => (occt_gprop::brep_gprop::surface_properties(&s, false).unwrap().mass(), a),
+            (_, v) => (occt_gprop::brep_gprop::volume_properties(&s, false, false).unwrap().mass(), v.unwrap()),
+        };
+        // The area of a turned spline is only measured to three or four digits.
+        assert!((got - right).abs() < 1e-3 * right, "{op} {on}: {got}, right is {right}");
+    }
+}
+
+/// Two caps of a cone, each with one wire that goes round and no seam to the tip. The area lies between the wire, whose
+/// pcurves are straight, and the tip.
+#[test]
+fn a_cap_of_a_cone_reaches_to_its_tip() {
+    let cases = golden("heal_check2");
+    let c = cases.iter().find(|c| c["body"] == "cap-cone-014_nested_noseam").unwrap();
+    let s = read_text(c["text"].as_str().unwrap()).unwrap();
+    let mut right = 0.;
+    for f in Explorer::find(&s, ShapeEnum::Face) {
+        let f = as_f(&f.oriented(Orientation::Forward));
+        let surf = surface_of(&f).unwrap();
+        let Surface::Cone(cone) = &*surf else { panic!("no cone") };
+        let (r, slope) = (cone.ref_radius(), cone.semi_angle().sin());
+        // From the axis outwards, for one unit of the angle.
+        let to_tip = |v: f64| (r + slope * v).powi(2) / (2. * slope.abs());
+        for e in Explorer::find(&f, ShapeEnum::Edge) {
+            let (c, a, b) = pcurve(&as_e(&e), &f);
+            let c = c.unwrap();
+            let [p, m, q] = [a, (a + b) / 2., b].map(|t| c.value(t).unwrap());
+            right += (q.x() - p.x()).abs() * (to_tip(p.y()) + 4. * to_tip(m.y()) + to_tip(q.y())) / 6.;
+        }
+    }
+    area_is(&ops::run("faces", &s, &mut String::new()).unwrap(), right);
+}
+
+const BOTH: &str = "heal_check2_occt_wrong_too";
+
+/// Two cones, one on the other, that are pieces of one. V runs along the slant, the pcurves are moved by the way along the axis.
+#[test]
+fn cones_on_each_other_keep_their_volume() {
+    volume_is(&after_in(BOTH, "unify", "cones2038_small_sound"), 0.00031080584778067226);
+}
+
+#[test]
+fn more_mirrored_halves_keep_their_volume() {
+    volume_is(&after_in(BOTH, "unify", "halves1122_tiny_sound"), 3.4260410598417037e-06);
+}
+
+/// Three faces of a bend lie on one cylinder, side by side, and have one pcurve at each common edge.
+#[test]
+fn a_bend_cut_by_angles_keeps_its_volume() {
+    for op in ["process-split", "divide-area"] {
+        volume_is(&after_in(BOTH, op, "bends2014_placed_sound"), 357.20150056518423);
+    }
+}
+
+#[test]
+fn a_closed_cone_cut_keeps_its_volume() {
+    volume_is(&after_in(BOTH, "divide-closed", "cones2042_here_sound"), 947.1518479893059);
 }
 
 // ---- answers without a kernel ----
@@ -140,7 +186,6 @@ fn closes(w: &Wire, f: &Face) {
 /// An edge that a face on a torus uses twice, and that is no isoline: it gets two pcurves, so that one of them can be moved to
 /// the other side of the seam later.
 #[test]
-#[ignore = "fault: FixAddPCurve gives a seam that is no isoline one pcurve instead of two"]
 fn a_seam_has_two_pcurves() {
     let torus = ToroidalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 5., 2.).unwrap();
     let f = Builder.make_face_loc(Some(Arc::new(Surface::Torus(torus))), &Location::default(), CONFUSION);
@@ -157,7 +202,6 @@ fn a_seam_has_two_pcurves() {
 /// The rounded corner of a box: an eighth of a ball, given with its pcurves and without the edge at the pole. The wire comes
 /// as an explorer hands it out of a face that is turned round, so it runs against the surface.
 #[test]
-#[ignore = "fault: the edge at a pole is made a whole turn too long when the wire runs against the surface"]
 fn a_corner_whose_wire_runs_against_the_surface_closes() {
     let ball = Arc::new(Surface::Sphere(SphericalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 1.).unwrap()));
     let f = Builder.make_face_loc(Some(ball.clone()), &Location::default(), CONFUSION);
@@ -183,5 +227,51 @@ fn a_corner_whose_wire_runs_against_the_surface_closes() {
         fix.perform().unwrap();
         assert_eq!(fix.nb_edges(), 4);
         closes(&fix.wire(), &f);
+    }
+}
+
+/// The wire round a cylinder, whose edges all have vertices of their own. The seam stands in it twice. Wherever the wire
+/// begins, and whichever way round it runs, `ShapeFixEdgeConnect` gives it two vertices, each at the ends of its curves.
+#[test]
+fn edges_of_a_cylinder_are_connected_in_place() {
+    let v = |z: f64| Builder.make_vertex(&Pnt::new(2., 0., z), CONFUSION);
+    let edge = |c: Curve, last: f64, a: f64, b: f64| {
+        let e = Builder.make_edge(Some(Arc::new(c)), CONFUSION);
+        Builder.add(&e, &v(a).oriented(Orientation::Forward)).unwrap();
+        Builder.add(&e, &v(b).oriented(Orientation::Reversed)).unwrap();
+        Builder.range(&e, 0., last, false).unwrap();
+        e
+    };
+    let ring = |z: f64| {
+        let c = Circle::new(Ax2::from_pnt_dir(Pnt::new(0., 0., z), Dir::DZ), 2.).unwrap();
+        edge(Curve::Circle(c), 2. * PI, z, z)
+    };
+    for first in 0..4 {
+        for reversed in [false, true] {
+            let seam = edge(Curve::Line(Line::from_pnt_dir(Pnt::new(2., 0., 0.), Dir::DZ)), 5., 0., 5.);
+            let mut edges = [ring(0.), seam.clone(), as_e(&ring(5.).reversed()), as_e(&seam.reversed())];
+            edges.rotate_left(first);
+            if reversed {
+                edges.reverse();
+                edges = edges.map(|e| as_e(&e.reversed()));
+            }
+            let w = Builder.make_wire();
+            edges.iter().for_each(|e| Builder.add(&w, e).unwrap());
+            w.set_closed(true);
+            let mut fix = occt_shapefix::ShapeFixEdgeConnect::new();
+            fix.add_shape(&w);
+            fix.build().unwrap();
+            let mut vertices = IndexedMapOfShape::new();
+            top_exp::map_shapes(&w, ShapeEnum::Vertex, &mut vertices);
+            assert_eq!(vertices.extent(), 2, "begins at {first}, reversed {reversed}");
+            for e in &edges {
+                let (c, a, b) = curve3d(e);
+                let (c, (from, to)) = (c.unwrap(), top_exp::vertices(&as_e(&e.oriented(Orientation::Forward)), false));
+                for (v, t) in [(from, a), (to, b)] {
+                    let far = bt::pnt(&v).distance(&c.value(t).unwrap());
+                    assert!(far <= bt::tolerance_vertex(&v), "begins at {first}, reversed {reversed}: a vertex {far} away");
+                }
+            }
+        }
     }
 }

@@ -130,6 +130,11 @@ impl TShape {
     pub fn state_bits(&self) -> u16 {
         self.state.load(Ordering::Relaxed)
     }
+    /// Sets all flags at once, as `state_bits` has them.
+    pub(crate) fn set_flags(&self, bits: u16) {
+        self.state.store(self.state_bits() & TYPE_MASK | bits & !TYPE_MASK, Ordering::Relaxed);
+        self.note_change();
+    }
     /// TopoDS_TShape::ShapeType
     #[inline]
     pub fn shape_type(&self) -> ShapeEnum {

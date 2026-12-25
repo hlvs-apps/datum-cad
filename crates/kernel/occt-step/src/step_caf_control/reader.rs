@@ -2,9 +2,10 @@
 //! `STEPCAFControl_Reader`: reads a file into a [`Document`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::document::{bind, Styled};
-use super::{Color, ColorRgba, ColorType, Document, ExternFile, Label, Style};
+use super::{path_beside, Color, ColorRgba, ColorType, Document, ExternFile, Files, Label, Style};
 use crate::destep::Parameters;
 use crate::entities::step_basic::{Product, ProductDefinition, ProductDefinitionRelationship, ProductDefinitionWithAssociatedDocuments};
 use crate::entities::step_geom::Axis2Placement3d;
@@ -24,8 +25,8 @@ use crate::entities::step_visual::{
 use crate::entities::{EntityClass, Handle, Ref, SelectType, Text, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
-use crate::step_construct::{ExternRefs, StyleColours, Styles};
-use crate::step_control::{self, WorkSession};
+use crate::step_construct::{names_step, ExternRefs, StyleColours, Styles};
+use crate::step_control::{self, ReturnStatus, WorkSession};
 use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::make_axis2_placement;
 use crate::transfer::TransientProcess;
@@ -37,7 +38,7 @@ use occt_topo::{IndexedDataMapOfShape, Location, MapOfShape, Shape, ShapeEnum};
 type ShapeLabels = IndexedDataMapOfShape<Label>;
 /// `ShapePDMap`: the product of each shape of the file.
 type ShapeProducts = IndexedDataMapOfShape<Ref<ProductDefinition>>;
-/// `PDFileMap`: the products of the file, each with its file in [`Reader::files`] if its shape is not in this one.
+/// `PDFileMap`: the products of the file, each with the path of its file in [`Reader::files`] if its shape is not in this one.
 type PdFiles = BTreeMap<Ref<ProductDefinition>, Option<String>>;
 
 /// `SetColorMode` and the like are in the parameters that [`Reader::read`] gets: `read_color`, `read_name`, `read_layer`,
@@ -46,13 +47,20 @@ type PdFiles = BTreeMap<Ref<ProductDefinition>, Option<String>>;
 pub struct Reader {
     /// `ChangeReader`.
     pub reader: step_control::Reader,
-    /// `ExternFiles`, by name.
+    /// `ExternFiles`, by their paths.
     pub files: BTreeMap<String, ExternFile>,
+    /// Where the files are read from that the file names.
+    pub others: Option<Rc<dyn Files>>,
     /// `GetShapeLabelMap`.
     pub shape_labels: ShapeLabels,
     /// `SetSHUOMode`.
     pub shuo_mode: bool,
+    /// The paths of the files that are being read, each one named by the one before.
+    reading: Vec<String>,
 }
+
+/// So many files may name each other in turn.
+const MAX_FILES_DEEP: usize = 32;
 
 impl Reader {
     /// `ReadFile`.
@@ -75,8 +83,8 @@ impl Reader {
         Ok(self.transfer_root(Some(num), doc)?.is_some())
     }
 
-    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT has all shapes as one for other files that
-    /// this one names; they are not opened here.
+    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT takes the shapes of another file that this
+    /// one names as one; here each stays a shape of its own.
     fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document) -> Result<Option<Vec<Label>>> {
         self.reader.clear_shapes();
         let mut factors = StepFactors::default();
@@ -124,22 +132,29 @@ impl Reader {
         let mut refs = ExternRefs::default();
         refs.load(ws);
         for i in 0..refs.refs.len() {
-            let known = |f: &str| f.eq_ignore_ascii_case("STEP AP203") || f.eq_ignore_ascii_case("STEP AP214");
-            if refs.format(&self.reader.ws.model, i).is_some_and(|f| !known(f)) {
-                continue;
-            }
-            let name = refs.file_name(&mut self.reader.ws, i);
+            let Some(says_step) = refs.is_step(&self.reader.ws.model, i) else { continue };
+            let (main, others) = (self.reader.ws.loaded_file.clone(), self.others.clone());
+            let exists = &mut |name: &str| others.as_ref().is_some_and(|files| files.exists(&path_beside(&main, name)));
+            let name = refs.file_name(&mut self.reader.ws, i, exists);
             if name.is_empty() {
                 continue;
             }
-            if self.is_main_file(&name) {
-                if let Some(file) = refs.doc_file(i) {
-                    self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
-                }
-                continue;
+            // Drawings and lists of parts are documents of a product, too.
+            let is_document = !says_step && !names_step(&name) && !exists(&name);
+            let path = path_beside(&main, &name);
+            let is_main = path.eq_ignore_ascii_case(&main);
+            if let Some(file) = refs.doc_file(i).filter(|_| is_main) {
+                self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
             }
             let Some(pd) = refs.prod_def(i).filter(|pd| files.contains_key(pd)) else { continue };
-            files.insert(pd, Some(self.read_extern_file(&name)));
+            if is_main || is_document {
+                let why = Some("that is the file itself".to_string()).filter(|_| is_main);
+                let file = ExternFile { name, why, is_document, ..ExternFile::default() };
+                self.files.entry(path.clone()).or_insert(file);
+            } else {
+                self.read_extern_file(&name, &path, doc)?;
+            }
+            files.insert(pd, Some(path));
         }
 
         let shapes = self.reader.shapes().to_vec();
@@ -154,7 +169,7 @@ impl Reader {
             self.read_colors(doc, &factors)?;
         }
         if name {
-            self.read_names(doc);
+            self.read_names(doc, &files);
         }
         if layer {
             self.read_layers(doc);
@@ -165,14 +180,6 @@ impl Reader {
         self.expand_sub_shapes(doc, &products)?;
         doc.update_assemblies()?;
         Ok(Some(labels))
-    }
-
-    /// Whether a reference leads to the file in which it stands.
-    fn is_main_file(&self, name: &str) -> bool {
-        let main = &self.reader.ws.loaded_file;
-        let folder = main.rfind('/').map_or("", |i| &main[..=i]);
-        let full = if name.starts_with('/') { name.to_string() } else { format!("{folder}{name}") };
-        full.eq_ignore_ascii_case(main)
     }
 
     /// `FindInstance`: the label of a component. `None`: its product was not translated.
@@ -216,6 +223,13 @@ impl Reader {
         let parts: Vec<Shape> = Children::of(shape).collect();
         let is_assembly = parts.iter().any(|p| new_shapes.contains(&p.located(Location::default())));
         let file = products.seek(shape).and_then(|pd| files.get(pd)?.clone());
+        // A shape of its own counts for more than one in another file.
+        if let Some(product) = file.as_ref().filter(|_| parts.is_empty()).and_then(|path| self.files.get(path)?.product) {
+            let label = Some(Label::Product(product));
+            doc.products[product].extern_file = file.and_then(|path| Some(self.files.get(&path)?.name.clone()));
+            note(&mut self.shape_labels, shape, label);
+            return Ok(label);
+        }
         let label = if is_assembly {
             let assembly = doc.new_shape();
             for part in &parts {
@@ -231,19 +245,68 @@ impl Reader {
             doc.add_shape(shape)
         };
         if let (Some(Label::Product(p)), Some(file)) = (label, file) {
-            if let Some(entry) = self.files.get_mut(&file) {
-                entry.product = Some(p);
-            }
-            doc.products[p].extern_file = Some(file);
+            doc.products[p].extern_file = self.files.get(&file).map(|f| f.name.clone());
         }
         note(&mut self.shape_labels, shape, label);
         Ok(label)
     }
 
-    /// `ReadExternFile`: notes that a shape is in another file.
-    fn read_extern_file(&mut self, name: &str) -> String {
-        self.files.entry(name.into()).or_insert_with(|| ExternFile { name: name.into(), ..ExternFile::default() });
-        name.into()
+    /// `ReadExternFile`: reads the file at `path`, once, into the same document. What keeps it from being read is noted
+    /// with it, for whoever needs its shape.
+    fn read_extern_file(&mut self, name: &str, path: &str, doc: &mut Document) -> Result<()> {
+        if let Some(known) = self.files.get(path) {
+            // OCCT reads files that name each other for ever.
+            if self.reading.iter().any(|open| open == path) {
+                return Err(StepError::raised(format!("the file `{}` is a component of itself", known.name)));
+            }
+            return Ok(());
+        }
+        self.files.insert(path.into(), ExternFile { name: name.into(), ..ExternFile::default() });
+        let Some(others) = self.others.clone() else { return Ok(()) };
+        if self.reading.len() >= MAX_FILES_DEEP {
+            return Err(StepError::raised(format!("more than {MAX_FILES_DEEP} files are components of each other")));
+        }
+        let text = match others.read(path) {
+            Ok(text) => text,
+            Err(e) => {
+                self.note_extern_file(path, |file| {
+                    file.load_status = ReturnStatus::Error;
+                    file.why = Some(e.to_string());
+                });
+                return Ok(());
+            }
+        };
+        let mut reader = Self { others: Some(others), shuo_mode: self.shuo_mode, ..Self::default() };
+        reader.files = std::mem::take(&mut self.files);
+        reader.reading = std::mem::take(&mut self.reading);
+        reader.reading.push(path.into());
+        let parameters = self.reader.ws.model.parameters.clone();
+        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc));
+        reader.reading.pop();
+        self.files = std::mem::take(&mut reader.files);
+        self.reading = std::mem::take(&mut reader.reading);
+        self.note_extern_file(path, |file| {
+            file.ws = std::mem::take(&mut reader.reader.ws);
+        });
+        self.note_extern_file(path, |file| match read {
+            Ok(labels) => {
+                file.load_status = ReturnStatus::Done;
+                file.transfer_status = labels.is_some();
+                file.product = labels.and_then(|labels| doc.product_of(*labels.first()?));
+                file.why = file.product.is_none().then(|| "there is no shape in it".into());
+            }
+            Err(e) => {
+                file.load_status = ReturnStatus::Fail;
+                file.why = Some(e.to_string());
+            }
+        });
+        Ok(())
+    }
+
+    fn note_extern_file(&mut self, path: &str, note: impl FnOnce(&mut ExternFile)) {
+        if let Some(file) = self.files.get_mut(path) {
+            note(file);
+        }
     }
 
     /// `ReadColors`. `false`: there are none.
@@ -267,7 +330,7 @@ impl Reader {
     }
 
     /// `ReadNames`.
-    fn read_names(&self, doc: &mut Document) {
+    fn read_names(&self, doc: &mut Document, files: &PdFiles) {
         let ws = &self.reader.ws;
         let model = &ws.model;
         let filled = |t: &Text| t.as_deref().filter(|t| t.chars().any(|c| c.is_ascii_graphic() || !c.is_ascii())).map(String::from);
@@ -291,7 +354,10 @@ impl Reader {
                     let product = &model[p];
                     filled(&product.name).unwrap_or_else(|| or_id(&product.id))
                 });
-                if let Some(label) = label_from_pd(pd, doc, &ws.tp, &self.shape_labels) {
+                // A product in another file has the name that it has here.
+                let elsewhere = files.get(&pd).and_then(|path| self.files.get(path.as_ref()?)?.product);
+                let label = elsewhere.map(Label::Product);
+                if let Some(label) = label.or_else(|| label_from_pd(pd, doc, &ws.tp, &self.shape_labels)) {
                     doc.set_name(label, &*name);
                 }
             }

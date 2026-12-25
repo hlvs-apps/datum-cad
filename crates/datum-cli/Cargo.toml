@@ -66,6 +66,8 @@ wasm-bindgen-cli-support = "=0.2.130"
 # `build` subcommand then exits with a clear "built without OCCT" message).
 default = ["occt"]
 occt = ["dep:datum-occt", "dep:datum-render"]
+# The kernel in Rust in the place of OpenCASCADE.
+rust-kernel = ["occt", "datum-occt/rust-kernel"]
 
 # Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
 # snapshot per `datum check` case; console strips ariadne's ANSI styling for the

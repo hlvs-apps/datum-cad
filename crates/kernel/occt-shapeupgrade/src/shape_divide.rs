@@ -2,6 +2,8 @@
 //! ShapeUpgrade_ShapeDivide and its subclasses: the tools that cut the faces, wires and edges of a whole shape.
 //! ShapeUpgrade_ShapeConvertToBezier has its own file.
 
+use std::sync::Arc;
+
 use occt_geom::Shape as Continuity;
 use occt_shapeanalysis::prelude::*;
 
@@ -12,6 +14,23 @@ use crate::split_curve::{Split2d, Split3d};
 use crate::split_surface::{SplitSurface, SplitSurfaceKind};
 use crate::wire_divide::WireDivide;
 use crate::Result;
+
+/// The surfaces on which two faces of a shape lie side by side, with one pcurve for both at their common edge.
+fn surfaces_with_neighbours(s: &Shape) -> Vec<(HSurface, Location)> {
+    let mut faces_of = IndexedDataMapOfShape::new();
+    top_exp::map_shapes_and_unique_ancestors(s, ShapeEnum::Edge, ShapeEnum::Face, &mut faces_of, false);
+    let mut shared: Vec<(HSurface, Location)> = Vec::new();
+    for (e, faces) in faces_of.iter() {
+        for (i, f) in faces.iter().enumerate() {
+            let (Some(s), l) = bt::surface(&as_f(f)) else { continue };
+            let same = |g: &Shape| matches!(bt::surface(&as_f(g)), (Some(t), k) if Arc::ptr_eq(&s, &t) && l == k);
+            if faces[..i].iter().any(same) && !bt::is_closed_on_face(&as_e(e), &as_f(f)) && !shared.iter().any(|(t, k)| Arc::ptr_eq(&s, t) && l == *k) {
+                shared.push((s, l));
+            }
+        }
+    }
+    shared
+}
 
 /// What ShapeUpgrade_ShapeDivideContinuity asks for.
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +243,7 @@ impl ShapeDivide {
         tool.tool.set_precision(self.precision);
         tool.tool.set_max_tolerance(self.max_tol);
         tool.segment_mode = self.segment_mode;
+        tool.shared = surfaces_with_neighbours(&self.shape);
         if let Some(w) = &mut tool.wire_divide {
             w.tool.set_min_tolerance(self.min_tol);
             w.edge_mode = self.edge_mode;
