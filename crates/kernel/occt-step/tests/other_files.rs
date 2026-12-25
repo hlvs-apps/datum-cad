@@ -154,7 +154,15 @@ fn a_part_is_read_out_of_its_own_file() {
     let one = vec![("asm/1".to_string(), 1000, 60)];
     for (written, path) in [
         ("extpart.stp", "/a/b/extpart.stp"),
-        ("./teile\\\\Geh\\X\\E4use.stp", "/a/b/./teile/Geh\u{e4}use.stp"),
+        // The ways to write a letter that is not in ASCII, and an apostrophe.
+        ("./teile/Geh\\X2\\00E4\\X0\\use.stp", "/a/b/./teile/Geh\u{e4}use.stp"),
+        ("teile\\Geh\\X\\E4use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile\\\\Geh\\X4\\000000E4\\X0\\use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile//Geh\\S\\duse.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("teile/Geh\u{e4}use.stp", "/a/b/teile/Geh\u{e4}use.stp"),
+        ("\\PB\\\\S\\c.stp", "/a/b/\u{103}.stp"),
+        ("it''s.stp", "/a/b/it's.stp"),
+        ("../../pa\nrt", "/part"),
         ("../../part", "/part"),
         ("/else/where.stp", "/else/where.stp"),
     ] {
