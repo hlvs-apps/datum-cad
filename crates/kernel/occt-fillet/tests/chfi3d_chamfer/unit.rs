@@ -321,7 +321,7 @@ fn chamfers_of_bodies_with_many_corners() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
-    run("chfi3d_chamfer_random", &[(CUT_FACE, 86), (NOT_VALID, 12), (RAISED, 309), (UNSET, 21)]);
+    run("chfi3d_chamfer_random", &[(TEXT, 340), (RAISED, 26), (CUT_FACE, 31), (NOT_VALID, 10), (UNSET, 21)]);
 }
 
 /// Bodies without one face: corners at a free border.
