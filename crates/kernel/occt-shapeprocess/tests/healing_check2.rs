@@ -51,9 +51,12 @@ fn many_more_random_designs() {
     replay("heal_check2_many");
 }
 
-/// A body of the faults after the operation that OCCT does right.
+/// A body of the faults after an operation.
 fn after(op: &str, name: &str) -> Shape {
-    let cases = golden("heal_check2_faults");
+    after_in("heal_check2_faults", op, name)
+}
+fn after_in(golden_name: &str, op: &str, name: &str) -> Shape {
+    let cases = golden(golden_name);
     let c = cases.iter().find(|c| c["body"] == name).unwrap();
     ops::run(op, &read_text(c["text"].as_str().unwrap()).unwrap(), &mut String::new()).unwrap()
 }
@@ -116,6 +119,35 @@ fn two_wedges_on_a_turned_spline_close() {
 fn balls_whose_wires_run_the_wrong_way() {
     volume_is(&after("process-step", "halves6_tiny_steplike_turned"), 3.023688418166794e-06);
     volume_is(&after("process-step", "polecuts6_tiny_steplike_turned"), 4.452826750448053e-07);
+}
+
+// ---- where OCCT is wrong too ----
+
+const BOTH: &str = "heal_check2_occt_wrong_too";
+
+/// Two cones, one on the other, that are pieces of one. V runs along the slant, the pcurves are moved by the way along the axis.
+#[test]
+#[ignore = "fault, OCCT has it too: UnifySameDomain moves the pcurves of a cone by the wrong length"]
+fn cones_on_each_other_keep_their_volume() {
+    volume_is(&after_in(BOTH, "unify", "cones2038_small_sound"), 0.00031080584778067226);
+}
+
+#[test]
+#[ignore = "fault, OCCT has it too: UnifySameDomain loses the shape of mirrored halves with several bosses"]
+fn more_mirrored_halves_keep_their_volume() {
+    volume_is(&after_in(BOTH, "unify", "halves1122_tiny_sound"), 3.4260410598417037e-06);
+}
+
+#[test]
+#[ignore = "fault, OCCT has it too: a bend is cut into angles and loses a part"]
+fn a_bend_cut_by_angles_keeps_its_volume() {
+    volume_is(&after_in(BOTH, "process-split", "bends2014_placed_sound"), 357.20150056518423);
+}
+
+#[test]
+#[ignore = "fault, OCCT has it too: ShapeDivideClosed makes a cone larger"]
+fn a_closed_cone_cut_keeps_its_volume() {
+    volume_is(&after_in(BOTH, "divide-closed", "cones2042_here_sound"), 947.1518479893059);
 }
 
 // ---- answers without a kernel ----
