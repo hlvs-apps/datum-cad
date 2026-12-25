@@ -7,7 +7,7 @@
 //! `ChFi3d_Builder::PerformSetOfSurf` against OCCT (`oracle/chfi3d_stripe.cpp`): the surfaces of a fillet along the contour
 //! of every edge of every body, before the corners, and the geometry they leave in the data structure.
 
-use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus, HStripe, State as ChFiDSState};
+use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus, HStripe};
 use occt_geom::{GeomSurface, HSurface, Surface};
 use occt_gp::XY;
 use occt_topo::brep::tool as bt;
@@ -197,7 +197,8 @@ fn fillet(o: &mut L, ix: &Index, s: &occt_topo::Shape, e: &occt_topo::Edge, k: i
 fn run(name: &str, step: usize) {
     let mut t = Tally::default();
     let only = std::env::var("ONLY").unwrap_or_default();
-    let mut not_ported = Vec::new();
+    // What cannot be compared: OCCT crashes, hangs or gives surfaces of numbers that are none, or a part has no port.
+    let mut left_out = Vec::new();
     for c in occt_testkit::golden(name) {
         let body = c["name"].as_str().unwrap();
         if !only.is_empty() && body != only {
@@ -216,16 +217,27 @@ fn run(name: &str, step: usize) {
                 let what = format!("{body} edge {} way {k}", i + 1);
                 let mut o = L::new();
                 match fillet(&mut o, &ix, &s, &e, k) {
-                    Err(Error::NotImplemented(f)) => not_ported.push(format!("{what}: {f}")),
+                    Err(Error::NotImplemented(f)) => left_out.push(format!("{what}: not ported: {f}")),
+                    _ if y == &serde_json::json!(["crash"]) || y == &serde_json::json!(["hangs"]) => {
+                        left_out.push(format!("{what}: OCCT {y}"))
+                    }
                     Err(e) => t.check(|| format!("{what} ({e})"), &serde_json::json!(["throw"]), y),
-                    Ok(()) => t.check(|| what.clone(), &o.list(), y),
+                    Ok(()) => {
+                        let o = o.list();
+                        if y.to_string().contains("\"nan\"") {
+                            let ours = o.to_string().contains("\"nan\"");
+                            left_out.push(format!("{what}: OCCT gives NaN, the port too: {ours}"));
+                        } else {
+                            t.check(|| what.clone(), &o, y);
+                        }
+                    }
                 }
             }
         }
         assert!(theirs.next().is_none(), "{body}");
     }
-    for n in &not_ported {
-        println!("not ported: {n}");
+    for n in &left_out {
+        println!("{n}");
     }
     t.finish(name);
 }

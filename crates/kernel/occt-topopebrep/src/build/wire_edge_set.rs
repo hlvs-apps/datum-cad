@@ -159,7 +159,7 @@ impl WireEdgeSet {
     }
 
     /// `LocalD1(F, E, V, pE, d1E)`: the tangent of the 3D curve at the vertex, projected on the face.
-    fn local_d1(&self, e: &Edge, v: &Vertex) -> Result<Vec2d> {
+    pub fn local_d1(&self, e: &Edge, v: &Vertex) -> Result<Vec2d> {
         const NAME: Error = Error::NullObject("TopOpeBRepBuild_WireEdgeSet::LocalD1");
         let par = bt::parameter(v, e)?;
         let (ce, ..) = bt::curve_transformed(e)?;
