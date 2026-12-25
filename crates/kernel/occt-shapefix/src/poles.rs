@@ -256,7 +256,8 @@ impl<'a> Passes<'a> {
             let (seams, others): (Vec<usize>, Vec<usize>) = group.iter().partition(|&&i| self.is_seam(i));
             let jumps = others.iter().map(|&i| given[i]).sum::<Option<f64>>();
             let must = self.way(side, group) * (w - self.turn * seams.len() as f64);
-            jumps.is_some_and(|jumps| (jumps - must).abs() < SAME_DIRECTION * self.turn)
+            // A file is free to begin its curves where it likes: only nothing or a whole turn says something.
+            self.is_near(must) && jumps.is_some_and(|jumps| (jumps - must).abs() < SAME_DIRECTION * self.turn)
         })
     }
 
@@ -291,7 +292,8 @@ impl<'a> Passes<'a> {
 /// The face lies to the left of the wire, and it goes round each pole from one edge to the next. If there is no face like that,
 /// the file says the wrong side: the face lies to the right, and the wire is turned round later.
 ///
-/// `given`: what [`given_jumps`] found. If the file has all the curves, they count, not on which side it says that the face is.
+/// `given`: what [`given_jumps`] found. A file is free to begin its curves where it likes. Where it has all of them and nothing
+/// or a whole turn lies between them at the poles, they count, not on which side it says that the face is.
 pub(crate) fn turn_at_poles(
     edges: &[Edge],
     face: &Face,
