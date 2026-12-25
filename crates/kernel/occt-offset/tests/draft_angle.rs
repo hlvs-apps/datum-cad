@@ -190,7 +190,7 @@ fn box_sides(solid: &Shape, lo: (f64, f64, f64), hi: (f64, f64, f64), r: f64) ->
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
+
 fn test_draft_boxes_and_planar_solids() {
     // 1. box_one_side: 20x12x10, right side drafted 10 deg
     let bx = MakeBox::new(20.0, 12.0, 10.0).solid().unwrap().into_shape();
@@ -238,7 +238,7 @@ fn test_draft_boxes_and_planar_solids() {
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
+
 fn test_draft_boss_hole_cross_drilled_and_cylinder() {
     // 7. boss_on_plate: plate [-20,20]^2 x [0,5] + boss R=8 H=12 drafted 4 deg about z=5
     let plate = MakeBox::from_corners(&Pnt::new(-20.0, -20.0, 0.0), &Pnt::new(20.0, 20.0, 5.0))
@@ -334,7 +334,7 @@ fn test_draft_boss_hole_cross_drilled_and_cylinder() {
 }
 
 #[test]
-#[ignore = "waits for the port of Draft_Modification"]
+
 fn test_draft_pockets_rounded_and_concave_prisms() {
     // 11. pocket_walls: 40x30x15 with pocket [8,32]x[8,22]x[5,15], walls drafted 5 deg about z=5
     let blk11 = MakeBox::new(40.0, 30.0, 15.0).solid().unwrap().into_shape();
