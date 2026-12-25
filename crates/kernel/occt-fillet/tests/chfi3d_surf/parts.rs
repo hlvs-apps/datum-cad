@@ -19,7 +19,7 @@ use occt_inttools::hatch::{Hatcher, Intersector};
 use occt_topo::brep::tool as bt;
 use occt_topo::{top_exp, topods, IndexedMapOfShape, MapOfShape, Orientation, Shape, ShapeEnum};
 use occt_topopebrep::ds;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::common::{map, Index, Tally, L};
 use super::{data, radii, spine, SHAPES};
@@ -368,6 +368,9 @@ fn contours(b: &Shapes, occt: &Value) -> Value {
                     q.n(f.radius(k)?);
                     Ok(())
                 });
+                if f.contains(&e) != k {
+                    continue;
+                }
                 o.t(|q| {
                     q.b(f.is_constant_on_edge(k, &e)?);
                     Ok(())
@@ -495,7 +498,7 @@ fn shrunk(b: &Shapes, occt: &Value) -> Value {
                 line.append(BlendPoint::new_ss(s.d0(0.0, t)?, s.d0(1.0, t)?, t, 0.0, 0.0, 0.0, 0.0));
             }
             let mut seq = vec![sd];
-            fil.fil_split_surf(&mut seq, &Arc::new(line))?;
+            fil.fil_split_surf(&mut seq, &std::rc::Rc::new(line))?;
             o.i(seq.len() as i32);
             for x in &seq {
                 data(o, &b.ix, dstr, x)?;

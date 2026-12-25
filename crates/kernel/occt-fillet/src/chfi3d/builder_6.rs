@@ -6,7 +6,7 @@
 
 //! `ChFi3d_Builder_6.cxx`: the approximation of a line of contacts, and its simulation.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use occt_approx2::geomlib::extend_surf_by_length;
 use occt_blend::blend::{
@@ -314,7 +314,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         func: &mut dyn BlendFunction,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         s2: &SurfaceAdaptor,
         or1: Orientation,
@@ -333,7 +333,7 @@ impl Builder {
                 && self.store_data(data, &approx, &walked, s1, s2, or1, gd1, gd2, gf1, gf2, reversed)?
         };
         // The function puts the sections that it computed between those of the walk.
-        *lin = Some(Arc::new(line));
+        *lin = Some(Rc::new(line));
         Ok(stored)
     }
 
@@ -342,7 +342,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         func: &mut dyn BlendSurfRstFunction,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         s2: &SurfaceAdaptor,
         or: Orientation,
@@ -356,7 +356,7 @@ impl Builder {
             approx.is_done()
                 && self.store_data(data, &approx, &walked, s1, s2, or, false, false, false, false, reversed)?
         };
-        *lin = Some(Arc::new(line));
+        *lin = Some(Rc::new(line));
         Ok(stored)
     }
 
@@ -365,7 +365,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         func: &mut dyn BlendRstRstFunction,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         s2: &SurfaceAdaptor,
         or: Orientation,
@@ -378,7 +378,7 @@ impl Builder {
             approx.is_done()
                 && self.store_data(data, &approx, &walked, s1, s2, or, false, false, false, false, false)?
         };
-        *lin = Some(Arc::new(line));
+        *lin = Some(Rc::new(line));
         Ok(stored)
     }
 
@@ -410,7 +410,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         approx: &AppSurface<'_>,
-        lin: &Arc<Line>,
+        lin: &Rc<Line>,
         s1: &SurfaceAdaptor,
         s2: &SurfaceAdaptor,
         or1: Orientation,
@@ -606,7 +606,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         h_guide: &HElSpine,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
         s2: &SurfaceAdaptor,
@@ -643,7 +643,7 @@ impl Builder {
         &mut self,
         data: &mut HSurfData,
         h_guide: &HElSpine,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         pc1: &HArc,
         i1: &HDomain,
@@ -686,7 +686,7 @@ impl Builder {
         &mut self,
         _data: &mut HSurfData,
         h_guide: &HElSpine,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
         s2: &SurfaceAdaptor,
@@ -775,7 +775,7 @@ impl Builder {
         }
         *decroch = if forward { the_walk.decroch_end() } else { the_walk.decroch_start() };
         (*first, *last) = line_bounds(the_walk.line()?)?;
-        *lin = Some(Arc::new(the_walk.line()?.clone()));
+        *lin = Some(Rc::new(the_walk.line()?.clone()));
         Ok(true)
     }
 
@@ -785,7 +785,7 @@ impl Builder {
         &mut self,
         _data: &mut HSurfData,
         h_guide: &HElSpine,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         pc1: &HArc,
         i1: &HDomain,
@@ -884,7 +884,7 @@ impl Builder {
             (the_walk.decroch1_start(), the_walk.decroch2_start())
         };
         (*first, *last) = line_bounds(the_walk.line()?)?;
-        *lin = Some(Arc::new(the_walk.line()?.clone()));
+        *lin = Some(Rc::new(the_walk.line()?.clone()));
         Ok(true)
     }
 
@@ -897,7 +897,7 @@ impl Builder {
         data: &mut HSurfData,
         h_guide: &HElSpine,
         spine: Option<&HSpine>,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
         s2: &SurfaceAdaptor,
@@ -1171,7 +1171,7 @@ impl Builder {
             }
             *intl = end_status(*intl, unseulsuffitfin, &fin);
         }
-        *lin = Some(Arc::new(line));
+        *lin = Some(Rc::new(line));
         Ok(true)
     }
 
@@ -1276,7 +1276,7 @@ impl Builder {
         _data: &mut HSurfData,
         h_guide: &HElSpine,
         additional_h_guide: Option<&HElSpine>,
-        lin: &mut Option<Arc<Line>>,
+        lin: &mut Option<Rc<Line>>,
         s1: &SurfaceAdaptor,
         i1: &HDomain,
         s2: &SurfaceAdaptor,
@@ -1381,7 +1381,7 @@ impl Builder {
             }
         }
         (*first, *last) = line_bounds(the_walk.line()?)?;
-        *lin = Some(Arc::new(the_walk.line()?.clone()));
+        *lin = Some(Rc::new(the_walk.line()?.clone()));
         Ok(true)
     }
 }

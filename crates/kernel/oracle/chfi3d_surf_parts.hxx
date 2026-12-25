@@ -316,6 +316,8 @@ static void contours(L &l, const Body &b, const Index &ix, oracle::Rng &rng) {
       for (int k = 1; k <= f.NbElements(); ++k) {
         o.i(f.IsConstant(k));
         o.t([&](L &q) { q.n(f.Radius(k)); });
+        // For an edge of another contour OCCT reads in front of an array.
+        if (f.Contains(E) != k) continue;
         o.t([&](L &q) { q.i(f.IsConstant(k, E)); });
         o.t([&](L &q) { q.n(f.Radius(k, E)); });
       }

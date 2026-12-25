@@ -8,7 +8,7 @@
 //! fillets along the edges of every body, as surfaces and as a simulation, and the functions below them.
 
 #[path = "../chfi3d_core/common.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 mod common;
 #[path = "parts.rs"]
 mod parts;
