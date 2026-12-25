@@ -5174,10 +5174,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
   by **shading**, not noise; visible edges stay crisp and black, and the borders of a fillet, where
-  the surface goes on without a corner, are faint. Each view is at the scale of the sheet. This is **opt-in** — the default
-  output stays a clean black-on-white line drawing. All three formats **embed the RGB raster**: the
-  PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries it as
-  `<image href="data:image/png;base64,…">`, PDF as an image XObject.
+  the surface goes on without a corner, are faint. Each view is at the scale of the sheet. This is
+  **opt-in** — the default output stays a clean black-on-white line drawing. All three formats
+  **embed the RGB raster**: the PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries
+  it as `<image href="data:image/png;base64,…">`, PDF as an image XObject.
 
   Because this is a **GPU render**, its output is deterministic **per-machine** but is **not** part of
   the cross-platform byte-identity guarantee (its tests assert *structure* — an embedded image / RGB

@@ -504,6 +504,14 @@ impl Renderer {
             }
         }
 
+        // Every face and edge has a texel of its own.
+        let most = STATE_WIDTH as usize * self.device.limits().max_texture_dimension_2d as usize;
+        if model.scene.faces.len().max(model.scene.edges.len()) > most {
+            return Err(format!(
+                "this model has more than the {most} faces or edges the graphics device can tell \
+                 apart"
+            ));
+        }
         let limit = self.device.limits().max_buffer_size;
         let largest = [
             std::mem::size_of_val(&m.positions[..]),
