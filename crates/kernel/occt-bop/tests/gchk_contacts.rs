@@ -129,7 +129,6 @@ fn faults(name: &str, places: std::ops::Range<u32>, size: f64) -> BTreeMap<Strin
 /// The planes and the balls miss each other's pole by the last digit and cross in a circle of 1e-8 mm there. Its curve
 /// on the ball has no numbers, and OCCT goes on without it.
 #[test]
-#[ignore = "fault: math_NewtonMinimum panics (minimum_nd.rs, values[values.min()]) where the eigenvalue is not a number"]
 fn balls_that_touch_at_their_poles_do_not_stop_the_program() {
     let bad = [faults("a ball above a ball", 0..12, 1.), faults("a ball on a block", 412..413, 1.), faults("the same cone turned", 23..24, 200.)];
     assert!(bad.iter().all(|b| b.is_empty()), "{bad:?}");

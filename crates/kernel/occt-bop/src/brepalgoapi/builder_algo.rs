@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use occt_bopds::{GlueEnum, PaveFiller, SectionAttribute, DS};
+use occt_gp::precision;
 use occt_shapeupgrade::UnifySameDomain;
 use occt_topo::Shape;
 
@@ -57,7 +58,7 @@ impl BuilderAlgo {
             shape: Shape::default(),
             report: BopReport::new(),
             run_parallel: occt_bopds::bopalgo::Options::get_parallel_mode(),
-            fuzzy_value: 0.0,
+            fuzzy_value: precision::confusion(),
             use_obb: false,
             arguments: Vec::new(),
             non_destructive: false,
@@ -99,7 +100,7 @@ impl BuilderAlgo {
     }
 
     pub fn set_fuzzy_value(&mut self, fuzz: f64) {
-        self.fuzzy_value = fuzz.max(0.0);
+        self.fuzzy_value = fuzz.max(precision::confusion());
     }
 
     pub fn set_use_obb(&mut self, use_obb: bool) {

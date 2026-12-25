@@ -139,7 +139,6 @@ fn counts(s: &Shape) -> [usize; 3] {
 /// `BOPAlgo_Options` begins with a tolerance of 1e-7, not 0: the sides of two blocks that stand in line in a crooked
 /// place are the same planes but for the last digit.
 #[test]
-#[ignore = "fault: without a tolerance of the user's, simplify_result joins faces only if their planes are equal to the last bit"]
 fn two_blocks_in_line_in_a_crooked_place_become_one() {
     let mut t = occt_gp::Trsf::new();
     let axis = occt_gp::Ax1::new(Pnt::new(1., 2., 3.), Dir::new(1., 2., 3.).unwrap());
