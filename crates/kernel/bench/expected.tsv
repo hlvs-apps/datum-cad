@@ -1,602 +1,602 @@
-issues	115	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	115-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	115-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	117	refused	offset: not done
-issues	119-dimples	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	119-moved	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	119-two-cuts	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side
-issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side
-issues	122	refused	offset: not done
-issues	123	WRONG	box_plain 3.8006 mm too small
-issues	124	missing	box_tight
-issues	125-no-fillet	refused	offset: not done
-issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486
-issues	131	WRONG	the mesh holds 4511.1 of 6618.21 mm3
-issues	132	WRONG	volume -739.8348 for 865.4985, not valid
-issues	158	WRONG	volume 1730.978 for 1736
-issues	160	missing	box_tight
-issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side
-issues	162	WRONG	610.46821 for 615.67773
-issues	163	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	165	WRONG	read back: not valid, read back: open, read back: 2 of 300 points on the wrong side
-issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 232.0847 for 899.5215, read back: not valid, re
-issues	168	WRONG	mesh 0.2791 mm off
-issues	180	WRONG	9.0112909 for 8.925197
-issues	222-again	WRONG	volume 323744.3 for 323765.4, open
-issues	222-each	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	222-fused	WRONG	volume 323738.9 for 323765.4
-issues	223-common	hang	came to: nothing
-issues	223-cut	hang	came to: nothing
-issues	223-fuse	hang	came to: nothing
-issues	225-fuse	WRONG	1 of 300 points on the wrong side
-issues	228-common	WRONG	no solid
-issues	228-cut	WRONG	volume 199244.8 for 99623.93, open
-issues	231-side-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	231-side-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	231-side-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	231-slant-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	231-slant-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	231-slant-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	64-ellipse	refused	offset: not done
-issues	64-spline	refused	offset: not done
-issues	66-ball-post-common	WRONG	no solid
-issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, 144 of 300 points on the wrong side
-issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 54 of 300 points on the wrong side
-issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 of 300 points on the wrong side
-issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side
-cones	86-00-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-00-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-00-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-03-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-03-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-03-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-04-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-04-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-04-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-05-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-05-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-05-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-07-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-07-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-07-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-08-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-08-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-08-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-09-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-09-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-09-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-12-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-12-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-12-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-16-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-16-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-16-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-17-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-17-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-17-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-18-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-18-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-18-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-20-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-20-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-20-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-23-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-23-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-23-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-26-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-26-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-26-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-27-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-27-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-27-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-28-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-28-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-28-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-29-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-29-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-29-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-32-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-32-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-32-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-34-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-34-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-34-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-35-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-35-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-35-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-36-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-36-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-36-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-37-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-37-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-37-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-38-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-38-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-cones	86-38-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	chamfer-cylinder	WRONG	volume 864.9852 for 1095.369, not valid
-calls	chamfer-spline	refused	chamfer: not done
-calls	coil-half-turn	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	coil-one-turn	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	crossed-pipes	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	distance-cone-cylinder-180	WRONG	9.0112909 for 8.925197
-calls	fillet-boss-on-plate	refused	fillet: not done
-calls	fillet-cone	refused	fillet: not done
-calls	fillet-crossed-pipes	refused	fillet: not done
-calls	fillet-ellipse	refused	fillet: not done
-calls	fillet-plate-with-bore	refused	fillet: not done
-calls	fillet-spline	refused	fillet: not done
-calls	fillet-swept	refused	fillet: not done
-calls	grow-L	WRONG	not valid
-calls	grow-box	WRONG	not valid
-calls	grow-spline	refused	offset shape: not done
-calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000
-calls	loft-hexagon-smooth	WRONG	not valid
-calls	loft-smooth	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	mesh-coil	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	mesh-crossed-pipes	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	mesh-loft	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	outline-ellipse	refused	offset: not done
-calls	outline-spline	refused	offset: not done
-calls	path-frenet	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	path-in-space	refused	pipe: not done
-calls	path-kept-upright	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	read-b16_post_in_swept_track	WRONG	not valid
-calls	read-half_offset_turning	WRONG	volume 1269.553 for 3452.201, open
-calls	read-joined_offset_turning	WRONG	volume 6618.209 for 16634.06, open
-calls	read-offset_dome	WRONG	volume 18.99011 for 684.2945, not valid, open
-calls	read-offset_spline_wall	WRONG	volume 0 for -7107.889, not valid
-calls	shell-ellipse	refused	shell: not done
-calls	shell-spline	refused	shell: not done
-calls	spline-less-cross-bore	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	step-smooth-loft	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	thicken-flat	refused	thicken: not done
-calls	tight-box-bend	missing	not ported: BRepBndLib::AddOptimal
-calls	tight-box-coil	missing	not ported: BRepBndLib::AddOptimal
-calls	tight-box-ring-tilted	missing	not ported: BRepBndLib::AddOptimal
-calls	tight-box-spline	missing	not ported: BRepBndLib::AddOptimal
-calls	tight-box-spline-turning	missing	not ported: BRepBndLib::AddOptimal
-pairs	ballring-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-005-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-005-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-005-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-006-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-006-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-006-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-014-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-014-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-014-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-017-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-017-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-017-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-018-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-018-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-018-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-024-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-024-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-024-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-042-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-042-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-042-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-044-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-044-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-044-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-046-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-046-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-046-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-053-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-053-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-053-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-059-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-059-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	ballring-059-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-001-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-001-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-001-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-004-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-004-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-004-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-005-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-005-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-005-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-006-common	inexact	volume 103.9847 for 104.0206
-pairs	cones-006-cut	inexact	volume 451.6845 for 451.6486
-pairs	cones-006-fuse	inexact	volume 661.5167 for 661.4808
-pairs	cones-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-019-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-019-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-019-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-021-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-021-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-021-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-027-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-027-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-027-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-032-common	WRONG	no solid
-pairs	cones-032-cut	WRONG	volume 536.114 for 26.22438, 125 of 300 points on the wrong side
-pairs	cones-032-fuse	WRONG	volume 536.1632 for 562.3384, 11 of 300 points on the wrong side
-pairs	cones-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-037-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-037-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-037-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-040-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-040-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-040-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-048-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-048-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-048-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-049-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-049-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-049-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	cones-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-001-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-001-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-001-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-002-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-002-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-002-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-004-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-004-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-004-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-006-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-006-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-006-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-008-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-008-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-008-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-011-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-011-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-011-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-012-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-012-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-012-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-013-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-013-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-013-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-014-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-014-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-014-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-015-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-015-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-015-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-017-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-017-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-017-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-018-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-018-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-018-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-019-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-019-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-019-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-021-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-021-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-021-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-024-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-024-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-024-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-027-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-027-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-027-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-029-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-029-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-029-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-031-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-031-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-031-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-032-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-032-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-032-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-037-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-037-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-037-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-038-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-038-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-038-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-040-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-040-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-040-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-041-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-041-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-041-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-042-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-042-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-042-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-044-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-044-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-044-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-046-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-046-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-046-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-047-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-047-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-047-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-049-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-049-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-049-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-053-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-053-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-053-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-054-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-054-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-054-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-056-common	WRONG	no solid
-pairs	pins-056-cut	WRONG	volume 1074.021 for 1084.853, 4 of 300 points on the wrong side
-pairs	pins-056-fuse	WRONG	volume 1400.179 for 1400.281, 6 of 300 points on the wrong side, 2 solids
-pairs	pins-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-059-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-059-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-059-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	rings-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-002-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-002-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-002-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-008-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-008-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-008-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-029-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-029-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-029-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-054-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-054-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-054-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	side-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	115	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	115-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	115-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	117	refused	offset: not done	{}
+issues	119-dimples	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	119-moved	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	119-two-cuts	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side	{}
+issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side	{}
+issues	122	refused	offset: not done	{}
+issues	123	WRONG	box_plain 3.8006 mm too small	{}
+issues	124	missing	box_tight	{}
+issues	125-no-fillet	refused	offset: not done	{}
+issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486	{}
+issues	131	WRONG	the mesh holds 4511.1 of 6618.21 mm3	{}
+issues	132	WRONG	volume -739.8348 for 865.4985, not valid	{}
+issues	158	WRONG	volume 1730.978 for 1736	{}
+issues	160	missing	box_tight	{}
+issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side	{}
+issues	162	WRONG	610.46821 for 615.67773	{}
+issues	163	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	165	WRONG	read back: not valid, read back: open, read back: 2 of 300 points on the wrong side	{}
+issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 232.0847 for 899.5215, read back: not valid, re	{}
+issues	168	WRONG	mesh 0.2791 mm off	{}
+issues	180	WRONG	9.0112909 for 8.925197	{}
+issues	222-again	WRONG	volume 323744.3 for 323765.4, open	{}
+issues	222-each	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	222-fused	WRONG	volume 323738.9 for 323765.4	{}
+issues	223-common	hang	came to: nothing	{}
+issues	223-cut	hang	came to: nothing	{}
+issues	223-fuse	hang	came to: nothing	{}
+issues	225-fuse	WRONG	1 of 300 points on the wrong side	{}
+issues	228-common	WRONG	no solid	{}
+issues	228-cut	WRONG	volume 199244.8 for 99623.93, open	{}
+issues	231-side-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	231-side-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	231-side-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	231-slant-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	231-slant-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	231-slant-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+issues	64-ellipse	refused	offset: not done	{}
+issues	64-spline	refused	offset: not done	{}
+issues	66-ball-post-common	WRONG	no solid	{}
+issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, 144 of 300 points on the wrong side	{}
+issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 54 of 300 points on the wrong side	{}
+issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 of 300 points on the wrong side	{}
+issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{}
+cones	86-00-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-00-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-00-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-03-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-03-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-03-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-04-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-04-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-04-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-05-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-05-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-05-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-07-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-07-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-07-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-08-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-08-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-08-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-09-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-09-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-09-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-12-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-12-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-12-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-16-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-16-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-16-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-17-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-17-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-17-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-18-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-18-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-18-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-20-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-20-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-20-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-23-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-23-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-23-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-26-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-26-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-26-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-27-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-27-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-27-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-28-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-28-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-28-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-29-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-29-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-29-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-32-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-32-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-32-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-34-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-34-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-34-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-35-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-35-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-35-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-36-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-36-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-36-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-37-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-37-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-37-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-38-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-38-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+cones	86-38-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	chamfer-cylinder	WRONG	volume 864.9852 for 1095.369, not valid	{}
+calls	chamfer-spline	refused	chamfer: not done	{}
+calls	coil-half-turn	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	coil-one-turn	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	crossed-pipes	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	distance-cone-cylinder-180	WRONG	9.0112909 for 8.925197	{}
+calls	fillet-boss-on-plate	refused	fillet: not done	{}
+calls	fillet-cone	refused	fillet: not done	{}
+calls	fillet-crossed-pipes	refused	fillet: not done	{}
+calls	fillet-ellipse	refused	fillet: not done	{}
+calls	fillet-plate-with-bore	refused	fillet: not done	{}
+calls	fillet-spline	refused	fillet: not done	{}
+calls	fillet-swept	refused	fillet: not done	{}
+calls	grow-L	WRONG	not valid	{}
+calls	grow-box	WRONG	not valid	{}
+calls	grow-spline	refused	offset shape: not done	{}
+calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000	{}
+calls	loft-hexagon-smooth	WRONG	not valid	{}
+calls	loft-smooth	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	mesh-coil	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	mesh-crossed-pipes	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	mesh-loft	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	outline-ellipse	refused	offset: not done	{}
+calls	outline-spline	refused	offset: not done	{}
+calls	path-frenet	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	path-in-space	refused	pipe: not done	{}
+calls	path-kept-upright	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	read-b16_post_in_swept_track	WRONG	not valid	{}
+calls	read-half_offset_turning	WRONG	volume 1269.553 for 3452.201, open	{}
+calls	read-joined_offset_turning	WRONG	volume 6618.209 for 16634.06, open	{}
+calls	read-offset_dome	WRONG	volume 18.99011 for 684.2945, not valid, open	{}
+calls	read-offset_spline_wall	WRONG	volume 0 for -7107.889, not valid	{}
+calls	shell-ellipse	refused	shell: not done	{}
+calls	shell-spline	refused	shell: not done	{}
+calls	spline-less-cross-bore	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	step-smooth-loft	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+calls	thicken-flat	refused	thicken: not done	{}
+calls	tight-box-bend	missing	not ported: BRepBndLib::AddOptimal	{}
+calls	tight-box-coil	missing	not ported: BRepBndLib::AddOptimal	{}
+calls	tight-box-ring-tilted	missing	not ported: BRepBndLib::AddOptimal	{}
+calls	tight-box-spline	missing	not ported: BRepBndLib::AddOptimal	{}
+calls	tight-box-spline-turning	missing	not ported: BRepBndLib::AddOptimal	{}
+pairs	ballring-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-005-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-005-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-005-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-006-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-006-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-006-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-014-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-014-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-014-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-017-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-017-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-017-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-018-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-018-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-018-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-024-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-024-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-024-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-042-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-042-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-042-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-044-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-044-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-044-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-046-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-046-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-046-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-053-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-053-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-053-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-059-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-059-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	ballring-059-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-001-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-001-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-001-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-004-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-004-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-004-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-005-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-005-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-005-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-006-common	inexact	volume 103.9847 for 104.0206	{}
+pairs	cones-006-cut	inexact	volume 451.6845 for 451.6486	{}
+pairs	cones-006-fuse	inexact	volume 661.5167 for 661.4808	{}
+pairs	cones-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-019-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-019-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-019-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-021-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-021-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-021-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-027-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-027-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-027-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-032-common	WRONG	no solid	{}
+pairs	cones-032-cut	WRONG	volume 536.114 for 26.22438, 125 of 300 points on the wrong side	{}
+pairs	cones-032-fuse	WRONG	volume 536.1632 for 562.3384, 11 of 300 points on the wrong side	{}
+pairs	cones-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-037-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-037-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-037-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-040-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-040-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-040-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-048-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-048-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-048-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-049-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-049-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-049-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	cones-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-001-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-001-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-001-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-002-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-002-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-002-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-004-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-004-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-004-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-006-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-006-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-006-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-007-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-007-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-007-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-008-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-008-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-008-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-011-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-011-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-011-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-012-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-012-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-012-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-013-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-013-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-013-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-014-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-014-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-014-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-015-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-015-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-015-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-016-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-016-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-016-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-017-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-017-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-017-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-018-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-018-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-018-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-019-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-019-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-019-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-021-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-021-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-021-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-023-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-023-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-023-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-024-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-024-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-024-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-027-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-027-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-027-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-028-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-028-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-028-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-029-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-029-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-029-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-031-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-031-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-031-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-032-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-032-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-032-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-036-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-036-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-036-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-037-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-037-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-037-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-038-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-038-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-038-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-040-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-040-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-040-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-041-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-041-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-041-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-042-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-042-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-042-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-043-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-043-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-043-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-044-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-044-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-044-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-046-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-046-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-046-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-047-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-047-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-047-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-049-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-049-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-049-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-050-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-050-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-050-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-053-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-053-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-053-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-054-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-054-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-054-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-056-common	WRONG	no solid	{}
+pairs	pins-056-cut	WRONG	volume 1074.021 for 1084.853, 4 of 300 points on the wrong side	{}
+pairs	pins-056-fuse	WRONG	volume 1400.179 for 1400.281, 6 of 300 points on the wrong side, 2 solids	{}
+pairs	pins-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-059-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-059-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	pins-059-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-000-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-000-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-000-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-003-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-003-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-003-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-020-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-020-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-020-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-052-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-052-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-052-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	rings-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-002-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-002-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-002-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-008-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-008-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-008-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-009-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-009-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-009-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-010-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-010-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-010-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-022-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-022-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-022-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-025-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-025-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-025-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-026-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-026-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-026-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-029-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-029-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-029-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-033-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-034-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-034-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-034-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-035-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-035-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-035-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-039-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-039-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-039-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-045-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-045-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-045-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-051-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-051-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-051-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-054-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-054-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-054-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-058-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-058-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}
+pairs	side-058-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc	{}

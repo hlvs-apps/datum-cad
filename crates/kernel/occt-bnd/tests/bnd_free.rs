@@ -6,7 +6,7 @@ use occt_bnd::geom_bnd_lib2d::{add_curve2d_optimal_range, add_curve2d_range};
 use occt_bnd::geom_bnd_surface::{add_surface_optimal_range, add_surface_range};
 use occt_bnd::{BndBox, BndBox2d, BndObb, Result};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
-use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, Surface};
+use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, Surface};
 use occt_gp::{Dir, Pnt, XYZ};
 use occt_testkit::{fs, golden, ulps};
 use occt_topo::brep::tool as bt;
@@ -58,6 +58,17 @@ fn is_part_of_bezier(s: &Surface, u: &[f64]) -> bool {
     match s {
         Surface::Bezier(_) => !(u[0] == 0. && u[1] == 1. && u[2] == 0. && u[3] == 1.),
         Surface::Offset(o) => is_part_of_bezier(o.basis_surface(), u),
+        _ => false,
+    }
+}
+/// OCCT boxes a part that leaves the period of a closed spline surface by points on it, the port by its poles.
+fn surface_leaves_period(s: &Surface, u: &[f64]) -> bool {
+    match s {
+        Surface::BSpline(b) => {
+            let (u1, u2, v1, v2) = b.bounds();
+            b.is_u_periodic() && (u[0] < u1 || u[1] > u2) || b.is_v_periodic() && (u[2] < v1 || u[3] > v2)
+        }
+        Surface::Offset(o) => surface_leaves_period(o.basis_surface(), u),
         _ => false,
     }
 }
@@ -170,7 +181,7 @@ fn run(name: &str) {
                     let s = bt::surface(&Face::from_shape_unchecked(shape.clone())).0.unwrap();
                     let a = GeomAdaptorSurface::new(&s).unwrap();
                     let add = |b: &mut BndBox| add_surface_range(&a, u[0], u[1], u[2], u[3], u[4], b);
-                    let truth = if is_part_of_bezier(&s, &u) || is_ring(&s) {
+                    let truth = if is_part_of_bezier(&s, &u) || surface_leaves_period(&s, &u) || is_ring(&s) {
                         let at = |p: Pnt| vec![p.x(), p.y(), p.z()];
                         Truth::Points(steps(u[0], u[1]).flat_map(|x| steps(u[2], u[3]).map(move |y| (x, y))).map(|(x, y)| at(a.d0(x, y).unwrap())).collect())
                     } else {

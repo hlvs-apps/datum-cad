@@ -110,7 +110,6 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("text {seen:.4}/{hidden:.4}");
         }
         "tightbox" => say_box(&shape(1)?),
-        "ds" => crate::ds::run(arguments)?,
         "strip" => {
             say!("truth_area 615.677730"); // Its width times the length of its edge, added up from chords.
             let s = strip_of_issue_162()?;

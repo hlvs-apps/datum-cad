@@ -427,60 +427,92 @@ fn nb_samples_of_part(h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64) -> (i32,
 
 // ------------------------------------------------------------------------------------------- bspline, swept, offset surfaces
 
-/// GeomBndLib_BSplineSurface::Box.
+/// GeomBndLib_BSplineSurface::Box: the box of the poles that the part depends on. A part that leaves the period of a
+/// closed surface is followed through it, where OCCT takes points on a grid and misses what bulges out between them
+/// (DEPARTURES.md); so does the port where a part goes on beyond the ends of an open surface.
 fn bspline_box(g: &BSplineSurface, h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
-    let ptol = precision::parametric(precision::confusion());
-    let (umin_p, umax_p, vmin_p, vmax_p) = g.bounds();
-    let out = (u1 - umin_p) < -ptol || (v1 - vmin_p) < -ptol || (u2 - umax_p) > ptol || (v2 - vmax_p) > ptol;
-    if out {
+    let (ufirst, ulast, vfirst, vlast) = g.bounds();
+    let along_u = SplineWay {
+        knots: g.u_knots(),
+        mults: g.u_multiplicities(),
+        degree: g.u_degree(),
+        poles: g.nb_u_poles(),
+        first: ufirst,
+        last: ulast,
+        periodic: g.is_u_periodic(),
+    };
+    let along_v = SplineWay {
+        knots: g.v_knots(),
+        mults: g.v_multiplicities(),
+        degree: g.v_degree(),
+        poles: g.nb_v_poles(),
+        first: vfirst,
+        last: vlast,
+        periodic: g.is_v_periodic(),
+    };
+    let (Some(rows), Some(columns)) = (along_u.poles_of(u1, u2), along_v.poles_of(v1, v2)) else {
         let nu = 2 * (g.u_degree() + 1) * (g.nb_u_knots() - 1);
         let nv = 2 * (g.v_degree() + 1) * (g.nb_v_knots() - 1);
         return sampled_box(h, nu.min(50), nv.min(50), u1, u2, v1, v2, tol);
-    }
+    };
     let mut b = BndBox::new();
-    let nu = g.nb_u_poles();
-    let nv = g.nb_v_poles();
-    let (mut ui0, mut ui1, mut vi0, mut vi1) = (1, nu, 1, nv);
-    let up = g.is_u_periodic();
-    let vp = g.is_v_periodic();
-    if u1 > umin_p || u2 < umax_p {
-        (ui0, ui1) = poles_indexes(g.u_knots(), g.u_multiplicities(), g.u_degree(), u1, u2, nu, up);
-    }
-    if v1 > vmin_p || v2 < vmax_p {
-        (vi0, vi1) = poles_indexes(g.v_knots(), g.v_multiplicities(), g.v_degree(), v1, v2, nv, vp);
-    }
-    for i in ui0..=ui1 {
-        let mut ip = i;
-        if up && ip > nu {
-            ip -= nu;
-        }
-        for j in vi0..=vi1 {
-            let mut jp = j;
-            if vp && jp > nv {
-                jp -= nv;
-            }
-            b.add_pnt(&g.pole(ip, jp)?);
+    for &i in &rows {
+        for &j in &columns {
+            b.add_pnt(&g.pole(i, j)?);
         }
     }
     b.enlarge(tol);
     Ok(b)
 }
 
-/// ComputePolesIndexes of GeomBndLib_BSplineSurface.cxx.
-fn poles_indexes(knots: &[f64], mults: &[i32], degree: i32, min: f64, max: f64, max_pole: i32, periodic: bool) -> (i32, i32) {
-    let n = knots.len() as i32;
-    let mut lo = occt_bspl::bsplclib::hunt(knots, min).clamp(1, n);
-    let mut hi = occt_bspl::bsplclib::hunt(knots, max) + 1;
-    hi = hi.clamp(1, n);
-    let mult = mults[hi as usize - 1];
-    lo = occt_bspl::bsplclib::pole_index(degree, lo, periodic, mults) + 1;
-    lo = lo.max(1);
-    hi = occt_bspl::bsplclib::pole_index(degree, hi, periodic, mults) + 1;
-    hi += degree - mult;
-    if !periodic {
-        hi = hi.min(max_pole);
+/// One of the two parameters of a spline surface.
+struct SplineWay<'a> {
+    knots: &'a [f64],
+    mults: &'a [i32],
+    degree: i32,
+    poles: i32,
+    first: f64,
+    last: f64,
+    periodic: bool,
+}
+
+impl SplineWay<'_> {
+    /// The poles on which the surface depends between `a` and `b`; `None` beyond the ends of an open surface.
+    fn poles_of(&self, a: f64, b: f64) -> Option<Vec<i32>> {
+        let tol = precision::parametric(precision::confusion());
+        let mut parts = vec![(a, b)];
+        if a - self.first < -tol || b - self.last > tol {
+            if !self.periodic {
+                return None;
+            }
+            let (a, b) = (a.min(b), a.max(b));
+            let period = self.last - self.first;
+            parts = vec![(self.first, self.last)];
+            if b - a < period - tol {
+                let (a, b) = elclib::adjust_periodic(self.first, self.last, tol, a, b);
+                parts = if b <= self.last { vec![(a, b)] } else { vec![(a, self.last), (self.first, b - period)] };
+            }
+        }
+        let mut found = vec![];
+        for (a, b) in parts {
+            let (from, to) = if a > self.first || b < self.last { self.poles_indexes(a, b) } else { (1, self.poles) };
+            found.extend((from..=to).map(|i| if self.periodic { (i - 1).rem_euclid(self.poles) + 1 } else { i }));
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
     }
-    (lo, hi)
+
+    /// ComputePolesIndexes of GeomBndLib_BSplineSurface.cxx, for a range within the bounds.
+    fn poles_indexes(&self, min: f64, max: f64) -> (i32, i32) {
+        let n = self.knots.len() as i32;
+        let lo = occt_bspl::bsplclib::hunt(self.knots, min).clamp(1, n);
+        let hi = (occt_bspl::bsplclib::hunt(self.knots, max) + 1).clamp(1, n);
+        let mult = self.mults[hi as usize - 1];
+        let lo = (occt_bspl::bsplclib::pole_index(self.degree, lo, self.periodic, self.mults) + 1).max(1);
+        let hi = occt_bspl::bsplclib::pole_index(self.degree, hi, self.periodic, self.mults) + 1 + self.degree - mult;
+        (lo, if self.periodic { hi } else { hi.min(self.poles) })
+    }
 }
 
 /// The clamping of a range to a non-periodic basis curve shared by the swept evaluators.

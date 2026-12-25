@@ -308,7 +308,10 @@ fn bezier_box(h: &HCurve, bz: &BezierCurve, u1: f64, u2: f64, tol: f64) -> Resul
 /// GeomBndLib_BSplineCurve::Box(U1, U2, Tol).
 fn bspline_box(h: &HCurve, bs: &BSplineCurve, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
     let (mut a1, mut a2) = (u1, u2);
-    let seg = if (bs.first_parameter() - a1).abs() > parametric(tol) || (bs.last_parameter() - a2).abs() > parametric(tol) {
+    // More than once round a closed curve is all of it. OCCT takes the part that is left after whole periods.
+    let is_whole = bs.is_periodic() && a2 - a1 > bs.last_parameter() - bs.first_parameter() + p_confusion();
+    let is_part = (bs.first_parameter() - a1).abs() > parametric(tol) || (bs.last_parameter() - a2).abs() > parametric(tol);
+    let seg = if is_part && !is_whole {
         let mut s = bs.clone();
         if s.is_periodic() {
             (a1, a2) = elclib::adjust_periodic(s.first_parameter(), s.last_parameter(), p_confusion(), a1, a2);
