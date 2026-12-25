@@ -196,6 +196,11 @@ impl ReShape {
         self.new_shapes.add(&newshape);
     }
 
+    /// All shapes that were replaced, and what they were replaced by.
+    pub fn recorded(&self) -> impl Iterator<Item = &Shape> {
+        self.map.iter().flat_map(|(old, new)| [old, &new.result])
+    }
+
     pub fn is_recorded(&self, ashape: &Shape) -> bool {
         let mut shape = ashape.clone();
         if self.consider_location {

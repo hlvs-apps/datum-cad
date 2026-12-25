@@ -30,6 +30,7 @@ occt-projapprox = { path = "../occt-projapprox" }
 occt-check = { path = "../occt-check" }
 
 [dev-dependencies]
+occt-bop = { path = "../occt-bop" }
 occt-prim = { path = "../occt-prim" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }

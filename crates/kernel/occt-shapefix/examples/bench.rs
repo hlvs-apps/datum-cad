@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use occt_gp::precision;
 use occt_shapeanalysis::shape_extend::WireData;
+use occt_shapefix::shapefix::least_edge_size;
 use occt_shapefix::{
-    least_edge_size, ShapeFixRoot, ShapeFixShapeTolerance, ShapeFixWireSegment,
+    ShapeFixRoot, ShapeFixShapeTolerance, ShapeFixWireSegment,
 };
 use occt_topo::brep_tools;
 use occt_topo::{Builder, Orientation, ShapeEnum};
@@ -78,7 +79,7 @@ fn main() {
     bench("least_edge_size", N, || {
         let mut sum = 0.0;
         for _ in 0..N {
-            sum += least_edge_size(&box_shape);
+            sum += least_edge_size(&box_shape).unwrap();
         }
         sum
     });

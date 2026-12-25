@@ -35,12 +35,6 @@ pub struct SmallEdges {
     pub multi: MapOfShape,
 }
 
-fn unbind<V>(m: &mut IndexedDataMapOfShape<V>, k: &Shape) {
-    let i = m.find_index(k);
-    if i != 0 {
-        m.remove_from_index(i);
-    }
-}
 fn is_manifold(e: &Shape) -> bool {
     matches!(e.orientation(), Orientation::Forward | Orientation::Reversed)
 }

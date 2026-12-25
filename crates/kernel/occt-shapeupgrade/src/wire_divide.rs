@@ -40,7 +40,7 @@ impl Default for WireDivide {
             split3d: split_curve3d(Split3d::Plain),
             split2d: split_curve2d(Split2d::Plain),
             edge_divide: EdgeDivide::new(false),
-            transfer: TransferParamTool::Proj(TransferParametersProj::new()),
+            transfer: TransferParamTool::Proj(Box::default()),
             edge_mode: 2,
             small_bezier: false,
             status: 0,

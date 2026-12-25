@@ -67,19 +67,19 @@ impl CanonicalRecognition {
             ShapeEnum::Shell => self.surface_of_shell(tol, target)?,
             ShapeEnum::Edge => {
                 let r = self.surface_of_edge(&as_e(&self.shape.clone()), tol, target, e)?;
-                self.gap = r.map_or(self.gap, |r| r.1);
-                r.map(|r| r.0)
+                self.gap = r.map_or(self.gap, |r| r.gap);
+                r
             }
             ShapeEnum::Wire => self.surface_of_wire(tol, target, e)?,
-            _ => None,
+            _ => return Ok(false),
         };
         match found {
-            Some(f) => {
+            Some(Converted { of_kind: Some(f), .. }) => {
                 *e = f;
                 Ok(true)
             }
-            None => {
-                if matches!(self.kind(), ShapeEnum::Edge | ShapeEnum::Wire) {
+            _ => {
+                if found.is_some() || matches!(self.kind(), ShapeEnum::Edge | ShapeEnum::Wire) {
                     self.status = 1;
                 }
                 Ok(false)
@@ -140,7 +140,7 @@ impl CanonicalRecognition {
         let mut e = Elementary { pos: *c.position(), params: [c.semi_angle(), c.ref_radius()] };
         let ok = self.is_round(SurfaceType::Cone, tol, &mut e, 1)?;
         if ok {
-            *c = Cone::new(e.pos, e.params[0], e.params[1])?;
+            *c = Cone::new_no_check(e.pos, e.params[0], e.params[1]);
         }
         Ok(ok)
     }
@@ -161,16 +161,23 @@ impl CanonicalRecognition {
             return Ok(None);
         }
         match self.kind() {
-            ShapeEnum::Edge => self.curve_of_edge(&as_e(&self.shape.clone()), tol, target),
+            ShapeEnum::Edge => {
+                let found = self.curve_of_edge(&as_e(&self.shape.clone()), tol, target)?;
+                Ok(self.of_kind(found))
+            }
             ShapeEnum::Wire => {
                 let edges: Vec<Shape> = TIter::of(&self.shape).collect();
                 let Some((first, others)) = edges.split_first() else {
                     self.status = 1;
                     return Ok(None);
                 };
-                let Some(c) = self.curve_of_edge(&as_e(first), tol, target)? else { return Ok(None) };
+                let found = self.curve_of_edge(&as_e(first), tol, target)?;
+                let Some(c) = self.of_kind(found) else { return Ok(None) };
+                // A curve of another kind leaves the numbers of the curve before it.
+                let mut d = Conic { pos: Ax2::default(), params: [0.; 2] };
                 for e in others {
-                    let Some(d) = self.curve_of_edge(&as_e(e), tol, target)? else { return Ok(None) };
+                    let Some(found) = self.curve_of_edge(&as_e(e), tol, target)? else { return Ok(None) };
+                    d = found.unwrap_or(d);
                     let nb = if target == CurveType::Ellipse { 2 } else { usize::from(target == CurveType::Circle) };
                     let is_near = (0..nb).all(|i| (c.params[i] - d.params[i]).abs() <= tol);
                     let lin_tol = if target == CurveType::Line { INFINITE } else { tol };
@@ -185,6 +192,14 @@ impl CanonicalRecognition {
                 Ok(None)
             }
         }
+    }
+
+    /// SetConicParameters: a curve of another kind is no answer.
+    fn of_kind(&mut self, found: Option<Option<Conic>>) -> Option<Conic> {
+        if matches!(found, Some(None)) {
+            self.status = 1;
+        }
+        found.flatten()
     }
 
     pub fn is_line(&mut self, tol: f64) -> Result<Option<Lin>> {
@@ -206,53 +221,60 @@ impl CanonicalRecognition {
     }
 
     /// GetSurface for a face.
-    fn surface_of_face(&mut self, f: &Face, tol: f64, target: SurfaceType) -> Result<Option<Elementary>> {
+    fn surface_of_face(&mut self, f: &Face, tol: f64, target: SurfaceType) -> Result<Option<Converted>> {
         self.status = 0;
         let (Some(s), loc) = bt::surface(f) else {
             self.status = 1;
             return Ok(None);
         };
-        Ok(match analytical(&s, &loc, tol, target)? {
-            Some((e, gap)) => {
-                self.gap = gap;
-                Some(e)
-            }
-            None => None,
-        })
+        let found = converted(&s, &loc, tol, target)?;
+        self.gap = found.map_or(self.gap, |f| f.gap);
+        Ok(found)
     }
 
-    /// GetSurface for a shell. OCCT compares the surface of the first face with itself, so the other faces only have to be
-    /// of the same kind.
-    fn surface_of_shell(&mut self, tol: f64, target: SurfaceType) -> Result<Option<Elementary>> {
+    /// GetSurface for a shell. OCCT compares the surface of the first face with itself, so the other faces only have to
+    /// have an elementary surface.
+    fn surface_of_shell(&mut self, tol: f64, target: SurfaceType) -> Result<Option<Converted>> {
         let faces: Vec<Shape> = TIter::of(&self.shape).collect();
         let Some((first, others)) = faces.split_first() else {
             self.status = 1;
             return Ok(None);
         };
-        let Some(e) = self.surface_of_face(&as_f(first), tol, target)? else { return Ok(None) };
+        let Some(c) = self.surface_of_face(&as_f(first), tol, target)? else { return Ok(None) };
         for f in others {
             if self.surface_of_face(&as_f(f), tol, target)?.is_none() {
                 return Ok(None);
             }
+            if let Some(e) = &c.of_kind {
+                if !is_same_surface(target, tol, e, e) {
+                    return Ok(None);
+                }
+            }
         }
-        Ok(is_same_surface(target, tol, &e, &e)?.then_some(e))
+        Ok(Some(c))
     }
 
-    /// GetSurface for an edge: of the surfaces it has curves on, the one nearest to `near`. With it the distance.
-    fn surface_of_edge(&mut self, e: &Edge, tol: f64, target: SurfaceType, near: &Elementary) -> Result<Option<(Elementary, f64)>> {
+    /// GetSurface for an edge: of the surfaces it has curves on, the one nearest to `near`.
+    fn surface_of_edge(&mut self, e: &Edge, tol: f64, target: SurfaceType, near: &Elementary) -> Result<Option<Converted>> {
         let mut found = vec![];
         for j in 1.. {
             let Some((_, Some(s), loc, _, _)) = bt::curve_on_surface_index(e, j) else { break };
-            found.extend(analytical(&s, &loc, tol, target)?);
+            found.extend(converted(&s, &loc, tol, target)?);
         }
         let mut best = None;
-        let mut least = precision::REAL_LAST;
-        let nb = found.len();
-        for f in found {
-            let d = if nb == 1 { 0. } else { deviation(target, near, &f.0) };
-            if d < least {
-                least = d;
-                best = Some(f);
+        if found.len() == 1 {
+            best = found.pop();
+        } else {
+            let mut least = precision::REAL_LAST;
+            // A surface of another kind leaves the numbers of the one before it.
+            let mut last = Elementary { pos: Ax3::default(), params: [0.; 2] };
+            for f in found {
+                last = f.of_kind.unwrap_or(last);
+                let d = deviation(target, near, &last);
+                if d < least {
+                    least = d;
+                    best = Some(f);
+                }
             }
         }
         if best.is_none() {
@@ -262,25 +284,26 @@ impl CanonicalRecognition {
     }
 
     /// GetSurface for a wire.
-    fn surface_of_wire(&mut self, tol: f64, target: SurfaceType, near: &Elementary) -> Result<Option<Elementary>> {
+    fn surface_of_wire(&mut self, tol: f64, target: SurfaceType, near: &Elementary) -> Result<Option<Converted>> {
         let edges: Vec<Shape> = TIter::of(&self.shape).collect();
         let Some((first, others)) = edges.split_first() else {
             self.status = 1;
             return Ok(None);
         };
-        let Some((e, gap)) = self.surface_of_edge(&as_e(first), tol, target, near)?.filter(|_| self.status == 0) else { return Ok(None) };
+        let Some(c) = self.surface_of_edge(&as_e(first), tol, target, near)?.filter(|_| self.status == 0) else { return Ok(None) };
+        let e = c.of_kind.unwrap_or(*near);
         for x in others {
-            let Some((f, _)) = self.surface_of_edge(&as_e(x), tol, target, &e)?.filter(|_| self.status == 0) else { return Ok(None) };
-            if !is_same_surface(target, tol, &e, &f)? {
+            let Some(f) = self.surface_of_edge(&as_e(x), tol, target, &e)?.filter(|_| self.status == 0) else { return Ok(None) };
+            if !is_same_surface(target, tol, &e, &f.of_kind.unwrap_or(e)) {
                 return Ok(None);
             }
         }
-        self.gap = gap;
-        Ok(Some(e))
+        self.gap = c.gap;
+        Ok(Some(c))
     }
 
-    /// GetCurve.
-    fn curve_of_edge(&mut self, e: &Edge, tol: f64, target: CurveType) -> Result<Option<Conic>> {
+    /// GetCurve: the inner answer is None when the curve became one of another kind.
+    fn curve_of_edge(&mut self, e: &Edge, tol: f64, target: CurveType) -> Result<Option<Option<Conic>>> {
         self.status = 0;
         let (Some(c), loc, f, l) = bt::curve(e) else {
             self.status = 1;
@@ -292,16 +315,16 @@ impl CanonicalRecognition {
             c.transform(loc.transformation())?;
         }
         self.gap = found.gap;
-        Ok(match &c {
-            Curve::Line(l) => {
+        Ok(Some(match &c {
+            Curve::Line(l) if target == CurveType::Line => {
                 let mut pos = Ax2::default();
                 pos.set_axis(l.position())?;
                 Some(Conic { pos, params: [0.; 2] })
             }
-            Curve::Circle(c) => Some(Conic { pos: *c.position(), params: [c.radius(), 0.] }),
-            Curve::Ellipse(c) => Some(Conic { pos: *c.position(), params: [c.major_radius(), c.minor_radius()] }),
+            Curve::Circle(c) if target == CurveType::Circle => Some(Conic { pos: *c.position(), params: [c.radius(), 0.] }),
+            Curve::Ellipse(c) if target == CurveType::Ellipse => Some(Conic { pos: *c.position(), params: [c.major_radius(), c.minor_radius()] }),
             _ => None,
-        })
+        }))
     }
 
     /// GetSurfaceByLS: moves the surface so that points along the wire lie nearer.
@@ -365,8 +388,15 @@ impl CanonicalRecognition {
     }
 }
 
-/// The elementary surface of the wanted kind that a surface is, moved to its place, with the distance.
-fn analytical(s: &HSurface, loc: &Location, tol: f64, target: SurfaceType) -> Result<Option<(Elementary, f64)>> {
+/// The elementary surface that a surface is, moved to its place.
+#[derive(Clone, Copy, Debug)]
+struct Converted {
+    /// None when it is of another kind than the wanted one.
+    of_kind: Option<Elementary>,
+    gap: f64,
+}
+
+fn converted(s: &HSurface, loc: &Location, tol: f64, target: SurfaceType) -> Result<Option<Converted>> {
     let found = surf_to_ana_surf(s, tol, Goal::Target(target))?;
     let Some(new) = found.surface else { return Ok(None) };
     let mut new = (*new).clone();
@@ -374,26 +404,27 @@ fn analytical(s: &HSurface, loc: &Location, tol: f64, target: SurfaceType) -> Re
         new.transform(loc.transformation())?;
     }
     let a = GeomAdaptorSurface::new(&std::sync::Arc::new(new))?;
-    if a.get_type() != target {
-        return Ok(None);
-    }
-    let (pos, params) = match target {
-        SurfaceType::Plane => (*a.plane()?.position(), [0.; 2]),
-        SurfaceType::Cylinder => {
-            let c = a.cylinder()?;
-            (*c.position(), [c.radius(), 0.])
+    let of_kind = if a.get_type() != target {
+        None
+    } else {
+        match target {
+            SurfaceType::Plane => Some((*a.plane()?.position(), [0.; 2])),
+            SurfaceType::Cylinder => {
+                let c = a.cylinder()?;
+                Some((*c.position(), [c.radius(), 0.]))
+            }
+            SurfaceType::Cone => {
+                let c = a.cone()?;
+                Some((*c.position(), [c.semi_angle(), c.ref_radius()]))
+            }
+            SurfaceType::Sphere => {
+                let c = a.sphere()?;
+                Some((*c.position(), [c.radius(), 0.]))
+            }
+            _ => None,
         }
-        SurfaceType::Cone => {
-            let c = a.cone()?;
-            (*c.position(), [c.semi_angle(), c.ref_radius()])
-        }
-        SurfaceType::Sphere => {
-            let c = a.sphere()?;
-            (*c.position(), [c.radius(), 0.])
-        }
-        _ => return Ok(None),
     };
-    Ok(Some((Elementary { pos, params }, found.gap)))
+    Ok(Some(Converted { of_kind: of_kind.map(|(pos, params)| Elementary { pos, params }), gap: found.gap }))
 }
 
 fn is_coaxial(a: &Ax1, b: &Ax1, tol: f64, lin_tol: f64) -> bool {
@@ -402,22 +433,22 @@ fn is_coaxial(a: &Ax1, b: &Ax1, tol: f64, lin_tol: f64) -> bool {
 }
 
 /// CompareSurfParams.
-fn is_same_surface(target: SurfaceType, tol: f64, a: &Elementary, b: &Elementary) -> Result<bool> {
+fn is_same_surface(target: SurfaceType, tol: f64, a: &Elementary, b: &Elementary) -> bool {
     if target != SurfaceType::Plane && (a.params[0] - b.params[0]).abs() > tol {
-        return Ok(false);
+        return false;
     }
     if target == SurfaceType::Sphere {
-        return Ok(a.pos.location().square_distance(b.pos.location()) <= tol * tol);
+        return a.pos.location().square_distance(b.pos.location()) <= tol * tol;
     }
     let lin_tol = if matches!(target, SurfaceType::Cylinder | SurfaceType::Cone) { INFINITE } else { tol };
     if !is_coaxial(a.pos.axis(), b.pos.axis(), tol, lin_tol) {
-        return Ok(false);
+        return false;
     }
     if target == SurfaceType::Cone {
-        let apex = |e: &Elementary| -> Result<Pnt> { Ok(Cone::new(e.pos, e.params[0], e.params[1])?.apex()) };
-        return Ok(apex(a)?.square_distance(&apex(b)?) <= tol * tol);
+        let apex = |e: &Elementary| Cone::new_no_check(e.pos, e.params[0], e.params[1]).apex();
+        return apex(a).square_distance(&apex(b)) <= tol * tol;
     }
-    Ok(true)
+    true
 }
 
 /// DeviationSurfParams.

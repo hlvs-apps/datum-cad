@@ -1388,7 +1388,7 @@ impl ShapeAnalysisWire {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
-        let Ok(d1_1) = c2d1.d1(b1) else {
+        let Ok(d1_1) = Geom2dAdaptorCurve::new(&c2d1).and_then(|c| c.d1(b1)) else {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
@@ -1402,7 +1402,7 @@ impl ShapeAnalysisWire {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
-        let Ok(d1_2) = c2d2.d1(a2) else {
+        let Ok(d1_2) = Geom2dAdaptorCurve::new(&c2d2).and_then(|c| c.d1(a2)) else {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };

@@ -42,19 +42,19 @@ fn topo_shape_suite() {
 
         // ShapeTolerance
         let mut st = ShapeTolerance::new();
-        let tmin = st.tolerance(&shape, -1, ShapeEnum::Shape);
-        let tavg = st.tolerance(&shape, 0, ShapeEnum::Shape);
-        let tmax = st.tolerance(&shape, 1, ShapeEnum::Shape);
-        let fmax = st.tolerance(&shape, 1, ShapeEnum::Face);
-        let emax = st.tolerance(&shape, 1, ShapeEnum::Edge);
-        let vmax = st.tolerance(&shape, 1, ShapeEnum::Vertex);
+        let tmin = st.tolerance(&shape, -1, ShapeEnum::Shape).unwrap();
+        let tavg = st.tolerance(&shape, 0, ShapeEnum::Shape).unwrap();
+        let tmax = st.tolerance(&shape, 1, ShapeEnum::Shape).unwrap();
+        let fmax = st.tolerance(&shape, 1, ShapeEnum::Face).unwrap();
+        let emax = st.tolerance(&shape, 1, ShapeEnum::Edge).unwrap();
+        let vmax = st.tolerance(&shape, 1, ShapeEnum::Vertex).unwrap();
         agr.check_all(
             &format!("tols_{name}"),
             &[tmin, tavg, tmax, fmax, emax, vmax],
             &fv(&c["tols"]),
         );
-        assert_eq!(st.over_tolerance(&shape, 1e-8, ShapeEnum::Edge).len() as i64, c["n_over"].as_i64().unwrap(), "n_over {name}");
-        assert_eq!(st.in_tolerance(&shape, 1e-9, 1e-6, ShapeEnum::Vertex).len() as i64, c["n_in_v"].as_i64().unwrap(), "n_in_v {name}");
+        assert_eq!(st.over_tolerance(&shape, 1e-8, ShapeEnum::Edge).unwrap().len() as i64, c["n_over"].as_i64().unwrap(), "n_over {name}");
+        assert_eq!(st.in_tolerance(&shape, 1e-9, 1e-6, ShapeEnum::Vertex).unwrap().len() as i64, c["n_in_v"].as_i64().unwrap(), "n_in_v {name}");
 
         // ShapeContents
         let mut sc = ShapeContents::new();
@@ -89,7 +89,7 @@ fn topo_shape_suite() {
         assert_eq!(sh_got, fv(&c["shell"]), "shell {name}");
 
         // FreeBounds (shared)
-        let fb = FreeBounds::from_shape_shared(&shape, false, false, false);
+        let fb = FreeBounds::from_shape_shared(&shape, false, false, false).unwrap();
         let fb_c = count_sub(fb.get_closed_wires().as_shape(), ShapeEnum::Wire);
         let fb_o = count_sub(fb.get_open_wires().as_shape(), ShapeEnum::Wire);
         assert_eq!(vec![fb_c as f64, fb_o as f64], fv(&c["fb"]), "fb {name}");
@@ -120,18 +120,18 @@ fn topo_face_wire_edge() {
             agr.check(|| format!("tc_{tag}"), tc, f(&c["tc"]));
 
             let mut saw = ShapeAnalysisWire::from_wire_face(&ow, &face, 1e-6);
-            let ch_ord = saw.check_order(true, true);
+            let ch_ord = saw.check_order(true, true).unwrap();
             let st_ord = (saw.status_order & 0x00ff) != 0;
-            let ch_conn = saw.check_connected(1e-6);
+            let ch_conn = saw.check_connected(1e-6).unwrap();
             let ch_gaps3 = saw.check_gaps_3d();
             let max3 = saw.max_distance_3d();
             let ch_gaps2 = saw.check_gaps_2d();
             let max2 = saw.max_distance_2d();
             let ch_cg = saw.check_curve_gaps();
             let maxcg = saw.max_distance_3d();
-            let ch_small = saw.check_small(1e-6);
-            let ch_deg = saw.check_degenerated();
-            let ch_lack = saw.check_lacking();
+            let ch_small = saw.check_small(1e-6).unwrap();
+            let ch_deg = saw.check_degenerated().unwrap();
+            let ch_lack = saw.check_lacking().unwrap();
             let ch_ob = saw.check_outer_bound(false);
             let w_flags = vec![
                 f64::from(i32::from(ch_ord)), f64::from(i32::from(st_ord)),
@@ -149,7 +149,7 @@ fn topo_face_wire_edge() {
             let hasp = sae.has_pcurve_face(&e0, &face);
             let seam = sae.is_seam_face(&e0, &face);
             let cl3 = sae.is_closed3d(&e0);
-            let (cvt, t1, t2) = sae.check_vertex_tolerance_face(&e0, &face);
+            let (cvt, t1, t2) = sae.check_vertex_tolerance_face(&e0, &face).unwrap();
             let (csp, maxdev) = sae.check_same_parameter_face(&e0, &face, 23);
             let got_t = sae.get_end_tangent2d_face(&e0, &face, false, 0.0);
             let (px, py, vx, vy) = match got_t {
@@ -182,7 +182,7 @@ fn topo_face_wire_edge() {
                 edges.push(it.value().clone());
                 it.next();
             }
-            let wires = FreeBounds::connect_edges_to_wires(&mut edges, 1e-4, false);
+            let wires = FreeBounds::connect_edges_to_wires(&mut edges, 1e-4, false).unwrap();
             let mut c_cl = Compound::default();
             let mut c_op = Compound::default();
             FreeBounds::dispatch_wires(&wires, &mut c_cl, &mut c_op);
