@@ -105,7 +105,7 @@ impl ShapeDivide {
             let face = as_f(&f.oriented(Orientation::Forward));
             for w in Explorer::find(&face, ShapeEnum::Wire) {
                 let mut sfw = ShapeFixWire::from_wire_face(&as_w(&w), &face, self.precision);
-                sfw.fix_reorder(false);
+                sfw.fix_reorder(false)?;
                 sfw.fix_shifted()?;
                 let wd = sfw.wire_data().clone();
                 let n = wd.nb_edges();
@@ -138,7 +138,7 @@ fn straighten_curve3d(e: &Edge, mode_2d: bool) -> Result<()> {
         ShapeBuildEdge::new().set_range_3d(e, 0., 1.);
     }
     let (p1, p2) = (b.d0(first)?, b.d0(last)?);
-    let (q1, q2) = (bt::pnt(&v1), bt::pnt(&v2));
+    let (q1, q2) = (point_of(&v1)?, point_of(&v2)?);
     if p1.distance(&q1) > CONFUSION {
         b.set_pole(1, q1)?;
     }

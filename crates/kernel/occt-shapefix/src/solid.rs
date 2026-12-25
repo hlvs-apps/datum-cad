@@ -90,7 +90,7 @@ fn holes_of_shell(i: usize, shells: &[Shape], n: &mut Nesting, map_holes: &mut M
             if !(state == State::Unknown || (state == State::On && numon < 3)) {
                 break;
             }
-            classifier.perform(&bt::pnt(&as_v(v)), CONFUSION)?;
+            classifier.perform(&point_of(&as_v(v))?, CONFUSION)?;
             state = classifier.state();
             if state == State::On {
                 numon += 1;
@@ -305,7 +305,7 @@ impl ShapeFixSolid {
             let mut tmp = ctx.apply(&self.shape);
             let mut is_closed = false;
             if let Some(sh) = first_of(&tmp, ShapeEnum::Shell) {
-                let sfb = FreeBounds::from_shape_shared(&sh, false, true, false);
+                let sfb = FreeBounds::from_shape_shared(&sh, false, true, false)?;
                 is_closed = !has_edges(sfb.get_closed_wires()) && !has_edges(sfb.get_open_wires());
                 sh.set_closed(is_closed);
             }

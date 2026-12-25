@@ -297,7 +297,7 @@ impl ShapeFixWireframe {
                     continue;
                 }
                 sfw.init(&as_w(&ctx.apply(&w)), &face, prec);
-                sfw.fix_reorder(false);
+                sfw.fix_reorder(false)?;
                 sfw.fix_gaps3d()?;
                 self.note_gaps(sfw.statuses.gaps3d, Status::Done1, Status::Fail1);
                 sfw.fix_gaps2d()?;
@@ -307,7 +307,7 @@ impl ShapeFixWireframe {
         for w in Explorer::new(&self.shape, ShapeEnum::Wire, ShapeEnum::Face) {
             sfw.load(&as_w(&ctx.apply(&w)));
             sfw.set_precision(prec);
-            sfw.fix_reorder(false);
+            sfw.fix_reorder(false)?;
             sfw.fix_gaps3d()?;
             self.note_gaps(sfw.statuses.gaps3d, Status::Done1, Status::Fail1);
         }
@@ -319,10 +319,10 @@ impl ShapeFixWireframe {
         same_parameter(&self.shape, false, 0.)?;
         let mut sfe = ShapeFixEdge::new();
         let mut finish = |sfw: &mut ShapeFixWire, wire: &Shape| -> Result<()> {
-            sfw.fix_reorder(false);
+            sfw.fix_reorder(false)?;
             sfw.fix_self_intersection()?;
             for e in TIter::new(wire, true, true) {
-                sfe.fix_vertex_tolerance(&as_e(&e));
+                sfe.fix_vertex_tolerance(&as_e(&e))?;
             }
             Ok(())
         };
@@ -371,13 +371,13 @@ impl ShapeFixWireframe {
             return Ok(self.status_small_edges(Status::Done));
         }
         let mut found = SmallEdges::default();
-        self.check_small_edges(&mut found);
+        self.check_small_edges(&mut found)?;
         self.merge_small_edges(&mut found, false, -1.)?;
         Ok(self.status_small_edges(Status::Done))
     }
 
     /// CheckSmallEdges: which edges are small, and which faces lie at each edge.
-    pub fn check_small_edges(&self, found: &mut SmallEdges) -> bool {
+    pub fn check_small_edges(&self, found: &mut SmallEdges) -> Result<bool> {
         let prec = self.root.precision();
         for facet in Explorer::find(&self.shape, ShapeEnum::Face) {
             let mut edge_list: Vec<Shape> = Vec::new();
@@ -389,7 +389,7 @@ impl ShapeFixWireframe {
                 if w.shape_type() == ShapeEnum::Wire {
                     let (wd, _) = WireData::from_wire(&as_w(&w), true, false);
                     let saw = ShapeAnalysisWire::from_wire_data_face(wd, &face, prec);
-                    check_wire(saw, Some(&facet), prec, found, &mut edge_list);
+                    check_wire(saw, Some(&facet), prec, found, &mut edge_list)?;
                 }
             }
             if !edge_list.is_empty() {
@@ -400,9 +400,9 @@ impl ShapeFixWireframe {
             let mut saw = ShapeAnalysisWire::new();
             saw.set_precision(prec);
             saw.load_wire(&as_w(&w));
-            check_wire(saw, None, prec, found, &mut Vec::new());
+            check_wire(saw, None, prec, found, &mut Vec::new())?;
         }
-        !found.small.is_empty()
+        Ok(!found.small.is_empty())
     }
 
     /// MergeSmallEdges: joins each small edge with the neighbour it meets more smoothly, when both lie on the same faces;
@@ -496,7 +496,7 @@ impl ShapeFixWireframe {
     ) -> Result<()> {
         let prec = self.root.precision();
         let sae = ShapeAnalysisEdge::new();
-        sfw.fix_reorder(false);
+        sfw.fix_reorder(false)?;
         let mut index = 1;
         while index <= sfw.nb_edges() && sfw.nb_edges() > 1 {
             let nb = sfw.nb_edges();
@@ -572,7 +572,7 @@ impl ShapeFixWireframe {
                 // Vertices inside the two edges come along.
                 for from in [&edge1, &edge2] {
                     for v in TIter::new(from, false, true).filter(|v| !is_manifold(v)) {
-                        let new_v = TransferParametersProj::copy_nm_vertex_edge(&as_v(&v), &edge3, from);
+                        let new_v = TransferParametersProj::copy_nm_vertex_edge(&as_v(&v), &edge3, from)?;
                         Builder.add(&edge3, &new_v)?;
                         ctx.replace(&v, &new_v);
                     }
@@ -591,7 +591,7 @@ impl ShapeFixWireframe {
                         s
                     }
                 };
-                let newsmall = saw.check_small_edge(place, prec);
+                let newsmall = saw.check_small_edge(place, prec)?;
                 sfw.wire_data().remove(index);
                 unbind(&mut found.edge_to_faces, &edge1);
                 unbind(&mut found.edge_to_faces, &edge2);
@@ -621,7 +621,7 @@ impl ShapeFixWireframe {
                 temp_saw.load(temp_wire.clone());
                 let nb = temp_saw.nb_edges();
                 let newindex = if index <= nb { index } else { 1 };
-                temp_saw.check_connected_edge(newindex, prec);
+                temp_saw.check_connected_edge(newindex, prec)?;
                 if temp_saw.last_check_status(Status::Fail) {
                     index += 1;
                     continue;
@@ -716,7 +716,7 @@ impl ShapeFixWireframe {
                 }
                 let mut sfw = ShapeFixWire::new();
                 sfw.load(&as_w(&w));
-                sfw.fix_reorder(false);
+                sfw.fix_reorder(false)?;
                 let nb = sfw.nb_edges();
                 let (ind1, ind2) = (sfw.wire_data().index(edge1), sfw.wire_data().index(edge2));
                 if ind1 != 0 && ind2 != 0 {
@@ -732,7 +732,7 @@ impl ShapeFixWireframe {
 }
 
 /// The part of CheckSmallEdges for one wire.
-fn check_wire(mut saw: ShapeAnalysisWire, facet: Option<&Shape>, prec: f64, found: &mut SmallEdges, edge_list: &mut Vec<Shape>) {
+fn check_wire(mut saw: ShapeAnalysisWire, facet: Option<&Shape>, prec: f64, found: &mut SmallEdges, edge_list: &mut Vec<Shape>) -> Result<()> {
     let edges: Vec<Edge> = (1..=saw.nb_edges()).map(|i| saw.data().edge(i)).collect();
     let mut count: IndexedDataMapOfShape<i32> = IndexedDataMapOfShape::new();
     for e in &edges {
@@ -752,9 +752,10 @@ fn check_wire(mut saw: ShapeAnalysisWire, facet: Option<&Shape>, prec: f64, foun
         }
         if found.small.contains(e) {
             edge_list.push(e.as_shape().clone());
-        } else if saw.check_small_edge(num, prec) {
+        } else if saw.check_small_edge(num, prec)? {
             found.small.add(e);
             edge_list.push(e.as_shape().clone());
         }
     }
+    Ok(())
 }

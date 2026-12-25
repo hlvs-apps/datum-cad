@@ -2,6 +2,7 @@
 //! Port of `ShapeAnalysis_TransferParameters.{hxx,cxx}` and
 //! `ShapeAnalysis_TransferParametersProj.{hxx,cxx}`.
 
+use crate::Result;
 use std::sync::Arc;
 
 use occt_brepadaptor::{CurveAdaptor, CurveOnSurface};
@@ -14,6 +15,7 @@ use occt_topo::brep::PointRepresentation;
 use occt_topo::topods::{Edge, Face, Vertex};
 use occt_topo::{Builder, Location, Orientation};
 
+use crate::prelude::{point_of, tol_of};
 use crate::shape_analysis::curve::{AdaptorCurveTool, ShapeAnalysisCurve};
 use crate::shape_analysis::edge::ShapeAnalysisEdge;
 use crate::shape_analysis::surface::ShapeAnalysisSurface;
@@ -551,17 +553,17 @@ impl TransferParametersProj {
         let _ = b.same_range(new_edge, samerange);
     }
 
-    pub fn copy_nm_vertex_edge(the_v: &Vertex, toedge: &Edge, fromedge: &Edge) -> Vertex {
+    pub fn copy_nm_vertex_edge(the_v: &Vertex, toedge: &Edge, fromedge: &Edge) -> Result<Vertex> {
         let ori = the_v.as_shape().orientation();
         if ori != Orientation::Internal && ori != Orientation::External {
-            return Vertex::default();
+            return Ok(Vertex::default());
         }
         let (c1, from_loc_raw, f1, l1) = bt::curve(fromedge);
         let from_loc = from_loc_raw.predivided(the_v.as_shape().location());
         let (c2, _, f2, l2) = bt::curve(toedge);
 
         let anew_v = the_v.as_shape().empty_copied().clone().try_into().ok().unwrap();
-        let apv = bt::pnt(&anew_v);
+        let apv = point_of(&anew_v)?;
         let old_pts = the_v
             .tshape()
             .and_then(|t| t.vertex_data())
@@ -614,7 +616,7 @@ impl TransferParametersProj {
         }
 
         let mut apar = old_par;
-        let mut atol = bt::tolerance_vertex(the_v);
+        let mut atol = tol_of(the_v)?;
         if !has_repr || (f1 - f2).abs() > precision::p_confusion() || (l1 - l2).abs() > precision::p_confusion() {
             if let Some(c2_ref) = &c2 {
                 let (adist, _, pp) = ShapeAnalysisCurve::new().project(c2_ref, &apv, precision::confusion(), true);
@@ -628,7 +630,7 @@ impl TransferParametersProj {
         let _ = b.update_vertex_on_edge(&anew_v, apar, toedge, atol);
 
         let mut need_update = false;
-        let apv_new = bt::pnt(&anew_v);
+        let apv_new = point_of(&anew_v)?;
         let to_loc = toedge.as_shape().location().clone();
         if let Some(te) = toedge.tshape().and_then(|t| t.edge_data()) {
             for tcr in &te.curves {
@@ -653,20 +655,20 @@ impl TransferParametersProj {
         if need_update {
             let _ = b.update_vertex_tol(&anew_v, atol);
         }
-        anew_v
+        Ok(anew_v)
     }
 
-    pub fn copy_nm_vertex_face(the_v: &Vertex, to_face: &Face, from_face: &Face) -> Vertex {
+    pub fn copy_nm_vertex_face(the_v: &Vertex, to_face: &Face, from_face: &Face) -> Result<Vertex> {
         let ori = the_v.as_shape().orientation();
         if ori != Orientation::Internal && ori != Orientation::External {
-            return Vertex::default();
+            return Ok(Vertex::default());
         }
         let (from_surf, from_loc_raw) = bt::surface(from_face);
         let (to_surf, to_loc) = bt::surface(to_face);
         let from_loc = from_loc_raw.predivided(the_v.as_shape().location());
 
         let anew_v = the_v.as_shape().empty_copied().clone().try_into().ok().unwrap();
-        let apv = bt::pnt(&anew_v);
+        let apv = point_of(&anew_v)?;
         let old_pts = the_v
             .tshape()
             .and_then(|t| t.vertex_data())
@@ -701,7 +703,7 @@ impl TransferParametersProj {
             (None, None) => true,
             _ => false,
         };
-        let mut atol = bt::tolerance_vertex(&anew_v);
+        let mut atol = tol_of(&anew_v)?;
         if !has_repr || !same_surf || from_loc != to_loc {
             if let Ok(Some(s)) = bt::surface_transformed(to_face) {
                 let mut sas = ShapeAnalysisSurface::new(s);
@@ -714,6 +716,6 @@ impl TransferParametersProj {
             }
         }
         let _ = Builder.update_vertex_on_face(&anew_v, apar1, apar2, to_face, atol);
-        anew_v
+        Ok(anew_v)
     }
 }

@@ -46,7 +46,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
         for w in TIter::of(&f.oriented(Orientation::Forward)) {
             let wire = as_w(&w);
             let mut q = ShapeAnalysisWire::from_wire_face(&wire, &f, 1e-6);
-            write!(said, "\n  wire {} ", i32::from(q.perform()))?;
+            write!(said, "\n  wire {} ", i32::from(q.perform()?))?;
             for (n, v) in [
                 ("order", q.status_order), ("connected", q.status_connected), ("curves", q.status_edge_curves), ("degenerated", q.status_degenerated),
                 ("closed", q.status_closed), ("small", q.status_small), ("selfint", q.status_self_intersection), ("lacking", q.status_lacking),
@@ -75,7 +75,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
                 }
             }
             let (mut lv, mut ve, mut sm, mut se) = (IndexedMapOfShape::new(), IndexedDataMapOfShape::new(), MapOfShape::new(), MapOfShape::new());
-            let l = q.check_loop(&mut lv, &mut ve, &mut sm, &mut se);
+            let l = q.check_loop(&mut lv, &mut ve, &mut sm, &mut se)?;
             write!(said, "loop={}{}{}{}{} ", i32::from(l), lv.extent(), ve.extent(), sm.extent(), se.extent())?;
         }
     }
@@ -462,11 +462,97 @@ fn algo(k: &str, s: &Shape, said: &mut String) -> R {
         let mut q = ShapeAnalysisWire::new();
         q.load(first);
         q.set_precision(1e-5);
-        let r = algo_tools::connect_next_wire(&mut q, &mut next, 1e-2);
+        let r = algo_tools::connect_next_wire(&mut q, &mut next, 1e-2)?;
         write!(said, "{}{}{}{} ", i32::from(r.done), i32::from(r.reversed), i32::from(r.next_reversed), arr(&[r.distance]))?;
         Builder.add(&all, &q.wire_data().ok_or("no wire")?.wire())?;
     }
     Ok(all.into_shape())
+}
+
+fn place(a: &occt_gp::Ax3) -> String {
+    let (p, d, x) = (a.location(), a.direction(), a.x_direction());
+    arr(&[p.x(), p.y(), p.z(), d.x(), d.y(), d.z(), x.x(), x.y(), x.z()])
+}
+
+fn canonical(s: &Shape, said: &mut String) -> R {
+    use occt_gp::{Ax3, Cone, Cylinder, Dir, Pln, Sphere};
+    use sa::curve_to_ana_curve::{curve_to_ana_curve, Goal};
+    use sa::surf_to_ana_surf::{is_same, surf_to_ana_surf};
+    let from = Ax3::from_pnt_dir(Pnt::new(0.1, -0.2, 0.3), Dir::DZ);
+    for k in [ShapeEnum::Shell, ShapeEnum::Face, ShapeEnum::Wire, ShapeEnum::Edge] {
+        for (n, e) in Explorer::find(s, k).take(12).enumerate() {
+            let mut c = sa::CanonicalRecognition::new(&e);
+            let tol = if n % 2 == 1 { 1e-3 } else { 1e-1 };
+            let mut p = Pln::default();
+            let (mut y, mut o, mut h) = (Cylinder::new(from, 4.5)?, Cone::new(from, 0.4, 4.)?, Sphere::new(from, 6.5)?);
+            write!(said, "\n{}{n}:", k as i32)?;
+            if c.is_plane(tol, &mut p)? {
+                write!(said, "p{}", place(p.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_cylinder(tol, &mut y)? {
+                write!(said, "y{}{}", arr(&[y.radius()]), place(y.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_cone(tol, &mut o)? {
+                write!(said, "o{}{}", arr(&[o.semi_angle(), o.ref_radius()]), place(o.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            c.set_shape(&e);
+            if c.is_sphere(tol, &mut h)? {
+                write!(said, "h{}{}", arr(&[h.radius()]), place(h.position()))?;
+            }
+            write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            if matches!(k, ShapeEnum::Wire | ShapeEnum::Edge) {
+                c.set_shape(&e);
+                if let Some(l) = c.is_line(tol)? {
+                    write!(said, "l{}", arr(&[l.location().x(), l.location().y(), l.direction().x(), l.direction().z()]))?;
+                }
+                c.set_shape(&e);
+                if let Some(r) = c.is_circle(tol)? {
+                    write!(said, "r{}{}", arr(&[r.radius()]), place(&Ax3::from_ax2(r.position())))?;
+                }
+                c.set_shape(&e);
+                if let Some(q) = c.is_ellipse(tol)? {
+                    write!(said, "e{}{}", arr(&[q.major_radius(), q.minor_radius()]), place(&Ax3::from_ax2(q.position())))?;
+                }
+                write!(said, "{}{}", c.status, arr(&[c.gap]))?;
+            }
+            if k == ShapeEnum::Face {
+                let own = surface_of(&as_f(&e)).ok_or("no surface")?;
+                for goal in [Goal::Simplest, Goal::MinGap] {
+                    let r = surf_to_ana_surf(&own, tol, goal)?;
+                    write!(said, " s{}", i32::from(r.surface.is_some()))?;
+                    if let Some(a) = r.surface {
+                        let name = match &*a {
+                            Surface::Plane(_) => "Geom_Plane",
+                            Surface::Cylinder(_) => "Geom_CylindricalSurface",
+                            Surface::Cone(_) => "Geom_ConicalSurface",
+                            Surface::Sphere(_) => "Geom_SphericalSurface",
+                            _ => "Geom_ToroidalSurface",
+                        };
+                        write!(said, "{name}{}{}", arr(&[r.gap]), i32::from(is_same(&a, &own, tol)?))?;
+                    }
+                }
+            }
+            if k == ShapeEnum::Edge {
+                let (Some(g), f, l) = curve3d(&as_e(&e)) else { continue };
+                let r = curve_to_ana_curve(&g, tol, f, l, Goal::MinGap)?;
+                write!(said, " c{}", i32::from(r.is_some()))?;
+                if let Some(r) = r {
+                    let name = match &*r.curve {
+                        Curve::Line(_) => "Geom_Line",
+                        Curve::Circle(_) => "Geom_Circle",
+                        _ => "Geom_Ellipse",
+                    };
+                    write!(said, "{name}{}", arr(&[r.gap, r.first, r.last]))?;
+                }
+            }
+        }
+    }
+    Ok(s.clone())
 }
 
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
@@ -497,14 +583,14 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             let mut f = ShapeFixSplitCommonVertex::new();
             f.init(s);
             f.root.set_context(Some(HReShape::new()));
-            f.perform();
+            f.perform()?;
             Ok(f.shape())
         }
         "projaux" => {
             for f in Explorer::find(s, ShapeEnum::Face) {
                 for e in Explorer::find(&f, ShapeEnum::Edge) {
                     let mut q = ShapeFixEdgeProjAux::from_face_edge(&as_f(&f), &as_e(&e));
-                    q.compute(1e-5);
+                    q.compute(1e-5)?;
                     write!(said, "{}{}{} ", i32::from(q.is_first_done()), i32::from(q.is_last_done()), arr(&[q.first_param(), q.last_param()]))?;
                 }
             }
@@ -570,10 +656,11 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         "analyze" => analyze(s, said),
+        "canonical" => canonical(s, said),
         "project" => project(s, said),
         "projection" => projection(s, said),
         "bounds" | "boundssew" => {
-            let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false) } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
+            let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false)? } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
             two_compounds(f.get_closed_wires(), f.get_open_wires())
         }
         _ => {

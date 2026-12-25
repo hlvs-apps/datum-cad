@@ -4,7 +4,7 @@
 use occt_shapeanalysis::prelude::*;
 use occt_topo::brep::CurveRepresentation as Cr;
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// A vertex, and the edge that it ends.
 type End = (Vertex, Edge);
@@ -136,6 +136,9 @@ impl ShapeFixEdgeConnect {
             if max_dev < CONFUSION {
                 max_dev = CONFUSION;
             }
+            if shared.is_null() {
+                return Err(Error::NullObject("ShapeFix_EdgeConnect::Build: an edge without vertices"));
+            }
             b.update_vertex(&as_v(shared), &Pnt::from_xyz(position), max_dev)?;
 
             for x in list {
@@ -146,10 +149,14 @@ impl ShapeFixEdgeConnect {
                 }
                 let free = e.free();
                 e.set_free(true);
-                b.remove(&e, &old)?;
+                if !old.is_null() {
+                    b.remove(&e, &old)?;
+                }
                 b.add(&e, &shared.oriented(o))?;
                 if use_start && use_end {
-                    b.remove(&e, &old.oriented(Orientation::Reversed))?;
+                    if !old.is_null() {
+                        b.remove(&e, &old.oriented(Orientation::Reversed))?;
+                    }
                     b.add(&e, &shared.oriented(Orientation::Reversed))?;
                 }
                 e.set_free(free);

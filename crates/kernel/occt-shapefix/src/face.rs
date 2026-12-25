@@ -267,7 +267,7 @@ fn split_wire(face: &Face, wire: &Shape, res: &mut Vec<Shape>) -> Result<()> {
                 let (p0, p1) = (c1.d0(a1)?, c2.d0(b2)?);
                 let Some(s) = surface_of(face) else { return Ok(()) };
                 let a = GeomAdaptorSurface::new(&s)?;
-                let tol = max(bt::tolerance_vertex(&v0), bt::tolerance_vertex(&v1));
+                let tol = max(tol_of(&v0)?, tol_of(&v1)?);
                 let max_resolution = 2. * max(a.u_resolution(tol), a.v_resolution(tol));
                 if p0.square_distance(&p1) < max_resolution {
                     res.push(sewd1.wire().into_shape());
@@ -289,14 +289,17 @@ fn split_wire(face: &Face, wire: &Shape, res: &mut Vec<Shape>) -> Result<()> {
 }
 
 /// isClosed2D: do the pcurves of the wire meet?
-fn is_closed_2d(face: &Face, wire: &Wire) -> bool {
+fn is_closed_2d(face: &Face, wire: &Wire) -> Result<bool> {
     let mut saw = ShapeAnalysisWire::from_wire_face(wire, face, CONFUSION);
-    (1..=saw.nb_edges()).all(|i| {
+    for i in 1..=saw.nb_edges() {
         let v = ShapeAnalysisEdge::new().first_vertex(&saw.edge(i));
-        saw.set_precision(bt::tolerance_vertex(&v));
+        saw.set_precision(tol_of(&v)?);
         saw.check_gap_2d(i);
-        saw.last_check_status(Status::Ok)
-    })
+        if !saw.last_check_status(Status::Ok) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The box around the pcurves of a wire.
@@ -705,7 +708,7 @@ impl ShapeFixFace {
             }
             self.face = new_face;
             for e in Explorer::find(&self.face, ShapeEnum::Edge) {
-                self.fix_wire.fix_edge.fix_vertex_tolerance_face(&as_e(&e), &self.face);
+                self.fix_wire.fix_edge.fix_vertex_tolerance_face(&as_e(&e), &self.face)?;
             }
             self.result = self.face.as_shape().clone();
             return Ok(true);
@@ -916,7 +919,7 @@ impl ShapeFixFace {
                     let mut stb = State::Unknown;
                     if sh2.shape_type() == ShapeEnum::Vertex {
                         wire_it -= 1;
-                        let p = handle.borrow_mut().value_of_uv(bt::pnt(&as_v(sh2)), CONFUSION);
+                        let p = handle.borrow_mut().value_of_uv(point_of(&as_v(sh2))?, CONFUSION);
                         stb = clas.perform(&p, false)?;
                         if stb == staout && uclosed {
                             stb = clas.perform(&Pnt2d::new(p.x() + u_range, p.y()), false)?;
@@ -1215,12 +1218,12 @@ impl ShapeFixFace {
         let mut sfw = ShapeFixWire::new();
         sfw.set_face_analysis(&self.face, &handle);
         sfw.set_precision(self.root.precision());
-        let mut ordered = |w: &Shape| {
+        let mut ordered = |w: &Shape| -> Result<WireData> {
             sfw.load_wire_data(WireData::from_wire(&as_w(w), true, true).0);
-            sfw.fix_reorder(false);
-            sfw.wire_data().clone()
+            sfw.fix_reorder(false)?;
+            Ok(sfw.wire_data().clone())
         };
-        let (wd1, wd2) = (ordered(&w1), ordered(&w2));
+        let (wd1, wd2) = (ordered(&w1)?, ordered(&w2)?);
         let (w11, w21) = (wd1.wire().into_shape(), wd2.wire().into_shape());
         let tmp_f = empty_face(&self.face);
         for w in &ws {
@@ -1442,15 +1445,15 @@ impl ShapeFixFace {
         let mut vertices = IndexedMapOfShape::new();
         let mut vertex_edges = IndexedDataMapOfShape::new();
         let (mut small, mut seams) = (MapOfShape::new(), MapOfShape::new());
-        if !self.fix_wire.analyzer.check_loop(&mut vertices, &mut vertex_edges, &mut small, &mut seams) {
+        if !self.fix_wire.analyzer.check_loop(&mut vertices, &mut vertex_edges, &mut small, &mut seams)? {
             return Ok(false);
         }
         let ends = |w: &Shape| top_exp::wire_vertices(&as_w(w));
-        let reordered = |wd: WireData| {
+        let reordered = |wd: WireData| -> Result<Shape> {
             let mut sfw = ShapeFixWire::new();
             sfw.load_wire_data(wd);
-            sfw.fix_reorder(false);
-            sfw.wire().into_shape()
+            sfw.fix_reorder(false)?;
+            Ok(sfw.wire().into_shape())
         };
         let mut used = MapOfShape::new();
         let mut seq: Vec<Shape> = Vec::new();
@@ -1472,7 +1475,7 @@ impl ShapeFixFace {
                 let wire = wd.wire().into_shape();
                 let (v1, v2) = ends(&wire);
                 if v1.is_same(&v2) {
-                    res.push(reordered(WireData::from_wire(&as_w(&wire), true, true).0));
+                    res.push(reordered(WireData::from_wire(&as_w(&wire), true, true).0)?);
                 } else {
                     seq.push(wire);
                 }
@@ -1494,7 +1497,7 @@ impl ShapeFixFace {
                     (v1.is_same(&v21) || v1.is_same(&v22)) && (v2.is_same(&v21) || v2.is_same(&v22))
                 });
                 if let Some(j) = mate {
-                    res.push(joined(&seq[i], &seq[j]));
+                    res.push(joined(&seq[i], &seq[j])?);
                     seq.remove(j);
                     self.status |= enc(Status::Done7);
                     seq.remove(i);
@@ -1513,7 +1516,7 @@ impl ShapeFixFace {
                     while j < seq.len() {
                         let (v21, v22) = ends(&seq[j]);
                         if v1.is_same(&v21) || v1.is_same(&v22) || v2.is_same(&v21) || v2.is_same(&v22) {
-                            wire = joined(&wire, &seq[j]);
+                            wire = joined(&wire, &seq[j])?;
                             (v1, v2) = ends(&wire);
                             seq.remove(j);
                             self.status |= enc(Status::Done7);
@@ -1529,7 +1532,9 @@ impl ShapeFixFace {
         let mut is_closed = true;
         if self.surf.as_ref().is_some_and(|s| s.borrow().adaptor3d().get_type() != SurfaceType::Plane) {
             let tmp = empty_face(&self.face);
-            is_closed = res.iter().all(|w| is_closed_2d(&tmp, &as_w(w)));
+            for w in res.iter() {
+                is_closed = is_closed && is_closed_2d(&tmp, &as_w(w))?;
+            }
         }
         Ok(!res.is_empty() && is_closed)
     }

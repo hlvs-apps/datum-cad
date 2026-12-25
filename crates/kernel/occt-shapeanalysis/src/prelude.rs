@@ -60,6 +60,22 @@ pub fn curve3d(e: &Edge) -> (Option<HCurve>, f64, f64) {
     bt::curve_transformed(e).unwrap_or((None, 0.0, 0.0))
 }
 
+/// BRep_Tool::Pnt: an error for a null vertex, as an edge without vertices gives.
+pub fn point_of(v: &Vertex) -> crate::Result<Pnt> {
+    if v.is_null() {
+        return Err(crate::Error::NullObject("BRep_Tool::Pnt: a null vertex"));
+    }
+    Ok(bt::pnt(v))
+}
+
+/// BRep_Tool::Tolerance of a vertex.
+pub fn tol_of(v: &Vertex) -> crate::Result<f64> {
+    if v.is_null() {
+        return Err(crate::Error::NullObject("BRep_Tool::Tolerance: a null vertex"));
+    }
+    Ok(bt::tolerance_vertex(v))
+}
+
 /// BRep_Tool::CurveOnSurface(E, F, First, Last).
 pub fn pcurve(e: &Edge, f: &Face) -> (Option<HCurve2d>, f64, f64) {
     let (c, a, b, _) = bt::curve_on_surface(e, f);

@@ -283,15 +283,15 @@ impl ShapeFixWire {
         let mut sawo = WireOrder::new();
         let closed_mode = self.modes.closed_wire;
         let topo_mode = self.modes.modify_topology;
-        let mut reorder_ok = !self.analyzer.check_order_with(&mut sawo, closed_mode, true, false);
+        let mut reorder_ok = !self.analyzer.check_order_with(&mut sawo, closed_mode, true, false)?;
         if Self::need_fix(self.modes.fix_reorder, !reorder_ok) {
-            fixed |= self.fix_reorder(false);
+            fixed |= self.fix_reorder(false)?;
             reorder_ok = !decode_status(self.statuses.reorder, Status::Fail);
         }
         if Self::need_fix(self.modes.fix_small, topo_mode) && self.fix_small(!topo_mode || !reorder_ok, self.root.min_tolerance())? {
             fixed = true;
             if Self::need_fix(self.modes.fix_reorder, !reorder_ok) {
-                self.fix_reorder(false);
+                self.fix_reorder(false)?;
                 reorder_ok = !decode_status(self.statuses.reorder, Status::Fail);
             }
         }
@@ -326,7 +326,7 @@ impl ShapeFixWire {
                 self.modes.fix_intersecting_edges = 0;
             }
             fixed |= self.fix_self_intersection()?;
-            self.fix_reorder(false);
+            self.fix_reorder(false)?;
             self.modes.fix_intersecting_edges = sav;
         }
         if Self::need_fix(self.modes.fix_lacking, reorder_ok) {
@@ -335,7 +335,7 @@ impl ShapeFixWire {
         let face = self.face();
         for i in 1..=self.nb_edges() {
             let e = self.analyzer.edge(i);
-            fixed |= self.fix_edge.fix_vertex_tolerance_face(&e, &face);
+            fixed |= self.fix_edge.fix_vertex_tolerance_face(&e, &face)?;
         }
         if self.root.context().is_some() {
             self.update_wire();
@@ -343,10 +343,10 @@ impl ShapeFixWire {
         Ok(fixed)
     }
 
-    pub fn fix_reorder(&mut self, mode_both: bool) -> bool {
+    pub fn fix_reorder(&mut self, mode_both: bool) -> Result<bool> {
         self.statuses.reorder = OK;
         if !self.is_loaded() {
-            return false;
+            return Ok(false);
         }
         let mut sawo = WireOrder::new();
         let both = mode_both
@@ -354,13 +354,13 @@ impl ShapeFixWire {
                 let s = s.borrow();
                 s.surface().is_u_periodic() && s.surface().is_v_periodic()
             });
-        self.analyzer.check_order_with(&mut sawo, self.modes.closed_wire, true, both);
+        self.analyzer.check_order_with(&mut sawo, self.modes.closed_wire, true, both)?;
         self.fix_reorder_with(&sawo);
         if self.last_fix_status(Status::Fail) {
             self.statuses.reorder |= enc(if self.last_fix_status(Status::Fail1) { Status::Fail1 } else { Status::Fail2 });
         }
         if !self.last_fix_status(Status::Done) {
-            return false;
+            return Ok(false);
         }
         self.statuses.reorder |= enc(Status::Done1);
         let st = sawo.status();
@@ -373,7 +373,7 @@ impl ShapeFixWire {
         if st == 3 {
             self.statuses.reorder |= enc(Status::Done5);
         }
-        true
+        Ok(true)
     }
 
     /// FixReorder(wi).
@@ -426,7 +426,7 @@ impl ShapeFixWire {
             return Ok(false);
         }
         let n = if num > 0 { num } else { self.nb_edges() };
-        self.analyzer.check_small_edge(n, precsmall);
+        self.analyzer.check_small_edge(n, precsmall)?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -495,7 +495,7 @@ impl ShapeFixWire {
         if !self.is_loaded() || self.nb_edges() <= 0 {
             return Ok(false);
         }
-        self.analyzer.check_connected_edge(num, if prec < 0. { self.root.max_tolerance() } else { prec });
+        self.analyzer.check_connected_edge(num, if prec < 0. { self.root.max_tolerance() } else { prec })?;
         if self.analyzer.last_check_status(Status::Fail) {
             self.statuses.last_fix |= enc(Status::Fail1);
         }
@@ -521,7 +521,7 @@ impl ShapeFixWire {
             }
         } else {
             self.statuses.last_fix |= enc(if self.analyzer.last_check_status(Status::Done2) { Status::Done2 } else { Status::Done3 });
-            v = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001);
+            v = ShapeBuildVertex.combine_vertex(&v1, &v2, 1.0001)?;
             if let Some(c) = &ctx {
                 c.replace(&v1, &v.oriented(v1.orientation()));
                 c.replace(&v2, &v.oriented(v2.orientation()));
@@ -588,13 +588,13 @@ impl ShapeFixWire {
         }
         if is_ready && Self::need_fix(self.modes.fix_reversed_2d, true) {
             for i in 1..=nb {
-                self.fix_edge.fix_reversed_2d_face(&self.analyzer.edge(i), &face);
+                self.fix_edge.fix_reversed_2d_face(&self.analyzer.edge(i), &face)?;
                 edge_status!(Done1, Fail1);
             }
         }
         if is_ready && Self::need_fix(self.modes.fix_remove_pcurve, false) {
             for i in 1..=nb {
-                self.fix_edge.fix_remove_pcurve_face(&self.analyzer.edge(i), &face);
+                self.fix_edge.fix_remove_pcurve_face(&self.analyzer.edge(i), &face)?;
                 edge_status!(Done2, Fail2);
             }
         }
@@ -603,7 +603,7 @@ impl ShapeFixWire {
             let mut i = 1;
             while i <= nb {
                 let is_seam = self.wire_data().is_seam(i);
-                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision());
+                self.fix_edge.fix_add_pcurve_face_sas(&self.analyzer.edge(i), &face, is_seam, &surf, self.root.precision())?;
                 edge_status!(Done3, Fail3);
                 if !is_seam && self.fix_edge.status(Status::Done2) {
                     if self.split_over_singularity(i, &face, &surf)? {
@@ -633,13 +633,13 @@ impl ShapeFixWire {
                     ShapeBuildEdge.remove_pcurve_face(&e, &face);
                     self.fix_edge.projector_mut().set_adjust_over_degen_mode(0);
                     let is_seam = self.wire_data().is_seam(overdegen);
-                    self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision());
+                    self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
                 }
             }
         }
         if is_ready && Self::need_fix(self.modes.fix_remove_curve3d, false) {
             for i in 1..=nb {
-                self.fix_edge.fix_remove_curve3d(&self.analyzer.edge(i));
+                self.fix_edge.fix_remove_curve3d(&self.analyzer.edge(i))?;
                 edge_status!(Done4, Fail4);
             }
         }
@@ -691,18 +691,18 @@ impl ShapeFixWire {
                         ShapeBuildEdge.remove_pcurve_face(&e, &face);
                         if let Some(surf) = self.surface() {
                             let is_seam = self.wire_data().is_seam(i);
-                            self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision());
+                            self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
                             edge_status!(Done3, Fail3);
                         }
                     }
                 }
-                self.fix_edge.fix_same_parameter_face(&e, &face, 0.);
+                self.fix_edge.fix_same_parameter_face(&e, &face, 0.)?;
                 edge_status!(Done8, Fail8);
             }
         }
         if Self::need_fix(self.modes.fix_vertex_tolerance, true) {
             for i in 1..=nb {
-                self.fix_edge.fix_vertex_tolerance_face(&self.analyzer.edge(i), &face);
+                self.fix_edge.fix_vertex_tolerance_face(&self.analyzer.edge(i), &face)?;
                 edge_status!(Done8, Fail8);
             }
             if self.root.context().is_some() {
@@ -761,16 +761,16 @@ impl ShapeFixWire {
             let v;
             if k < seq.len() {
                 v = b_.make_vertex(&c.value(split)?, bt::tolerance_edge(&e));
-                let dist = bt::pnt(&v1).distance(&bt::pnt(&v));
-                let tol1 = bt::tolerance_vertex(&v1);
+                let dist = point_of(&v1)?.distance(&point_of(&v)?);
+                let tol1 = tol_of(&v1)?;
                 if dist < tol1 * 1.01 {
                     b_.update_vertex_tol(&v1, if dist < tol1 { tol1 } else { dist })?;
                     a = split;
                     v1 = v;
                     continue;
                 }
-                let dist = bt::pnt(&v2).distance(&bt::pnt(&v));
-                let tol2 = bt::tolerance_vertex(&v2);
+                let dist = point_of(&v2)?.distance(&point_of(&v)?);
+                let tol2 = tol_of(&v2)?;
                 if dist < tol2 * 1.01 {
                     b_.update_vertex_tol(&v, if dist < tol2 { tol2 } else { dist })?;
                     b = split;

@@ -11,6 +11,9 @@
 #include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
 #include <ShapeExtend_WireData.hxx>
+#include <GeomConvert_CurveToAnaCurve.hxx>
+#include <GeomConvert_SurfToAnaSurf.hxx>
+#include <ShapeAnalysis_CanonicalRecognition.hxx>
 #include <ShapeAnalysis_CheckSmallFace.hxx>
 #include <ShapeAnalysis_Curve.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
@@ -259,7 +262,71 @@ static TopoDS_Shape algo(const std::string &k, const TopoDS_Shape &s) {
   return all;
 }
 
+static void say_place(const gp_Ax3 &a) {
+  const gp_Pnt &p = a.Location();
+  const gp_Dir &d = a.Direction(), &x = a.XDirection();
+  said << oracle::arr({p.X(), p.Y(), p.Z(), d.X(), d.Y(), d.Z(), x.X(), x.Y(), x.Z()});
+}
+
+// canonical: ShapeAnalysis_CanonicalRecognition on shells, faces, wires and edges, and the converters below it
+static TopoDS_Shape canonical(const TopoDS_Shape &s) {
+  for (TopAbs_ShapeEnum k : {TopAbs_SHELL, TopAbs_FACE, TopAbs_WIRE, TopAbs_EDGE}) {
+    int n = 0;
+    for (TopExp_Explorer e(s, k); e.More() && n < 12; e.Next(), ++n) {
+      ShapeAnalysis_CanonicalRecognition c(e.Current());
+      const double tol = n % 2 ? 1e-3 : 1e-1;
+      gp_Pln p;
+      gp_Cylinder y(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 4.5);
+      gp_Cone o(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 0.4, 4.);
+      gp_Sphere h(gp_Ax3(gp_Pnt(0.1, -0.2, 0.3), gp_Dir(0, 0, 1)), 6.5);
+      said << "\n" << k << n << ":";
+      if (c.IsPlane(tol, p)) { said << "p"; say_place(p.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsCylinder(tol, y)) { said << "y" << oracle::arr({y.Radius()}); say_place(y.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsCone(tol, o)) { said << "o" << oracle::arr({o.SemiAngle(), o.RefRadius()}); say_place(o.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      c.SetShape(e.Current());
+      if (c.IsSphere(tol, h)) { said << "h" << oracle::arr({h.Radius()}); say_place(h.Position()); }
+      said << c.GetStatus() << oracle::arr({c.GetGap()});
+      if (k == TopAbs_WIRE || k == TopAbs_EDGE) {
+        gp_Lin l;
+        gp_Circ r;
+        gp_Elips q;
+        c.SetShape(e.Current());
+        if (c.IsLine(tol, l)) said << "l" << oracle::arr({l.Location().X(), l.Location().Y(), l.Direction().X(), l.Direction().Z()});
+        c.SetShape(e.Current());
+        if (c.IsCircle(tol, r)) { said << "r" << oracle::arr({r.Radius()}); say_place(gp_Ax3(r.Position())); }
+        c.SetShape(e.Current());
+        if (c.IsEllipse(tol, q)) { said << "e" << oracle::arr({q.MajorRadius(), q.MinorRadius()}); say_place(gp_Ax3(q.Position())); }
+        said << c.GetStatus() << oracle::arr({c.GetGap()});
+      }
+      if (k == TopAbs_FACE)
+        for (GeomConvert_ConvType t : {GeomConvert_Simplest, GeomConvert_MinGap}) {
+          GeomConvert_SurfToAnaSurf a(BRep_Tool::Surface(TopoDS::Face(e.Current())));
+          a.SetConvType(t);
+          occ::handle<Geom_Surface> r = a.ConvertToAnalytical(tol);
+          said << " s" << !r.IsNull();
+          if (!r.IsNull()) said << r->DynamicType()->Name() << oracle::arr({a.Gap()}) << GeomConvert_SurfToAnaSurf::IsSame(r, BRep_Tool::Surface(TopoDS::Face(e.Current())), tol);
+        }
+      if (k == TopAbs_EDGE) {
+        double f, l, nf, nl;
+        occ::handle<Geom_Curve> r, g = BRep_Tool::Curve(TopoDS::Edge(e.Current()), f, l);
+        if (g.IsNull()) continue;
+        GeomConvert_CurveToAnaCurve a(g);
+        const bool ok = a.ConvertToAnalytical(tol, r, f, l, nf, nl);
+        said << " c" << ok;
+        if (ok) said << r->DynamicType()->Name() << oracle::arr({a.Gap(), nf, nl});
+      }
+    }
+  }
+  return s;
+}
+
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op == "canonical") return canonical(s);
   if (op.rfind("algo-", 0) == 0) return algo(op.substr(5), s);
   if (op.rfind("process-", 0) == 0) return process(op.substr(8), s);
   if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);
