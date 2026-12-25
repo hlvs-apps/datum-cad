@@ -87,6 +87,9 @@ pub enum Error {
     BRepBuilder2(occt_brepbuilder2::Error),
     Bop(occt_bop::Error),
     Prim(occt_prim::Error),
+    Extrema2(occt_extrema2::Error),
+    Classify(occt_classify::Error),
+    BRepFill(occt_brepfill::Error),
 }
 
 impl fmt::Display for Error {
@@ -105,6 +108,9 @@ impl fmt::Display for Error {
             Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
             Error::Bop(e) => write!(f, "bop: {e}"),
             Error::Prim(e) => write!(f, "prim: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema2: {e}"),
+            Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::BRepFill(e) => write!(f, "brepfill: {e}"),
         }
     }
 }
@@ -149,6 +155,21 @@ impl From<occt_bop::Error> for Error {
 impl From<occt_prim::Error> for Error {
     fn from(e: occt_prim::Error) -> Self {
         Error::Prim(e)
+    }
+}
+impl From<occt_extrema2::Error> for Error {
+    fn from(e: occt_extrema2::Error) -> Self {
+        Error::Extrema2(e)
+    }
+}
+impl From<occt_classify::Error> for Error {
+    fn from(e: occt_classify::Error) -> Self {
+        Error::Classify(e)
+    }
+}
+impl From<occt_brepfill::Error> for Error {
+    fn from(e: occt_brepfill::Error) -> Self {
+        Error::BRepFill(e)
     }
 }
 
