@@ -26,7 +26,7 @@ use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::wire::ShapeFixWire;
 use crate::wire_segment::ShapeFixWireSegment;
-use crate::wire_steps::Turning;
+use crate::poles::Turning;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
