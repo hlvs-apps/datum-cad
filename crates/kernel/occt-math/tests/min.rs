@@ -369,3 +369,44 @@ fn min_against_occt() {
         a.assert_within(k, 0);
     }
 }
+
+/// A function of one variable whose derivatives are `derivative`, and which has a value only at the start.
+struct Odd {
+    derivative: f64,
+    has_value: bool,
+}
+impl MultipleVarFunction for Odd {
+    fn nb_variables(&self) -> i32 {
+        1
+    }
+    fn value(&mut self, _: &Vector, f: &mut f64) -> bool {
+        *f = 1.0;
+        self.has_value
+    }
+}
+impl MultipleVarFunctionWithGradient for Odd {
+    fn gradient(&mut self, _: &Vector, g: &mut Vector) -> bool {
+        g[1] = self.derivative;
+        true
+    }
+    fn values(&mut self, x: &Vector, f: &mut f64, g: &mut Vector) -> bool {
+        *f = 1.0;
+        self.gradient(x, g)
+    }
+}
+impl MultipleVarFunctionWithHessian for Odd {
+    fn values_hessian(&mut self, x: &Vector, f: &mut f64, g: &mut Vector, h: &mut Matrix) -> bool {
+        h[(1, 1)] = self.derivative;
+        self.values(x, f, g)
+    }
+}
+
+#[test]
+fn newton_ends_without_numbers_and_without_values() {
+    for (derivative, has_value) in [(f64::NAN, true), (f64::NAN, false), (1.0, false)] {
+        let mut fun = Odd { derivative, has_value };
+        let mut nm = NewtonMinimum::new(&fun, 1e-7, 40, 1e-6, true);
+        nm.perform(&mut fun, &Vector::from_slice(1, &[0.5]));
+        assert!(!nm.is_done());
+    }
+}
