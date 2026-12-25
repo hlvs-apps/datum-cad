@@ -223,6 +223,7 @@ impl UnifySameDomain {
             sff.modes.fix_periodic_degenerated = 0;
             set_fix_wire_modes(&mut sff);
             sff.perform()?;
+            tools::lay_holes_into_outline(sff.face())?;
             ctx.replace(&face, sff.face());
         }
         if !changed_faces.is_empty() {

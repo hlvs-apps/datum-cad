@@ -26,7 +26,6 @@ use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::wire::ShapeFixWire;
 use crate::wire_segment::ShapeFixWireSegment;
-use crate::wire_steps::Turning;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
@@ -92,6 +91,10 @@ pub struct ShapeFixComposeShell {
     pub root: ShapeFixRoot,
     /// The surface is closed and the wires go round it: they are cut at the seam.
     pub closed_mode: bool,
+    /// A neighbour of the face lies on the same surface and needs the pcurves of their common edges there.
+    pub keeps_pcurves: bool,
+    /// The wires of the face may be the wrong way round.
+    pub(crate) doubtful: bool,
     transfer_param_tool: TransferParamTool,
     grid: CompositeSurface,
     loc: Location,
@@ -113,6 +116,8 @@ impl Default for ShapeFixComposeShell {
         Self {
             root: ShapeFixRoot::new(),
             closed_mode: false,
+            keeps_pcurves: false,
+            doubtful: false,
             transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
@@ -2122,10 +2127,7 @@ impl ShapeFixComposeShell {
             sfw.set_face(&self.face)?;
             sfw.set_precision(self.root.precision());
             sfw.is_cut = true;
-            let is_at_poles = match surface_of(&self.face) {
-                Some(s) => Turning::of(&mut ShapeAnalysisSurface::new(s)?, self.root.precision())?.is_some(),
-                None => false,
-            };
+            sfw.side_is_known = !self.doubtful;
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {
@@ -2137,23 +2139,12 @@ impl ShapeFixComposeShell {
                     wires.remove(i);
                     continue;
                 }
-                let mut sbwd = sbwd.clone();
-                if is_at_poles {
-                    // Without these edges the wire is laid to the side of the poles on which the face is.
-                    for jl in (1..=sbwd.nb_edges()).rev() {
-                        if bt::degenerated(&sbwd.edge(jl)) {
-                            sbwd.remove(jl);
-                        }
-                    }
-                }
-                sfw.load_wire_data(sbwd);
+                sfw.load_wire_data(sbwd.clone());
                 sfw.fix_shifted()?;
-                for jl in 1..=sfw.nb_edges() {
-                    let e = sfw.wire_data().edge(jl);
-                    if bt::degenerated(&e) {
-                        sbe.remove_pcurve_face(&e, &self.face);
-                    }
-                }
+                let edges: Vec<Edge> = (1..=sfw.nb_edges()).map(|i| sfw.wire_data().edge(i)).collect();
+                let (without_length, others): (Vec<Edge>, Vec<Edge>) = edges.into_iter().partition(bt::degenerated);
+                without_length.iter().for_each(|e| sbe.remove_pcurve_face(e, &self.face));
+                sfw.turn_at_poles(&others)?;
                 sfw.fix_degenerated()?;
                 *wires[i].wire_data_mut() = sfw.wire_data().clone();
                 i += 1;
@@ -2211,7 +2202,12 @@ impl ShapeFixComposeShell {
                     ctx.replace(&edge, &e);
                     e
                 };
+                let kept = if self.keeps_pcurves && !bt::is_closed_on_face(&new_edge, &self.face) { pcurve(&new_edge, &self.face) } else { (None, 0., 0.) };
                 sbe.reassign_pcurve(&new_edge, &self.face, &face);
+                if let (Some(c), f, l) = kept {
+                    b.update_edge_pcurve_face(&new_edge, Some(c), &self.face, 0.)?;
+                    b.range_face(&new_edge, &self.face, f, l)?;
+                }
                 if need_t {
                     if let (Some(c2d), f, l) = sae.pcurve_face(&new_edge, &face, false) {
                         let (mut newf, mut newl) = (f, l);

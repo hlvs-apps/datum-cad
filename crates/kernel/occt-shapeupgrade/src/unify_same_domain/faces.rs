@@ -26,7 +26,7 @@ struct Group {
     /// Edges that stay inside.
     internal: IndexedMapOfShape,
     ref_face: Face,
-    with_temporary: MapOfShape,
+    temporary: Temporary,
     base_surface: HSurface,
     periods: [f64; 2],
 }
@@ -43,19 +43,24 @@ impl Group {
         unique_ancestors(&self.edges, ShapeEnum::Vertex, ShapeEnum::Edge)
     }
 
-    /// Puts another surface under the common face, with pcurves for the edges.
-    fn change_surface(&mut self, surf: HSurface, new_pcurve: impl Fn(&Shape) -> Result<Option<HCurve2d>>) -> Result<()> {
-        let b = Builder;
-        let old = std::mem::replace(&mut self.ref_face, b.make_face_loc(Some(surf), &Location::default(), 0.));
-        for x in &self.edges {
-            let e = as_e(x);
-            let c = new_pcurve(x)?;
-            if self.with_temporary.contains(&e) {
-                b.update_edge_pcurve_face(&e, None, &old, 0.)?;
+    /// Puts another surface under the common face, with pcurves for the edges. Of the old one the edges keep what they have.
+    fn change_surface(&mut self, surf: HSurface, edges: &[Shape], mut new_pcurves: impl FnMut(&Shape) -> Result<Option<[HCurve2d; 2]>>) -> Result<()> {
+        let orientation = self.ref_face.orientation();
+        self.ref_face = as_f(&Builder.make_face_loc(Some(surf), &Location::default(), 0.).oriented(orientation));
+        for e in edges {
+            if let Some(c) = new_pcurves(e)? {
+                put_pcurves(e, c, &self.ref_face)?;
             }
-            b.update_edge_pcurve_face(&e, c, &self.ref_face, 0.)?;
         }
         Ok(())
+    }
+
+    /// Puts the faces beside each other on a surface like the common one. That one belongs to a face of the input, whose
+    /// pcurves stay as they are.
+    fn move_faces(&mut self, shifts: &Shifts, moved: [bool; 2]) -> Result<()> {
+        let old = self.ref_face.clone();
+        let (Some(s), _) = bt::surface(&old) else { return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: no surface")) };
+        self.change_surface(Arc::new((*s).clone()), shifts.edges(), |e| shifts.pcurves(e, &old, moved))
     }
 }
 
@@ -64,6 +69,7 @@ impl Group {
 struct Built {
     wires: Vec<Shape>,
     faces: Vec<Shape>,
+    edges: MapOfShape,
 }
 
 impl UnifySameDomain {
@@ -127,7 +133,7 @@ impl UnifySameDomain {
                 removed: Vec::new(),
                 internal: IndexedMapOfShape::new(),
                 ref_face,
-                with_temporary: MapOfShape::new(),
+                temporary: Temporary::default(),
                 periods: [
                     if surf.is_u_periodic() { surf.u_period()? } else { 0. },
                     if surf.is_v_periodic() { surf.v_period()? } else { 0. },
@@ -140,7 +146,7 @@ impl UnifySameDomain {
                 if let Some(plane) = self.face_plane_map.seek(&g.faces[0]) {
                     Builder.update_face(&g.ref_face, Some(plane.clone()), &Location::default(), CONFUSION)?;
                 }
-                add_pcurves(&g.faces, &g.ref_face_fwd(), &mut g.with_temporary)?;
+                add_pcurves(&g.faces, &g.ref_face, g_edge_faces, &mut g.temporary)?;
                 self.keep_edges(&mut g, g_edge_faces, free_bounds)?;
             }
 
@@ -309,6 +315,7 @@ impl UnifySameDomain {
 
     /// Builds the common face, or several, and puts them into the context.
     fn build_face(&mut self, mut g: Group, orientation: Orientation, map_ef: &Lists, g_edge_faces: &Lists) -> Result<()> {
+        let first_ref_face = g.ref_face.clone();
         let mut edges_map = MapOfShape::new();
         let mut coord_tol = min_edge_size(&g.edges, &g.ref_face_fwd(), &mut edges_map)?;
         coord_tol /= 10.;
@@ -341,7 +348,7 @@ impl UnifySameDomain {
             }
         }
 
-        let ve_map = self.place_on_closed_surface(&mut g, &mut seams, map_ef, &edges_map, coord_tol)?;
+        self.place_on_closed_surface(&mut g, &mut seams, map_ef, &edges_map, coord_tol)?;
 
         let [mut uperiod, mut vperiod] = g.periods;
         if uperiod == 0. || vperiod == 0. {
@@ -355,66 +362,63 @@ impl UnifySameDomain {
                 vperiod = v2 - v1;
             }
         }
-        let Some(built) = build_wires(&mut g, orientation, ve_map, (uperiod, vperiod), coord_tol)? else { return Ok(()) };
+        let ve_map = g.vertex_edges();
+        let Some(mut built) = build_wires(&mut g, orientation, ve_map, (uperiod, vperiod), coord_tol)? else {
+            // The faces stay as they are, and so do their pcurves.
+            return g.temporary.take_back(&first_ref_face, None);
+        };
+        g.internal.iter().for_each(|e| {
+            built.edges.add(e);
+        });
+        // What the new faces do not need goes, so that the old ones stay as they were.
+        let same_surface = matches!((bt::surface(&g.ref_face), bt::surface(&first_ref_face)), ((Some(s), _), (Some(t), _)) if Arc::ptr_eq(&s, &t));
+        g.temporary.take_back(&first_ref_face, same_surface.then_some(&built.edges))?;
         let internal = internal_wires(&mut g)?;
         self.put_faces(&g, orientation, built, &internal)
     }
 
-    /// Brings the pcurves of the group beside each other where the surface is closed, and moves its seam away from them.
-    fn place_on_closed_surface(
-        &self,
-        g: &mut Group,
-        seams: &mut [bool; 2],
-        map_ef: &Lists,
-        edges_map: &MapOfShape,
-        coord_tol: f64,
-    ) -> Result<Lists> {
-        let mut ve_map = g.vertex_edges();
-        let (u1, u2, v1, v2) = g.base_surface.bounds();
-        let _ = (u2, v2);
+    /// Brings the faces of the group beside each other where the surface is closed, and moves its seam away from them.
+    fn place_on_closed_surface(&self, g: &mut Group, seams: &mut [bool; 2], map_ef: &Lists, edges_map: &MapOfShape, coord_tol: f64) -> Result<()> {
+        let mut shifts = Shifts::new(&g.faces, &g.ref_face, g.periods)?;
+        // Where the faces go all the way round, they stay on the surface as it is, and the edges at the end become seams.
+        let round = [0, 1].map(|ii| (seams[ii] || shifts.round[ii]) && shifts.moves(ii));
+        if round != [false; 2] {
+            g.move_faces(&shifts, round)?;
+            shifts = Shifts::new(&g.faces, &g.ref_face, g.periods)?;
+        }
+        let (u1, _, v1, _) = g.base_surface.bounds();
         let surf_min = [u1, v1];
         for ii in 0..2 {
             let period = g.periods[ii];
-            if period == 0. || seams[ii] {
+            if period == 0. || seams[ii] || round[ii] {
                 continue;
             }
             let ref_face = g.ref_face_fwd();
             let Some(b) = find_coord_bounds(&g.faces, &ref_face, map_ef, edges_map, ii, period)? else { break };
-            if b.max - b.min > period - 1.0e-5 {
+            let moves = shifts.moves(ii);
+            if !moves && b.max - b.min > period - 1.0e-5 {
                 seams[ii] = true;
                 continue;
             }
-            if b.intervals != 2 {
+            if !moves && b.intervals != 2 {
                 continue;
             }
             // The faces lie on both sides of the seam.
-            let mut used = MapOfShape::new();
-            let mut new_pcurves = PCurveMap::default();
-            let Some(first) = b.face_max.checked_sub(1).and_then(|i| g.faces.get(i)) else {
+            let Some(first) = b.face_max.checked_sub(1).filter(|i| *i < g.faces.len()) else {
                 return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: no face at the seam"));
             };
-            if !relocate_pcurves(&g.edges, first, &ref_face, coord_tol, ii, period, &mut ve_map, &mut new_pcurves, &mut used)? {
-                ve_map = g.vertex_edges();
-                break;
-            }
-            let mut complete = true;
-            for x in g.edges.iter().filter(|x| !used.contains(x)) {
-                match trimmed_pcurve(&as_e(x), &ref_face)? {
-                    Some((c, _, _)) => new_pcurves.bind(x, c),
-                    None => {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            if !complete || new_pcurves.extent() != g.edges.len() {
-                break;
-            }
-            ve_map = g.vertex_edges();
+            shifts.keep_in_place(first, ii);
+            let moved = [ii == 0, ii == 1];
             let (mut lo, mut hi) = (precision::REAL_LAST, precision::REAL_FIRST);
+            let mut new_pcurves = Vec::with_capacity(g.edges.len());
             for x in &g.edges {
-                let c = new_pcurves.get(x)?;
-                update_boundaries(c, c.first_parameter(), c.last_parameter(), ii, &mut lo, &mut hi)?;
+                let Some(c) = shifts.pcurves(x, &ref_face, moved)? else { break };
+                let c = c[usize::from(!is_forward(x))].clone();
+                update_boundaries(&c, c.first_parameter(), c.last_parameter(), ii, &mut lo, &mut hi)?;
+                new_pcurves.push(c);
+            }
+            if new_pcurves.len() != g.edges.len() {
+                break;
             }
             let outside = |x: f64| -CONFUSION >= x || x >= period + CONFUSION;
             if hi - lo < period - coord_tol && (outside(lo) || outside(hi)) {
@@ -428,10 +432,13 @@ impl UnifySameDomain {
                 } else {
                     Arc::new(Surface::RectangularTrimmed(RectangularTrimmedSurface::new_one_direction(g.base_surface.clone(), origin, origin + period, ii == 0, true)?))
                 };
-                g.change_surface(surf, |x| Ok(Some(new_pcurves.get(x)?.clone())))?;
+                // An edge between the faces may be a seam in the other direction: all of them get a pcurve.
+                g.change_surface(surf, shifts.edges(), |e| shifts.pcurves(e, &ref_face, moved))?;
+            } else if moves {
+                g.move_faces(&shifts, moved)?;
             }
         }
-        Ok(ve_map)
+        Ok(())
     }
 
     /// The new faces for the old ones: in the context, and noted for the pcurves of joined edges.
@@ -518,29 +525,17 @@ fn make_periodic(g: &mut Group, edge: &Edge) -> Result<()> {
         g.periods[1] = spline.v_period()?;
     }
     // The C++ changes a spline surface in place, so that all pcurves on it stay valid; here they move to the new one.
-    let in_place = matches!(&*g.base_surface, Surface::BSpline(_));
+    let mut edges = g.edges.clone();
     let surf: HSurface = Arc::new(Surface::BSpline(spline));
-    let old = g.ref_face.clone();
-    if in_place {
-        let new = Builder.make_face_loc(Some(surf.clone()), &Location::default(), 0.);
-        for x in &g.removed {
-            let e = as_e(&x.oriented(Orientation::Forward));
-            let (Some(a), _, _) = pcurve(&e, &old) else { continue };
-            let Some(b) = pcurve(&as_e(&e.reversed()), &old).0 else { continue };
-            if Arc::ptr_eq(&a, &b) {
-                Builder.update_edge_pcurve_face(&e, Some(a), &new, 0.)?;
-            } else {
-                Builder.update_edge_pcurves_face(&e, Some(a), Some(b), &new, 0.)?;
-            }
-        }
+    if matches!(&*g.base_surface, Surface::BSpline(_)) {
+        edges.extend(g.removed.iter().cloned());
         g.base_surface = surf.clone();
     }
-    let orientation = g.ref_face.orientation();
-    g.change_surface(surf, |x| Ok(pcurve(&as_e(x), &old).0))?;
-    if in_place {
-        g.ref_face.set_orientation(orientation);
-    }
-    Ok(())
+    let old = g.ref_face_fwd();
+    g.change_surface(surf, &edges, |x| {
+        let e = as_e(&x.oriented(Orientation::Forward));
+        Ok(pcurve(&e, &old).0.zip(pcurve(&as_e(&e.reversed()), &old).0).map(|(a, b)| [a, b]))
+    })
 }
 
 /// Builds wires of the edges, each edge followed by the one that goes on from it in the parameters. `None` when that
@@ -574,6 +569,8 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
         let start_point = c.value(from)?;
         let mut cur_point = c.value(to)?;
         let mut cur_edge = start_edge.clone();
+        // The edges of the wire, and where each begins.
+        let mut path = vec![(start_edge.clone(), start_point)];
         loop {
             let seam = |cur_edge: &Edge, cur_vertex: &Vertex, cur_point: &Pnt2d| {
                 reconstruct_missed_seam(&g.removed, &ref_face, cur_edge, cur_vertex, cur_point, periods)
@@ -640,6 +637,7 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
                 next = seam(&cur_edge, &cur_vertex, &cur_point)?;
             }
             let Some((e, p)) = next else { return Ok(None) };
+            path.push((e.clone(), cur_point));
             cur_point = p;
             cur_vertex = top_exp::last_vertex(&e, true);
             b.add(&wire, &e)?;
@@ -653,13 +651,24 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
         }
         wire.set_closed(true);
         used.add(&start_edge);
+        path.iter().for_each(|(e, _)| {
+            built.edges.add(e);
+        });
         g.edges.retain(|e| !used.contains(e));
 
         // A wire with a seam bounds a face of its own.
         if TIter::new(&wire, true, true).any(|e| bt::is_closed_on_face(&as_e(&e), &g.ref_face)) {
             let (s, loc) = bt::surface(&g.ref_face);
             let f = b.make_face_loc(s, &loc, 0.);
-            b.add(&f, &wire)?;
+            let holes = holes_on_the_way(&mut path, &g.ref_face, coord_tol);
+            if holes.is_empty() {
+                b.add(&f, &wire)?;
+            } else {
+                b.add(&f, closed_wire(&path)?.as_shape())?;
+                for h in &holes {
+                    built.wires.push(closed_wire(h)?.as_shape().clone());
+                }
+            }
             built.faces.push(f.as_shape().oriented(orientation));
         } else if !splitting.is_empty() {
             split_wire(&wire, &ref_face, &splitting, &mut built.wires)?;
@@ -668,6 +677,38 @@ fn build_wires(g: &mut Group, orientation: Orientation, mut ve_map: Lists, perio
         }
     }
     Ok(Some(built))
+}
+
+fn closed_wire(edges: &[(Edge, Pnt2d)]) -> Result<Wire> {
+    let w = Builder.make_wire();
+    for (e, _) in edges {
+        Builder.add(&w, e)?;
+    }
+    w.set_closed(true);
+    Ok(w)
+}
+
+/// Takes the holes out of a wire with a seam: ways without a seam that come back to where they began. The seam goes from one
+/// edge of the surface to the other through the vertices of such a hole.
+fn holes_on_the_way(path: &mut Vec<(Edge, Pnt2d)>, ref_face: &Face, tol: f64) -> Vec<Vec<(Edge, Pnt2d)>> {
+    let mut holes = Vec::new();
+    let mut end = 1;
+    while end < path.len() {
+        let at = path[end].1;
+        let v = top_exp::first_vertex(&path[end].0, true);
+        let back = (0..end).rev().take_while(|&i| !bt::is_closed_on_face(&path[i].0, ref_face)).find(|&i| {
+            let p = path[i].1;
+            (p.x() - at.x()).abs() <= tol && (p.y() - at.y()).abs() <= tol && top_exp::first_vertex(&path[i].0, true).is_same(&v)
+        });
+        match back {
+            Some(i) if !bt::degenerated(&path[i].0) => {
+                holes.push(path.drain(i..end).collect());
+                end = i + 1;
+            }
+            _ => end += 1,
+        }
+    }
+    holes
 }
 
 /// Wires of the edges that stay inside.
