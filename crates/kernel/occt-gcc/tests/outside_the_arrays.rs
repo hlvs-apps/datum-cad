@@ -107,3 +107,23 @@ fn the_one_circle_of_a_radius_that_just_fits() {
     let same = on_rad(circ(0.0, 0.0, 5.0), Enclosed, circ(0.0, 0.0, 3.0), 2.0);
     assert_eq!(same.err(), Some(Error::Construction));
 }
+
+/// Circles that touch a line and have their centre on a circle which passes through the point the line starts from.
+/// OCCT cuts the side of the line to a whole number, 0 for most centres: it gives the centre as the point of contact,
+/// and the circles it looks for on the second side have their centres on the line. Where the centre is the point the
+/// line starts from, the side is made from 0 / 0: OCCT's point of contact lies some 10^9 away, here the parameter on the
+/// circle is no number.
+#[test]
+#[ignore = "fault of OCCT, kept: Circ2dTanOnRad of a line and a circle gives the centre as the point of contact, and circles whose centres lie on the line"]
+fn circles_on_a_circle_that_touch_a_line() {
+    let (l, on) = (lin(0.0, 0.0, 1.0, 0.0), circ(3.0, 4.0, 5.0));
+    let s = Circ2dTanOnRad::lin_circ(&any_lin(l), &on, 0.5, 1e-7).unwrap();
+    // The centres are where the circle has the height 0.5 and -0.5, two for each.
+    assert_eq!(s.nb_solutions().unwrap(), 4);
+    for i in 1..=4 {
+        let c = s.this_solution(i).unwrap();
+        let (on_solution, _, point) = s.tangency1(i).unwrap();
+        assert!(gap_lin(&c, &l).max(off(&c, &on)) < 1e-6, "{c:?}");
+        assert!(on_solution.is_finite() && l.distance(&point) < 1e-6, "{point:?}");
+    }
+}

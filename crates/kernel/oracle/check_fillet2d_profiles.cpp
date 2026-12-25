@@ -8,8 +8,10 @@
 // Operations: 0 vertex radius: AddFillet | 1 vertex d1 d2 how: AddChamfer(E1, E2, ..), how: 1 swaps the edges, 2 turns
 // them round | 2 vertex first d angle: AddChamfer(E, V, ..) | 3 fillet radius: ModifyFillet | 4 fillet: RemoveFillet |
 // 6 chamfer: RemoveChamfer | 8: Init(first face, result so far).
-// Arguments: number of cases (default 64), seed. Run it with MALLOC_PERTURB_=255: OCCT reads numbers that it never wrote
-// (GccAna_Circ2d2TanRad's TheSame1), and zero is what the port takes for them.
+// Arguments: number of cases (default 64), seed. Run it with MALLOC_PERTURB_=255 and
+// GLIBC_TUNABLES=glibc.malloc.tcache_count=0, which together fill new memory with zeros: OCCT reads numbers that it
+// never wrote (GccAna_Circ2d2TanRad's TheSame1), and zero is what the port takes for them. With the first one alone OCCT
+// throws StdFail_NotDone at some almost smooth corners where there is no fillet.
 // In the goldens "fault" marks cases of a kind that has a test of its own.
 #include "check_fillet2d.hxx"
 #include <BRepAlgoAPI_Common.hxx>
