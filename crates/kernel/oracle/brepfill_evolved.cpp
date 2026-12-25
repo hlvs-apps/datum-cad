@@ -88,8 +88,9 @@ int main(int argc, char** argv) {
       for (int solid = 0; solid < 2; ++solid) {
         // OCCT does not end with these.
         if (s.first == "blob" && (p.first == "wide" || p.first == "deep")) continue;
-        // This one gets another number of edges in each run.
-        if (s.first == "slot" && p.first == "arc-in") continue;
+        // These get another number of edges or solids in each run.
+        if (!volume && (s.first == "slot" || s.first == "blob") && p.first == "arc-in") continue;
+        if (!volume && s.first == "blob" && p.first == "arc-out") continue;
         run(s.first + "-" + p.first + (solid ? "-solid" : ""), s.second, p.second, true, solid);
       }
   // The profile stands at the spine: its frame is looked for.
