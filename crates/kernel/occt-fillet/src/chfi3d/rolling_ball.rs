@@ -741,7 +741,7 @@ fn sample_rolling_ball_sections(
 
             // 2. Fallback to BlendFuncConstRad (spine normal plane).
             func.set(r_cur, choix);
-            func.set_param(t);
+            func.set_param(t)?;
 
             let try_solve = |func: &mut BlendFuncConstRad, guess: &Vector| -> Option<Vector> {
                 let mut rsnld = FunctionSetRoot::with_tolerance(func, &tol, 60);
@@ -750,7 +750,7 @@ fn sample_rolling_ball_sections(
                     return None;
                 }
                 let sol = rsnld.root().ok()?.clone();
-                if func.is_solution(&sol, 1e-4) {
+                if func.is_solution(&sol, 1e-4).ok()? {
                     Some(sol)
                 } else {
                     None

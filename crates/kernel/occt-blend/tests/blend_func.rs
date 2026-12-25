@@ -95,7 +95,7 @@ fn check_func(
     do_sec_d2: bool,
 ) {
     let name = c["name"].as_str().unwrap();
-    fn_obj.set_param(t);
+    fn_obj.set_param(t).unwrap();
     let mut fval = Vector::new(1, 4);
     let mut dval = Matrix::new(1, 4, 1, 4);
     let vok = fn_obj.value(x, &mut fval);
@@ -103,7 +103,7 @@ fn check_func(
     let mut f2 = Vector::new(1, 4);
     let mut d2 = Matrix::new(1, 4, 1, 4);
     let valsok = fn_obj.values(x, &mut f2, &mut d2);
-    let issol = fn_obj.is_solution(x, tol);
+    let issol = fn_obj.is_solution(x, tol).unwrap();
 
     assert_eq!(vok, c["vok"].as_bool().unwrap(), "{name}: vok");
     assert_eq!(dok, c["dok"].as_bool().unwrap(), "{name}: dok");
@@ -115,25 +115,25 @@ fn check_func(
     ag.check_all(&format!("{name}.f2"), &vec_to_vec(&f2), &fs(&c["f2"]));
     ag.check_all(&format!("{name}.d2"), &mat_to_vec(&d2), &fs(&c["d2"]));
 
-    let (np, nk, deg, nc) = fn_obj.get_shape();
+    let (np, nk, deg, nc) = fn_obj.get_shape().unwrap();
     let exp_shape: Vec<i64> = c["shape"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
     assert_eq!([np as i64, nk as i64, deg as i64, nc as i64], exp_shape.as_slice(), "{name}: shape");
 
     let mut knots = vec![0.0; nk as usize];
     let mut mults = vec![0i32; nk as usize];
-    fn_obj.knots(&mut knots);
-    fn_obj.mults(&mut mults);
+    fn_obj.knots(&mut knots).unwrap();
+    fn_obj.mults(&mut mults).unwrap();
     ag.check_all(&format!("{name}.knots"), &knots, &fs(&c["knots"]));
     let mf: Vec<f64> = mults.iter().map(|&m| m as f64).collect();
     ag.check_all(&format!("{name}.mults"), &mf, &fs(&c["mults"]));
 
     let mut mw = vec![0.0; np as usize];
-    fn_obj.get_minimal_weight(&mut mw);
+    fn_obj.get_minimal_weight(&mut mw).unwrap();
     ag.check_all(&format!("{name}.minw"), &mw, &fs(&c["minw"]));
 
     if issol {
-        let p1 = *fn_obj.point_on_s1();
-        let p2 = *fn_obj.point_on_s2();
+        let p1 = fn_obj.point_on_s1();
+        let p2 = fn_obj.point_on_s2();
         ag.check_all(&format!("{name}.p1"), &[p1.x(), p1.y(), p1.z()], &fs(&c["p1"]));
         ag.check_all(&format!("{name}.p2"), &[p2.x(), p2.y(), p2.z()], &fs(&c["p2"]));
         let istgt = fn_obj.is_tangency_point();
@@ -141,10 +141,10 @@ fn check_func(
         let bp = if istgt {
             BlendPoint::new_ss(p1, p2, t, x.value(1), x.value(2), x.value(3), x.value(4))
         } else {
-            let tg1 = *fn_obj.tangent_on_s1().unwrap();
-            let tg2 = *fn_obj.tangent_on_s2().unwrap();
-            let tg2d1 = *fn_obj.tangent_2d_on_s1().unwrap();
-            let tg2d2 = *fn_obj.tangent_2d_on_s2().unwrap();
+            let tg1 = fn_obj.tangent_on_s1().unwrap();
+            let tg2 = fn_obj.tangent_on_s2().unwrap();
+            let tg2d1 = fn_obj.tangent_2d_on_s1().unwrap();
+            let tg2d2 = fn_obj.tangent_2d_on_s2().unwrap();
             ag.check_all(&format!("{name}.tg1"), &[tg1.x(), tg1.y(), tg1.z()], &fs(&c["tg1"]));
             ag.check_all(&format!("{name}.tg2"), &[tg2.x(), tg2.y(), tg2.z()], &fs(&c["tg2"]));
             ag.check_all(&format!("{name}.tg2d1"), &[tg2d1.x(), tg2d1.y()], &fs(&c["tg2d1"]));
@@ -157,7 +157,7 @@ fn check_func(
             let mut poles = vec![Pnt::default(); np as usize];
             let mut p2d = vec![Pnt2d::default(); 2];
             let mut w = vec![0.0; np as usize];
-            fn_obj.section_d0(&bp, &mut poles, &mut p2d, &mut w);
+            fn_obj.section_d0(&bp, &mut poles, &mut p2d, &mut w).unwrap();
             let pv: Vec<f64> = poles.iter().flat_map(|p| [p.x(), p.y(), p.z()]).collect();
             let p2v: Vec<f64> = p2d.iter().flat_map(|p| [p.x(), p.y()]).collect();
             ag.check_all(&format!("{name}.sec0_poles"), &pv, &fs(&c["sec0_poles"]));
@@ -167,7 +167,7 @@ fn check_func(
             let mut dpoles = vec![Vec3::default(); np as usize];
             let mut dp2d = vec![Vec2d::default(); 2];
             let mut dw = vec![0.0; np as usize];
-            let sd1 = fn_obj.section_d1(&bp, &mut poles, &mut dpoles, &mut p2d, &mut dp2d, &mut w, &mut dw);
+            let sd1 = fn_obj.section_d1(&bp, &mut poles, &mut dpoles, &mut p2d, &mut dp2d, &mut w, &mut dw).unwrap();
             assert_eq!(sd1, c["sec1_ok"].as_bool().unwrap(), "{name}: sec1_ok");
             if sd1 {
                 let dpv: Vec<f64> = dpoles.iter().flat_map(|p| [p.x(), p.y(), p.z()]).collect();
@@ -180,7 +180,7 @@ fn check_func(
                 let mut d2poles = vec![Vec3::default(); np as usize];
                 let mut d2p2d = vec![Vec2d::default(); 2];
                 let mut d2w = vec![0.0; np as usize];
-                let sd2 = fn_obj.section(
+                let sd2 = fn_obj.section_d2(
                     &bp,
                     &mut poles,
                     &mut dpoles,
@@ -192,7 +192,8 @@ fn check_func(
                     &mut dw,
                     &mut d2w,
                 );
-                assert_eq!(sd2, c["sec2_ok"].as_bool().unwrap(), "{name}: sec2_ok");
+                let sd2 = sd2.unwrap();
+        assert_eq!(sd2, c["sec2_ok"].as_bool().unwrap(), "{name}: sec2_ok");
                 if sd2 {
                     let d2pv: Vec<f64> = d2poles.iter().flat_map(|p| [p.x(), p.y(), p.z()]).collect();
                     let d2p2v: Vec<f64> = d2p2d.iter().flat_map(|p| [p.x(), p.y()]).collect();
@@ -207,7 +208,7 @@ fn check_func(
 
 fn check_inv(ag: &mut Agreement, c: &Value, inv: &mut dyn BlendFuncInv, c2d: &Curve2dAdaptor, x: &Vector) {
     let name = c["name"].as_str().unwrap();
-    inv.set_curve(true, c2d.clone());
+    inv.set_curve(true, &c2d).unwrap();
     let mut fval = Vector::new(1, 4);
     let mut dval = Matrix::new(1, 4, 1, 4);
     let vok = inv.value(x, &mut fval);
@@ -270,8 +271,10 @@ fn differential_blend_func() {
         let c = find("normal", None);
         let sph = sph_adaptor(5.0);
         let p2d = Pnt2d::new(0.4, 0.3);
-        let n = compute_normal(&sph, &p2d).unwrap();
-        let (n2, dnu, dnv) = compute_d_normal(&sph, &p2d).unwrap();
+        let mut n = Vec3::default();
+    assert!(compute_normal(&sph, p2d, &mut n).unwrap());
+        let (mut n2, mut dnu, mut dnv) = (Vec3::default(), Vec3::default(), Vec3::default());
+    assert!(compute_d_normal(&sph, p2d, &mut n2, &mut dnu, &mut dnv).unwrap());
         ag.check_all("normal.n", &[n.x(), n.y(), n.z()], &fs(&c["n"]));
         ag.check_all("normal.n2", &[n2.x(), n2.y(), n2.z()], &fs(&c["n2"]));
         ag.check_all("normal.dnu", &[dnu.x(), dnu.y(), dnu.z()], &fs(&c["dnu"]));
@@ -308,15 +311,15 @@ fn differential_blend_func() {
         let c = find("corde", None);
         let mut corde = BlendFuncCorde::new(pl1.clone(), spine_lin.clone());
         corde.set_dist(2.0);
-        let _ = corde.set_param(1.5);
+        let _ = corde.set_param(1.5).unwrap();
         let x = vec_from(&[2.0, 1.5]);
         let mut fval = Vector::new(1, 2);
         let mut dval = Matrix::new(1, 2, 1, 2);
         let vok = corde.value(&x, &mut fval);
         let dok = corde.derivatives(&x, &mut dval);
-        let iss = corde.is_solution(&x, 1e-6);
-        assert_eq!(vok, c["vok"].as_bool().unwrap());
-        assert_eq!(dok, c["dok"].as_bool().unwrap());
+        let iss = corde.is_solution(&x, 1e-6).unwrap();
+        assert_eq!(vok.unwrap(), c["vok"].as_bool().unwrap());
+        assert_eq!(dok.unwrap(), c["dok"].as_bool().unwrap());
         assert_eq!(iss, c["issol"].as_bool().unwrap());
         ag.check_all("corde.f", &vec_to_vec(&fval), &fs(&c["f"]));
         ag.check_all("corde.d", &mat_to_vec(&dval), &fs(&c["d"]));
@@ -354,12 +357,12 @@ fn differential_blend_func() {
         let law = LawFunc::from_linear(LawLinear::with_values(0.0, 1.0, 10.0, 3.0));
         let mut er = BlendFuncEvolRad::new(pl1.clone(), pl2.clone(), spine_lin.clone(), law.clone());
         er.set_section_shape(SectionShape::Rational);
-        er.set(1);
+        er.set_choix(1);
         check_func(&mut ag, find("func", Some("evolrad_plpl_sol")), &mut er, 2.0, &vec_from(&[1.4, 2.0, 2.0, 1.4]), 1e-6, true, true);
         check_func(&mut ag, find("func", Some("evolrad_plpl_off")), &mut er, 2.0, &vec_from(&[1.8, 2.3, 1.9, 1.3]), 1e-6, false, false);
 
         let mut erinv = BlendFuncEvolRadInv::new(pl1.clone(), pl2.clone(), spine_lin.clone(), law);
-        erinv.set(1);
+        erinv.set_choix(1);
         check_inv(&mut ag, find("inv", Some("evolrad_inv")), &mut erinv, &c2d, &vec_from(&[1.8, 2.3, 1.9, 1.3]));
     }
 
@@ -433,9 +436,9 @@ fn differential_blend_func() {
         let vok = cscr.value(&x, &mut fval);
         let dok = cscr.derivatives(&x, &mut dval);
         let iss = cscr.is_solution(&x, 1e-6);
-        assert_eq!(vok, c["vok"].as_bool().unwrap());
-        assert_eq!(dok, c["dok"].as_bool().unwrap());
-        assert_eq!(iss, c["issol"].as_bool().unwrap());
+        assert_eq!(vok.unwrap(), c["vok"].as_bool().unwrap());
+        assert_eq!(dok.unwrap(), c["dok"].as_bool().unwrap());
+        assert_eq!(iss.unwrap(), c["issol"].as_bool().unwrap());
         ag.check_all("csconstrad.f", &vec_to_vec(&fval), &fs(&c["f"]));
         ag.check_all("csconstrad.d", &mat_to_vec(&dval), &fs(&c["d"]));
 
@@ -447,9 +450,9 @@ fn differential_blend_func() {
         let vok = csc.value(&x, &mut fval);
         let dok = csc.derivatives(&x, &mut dval);
         let iss = csc.is_solution(&x, 1e-6);
-        assert_eq!(vok, c["vok"].as_bool().unwrap());
-        assert_eq!(dok, c["dok"].as_bool().unwrap());
-        assert_eq!(iss, c["issol"].as_bool().unwrap());
+        assert_eq!(vok.unwrap(), c["vok"].as_bool().unwrap());
+        assert_eq!(dok.unwrap(), c["dok"].as_bool().unwrap());
+        assert_eq!(iss.unwrap(), c["issol"].as_bool().unwrap());
         ag.check_all("cscircular.f", &vec_to_vec(&fval), &fs(&c["f"]));
         ag.check_all("cscircular.d", &mat_to_vec(&dval), &fs(&c["d"]));
     }

@@ -10,5 +10,6 @@ pub mod blend_func;
 pub mod chfids;
 pub mod chfikpart;
 pub mod error;
+pub mod linear;
 
 pub use error::{Error, Result};

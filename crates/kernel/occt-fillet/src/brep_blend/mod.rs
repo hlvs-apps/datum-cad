@@ -22,16 +22,25 @@
 //! - `BRepBlend_CSWalking.{hxx,cxx}`
 //! - `BRepBlend_AppSurface.{hxx,lxx,cxx}`
 
-pub mod inv;
-pub mod rst;
-pub mod walking;
+pub mod curv_point_rad_inv;
+pub mod rst_rst_const_rad;
+pub mod rst_rst_evol_rad;
+pub mod surf_curv_const_rad_inv;
+pub mod surf_curv_evol_rad_inv;
+pub mod surf_point_const_rad_inv;
+pub mod surf_point_evol_rad_inv;
+pub mod surf_rst_const_rad;
+pub mod surf_rst_evol_rad;
 
-pub use inv::{
-    CurvPointRadInv, SurfCurvConstRadInv, SurfCurvEvolRadInv, SurfPointConstRadInv,
-    SurfPointEvolRadInv,
-};
-pub use rst::{RstRstConstRad, RstRstEvolRad, SurfRstConstRad, SurfRstEvolRad};
-pub use walking::{AppSurface, CSWalking, Walking};
+pub use curv_point_rad_inv::CurvPointRadInv;
+pub use rst_rst_const_rad::RstRstConstRad;
+pub use rst_rst_evol_rad::RstRstEvolRad;
+pub use surf_curv_const_rad_inv::SurfCurvConstRadInv;
+pub use surf_curv_evol_rad_inv::SurfCurvEvolRadInv;
+pub use surf_point_const_rad_inv::SurfPointConstRadInv;
+pub use surf_point_evol_rad_inv::SurfPointEvolRadInv;
+pub use surf_rst_const_rad::SurfRstConstRad;
+pub use surf_rst_evol_rad::SurfRstEvolRad;
 
 use std::sync::Arc;
 

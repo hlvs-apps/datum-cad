@@ -12,6 +12,8 @@
 //! `Blend_SurfCurvFuncInv.{hxx,cxx}`, `Blend_SurfPointFuncInv.{hxx,cxx}`,
 //! `Blend_CurvPointFuncInv.{hxx,cxx}`.
 
+pub mod delegate;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use occt_brepadaptor::Curve2dAdaptor;
@@ -685,12 +687,12 @@ impl BlendPoint {
         self.istgt
     }
 
-    pub fn point_on_s1(&self) -> &Pnt {
-        &self.pt1
+    pub fn point_on_s1(&self) -> Pnt {
+        self.pt1
     }
 
-    pub fn point_on_s2(&self) -> &Pnt {
-        &self.pt2
+    pub fn point_on_s2(&self) -> Pnt {
+        self.pt2
     }
 
     pub fn parameters_on_s1(&self) -> Result<(f64, f64)> {
@@ -707,18 +709,18 @@ impl BlendPoint {
         Ok((self.u2, self.v2))
     }
 
-    pub fn tangent_on_s1(&self) -> Result<&Vec3> {
+    pub fn tangent_on_s1(&self) -> Result<Vec3> {
         if self.istgt {
             return Err(Error::DomainError("Blend_Point::TangentOnS1"));
         }
-        Ok(&self.tg1)
+        Ok(self.tg1)
     }
 
-    pub fn tangent_on_s2(&self) -> Result<&Vec3> {
+    pub fn tangent_on_s2(&self) -> Result<Vec3> {
         if self.istgt {
             return Err(Error::DomainError("Blend_Point::TangentOnS2"));
         }
-        Ok(&self.tg2)
+        Ok(self.tg2)
     }
 
     pub fn tangent_2d_on_s1(&self) -> Result<Vec2d> {
@@ -735,12 +737,12 @@ impl BlendPoint {
         Ok(Vec2d::new(self.utg22d, self.vtg22d))
     }
 
-    pub fn point_on_s(&self) -> &Pnt {
-        &self.pt1
+    pub fn point_on_s(&self) -> Pnt {
+        self.pt1
     }
 
-    pub fn point_on_c(&self) -> &Pnt {
-        &self.pt2
+    pub fn point_on_c(&self) -> Pnt {
+        self.pt2
     }
 
     pub fn parameters_on_s(&self) -> Result<(f64, f64)> {
@@ -757,18 +759,18 @@ impl BlendPoint {
         Ok(self.pc2)
     }
 
-    pub fn tangent_on_s(&self) -> Result<&Vec3> {
+    pub fn tangent_on_s(&self) -> Result<Vec3> {
         if self.istgt || !self.hass1 {
             return Err(Error::DomainError("Blend_Point::TangentOnS"));
         }
-        Ok(&self.tg1)
+        Ok(self.tg1)
     }
 
-    pub fn tangent_on_c(&self) -> Result<&Vec3> {
+    pub fn tangent_on_c(&self) -> Result<Vec3> {
         if self.istgt {
             return Err(Error::DomainError("Blend_Point::TangentOnC"));
         }
-        Ok(&self.tg2)
+        Ok(self.tg2)
     }
 
     pub fn tangent_2d(&self) -> Result<Vec2d> {
@@ -778,12 +780,12 @@ impl BlendPoint {
         Ok(Vec2d::new(self.utg12d, self.vtg12d))
     }
 
-    pub fn point_on_c1(&self) -> &Pnt {
-        &self.pt1
+    pub fn point_on_c1(&self) -> Pnt {
+        self.pt1
     }
 
-    pub fn point_on_c2(&self) -> &Pnt {
-        &self.pt2
+    pub fn point_on_c2(&self) -> Pnt {
+        self.pt2
     }
 
     pub fn parameter_on_c1(&self) -> Result<f64> {
@@ -801,91 +803,110 @@ impl BlendPoint {
     }
 
     /// Note: faithful quirk from OCCT `Blend_Point.lxx`: checks `istgt || !hass1`.
-    pub fn tangent_on_c1(&self) -> Result<&Vec3> {
+    pub fn tangent_on_c1(&self) -> Result<Vec3> {
         if self.istgt || !self.hass1 {
             return Err(Error::DomainError("Blend_Point::TangentOnC1"));
         }
-        Ok(&self.tg1)
+        Ok(self.tg1)
     }
 
-    pub fn tangent_on_c2(&self) -> Result<&Vec3> {
+    pub fn tangent_on_c2(&self) -> Result<Vec3> {
         if self.istgt {
             return Err(Error::DomainError("Blend_Point::TangentOnC2"));
         }
-        Ok(&self.tg2)
+        Ok(self.tg2)
     }
 }
 
 /// Port of `Blend_SequenceOfPoint` (`NCollection_Sequence<Blend_Point>`).
 pub type BlendSequenceOfPoint = Vec<BlendPoint>;
 
+/// What every blend function of this layer has: the systems of equations that `math_FunctionSetRoot` solves return
+/// `bool`, so an exception of the C++ that is raised inside `Value`, `Derivatives` or `Values` is kept in the function,
+/// which then returns `false`. The caller asks for it after the solver has come back.
+pub trait HoldsError {
+    /// The first exception since the last call.
+    fn take_error(&mut self) -> Option<Error>;
+}
+
+/// `Err` with the exception that was raised while a solver called the function, if there was one.
+pub fn raised<F: HoldsError + ?Sized>(f: &mut F) -> Result<()> {
+    match f.take_error() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Port of `Blend_AppFunction`.
-pub trait BlendAppFunction: FunctionSetWithDerivatives {
-    fn set_param(&mut self, param: f64);
-    fn set_bounds(&mut self, first: f64, last: f64);
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64);
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector);
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool;
+///
+/// Arrays (`NCollection_Array1`) are slices, so the lower bound of the C++ is index 0.
+pub trait BlendAppFunction: FunctionSetWithDerivatives + HoldsError {
+    /// `Set(Param)`.
+    fn set_param(&mut self, param: f64) -> Result<()>;
+    /// `Set(First, Last)`.
+    fn set_bounds(&mut self, first: f64, last: f64) -> Result<()>;
+    /// `GetTolerance(Tolerance, Tol)`.
+    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()>;
+    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()>;
+    fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool>;
     fn get_minimal_distance(&self) -> Result<f64>;
-    fn pnt1(&self) -> &Pnt;
-    fn pnt2(&self) -> &Pnt;
+    fn pnt1(&self) -> Pnt;
+    fn pnt2(&self) -> Pnt;
     fn is_rational(&self) -> bool;
-    fn get_section_size(&self) -> f64;
-    fn get_minimal_weight(&self, weights: &mut [f64]);
-    fn nb_intervals(&self, s: GeomAbsShape) -> i32;
-    fn intervals(&self, t: &mut [f64], s: GeomAbsShape);
-    fn get_shape(&self) -> (i32, i32, i32, i32);
-    fn get_tolerance_uv(&self, bound_tol: f64, surf_tol: f64, angle_tol: f64, tol_3d: &mut Vector);
-    fn knots(&self, t_knots: &mut [f64]);
-    fn mults(&self, t_mults: &mut [i32]);
+    fn get_section_size(&self) -> Result<f64>;
+    fn get_minimal_weight(&self, weights: &mut [f64]) -> Result<()>;
+    fn nb_intervals(&self, s: GeomAbsShape) -> Result<i32>;
+    fn intervals(&self, t: &mut [f64], s: GeomAbsShape) -> Result<()>;
+    /// `(NbPoles, NbKnots, Degree, NbPoles2d)`. The circular sections choose their parametrisation here.
+    fn get_shape(&mut self) -> Result<(i32, i32, i32, i32)>;
+    /// `GetTolerance(BoundTol, SurfTol, AngleTol, Tol3d, Tol1D)`.
+    fn get_tolerance_uv(
+        &self,
+        bound_tol: f64,
+        surf_tol: f64,
+        angle_tol: f64,
+        tol_3d: &mut Vector,
+        tol_1d: &mut Vector,
+    ) -> Result<()>;
+    fn knots(&mut self, t_knots: &mut [f64]) -> Result<()>;
+    fn mults(&mut self, t_mults: &mut [i32]) -> Result<()>;
+    /// `Section` with first and second derivatives.
     #[allow(clippy::too_many_arguments)]
-    fn section(
+    fn section_d2(
         &mut self,
         p: &BlendPoint,
         poles: &mut [Pnt],
-        dp_oles: &mut [Vec3],
+        d_poles: &mut [Vec3],
         d2_poles: &mut [Vec3],
         poles_2d: &mut [Pnt2d],
-        dp_oles_2d: &mut [Vec2d],
+        d_poles_2d: &mut [Vec2d],
         d2_poles_2d: &mut [Vec2d],
         weights: &mut [f64],
         d_weights: &mut [f64],
         d2_weights: &mut [f64],
-    ) -> bool {
-        let _ = (
-            p,
-            poles,
-            dp_oles,
-            d2_poles,
-            poles_2d,
-            dp_oles_2d,
-            d2_poles_2d,
-            weights,
-            d_weights,
-            d2_weights,
-        );
-        false
-    }
+    ) -> Result<bool>;
+    /// `Section` with first derivatives.
     #[allow(clippy::too_many_arguments)]
     fn section_d1(
         &mut self,
         p: &BlendPoint,
         poles: &mut [Pnt],
-        dp_oles: &mut [Vec3],
+        d_poles: &mut [Vec3],
         poles_2d: &mut [Pnt2d],
-        dp_oles_2d: &mut [Vec2d],
+        d_poles_2d: &mut [Vec2d],
         weights: &mut [f64],
         d_weights: &mut [f64],
-    ) -> bool;
+    ) -> Result<bool>;
+    /// `Section` without derivatives.
     fn section_d0(
         &mut self,
         p: &BlendPoint,
         poles: &mut [Pnt],
         poles_2d: &mut [Pnt2d],
         weights: &mut [f64],
-    );
-    fn resolution(&self, ic2d: i32, tol: f64) -> (f64, f64);
-    /// Port of `Blend_AppFunction::Parameter`.
+    ) -> Result<()>;
+    fn resolution(&self, ic2d: i32, tol: f64) -> Result<(f64, f64)>;
+    /// `Blend_AppFunction::Parameter`.
     fn parameter(&self, p: &BlendPoint) -> f64 {
         p.parameter()
     }
@@ -893,94 +914,102 @@ pub trait BlendAppFunction: FunctionSetWithDerivatives {
 
 /// Port of `Blend_Function`.
 pub trait BlendFunction: BlendAppFunction {
-    fn point_on_s1(&self) -> &Pnt;
-    fn point_on_s2(&self) -> &Pnt;
+    fn point_on_s1(&self) -> Pnt;
+    fn point_on_s2(&self) -> Pnt;
     fn is_tangency_point(&self) -> bool;
-    fn tangent_on_s1(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_s1(&self) -> Result<&Vec2d>;
-    fn tangent_on_s2(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_s2(&self) -> Result<&Vec2d>;
-    fn tangent(&self, u1: f64, v1: f64, u2: f64, v2: f64) -> (Vec3, Vec3, Vec3, Vec3);
-    fn twist_on_s1(&self) -> bool {
-        false
+    fn tangent_on_s1(&self) -> Result<Vec3>;
+    fn tangent_2d_on_s1(&self) -> Result<Vec2d>;
+    fn tangent_on_s2(&self) -> Result<Vec3>;
+    fn tangent_2d_on_s2(&self) -> Result<Vec2d>;
+    /// `(TgFirst, TgLast, NormFirst, NormLast)`.
+    fn tangent(&self, u1: f64, v1: f64, u2: f64, v2: f64) -> Result<(Vec3, Vec3, Vec3, Vec3)>;
+    fn twist_on_s1(&self) -> Result<bool> {
+        Ok(false)
     }
-    fn twist_on_s2(&self) -> bool {
-        false
+    fn twist_on_s2(&self) -> Result<bool> {
+        Ok(false)
     }
 }
 
 /// Port of `Blend_CSFunction`.
 pub trait BlendCSFunction: BlendAppFunction {
-    fn point_on_s(&self) -> &Pnt;
-    fn point_on_c(&self) -> &Pnt;
-    fn pnt2d(&self) -> &Pnt2d;
+    fn point_on_s(&self) -> Pnt;
+    fn point_on_c(&self) -> Pnt;
+    fn pnt2d(&self) -> Pnt2d;
     fn parameter_on_c(&self) -> f64;
     fn is_tangency_point(&self) -> bool;
-    fn tangent_on_s(&self) -> Result<&Vec3>;
-    fn tangent_2d(&self) -> Result<&Vec2d>;
-    fn tangent_on_c(&self) -> Result<&Vec3>;
-    fn tangent(&self, u: f64, v: f64, w: f64) -> (Vec3, Vec3, Vec3);
-}
-
-/// Port of `Blend_FuncInv`.
-pub trait BlendFuncInv: FunctionSetWithDerivatives {
-    fn set_curve(&mut self, on_first: bool, c_on_surf: Curve2dAdaptor);
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64);
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector);
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool;
+    fn tangent_on_s(&self) -> Result<Vec3>;
+    fn tangent_2d(&self) -> Result<Vec2d>;
+    fn tangent_on_c(&self) -> Result<Vec3>;
+    /// `(TgS, NormS)`.
+    fn tangent(&self, u: f64, v: f64) -> Result<(Vec3, Vec3)>;
 }
 
 /// Port of `Blend_RstRstFunction`.
 pub trait BlendRstRstFunction: BlendAppFunction {
-    fn point_on_rst1(&self) -> &Pnt;
-    fn point_on_rst2(&self) -> &Pnt;
-    fn pnt2d_on_rst1(&self) -> &Pnt2d;
-    fn pnt2d_on_rst2(&self) -> &Pnt2d;
+    fn point_on_rst1(&self) -> Pnt;
+    fn point_on_rst2(&self) -> Pnt;
+    fn pnt2d_on_rst1(&self) -> Pnt2d;
+    fn pnt2d_on_rst2(&self) -> Pnt2d;
     fn parameter_on_rst1(&self) -> f64;
     fn parameter_on_rst2(&self) -> f64;
     fn is_tangency_point(&self) -> bool;
-    fn tangent_on_rst1(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_rst1(&self) -> Result<&Vec2d>;
-    fn tangent_on_rst2(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_rst2(&self) -> Result<&Vec2d>;
-    fn decroch(&self, sol: &Vector, ns: &mut Vec3, tg_s: &mut Vec3) -> BlendDecrochStatus;
+    fn tangent_on_rst1(&self) -> Result<Vec3>;
+    fn tangent_2d_on_rst1(&self) -> Result<Vec2d>;
+    fn tangent_on_rst2(&self) -> Result<Vec3>;
+    fn tangent_2d_on_rst2(&self) -> Result<Vec2d>;
+    /// `(status, NRst1, TgRst1, NRst2, TgRst2)`.
+    fn decroch(&self, sol: &Vector) -> Result<(BlendDecrochStatus, Vec3, Vec3, Vec3, Vec3)>;
 }
 
 /// Port of `Blend_SurfRstFunction`.
 pub trait BlendSurfRstFunction: BlendAppFunction {
-    fn point_on_s(&self) -> &Pnt;
-    fn point_on_rst(&self) -> &Pnt;
-    fn pnt2d_on_s(&self) -> &Pnt2d;
-    fn pnt2d_on_rst(&self) -> &Pnt2d;
+    fn point_on_s(&self) -> Pnt;
+    fn point_on_rst(&self) -> Pnt;
+    fn pnt2d_on_s(&self) -> Pnt2d;
+    fn pnt2d_on_rst(&self) -> Pnt2d;
     fn parameter_on_rst(&self) -> f64;
     fn is_tangency_point(&self) -> bool;
-    fn tangent_on_s(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_s(&self) -> Result<&Vec2d>;
-    fn tangent_on_rst(&self) -> Result<&Vec3>;
-    fn tangent_2d_on_rst(&self) -> Result<&Vec2d>;
-    fn decroch(&self, sol: &Vector, ns: &mut Vec3, tg_s: &mut Vec3) -> bool;
+    fn tangent_on_s(&self) -> Result<Vec3>;
+    fn tangent_2d_on_s(&self) -> Result<Vec2d>;
+    fn tangent_on_rst(&self) -> Result<Vec3>;
+    fn tangent_2d_on_rst(&self) -> Result<Vec2d>;
+    /// `(lost contact, NS, TgS)`.
+    fn decroch(&self, sol: &Vector) -> Result<(bool, Vec3, Vec3)>;
+}
+
+/// Port of `Blend_FuncInv`.
+pub trait BlendFuncInv: FunctionSetWithDerivatives + HoldsError {
+    /// `Set(OnFirst, COnSurf)`.
+    fn set_curve(&mut self, on_first: bool, c_on_surf: &Curve2dAdaptor) -> Result<()>;
+    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()>;
+    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()>;
+    fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool>;
 }
 
 /// Port of `Blend_SurfCurvFuncInv`.
-pub trait BlendSurfCurvFuncInv: FunctionSetWithDerivatives {
-    fn set_curve(&mut self, rst: Curve2dAdaptor);
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64);
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector);
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool;
+pub trait BlendSurfCurvFuncInv: FunctionSetWithDerivatives + HoldsError {
+    /// `Set(Rst)`.
+    fn set_curve(&mut self, rst: &Curve2dAdaptor) -> Result<()>;
+    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()>;
+    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()>;
+    fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool>;
 }
 
 /// Port of `Blend_SurfPointFuncInv`.
-pub trait BlendSurfPointFuncInv: FunctionSetWithDerivatives {
-    fn set_point(&mut self, p: Pnt);
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64);
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector);
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool;
+pub trait BlendSurfPointFuncInv: FunctionSetWithDerivatives + HoldsError {
+    /// `Set(P)`.
+    fn set_point(&mut self, p: Pnt) -> Result<()>;
+    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()>;
+    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()>;
+    fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool>;
 }
 
 /// Port of `Blend_CurvPointFuncInv`.
-pub trait BlendCurvPointFuncInv: FunctionSetWithDerivatives {
-    fn set_point(&mut self, p: Pnt);
-    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64);
-    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector);
-    fn is_solution(&mut self, sol: &Vector, tol: f64) -> bool;
+pub trait BlendCurvPointFuncInv: FunctionSetWithDerivatives + HoldsError {
+    /// `Set(P)`.
+    fn set_point(&mut self, p: Pnt) -> Result<()>;
+    fn get_tolerance(&self, tolerance: &mut Vector, tol: f64) -> Result<()>;
+    fn get_bounds(&self, inf_bound: &mut Vector, sup_bound: &mut Vector) -> Result<()>;
+    fn is_solution(&mut self, sol: &Vector, tol: f64) -> Result<bool>;
 }
