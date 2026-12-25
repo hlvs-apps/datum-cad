@@ -14,6 +14,7 @@ occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
 occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
 occt-int2d = { path = "../occt-int2d" }
 occt-intana = { path = "../occt-intana" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }

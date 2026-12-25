@@ -7,7 +7,9 @@
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_gp::{Dir2d, Pnt2d, Vec2d};
 
-use crate::util::{dir2d_nc, REAL_LAST};
+use occt_gp::precision::REAL_LAST;
+
+use crate::util::dir2d_nc;
 use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

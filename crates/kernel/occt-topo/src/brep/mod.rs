@@ -424,6 +424,14 @@ impl PointRepresentation {
             | PointRepresentation::OnSurface { location, .. } => location,
         }
     }
+    /// Location(L)
+    pub fn set_location(&mut self, l: Location) {
+        match self {
+            PointRepresentation::OnCurve { location, .. }
+            | PointRepresentation::OnCurveOnSurface { location, .. }
+            | PointRepresentation::OnSurface { location, .. } => *location = l,
+        }
+    }
     /// IsPointOnCurve(C, L)
     pub fn is_point_on_curve(&self, c: Option<&HCurve>, l: &Location) -> bool {
         matches!(self, PointRepresentation::OnCurve { curve, location, .. } if same(curve.as_ref(), c) && location == l)

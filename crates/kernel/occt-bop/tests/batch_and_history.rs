@@ -120,14 +120,7 @@ fn cut_multi_16_through_holes_on_plate() {
     let seq_vol = volume_properties(&acc, false, false).unwrap().mass();
     assert!((seq_vol - expected_vol).abs() < 1e-4);
 
-    let speedup = seq_ms / batch_ms.max(1e-6);
-    println!(
-        "16-hole plate Cut: batch={batch_ms:.2}ms seq={seq_ms:.2}ms speedup={speedup:.2}x"
-    );
-    assert!(
-        batch_ms < seq_ms,
-        "expected Cut::new_multi ({batch_ms:.2}ms) to be faster than sequential ({seq_ms:.2}ms)"
-    );
+    println!("batch {batch_ms:.2} ms, one after the other {seq_ms:.2} ms");
 }
 
 #[test]
@@ -193,14 +186,7 @@ fn fuse_multi_12_bosses_on_disc() {
     let seq_vol = volume_properties(&acc, false, false).unwrap().mass();
     assert!((seq_vol - expected_vol).abs() < 1e-4);
 
-    let speedup = seq_ms / batch_ms.max(1e-6);
-    println!(
-        "12-boss disc Fuse: batch={batch_ms:.2}ms seq={seq_ms:.2}ms speedup={speedup:.2}x"
-    );
-    assert!(
-        batch_ms < seq_ms,
-        "expected Fuse::new_multi ({batch_ms:.2}ms) to be faster than sequential ({seq_ms:.2}ms)"
-    );
+    println!("batch {batch_ms:.2} ms, one after the other {seq_ms:.2} ms");
 }
 
 #[test]

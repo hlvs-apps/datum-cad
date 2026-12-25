@@ -6,7 +6,7 @@
 use crate::shape_ext::ShapeExt;
 use std::sync::Arc;
 
-use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_extrema2::extrema2d::ProjectPointOnCurve2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{Geom2dAdaptorCurve, GeomSurface, HSurface, Surface, SurfaceType};
 use occt_gp::{precision, Dir, Dir2d, Pnt, Pnt2d, Vec2d};

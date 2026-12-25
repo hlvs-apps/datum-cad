@@ -364,7 +364,7 @@ impl PaveFiller {
         // is attached in that order.
         let simple = |t: &MpcTask| is_simple_edge(&t.e) && is_simple_face(&t.f);
         let long = !tasks.iter().all(simple);
-        let made = occt_parallel::map_mut(
+        let mut made = occt_parallel::map_mut(
             self.options.run_parallel(),
             long,
             &mut tasks,
@@ -372,10 +372,10 @@ impl PaveFiller {
             Context::new,
             |ctx, _, task| task.perform(ctx),
         );
-        for (task, made) in tasks.iter().zip(&made) {
-            if let Ok((copy, _)) = made {
-                if task.update_verts {
-                    update_vertices_on_face(copy, &task.f);
+        for (task, made) in tasks.iter().zip(&mut made) {
+            if let (true, Ok((copy, _))) = (task.update_verts, &*made) {
+                if let Err(e) = update_vertices_on_face(copy, &task.f) {
+                    *made = Err(e);
                 }
             }
         }
@@ -432,36 +432,25 @@ impl MpcTask {
     }
 }
 
-fn update_vertices_on_face(e: &Edge, f: &Face) {
+/// `UpdateVertices`: the tolerance of a vertex covers how far the edge's curve on the face is away from the edge there.
+fn update_vertices_on_face(e: &Edge, f: &Face) -> Result<()> {
     let mut ef = e.clone();
     ef.set_orientation(Orientation::Forward);
-    let Some((v0, v1)) = crate::boptools::algo_tools::edge_vertices(&ef) else {
-        return;
-    };
-    let Ok(Some(s)) = bt::surface_transformed(f) else {
-        return;
-    };
-    let Ok((Some(c3d), t0, t1)) = bt::curve_transformed(&ef) else {
-        return;
-    };
-    let (Some(c2d), _, _, _) = bt::curve_on_surface(&ef, f) else {
-        return;
-    };
-    let vs = [v0, v1];
-    let ts = [t0, t1];
-    for j in 0..2 {
-        let tol_v = bt::tolerance_vertex(&vs[j]);
-        let tol_v2 = tol_v * tol_v;
-        if let (Ok(p3d), Ok(p2d)) = (c3d.value(ts[j]), c2d.value(ts[j])) {
-            if let Ok(p3dx) = s.value(p2d.x(), p2d.y()) {
-                let d2 = p3d.square_distance(&p3dx);
-                if d2 > tol_v2 {
-                    let _ = Builder
-                        .update_vertex_tol(&vs[j], d2.sqrt() + AlgoTools::d_tolerance());
-                }
-            }
+    let (v0, v1) = occt_topo::top_exp::vertices(&ef, false);
+    let null = Error::NoSuchObject("BOPAlgo_PaveFiller, UpdateVertices");
+    let s = bt::surface_transformed(f)?.ok_or(null.clone())?;
+    let (c3d, _, _) = bt::curve_transformed(&ef)?;
+    let (c2d, t0, t1, _) = bt::curve_on_surface(&ef, f);
+    let (Some(c3d), Some(c2d)) = (c3d, c2d) else { return Err(null) };
+    for (v, t) in [(v0, t0), (v1, t1)] {
+        let tol = bt::tolerance_vertex(&v);
+        let p2d = c2d.value(t)?;
+        let d2 = c3d.value(t)?.square_distance(&s.value(p2d.x(), p2d.y())?);
+        if d2 > tol * tol {
+            Builder.update_vertex_tol(&v, d2.sqrt() + AlgoTools::d_tolerance())?;
         }
     }
+    Ok(())
 }
 
 fn is_based_on_plane(f: &Face) -> bool {

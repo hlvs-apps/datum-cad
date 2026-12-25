@@ -25,6 +25,7 @@ pub enum Error {
     Topo(occt_topo::error::Error),
     Bnd(occt_bnd::Error),
     Extrema(occt_extrema::Error),
+    Extrema2(occt_extrema2::Error),
     Int2d(occt_int2d::Error),
     IntAna(occt_intana::Error),
     BRepAdaptor(occt_brepadaptor::Error),
@@ -46,6 +47,7 @@ impl std::fmt::Display for Error {
             Error::Topo(e) => write!(f, "{e:?}"),
             Error::Bnd(e) => write!(f, "{e:?}"),
             Error::Extrema(e) => write!(f, "{e:?}"),
+            Error::Extrema2(e) => write!(f, "{e:?}"),
             Error::Int2d(e) => write!(f, "{e}"),
             Error::IntAna(e) => write!(f, "{e:?}"),
             Error::BRepAdaptor(e) => write!(f, "{e:?}"),
@@ -75,6 +77,38 @@ impl From<occt_extrema::Error> for Error {
         match e {
             occt_extrema::Error::NotImplemented(m) => Error::NotImplemented(m),
             e => Error::Extrema(e),
+        }
+    }
+}
+impl From<occt_extrema2::Error> for Error {
+    fn from(e: occt_extrema2::Error) -> Self {
+        match e {
+            occt_extrema2::Error::NotImplemented(m) => Error::NotImplemented(m),
+            e => Error::Extrema2(e),
+        }
+    }
+}
+/// For the algorithms of Extrema that ask a classifier.
+impl From<Error> for occt_extrema2::Error {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::NotDone(m) => Self::NotDone(m),
+            Error::OutOfRange(m) => Self::OutOfRange(m),
+            Error::NoSuchObject(m) => Self::NoSuchObject(m),
+            Error::Domain(m) => Self::Domain(m),
+            Error::Construction(m) => Self::Construction(m),
+            Error::LPropNotDefined => Self::Geom(occt_geom::Error::LPropNotDefined),
+            Error::NotImplemented(m) => Self::NotImplemented(m),
+            Error::Gp(e) => e.into(),
+            Error::Geom(e) => e.into(),
+            Error::Math(e) => e.into(),
+            Error::Topo(e) => e.into(),
+            Error::Bnd(e) => e.into(),
+            Error::Extrema(e) => e.into(),
+            Error::Extrema2(e) => e,
+            Error::Int2d(_) => Self::Failure("Geom2dInt_GInter"),
+            Error::IntAna(e) => e.into(),
+            Error::BRepAdaptor(e) => e.into(),
         }
     }
 }

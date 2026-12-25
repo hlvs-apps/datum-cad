@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port-built primitives against OCCT's: every occt-prim golden case that carries OCCT's `.brep` text
 //! (prim_wedge, prim_oneaxis, prim_prism: 183 shapes) is rebuilt with occt-prim, written with
-//! `brep_write::write`, and (1) the text must equal OCCT's byte for byte, (2) shapediff must say IDENTICAL both
+//! `occt_topo::brep_tools::write`, and (1) the text must equal OCCT's byte for byte, (2) shapediff must say IDENTICAL both
 //! for the two texts read back and for OCCT's text read back against the port's in-memory shape (EQUIVALENT
 //! allowed there only where OCCT's writer rounds to 15 digits: vertex points, ranges, tolerances, locations).
 #[path = "../../occt-prim/tests/common/mod.rs"]
@@ -10,7 +10,7 @@ use common::{ax2, nums};
 use occt_gp::{Dir, Pnt, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis as M, MakeWedge};
 use occt_prim::prism::MakePrism;
-use occt_shapediff::{brep_write, compare, Options, Verdict};
+use occt_shapediff::{compare, Options, Verdict};
 use occt_testkit::golden;
 use occt_topo::Shape;
 
@@ -180,7 +180,7 @@ fn port_written_primitives_are_identical() {
             let Some(occt_text) = c["brep"].as_str() else { continue };
             n += 1;
             let port = build(g, &c).unwrap_or_else(|e| panic!("{g}: port failed on a case OCCT built: {e}"));
-            let port_text = brep_write::write(&port);
+            let port_text = occt_topo::brep_tools::write(&port);
             if port_text == occt_text {
                 text_equal += 1;
             } else if no_neg_zero(&port_text) == no_neg_zero(occt_text) {

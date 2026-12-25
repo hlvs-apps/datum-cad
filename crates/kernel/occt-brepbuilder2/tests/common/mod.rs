@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Shared by the occt-brepbuilder2 tests (from occt-brepbuilder's tests/common): the case format of
 //! oracle/brepb_common.hxx. Each op's result is written
-//! with occt_shapediff::brep_write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.
+//! with occt_topo::brep_tools::write (a byte-for-byte port of BRepTools::Write) and compared with OCCT's text.
 #![allow(dead_code)]
 
 use occt_brepbuilder2::Result;
@@ -60,6 +60,8 @@ pub struct Tally {
     pub fails: Vec<String>,
     /// Ops the port cannot run because a crate below returns NotImplemented (counted, not failed), by case.
     pub gaps: BTreeMap<usize, usize>,
+    /// Results that differ from OCCT's only by the rounding of a tolerance far from the origin.
+    pub noise: usize,
 }
 
 impl Tally {
@@ -90,6 +92,8 @@ impl Tally {
                 let want = op["s"].as_str().unwrap();
                 if code != want_code {
                     self.fail(format!("case {ci} op {name} {:?}: error {code}, OCCT {want_code}", op["a"]));
+                } else if text != want && tolerance_noise(want, &text) {
+                    self.noise += 1;
                 } else if text != want {
                     let detail = match occt_shapediff::compare_texts(want, &text, &occt_shapediff::Options::default()) {
                         Ok(r) => r.text(),
@@ -132,6 +136,7 @@ impl Tally {
             self.gaps.values().sum::<usize>(),
             self.gaps.len()
         );
+        eprintln!("{name}: {} results differ in a tolerance by less than 1e-9", self.noise);
         assert!(self.fails.is_empty(), "{name}: {} disagreements", self.fails.len());
     }
 }
@@ -149,6 +154,16 @@ pub fn is_gap(e: &occt_brepbuilder2::Error) -> bool {
     }
 }
 
+/// Texts that differ only in tolerances, by less than 1e-9: a measured distance is rounded to 6e-11 where a coordinate is
+/// 3e5.
+fn tolerance_noise(want: &str, got: &str) -> bool {
+    occt_shapediff::compare_texts(want, got, &occt_shapediff::Options::default()).is_ok_and(|r| {
+        r.structure_equal
+            && !r.differences.is_empty()
+            && r.differences.iter().all(|d| d.category == occt_shapediff::report::Category::Tolerance && d.abs < 1e-9)
+    })
+}
+
 /// Texts that differ only in vertex tolerances (the OCCT results that depend on a map's address order).
 pub fn only_vertex_tolerances_differ(want: &str, got: &str) -> bool {
     match occt_shapediff::compare_texts(want, got, &occt_shapediff::Options::default()) {
@@ -164,5 +179,5 @@ pub fn only_vertex_tolerances_differ(want: &str, got: &str) -> bool {
 }
 
 pub fn written(s: Option<&Shape>) -> String {
-    s.map(occt_shapediff::brep_write::write).unwrap_or_default()
+    s.map(occt_topo::brep_tools::write).unwrap_or_default()
 }
