@@ -24,7 +24,7 @@ use occt_topo::{topods, ShapeEnum, State};
 use occt_topopebrep::ds::{HDataStructure, HInterference};
 use serde_json::{json, Value};
 
-use self::common::{difference, map, read, Index, Tally, L};
+use self::common::{difference, map, nearly, read, Index, Tally, L};
 use super::{FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
@@ -289,31 +289,6 @@ fn corners(
         b.done = true;
     }
     state(o, ix, &b, shapes)
-}
-
-/// How many numbers of a spline say where it lies, after which come its degree and the size of its tables. All of a list
-/// that is no curve and no surface.
-fn places(v: &[Value]) -> usize {
-    match v.len() {
-        12 if v[2] == 6 => 9,
-        15 if v[2] == 6 => 12,
-        20 if v[4] == 6 => 14,
-        n => n,
-    }
-}
-
-/// Are two values equal but for numbers that differ by less than a hundredth of a tolerance, and but for the degrees of
-/// splines?
-fn nearly(port: &Value, occt: &Value) -> bool {
-    match (port, occt) {
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).take(places(x)).all(|(x, y)| nearly(x, y))
-        }
-        _ => match (port.as_f64(), occt.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() < 1.0e-6,
-            _ => port == occt,
-        },
-    }
 }
 
 fn run(name: &str) {

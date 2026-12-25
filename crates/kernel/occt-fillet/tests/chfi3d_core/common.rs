@@ -220,6 +220,33 @@ pub fn equal(port: &Value, occt: &Value) -> bool {
     difference(port, occt, "").is_none()
 }
 
+/// How many numbers of a spline say where it lies, after which come its degree and the size of its tables. All of a list
+/// that is no curve and no surface.
+#[allow(dead_code)]
+fn places(v: &[Value]) -> usize {
+    match v.len() {
+        12 if v[2] == 6 => 9,
+        15 if v[2] == 6 => 12,
+        20 if v[4] == 6 => 14,
+        n => n,
+    }
+}
+
+/// Are two values equal but for numbers that differ by less than a hundredth of a tolerance, and but for the degrees of
+/// splines?
+#[allow(dead_code)] // Not every program with this file asks.
+pub fn nearly(port: &Value, occt: &Value) -> bool {
+    match (port, occt) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).take(places(x)).all(|(x, y)| nearly(x, y))
+        }
+        _ => match (port.as_f64(), occt.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() < 1.0e-6,
+            _ => port == occt,
+        },
+    }
+}
+
 impl Tally {
     pub fn check(&mut self, what: impl Fn() -> String, port: &Value, occt: &Value) {
         match difference(port, occt, "") {

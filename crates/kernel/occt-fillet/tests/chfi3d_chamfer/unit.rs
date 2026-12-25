@@ -10,11 +10,13 @@
 //! `ONLY=<body>` and `RUN=<number>` pick cases; `DUMP=<folder>` writes both texts of the last shape that differs.
 
 use occt_blend::chfids::{ChFiDSMap, ChamfMode};
+use occt_brepadaptor::BRepAdaptorSurface;
 use occt_check::Analyzer;
+use occt_geom::SurfaceType;
 use occt_topo::{topods, Edge, Face, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
-use super::walk_tests::common::{equal, map, read, Index, Tally, L};
+use super::walk_tests::common::{equal, map, nearly, read, Index, Tally, L};
 use super::walk_tests::compute::{differs, made};
 use super::{ChBuilder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
@@ -140,13 +142,29 @@ fn chamfer(brep: &Value, r: &Value, simul: bool) -> Result<(Value, Option<Shape>
     made(o, &mut b, s, ix, &refs)
 }
 
-/// Bodies with a face of revolution that is cut to a part of its circle. Of a curve along the border of such a face OCCT
-/// projects only a part (DEPARTURES.md, `has_seam`): it loses the corner there, or a curve gets a large tolerance.
-const CUT_FACES: [&str; 3] = ["l_fillet", "narrow_box", "strips"];
+/// Why a run may differ from OCCT's, each with a test of what must hold all the same.
+///
+/// Of a curve along the border of a face of revolution that is cut to a part of its circle OCCT projects only a part
+/// (DEPARTURES.md, `has_seam`): it loses the corner there, or a curve gets a large tolerance. The port's shape is valid.
+const CUT_FACE: &str = "a valid shape that OCCT does not make so";
+/// The same, but the plate at the corner misses its border by 6 mm. OCCT does not come that far.
+const BAD_PLATE: &str = "no valid shape, and OCCT makes none";
+/// OCCT raises the degree of the spline surface of a given face in place (DEPARTURES.md, `extend_surface`). The numbers are
+/// the same but for roundings.
+const RAISED: &str = "OCCT has changed the given face";
+/// See [`unset_in_occt`].
+const UNSET: &str = "OCCT reads what it never wrote";
 
-/// The run on one of them where the plate at the corner misses its border by 6 mm: OCCT does not come that far, and the port
-/// makes a shape that is not valid.
-const BAD_PLATE: (&str, usize) = ("strips", 84);
+/// Has the body a face of revolution that is cut to a part of its circle, and has it a face on a spline surface?
+fn kinds_of_faces(s: &Shape) -> (bool, bool) {
+    let faces = map(s, ShapeEnum::Face);
+    let on = |f: &Shape| BRepAdaptorSurface::new(&topods::face(f).unwrap(), true).unwrap();
+    let cut = |a: &BRepAdaptorSurface| {
+        a.is_u_periodic() && a.last_u_parameter() - a.first_u_parameter() < a.u_period().unwrap() - 1.0e-9
+    };
+    let spline = |a: &BRepAdaptorSurface| matches!(a.get_type(), SurfaceType::BSplineSurface | SurfaceType::BezierSurface);
+    (faces.iter().any(|f| cut(&on(f))), faces.iter().any(|f| spline(&on(f))))
+}
 
 /// Are there three edges at a vertex, two of which have no face in common? Where three chamfers meet there, OCCT reads
 /// distances and indices that it never wrote (`dis` in `ExtentThreeCorner`, `i` in `PerformThreeCorner`), and its answer
@@ -178,7 +196,8 @@ fn valid(s: &Shape) -> bool {
     .is_ok_and(|a| a.is_valid(s).unwrap_or(false))
 }
 
-fn run(name: &str) {
+/// Compares all runs of `name`. `expected`: how many of them differ for each of the reasons above.
+fn run(name: &str, expected: &[(&str, usize)]) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<usize>().unwrap());
     let mut t = Tally::default();
@@ -190,16 +209,18 @@ fn run(name: &str) {
         if !only.is_empty() && body != only {
             continue;
         }
+        let given = read(&c["brep"]);
+        let (cut_face, spline_face) = kinds_of_faces(&given);
         for (n, r) in c["runs"].as_array().unwrap().iter().enumerate() {
             if number.is_some_and(|k| k != n) {
                 continue;
             }
             for (key, simul) in [("s", true), ("r", false)] {
                 let Some(y) = r.get(key) else { continue };
-                let kind = r["k"].as_i64().unwrap();
                 let what = format!("{body} {n} {key} k{} {} {} f{}", r["k"], r["e"], r["a"], r["f"]);
+                let mut count = |why: &str| *lost.entry(why.to_string()).or_default() += 1;
                 if y == &json!(["crash"]) || y == &json!(["hangs"]) {
-                    *lost.entry(format!("OCCT {}", y[0])).or_default() += 1;
+                    count(&format!("OCCT {}", y[0]));
                     continue;
                 }
                 let mut y = y.as_array().unwrap().clone();
@@ -207,32 +228,45 @@ fn run(name: &str) {
                 if y == [json!("throw")] {
                     thrown += 1;
                 }
-                match chamfer(&c["brep"], r, simul) {
-                    Err(Error::NotImplemented(f)) => *lost.entry(format!("not ported: {f}")).or_default() += 1,
-                    Err(e) => t.check(|| format!("{what} ({e})"), &json!(["throw"]), &Value::Array(y)),
-                    Ok((o, shape)) => {
-                        if CUT_FACES.contains(&body) && !equal(&o, &Value::Array(y.clone())) {
-                            if shape.as_ref().is_some_and(valid) {
-                                *lost.entry("a valid shape that OCCT does not make so".into()).or_default() += 1;
-                                continue;
-                            } else if (body, n) == BAD_PLATE {
-                                *lost.entry("no valid shape, and OCCT makes none".into()).or_default() += 1;
-                                continue;
-                            }
-                        }
-                        if kind != 7 && !equal(&o, &Value::Array(y.clone())) && unset_in_occt(&read(&c["brep"]), r) {
-                            *lost.entry("OCCT reads what it never wrote".into()).or_default() += 1;
-                            continue;
-                        }
-                        t.check(|| what.clone(), &o, &Value::Array(y));
-                        if let (Some(shape), Some(brep)) = (shape, brep) {
-                            shapes += 1;
-                            match differs(&shape, brep.as_str().unwrap()) {
-                                None => same_shapes += 1,
-                                Some(d) => notes.push(format!("{what}: the shape differs: {d}")),
-                            }
-                        }
+                let y = Value::Array(y);
+                let (o, shape) = match chamfer(&c["brep"], r, simul) {
+                    Err(Error::NotImplemented(f)) => {
+                        count(&format!("not ported: {f}"));
+                        continue;
                     }
+                    Err(e) => {
+                        t.check(|| format!("{what} ({e})"), &json!(["throw"]), &y);
+                        continue;
+                    }
+                    Ok(made) => made,
+                };
+                let same = equal(&o, &y);
+                let other_text = match (&shape, &brep) {
+                    (Some(shape), Some(brep)) => differs(shape, brep.as_str().unwrap()),
+                    _ => None,
+                };
+                let why = if same && other_text.is_none() {
+                    None
+                } else if spline_face && nearly(&o, &y) {
+                    Some(RAISED)
+                } else if cut_face && shape.as_ref().is_some_and(valid) {
+                    Some(CUT_FACE)
+                } else if r["k"] != 7 && unset_in_occt(&given, r) {
+                    Some(UNSET)
+                } else if (body, n) == ("strips", 84) {
+                    Some(BAD_PLATE)
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    count(why);
+                    continue;
+                }
+                t.check(|| what.clone(), &o, &y);
+                shapes += usize::from(brep.is_some());
+                match other_text {
+                    None => same_shapes += usize::from(brep.is_some()),
+                    Some(d) => notes.push(format!("{what}: the shape differs: {d}")),
                 }
             }
         }
@@ -246,27 +280,33 @@ fn run(name: &str) {
     println!("{name}: {same_shapes} of {shapes} shapes are the same; OCCT throws in {thrown} runs");
     t.finish(name);
     assert_eq!(same_shapes, shapes);
+    if only.is_empty() {
+        for why in [CUT_FACE, BAD_PLATE, RAISED, UNSET] {
+            let n = expected.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
+            assert_eq!(lost.get(why).copied().unwrap_or(0), n, "{why}");
+        }
+    }
 }
 
 #[test]
 fn chamfers_of_a_few_bodies() {
-    run("chfi3d_chamfer_small");
+    run("chfi3d_chamfer_small", &[]);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_all_bodies() {
-    run("chfi3d_chamfer");
+    run("chfi3d_chamfer", &[(CUT_FACE, 245), (BAD_PLATE, 1)]);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_bodies_with_many_corners() {
-    run("chfi3d_chamfer_more");
+    run("chfi3d_chamfer_more", &[(RAISED, 16), (UNSET, 36)]);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
-    run("chfi3d_chamfer_random");
+    run("chfi3d_chamfer_random", &[]);
 }

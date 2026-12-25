@@ -33,10 +33,7 @@ use self::common::{map, read, Index, Tally, L};
 use super::builder_2::{self as b2, Support};
 use super::{builder_0, builder_1 as b1, FilBuilder, FilletShape};
 use crate::brep_blend::HArc;
-use crate::error::{Error, Result};
-
-/// In the place of an offset edge that needs `GeomGridEval_OffsetSurface`, which `occt-intss` does not have.
-const NOT_PORTED: &str = "not ported";
+use crate::error::Result;
 
 const VECS: [[f64; 3]; 6] =
     [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 2.0, 3.0], [-1.0, 0.5, -0.2], [0.3, -0.4, 0.0]];
@@ -90,10 +87,6 @@ fn contour(l: &mut L, ix: &Index, b: &mut FilBuilder, e: &Edge, f2: &Face) {
             b.my_edge_first_face.clear();
             let first = if k == 1 { f2.clone() } else { Face::default() };
             let r = b.perform_element(&sp, off, &first);
-            if let Err(Error::NotImplemented(_)) = r {
-                l.raw(NOT_PORTED.into());
-                continue;
-            }
             l.t(|o| {
                 let r = r?;
                 o.b(r);
@@ -428,14 +421,7 @@ fn body(t: &mut Tally, c: &Value) {
         let theirs = c[what].as_array().unwrap_or(&empty);
         assert_eq!(ours.len(), theirs.len(), "{name} {what}");
         for (i, (x, y)) in ours.iter().zip(theirs).enumerate() {
-            let mut y = y.clone();
-            for (a, b) in x.as_array().unwrap().iter().zip(y.as_array_mut().unwrap()) {
-                if a == NOT_PORTED {
-                    println!("{name} {what} {i}: the intersection of an offset surface is not ported");
-                    *b = NOT_PORTED.into();
-                }
-            }
-            t.check_each(&format!("{name} {what} {i}"), x, &y);
+            t.check_each(&format!("{name} {what} {i}"), x, y);
         }
     }
 }
