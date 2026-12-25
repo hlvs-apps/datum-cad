@@ -119,6 +119,21 @@ static std::string run(const std::string &t, const Run &r, int variant) {
   return "{" + o + "," + (body == "\"crash\"" ? "\"e\":\"crash\"" : body) + "}";
 }
 
+/// All runs of a body. "other": what OCCT gives with other addresses.
+static std::string caseOf(const std::string &name, const std::string &t, const std::vector<Run> &rs) {
+  std::string runs;
+  for (auto &r : rs) {
+    std::string first = run(t, r, 0), others;
+    for (int variant = 1; variant < 4; ++variant) {
+      std::string v = run(t, r, variant);
+      if (v != first && others.find(v) == std::string::npos) others += (others.empty() ? "" : ",") + v;
+    }
+    first.pop_back();
+    runs += (runs.empty() ? "" : ",\n") + first + ",\"other\":[" + others + "]}";
+  }
+  return "{\"name\":" + oracle::str(name) + ",\"in\":" + jstr(t) + ",\"runs\":[" + runs + "]}";
+}
+
 int main(int argc, char **argv) {
   oracle::Out out;
   out.begin("offset3d_make");
@@ -142,17 +157,7 @@ int main(int argc, char **argv) {
       if (nf > 2) rs.push_back({o, 2, 0, 0, 0, {nf}, {{1, 2 * o}}});
       if (nf > 2) rs.push_back({o, 0, 0, 0, 0, {}, {{2, 2 * o}}});
     }
-    std::string runs;
-    for (auto &r : rs) {
-      std::string first = run(b.text, r, 0), others;
-      for (int variant = 1; variant < 4; ++variant) {
-        std::string v = run(b.text, r, variant);
-        if (v != first && others.find(v) == std::string::npos) others += (others.empty() ? "" : ",") + v;
-      }
-      first.pop_back();
-      runs += (runs.empty() ? "" : ",\n") + first + ",\"other\":[" + others + "]}";
-    }
-    out.case_("{\"name\":" + oracle::str(b.name) + ",\"in\":" + jstr(b.text) + ",\"runs\":[" + runs + "]}");
+    out.case_(caseOf(b.name, b.text, rs));
   }
   out.end();
 }

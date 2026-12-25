@@ -319,47 +319,47 @@ pub struct BuildOffsetFaces<'a> {
     /// Trimmed edge: the unbounded edge.
     pub e_trim_e_inf: Option<&'a mut DataMapOfShapeShape>,
 
-    // Intermediate data
+    // Intermediate data; a test looks at it after each step.
     /// Images of the offset edges.
-    oe_images: DataMapOfShapeListOfShape,
+    pub oe_images: DataMapOfShapeListOfShape,
     /// Origins of the pieces of offset edges.
-    oe_origins: DataMapOfShapeListOfShape,
+    pub oe_origins: DataMapOfShapeListOfShape,
     /// Images of the offset faces.
-    of_images: IndexedDataMapOfShapeListOfShape,
+    pub of_images: IndexedDataMapOfShapeListOfShape,
     /// Edges whose orientation is changed in some piece of a face.
-    invalid_edges: IndexedMapOfShape,
+    pub invalid_edges: IndexedMapOfShape,
     /// Edges whose orientation is kept in some piece of a face.
-    valid_edges: IndexedMapOfShape,
+    pub valid_edges: IndexedMapOfShape,
     /// Edges whose vertices changed places.
-    inverted_edges: IndexedMapOfShape,
+    pub inverted_edges: IndexedMapOfShape,
     /// Pieces of edges not to be used when building pieces of faces.
-    edges_to_avoid: IndexedMapOfShape,
+    pub edges_to_avoid: IndexedMapOfShape,
     /// Edges found invalid in this step, not to be used in the next one.
-    last_inv_edges: MapOfShape,
+    pub last_inv_edges: MapOfShape,
     /// Edges to be used for building pieces.
-    modified_edges: MapOfShape,
+    pub modified_edges: MapOfShape,
     /// Edges fully inside the solids built from the pieces of offset faces.
-    inside_edges: IndexedMapOfShape,
+    pub inside_edges: IndexedMapOfShape,
     /// Pieces of offset faces that consist of invalid edges.
-    invalid_faces: IndexedDataMapOfShapeListOfShape,
+    pub invalid_faces: IndexedDataMapOfShapeListOfShape,
     /// Valid faces marked as invalid on purpose, to be rebuilt when there are invalid edges but no invalid faces.
-    art_invalid_faces: DataMapOfShapeIndexedMapOfShape,
+    pub art_invalid_faces: DataMapOfShapeIndexedMapOfShape,
     /// How often a face was found invalid. A limit on it ends the rebuilding.
-    already_inv_faces: DataMapOfShape<i32>,
+    pub already_inv_faces: DataMapOfShape<i32>,
     /// Images of the hole faces of the original face.
-    f_new_holes: DataMapOfShapeListOfShape,
+    pub f_new_holes: DataMapOfShapeListOfShape,
     /// Pairs of shapes to be intersected while rebuilding.
-    ss_interfs: DataMapOfShapeListOfShape,
+    pub ss_interfs: DataMapOfShapeListOfShape,
     /// The same for the faces marked as invalid on purpose.
-    ss_interfs_art: DataMapOfShapeListOfShape,
+    pub ss_interfs_art: DataMapOfShapeListOfShape,
     /// All possible pairs. Others are not intersected.
-    intersection_pairs: DataMapOfShape<DataMapOfShapeMapOfShape>,
+    pub intersection_pairs: DataMapOfShape<DataMapOfShapeMapOfShape>,
     /// Faces to be rebuilt: the invalid ones and those close to them.
-    faces_to_rebuild: IndexedDataMapOfShapeListOfShape,
+    pub faces_to_rebuild: IndexedDataMapOfShapeListOfShape,
     /// Faces to be left out when the pieces of the same offset face are rebuilt.
-    f_self_reb_avoid: MapOfShape,
+    pub f_self_reb_avoid: MapOfShape,
     /// Solids built from the pieces of faces.
-    solids: Shape,
+    pub solids: Shape,
     context: Context,
 
     // Output
@@ -442,17 +442,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut verts_to_avoid = MapOfShape::new();
         // A face is rebuilt three times at most, so there are 2 to 5 rounds.
         for _ in 0..10 {
-            self.invalid_faces.clear();
-            self.art_invalid_faces.clear();
-            self.invalid_edges.clear();
-            self.inverted_edges.clear();
-            self.ss_interfs.clear();
-            self.ss_interfs_art.clear();
-            self.intersection_pairs.clear();
-            self.solids.nullify();
-            self.faces_to_rebuild.clear();
-            self.f_self_reb_avoid.clear();
-
+            self.clear_step();
             self.build_splits_of_faces()?;
             if self.invalid_faces.is_empty() {
                 break;
@@ -467,6 +457,20 @@ impl<'a> BuildOffsetFaces<'a> {
         // Gaps between the pieces would keep them from closing a volume.
         self.fill_gaps()?;
         self.fill_history()
+    }
+
+    /// Empties what belongs to one round of `build_splits_of_extended_faces`.
+    pub fn clear_step(&mut self) {
+        self.invalid_faces.clear();
+        self.art_invalid_faces.clear();
+        self.invalid_edges.clear();
+        self.inverted_edges.clear();
+        self.ss_interfs.clear();
+        self.ss_interfs_art.clear();
+        self.intersection_pairs.clear();
+        self.solids.nullify();
+        self.faces_to_rebuild.clear();
+        self.f_self_reb_avoid.clear();
     }
 
     /// `myEdgesOrigins->Seek`: null when the caller gave no origins.
