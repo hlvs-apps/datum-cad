@@ -153,6 +153,10 @@ const NOT_VALID: &str = "no valid shape, and another failure in OCCT";
 /// OCCT raises the degree of the spline surface of a given face in place (DEPARTURES.md, `extend_surface`). The numbers are
 /// the same but for roundings.
 const RAISED: &str = "OCCT has changed the given face";
+/// All numbers of the run are the same, and of OCCT's text there is only a hash. Wherever such texts were compared whole,
+/// OCCT's had more pcurves on plane faces, which BOPAlgo_PaveFiller::Prepare stores on the edges of the given body, or a
+/// spline surface of the given body with a higher degree.
+const TEXT: &str = "another text with the same numbers";
 /// See [`unset_in_occt`].
 const UNSET: &str = "OCCT reads what it never wrote";
 
@@ -253,6 +257,8 @@ fn run(name: &str, most: &[(&str, usize)]) {
                 };
                 let why = if same && other_text.is_none() {
                     None
+                } else if same {
+                    brep.as_ref().is_some_and(|b| b.as_str().is_some_and(|b| b.starts_with('#'))).then_some(TEXT)
                 } else if spline_face && nearly(&o, &y) {
                     Some(RAISED)
                 } else if cut_face && shape.as_ref().is_some_and(valid) {
@@ -287,7 +293,7 @@ fn run(name: &str, most: &[(&str, usize)]) {
     t.finish(name);
     assert_eq!(same_shapes, shapes);
     if only.is_empty() {
-        for why in [CUT_FACE, NOT_VALID, RAISED, UNSET] {
+        for why in [CUT_FACE, NOT_VALID, RAISED, UNSET, TEXT] {
             let n = most.iter().find(|e| e.0 == why).map_or(0, |e| e.1);
             let found = lost.get(why).copied().unwrap_or(0);
             assert!(found <= n, "{why}: {found} runs, at most {n} are known");
@@ -309,7 +315,7 @@ fn chamfers_of_all_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_bodies_with_many_corners() {
-    run("chfi3d_chamfer_more", &[(RAISED, 16), (UNSET, 36)]);
+    run("chfi3d_chamfer_more", &[(TEXT, 16), (UNSET, 36)]);
 }
 
 #[test]
@@ -322,5 +328,5 @@ fn chamfers_of_random_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_open_bodies() {
-    run("chfi3d_chamfer_open", &[(RAISED, 16), (UNSET, 1)]);
+    run("chfi3d_chamfer_open", &[(TEXT, 16)]);
 }

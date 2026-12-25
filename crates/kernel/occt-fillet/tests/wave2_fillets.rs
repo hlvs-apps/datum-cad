@@ -382,7 +382,6 @@ fn case5_nist_ctc_02_all_fillet_stages() {
         let t = Trsf::mirror_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DX));
         Transform::new(s, &t, true).unwrap().shape().unwrap().clone()
     };
-    const SAME_PARAMETER: Option<&[&str]> = Some(&["Edge:InvalidSameParameterFlag"]);
     // Rounds the edges, and gives back the body as it was when OCCT 8.0.2 makes the invalid one named in `fault`.
     let fillet_all = |s: &Shape, edges: &[Edge], r: f64, label: &str, fault: Option<&[&str]>| -> Shape {
         let mut mk = MakeFillet::new(s, FilletShape::Rational);
@@ -589,7 +588,7 @@ fn case5_nist_ctc_02_all_fillet_stages() {
             })
             .collect();
         assert_eq!(edges.len(), 4, "side_padded expected 4 edges");
-        body = fillet_all(&body, &edges, 10.0, "side_padded", SAME_PARAMETER);
+        body = fillet_all(&body, &edges, 10.0, "side_padded", None);
     }
 
     // 4. end_padded(): front and back conical circular pads, R10
@@ -624,7 +623,7 @@ fn case5_nist_ctc_02_all_fillet_stages() {
                 })
                 .collect();
             assert!(!edges.is_empty(), "end_padded(front={is_front}): no edges found");
-            body = fillet_all(&body, &edges, 10.0, &format!("end_padded(front={is_front})"), SAME_PARAMETER);
+            body = fillet_all(&body, &edges, 10.0, &format!("end_padded(front={is_front})"), None);
         }
     }
 
@@ -645,7 +644,7 @@ fn case5_nist_ctc_02_all_fillet_stages() {
             })
             .collect();
         assert_eq!(edges.len(), 6, "footed expected 6 edges");
-        body = fillet_all(&body, &edges, 10.0, "footed", SAME_PARAMETER);
+        body = fillet_all(&body, &edges, 10.0, "footed", None);
     }
 
     let (vol, area) = vol_and_area(&body);
