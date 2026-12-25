@@ -19,9 +19,7 @@
 
 use std::path::Path;
 
-use datum_core::geom::{
-    lower, BooleanOp, BrepCurve, BrepSurface, GeometryBackend, GeometryResult, Handle,
-};
+use datum_core::geom::{lower, BooleanOp, BrepCurve, BrepSurface, GeometryBackend, Handle};
 use datum_core::inspect::Survey;
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
@@ -231,7 +229,7 @@ fn two_pieces_of_a_lane_that_overlap_end_to_end_weld_into_one() {
 #[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn a_wrong_solid_from_the_kernel_is_an_error_and_never_a_result() {
-    type Boolean = fn(&mut OcctBackend, Handle, Handle) -> GeometryResult<Handle>;
+    type Boolean = fn(&mut OcctBackend, Handle, Handle) -> datum_core::geom::GeometryResult<Handle>;
     let ops: [(&str, Boolean); 3] = [
         ("fuse", |b, x, y| b.fuse(x, y)),
         ("cut", |b, x, y| b.cut(x, y)),
