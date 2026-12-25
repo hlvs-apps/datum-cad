@@ -70,9 +70,7 @@ pub fn translate_edge(
     let (v1, v2) = (vertex(start)?, vertex(end)?);
     let v2 = if start == end { v1.clone() } else { v2 };
     let (Some(v1), Some(v2)) = (v1, v2) else {
-        // OCCT goes on without a vertex and does not survive it.
-        tp.add_fail(ec, " an end of the edge has no point");
-        return Ok(None);
+        return Err(StepError::raised("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
     };
     let mut v1 = as_v(&v1.oriented(Orientation::Forward));
     let mut v2 = as_v(&v2.oriented(Orientation::Reversed));
