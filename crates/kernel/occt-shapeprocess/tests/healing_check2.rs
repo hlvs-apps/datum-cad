@@ -5,7 +5,6 @@
 
 mod ops;
 
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -17,27 +16,8 @@ use occt_shapediff::read_text;
 use occt_shapefix::{ShapeFixEdge, ShapeFixWire};
 use occt_testkit::golden;
 
-/// Runs the cases of a golden and tells which differ from OCCT.
 fn replay(name: &str) {
-    let mut bodies = BTreeMap::new();
-    let (mut nb, mut wrong) = (0, vec![]);
-    for c in &golden(name) {
-        let text = |k: &str| c[k].as_str().unwrap();
-        if !c["body"].is_null() {
-            bodies.insert(text("body").to_string(), text("text").to_string());
-            continue;
-        }
-        let (op, on) = (text("op"), text("on"));
-        nb += 1;
-        let s = read_text(&bodies[on]).unwrap();
-        let mut said = String::new();
-        let got = ops::run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
-        let v = ops::judge(text("out"), text("says").trim(), said.trim(), &got);
-        if !v.starts_with("same") || v.contains("SAYS") {
-            wrong.push(format!("{op} {on}: {v}"));
-        }
-    }
-    assert!(nb > 0 && wrong.is_empty(), "{} of {nb} differ:\n{}", wrong.len(), wrong.join("\n"));
+    ops::replay(&golden(name), |_, _| true);
 }
 
 #[test]
@@ -71,14 +51,12 @@ fn area_is(s: &Shape, right: f64) {
 
 /// Half a plate with bosses, joined with its mirror image: valid, and OCCT makes the same valid body of fewer faces.
 #[test]
-#[ignore = "fault: UnifySameDomain puts the pcurves of a mirrored face one period beside its neighbours"]
 fn mirrored_halves_keep_their_volume() {
     volume_is(&after("unify", "halves8_small_sound"), 0.0071058150979997174);
 }
 
 /// A nut with chamfered corners from two mirrored halves.
 #[test]
-#[ignore = "fault: UnifySameDomain puts the pcurves of a mirrored face one period beside its neighbours"]
 fn a_mirrored_nut_keeps_its_volume() {
     volume_is(&after("unify", "nut2035_far_sound"), 530.5174136615873);
 }
@@ -86,7 +64,6 @@ fn a_mirrored_nut_keeps_its_volume() {
 /// The two rims of a ring on a torus, or on the offset of one, in a single wire: an edge that is no isoline ties them and is
 /// run there and back.
 #[test]
-#[ignore = "fault: FixAddPCurve gives a seam that is no isoline one pcurve instead of two"]
 fn a_slanted_seam_on_a_torus() {
     area_is(&after("process-step", "ring-torus-015_here_bridge"), 86.94250463673774);
     area_is(&after("process-step", "ring-offset-147_tiny_bridge"), 0.0004545174926532112);
@@ -94,7 +71,6 @@ fn a_slanted_seam_on_a_torus() {
 
 /// Two wedges of a ball that meet at its pole, in one wire: not the rest of the ball.
 #[test]
-#[ignore = "fault: a wire that passes a pole twice gets the other side of the ball"]
 fn two_wedges_that_meet_at_a_pole() {
     area_is(&after("process-step", "pole-ball-pair-bare-0158_placed_sound"), 38.36858420672125);
     area_is(&after("process-step", "pole-ball-pair-nodeg-25054_far_sound"), 80.0414728613256);
@@ -102,7 +78,6 @@ fn two_wedges_that_meet_at_a_pole() {
 
 /// The same on a turned spline. The area is right, but the pcurves have to meet too.
 #[test]
-#[ignore = "fault: a wire that passes a pole twice does not close in the parameters"]
 fn two_wedges_on_a_turned_spline_close() {
     let s = after("process-step", "pole-turnedspline-pair-bare-0184_turned_sound");
     for f in Explorer::find(&s, ShapeEnum::Face) {
@@ -115,7 +90,6 @@ fn two_wedges_on_a_turned_spline_close() {
 
 /// STEP files whose wires on some balls run the wrong way round. OCCT keeps the small face, as the solid needs it.
 #[test]
-#[ignore = "fault: a wire that runs the wrong way on a ball gives the rest of the ball, OCCT turns it"]
 fn balls_whose_wires_run_the_wrong_way() {
     volume_is(&after("process-step", "halves6_tiny_steplike_turned"), 3.023688418166794e-06);
     volume_is(&after("process-step", "polecuts6_tiny_steplike_turned"), 4.452826750448053e-07);
@@ -127,13 +101,11 @@ const BOTH: &str = "heal_check2_occt_wrong_too";
 
 /// Two cones, one on the other, that are pieces of one. V runs along the slant, the pcurves are moved by the way along the axis.
 #[test]
-#[ignore = "fault, OCCT has it too: UnifySameDomain moves the pcurves of a cone by the wrong length"]
 fn cones_on_each_other_keep_their_volume() {
     volume_is(&after_in(BOTH, "unify", "cones2038_small_sound"), 0.00031080584778067226);
 }
 
 #[test]
-#[ignore = "fault, OCCT has it too: UnifySameDomain loses the shape of mirrored halves with several bosses"]
 fn more_mirrored_halves_keep_their_volume() {
     volume_is(&after_in(BOTH, "unify", "halves1122_tiny_sound"), 3.4260410598417037e-06);
 }
@@ -172,7 +144,6 @@ fn closes(w: &Wire, f: &Face) {
 /// An edge that a face on a torus uses twice, and that is no isoline: it gets two pcurves, so that one of them can be moved to
 /// the other side of the seam later.
 #[test]
-#[ignore = "fault: FixAddPCurve gives a seam that is no isoline one pcurve instead of two"]
 fn a_seam_has_two_pcurves() {
     let torus = ToroidalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 5., 2.).unwrap();
     let f = Builder.make_face_loc(Some(Arc::new(Surface::Torus(torus))), &Location::default(), CONFUSION);
@@ -189,7 +160,6 @@ fn a_seam_has_two_pcurves() {
 /// The rounded corner of a box: an eighth of a ball, given with its pcurves and without the edge at the pole. The wire comes
 /// as an explorer hands it out of a face that is turned round, so it runs against the surface.
 #[test]
-#[ignore = "fault: the edge at a pole is made a whole turn too long when the wire runs against the surface"]
 fn a_corner_whose_wire_runs_against_the_surface_closes() {
     let ball = Arc::new(Surface::Sphere(SphericalSurface::new(Ax3::from_pnt_dir(Pnt::new(0., 0., 0.), Dir::DZ), 1.).unwrap()));
     let f = Builder.make_face_loc(Some(ball.clone()), &Location::default(), CONFUSION);

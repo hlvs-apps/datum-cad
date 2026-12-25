@@ -757,6 +757,70 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     }
 }
 
+/// Bodies whose faces `unify` joins where OCCT leaves them apart (DEPARTURES.md, `Shifts`).
+const JOINED: [(&str, &str); 4] =
+    [("unify", "doubles57_tiny_sound"), ("unify", "doubles22_large_sound"), ("unify", "doubles33_here_sound"), ("unify", "thread26_nested_sound")];
+/// Bodies with faces whose pcurves do not hang together. Nothing sound comes of them, here or in OCCT.
+const BROKEN: [(&str, &str); 6] = [
+    ("unify-e", "spherehalves_shift"),
+    ("unify-b-i-t-k", "spherehalves_shift"),
+    ("unify-b-i-t-k", "cylcorner_shift"),
+    ("unify-i", "apexhalves_revwire"),
+    ("in-unify-b-i-t-k", "apexhalves_revwire"),
+    ("unify", "halves9_tiny_gaps"),
+];
+
+/// What is wrong with a result, if anything: the first difference to OCCT, or, where the port joins more faces, that the
+/// body is not valid any more or has changed.
+pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> Option<String> {
+    if BROKEN.contains(&(op, on)) {
+        return got.as_ref().err().cloned();
+    }
+    if !JOINED.contains(&(op, on)) {
+        return Some(judge(want, says, said, got)).filter(|v| !v.starts_with("same") || v.contains("SAYS"));
+    }
+    let kept = || -> Result<bool, Box<dyn std::error::Error>> {
+        let got = got.as_ref().map_err(|e| e.as_str())?;
+        let size = |s: &Shape| -> Result<[f64; 2], Box<dyn std::error::Error>> {
+            use occt_gprop::brep_gprop::{surface_properties, volume_properties};
+            Ok([volume_properties(s, false, false)?.mass(), surface_properties(s, false)?.mass()])
+        };
+        let ([v, a], [w, b]) = (size(input)?, size(got)?);
+        let fewer = Explorer::find(got, ShapeEnum::Face).count() < Explorer::find(&read_text(want)?, ShapeEnum::Face).count();
+        Ok(fewer && (a - b).abs() < 1e-5 * a && (v - w).abs() < 1e-5 * a.powf(1.5) && occt_check::Analyzer::new(got, true)?.is_valid_shape()?)
+    };
+    match kept() {
+        Ok(true) => None,
+        Ok(false) => Some("not joined, not valid or of another size".into()),
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+/// Runs the cases of a golden that `wanted` chooses by operation and body, and tells which differ from OCCT.
+pub fn replay(cases: &[serde_json::Value], wanted: impl Fn(&str, &str) -> bool) {
+    let mut bodies = std::collections::BTreeMap::new();
+    let (mut nb, mut wrong) = (0, vec![]);
+    for c in cases {
+        let text = |k: &str| c[k].as_str().unwrap();
+        if !c["body"].is_null() {
+            bodies.insert(text("body"), text("text"));
+            continue;
+        }
+        let (op, on) = (text("op"), text("on"));
+        if !wanted(op, on) {
+            continue;
+        }
+        nb += 1;
+        let s = read_text(bodies[on]).unwrap();
+        let mut said = String::new();
+        let got = run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
+        if let Some(f) = fault(op, on, &s, text("out"), text("says").trim(), said.trim(), &got) {
+            wrong.push(format!("{op} {on}: {f}"));
+        }
+    }
+    assert!(nb > 0 && wrong.is_empty(), "{} of {nb} differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// "same" when the port gave what OCCT gave: the same B-rep text, or one whose tolerances and ranges differ in the last
 /// of the 15 digits that OCCT writes of them, and the same report. Otherwise the first difference.
 pub fn judge(want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> String {

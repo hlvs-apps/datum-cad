@@ -3,33 +3,10 @@
 
 mod ops;
 
-use std::collections::BTreeMap;
-
-use occt_shapediff::read_text;
 use occt_testkit::golden;
 
 fn replay(name: &str) {
-    let mut bodies = BTreeMap::new();
-    let mut wrong = vec![];
-    let mut nb = 0;
-    let cases = golden(name);
-    for c in &cases {
-        let text = |k: &str| c[k].as_str().unwrap();
-        if !c["body"].is_null() {
-            bodies.insert(text("body"), text("text"));
-            continue;
-        }
-        let (op, on) = (text("op"), text("on"));
-        let s = read_text(bodies[on]).unwrap();
-        let mut said = String::new();
-        let got = ops::run(op, &s, &mut said).map_err(|e| format!("threw {e}"));
-        let verdict = ops::judge(text("out"), text("says").trim(), said.trim(), &got);
-        nb += 1;
-        if !verdict.starts_with("same") || verdict.contains("SAYS") {
-            wrong.push(format!("{op} {on}: {verdict}"));
-        }
-    }
-    assert!(nb > 0 && wrong.is_empty(), "{} of {nb} differ:\n{}", wrong.len(), wrong.join("\n"));
+    ops::replay(&golden(name), |_, _| true);
 }
 
 /// ShapeAnalysis, ShapeFix and ShapeConstruct.
