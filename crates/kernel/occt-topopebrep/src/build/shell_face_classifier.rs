@@ -6,8 +6,10 @@
 
 //! `TopOpeBRepBuild_ShellFaceClassifier.{hxx,cxx}`.
 
-use occt_gp::Pnt;
-use occt_topo::{IndexedDataMapOfShape, Shape, Shell, State};
+use occt_brepadaptor::BRepAdaptorSurface;
+use occt_gp::{precision, Pnt};
+use occt_topo::brep::tool as bt;
+use occt_topo::{topods, Builder, Explorer, IndexedDataMapOfShape, Shape, ShapeEnum, Shell, State};
 
 use super::composite_compare;
 use crate::build::{BlockBuilder, CompositeClassifier, HLoop, LoopClassifier};
@@ -22,7 +24,6 @@ pub struct ShellFaceClassifier<'a> {
     shell: Shell,
     solid_classifier: SolidClassifier,
     face_shell_map: IndexedDataMapOfShape<Shape>,
-    shape: Shape,
 }
 
 impl LoopClassifier for ShellFaceClassifier<'_> {
@@ -36,40 +37,90 @@ impl CompositeClassifier for ShellFaceClassifier<'_> {
         self.block_builder
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::CompareShapes`, line 49.
+    /// `CompareShapes(B1, B2)`: the state of the shell `b1` in the shell `b2`.
     fn compare_shapes(&mut self, b1: &Shape, b2: &Shape) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::CompareShapes"))
+        self.reset_shape(b1)?;
+        self.shell = topods::shell(b2)?;
+        self.solid_classifier.load_shell(&self.shell)?;
+        self.state()
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::CompareElementToShape`, line 67.
-    fn compare_element_to_shape(&mut self, f: &Shape, s: &Shape) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::CompareElementToShape"))
+    /// `CompareElementToShape(F, SHE)`: the state of the face `f` in the shell `she`.
+    fn compare_element_to_shape(&mut self, f: &Shape, she: &Shape) -> Result<State> {
+        self.reset_element(f)?;
+        self.shell = topods::shell(she)?;
+        self.solid_classifier.load_shell(&self.shell)?;
+        self.state()
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::ResetShape`, line 85.
-    fn reset_shape(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::ResetShape"))
+    /// `ResetShape(SHE)`: takes the point to classify from the first face of the shell.
+    fn reset_shape(&mut self, she: &Shape) -> Result<()> {
+        let ex = Explorer::find(she, ShapeEnum::Face);
+        if !ex.more() {
+            return Err(Error::NoSuchObject("TopOpeBRepBuild_ShellFaceClassifier::ResetShape"));
+        }
+        self.reset_element(ex.current())
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::ResetElement`, line 98.
+    /// `ResetElement(F)`: takes the point to classify from the face: its first vertex, or its middle.
     fn reset_element(&mut self, f: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::ResetElement"))
+        self.first_compare = true;
+        let ex = Explorer::find(f, ShapeEnum::Vertex);
+        self.point3d = if ex.more() {
+            bt::pnt(&topods::vertex(ex.current())?)
+        } else if f.shape_type() == ShapeEnum::Face {
+            let bas = BRepAdaptorSurface::new(&topods::face(f)?, true)?;
+            bas.d0(
+                0.5 * (bas.first_u_parameter() + bas.last_u_parameter()),
+                0.5 * (bas.first_v_parameter() + bas.last_v_parameter()),
+            )?
+        } else {
+            Pnt::default()
+        };
+        Ok(())
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::CompareElement`, line 128.
+    /// `CompareElement(F)`: adds the face to the shell of its block. The first face stands for the block: `false` when
+    /// the block has a shell already.
     fn compare_element(&mut self, f: &Shape) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::CompareElement"))
+        let mut more = true;
+        if self.first_compare {
+            if let Some(she) = self.face_shell_map.seek(f) {
+                self.shell = topods::shell(she)?;
+                more = false;
+            } else {
+                self.shell = Builder.make_shell();
+                Builder.add(&self.shell, f)?;
+                self.face_shell_map.add(f, self.shell.as_shape().clone());
+            }
+            self.first_compare = false;
+        } else {
+            Builder.add(&self.shell, f)?;
+        }
+        Ok(more)
     }
 
-    /// `TopOpeBRepBuild_ShellFaceClassifier::State`, line 179.
+    /// `State()`: that of the point in the shell.
     fn state(&mut self) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::State"))
+        self.solid_classifier.classify_in_shell(&self.shell, &self.point3d, precision::confusion())
     }
 }
 
 impl<'a> ShellFaceClassifier<'a> {
-    /// `TopOpeBRepBuild_ShellFaceClassifier::TopOpeBRepBuild_ShellFaceClassifier`, TopOpeBRepBuild_ShellFaceClassifier.cxx line 33.
-    pub fn new(bb: &BlockBuilder) -> Result<Self> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_ShellFaceClassifier::TopOpeBRepBuild_ShellFaceClassifier"))
+    /// `TopOpeBRepBuild_ShellFaceClassifier(BB)`.
+    pub fn new(bb: &'a BlockBuilder) -> Self {
+        Self {
+            block_builder: bb,
+            first_compare: false,
+            point3d: Pnt::default(),
+            shell: Shell::default(),
+            solid_classifier: SolidClassifier::new(),
+            face_shell_map: IndexedDataMapOfShape::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.solid_classifier.clear();
+        self.face_shell_map.clear();
     }
 }

@@ -30,9 +30,9 @@ impl Circ {
         }
         Ok(Circ { pos: a2, radius })
     }
-    /// Without the check of the radius, which OCCT leaves out inside its own libraries.
-    pub const fn from_parts_unchecked(pos: Ax2, radius: f64) -> Circ {
-        Circ { pos, radius }
+    /// gp_Circ(A2, Radius) as OCCT's release build has it inside its libraries: a negative radius is kept.
+    pub const fn new_unchecked(a2: Ax2, radius: f64) -> Circ {
+        Circ { pos: a2, radius }
     }
     #[inline]
     pub fn set_axis(&mut self, a1: &Ax1) -> Result<()> {

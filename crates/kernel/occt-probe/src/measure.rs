@@ -14,8 +14,8 @@ use occt_topo::{Face, Orientation, Shape, ShapeEnum, State};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
-/// The points of each body that are asked whether they are inside.
-const TEST_POINTS: usize = 300;
+/// So many points near a body are asked whether they are inside, if a case does not say how many.
+pub const TEST_POINTS: usize = 300;
 
 /// `<prefix><name> <value>`, or `<prefix><name> unknown: <why>`.
 fn say_or_why<E: Display>(prefix: &str, name: &str, value: Result<String, E>) {
@@ -25,7 +25,8 @@ fn say_or_why<E: Display>(prefix: &str, name: &str, value: Result<String, E>) {
     }
 }
 
-pub fn measure(s: &Shape, prefix: &str, formula: Option<&truth::Body>) {
+/// `points`: places near the body, each with whether it is inside; none for a body without a formula.
+pub fn measure(s: &Shape, prefix: &str, points: Option<&[(V3, bool)]>) {
     if s.is_null() {
         say!("{prefix}null 1");
         return;
@@ -48,16 +49,17 @@ pub fn measure(s: &Shape, prefix: &str, formula: Option<&truth::Body>) {
     let volume = occt_gprop::brep_gprop::volume_properties_eps(s, 1e-6, false, false);
     say_or_why(prefix, "volume", volume.map(|(g, _)| format!("{:.9}", g.mass())));
     let area = occt_gprop::surface_properties(s, false);
-    say_or_why(prefix, "area", area.map(|g| format!("{:.9}", g.mass())));
+    say_or_why(prefix, "area_plain", area.map(|g| format!("{:.9}", g.mass())));
+    let area = occt_gprop::brep_gprop::surface_properties_eps(s, 1e-6, false);
+    say_or_why(prefix, "area", area.map(|(g, _)| format!("{:.9}", g.mass())));
     let mut kinds = BTreeMap::new();
     for a in each(s, ShapeEnum::Face).into_iter().filter_map(|f| surface(&Face::try_from(f).ok()?)) {
         *kinds.entry(a.get_type().as_i32()).or_insert(0) += 1;
     }
     let kinds: Vec<String> = kinds.iter().map(|(kind, n)| format!("{kind}x{n}")).collect();
     say!("{prefix}face_types {}", kinds.join(" "));
-    if let (Some(formula), 1..) = (formula, solids) {
-        let points = formula.test_points(TEST_POINTS);
-        let wrong = wrong_points(s, &points).map(|wrong| format!("{wrong} of {}", points.len()));
+    if let (Some(points), 1..) = (points, solids) {
+        let wrong = wrong_points(s, points).map(|wrong| format!("{wrong} of {}", points.len()));
         say_or_why(prefix, "points_wrong", wrong);
     }
 }

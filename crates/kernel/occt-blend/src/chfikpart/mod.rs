@@ -27,7 +27,7 @@ pub use ch_pln_con::make_chamfer_pln_con;
 pub use ch_pln_cyl::{make_chamfer_pln_cyl_circ, make_chamfer_pln_cyl_lin};
 pub use ch_pln_pln::make_chamfer_pln_pln;
 pub use cs::corner_spine;
-pub use fcts::{in_period, pcurve, proj_pc, ChFiKPartDS};
+pub use fcts::{in_period, index_curve_in_ds, index_surface_in_ds, pcurve, proj_pc};
 pub use fil_pln_con::make_fillet_pln_con;
 pub use fil_pln_cyl::{make_fillet_pln_cyl_circ, make_fillet_pln_cyl_lin};
 pub use fil_pln_pln::make_fillet_pln_pln;
@@ -38,37 +38,31 @@ use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::{CurveType, SurfaceType};
 use occt_gp::Pnt2d;
 use occt_topo::Orientation;
+use occt_topopebrep::ds::DataStructure;
 
-use crate::chfids::{ChFiDSChamfSpine, ChFiDSFilSpine, ChFiDSSurfData, ChamfMethod};
+use crate::chfids::{AnySpine, ChFiDSSurfData, ChamfMethod};
 use crate::error::{Error, Result};
-
-/// Spine kind passed to `compute` (stands in for `occ::down_cast<ChFiDS_FilSpine/ChFiDS_ChamfSpine>`).
-pub enum ComputeSpine<'a> {
-    Fillet(&'a mut ChFiDSFilSpine),
-    Chamfer(&'a mut ChFiDSChamfSpine),
-}
 
 /// Port of `ChFiKPart_ComputeData::Compute`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     s1: &SurfaceAdaptor,
     s2: &SurfaceAdaptor,
     or1: Orientation,
     or2: Orientation,
-    sp: ComputeSpine<'_>,
-    iedge: usize,
+    sp: &AnySpine,
+    iedge: i32,
 ) -> Result<bool> {
     let wref = 0.0;
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
-
-    let or_face1 = Orientation::Forward;
-    let or_face2 = Orientation::Forward;
+    let of_face = |s: &SurfaceAdaptor| s.brep_face().map_or(Orientation::Forward, |f| f.orientation());
+    let (or_face1, or_face2) = (of_face(s1), of_face(s2));
 
     match sp {
-        ComputeSpine::Fillet(spine) => {
+        AnySpine::Fil(spine) => {
             let ctyp = spine.current_elementary_spine(iedge)?.get_type();
             let radius = spine.radius_on_index(iedge)?;
             match (typ1, typ2) {
@@ -187,7 +181,7 @@ pub fn compute(
                 _ => Err(Error::NotImplemented("particular case not written")),
             }
         }
-        ComputeSpine::Chamfer(cspine) => {
+        AnySpine::Chamf(cspine) => {
             let ctyp = cspine.current_elementary_spine(iedge)?.get_type();
             let mode = cspine.mode();
             match cspine.is_chamfer() {
@@ -590,13 +584,14 @@ pub fn compute(
                 }
             }
         }
+        AnySpine::Spine(_) => Ok(false),
     }
 }
 
 /// Port of `ChFiKPart_ComputeData::ComputeCorner` (toroidal corner between plane and surface).
 #[allow(clippy::too_many_arguments)]
 pub fn compute_corner_torus(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     s1: &SurfaceAdaptor,
     s2: &SurfaceAdaptor,
@@ -614,13 +609,10 @@ pub fn compute_corner_torus(
     let typ1 = s1.get_type()?;
     let typ2 = s2.get_type()?;
     if typ1 != SurfaceType::Plane {
-        return Err(Error::ConstructionError(
-            "la face du conge torique doit etre plane",
-        ));
+        return Err(Error::ConstructionError("la face du conge torique doit etre plane"));
     }
 
-    let (cyl, circ, first, last) =
-        corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
+    let (cyl, circ, first, last) = corner_spine(s1, s2, p1s1, p1s2, p2s2, maj_rad)?;
     let (cyl, fu, lu) = if typ2 == SurfaceType::Cylinder {
         (s2.cylinder()?, p1s2.x(), p2s2.x())
     } else {
@@ -644,15 +636,15 @@ pub fn compute_corner_torus(
     if surfok {
         if typ2 != SurfaceType::Cylinder {
             data.change_interference_on_s2()
-                .set_pcurve_on_face(Some(pcurve(p1s2, p2s2, first, last)?));
+                .set_pcurve_on_face(Some(pcurve(p1s2, p2s2, first, last)?.into()));
         }
-        data.vertex_mut(true, 1)
+        data.change_vertex(true, 1)
             .set_point(s1.value(p1s1.x(), p1s1.y())?);
-        data.vertex_mut(false, 1)
+        data.change_vertex(false, 1)
             .set_point(s1.value(p2s1.x(), p2s1.y())?);
-        data.vertex_mut(true, 2)
+        data.change_vertex(true, 2)
             .set_point(s2.value(p1s2.x(), p1s2.y())?);
-        data.vertex_mut(false, 2)
+        data.change_vertex(false, 2)
             .set_point(s2.value(p2s2.x(), p2s2.y())?);
         data.change_interference_on_s1().set_first_parameter(first);
         data.change_interference_on_s1().set_last_parameter(last);
@@ -666,7 +658,7 @@ pub fn compute_corner_torus(
 /// Port of `ChFiKPart_ComputeData::ComputeCorner` (spherical corner).
 #[allow(clippy::too_many_arguments)]
 pub fn compute_corner_sphere(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     s1: &SurfaceAdaptor,
     s2: &SurfaceAdaptor,
@@ -679,15 +671,13 @@ pub fn compute_corner_sphere(
     p1s2: Pnt2d,
     p2s2: Pnt2d,
 ) -> Result<bool> {
-    make_sphere(
-        dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2,
-    )
+    make_sphere(dstr, data, s1, s2, or_face1, or_face2, or1, or2, rad, ps1, p1s2, p2s2)
 }
 
 /// Port of `ChFiKPart_ComputeData::ComputeCorner` (torus joint / rotule between 3 planes).
 #[allow(clippy::too_many_arguments)]
 pub fn compute_corner_rotule(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     s: &SurfaceAdaptor,
     s1: &SurfaceAdaptor,

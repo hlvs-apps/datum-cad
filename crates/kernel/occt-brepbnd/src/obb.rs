@@ -42,7 +42,7 @@ fn basis_of_offset(c: &CurveAdaptor) -> Result<Option<HCurve>> {
         CurveAdaptor::Geom(g) => g,
         CurveAdaptor::BRep(b) => b.geom_curve(),
         CurveAdaptor::Transformed(t) => t.curve(),
-        CurveAdaptor::OnSurface(_) | CurveAdaptor::Comp(_) => return Ok(None),
+        CurveAdaptor::OnSurface(_) | CurveAdaptor::Comp(_) | CurveAdaptor::Spine(_) => return Ok(None),
     };
     Ok(Some(geom.offset_curve()?.basis_curve().clone()))
 }

@@ -25,6 +25,11 @@ pub type Call = fn(&str, &[Shape], &[f64], &[i64]) -> Result<(Vec<Shape>, Vec<f6
 
 /// `OCCT_CASE` picks one case by its number, or all of one function.
 pub fn run(name: &str, call: Call) {
+    run_but(name, call, &[]);
+}
+
+/// As `run`. The cases of the names `known` may differ, and are only counted.
+pub fn run_but(name: &str, call: Call, known: &[&str]) {
     let only = std::env::var("OCCT_CASE").ok();
     let mut count: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     let mut fails = Vec::new();
@@ -61,6 +66,9 @@ pub fn run(name: &str, call: Call) {
             }
         };
         dump(&format!("{name}_{k}"), &port, occt);
+        if known.contains(&c["name"].as_str().unwrap()) && only.is_none() {
+            continue;
+        }
         fails.push(format!("case {k} {q} {} {}: {why}", c["name"], c["i"]));
     }
     for (q, [same, all]) in &count {

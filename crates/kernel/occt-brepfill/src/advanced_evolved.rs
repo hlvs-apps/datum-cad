@@ -564,7 +564,7 @@ impl AdvancedEvolved {
         let mut b = BuilderFace::new();
         b.set_face(&forward);
         b.set_shapes(all_edges);
-        b.perform();
+        b.perform()?;
         if b.areas().is_empty() {
             splits.push(whole);
         } else {

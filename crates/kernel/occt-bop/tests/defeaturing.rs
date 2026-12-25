@@ -772,12 +772,12 @@ fn defeature_l_block_slots_frustum_and_partial_torus_round() {
         exp_ht_in_a,
     );
 
-    // No-op & null-shape error handling.
+    // Without faces to remove, or without a shape, it is an error.
     let mut noop = Defeaturing::new();
     noop.set_shape(block.clone());
     noop.build();
-    assert!(noop.is_done());
-    assert!(!noop.has_modified());
+    assert!(!noop.is_done());
+    assert!(noop.report().has_error(occt_bop::BopAlertKind::NoFacesToRemove));
 
     let mut bad = Defeaturing::new();
     bad.build();

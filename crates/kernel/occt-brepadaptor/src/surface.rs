@@ -16,6 +16,7 @@ use occt_geom::{
     BSplineSurface, BezierSurface, ConicalSurface, CurveType, CylindricalSurface, GeomAdaptorSurface,
     HSurface, Plane, Shape, SphericalSurface, SurfD1, SurfD2, SurfD3, Surface, SurfaceType, ToroidalSurface,
 };
+use occt_topo::Face;
 use occt_gp::{
     elclib, precision, Ax1, Ax3, Cone, Cylinder, Dir, Lin, Pln, Pnt, Sphere, Torus, Trsf, TrsfForm, Vec3, XYZ,
 };
@@ -29,6 +30,8 @@ pub struct TransformedSurface {
     surf: GeomAdaptorSurface,
     trsf: Trsf,
     transformed: OnceCell<GeomAdaptorSurface>,
+    /// The face, when this is a BRepAdaptor_Surface.
+    face: Option<Face>,
 }
 
 /// For BRepLProp_SLProps, which is `occt_geom::SLProps` on the adaptor of a face.
@@ -49,9 +52,14 @@ impl occt_geom::PropsSurface for TransformedSurface {
 }
 
 impl TransformedSurface {
+    /// The same surface, known to belong to a face.
+    pub(crate) fn of_face(mut self, f: &Face) -> TransformedSurface {
+        self.face = Some(f.clone());
+        self
+    }
     /// GeomAdaptor_TransformedSurface(S, Trsf).
     pub fn new(s: &HSurface, trsf: &Trsf) -> Result<TransformedSurface> {
-        Ok(TransformedSurface { surf: GeomAdaptorSurface::new(s)?, trsf: *trsf, transformed: OnceCell::new() })
+        Ok(TransformedSurface { surf: GeomAdaptorSurface::new(s)?, trsf: *trsf, transformed: OnceCell::new(), face: None })
     }
     /// GeomAdaptor_TransformedSurface(S, UFirst, ULast, VFirst, VLast, Trsf, TolU, TolV).
     #[allow(clippy::too_many_arguments)]
@@ -69,6 +77,7 @@ impl TransformedSurface {
             surf: GeomAdaptorSurface::with_bounds(s, u1, u2, v1, v2, tol_u, tol_v)?,
             trsf: *trsf,
             transformed: OnceCell::new(),
+            face: None,
         })
     }
     /// Load(S, Trsf).
@@ -905,6 +914,13 @@ const NSO_EXT: Error = Error::NoSuchObject("GeomAdaptor_SurfaceOfLinearExtrusion
 const NSO_REV: Error = Error::NoSuchObject("GeomAdaptor_SurfaceOfRevolution");
 
 impl SurfaceAdaptor {
+    /// `occ::down_cast<BRepAdaptor_Surface>(S)->Face()`: `None` when the surface is not that of a face.
+    pub fn brep_face(&self) -> Option<&Face> {
+        match self {
+            SurfaceAdaptor::Transformed(s) => s.face.as_ref(),
+            _ => None,
+        }
+    }
     pub fn first_u_parameter(&self) -> f64 {
         match self {
             SurfaceAdaptor::Geom(s) => s.first_u_parameter(),

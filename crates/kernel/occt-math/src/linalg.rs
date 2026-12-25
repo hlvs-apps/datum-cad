@@ -450,6 +450,11 @@ impl Jacobi {
         not_done_if(!self.done)?;
         Ok(&self.vectors)
     }
+    /// The values and vectors as far as they are found, for callers in OCCT that do not ask IsDone: its library leaves
+    /// out the check in Values() and Vectors().
+    pub fn unchecked(&self) -> (&Vector, &Matrix) {
+        (&self.values, &self.vectors)
+    }
     /// Vector(Num, V): the Num-th eigenvector (a column).
     pub fn vector(&self, num: i32) -> Result<Vector> {
         not_done_if(!self.done)?;

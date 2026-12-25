@@ -83,6 +83,8 @@ pub struct RangeSplitter {
     pub delta: (f64, f64),
     pub tolerance: (f64, f64),
     pub is_valid: bool,
+    /// The surface goes on beyond its bounds for as far as the outline of the face does.
+    pub is_extended: bool,
     // Cylinder-specific
     cyl_du: f64,
     // UVParamRangeSplitter-specific (Torus, NURBS, BoundaryParams, Extrusion, Undefined)
@@ -93,7 +95,7 @@ pub struct RangeSplitter {
 impl RangeSplitter {
     /// Reset
     pub fn new(kind: SplitterKind, face: &FaceData, params: &Parameters) -> Result<Self> {
-        let surface = face.surface.clone().ok_or(Error::Failure("the face has no surface"))?;
+        let surface = face.surface.as_ref().ok_or(Error::Failure("the face has no surface"))?.adaptor();
         let face_tol = bt::tolerance_face(&face.face);
         let mut s = RangeSplitter {
             kind,
@@ -105,6 +107,7 @@ impl RangeSplitter {
             delta: (1.0, 1.0),
             tolerance: (precision::confusion(), precision::confusion()),
             is_valid: true,
+            is_extended: false,
             cyl_du: 0.0,
             u_params: RealMap::default(),
             v_params: RealMap::default(),
@@ -133,12 +136,13 @@ impl RangeSplitter {
 
     /// AdjustRange
     pub fn adjust_range(&mut self) -> Result<()> {
+        let noise = if self.is_extended { self.noise() } else { (f64::INFINITY, f64::INFINITY) };
         Self::update_range(
             self.surface.first_u_parameter(),
             self.surface.last_u_parameter(),
             self.surface.is_u_periodic(),
-            &mut self.range_u.0,
-            &mut self.range_u.1,
+            noise.0,
+            (&mut self.range_u.0, &mut self.range_u.1),
         );
         if self.range_u.1 < self.range_u.0 {
             self.is_valid = false;
@@ -148,8 +152,8 @@ impl RangeSplitter {
             self.surface.first_v_parameter(),
             self.surface.last_v_parameter(),
             self.surface.is_v_periodic(),
-            &mut self.range_v.0,
-            &mut self.range_v.1,
+            noise.1,
+            (&mut self.range_v.0, &mut self.range_v.1),
         );
         if self.range_v.1 < self.range_v.0 {
             self.is_valid = false;
@@ -183,17 +187,32 @@ impl RangeSplitter {
         Ok(())
     }
 
-    fn update_range(geom_first: f64, geom_last: f64, is_periodic: bool, df: &mut f64, dl: &mut f64) {
+    /// How far wires may go beyond the bounds of the surface by their tolerance.
+    fn noise(&self) -> (f64, f64) {
+        let tolerance = 2.0 * self.face_tolerance.max(self.face_deflection);
+        (self.surface.u_resolution(tolerance), self.surface.v_resolution(tolerance))
+    }
+    /// Whether the wires go farther beyond the bounds of the surface than that, where it is not periodic.
+    pub fn is_beyond_bounds(&self) -> bool {
+        let s = &self.surface;
+        let is_beyond = |first: f64, last: f64, noise: f64, range: (f64, f64)| first - range.0 > noise || range.1 - last > noise;
+        let noise = self.noise();
+        (!s.is_u_periodic() && is_beyond(s.first_u_parameter(), s.last_u_parameter(), noise.0, self.range_u))
+            || (!s.is_v_periodic() && is_beyond(s.first_v_parameter(), s.last_v_parameter(), noise.1, self.range_v))
+    }
+    /// updateRange: the range of the wires inside the bounds of the surface, or no longer than its period. What goes beyond
+    /// the bounds by more than `noise` stays.
+    fn update_range(geom_first: f64, geom_last: f64, is_periodic: bool, noise: f64, (df, dl): (&mut f64, &mut f64)) {
         if *df < geom_first || *dl > geom_last {
             if is_periodic {
                 if (*dl - *df) > (geom_last - geom_first) {
                     *dl = *df + (geom_last - geom_first);
                 }
             } else if *df < geom_last && *dl > geom_first {
-                if geom_first > *df {
+                if geom_first > *df && geom_first - *df <= noise {
                     *df = geom_first;
                 }
-                if geom_last < *dl {
+                if geom_last < *dl && *dl - geom_last <= noise {
                     *dl = geom_last;
                 }
             }
@@ -298,8 +317,8 @@ impl RangeSplitter {
         let ratio = 1.0_f64.max((diff_v / scale).ln());
         let nb_u = (diff_u / du) as i32;
         let nb_v = (diff_v / scale / ratio) as i32;
-        du = diff_u / (nb_u + 1) as f64;
-        let dv = diff_v / (nb_v + ratio as i32) as f64;
+        du = diff_u / (nb_u as f64 + 1.0);
+        let dv = diff_v / nb_v.saturating_add(ratio as i32) as f64;
         Ok(((du, dv), (nb_u, nb_v)))
     }
 
@@ -332,38 +351,24 @@ impl RangeSplitter {
         if su * radius > self.face_deflection {
             nb_u = (su / self.cyl_du) as i32;
         }
-        let du = su / (nb_u + 1) as f64;
-        let dv = sv / (nb_v + 1) as f64;
+        let du = su / (nb_u as f64 + 1.0);
+        let dv = sv / (nb_v as f64 + 1.0);
         let max_v = self.range_v.1 - dv * 0.5;
         let max_u = self.range_u.1 - du * 0.5;
-        let mut nodes = Vec::new();
-        let mut pas_v = self.range_v.0 + dv;
-        while pas_v < max_v {
-            let mut pas_u = self.range_u.0 + du;
-            while pas_u < max_u {
-                nodes.push(Pnt2d::new(pas_u, pas_v));
-                pas_u += du;
-            }
-            pas_v += dv;
-        }
-        Ok(nodes)
+        let lines_u = grid_lines(self.range_u.0 + du, du, max_u)?;
+        let lines_v = grid_lines(self.range_v.0 + dv, dv, max_v)?;
+        check_nodes(lines_u.len(), lines_v.len())?;
+        Ok(lines_v.iter().flat_map(|&v| lines_u.iter().map(move |&u| Pnt2d::new(u, v))).collect())
     }
 
     fn gen_cone_nodes(&self, params: &Parameters) -> Result<Vec<Pnt2d>> {
         let ((du, dv), _) = self.cone_split_steps(params)?;
         let max_v = self.range_v.1 - dv * 0.5;
         let max_u = self.range_u.1 - du * 0.5;
-        let mut nodes = Vec::new();
-        let mut pas_v = self.range_v.0 + dv;
-        while pas_v < max_v {
-            let mut pas_u = self.range_u.0 + du;
-            while pas_u < max_u {
-                nodes.push(Pnt2d::new(pas_u, pas_v));
-                pas_u += du;
-            }
-            pas_v += dv;
-        }
-        Ok(nodes)
+        let lines_u = grid_lines(self.range_u.0 + du, du, max_u)?;
+        let lines_v = grid_lines(self.range_v.0 + dv, dv, max_v)?;
+        check_nodes(lines_u.len(), lines_v.len())?;
+        Ok(lines_v.iter().flat_map(|&v| lines_u.iter().map(move |&u| Pnt2d::new(u, v))).collect())
     }
 
     fn gen_sphere_nodes(&self, params: &Parameters) -> Result<Vec<Pnt2d>> {
@@ -377,26 +382,21 @@ impl RangeSplitter {
             );
         let compute_step = |range: (f64, f64), s: f64| -> (f64, f64) {
             let diff = range.1 - range.0;
-            let step_out = diff / ((diff / s) as i32 + 1) as f64;
+            let step_out = diff / ((diff / s) as i32 as f64 + 1.0);
             (step_out, range.1 - precision::p_confusion())
         };
         let so_v = compute_step(self.range_v, step);
         let so_u = compute_step(self.range_u, step);
-        let half_du = so_u.0 * 0.5;
-        let mut shift = false;
-        let mut nodes = Vec::new();
-        let mut pas_v = self.range_v.0 + so_v.0;
-        while pas_v < so_v.1 {
-            shift = !shift;
-            let d = if shift { half_du } else { 0.0 };
-            let mut pas_u = self.range_u.0 + d;
-            while pas_u < so_u.1 {
-                nodes.push(Pnt2d::new(pas_u, pas_v));
-                pas_u += so_u.0;
-            }
-            pas_v += so_v.0;
-        }
-        Ok(nodes)
+        // Every second row begins half a step later.
+        let shifted = grid_lines(self.range_u.0 + so_u.0 * 0.5, so_u.0, so_u.1)?;
+        let lines_u = grid_lines(self.range_u.0 + 0.0, so_u.0, so_u.1)?;
+        let lines_v = grid_lines(self.range_v.0 + so_v.0, so_v.0, so_v.1)?;
+        check_nodes(lines_u.len(), lines_v.len())?;
+        let row = |(i, &v): (usize, &f64)| {
+            let lines = if i % 2 == 0 { &shifted } else { &lines_u };
+            lines.iter().map(move |&u| Pnt2d::new(u, v)).collect::<Vec<_>>()
+        };
+        Ok(lines_v.iter().enumerate().flat_map(row).collect())
     }
 
     fn gen_torus_nodes(&self, params: &Parameters) -> Result<Vec<Pnt2d>> {
@@ -414,7 +414,7 @@ impl RangeSplitter {
         );
         let mut dv = old_dv;
         let nb_v = ((diff_v / dv) as i32).max(2);
-        dv = diff_v / (nb_v + 1) as f64;
+        dv = diff_v / (nb_v as f64 + 1.0);
 
         // Other than OCCT (DEPARTURES.md): the circles of this face along U are no larger than the largest
         // |R + r cos v| over its range. A narrow patch at the axis of a spindle torus (radii 323 m, patch 0.03 mm) got 16
@@ -457,8 +457,9 @@ impl RangeSplitter {
         };
         let mut nb_u = ((diff_u / du) as i32).max(2);
         nb_u = nb_u.max((nb_v as f64 * diff_u * big_r.min(rho) / (diff_v * r) / 5.0) as i32);
-        du = diff_u / (nb_u + 1) as f64;
+        du = diff_u / (nb_u as f64 + 1.0);
 
+        check_nodes(nb_u as usize, nb_v as usize)?;
         let param_u = if big_r < r {
             (0..=nb_u).map(|i| self.range_u.0 + i as f64 * du).collect()
         } else {
@@ -641,11 +642,35 @@ impl RangeSplitter {
         let stays = |remove: &RealSet, fixed: &RealSet, t: f64| !remove.contains(&bits(t)) || fixed.contains(&bits(t));
         params_u.retain(|&t| stays(&remove_u, &fixed_u, t));
         params_v.retain(|&t| stays(&remove_v, &fixed_v, t));
+        check_nodes(params_u.len(), params_v.len())?;
         Ok(params_u.iter().flat_map(|&u| params_v.iter().map(move |&v| Pnt2d::new(u, v))).collect())
     }
 }
 
 const CONTINUITY: GeomAbsShape = GeomAbsShape::CN;
+
+/// Other than OCCT (DEPARTURES.md), which goes on until the memory is full: a grid has no more nodes than this. One damaged
+/// number in the outline of a face makes it that large.
+const MAX_NODES: usize = 10_000_000;
+
+fn check_nodes(nb_u: usize, nb_v: usize) -> Result<()> {
+    if nb_u.saturating_mul(nb_v) > MAX_NODES {
+        return Err(Error::Failure("a face with more than ten million nodes"));
+    }
+    Ok(())
+}
+
+/// The numbers from `first` on by `step`, as far as they are less than `end`.
+fn grid_lines(first: f64, step: f64, end: f64) -> Result<Vec<f64>> {
+    let mut lines = Vec::new();
+    let mut at = first;
+    while at < end {
+        lines.push(at);
+        check_nodes(lines.len(), 1)?;
+        at += step;
+    }
+    Ok(lines)
+}
 
 /// toSplitIntervals: whether the surface has no normal somewhere between its intervals.
 fn to_split_intervals(surface: &HSurface, intervals_u: &[f64], intervals_v: &[f64]) -> bool {
@@ -765,6 +790,8 @@ impl AnalyticalFilter<'_> {
             && sq_dist > self.parameters.min_size * self.parameters.min_size
         {
             control_params.insert(index, mid_param);
+            // (Lines are looked at one by one: far fewer than there can be nodes.)
+            check_nodes(control_params.len(), 100)?;
             return Ok(0);
         }
         // Three parameters have to stay, such that at least one is inside of the surface: a triangle must not leave one that

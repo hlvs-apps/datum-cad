@@ -8,6 +8,7 @@ use occt_topo::ShapeEnum;
 use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{IteratorSI, DS};
+use crate::error::Result;
 
 impl PaveFiller {
     /// Makes this the pave filler of `BOPAlgo_CheckerSI`: the sub-shapes of its one argument are intersected with
@@ -19,18 +20,19 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_CheckerSI::Init`.
-    pub(crate) fn init_self_check(&mut self, level: i32) {
+    pub(crate) fn init_self_check(&mut self, level: i32) -> Result<()> {
         self.clear();
         let fuzz = self.options.fuzzy_value();
         let mut ds = DS::new();
         ds.set_arguments(self.arguments.clone());
-        ds.init_with(fuzz, self.options.run_parallel());
+        ds.init_with(fuzz, self.options.run_parallel())?;
         self.context = Context::new();
         let mut pairs = IteratorSI::new();
-        pairs.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz);
+        pairs.prepare(&ds, Some(&mut self.context), self.options.use_obb(), fuzz)?;
         pairs.update_by_level_of_check(level);
         self.ds = Some(ds);
         self.iterator = Some(pairs.into_iterator());
+        Ok(())
     }
 
     /// The pairs of sub-shapes of two kinds whose boxes meet, as `myIterator` gives them.

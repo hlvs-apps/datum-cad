@@ -15,13 +15,15 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::{ChFiDSSurfData, ChamfMode};
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
 /// Port of `ChFiKPart_MakeChamfer` (plane / plane).
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_pln(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     mode: ChamfMode,
     pl1: &Pln,
@@ -75,8 +77,7 @@ pub fn make_chamfer_pln_pln(
         let a_dis2 = the_dis1.max(the_dis2);
         let dis1dis1 = a_dis1 * a_dis1;
         let dis2dis2 = a_dis2 * a_dis2;
-        let sin_alpha = alpha.sin();
-        let cos_alpha = alpha.cos();
+        let (sin_alpha, cos_alpha) = occt_gp::elclib::sin_cos(alpha);
         let cotan_alpha = cos_alpha / sin_alpha;
         dis1 = (dis2dis2 - dis1dis1).sqrt() - a_dis1 * cotan_alpha;
         let cos_beta = (1.0 - dis1dis1 / dis2dis2).sqrt() * cos_alpha + a_dis1 / a_dis2 * sin_alpha;
@@ -124,7 +125,7 @@ pub fn make_chamfer_pln_pln(
         .position()
         .x_direction()
         .crossed(gpl.pln().position().y_direction())?;
-    data.change_surf(dstr.add_surface(Surface::Plane(gpl)));
+    data.change_surf(index_surface_in_ds(Surface::Plane(gpl), dstr));
 
     let mut norpl = pos1.x_direction().crossed(pos1.y_direction())?;
     let mut norface1 = norpl;
@@ -132,7 +133,7 @@ pub fn make_chamfer_pln_pln(
         norface1.reverse();
     }
 
-    let dir_ch12 = Dir::from_vec(Vec3::from_points(&p1, &p2))?;
+    let dir_ch12 = dir_unchecked(Vec3::from_points(&p1, &p2));
     let mut toreverse = norplch.dot(&norface1) <= 0.0;
     if vec_transl1.dot(&dir_ch12) > 0.0 {
         toreverse = !toreverse;
@@ -161,9 +162,9 @@ pub fn make_chamfer_pln_pln(
     } else {
         Orientation::Reversed
     };
-    let idx1 = dstr.add_curve(Some(g_lin_pln1));
+    let idx1 = index_curve_in_ds(Some(g_lin_pln1), dstr);
     data.change_interference_on_s1()
-        .set_interference(idx1, trans1, Some(g_lin2d_pln1), Some(g_lin2d_pln_ch1));
+        .set_interference(idx1, trans1, Some(g_lin2d_pln1.into()), Some(g_lin2d_pln_ch1.into()));
 
     // Face 2.
     let g_lin_pln2 = Curve::Line(Line::from_lin(&Lin::from_pnt_dir(p2, xdir)));
@@ -184,9 +185,9 @@ pub fn make_chamfer_pln_pln(
     } else {
         Orientation::Forward
     };
-    let idx2 = dstr.add_curve(Some(g_lin_pln2));
+    let idx2 = index_curve_in_ds(Some(g_lin_pln2), dstr);
     data.change_interference_on_s2()
-        .set_interference(idx2, trans2, Some(g_lin2d_pln2), Some(g_lin2d_pln_ch2));
+        .set_interference(idx2, trans2, Some(g_lin2d_pln2.into()), Some(g_lin2d_pln_ch2.into()));
 
     Ok(true)
 }

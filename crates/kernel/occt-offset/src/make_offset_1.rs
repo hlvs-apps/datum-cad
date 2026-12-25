@@ -134,7 +134,7 @@ pub fn process_micro_edge(the_edge: &Edge) -> Result<bool> {
     if v1.is_null() || v2.is_null() {
         return Ok(false);
     }
-    let micro = AlgoTools::is_micro_edge(the_edge, true);
+    let micro = AlgoTools::is_micro_edge(the_edge, true)?;
     if micro && BRepAdaptorCurve::new(the_edge)?.get_type() == CurveType::Line {
         let len = bt::pnt(&v1).distance(&bt::pnt(&v2));
         Builder.update_vertex_tol(&v1, len / 2.0)?;
@@ -222,8 +222,7 @@ pub fn nb_points(the_edge: &Edge) -> Result<i32> {
 }
 
 /// `FindShape`: the subshape of `the_s_where` that is the same as `the_s_what`, with its orientation there. The
-/// analysis
-/// knows subshapes that were added to a face.
+/// analysis knows subshapes that were added to a face.
 pub fn find_shape(the_s_what: &Shape, the_s_where: &Shape, the_analyse: Option<&Analyse>) -> Option<Shape> {
     Explorer::find(the_s_where, the_s_what.shape_type()).find(|s| s.is_same(the_s_what)).or_else(|| {
         the_analyse?.descendants(the_s_where, false)?.into_iter().find(|s| s.is_same(the_s_what))
@@ -264,7 +263,7 @@ pub fn build_splits_of_face(
     let mut bf = BuilderFace::new();
     bf.set_face(&ff);
     bf.set_shapes(le);
-    bf.perform();
+    bf.perform()?;
     if bf.has_errors() {
         return Ok(());
     }
@@ -1485,7 +1484,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 let mut bf = BuilderFace::new();
                 bf.set_face(&the_f_offset.oriented(Orientation::Forward));
                 bf.set_shapes(le);
-                bf.perform();
+                bf.perform()?;
                 let lf_new = bf.areas();
                 if lf_new.is_empty() {
                     continue;
@@ -4408,8 +4407,7 @@ pub fn build_pairs(the_s_map: &IndexedMapOfShape, the_int_pairs: &mut DataMapOfS
 }
 
 /// `buildIntersectionPairs`: for each invalid face, the pairs of faces that touch its pieces. Faces that touch only
-/// removed
-/// pieces make a pair when they touch each other.
+/// removed pieces make a pair when they touch each other.
 pub fn build_intersection_pairs(
     of_images: &IndexedDataMapOfShapeListOfShape,
     invalid_faces: &IndexedDataMapOfShapeListOfShape,

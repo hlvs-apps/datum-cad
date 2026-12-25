@@ -36,6 +36,25 @@ pub fn within(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<Option<Pla
     Search::new(a, b, place, reach.next_up(), reach).run()
 }
 
+/// A place where a face of the one goes through a face or an edge of the other, well within both: there the insides of two
+/// solids overlap for certain. Nothing says that they do not when none is found: they may be one in the other, overlap by
+/// less than about 0.00005 of their size, or run side by side so long that the search ends.
+pub fn crossing(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
+    let mut search = Search::new(a, b, place, CROSS, 0.0);
+    search.through = true;
+    search.run()
+}
+
+/// Two points no farther apart than this (mm) are one place where two faces cross.
+const CROSS: f64 = 1e-9;
+/// Two faces cross where the sine of the angle between them is more than this. (A cylinder that is pressed 1e-9 mm into a
+/// plane crosses it too, at a smaller one.)
+const STEEP: f64 = 0.01;
+/// So far (mm) from its ends and its outline a crossing lies well within an edge or a face.
+const WELL_WITHIN: f64 = 1e-3;
+/// So many pairs of pieces are looked at for a crossing.
+const FOR_A_CROSSING: usize = 5_000;
+
 /// So many pairs of pieces are looked at with full care. Bodies that are as near all along (a pin in its hole) have no end
 /// of pairs that may be nearest; from here on ever less is taken for no difference: 0.001 mm after ten times as many.
 const CAREFUL: usize = 5_000;
@@ -60,6 +79,8 @@ struct Search<'a> {
     found: Option<Place>,
     looks: usize,
     as_near: usize,
+    /// Only places count where they go through one another.
+    through: bool,
     pairs: BinaryHeap<Pair<'a>>,
 }
 
@@ -113,16 +134,17 @@ type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, as_near: 0, pairs: BinaryHeap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
     }
 
     fn run(mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
+        let most = if self.through { FOR_A_CROSSING } else { MOST };
         self.consider(a, b, 0)?;
         while let Some(pair) = self.pairs.pop() {
-            if self.is_enough() || pair.least >= self.limit() || self.looks > MOST {
+            if self.is_enough() || pair.least >= self.limit() || self.looks > most {
                 break;
             }
             self.look_into(pair)?;
@@ -130,8 +152,41 @@ impl<'a> Search<'a> {
         Ok(self.found)
     }
 
+    /// Whether the two go through one another at a place where they meet.
+    fn goes_through(&self, sides: &Sides<'a>, at: [At; 2]) -> Result<bool> {
+        let mut ways = Vec::with_capacity(4);
+        for (k, ((part, sheet, _), at)) in sides.iter().zip(at).enumerate() {
+            let jet = sheet.geometry.jet(at)?;
+            for i in 0..sheet.geometry.parameters() {
+                let size = length(jet.d[i]);
+                if size < 1e-12 {
+                    return Ok(false);
+                }
+                for off in [-WELL_WITHIN / size, WELL_WITHIN / size] {
+                    let mut beside = at;
+                    beside[i] += off;
+                    let [from, to] = sheet.range[i];
+                    if beside[i] < from || beside[i] > to || !part.has(sheet, beside)? {
+                        return Ok(false);
+                    }
+                }
+                let way = times(jet.d[i], 1.0 / size);
+                ways.push(if k == 0 { way } else { self.place.turned(way) });
+            }
+        }
+        // An edge that goes through a face, or two faces that are not side by side.
+        Ok(match (&ways[..], sides[0].0.parameters) {
+            ([e, u, v], 1) | ([u, v, e], 2) => dot(*e, cross(*u, *v)).abs() > STEEP * length(cross(*u, *v)),
+            ([u, v, w, x], _) => {
+                let (n, m) = (cross(*u, *v), cross(*w, *x));
+                length(cross(n, m)) > STEEP * length(n) * length(m)
+            }
+            _ => false,
+        })
+    }
+
     fn is_enough(&self) -> bool {
-        self.found.is_some() && self.best <= self.enough
+        self.found.is_some() && (self.through || self.best <= self.enough)
     }
 
     /// What cannot come nearer than this is left out.
@@ -207,6 +262,9 @@ impl<'a> Search<'a> {
             if !part.has(sheet, at)? {
                 return Ok(());
             }
+        }
+        if self.through && !self.goes_through(sides, at)? {
+            return Ok(());
         }
         self.best = distance;
         self.found = Some(Place {

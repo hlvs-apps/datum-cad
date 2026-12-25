@@ -4,20 +4,20 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
 use occt_topo::nc_map::IntSet;
-use crate::shape_ext::ShapeExt;
 use std::collections::HashMap;
 
 use occt_topo::ShapeEnum;
 
 use crate::bopalgo::pave_filler::{GlueEnum, PaveFiller};
 use crate::bopds::{InterfVF, Pair, SubIterator};
+use crate::error::Result;
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::PerformVF`.
-    pub(crate) fn perform_vf(&mut self) {
+    pub(crate) fn perform_vf(&mut self) -> Result<()> {
         let pairs = {
             let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) else {
-                return;
+                return Ok(());
             };
             iter.collect_pairs(ds, ShapeEnum::Vertex, ShapeEnum::Face)
         };
@@ -28,12 +28,11 @@ impl PaveFiller {
                     self.ds_mut().change_face_info(nf);
                 }
             }
-            return;
+            return Ok(());
         }
 
         if pairs.is_empty() {
-            self.treat_vertices_ee();
-            return;
+            return self.treat_vertices_ee();
         }
 
         struct VfTask {
@@ -63,12 +62,7 @@ impl PaveFiller {
             mv.insert(nv);
             mvf_pairs.insert(pair, mv);
 
-            let (Some(v), Some(f)) = (
-                self.ds().shape(nvx).as_vertex(),
-                self.ds().shape(nf).as_face(),
-            ) else {
-                continue;
-            };
+            let (v, f) = (self.vertex(nvx)?, self.face(nf)?);
             tasks.push(VfTask { nvx, nf, v, f });
         }
 
@@ -93,7 +87,7 @@ impl PaveFiller {
                 vf.set_indices(nv, task.nf);
                 vf.set_uv(u, v);
                 self.ds_mut().add_interf(nv, task.nf);
-                last_nvx = self.update_vertex(nv, tol_v_new);
+                last_nvx = self.update_vertex(nv, tol_v_new)?;
                 if self.ds().is_new_shape(last_nvx) {
                     vf.set_index_new(last_nvx);
                 }
@@ -105,11 +99,11 @@ impl PaveFiller {
                 .insert(last_nvx);
         }
 
-        self.treat_vertices_ee();
+        self.treat_vertices_ee()
     }
 
     /// `BOPAlgo_PaveFiller::TreatVerticesEE`.
-    pub(crate) fn treat_vertices_ee(&mut self) {
+    pub(crate) fn treat_vertices_ee(&mut self) -> Result<()> {
         let mut liv: Vec<i32> = Vec::new();
         let mut lif: Vec<i32> = Vec::new();
         let mut mi: IntSet = IntSet::new();
@@ -123,7 +117,7 @@ impl PaveFiller {
                 }
             }
             if liv.is_empty() {
-                return;
+                return Ok(());
             }
             for nf in 0..ds.nb_source_shapes() as i32 {
                 if ds.shape_info(nf).shape_type() == ShapeEnum::Face {
@@ -131,14 +125,14 @@ impl PaveFiller {
                 }
             }
             if lif.is_empty() {
-                return;
+                return Ok(());
             }
         }
 
         let mut it = SubIterator::new();
         it.set_sub_set1(&lif);
         it.set_sub_set2(&liv);
-        it.prepare(self.ds());
+        it.prepare(self.ds())?;
         it.initialize();
 
         let fuzz = self.options.fuzzy_value();
@@ -153,13 +147,8 @@ impl PaveFiller {
             if on_contains {
                 continue;
             }
-            let (Some(v), Some(f)) = (
-                self.ds().shape(nv).as_vertex(),
-                self.ds().shape(nf).as_face(),
-            ) else {
-                continue;
-            };
-            if let Ok((0, u, v_p, _)) = self.context.compute_vf(&v, &f, fuzz) {
+            let (flag, u, v_p, _) = self.context.compute_vf(&self.vertex(nv)?, &self.face(nf)?, fuzz)?;
+            if flag == 0 {
                 let mut vf = InterfVF::default();
                 vf.set_indices(nv, nf);
                 vf.set_uv(u, v_p);
@@ -171,5 +160,6 @@ impl PaveFiller {
                     .insert(nv);
             }
         }
+        Ok(())
     }
 }

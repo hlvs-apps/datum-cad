@@ -95,7 +95,7 @@ fn build_edge(c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, vf: &Vertex, vl: &Vert
     let mk = MakeEdge::curve_vertices_params(c3d, vf, vl, f, l)?;
     let e = mk.edge()?.clone();
     bb.update_edge_pcurve(&e, Some(c2d.clone()), Some(s), &Location::default(), tol3d)?;
-    if AlgoTools::is_micro_edge(&e, true) {
+    if AlgoTools::is_micro_edge(&e, true).map_err(occt_bop::Error::from)? {
         bb.update_vertex_tol(vf, p1.distance(&p2))?;
         let at = |o| topods::vertex(&vf.as_shape().oriented(o));
         return flat(tol, &at(Orientation::Forward)?, &at(Orientation::Reversed)?);

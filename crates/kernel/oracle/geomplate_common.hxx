@@ -192,13 +192,14 @@ inline void putBs(Obj &o, const char *key, const occ::handle<Geom_BSplineSurface
 }
 
 /// Runs each case in a process of its own, because OCCT crashes on some of them, and prints the answers of the others as
-/// {"cases": [...]}. With `only` >= 0 one case runs, in this process. `input` gives the line for a case that crashes.
+/// {"cases": [...]}. GPL_FROM is the first of them. With `only` >= 0 one
+/// case runs, in this process. `input` gives the line for a case that crashes.
 inline void cases(int n, int only, const std::function<std::string(int)> &one, const std::function<std::string(int)> &input = nullptr) {
   std::printf("{\"cases\":[\n");
   if (only >= 0) { std::printf("%s\n]}\n", one(only).c_str()); return; }
   bool first = true;
   int crashed = 0;
-  for (int c = 0; c < n; ++c) {
+  for (int c = std::getenv("GPL_FROM") ? std::atoi(std::getenv("GPL_FROM")) : 0; c < n; ++c) {
     int fd[2];
     if (pipe(fd) != 0) return;
     std::fflush(stdout);
