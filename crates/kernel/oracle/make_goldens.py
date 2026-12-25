@@ -27,6 +27,7 @@ PARTS = {
         "checks_designs_conics": ["conic", "0", "60", "0", "self", "modes"],
         "checks_designs_odd": ["odd", "0", "64", "3", "boxes", "self", "modes"],
         "checks_designs_beyond": ["beyond", "0", "40", "0", "boxes"],
+        "checks_designs_turned": ["sheet", "503", "1", "0", ",", "pair", "515", "1", "0", ",", "pair", "23", "1", "0"],
         "checks_designs_slow": ["pair", "21", "1", "3", "boxes"],
         "checks_designs_few": ["plate", "14", "1", "1", "boxes", "self", ",", "pair", "506", "3", "2", "boxes", "self", ",", "wires", "12", "2", "2",
                                "self", ",", "sheet", "505", "2", "1", "boxes", "self"],
