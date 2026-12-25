@@ -240,7 +240,7 @@ pub fn run(a: &[String]) -> R<()> {
         return Err(e);
     }
     let r = occt_bopds::Algo::options(&f).report();
-    r.errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    r.errors().iter().for_each(|e| println!("error {} {}", e.kind.as_str(), e.why.as_deref().unwrap_or_default()));
     if let Some(why) = f.failure() {
         eprintln!("{why}");
     }
@@ -265,7 +265,7 @@ pub fn run(a: &[String]) -> R<()> {
     o.set_non_destructive(true);
     o.set_fuzzy_value(fuzzy);
     o.build_with_filler(f);
-    o.report().errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    o.report().errors().iter().for_each(|e| println!("error {} {}", e.kind.as_str(), e.why.as_deref().unwrap_or_default()));
     o.report().warnings().iter().for_each(|e| println!("warning {}", e.kind.as_str()));
     if o.has_errors() {
         return Ok(());

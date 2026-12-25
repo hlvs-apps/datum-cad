@@ -7,6 +7,7 @@
 //! apart, only touch, or cross in one stretch of a line at most. Each such stretch has to have a point of a line that is
 //! known. Where it has none the line is followed from there to both ends. What cannot be followed is told.
 
+mod contact;
 mod edge;
 mod fit;
 mod pair;
@@ -25,6 +26,8 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
+use contact::sides;
+pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
@@ -395,70 +398,14 @@ impl<'a> Search<'a> {
         true
     }
 
-    /// Whether the faces only touch where they seem to cross in `x`: where they come farther apart than the tolerance the
-    /// first is above the second on both sides of the line, or nowhere on one of them.
+    /// Whether the faces only touch where they seem to cross in `x`: the first is above the second on both sides of the line,
+    /// or nowhere farther from it than the tolerance on one of them.
     fn is_contact(&self, x: &Uv) -> bool {
-        self.is_contact_there(x).unwrap_or(false)
-    }
-
-    fn is_contact_there(&self, x: &Uv) -> Option<bool> {
-        let g = self.two.ders(x)?;
-        let unit = |v: V| times(v, 1.0 / length(v));
-        let (m, n) = (unit(cross(g.d[0], g.d[1])), unit(cross(g.d[2], g.d[3])));
-        let line = cross(m, n);
-        // (At a larger angle they are apart by the tolerance at once.)
-        if length(line).is_nan() || length(line) > 0.01 {
-            return Some(false);
+        match sides(self.two, self.tol, x) {
+            Some([Some(a), Some(b)]) => a == b,
+            Some(_) => true,
+            None => false,
         }
-        if length(line) == 0.0 {
-            return Some(true);
-        }
-        let across = unit(cross(line, m));
-        // The parameters of the first surface along that way, and of the second one below a point.
-        let on = |a: V, b: V, v: V| {
-            let (aa, bb, ab) = (dot(a, a), dot(b, b), dot(a, b));
-            let det = aa * bb - ab * ab;
-            [(dot(v, a) * bb - dot(v, b) * ab) / det, (dot(v, b) * aa - dot(v, a) * ab) / det]
-        };
-        let way = on(g.d[0], g.d[1], across);
-        let mut above = [None; 2];
-        for (above, side) in above.iter_mut().zip([-1.0, 1.0]) {
-            let (mut far, mut below) = (1e-5, [x[2], x[3]]);
-            while far < 1e4 {
-                let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
-                let gap = self.gap_at(at, &mut below, on)?;
-                if gap.abs() > self.tol {
-                    *above = Some(gap > 0.0);
-                    break;
-                }
-                let at = [at[0], at[1], below[0], below[1]];
-                if (0..4).any(|i| !self.two.closed[i] && (at[i] < self.two.lo[i] || at[i] > self.two.hi[i])) {
-                    break;
-                }
-                far *= 1.5;
-            }
-        }
-        Some(match above {
-            [Some(a), Some(b)] => a == b,
-            _ => true,
-        })
-    }
-
-    /// How far the first surface at `at` is above the second one, whose nearest point is sought from `below` on.
-    fn gap_at(&self, at: [f64; 2], below: &mut [f64; 2], on: impl Fn(V, V, V) -> [f64; 2]) -> Option<f64> {
-        for _ in 0..20 {
-            let g = self.two.ders(&[at[0], at[1], below[0], below[1]])?;
-            let step = on(g.d[2], g.d[3], sub(g.p, g.q));
-            if !step.iter().all(|s| s.is_finite()) {
-                return None;
-            }
-            *below = [below[0] + step[0], below[1] + step[1]];
-            if length(times(g.d[2], step[0])) + length(times(g.d[3], step[1])) < 1e-9 {
-                let normal = cross(g.d[2], g.d[3]);
-                return Some(dot(sub(g.p, g.q), normal) / length(normal));
-            }
-        }
-        None
     }
 
     /// A point of the line that crosses the two pieces, well inside both faces.

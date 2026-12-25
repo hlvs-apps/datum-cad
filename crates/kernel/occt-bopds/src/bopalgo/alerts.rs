@@ -64,6 +64,8 @@ alerts! {
     UnableToGlue "BOPAlgo_AlertUnableToGlue"
     UnableToMakePeriodic "BOPAlgo_AlertUnableToMakePeriodic"
     ShapeIsNotPeriodic "BOPAlgo_AlertShapeIsNotPeriodic"
+    // Not in OCCT: the pieces are not those of what was to be divided.
+    WrongPieces "BOPAlgo_AlertWrongPieces"
 }
 
 /// An alert entry with optional associated shape (mirroring `TopoDS_AlertWithShape`).

@@ -459,13 +459,18 @@ pub fn compute_state_face(
         let es = exp.current();
         if let Some(e) = es.as_edge() {
             if !brep_tool::degenerated(&e) && !bounds.contains(&ShapeKey(es.clone())) {
-                return compute_state_edge(&e, ref_solid, tol, ctx);
+                // OCCT takes the first one as it is. An edge may lie on the solid by less than the tolerance though its face
+                // does not, as the seam of a ball beside another ball: then the others are asked, and points of the face.
+                let state = compute_state_edge(&e, ref_solid, tol, ctx);
+                if matches!(state, State::In | State::Out) {
+                    return state;
+                }
             }
         }
         exp.next();
     }
 
-    // All edges are edges of the solid: a point inside the face decides, or one near an edge.
+    // All edges are edges of the solid, or lie on it: a point inside the face decides, or one near an edge.
     let mut found = AlgoTools3D::point_in_face(f, ctx).ok().flatten().map(|(p, _)| p);
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() && found.is_none() {
@@ -478,10 +483,13 @@ pub fn compute_state_face(
         }
         exp.next();
     }
-    match found {
-        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx),
-        None => State::Unknown,
+    let state = found.map_or(State::Unknown, |p| compute_state_pnt(&p, ref_solid, tol, ctx));
+    if state != State::On {
+        return state;
     }
+    let more = AlgoTools3D::more_points_in_face(f, ctx).unwrap_or_default();
+    let mut states = more.iter().map(|p| compute_state_pnt(p, ref_solid, tol, ctx));
+    states.find(|s| matches!(s, State::In | State::Out)).unwrap_or(state)
 }
 
 /// `BOPTools_AlgoTools::ComputeStateByOnePoint`.
@@ -738,7 +746,19 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
     }
 
     let tol = tol_f1 + tol_f2 + fuzz.max(precision::confusion());
-    Ok(ctx.is_valid_point_for_face(&p1, f2, tol)?)
+    if !ctx.is_valid_point_for_face(&p1, f2, tol)? {
+        return Ok(false);
+    }
+    // OCCT asks one point. Two halves of balls that lie a hair beside each other have one line of bounds, and come together
+    // near it. (Two planes with the bounds of one another are the same.)
+    if ctx.surface_adaptor(f1)?.get_type() != SurfaceType::Plane || ctx.surface_adaptor(f2)?.get_type() != SurfaceType::Plane {
+        for p in AlgoTools3D::more_points_in_face(f1, ctx)? {
+            if !ctx.is_valid_point_for_face(&p, f2, tol)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.

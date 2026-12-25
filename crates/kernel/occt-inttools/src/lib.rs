@@ -41,6 +41,7 @@ pub mod wline_tool;
 pub use bean_face::BeanFaceIntersector;
 pub use common_prt::CommonPrt;
 pub use context::Context;
+pub use crossings::cross_at;
 pub use curve::Curve3d;
 pub use edge_edge::EdgeEdge;
 pub use edge_face::EdgeFace;

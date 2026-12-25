@@ -23,6 +23,7 @@ use crate::bopalgo::builder_face::BuilderFace;
 use crate::bopalgo::builder_shape::BuilderShapeState;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
+use crate::bopalgo::proof;
 use crate::correct_tolerances::{correct_shape_tolerances, correct_tolerances};
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
@@ -740,22 +741,33 @@ impl Builder {
         let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (idx, af, le)| {
             let mut bf = BuilderFace::new();
             bf.set_face(af);
-            bf.set_shapes(std::mem::take(le));
+            bf.set_shapes(le.clone());
             bf.set_run_parallel(run_parallel);
             bf.set_context(std::mem::take(ctx));
             let done = bf.perform();
             if let Some(used) = bf.take_context() {
                 *ctx = used;
             }
-            done.map(|()| (*idx, bf.report().clone(), bf.areas().to_vec()))
+            done.map(|()| (*idx, bf.report().clone(), bf.areas().to_vec(), proof::faults(le, bf.areas(), ShapeEnum::Edge)))
         });
+        let mut idle: Vec<(i32, Shape)> = Vec::new();
         for done in split {
-            let Ok((idx, report, areas)) = done else {
+            let Ok((idx, report, areas, faults)) = done else {
                 self.report.add_error(BopAlertKind::BuilderFailed);
                 return;
             };
             self.report.merge(&report);
             faces_im.add(idx, areas);
+            if let Some(e) = faults.over {
+                self.fail_at("the pieces of a face do not fill it", &e);
+                return;
+            }
+            idle.extend(faults.idle.into_iter().map(|e| (idx, e)));
+        }
+        let ds = self.pave_filler.as_ref().unwrap().ds();
+        if let Some(e) = proof::undivided(ds, &idle, &mut self.context) {
+            self.fail_at("a face is not divided where another one crosses it", &e);
+            return;
         }
 
         let ds = self.pave_filler.as_ref().unwrap().ds();
@@ -775,6 +787,12 @@ impl Builder {
                 .collect();
             self.images.insert(ShapeKey(af), out);
         }
+    }
+
+    /// Not in OCCT: what was divided is not divided rightly, so there is no right result.
+    pub(crate) fn fail_at(&mut self, what: &str, at: &Shape) {
+        let why = format!("{what}, {}", proof::place(at));
+        self.report.add_error_with_shapes(BopAlertKind::WrongPieces, &[at], why);
     }
 
     fn fill_same_domain_faces(&mut self) {
@@ -1017,6 +1035,11 @@ impl Builder {
         if self.has_errors() {
             return;
         }
+        let ds = self.pave_filler.as_ref().unwrap().ds();
+        if let Some((what, e)) = proof::wrong_side(ds, &self.images, &self.shapes_sd, &self.in_parts, &draft_solids, &mut self.context) {
+            self.fail_at(what, &e);
+            return;
+        }
         self.build_split_solids(&draft_solids);
         if self.has_errors() {
             return;
@@ -1244,19 +1267,28 @@ impl Builder {
         let long = tasks.iter().any(|(_, sfs)| sfs.len() > 50 || !sfs.iter().all(simple));
         let split = occt_parallel::map_mut(run_parallel, long, &mut tasks, own, Context::new, |ctx, _, (_, sfs)| {
             let mut bs = BuilderSolid::new();
-            bs.set_shapes(std::mem::take(sfs));
+            bs.set_shapes(sfs.clone());
             bs.set_run_parallel(run_parallel);
             bs.set_context(std::mem::take(ctx));
             bs.perform();
             if let Some(used) = bs.take_context() {
                 *ctx = used;
             }
-            (bs.areas().to_vec(), bs.report().clone())
+            (bs.areas().to_vec(), bs.report().clone(), proof::faults(sfs, bs.areas(), ShapeEnum::Face))
         });
 
         let bb = BRepBuilder;
-        for ((sol_s, _), (areas, report)) in tasks.into_iter().zip(split) {
+        for ((sol_s, _), (areas, report, faults)) in tasks.into_iter().zip(split) {
             solids_im.add(ShapeKey(sol_s.clone()), areas);
+            if let Some(f) = faults.over {
+                self.fail_at("the pieces of a solid do not fill it", &f);
+                return;
+            }
+            let ds = self.pave_filler.as_ref().unwrap().ds();
+            if let Some(f) = proof::idle_walls(ds, &faults.idle, &self.images) {
+                self.fail_at("a solid is not divided by a face inside it", &f);
+                return;
+            }
 
             // Convert all BuilderSolid errors/warnings to warnings with compound(solid, shape).
             for alert in report

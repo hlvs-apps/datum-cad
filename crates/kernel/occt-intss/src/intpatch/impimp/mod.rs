@@ -330,7 +330,7 @@ impl ImpImpIntersection {
                 nosolon_s2 = true;
             }
 
-            if same_surf || (all1 && all2) {
+            if same_surf || (all1 && all2 && lies_on(s1, &quad2, tol_tang)?) {
                 // perfectly "parallel" faces
                 self.empt = false;
                 self.tgte = true;
@@ -498,4 +498,19 @@ impl ImpImpIntersection {
     pub fn points(&self) -> &[Point] {
         &self.spnt
     }
+}
+
+/// Not in OCCT: whether a surface lies on another one between its bounds too. The seams of two balls of one size lie on the
+/// other ball where it is moved across them by a hair, and the balls cross in a circle.
+fn lies_on(s: &Surface, quad: &Quadric, tol: f64) -> Result<bool> {
+    let between = |a: f64, b: f64| [0.25, 0.5, 0.75].map(|t| a.max(-1e5) + t * (b.min(1e5) - a.max(-1e5)));
+    for u in between(s.first_u_parameter(), s.last_u_parameter()) {
+        for v in between(s.first_v_parameter(), s.last_v_parameter()) {
+            // (The bounds themselves were asked for this tolerance; the distance is that of both surfaces.)
+            if quad.distance(&s.value(u, v)?).abs() > 2.0 * tol {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
