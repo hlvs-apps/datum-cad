@@ -894,6 +894,11 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Mesa's graphics drivers name every card that is not theirs on stderr, whenever one of them
+    // is looked for. (Set while there is just this one thread.)
+    if std::env::var_os("MESA_LOG").is_none() {
+        std::env::set_var("MESA_LOG", "null");
+    }
     let cli = Cli::parse();
     let _ = PRINTER.set(cli.printer.clone());
     if let Command::Build {
@@ -4088,6 +4093,7 @@ fn draw(
     use datum_core::geom::{lower_shape_to_with_warnings, lower_standard_part};
     use datum_core::{Diagnostic, Span};
     use datum_occt::OcctBackend;
+    use datum_render::pictures::Painter;
 
     let mut backend = OcctBackend::new();
     let (handle, build_warnings) = match emitted.shape {
@@ -4117,17 +4123,22 @@ fn draw(
     };
 
     let version = gate_cache::DATUM_VERSION.trim().to_string();
-    // `--color` (`color`) opts into the colored-surface fills: `project_drawing_with`
-    // ALSO projects each view's front faces and the renderers fill them (the PNG switches
-    // to RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
+    // `--color` (`color`) opts into the shaded views: `project_drawing_with` ALSO asks for a
+    // picture of each view and the sheet holds it instead of the lines (the PNG switches to
+    // RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
     // wireframe output.
-    let (mut drawing, warnings) = datum_core::draw::project_drawing_with(
-        &mut backend,
-        handle,
-        title.to_string(),
-        version,
-        color,
-    )
+    let (mut drawing, warnings) = if color {
+        let mut painter = Painter::new().map_err(|e| vec![e.into_diagnostic(emit_span)])?;
+        shaded_drawing(
+            &mut painter,
+            &mut backend,
+            handle,
+            title.to_string(),
+            version,
+        )
+    } else {
+        datum_core::draw::project_drawing(&mut backend, handle, title.to_string(), version)
+    }
     .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
     // `--section` views: cut, project and attach each requested plane. Any failure (a
     // plane missing the part, lying on a face, cutting no material) is the localized
@@ -4169,6 +4180,19 @@ fn draw(
         }
     );
     Ok((message, build_warnings))
+}
+
+/// A drawing of `shape` whose views are shaded pictures.
+#[cfg(feature = "occt")]
+fn shaded_drawing(
+    painter: &mut datum_render::pictures::Painter,
+    backend: &mut datum_occt::OcctBackend,
+    shape: datum_core::geom::Handle,
+    title: String,
+    version: String,
+) -> datum_core::geom::GeometryResult<(datum_core::draw::Drawing, Vec<String>)> {
+    let shade = &mut |b: &mut _, h, p: &_| painter.render_view(b, h, p);
+    datum_core::draw::project_drawing_with(backend, shape, title, version, Some(shade))
 }
 
 /// Without the `occt` feature there is no kernel to project the drawing.
@@ -4310,7 +4334,7 @@ fn robot_plan(
     source: &SourceMap,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
-    use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
+    use datum_core::draw::{GripOverlay, GripperOverlay, ReferenceMarker};
     use datum_core::geom::{lower_shape_to, lower_shape_to_with_warnings, GeometryBackend, Handle};
     use datum_core::robot_plan::{build_manifest, MotionStep};
     use datum_core::{Diagnostic, Span};
@@ -4326,6 +4350,8 @@ fn robot_plan(
     // The manifest measures each part's OWN-FRAME grasp box via the backend; an ungraspable
     // / disconnected / non-finite part is a localized E06xx diagnostic (exit 1).
     let manifest = build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
+    let mut painter = datum_render::pictures::Painter::new()
+        .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
 
     // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
     std::fs::create_dir_all(output).map_err(|e| {
@@ -4346,12 +4372,12 @@ fn robot_plan(
         // seat placement — so the sheet is the part as fed to the robot.
         let lowered = lower_shape_to_with_warnings(design, &mut backend, part.shape)?;
         render_warnings(&lowered.warnings, source);
-        let (mut drawing, warnings) = project_drawing_with(
+        let (mut drawing, warnings) = shaded_drawing(
+            &mut painter,
             &mut backend,
             lowered.handle,
             plan.name.clone(),
             version.clone(),
-            /*shaded=*/ true,
         )
         .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
         // A dropped view is never silent — print each per-view warning.
@@ -4433,10 +4459,10 @@ fn robot_plan(
 
     // Render the assembly at the CURRENT pose set: place each member (rotate_z twist, then
     // translate), compound, shaded-project, mark the datum origin, and write `filename`.
-    let render_state = |backend: &mut OcctBackend,
-                        trans: &[[f64; 3]],
-                        twist: &[f64],
-                        filename: &str|
+    let mut render_state = |backend: &mut OcctBackend,
+                            trans: &[[f64; 3]],
+                            twist: &[f64],
+                            filename: &str|
      -> Result<(), Vec<Diagnostic>> {
         let mut handles: Vec<Handle> = Vec::with_capacity(base_handles.len());
         for (i, &base) in base_handles.iter().enumerate() {
@@ -4451,12 +4477,12 @@ fn robot_plan(
         let root = backend
             .compound(&handles)
             .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
-        let (mut drawing, warnings) = project_drawing_with(
+        let (mut drawing, warnings) = shaded_drawing(
+            &mut painter,
             backend,
             root,
             "assembly".to_string(),
             version.clone(),
-            /*shaded=*/ true,
         )
         .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
         for w in &warnings {
@@ -4810,7 +4836,7 @@ fn write_infer_plan(
     output: &Path,
     span: datum_core::Span,
 ) -> Result<String, InferError> {
-    use datum_core::draw::{project_drawing_with, GripOverlay, GripperOverlay, ReferenceMarker};
+    use datum_core::draw::{GripOverlay, GripperOverlay, ReferenceMarker};
     use datum_core::geom::{GeometryBackend, Handle};
     use datum_core::robot_plan::MotionStep;
     use datum_core::Diagnostic;
@@ -4821,6 +4847,8 @@ fn write_infer_plan(
         message: "error: robot-plan --infer failed to render the plan".to_string(),
     };
     let io_err = |msg: String| render_fail(vec![Diagnostic::error(msg, span)]);
+    let mut painter = datum_render::pictures::Painter::new()
+        .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
 
     std::fs::create_dir_all(output).map_err(|e| {
         io_err(format!(
@@ -4833,12 +4861,12 @@ fn write_infer_plan(
 
     // One own-frame shaded sheet + grab sheet per member (the member IS its own frame).
     for (base, plan) in base_handles.iter().zip(manifest.parts.iter()) {
-        let (mut drawing, warnings) = project_drawing_with(
+        let (mut drawing, warnings) = shaded_drawing(
+            &mut painter,
             backend,
             *base,
             plan.name.clone(),
             version.clone(),
-            /*shaded=*/ true,
         )
         .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
         for w in &warnings {
@@ -4906,10 +4934,10 @@ fn write_infer_plan(
         axis_len_mm: 12.0,
     };
 
-    let render_state = |backend: &mut datum_occt::OcctBackend,
-                        trans: &[[f64; 3]],
-                        twist: &[f64],
-                        filename: &str|
+    let mut render_state = |backend: &mut datum_occt::OcctBackend,
+                            trans: &[[f64; 3]],
+                            twist: &[f64],
+                            filename: &str|
      -> Result<(), InferError> {
         let mut handles: Vec<Handle> = Vec::with_capacity(base_handles.len());
         for (i, &base) in base_handles.iter().enumerate() {
@@ -4924,12 +4952,12 @@ fn write_infer_plan(
         let root = backend
             .compound(&handles)
             .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
-        let (mut drawing, warnings) = project_drawing_with(
+        let (mut drawing, warnings) = shaded_drawing(
+            &mut painter,
             backend,
             root,
             "assembly".to_string(),
             version.clone(),
-            /*shaded=*/ true,
         )
         .map_err(|e| render_fail(vec![e.into_diagnostic(span)]))?;
         for w in &warnings {

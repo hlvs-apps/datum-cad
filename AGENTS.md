@@ -109,7 +109,7 @@ against `datum --help`.
 | `datum optimize <PATH> ...` | Choose a design parameter (`--var <p> --range <lo>..<hi> --minimize\|--maximize <param\|mass>`) or a material (`--material <grams>`) from declared constraints. A mass is measured at 16 values of the range and closer beside the best one (LANGUAGE.md §8.2). |
 | `datum bom <PATH>` | Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts and installed springs (LANGUAGE.md §9.6: a line per spring specification — compression, extension, torsion, disc, wave spring, O-ring, printed coil (`FDM`); every installed spring site counts; an integral printed leaf adds no line, a living hinge print is one line by its file stem) — identical parts grouped into counted, sorted line items (`Qty \| Norm \| Designation \| Kind`) with a total. Counted per MACHINE like the per-part export: a mechanism emitted in several poses is bought once — an emit that is another pose of a machine an earlier emit planned (`part_plan::RepeatedPose`) adds none of the screws, washers, norm panel nuts, springs and glued joints it installs. A design with no standard parts prints an empty-BOM line (still exit `0`). A design with part NAMES (LANGUAGE.md §7.5) adds a `named parts` list (`Qty \| Name \| Kind \| Member`, sorted by name: the named parts and assemblies the emitted deliverables hold, counted per machine too). |
 | `datum names list\|register\|rename\|retire\|rebind\|csv\|backfill <PATH> …` | PART NAMES and the project's name REGISTRY (LANGUAGE.md §7.5, `src/names.rs`, `datum_core::naming`). `part.name = "3-BS-A-2001_Kopf";` names a part, assembly, printed-coil specification, or list of those (a string LITERAL, never a computed `Text`); one name = one distinct part (the export's distinct-print rule; `E0202` / `E0203`); `datum.toml` (nearest one walking up to the repo root) holds the naming CONVENTION (a pattern of `choices` / `digits` / `text` fields; `E0204` / `E0205` with a caret into the file; a mismatch `E0206` names the wrong field; `W0201` the Verfahren code vs the part's process, `W0202` the Rang code vs assembly / single part) and names the registry `datum-names.toml` (every name ever given with its part's identity, the naming site `<file>:<fn>:<binding>`; a number of another part, retired, or another site `E0208`; not registered yet `W0200`, and `build -o` / `export` / `assembly -o` refuse it, `E0209`). `list` — every named part, its copies in the design (`×n`: a machine built once per emitted pose counts once per pose — `datum bom` and `datum export` count per machine), its identity and registry status; `register` — record every unregistered name of an accepted design; `rename <PATH> OLD NEW` — OLD stays `retired` with `renamed_to`; `retire <PATH> NAME [--note …]` — never given again; `rebind <PATH> NAME` — the `.name` assignment moved; `csv <PATH> [--include-retired] [-o FILE]` — the PART LIST (one row per active registered name, columns from `[partlist]` of `datum.toml`, `E0965`; `;`, UTF-8 BOM, CRLF, sorted by number; `W0965` a name off the convention, `W0966` no date); `backfill <PATH> [--registered D] [--retired D] [NAME …]` (at least one date) — record a known date where the registry has none. `register` / `rename` / `retire` stamp `registered_on` / `retired_on` (UTC; `SOURCE_DATE_EPOCH` if set). Atomic, byte-deterministic registry writes. Exit `0`, `1` a rejected design, `2` refused (`E0210`). |
-| `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable (an assembly drawn SOLVED — every member at its connector-derived pose, as `datum assembly -o` writes it — also when another shape is built after the `emit`): HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded OCCT views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
+| `datum draw <PATH> -o <out>` | Export an engineering drawing of the emitted deliverable (an assembly drawn SOLVED — every member at its connector-derived pose, as `datum assembly -o` writes it — also when another shape is built after the `emit`): HLR-projected third-angle four-view sheet (FRONT seen from −Y, TOP from above, RIGHT from +X, ISO from front-right-above) to `.svg` / `.pdf` / `.png` (format by extension), with the tight measured overall W×D×H + title block; occluded features show as dashed hidden lines. `--color` renders shaded views (real holes/shading, per-part colors). `--section <axis>=<offset>` (repeatable, e.g. `--section x=0 --section z=12.5mm`) adds hatched SECTION views below the four views — the way to SEE internal slots/pockets/channels; a plane exactly on a face is cut 0.01 mm past it (labelled `CUT AT …`, plus a `note:`); a plane outside the part or cutting nothing is `E0484`. The default line drawing is byte-deterministic (with or without sections); `--color` is a per-machine GPU render. A non-`.svg/.pdf/.png` extension is a usage error (exit `2`). |
 | `datum draw <PATH> -o <out> --exploded[=groups]` | The sheet for the workbench, `.svg` / `.pdf` / `.png`: the emitted assembly PULLED APART in one large iso view, every part and bolt moved out along the way it goes in, a dashed line back to its seat, numbered balloons and a part list with counts (`src/display/sheet.rs`). Identical parts share a number by the rules of the export and `datum bom`, bolts and springs carry their BOM line; the numbers follow the mounting order. The ways are those of the viewer's Explode: the title block says `mounting order proven: …`, or `not proven: …` and why (exit `0`); bolts without a position stand on the stack axis, and a line under a proven order says that their holes are not checked. Without an order the parts stand along their connectors, and the reason is on stderr; a part that goes in along a way of more than two legs or with turns stands where its way leads. `=groups` moves the groups of the source (an assembly inside the emitted one) apart and keeps each together, as one row that says what is in it; without a group a usage error. The gaps grow until every numbered part can be seen; one that still cannot is `(hidden)` in the list and named on stderr. `reference(…)` geometry is drawn in place, thin and without a number. The sheet is A4 and grows with the number of parts, for the balloons to A0 at most. Same source, same bytes. When the design, or a file it imports or that STEP file loads, changes before the search for the mounting order has ended, or nobody can say which files a STEP import loads, nothing is written and the exit is `3`. A later change is no error: the parts and the proof on the sheet are both of the state before it. One part only is `E0785`; with `--section`, `--color` or `--color-by` a usage error (exit `2`). |
 | `datum draw <PATH> -o x.png --color-by part\|feature [--legend x.json] [--section <axis>=<offset>]` | A PICTURE to look things up in, instead of a drawing: every part (or every construction step) in ONE flat colour with a plain name (`red`, `teal`), seen from the top, iso, front and right, an assembly as assembled, all `emit`s together. The legend says what each colour is: name, path, source line, call chain, exact pixel count. With more things than the 14 colours some are used twice; the legend then says which (`same_color_as`), and `not_visible` lists the parts nobody can see, or that could not be meshed (`E0471`). `--section`, at most one here, takes the near side away in every view; a plane that misses the design is `E0484`. |
 | `datum inspect <PATH> [--section <axis>=<offset>]… [--ray x,y,z:dx,dy,dz]… [--thread [--axis x,y,z:dx,dy,dz]] [--body <n>]… [--points]` | MEASURE what a geometry file or a design contains — use it instead of writing an OCCT / mesh script to analyse a supplied part. `<PATH>` is a `.step` / `.stp` (every solid at its place, named by its product path, `part #2` for a product's second solid; the surfaces beside the solids of a product are one more body), an `.stl` (each connected mesh piece is a body, `<stem> #2` for the second; a cavity shell inside a piece, a hollow part, stays in that body; zero-area facets belong to none), or a `.datum` design (its emitted deliverables, built). Per body: volume, area, centroid, tight box, solids / shells / faces / edges and faces per surface kind (a body that bounds no volume reads `volume none — <why>`; numbers the kernel does not know closely are followed by `not measured closely: …`, how far they may be off). `--section`: the curves the plane cuts from each body in the plane's coordinates (`x=c` → (y, z), `y=c` → (x, z), `z=c` → (x, y)) — `line` / `arc` exact from the kernel, `line≈` / `arc≈` a sampled curve within 0.1 µm of one, else `curve` with its end points (`--points` lists every sample). `--ray`: every crossing of that line with each body and the spans inside material; a tangency to a plane, cylinder, cone, sphere or torus is a `touch`, while a line that only touches a free-form face is read as one some 1e-6 mm beside it (no hit there, or two crossings close together). `--thread`: per body its thread, read from exact radial rays (no mesh) — axis (the body's symmetry axis of inertia, or `--axis`, re-centred on the crest in position AND direction), external / internal, its hand (`right-hand` / `left-hand`), pitch, major / minor Ø, both flank angles, roundness, and the ISO 68-1 external profile it matches (the scale from the crest and the PITCH DIAMETER — never the root rounding; a fit within 2 % of an ISO 261 size reported as that size, scale = major ÷ nominal, the free fit on the next line; rms / max deviation, `NOT this profile` past 1 % of the pitch) — then every SCREW / HOLE pair of one pitch and hand (bodies compared coaxially, the screw centred axially): flank gap (smallest distance between the profiles), axial play, engagement, crest and root gap (radial); sizes that fit with different hands are `not a pair`. A body without a thread is a `thread: none — <why>` line (a failed ray query is `thread: not measured (E0792)`, a flank the profile does not resolve `flanks not measured (E0792)`). Deterministic text; 10–30 s per threaded body (about 3000 exact rays). Exit `0` read, `1` a rejected design / unreadable file, `2` usage (also a `--ray` / `--axis` point more than 10 km out), `3` no OCCT or a requested measurement failed (`E0792` on stderr naming the body and the option; the report marks the place `not measured (E0792)`). |
@@ -447,7 +447,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom.rs geom_stub.rs     geometry backend trait + OCCT-free stub
     geom/fem.rs              FEM contract: FemCase → GeometryBackend::structural → FemOutcome
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
-    geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single exact points, pictures by colour (GeometryBackend::display_meshes, closest_points, point_on, render_ids, …)
+    geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single closest points, single exact points (GeometryBackend::display_meshes, closest_points, point_on, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
@@ -529,12 +529,18 @@ crates/datum-cli/     binary `datum`: CLI driver (src/names.rs: `datum names`; s
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
   tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
 crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)
-  src/viewport/              the 3D view: camera, picking (BVH), section caps and the arrow that moves the cut, dimensions, shaders; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), exact.rs: that point in closed form from the exact curves and surfaces of the scene (`Solved::Ask`: the kernel has to, `Query::Point`; tests/cli_display.rs holds the two against each other, also in random views), border.rs: where a face ends and only its surface goes on, plane.rs: the construction plane, live.rs: measurements as they are drawn; `Viewport::set_arrangement`: bodies away from their places, moved in the vertex shader by a texture of poses and picked in their own frames
+  src/viewport/              the 3D view, drawn by datum-render: what the pointer does, picking, the arrow that moves the cut, dimensions; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), border.rs: where a face ends and only its surface goes on, live.rs: measurements as they are drawn; `Viewport::set_arrangement`: bodies away from their places, picked in their own frames
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
   src/buttons.rs             the releases of buttons that a browser does not report
   src/app/                   everything around it: tree, inspector, messages, parameter panel, connection; measure/: the measuring tool (points.rs from point to point, things.rs between whole faces and parts, board.rs which construction plane, card.rs its panel); model_only.rs + panels.rs: the same things over the model instead of beside it; screen.rs: full screen and the keys that go one step back; unsent.rs: what the page keeps of a message when it has to start anew; long.rs: the questions that take minutes, taken back when nobody waits for them any more
   src/web.rs                 the browser's entry, compiled only for wasm32; web/touch.rs + keyboard.rs: fingers or a mouse, and the keyboard of a phone
   tests/, examples/viewport/ the view drawn without a window; `cargo run -p datum-view --example viewport` opens one with a made-up scene
+crates/datum-render/  the renderer behind everything datum shows (wgpu, no egui): the viewer draws its scene with it, the command line its pictures
+  src/model.rs               what is derived from a scene once: triangles, edges and bodies, and the search trees picking needs (bvh.rs); section.rs: where the cut plane goes through material; marks.rs + palette.rs: the colour and flags of every face, edge and cap; camera.rs, plane.rs (the construction plane), math.rs
+  src/exact.rs               points of the exact curves and surfaces of a scene in closed form (`Solved::Ask`: the kernel has to, `Query::Point`; datum-cli/tests/cli_display.rs holds the two against each other, also in random views)
+  src/render.rs, shaders.wgsl  the passes; bodies away from their places are moved in the vertex shader by a texture of poses; `draw_flat`: one pass in whole numbers, every pixel exactly a given colour
+  src/offscreen.rs           (feature `offscreen`) the one graphics device of a process without a window, and a texture read back; no device is an error that names mesa-vulkan-drivers
+  src/pictures.rs            (feature `pictures`) `Painter`: pictures of a backend's shapes from its display meshes, meshed as finely as the picture shows: `render_view` / `render_shaded` a colour per solid, `render_ids` a colour per face; kernel.rs: a display mesh as a scene has it (tests/pictures.rs, on real shapes)
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
   src/mounting.rs            how the assemblies of a scene go together (`Mounting`: steps, tracks, the way of every body) and the one home of the maths of it: `pose_at` a moment of a step, mounting/explode.rs `Explosion` pulled apart, mounting/pose.rs rigid motions, mounting/check.rs what is refused when it arrives
 crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
@@ -544,7 +550,7 @@ crates/datum-occt/    OpenCASCADE FFI (C++ shim + Rust bindings)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
   src/cone_crossing.cpp      the crossing of two cones without the pieces that have no length, along which OCCT walks for ever: a constructor of the kernel, which its libraries take from the program instead (only OCCT 7.9 on ELF systems, not on macOS; tests/cone_crossing.rs)
   src/splines.cpp            the value every OCCT spline writes into itself when it is first used, without a lock: computed for each shape on its way into the arena (`OcctCtx::push`) and for each copy meshed on several threads (tests/splines.rs)
-  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp `tessellate` (the pictures' meshes), viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular), viewer_render.cpp every offscreen picture (`render_shaded`, `render_ids`)
+  src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp the triangles of one face with its exact normals, viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular)
   src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
   src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still OCCT's fixed rule: other last digits would renumber them)
   src/shape_box.cpp          the box of a shape, one that holds it and is hardly larger (`tight_face_box` in bounds.cpp): the kernel's own ends too soon round a torus that stands askew, a pin rounded by more than half its radius, a surface of revolution. Everything that skips what lies outside a box uses this one, the kernel's booleans too (`NearFiller`, `FillIn3DParts` in boolean.cpp)
@@ -605,12 +611,11 @@ artifacts/            built STL + STEP outputs committed for reference
 trait. The `datum-occt` crate (and therefore the full workspace test suite)
 requires **OpenCASCADE 7.9+** installed. The FEM tests additionally require
 the **Gmsh shared library**. A missing library fails the FEM gate with an install
-hint (decision D10). The shaded-render tests (`draw --color`, the robot-plan sheets) need
-**Xvfb** installed but NO display: OCCT's GL driver is GLX, so with `DISPLAY` unset datum
-starts its own private Xvfb for the process (`datum-occt/src/display.rs`: `-displayfd`
-picks a free display, `-terminate` ends it with the process, `-nolisten tcp`, a fresh cookie through a pipe on its stdin (`-auth /proc/self/fd/0`, never a file), killed when no display comes within 10 s; `DATUM_XVFB=<path>` names
-another executable). No `xvfb-run` wrapper. Without Xvfb those renders are `E0471`, which
-names the install.
+hint (decision D10). Whatever draws (`draw --color`, `--color-by`, `configure --render`, the
+robot-plan sheets, the viewer's tests) needs a graphics device but no screen and no X server:
+a graphics card, or without one Mesa's software Vulkan driver (`mesa-vulkan-drivers`). Without
+either those pictures are `E0471`, which names the package. `WGPU_ADAPTER_NAME=llvmpipe` draws
+with the software driver, which is what CI has, where there is a card too.
 
 Two threads that write to the same thing INSIDE the kernel show only in a kernel that was
 built with ThreadSanitizer: build OCCT 7.9 with `-fsanitize=thread`, point
@@ -623,14 +628,12 @@ where both sides are kernel frames.
 wasm target: `rustup target add wasm32-unknown-unknown` (the build says so when it is
 missing). A clean build takes longer because of it; later builds compile the viewer again
 only when it changed. It is compiled in `viewer-wasm/` in the target folder, in a folder of
-its own for each checkout, also where several share a target folder. The viewer's render
-tests need a graphics adapter; without a GPU, Mesa's software Vulkan driver
-(`mesa-vulkan-drivers`) is one.
+its own for each checkout, also where several share a target folder.
 
 Everything builds and tests **natively** — no container:
 
 - **Ubuntu 26.04** (the dev box; OCCT 7.9.2 from apt):
-  `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`. `build.rs` finds the
+  `sudo apt install 'libocct-*-dev' libgmsh-dev mesa-vulkan-drivers`. `build.rs` finds the
   headers in `/usr/include/opencascade` and the libraries in the multiarch dir
   (`/usr/lib/x86_64-linux-gnu`) on its own.
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
@@ -1030,7 +1033,7 @@ accessibility fastener scan has the same bounding-box prefilter
 
 ```sh
 cargo build --workspace
-cargo test --workspace               # needs OCCT (datum-occt) + Gmsh (FEM) + Xvfb (renders)
+cargo test --workspace               # needs OCCT (datum-occt) + Gmsh (FEM) + Vulkan (pictures)
 cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings   # src/web.rs, which the line above never compiles
 ```
@@ -1101,7 +1104,7 @@ for that (`Query::Volume`), so that nobody who measures something else waits. Te
 **Kernel threads.** `cargo test` runs a binary's tests on parallel threads, each with
 its own `OcctBackend`, so every OCCT entry point that touches process-global kernel
 state is serialized in the shim (`exchange_mutex` STEP/XCAF, `hlr_mutex` HLR,
-`blend_mutex` fillets/chamfers, `render_mutex` GL) and the kernel's lazily-created
+`blend_mutex` fillets/chamfers) and the kernel's lazily-created
 globals are built once in `new_ctx()`. A new shim op on such a path takes the SAME
 lock — never a fresh function-local mutex, which only serializes the op against
 itself.
@@ -1110,9 +1113,9 @@ itself.
 
 [`docker/datum-tight-fem.Dockerfile`](docker/datum-tight-fem.Dockerfile) packages the
 same gates for a CI runner without the native packages: Ubuntu 24.04, OCCT 7.9.3
-built from source into `/usr/local`, Rust + clippy + rustfmt + the wasm32 target, `xvfb-run`, Mesa's
-software Vulkan driver, and the Gmsh shared library (`libgmsh4.12t64`). It derives from the local `datum-tight-xvfb` image (`datum-tight` +
-xvfb/Mesa), whose recipe is not in this repository. Not needed for local work.
+built from source into `/usr/local`, Rust + clippy + rustfmt + the wasm32 target, Mesa's
+software Vulkan driver, and the Gmsh shared library (`libgmsh4.12t64`). It derives from the local
+`datum-tight` image, whose recipe is not in this repository. Not needed for local work.
 
 ```sh
 docker build -t datum-tight-fem -f docker/datum-tight-fem.Dockerfile docker
@@ -1123,7 +1126,7 @@ docker run --rm --network host --init \
   -v "$PWD":/datum -w /datum \
   -v /srv/ci/<your-target-dir>:/target -e CARGO_TARGET_DIR=/target \
   --entrypoint bash datum-tight-fem -c '
-    xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace &&
+    cargo test --workspace &&
     cargo clippy --all-targets -- -D warnings &&
     cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings;
     rc=$?; chown -R 1000:1000 /datum /target; exit $rc'
@@ -1133,12 +1136,7 @@ docker run --rm --network host --init \
 `chown` hands the root-owned build files back to the host user (use your uid). Do
 not bind-mount the host's `~/.cargo/registry`: the container extracts crates into it
 as root, and a crate whose tarball has `0640` files (e.g. `fnv`) then breaks the
-native build with "permission denied". Under `--network host` every container
-shares ONE abstract X socket namespace, while `xvfb-run -a` only looks at the
-container's own `/tmp` and always picks `:99`: when two gates run at once, the
-second Xvfb cannot start (or a client reaches the OTHER container's server and dies
-with it). Give concurrent containerised gates distinct displays — `xvfb-run -n
-<unique number>` instead of `-a`.
+native build with "permission denied".
 
 #### Regression contracts (they fail loudly — read the message)
 

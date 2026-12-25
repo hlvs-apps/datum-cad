@@ -17,7 +17,7 @@ const ORBIT_DEG_PER_POINT: f64 = 0.4;
 const STAND_UP: f64 = 2.0;
 
 /// Room left around a framed model.
-const FIT_MARGIN: f64 = 1.14;
+pub const FIT_MARGIN: f64 = 1.14;
 
 const MOVE_SECONDS: f64 = 0.32;
 

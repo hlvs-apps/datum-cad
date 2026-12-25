@@ -71,7 +71,6 @@ const SHIM_SOURCE_HASH: &str = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
 /// that script — a full C++ shim rebuild — for every edit of these files.
 const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/brep.rs", include_bytes!("brep.rs")),
-    ("src/display.rs", include_bytes!("display.rs")),
     ("src/display_meshes.rs", include_bytes!("display_meshes.rs")),
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
@@ -602,7 +601,7 @@ mod tests {
             .map(|&(n, b)| {
                 (
                     n,
-                    if n == "src/display.rs" {
+                    if n == "src/display_meshes.rs" {
                         &b"// edited"[..]
                     } else {
                         b

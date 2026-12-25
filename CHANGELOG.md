@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.0.0] - 2026-12-25
+
+### Changed
+
+- **All pictures come from the viewer's own renderer.** `datum draw --color`, `datum configure --render`, the sheets of
+  `datum robot-plan` and the viewer's pictures for agents were drawn by OpenCASCADE's OpenGL renderer. They are clearer
+  now: faces seen from the front are shaded instead of white, the flanks of gears are no longer black with lines, the
+  edges of fillets are faint, and the seam of a cylinder is gone. Views stand on the sheet exactly where the line drawing
+  has them, so grip marks and axes of robot-plan sheets lie on the part.
+- **No X server any more.** datum does not start Xvfb and does not read `DISPLAY` or `DATUM_XVFB`. A machine without a
+  graphics card needs Mesa's software Vulkan driver (`sudo apt install mesa-vulkan-drivers`); without any device `--color`
+  ends with E0471, which names the package.
+
 ## [0.43.3.1] - 2026-12-25
 
 ### Added

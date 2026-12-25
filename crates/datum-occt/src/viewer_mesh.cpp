@@ -1,5 +1,4 @@
-// `tessellate`: a shape as triangles that know their face and lines that know their edge, for
-// the pictures.
+// `draw_face`: the triangles of one meshed face with the normals of its exact surface.
 
 #include "src/viewer.h"
 
@@ -8,17 +7,9 @@
 #include <cstdio>
 #include <stdexcept>
 
-#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
-#include <GCPnts_QuasiUniformDeflection.hxx>
-#include <Poly_Polygon3D.hxx>
-#include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
-#include <Standard_Failure.hxx>
-#include <TopExp.hxx>
-#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
-#include <TopoDS.hxx>
 #include <gp_Sphere.hxx>
 
 namespace datum_occt {
@@ -133,101 +124,6 @@ FaceDrawing draw_face(const TopoDS_Face& face, int ordinal) {
     fail_at("face", ordinal, "has only collapsed triangles");
   }
   return out;
-}
-
-namespace {
-
-void append_face(const TopoDS_Face& face, int ordinal, Tessellation& out) {
-  const FaceDrawing f = draw_face(face, ordinal);
-  const auto first = static_cast<std::uint32_t>(out.points.size());
-  out.points.insert(out.points.end(), f.points.begin(), f.points.end());
-  out.normals.insert(out.normals.end(), f.normals.begin(), f.normals.end());
-  for (const auto& t : f.tris) {
-    out.tris.push_back({t[0] + first, t[1] + first, t[2] + first});
-  }
-}
-
-// The polyline of `edge`: the nodes of the face meshes it bounds, so it never leaves them. An
-// edge of no face is sampled on its curve.
-std::vector<gp_XYZ> edge_polyline(const TopoDS_Edge& edge, int ordinal,
-                                  const std::vector<std::uint32_t>& on,
-                                  const TopTools_IndexedMapOfShape& faces, double deflection) {
-  std::vector<gp_XYZ> out;
-  for (std::uint32_t f : on) {
-    TopLoc_Location loc;
-    const Handle(Poly_Triangulation) tri =
-        BRep_Tool::Triangulation(TopoDS::Face(faces(static_cast<int>(f) + 1)), loc);
-    const Handle(Poly_PolygonOnTriangulation) line =
-        BRep_Tool::PolygonOnTriangulation(edge, tri, loc);
-    if (!line.IsNull()) {
-      for (int i = 1; i <= line->NbNodes(); ++i) {
-        out.push_back(tri->Node(line->Node(i)).Transformed(loc.Transformation()).XYZ());
-      }
-      return out;
-    }
-  }
-  if (!on.empty()) {
-    fail_at("edge", ordinal, "has no line on the mesh of its faces");
-  }
-  const BRepAdaptor_Curve curve(edge);
-  const GCPnts_QuasiUniformDeflection samples(curve, deflection);
-  if (!samples.IsDone()) {
-    fail_at("edge", ordinal, "could not be sampled");
-  }
-  for (int i = 1; i <= samples.NbPoints(); ++i) {
-    out.push_back(samples.Value(i).XYZ());
-  }
-  return out;
-}
-
-}  // namespace
-
-void tessellate(const TopoDS_Shape& shape, double deflection, Tessellation& out) {
-  if (shape.IsNull()) {
-    throw std::runtime_error("the shape is null");
-  }
-  TopExp::MapShapes(shape, TopAbs_FACE, out.faces);
-  TopExp::MapShapes(shape, TopAbs_EDGE, out.edges);
-  if (out.faces.IsEmpty()) {
-    throw std::runtime_error("the shape has no face");
-  }
-  const TopoDS_Shape copy = private_operand(shape, "the display mesh");
-  mesh_for_export(copy, deflection, /*parallel=*/true);
-  // The copy keeps the order of the sub-shapes: its ordinals are the shape's.
-  TopTools_IndexedMapOfShape faces, edges;
-  TopExp::MapShapes(copy, TopAbs_FACE, faces);
-  TopExp::MapShapes(copy, TopAbs_EDGE, edges);
-  if (faces.Extent() != out.faces.Extent() || edges.Extent() != out.edges.Extent()) {
-    throw std::runtime_error("the copy to mesh lost a face or an edge");
-  }
-  for (int i = 1; i <= faces.Extent(); ++i) {
-    out.first_point.push_back(static_cast<std::uint32_t>(out.points.size()));
-    out.first_tri.push_back(static_cast<std::uint32_t>(out.tris.size()));
-    append_face(TopoDS::Face(faces(i)), i - 1, out);
-  }
-  out.first_point.push_back(static_cast<std::uint32_t>(out.points.size()));
-  out.first_tri.push_back(static_cast<std::uint32_t>(out.tris.size()));
-
-  TopTools_IndexedDataMapOfShapeListOfShape around;
-  TopExp::MapShapesAndAncestors(copy, TopAbs_EDGE, TopAbs_FACE, around);
-  for (int i = 1; i <= edges.Extent(); ++i) {
-    const TopoDS_Edge edge = TopoDS::Edge(edges(i));
-    std::vector<std::uint32_t> on;
-    bool seam = false;
-    if (const TopTools_ListOfShape* list = around.Seek(edge)) {
-      for (const TopoDS_Shape& f : *list) {
-        on.push_back(static_cast<std::uint32_t>(faces.FindIndex(f) - 1));
-        seam = seam || BRep_Tool::IsClosed(edge, TopoDS::Face(f));
-      }
-      std::sort(on.begin(), on.end());
-      on.erase(std::unique(on.begin(), on.end()), on.end());
-    }
-    seam = seam && on.size() == 1;
-    out.edge_points.push_back(BRep_Tool::Degenerated(edge) || seam
-                                  ? std::vector<gp_XYZ>()
-                                  : edge_polyline(edge, i - 1, on, faces, deflection));
-    out.edge_faces.push_back(std::move(on));
-  }
 }
 
 }  // namespace datum_occt

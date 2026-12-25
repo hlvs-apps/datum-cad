@@ -5168,31 +5168,30 @@ Subcommands (each accepts a `.datum` file or a module directory):
   engineering convention (visible edges stay solid). All three formats dash them deterministically (a
   fixed dash length); a segment visible in any view never also draws dashed.
 
-  **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
-  solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. The OCCT
-  renderer is GLX, so it draws on an X server: `DISPLAY` when set, else a private Xvfb that datum
-  starts for the process itself (headless machines and CI need Xvfb installed, nothing else; no
-  `xvfb-run`; `DATUM_XVFB=<path>` names another executable). Without either it is `E0471`. You get real
+  **`--color` — shaded render.** Pass `--color` to render each view as a proper **shaded 3D
+  solid**, drawn by the renderer of the viewer (orthographic, white background) — **not** colored
+  face fills. It needs a graphics device but no screen: a graphics card, or without one Mesa's
+  software driver (package `mesa-vulkan-drivers`). Without either it is `E0471`. You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
-  by **shading**, not noise; visible edges stay crisp and black. This is **opt-in** — the default
-  output stays a clean black-on-white line drawing. All three formats **embed the RGB raster**: the
-  PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries it as
-  `<image href="data:image/png;base64,…">`, PDF as an image XObject.
+  by **shading**, not noise; visible edges stay crisp and black, and the borders of a fillet, where
+  the surface goes on without a corner, are faint. Each view is at the scale of the sheet. This is
+  **opt-in** — the default output stays a clean black-on-white line drawing. All three formats
+  **embed the RGB raster**: the PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries
+  it as `<image href="data:image/png;base64,…">`, PDF as an image XObject.
 
   Because this is a **GPU render**, its output is deterministic **per-machine** but is **not** part of
   the cross-platform byte-identity guarantee (its tests assert *structure* — an embedded image / RGB
-  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (An edge-on view
-  of a many-toothed gear is still a dense bar — a faithful render of a lot of coincident geometry, not
-  a bug.)
+  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (Where many edges
+  lie closer together than a few pixels, as on the teeth of a gear seen from the side, they get
+  fainter instead of running together into a black bar.)
 
   ```sh
   datum draw examples/box_plate.datum -o /tmp/box_plate.svg
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
-  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
+  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, shaded render
   datum draw examples/section_and_fillet_in.datum -o /tmp/dock.png --section x=40 --section z=5
   ```
 

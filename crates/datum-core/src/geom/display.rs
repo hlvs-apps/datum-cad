@@ -173,32 +173,3 @@ pub enum PointRule {
     /// Where an edge meets another one.
     Crossing(SubShape),
 }
-
-/// A shape to draw in [`super::GeometryBackend::render_ids`], with one colour per face
-/// ordinal (a single entry colours the whole shape, cut surfaces too).
-#[derive(Clone, Debug, PartialEq)]
-pub struct IdColored {
-    pub shape: Handle,
-    pub colors: Vec<[u8; 3]>,
-}
-
-/// Where a render looks from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RenderView {
-    /// Direction the camera looks along.
-    pub direction: [f64; 3],
-    /// Page-up.
-    pub up: [f64; 3],
-    /// Orthographic framing: the point at the picture's centre and the picture's height in
-    /// mm. `None` fits everything drawn.
-    pub frame: Option<([f64; 3], f64)>,
-    /// Material on the positive side of the plane `normal · p = offset` is cut away. The cut
-    /// surface of a closed body is filled: with the shape's colour when it has just one, else
-    /// (no face is there) with the background when `flat`, grey when shaded. `frame: None`
-    /// still fits the uncut shapes.
-    pub clip: Option<([f64; 3], f64)>,
-    /// Flat: every pixel has exactly its face's colour (no light, no anti-aliasing), so a
-    /// legend can be matched to pixels. Otherwise shaded, with black face borders. The
-    /// background is white.
-    pub flat: bool,
-}

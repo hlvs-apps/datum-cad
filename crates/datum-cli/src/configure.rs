@@ -803,6 +803,7 @@ pub(crate) fn render(
     use datum_core::draw::ViewDir;
     use datum_core::geom::{lower_shape_to, GeometryBackend, GeometryError};
     use datum_core::Severity;
+    use datum_render::pictures::{Painter, RenderView};
 
     let mut pinned = default_pins(&target.model);
     pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
@@ -845,7 +846,17 @@ pub(crate) fn render(
 
     let (w, h) = (1000, 760);
     let ((dx, dy, dz), (ux, uy, uz)) = (ViewDir::Iso.dir(), ViewDir::Iso.up());
-    let rgb = (backend.render_shaded(part, dx, dy, dz, ux, uy, uz, w, h)).map_err(no_picture)?;
+    let view = RenderView {
+        // A drawing says where the eye is.
+        direction: [-dx, -dy, -dz],
+        up: [ux, uy, uz],
+        frame: None,
+        clip: None,
+        flat: false,
+    };
+    let rgb = Painter::new()
+        .and_then(|mut painter| painter.render_shaded(&mut backend, part, &view, w, h))
+        .map_err(no_picture)?;
     let mut pictures = vec![(
         "view3d.png",
         datum_core::draw_png::encode_rgb_png(w, h, &rgb),

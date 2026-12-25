@@ -8,6 +8,7 @@
 use super::camera::{Ray, View};
 use super::math::*;
 use super::model::{Model, Shown};
+use super::render::EDGE_LIFT;
 use super::section::Section;
 use super::{Hit, Snap};
 
@@ -16,9 +17,6 @@ const CORNER_REACH: f64 = 9.0;
 const EDGE_REACH: f64 = 6.0;
 /// Tangent borders are rarely what one wants to measure, and fillets have two close ones.
 const SMOOTH_REACH: f64 = 3.0;
-
-/// Edges are drawn this far (in points) in front of their surfaces, and found the same way.
-pub const EDGE_LIFT: f64 = 2.0;
 
 pub struct Picker<'a> {
     pub model: &'a Model,

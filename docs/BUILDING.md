@@ -14,10 +14,10 @@ Check that `claude mcp list` says `Connected`, and tell the user to restart thei
 write datum and use the viewer: [AGENTS.md](../AGENTS.md).
 
 `datum` builds natively against an installed **OpenCASCADE ≥ 7.9** (the
-`datum-occt` crate). The full test suite also needs the **Gmsh shared library** for FEM and **Xvfb**
-for shaded renders (`draw --color`, robot-plan sheets). OCCT's
-renderer is GLX, so with no `DISPLAY` datum starts a private Xvfb by itself (no `xvfb-run`
-needed; without Xvfb those renders are `E0471`). `datum-core` builds with zero OCCT — the
+`datum-occt` crate). The full test suite also needs the **Gmsh shared library** for FEM and a
+**graphics device** for the shaded pictures (`draw --color`, robot-plan sheets, the viewer): a
+graphics card, or Mesa's software driver (`mesa-vulkan-drivers`). No screen is needed; without a
+device those pictures are `E0471`. `datum-core` builds with zero OCCT — the
 geometry kernel stays behind a trait.
 
 The browser viewer is compiled along with `datum` and needs Rust's wasm target, which makes the
@@ -28,7 +28,7 @@ rustup target add wasm32-unknown-unknown
 ```
 
 - **Ubuntu 26.04** (OCCT 7.9.2 from apt — found automatically under `/usr`):
-  `sudo apt install 'libocct-*-dev' libgmsh-dev xvfb`
+  `sudo apt install 'libocct-*-dev' libgmsh-dev mesa-vulkan-drivers`
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
 - **Any other install**: `DATUM_OCCT_PREFIX=<prefix>` (the directory holding
   `include/opencascade`); `DATUM_OCCT_LIBDIR=<dir>` when the libraries are not in
@@ -59,7 +59,7 @@ contains prototype reproduction instructions for datum revision `a7f6105`.
 
 ```sh
 cargo build --workspace
-cargo test --workspace     # headless is fine: datum starts its own Xvfb for the renders
+cargo test --workspace     # headless is fine: pictures are drawn without a screen
 cargo clippy --all-targets -- -D warnings
 cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
 ```
