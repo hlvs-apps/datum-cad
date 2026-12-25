@@ -365,9 +365,16 @@ impl TrimEdgeTool {
         Ok(on_first.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }))
     }
 
+    /// Whether no point of the two elements is nearer to a place than the offset.
+    fn is_at_offset(&self, p: &Pnt2d) -> Result<bool> {
+        let least = self.offset.abs() - 1.0e-6;
+        Ok(distance_to(p, &self.s1)? > least && distance_to(p, &self.s2)? > least)
+    }
+
     /// Where a bisector only touches the parallels, the tolerance of the search lets each of the three places be up to 0.2
     /// beside the others. If one of them is on all three curves it is the crossing. And the parallel of a curve meets the
-    /// circle about the end of the curve in its own end, without an angle. OCCT leaves the places as they are.
+    /// circle about the end of the curve, or the parallel of a curve that goes on without a corner, in its own end and
+    /// without an angle, unless it bends too much there. OCCT leaves the places as they are.
     fn settle(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
         for p in params {
             let (first, second) = (ac1.value(p.on_first)?, ac2.value(p.on_second)?);
@@ -386,7 +393,7 @@ impl TrimEdgeTool {
             }
             for end in [ac1.first_parameter(), ac1.last_parameter()] {
                 let place = ac1.value(end)?;
-                if place.distance(&first) < 0.05 * self.offset.abs() {
+                if self.is_at_offset(&place)? && place.distance(&first) < 0.05 * self.offset.abs() {
                     if let Some(at) = param_at(&place, ac2, p.on_second)? {
                         (p.on_first, p.on_second) = (end, at);
                     }
@@ -394,7 +401,7 @@ impl TrimEdgeTool {
             }
             for end in [ac2.first_parameter(), ac2.last_parameter()] {
                 let place = ac2.value(end)?;
-                if place.distance(&second) < 0.05 * self.offset.abs() {
+                if self.is_at_offset(&place)? && place.distance(&second) < 0.05 * self.offset.abs() {
                     if let Some(at) = param_at(&place, ac1, p.on_first)? {
                         (p.on_first, p.on_second) = (at, end);
                     }
