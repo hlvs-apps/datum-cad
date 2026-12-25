@@ -77,7 +77,6 @@ pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
-    proj_pc_map: IndexedDataMapOfShape<ProjectPointOnCurve>,
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
@@ -99,7 +98,6 @@ impl Context {
             fclass2d_map: IndexedDataMapOfShape::new(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
-            proj_pc_map: IndexedDataMapOfShape::new(),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
@@ -473,18 +471,6 @@ impl Context {
         Ok(Some((c.clone(), *f, *l)))
     }
 
-    pub fn proj_pc(&mut self, e: &Edge) -> Result<&mut ProjectPointOnCurve> {
-        let idx = self.proj_pc_map.find_index(e.as_shape());
-        if idx == 0 {
-            let (c_opt, f, l) = bt::curve_transformed(e)?;
-            let c = c_opt.ok_or(crate::error::Error::NoSuchObject("ProjPC: null curve"))?;
-            let pc = ProjectPointOnCurve::with_range(&Pnt::default(), &c, f, l)?;
-            let idx = self.proj_pc_map.add(e.as_shape(), pc);
-            return Ok(self.proj_pc_map.change_from_index(idx));
-        }
-        Ok(self.proj_pc_map.change_from_index(idx))
-    }
-
     /// The point of the edge's curve nearest to `p`, as `ProjPC` finds it.
     pub fn nearest_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<Pnt>> {
         let Some((c, f, l)) = self.edge_curve_cached(e)? else {
@@ -492,6 +478,15 @@ impl Context {
         };
         let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
         Ok(if proj.nb_points() > 0 { Some(proj.nearest_point()?) } else { None })
+    }
+
+    /// The parameter of that point (`ProjPC`, `LowerDistanceParameter`).
+    pub fn nearest_parameter_on_edge(&mut self, p: &Pnt, e: &Edge) -> Result<Option<f64>> {
+        let Some((c, f, l)) = self.edge_curve_cached(e)? else {
+            return Ok(None);
+        };
+        let proj = ProjectPointOnCurve::with_range(p, &c, f, l)?;
+        Ok(if proj.nb_points() > 0 { Some(proj.lower_distance_parameter()?) } else { None })
     }
 
     /// Port of `IntTools_Context::ComputePE`.
