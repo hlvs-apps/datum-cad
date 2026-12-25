@@ -86,17 +86,17 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
 /// Points of two curves that are so near are one.
 const TOL: f64 = 10. * precision::confusion();
 
-/// The parameter of the point of a curve nearest to a place, if it is at the place and that of `u` is not; else `u`.
-fn settled(place: &Pnt2d, c: &Geom2dAdaptorCurve, u: f64) -> Result<f64> {
+/// The parameter at which a curve goes through a place: `u` if it does it there.
+fn param_at(place: &Pnt2d, c: &Geom2dAdaptorCurve, u: f64) -> Result<Option<f64>> {
     if c.value(u)?.is_equal(place, TOL) {
-        return Ok(u);
+        return Ok(Some(u));
     }
-    let Some(curve) = c.curve() else { return Ok(u) };
+    let Some(curve) = c.curve() else { return Ok(None) };
     let projector = ProjectPointOnCurve2d::init(place, curve, c.first_parameter(), c.last_parameter())?;
     if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(place, TOL) {
-        return Ok(projector.lower_distance_parameter()?);
+        return Ok(Some(projector.lower_distance_parameter()?));
     }
-    Ok(u)
+    Ok(None)
 }
 
 /// The curve of a parallel edge, which is its only pcurve, with its range.
@@ -306,13 +306,17 @@ impl TrimEdgeTool {
         Ok(params)
     }
 
-    /// Where a bisector only touches the parallels, the tolerance of the search lets the places on them be up to 0.1 beside
-    /// the place on the bisector. They become those that are nearest to it, if these are at it. OCCT leaves them.
+    /// Where a bisector only touches the parallels, the tolerance of the search lets each of the three places be up to 0.2
+    /// beside the others. If one of them is on all three curves it is the crossing. OCCT leaves them.
     fn settle(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
         for p in params {
-            let place = self.bis.value(p.on_bisector)?;
-            for (u, ac) in [(&mut p.on_first, ac1), (&mut p.on_second, ac2)] {
-                *u = settled(&place, ac, *u)?;
+            for place in [self.bis.value(p.on_bisector)?, ac1.value(p.on_first)?, ac2.value(p.on_second)?] {
+                let on_bisector = param_at(&place, &self.bis, p.on_bisector)?;
+                let (on_first, on_second) = (param_at(&place, ac1, p.on_first)?, param_at(&place, ac2, p.on_second)?);
+                if let (Some(on_bisector), Some(on_first), Some(on_second)) = (on_bisector, on_first, on_second) {
+                    *p = Crossing { on_bisector, on_first, on_second };
+                    break;
+                }
             }
         }
         Ok(())
@@ -360,7 +364,7 @@ impl TrimEdgeTool {
         let p_bis = self.bis.value(u_bis)?;
         if let Some(p) = if start { params.first_mut() } else { params.last_mut() } {
             if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
-                p.on_second = settled(&p_bis, &ac2, p.on_second)?;
+                p.on_second = param_at(&p_bis, &ac2, p.on_second)?.unwrap_or(p.on_second);
                 return Ok(());
             }
         }
