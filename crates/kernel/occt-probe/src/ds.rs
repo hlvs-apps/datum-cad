@@ -1,0 +1,233 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! What the pave filler and the boolean after it know, step by step, in the same lines as `oracle/gaps_ds.cpp`:
+//! `occt-probe ds <common|fuse|cut|tuc|section|filler> <a.brep> <b.brep> [steps|last] [fuzzy value]`.
+use crate::{d, t, R};
+use occt_bop::{BooleanOperation, Operation};
+use occt_bopds::{PaveBlock, PaveBlockHandle, PaveFiller, SectionAttribute, DS};
+use occt_inttools::CommonPrt;
+use occt_topo::{brep::tool as bt, top_exp, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
+use std::fmt::Write;
+
+fn list<'a>(o: &mut String, k: &str, v: impl IntoIterator<Item = &'a i32>) {
+    let v: Vec<String> = v.into_iter().map(|i| i.to_string()).collect();
+    let _ = write!(o, " {k}[{}]", v.join(" "));
+}
+fn block(o: &mut String, p: &PaveBlock) {
+    let (a, b) = (p.pave1(), p.pave2());
+    let _ = write!(o, " (o{} e{} v{} {:?} v{} {:?}", p.original_edge(), p.edge(), a.index(), a.parameter(), b.index(), b.parameter());
+    for x in p.ext_paves() {
+        let _ = write!(o, " x{} {:?}", x.index(), x.parameter());
+    }
+    o.push(')');
+}
+fn blocks(o: &mut String, k: &str, v: &[PaveBlockHandle]) {
+    let _ = write!(o, " {k}[");
+    v.iter().for_each(|p| block(o, &p.borrow()));
+    o.push(']');
+}
+fn part(o: &mut String, c: &CommonPrt) {
+    let (a, b) = c.range1_bounds();
+    let _ = write!(o, " part {} {a:?} {b:?}", c.shape_type() as i32);
+    for r in c.ranges2() {
+        let _ = write!(o, " {:?} {:?}", r.first(), r.last());
+    }
+    let _ = writeln!(o, " at {:?} {:?}", c.vertex_parameter1(), c.vertex_parameter2());
+}
+fn dump(step: &str, d: &DS, all: bool) -> R<()> {
+    let mut o = String::new();
+    let _ = writeln!(o, "== {step}");
+    for i in if all { 0 } else { d.nb_source_shapes() }..d.nb_shapes() {
+        let s = d.shape_info(i as i32);
+        let Some(x) = s.shape().filter(|x| !x.is_null()) else {
+            let _ = writeln!(o, "shape {i} null");
+            continue;
+        };
+        let _ = write!(o, "shape {i} {} ref {} flag {}", s.shape_type() as i32, s.reference(), s.flag());
+        match s.shape_type() {
+            ShapeEnum::Vertex => {
+                let v = t(Vertex::try_from(x.clone()))?;
+                let p = bt::pnt(&v);
+                let _ = write!(o, " at {:?} {:?} {:?} tol {:?}", p.x(), p.y(), p.z(), bt::tolerance_vertex(&v));
+            }
+            ShapeEnum::Edge => {
+                let e = t(Edge::try_from(x.clone()))?;
+                let (a, b) = bt::range(&e);
+                let _ = write!(o, " from {a:?} to {b:?} tol {:?}", bt::tolerance_edge(&e));
+            }
+            ShapeEnum::Face => {
+                let _ = write!(o, " tol {:?}", bt::tolerance_face(&t(Face::try_from(x.clone()))?));
+            }
+            _ => {}
+        }
+        if let Ok((a, b, c, e, f, g)) = s.bnd_box().get() {
+            let _ = write!(o, " box {a:?} {b:?} {c:?} {e:?} {f:?} {g:?}");
+        }
+        list(&mut o, "of", s.sub_shapes());
+        o.push('\n');
+    }
+    for (a, b) in d.shapes_sd_ref() {
+        let _ = writeln!(o, "same {a} {b}");
+    }
+    for x in d.interf_vv() {
+        let _ = writeln!(o, "vv {} {} new {}", x.index1(), x.index2(), x.get_index_new().unwrap_or(-1));
+    }
+    for x in d.interf_ve() {
+        let _ = writeln!(o, "ve {} {} new {} at {:?}", x.index1(), x.index2(), x.get_index_new().unwrap_or(-1), x.parameter());
+    }
+    for x in d.interf_vf() {
+        let _ = writeln!(o, "vf {} {} new {} at {:?} {:?}", x.index1(), x.index2(), x.get_index_new().unwrap_or(-1), x.uv().0, x.uv().1);
+    }
+    for x in d.interf_ee() {
+        let _ = write!(o, "ee {} {} new {}", x.index1(), x.index2(), x.get_index_new().unwrap_or(-1));
+        part(&mut o, x.common_part());
+    }
+    for x in d.interf_ef() {
+        let _ = write!(o, "ef {} {} new {}", x.index1(), x.index2(), x.get_index_new().unwrap_or(-1));
+        part(&mut o, x.common_part());
+    }
+    for x in d.interf_ff() {
+        let _ = writeln!(o, "ff {} {} tangent {}", x.index1(), x.index2(), x.tangent_faces() as i32);
+        for c in x.curves() {
+            let k = c.curve();
+            let _ = write!(o, "  curve {} range", self::d(k.curve_type())? as i32);
+            if let Some((a, b, p, q)) = self::d(k.bounds())? {
+                let _ = write!(o, " {a:?} {b:?} ends {:?} {:?} {:?} {:?} {:?} {:?}", p.x(), p.y(), p.z(), q.x(), q.y(), q.z());
+            }
+            let kind = |c: Option<&occt_geom::geom2d::HCurve2d>| {
+                c.map_or(-1, |c| occt_geom::adaptor2d::Geom2dAdaptorCurve::new(c).map_or(-2, |a| a.get_type() as i32))
+            };
+            let _ = write!(o, " tol {:?} {:?} pc {} {}", c.tolerance(), c.tangential_tolerance(), kind(k.first_curve2d()), kind(k.second_curve2d()));
+            if let Some(occt_geom::Curve::BSpline(b)) = k.curve().map(|c| basis(c)) {
+                let _ = write!(o, " poles {}", b.nb_poles());
+            }
+            list(&mut o, "tv", c.techno_vertices());
+            c.pave_blocks().iter().for_each(|p| block(&mut o, &p.borrow()));
+            o.push('\n');
+        }
+        for p in x.points() {
+            let _ = writeln!(o, "  point {:?} {:?} {:?} uv {:?} {:?} {:?} {:?} is {}", p.pnt().x(), p.pnt().y(), p.pnt().z(), p.pnt2d_1().x(), p.pnt2d_1().y(), p.pnt2d_2().x(), p.pnt2d_2().y(), p.index());
+        }
+    }
+    for (n, l) in d.pave_blocks_pool().iter().enumerate() {
+        let _ = write!(o, "pool {n}");
+        for p in l {
+            block(&mut o, &p.borrow());
+            if p.borrow().has_shrunk_data() {
+                let (a, b, _, s) = p.borrow().shrunk_data();
+                let _ = write!(o, " shrunk {a:?} {b:?} {}", s as i32);
+            }
+            if let Some(c) = d.common_block(p) {
+                let c = c.borrow();
+                let _ = write!(o, " common{{tol {:?}", c.tolerance());
+                list(&mut o, "faces", c.faces());
+                c.pave_blocks().iter().for_each(|q| block(&mut o, &q.borrow()));
+                o.push('}');
+            }
+        }
+        o.push('\n');
+    }
+    for f in d.face_info_pool() {
+        let _ = write!(o, "face {}", f.index());
+        list(&mut o, "vin", f.vertices_in());
+        list(&mut o, "von", f.vertices_on());
+        list(&mut o, "vsc", f.vertices_sc());
+        blocks(&mut o, "in", f.pave_blocks_in().as_slice());
+        blocks(&mut o, "on", f.pave_blocks_on().as_slice());
+        blocks(&mut o, "sc", f.pave_blocks_sc().as_slice());
+        o.push('\n');
+    }
+    print!("{o}");
+    Ok(())
+}
+fn basis(c: &occt_geom::Curve) -> &occt_geom::Curve {
+    match c {
+        occt_geom::Curve::Trimmed(t) => basis(t.basis_curve()),
+        c => c,
+    }
+}
+fn shape(s: &Shape) -> R<()> {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes_all(s, &mut m, true, true);
+    let (mut n, mut o) = ([0; 9], String::new());
+    for x in m.iter() {
+        n[x.shape_type() as usize] += 1;
+        match x.shape_type() {
+            ShapeEnum::Vertex => {
+                let v = t(Vertex::try_from(x.clone()))?;
+                let p = bt::pnt(&v);
+                let _ = writeln!(o, "vertex at {:?} {:?} {:?} tol {:?}", p.x(), p.y(), p.z(), bt::tolerance_vertex(&v));
+            }
+            ShapeEnum::Edge => {
+                let e = t(Edge::try_from(x.clone()))?;
+                let (a, b) = bt::range(&e);
+                let _ = writeln!(o, "edge from {a:?} to {b:?} tol {:?} o {}", bt::tolerance_edge(&e), x.orientation() as i32);
+            }
+            ShapeEnum::Face => {
+                let _ = writeln!(o, "face tol {:?} o {}", bt::tolerance_face(&t(Face::try_from(x.clone()))?), x.orientation() as i32);
+            }
+            _ => {}
+        }
+    }
+    println!("== result\ncount compsolid {} solid {} shell {} face {} wire {} edge {} vertex {}\n{}", n[1], n[2], n[3], n[4], n[5], n[6], n[7], o.trim_end());
+    println!("volume {:?}\narea {:?}", t(occt_gprop::brep_gprop::volume_properties(s, false, false))?.mass(), t(occt_gprop::surface_properties(s, false))?.mass());
+    println!("valid {}", occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid(s)).map_or("unknown".into(), |v| (v as i32).to_string()));
+    Ok(())
+}
+pub fn run(a: &[String]) -> R<()> {
+    let [_, _, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
+    let (s, q) = (occt_shapediff::read_file(a.as_ref())?, occt_shapediff::read_file(b.as_ref())?);
+    let steps = rest.first().is_some_and(|w| w == "steps");
+    let fuzzy: f64 = rest.get(1).map_or(Ok(0.0), |w| w.parse()).map_err(|e| format!("{e}"))?;
+    let mut f = PaveFiller::new();
+    f.set_arguments(vec![s.clone(), q.clone()]);
+    f.set_run_parallel(false);
+    f.set_non_destructive(true);
+    f.set_fuzzy_value(fuzzy);
+    if op == "section" {
+        f.set_section_attribute(SectionAttribute { approximation: true, pcurve_on_s1: true, pcurve_on_s2: true });
+    }
+    let mut bad = None;
+    f.perform_watched(&mut |name, f| {
+        if steps && name != "de" {
+            if let Err(e) = dump(name, f.ds(), name == "init") {
+                bad.get_or_insert(e);
+            }
+        }
+    });
+    if let Some(e) = bad {
+        return Err(e);
+    }
+    let r = occt_bopds::Algo::options(&f).report();
+    r.errors().iter().for_each(|e| println!("error {e:?}"));
+    r.warnings().iter().for_each(|e| println!("warning {e:?}"));
+    if f.has_errors() {
+        return Ok(());
+    }
+    dump("last", f.ds(), true)?;
+    let op = match op.as_str() {
+        "filler" => return Ok(()),
+        "common" => Operation::Common,
+        "fuse" => Operation::Fuse,
+        "cut" => Operation::Cut,
+        "tuc" => Operation::Cut21,
+        _ => Operation::Section,
+    };
+    let mut o = BooleanOperation::new();
+    o.set_operation(op);
+    o.set_arguments(vec![s]);
+    o.set_tools(vec![q]);
+    o.set_run_parallel(false);
+    o.set_non_destructive(true);
+    o.set_fuzzy_value(fuzzy);
+    o.build_with_filler(f);
+    o.report().errors().iter().for_each(|e| println!("error {:?}", e.kind));
+    o.report().warnings().iter().for_each(|e| println!("warning {:?}", e.kind));
+    if o.has_errors() {
+        return Ok(());
+    }
+    shape(o.shape())?;
+    if let Some(w) = std::env::var_os("RESULT") {
+        t(std::fs::write(w, occt_brepbuilder::brep_write::write(o.shape())))?;
+    }
+    Ok(())
+}

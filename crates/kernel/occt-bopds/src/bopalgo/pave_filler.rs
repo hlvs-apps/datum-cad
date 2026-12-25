@@ -248,135 +248,59 @@ impl PaveFiller {
     }
 
     pub(crate) fn perform_internal(&mut self) {
-        let prof = std::env::var_os("BOP_PROFILE").is_some();
-        let t_all = std::time::Instant::now();
-        let mut t = std::time::Instant::now();
-        let mark = |name: &str, t: &mut std::time::Instant| {
-            if prof {
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                if ms >= 0.05 {
-                    eprintln!("  [PF] {name:<24} {ms:7.3} ms");
+        self.perform_watched(&mut |_, _| {});
+    }
+
+    /// `PerformInternal`, which calls `watch` with the name of each step after it.
+    pub fn perform_watched(&mut self, watch: &mut dyn FnMut(&'static str, &Self)) {
+        /// The steps with what OCCT does right after them; the first one with an error ends the work.
+        type Step = (&'static str, fn(&mut PaveFiller));
+        const STEPS: [Step; 18] = [
+            ("init", |f| f.init()),
+            ("prepare", |f| f.prepare()),
+            ("vv", |f| f.perform_vv()),
+            ("ve", |f| f.then_update_sd(PaveFiller::perform_ve)),
+            ("ee", |f| f.then_update_sd(PaveFiller::perform_ee)),
+            ("vf", |f| f.then_update_sd(PaveFiller::perform_vf)),
+            ("ef", |f| {
+                f.then_update_sd(PaveFiller::perform_ef);
+                if !f.has_errors() {
+                    f.update_interfs_with_sd_vertices();
                 }
-                *t = std::time::Instant::now();
+            }),
+            ("repeat", |f| f.repeat_intersection()),
+            ("force_ee", |f| f.force_interf_ee()),
+            ("force_ef", |f| f.force_interf_ef()),
+            ("ff", |f| f.perform_ff()),
+            ("shared", |f| {
+                f.update_blocks_with_shared_vertices();
+                f.ds_mut().refine_face_info_in();
+            }),
+            ("split_edges", |f| f.then_update_sd(PaveFiller::make_split_edges)),
+            ("blocks", |f| f.make_blocks()),
+            ("release", |f| {
+                f.check_self_interference();
+                f.update_interfs_with_sd_vertices();
+                f.ds_mut().release_pave_blocks();
+                f.ds_mut().refine_face_info_on();
+            }),
+            ("micro", |f| f.remove_micro_edges()),
+            ("pcurves", |f| f.make_pcurves()),
+            ("de", |f| f.process_de()),
+        ];
+        for (name, step) in STEPS {
+            step(self);
+            if self.has_errors() {
+                return;
             }
-        };
-
-        self.init();
-        mark("init", &mut t);
-        if self.has_errors() {
-            return;
+            watch(name, self);
         }
+    }
 
-        self.prepare();
-        mark("prepare", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 00: Vertex/Vertex
-        self.perform_vv();
-        mark("perform_vv", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 01: Vertex/Edge
-        self.perform_ve();
-        mark("perform_ve", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 11: Edge/Edge
-        self.perform_ee();
-        mark("perform_ee", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 02: Vertex/Face
-        self.perform_vf();
-        mark("perform_vf", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        // 12: Edge/Face
-        self.perform_ef();
-        mark("perform_ef", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-        self.update_interfs_with_sd_vertices();
-
-        // Repeat intersections with increased vertices
-        self.repeat_intersection();
-        mark("repeat_intersection", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // Force intersections after vertex tolerance increases
-        self.force_interf_ee();
-        mark("force_interf_ee", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.force_interf_ef();
-        mark("force_interf_ef", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        // 22: Face/Face
-        self.perform_ff();
-        mark("perform_ff", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.update_blocks_with_shared_vertices();
-        self.ds_mut().refine_face_info_in();
-        mark("upd_blocks+refine_in", &mut t);
-
-        self.make_split_edges();
-        mark("make_split_edges", &mut t);
-        if self.has_errors() {
-            return;
-        }
-        self.update_pave_blocks_with_sd_vertices();
-
-        self.make_blocks();
-        mark("make_blocks", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.check_self_interference();
-        mark("check_self_interf", &mut t);
-
-        self.update_interfs_with_sd_vertices();
-        self.ds_mut().release_pave_blocks();
-        self.ds_mut().refine_face_info_on();
-        mark("release_pb+refine_on", &mut t);
-
-        self.remove_micro_edges();
-        mark("remove_micro_edges", &mut t);
-
-        self.make_pcurves();
-        mark("make_pcurves", &mut t);
-        if self.has_errors() {
-            return;
-        }
-
-        self.process_de();
-        mark("process_de", &mut t);
-        if prof {
-            eprintln!("  [PF] TOTAL                    {:7.3} ms", t_all.elapsed().as_secs_f64() * 1e3);
+    fn then_update_sd(&mut self, step: fn(&mut Self)) {
+        step(self);
+        if !self.has_errors() {
+            self.update_pave_blocks_with_sd_vertices();
         }
     }
 
