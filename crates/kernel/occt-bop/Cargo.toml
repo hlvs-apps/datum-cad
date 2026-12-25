@@ -34,6 +34,7 @@ occt-bopds = { path = "../occt-bopds" }
 occt-prim = { path = "../occt-prim" }
 
 [dev-dependencies]
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

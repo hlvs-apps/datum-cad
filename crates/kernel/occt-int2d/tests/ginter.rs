@@ -23,8 +23,19 @@ fn polypoly() {
 /// goldens/int2d_self.json (oracle/int2d_self.cpp).
 #[test]
 fn one_curve_with_itself() {
+    run_self("int2d_self");
+}
+
+/// The same with other seeds and more curves (int2d_self <seed> <times>).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_curves_with_themselves() {
+    run_self("int2d_self_many");
+}
+
+fn run_self(name: &str) {
     let mut chk = Check::default();
-    for (n, case) in golden("int2d_self").iter().enumerate() {
+    for (n, case) in golden(name).iter().enumerate() {
         let c = Geom2dAdaptorCurve::new(&geom2d_curve(&case["c"])).unwrap();
         let (tol_conf, tol) = (num(&case["t"]), num(&case["u"]));
         let mut g = GInter::new();
@@ -39,7 +50,7 @@ fn one_curve_with_itself() {
         let id = format!("case {n} k{}", case["c"][0]);
         chk.compare(&id, case, r.map(|()| &*g).map_err(|e| e.to_string()));
     }
-    chk.finish("int2d_self", 0);
+    chk.finish(name, 0);
 }
 
 fn run(name: &str) {

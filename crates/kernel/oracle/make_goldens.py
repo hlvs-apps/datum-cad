@@ -9,7 +9,29 @@ HERE = pathlib.Path(__file__).resolve().parent
 LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
+DESIGNS = [("plate", 30), ("housing", 20), ("text", 12), ("thread", 12), ("turned", 40), ("gear", 6), ("pair", 100), ("bent", 40),
+           ("wires", 100), ("sheet", 100), ("compound", 80), ("swept", 60)]
+
+
+def designs(first, part, faults, *what):
+    """Arguments of checks_designs: some bodies of each family, from the number `first` on."""
+    return [x for family, count in DESIGNS for x in (family, str(first), str(max(1, count // part)), faults, *what, ",")][:-1]
+
+
 PARTS = {
+    "checks_designs": {
+        "checks_designs_whole": designs(500, 1, "0", "boxes", "self", "modes"),
+        "checks_designs_broken": designs(10, 2, "4", "boxes"),
+        "checks_designs_exact": designs(300, 4, "4", "exact"),
+        "checks_designs_aborted": designs(10, 2, "3", "self", "modes"),
+        "checks_designs_conics": ["conic", "0", "60", "0", "self", "modes"],
+        "checks_designs_odd": ["odd", "0", "64", "3", "boxes", "self", "modes"],
+        "checks_designs_beyond": ["beyond", "0", "40", "0", "boxes"],
+        "checks_designs_slow": ["pair", "21", "1", "3", "boxes"],
+        "checks_designs_few": ["plate", "14", "1", "1", "boxes", "self", ",", "pair", "506", "3", "2", "boxes", "self", ",", "wires", "12", "2", "2",
+                               "self", ",", "sheet", "505", "2", "1", "boxes", "self"],
+    },
+    "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},

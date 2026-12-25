@@ -99,6 +99,7 @@ dependencies = [
  "occt-bnd",
  "occt-bopds",
  "occt-brepadaptor",
+ "occt-brepbnd",
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-brepextrema",

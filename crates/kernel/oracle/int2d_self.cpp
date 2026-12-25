@@ -2,6 +2,7 @@
 // (IntCurve_IntPolyPolyGen's second Perform). Curves: random Bezier and B-spline curves, closed ones, loops that
 // are nearly or just closed, curves that run back over themselves (tangent zones), figures of eight, spikes,
 // offsets with swallow tails, and conics (which have none).
+// Usage: int2d_self [seed, how many times as many].
 // Case: {"c": curve description (oracle/geom2d_common.hxx), "t": TolConf, "u": Tol, "r": [u0, u1, tol0, tol1] of
 // the domain (absent: the whole curve), then the result (oracle/int2d_common.hxx) or "e":1 when OCCT threw}.
 #include "geom2d_common.hxx"
@@ -62,10 +63,11 @@ static gpo::BSplDesc clamped(const std::vector<gp_Pnt2d> &p, int deg) {
   return d;
 }
 
-int main() {
+int main(int argc, char **argv) {
   out.begin("int2d_self");
-  Rng r(20261225);
-  for (int i = 0; i < 260; ++i) {  // random
+  Rng r(argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20261225);
+  const int times = argc > 2 ? std::atoi(argv[2]) : 1;
+  for (int i = 0; i < 260 * times; ++i) {  // random
     double s = i2d::pick(r, {1.0, 10.0, 0.1, 100.0});
     V v; H c;
     if (r.next() % 2) {
@@ -81,7 +83,7 @@ int main() {
     }
     run(r, c, v, tolpick(r));
   }
-  for (int i = 0; i < 80; ++i) {  // round trips: rings that end where they begin, once or twice round
+  for (int i = 0; i < 80 * times; ++i) {  // round trips: rings that end where they begin, once or twice round
     int n = 6 + (int)(r.next() % 12), deg = 2 + (int)(r.next() % 3), turns = 1 + (int)(r.next() % 2);
     double gap = i2d::pick(r, {0.0, 1e-9, 1e-7, 1e-6, 1e-4, -1e-4, 0.05, -0.05});
     double twice = i2d::pick(r, {0.0, 0.0, 1e-9, 1e-7, 1e-5, 0.1});
@@ -93,7 +95,7 @@ int main() {
     V v; H c = spline(clamped(p, deg), v);
     run(r, c, v, tolpick(r));
   }
-  for (int i = 0; i < 60; ++i) {  // there and back again, exactly or nearly over the same way
+  for (int i = 0; i < 60 * times; ++i) {  // there and back again, exactly or nearly over the same way
     int n = 4 + (int)(r.next() % 4), deg = 1 + (int)(r.next() % 3);
     double off = i2d::pick(r, {0.0, 0.0, 1e-9, 1e-8, 1e-7, 1e-6, 1e-4, 1e-2});
     std::vector<gp_Pnt2d> p;
@@ -102,7 +104,7 @@ int main() {
     V v; H c = spline(clamped(p, deg), v);
     run(r, c, v, tolpick(r));
   }
-  for (int i = 0; i < 60; ++i) {  // loops of a cubic, from wide to a cusp to none
+  for (int i = 0; i < 60 * times; ++i) {  // loops of a cubic, from wide to a cusp to none
     double a = i2d::pick(r, {3.0, 1.5, 1.01, 1.0001, 1.0, 0.9999, 0.5, 30.0});
     std::vector<gp_Pnt2d> p = {gp_Pnt2d(0, 0), gp_Pnt2d(a, 1), gp_Pnt2d(1 - a, 1), gp_Pnt2d(1, 0)};
     double s = r.uniform(0.2, 20), t = r.uniform(0, 6.28);
@@ -110,7 +112,7 @@ int main() {
     V v; H c = bezier(p, {}, v);
     run(r, c, v, tolpick(r));
   }
-  for (int i = 0; i < 60; ++i) {  // offsets of curves that turn tighter than the offset
+  for (int i = 0; i < 60 * times; ++i) {  // offsets of curves that turn tighter than the offset
     std::vector<gp_Pnt2d> p = {gp_Pnt2d(-3, r.uniform(2, 6)), gp_Pnt2d(-1, r.uniform(-1, 1)), gp_Pnt2d(1, r.uniform(-1, 1)), gp_Pnt2d(3, r.uniform(2, 6))};
     V b; H base = bezier(p, {}, b);
     double off = r.uniform(-3, 3);
@@ -118,7 +120,7 @@ int main() {
     v = gpo::cat(v, b);
     run(r, new Geom2d_OffsetCurve(base, off), v, tolpick(r));
   }
-  for (int i = 0; i < 20; ++i) {  // conics
+  for (int i = 0; i < 20 * times; ++i) {  // conics
     V v; H c = gpo::elementary(r, v);
     run(r, c, v, tolpick(r));
   }
