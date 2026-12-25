@@ -6,6 +6,7 @@
 use crate::error::{Error, Result};
 use crate::ginter::Conic2d;
 use crate::pconic::ParCurve;
+use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Adaptor2dCurve, CurveType, Shape};
 use occt_gp::{precision, Pnt2d, Vec2d};
 use occt_math::{Function, FunctionRoot, FunctionWithDerivative};
@@ -36,8 +37,8 @@ pub trait InterCurve: ParCurve {
     fn dn(&self, u: f64, n: i32) -> Result<Vec2d>;
     /// Line, Circle, Ellipse, Parabola or Hyperbola, whichever `get_type` names.
     fn conic(&self) -> Result<Option<Conic2d>>;
-    /// The poles of a B-spline or Bezier curve, for a rejection by their hull.
-    fn poles_xy(&self) -> Option<&[[f64; 2]]> {
+    /// The poles of a B-spline or Bezier curve and the range on which it lies in their hull.
+    fn hull(&self) -> Option<(&[[f64; 2]], f64, f64)> {
         None
     }
 }
@@ -78,10 +79,17 @@ impl InterCurve for CurveTool<'_> {
             _ => None,
         })
     }
-    fn poles_xy(&self) -> Option<&[[f64; 2]]> {
+    fn hull(&self) -> Option<(&[[f64; 2]], f64, f64)> {
         match self.get_type() {
-            CurveType::BSplineCurve => self.0.bspline().map(|bs| bs.poles_xy()),
-            CurveType::BezierCurve => self.0.bezier().map(|bz| bz.poles_xy()),
+            CurveType::BSplineCurve => self.0.bspline().map(|bs| {
+                let (first, last) = if bs.is_periodic() {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                } else {
+                    (bs.first_parameter(), bs.last_parameter())
+                };
+                (bs.poles_xy(), first, last)
+            }),
+            CurveType::BezierCurve => self.0.bezier().map(|bz| (bz.poles_xy(), 0.0, 1.0)),
             _ => None,
         }
     }

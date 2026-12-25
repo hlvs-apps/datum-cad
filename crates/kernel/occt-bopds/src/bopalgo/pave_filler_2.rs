@@ -4,7 +4,6 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
 use occt_topo::nc_map::IntSet;
-use crate::shape_ext::ShapeExt;
 use std::collections::{HashMap, HashSet};
 
 use occt_gp::Pnt;
@@ -15,20 +14,21 @@ use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::OrderedPbMap;
 use crate::bopds::{CommonBlockHandle, InterfVE, Pair, Pave, PaveBlockHandle};
 use crate::boptools::AlgoTools;
+use crate::error::Result;
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::PerformVE`.
-    pub(crate) fn perform_ve(&mut self) {
-        self.fill_shrunk_data_types(ShapeEnum::Vertex, ShapeEnum::Edge);
+    pub(crate) fn perform_ve(&mut self) -> Result<()> {
+        self.fill_shrunk_data_types(ShapeEnum::Vertex, ShapeEnum::Edge)?;
 
         let pairs = {
             let (Some(ds), Some(iter)) = (&self.ds, &mut self.iterator) else {
-                return;
+                return Ok(());
             };
             iter.collect_pairs(ds, ShapeEnum::Vertex, ShapeEnum::Edge)
         };
         if pairs.is_empty() {
-            return;
+            return Ok(());
         }
 
         let mut ve_pairs: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
@@ -54,13 +54,13 @@ impl PaveFiller {
             }
         }
 
-        self.intersect_ve(&ve_pairs, true);
+        self.intersect_ve(&ve_pairs, true)
     }
 
     /// `BOPAlgo_PaveFiller::IntersectVE`.
-    pub(crate) fn intersect_ve(&mut self, ve_pairs: &OrderedPbMap<Vec<i32>>, add_interfs: bool) {
+    pub(crate) fn intersect_ve(&mut self, ve_pairs: &OrderedPbMap<Vec<i32>>, add_interfs: bool) -> Result<()> {
         if ve_pairs.is_empty() {
-            return;
+            return Ok(());
         }
 
         struct VeTask {
@@ -93,17 +93,7 @@ impl PaveFiller {
                         continue;
                     }
                     dm_vsd.insert(pair, vec![nv]);
-                    let (Some(v), Some(e)) =
-                        (ds.shape(nv_sd).as_vertex(), ds.shape(ne).as_edge())
-                    else {
-                        continue;
-                    };
-                    tasks.push(VeTask {
-                        nv: nv_sd,
-                        ne,
-                        v: v.clone(),
-                        e: e.clone(),
-                    });
+                    tasks.push(VeTask { nv: nv_sd, ne, v: self.vertex(nv_sd)?, e: self.edge(ne)? });
                 }
             }
         }
@@ -121,7 +111,7 @@ impl PaveFiller {
             if flag != 0 {
                 continue;
             }
-            let nvx = self.update_vertex(task.nv, tol_v_new);
+            let nvx = self.update_vertex(task.nv, tol_v_new)?;
             let found_pb = {
                 let ds = self.ds();
                 let mut hit: Option<PaveBlockHandle> = None;
@@ -158,11 +148,11 @@ impl PaveFiller {
             }
         }
 
-        self.split_pave_blocks(&m_edges, add_interfs);
+        self.split_pave_blocks(&m_edges, add_interfs)
     }
 
     /// `BOPAlgo_PaveFiller::SplitPaveBlocks`.
-    pub(crate) fn split_pave_blocks(&mut self, m_edges: &IntSet, add_interfs: bool) {
+    pub(crate) fn split_pave_blocks(&mut self, m_edges: &IntSet, add_interfs: bool) -> Result<()> {
         let mut pairs_fence: HashSet<Pair> = HashSet::new();
         let mut cb_order: Vec<CommonBlockHandle> = Vec::new();
         let mut cb_new_pb: HashMap<u64, Vec<PaveBlockHandle>> = HashMap::new();
@@ -184,7 +174,7 @@ impl PaveFiller {
 
                 for pbn in lpbn {
                     self.ds().update_pave_block_with_sd_vertices(&pbn);
-                    self.fill_shrunk_data(&pbn);
+                    self.fill_shrunk_data(&pbn)?;
 
                     let has_valid = pbn.borrow().has_shrunk_data();
                     let check_dist = has_valid && !pbn.borrow().is_splittable();
@@ -194,20 +184,13 @@ impl PaveFiller {
                             continue;
                         }
                         let mut really_valid = has_valid;
-                        if check_dist {
-                            let ds = self.ds();
-                            if let (Some(v1), Some(v2)) =
-                                (ds.shape(nv1).as_vertex(), ds.shape(nv2).as_vertex())
-                            {
-                                if AlgoTools::compute_vv(&v1, &v2, fuzz) == 0 {
-                                    really_valid = false;
-                                }
-                            }
+                        if check_dist && AlgoTools::compute_vv(&self.vertex(nv1)?, &self.vertex(nv2)?, fuzz) == 0 {
+                            really_valid = false;
                         }
                         if !really_valid {
                             let pair = Pair::from_indices(nv1, nv2);
                             if pairs_fence.insert(pair) {
-                                self.make_sd_vertices(&[nv1, nv2], add_interfs);
+                                self.make_sd_vertices(&[nv1, nv2], add_interfs)?;
                                 verts_to_init.insert(nv1);
                                 verts_to_init.insert(nv2);
                             }
@@ -230,7 +213,7 @@ impl PaveFiller {
             }
 
             if !to_remove.is_empty() || !to_append.is_empty() {
-                let lpb = self.ds_mut().change_pave_blocks(ne);
+                let lpb = self.ds_mut().change_pave_blocks(ne)?;
                 lpb.retain(|p| !to_remove.contains(&p.id()));
                 lpb.extend(to_append);
             }
@@ -274,32 +257,18 @@ impl PaveFiller {
                         if lpbcb.is_empty() {
                             let orig = pb.borrow().original_edge();
                             let (p1, p2) = pb.borrow().range();
-                            if let Some(e_first) = self.ds().shape(orig).as_edge() {
-                                tol_e_first = bt::max_tolerance(e_first.as_shape(), ShapeEnum::Vertex);
-                                let tm = 0.5 * (p1 + p2);
-                                if let Ok(p) = AlgoTools::point_on_edge(&e_first, tm) {
-                                    pm_first = p;
-                                }
-                            }
+                            let e_first = self.edge(orig)?;
+                            tol_e_first = bt::max_tolerance(e_first.as_shape(), ShapeEnum::Vertex);
+                            pm_first = AlgoTools::point_on_edge(&e_first, 0.5 * (p1 + p2))?;
                             lpbcb.push(lpb.remove(i));
                             continue;
                         }
                         let orig = pb.borrow().original_edge();
                         let (p1, p2) = pb.borrow().range();
-                        let e_opt = self.ds().shape(orig).as_edge();
-                        let mut matched = false;
-                        if let Some(e) = e_opt {
-                            let tol_e = bt::max_tolerance(e.as_shape(), ShapeEnum::Vertex);
-                            if let Ok((0, t_out, _)) =
-                                self.context
-                                    .compute_pe(&pm_first, tol_e_first + tol_e + fuzz, &e)
-                            {
-                                if t_out > p1 && t_out < p2 {
-                                    matched = true;
-                                }
-                            }
-                        }
-                        if matched {
+                        let e = self.edge(orig)?;
+                        let tol_e = bt::max_tolerance(e.as_shape(), ShapeEnum::Vertex);
+                        let (flag, t_out, _) = self.context.compute_pe(&pm_first, tol_e_first + tol_e + fuzz, &e)?;
+                        if flag == 0 && t_out > p1 && t_out < p2 {
                             lpbcb.push(lpb.remove(i));
                         } else {
                             i += 1;
@@ -311,8 +280,9 @@ impl PaveFiller {
         }
 
         for nv in verts_to_init {
-            self.ds_mut().init_pave_blocks_for_vertex(nv);
+            self.ds_mut().init_pave_blocks_for_vertex(nv)?;
         }
+        Ok(())
     }
 }
 

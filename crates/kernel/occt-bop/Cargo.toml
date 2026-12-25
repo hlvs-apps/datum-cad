@@ -31,9 +31,11 @@ occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 occt-prim = { path = "../occt-prim" }
 
 [dev-dependencies]
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -160,7 +160,14 @@ fn line_rejects_curve<C: InterCurve + ?Sized>(
     tol_conf: f64,
     tol: f64,
 ) -> bool {
-    c2.poles_xy().is_some_and(|p| line_rejects_poles_xy(lin, d1, p, d2, tol_conf, tol))
+    let Some((poles, first, last)) = c2.hull() else {
+        return false;
+    };
+    // Beyond its ends the curve leaves the hull of its poles.
+    let eps = precision::p_confusion();
+    let from = if d2.has_first_point() { d2.fp() } else { c2.first_parameter() };
+    let to = if d2.has_last_point() { d2.lp() } else { c2.last_parameter() };
+    from >= first - eps && to <= last + eps && line_rejects_poles_xy(lin, d1, poles, d2, tol_conf, tol)
 }
 
 /// Geom2dInt_TheIntConicCurveOfGInter::Perform(conic, D1, PCurve, D2, TolConf, Tol): a circle or ellipse gets an

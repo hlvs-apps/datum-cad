@@ -15,7 +15,6 @@ use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::operands::{Operands, Piece, Placed};
-use crate::skins::OPEN;
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
 use crate::volumes::{area_of, centre_of, volume_of};
@@ -418,13 +417,7 @@ impl OcctCtx {
             if !loose && Explorer::find(whole, ShapeEnum::Solid).take(2).count() < 2 {
                 return Ok(Vec::new());
             }
-            let pieces = self.operands.pieces_of(whole, true)?;
-            if let Some((_, why)) = pieces.iter().find_map(|p| p.body.as_ref().err()) {
-                // (An open surface has no volume, and so counts nothing twice.)
-                if !why.starts_with(OPEN) {
-                    fail!(whole "a mesh in it is {why}");
-                }
-            }
+            let pieces = self.operands.bodies_that_add_up(whole)?;
             let mut told = Vec::new();
             for (x, y) in pairs_of(&pieces) {
                 let (Ok(a), Ok(b)) = (&x.body, &y.body) else {

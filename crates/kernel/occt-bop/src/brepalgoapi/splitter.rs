@@ -3,6 +3,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use occt_bopds::PaveFiller;
 use occt_topo::Shape;
 
 use crate::bopalgo::Splitter;
@@ -39,19 +40,35 @@ impl SplitterApi {
     }
 
     pub fn build(&mut self) {
+        if self.start() {
+            let args = self.arguments().iter().chain(&self.tools).cloned().collect();
+            if let Some(pf) = self.base.intersect_shapes(args, None) {
+                self.build_from(pf);
+            }
+        }
+    }
+
+    /// The pieces from intersections that were computed before.
+    pub fn build_with_filler(&mut self, pf: PaveFiller) {
+        if self.start() {
+            self.build_from(pf);
+        }
+    }
+
+    fn start(&mut self) -> bool {
         self.base.clear();
-        let args: Vec<Shape> = self.arguments().iter().chain(&self.tools).cloned().collect();
-        if self.arguments().is_empty() || args.len() < 2 {
+        if self.arguments().is_empty() || self.arguments().len() + self.tools.len() < 2 {
             self.report_mut().add_error(BopAlertKind::TooFewArguments);
-            return;
         }
-        if let Some(pf) = self.base.intersect_shapes(args, None) {
-            let mut b = Splitter::new();
-            b.set_arguments(self.arguments().to_vec());
-            b.set_tools(self.tools.clone());
-            self.base.set_options_of(&mut b.tp.builder);
-            b.perform_with_filler(pf);
-            self.base.take_result(&mut b.tp.builder);
-        }
+        !self.has_errors()
+    }
+
+    fn build_from(&mut self, pf: PaveFiller) {
+        let mut b = Splitter::new();
+        b.set_arguments(self.arguments().to_vec());
+        b.set_tools(self.tools.clone());
+        self.base.set_options_of(&mut b.tp.builder);
+        b.perform_with_filler(pf);
+        self.base.take_result(&mut b.tp.builder);
     }
 }

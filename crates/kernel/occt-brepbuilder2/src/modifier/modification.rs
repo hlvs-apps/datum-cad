@@ -311,7 +311,7 @@ impl Modification for CopyModification {
         let (s, loc) = bt::surface(f);
         let tol = bt::tolerance_face(f);
         let s = match s {
-            Some(s) if self.copy_geom => Some(Arc::new((*s).clone())),
+            Some(s) if self.copy_geom => Some(Arc::new(s.copy())),
             s => s,
         };
         Ok(Some(NewSurface { surface: s, loc, tol, rev_wires: false, rev_face: false }))
@@ -320,7 +320,7 @@ impl Modification for CopyModification {
         let (c, loc, _, _) = bt::curve(e);
         let tol = bt::tolerance_edge(e);
         let c = match c {
-            Some(c) if self.copy_geom => Some(Arc::new((*c).clone())),
+            Some(c) if self.copy_geom => Some(Arc::new(c.copy())),
             c => c,
         };
         Ok(Some((c, loc, tol)))
@@ -332,7 +332,7 @@ impl Modification for CopyModification {
         let tol = bt::tolerance_edge(e);
         let (c, _, _, _) = bt::curve_on_surface(e, f);
         let c = match c {
-            Some(c) if self.copy_geom => Some(Arc::new((*c).clone())),
+            Some(c) if self.copy_geom => Some(Arc::new(c.copy())),
             c => c,
         };
         Ok(Some((c, tol)))

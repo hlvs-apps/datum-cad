@@ -18,6 +18,10 @@ pub struct TrimmedCurve {
 }
 
 impl TrimmedCurve {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        TrimmedCurve { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_TrimmedCurve(C, U1, U2, Sense = true, theAdjustPeriodic = true).
     ///
     /// A trimmed basis is replaced by its own basis (OCCT "kills trimmed basis curves"). The basis is a copy, as in

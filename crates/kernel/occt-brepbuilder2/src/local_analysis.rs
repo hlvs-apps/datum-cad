@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `LocalAnalysis_SurfaceContinuity.{hxx,cxx}` (TKGeomAlgo): how two surfaces go on into each other at a point, with the
-//! part of `GeomLProp_SLProps` it asks. `LocalAnalysis_CurveContinuity` and the printing are not ported.
+//! part of `GeomLProp_SLProps` it asks. The curves are in [`crate::local_analysis_curve`]; the printing is not ported.
 
 use std::f64::consts::PI;
 
@@ -89,7 +89,7 @@ impl SLProps {
 }
 
 /// An angle as one between lines.
-fn acute(ang: f64) -> f64 {
+pub(crate) fn acute(ang: f64) -> f64 {
     if ang > PI / 2.0 {
         PI - ang
     } else {

@@ -33,7 +33,7 @@
 {"name": "132", "run": ["body", "(fuse (cyl 2 5) (move -5 2 -1 (chamfer 2 (box 10 10 10))))"], "volume": 865.49852, "within": 0.00187, "formula": false}
 {"name": "156", "run": ["mesh", "(revolve 360 (splineface 60 4 72 22 95 30 118 24 112 2 120 -20 92 -32 70 -15))", "0.01"], "mesh_within": 0.001, "formula": false}
 {"name": "158", "run": ["body", "(chamfer 0.5 (fuse (box 10 10 10) (move 0 5 5 (box 10 10 10))))"], "volume": 1736, "within": 0.6, "may_refuse": true, "formula": false}
-{"name": "159", "run": ["mesh", "(fuse (move 0 -10 -2 (box 20 20 2)) (move 0 0 2 (ring 3 2)))", "0.01"], "volume": 1036.87055, "within": 0.0125}
+{"name": "159", "run": ["mesh", "(fuse (move 0 -10 -2 (box 20 20 2)) (move 0 0 2 (ring 3 2)))", "0.01"], "volume": 1036.87055, "within": 0.0125, "solids": 2}
 {"name": "160", "run": ["body", "(ering 100 60 15 350)", "box"], "volume": 1727178.1, "within": 28.3, "box": [-159.998143, -159.998143, -15.0, 159.998143, 159.998143, 15.0], "tight": true}
 {"name": "161", "run": ["body", "(fuse (fuse (move 5 3 -4 (rot 1 0 0 90 (cyl 2 7))) (move -4 1 6 (box 8 16 9))) (move -5 -3 -2 (box 14 10 8)))"], "volume": 2359.95946, "within": 0.0787}
 {"name": "162", "run": ["strip"], "value": {"area_plain": [615.67773, 0.01]}}
@@ -42,7 +42,7 @@
 {"name": "165", "run": ["step", "(cut (box 20 20 20) (move 17 17 5 (cyl 3 9)))", "{scratch}"], "volume": 7745.53242, "within": 0.0846}
 {"name": "166", "run": ["step", "(chamfer 0.5 (common (move -7 8 -1 (rot 0 1 0 90 (cyl 5 7))) (move -3 5 -7 (ngon 6 5 5))))", "{scratch}"], "volume": 260.95, "within": 1.0, "may_refuse": true, "formula": false}
 {"name": "167", "run": ["step", "(cut (move 1 4 3 (cone 8 7 6)) (move -2 6 6 (rot 1 0 0 90 (cyl 5 3))))", "{scratch}"], "volume": 899.521479, "within": 0.02}
-{"name": "168", "run": ["mesh", "(mirrorx (cut (fuse (union (move -3 2 1 (ellext 6 5.5 7)) (move 6 6 2 (ngon 6 2 10))) (move 6 -3 1 (rot 1 0 0 90 (cyl 5 9)))) (move 1 1 -1 (ellext 2 4.5 4))))", "0.01"], "volume": 1522.09399, "within": 0.0703}
+{"name": "168", "run": ["mesh", "(mirrorx (cut (fuse (union (move -3 2 1 (ellext 6 5.5 7)) (move 6 6 2 (ngon 6 2 10))) (move 6 -3 1 (rot 1 0 0 90 (cyl 5 9)))) (move 1 1 -1 (ellext 2 4.5 4))))", "0.01"], "volume": 1522.09399, "within": 0.0703, "solids": 3}
 {"name": "169", "run": ["body", "(sweptalong 0 0 200 (box 10 20 30))"], "volume": 46000, "within": 0.047, "formula": false}
 {"name": "173", "run": ["body", "(fillet 2.5 (box 10 10 4))"], "refuse": true, "formula": false}
 {"name": "180", "run": ["gap", "(cone 6.75 1 8)", "(move 8.5 9.8 12.2 (cyl 4 7))"], "value": {"gap": [8.925197, 0.001]}}

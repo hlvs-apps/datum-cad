@@ -3,7 +3,7 @@
 
 use super::distinct;
 use crate::Outcome;
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_topo::brep::tool;
 use occt_topo::{top_exp, Edge, Face, Shape, ShapeEnum};
 
@@ -26,28 +26,29 @@ pub fn is_upright(e: &Edge) -> bool {
     (p.x() - q.x()).hypot(p.y() - q.y()) <= 1e-6 && (p.z() - q.z()).abs() >= 1e-6
 }
 
-pub fn fillet(s: &Shape, r: f64, chosen: impl Fn(&Edge) -> bool) -> Outcome<Shape> {
-    let mut m = MakeFillet::new(s.clone());
-    for e in edges(s, chosen)? {
-        m.add_radius(r, &e);
-    }
-    m.build();
+/// The shape of a fillet or a chamfer.
+fn made(mut m: impl LocalOperation, what: &str) -> Outcome<Shape> {
+    m.build()?;
     if !m.is_done() {
-        return Err("fillet: not done".into());
+        return Err(format!("{what}: not done").into());
     }
-    Ok(m.shape()?.clone())
+    Ok(m.shape()?)
+}
+
+pub fn fillet(s: &Shape, r: f64, chosen: impl Fn(&Edge) -> bool) -> Outcome<Shape> {
+    let mut m = MakeFillet::new(s, FilletShape::Rational);
+    for e in edges(s, chosen)? {
+        m.add_radius(r, &e)?;
+    }
+    made(m, "fillet")
 }
 
 pub fn chamfer(s: &Shape, size: f64, chosen: impl Fn(&Edge) -> bool) -> Outcome<Shape> {
-    let mut m = MakeChamfer::new(s.clone());
+    let mut m = MakeChamfer::new(s);
     for e in edges(s, chosen)? {
-        m.add_sym(size, &e);
+        m.add_dist(size, &e)?;
     }
-    m.build();
-    if !m.is_done() {
-        return Err("chamfer: not done".into());
-    }
-    Ok(m.shape()?.clone())
+    made(m, "chamfer")
 }
 
 /// The face with every corner rounded.

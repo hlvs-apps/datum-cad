@@ -34,8 +34,7 @@ impl MakeThickSolid {
     }
 
     /// `MakeThickSolidByJoin`: the solid without `closing_faces`, with walls of the thickness `offset`, outwards when
-    /// it is
-    /// > 0. The other arguments are those of `MakeOffsetShape::perform_by_join`.
+    /// it is above 0. The other arguments are those of `MakeOffsetShape::perform_by_join`.
     pub fn make_thick_solid_by_join(
         &mut self,
         s: &Shape,

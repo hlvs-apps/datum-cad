@@ -6,7 +6,6 @@ use occt_testkit::{f, golden};
 use occt_topo::{top_exp, IndexedMapOfShape, ShapeEnum};
 
 #[test]
-#[ignore = "fault: RemoveFeatures is not BOPAlgo_RemoveFeatures but an algorithm of its own, and refuses or loses parts"]
 fn a_feature_taken_away_leaves_the_body_before_it() {
     let (mut wrong, mut n) = (vec![], 0);
     for c in &golden("gchk_defeature") {

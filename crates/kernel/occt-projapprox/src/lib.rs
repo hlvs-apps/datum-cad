@@ -21,13 +21,13 @@
 )]
 
 pub mod error;
+pub mod brep_tool;
 pub use occt_approx::{app_cont, compute_cline};
 pub mod curve;
 pub mod compute_approx;
 pub mod projected_curve;
 pub mod project_on_plane;
 pub mod geom_api;
-pub mod brep_tool;
 pub mod geom_proj_lib;
 pub mod polar;
 pub mod prj_resolve;

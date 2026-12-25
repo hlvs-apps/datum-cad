@@ -87,7 +87,6 @@ pub trait ShapeSetClass {
 
 /// A set of elements (edges, faces) that are put together to wires or shells by their common subshapes.
 pub struct ShapeSet {
-    pub(crate) shape_type: ShapeEnum,
     pub(crate) sub_shape_type: ShapeEnum,
     pub(crate) sub_shape_explorer: ShapeExplorer,
     pub(crate) start_shapes: Vec<Shape>,
@@ -99,7 +98,6 @@ pub struct ShapeSet {
     shapes: Vec<Shape>,
     shapes_index: usize,
     pub(crate) current_shape: Shape,
-    pub(crate) current_shape_neighbours: Vec<Shape>,
     omss: IndexedMapOfOrientedShape,
     omes: IndexedMapOfOrientedShape,
     omsh: IndexedMapOfOrientedShape,
@@ -119,13 +117,10 @@ impl ShapeSetClass for ShapeSet {
 impl ShapeSet {
     /// `TopOpeBRepBuild_ShapeSet(SubShapeType, checkshape = true)`: the C++ sets the check to `false` whatever is asked.
     pub fn new(sub_shape_type: ShapeEnum, _check_shape: bool) -> Result<Self> {
-        let shape_type = match sub_shape_type {
-            ShapeEnum::Edge => ShapeEnum::Face,
-            ShapeEnum::Vertex => ShapeEnum::Edge,
-            _ => return Err(Error::Program("TopOpeBRepBuild_ShapeSet : bad ShapeType")),
-        };
+        if !matches!(sub_shape_type, ShapeEnum::Edge | ShapeEnum::Vertex) {
+            return Err(Error::Program("TopOpeBRepBuild_ShapeSet : bad ShapeType"));
+        }
         Ok(Self {
-            shape_type,
             sub_shape_type,
             sub_shape_explorer: ShapeExplorer::default(),
             start_shapes: Vec::new(),
@@ -136,7 +131,6 @@ impl ShapeSet {
             shapes: Vec::new(),
             shapes_index: 0,
             current_shape: Shape::default(),
-            current_shape_neighbours: Vec::new(),
             omss: IndexedMapOfOrientedShape::new(),
             omes: IndexedMapOfOrientedShape::new(),
             omsh: IndexedMapOfOrientedShape::new(),

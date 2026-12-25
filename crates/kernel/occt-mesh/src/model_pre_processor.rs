@@ -3,7 +3,7 @@
 //! triangulations that the faces have will do. The others are taken off.
 
 use crate::data::{EdgeData, FaceData, ModelData, Parameters, STATUS_FAILURE, STATUS_OUTDATED, STATUS_REUSED};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::range_splitter::{RangeSplitter, SplitterKind};
 use crate::shape_tool::is_consistent;
 use occt_geom::geom2d::GeomCurve2d;
@@ -45,14 +45,14 @@ fn cone_step(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Para
 }
 
 /// splitCurve: the parameters `step` apart from each other between the first and the last one.
-fn inner_parameters(parameters: &[f64], step: f64) -> Vec<f64> {
-    let (Some(&first), Some(&last)) = (parameters.first(), parameters.last()) else { return Vec::new() };
+fn inner_parameters(parameters: &[f64], step: f64) -> Result<Vec<f64>> {
+    let (Some(&first), Some(&last)) = (parameters.first(), parameters.last()) else { return Ok(Vec::new()) };
     let (sign, length) = if first > last { (-1.0, first - last) } else { (1.0, last - first) };
-    // (Without an end where the step is none.)
-    if !(step > 0.0 && length / step < 1e6) {
-        return Vec::new();
+    // Other than OCCT (DEPARTURES.md), which goes on until the memory is full. (A step that is no number gives no points.)
+    if length / step >= 1e6 {
+        return Err(Error::Failure("the seam of a cone needs more than a million points"));
     }
-    (1..)
+    Ok((1..)
         .map(|i| first + i as f64 * step * sign)
         .take_while(|t| {
             if first > last {
@@ -61,7 +61,7 @@ fn inner_parameters(parameters: &[f64], step: f64) -> Vec<f64> {
                 t - last < -precision::p_confusion()
             }
         })
-        .collect()
+        .collect())
 }
 
 /// SeamEdgeAmplifier::splitEdge: new points on the seam in space and on both its sides.
@@ -74,7 +74,7 @@ fn split_seam(edge: &mut EdgeData, face: &FaceData, step: f64) -> Result<bool> {
         return Ok(false);
     }
     let dt = (last - first).abs() / modulus * step;
-    let inner = inner_parameters(&edge.curve.parameters, dt);
+    let inner = inner_parameters(&edge.curve.parameters, dt)?;
     if inner.is_empty() {
         return Ok(false);
     }
@@ -90,7 +90,7 @@ fn split_seam(edge: &mut EdgeData, face: &FaceData, step: f64) -> Result<bool> {
         std::mem::swap(&mut pc1, &mut pc2);
     }
     for (side, pc) in edge.pcurves.iter_mut().zip([pc1, pc2]) {
-        for t in inner_parameters(&side.parameters, dt) {
+        for t in inner_parameters(&side.parameters, dt)? {
             side.insert_point(side.len() - 1, pc.d0(t)?, t);
         }
     }
@@ -137,7 +137,10 @@ fn nullify_face(face: &FaceData, edges: &[EdgeData]) -> Result<()> {
 pub fn pre_process_model(model: &mut ModelData, params: &Parameters) -> Result<bool> {
     let ModelData { faces, edges, .. } = model;
     for (i, face) in faces.iter_mut().enumerate() {
-        amplify_seam(face, i, edges, params)?;
+        match amplify_seam(face, i, edges, params) {
+            Err(Error::Failure(_)) => face.set_status(STATUS_FAILURE),
+            r => r?,
+        }
     }
     for face in faces.iter_mut() {
         check_triangulation(face, params);

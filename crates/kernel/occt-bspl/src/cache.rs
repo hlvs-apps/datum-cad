@@ -73,6 +73,9 @@ impl CacheParams {
 
     /// LocateParameter: finds the span of `p`; returns the (possibly normalised) parameter.
     pub fn locate_parameter(&mut self, p: f64, flat_knots: &[f64]) -> f64 {
+        // The last digits of a parameter that was brought back into the period may take it over the other end. OCCT looks
+        // for the span one round away then, and goes on along the polynomial of that span for the whole round.
+        let p = if self.is_periodic { p.max(self.first_parameter).min(self.last_parameter) } else { p };
         let (si, np) = locate_parameter(self.degree, flat_knots, None, p, self.is_periodic, 0);
         self.span_index = si;
         self.span_start = flat_knots[(si - 1) as usize];

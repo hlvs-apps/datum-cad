@@ -6,11 +6,21 @@
 
 //! `TopOpeBRepTool_ShapeClassifier.{hxx,cxx}`.
 
-use occt_gp::{Pnt, Pnt2d};
-use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, State};
+use occt_classify::brep_class3d::SolidExplorer;
+use occt_classify::fclass2d::FClass2d;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::GeomCurve;
+use occt_gp::{precision, Pnt, Pnt2d};
+use occt_topo::brep::tool as bt;
+use occt_topo::{
+    top_exp, topods, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State,
+};
 
 use crate::error::{Error, Result};
-use crate::tool::SolidClassifier;
+use crate::tool::{fc2d_curve_on_surface, SolidClassifier};
+
+/// Where on an edge the point to classify is taken.
+const T: f64 = 0.127956477;
 
 /// Classifies a shape against a reference shape, with a point of it that avoids given shapes.
 pub struct ShapeClassifier {
@@ -20,8 +30,8 @@ pub struct ShapeClassifier {
     /// The C++ keeps a pointer to the list.
     p_av_ls: Option<Vec<Shape>>,
     map_av_s: IndexedMapOfShape,
-    mre: IndexedMapOfShape,
-    mre_n: i32,
+    /// The number of edges of a reference face with the same domain, 0 for one closed edge.
+    mre_n: usize,
     mre_done: bool,
     state: State,
     edge: Edge,
@@ -49,7 +59,6 @@ impl Default for ShapeClassifier {
             av_s: Shape::default(),
             p_av_ls: None,
             map_av_s: IndexedMapOfShape::new(),
-            mre: IndexedMapOfShape::new(),
             mre_n: 0,
             mre_done: false,
             state: State::Unknown,
@@ -88,14 +97,22 @@ impl ShapeClassifier {
         self.state
     }
 
-    /// `P2D()`.
-    pub fn p2d(&self) -> &Pnt2d {
-        &self.p2d
+    /// `P2D()`: the point that was classified on a face.
+    pub fn p2d(&self) -> Result<&Pnt2d> {
+        if self.p2d_def {
+            Ok(&self.p2d)
+        } else {
+            Err(Error::Program("ShapeClassifier::P2D undefined"))
+        }
     }
 
-    /// `P3D()`.
-    pub fn p3d(&self) -> &Pnt {
-        &self.p3d
+    /// `P3D()`: the point that was classified in space.
+    pub fn p3d(&self) -> Result<&Pnt> {
+        if self.p3d_def {
+            Ok(&self.p3d)
+        } else {
+            Err(Error::Program("ShapeClassifier::P3D undefined"))
+        }
     }
 
     /// `HasAvLS()`.
@@ -105,79 +122,324 @@ impl ShapeClassifier {
 }
 
 impl ShapeClassifier {
-    /// `TopOpeBRepTool_ShapeClassifier::ClearCurrent`, TopOpeBRepTool_ShapeClassifier.cxx line 78.
-    pub fn clear_current(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::ClearCurrent"))
+    /// `ClearAll()`.
+    pub fn clear_all(&mut self) {
+        self.clear_current();
+        self.solid_classifier.clear();
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::SetReference`, TopOpeBRepTool_ShapeClassifier.cxx line 110.
+    /// `ClearCurrent()`: forgets everything but the solid classifier.
+    pub fn clear_current(&mut self) {
+        self.same_domain = -1;
+        self.s.nullify();
+        self.ref_.nullify();
+        self.av_s.nullify();
+        self.map_av_s.clear();
+        self.mre_n = 0;
+        self.mre_done = false;
+        self.state = State::Unknown;
+        self.edge = Edge::default();
+        self.face = Face::default();
+        self.p3d_def = false;
+        self.p2d_def = false;
+    }
+
+    /// `SetReference(SRef)`: the shape that the next `state_shape_reference` classifies against.
     pub fn set_reference(&mut self, s_ref: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::SetReference"))
+        self.ref_ = s_ref.clone();
+        self.map_ref()
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::MapRef`, TopOpeBRepTool_ShapeClassifier.cxx line 118.
+    /// `MapRef()`: counts the edges of a reference face with the same domain.
     pub fn map_ref(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::MapRef"))
+        self.mre_n = 0;
+        if self.ref_.is_null() {
+            return Err(Error::NullObject("TopOpeBRepTool_ShapeClassifier::MapRef"));
+        }
+        if self.ref_.shape_type() == ShapeEnum::Face && self.same_domain == 1 {
+            let mut mre = IndexedMapOfShape::new();
+            top_exp::map_shapes(&self.ref_, ShapeEnum::Edge, &mut mre);
+            self.mre_n = mre.extent();
+            if self.mre_n == 1 {
+                let (v1, v2) = top_exp::vertices(&topods::edge(mre.find_key(1))?, false);
+                if v1.is_same(&v2) {
+                    self.mre_n = 0;
+                }
+            }
+        }
+        self.mre_done = true;
+        Ok(())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateShapeShape`, TopOpeBRepTool_ShapeClassifier.cxx line 143.
-    /// C++ defaults: `samedomain = 0`.
+    /// `StateShapeShape(S, SRef, samedomain = 0)`: the state of `S` in `SRef`.
     pub fn state_shape_shape(&mut self, s: &Shape, s_ref: &Shape, samedomain: i32) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateShapeShape"))
+        self.clear_current();
+        self.same_domain = samedomain;
+        self.ref_ = s_ref.clone();
+        self.state_shape_reference(s, &Shape::default())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateShapeShape`, TopOpeBRepTool_ShapeClassifier.cxx line 159.
+    /// `StateShapeShape(S, AvS, SRef)`: with a point of `S` that is not on `AvS`.
     pub fn state_shape_shape_avoiding(&mut self, s: &Shape, av_s: &Shape, s_ref: &Shape) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateShapeShape"))
+        self.clear_current();
+        self.ref_ = s_ref.clone();
+        self.state_shape_reference(s, av_s)
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateShapeShape`, TopOpeBRepTool_ShapeClassifier.cxx line 174.
+    /// `StateShapeShape(S, AvLS, SRef)`: with a point of `S` that is not on a shape of the list.
     pub fn state_shape_shape_avoiding_list(&mut self, s: &Shape, av_ls: &[Shape], s_ref: &Shape) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateShapeShape"))
+        self.clear_current();
+        self.ref_ = s_ref.clone();
+        self.state_shape_reference_avoiding_list(s, av_ls)
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateShapeReference`, TopOpeBRepTool_ShapeClassifier.cxx line 190.
+    /// `StateShapeReference(S, AvS)`.
     pub fn state_shape_reference(&mut self, s: &Shape, av_s: &Shape) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateShapeReference"))
+        self.s = s.clone();
+        self.av_s = av_s.clone();
+        self.p_av_ls = None;
+        self.perform()?;
+        Ok(self.state)
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateShapeReference`, TopOpeBRepTool_ShapeClassifier.cxx line 202.
+    /// `StateShapeReference(S, AvLS)`.
     pub fn state_shape_reference_avoiding_list(&mut self, s: &Shape, av_ls: &[Shape]) -> Result<State> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateShapeReference"))
+        self.s = s.clone();
+        self.av_s.nullify();
+        self.p_av_ls = Some(av_ls.to_vec());
+        self.perform()?;
+        Ok(self.state)
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::FindEdge`, TopOpeBRepTool_ShapeClassifier.cxx line 222.
+    /// Is the shape one to avoid?
+    fn to_avoid(&self, s: &Shape) -> bool {
+        self.map_av_s.contains(s) || (!self.av_s.is_null() && s.is_same(&self.av_s))
+    }
+
+    /// `FindEdge()`: an edge of the shape to classify, of its first face when it has one.
     pub fn find_edge(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::FindEdge"))
+        self.edge = Edge::default();
+        self.face = Face::default();
+        if self.s.shape_type() < ShapeEnum::Face {
+            self.find_face(&self.s.clone())?;
+            self.find_edge_of(&self.face.as_shape().clone())
+        } else {
+            self.find_edge_of(&self.s.clone())
+        }
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::FindEdge`, TopOpeBRepTool_ShapeClassifier.cxx line 241.
+    /// `FindEdge(S)`.
     pub fn find_edge_of(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::FindEdge"))
+        self.edge = Edge::default();
+        if s.is_null() {
+            return Ok(());
+        }
+        let avoids = self.has_av_ls() || !self.av_s.is_null();
+        let of_edge = s.shape_type() == ShapeEnum::Edge;
+        let from = if self.face.is_null() { s } else { self.face.as_shape() };
+        for e in Explorer::find(from, ShapeEnum::Edge) {
+            let e = topods::edge(&e)?;
+            let avoid = if avoids { self.to_avoid(&e) } else { bt::degenerated(&e) && !of_edge };
+            if !avoid {
+                self.edge = e;
+                break;
+            }
+        }
+        Ok(())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::FindFace`, TopOpeBRepTool_ShapeClassifier.cxx line 289.
+    /// `FindFace(S)`.
     pub fn find_face(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::FindFace"))
+        self.face = Face::default();
+        let avoids = self.has_av_ls() || !self.av_s.is_null();
+        for f in Explorer::find(s, ShapeEnum::Face) {
+            if !avoids || !self.to_avoid(&f) {
+                self.face = topods::face(&f)?;
+                break;
+            }
+        }
+        Ok(())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::Perform`, TopOpeBRepTool_ShapeClassifier.cxx line 318.
+    /// `BRepClass3d_SolidExplorer::FindAPointInTheFace(F, P)` for the shape to classify.
+    fn find_a_point_in_the_face(&mut self) -> Result<()> {
+        let found = SolidExplorer::find_a_point_in_the_face(&topods::face(&self.s)?, 0.1)?;
+        self.p3d_def = found.is_some();
+        if let Some((p, ..)) = found {
+            self.p3d = p;
+        }
+        Ok(())
+    }
+
+    /// `Perform()`.
     pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::Perform"))
+        self.state = State::Unknown;
+        if self.s.is_null() || self.ref_.is_null() {
+            return Ok(());
+        }
+        if !self.mre_done {
+            self.map_ref()?;
+        }
+
+        if !self.av_s.is_null() || self.has_av_ls() {
+            // With the edges of the shapes to avoid: an edge of a face to avoid would not do either.
+            self.map_av_s.clear();
+            let avoid = if self.av_s.is_null() {
+                self.p_av_ls.as_deref().unwrap_or_default()
+            } else {
+                std::slice::from_ref(&self.av_s)
+            };
+            let t = avoid.iter().find(|s| !s.is_null()).map(|s| s.shape_type());
+            if matches!(t, Some(ShapeEnum::Face | ShapeEnum::Edge)) {
+                for s in avoid {
+                    if t == Some(ShapeEnum::Face) {
+                        self.map_av_s.add(s);
+                    }
+                    top_exp::map_shapes(s, ShapeEnum::Edge, &mut self.map_av_s);
+                }
+            }
+        } else if self.s.shape_type() == ShapeEnum::Face {
+            self.find_a_point_in_the_face()?;
+        }
+
+        let t_r = self.ref_.shape_type();
+        let in_space = t_r <= ShapeEnum::Solid;
+        match self.s.shape_type() {
+            ShapeEnum::Vertex => {
+                if in_space {
+                    let p = bt::pnt(&topods::vertex(&self.s)?);
+                    self.state_p3d_reference(&p)?;
+                }
+            }
+            ShapeEnum::Edge | ShapeEnum::Wire => {
+                if t_r == ShapeEnum::Face || in_space {
+                    self.find_edge()?;
+                    self.state_edge_reference()?;
+                }
+            }
+            ShapeEnum::Face => {
+                if t_r == ShapeEnum::Face {
+                    self.find_edge()?;
+                    if self.same_domain == 1 {
+                        self.state_edge_reference()?;
+                    } else {
+                        if !self.p3d_def {
+                            self.find_a_point_in_the_face()?;
+                        }
+                        if !self.p3d_def {
+                            self.state = State::Unknown;
+                            return Err(Error::Program("TopOpeBRepTool_ShapeClassifier !P3Ddef"));
+                        }
+                        let p = self.p3d;
+                        self.state_p3d_reference(&p)?;
+                    }
+                } else if in_space {
+                    self.find_edge()?;
+                    if self.p3d_def {
+                        let p = self.p3d;
+                        self.state_p3d_reference(&p)?;
+                    } else {
+                        self.state_edge_reference()?;
+                    }
+                }
+            }
+            ShapeEnum::Shell | ShapeEnum::Solid => {
+                if in_space {
+                    self.find_edge()?;
+                    self.state_edge_reference()?;
+                }
+            }
+            _ => return Err(Error::Program("StateShapeShape : bad operands")),
+        }
+
+        if matches!(self.ref_.orientation(), Orientation::External | Orientation::Internal) && self.state == State::In {
+            self.state = State::Out;
+        }
+        Ok(())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateEdgeReference`, TopOpeBRepTool_ShapeClassifier.cxx line 487.
+    /// The point of the edge to classify, on its 3D curve.
+    fn point_of_edge(&self) -> Result<Pnt> {
+        let (Some(c3d), f3d, l3d) = bt::curve_transformed(&self.edge)? else {
+            return Err(Error::Program("StateShapeShape : no 3d curve"));
+        };
+        Ok(c3d.d0((1.0 - T) * f3d + T * l3d)?)
+    }
+
+    /// `StateEdgeReference()`: the state of a point of the edge that was found.
     pub fn state_edge_reference(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateEdgeReference"))
+        self.state = State::Unknown;
+        if self.edge.is_null() || self.ref_.is_null() {
+            return Ok(());
+        }
+        let t_r = self.ref_.shape_type();
+        if t_r == ShapeEnum::Face && self.same_domain != 0 {
+            let f = topods::face(&self.ref_)?;
+            let (mut f2d, mut l2d, mut tol2d) = (0.0, 0.0, 0.0);
+            let c2d = fc2d_curve_on_surface(&self.edge, &f, &mut f2d, &mut l2d, &mut tol2d, true)?;
+            let c2d = c2d.ok_or(Error::Program("StateShapeShape : no 2d curve"))?;
+            let p2d = c2d.d0((1.0 - T) * f2d + T * l2d)?;
+            self.state_p2d_reference(&p2d)
+        } else if t_r == ShapeEnum::Face || t_r <= ShapeEnum::Solid {
+            let p3d = if t_r != ShapeEnum::Face && bt::degenerated(&self.edge) {
+                let v = top_exp::first_vertex(&self.edge, false);
+                if v.is_null() {
+                    return Err(Error::NullObject("TopOpeBRepTool_ShapeClassifier::StateEdgeReference"));
+                }
+                bt::pnt(&v)
+            } else {
+                self.point_of_edge()?
+            };
+            self.state_p3d_reference(&p3d)
+        } else {
+            Err(Error::Program("StateShapeShape : bad operands"))
+        }
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateP2DReference`, TopOpeBRepTool_ShapeClassifier.cxx line 585.
+    /// `StateP2DReference(P2D)`: in the reference, which has to be a face.
     pub fn state_p2d_reference(&mut self, p2d: &Pnt2d) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateP2DReference"))
+        self.state = State::Unknown;
+        if self.ref_.is_null() {
+            return Ok(());
+        }
+        if self.ref_.shape_type() != ShapeEnum::Face {
+            return Err(Error::Program("StateShapeShape : bad operands"));
+        }
+        if self.mre_n == 1 {
+            for e in Explorer::find(&self.ref_, ShapeEnum::Edge) {
+                match e.orientation() {
+                    Orientation::External => self.state = State::Out,
+                    Orientation::Internal => self.state = State::In,
+                    _ => break,
+                }
+            }
+        } else {
+            self.p2d = *p2d;
+            self.p2d_def = true;
+            let f = topods::face(&self.ref_)?.oriented(Orientation::Forward);
+            self.state = FClass2d::new(&f, 1.0e-8)?.perform(p2d, true)?;
+        }
+        Ok(())
     }
 
-    /// `TopOpeBRepTool_ShapeClassifier::StateP3DReference`, TopOpeBRepTool_ShapeClassifier.cxx line 641.
+    /// `StateP3DReference(P3D)`: in the solids of the reference.
     pub fn state_p3d_reference(&mut self, p3d: &Pnt) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_ShapeClassifier::StateP3DReference"))
+        self.state = State::Unknown;
+        if self.ref_.is_null() {
+            return Ok(());
+        }
+        let t_r = self.ref_.shape_type();
+        if t_r > ShapeEnum::Solid {
+            return Err(Error::Program("StateShapeShape : bad operands"));
+        }
+        self.p3d = *p3d;
+        self.p3d_def = true;
+        for so in Explorer::find(&self.ref_, ShapeEnum::Solid) {
+            self.state = self.solid_classifier.classify_in_solid(&topods::solid(&so)?, p3d, precision::confusion())?;
+            if matches!(self.state, State::In | State::On) {
+                break;
+            }
+        }
+        Ok(())
     }
 }

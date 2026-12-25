@@ -394,7 +394,7 @@ impl GeomAdaptorCurve {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
+                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
                     return Ok(1);
                 }
                 let degree = bs.degree();
@@ -413,7 +413,7 @@ impl GeomAdaptorCurve {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
+                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
                     return Ok(vec![self.first, self.last]);
                 }
                 let degree = bs.degree();
@@ -891,6 +891,12 @@ pub(crate) fn bspl_intervals(
         let lower = knots[0];
         let upper = knots[knots.len() - 1];
         period = upper - lower;
+        // Other than OCCT (DEPARTURES.md), which turns round for ever, or fills the memory with the intervals.
+        const MAX_PERIODS: f64 = 1.0e6;
+        let periods = (last.max(upper) - first.min(lower)) / period;
+        if !(periods <= MAX_PERIODS) {
+            return Err(Error::Range("BSplCLib::Intervals"));
+        }
         while cur_first < lower {
             cur_first += period;
             first_period -= 1;

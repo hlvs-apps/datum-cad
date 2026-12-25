@@ -109,14 +109,13 @@ fn get_real_knots(tmin: f64, tmax: f64, knots: &[f64]) -> Vec<f64> {
     r
 }
 
-/// The curve that says where one formula ends and the next begins. An offset curve has the knots of its basis, which OCCT
-/// passes over.
+/// The curve that has the spans of `c`: an offset has those of what it is the offset of.
 fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
     loop {
         c = match c {
             Curve::Trimmed(t) => t.basis_curve(),
             Curve::Offset(o) => o.basis_curve(),
-            c => return c,
+            _ => return c,
         };
     }
 }
@@ -147,14 +146,16 @@ fn basis_curve_subs(c: &Curve) -> i32 {
     }
 }
 
+/// A full turn in three parts.
+fn fill_turn(knots: &mut [f64]) {
+    for (knot, thirds) in knots.iter_mut().zip([0.0, 2.0, 4.0, 6.0]) {
+        *knot = PI * thirds / 3.0;
+    }
+}
+
 fn fill_basis_curve_knots(c: &Curve, first: f64, last: f64, knots: &mut [f64]) {
     match unwrap_basis_curve(c) {
-        Curve::Circle(_) | Curve::Ellipse(_) => {
-            knots[0] = 0.0;
-            knots[1] = PI * 2.0 / 3.0;
-            knots[2] = PI * 4.0 / 3.0;
-            knots[3] = PI * 6.0 / 3.0;
-        }
+        Curve::Circle(_) | Curve::Ellipse(_) => fill_turn(knots),
         Curve::BSpline(b) => {
             let src = b.knots();
             let n = knots.len();
@@ -163,6 +164,67 @@ fn fill_basis_curve_knots(c: &Curve, first: f64, last: f64, knots: &mut [f64]) {
         _ => {
             knots[0] = first;
             knots[1] = last;
+        }
+    }
+}
+
+/// How the surface under an offset runs along U or V: the offset has the same spans. OCCT takes no notice of them.
+enum Along<'a> {
+    Spline(i32, &'a [f64]),
+    Curve(&'a Curve),
+    Round,
+    Straight,
+    Other,
+}
+
+impl Along<'_> {
+    fn of(s: Option<&Surface>, is_u: bool) -> Along<'_> {
+        let Some(mut s) = s else { return Along::Other };
+        loop {
+            return match s {
+                Surface::Offset(o) => {
+                    s = o.basis_surface();
+                    continue;
+                }
+                Surface::RectangularTrimmed(t) => {
+                    s = t.basis_surface();
+                    continue;
+                }
+                Surface::BSpline(b) if is_u => Along::Spline(b.u_degree(), b.u_knots()),
+                Surface::BSpline(b) => Along::Spline(b.v_degree(), b.v_knots()),
+                Surface::LinearExtrusion(e) if is_u => Along::Curve(e.basis_curve()),
+                Surface::LinearExtrusion(_) => Along::Straight,
+                Surface::Revolution(_) if is_u => Along::Round,
+                Surface::Revolution(r) => Along::Curve(r.basis_curve()),
+                _ => Along::Other,
+            };
+        }
+    }
+
+    fn degree(&self) -> i32 {
+        match self {
+            Along::Spline(degree, _) => *degree,
+            Along::Curve(c) => basis_curve_s_degree(c),
+            Along::Straight => 1,
+            Along::Round | Along::Other => 2,
+        }
+    }
+
+    fn subs(&self) -> i32 {
+        match self {
+            Along::Spline(_, knots) => knots.len() as i32,
+            Along::Curve(c) => basis_curve_subs(c),
+            Along::Round => 4,
+            Along::Straight | Along::Other => 2,
+        }
+    }
+
+    fn fill_knots(&self, first: f64, last: f64, knots: &mut [f64]) {
+        match self {
+            Along::Spline(_, from) => knots.copy_from_slice(&from[..knots.len()]),
+            Along::Curve(c) => fill_basis_curve_knots(c, first, last, knots),
+            Along::Round => fill_turn(knots),
+            Along::Straight | Along::Other => (knots[0], knots[1]) = (first, last),
         }
     }
 }
@@ -403,6 +465,7 @@ impl GFace {
                 };
                 (nu, 1)
             }
+            SurfaceType::OffsetSurface => (Along::of(geom_surface(s), true).degree(), Along::of(geom_surface(s), false).degree()),
             _ => (2, 2),
         };
         real_to_int((s_coeff(eps) * (nu + 1).max(nv + 1) as f64).ceil()).min(gauss_points_max())
@@ -427,6 +490,7 @@ impl GFace {
                     2
                 }
             }
+            SurfaceType::OffsetSurface => Along::of(geom_surface(s), true).subs(),
             _ => 2,
         };
         n - 1
@@ -449,6 +513,7 @@ impl GFace {
                     2
                 }
             }
+            SurfaceType::OffsetSurface => Along::of(geom_surface(s), false).subs(),
             _ => 2,
         };
         n - 1
@@ -462,12 +527,7 @@ impl GFace {
             | SurfaceType::Cone
             | SurfaceType::Sphere
             | SurfaceType::Torus
-            | SurfaceType::SurfaceOfRevolution => {
-                knots[0] = 0.0;
-                knots[1] = PI * 2.0 / 3.0;
-                knots[2] = PI * 4.0 / 3.0;
-                knots[3] = PI * 6.0 / 3.0;
-            }
+            | SurfaceType::SurfaceOfRevolution => fill_turn(knots),
             SurfaceType::BSplineSurface => {
                 let src = s.bspline().expect("B-spline").u_knots();
                 let n = knots.len();
@@ -486,6 +546,9 @@ impl GFace {
                     knots[1] = s.last_u_parameter();
                 }
             }
+            SurfaceType::OffsetSurface => {
+                Along::of(geom_surface(s), true).fill_knots(s.first_u_parameter(), s.last_u_parameter(), knots)
+            }
             _ => {
                 knots[0] = s.first_u_parameter();
                 knots[1] = s.last_u_parameter();
@@ -502,12 +565,7 @@ impl GFace {
                 knots[1] = 0.0;
                 knots[2] = PI / 2.0;
             }
-            SurfaceType::Torus => {
-                knots[0] = 0.0;
-                knots[1] = PI * 2.0 / 3.0;
-                knots[2] = PI * 4.0 / 3.0;
-                knots[3] = PI * 6.0 / 3.0;
-            }
+            SurfaceType::Torus => fill_turn(knots),
             SurfaceType::BSplineSurface => {
                 let src = s.bspline().expect("B-spline").v_knots();
                 let n = knots.len();
@@ -525,6 +583,9 @@ impl GFace {
                     knots[0] = s.first_v_parameter();
                     knots[1] = s.last_v_parameter();
                 }
+            }
+            SurfaceType::OffsetSurface => {
+                Along::of(geom_surface(s), false).fill_knots(s.first_v_parameter(), s.last_v_parameter(), knots)
             }
             _ => {
                 knots[0] = s.first_v_parameter();
@@ -585,12 +646,7 @@ impl GFace {
     pub fn l_knots(&self, knots: &mut [f64]) {
         let c = self.c();
         match c.get_type() {
-            CurveType::Circle | CurveType::Ellipse => {
-                knots[0] = 0.0;
-                knots[1] = PI * 2.0 / 3.0;
-                knots[2] = PI * 4.0 / 3.0;
-                knots[3] = PI * 6.0 / 3.0;
-            }
+            CurveType::Circle | CurveType::Ellipse => fill_turn(knots),
             CurveType::BSplineCurve => {
                 let b = c.bspline().expect("B-spline");
                     let n = knots.len();

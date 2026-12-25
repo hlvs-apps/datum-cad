@@ -19,8 +19,8 @@ use occt_int2d::GInter;
 use occt_topo::brep::{tool, Continuity};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::top_tools::IndexedMapOfShape;
-use occt_topo::topods::{Builder as BRepBuilder, Edge, Face, Vertex, Wire};
-use occt_topo::{Orientation, ShapeEnum};
+use occt_topo::topods::{self, Builder as BRepBuilder, Edge, Face, Vertex};
+use occt_topo::{Orientation, Shape, ShapeEnum};
 use std::f64::consts::PI;
 use std::sync::Arc;
 use ConstructionError as Status;
@@ -365,18 +365,17 @@ impl Builder {
         let new1 = rebuilt_edge(kind, &e1, &basis1, &common, &connection1, &mut made)?;
         let new2 = rebuilt_edge(kind, &e2, &basis2, &common, &connection2, &mut made)?;
 
-        let b = BRepBuilder;
-        let new_wire = b.make_wire();
-        for e in edges_of(&self.new_face) {
-            if !e.is_same(&e1) && !e.is_same(&e2) && !e.is_same(removed) {
-                b.add(&new_wire, &e)?;
-            } else if e == e1 {
-                b.add(&new_wire, &new1)?;
-            } else if e == e2 {
-                b.add(&new_wire, &new2)?;
+        let ends = [&e1, &e2, removed];
+        let replace = |e: &Edge| {
+            if *e == e1 {
+                vec![new1.clone()]
+            } else if *e == e2 {
+                vec![new2.clone()]
+            } else {
+                Vec::new()
             }
-        }
-        self.new_face = self.face_of(&new_wire)?;
+        };
+        self.new_face = self.with_edges_replaced(&ends, replace, None)?;
 
         self.unbind(&basis1);
         if !basis1.is_same(&new1) {
@@ -389,14 +388,63 @@ impl Builder {
         Ok(common)
     }
 
-    /// BRepLib_MakeFace on the plane of the first face.
-    fn face_of(&self, w: &Wire) -> Result<Face> {
-        let p = BRepAdaptorSurface::new(&self.ref_face, true)?.plane()?;
-        Ok(MakeFace::surface_wire(&plane(&p), w, true)?.face_result()?.clone())
+    /// The new face with other edges in the place of those that are the same as one of `old`. `closed` is the mark of
+    /// the wire that changes; without it that wire has none.
+    ///
+    /// Every other wire stays as it is. (Two wires that both hold old edges become one: they touch at the corner, and
+    /// the new edge joins them.) OCCT puts all edges of the face into one wire, so a plate with holes became an invalid
+    /// face.
+    fn with_edges_replaced(
+        &self,
+        old: &[&Edge],
+        mut replace: impl FnMut(&Edge) -> Vec<Edge>,
+        closed: Option<bool>,
+    ) -> Result<Face> {
+        let b = BRepBuilder;
+        let is_old = |e: &Edge| old.iter().any(|o| e.is_same(o));
+        let new_wire = b.make_wire();
+        let mut wires = Vec::new();
+        let mut changed = false;
+        for w in topods::Iterator::of(&self.new_face).filter(|s| s.shape_type() == ShapeEnum::Wire) {
+            let edges = edges_of(&w);
+            if !edges.iter().any(is_old) {
+                wires.push(topods::wire(&w)?);
+                continue;
+            }
+            for e in edges {
+                if is_old(&e) {
+                    for e in replace(&e) {
+                        b.add(&new_wire, &e)?;
+                    }
+                } else {
+                    b.add(&new_wire, &e)?;
+                }
+            }
+            if !changed {
+                wires.push(new_wire.clone());
+                changed = true;
+            }
+        }
+        if let Some(closed) = closed {
+            new_wire.set_closed(closed);
+        }
+        // BRepLib_MakeFace on the plane of the first face.
+        let p = plane(&BRepAdaptorSurface::new(&self.ref_face, true)?.plane()?);
+        let [first, others @ ..] = &wires[..] else {
+            return Err(Error::NullObject("ChFi2d_Builder: a face without a wire"));
+        };
+        let mut face = MakeFace::surface_wire(&p, first, false)?;
+        for other in others {
+            face.add(other)?;
+        }
+        // An open outline has no inside.
+        if wires.iter().all(|w| tool::is_closed(w)) {
+            face.check_inside()?;
+        }
+        Ok(face.face_result()?.clone())
     }
 
-    /// BuildNewWire: the outline with the new edge between what is left of its two edges. As in OCCT all edges of the
-    /// face go into one wire, so a face with holes becomes an invalid one.
+    /// BuildNewWire: the outline with the new edge between what is left of its two edges.
     #[allow(clippy::too_many_arguments)]
     fn build_new_wire(
         &mut self,
@@ -414,24 +462,19 @@ impl Builder {
             closed = ex.current().closed();
         }
         let mut is_added = false;
-        let b = BRepBuilder;
-        let new_wire = b.make_wire();
-        for e in edges_of(&self.new_face) {
-            if !e.is_same(old1) && !e.is_same(old2) {
-                b.add(&new_wire, &e)?;
-                continue;
-            }
-            let (trimmed, degenerated) = if e == *old1 { (e1, degen1) } else { (e2, degen2) };
+        let replace = |e: &Edge| {
+            let (trimmed, degenerated) = if *e == *old1 { (e1, degen1) } else { (e2, degen2) };
+            let mut edges = Vec::new();
             if !degenerated {
-                b.add(&new_wire, trimmed)?;
+                edges.push(trimmed.clone());
             }
             if !is_added {
-                b.add(&new_wire, new_edge)?;
+                edges.push(new_edge.clone());
                 is_added = true;
             }
-        }
-        new_wire.set_closed(closed);
-        self.new_face = self.face_of(&new_wire)?;
+            edges
+        };
+        self.new_face = self.with_edges_replaced(&[old1, old2], replace, Some(closed))?;
         Ok(())
     }
 
@@ -724,10 +767,10 @@ fn is_plane(f: &Face) -> bool {
     matches!(tool::surface(f).0.as_deref(), Some(Surface::Plane(_)))
 }
 
-/// The edges of a face in the order of TopExp_Explorer.
-fn edges_of(f: &Face) -> Vec<Edge> {
+/// The edges of a face or a wire in the order of TopExp_Explorer.
+fn edges_of(s: &Shape) -> Vec<Edge> {
     let mut edges = Vec::new();
-    let mut ex = Explorer::find(f.as_shape(), ShapeEnum::Edge);
+    let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
         edges.push(Edge::from_shape_unchecked(ex.current().clone()));
         ex.next();

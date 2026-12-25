@@ -14,7 +14,7 @@ use occt_topo::{Builder as BRepBuilder, Explorer, Face, Orientation, Shape, Shap
 use crate::bopalgo::builder_area::BuilderAreaState;
 use crate::bopalgo::wire_edge_set::WireEdgeSet;
 use crate::bopalgo::wire_splitter::WireSplitter;
-use crate::error::{BopAlertKind, BopReport};
+use crate::error::{BopAlertKind, BopReport, Result};
 use crate::shape_ext::{
     edge_vertices, map_shapes_and_ancestors, map_shapes_type, IndexedDataMap, IndexedSet,
     OrientedShapeKey, ShapeExt, ShapeKey,
@@ -105,25 +105,26 @@ impl BuilderFace {
         }
     }
 
-    pub fn perform(&mut self) {
+    /// `Perform`. An error is an exception in OCCT, which ends the algorithm that asked for the faces too.
+    pub fn perform(&mut self) -> Result<()> {
         self.base.report.clear();
         self.check_data();
         if self.has_errors() {
-            return;
+            return Ok(());
         }
         self.perform_shapes_to_avoid();
         if self.has_errors() {
-            return;
+            return Ok(());
         }
-        self.perform_loops();
+        self.perform_loops()?;
         if self.has_errors() {
-            return;
+            return Ok(());
         }
-        self.perform_areas();
+        self.perform_areas()?;
         if self.has_errors() {
-            return;
+            return Ok(());
         }
-        self.perform_internal_shapes();
+        self.perform_internal_shapes()
     }
 
     fn perform_shapes_to_avoid(&mut self) {
@@ -173,7 +174,7 @@ impl BuilderFace {
         }
     }
 
-    fn perform_loops(&mut self) {
+    fn perform_loops(&mut self) -> Result<()> {
         self.base.loops.clear();
         let mut wes = WireEdgeSet::new();
         wes.set_face(self.face.clone());
@@ -188,10 +189,11 @@ impl BuilderFace {
         if let Some(ctx) = self.base.context.take() {
             wsp.set_context(ctx);
         }
-        wsp.perform(&mut wes);
+        let done = wsp.perform(&mut wes);
         self.base.context = wsp.take_context();
+        done?;
         if wsp.has_errors() {
-            return;
+            return Ok(());
         }
 
         for w in wes.shapes() {
@@ -235,7 +237,7 @@ impl BuilderFace {
                 continue;
             }
             let w = bb.make_wire().into_shape();
-            let _ = bb.add(&w, &ee);
+            bb.add(&w, &ee)?;
             let mut queue = vec![ee];
             let mut qi = 0;
             while qi < queue.len() && flag {
@@ -248,7 +250,7 @@ impl BuilderFace {
                     if let Some(le) = ve_map.get(&ShapeKey(v)) {
                         for ex in le {
                             if added.insert(OrientedShapeKey(ex.clone())) {
-                                let _ = bb.add(&w, ex);
+                                bb.add(&w, ex)?;
                                 queue.push(ex.clone());
                                 if added.len() == nb_ea {
                                     flag = false;
@@ -263,9 +265,10 @@ impl BuilderFace {
             w_mut.set_closed(brep_tool::is_closed(&w_mut));
             self.base.loops_internal.push(w_mut);
         }
+        Ok(())
     }
 
-    fn perform_areas(&mut self) {
+    fn perform_areas(&mut self) -> Result<()> {
         self.base.areas.clear();
         let bb = BRepBuilder;
         let (surf_opt, loc) = brep_tool::surface(&self.face);
@@ -273,17 +276,17 @@ impl BuilderFace {
         let ctx = self.base.context.as_mut().unwrap();
 
         if self.base.loops.is_empty() {
-            if ctx.is_infinite_face(&self.face).unwrap_or(false) {
+            if ctx.is_infinite_face(&self.face)? {
                 let f = bb.make_face_empty();
                 if let Some(s) = surf_opt {
-                    let _ = bb.update_face(&f, Some(s), &loc, tol);
+                    bb.update_face(&f, Some(s), &loc, tol)?;
                 }
                 if brep_tool::natural_restriction(&self.face) {
-                    let _ = bb.natural_restriction(&f, true);
+                    bb.natural_restriction(&f, true)?;
                 }
                 self.base.areas.push(f.into_shape());
             }
-            return;
+            return Ok(());
         }
 
         let mut new_faces: Vec<Face> = Vec::new();
@@ -293,17 +296,11 @@ impl BuilderFace {
         for wire in &self.base.loops {
             let f = bb.make_face_empty();
             if let Some(ref s) = surf_opt {
-                let _ = bb.update_face(&f, Some(s.clone()), &loc, tol);
+                bb.update_face(&f, Some(s.clone()), &loc, tol)?;
             }
-            let _ = bb.add(f.as_shape(), wire);
+            bb.add(f.as_shape(), wire)?;
 
-            let mut is_growth = is_growth_wire(wire, &mhe);
-            if !is_growth {
-                is_growth = match ctx.fclass2d(&f) {
-                    Ok(fc) => !fc.is_hole(),
-                    Err(_) => true,
-                };
-            }
+            let is_growth = is_growth_wire(wire, &mhe) || !ctx.fclass2d(&f)?.is_hole();
             if is_growth {
                 new_faces.push(f);
             } else {
@@ -316,15 +313,15 @@ impl BuilderFace {
             for f in new_faces {
                 self.base.areas.push(f.into_shape());
             }
-            return;
+            return Ok(());
         }
 
         let mut tree = BoxTree::with_capacity(hole_faces.len());
         for i in 0..hole_faces.len() {
             if let Some(hf) = hole_faces.get(i).0.as_face() {
                 let mut b2 = BndBox2d::new();
-                let _ = brep_bnd_lib::add_uv_bounds(&hf, &mut b2);
-                tree.add_bnd_2d(i as i32, &b2);
+                brep_bnd_lib::add_uv_bounds(&hf, &mut b2)?;
+                tree.add_bnd_2d(i as i32, &b2)?;
             }
         }
         tree.build();
@@ -334,8 +331,8 @@ impl BuilderFace {
         let mut face_edges_cache: HashSet<ShapeKey> = HashSet::new();
         for face in &new_faces {
             let mut b2 = BndBox2d::new();
-            let _ = brep_bnd_lib::add_uv_bounds(face, &mut b2);
-            let indices = tree.select_2d(&b2);
+            brep_bnd_lib::add_uv_bounds(face, &mut b2)?;
+            let indices = tree.select_2d(&b2)?;
             if indices.is_empty() {
                 continue;
             }
@@ -347,12 +344,12 @@ impl BuilderFace {
             }
             for &k in &indices {
                 let hole_s = &hole_faces.get(k as usize).0;
-                if !is_inside_face_with_edges(hole_s, face, &face_edges_cache, ctx) {
+                if !is_inside_face_with_edges(hole_s, face, &face_edges_cache, ctx)? {
                     continue;
                 }
                 let hk = ShapeKey(hole_s.clone());
                 if let Some(prev) = hole_face_map.get(&hk).cloned() {
-                    if is_inside_face(face.as_shape(), &prev, ctx) {
+                    if is_inside_face(face.as_shape(), &prev, ctx)? {
                         *hole_face_map.get_mut(&hk).unwrap() = face.clone();
                     }
                 } else {
@@ -372,12 +369,12 @@ impl BuilderFace {
         // Unused holes on open faces.
         if hole_faces.len() != hole_face_map.len() {
             let mut bf = BndBox::new();
-            let _ = brep_bnd_lib::add(self.face.as_shape(), &mut bf, false);
+            brep_bnd_lib::add(self.face.as_shape(), &mut bf, false)?;
             if bf.is_open()
             {
                 let f = bb.make_face_empty();
                 if let Some(ref s) = surf_opt {
-                    let _ = bb.update_face(&f, Some(s.clone()), &loc, tol);
+                    bb.update_face(&f, Some(s.clone()), &loc, tol)?;
                 }
                 let mut unused = Vec::new();
                 for i in 0..hole_faces.len() {
@@ -395,18 +392,19 @@ impl BuilderFace {
             if let Some(holes) = face_holes_map.get(&ShapeKey(f.as_shape().clone())) {
                 for fh in holes {
                     if let Some(w) = fh.children(true, true).into_iter().next() {
-                        let _ = bb.add(f.as_shape(), &w);
+                        bb.add(f.as_shape(), &w)?;
                     }
                 }
-                let _ = ctx.renew_fclass2d(&f, tol);
+                ctx.renew_fclass2d(&f, tol)?;
             }
             self.base.areas.push(f.into_shape());
         }
+        Ok(())
     }
 
-    fn perform_internal_shapes(&mut self) {
+    fn perform_internal_shapes(&mut self) -> Result<()> {
         if self.base.avoid_internal_shapes || self.base.loops_internal.is_empty() {
-            return;
+            return Ok(());
         }
         let bb = BRepBuilder;
         let mut edges_map: IndexedSet<ShapeKey> = IndexedSet::new();
@@ -419,8 +417,8 @@ impl BuilderFace {
                     let idx = edges_map.add(ek);
                     if let Some(e) = es.as_edge() {
                         let mut b2 = BndBox2d::new();
-                        let _ = brep_bnd_lib::add_uv_bounds_edge(&self.face, &e, &mut b2);
-                        tree.add_bnd_2d(idx as i32, &b2);
+                        brep_bnd_lib::add_uv_bounds_edge(&self.face, &e, &mut b2)?;
+                        tree.add_bnd_2d(idx as i32, &b2)?;
                     }
                 }
             }
@@ -435,8 +433,8 @@ impl BuilderFace {
                 continue;
             };
             let mut b2 = BndBox2d::new();
-            let _ = brep_bnd_lib::add_uv_bounds(&f, &mut b2);
-            let indices = tree.select_2d(&b2);
+            brep_bnd_lib::add_uv_bounds(&f, &mut b2)?;
+            let indices = tree.select_2d(&b2)?;
             if indices.is_empty() {
                 continue;
             }
@@ -453,7 +451,7 @@ impl BuilderFace {
                     continue;
                 }
                 let es = &edges_map.get(idx).0;
-                if is_inside_face_with_edges(es, &f, &face_edges_cache, ctx) {
+                if is_inside_face_with_edges(es, &f, &face_edges_cache, ctx)? {
                     edges_inside.add(ShapeKey(es.clone()));
                     me_done.insert(idx);
                 }
@@ -461,12 +459,12 @@ impl BuilderFace {
             if edges_inside.is_empty() {
                 continue;
             }
-            let lsi = make_internal_wires(&edges_inside);
+            let lsi = make_internal_wires(&edges_inside)?;
             for wi in &lsi {
-                let _ = bb.add(fs, wi);
+                bb.add(fs, wi)?;
             }
             if me_done.len() == edges_map.len() {
-                return;
+                return Ok(());
             }
         }
 
@@ -477,26 +475,27 @@ impl BuilderFace {
             }
         }
         if !unused.is_empty() {
-            let lsi = make_internal_wires(&unused);
+            let lsi = make_internal_wires(&unused)?;
             let w_shape = bb.make_compound().into_shape();
-            let _ = bb.add(&w_shape, self.face.as_shape());
+            bb.add(&w_shape, self.face.as_shape())?;
             if lsi.len() == 1 {
-                let _ = bb.add(&w_shape, &lsi[0]);
+                bb.add(&w_shape, &lsi[0])?;
             } else {
                 let ce = bb.make_compound().into_shape();
                 for wi in &lsi {
-                    let _ = bb.add(&ce, wi);
+                    bb.add(&ce, wi)?;
                 }
-                let _ = bb.add(&w_shape, &ce);
+                bb.add(&w_shape, &ce)?;
             }
             self.base
                 .report
                 .add_warning_with_shape(BopAlertKind::FaceBuilderUnusedEdges, w_shape);
         }
+        Ok(())
     }
 }
 
-fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Vec<Shape> {
+fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Result<Vec<Shape>> {
     let bb = BRepBuilder;
     let mut mve: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
     for ek in me.iter() {
@@ -510,7 +509,7 @@ fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Vec<Shape> {
         }
         let w = bb.make_wire().into_shape();
         let ee = ek.0.oriented_shape(Orientation::Internal);
-        let _ = bb.add(&w, &ee);
+        bb.add(&w, &ee)?;
         let mut queue = vec![ee];
         let mut qi = 0;
         while qi < queue.len() {
@@ -523,7 +522,7 @@ fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Vec<Shape> {
                     for el in le {
                         if added.insert(ShapeKey(el.clone())) {
                             let el_i = el.oriented_shape(Orientation::Internal);
-                            let _ = bb.add(&w, &el_i);
+                            bb.add(&w, &el_i)?;
                             queue.push(el_i);
                         }
                     }
@@ -535,10 +534,10 @@ fn make_internal_wires(me: &IndexedSet<ShapeKey>) -> Vec<Shape> {
         w_mut.set_closed(brep_tool::is_closed(&w_mut));
         wires.push(w_mut);
     }
-    wires
+    Ok(wires)
 }
 
-fn is_inside_face(wire_or_edge: &Shape, f: &Face, ctx: &mut Context) -> bool {
+fn is_inside_face(wire_or_edge: &Shape, f: &Face, ctx: &mut Context) -> Result<bool> {
     let mut face_edges: HashSet<ShapeKey> = HashSet::new();
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() {
@@ -553,34 +552,23 @@ fn is_inside_face_with_edges(
     f: &Face,
     face_edges: &HashSet<ShapeKey>,
     ctx: &mut Context,
-) -> bool {
-    let Ok(fclass) = ctx.fclass2d(f) else {
-        return false;
-    };
-
+) -> Result<bool> {
+    let fclass = ctx.fclass2d(f)?;
     let mut exp = Explorer::find(wire_or_edge, ShapeEnum::Edge);
     while exp.more() {
-        let es = exp.current();
-        if let Some(e) = es.as_edge() {
-            if brep_tool::degenerated(&e) {
-                exp.next();
-                continue;
-            }
-            if face_edges.contains(&ShapeKey(es.clone())) {
-                return false;
-            }
-            let (Some(c2d), t1, t2, _) = brep_tool::curve_on_surface(&e, f) else {
-                exp.next();
-                continue;
-            };
-            if let Ok(p2d) = c2d.value((t1 + t2) / 2.0) {
-                return matches!(fclass.perform(&p2d), Ok(State::In));
-            }
-            return false;
-        }
+        let es = exp.current().clone();
         exp.next();
+        let Some(e) = es.as_edge().filter(|e| !brep_tool::degenerated(e)) else {
+            continue;
+        };
+        if face_edges.contains(&ShapeKey(es)) {
+            return Ok(false);
+        }
+        if let (Some(c2d), t1, t2, _) = brep_tool::curve_on_surface(&e, f) {
+            return Ok(fclass.perform(&c2d.value((t1 + t2) / 2.0)?)? == State::In);
+        }
     }
-    false
+    Ok(false)
 }
 
 fn is_growth_wire(wire: &Shape, mhe: &IndexedSet<ShapeKey>) -> bool {

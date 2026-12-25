@@ -83,8 +83,8 @@ fn compare(name: &str) {
         }
         let mut agr_c = Agreement::default();
         let errors = [b.g0_error(), b.g1_error(), b.g2_error()];
-        agr_c.check_all("sense", &b.sense().iter().map(|x| f64::from(*x)).collect::<Vec<_>>(), &fs(&c["sense"]));
-        agr_c.check_all("order", &b.order().iter().map(|x| *x as f64).collect::<Vec<_>>(), &fs(&c["ord"]));
+        agr_c.check_all("sense", &b.sense().unwrap().iter().map(|x| f64::from(*x)).collect::<Vec<_>>(), &fs(&c["sense"]));
+        agr_c.check_all("order", &b.order().unwrap().iter().map(|x| *x as f64).collect::<Vec<_>>(), &fs(&c["ord"]));
         let si = b.surf_init().unwrap();
         let (u0, u1, v0, v1) = si.bounds();
         let mut pts = vec![];

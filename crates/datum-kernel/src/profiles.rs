@@ -1,17 +1,11 @@
 //! Flat faces in the plane z = 0, and the solids that are drawn or turned from them.
 
-// Gone with the last function that is only declared.
-#![allow(unused_variables, clippy::ptr_arg)]
-
-// For what is only declared here.
-use occt_fillet2d as _;
-
 use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_approx::interpolate::GeomApiInterpolate;
 use occt_bndbase::BndBox;
-use occt_brepadaptor::BRepAdaptorSurface;
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbnd::add_optimal;
 use occt_brepbuilder::make_face::plane;
 use occt_brepbuilder::{FaceError, MakeEdge, MakeFace, MakePolygon, MakeVertex};
@@ -19,19 +13,23 @@ use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepbuilder2::make_edge::MakeEdgeP;
 use occt_brepbuilder2::make_wire::MakeWire;
 use occt_extrema::geom_api::to_2d;
+use occt_fillet2d::{ConstructionError, MakeFillet2d};
 use occt_gce::gc::MakeArcOfCircle;
 use occt_geom::{BezierCurve, Curve, Ellipse, GeomCurve, HCurve, HSurface, SurfaceType};
 use occt_gp::precision::{confusion, p_confusion};
 use occt_gp::{gp, Ax2, Ax3, Dir, Pln, Pnt, Trsf, Vec3};
 use occt_int2d::InterCurveCurve;
+use occt_offset::{JoinType, MakeWireOffset};
 use occt_prim::prism::MakePrism;
 use occt_prim::MakeRevol;
-use occt_topo::brep::tool::{degenerated, is_closed, pnt};
+use occt_topo::brep::tool::{degenerated, is_closed, parameter, pnt};
+use occt_topo::top_exp::map_shapes_and_ancestors;
+use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
-use crate::error::{called, fail, not_yet, Answer, Result};
+use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
 use crate::primitives::{finite, positive, valid_positive_solid};
 use crate::transforms::transformed;
@@ -161,11 +159,11 @@ fn ground_face(wire: &Wire) -> Answer<Shape> {
     Ok(face.face_result()?.clone().into_shape())
 }
 
-/// `face`, facing up, when it is a valid flat face in a horizontal plane with one outline and an area.
-fn finished_profile(mut face: Shape) -> Answer<Shape> {
-    let loops = Explorer::find(&face, ShapeEnum::Wire).count();
-    if loops != 1 {
-        fail!("the result is not a single closed outline ({loops} loops)");
+/// `face`, facing up, when it is a valid flat face in a horizontal plane with an area and this many loops.
+fn finished_profile(mut face: Shape, loops: usize) -> Answer<Shape> {
+    let made = Explorer::find(&face, ShapeEnum::Wire).count();
+    if made != loops {
+        fail!("the result has {made} closed outlines, where {loops} should be");
     }
     let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), true)?;
     if surface.get_type() != SurfaceType::Plane {
@@ -384,7 +382,7 @@ impl OcctCtx {
             let whole = first + 2.0 * PI;
             let edge = MakeEdge::curve_params(&Arc::new(Curve::Ellipse(ellipse)), first, whole)?;
             let wire = joined([edge])?;
-            self.push(finished_profile(ground_face(&wire)?)?, FaceHist::New)
+            self.push(finished_profile(ground_face(&wire)?, 1)?, FaceHist::New)
         })
     }
 
@@ -414,19 +412,122 @@ impl OcctCtx {
             let spans = knots.windows(2);
             let edges = spans.map(|span| MakeEdge::curve_params(&curve, span[0], span[1]));
             let wire = joined(edges.collect::<std::result::Result<Vec<_>, _>>()?)?;
-            self.push(finished_profile(ground_face(&wire)?)?, FaceHist::New)
+            self.push(finished_profile(ground_face(&wire)?, 1)?, FaceHist::New)
         })
     }
 
     /// Face `h` with its outline moved outwards by `distance` (mm), corners rounded; inwards when
     /// negative. An error when nothing is left, or several outlines are.
     pub fn offset_profile(&mut self, h: usize, distance: f64) -> Result<usize> {
-        not_yet("offset_profile")
+        called("offset_profile", || {
+            if !distance.is_finite() || distance == 0.0 {
+                fail!("the offset distance must be finite and non-zero");
+            }
+            let face = private_face(self.at(h)?)?;
+            let mut parallel = MakeWireOffset::from_face(&face, JoinType::Arc, false);
+            parallel.perform(distance, 0.0)?;
+            if !parallel.is_done() {
+                match parallel.error() {
+                    Some(why) => fail!("the offset could not be computed ({why})"),
+                    None => fail!("the outline collapses to nothing"),
+                }
+            }
+            let wires: Vec<Shape> = Explorer::find(parallel.shape(), ShapeEnum::Wire).collect();
+            let wire = match &wires[..] {
+                [] => fail!("the outline collapses to nothing"),
+                [wire] => Wire::from_shape_unchecked(wire.clone()),
+                _ => fail!("the outline splits into {} separate loops", wires.len()),
+            };
+            if !is_closed(&wire) {
+                fail!("the offset outline is not closed");
+            }
+            self.push(finished_profile(flat_face(&wire)?, 1)?, FaceHist::New)
+        })
     }
 
     /// Face `h` with the corners `[x, y, radius]*` rounded; without any, all corners at which the
     /// outline is not smooth, by `radius`.
     pub fn fillet_profile(&mut self, h: usize, radius: f64, corners: &[f64]) -> Result<usize> {
-        not_yet("fillet_profile")
+        called("fillet_profile", || {
+            let face = private_face(self.at(h)?)?;
+            let (corners, []) = corners.as_chunks::<3>() else {
+                fail!("corners must be (x, y, r) triples");
+            };
+            let mut rounded = MakeFillet2d::new(&face)?;
+            if rounded.status() != ConstructionError::Ready {
+                fail!("the profile face cannot be filleted (not a planar face)");
+            }
+            let mut at = IndexedDataMapOfShapeListOfShape::new();
+            map_shapes_and_ancestors(&face, ShapeEnum::Vertex, ShapeEnum::Edge, &mut at);
+            let mut chosen: Vec<(Vertex, f64)> = Vec::new();
+            if corners.is_empty() {
+                if !positive(&[radius]) {
+                    fail!("the fillet radius must be positive and finite");
+                }
+                for (vertex, edges) in at.iter() {
+                    let vertex = Vertex::from_shape_unchecked(vertex.clone());
+                    if is_corner(&vertex, edges)? {
+                        chosen.push((vertex, radius));
+                    }
+                }
+                if chosen.is_empty() {
+                    fail!("the profile has no sharp corner to round");
+                }
+            }
+            for &[x, y, r] in corners {
+                if !finite(&[x, y]) || !positive(&[r]) {
+                    fail!("a corner radius must be positive and finite");
+                }
+                let vertices = (at.keys().iter()).map(|v| Vertex::from_shape_unchecked(v.clone()));
+                let near: Vec<Vertex> = vertices
+                    .filter(|v| (pnt(v).x() - x).hypot(pnt(v).y() - y) <= 1e-6)
+                    .collect();
+                let [vertex] = &near[..] else {
+                    fail!("({x:.4}, {y:.4}) is not a single vertex of the profile");
+                };
+                chosen.push((vertex.clone(), r));
+            }
+            for (vertex, radius) in &chosen {
+                rounded.add_fillet(vertex, *radius)?;
+                if rounded.status() != ConstructionError::IsDone {
+                    let p = pnt(vertex);
+                    fail!(
+                        "the radius {radius:.4}mm does not fit at the corner ({:.4}, {:.4})",
+                        p.x(),
+                        p.y()
+                    );
+                }
+            }
+            let loops = Explorer::find(&face, ShapeEnum::Wire).count();
+            let rounded = rounded.shape()?.clone().into_shape();
+            self.push(finished_profile(rounded, loops)?, FaceHist::New)
+        })
     }
+}
+
+/// A private copy of the face `s`.
+fn private_face(s: &Shape) -> Answer<Face> {
+    if s.is_null() || s.shape_type() != ShapeEnum::Face {
+        fail!("the profile is not a face");
+    }
+    Ok(Face::from_shape_unchecked(private_copy(s)?))
+}
+
+/// Whether the outline has a corner at `vertex`, where these edges meet.
+fn is_corner(vertex: &Vertex, edges: &[Shape]) -> Answer<bool> {
+    let [a, b] = edges else {
+        return Ok(false);
+    };
+    if a.is_same(b) {
+        // The two ends of a closed edge.
+        return Ok(false);
+    }
+    let tangent = |edge: &Shape| -> Answer<Vec3> {
+        let edge = Edge::from_shape_unchecked(edge.clone());
+        let at = parameter(vertex, &edge)?;
+        Ok(BRepAdaptorCurve::new(&edge)?.d1(at)?.d1)
+    };
+    let (a, b) = (tangent(a)?, tangent(b)?);
+    let lengths = a.magnitude() * b.magnitude();
+    Ok(lengths > 0.0 && a.crossed(&b).magnitude() / lengths >= 1e-6)
 }

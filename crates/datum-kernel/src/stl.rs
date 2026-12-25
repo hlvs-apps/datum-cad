@@ -14,7 +14,7 @@ use crate::error::{fail, Answer};
 
 type Triangle = [[f64; 3]; 3];
 
-/// The plane faces of an STL file. They share an edge where they turn by less than a right angle, and are no solid.
+/// The plane faces of an STL file. They share their edges, and are no solid.
 pub(crate) fn read(bytes: &[u8]) -> Answer<Shape> {
     let mesh = joined(&triangles(bytes)?);
     match make_shape_on_mesh(&mesh)? {
@@ -115,26 +115,19 @@ fn sound(triangle: Triangle) -> Answer<Triangle> {
     Ok(triangle)
 }
 
-/// The triangles with one corner for all that lie in one place, as long as their faces turn by less than a right angle.
-/// The two sides of a sharp edge keep corners of their own.
+/// The triangles with one corner for all that lie in one place.
 fn joined(triangles: &[Triangle]) -> Triangulation {
     let mut mesh = Triangulation::default();
-    // The corners in one place, each with the direction of the first face at it. (Asked for one place only.)
-    let mut there: HashMap<[u32; 3], Vec<([f32; 3], usize)>> = HashMap::new();
-    let right_angle = std::f64::consts::FRAC_PI_2.cos() as f32;
+    // (Asked for one place only.)
+    let mut there: HashMap<[u32; 3], usize> = HashMap::new();
     for triangle in triangles {
-        let facing = facing(triangle);
         let corners = triangle.map(|p| {
             // (0 and -0 are one place.)
             let place = p.map(|x| (x as f32 + 0.0).to_bits());
-            let known = there.entry(place).or_default();
-            let near = |of: &[f32; 3]| of.iter().zip(&facing).map(|(a, b)| a * b).sum::<f32>();
-            if let Some((_, corner)) = known.iter().rev().find(|(of, _)| near(of) >= right_angle) {
-                return *corner;
-            }
-            mesh.nodes.push(Pnt::new(p[0], p[1], p[2]));
-            known.push((facing, mesh.nodes.len()));
-            mesh.nodes.len()
+            *there.entry(place).or_insert_with(|| {
+                mesh.nodes.push(Pnt::new(p[0], p[1], p[2]));
+                mesh.nodes.len()
+            })
         });
         let [a, b, c] = corners;
         if a != b && b != c && c != a {
@@ -142,20 +135,6 @@ fn joined(triangles: &[Triangle]) -> Triangulation {
         }
     }
     mesh
-}
-
-/// The direction in which a triangle faces, of length 1. Not a number for one without an area.
-fn facing(t: &Triangle) -> [f32; 3] {
-    let side = |k: usize| [0, 1, 2].map(|x| t[k][x] - t[0][x]);
-    let (u, v) = (side(1), side(2));
-    let across = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let across = across.map(|x| x as f32);
-    let length = across.iter().map(|x| x * x).sum::<f32>().sqrt();
-    across.map(|x| x / length)
 }
 
 #[cfg(test)]
@@ -220,12 +199,12 @@ mod tests {
     }
 
     #[test]
-    fn faces_share_corners_but_not_across_a_sharp_edge() {
+    fn faces_share_their_corners_and_edges() {
         let mesh = joined(&cube());
-        assert_eq!((mesh.nodes.len(), mesh.triangles.len()), (24, 12));
-        // Two that turn by 45 degrees.
+        assert_eq!((mesh.nodes.len(), mesh.triangles.len()), (8, 12));
+        // 0 and -0 are one place.
         let flat = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let up = [[1.0, 0.0, 0.0], [-0.0, 0.0, 0.0], [0.0, -1.0, -1.0]];
+        let up = [[1.0, 0.0, 0.0], [-0.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
         assert_eq!(joined(&[flat, up]).nodes.len(), 4);
     }
 

@@ -279,6 +279,54 @@ fn chamfers_by_hand() {
     );
 }
 
+/// A plate of 40 x 30 with a square hole of 6 and a triangular one: every corner of all three is rounded or cut and
+/// some of them brought back. The face stays valid, with three wires. (OCCT puts all edges into one wire.)
+#[test]
+fn a_plate_with_holes_keeps_its_wires() {
+    let outer = Polygon::of(vec![(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)]);
+    let square = Polygon::of(vec![(5.0, 5.0), (11.0, 5.0), (11.0, 11.0), (5.0, 11.0)]);
+    let triangle = Polygon::of(vec![(20.0, 10.0), (32.0, 10.0), (20.0, 19.0)]);
+    let outline = |p: &Polygon| topods::wire(topods::Iterator::of(&p.face).value()).unwrap();
+    let mut plate = MakeFace::surface_wire(&plane(&Pln::default()), &outline(&outer), true).unwrap();
+    for hole in [&square, &triangle] {
+        plate.add(&topods::wire(&outline(hole).reversed()).unwrap()).unwrap();
+    }
+    let plate = plate.face_result().unwrap().clone();
+
+    let mut m = MakeFillet2d::new(&plate).unwrap();
+    let mut area = 40.0 * 30.0 - 6.0 * 6.0 - 12.0 * 9.0 / 2.0;
+    let check = |m: &MakeFillet2d, area: f64, edges: usize| {
+        assert_eq!(m.status(), Status::IsDone);
+        let face = m.result();
+        assert!(Analyzer::new(&face, true).unwrap().is_valid(&face).unwrap());
+        let got = occt_gprop::surface_properties(&face, false).unwrap().mass();
+        assert!((got - area).abs() < 1e-9 * area, "area {got}, by hand {area}");
+        let count = |kind| occt_topo::Explorer::find(&face, kind).count();
+        assert_eq!((count(ShapeEnum::Wire), count(ShapeEnum::Edge)), (3, edges));
+    };
+    let mut edges = 11;
+    for (shape, radius, side) in [(&outer, 3.0, 1.0), (&square, 1.0, -1.0), (&triangle, 0.5, -1.0)] {
+        for i in 0..shape.p.len() {
+            let half = shape.corner(i).0 / 2.0;
+            // The holes gain what an outline loses.
+            let lost = side * radius * radius * (1.0 / half.tan() - (PI / 2.0 - half));
+            let fillet = m.add_fillet(&shape.vertices[i], radius).unwrap();
+            check(&m, area - lost, edges + 1);
+            if i == 1 {
+                assert!(m.remove_fillet(&fillet).unwrap().is_same(&shape.vertices[i]));
+                check(&m, area, edges);
+                let (a, b) = edges_at(&m.result(), &shape.vertices[i]);
+                m.add_chamfer(&a, &b, radius, radius).unwrap();
+                area -= side * radius * radius * (2.0 * half).sin() / 2.0;
+            } else {
+                area -= lost;
+            }
+            edges += 1;
+            check(&m, area, edges);
+        }
+    }
+}
+
 /// ModifyChamfer on a square with another corner cut. OCCT takes the edges it is given for those of the first face,
 /// looks for them after the old chamfer is gone, and does not find an edge whose other end is cut: the two distances
 /// change places.
