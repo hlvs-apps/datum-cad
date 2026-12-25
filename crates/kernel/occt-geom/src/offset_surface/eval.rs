@@ -278,7 +278,8 @@ fn replace_derivative<B: OffsetBasis + ?Sized>(
     Ok(replaced)
 }
 
-/// ShiftPoint: moves (u, v) away from (u_start, v_start) towards the middle of the domain, doubling the step.
+/// ShiftPoint: moves (u, v) away from (u_start, v_start) towards the middle of the domain, doubling the step. With
+/// parameters that are no numbers OCCT moves for ever.
 #[allow(clippy::too_many_arguments)]
 fn shift_point(
     u_start: f64,
@@ -302,7 +303,11 @@ fn shift_point(
     let dist = (dir_u * dir_u + dir_v * dir_v).sqrt();
     let du = *u - u_start;
     let dv = *v - v_start;
-    let mut step = (2. * (du * du + dv * dv).sqrt()).max(precision::p_confusion());
+    let moved = (du * du + dv * dv).sqrt();
+    if moved.is_nan() || dist.is_nan() {
+        return false;
+    }
+    let mut step = (2. * moved).max(precision::p_confusion());
     if step >= dist {
         return false;
     }
@@ -405,7 +410,9 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         }
         const MAX_ORDER: usize = 3;
         let mut norm = au.crossed(&av);
-        if norm.square_magnitude() > D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL {
+        let magnitude2 = norm.square_magnitude();
+        // A normal that is no number is not singular: the results are no numbers either.
+        if magnitude2 > D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL || magnitude2.is_nan() {
             let d = norm.magnitude();
             norm.divide(d);
             value.0 += (offset * 1.0) * norm.xyz();

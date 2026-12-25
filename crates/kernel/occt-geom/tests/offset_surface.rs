@@ -125,3 +125,23 @@ fn some_osculating() {
 fn osculating() {
     run("geom_osculating", ops, |_| 0);
 }
+
+/// Parameters that are no numbers give points and first derivatives that are none, as in OCCT. The second derivatives,
+/// for which OCCT looks for a regular point for ever, are an error.
+#[test]
+fn parameters_that_are_no_numbers() {
+    let mut poles = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            poles.push(occt_gp::Pnt::new(i as f64, j as f64, (i * i) as f64 * 0.1 + j as f64 * 0.2 * i as f64));
+        }
+    }
+    let basis = Surface::Bezier(BezierSurface::new(&poles, 3).unwrap());
+    let s = OffsetSurface::new(std::sync::Arc::new(basis), 0.3, false).unwrap();
+    for (u, v) in [(f64::NAN, 0.5), (0.5, f64::NAN)] {
+        assert!(s.d0(u, v).unwrap().x().is_nan());
+        assert!(s.d1(u, v).unwrap().d1u.x().is_nan());
+        assert!(s.d2(u, v).is_err());
+        assert!(s.d3(u, v).is_err());
+    }
+}
