@@ -70,3 +70,7 @@ pub use ch_builder::ChBuilder;
 pub use fil_builder::FilBuilder;
 pub use fillet_shape::FilletShape;
 pub use search_sing::SearchSing;
+
+#[cfg(test)]
+#[path = "../../tests/chfi3d_walk/unit.rs"]
+mod walk_tests;

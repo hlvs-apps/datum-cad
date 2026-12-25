@@ -35,3 +35,7 @@ pub mod stand_in;
 
 pub use stand_in::brep_fillet_api::{LocalOperation, MakeChamfer, MakeFillet};
 pub use error::{Error, Result};
+
+// What the unit tests share with the tests of `tests/` calls the crate by its name.
+#[cfg(test)]
+extern crate self as occt_fillet;

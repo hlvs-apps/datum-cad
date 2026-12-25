@@ -8,6 +8,9 @@ LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKM
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
+# These compile files of OCCT into themselves to reach their static functions: OCCT_SOURCE names the folder. The flags are
+# those of the library.
+bin/chfi3d_walk: CXXFLAGS += -DNo_Exception -fno-access-control -I$(OCCT_SOURCE)/src/ModelingAlgorithms/TKFillet/ChFi3d
 bin/%: %.cpp oracle.hxx
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)
