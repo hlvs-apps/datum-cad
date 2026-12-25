@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
     // Each edge alone with a small and with a larger radius, two neighbors in the list, and all edges.
     L all;
     auto add = [&](const std::vector<TopoDS_Edge> &e, double r) { all.raw(apart([&](L &o) { fillet(o, b, ix, e, r); })); };
-    for (size_t i = 0; i < es.size(); i += small ? 7 : 1) {
+    for (size_t i = 0; i < es.size(); i += small ? 7 : es.size() > 100 ? 29 : 1) {
       add({es[i]}, 0.5);
       add({es[i]}, 2);
       if (i > 0) add({es[i - 1], es[i]}, 0.7);

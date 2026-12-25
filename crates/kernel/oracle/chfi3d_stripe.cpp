@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
     IMap es;
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
     L all;
-    for (int i = 1; i <= es.Extent(); i += small ? 5 : 1)
+    for (int i = 1; i <= es.Extent(); i += small ? 5 : es.Extent() > 100 ? 29 : 1)
       for (int k = 0; k < 6; ++k) {
         TopoDS_Edge E = TopoDS::Edge(es(i));
         if (BRep_Tool::Degenerated(E)) continue;

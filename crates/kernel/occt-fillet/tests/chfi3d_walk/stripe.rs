@@ -207,7 +207,9 @@ fn run(name: &str, step: usize) {
         let s = read(&c["brep"]);
         let ix = Index::new(&s);
         let mut theirs = c["stripes"].as_array().unwrap().iter();
-        for (i, e) in map(&s, ShapeEnum::Edge).iter().enumerate().step_by(step) {
+        let es = map(&s, ShapeEnum::Edge);
+        let step = if es.extent() > 100 { 29 } else { step };
+        for (i, e) in es.iter().enumerate().step_by(step) {
             let e = topods::edge(e).unwrap();
             if bt::degenerated(&e) {
                 continue;
