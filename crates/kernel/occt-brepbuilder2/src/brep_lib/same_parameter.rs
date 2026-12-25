@@ -3,12 +3,12 @@
 //! UpdateVTol, SameParameter(E, Tol, NewTol, IsUseOldEdge)) and the shape form, on the input shape or on copies that
 //! a ReShape keeps (InternalSameParameter, GetEdgeTol, UpdTolMap, UpdShTol, then UpdateTolerances).
 //!
-//! The pcurve branch for C0 B-spline pcurves (Geom2dConvert::C0BSplineToC1BSplineCurve and
-//! Approx_CurvilinearParameter) is not ported: it returns `NotImplemented` (see docs/occt-brepbuilder2.md).
+//! What it does with a C0 B-spline pcurve is in `same_parameter_c0`.
 
 use crate::error::{Error, Result};
 use crate::gcpnts::tangential::cmax;
 use crate::reshape::ReShape;
+use super::same_parameter_c0::{smooth, Place};
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};
@@ -36,36 +36,12 @@ pub(crate) fn transformed_curve(c: &HCurve, l: &Location) -> Result<HCurve> {
     Ok(Arc::new(c.transformed(l.transformation())?))
 }
 
-/// EvalTol: the largest distance from 5 points of the pcurve on the surface to the 3D curve (Extrema_LocateExtPC
-/// from the same parameter); true when more than 2 projections succeeded.
-#[allow(dead_code)] // called by the C0 B-spline pcurve branch of SameParameter, which is not ported yet
-fn eval_tol(pc: &HCurve2d, s: &HSurface, gac: &GeomAdaptorCurve, tol: f64) -> Result<(bool, f64)> {
-    let mut ok = 0;
-    let f = gac.first_parameter();
-    let l = gac.last_parameter();
-    let ca = CurveAdaptor::Geom(gac.clone());
-    let mut projector = occt_approx2::extrema_pc::LocateExtPC::new(&ca, f, l, tol)?;
-    let mut tolbail = tol;
-    for i in 1..=5 {
-        let mut t = i as f64 / 6.;
-        t = (1. - t) * f + t * l;
-        let uv = pc.value(t)?;
-        let p = s.value(uv.x(), uv.y())?;
-        projector.perform(&p, t)?;
-        if projector.is_done() {
-            let dist2 = projector.square_distance()?;
-            if dist2 > tolbail * tolbail {
-                tolbail = dist2.sqrt();
-            }
-            ok += 1;
-        }
-    }
-    Ok((ok > 2, tolbail))
-}
+/// How many samples ComputeTol takes.
+pub(super) const NCONTROL: i32 = 22;
 
 /// ComputeTol: 1.5 times the largest distance between the 3D curve and the curve on surface at nbp + 1 samples
 /// (points far outside a non-periodic surface's box count by their parametric distance).
-fn compute_tol(c3d: &GeomAdaptorCurve, c2d: &Geom2dAdaptorCurve, surf: &GeomAdaptorSurface, nbp: i32) -> Result<f64> {
+pub(super) fn compute_tol(c3d: &GeomAdaptorCurve, c2d: &Geom2dAdaptorCurve, surf: &GeomAdaptorSurface, nbp: i32) -> Result<f64> {
     let mut dist = vec![-1.0f64; (nbp + 10) as usize];
     let uf = surf.first_u_parameter();
     let ul = surf.last_u_parameter();
@@ -243,14 +219,11 @@ pub fn same_parameter_edge_ext(e: &Edge, tolerance: f64, use_old_edge: bool) -> 
     let same_range = bt::same_range(&ne);
     let mut ya_pcu = false;
     const BIG_ERROR: f64 = 1.0e10;
-    const NCONTROL: i32 = 22;
 
     let ncurves = nts.edge_data().expect("BRep_TEdge").curves.len();
     for ci in 0..ncurves {
         // The representation as it is now (an earlier pass may not have touched it, but read it fresh).
         let cr = nts.edge_data().expect("BRep_TEdge").curves[ci].clone();
-        let is_ana = false;
-        let is_bsp = false;
         if !(cr.is_gcurve() && cr.is_curve_on_surface()) {
             continue;
         }
@@ -278,19 +251,27 @@ pub fn same_parameter_edge_ext(e: &Edge, tolerance: f64, use_old_edge: bool) -> 
                 updatepc = !Arc::ptr_eq(&cur_pc, &pci);
             }
             let mut goodpc = true;
-            let gac2d = Geom2dAdaptorCurve::with_bounds(&cur_pc, f3d, l3d)?;
-            let error = compute_tol(&gac, &gac2d, &gas, NCONTROL)?;
+            let mut a_tol = tolerance;
+            let mut gac2d = Geom2dAdaptorCurve::with_bounds(&cur_pc, f3d, l3d)?;
+            let mut error = compute_tol(&gac, &gac2d, &gas, NCONTROL)?;
             if error > BIG_ERROR {
                 maxdist = error;
                 break;
             }
             if gac2d.get_type() == CurveType::BSplineCurve && gac2d.continuity()? == Cont::C0 {
-                // Geom2dConvert::C0BSplineToC1BSplineCurve and Approx_CurvilinearParameter: not ported.
-                let _ = (is_ana, is_bsp, &mut goodpc);
-                return Err(Error::NotImplemented("BRepLib::SameParameter on a C0 B-spline pcurve"));
+                let place = Place { gac: &gac, gas: &gas, surface: &s, tolerance, tol_same_range };
+                match smooth(&cur_pc, gac2d.clone(), error, &place)? {
+                    Some(r) => {
+                        (cur_pc, gac2d, error) = (r.curve, r.gac2d, r.error);
+                        updatepc |= r.changed;
+                        if r.is_ana {
+                            a_tol = 1.0e-7;
+                        }
+                    }
+                    None => goodpc = false,
+                }
             }
             if goodpc {
-                let a_tol = if is_ana && is_bsp { 1.0e-7 } else { tolerance };
                 let samep = ApproxSameParameter::with_adaptors(
                     CurveAdaptor::Geom(gac.clone()),
                     Curve2dAdaptor::Geom(gac2d.clone()),

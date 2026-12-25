@@ -8,16 +8,16 @@ use std::cell::Cell;
 use occt_approx2::adv_approx::{ApproxAFunction, EvaluatorFunction, PrefAndRec};
 use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
-use occt_brepbuilder2::gcpnts::{AbscissaPoint, GcCurve, PolyFacts};
+use crate::gcpnts::{AbscissaPoint, GcCurve, PolyFacts};
 use occt_geom::geom2d::BSplineCurve2d;
 use occt_geom::{BSplineCurve, CurveType, GeomCurve, Shape};
 use occt_gp::{precision, Pnt, Vec3};
 
-use crate::app_cont::cmax;
+use crate::gcpnts::tangential::cmax;
 use crate::{Error, Result};
 
 /// Newtype implementing `GcCurve` for `occt_brepadaptor::CurveOnSurface` (kept private here because
-/// `occt-brepbuilder2` does not implement `GcCurve` for `CurveOnSurface`).
+/// `gcpnts` does not implement `GcCurve` for `CurveOnSurface`).
 struct CosGc<'a>(&'a CurveOnSurface);
 
 impl GcCurve for CosGc<'_> {
@@ -31,44 +31,44 @@ impl GcCurve for CosGc<'_> {
     fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
-    fn nb_intervals(&self, s: Shape) -> occt_brepbuilder2::Result<i32> {
-        self.0.nb_intervals(s).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn nb_intervals(&self, s: Shape) -> crate::Result<i32> {
+        self.0.nb_intervals(s).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn intervals(&self, s: Shape) -> occt_brepbuilder2::Result<Vec<f64>> {
-        self.0.intervals(s).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn intervals(&self, s: Shape) -> crate::Result<Vec<f64>> {
+        self.0.intervals(s).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
-        self.0.resolution(r).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn resolution(&self, r: f64) -> crate::Result<f64> {
+        self.0.resolution(r).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
-        self.0.is_periodic().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn is_periodic(&self) -> crate::Result<bool> {
+        self.0.is_periodic().map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
-        self.0.is_rational().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn is_rational(&self) -> crate::Result<bool> {
+        self.0.is_rational().map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
-        self.0.degree().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn degree(&self) -> crate::Result<i32> {
+        self.0.degree().map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
-        self.0.nb_poles().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn nb_poles(&self) -> crate::Result<i32> {
+        self.0.nb_poles().map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
-        self.0.circle().map(|c| c.radius()).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn circle_radius(&self) -> crate::Result<f64> {
+        self.0.circle().map(|c| c.radius()).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
-        self.0.d0(u).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d0(&self, u: f64) -> crate::Result<Pnt> {
+        self.0.d0(u).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
-        self.0.d1(u).map(|r| (r.p, r.d1)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d1(&self, u: f64) -> crate::Result<(Pnt, Vec3)> {
+        self.0.d1(u).map(|r| (r.p, r.d1)).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
-        self.0.d2(u).map(|r| (r.p, r.d1, r.d2)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn d2(&self, u: f64) -> crate::Result<(Pnt, Vec3, Vec3)> {
+        self.0.d2(u).map(|r| (r.p, r.d1, r.d2)).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.dn(u, n).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn dn(&self, u: f64, n: i32) -> crate::Result<Vec3> {
+        self.0.dn(u, n).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
-        let b = self.0.bezier().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))?;
+    fn bezier_facts(&self) -> crate::Result<PolyFacts> {
+        let b = self.0.bezier().map_err(|e| crate::Error::Failure(leak_static(e)))?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
             degree: b.degree(),
@@ -76,8 +76,8 @@ impl GcCurve for CosGc<'_> {
             first_parameter: b.first_parameter(),
         })
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
-        let b = self.0.bspline().map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))?;
+    fn bspline_facts(&self) -> crate::Result<PolyFacts> {
+        let b = self.0.bspline().map_err(|e| crate::Error::Failure(leak_static(e)))?;
         Ok(PolyFacts {
             nb_poles: b.nb_poles(),
             degree: b.degree(),
@@ -85,11 +85,11 @@ impl GcCurve for CosGc<'_> {
             first_parameter: b.first_parameter(),
         })
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.bezier().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn bezier_dn(&self, u: f64, n: i32) -> crate::Result<Vec3> {
+        self.0.bezier().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
-        self.0.bspline().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| occt_brepbuilder2::Error::Failure(leak_static(e)))
+    fn bspline_dn(&self, u: f64, n: i32) -> crate::Result<Vec3> {
+        self.0.bspline().and_then(|b| b.dn(u, n).map_err(Into::into)).map_err(|e| crate::Error::Failure(leak_static(e)))
     }
 }
 

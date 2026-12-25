@@ -7,6 +7,7 @@ pub mod make_face;
 pub mod pcurve_on_plane;
 pub mod regularity;
 pub mod same_parameter;
+mod same_parameter_c0;
 pub mod valid_range;
 
 pub use curves::{build_curve3d, build_curves3d, same_range, update_edge_tol, update_edge_tolerance};
