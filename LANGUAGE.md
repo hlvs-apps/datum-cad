@@ -2271,10 +2271,9 @@ assembly names twice is one part and counts once. To these metrics a `union(...)
 its solids overlap, what they share counts once, and the report names the pairs. Members that
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
-count. The part, or each member of a `union(...)` that nobody emits, has to be emitted as it is, as for a
-`clearance` (§9): the volume of the blank of an emitted part is INDETERMINATE. So is that of such a
-union if a `move` of the deliverable sets its members apart. Only a part that no deliverable has anything
-to do with is measured by itself.
+count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
+`clearance` (§9): of a blank only an upper bound is proven, and the volume of a part that nobody emits is
+INDETERMINATE. So is that of such a union if a `move` of the deliverable sets its members apart.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
@@ -2542,13 +2541,22 @@ Key semantics:
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
   An obligation speaks about what is emitted, and nothing else that stands in the source changes a
-  verdict. So an operand is measured where the emitted deliverables place it, and only if they hold it
-  **as it is**: a member, a `union(...)` of members that need not be emitted itself, or either of them
-  below a `move` / `rotate` / `mirror` of the deliverable. A shape that has only something in common with
-  a deliverable is not measured: a copy that is cut, rounded, fused with something or moved and not
-  emitted, the blank from which the deliverable was cut, a piece of a `fuse`, a body that it was cut with.
-  The obligation is INDETERMINATE then, and the report says what to name instead: with
-  `let a2 = cut(a, …)` and `emit assembly(a2, b)` ask for `clearance(a2, b)`, not `clearance(a, b)`.
+  verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
+  what they hold of it:
+  - **All of it**: a member, a piece of a `fuse`, a `union(...)` of such that need not be emitted itself, or
+    any of them below a `move` / `rotate` / `mirror` of the deliverable. So is the tool of a `cut`:
+    `clearance(hole_1, hole_2) >= 3mm` is the distance of two holes, and `volume(hole_1)` that of the tool.
+    Every verdict is decided.
+  - **A part of it**: a body that a `cut` or an `intersect` takes something from on the way to the
+    deliverable, such as the blank of a part, or both parts of a section view `cut(union(a, b), half)`. It is
+    measured as it was before the cut, and what holds the more the less there is of it holds for what is
+    emitted, too: `clearance >= x`, `interference <= x`, and `volume`, `mass` or `weight <= x`. These pass
+    where they hold, and the report says so. Everything else is INDETERMINATE, also a violation. To decide it, name
+    what is emitted: with `let a2 = cut(a, …)` and `emit assembly(a2, b)` ask for `clearance(a2, b)`.
+  - **Something else that was made from it**: a copy that is moved, rounded or cut and not emitted, or a body
+    that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
+    report says what to name instead.
+
   Of several deliverables each is measured by itself, never a part of one against a part of another: the
   obligation is measured in every one that holds both operands, or something made from them, and the
   worst verdict is reported. So it FAILS where one deliverable violates it, whatever another one
@@ -2556,7 +2564,9 @@ Key semantics:
   leaves `clearance(plate, bolt)` open. A deliverable that holds one member of a union alone
   (`emit machine; emit lid;`) says nothing of an obligation on the union. In a design without connectors
   every shape stays where it was built, so parts of different deliverables are measured there. With
-  connectors two parts that only different deliverables hold are INDETERMINATE.
+  connectors two parts that only different deliverables hold are INDETERMINATE, and so is a piece of a `fuse`,
+  a blank or a hole of a part that a connector places, except against another one of the same part (in a
+  mechanism design any of them: the parts of its screws and joints stand at several angles).
   Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
   deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
   leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and

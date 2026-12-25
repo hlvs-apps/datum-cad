@@ -7485,6 +7485,13 @@ impl MemberTransforms {
         Self(by_shape)
     }
 
+    /// The members that are put somewhere else than where they were built.
+    pub(crate) fn moved(&self) -> impl Iterator<Item = ShapeId> + '_ {
+        let moved = |at: &crate::assembly::Transform| *at != crate::assembly::Transform::IDENTITY;
+        let moved = self.0.iter().filter(move |(_, at)| moved(at));
+        moved.map(|(id, _)| *id)
+    }
+
     pub fn get(&self, id: ShapeId) -> crate::assembly::Transform {
         self.0
             .get(&id)

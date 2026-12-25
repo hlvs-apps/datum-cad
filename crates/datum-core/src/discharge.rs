@@ -58,9 +58,7 @@ use crate::units::approx_eq;
 
 mod held;
 mod references;
-use held::{
-    beside, copies, deliverable_frames, holds_some_of, moves, Frame, Frames, Held, NotHeld,
-};
+use held::{copies, moves, Frame, Frames, Held, NotHeld, Sure};
 pub use references::groups_as_made;
 pub(crate) use references::{not_made, references_in};
 
@@ -316,19 +314,21 @@ pub fn discharge_with(
             .as_ref()
             .filter(|p| p.metric.is_physical());
         if let Some(pred) = physical {
-            let each = poses.poses.iter().map(|pose| &pose.frames);
-            if let Err(why) = poses.held.volume(design, each, pred.a) {
-                results.push(poses.not_held(design, obligation, pred, why));
-                continue;
-            }
-            results.push(discharge_physical(
-                design,
-                obligation,
-                pred,
-                &resolver,
-                backend,
-                &mut volumes,
-            ));
+            let each = poses.poses.iter().map(|pose| (pose.root, &pose.frames));
+            results.push(match poses.held.volume(design, each, pred) {
+                Err(why) => poses.not_held(design, obligation, pred, why),
+                Ok(sure) => {
+                    let measured = discharge_physical(
+                        design,
+                        obligation,
+                        pred,
+                        &resolver,
+                        backend,
+                        &mut volumes,
+                    );
+                    poses.as_sure(design, obligation, pred, sure, measured)
+                }
+            });
             continue;
         }
         let fem_case = obligation
@@ -916,16 +916,6 @@ impl Pose {
         }
     }
 
-    /// How it holds each of the two operands beside the other one.
-    fn operands<'p>(
-        &'p self,
-        design: &Design,
-        pred: &ObligationPredicate,
-    ) -> [std::borrow::Cow<'p, Frames>; 2] {
-        let of = |ids| beside(design, self.root.as_slice(), &self.frames, ids);
-        [of([pred.a, pred.b]), of([pred.b, pred.a])]
-    }
-
     /// The first screwed part among the two operands that this pose has at one angle only.
     fn untraced(
         &self,
@@ -961,13 +951,13 @@ impl Pose {
 }
 
 /// Whether an obligation has an operand that the deliverable with these `frames` holds a piece of.
-fn is_asked_for(design: &Design, frames: &Frames) -> bool {
+fn is_asked_for(design: &Design, held: &Held, frames: &Frames) -> bool {
     let predicates = design
         .obligations
         .iter()
         .filter_map(|o| o.predicate.as_ref());
     let mut operands = predicates.flat_map(|p| [p.a, p.b]);
-    operands.any(|id| holds_some_of(design, frames, id))
+    operands.any(|id| held.holds_some_of(design, frames, id))
 }
 
 /// The emitted deliverables of a design, each lowered on its own: every obligation is measured
@@ -978,8 +968,8 @@ fn is_asked_for(design: &Design, frames: &Frames) -> bool {
 /// different ones are INDETERMINATE ([`NO_COMMON_POSE`]).
 ///
 /// An obligation speaks about what is emitted. So a deliverable is measured only if it holds both
-/// operands AS THEY ARE (members, unions of members, or below a `move`) and moves them alike; else it
-/// is INDETERMINATE there ([`held`]).
+/// operands as they are and moves them alike, or a part of them, which proves less ([`Self::as_sure`]);
+/// else it is INDETERMINATE there ([`held`]).
 ///
 /// Where nothing is placed by a connector ([`Held::built`]) all deliverables build a shape in the
 /// same place. So two parts of different ones are measured there.
@@ -1081,13 +1071,14 @@ impl Poses {
         }
         let shapes: Vec<ShapeId> = roots.iter().copied().flatten().collect();
         let mechanism = crate::mounting::applies(design) || !design.printed_leaves.is_empty();
+        let held = Held::new(design, shapes, mechanism);
         let mut poses = Vec::new();
         let mut unbuilt: Vec<Diagnostic> = Vec::new();
         // One copy of the design at most, which has one deliverable after the other as its root.
         let mut scoped = std::borrow::Cow::Borrowed(design);
         for root in roots {
-            let frames = deliverable_frames(design, root.as_slice(), &[]);
-            let asked = root.is_none() || is_asked_for(design, &frames);
+            let frames = held.frames(design, root);
+            let asked = root.is_none() || is_asked_for(design, &held, &frames);
             if opts.asked_only && !asked {
                 continue;
             }
@@ -1120,7 +1111,7 @@ impl Poses {
         Poses {
             poses,
             unbuilt,
-            held: Held::new(design, shapes, mechanism),
+            held,
             free: std::collections::BTreeMap::new(),
             mechanism,
         }
@@ -1159,48 +1150,54 @@ impl Poses {
         let fit = design.is_fit_pair(pred.a, pred.b);
         let operands = [pred.a, pred.b];
         // The deliverables that say something of the obligation, and whether they hold the operands as they are.
-        let mut both: Vec<(usize, Result<(), NotHeld>)> = Vec::new();
+        let mut both: Vec<(usize, Result<Sure, NotHeld>)> = Vec::new();
         if fit {
             let has = |p: &Pose, id| placement_of(&p.placements, id).is_some();
             let seated = self.poses.iter().enumerate().filter(|(_, pose)| {
                 operands.iter().all(|&id| has(pose, id))
-                    || pose.error.is_some() && holds_some_of(design, &pose.frames, pred.a)
+                    || pose.error.is_some() && self.held.holds_some_of(design, &pose.frames, pred.a)
             });
-            both.extend(seated.map(|(i, _)| (i, Ok(()))));
+            both.extend(seated.map(|(i, _)| (i, Ok(Sure::Exactly))));
         } else if !operands.iter().all(|&id| self.held.is_free(design, id)) {
             for (i, pose) in self.poses.iter().enumerate() {
-                let [a, b] = pose.operands(design, pred);
-                let standing = self.held.standing_in(design, [&a, &b], pred);
+                let standing = (self.held).standing_in(design, pose.root, &pose.frames, pred);
                 both.extend(standing.map(|standing| (i, standing)));
             }
         }
         if both.is_empty() {
+            let mut sure = Sure::Exactly;
             if !fit {
                 let (held, standing) = self.held.standing_anywhere(design, pred);
-                let apart = matches!(standing, Ok(()) | Err(NotHeld::Apart));
-                if !self.held.built && apart && held {
+                let known = !matches!(standing, Err(NotHeld::NotAsItIs(_) | NotHeld::Nowhere(_)));
+                if !self.held.built && known && held {
                     return indeterminate_obligation(obligation, NO_COMMON_POSE);
                 }
-                if let Err(why) = standing {
-                    return self.not_held(design, obligation, pred, why);
+                match standing {
+                    Err(why) => return self.not_held(design, obligation, pred, why),
+                    Ok(standing) => sure = standing,
                 }
             }
-            return self.measure(design, obligation, pred, None, backend);
+            let measured = self.measure(design, obligation, pred, None, backend);
+            return self.as_sure(design, obligation, pred, sure, measured);
         }
         // One solid part by itself is the same in every deliverable that holds it as it is.
         let kind = design.shapes.get(pred.a.0).map(|s| &s.kind);
         if pred.a == pred.b && !matches!(kind, Some(crate::ir::ShapeKind::Union)) {
-            let at_hand = both.iter().position(|(i, standing)| {
-                let pose = &self.poses[*i];
-                let placed = self.held.built || placement_of(&pose.placements, pred.a).is_some();
-                pose.error.is_none() && placed && standing.is_ok()
-            });
-            if let Some(at) = at_hand {
+            let at_hand = |sure: fn(&Sure) -> bool| {
+                both.iter().position(|(i, standing)| {
+                    let (pose, id) = (&self.poses[*i], pred.a);
+                    let placed = self.held.built || self.is_placed(*i, id);
+                    pose.error.is_none() && placed && standing.as_ref().is_ok_and(sure)
+                })
+            };
+            let whole = at_hand(|sure| matches!(sure, Sure::Exactly));
+            if let Some(at) = whole.or_else(|| at_hand(|_| true)) {
                 both = vec![both.swap_remove(at)];
             }
         }
         let n = both.len();
-        let mut measured = false;
+        // (Where every shape stays as built, one deliverable measures what the others would.)
+        let mut as_built: Option<ObligationResult> = None;
         let mut results: Vec<ObligationResult> = Vec::with_capacity(n);
         for (i, standing) in both {
             let pose = &self.poses[i];
@@ -1208,10 +1205,13 @@ impl Poses {
                 results.push(unbuilt_obligation(obligation, e));
                 continue;
             }
-            if let Err(why) = standing {
-                results.push(self.not_held(design, obligation, pred, why));
-                continue;
-            }
+            let sure = match standing {
+                Ok(sure) => sure,
+                Err(why) => {
+                    results.push(self.not_held(design, obligation, pred, why));
+                    continue;
+                }
+            };
             if let Some(u) = pose.untraced(design, pred) {
                 let detail = format!(
                     "{}: not measured at every angle; left indeterminate",
@@ -1220,10 +1220,15 @@ impl Poses {
                 results.push(indeterminate_obligation(obligation, &detail));
                 continue;
             }
-            // (Where every shape stays as built, one deliverable measures what the others would.)
-            if !(measured && self.held.built && !fit) {
-                measured = true;
-                results.push(self.measure(design, obligation, pred, Some(i), backend));
+            let known = as_built.take().filter(|_| self.held.built && !fit);
+            let measured = match known {
+                Some(measured) => measured,
+                None => self.measure(design, obligation, pred, Some(i), backend),
+            };
+            as_built = Some(measured.clone());
+            let result = self.as_sure(design, obligation, pred, sure, measured);
+            if !results.contains(&result) {
+                results.push(result);
             }
         }
         worst_of(results, obligation, pred, &in_each(n))
@@ -1241,6 +1246,39 @@ impl Poses {
         indeterminate_obligation(obligation, &detail)
     }
 
+    /// What a measurement of the operands as they were built comes to for a deliverable, by how `sure` it is of
+    /// that. Of one that holds only a part of an operand it proves what holds the more the less there is: a
+    /// lower bound of a clearance, an upper bound of an interference, a volume or a weight. Nothing else, and
+    /// no violation.
+    fn as_sure(
+        &self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        sure: Sure,
+        mut measured: ObligationResult,
+    ) -> ObligationResult {
+        let Sure::ForLess(id) = sure else {
+            return measured;
+        };
+        let holds_for_less = match pred.metric {
+            Metric::Clearance => matches!(pred.op, CompareOp::Ge | CompareOp::Gt),
+            Metric::Interference
+            | Metric::InterferenceWithin
+            | Metric::Volume
+            | Metric::Mass
+            | Metric::Weight => matches!(pred.op, CompareOp::Le | CompareOp::Lt),
+            _ => false,
+        };
+        let proven = holds_for_less && measured.status == Status::Pass;
+        let held = &self.held;
+        measured.detail += &held.before_the_cut(design, obligation, pred, id, proven);
+        if !proven {
+            measured.status = Status::Indeterminate;
+        }
+        measured
+    }
+
     /// Measure the obligation in pose `pose`, which holds both operands. `None`: neither of them stands in
     /// one, or each in another one, and they are measured where they were built.
     fn measure(
@@ -1253,7 +1291,7 @@ impl Poses {
     ) -> ObligationResult {
         if pose.is_none() {
             let holds = |p: &&Pose| {
-                let of = |id| holds_some_of(design, &p.frames, id);
+                let of = |id| self.held.holds_some_of(design, &p.frames, id);
                 p.error.is_some() && (of(pred.a) || of(pred.b))
             };
             if let Some(e) = self.poses.iter().find(holds).and_then(|p| p.error.as_ref()) {
@@ -1264,6 +1302,9 @@ impl Poses {
                 let placed = alone.map(|(_, placed)| placed).unwrap_or_default();
                 return discharge_one(obligation, &placed, backend);
             }
+        }
+        if let Some(i) = pose.filter(|_| design.is_fit_pair(pred.a, pred.b)) {
+            return discharge_one(obligation, &self.poses[i].placements, backend);
         }
         if pred.metric == Metric::InterferenceWithin {
             return self.within(design, obligation, pred, pose, backend);
@@ -1302,14 +1343,37 @@ impl Poses {
             };
         }
         if let Some(i) = pose {
-            if let Some(h) = placement_of(&self.poses[i].placements, id) {
+            if let Some(h) = self.own_handle(design, i, id, backend) {
                 return Some(h);
             }
-            if holds_some_of(design, &self.poses[i].frames, id) {
+            if self.held.holds_some_of(design, &self.poses[i].frames, id) {
                 return self.member_compound(design, i, id, backend);
             }
         }
         self.free_handle(design, id, backend)
+    }
+
+    /// Whether pose `i` says where the shape is: it is a member that the lowering put somewhere, or a piece of
+    /// one, which is measured where it was built.
+    fn is_placed(&self, i: usize, id: ShapeId) -> bool {
+        let pose = &self.poses[i];
+        let piece = self.held.frame(&pose.frames, id).is_some_and(|f| !f.member);
+        piece || placement_of(&pose.placements, id).is_some()
+    }
+
+    /// The handle of the shape itself in pose `i` ([`Self::is_placed`]).
+    fn own_handle(
+        &mut self,
+        design: &Design,
+        i: usize,
+        id: ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        let pose = &self.poses[i];
+        match self.held.frame(&pose.frames, id) {
+            Some(frame) if !frame.member && !self.mechanism => self.alone(design, id, backend),
+            _ => placement_of(&pose.placements, id),
+        }
     }
 
     /// The flat compound of `union` `id`'s leaf members in pose `i` (built once).
@@ -1349,12 +1413,10 @@ impl Poses {
     ) -> Option<Vec<Handle>> {
         crate::assembly::leaf_members(design, id)
             .into_iter()
-            .map(
-                |l| match pose.and_then(|i| placement_of(&self.poses[i].placements, l)) {
-                    Some(h) => Some(h),
-                    None => self.free_handle(design, l, backend),
-                },
-            )
+            .map(|l| {
+                let own = pose.and_then(|i| self.own_handle(design, i, l, backend));
+                own.or_else(|| self.free_handle(design, l, backend))
+            })
             .collect()
     }
 
@@ -1419,7 +1481,7 @@ impl Poses {
         }
         // (Only a mechanism's screwed parts need the members one by one.)
         let placed = pose.filter(|_| !self.mechanism);
-        let mut whole = placed.and_then(|i| placement_of(&self.poses[i].placements, x));
+        let mut whole = placed.and_then(|i| self.own_handle(design, i, x, backend));
         if self.held.built {
             whole = self.resolve(design, pose, x, backend);
         }
@@ -1695,14 +1757,14 @@ fn worst_of(
     r
 }
 
-/// The end of a verdict on a member of which there are copies ([`Frame::Member`]).
+/// The end of a verdict on a member of which there are copies ([`Frame::is_whole_at_home`]).
 const COPIED: &str = "; the deliverable also holds a copy of an operand that it moves elsewhere, \
                       which is a part of its own and not measured here";
 
 /// Whether the deliverable moves a copy of its member `id` elsewhere, other than as `other` or a part
 /// of it.
 fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool {
-    if pose.frames.get(&id) != Some(&Frame::Member) {
+    if !(pose.frames.get(&id)).is_some_and(Frame::is_whole_at_home) {
         return false;
     }
     let mut open: Vec<(ShapeId, bool)> = pose.root.into_iter().map(|root| (root, false)).collect();

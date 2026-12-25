@@ -650,17 +650,153 @@ fn a_shape_that_is_not_emitted_as_it_is_is_not_measured() {
         );
         assert_eq!(code, Some(3), "{claim}\n{said}");
     }
-    let (_, said) = verify(&format!(
-        "fn main() {{ process fdm; {BOXES}
-            let finished = cut(q, move(box(2mm, 2mm, 2mm), 4mm, 4mm, 8mm));
-            obligation(clearance(q, c) >= 1mm, fdm);
-            emit assembly(finished, c); }}"
-    ));
-    assert!(
-        said.contains("`q` is not in the emitted deliverable as it is")
-            && said.contains("name `finished`, which is emitted, instead"),
-        "{said}"
+    for (made, told) in [
+        (
+            "cut(q, move(box(2mm, 2mm, 2mm), 4mm, 4mm, 8mm))",
+            "that is `q` as it was before the cut",
+        ),
+        (
+            "fillet(q, 1mm)",
+            "`q` is not in the emitted deliverable as it is",
+        ),
+    ] {
+        let (_, said) = verify(&format!(
+            "fn main() {{ process fdm; {BOXES} let finished = {made};
+                obligation(clearance(q, c) <= 6mm, fdm);
+                emit assembly(finished, c); }}"
+        ));
+        assert!(
+            said.contains(told) && said.contains("name `finished`, which is emitted, instead"),
+            "{said}"
+        );
+    }
+}
+
+// Value: protects=a hole and a piece of a `fuse` are measured with every verdict, and of a body that something is cut
+// from only what holds the more the less there is of it passes, with connectors in the design as well; fails_when=
+// the distance of two holes is INDETERMINATE, or `clearance <= x`, `volume >= x` or a violation is told of a blank
+// although what is emitted is smaller; why_new=above nothing of this is decided; seam=Kept, Poses::as_sure; no_claim=
+// where a connector puts a piece
+#[test]
+fn a_hole_a_piece_and_a_blank_are_measured_as_far_as_that_is_sure() {
+    // Two holes 6 mm apart in a plate, a rib on it, and a lid 2 mm above the rib, 7 mm above the plate.
+    let parts = "let h1 = move(cylinder(4mm, 10mm, datum_z()), 10mm, 10mm, -2mm);
+        let h2 = move(cylinder(4mm, 10mm, datum_z()), 20mm, 10mm, -2mm);
+        let block = box(30mm, 20mm, 5mm);
+        let plate = cut(cut(block, h1), h2);
+        let rib = box(3mm, 20mm, 10mm);
+        let body = fuse(plate, rib);
+        let lid = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 12mm);
+        let half = move(box(40mm, 40mm, 40mm), 15mm, -10mm, -10mm);
+        let machine = union(body, lid);";
+    let glue = "let base = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 80mm);
+        let cap = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 70mm);
+        glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 90mm)),
+            provide(cap.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 70mm)));";
+    // `P`, `F`, `?`: what `>=` and `<=` come to of a value that is larger than the bound, then of one that is smaller.
+    let (all, less, none) = ("P F F P", "P ? ? ?", "? ? ? ?");
+    let less_volume = "? ? ? P";
+    let is = |metric: &'static str, value: f64, unit: &'static str| (metric, value, unit);
+    let holes = is("clearance(h1, h2)", 6.0, "mm");
+    let rib = is("clearance(rib, lid)", 2.0, "mm");
+    let block = is("clearance(block, lid)", 7.0, "mm");
+    let edge = is("clearance(h1, lid)", 4.0, "mm");
+    let hole = is(
+        "volume(h1)",
+        40.0 * std::f64::consts::PI,
+        " * 1mm * 1mm * 1mm",
     );
+    let ribs = is("volume(rib)", 600.0, " * 1mm * 1mm * 1mm");
+    let blank = is("volume(block)", 3000.0, " * 1mm * 1mm * 1mm");
+    let whole = is("clearance(body, lid)", 2.0, "mm");
+    let cases = [
+        (
+            "union(body, lid)",
+            vec![
+                (holes, all),
+                (rib, all),
+                (edge, all),
+                (hole, all),
+                (ribs, all),
+                (block, less),
+                (blank, less_volume),
+                (whole, all),
+            ],
+        ),
+        (
+            "union(move(union(body, lid), 0mm, 0mm, 50mm), box(1mm, 1mm, 1mm))",
+            vec![(holes, all), (rib, all), (edge, all), (block, less)],
+        ),
+        (
+            "union(move(body, 0mm, 0mm, -5mm), lid)",
+            vec![
+                (holes, all),
+                (rib, none),
+                (edge, none),
+                (hole, all),
+                (block, none),
+                (blank, less_volume),
+            ],
+        ),
+        // A section view alone, and beside the machine.
+        (
+            "cut(machine, half)",
+            vec![(holes, all), (rib, less), (block, less), (whole, less)],
+        ),
+        (
+            "machine; emit cut(machine, half)",
+            vec![
+                (holes, all),
+                (rib, "P F F ?"),
+                (whole, "P F F ?"),
+                (block, less),
+                (ribs, all),
+            ],
+        ),
+        (
+            "union(fillet(cut(block, h1), 0.5mm), lid)",
+            vec![(block, none), (edge, none), (hole, none)],
+        ),
+    ];
+    for (glue, base) in [("", ""), (glue, "base, cap, ")] {
+        for (emit, claims) in &cases {
+            let mut told = String::new();
+            let mut want: Vec<&str> = Vec::new();
+            for ((metric, value, unit), verdicts) in claims {
+                // (Of the four claims the third and the fourth have the larger bound.)
+                for (op, bound) in [(">=", 0.9), ("<=", 0.9), (">=", 1.1), ("<=", 1.1)] {
+                    told += &format!(
+                        "obligation({metric} {op} {:.3}{unit}, fdm);\n",
+                        bound * value
+                    );
+                }
+                want.extend(verdicts.split(' '));
+            }
+            let emit = match emit.strip_prefix("union(") {
+                Some(rest) => format!("assembly({base}{rest}"),
+                None => emit.to_string(),
+            };
+            let also = if glue.is_empty() {
+                ""
+            } else {
+                "emit assembly(base, cap);"
+            };
+            let source = format!(
+                "struct Seat {{ d: Length }}
+                fn main() {{ process fdm; {parts} {glue} {told} emit {emit}; {also} }}"
+            );
+            let (_, said) = verify(&source);
+            let got = said
+                .lines()
+                .filter_map(|line| match line.split_once(": ")?.0 {
+                    "PASS" => Some("P"),
+                    "FAIL" => Some("F"),
+                    "INDETERMINATE" => Some("?"),
+                    _ => None,
+                });
+            assert_eq!(got.collect::<Vec<_>>(), want, "{source}\n{said}");
+        }
+    }
 }
 
 // Value: protects=what is emitted as it is stays measured: below a `move`, as a union of members that
@@ -1141,174 +1277,438 @@ fn random_design(seed: usize, gap: f64) -> Made {
     }
 }
 
-/// What a deliverable does with one of the parts `p`, `q`, `r`.
-#[derive(Clone, Copy, PartialEq)]
-enum Use {
-    /// It has nothing of it.
-    Nothing,
-    /// It has it where it was built.
-    Plain,
-    /// It has it, moved: with all others of the same number.
-    Moved(usize),
-    /// It has something made from it.
-    Changed,
+/// What a deliverable makes of one of the boxes `p`, `q`, `r`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    Itself,
+    /// Fused with a bar that goes through all three places.
+    Fused,
+    /// 2 mm cut off on either side towards its neighbours.
+    Shaved,
+    /// One half cut off.
+    Halved,
+    /// A slab is cut with it.
+    Tool,
+    Rounded,
+    /// A slab is cut with something made from it.
+    RoundedTool,
 }
 
-/// Three boxes 4 mm apart, one to three deliverables that hold them as they are, moved, cut or not at all,
-/// and obligations on two of them, on one alone, on a union or a copy that nobody emits. `glued`: a connector
-/// places something in the design; `grouped`: neither that nor an `assembly`.
-fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -> String {
-    const PARTS: [&str; 3] = ["p", "q", "r"];
-    let mut deliverables: Vec<[Use; 3]> = Vec::new();
-    let mut emits = String::new();
-    // (A solid that touches none of the others, so that there are two of them.)
-    let nub = "move(box(1mm, 1mm, 1mm), 0mm, 0mm, 90mm)";
-    for _ in 0..1 + r.below(3) {
-        let mut uses = [Use::Nothing; 3];
-        for part in &mut uses {
-            *part = match r.below(8) {
-                0..=3 => Use::Plain,
-                4 => Use::Moved(0),
-                5 => Use::Moved(1),
-                6 => Use::Changed,
-                _ => Use::Nothing,
-            };
+/// What a measurement of a box as it was built says of what is emitted.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+enum Says {
+    All,
+    /// What holds the more the less there is of it.
+    Less,
+    Nothing,
+}
+
+/// One box in one deliverable, moved by the `move` of this number or where it was built.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Has {
+    how: How,
+    moved: Option<usize>,
+}
+
+impl How {
+    fn says(self) -> Says {
+        match self {
+            How::Itself | How::Fused | How::Tool => Says::All,
+            How::Shaved | How::Halved => Says::Less,
+            How::Rounded | How::RoundedTool => Says::Nothing,
         }
-        let mut members = vec![nub.to_string()];
-        for (part, name) in uses.iter().zip(PARTS) {
-            match part {
-                Use::Plain => members.push(name.to_string()),
-                Use::Changed => members.push(match r.below(3) {
-                    0 => format!("cut({name}, drill)"),
-                    1 => format!("fillet({name}, 1mm)"),
-                    _ => format!("move(intersect({name}, room), 0mm, 0mm, 1mm)"),
-                }),
-                _ => {}
+    }
+
+    fn is_tool(self) -> bool {
+        matches!(self, How::Tool | How::RoundedTool)
+    }
+
+    /// What there is of the `part` then, relative to where it is moved to: its lower and its upper corner.
+    fn emitted(self, part: usize) -> [[f64; 3]; 2] {
+        let y = 14.0 * part as f64;
+        match self {
+            How::Shaved => [[0.0, y + 2.0, 0.0], [10.0, y + 8.0, 10.0]],
+            How::Halved => [[0.0, y, 0.0], [5.0, y + 10.0, 10.0]],
+            _ => [[0.0, y, 0.0], [10.0, y + 10.0, 10.0]],
+        }
+    }
+}
+
+/// An operand: its name, the boxes it is made of, and whether it is they (and no copy of one).
+type Operand = (&'static str, &'static [usize], bool);
+
+/// The three boxes, 4 mm apart, and one to three deliverables that have something of them.
+struct Boxes {
+    deliverables: Vec<[Option<Has>; 3]>,
+    /// A connector places something else in the design.
+    glued: bool,
+    /// Neither that nor an `assembly`.
+    grouped: bool,
+}
+
+impl Boxes {
+    fn uses(&self, part: usize) -> impl Iterator<Item = Has> + '_ {
+        self.deliverables.iter().filter_map(move |d| d[part])
+    }
+
+    /// Whether no deliverable has anything to do with the box, and it stands where it was built.
+    fn is_free(&self, part: usize) -> bool {
+        self.grouped && self.uses(part).next().is_none()
+    }
+
+    /// What deliverable `d` has of the box. One that is only cut with it says nothing of a box that is emitted.
+    fn has(&self, d: &[Option<Has>; 3], part: usize) -> Option<Has> {
+        let itself = Has {
+            how: How::Itself,
+            moved: None,
+        };
+        let emitted = self.uses(part).any(|has| !has.how.is_tool());
+        match d[part] {
+            None => self.is_free(part).then_some(itself),
+            Some(has) if has.how == How::RoundedTool || emitted && has.how.is_tool() => None,
+            has => has,
+        }
+    }
+
+    /// What all the deliverables together say of the box, and where it is (`None`: at several places).
+    fn anywhere(&self, part: usize) -> (Says, Option<Option<usize>>) {
+        if self.is_free(part) {
+            return (Says::All, Some(None));
+        }
+        let all: Vec<Has> = self.uses(part).collect();
+        let emitted = all.iter().any(|has| !has.how.is_tool());
+        let whole = |has: &&Has| matches!(has.how, How::Itself | How::Fused);
+        if all.iter().filter(whole).any(|has| has.moved.is_none()) {
+            return (Says::All, Some(None));
+        }
+        let moved = all.iter().any(|has| whole(&has));
+        let counts = |has: &&Has| match (emitted, moved) {
+            (true, true) => has.how.says() != Says::Nothing && !has.how.is_tool(),
+            (true, false) => !has.how.is_tool(),
+            (false, _) => has.how == How::Tool,
+        };
+        let told: Vec<&Has> = all.iter().filter(counts).collect();
+        let Some(first) = told.first() else {
+            return (Says::Nothing, None);
+        };
+        let says = told.iter().map(|has| has.how.says());
+        let says = says.fold(Says::All, |a, b| if a > b { a } else { b });
+        let one = told.iter().all(|has| has.moved == first.moved);
+        (says, one.then_some(first.moved))
+    }
+
+    /// What each deliverable, or all of them together, say of how two operands stand to each other.
+    fn told(&self, a: Operand, b: Operand) -> Vec<Says> {
+        let of: Vec<usize> = a.1.iter().chain(b.1).copied().collect();
+        let itself = [a, b].iter().all(|operand| {
+            let free = operand.1.iter().all(|&part| self.is_free(part));
+            operand.2 || free
+        });
+        if !itself {
+            return vec![Says::Nothing];
+        }
+        let all_free = of.iter().all(|&part| self.is_free(part));
+        if a == b && a.1.len() == 1 && !all_free {
+            // One solid is the same wherever it is. (With connectors nothing says where a member is that is
+            // moved by itself.)
+            let part = a.1[0];
+            let known = self.deliverables.iter().filter_map(|d| {
+                let has = self.has(d, part)?;
+                let alone = !(0..3).any(|other| other != part && d[other] == d[part]);
+                let lost = self.glued && has == d[part]? && has.how == How::Itself;
+                let lost = lost && has.moved.is_some() && alone;
+                (!lost).then_some(has.how.says())
+            });
+            let best = known.fold(Says::Nothing, |a, b| if a < b { a } else { b });
+            return vec![best];
+        }
+        let mut told = Vec::new();
+        for d in self.deliverables.iter().filter(|_| !all_free) {
+            let some = |parts: &[usize]| parts.iter().any(|&part| self.has(d, part).is_some());
+            if !some(a.1) || !some(b.1) {
+                continue;
+            }
+            let mut there: Vec<(usize, Has)> = Vec::new();
+            for &part in &of {
+                there.extend(self.has(d, part).map(|has| (part, has)));
+            }
+            let says = there.iter().map(|(_, has)| has.how.says());
+            let mut says = says.fold(Says::All, |a, b| if a > b { a } else { b });
+            if there.iter().any(|(_, has)| has.moved != there[0].1.moved) {
+                says = Says::Nothing;
+            }
+            if there.len() == of.len() {
+                told.push(says);
+            } else if there.iter().any(|(part, _)| *part != there[0].0) {
+                // Some of the members of a union: as they were built they say nothing else than the rest.
+                match says {
+                    Says::All if !self.glued => {}
+                    Says::Less if !self.glued => told.push(says),
+                    _ => told.push(Says::Nothing),
+                }
             }
         }
-        for group in 0..2 {
-            let moved = uses.iter().zip(PARTS);
-            let moved = moved.filter(|(part, _)| **part == Use::Moved(group));
-            let moved: Vec<&str> = moved.map(|(_, name)| name).collect();
-            match moved[..] {
-                [] => {}
-                [one] => members.push(format!("move({one}, 0mm, 0mm, {}mm)", 20 + 15 * group)),
-                _ => members.push(format!(
-                    "move(union({}), 0mm, 0mm, {}mm)",
-                    moved.join(", "),
-                    20 + 15 * group
-                )),
+        if told.is_empty() {
+            // Parts of different deliverables. (Where a connector places a part, two deliverables say nothing of
+            // where one stands to the other.)
+            told.push(match self.glued {
+                true => Says::Nothing,
+                false => self.together(&of),
+            });
+        }
+        told
+    }
+
+    /// What all the deliverables together say of these boxes.
+    fn together(&self, of: &[usize]) -> Says {
+        let all: Vec<_> = of.iter().map(|&part| self.anywhere(part)).collect();
+        let says = all.iter().map(|(says, _)| *says);
+        let says = says.fold(Says::All, |a, b| if a > b { a } else { b });
+        let one = all.iter().all(|(_, at)| at.is_some() && *at == all[0].1);
+        match one || of.iter().all(|part| *part == of[0]) {
+            true => says,
+            false => Says::Nothing,
+        }
+    }
+
+    /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
+    /// them stand to each other as they were built.
+    fn told_of_volume(&self, (_, of, itself): Operand) -> Says {
+        let emitted = of.iter().all(|&part| self.uses(part).next().is_some());
+        let apart = self.deliverables.iter().any(|d| {
+            let there = of.iter().filter_map(|&part| self.has(d, part));
+            let there: Vec<Has> = there
+                .filter(|has| has.how.says() != Says::Nothing)
+                .collect();
+            there.iter().any(|has| has.moved != there[0].moved)
+        });
+        match itself && emitted && !apart {
+            true => self.together(of),
+            false => Says::Nothing,
+        }
+    }
+}
+
+/// How far two boxes are from each other.
+fn distance([a, b]: [[[f64; 3]; 2]; 2]) -> f64 {
+    let apart = (0..3).map(|k| (a[0][k] - b[1][k]).max(b[0][k] - a[1][k]).max(0.0));
+    apart.map(|d| d * d).sum::<f64>().sqrt()
+}
+
+/// Three boxes 4 mm apart, one to three deliverables that hold them as they are, fused, cut, as holes, rounded, moved
+/// or not at all, and obligations on two of them, on one alone, on a union or a copy that nobody emits. `glued`: a
+/// connector places something in the design; `grouped`: neither that nor an `assembly`.
+fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -> String {
+    const PARTS: [&str; 3] = ["p", "q", "r"];
+    let mut boxes = Boxes {
+        deliverables: Vec::new(),
+        glued,
+        grouped,
+    };
+    let mut emits = String::new();
+    let mut moves = 0;
+    for _ in 0..1 + r.below(3) {
+        // (A solid that touches none of the others, so that there are two of them.)
+        let mut members = vec!["move(box(1mm, 1mm, 1mm), 0mm, 0mm, 90mm)".to_string()];
+        let hows = [
+            How::Itself,
+            How::Fused,
+            How::Shaved,
+            How::Halved,
+            How::Tool,
+            How::Rounded,
+            How::RoundedTool,
+        ];
+        let chosen = PARTS.map(|_| {
+            let how = hows[[0, 0, 0, 1, 1, 2, 3, 4, 4, 5, 6][r.below(11)]];
+            (r.below(8) > 0).then_some((how, r.below(3) == 0))
+        });
+        let mut has: [Option<Has>; 3] = [None; 3];
+        for how in hows {
+            for is_moved in [false, true] {
+                let mut parts: Vec<usize> = Vec::new();
+                parts.extend((0..3).filter(|&part| chosen[part] == Some((how, is_moved))));
+                // Each by itself, or all in one body.
+                let by_itself = matches!(how, How::Rounded | How::RoundedTool)
+                    || how == How::Itself && !is_moved;
+                let size = if by_itself { 1 } else { 3 };
+                for body in parts.chunks(size) {
+                    let names: Vec<&str> = body.iter().map(|&part| PARTS[part]).collect();
+                    let all = match names[..] {
+                        [one] => one.to_string(),
+                        ["p", "q"] if r.below(2) == 0 => "both".to_string(),
+                        _ => format!("union({})", names.join(", ")),
+                    };
+                    let fused = format!("fuse({}, bar)", names.join(", "));
+                    let mut body_text = match (how, r.below(2)) {
+                        (How::Itself, _) => all,
+                        (How::Fused, _) => fused,
+                        (How::Shaved, 0) => format!("cut({fused}, shave)"),
+                        (How::Shaved, _) => format!("cut({all}, shave)"),
+                        (How::Halved, 0) => format!("cut({all}, half)"),
+                        (How::Halved, _) => format!("intersect({all}, left)"),
+                        (How::Tool, 0) => format!("cut(slab, {all})"),
+                        (How::Tool, _) => {
+                            let cut = |of: String, name: &&str| format!("cut({of}, {name})");
+                            names.iter().fold("slab".to_string(), cut)
+                        }
+                        (How::Rounded, _) => format!("fillet({all}, 1mm)"),
+                        (How::RoundedTool, _) => format!("cut(slab, fillet({all}, 1mm))"),
+                    };
+                    let mut moved = None;
+                    if is_moved {
+                        moves += 1;
+                        moved = Some(moves);
+                        body_text = format!("move({body_text}, 0mm, 0mm, {}mm)", 20 * moves);
+                    }
+                    members.push(body_text);
+                    for &part in body {
+                        has[part] = Some(Has { how, moved });
+                    }
+                }
             }
         }
         // A copy beside the part is one more part.
-        if uses[0] == Use::Plain && r.below(4) == 0 {
-            members.push("move(p, 0mm, 0mm, 60mm)".to_string());
+        let itself = Has {
+            how: How::Itself,
+            moved: None,
+        };
+        if has[0] == Some(itself) && r.below(4) == 0 {
+            members.push("move(p, 0mm, 0mm, 200mm)".to_string());
         }
         let join = match grouped {
             true => "union",
             false => r.of(&["assembly", "union"]),
         };
         emits += &format!("emit {join}({});\n", members.join(", "));
-        deliverables.push(uses);
+        boxes.deliverables.push(has);
     }
     let mut told = "let p = box(10mm, 10mm, 10mm);
         let q = move(box(10mm, 10mm, 10mm), 0mm, 14mm, 0mm);
         let r = move(box(10mm, 10mm, 10mm), 0mm, 28mm, 0mm);
-        let drill = move(box(2mm, 40mm, 2mm), 4mm, -1mm, 8mm);
-        let room = box(9mm, 60mm, 60mm);
+        let bar = move(box(2mm, 42mm, 2mm), 4mm, -2mm, 4mm);
+        let slice = box(14mm, 8mm, 14mm);
+        let shave = union(move(slice, -2mm, -6mm, -2mm), move(slice, -2mm, 8mm, -2mm),
+            move(slice, -2mm, 22mm, -2mm), move(slice, -2mm, 36mm, -2mm));
+        let half = move(box(20mm, 60mm, 60mm), 5mm, -10mm, -10mm);
+        let left = move(box(7mm, 60mm, 60mm), -2mm, -10mm, -10mm);
+        let slab = move(box(30mm, 60mm, 5mm), -10mm, -10mm, -2mm);
+        let both = union(p, q);
         let group = union(p, q);
         let copy = move(p, 0mm, 0mm, 1mm);\n"
         .to_string();
-    // The operands, the parts each is of, whether it is emitted as it is where these are, and the distance.
-    let (a, b, of, whole, apart): (_, _, &[usize], _, f64) = r.of(&[
-        ("p", "q", &[0, 1][..], true, 4.0),
-        ("q", "r", &[1, 2], true, 4.0),
-        ("p", "r", &[0, 2], true, 18.0),
-        ("group", "r", &[0, 1, 2], true, 4.0),
-        ("copy", "q", &[0, 1], false, 4.0),
-        ("p", "p", &[0], true, 0.0),
-        ("group", "group", &[0, 1], true, 0.0),
+    let (p, q, r3): (Operand, Operand, Operand) =
+        (("p", &[0], true), ("q", &[1], true), ("r", &[2], true));
+    let group: Operand = ("group", &[0, 1], true);
+    let copy: Operand = ("copy", &[0], false);
+    let (a, b) = r.of(&[
+        (p, q),
+        (q, r3),
+        (p, r3),
+        (group, r3),
+        (r3, group),
+        (copy, q),
+        (p, p),
+        (group, group),
     ]);
-    // (An operand is of the parts that come before the other one's.)
-    let first: &[usize] = match a {
-        "group" => &[0, 1],
-        "q" => &[1],
-        _ => &[0],
+    // Of the boxes as they were built, and of what a deliverable has of them.
+    let built = |part: usize| Some(How::Itself.emitted(part));
+    let clearance = |at: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| {
+        let pairs = a.1.iter().flat_map(|&x| b.1.iter().map(move |&y| [x, y]));
+        let pairs = pairs.filter_map(|[x, y]| Some(distance([at(x)?, at(y)?])));
+        pairs.fold(f64::INFINITY, f64::min)
     };
-    let second: &[usize] = match b {
-        "group" => &[0, 1],
-        "p" => &[0],
-        "q" => &[1],
-        _ => &[2],
+    let volume = |at: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| {
+        let boxes = a.1.iter().filter_map(|&part| at(part));
+        let sides = boxes.map(|[low, high]| (0..3).map(|k| high[k] - low[k]).product::<f64>());
+        sides.sum::<f64>()
     };
-    let used = |part: usize| deliverables.iter().any(|d| d[part] != Use::Nothing);
-    // One that no deliverable has anything to do with stands where it was built, if all of them do.
-    let free = |part: usize| grouped && !used(part);
-    let all_free = |parts: &[usize]| parts.iter().all(|&part| free(part));
-    // Whether the parts stand to each other as they were built, where each of them stands like this.
-    let decided_by = |uses: &dyn Fn(usize) -> Use| {
-        let stand: Vec<Use> = of.iter().map(|&part| uses(part)).collect();
-        let kept = |u: &Use| matches!(u, Use::Plain | Use::Moved(_));
-        (whole || all_free(first)) && stand.iter().all(kept) && stand.iter().all(|u| *u == stand[0])
-    };
-    let mut verdicts: Vec<bool> = Vec::new();
-    for uses in &deliverables {
-        let has = |parts: &[usize]| {
-            all_free(parts) || parts.iter().any(|&part| uses[part] != Use::Nothing)
-        };
-        let nothing_there = all_free(first) && all_free(second);
-        if !has(first) || !has(second) || nothing_there {
-            continue;
-        }
-        let used = |part: usize| match free(part) {
-            true => Use::Plain,
-            false => uses[part],
-        };
-        let there: Vec<Use> = of.iter().map(|&part| used(part)).collect();
-        let there: Vec<Use> = there.into_iter().filter(|u| *u != Use::Nothing).collect();
-        if there.len() == of.len() {
-            verdicts.push(decided_by(&used));
-        } else if there.len() > 1 {
-            // Some of the parts of a union. It says nothing if they stand as they were built.
-            let alike = there[0] != Use::Changed && there.iter().all(|u| *u == there[0]);
-            if !alike || glued {
-                verdicts.push(false);
-            }
-        }
-    }
-    if verdicts.is_empty() {
-        // Parts of different deliverables, or of none. (Where a connector places a part, two deliverables say
-        // nothing of where one stands to the other.)
-        let plain = |part: usize| free(part) || deliverables.iter().any(|d| d[part] == Use::Plain);
-        verdicts.push(!glued && (whole || all_free(first)) && of.iter().all(|&part| plain(part)));
-    }
-    if (a, b) == ("p", "p") && used(0) {
-        // One solid is the same wherever it is emitted as it is. (With connectors nothing says where one is that
-        // is moved by itself.)
-        let told = deliverables.iter().any(|d| match d[0] {
-            Use::Plain => true,
-            Use::Moved(_) => !glued || d[0] == d[1] || d[0] == d[2],
-            _ => false,
-        });
-        verdicts = vec![told];
-    }
-    let open = usize::from(verdicts.contains(&false));
-    let decided = verdicts.contains(&true);
-    let (holds, fails) = match a == b {
+    let within = |_: &dyn Fn(usize) -> Option<[[f64; 3]; 2]>| 0.0;
+    type Measure<'a> = &'a dyn Fn(&dyn Fn(usize) -> Option<[[f64; 3]; 2]>) -> f64;
+    // The metric, its unit and how far from its value the bounds are, what the deliverables say, and whether it is a
+    // lower bound that holds the more the less there is.
+    let mut claims: Vec<(String, &str, f64, Measure, Vec<Says>, bool)> = Vec::new();
+    let of_place = boxes.told(a, b);
+    claims.push(match a == b {
         true => (
-            format!("interference({a}) <= 0.5"),
-            format!("interference({a}) >= 0.5"),
+            format!("interference({})", a.0),
+            "",
+            0.5,
+            &within,
+            of_place,
+            false,
         ),
         false => (
-            format!("clearance({a}, {b}) >= {:.1}mm", apart - 1.0),
-            format!("clearance({a}, {b}) <= {:.1}mm", apart - 1.0),
+            format!("clearance({}, {})", a.0, b.0),
+            "mm",
+            1.0,
+            &clearance,
+            of_place,
+            true,
         ),
-    };
-    told += &format!("obligation({holds}, fdm);\n");
-    tally[2 * open] += 1;
-    if r.below(3) == 0 {
-        told += &format!("obligation({fails}, fdm);\n");
-        tally[if decided { 1 } else { 2 }] += 1;
+    });
+    if r.below(2) == 0 {
+        let says = vec![boxes.told_of_volume(a)];
+        let name = format!("volume({})", a.0);
+        claims.push((name, " * 1mm * 1mm * 1mm", 100.0, &volume, says, false));
+    }
+    for (metric, unit, step, measure, says, lower) in claims {
+        let value = measure(&built);
+        for (at_least, holds) in [(true, true), (false, true), (true, false), (false, false)] {
+            // (One that holds and may be proven of a part is always there.)
+            let sure = holds && at_least == lower;
+            if !sure && r.below(4) > 0 {
+                continue;
+            }
+            let bound = if at_least == holds {
+                value - step
+            } else {
+                value + step
+            };
+            if bound < 0.0 {
+                continue;
+            }
+            let op = if at_least { ">=" } else { "<=" };
+            told += &format!("obligation({metric} {op} {bound:.1}{unit}, fdm);\n");
+            let verdict = |says: &Says| match (says, holds) {
+                (Says::All, true) => 0,
+                (Says::All, false) => 1,
+                (Says::Less, true) if at_least == lower => 0,
+                _ => 2,
+            };
+            let verdicts: Vec<usize> = says.iter().map(verdict).collect();
+            let worst = [1, 2, 0]
+                .into_iter()
+                .find(|v| verdicts.contains(v))
+                .unwrap();
+            tally[worst] += 1;
+            // And it is so: a pass holds for what every deliverable has of the operands, and a failure is one of what
+            // some deliverable has. (A volume is that of the part as one of them has all of it.)
+            let of_volume = metric.starts_with("volume");
+            let so = |d: &[Option<Has>; 3]| {
+                let at = |part: usize| boxes.has(d, part).map(|has| has.how.emitted(part));
+                let there = |of: &[usize]| of.iter().any(|&part| at(part).is_some());
+                let there = there(a.1) && (of_volume || there(b.1));
+                there.then(|| (measure(&at) >= bound) == at_least)
+            };
+            let so: Vec<bool> = boxes.deliverables.iter().filter_map(so).collect();
+            let wrong = match worst {
+                // (Some members of a union are no more than the rest of it: they may be further away.)
+                0 if at_least == lower => so.contains(&false),
+                0 if a.1.len() + b.1.len() > 2 || so.is_empty() => false,
+                0 if of_volume => !so.contains(&true),
+                0 => so.contains(&false),
+                // (Two parts of different deliverables hold together what they do by themselves.)
+                1 if of_volume && a.1.len() > 1 => false,
+                1 => !so.is_empty() && !so.contains(&false),
+                _ => false,
+            };
+            assert!(
+                !wrong,
+                "{metric} {op} {bound}: {worst} {verdicts:?}\n{:?}",
+                boxes.deliverables
+            );
+        }
     }
     told + &emits
 }
@@ -1396,8 +1796,8 @@ fn wrong_search(seed: usize, [low, high]: [f64; 2], minimize: bool) -> Option<St
 
 // Value: protects=for every value of a parameter `optimize` says what `verify` says of the design with that
 // value written in, and both say what is so: over one to six deliverables, unused shapes, connectors,
-// parts moved together or apart, blanks, copies and unions that nobody emits, reference geometry and sparse
-// infill; and over a range it gives the best value, and says whether a better one is open; fails_when=one of
+// parts moved together or apart, pieces of a `fuse`, holes, blanks, copies and unions that nobody emits,
+// reference geometry and sparse infill; and over a range it gives the best value, and says whether a better one is open; fails_when=one of
 // the two measures other shapes, in other places or by another rule than the other (issues #144, #145, #146,
 // #177), or the search loses a value that it could not decide; why_new=each had its own tests; seam=
 // discharge_with_check_view, verify_design, optimize::search; no_claim=printed screws and joints (above), what

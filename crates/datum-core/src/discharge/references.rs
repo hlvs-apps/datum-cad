@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use super::held::{copies, moves};
+use super::held::is_group;
 use crate::ir::{Design, ShapeId, ShapeKind};
 
 /// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
@@ -32,11 +32,6 @@ fn is_not_made(design: &Design, id: ShapeId) -> bool {
         }
     }
     true
-}
-
-/// Whether the shape is others as they are: next to each other, moved or copied.
-fn is_group(kind: &ShapeKind) -> bool {
-    matches!(kind, ShapeKind::Union) || moves(kind) || copies(kind)
 }
 
 /// The design in which every group that the `parts` move, mirror or copy as a whole (`move(union(part,
