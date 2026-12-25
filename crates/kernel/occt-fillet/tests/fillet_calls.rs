@@ -81,10 +81,9 @@ fn text(told: &[Told], made: &Shape) -> String {
     told.iter().map(|(g, c, d)| format!("{}{}{}", list(g), list(c), if *d { "x" } else { "o" })).collect()
 }
 
-#[test]
-fn whole_calls() {
-    let answers: Value = serde_json::from_str(include_str!("../../goldens/fillet_calls.json")).unwrap();
-    let mut rest = include_str!("../../goldens/fillet_calls.txt");
+/// Runs the calls and gives OCCT's answers.
+fn compare(answers: &str, mut rest: &str) -> Value {
+    let answers: Value = serde_json::from_str(answers).unwrap();
     let mut wrong = Vec::new();
     for want in answers.as_array().unwrap() {
         let name = want["name"].as_str().unwrap();
@@ -119,4 +118,25 @@ fn whole_calls() {
     }
     assert!(rest.is_empty(), "a call without an answer");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    answers
+}
+
+/// The calls of the other tests of this crate.
+#[test]
+fn whole_calls() {
+    compare(include_str!("../../goldens/fillet_calls.json"), include_str!("../../goldens/fillet_calls.txt"));
+}
+
+/// The calls of OCCT's own tests (`oracle/fillet_calls_gtest.cpp`), with the areas those tests name.
+#[test]
+fn calls_of_the_tests_of_occt() {
+    let answers =
+        compare(include_str!("../../goldens/fillet_calls_gtest.json"), include_str!("../../goldens/fillet_calls_gtest.txt"));
+    for (name, area, off) in
+        [("occ570.1", 58500.0, 0.01), ("occ828.1", 17816.2, 0.002), ("occ1077.3", 587.181, 0.001), ("occ426.1", 7507.61, 0.001)]
+    {
+        let a = answers.as_array().unwrap().iter().find(|a| a["name"] == name).unwrap();
+        assert!((a["area"].as_f64().unwrap() - area).abs() < area * off, "{name}");
+        assert_eq!(a["valid"], true, "{name}");
+    }
 }
