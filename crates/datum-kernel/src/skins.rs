@@ -32,7 +32,8 @@ const NO_INSIDE: Why = "a closed surface whose inside cannot be told from its ou
 const NO_CAVITY: Why =
     "a closed surface that faces inwards and is no cavity, or bodies that overlap beside a cavity \
      (export the bodies apart from each other, or as STEP)";
-const INSIDE_ONE_ANOTHER: Why = "closed surfaces inside one another (a mesh that overlaps itself)";
+const INSIDE_ONE_ANOTHER: Why =
+    "closed surfaces inside one another (a mesh with a cavity, or one that overlaps itself)";
 
 /// Two faces less than this apart (rad) lie on one another: the corners of a mesh are rounded.
 const ONE_WAY: f64 = 1e-4;
