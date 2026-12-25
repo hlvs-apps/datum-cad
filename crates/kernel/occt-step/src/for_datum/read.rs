@@ -318,15 +318,17 @@ impl StepTree {
     fn shape_of(&self, product: usize) -> Result<Shape> {
         let product = &self.doc.products[product];
         match &product.extern_file {
-            Some(path) if !has(&product.shape, ShapeEnum::Vertex) => {
-                let file = self.reader.files.get(path);
+            Some(name) if !has(&product.shape, ShapeEnum::Vertex) => {
+                let file = self.reader.files.values().find(|f| f.name == *name);
+                if file.is_some_and(|f| f.is_document) {
+                    return Ok(product.shape.clone());
+                }
                 let was_read = file.is_some_and(|f| f.load_status == step_control::ReturnStatus::Done);
                 let or = if was_read { "that is the file itself" } else { "it is not read" };
                 let why = file.and_then(|f| f.why.as_deref()).unwrap_or(or);
                 Err(StepError::raised(format!(
-                    "the shape of the product `{}` is in another file, `{}`: {why}",
-                    product.name,
-                    file.map_or(&**path, |f| &f.name)
+                    "the shape of the product `{}` is in another file, `{name}`: {why}",
+                    product.name
                 )))
             }
             _ => Ok(product.shape.clone()),

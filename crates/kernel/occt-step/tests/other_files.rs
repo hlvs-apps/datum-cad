@@ -1,8 +1,6 @@
 //! Assemblies whose parts are in files of their own. The assembly is one that OCCT 7.9 wrote, with a part at x = 1; the part is
 //! a box, so everything about the result is known.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::io;
 use std::rc::Rc;
@@ -197,7 +195,8 @@ fn other_documents_are_no_shapes() {
     let text = String::from_utf8(assembly("drawing.pdf")).unwrap();
     let text = text.replace("'STEP AP214'", "'PDF'").into_bytes();
     let tree = StepTree::new("/main.stp", text.clone(), None).unwrap();
-    assert!(tree.reader.files.is_empty());
+    assert!(tree.reader.files.values().all(|f| f.is_document));
+    assert_eq!(tree.bodies(&mut as_it_is).unwrap_err().to_string(), "the STEP file holds no solid and no face");
     assert_eq!(import_step("/main.stp", text, &mut as_it_is).unwrap_err().to_string(), "the STEP file holds no solid and no face");
 }
 

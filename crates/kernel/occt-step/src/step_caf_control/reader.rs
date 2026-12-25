@@ -139,18 +139,17 @@ impl Reader {
                 continue;
             }
             // Drawings and lists of parts are documents of a product, too.
-            if !says_step && !names_step(&name) && !exists(&name) {
-                continue;
-            }
+            let is_document = !says_step && !names_step(&name) && !exists(&name);
             let path = path_beside(&main, &name);
             let is_main = path.eq_ignore_ascii_case(&main);
             if let Some(file) = refs.doc_file(i).filter(|_| is_main) {
                 self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
             }
             let Some(pd) = refs.prod_def(i).filter(|pd| files.contains_key(pd)) else { continue };
-            if is_main {
-                let why = Some("that is the file itself".to_string());
-                self.files.entry(path.clone()).or_insert_with(|| ExternFile { name, why, ..ExternFile::default() });
+            if is_main || is_document {
+                let why = Some("that is the file itself".to_string()).filter(|_| is_main);
+                let file = ExternFile { name, why, is_document, ..ExternFile::default() };
+                self.files.entry(path.clone()).or_insert(file);
             } else {
                 self.read_extern_file(&name, &path, doc)?;
             }
@@ -226,7 +225,7 @@ impl Reader {
         // A shape of its own counts for more than one in another file.
         if let Some(product) = file.as_ref().filter(|_| parts.is_empty()).and_then(|path| self.files.get(path)?.product) {
             let label = Some(Label::Product(product));
-            doc.products[product].extern_file = file;
+            doc.products[product].extern_file = file.and_then(|path| Some(self.files.get(&path)?.name.clone()));
             note(&mut self.shape_labels, shape, label);
             return Ok(label);
         }
@@ -245,7 +244,7 @@ impl Reader {
             doc.add_shape(shape)
         };
         if let (Some(Label::Product(p)), Some(file)) = (label, file) {
-            doc.products[p].extern_file = Some(file);
+            doc.products[p].extern_file = self.files.get(&file).map(|f| f.name.clone());
         }
         note(&mut self.shape_labels, shape, label);
         Ok(label)

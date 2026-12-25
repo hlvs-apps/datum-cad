@@ -41,6 +41,8 @@ pub struct ExternFile {
     pub name: String,
     /// The product whose shape is in the file: the first one of the file, if it was read.
     pub product: Option<usize>,
+    /// Nothing says that it is a STEP file, and there is none with this name: a drawing, a list.
+    pub is_document: bool,
     /// Why it was not read.
     pub why: Option<String>,
     pub load_status: ReturnStatus,
