@@ -386,7 +386,7 @@ impl TrimEdgeTool {
             }
             for end in [ac1.first_parameter(), ac1.last_parameter()] {
                 let place = ac1.value(end)?;
-                if place.distance(&first) < 0.05 * self.offset.abs() {
+                if matches!(self.s2, Geometry::Point(_)) && place.distance(&first) < 0.05 * self.offset.abs() {
                     if let Some(at) = param_at(&place, ac2, p.on_second)? {
                         (p.on_first, p.on_second) = (end, at);
                     }
@@ -394,7 +394,7 @@ impl TrimEdgeTool {
             }
             for end in [ac2.first_parameter(), ac2.last_parameter()] {
                 let place = ac2.value(end)?;
-                if place.distance(&second) < 0.05 * self.offset.abs() {
+                if matches!(self.s1, Geometry::Point(_)) && place.distance(&second) < 0.05 * self.offset.abs() {
                     if let Some(at) = param_at(&place, ac1, p.on_first)? {
                         (p.on_first, p.on_second) = (at, end);
                     }
