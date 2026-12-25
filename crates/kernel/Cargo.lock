@@ -171,6 +171,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-brepbnd"
+version = "0.1.0"
+dependencies = [
+ "occt-bnd",
+ "occt-brepadaptor",
+ "occt-classify",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-brepbuilder"
 version = "0.1.0"
 dependencies = [
