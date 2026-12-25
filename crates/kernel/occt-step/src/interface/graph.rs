@@ -113,9 +113,4 @@ impl Graph {
     pub fn is_shared(&self, model: &StepModel, entity: impl ToAny) -> bool {
         !self.shareds(model, entity).is_empty()
     }
-
-    /// The entities that no other one uses (`RootEntities`).
-    pub fn root_entities(&self, model: &StepModel) -> Vec<Ref<Any>> {
-        model.entities().filter(|&r| self.sharings(r).is_empty()).collect()
-    }
 }

@@ -155,11 +155,6 @@ impl Reader {
     pub fn set_system_length_unit(&mut self, unit: f64) {
         self.ws.model.set_local_length_unit(unit);
     }
-
-    /// `SystemLengthUnit`.
-    pub fn system_length_unit(&self) -> f64 {
-        self.ws.model.local_length_unit()
-    }
 }
 
 /// Adds the names of units that are not there yet.

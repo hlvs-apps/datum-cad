@@ -75,16 +75,8 @@ impl ContextTool {
         schema.is_some_and(|s| s.eq_ignore_ascii_case(name))
     }
 
-    pub fn is_ap203(&self, model: &StepModel) -> bool {
-        self.is_schema(model, "config_control_design")
-    }
-
     pub fn is_ap214(&self, model: &StepModel) -> bool {
         self.is_schema(model, "automotive_design")
-    }
-
-    pub fn is_ap242(&self, model: &StepModel) -> bool {
-        self.is_schema(model, "ap242_managed_model_based_3d_engineering")
     }
 
     /// `GetDefaultAxis`: the placement at the origin that all links share.
@@ -127,10 +119,6 @@ impl ContextTool {
 
     pub fn next_index(&mut self) {
         self.set_index(self.index() + 1);
-    }
-
-    pub fn prev_index(&mut self) {
-        self.set_index(self.index() - 1);
     }
 
     pub fn set_index(&mut self, index: i32) {

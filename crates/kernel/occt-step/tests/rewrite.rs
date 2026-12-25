@@ -79,4 +79,6 @@ fn hostile_files() {
     assert!(rewrite(file(&format!("#1=A({});\n", "?".repeat(n)))).is_err());
     assert!(rewrite(Vec::new()).is_err());
     assert!(rewrite(file("#1='open")).is_err());
+    // A number of more than 32 bits, which is that of a list in what is left of it.
+    assert!(rewrite(file("#1=A(#3567587329);\n#3567587329=B((1),(2));\n")).is_ok());
 }

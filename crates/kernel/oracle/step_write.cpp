@@ -1,6 +1,7 @@
 // What STEPControl_Writer writes, as the text of a file, and what became of each part of the shape.
 //   step_write             some of the shapes made here, each with settings of its own
 //   step_write all         all of them
+//   step_write validation  bodies with the properties for a check beside them (setting "validation": how often)
 //   step_write FILE...     the shapes of .brep files, each with a few settings that depend on its place in the list
 // {"name":N,"input":[BREP,..],"modes":[M,..],"set":{NAME:VALUE,..},"status":[S,..],"output":TEXT,"parts":[TEXT,..],"messages":[TEXT,..]}: the
 // shapes are transferred one after the other into one file. PARTS: for each part of the first shape, in the order of
@@ -49,6 +50,8 @@
 #include <HeaderSection_FileName.hxx>
 #include <Interface_Static.hxx>
 #include <NCollection_HArray1.hxx>
+#include <StepData_Factors.hxx>
+#include <STEPConstruct_ValidationProps.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepData_StepModel.hxx>
 #include <TopExp.hxx>
@@ -103,6 +106,7 @@ static DESTEP_Parameters parameters(const Settings &set) {
     else if (name == "angle") p.AngleUnit = DESTEP_Parameters::AngleUnitMode(i);
     else if (name == "scaling") p.WriteScalingTrsf = i != 0;
     else if (name == "clean") p.CleanDuplicates = i != 0;
+    else if (name == "validation") continue;
     else std::fprintf(stderr, "no setting %s\n", name.c_str()), std::exit(2);
   }
   return p;
@@ -168,6 +172,20 @@ static std::string run(const Case &c) {
     std::string answer = ",\"status\":[";
     for (size_t i = 0; i < shapes.size(); ++i) answer += (i ? "," : "") + std::to_string(int(writer.Transfer(shapes[i], STEPControl_StepModelType(c.modes[i]), p)));
     if (p.CleanDuplicates) writer.CleanDuplicateEntities();
+    if (const auto times = c.set.find("validation"); times != c.set.end()) {
+      for (int k = 0; k < int(times->second); ++k) {
+        writer.WS()->ComputeGraph(true);
+        STEPConstruct_ValidationProps props(writer.WS());
+        for (const TopAbs_ShapeEnum t : {TopAbs_COMPOUND, TopAbs_SOLID, TopAbs_SHELL, TopAbs_FACE, TopAbs_EDGE}) {
+          TopTools_IndexedMapOfShape of;
+          TopExp::MapShapes(shapes[0], t, of);
+          for (int i = 1; i <= of.Extent() && i <= 2; ++i) {
+            const bool volume = props.AddVolume(of(i), 1.5 * i), area = props.AddArea(of(i), 2.5 * i);
+            answer += "," + std::to_string(volume + 2 * area + 4 * props.AddCentroid(of(i), gp_Pnt(i, 2, 3)));
+          }
+        }
+      }
+    }
     const occ::handle<StepData_StepModel> model = writer.Model();
     APIHeaderSection_MakeHeader().Apply(model);
     APIHeaderSection_MakeHeader header(model);
@@ -596,6 +614,17 @@ int main(int argc, char **argv) {
     for (const Case &c : own())
       if (is_all || few.count(c.name)) print(c);
   if (is_all) argc = 1;
+  if (argc == 2 && std::string(argv[1]) == "validation") {
+    argc = 1;
+    int schema = 4;
+    for (Case c : own())
+      if (c.name == "box" || c.name == "tree 0" || c.name == "tree 1" || c.name == "mixed 1") {
+        c.set["validation"] = schema - 3;
+        c.set["schema"] = schema;
+        schema = 9 - schema;
+        print(c);
+      }
+  }
   const Settings turns[] = {{}, {{"unit", 1}}, {{"schema", 5}, {"assembly", 0}}, {{"pcurves", 0}}, {{"nonmanifold", 1}}, {{"assembly", 1}}, {{"precision", 1}}};
   const int modes[] = {0, 0, 0, 5, 0, 0, 1, 0, 6, 0, 0};
   for (int i = 1; i < argc; ++i) {
