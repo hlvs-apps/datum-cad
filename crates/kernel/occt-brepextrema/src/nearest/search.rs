@@ -68,6 +68,8 @@ const CAREFUL: usize = 5_000;
 const AS_NEAR: usize = 50;
 /// And after so many the best place found is the answer.
 const MOST: usize = 1_000_000;
+/// For pieces of two parts that come for the first time.
+const TRY_NOW: u8 = u8::MAX;
 /// Pieces smaller than this (mm) are points.
 const POINT: f64 = 1e-8;
 /// The distances that may come nearer to a place than this are the same (mm).
@@ -100,9 +102,9 @@ struct Pair<'a> {
     flat: f64,
     /// Where on the axes of both those are the nearest.
     at: [f64; 6],
-    /// The size of both: where nothing else decides the larger come first, so that no corner is left out if the search has to
-    /// end early.
+    /// The size of both, and whether one is more than a piece of a part.
     size: f64,
+    whole: bool,
     number: usize,
     /// So many cuts to wait before Newton's method is tried again.
     wait: u8,
@@ -122,7 +124,16 @@ enum Holds {
 impl Ord for Pair<'_> {
     fn cmp(&self, o: &Self) -> Ordering {
         // (The heap gives the greatest first.)
-        o.least.total_cmp(&self.least).then(self.size.total_cmp(&o.size)).then(o.number.cmp(&self.number))
+        let nearer = o.least.total_cmp(&self.least);
+        // Bodies that overlap have many pairs that may be at one place. First comes what holds several parts, and of that the
+        // smallest: it leads straight down to two faces that may cross. Of two pieces the larger come first, so that no corner
+        // is left out if the search has to end early.
+        let size = match (self.whole, o.whole) {
+            (true, true) => o.size.total_cmp(&self.size),
+            (false, false) => self.size.total_cmp(&o.size),
+            (whole, _) => whole.cmp(&!whole),
+        };
+        nearer.then(size).then(o.number.cmp(&self.number))
     }
 }
 impl PartialOrd for Pair<'_> {
@@ -150,7 +161,7 @@ impl<'a> Search<'a> {
             return Ok(None);
         };
         let most = if self.through { FOR_A_CROSSING } else { MOST };
-        self.consider(a, b, 0)?;
+        self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.pop() {
             if self.is_enough() || pair.least >= self.limit() || self.looks > most {
                 break;
@@ -243,7 +254,16 @@ impl<'a> Search<'a> {
                 _ => Holds::Unknown,
             };
             let number = self.count;
-            self.pairs.push(Pair { a, b, least, flat, at, size: a.reach + b.reach, number, wait, holds });
+            let whole = a.piece().is_none() || b.piece().is_none();
+            let pair = Pair { a, b, least, flat, at, size: a.reach + b.reach, whole, number, wait, holds };
+            // The first pieces of two parts are tried at once: where the bodies cross that is often all.
+            if !whole && wait == TRY_NOW {
+                if let Some(pair) = self.solve(pair)? {
+                    self.pairs.push(pair);
+                }
+                return Ok(());
+            }
+            self.pairs.push(pair);
         }
         Ok(())
     }
@@ -293,31 +313,43 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    fn look_into(&mut self, pair: Pair<'a>) -> Result<()> {
-        let mut wait = pair.wait;
-        if let Some(sides) = self.sides(pair.a, pair.b) {
-            if wait == 0 || pair.holds != Holds::Unknown {
-                let from = [at_of(sides[0].2, &pair.at[..pair.a.count]), at_of(sides[1].2, &pair.at[pair.a.count..])];
-                let (at, points) = descend(&sides, &self.place, from)?;
-                self.offer(&sides, at, points)?;
-                self.as_near += usize::from((length(sub(points[0], points[1])) - self.best).abs() < SAME);
-                let told = match pair.holds {
-                    Holds::Unknown => false,
-                    Holds::One => true,
-                    // Where they cross is known by one place: if the line went into both faces from there it would cross an
-                    // edge of one of them, and that is found with the edge.
-                    Holds::Crossing => length(sub(points[0], points[1])) < 1e-10 && sides.iter().zip(at).all(|(side, at)| is_beside(side.2, at)),
-                };
-                if told || self.is_enough() || pair.least >= self.limit() {
+    /// Looks for the nearest place from where the flat pieces in the middle of two pieces are nearest. Nothing if that is all
+    /// that the two may hold.
+    fn solve(&mut self, mut pair: Pair<'a>) -> Result<Option<Pair<'a>>> {
+        let Some(sides) = self.sides(pair.a, pair.b) else { return Ok(None) };
+        let from = [at_of(sides[0].2, &pair.at[..pair.a.count]), at_of(sides[1].2, &pair.at[pair.a.count..])];
+        let (at, points) = descend(&sides, &self.place, from)?;
+        self.offer(&sides, at, points)?;
+        let distance = length(sub(points[0], points[1]));
+        self.as_near += usize::from((distance - self.best).abs() < SAME);
+        let told = match pair.holds {
+            Holds::Unknown => false,
+            Holds::One => true,
+            // Where they cross is known by one place: if the line went into both faces from there it would cross an edge of one
+            // of them, and that is found with the edge.
+            Holds::Crossing => distance < 1e-10 && sides.iter().zip(at).all(|(side, at)| is_beside(side.2, at)),
+        };
+        pair.wait = (pair.a.count + pair.b.count) as u8;
+        Ok(if told { None } else { Some(pair) })
+    }
+
+    fn look_into(&mut self, mut pair: Pair<'a>) -> Result<()> {
+        if !pair.whole {
+            if pair.wait == 0 || pair.holds != Holds::Unknown {
+                match self.solve(pair)? {
+                    Some(unsolved) => pair = unsolved,
+                    None => return Ok(()),
+                }
+                if self.is_enough() || pair.least >= self.limit() {
                     return Ok(());
                 }
-                wait = 1 + (pair.a.count + pair.b.count) as u8;
             }
-            wait = wait.saturating_sub(1);
             if pair.size < POINT {
                 return Ok(());
             }
         }
+        // (A pair of two parts leads to their first pieces.)
+        let wait = if pair.whole { TRY_NOW } else { pair.wait.saturating_sub(1) };
         // The flat pieces are far enough apart, only their bends are not: the one that is bent more is cut. Else the larger.
         let bent = pair.flat >= self.limit();
         let (a, b) = (pair.a, pair.b);

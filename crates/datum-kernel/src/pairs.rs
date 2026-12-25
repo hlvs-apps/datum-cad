@@ -6,6 +6,7 @@
 use std::f64::consts::PI;
 use std::slice::from_ref;
 
+use occt_bndbase::BndBox;
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within};
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
@@ -92,6 +93,42 @@ struct Shared {
     body: Option<Shape>,
 }
 
+/// So many pairs of faces a boolean may cross. A million takes seconds and hundreds of megabytes. (The long triangles of
+/// a round end face all meet in one corner: each meets every other.)
+const MOST_FACE_PAIRS: usize = 5_000_000;
+
+/// An error where a boolean of the two would take forever.
+fn require_few_faces(a: &Placed, b: &Placed) -> Answer<()> {
+    let faces = |s: &Placed| -> Answer<Vec<BndBox>> {
+        let faces = Explorer::find(&s.shape, ShapeEnum::Face);
+        faces.map(|f| wide_box(&f)).collect()
+    };
+    let count = |s: &Placed| Explorer::find(&s.shape, ShapeEnum::Face).count();
+    let (n, m) = (count(a), count(b));
+    if (n + m) * (n + m) / 2 < MOST_FACE_PAIRS {
+        return Ok(());
+    }
+    // All faces near the other body with one another: those of one side share edges.
+    let (around_a, around_b) = (wide_box(&a.shape)?, wide_box(&b.shape)?);
+    let mut near = faces(a)?;
+    near.retain(|f| !f.is_out(&around_b));
+    let mut others = faces(b)?;
+    others.retain(|f| !f.is_out(&around_a));
+    near.append(&mut others);
+    let start = |b: &BndBox| b.get().map_or(f64::INFINITY, |b| b.0);
+    near.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    let mut pairs = 0;
+    for (k, one) in near.iter().enumerate() {
+        let end = one.get().map_or(f64::INFINITY, |b| b.3);
+        let beside = near[k + 1..].iter().take_while(|other| start(other) <= end);
+        pairs += beside.filter(|other| !other.is_out(one)).count();
+        if pairs > MOST_FACE_PAIRS {
+            fail!("too many faces (or long triangles of a mesh) lie where the two meet to intersect them");
+        }
+    }
+    Ok(())
+}
+
 /// What lies in one of `xs` and in one of `ys`. All go into one boolean, which crosses those of one side with
 /// each other too, so that a place in two of `xs` counts once.
 fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
@@ -128,6 +165,7 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
             (true, true) => {}
         }
     }
+    require_few_faces(a, b)?;
     let shared = in_both(from_ref(a), from_ref(b))?;
     let volume = shared.volume.value;
     let remedy = || remedy_for(&[&a.shape, &b.shape]);

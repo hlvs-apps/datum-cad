@@ -17,6 +17,7 @@ use occt_topo::{
 };
 
 use crate::error::Answer;
+use crate::facets::without_seams;
 use crate::nested::{ClosedMesh, Stand, Triangle};
 use crate::volumes::{has_open_surface, signed_volume};
 
@@ -194,7 +195,10 @@ fn solids_of(
         Builder.add(solid, &skin.shell)?;
     }
     solids.append(&mut turned);
-    Ok(Ok(solids.into_values().collect()))
+    // (The flat end of a round mesh is a fan of long triangles that all meet in one corner. A boolean would cross each of
+    // them with every other.)
+    let solids = solids.values().map(without_seams);
+    Ok(Ok(solids.collect::<Answer<_>>()?))
 }
 
 /// How two surfaces stand to one another that are no triangles. (Where they touch nobody can say it.)

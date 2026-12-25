@@ -444,7 +444,7 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
 
 /// `solid` with one plane face where several lie side by side in one plane: a flat wall is one face again, without
 /// edges across it. `solid` itself where a face is not what it was made of.
-fn without_seams(solid: &Shape) -> Answer<Shape> {
+pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
     let mut unify = UnifySameDomain::from_shape(solid.clone(), true, true, false);
     if unify.build().is_err() {
         // (The same body, with more faces.)
