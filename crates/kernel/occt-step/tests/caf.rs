@@ -362,6 +362,22 @@ fn files_read_as_occt_does() {
     wrong.assert();
 }
 
+/// Files that say anything end in a tree or an error, and soon.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn odd_files_give_a_tree_or_an_error() {
+    let mut wrong = Vec::new();
+    for (i, case) in golden("step_rewrite_all").iter().enumerate().filter(|(_, c)| !c.is_null()) {
+        let text: Vec<u8> = case["input"].as_str().unwrap().chars().map(|c| c as u8).collect();
+        let start = std::time::Instant::now();
+        let done = std::panic::catch_unwind(|| read("main.stp", text, true).map(|_| ()));
+        if done.is_err() || start.elapsed().as_secs() > 5 {
+            wrong.push((i, done.is_err(), start.elapsed().as_secs()));
+        }
+    }
+    assert!(wrong.is_empty(), "{} files: {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+}
+
 #[test]
 fn same_as_occt() {
     compare("step_caf");
