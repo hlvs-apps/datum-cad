@@ -8,4 +8,5 @@
 | `occt-bop`, `build()` after `new()` | Does not run the boolean a second time. | OCCT does it again on arguments whose tolerances the first run raised. |
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
+| `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
