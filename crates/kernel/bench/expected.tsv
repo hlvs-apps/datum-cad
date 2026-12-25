@@ -1,11 +1,8 @@
-issues	117	refused	offset: not done
 issues	119-dimples	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	119-two-cuts	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side
 issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side
-issues	122	refused	offset: not done
 issues	123	WRONG	box_plain 3.8006 mm too small
-issues	125-no-fillet	refused	offset: not done
 issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486
 issues	131	WRONG	the mesh holds 4511.1 of 6618.21 mm3
 issues	132	WRONG	volume -739.8348 for 865.4985, not valid
@@ -24,8 +21,6 @@ issues	223-fuse	hang	came to: nothing
 issues	225-fuse	WRONG	1 of 300 points on the wrong side
 issues	228-common	WRONG	no solid
 issues	228-cut	WRONG	volume 199244.8 for 99623.93, open
-issues	64-ellipse	refused	offset: not done
-issues	64-spline	refused	offset: not done
 issues	66-ball-post-common	WRONG	no solid
 issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, 144 of 300 points on the wrong side
 issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 54 of 300 points on the wrong side
@@ -43,8 +38,6 @@ calls	fillet-spline	refused	fillet: not done
 calls	fillet-swept	refused	fillet: not done
 calls	grow-spline	refused	offset shape: not done
 calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000
-calls	outline-ellipse	refused	offset: not done
-calls	outline-spline	refused	offset: not done
 calls	path-in-space	refused	pipe: not done
 calls	read-b16_post_in_swept_track	WRONG	not valid
 calls	read-half_offset_turning	WRONG	volume 1269.553 for 3452.201, open
