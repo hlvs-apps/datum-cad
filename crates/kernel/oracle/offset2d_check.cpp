@@ -26,7 +26,8 @@ using namespace o2d;
 typedef std::vector<std::pair<double, double>> Pts;
 struct Job { std::string name; TopoDS_Shape shape; bool open; std::vector<double> d; };
 
-/// Bit 1: the wires are given instead of the face. Bit 4: the parallel of the first wire of the parallel, back again.
+/// Bit 1: the wires are given instead of the face. Bit 2: SetApprox. Bit 4: the parallel of the first wire of the
+/// parallel, back again. Bit 8: at the height 2.5.
 static std::string offset(const TopoDS_Shape &in, int kind, GeomAbs_JoinType join, bool open, double d) {
   try {
     BRepOffsetAPI_MakeOffset m;
@@ -34,7 +35,8 @@ static std::string offset(const TopoDS_Shape &in, int kind, GeomAbs_JoinType joi
       m.Init(join, open);
       for (TopoDS_Iterator it(in); it.More(); it.Next()) m.AddWire(TopoDS::Wire(it.Value()));
     } else m.Init(TopoDS::Face(in), join, open);
-    m.Perform(d);
+    if (kind & 2) m.SetApprox(true);
+    m.Perform(d, kind & 8 ? 2.5 : 0.);
     if (!m.IsDone()) return "\"not done\"";
     if (m.Shape().IsNull()) return "\"null\"";
     if (!(kind & 4)) return "\"" + escape(text(m.Shape())) + "\"";
@@ -455,22 +457,8 @@ static void opens(Rng &g, int count, std::vector<Job> &r) {
   }
 }
 
-int main(int argc, char **argv) {
-  std::string family = argc > 1 ? argv[1] : "housings";
-  int count = argc > 2 ? atoi(argv[2]) : 20;
-  Rng g(argc > 3 ? atoi(argv[3]) : 1);
-  std::vector<Job> jobs;
-  if (family == "housings") housings(g, count, jobs);
-  if (family == "gears") gears(g, count, jobs);
-  if (family == "plates") plates(g, count, jobs);
-  if (family == "covers") covers(g, count, jobs);
-  if (family == "texts") texts(g, count, jobs);
-  if (family == "booleans") booleans(g, count, jobs);
-  if (family == "sections") sections(g, count, jobs);
-  if (family == "moved") moved(g, count, jobs);
-  if (family == "curves") curves(g, count, jobs);
-  if (family == "polygons") polygons(g, count, jobs);
-  if (family == "opens") opens(g, count, jobs);
+/// Asks OCCT for the parallels of the jobs, and prints inputs and answers. `more`: other kinds of calls too.
+static void answer(std::vector<Job> &jobs, bool more = false) {
   Out out;
   out.begin("offset2d_check");
   for (auto &j : jobs) {
@@ -490,8 +478,28 @@ int main(int argc, char **argv) {
       put(j.open ? 1 : 0, GeomAbs_Arc, false, j.d[k]);
       if (j.open) { put(1, GeomAbs_Arc, true, j.d[k]); put(1, GeomAbs_Intersection, true, j.d[k]); }
       else if (k < 2) { put(1, GeomAbs_Arc, false, j.d[k]); put(0, GeomAbs_Intersection, false, j.d[k]); put(4, GeomAbs_Arc, false, j.d[k]); }
+      if (more && k < 3) { put(8, GeomAbs_Arc, false, j.d[k]); put(9, GeomAbs_Arc, false, j.d[k]); put(2, GeomAbs_Arc, false, j.d[k]); put(0, GeomAbs_Tangent, false, j.d[k]); }
     }
     out.case_(s + "]}");
   }
   out.end();
+}
+
+int main(int argc, char **argv) {
+  std::string family = argc > 1 ? argv[1] : "housings";
+  int count = argc > 2 ? atoi(argv[2]) : 20;
+  Rng g(argc > 3 ? atoi(argv[3]) : 1);
+  std::vector<Job> jobs;
+  if (family == "housings") housings(g, count, jobs);
+  if (family == "gears") gears(g, count, jobs);
+  if (family == "plates") plates(g, count, jobs);
+  if (family == "covers") covers(g, count, jobs);
+  if (family == "texts") texts(g, count, jobs);
+  if (family == "booleans") booleans(g, count, jobs);
+  if (family == "sections") sections(g, count, jobs);
+  if (family == "moved") moved(g, count, jobs);
+  if (family == "curves") curves(g, count, jobs);
+  if (family == "polygons") polygons(g, count, jobs);
+  if (family == "opens") opens(g, count, jobs);
+  answer(jobs);
 }

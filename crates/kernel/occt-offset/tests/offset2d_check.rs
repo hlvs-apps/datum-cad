@@ -9,12 +9,14 @@ use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use occt_brepadaptor::BRepAdaptorCurve;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_check::analyzer::Analyzer;
 use occt_offset::api::MakeWireOffset;
 use occt_offset::JoinType;
 use occt_shapediff::{brep_write, compare_texts, Options, Verdict};
 use occt_testkit::golden;
+use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{brep_tools, topods, Explorer, Orientation, Shape, ShapeEnum};
 use serde_json::Value;
@@ -41,7 +43,8 @@ fn offset(input: &Shape, kind: i64, join: JoinType, open: bool, d: f64, spine: &
     } else {
         MakeWireOffset::from_face(&topods::face(input).unwrap(), join, open)
     };
-    if let Err(e) = m.perform(d, 0.) {
+    m.set_approx(kind & 2 != 0);
+    if let Err(e) = m.perform(d, if kind & 8 != 0 { 2.5 } else { 0. }) {
         return Answer::Not(format!("Err {e}"));
     }
     if !m.is_done() {
@@ -64,6 +67,12 @@ fn offset(input: &Shape, kind: i64, join: JoinType, open: bool, d: f64, spine: &
     } else {
         not(&n)
     }
+}
+
+/// The greatest tolerance of a vertex: as far apart the edges may end that meet there.
+fn gap(a: &Answer) -> f64 {
+    let Answer::Done(s) = a else { return 0. };
+    Explorer::find(s, ShapeEnum::Vertex).map(|v| bt::tolerance_vertex(&topods::vertex(&v).unwrap())).fold(0., f64::max)
 }
 
 /// What is wrong with the wires themselves: they are not closed, or the face of a wire is not valid.
@@ -117,6 +126,8 @@ struct Tally {
     bad: Vec<String>,
     same_wrong: Vec<String>,
     other: Vec<String>,
+    /// Off by more than such parallels need to be, though within what counts as right.
+    coarse: Vec<String>,
 }
 
 thread_local! {
@@ -156,12 +167,13 @@ fn run(family: &str) {
         t.bad.extend(u.bad);
         t.same_wrong.extend(u.same_wrong);
         t.other.extend(u.other);
+        t.coarse.extend(u.coarse);
     }
     println!(
-        "{family}: {} parallels, {} equal to OCCT, {} equivalent, {} differ and are right in both, right only here {}, wrong only here {}, wrong the same way {}, other {}",
-        t.n, t.equal, t.close, t.both_right, t.better, t.bad.len(), t.same_wrong.len(), t.other.len()
+        "{family}: {} parallels, {} equal to OCCT, {} equivalent, {} differ and are right in both, right only here {}, wrong only here {}, wrong the same way {}, other {}, coarse {}",
+        t.n, t.equal, t.close, t.both_right, t.better, t.bad.len(), t.same_wrong.len(), t.other.len(), t.coarse.len()
     );
-    for (title, l) in [("WRONG HERE", &t.bad), ("same wrong", &t.same_wrong), ("other", &t.other)] {
+    for (title, l) in [("WRONG HERE", &t.bad), ("same wrong", &t.same_wrong), ("other", &t.other), ("coarse", &t.coarse)] {
         for e in l {
             println!("{title}: {e}");
         }
@@ -232,6 +244,24 @@ fn check(c: &Value) -> Tally {
         if is_equal {
             t.equal += 1;
         }
+        if kind & 8 != 0 {
+            // At a height above the plane.
+            let height = |a: &Answer| match a {
+                Answer::Done(s) => Explorer::find(s, ShapeEnum::Edge)
+                    .map(|e| BRepAdaptorCurve::new(&topods::edge(&e).unwrap()).unwrap())
+                    .flat_map(|c| [c.first_parameter(), c.last_parameter()].map(|u| c.d0(u).unwrap()))
+                    .map(|p| (p.xyz() - plane.location().xyz()).dot(plane.direction().xyz()))
+                    .fold((f64::MAX, f64::MIN), |h, x| (h.0.min(x), h.1.max(x))),
+                Answer::Not(_) => (2.5, 2.5),
+            };
+            let (a, b) = (height(&got), height(&theirs));
+            let is_off = |h: (f64, f64)| (h.0.abs() - 2.5).abs() > 1e-6 || (h.1 - h.0).abs() > 1e-6;
+            if is_off(a) || (a.0 - b.0).abs() > 1e-6 && matches!((&got, &theirs), (Answer::Done(_), Answer::Done(_))) {
+                let list = if is_off(b) { &mut t.other } else { &mut t.bad };
+                list.push(format!("{label}: at the height {a:?}, OCCT {b:?}"));
+                continue;
+            }
+        }
         let word = |a: &Answer| match a {
             Answer::Done(s) => format!("done, {} wires", Explorer::find(s, ShapeEnum::Wire).count()),
             Answer::Not(e) => format!("not done ({e})"),
@@ -252,27 +282,29 @@ fn check(c: &Value) -> Tally {
             // The parallel of the parallel is held against its own spine.
             if let (Some(spine), false) = (spine, open) {
                 let c = Contour::new(&spine, &plane);
-                let (e, what) = [d, -d]
-                    .map(|d| judge(&c, &got, d, is_open, join != JoinType::Arc, &plane))
-                    .into_iter()
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .unwrap();
-                if e <= 0.01 * c.size / 50. {
-                    t.other.pop();
-                    t.better += 1;
-                } else {
-                    t.other.push(format!("  off {e:.1e} ({what})"));
+                let [mine, yours] = [&got, &theirs].map(|a| {
+                    let all = [d, -d].into_iter().map(|d| judge(&c, a, d, is_open, join != JoinType::Arc, &plane));
+                    all.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+                });
+                let ok = |e: f64| e <= 0.01 * c.size / 50.;
+                let line = t.other.pop().unwrap_or_default();
+                let line = format!("{line}; off {:.1e} ({}), OCCT {:.1e}", mine.0, mine.1, yours.0);
+                match (ok(mine.0), ok(yours.0)) {
+                    (true, _) => t.better += 1,
+                    (_, true) => t.bad.push(line),
+                    _ => t.other.push(line),
                 }
             }
             continue;
         }
         // A reversed face, and wires that run the other way, turn the side round.
-        let is_plain = face.orientation() == Orientation::Forward && kind == 0;
+        let is_plain = face.orientation() == Orientation::Forward && kind & 1 == 0;
         let sides: &[f64] = if is_open || is_plain { &[1.] } else { &[1., -1.] };
         let sharp = join != JoinType::Arc;
         let best = |a: &Answer| {
-            let all = sides.iter().map(|s| judge(&contour, a, d * s, is_open, sharp, &plane));
-            all.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+            let all = sides.iter().map(|s| (judge(&contour, a, d * s, is_open, sharp, &plane), *s));
+            let ((e, what), side) = all.min_by(|a, b| a.0 .0.total_cmp(&b.0 .0)).unwrap();
+            (e, what, side)
         };
         let mine = best(&got);
         let yours = if is_equal { mine.clone() } else { best(&theirs) };
@@ -288,7 +320,19 @@ fn check(c: &Value) -> Tally {
             yours.0 / unit,
             yours.1
         );
+        if ok(mine.0) && !sharp && contour.is_simple() && mine.0 > 1e-4 * unit.max(0.1 * d.abs()) {
+            t.coarse.push(line.clone());
+        }
+        if std::env::var_os("SIDES").is_some() && ok(mine.0) && sides.len() > 1 {
+            let n = TIterator::of(&face).count();
+            println!("side {} OCCT {}: {:?}, {n} wires, kind {kind}", mine.2, if ok(yours.0) { yours.2.to_string() } else { "wrong".into() }, face.orientation());
+        }
+        let (g, h) = (gap(&got), gap(&theirs));
+        if ok(mine.0) && g > 1e-4 * unit && g > 2. * h {
+            t.coarse.push(format!("a vertex with the tolerance {g:.1e}, OCCT {h:.1e}: {line}"));
+        }
         match (ok(mine.0), ok(yours.0)) {
+            (true, true) if mine.2 != yours.2 => t.bad.push(format!("on the other side: {line}")),
             (true, true) if is_equal => {}
             (true, true) => t.both_right += 1,
             (true, false) => {
@@ -315,6 +359,7 @@ macro_rules! families {
     )* };
 }
 families! { housings gears plates covers texts polygons booleans sections moved curves opens }
+families! { ribs bosses slots threads spirals nameplates solids odd sizes again grid }
 
 /// Single calls out of longer runs that once came out wrong. The answer has to be right, whatever OCCT says.
 fn right(name: &str) {

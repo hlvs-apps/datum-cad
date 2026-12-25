@@ -141,10 +141,10 @@ impl Contour {
             }
             let n = piece.points.len() - 1;
             let at = |x: f64| {
-                let u = piece.first + (piece.last - piece.first) * x.clamp(0., n as f64) / n as f64;
+                let u = piece.first + (piece.last - piece.first) * x / n as f64;
                 norm(sub(p, project(&self.plane, &piece.curve.d0(u).unwrap())))
             };
-            let (mut a, mut b) = (i as f64 - 1., i as f64 + 2.);
+            let (mut a, mut b) = ((i as f64 - 1.).max(0.), (i as f64 + 2.).min(n as f64));
             for _ in 0..30 {
                 let (x, y) = (a + (b - a) / 3., b - (b - a) / 3.);
                 if at(x) < at(y) {
