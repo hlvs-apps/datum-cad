@@ -18,6 +18,7 @@
 )]
 
 pub mod brep_lib;
+pub mod curvlin;
 pub mod error;
 pub mod extrema;
 pub mod find_surface;
