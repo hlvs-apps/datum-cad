@@ -75,6 +75,12 @@ PARTS = {
     "intss_prmprm": {"intss_prmprm": ["0"], "intss_prmprm_q": ["1"], "intss_prmprm_lst": ["2"], "intss_prmprm_grid": ["3"],
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
+    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
+    "offset3d_random": {"offset3d_random_tool": ["tool"], "offset3d_random_pairs": ["pairs", "2"], "offset3d_random_offset": ["offset", "2"],
+                        "offset3d_sides_tool": ["sides_tool"], "offset3d_sides_offset": ["sides_offset"]},
+    "step_caf": {"step_caf_all": ["100", "400"], "step_caf_odd": ["1000", "1150", "odd"], "step_caf_some": ["2000", "2300", "some"]},
+    "step_geom_write": {"step_geom_write": [], "step_geom_write_many": ["100"]},
+    "step_write": {"step_write": [], "step_write_own": ["all"]},
     "offset2d_make": {"offset2d_make": [], "offset2d_make_tangent": ["12", "tangent"]},
     "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
     # These take shapes in files, or write such files: the head of each source names the calls.
