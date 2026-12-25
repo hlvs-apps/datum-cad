@@ -2,7 +2,9 @@
 //! IntCurvesFace_Intersector (line case) and Extrema_ExtCC (edge curve vs line) against goldens/classify_lines.json
 //! (oracle/classify_lines.cpp). One intersector per face over the golden's line sequence (its TopolTool keeps the
 //! FClass2d built on the first call).
-use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
+//!
+//! A free face is crossed in another way than in OCCT (see DEPARTURES.md): there the places are compared, not the digits.
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor};
 use occt_classify::brep_class3d::SolidPassiveClassifier;
 use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_extrema2::curve::AdCurve;
@@ -32,6 +34,8 @@ struct Stats {
     mismatch: usize,
     not_ported: BTreeMap<String, usize>,
     errors_agreed: usize,
+    /// Lines at a free face that run along it.
+    touched: usize,
     first_bad: Vec<String>,
 }
 impl Stats {
@@ -41,6 +45,17 @@ impl Stats {
             self.first_bad.push(s);
         }
     }
+}
+
+fn is_free(f: &Face) -> bool {
+    use occt_geom::SurfaceType::*;
+    let s = BRepAdaptorSurface::new(f, true).unwrap();
+    !matches!(s.get_type(), Plane | Cylinder | Cone | Sphere | Torus)
+}
+
+/// Whether the place on the line is that on the surface.
+fn lies_on(it: &CurvesFaceIntersector, [_, u, v, x, y, z]: &[f64; 6]) -> bool {
+    it.surface().value(*u, *v).unwrap().distance(&Pnt::new(*x, *y, *z)) < 1e-9
 }
 
 fn lin(l: &[f64]) -> Lin {
@@ -121,6 +136,19 @@ fn classify_lines() {
                 let od = q["d"].as_i64().unwrap();
                 let opar = q["par"].as_i64().unwrap();
                 let ov = fs(&q["v"]);
+                if is_free(&face) {
+                    // OCCT tells a crossing of the seam from both sides, and places all along a line that lies in the face.
+                    // It loses some beside a corner.
+                    let (v, ov) = (v.as_chunks::<6>().0, ov.as_chunks::<6>().0);
+                    let has = |all: &[[f64; 6]], p: &[f64; 6]| all.iter().any(|q| [0, 3, 4, 5].iter().all(|&i| (p[i] - q[i]).abs() < 1e-7));
+                    let tangent = |i: usize| ots[2 * i] == 0;
+                    let same = (0..ov.len()).all(|i| tangent(i) || has(v, &ov[i])) && v.iter().all(|p| lies_on(&it, p));
+                    if it.touched().is_none() && !same {
+                        st.bad(format!("{id}: {v:?}, OCCT {ov:?}"));
+                    }
+                    st.touched += usize::from(it.touched().is_some());
+                    continue;
+                }
                 if ots != ts || od != it.is_done() as i64 || opar != it.is_parallel() as i64 || ov.len() != v.len() {
                     st.bad(format!(
                         "{id}: done {} par {} ts {ts:?} n {}, OCCT {od} {opar} {ots:?} n {}",

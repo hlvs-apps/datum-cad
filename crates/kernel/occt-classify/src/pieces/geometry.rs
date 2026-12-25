@@ -8,12 +8,12 @@ use super::vec3::{add, length, sub, times, V};
 use crate::Result;
 
 /// A place in the parameters of a part. A curve has only the first, a corner none.
-pub(super) type At = [f64; 2];
+pub type At = [f64; 2];
 /// From and to, for each parameter.
-pub(super) type Range = [[f64; 2]; 2];
+pub type Range = [[f64; 2]; 2];
 
 #[derive(Debug)]
-pub(super) enum Geometry {
+pub enum Geometry {
     Corner(V),
     Curve(HCurve),
     /// An edge that has no curve of its own.
@@ -23,7 +23,7 @@ pub(super) enum Geometry {
 
 /// A point with its first derivatives, and the second ones by `uu`, `uv`, `vv`.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Jet {
+pub struct Jet {
     pub p: V,
     pub d: [V; 2],
     pub dd: [V; 3],
@@ -32,7 +32,7 @@ pub(super) struct Jet {
 /// The second derivatives of a piece by `uu`, `uv`, `vv`, each times half the length of the piece in both parameters it goes
 /// by.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Bend {
+pub struct Bend {
     /// No more than this anywhere.
     pub most: [f64; 3],
     /// No farther than this from those of the middle.
@@ -44,12 +44,12 @@ impl Bend {
         Bend { most, change: [0, 1, 2].map(|k| change[k].min(2.0 * most[k])) }
     }
     /// No point is farther than this from where the first derivatives of the middle lead.
-    pub(super) fn off(&self) -> f64 {
+    pub fn off(&self) -> f64 {
         let [uu, uv, vv] = self.most;
         0.5 * uu + uv + 0.5 * vv
     }
     /// How far the first derivative by this parameter changes, times half the length.
-    pub(super) fn turn(&self, parameter: usize) -> f64 {
+    pub fn turn(&self, parameter: usize) -> f64 {
         self.most[1] + self.most[2 * parameter]
     }
 }
@@ -66,7 +66,7 @@ fn vector(v: Vec3) -> V {
 
 impl Geometry {
     /// How many parameters it has.
-    pub(super) fn parameters(&self) -> usize {
+    pub fn parameters(&self) -> usize {
         match self {
             Geometry::Corner(_) => 0,
             Geometry::Curve(_) | Geometry::CurveOnSurface(..) => 1,
@@ -74,7 +74,7 @@ impl Geometry {
         }
     }
 
-    pub(super) fn jet(&self, at: At) -> Result<Jet> {
+    pub fn jet(&self, at: At) -> Result<Jet> {
         Ok(match self {
             Geometry::Corner(p) => Jet { p: *p, ..Jet::default() },
             Geometry::Curve(c) => {
@@ -101,7 +101,7 @@ impl Geometry {
     /// How a piece from `middle - half` to `middle + half` is bent. `jet` is that of the middle. For planes, circles and the
     /// surfaces made of them these are true bounds. Those of a polynomial are taken from a few places, with room for what
     /// lies between them.
-    pub(super) fn bend(&self, middle: At, half: At, jet: &Jet) -> Result<Bend> {
+    pub fn bend(&self, middle: At, half: At, jet: &Jet) -> Result<Bend> {
         let [a, b] = half;
         let scale = [a * a, a * b, b * b];
         let scaled = |x: [f64; 3]| [0, 1, 2].map(|k| x[k] * scale[k]);
@@ -145,7 +145,7 @@ impl Geometry {
     }
 
     /// Whether a piece of it is flat: a corner, a straight line or a part of a plane.
-    pub(super) fn is_flat(&self) -> bool {
+    pub fn is_flat(&self) -> bool {
         match self {
             Geometry::Corner(_) => true,
             Geometry::Curve(c) => matches!(untrimmed(c), Curve::Line(_)),
@@ -155,14 +155,14 @@ impl Geometry {
     }
 }
 
-pub(super) fn untrimmed(c: &Curve) -> &Curve {
+pub fn untrimmed(c: &Curve) -> &Curve {
     match c {
         Curve::Trimmed(t) => untrimmed(t.basis_curve()),
         c => c,
     }
 }
 
-pub(super) fn is_plane(s: &Surface) -> bool {
+pub fn is_plane(s: &Surface) -> bool {
     match s {
         Surface::Plane(_) => true,
         Surface::RectangularTrimmed(t) => is_plane(t.basis_surface()),

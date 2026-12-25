@@ -4,10 +4,9 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use occt_gp::{Pnt, Trsf};
+use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
+use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Sheet, What};
 
-use super::body::{point_of, Body, Node, Part, Piece, Sheet, What};
-use super::geometry::{At, Bend, Jet, Range};
-use super::vec3::{along, cross, dot, length, sub, times, Move, V};
 use crate::Result;
 
 /// Two points of two bodies.

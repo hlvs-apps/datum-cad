@@ -1115,6 +1115,11 @@ impl SolidClassifier {
                         add_w = add_w.max(get_add_to_param(&l, par, &boxf));
                     }
                     inter.perform(&l, -least, (par * 10.0).min(par + add_w))?;
+                    if inter.touched().is_some() {
+                        // How often it goes through nobody can say: another one is needed.
+                        faulty = true;
+                        break;
+                    }
                     if !inter.is_done() {
                         self.state = 1;
                         continue;
@@ -1210,6 +1215,10 @@ impl SolidClassifier {
                         return Err(Error::NoSuchObject("BRepClass3d_SolidExplorer::Intersector"));
                     };
                     inter.perform(&lin, -REAL_LAST, parmin)?;
+                    if inter.touched().is_some() {
+                        state = State::Unknown;
+                        break;
+                    }
                     if inter.is_done() && inter.nb_pnt() > 0 {
                         let mut imin = 1;
                         for i in 2..=inter.nb_pnt() {

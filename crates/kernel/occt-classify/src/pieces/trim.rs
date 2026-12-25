@@ -1,6 +1,6 @@
 //! Which part of its surface a face is.
 
-use occt_classify::fclass2d::FClass2d;
+use crate::fclass2d::FClass2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Geom2dAdaptorCurve, Shape as Cont};
 use occt_gp::Pnt2d;
@@ -11,7 +11,7 @@ use super::geometry::At;
 use crate::Result;
 
 /// The outline of a face in the parameters of its surface.
-pub(super) struct Trim {
+pub struct Trim {
     class: FClass2d,
     curves: Vec<HCurve2d>,
     border: Vec<Stretch>,
@@ -19,7 +19,7 @@ pub(super) struct Trim {
 
 /// A stretch of a curve of the outline: it is nowhere farther than `off` from the line between its ends.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Stretch {
+pub struct Stretch {
     curve: usize,
     from_to: [f64; 2],
     ends: [At; 2],
@@ -30,7 +30,7 @@ pub(super) struct Stretch {
 const CUTS: usize = 4;
 
 impl Trim {
-    pub(super) fn new(face: &Face) -> Result<Trim> {
+    pub fn new(face: &Face) -> Result<Trim> {
         let class = FClass2d::new(face, bt::tolerance_face(face))?;
         let mut trim = Trim { class, curves: Vec::new(), border: Vec::new() };
         for e in Explorer::find(face.as_shape(), ShapeEnum::Edge) {
@@ -75,17 +75,17 @@ impl Trim {
     }
 
     /// Whether the face goes on around `at`, up to its outline.
-    pub(super) fn has(&self, at: At) -> Result<bool> {
+    pub fn has(&self, at: At) -> Result<bool> {
         Ok(self.class.perform(&Pnt2d::new(at[0], at[1]), false)? != State::Out)
     }
 
-    pub(super) fn border(&self) -> &[Stretch] {
+    pub fn border(&self) -> &[Stretch] {
         &self.border
     }
 
     /// The outline as far as it may come into the rectangle; nothing if all of that lies outside of the face. `border`: as
     /// far as it may come into a larger one, which does not lie outside.
-    pub(super) fn inside(&self, middle: At, half: At, border: &[Stretch]) -> Result<Option<Box<[Stretch]>>> {
+    pub fn inside(&self, middle: At, half: At, border: &[Stretch]) -> Result<Option<Box<[Stretch]>>> {
         if border.is_empty() {
             return Ok(Some(Box::default()));
         }
