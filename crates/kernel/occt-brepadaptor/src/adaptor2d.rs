@@ -124,7 +124,7 @@ impl Curve2dAdaptor {
         match self {
             Curve2dAdaptor::Geom(c) => Some(c),
             Curve2dAdaptor::BRep(c) => Some(c.adaptor()),
-            Curve2dAdaptor::Line(_) => None,
+            Curve2dAdaptor::Line(_) | Curve2dAdaptor::Other(_) => None,
         }
     }
     /// `occ::down_cast<BRepAdaptor_Curve2d>`.

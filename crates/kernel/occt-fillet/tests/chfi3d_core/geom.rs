@@ -380,7 +380,7 @@ fn border(l: &mut L, face: &Face, s0: &HSurface, e: &Edge, e2: &Edge, typ: Surfa
         l.t(|o| {
             let mut c = (k == 6).then(|| c3.clone());
             let (mut p, mut x, mut y, mut tol) = (None, f, t, -1.0);
-            let mut arete = |c: &mut Option<HCurve>, p: &mut Option<HCurve2d>, x: &mut f64, y: &mut f64, tol: &mut f64, flag| {
+            let arete = |c: &mut Option<HCurve>, p: &mut Option<HCurve2d>, x: &mut f64, y: &mut f64, tol: &mut f64, flag| {
                 b0::compute_arete(&p1, &a, &p2, &b, s0, c, p, x, y, 1e-4, 1e-5, tol, flag)
             };
             arete(&mut c, &mut p, &mut x, &mut y, &mut tol, if k == 6 { 2 } else { 0 })?;

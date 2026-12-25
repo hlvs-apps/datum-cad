@@ -86,6 +86,9 @@ pub(crate) fn as_geom2d(c: &Curve2dAdaptor) -> Result<Geom2dAdaptorCurve> {
             let line = Arc::new(Curve2d::Line(Line2d::from_lin2d(&l.line())));
             Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?
         }
+        Curve2dAdaptor::Other(_) => {
+            return Err(occt_blend::Error::DomainError("BRepBlend: an arc that is no edge and no bound of a surface"))
+        }
     })
 }
 
