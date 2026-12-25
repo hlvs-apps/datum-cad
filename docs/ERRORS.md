@@ -957,21 +957,22 @@ there. The report names both lengths:
 (part #1) 16 mm from where `base` (part #0) begins
 ```
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
-that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
-its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than its
+head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
-where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one
-of the places it may stand in would do and another not: a round or square hole, a window, any place along a
-slot that is over a thread, or, where there is none, over any opening of the other part. Nor is it decided
-where not all of them could be looked at, and the report says why in brackets: two STLs, an STL on top and
-the other part open somewhere under it with no thread, a hole of few facets in an STL, more than 64 places
-that differ, or parts with so many walls that the search for their openings ended at its limit. Give both its
-interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the
-washer from the side under a roof, then the bolt through a hole in that) the report says so, and the result is
-INDETERMINATE. One that stands
-beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
-that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
-markers point to the head.
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when
+one of the places it may stand in would do and another not: a round or square hole, a window, any place
+along a slot that is over a thread, or, where there is none, over any opening of the other part. Nor is it
+ordered where it is long enough at every place that was found, but not shown to be so at all others there
+may be: right beside a wall it can be too close to call, and very many walls end the proof at its limit. And
+where not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the
+other part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is
+too short at those that were, more than 64 places that differ or so many walls that the search for openings
+ended at its limit. Give both its interfaces a locator. Bolt and washer are tried as one piece. Where only
+the one after the other gets in (the washer from the side under a roof, then the bolt through a hole in
+that) the report says so, and the result is INDETERMINATE. One that stands beside the part it is screwed
+into is `OBSTRUCTED`: move the interface to where the hole is. So is one that points away from that part:
+name the part with the thread first in `bolt`, and let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
