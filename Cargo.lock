@@ -1234,7 +1234,6 @@ dependencies = [
  "occt-intana",
  "occt-intss",
  "occt-inttools",
- "occt-io",
  "occt-mat2d",
  "occt-math",
  "occt-mesh",
@@ -4069,19 +4068,6 @@ dependencies = [
  "occt-intss",
  "occt-math",
  "occt-projapprox",
- "occt-topo",
-]
-
-[[package]]
-name = "occt-io"
-version = "0.1.0"
-dependencies = [
- "occt-brepbuilder",
- "occt-geom",
- "occt-gp",
- "occt-gprop",
- "occt-mesh",
- "occt-sewing",
  "occt-topo",
 ]
 
