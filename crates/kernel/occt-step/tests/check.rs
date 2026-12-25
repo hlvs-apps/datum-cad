@@ -122,9 +122,16 @@ fn a_wrong_flag_at_a_pole_gives_one_of_the_two_sides() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Whether the surface of a face is a ball.
+fn is_on_ball(all: &[String], face: &str) -> bool {
+    let surface = face.rsplit(',').nth(1).unwrap();
+    all.iter().any(|r| r.starts_with(&format!("{surface} = SPHERICAL_SURFACE(")))
+}
+
 /// A ball of radius 4 without an eighth, whose corner is in the middle of the ball and one of whose edges goes to the pole, and
 /// that eighth. In the files, which have no curves on the surface, one flag of one face or loop is wrong at a time. Four faces
-/// say what the body is, so that the wrong flag cannot mislead.
+/// say what the body is, so that the wrong flag cannot mislead. Only if the ball's face of the first body has the wrong flag, its
+/// file is to the letter that of the eighth whose faces all look inward, and the eighth is as right.
 #[test]
 fn one_wrong_flag_of_many_is_found() {
     let eighth = 4. / 3. * PI * 64. / 8.;
@@ -135,12 +142,15 @@ fn one_wrong_flag_of_many_is_found() {
     for (body, truth) in [(common.shape().clone(), eighth), (cut(ball(), boxed([9., 9., 9.], [0.; 3])), 7. * eighth)] {
         assert!((volume(&body) - truth).abs() < 1e-3, "{} {truth}", volume(&body));
         let text = without_pcurves(&text_of(&body));
-        let flags: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).collect();
+        let all = records(&text);
+        let flags: Vec<String> = all.iter().cloned().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).collect();
         assert_eq!(flags.len(), 8);
         for flag in flags {
             let turned = if flag.ends_with(".T.);") { flag.replace(".T.);", ".F.);") } else { flag.replace(".F.);", ".T.);") };
             let back = read(&text.replace(&flag, &turned)).unwrap();
-            if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+            let is_eighth_inside_out = truth > eighth && turned.contains("= ADVANCED_FACE") && is_on_ball(&all, &turned);
+            let is_right = |v: f64| (v - truth).abs() < 1e-2 || (is_eighth_inside_out && (v - eighth).abs() < 1e-2);
+            if !is_right(volume(&back)) || !is_valid(&back) {
                 wrong.push(format!("{turned}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
             }
         }

@@ -14,7 +14,7 @@ use crate::entities::{Any, EntityClass, Grid, Handle, Ref, ToAny};
 use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
 use crate::step_to_geom::is_valid_point;
-use crate::transfer::{TransientProcess, UnsureFace};
+use crate::transfer::{CurvedFace, TransientProcess};
 use occt_brepbuilder2::brep_lib::make_face;
 use occt_geom::{GeomSurface, Surface};
 use occt_gp::{precision, Dir, Pnt, Vec3};
@@ -112,9 +112,9 @@ pub fn translate_face_surface(
         }
     }
     made.set_orientation(orientation(face_sense));
-    if !matches!(*surface, Surface::Plane(_) | Surface::Cylinder(_)) && !has_curves_on_surface(&made) {
-        let is_half_unknown = is_cut_by_reader(model, step_surface, &surface);
-        tp.sides.unsure.push(UnsureFace { entity: face, face: made.clone(), is_half_unknown });
+    if !matches!(*surface, Surface::Plane(_) | Surface::Cylinder(_)) {
+        let is_half_unknown = is_cut_by_reader(model, step_surface, &surface) && !has_curves_on_surface(&made);
+        tp.sides.faces.push(CurvedFace { entity: face, face: made.clone(), is_half_unknown });
     }
     tool.bind(face, &made, tp)?;
     if nm_tool.active {

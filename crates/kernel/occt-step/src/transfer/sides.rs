@@ -1,18 +1,18 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! The faces of which a file does not show on which side of their border they lie. Not a part of OCCT.
+//! On which side of their borders the faces of an item lie, where that is a question. Not a part of OCCT.
 
 use std::collections::BTreeSet;
 
 use crate::entities::step_shape::FaceSurface;
 use crate::entities::{Any, Ref};
+use occt_shapeanalysis::prelude::{surface_of, HSurface};
 use occt_topo::Face;
 
-/// A face with edges that have no curve on its surface.
+/// A face on a surface that is neither a plane nor a cylinder.
 ///
-/// Where its border goes through a pole, both sides of the border are faces, and only the flags of the file tell which one is
-/// meant. If one of them is wrong the healing finds a body all the same, but another one.
+/// If the surface has a pole and the border goes through it or round it, both sides of the border are faces.
 #[derive(Clone)]
-pub struct UnsureFace {
+pub struct CurvedFace {
     pub entity: Ref<FaceSurface>,
     /// As it was translated.
     pub face: Face,
@@ -26,5 +26,14 @@ pub struct UnsureFace {
 pub struct Sides {
     /// Faces and bounds whose flag is taken for the opposite of what it says.
     pub turned: BTreeSet<Ref<Any>>,
-    pub unsure: Vec<UnsureFace>,
+    /// The faces that the healing puts on the side that the file says. For the others it does as OCCT does.
+    pub by_sectors: BTreeSet<Ref<FaceSurface>>,
+    pub faces: Vec<CurvedFace>,
+}
+
+impl Sides {
+    /// The surfaces of the faces in `by_sectors`.
+    pub fn surfaces_by_sectors(&self) -> Vec<HSurface> {
+        self.faces.iter().filter(|f| self.by_sectors.contains(&f.entity)).filter_map(|f| surface_of(&f.face)).collect()
+    }
 }

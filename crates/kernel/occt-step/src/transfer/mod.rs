@@ -10,4 +10,4 @@ mod sides;
 pub use binder::{Binder, BinderResult, StatusExec};
 pub use process::{FinderProcess, Process, ProcessKey, TransientProcess};
 pub use shape_processor::{ShapeFixParameters, ShapeOperations, ShapeProcessor};
-pub use sides::{Sides, UnsureFace};
+pub use sides::{CurvedFace, Sides};

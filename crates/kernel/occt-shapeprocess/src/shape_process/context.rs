@@ -99,6 +99,8 @@ pub struct ShapeContext {
     /// Down to which kind of shape the changes are recorded; Shape for all.
     pub until: ShapeEnum,
     pub non_manifold: bool,
+    /// The surfaces of the faces that `ShapeFix` puts on the side of a pole on which the sectors of the face there are.
+    pub by_sectors: Vec<HSurface>,
     /// The operators that failed, and with what.
     pub failed: Vec<(Operation, Error)>,
     /// Messages: what was done with each part of the shape.
@@ -117,6 +119,7 @@ impl ShapeContext {
             resources: Resources::default(),
             until: ShapeEnum::Face,
             non_manifold: false,
+            by_sectors: vec![],
             failed: vec![],
             messages: HMessages::new(),
             said: HMessages::new(),

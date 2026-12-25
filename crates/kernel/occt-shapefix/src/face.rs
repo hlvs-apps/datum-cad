@@ -20,7 +20,7 @@ use crate::compose_shell::ShapeFixComposeShell;
 use crate::intersection_tool::ShapeFixIntersectionTool;
 use crate::root::ShapeFixRoot;
 use crate::shapefix::least_edge_size;
-use crate::wire::ShapeFixWire;
+use crate::wire::{analysis_of, ShapeFixWire};
 use crate::Result;
 
 /// The modes: -1 leaves the choice to the tool, 0 never, 1 always.
@@ -365,7 +365,7 @@ impl ShapeFixFace {
     pub fn init(&mut self, face: &Face) {
         self.status = 0;
         if let Some(s) = surface_of(face) {
-            self.surf = Some(HSurfaceAnalysis::from_surface(&s));
+            self.surf = Some(analysis_of(&s, &self.fix_wire.by_sectors));
         }
         self.fwd = face.orientation() != Orientation::Reversed;
         self.face = face.clone();
@@ -1195,6 +1195,8 @@ impl ShapeFixFace {
                 s.value(a.0, a.1).distance(&s.value(b.0, b.1)) < CONFUSION
             };
             let is_spline = matches!(*gs, Surface::BSpline(_));
+            // Of two poles that is meant which is on the left of the wire. OCCT takes the first one of a spline.
+            let by_sectors = self.fix_wire.goes_by_sectors();
             let (p, d, range);
             if let (true, Some((ra, ri)), true) = (ismodeu != 0, torus, is_degenerated_tor) {
                 let phi = (-ra / ri).acos();
@@ -1207,26 +1209,29 @@ impl ShapeFixFace {
                 range = 2. * PI;
             } else if ismodev != 0 && is_spline {
                 let is_pole = |&u: &f64| same((u, svf), (u, (svf + svl) / 2.));
-                // If the surface has two poles, the wire says which of them is on its left.
-                let sides = if ismodev > 0 { [suf, sul] } else { [sul, suf] };
+                let sides = if by_sectors && ismodev < 0 { [sul, suf] } else { [suf, sul] };
                 let Some(u) = sides.into_iter().find(is_pole) else { return Ok(false) };
                 p = Pnt2d::new(u, if ismodev < 0 { 0. } else { v_range });
                 d = (0., -f64::from(ismodev));
                 range = v_range;
             } else if ismodeu != 0 && is_spline {
-                let is_pole = |&v: &f64| same((suf, v), ((suf + sul) / 2., v));
-                let sides = if ismodeu > 0 { [svl, svf] } else { [svf, svl] };
+                let is_pole = |&v: &f64| same((if v == svl { sul } else { suf }, v), ((suf + sul) / 2., v));
+                let sides = if by_sectors && ismodeu > 0 { [svl, svf] } else { [svf, svl] };
                 let Some(v) = sides.into_iter().find(is_pole) else { return Ok(false) };
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { u_range }, v);
                 d = (-f64::from(ismodeu), 0.);
                 range = u_range;
-            } else if ismodeu != 0 && torus.is_none() {
-                // The next pole on the left of the wire. OCCT leaves the face as it is.
+            } else if ismodeu != 0 && torus.is_none() && by_sectors {
+                // OCCT leaves such a face as it is.
                 let mut surf = handle.borrow_mut();
                 let side = f64::from(ismodeu);
-                let edge_of_wire = side * if ismodeu > 0 { fv2 } else { fv1 };
-                let poles = (1..=surf.nb_singularities(self.root.precision())).filter_map(|i| surf.singularity(i));
-                let beyond = poles.filter(|p| !p.6).map(|p| side * p.2.y()).filter(|v| *v > edge_of_wire + P_CONFUSION);
+                let end_of_wire = if ismodeu > 0 { fv2 } else { fv1 };
+                let poles = (1..=surf.nb_singularities(self.root.precision())).filter_map(|i| surf.singularity(i)).collect::<Vec<_>>();
+                // A wire that ends beside a pole has gone up to it.
+                let is_beyond = |p: &Pnt2d, at: &Pnt| {
+                    side * p.y() > side * end_of_wire && at.distance(&surf.value(p.x(), end_of_wire)) > self.root.max_tolerance().min(1e-2)
+                };
+                let beyond = poles.iter().filter(|p| !p.6 && is_beyond(&p.2, &p.1)).map(|p| side * p.2.y());
                 let Some(v) = beyond.min_by(f64::total_cmp) else { return Ok(false) };
                 p = Pnt2d::new(if ismodeu < 0 { suf } else { sul }, side * v);
                 d = (-side, 0.);
@@ -1407,10 +1412,14 @@ impl ShapeFixFace {
         let mut comp = ShapeFixComposeShell::new();
         comp.init(grid, &Location::default(), &tmp_f, CONFUSION)?;
         comp.closed_mode = true;
+        comp.by_sectors = self.fix_wire.by_sectors.clone();
         comp.root.set_context(Some(ctx.clone()));
         comp.root.set_max_tolerance(self.root.max_tolerance());
         comp.perform()?;
-        self.surf = Some(HSurfaceAnalysis::from_surface(&rts));
+        if self.fix_wire.goes_by_sectors() {
+            self.fix_wire.by_sectors.push(rts.clone());
+        }
+        self.surf = Some(analysis_of(&rts, &self.fix_wire.by_sectors));
         self.result = comp.result().clone();
         ctx.replace(&self.face, &self.result);
 

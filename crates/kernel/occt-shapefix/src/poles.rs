@@ -62,6 +62,13 @@ impl Turning {
     }
 }
 
+/// Whether a surface goes round a pole.
+pub fn has_poles(surface: &HSurface, prec: f64) -> bool {
+    let mut surf = ShapeAnalysisSurface::new(surface.clone());
+    surf.count_inner_poles();
+    Turning::of(&mut surf, prec).is_some() && surf.has_singularities(prec)
+}
+
 /// Two edges leave a pole in the same direction if there is less than this part of a turn between them.
 const SAME_DIRECTION: f64 = 0.0016;
 
@@ -247,16 +254,6 @@ impl<'a> Passes<'a> {
         })
     }
 
-    /// Whether the jumps that the file has are those round these sectors.
-    fn is_told(&self, side: f64, widths: &[f64], given: &[Option<f64>]) -> bool {
-        self.groups.iter().zip(widths).all(|(group, w)| {
-            let (seams, others): (Vec<usize>, Vec<usize>) = group.iter().partition(|&&i| self.is_seam(i));
-            let jumps = others.iter().map(|&i| given[i]).sum::<Option<f64>>();
-            let must = self.way(side, group) * (w - self.turn * seams.len() as f64);
-            jumps.is_some_and(|jumps| (jumps - must).abs() < SAME_DIRECTION * self.turn)
-        })
-    }
-
     /// From edge to edge, as it has to be round these sectors.
     fn jumps(&self, side: f64, widths: &[f64]) -> Vec<f64> {
         let turn = self.turn;
@@ -288,21 +285,17 @@ impl<'a> Passes<'a> {
 /// The face lies to the left of the wire, and it goes round each pole from one edge to the next. If there is no face like that,
 /// the file says the wrong side: the face lies to the right, and the wire is turned round later.
 ///
-/// `given`: what [`given_jumps`] found. If the file has all the curves, they count, not on which side it says that the face is.
 pub(crate) fn turn_at_poles(
     edges: &[Edge],
     face: &Face,
     surf: &mut ShapeAnalysisSurface,
     turning: Turning,
     prec: f64,
-    given: &[Option<f64>],
     long: &mut Vec<(Edge, Edge)>,
 ) -> Result<bool> {
     let Some(passes) = Passes::of(edges, face, surf, turning, prec)? else { return Ok(false) };
-    let found: Vec<(f64, Vec<f64>)> = [1., -1.].into_iter().filter_map(|side| Some((side, passes.sectors(side)?))).collect();
-    let told = found.iter().find(|(side, widths)| passes.is_told(*side, widths, given));
-    let Some((side, widths)) = told.or(found.first()) else { return Ok(false) };
-    let must = passes.jumps(*side, widths);
+    let Some((side, widths)) = [1., -1.].into_iter().find_map(|side| Some((side, passes.sectors(side)?))) else { return Ok(false) };
+    let must = passes.jumps(side, &widths);
 
     let (nb, turn) = (edges.len(), turning.turn);
     let is_wrong = |i: usize| passes.poles[i] != 0. && (must[i] - passes.jump(i)).abs() > 0.1 * turn;
@@ -333,21 +326,6 @@ pub(crate) fn turn_at_poles(
     let stays = |&i: &usize| passes.poles[i] != 0. && (must[i] - passes.jump(i) - turned[i] + turned[passes.before(i)]).abs() > 0.1 * turn;
     long.extend((0..nb).filter(stays).map(|i| (edges[passes.before(i)].clone(), edges[i].clone())));
     Ok(any)
-}
-
-/// How far round it is from the end of the edge before to the beginning of each edge, if both had their curve on the surface
-/// before the healing.
-pub(crate) fn given_jumps(edges: &[Edge], face: &Face, turning: Turning, is_given: impl Fn(&Edge) -> bool) -> Result<Vec<Option<f64>>> {
-    let sae = ShapeAnalysisEdge::new();
-    let mut ends = Vec::with_capacity(edges.len());
-    for e in edges {
-        ends.push(match sae.pcurve_face(e, face, true) {
-            (Some(c), a, b) if is_given(e) => Some((turning.at(&c.value(a)?).0, turning.at(&c.value(b)?).0)),
-            _ => None,
-        });
-    }
-    let before = ends.iter().cycle().skip(edges.len().saturating_sub(1));
-    Ok(ends.iter().zip(before).map(|(e, b)| Some(e.as_ref()?.0 - b.as_ref()?.1)).collect())
 }
 
 #[cfg(test)]

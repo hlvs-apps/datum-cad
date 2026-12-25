@@ -607,7 +607,7 @@ impl ActorRead {
         }
 
         if !is_manifold {
-            let fixed = self.heal(comp.as_shape(), sr, tp, nb_tp_items)?;
+            let (fixed, _) = self.heal(comp.as_shape(), sr, tp, nb_tp_items)?;
             if fixed.shape_type() == ShapeEnum::Compound {
                 comp = Compound::from_shape_unchecked(fixed);
             } else {
@@ -644,16 +644,17 @@ impl ActorRead {
 
     /// Heals a shape with the precision of the representation, and puts the healed parts into the results of the entities
     /// from `first` on.
-    fn heal<T>(&mut self, shape: &Shape, start: Ref<T>, tp: &mut TransientProcess, first: usize) -> Result<Shape> {
+    fn heal<T>(&mut self, shape: &Shape, start: Ref<T>, tp: &mut TransientProcess, first: usize) -> Result<(Shape, ShapeProcessor)> {
         let mut healing = self.healing.clone();
         healing.parameters.tolerance3d = self.precision;
         healing.parameters.max_tolerance3d = self.max_tol;
+        healing.by_sectors = tp.sides.surfaces_by_sectors();
         let healed = healing.process_shape(shape, self.operations)?;
         healing.merge_transfer_info(tp, first)?;
         for failed in &healing.failed {
             tp.add_warning(start, format!("The healing stopped at {failed}"));
         }
-        Ok(healed)
+        Ok((healed, healing))
     }
 
     /// `STEPControl_ActorRead::TransferEntity(StepShape_ContextDependentShapeRepresentation)`.
@@ -846,31 +847,63 @@ impl ActorRead {
         factors: &StepFactors,
         is_manifold: bool,
     ) -> Result<Option<Binder>> {
-        let first = tp.process.nb_mapped();
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
             self.find_units(model, item, tp, &mut local)?;
         }
-        tp.sides = Sides::default();
-        let mut result = self.healed_item(model, item, tp, &local, is_manifold);
-        if let Ok((Some(body), told)) = &result {
-            let turned = self.other_side(model, item, tp, &local, body, told);
-            if !turned.is_empty() {
-                tp.process.forget_after(first);
-                tp.sides = Sides { turned, unsure: Vec::new() };
-                result = self.healed_item(model, item, tp, &local, is_manifold);
-                tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
-            }
-        }
+        let result = self.item_on_its_side(model, item, tp, &local, is_manifold);
         tp.sides = Sides::default();
         if old.is_none() && self.sr_context.is_some() {
             self.prepare_units(model, old, tp, &mut local)?;
         }
-        keep(tp, item, result?.0.filter(|s| !s.is_null()))
+        keep(tp, item, result?.filter(|s| !s.is_null()))
     }
 
-    /// Translates an item and heals it. With the shape: what it was before, if there are faces whose side is not sure.
+    /// Translates an item and heals it. If the body is not what the file says, because a face at a pole came to the other side
+    /// of its border, it is done once more.
+    fn item_on_its_side(
+        &mut self,
+        model: &StepModel,
+        item: Ref<GeometricRepresentationItem>,
+        tp: &mut TransientProcess,
+        factors: &StepFactors,
+        is_manifold: bool,
+    ) -> Result<Option<Shape>> {
+        let first = tp.process.nb_mapped();
+        tp.sides = Sides::default();
+        let (shape, judged) = self.healed_item(model, item, tp, factors, is_manifold)?;
+        let Some(judged) = judged.filter(|j| !j.is_as_told()) else { return Ok(shape) };
+        let others = judged.others(model, &tp.sides);
+        let (mut best, mut last) = (Sides::default(), Sides::default());
+        let (mut least, mut result) = (judged.cost(), shape);
+        for (sides, nb_turned) in others {
+            tp.process.forget_after(first);
+            tp.sides.clone_from(&sides);
+            let made = self.healed_item(model, item, tp, factors, is_manifold);
+            last.clone_from(&sides);
+            let Ok((Some(shape), Some(judged))) = made else { continue };
+            let (is_bad, nb_wrong) = judged.cost();
+            let cost = (is_bad, nb_wrong + nb_turned);
+            if cost < least {
+                (least, best, result) = (cost, sides, Some(shape));
+            }
+            if least == (false, 0) {
+                break;
+            }
+        }
+        if (&best.turned, &best.by_sectors) != (&last.turned, &last.by_sectors) {
+            tp.process.forget_after(first);
+            tp.sides.clone_from(&best);
+            result = self.healed_item(model, item, tp, factors, is_manifold)?.0;
+        }
+        if !best.turned.is_empty() {
+            tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
+        }
+        Ok(result)
+    }
+
+    /// Translates an item and heals it. With the shape: whether it is what the file says, if there is a question.
     fn healed_item(
         &mut self,
         model: &StepModel,
@@ -878,54 +911,19 @@ impl ActorRead {
         tp: &mut TransientProcess,
         factors: &StepFactors,
         is_manifold: bool,
-    ) -> Result<(Option<Shape>, Vec<other_side::Told>)> {
+    ) -> Result<(Option<Shape>, Option<other_side::Judged>)> {
         let first = tp.process.nb_mapped();
         let made = self.within(item, tp, None, |actor, tp| {
             caught_exception(actor.geometric_item(model, item, tp, factors, is_manifold), item, tp)
         })?;
         let shape = match made {
             Some((shape, has_geom)) if is_manifold && has_geom => shape,
-            made => return Ok((made.map(|m| m.0), Vec::new())),
+            made => return Ok((made.map(|m| m.0), None)),
         };
-        let told = if tp.sides.unsure.is_empty() { Vec::new() } else { other_side::shells_of(&shape) };
-        Ok((Some(self.heal(&shape, item, tp, first)?), told))
-    }
-
-    /// The faces and bounds whose flag has to be wrong for the body that needs the fewest wrong flags. None, if that is `body`,
-    /// which was made of `told`.
-    fn other_side(
-        &mut self,
-        model: &StepModel,
-        item: Ref<GeometricRepresentationItem>,
-        tp: &TransientProcess,
-        factors: &StepFactors,
-        body: &Shape,
-        told: &[other_side::Told],
-    ) -> BTreeSet<Ref<Any>> {
-        let mut best = BTreeSet::new();
-        let all = other_side::hypotheses(model, &tp.sides, self.precision);
-        // Of what is no solid nobody can say on which side it is.
-        if all.is_empty() || told.is_empty() {
-            return best;
-        }
-        let cost = |is_first_look| other_side::cost(Some(body), told, &tp.sides, self.precision, 0, is_first_look);
-        if cost(true) == 0 {
-            return best;
-        }
-        let mut least = cost(false);
-        for (turned, nb_flags) in all {
-            if nb_flags >= least {
-                continue;
-            }
-            let mut trial = TransientProcess { graph: tp.graph.clone(), ..TransientProcess::default() };
-            trial.sides.turned = turned;
-            let Ok((body, told)) = self.healed_item(model, item, &mut trial, factors, true) else { continue };
-            let cost = other_side::cost(body.as_ref(), &told, &trial.sides, self.precision, nb_flags, false);
-            if cost < least {
-                (least, best) = (cost, trial.sides.turned);
-            }
-        }
-        best
+        let told = if tp.sides.faces.is_empty() { Vec::new() } else { other_side::shells_of(&shape) };
+        let (healed, healing) = self.heal(&shape, item, tp, first)?;
+        let judged = other_side::Judged::new(&healed, &told, healing.modified(), &tp.sides, self.precision);
+        Ok((Some(healed), judged))
     }
 
     /// The units of an item that is in no representation that is being read: those of one that uses it.
@@ -1074,7 +1072,7 @@ impl ActorRead {
         }
         let made = tp.find(face).and_then(Binder::own_shape).filter(|s| !s.is_null()).cloned();
         if let Some(shape) = &made {
-            let healed = self.heal(shape, face, tp, nb_tp_items)?;
+            let (healed, _) = self.heal(shape, face, tp, nb_tp_items)?;
             if !healed.is_equal(shape) {
                 let place = tp.process.map_index(&face.any());
                 if let Some(binder) = tp.process.map_item_mut(place) {

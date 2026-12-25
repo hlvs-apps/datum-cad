@@ -24,9 +24,9 @@ use occt_topo::State;
 use crate::edge::{replace_shared_pcurve, ShapeFixEdge};
 use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
-use crate::wire::ShapeFixWire;
+use crate::wire::{analysis_of, ShapeFixWire};
 use crate::wire_segment::ShapeFixWireSegment;
-use crate::poles::Turning;
+use crate::poles::has_poles;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
@@ -90,6 +90,8 @@ pub struct ShapeFixComposeShell {
     pub root: ShapeFixRoot,
     /// The surface is closed and the wires go round it: they are cut at the seam.
     pub closed_mode: bool,
+    /// As in [`ShapeFixWire`].
+    pub by_sectors: Vec<HSurface>,
     transfer_param_tool: TransferParamTool,
     grid: CompositeSurface,
     loc: Location,
@@ -111,6 +113,7 @@ impl Default for ShapeFixComposeShell {
         Self {
             root: ShapeFixRoot::new(),
             closed_mode: false,
+            by_sectors: Vec::new(),
             transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
@@ -2117,10 +2120,14 @@ impl ShapeFixComposeShell {
                 }
             }
             let mut sfw = ShapeFixWire::new();
-            sfw.set_face(&self.face);
+            match surface_of(&self.face) {
+                Some(s) => sfw.set_face_analysis(&self.face, &analysis_of(&s, &self.by_sectors)),
+                None => sfw.set_face(&self.face),
+            }
             sfw.set_precision(self.root.precision());
-            sfw.is_cut = true;
-            let is_at_poles = surface_of(&self.face).is_some_and(|s| Turning::of(&mut ShapeAnalysisSurface::new(s), self.root.precision()).is_some());
+            sfw.by_sectors = self.by_sectors.clone();
+            let is_at_poles = sfw.goes_by_sectors()
+                && surface_of(&self.face).is_some_and(|s| has_poles(&s, self.root.precision()));
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {

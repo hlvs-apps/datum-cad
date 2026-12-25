@@ -18,7 +18,7 @@ use occt_shapeanalysis::shape_construct::{curve_to_bspline_2d, geom_api};
 use occt_topo::brep::CurveRepresentation;
 
 use crate::edge::ShapeFixEdge;
-use crate::poles::{given_jumps, turn_at_poles, Turning};
+use crate::poles::{turn_at_poles, Turning};
 use crate::split_tool::ShapeFixSplitTool;
 use crate::wire::ShapeFixWire;
 use crate::Result;
@@ -359,10 +359,6 @@ impl ShapeFixWire {
         // Without the degenerated edges that have no pcurve. Indices from 1.
         let edges: Vec<Edge> = all.iter().filter(|e| !(bt::degenerated(e) && !sae.has_pcurve_face(e, &face))).cloned().collect();
         let nb = edges.len();
-        let turning = match Turning::of(&mut surf, prec) {
-            Some(turning) => Some((turning, given_jumps(&edges, &face, turning, |e| self.has_own_pcurve(e, &face))?)),
-            None => None,
-        };
         let edge = |i: usize| &edges[i - 1];
         let shift = |e: &Edge, du: f64, dv: f64| -> Result<bool> {
             let (Some(c), _, _) = sae.pcurve_face(e, &face, true) else { return Ok(false) };
@@ -528,13 +524,14 @@ impl ShapeFixWire {
             sbe.replace_pcurve(e2, shifted(c2d2, du, dv)?, &face);
             update_edge_uv_points(e2, &face)?;
         }
-        let mut long = Vec::new();
-        if let Some((turning, given)) = turning {
-            if turn_at_poles(&edges, &face, &mut surf, turning, prec, &given, &mut long)? {
-                self.statuses.last_fix |= enc(Status::Done1);
+        self.long_at_pole.clear();
+        if self.goes_by_sectors() {
+            if let Some(turning) = Turning::of(&mut surf, prec) {
+                if turn_at_poles(&edges, &face, &mut surf, turning, prec, &mut self.long_at_pole)? {
+                    self.statuses.last_fix |= enc(Status::Done1);
+                }
             }
         }
-        self.long_at_pole = long;
         let Ok((umin, vmin, umax, vmax)) = bx.get() else { return Ok(false) };
         if (umin + umax - suf - sul).abs() < u_range && (vmin + vmax - svf - svl).abs() < v_range && !self.last_fix_status(Status::Done) {
             return Ok(false);
@@ -1146,7 +1143,7 @@ impl ShapeFixWire {
             }
             self.wire_data().add_edge(&edge, n2);
             self.statuses.last_fix |= enc(Status::Done2);
-            if do_add_degen && nb > 2 {
+            if do_add_degen && nb > 2 && self.goes_by_sectors() {
                 // The edges before and after the new one were neighbours, and they may cross beside the pole. OCCT does not look
                 // at them again.
                 let after = n2 % (nb + 1) + 1;
