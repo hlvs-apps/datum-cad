@@ -27,26 +27,6 @@ impl AdvancedEvolved {
     }
 }
 
-/// Deferred port of `BRepFill_Draft` (depends on `BRepOffset` / BOP).
-#[derive(Debug, Default)]
-pub struct Draft;
-
-impl Draft {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented(
-            "BRepFill_Draft (deferred: depends on BRepOffset/BOP)",
-        ))
-    }
-    pub fn shape(&self) -> Result<Shape> {
-        Err(Error::NotImplemented(
-            "BRepFill_Draft (deferred: depends on BRepOffset/BOP)",
-        ))
-    }
-}
-
 /// Deferred port of `BRepFill_Filling` (depends on `GeomPlate`).
 #[derive(Debug, Default)]
 pub struct Filling;

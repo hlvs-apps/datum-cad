@@ -23,6 +23,7 @@ pub mod api;
 pub mod brep_fill;
 pub mod compatible_wires;
 pub mod deferred;
+pub mod draft;
 pub mod enums;
 pub mod error;
 pub mod generator;

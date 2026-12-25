@@ -24,6 +24,8 @@ occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-bopds = { path = "../occt-bopds" }
+occt-bop = { path = "../occt-bop" }
+occt-sewing = { path = "../occt-sewing" }
 occt-inttools = { path = "../occt-inttools" }
 occt-shapefix = { path = "../occt-shapefix" }
 occt-check = { path = "../occt-check" }
