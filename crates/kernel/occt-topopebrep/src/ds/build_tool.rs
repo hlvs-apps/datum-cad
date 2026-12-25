@@ -191,7 +191,7 @@ fn internal_vertices(e: &Shape) -> Result<Vec<Vertex>> {
     Ok(r)
 }
 
-/// `Project`, TopOpeBRepDS_BuildTool.cxx line 1027: the parameter of a vertex on a curve; `None` when it is not on it.
+/// `Project`, TopOpeBRepDS_BuildTool.cxx line 1031: the parameter of a vertex on a curve; `None` when it is not on it.
 fn project(c: &HCurve, v: &Vertex) -> Result<Option<f64>> {
     let p = brep_tool::pnt(v);
     let tol = brep_tool::tolerance_vertex(v);

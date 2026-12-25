@@ -491,7 +491,10 @@ static void mutate(const HDS &h, Rng &g, const std::string &tool) {
       }
     }
     for (LI::Iterator it(l); it.More(); it.Next()) {
-      if (g.next() % 6 == 0) it.Value()->ChangeTransition().Set(st(), st());
+      if (g.next() % 6 == 0) {
+        TopOpeBRepDS_Transition &t = it.Value()->ChangeTransition();
+        t.Set(st(), st(), t.ShapeBefore(), t.ShapeAfter());
+      }
       if (g.next() % 12 == 0) {
         auto q = occ::down_cast<TopOpeBRepDS_ShapeShapeInterference>(it.Value());
         if (!q.IsNull()) q->SetGBound(g.next() % 2);

@@ -20,7 +20,7 @@ impl Association {
         Self::default()
     }
 
-    /// `Associate(I, K)`, TopOpeBRepDS_Association.cxx line 45: both ways.
+    /// `Associate(I, K)`, TopOpeBRepDS_Association.cxx line 44: both ways.
     pub fn associate(&mut self, i: &HInterference, k: &HInterference) {
         for (a, b) in [(i, k), (k, i)] {
             match self.map.get_mut(&a.id()) {
@@ -33,7 +33,7 @@ impl Association {
         }
     }
 
-    /// `Associate(I, LI)`, TopOpeBRepDS_Association.cxx line 73.
+    /// `Associate(I, LI)`, TopOpeBRepDS_Association.cxx line 71.
     pub fn associate_list(&mut self, i: &HInterference, li: &[HInterference]) {
         li.iter().for_each(|k| self.associate(i, k));
     }

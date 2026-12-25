@@ -17,7 +17,7 @@ use crate::ds::{
 use crate::error::Result;
 use crate::tool::fsc_get_psc_of;
 
-/// `FUN_vertexofedge`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 34: is `v` a vertex of `e`?
+/// `FUN_vertexofedge`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 35: is `v` a vertex of `e`?
 pub fn fun_vertexofedge(v: &Shape, e: &Shape) -> bool {
     let mut ex = Explorer::find(e, ShapeEnum::Vertex);
     while ex.more() {
@@ -29,7 +29,7 @@ pub fn fun_vertexofedge(v: &Shape, e: &Shape) -> bool {
     false
 }
 
-/// `FUN_keepEinterference`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 54. Of an interference at a vertex the C++
+/// `FUN_keepEinterference`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 55. Of an interference at a vertex the C++
 /// also looks for vertices of the edge with its domain, but does nothing with them.
 fn fun_keep_e_interference(ds: &DataStructure, h: &HInterference, e: &Shape) -> Result<bool> {
     let i = h.get();
@@ -54,7 +54,7 @@ fn fun_keep_e_interference(ds: &DataStructure, h: &HInterference, e: &Shape) -> 
     Ok(true)
 }
 
-/// `FUN_unkeepEinterferences`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 140.
+/// `FUN_unkeepEinterferences`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 134.
 pub fn fun_unkeep_e_interferences(li: &mut Vec<HInterference>, bds: &DataStructure, six: i32) -> Result<i32> {
     let e = topods::edge(&bds.shape(six, true))?;
     if !brep_tool::degenerated(&e) {
@@ -70,7 +70,7 @@ pub fn fun_unkeep_e_interferences(li: &mut Vec<HInterference>, bds: &DataStructu
     Ok(li.len() as i32)
 }
 
-/// `FUN_unkeepEsymetrictransitions`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 255: makes up for the
+/// `FUN_unkeepEsymetrictransitions`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 245: makes up for the
 /// `TopTrans_CurveTransition`, which cannot take the same edge (FORWARD,REVERSED) twice at a vertex, as in a shell of two
 /// faces that share an edge. Interferences whose transitions differ only in their states, IN for OUT, go.
 pub fn fun_unkeep_e_symetrictransitions(li: &mut Vec<HInterference>, bds: &DataStructure, six: i32) -> Result<()> {
@@ -120,7 +120,7 @@ fn order(li: &mut Vec<HInterference>, first: impl Fn(&HInterference) -> bool) {
     li.append(&mut l2);
 }
 
-/// `FUN_orderFFsamedomain`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 354: puts the interferences whose transition
+/// `FUN_orderFFsamedomain`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 352: puts the interferences whose transition
 /// is defined on faces with other faces of the same domain first.
 pub fn fun_order_ff_same_domain(li: &mut Vec<HInterference>, hds: &Rc<HDataStructure>, _six: i32) {
     order(li, |i| {
@@ -133,7 +133,7 @@ pub fn fun_order_ff_same_domain(li: &mut Vec<HInterference>, hds: &Rc<HDataStruc
     });
 }
 
-/// `FUN_orderSTATETRANSonG`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 418: for interferences at one geometry, puts
+/// `FUN_orderSTATETRANSonG`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 408: for interferences at one geometry, puts
 /// those whose transition has equal states first.
 pub fn fun_order_state_trans_on_g(li: &mut Vec<HInterference>) {
     order(li, |i| {
@@ -143,7 +143,7 @@ pub fn fun_order_state_trans_on_g(li: &mut Vec<HInterference>) {
     });
 }
 
-/// `FUN_orderSTATETRANS`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 468: sorts by geometry, and at each geometry
+/// `FUN_orderSTATETRANS`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 455: sorts by geometry, and at each geometry
 /// puts the interferences whose transition has equal states first.
 pub fn fun_order_state_trans(li: &mut Vec<HInterference>, _hds: &Rc<HDataStructure>, _six: i32) -> Result<()> {
     let mut tki = Tki::new();
@@ -165,7 +165,7 @@ pub(crate) fn is_tangent_to_face(i: &HInterference, gt: Kind) -> bool {
     i.get().transition().is_unknown() && idt && idi
 }
 
-/// `FUN_resolveEUNKNOWN`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 505: finds the states of unknown transitions of
+/// `FUN_resolveEUNKNOWN`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 488: finds the states of unknown transitions of
 /// an edge that is tangent to a face at a point, from two points of the edge. The others go.
 pub fn fun_resolve_e_unknown(li: &mut Vec<HInterference>, bds: &DataStructure, six: i32) -> Result<()> {
     let ee = topods::edge(&bds.shape(six, true))?;
@@ -209,7 +209,7 @@ pub fn fun_resolve_e_unknown(li: &mut Vec<HInterference>, bds: &DataStructure, s
     fun_unkeep_unknown(li, bds, six)
 }
 
-/// `FUN_purgeDSonSE`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 603.
+/// `FUN_purgeDSonSE`, TopOpeBRepDS_ProcessEdgeInterferences.cxx line 575.
 ///
 /// recall  : `(I1,I2) / I1=(T(F),G,S=edge), I2=(T(F),G,S=F)` describes a 3d interference
 ///
