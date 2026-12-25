@@ -1153,22 +1153,36 @@ impl OffsetWire {
             let nw = builder.make_wire();
             let mut edge_map = IndexedMapOfShape::new();
             map_shapes(&wire, ShapeEnum::Edge, &mut edge_map);
-            let nb_edges = edge_map.extent();
+            let mut nb_edges = edge_map.extent();
+            // Each edge, or the parts of it between corners, with the edge it comes from.
+            let mut edges = Vec::new();
+            for e in TIterator::of(&wire) {
+                let e = topods::edge(&e)?;
+                let parts = parts_between_corners(&e.oriented(Orientation::Forward))?;
+                if parts.is_empty() {
+                    edges.push((e.clone(), e));
+                    continue;
+                }
+                nb_edges += parts.len() - 1;
+                edges.extend(parts.into_iter().map(|part| (part.oriented(e.orientation()), e.clone())));
+            }
             // A closed wire of one edge needs three parts, one of two edges three in all.
             let mut forced_cut = if nb_edges == 1 && !self.is_open_result { 2 } else { 0 };
             let mut nb_res_edges = -1;
-            for e in TIterator::of(&wire) {
-                let e = topods::edge(&e)?;
+            for (part, e) in edges {
                 let (v1, v2) = edge_vertices(&e);
                 bind(&mut self.map_spine, &v1, &v1);
                 bind(&mut self.map_spine, &v2, &v2);
                 let nb_curves =
-                    e.tshape().and_then(|t| t.edge_data().map(|d| d.curves.len())).unwrap_or(0);
+                    part.tshape().and_then(|t| t.edge_data().map(|d| d.curves.len())).unwrap_or(0);
                 if nb_edges == 2 && nb_res_edges == 0 && nb_curves > 1 {
                     forced_cut = 1;
                 }
-                let cuts = cut_edge(&e.oriented(Orientation::Forward), &self.spine, forced_cut)?;
+                let mut cuts = cut_edge(&part.oriented(Orientation::Forward), &self.spine, forced_cut)?;
                 nb_res_edges = cuts.len() as i32;
+                if cuts.is_empty() && !part.is_same(&e) {
+                    cuts.push(part);
+                }
                 if cuts.is_empty() {
                     builder.add(&nw, &e)?;
                     bind(&mut self.map_spine, &e, &e);
@@ -1710,30 +1724,65 @@ fn trimmed_on_face(e: &Edge, f: &Face) -> Result<((f64, f64), TrimmedCurve2d)> {
 
 /// An edge for each part of the curve of an edge, with new vertices between them.
 fn edges_of_cuts(e: &Edge, curves: &[TrimmedCurve2d]) -> Result<Vec<Edge>> {
+    let ranges: Vec<_> = curves.iter().map(|c| (c.first_parameter(), c.last_parameter())).collect();
+    edges_of_ranges(e, &ranges, |_, _| Ok(e.empty_copied()))
+}
+
+/// The same for the ranges of the curve; `new` makes the edges without their vertices.
+fn edges_of_ranges(e: &Edge, ranges: &[(f64, f64)], new: impl Fn(f64, f64) -> Result<Edge>) -> Result<Vec<Edge>> {
     let builder = Builder;
     let tol = bt::tolerance_edge(e);
     let (v1, v2) = vertices(e, false);
     let (c, _, _) = bt::curve_transformed(e)?;
-    let nb = curves.len();
+    let nb = ranges.len();
     let mut cuts = Vec::with_capacity(nb);
     let mut vf = v1;
-    for (k, cc) in curves.iter().enumerate() {
+    for (k, &(f, l)) in ranges.iter().enumerate() {
         let vl = if k + 1 == nb {
             v2.clone()
         } else {
             let c = c.as_ref().ok_or(Error::NullObject("BRep_Tool::Curve"))?;
-            let v = MakeVertex::new(&c.d0(cc.last_parameter())?);
+            let v = MakeVertex::new(&c.d0(l)?);
             builder.update_vertex_tol(&v, tol)?;
             v
         };
-        let ne = e.empty_copied().oriented(Orientation::Forward);
+        let ne = new(f, l)?.oriented(Orientation::Forward);
         builder.add(&ne, &vf.oriented(Orientation::Forward))?;
         builder.add(&ne, &vl.oriented(Orientation::Reversed))?;
-        builder.range(&ne, cc.first_parameter(), cc.last_parameter(), false)?;
+        builder.range(&ne, f, l, false)?;
         cuts.push(ne.oriented(e.orientation()));
         vf = vl;
     }
     Ok(cuts)
+}
+
+/// An edge on a B-spline with corners as edges between them, each with a curve of its own; none when there is no corner.
+/// OCCT leaves the corners in, and Geom2d_OffsetCurve refuses such a curve.
+fn parts_between_corners(e: &Edge) -> Result<Vec<Edge>> {
+    let (Some(c), loc, first, last) = bt::curve(e) else { return Ok(Vec::new()) };
+    let mut basis = &c;
+    while let Curve::Trimmed(t) = &**basis {
+        basis = t.basis_curve();
+    }
+    let Curve::BSpline(spline) = &**basis else { return Ok(Vec::new()) };
+    let mut ranges = Vec::new();
+    let mut from = first;
+    for w in GeomAdaptorCurve::with_bounds(&c, first, last)?.intervals(Continuity::C1)?.windows(3) {
+        let beside = 1.0e-6 * (w[1] - w[0]).min(w[2] - w[1]);
+        if !spline.is_g1(w[1] - beside, w[1] + beside, precision::angular())? {
+            ranges.push((from, w[1]));
+            from = w[1];
+        }
+    }
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    ranges.push((from, last));
+    edges_of_ranges(e, &ranges, |f, l| {
+        let mut part = spline.clone();
+        part.segment(f, l, P_CONF)?;
+        Ok(Builder.make_edge_loc(Some(Arc::new(part.into())), &loc, bt::tolerance_edge(e)))
+    })
 }
 
 /// CutCurve: the curve in parts of equal length of the parameter.
