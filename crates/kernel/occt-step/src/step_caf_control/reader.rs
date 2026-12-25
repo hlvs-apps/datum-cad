@@ -143,14 +143,17 @@ impl Reader {
                 continue;
             }
             let path = path_beside(&main, &name);
-            if path.eq_ignore_ascii_case(&main) {
-                if let Some(file) = refs.doc_file(i) {
-                    self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
-                }
-                continue;
+            let is_main = path.eq_ignore_ascii_case(&main);
+            if let Some(file) = refs.doc_file(i).filter(|_| is_main) {
+                self.reader.ws.tp.add_warning(file, "External reference file is the same main file");
             }
             let Some(pd) = refs.prod_def(i).filter(|pd| files.contains_key(pd)) else { continue };
-            self.read_extern_file(&name, &path, doc)?;
+            if is_main {
+                let why = Some("that is the file itself".to_string());
+                self.files.entry(path.clone()).or_insert_with(|| ExternFile { name, why, ..ExternFile::default() });
+            } else {
+                self.read_extern_file(&name, &path, doc)?;
+            }
             files.insert(pd, Some(path));
         }
 

@@ -115,7 +115,7 @@ fn assembly(file: &str) -> Vec<u8> {
 }
 
 fn part(length: f64) -> Vec<u8> {
-    let shape = occt_prim::api::MakeBox::from_size(length, 10., 10.).unwrap().shape().unwrap().clone();
+    let shape = occt_prim::api::MakeBox::new(length, 10., 10.).solid().unwrap().into_shape();
     write_step(&shape, "part.stp").unwrap()
 }
 
@@ -134,7 +134,8 @@ fn as_it_is(s: &Shape, _: &occt_step::step_control::WorkSession) -> Result<Shape
     Ok(s.clone())
 }
 
-/// The bodies of `/a/b/main.stp` in a folder with these files: name, volume, where the centre is in x.
+/// The bodies of `/a/b/main.stp` in a folder with these files: name, volume, ten times where the centre is in x. (The
+/// component has no name, only the number 1.)
 fn bodies(files: &[(&str, Vec<u8>)]) -> Result<Vec<(String, i64, i64)>> {
     let folder = Folder(files.iter().map(|(n, b)| (n.to_string(), b.clone())).collect());
     let main = folder.0["/a/b/main.stp"].clone();
@@ -150,7 +151,7 @@ fn bodies(files: &[(&str, Vec<u8>)]) -> Result<Vec<(String, i64, i64)>> {
 #[test]
 fn a_part_is_read_out_of_its_own_file() {
     let main = |file: &str| ("/a/b/main.stp", assembly(file));
-    let one = vec![("asm/part".to_string(), 1000, 60)];
+    let one = vec![("asm/1".to_string(), 1000, 60)];
     for (written, path) in [
         ("extpart.stp", "/a/b/extpart.stp"),
         ("./teile\\\\Geh\\X\\E4use.stp", "/a/b/./teile/Geh\u{e4}use.stp"),
@@ -161,7 +162,7 @@ fn a_part_is_read_out_of_its_own_file() {
     }
     // A file in a file: each places what it holds 1 mm further.
     let nested = bodies(&[main("sub/two.stp"), ("/a/b/sub/two.stp", assembly("p.stp")), ("/a/b/sub/p.stp", part(20.))]);
-    assert_eq!(nested.unwrap(), [("asm/part/part".to_string(), 2000, 120)]);
+    assert_eq!(nested.unwrap(), [("asm/1/1".to_string(), 2000, 120)]);
 }
 
 #[test]
@@ -170,13 +171,12 @@ fn a_part_that_cannot_be_read_is_an_error_with_its_name() {
     let said = |files: &[(&str, Vec<u8>)]| bodies(files).unwrap_err().to_string();
     for (files, why) in [
         (vec![main()], "entity not found"),
-        (vec![main(), ("/a/b/p.stp", b"no STEP file".to_vec())], "malformed"),
-        (vec![main(), ("/a/b/p.stp", assembly("p.stp"))], "component of itself"),
+        (vec![main(), ("/a/b/p.stp", b"no STEP file".to_vec())], "not a STEP file"),
+        (vec![main(), ("/a/b/p.stp", assembly("p.stp"))], "the file itself"),
         (vec![main(), ("/a/b/p.stp", assembly("main.stp"))], "component of itself"),
     ] {
         let said = said(&files);
-        assert!(said.contains("`part`") && said.contains("`p.stp`"), "{said}");
-        println!("{why}: {said}");
+        assert!(said.contains("`part`") && said.contains(".stp`") && said.contains(why), "{said}");
     }
     // The reader of a whole file follows no name.
     let whole = import_step("/a/b/main.stp", assembly("p.stp"), &mut as_it_is).unwrap_err().to_string();

@@ -304,7 +304,9 @@ impl StepTree {
         match &product.extern_file {
             Some(path) if !has(&product.shape, ShapeEnum::Vertex) => {
                 let file = self.reader.files.get(path);
-                let why = file.and_then(|f| f.why.as_deref()).unwrap_or("it is not read");
+                let was_read = file.is_some_and(|f| f.load_status == step_control::ReturnStatus::Done);
+                let or = if was_read { "that is the file itself" } else { "it is not read" };
+                let why = file.and_then(|f| f.why.as_deref()).unwrap_or(or);
                 Err(StepError::raised(format!(
                     "the shape of the product `{}` is in another file, `{}`: {why}",
                     product.name,
