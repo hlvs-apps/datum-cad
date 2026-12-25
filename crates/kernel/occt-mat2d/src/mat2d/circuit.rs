@@ -194,7 +194,9 @@ impl Circuit {
         let next = self.geom_elements.len() as i32 + 1;
         self.update_link(next, ind_line, first, last);
         for i in first..=last {
-            self.geom_elements.push(at(line, i)?.clone());
+            // Two lines without a common perpendicular have a connection from item 0 (with sharp corners there are no
+            // point elements). A sequence of OCCT answers its first item then.
+            self.geom_elements.push(at(line, i.max(1))?.clone());
         }
         Ok(())
     }
