@@ -25,6 +25,7 @@ impl Builder {
         let mut wes = WireEdgeSet::new(&a_face)?;
         let mut s_curves = hds.surface_curves(i_s);
         while s_curves.more() {
+            occt_parallel::tick();
             let i_c = s_curves.current()?;
             let cds = hds.curve(i_c);
             for new_edge in self.new_edges(i_c) {

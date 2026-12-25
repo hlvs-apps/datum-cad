@@ -338,6 +338,7 @@ impl CompCurveToBSplineCurve {
         let mut ok = true;
         let mut m = mults[nk1 - 1];
         while m > min_m && ok {
+            occt_parallel::tick();
             m -= 1;
             ok = curve.remove_knot(nk1 as i32, m, self.tol)?;
         }
@@ -371,6 +372,7 @@ pub(crate) fn knot_splitting(first: i32, last: i32, degree: i32, mults: &[i32], 
     let mut split = vec![first];
     let mut index = first + 1;
     while index < last {
+        occt_parallel::tick();
         if degree - mults[(index - 1) as usize] < continuity_range {
             split.push(index);
         }
@@ -687,6 +689,7 @@ fn revolution_bspline(axis: &occt_gp::Ax1, c: &BSplineCurve, u_first: f64, alfa_
     let mut trsf = Trsf::default();
     let mut i = 1;
     while i <= nb_u_poles {
+        occt_parallel::tick();
         trsf.set_rotation(axis, u_first + (i - 1) as f64 * alfa_u);
         for j in 0..nb_v_poles {
             new_poles[(i - 1) * nb_v_poles + j] = poles[j].transformed(&trsf);
@@ -703,6 +706,7 @@ fn revolution_bspline(axis: &occt_gp::Ax1, c: &BSplineCurve, u_first: f64, alfa_
     }
     let mut i = 2;
     while i <= nb_u_poles {
+        occt_parallel::tick();
         trsf.set_rotation(axis, u_first + (i - 1) as f64 * alfa_u);
         for j in 0..nb_v_poles {
             new_poles[(i - 1) * nb_v_poles + j] = poles[j].transformed(&trsf);

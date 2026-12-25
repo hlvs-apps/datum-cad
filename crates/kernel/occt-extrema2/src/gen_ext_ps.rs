@@ -229,6 +229,7 @@ impl GenExtPS {
     /// BuildGrid
     fn build_grid(&mut self, s: &SurfaceAdaptor, point: &Pnt) -> Result<()> {
         if !self.init {
+            let _aside = occt_parallel::work::Aside::begin();
             self.get_grid_points(s)?;
             if self.uparams.is_none() {
                 self.uparams = Some(uniform(self.umin, self.usup, self.usample));
@@ -697,6 +698,7 @@ fn fill_params(knots: &[f64], degree: i32, par_min: f64, par_max: f64, sample: i
     let mut prev = par_min;
     let mut i = 1usize;
     while i < knots.len() && k(i) < par_max - pc {
+        occt_parallel::tick();
         if k(i + 1) < par_min + pc {
             i += 1;
             continue;

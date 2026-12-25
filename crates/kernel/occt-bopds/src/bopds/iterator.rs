@@ -119,6 +119,7 @@ impl Iterator {
         self.initialize(t1, t2);
         let mut out = Vec::with_capacity(self.expected_length());
         while self.more() {
+            occt_parallel::tick();
             out.push(self.value(ds));
             self.next();
         }
@@ -178,6 +179,7 @@ impl Iterator {
         for i_r in 0..ds.nb_ranges() {
             let range = ds.range(i_r);
             while let Some((id1, id2)) = pairs.next_if(|p| range.contains(p.0)) {
+                occt_parallel::tick();
                 if range.contains(id2) {
                     continue;
                 }

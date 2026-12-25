@@ -200,6 +200,7 @@ impl FaceExplorer {
         let tol_par_conf2 = precision::p_confusion() * precision::p_confusion();
         let mut i = 1;
         while ex.more() {
+            occt_parallel::tick();
             if i != self.cur_edge_ind {
                 ex.next();
                 i += 1;
@@ -222,6 +223,7 @@ impl FaceExplorer {
                         lpar = fpar + 1.0;
                     }
                     while self.cur_edge_par < PROBING_END {
+                        occt_parallel::tick();
                         let param_in = self.cur_edge_par * fpar + (1.0 - self.cur_edge_par) * lpar;
                         let r = c2d.d1(param_in)?;
                         let mut pon = r.p;
@@ -919,14 +921,17 @@ impl FaceClassifier {
         self.nowires = true;
         let mut seg_iters = 0usize;
         while valid && seg_iters < 10_000 {
+            occt_parallel::tick();
             seg_iters += 1;
             self.classifier.reset(&line, param, tol);
             fexp.init_wires();
             while fexp.more_wires() {
+                occt_parallel::tick();
                 self.nowires = false;
                 if !fexp.reject_wire(&line, self.classifier.parameter()) {
                     fexp.init_edges();
                     while fexp.more_edges() {
+                        occt_parallel::tick();
                         if !fexp.reject_edge(&line, self.classifier.parameter()) {
                             let ori = fexp.current_edge(&mut an_edge);
                             if ori == Orientation::Forward || ori == Orientation::Reversed {

@@ -104,6 +104,7 @@ impl FunctionAllRoots {
         let mut i = 2;
         let mut fini = i > nbp;
         while !fini {
+            occt_parallel::tick();
             f.value(s.get_parameter(i), &mut val);
             let nul = val.abs() <= eps_nul;
             if !nul {

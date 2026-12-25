@@ -593,6 +593,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 // Which faces are new?
                 let mut i = 0;
                 while i < lf_images1.len() {
+                    occt_parallel::tick();
                     let f_im = &lf_images1[i];
                     let mut all_inv = true;
                     // In the artificial case a face of invalid edges and their neighbours is looked at once more.
@@ -1321,6 +1322,7 @@ impl<'a> BuildOffsetFaces<'a> {
         }
         let mut i = 0;
         while i < the_lf_images.len() {
+            occt_parallel::tick();
             let s_im = the_lf_images[i].clone();
             let f_im = topods::face(&s_im)?;
             let mve = the_dmfmve.seek(&f_im);
@@ -1741,6 +1743,7 @@ impl<'a> BuildOffsetFaces<'a> {
             let lf_im = self.invalid_faces.change_from_index(i);
             let mut k = 0;
             while k < lf_im.len() {
+                occt_parallel::tick();
                 let f_im = &lf_im[k];
                 let ce_inv = Builder.make_compound();
                 for e in Explorer::find(f_im, ShapeEnum::Edge) {

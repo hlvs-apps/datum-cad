@@ -111,6 +111,7 @@ pub fn build_curve3d(e: &Edge, tolerance: f64, continuity: Cont, max_degree: i32
     let mut found: Option<(HCurve2d, occt_geom::HSurface, Location, occt_geom::Plane)> = None;
     let mut last_fl = (0., 0.);
     loop {
+        occt_parallel::tick();
         i += 1;
         let Some((pc, s, loc, f, l)) = bt::curve_on_surface_index(e, i) else { break };
         last_fl = (f, l);
@@ -176,6 +177,7 @@ pub fn build_curves3d(s: &Shape, tolerance: f64, continuity: Cont, max_degree: i
     let mut counter = MapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if counter.add(ex.current()) {
             let v = build_curve3d(&Edge::from_shape_unchecked(ex.current().clone()), tolerance, continuity, max_degree, max_segment)?;
             ok = ok && v;
@@ -301,6 +303,7 @@ pub fn update_edge_tolerance(s: &Shape, min_tol: f64, max_tol_to_check: f64) -> 
     let mut counter = MapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if counter.add(ex.current()) {
             let f = update_edge_tol(&Edge::from_shape_unchecked(ex.current().clone()), min_tol, max_tol_to_check)?;
             if f && !status {

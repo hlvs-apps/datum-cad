@@ -53,6 +53,7 @@ pub fn check_and_fix_tangent_3d(curve: &mut BSplineCurve, tolerance: f64, angula
         }
         let mut ii = num_poles - 2;
         while ii >= 1 {
+            occt_parallel::tick();
             let a_vector = Vec3::from_points(&curve.pole(num_poles).unwrap(), &curve.pole(ii).unwrap());
             let vector_magnitude = a_vector.magnitude();
             if tangent_magnitude > tol && vector_magnitude > tol {
@@ -91,6 +92,7 @@ pub fn check_and_fix_tangent_3d(curve: &mut BSplineCurve, tolerance: f64, angula
         let nb_samples = (num_poles - ind_prelast) as f64;
         let mut i = num_poles - 1;
         while i > ind_prelast {
+            occt_parallel::tick();
             let ii = (num_poles - i) as f64;
             let a = xyz1.multiplied(1.0 - ii / nb_samples);
             let b = xyz2.multiplied(ii / nb_samples);
@@ -148,6 +150,7 @@ pub fn check_and_fix_tangent_2d(curve: &mut BSplineCurve2d, tolerance: f64, angu
         }
         let mut ii = num_poles - 2;
         while ii >= 1 {
+            occt_parallel::tick();
             let a_vector = Vec2d::from_points(&curve.pole(num_poles).unwrap(), &curve.pole(ii).unwrap());
             let vector_magnitude = a_vector.magnitude();
             if tangent_magnitude > tol && vector_magnitude > tol {
@@ -185,6 +188,7 @@ pub fn check_and_fix_tangent_2d(curve: &mut BSplineCurve2d, tolerance: f64, angu
         let nb_samples = (num_poles - ind_prelast) as f64;
         let mut i = num_poles - 1;
         while i > ind_prelast {
+            occt_parallel::tick();
             let ii = (num_poles - i) as f64;
             let a = xy1.multiplied(1.0 - ii / nb_samples);
             let b = xy2.multiplied(ii / nb_samples);

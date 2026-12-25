@@ -453,6 +453,7 @@ impl BSplineCurve {
             let mut i1 = bsc::hunt(ck, newu);
             i1 = i1.min(n).max(1);
             while i1 < n && (ck[i1 as usize] - newu).abs() <= ptol {
+                occt_parallel::tick();
                 i1 += 1;
             }
             if (ck[(i1 - 1) as usize] - newu).abs() <= ptol {
@@ -919,9 +920,11 @@ impl BSplineCurve {
         let mut u = u_;
         let period = ul - uf;
         while tol < (uf - u) {
+            occt_parallel::tick();
             u += period;
         }
         while tol > (ul - u) {
+            occt_parallel::tick();
             u -= period;
         }
         if (u_ - u).abs() > tol {

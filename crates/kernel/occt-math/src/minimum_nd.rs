@@ -122,6 +122,7 @@ impl Powell {
         let mut pt = self.location.clone();
         self.iter = 1;
         while self.iter <= self.itermax {
+            occt_parallel::tick();
             f.value(&self.location, &mut self.previous_minimum);
             let mut ibig = 0;
             let mut del = 0.0;
@@ -426,6 +427,7 @@ impl Bfgs {
         }
         self.nbiter = 1;
         while self.nbiter <= self.itermax {
+            occt_parallel::tick();
             self.minimum = self.previous_minimum;
             let f0 = self.minimum;
             let mut m = self.minimum;
@@ -727,6 +729,7 @@ impl NewtonMinimum {
         self.status = Status::Ok;
         self.nbiter = 0;
         while ok && nb_conv < 2 {
+            occt_parallel::tick();
             self.nbiter += 1;
             let suiv = 1 - prec;
             ok = f.values_hessian(&pts[prec], &mut vprec, &mut self.gradient, &mut self.hessian);
@@ -806,6 +809,7 @@ impl NewtonMinimum {
                 }
             }
             loop {
+                occt_parallel::tick();
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
                 if f.value(&pts[suiv], &mut self.minimum) {
@@ -829,6 +833,7 @@ impl NewtonMinimum {
             self.minimum = self.previous_minimum;
             let mut nreduction = 0;
             while vitere > vprec && nreduction < 10 {
+                occt_parallel::tick();
                 self.step.multiply(0.4);
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);

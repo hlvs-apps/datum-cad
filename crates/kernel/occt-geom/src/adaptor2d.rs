@@ -623,6 +623,7 @@ impl Geom2dAdaptorCurve {
     /// Geom2dAdaptor_Curve::EvalD0 (Value / D0).
     #[inline]
     pub fn d0(&self, u: f64) -> Result<Pnt2d> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::value_lin2d(u, l)),
             CurveData::Circle(c) => Ok(elclib::value_circ2d(u, c)),
@@ -654,6 +655,7 @@ impl Geom2dAdaptorCurve {
     /// Geom2dAdaptor_Curve::EvalD1.
     #[inline]
     pub fn d1(&self, u: f64) -> Result<Curve2dD1> {
+        occt_parallel::tick();
         let (p, d1) = match &self.data {
             CurveData::Line(l) => elclib::d1_lin2d(u, l),
             CurveData::Circle(c) => elclib::d1_circ2d(u, c),
@@ -682,6 +684,7 @@ impl Geom2dAdaptorCurve {
 
     /// Geom2dAdaptor_Curve::EvalD2.
     pub fn d2(&self, u: f64) -> Result<Curve2dD2> {
+        occt_parallel::tick();
         let zero = Vec2d::new(0., 0.);
         let (p, d1, d2) = match &self.data {
             CurveData::Line(l) => {
@@ -719,6 +722,7 @@ impl Geom2dAdaptorCurve {
 
     /// Geom2dAdaptor_Curve::EvalD3.
     pub fn d3(&self, u: f64) -> Result<Curve2dD3> {
+        occt_parallel::tick();
         let zero = Vec2d::new(0., 0.);
         let (p, d1, d2, d3) = match &self.data {
             CurveData::Line(l) => {
@@ -762,6 +766,7 @@ impl Geom2dAdaptorCurve {
     /// raise for N < 1 like Geom2d; offset curves use D1 / D2 / the aliased D3 for N = 1..3 and the basis adaptor's
     /// DN otherwise.
     pub fn dn(&self, u: f64, n: i32) -> Result<Vec2d> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::dn_lin2d(u, l, n)),
             CurveData::Circle(c) => Ok(elclib::dn_circ2d(u, c, n)),
@@ -825,6 +830,7 @@ fn adjust_derivative(c: &Geom2dAdaptorCurve, max_derivative: usize, u: f64, d: &
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= tol && index < MAX_DERIV_ORDER) {

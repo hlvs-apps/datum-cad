@@ -546,6 +546,7 @@ impl ChFiDSSpine {
         let mut l = 0.0;
         let mut ind = 1;
         while ind <= len {
+            occt_parallel::tick();
             f = l;
             l = self.abscissa(ind)?;
             if par < l || ind == len {
@@ -640,6 +641,7 @@ impl ChFiDSSpine {
     pub fn parameter(&self, abs_c: f64, oriented: bool) -> Result<f64> {
         let mut index = 1;
         while index < self.abscissa.len() as i32 {
+            occt_parallel::tick();
             if abs_c < self.abscissa(index)? {
                 break;
             }
@@ -699,6 +701,7 @@ impl ChFiDSSpine {
         } else {
             ind = 1;
             while ind < len {
+                occt_parallel::tick();
                 if l < self.abscissa(ind)? {
                     break;
                 }

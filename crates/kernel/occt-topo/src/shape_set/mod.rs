@@ -82,6 +82,7 @@ impl LocationSet {
         }
         let mut nl = l.clone();
         loop {
+            occt_parallel::tick();
             self.map_add(&Location::from_datum(nl.first_datum()));
             nl = nl.next_location().clone();
             if nl.is_identity() {

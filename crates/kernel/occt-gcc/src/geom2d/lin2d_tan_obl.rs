@@ -91,6 +91,7 @@ impl Lin2dTanObl {
             let mut i: i32;
             i = 0;
             while i <= a_nb_samples && s.nbr_sol < 2 {
+                occt_parallel::tick();
                 let lin = Lin2dTanOblIter::curve_lin(&qc1, the_line, param1, tol_ang, angle)?;
                 if lin.is_done() {
                     if s.add(s.nbr_sol + 1, &lin, tol_ang, c1)? {
@@ -264,6 +265,7 @@ impl Lin2dTanObl {
         (a_par2sol, a_par2arg, a_pnt2_sol) = the_lin.intersection2()?;
         i = 1;
         while i < the_index {
+            occt_parallel::tick();
             if (a_par1arg - self.pararg1.at(i)?).abs() <= the_tol && (a_par2arg - self.pararg2.at(i)?).abs() <= the_tol
             {
                 return Ok(false);

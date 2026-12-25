@@ -59,6 +59,7 @@ impl ShapeExt for Shape {
         let mut out = Vec::new();
         let mut it = TopoDSIterator::new(self, cum_ori, cum_loc);
         while it.more() {
+            occt_parallel::tick();
             out.push(it.value().clone());
             it.next();
         }

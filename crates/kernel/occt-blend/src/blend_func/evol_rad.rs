@@ -257,6 +257,7 @@ impl BlendFuncEvolRad {
         let mut l_x_ok = order <= self.my_x_order;
         let mut ii = 1;
         while (ii <= x.length()) && l_x_ok {
+            occt_parallel::tick();
             l_x_ok = x[ii] == self.xval[ii];
             ii += 1;
         }

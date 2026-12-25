@@ -401,6 +401,7 @@ impl StepTree {
         for root in self.doc.free_shapes() {
             todo.push((root, Location::default(), String::new(), 0));
             while let Some((label, at, above, depth)) = todo.pop() {
+                occt_parallel::tick();
                 bounds.step(depth)?;
                 let Some(product) = self.doc.product_of(label) else { continue };
                 let here = at.multiplied(&self.doc.location(label));

@@ -119,6 +119,7 @@ impl Tki {
         let mut after = g;
         for (&k, m) in KINDS.iter().zip(&self.table).skip(p) {
             while let Some(g) = m.key_after(after) {
+                occt_parallel::tick();
                 if m.seek(g).is_some_and(|l| !l.is_empty()) {
                     return Some((k, g));
                 }

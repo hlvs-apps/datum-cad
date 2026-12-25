@@ -502,6 +502,7 @@ impl ShapeFixWireframe {
         sfw.fix_reorder(false)?;
         let mut index = 1;
         while index <= sfw.nb_edges() && sfw.nb_edges() > 1 {
+            occt_parallel::tick();
             let nb = sfw.nb_edges();
             let prev = if index == 1 { nb } else { index - 1 };
             let next = if index == nb { 1 } else { index + 1 };

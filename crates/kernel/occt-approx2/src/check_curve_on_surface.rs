@@ -527,6 +527,7 @@ fn fill_sub_intervals(
     let mut i3 = 0usize;
     let mut i2 = 0usize;
     while i3 < knots3d.len() && i2 < knots2d.len() {
+        occt_parallel::tick();
         let v3 = knots3d[i3];
         let v2 = knots2d[i2];
         let delta = v3 - v2;

@@ -52,6 +52,7 @@ fn is_q_punctual(s: &impl GeomSurface, param: f64, iso_v: bool, tol_min: f64, to
     let mut d1_norm_max: f64 = 0.;
     let mut t = first;
     while t <= last {
+        occt_parallel::tick();
         let norm = if iso_v { s.d1(t, param)?.d1u.magnitude() } else { s.d1(param, t)?.d1v.magnitude() };
         d1_norm_max = d1_norm_max.max(norm);
         t += step;
@@ -147,6 +148,7 @@ impl OsculatingSurface {
         let mut k = 1;
         // Every division takes 1 from the degree, and a surface of degree 1 is not divided.
         while is_q_punctual(&l, t, iso_v, 0., tol)? {
+            occt_parallel::tick();
             let Some(next) = self.build(t, 1, 1, &l)? else { return Ok(None) };
             l = next;
             k += 1;

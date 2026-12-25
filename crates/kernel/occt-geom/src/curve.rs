@@ -140,22 +140,27 @@ impl Curve {
 impl GeomCurve for Curve {
     #[inline]
     fn d0(&self, u: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         dispatch!(self, c => c.d0(u))
     }
     #[inline]
     fn d1(&self, u: f64) -> Result<CurveD1> {
+        occt_parallel::tick();
         dispatch!(self, c => c.d1(u))
     }
     #[inline]
     fn d2(&self, u: f64) -> Result<CurveD2> {
+        occt_parallel::tick();
         dispatch!(self, c => c.d2(u))
     }
     #[inline]
     fn d3(&self, u: f64) -> Result<CurveD3> {
+        occt_parallel::tick();
         dispatch!(self, c => c.d3(u))
     }
     #[inline]
     fn dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         dispatch!(self, c => c.dn(u, n))
     }
     fn first_parameter(&self) -> f64 {

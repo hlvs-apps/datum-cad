@@ -116,11 +116,13 @@ pub(crate) fn make_loops(bb: &mut BlockBuilder, loop_set: &mut LoopSet, ss: &mut
     ll.clear();
     ss.base_mut().init_shapes();
     while ss.base().more_shapes() {
+        occt_parallel::tick();
         ll.push(Loop::new(ss.base().shape()?));
         ss.base_mut().next_shape();
     }
     bb.init_block();
     while bb.more_block() {
+        occt_parallel::tick();
         ll.push(Loop::from_block(bb.block_iterator()?));
         bb.next_block();
     }

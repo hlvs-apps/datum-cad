@@ -239,6 +239,7 @@ pub(crate) fn change_intervals(ints: &mut Vec<f64>, nb: i32) {
     }
     new[..nb_last].copy_from_slice(&ints[..nb_last]);
     while nb_add > 0 {
+        occt_parallel::tick();
         let mut lmax = -1.;
         let mut imax = 0usize;
         for i in 1..nb_last {
@@ -252,6 +253,7 @@ pub(crate) fn change_intervals(ints: &mut Vec<f64>, nb: i32) {
         let t = (new[imax] + new[imax - 1]) / 2.;
         let mut i = nb_last;
         while i > imax {
+            occt_parallel::tick();
             new[i] = new[i - 1];
             i -= 1;
         }
@@ -610,6 +612,7 @@ impl<'a, C1: CcCurve + ?Sized, C2: CcCurve + ?Sized> GenExtCC<'a, C1, C2> {
             let mut e2 = c2.cc_projector(self.low[1], self.upp[1])?;
             let mut it = 0;
             while is_parallel && it < 2 {
+                occt_parallel::tick();
                 let d1 = e2(&c1.cc_d0(at1[it])?)?;
                 let d2 = e1(&c2.cc_d0(at2[it])?)?;
                 is_parallel = (d1.min_std(d2) - af * af).abs() < precision::confusion();

@@ -222,6 +222,7 @@ impl ComputeLine {
         }
 
         while !finish {
+            occt_parallel::tick();
             let mut oldlastpt = mylastpt;
             if !begin {
                 if !go_up {
@@ -456,6 +457,7 @@ impl ComputeLine {
         self.current_tol2d = REAL_LAST;
         let mut deg = (nbp - 1).min(self.degremin);
         while deg <= mdegmax {
+            occt_parallel::tick();
             let (mydone, my_scu, the_tol3d, the_tol2d);
             if self.squares {
                 let mut sq = LeastSquare::with_parameters(line, fpt, lpt, self.first_c, self.last_c, para, deg + 1);
@@ -726,6 +728,7 @@ fn check_multi_curve<L: MultiLineTool>(mc: &MultiCurve, line: &L, indfirst: i32,
         let mut first_vec = [0.0; 3];
         let mut indp = 2;
         while indp <= n {
+            occt_parallel::tick();
             first_vec = sub3(pole(indp), pole(1));
             indp += 1;
             let len = mag3(first_vec);
@@ -736,6 +739,7 @@ fn check_multi_curve<L: MultiLineTool>(mc: &MultiCurve, line: &L, indfirst: i32,
         }
         let mut mid = pole(indp - 1);
         while indp <= n {
+            occt_parallel::tick();
             let mut second = sub3(pole(indp), mid);
             let len = mag3(second);
             if len <= RESOLUTION {

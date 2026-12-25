@@ -155,6 +155,7 @@ pub fn update_face(f: &Face) {
 pub fn update_faces(s: &Shape) {
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         update_face(&Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -175,6 +176,7 @@ pub fn update_face_uv_points(f: &Face) {
     let (s, l) = tool::surface(f);
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = ex.current();
         let ts = e.tshape().expect("edge");
         if ts.locked() {

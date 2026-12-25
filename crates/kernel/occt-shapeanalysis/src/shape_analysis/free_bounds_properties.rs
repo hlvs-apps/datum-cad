@@ -42,6 +42,7 @@ fn contour_properties(wire: &Wire) -> Result<(f64, f64)> {
     let mut cont = prev;
     let mut exp = WireExplorer::new(wire)?;
     while exp.more() {
+        occt_parallel::tick();
         nbe += 1;
         let (c3d, first, last) = ShapeAnalysisEdge::new().curve3d(exp.current(), true);
         exp.next()?;

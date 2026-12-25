@@ -193,6 +193,7 @@ impl<'a> CurvIntSurf<'a> {
         let mut autretentative = 0;
         self.done = false;
         loop {
+            occt_parallel::tick();
             if autretentative == 1 {
                 uvap[3] = w0;
             } else if autretentative == 2 {

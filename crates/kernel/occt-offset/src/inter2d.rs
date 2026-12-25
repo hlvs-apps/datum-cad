@@ -142,6 +142,7 @@ pub fn get_edges_oriented_in_face(
     the_seq_edges.push(a_first_edge.as_shape().clone());
     let mut an_edge = a_first_edge;
     loop {
+        occt_parallel::tick();
         let a_last_vertex = top_exp::last_vertex(&an_edge, true);
         if a_last_vertex.is_same(&a_first_vertex) {
             break;
@@ -382,6 +383,7 @@ impl EdgePair<'_> {
         let mut kept: Vec<Vertex> = Vec::new();
         let mut i = 0;
         while i < self.lv[0].len() {
+            occt_parallel::tick();
             let v1 = topods::vertex(&self.lv[0][i])?;
             let p1 = bt::try_pnt(&v1)?;
             let mut is_double = false;
@@ -512,6 +514,7 @@ pub fn ref_edge_inter(
         let [lv1, lv2] = &mut pair.lv;
         let mut i = 0;
         while i < lv1.len() {
+            occt_parallel::tick();
             if !vmin.is_same(&lv1[i]) {
                 lv1.remove(i);
                 lv2.remove(i);
@@ -1009,6 +1012,7 @@ fn for_each_corner(w: &Shape, fi: &Face, mut visit: impl FnMut(&Edge, &Edge) -> 
     let mut cur_e = first_e.clone();
     let mut end = false;
     while !end {
+        occt_parallel::tick();
         wexp.next()?;
         let next_e = if wexp.more() {
             wexp.current().clone()
@@ -1243,6 +1247,7 @@ pub fn make_chain(
 ) {
     let mut open = vec![the_v];
     while let Some(v) = open.pop() {
+        occt_parallel::tick();
         if the_m_done.add(v) {
             the_chain.push(v.clone());
             if let Some(l) = the_dmvv.seek(v) {

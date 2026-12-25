@@ -181,6 +181,7 @@ impl StepModel {
         let mut todo: Vec<Ref<Any>> = r.to_any().into_iter().collect();
         let mut list = Vec::new();
         while let Some(r) = todo.pop() {
+            occt_parallel::tick();
             if self.contains(r) {
                 continue;
             }

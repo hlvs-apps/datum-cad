@@ -137,6 +137,7 @@ impl ExtPExtS {
             }
             let _ = pnext;
             while not_found {
+                occt_parallel::tick();
                 *u += step;
                 if *u > self.usup {
                     *u = self.usup;
@@ -667,6 +668,7 @@ fn iso_is_deg(s: &SurfaceAdaptor, param: f64, it: Iso, tol_min: f64, tol_max: f6
             let mut d1max: f64 = 0.;
             let mut t = u1;
             while t <= u2 {
+                occt_parallel::tick();
                 let d = s.d1(t, param)?;
                 d1max = d1max.max(d.d1u.magnitude());
                 t += step;
@@ -683,6 +685,7 @@ fn iso_is_deg(s: &SurfaceAdaptor, param: f64, it: Iso, tol_min: f64, tol_max: f6
         let mut d1max: f64 = 0.;
         let mut t = v1;
         while t <= v2 {
+            occt_parallel::tick();
             let d = s.d1(param, t)?;
             d1max = d1max.max(d.d1v.magnitude());
             t += step;

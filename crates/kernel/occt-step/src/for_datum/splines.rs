@@ -229,6 +229,7 @@ fn joined_spline(curve: &HCurve, first: f64, last: f64) -> Result<Option<BSpline
     for k in (2..out.nb_knots()).rev() {
         let mut m = DEGREE - 3;
         while m < out.multiplicity(k)? && !out.remove_knot(k, m, ASKED)? {
+            occt_parallel::tick();
             m += 1;
         }
     }

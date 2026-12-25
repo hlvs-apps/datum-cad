@@ -175,6 +175,7 @@ impl Check {
             }
             let mut pe = PointExplorer::new(self.hds.ds(), true)?;
             while pe.more() {
+                occt_parallel::tick();
                 let ds_pnt = pe.point()?;
                 if ds_pnt.point().distance(&p1) <= ds_pnt.tolerance() + tol1 {
                     b = false;

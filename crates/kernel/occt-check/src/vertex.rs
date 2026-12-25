@@ -59,6 +59,7 @@ impl VertexCheck {
         let me = self.base.shape.clone();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -92,6 +93,7 @@ impl VertexCheck {
         let mut multiple = false;
         let mut itv = TIterator::of(&e.oriented(Orientation::Forward));
         while itv.more() {
+            occt_parallel::tick();
             let vf = itv.value().clone();
             if vf.is_same(me) {
                 match &vfind {

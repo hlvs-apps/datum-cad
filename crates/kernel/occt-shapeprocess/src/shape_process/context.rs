@@ -53,6 +53,7 @@ fn number(s: &str, whole: bool) -> Option<(&str, &str)> {
     let b = s.as_bytes();
     let digits = |mut i: usize| {
         while b.get(i).is_some_and(u8::is_ascii_digit) {
+            occt_parallel::tick();
             i += 1;
         }
         i

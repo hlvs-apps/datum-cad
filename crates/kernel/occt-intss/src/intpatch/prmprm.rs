@@ -74,10 +74,12 @@ impl T3Bits {
         let mut k = *indice >> 5;
         let isize = self.p.len() as i32;
         while k < isize {
+            occt_parallel::tick();
             let mut r = self.p[k as usize] & oth.p[k as usize];
             if r != 0 {
                 let mut c = 0u32;
                 loop {
+                    occt_parallel::tick();
                     if r & 1 != 0 {
                         let op = (k << 5) | (c as i32);
                         self.raz(op);
@@ -230,6 +232,7 @@ fn is_point_on_line(pon2s: &PntOn2S, wline: &mut WLine, deflection: f64) -> bool
         let nb = wline.nb_pnts();
         let mut ll = 1;
         while ll < nb && !is_on_line {
+            occt_parallel::tick();
             let pa = *wline.point(ll).value();
             let pb = *wline.point(ll + 1).value();
             let pstart = *pon2s.value();
@@ -292,6 +295,7 @@ fn add_wline(lines: &mut Vec<Line>, wline: WLine, deflection: f64) {
     let mut i = 1;
     let mut nb_lines = lines.len() as i32;
     while i <= nb_lines {
+        occt_parallel::tick();
         let mut is_to_remove = false;
         if let Some(a) = lines[(i - 1) as usize].as_wline() {
             let mid_index = (a.nb_pnts() + 1) / 2;
@@ -719,6 +723,7 @@ fn line_on_itself(
     };
     let mut imin = 1;
     while imin < nb && same_place(imin) {
+        occt_parallel::tick();
         imin += 1;
     }
     if imin > 2 {
@@ -726,6 +731,7 @@ fn line_on_itself(
     }
     let mut imax = nb;
     while imax > 2 && same_place(imax) {
+        occt_parallel::tick();
         imax -= 1;
     }
     if imax < nb {
@@ -775,6 +781,7 @@ fn start_on_lines(start: &PntOn2S, slin: &mut [Line], nb: i32, seuil: f64, defle
     let mut dmini = seuil + seuil;
     let mut l = 1;
     while l <= nb && dmini >= seuil {
+        occt_parallel::tick();
         if is_point_on_line(start, wline_at(slin, l)?, deflection) {
             dmini = 0.0;
         }
@@ -904,6 +911,7 @@ impl PrmPrmIntersection {
             // 1.1: the section lines by decreasing number of points (bubble sort).
             let mut tab_l: Vec<i32> = (0..=nb_lig_sec).collect();
             loop {
+                occt_parallel::tick();
                 let mut triok = true;
                 for b in 2..=nb_lig_sec as usize {
                     let nb_b = interference.nb_points_in_line(tab_l[b]);
@@ -962,6 +970,7 @@ impl PrmPrmIntersection {
                 let mut lignetrouvee = false;
                 let limit_start = 5;
                 loop {
+                    occt_parallel::tick();
                     // `break 'iter` is OCCT's `continue` (to the do-while condition).
                     'iter: {
                         n_start += 1;
@@ -1015,6 +1024,7 @@ impl PrmPrmIntersection {
                         let p3d_fin = *pw.value(ipw_nb_points)?.value();
                         let mut ver = 1;
                         while !reject_line && ver <= nb_lig_calculee {
+                            occt_parallel::tick();
                             'ver: {
                                 let verwline = wline_at(&mut self.slin, ver)?;
                                 let nb_ver = verwline.nb_pnts();
@@ -1148,6 +1158,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while !reject_line && ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     reject_line = true;
@@ -1219,6 +1230,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     rejet = true;
@@ -1390,6 +1402,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     rejet = true;
@@ -1643,7 +1656,9 @@ impl PrmPrmIntersection {
         let mut i = 2;
         let mut s = ds;
         while i < nb_pnts && s < smax {
+            occt_parallel::tick();
             while at(&ac, indice + 1)? <= s {
+                occt_parallel::tick();
                 result.add(the_line.point(indice));
                 indice += 1;
             }
@@ -1945,6 +1960,7 @@ fn point_depart(
     let mut newind = 0;
     let mut indicepointtraite = 0;
     loop {
+        occt_parallel::tick();
         indicepointtraite -= 1;
         let ok = m1.and(&mut m2, &mut newind);
         if !ok {
@@ -1962,10 +1978,13 @@ fn point_depart(
         {
             let mut si = -1;
             while si <= 1 && nb < lim {
+                occt_parallel::tick();
                 let mut sj = -1;
                 while sj <= 1 && nb < lim {
+                    occt_parallel::tick();
                     let mut sk = -1;
                     while sk <= 1 && nb < lim {
+                        occt_parallel::tick();
                         let lu = grille_integer(i + si, j + sj, k + sk);
                         if m1.val(lu) && m2.val(lu) {
                             nb += 1;
@@ -1995,8 +2014,10 @@ fn point_depart(
         let mut nv2 = 0;
         let mut nu = 0;
         while nu1 < 0 && nu < su1 {
+            occt_parallel::tick();
             let mut nv = 0;
             while nu1 < 0 && nv < sv1 {
+                occt_parallel::tick();
                 let idx = ipd.index(nu, nv);
                 if ipd.ip1[idx] == newind {
                     ipd.ip1[idx] = indicepointtraite;
@@ -2010,8 +2031,10 @@ fn point_depart(
         if nu1 >= 0 {
             let mut nu = 0;
             while nu2 < 0 && nu < su2 {
+                occt_parallel::tick();
                 let mut nv = 0;
                 while nu2 < 0 && nv < sv2 {
+                    occt_parallel::tick();
                     let idx = ipd.index(nu, nv);
                     if ipd.ip2[idx] == newind {
                         ipd.ip2[idx] = indicepointtraite;

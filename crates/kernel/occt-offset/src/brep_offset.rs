@@ -170,6 +170,7 @@ pub fn collapse_singularities(surf: &HSurface, face: &Face, the_precision: f64) 
     let mut degen_tol: Vec<f64> = Vec::new();
     let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if let Ok(edge) = Edge::try_from(exp.current().clone()) {
             if bt::degenerated(&edge) {
                 let (v1, v2) = top_exp::vertices(&edge, false);

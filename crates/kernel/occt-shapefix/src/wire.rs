@@ -625,6 +625,7 @@ impl ShapeFixWire {
             let mut overdegen = 0;
             let mut i = 1;
             while i <= nb {
+                occt_parallel::tick();
                 let is_seam = self.wire_data().is_seam(i);
                 let e = self.analyzer.edge(i);
                 self.fix_edge.fix_add_pcurve_face_sas(&e, &face, is_seam, &surf, self.root.precision())?;
@@ -673,6 +674,7 @@ impl ShapeFixWire {
         if Self::need_fix(self.modes.fix_add_curve3d, true) {
             let mut i = 1;
             while i <= nb {
+                occt_parallel::tick();
                 self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i))?;
                 if self.fix_edge.status(Status::Done) {
                     st |= enc(Status::Done5);
@@ -837,6 +839,7 @@ impl ShapeFixWire {
         let stop = if self.modes.closed_wire { 0 } else { 1 };
         let mut i = self.nb_edges();
         while i > stop {
+            occt_parallel::tick();
             self.fix_degenerated_edge(i)?;
             self.statuses.degenerated |= self.statuses.last_fix;
             let coded = self.last_fix_status(Status::Done2);
@@ -870,6 +873,7 @@ impl ShapeFixWire {
             // Each split takes a loop out; the limit is far above what an edge can hold.
             let mut left = 100 * nb + 1000;
             while num <= nb && left > 0 && self.modes.modify_remove_loop <= 1 {
+                occt_parallel::tick();
                 self.fix_self_intersecting_edge(num)?;
                 self.statuses.self_intersection |= self.statuses.last_fix;
                 if split_loops {
@@ -888,6 +892,7 @@ impl ShapeFixWire {
         if Self::need_fix(self.modes.fix_intersecting_edges, true) {
             let mut num = start;
             while nb > 1 && num <= nb {
+                occt_parallel::tick();
                 self.fix_intersecting_edges_adj(num)?;
                 for (s, d) in [(Status::Fail1, Status::Fail1), (Status::Fail2, Status::Fail2)] {
                     if self.last_fix_status(s) {
@@ -958,6 +963,7 @@ impl ShapeFixWire {
         }
         let mut i = if self.modes.closed_wire { 1 } else { 2 };
         while i <= self.nb_edges() {
+            occt_parallel::tick();
             self.fix_lacking_edge(i, force)?;
             self.statuses.lacking |= self.statuses.last_fix;
             i += 1;

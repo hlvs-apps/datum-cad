@@ -208,6 +208,7 @@ fn find_vertex<D: ArcDomain, F: BoundaryFunction>(
     domain.initialize_arc(a)?;
     domain.init_vertex_iterator();
     while domain.more_vertex() {
+        occt_parallel::tick();
         let vtx = domain.vertex()?;
         let param = domain.vertex_parameter(&vtx, a)?;
         let mut valf = 0.0;
@@ -342,6 +343,7 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
     let mut maxdist = tol_boundary + tol_tangency;
     let mut i = 1;
     while i <= nb_echant && aelargir {
+        occt_parallel::tick();
         let u = echant.get_parameter(i);
         let mut dist = 0.0;
         if func.value(u, &mut dist) && (dist > maxdist || -dist > maxdist) {
@@ -482,6 +484,7 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
                         let last = a_nb_nodes.wrapping_add(1);
                         let mut ii: i32 = 0;
                         while ii <= last {
+                            occt_parallel::tick();
                             let a_cur_par = if ii < last { para + ii as f64 * a_delta } else { parap1 };
                             let mut a_cur_val = 0.0;
                             if func.value(a_cur_par, &mut a_cur_val) {
@@ -639,6 +642,7 @@ fn point_process<D: ArcDomain>(
     let mut goon = domain.more_vertex();
     let mut range = 0;
     while goon {
+        occt_parallel::tick();
         let vtx = domain.vertex()?;
         let dist = (para - domain.vertex_parameter(&vtx, a)?).abs();
         let toler = domain.vertex_tolerance(&vtx, a)?;
@@ -646,6 +650,7 @@ fn point_process<D: ArcDomain>(
             let mut k = 1;
             let mut fnd = k > nbsol;
             while !fnd {
+                occt_parallel::tick();
                 let ptsol = &pnt[k - 1];
                 if !ptsol.is_new()
                     && domain.identical(ptsol.vertex()?, &vtx)
@@ -750,6 +755,7 @@ impl<V: Clone + std::fmt::Debug> SearchOnBoundaries<V> {
         domain.init();
         self.all = domain.more();
         while domain.more() {
+            occt_parallel::tick();
             let a = domain.value()?;
             // HasBeenSeen is always false for IntPatch_HInterTool: the "known points" branch is dead.
             func.set_arc(&a);

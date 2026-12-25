@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 ProjLib approximations (ComputeApprox, ComputeApproxOnPolarSurface, CompProjectedCurve, ProjectOnSurface, ProjectOnPlane::PerformApprox), AppCont, Approx_ComputeCLine, GeomProjLib, GeomLib_CheckCurveOnSurface, C0->C1 B-spline conversion, Geom(2d)Convert_ApproxCurve/ApproxSurface, Approx_CurvlinFunc/CurvilinearParameter"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }

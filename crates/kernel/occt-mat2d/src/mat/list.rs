@@ -44,6 +44,7 @@ impl<T: Copy + PartialEq> TList<T> {
         self.first();
         let mut steps = 0;
         while let Some(c) = self.current {
+            occt_parallel::tick();
             if self.nodes[c].item == item {
                 return Ok(());
             }
@@ -103,10 +104,12 @@ impl<T: Copy + PartialEq> TList<T> {
     /// Brackets(anindex): moves the cursor to the index.
     pub fn brackets(&mut self, index: i32) -> Result<T> {
         while self.index > index {
+            occt_parallel::tick();
             self.index -= 1;
             self.current = self.nodes[self.cur()?].previous;
         }
         while self.index < index {
+            occt_parallel::tick();
             self.index += 1;
             self.current = self.nodes[self.cur()?].next;
         }

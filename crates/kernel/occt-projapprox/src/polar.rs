@@ -1224,6 +1224,7 @@ impl ComputeApproxOnPolarSurface {
                 };
                 if sense != 0.0 {
                     while test_u < uinf - tol_u || test_u > usup + tol_u {
+                        occt_parallel::tick();
                         test_u += sense * uperiod;
                     }
                 }
@@ -1238,6 +1239,7 @@ impl ComputeApproxOnPolarSurface {
                 };
                 if sense != 0.0 {
                     while test_v < vinf - tol_v || test_v > vsup + tol_v {
+                        occt_parallel::tick();
                         test_v += sense * vperiod;
                     }
                 }

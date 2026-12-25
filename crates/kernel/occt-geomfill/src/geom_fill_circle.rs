@@ -1071,6 +1071,7 @@ pub fn get_circle_d1(
             let d_lambda_w = -sinas2 * d_angle / (2.0 * (nb_span as f64));
             let mut i = 0;
             while i < upp {
+                occt_parallel::tick();
                 weights[i] = 1.0;
                 weights[i + 1] = cosas2;
                 d_weights[i] = 0.0;
@@ -1266,6 +1267,7 @@ pub fn get_circle_d2(
                 - cosas2 * (d_angle / (2.0 * (nb_span as f64))).powi(2);
             let mut i = 0;
             while i < upp {
+                occt_parallel::tick();
                 weights[i] = 1.0;
                 weights[i + 1] = cosas2;
                 d_weights[i] = 0.0;

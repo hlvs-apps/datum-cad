@@ -597,6 +597,7 @@ impl Analyse {
         let edges_of = |f: &Shape| self.descendants(f, false).unwrap_or_default().into_iter();
         let mut open = vec![(face.as_shape().clone(), edges_of(face))];
         while let Some((face, edges)) = open.last_mut() {
+            occt_parallel::tick();
             let Some(x) = edges.next() else {
                 open.pop();
                 continue;

@@ -141,6 +141,7 @@ impl Crosser {
         let mut open: Vec<&Node> = self.part.pieces(0)?.iter().collect();
         let mut looks = 0;
         while let Some(node) = open.pop() {
+            occt_parallel::tick();
             looks += 1;
             if misses(node, line) {
                 continue;
@@ -205,6 +206,7 @@ impl Body {
         let mut open: Vec<&Node> = self.root().into_iter().collect();
         let mut looks = 0;
         while let Some(node) = open.pop() {
+            occt_parallel::tick();
             if self.part_of(node).is_some_and(|part| part.parameters < 2) || misses(node, line) {
                 continue;
             }

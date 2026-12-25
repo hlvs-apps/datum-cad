@@ -62,6 +62,10 @@ pub(crate) fn cos_alone(x: f64) -> f64 {
 /// ElCLib.cxx / ElSLib.cxx `normalizeAngle`: into [0, 2PI] (with OCCT's tolerances at both ends).
 #[inline]
 pub(crate) fn normalize_angle(a: &mut f64) {
+    // Not in OCCT: beyond so many rounds the loops take for ever, or do not get on at all.
+    if a.abs() > 1.0e6 {
+        *a %= PIPI;
+    }
     while *a < NEGATIVE_RESOLUTION {
         *a += PIPI;
     }

@@ -102,9 +102,11 @@ impl Lin2d2Tan {
             let mut j: i32;
             i = 0;
             while i <= a_nb_samples1 && s.nbr_sol < 4 {
+                occt_parallel::tick();
                 param2 = a2_f_par;
                 j = 0;
                 while j <= a_nb_samples2 && s.nbr_sol < 4 {
+                    occt_parallel::tick();
                     let lin = Lin2d2TanIter::curve_curve(&qc1, &qc2, param1, param2, tolang)?;
                     if lin.is_done() {
                         if s.add(s.nbr_sol + 1, &lin, tolang, c1, c2)? {
@@ -169,6 +171,7 @@ impl Lin2d2Tan {
             let mut i: i32;
             i = 0;
             while i <= a_nb_samples && s.nbr_sol < 2 {
+                occt_parallel::tick();
                 let lin = Lin2d2TanIter::curve_pnt(&qc1, the_point, param1, tolang)?;
                 if lin.is_done() {
                     if s.add(s.nbr_sol + 1, &lin, tolang, c1, &Geom2dAdaptorCurve::default())? {
@@ -423,6 +426,7 @@ impl Lin2d2Tan {
         (a_par2sol, a_par2arg, a_pnt2_sol) = the_lin.tangency2()?;
         i = 1;
         while i < the_index {
+            occt_parallel::tick();
             if (a_par1arg - self.pararg1.at(i)?).abs() <= the_tol && (a_par2arg - self.pararg2.at(i)?).abs() <= the_tol
             {
                 return Ok(false);

@@ -206,6 +206,7 @@ impl Intervals {
     pub fn subtract_interval(&mut self, tool: &Interval) {
         let mut idx = 0usize;
         while idx < self.items.len() {
+            occt_parallel::tick();
             let pos = tool.position(&self.items[idx]);
             match pos {
                 IntrvPosition::Before => {
@@ -256,6 +257,7 @@ impl Intervals {
         let mut tins = *tool;
         let mut idx = 0usize;
         while idx < self.items.len() {
+            occt_parallel::tick();
             let pos = tins.position(&self.items[idx]);
             match pos {
                 IntrvPosition::Before => {

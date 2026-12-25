@@ -52,11 +52,13 @@ impl PolyHlrToShape {
             };
             it.init_visible(&status);
             while it.more_visible() {
+                occt_parallel::tick();
                 visible.push(part(it.visible(&status)));
                 it.next_visible();
             }
             it.init_hidden(&status);
             while it.more_hidden() {
+                occt_parallel::tick();
                 hidden.push(part(it.hidden()));
                 it.next_hidden(&status);
             }

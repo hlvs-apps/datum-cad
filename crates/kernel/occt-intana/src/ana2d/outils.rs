@@ -87,6 +87,7 @@ impl MyDirectPolynomialRoots {
             add_roots(&mut s, &DirectPolynomialRoots::quadratic(a3, a2, a1));
             // Bubble sort by increasing |val|.
             loop {
+                occt_parallel::tick();
                 let mut tri_ok = true;
                 for i in 1..s.nbsol as usize {
                     if s.val[i].abs() < s.val[i - 1].abs() {
@@ -102,6 +103,7 @@ impl MyDirectPolynomialRoots {
             // Keep at least as many as the full polynomial has, plus any with a tiny residual.
             let mut n = 0usize;
             while n < 16 && ((n as i32) < nbsol_poly_complet || s.val[n].abs() < epsilon(10000.0)) {
+                occt_parallel::tick();
                 n += 1;
             }
             s.nbsol = n as i32;
@@ -167,9 +169,11 @@ pub(crate) fn points_confondus(x1: f64, y1: f64, x2: f64, y2: f64) -> bool {
 pub(crate) fn traitement_points_confondus(nb_pts: &mut i32, pts: &mut [IntPoint; 4]) {
     let mut i = *nb_pts;
     while i > 1 {
+        occt_parallel::tick();
         let mut non_egalite = true;
         let mut j = i - 1;
         while j > 0 && non_egalite {
+            occt_parallel::tick();
             let (pi, pj) = (*pts[(i - 1) as usize].value(), *pts[(j - 1) as usize].value());
             if points_confondus(pi.x(), pi.y(), pj.x(), pj.y()) {
                 non_egalite = false;

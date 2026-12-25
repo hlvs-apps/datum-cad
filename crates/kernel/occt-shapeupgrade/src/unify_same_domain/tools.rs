@@ -363,6 +363,7 @@ impl Shifts {
             let mut beside = vec![(start, [0; 2])];
             let mut apart = std::collections::VecDeque::new();
             while let Some((f, at)) = beside.pop().or_else(|| apart.pop_front()) {
+                occt_parallel::tick();
                 if of_face[f].is_some() {
                     continue;
                 }
@@ -809,6 +810,7 @@ pub(super) fn add_ordinary_edges(edges: &mut Vec<Shape>, shape: &Shape, removed:
     let mut dropped = None;
     let mut i = 0;
     while i < edges.len() {
+        occt_parallel::tick();
         if new_edges.remove_key(&edges[i]) {
             removed.push(edges.remove(i));
             dropped.get_or_insert(i);
@@ -951,6 +953,7 @@ pub(super) fn split_wire(wire: &Shape, face: &Face, vmap: &IndexedMapOfShape, ou
     }
     for origin in vmap.iter() {
         loop {
+            occt_parallel::tick();
             let Some(branches) = ve_map.change_seek(origin) else {
                 return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: SplitWire"));
             };
@@ -960,6 +963,7 @@ pub(super) fn split_wire(wire: &Shape, face: &Face, vmap: &IndexedMapOfShape, ou
             let mut cur = as_e(&branches.remove(0));
             let new_wire = Builder.make_wire();
             loop {
+                occt_parallel::tick();
                 Builder.add(&new_wire, &cur)?;
                 let v = top_exp::last_vertex(&cur, true);
                 if v.is_same(origin) {

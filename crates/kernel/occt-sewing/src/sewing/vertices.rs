@@ -36,10 +36,14 @@ impl Sewing {
             }
         }
         if nb_vert > 0 {
-            while glue_vertices(&mut self.vertex_node, &mut self.node_sections, &self.bound_faces, self.tolerance)? {}
+            while glue_vertices(&mut self.vertex_node, &mut self.node_sections, &self.bound_faces, self.tolerance)? {
+                occt_parallel::tick();
+            }
         }
         if nb_vert_free > 0 {
-            while glue_vertices(&mut self.vertex_node_free, &mut self.node_sections, &self.bound_faces, self.tolerance)? {}
+            while glue_vertices(&mut self.vertex_node_free, &mut self.node_sections, &self.bound_faces, self.tolerance)? {
+                occt_parallel::tick();
+            }
         }
         Ok(())
     }
@@ -90,9 +94,11 @@ fn is_merged_vertices(face1: &Shape, e1: &Shape, e2: &Shape, vtx1: &Shape, vtx2:
     let mut wire2 = Shape::default();
     let mut itw = Explorer::find(face1, ShapeEnum::Wire);
     while itw.more() && (wire1.is_null() || wire2.is_null()) {
+        occt_parallel::tick();
         let w = itw.current().clone();
         let mut ite = TIter::new(&w, false, true);
         while ite.more() && (wire1.is_null() || wire2.is_null()) {
+            occt_parallel::tick();
             if wire1.is_null() && e1.is_same(ite.value()) {
                 wire1 = w.clone();
             }
@@ -177,6 +183,7 @@ fn glue_vertices(
             let mut is_same_edge = false;
             let mut ie1 = 0;
             while ie1 < ledges1.len() && status == 0 && !is_same_edge {
+                occt_parallel::tick();
                 let e1 = &ledges1[ie1];
                 ie1 += 1;
                 let v1 = real_vertex(&node1, e1, vertex_node);
@@ -189,6 +196,7 @@ fn glue_vertices(
                 }
                 let mut ie2 = 0;
                 while ie2 < ledges2.len() && status == 0 && !is_same_edge {
+                    occt_parallel::tick();
                     let e2 = &ledges2[ie2];
                     ie2 += 1;
                     let v2 = real_vertex(&node2, e2, vertex_node);
@@ -196,6 +204,7 @@ fn glue_vertices(
                     if !lfac2.is_empty() {
                         let mut k = 0;
                         while k < lfac2.len() && status == 0 && !is_same_edge {
+                            occt_parallel::tick();
                             let f = &lfac2[k];
                             k += 1;
                             if faces1.contains(f) {
@@ -230,6 +239,7 @@ fn glue_vertices(
                 let mut ins = false;
                 let mut kk = 0;
                 while kk < seq_nodes.len() && !ins {
+                    occt_parallel::tick();
                     let pt = bt::pnt(&vertex(&seq_nodes[kk]));
                     if dist < pt1.distance(&pt) {
                         seq_nodes.insert(kk, node2.clone());
@@ -247,6 +257,7 @@ fn glue_vertices(
                 let p2 = bt::pnt(&vertex(n2));
                 let mut k = 0;
                 while k < seq_nodes.len() {
+                    occt_parallel::tick();
                     let n1 = &seq_nodes[k];
                     if n1 != n2 {
                         let p1 = bt::pnt(&vertex(n1));

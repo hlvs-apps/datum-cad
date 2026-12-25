@@ -240,6 +240,7 @@ fn search_location(line: &Line, param: f64, first_index: usize, last_index: usiz
         return Ok((true, ifin));
     }
     while ideb + 1 != ifin {
+        occt_parallel::tick();
         let idemi = (ideb + ifin) / 2;
         let valeur = line.point(idemi)?.parameter();
         if valeur < param {

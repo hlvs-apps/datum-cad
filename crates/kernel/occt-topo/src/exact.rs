@@ -346,6 +346,7 @@ impl Read<'_> {
         e.set_same_range(self.i.boolean());
         e.set_degenerated(self.i.boolean());
         loop {
+            occt_parallel::tick();
             let g = GCurve { location: Location::default(), first: 0.0, last: 0.0 };
             let mut c = match self.i.byte() {
                 0 => return self.i.check(e),

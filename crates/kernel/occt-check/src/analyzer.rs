@@ -190,6 +190,7 @@ impl Analyzer {
         self.results.push(hr);
         let mut it = TIterator::of(s);
         while it.more() {
+            occt_parallel::tick();
             let c = it.value().clone();
             it.next();
             self.put(&c)?;
@@ -219,6 +220,7 @@ impl Analyzer {
                 ShapeEnum::Solid => {
                     let mut exp = Explorer::find(&s, ShapeEnum::Shell);
                     while exp.more() {
+                        occt_parallel::tick();
                         let sh = exp.current().clone();
                         exp.next();
                         let i = self.idx(&sh)?;
@@ -250,6 +252,7 @@ impl Analyzer {
         let mut maps = MapOfShape::new();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = exp.current().clone();
             exp.next();
             let i = self.idx(&v)?;
@@ -267,6 +270,7 @@ impl Analyzer {
         let mut maps = MapOfShape::new();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = exp.current().clone();
             exp.next();
             let i = self.idx(&v)?;
@@ -281,6 +285,7 @@ impl Analyzer {
         maps.clear();
         let mut exp = Explorer::find(s, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = exp.current().clone();
             exp.next();
             let i = self.idx(&e)?;
@@ -313,6 +318,7 @@ impl Analyzer {
         let mut orientofwires = performwire;
         let mut exp = Explorer::find(s, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let w = exp.current().clone();
             exp.next();
             let i = self.idx(&w)?;
@@ -344,6 +350,7 @@ impl Analyzer {
             self.res(n)?.set_fail_status(s);
             let mut exp = Explorer::find(s, ShapeEnum::Wire);
             while exp.more() {
+                occt_parallel::tick();
                 let w = exp.current().clone();
                 exp.next();
                 let i = self.idx(&w)?;
@@ -369,6 +376,7 @@ impl Analyzer {
         }
         let mut it = TIterator::of(s);
         while it.more() {
+            occt_parallel::tick();
             if !self.is_valid(it.value())? {
                 return Ok(false);
             }
@@ -396,6 +404,7 @@ impl Analyzer {
     fn valid_sub(&self, s: &Shape, sub: ShapeEnum) -> Result<bool> {
         let mut exp = Explorer::find(s, sub);
         while exp.more() {
+            occt_parallel::tick();
             let i = self.idx(exp.current())?;
             let r = self.results[i]
                 .as_ref()

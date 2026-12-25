@@ -144,6 +144,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
     let mut ui2 = bc.last_u_knot_index();
     let mut i = ui1;
     while i < ui2 {
+        occt_parallel::tick();
         if u0 >= knot(i)? && u0 < knot(i + 1)? {
             ui1 = i;
             break;
@@ -152,6 +153,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
     }
     i = ui2;
     while i > ui1 {
+        occt_parallel::tick();
         if u1 <= knot(i)? && u1 > knot(i - 1)? {
             ui2 = i;
             break;
@@ -188,6 +190,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
             let dt = (t2 - t1) / nbi as f64;
             let mut j = 1;
             loop {
+                occt_parallel::tick();
                 k += 1;
                 apars[k] = t1;
                 t1 += dt;
@@ -218,6 +221,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
         Ok(p)
     };
     while j < n - 1 && cont {
+        occt_parallel::tick();
         if flg[j + 1] {
             j += 1;
             continue;
@@ -225,6 +229,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
         let p1 = val(j)?;
         let mut k = j + 2;
         while k <= n {
+            occt_parallel::tick();
             let p2 = val(k)?;
             if p1.square_distance(&p2) <= tol {
                 k += 1;
@@ -539,6 +544,7 @@ fn bspl_sample_pnts(
     }
     let mut i = ui2;
     while i > ui1 {
+        occt_parallel::tick();
         if usup <= uk(i)? && usup > uk(i - 1)? {
             ui2 = i;
             break;
@@ -553,6 +559,7 @@ fn bspl_sample_pnts(
     }
     let mut i = vi2;
     while i > vi1 {
+        occt_parallel::tick();
         if vsup <= vk(i)? && vsup > vk(i - 1)? {
             vi2 = i;
             break;
@@ -624,6 +631,7 @@ fn bspl_sample_pnts(
                 let dt = (t2 - t1) / deg as f64;
                 let mut jj = 1;
                 loop {
+                    occt_parallel::tick();
                     k += 1;
                     pars[k] = t1;
                     t1 += dt;
@@ -662,6 +670,7 @@ fn bspl_sample_pnts(
         let mut j = 1usize;
         let mut cont = true;
         while j < nu - 1 && cont {
+            occt_parallel::tick();
             if uflg[j + 1] {
                 j += 1;
                 continue;
@@ -669,6 +678,7 @@ fn bspl_sample_pnts(
             let p1 = eval_pt(j, i)?;
             let mut k = j + 2;
             while k <= nu {
+                occt_parallel::tick();
                 let p2 = eval_pt(k, i)?;
                 if p1.square_distance(&p2) <= tol {
                     k += 1;
@@ -713,6 +723,7 @@ fn bspl_sample_pnts(
         } else {
             let mut ii = 2usize;
             while !uflg[ii] {
+                occt_parallel::tick();
                 ii += 1;
             }
             ii += 1;
@@ -731,6 +742,7 @@ fn bspl_sample_pnts(
         let mut j = 1usize;
         let mut cont = true;
         while j < nv - 1 && cont {
+            occt_parallel::tick();
             if vflg[j + 1] {
                 j += 1;
                 continue;
@@ -738,6 +750,7 @@ fn bspl_sample_pnts(
             let p1 = eval_pt(i, j)?;
             let mut k = j + 2;
             while k <= nv {
+                occt_parallel::tick();
                 let p2 = eval_pt(i, k)?;
                 if p1.square_distance(&p2) <= tol {
                     k += 1;
@@ -782,6 +795,7 @@ fn bspl_sample_pnts(
         } else {
             let mut ii = 2usize;
             while !vflg[ii] {
+                occt_parallel::tick();
                 ii += 1;
             }
             ii += 1;

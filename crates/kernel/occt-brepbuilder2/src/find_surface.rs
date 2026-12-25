@@ -65,6 +65,7 @@ fn is_2d_closed_inner(s: &Shape, surf: &HSurface, l: &Location) -> Result<bool> 
     let mut prev = first.clone();
     we.next()?;
     while we.more() {
+        occt_parallel::tick();
         last = we.current().clone();
         if !is_2d_connected(&prev, &last, surf, l)? {
             return Ok(false);
@@ -97,6 +98,7 @@ fn fill_params(knots: &[f64], degree: i32, par_min: f64, par_max: f64, params: &
     let nbp = degree.max(1);
     let mut i = 1;
     while i < knots.len() && knots[i - 1] < par_max - prec::p_confusion() {
+        occt_parallel::tick();
         if knots[i] < par_min + prec::p_confusion() {
             i += 1;
             continue;
@@ -177,6 +179,7 @@ impl FindSurface {
     fn init(&mut self, s: &Shape, tol: f64, only_plane: bool, only_closed: bool) -> Result<()> {
         let mut ex = Explorer::find(s, ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let t = bt::tolerance_edge(&Edge::from_shape_unchecked(ex.current().clone()));
             if t > self.tolerance {
                 self.tolerance = t;
@@ -190,6 +193,7 @@ impl FindSurface {
         let e = Edge::from_shape_unchecked(ex.current().clone());
         let mut i = 0;
         loop {
+            occt_parallel::tick();
             i += 1;
             let (surf, loc) = match bt::curve_on_surface_index(&e, i) {
                 Some((_, Some(s), l, _, _)) => (s, l),
@@ -203,11 +207,13 @@ impl FindSurface {
             let mut cur: Option<HSurface> = Some(surf);
             let mut ex = Explorer::find(s, ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 if !e.as_shape().is_same(ex.current()) {
                     let oe = Edge::from_shape_unchecked(ex.current().clone());
                     let mut j = 0;
                     let mut ss: Option<HSurface>;
                     loop {
+                        occt_parallel::tick();
                         j += 1;
                         match bt::curve_on_surface_index(&oe, j) {
                             Some((_, Some(s2), l2, _, _)) => {
@@ -256,6 +262,7 @@ impl FindSurface {
         let mut weights: Vec<f64> = Vec::new();
         let mut ex = Explorer::find(s, ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let c = BRepAdaptorCurve::new(&Edge::from_shape_unchecked(ex.current().clone()))?;
             ex.next();
             let ca = CurveAdaptor::BRep(Box::new(c.clone()));
@@ -463,6 +470,7 @@ pub fn find_plane(s: &Shape, tol: f64) -> Result<Option<Plane>> {
     let mut tolerance = tol;
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let t = bt::tolerance_edge(&Edge::from_shape_unchecked(ex.current().clone()));
         if t > tolerance {
             tolerance = t;
@@ -475,6 +483,7 @@ pub fn find_plane(s: &Shape, tol: f64) -> Result<Option<Plane>> {
     let mut points: Vec<Pnt> = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         let (c3d, loc, first, last) = bt::curve(&e);

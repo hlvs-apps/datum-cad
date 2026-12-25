@@ -66,6 +66,7 @@ fn points_for_obb(s: &Shape, use_triangulation: bool) -> Result<Option<Vec<(Pnt,
     let mut points = Vec::new();
     let mut ex = Explorer::new(s, ShapeEnum::Vertex, ShapeEnum::Shape);
     while ex.more() {
+        occt_parallel::tick();
         let v = Vertex::from_shape_unchecked(ex.current().clone());
         points.push((bt::pnt(&v), bt::tolerance_vertex(&v)));
         ex.next();
@@ -75,6 +76,7 @@ fn points_for_obb(s: &Shape, use_triangulation: bool) -> Result<Option<Vec<(Pnt,
     }
     let mut ex = Explorer::new(s, ShapeEnum::Face, ShapeEnum::Shape);
     while ex.more() {
+        occt_parallel::tick();
         let f = Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         // The vertices of a planar face with straight edges say all.
@@ -90,6 +92,7 @@ fn points_for_obb(s: &Shape, use_triangulation: bool) -> Result<Option<Vec<(Pnt,
     }
     let mut ex = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         if bt::is_geometric_edge(&e) && is_linear(&BRepAdaptorCurve::new(&e)?.into())? {
@@ -107,6 +110,7 @@ fn points_for_obb(s: &Shape, use_triangulation: bool) -> Result<Option<Vec<(Pnt,
 fn has_straight_edges(f: &Face) -> Result<bool> {
     let mut ex = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         if bt::is_geometric_edge(&e) && !is_linear(&BRepAdaptorCurve::new(&e)?.into())? {
             return Ok(false);
@@ -140,6 +144,7 @@ fn compute_properties(s: &Shape) -> Result<GProps> {
     for (find, avoid) in kinds {
         let mut ex = Explorer::new(s, find, avoid);
         while ex.more() {
+            occt_parallel::tick();
             let part = ex.current();
             let own = match find {
                 ShapeEnum::Solid => volume_properties(part, true, false)?,

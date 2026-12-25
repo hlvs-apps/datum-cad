@@ -199,6 +199,7 @@ impl Clip {
         let mut outside = false;
         let mut l = 0;
         while l <= self.npi {
+            occt_parallel::tick();
             let k = l as usize;
             if self.m[k] {
                 outside = true;

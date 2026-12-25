@@ -64,6 +64,7 @@ impl ShapeExt for Shape {
         let mut out = Vec::new();
         let mut it = occt_topo::topods::Iterator::new(self, cum_ori, cum_loc);
         while it.more() {
+            occt_parallel::tick();
             out.push(it.value().clone());
             it.next();
         }
@@ -298,6 +299,7 @@ impl<K: Eq + Hash + Clone> IndexedSet<K> {
 pub(crate) fn map_shapes_type(s: &Shape, t: ShapeEnum, map: &mut IndexedSet<ShapeKey>) {
     let mut exp = Explorer::find(s, t);
     while exp.more() {
+        occt_parallel::tick();
         map.add(ShapeKey(exp.current().clone()));
         exp.next();
     }
@@ -312,6 +314,7 @@ pub(crate) fn map_shapes_type_oriented(
 ) {
     let mut exp = Explorer::find(s, t);
     while exp.more() {
+        occt_parallel::tick();
         map.add(OrientedShapeKey(exp.current().clone()));
         exp.next();
     }
@@ -325,6 +328,7 @@ pub(crate) fn map_all_shapes(s: &Shape, map: &mut HashSet<ShapeKey>) {
     if map.insert(ShapeKey(s.clone())) {
         let mut it = occt_topo::topods::Iterator::new(s, true, true);
         while it.more() {
+            occt_parallel::tick();
             map_all_shapes(it.value(), map);
             it.next();
         }
@@ -340,9 +344,11 @@ pub(crate) fn map_shapes_and_ancestors(
 ) {
     let mut exp_a = Explorer::find(s, ta);
     while exp_a.more() {
+        occt_parallel::tick();
         let anc = exp_a.current();
         let mut exp_s = Explorer::find(anc, ts);
         while exp_s.more() {
+            occt_parallel::tick();
             let sub = exp_s.current();
             map.entry_or_default(ShapeKey(sub.clone()))
                 .push(anc.clone());
@@ -353,6 +359,7 @@ pub(crate) fn map_shapes_and_ancestors(
     // Insert isolated sub-shapes not belonging to any ancestor `ta` (matching TopExp::MapShapesAndAncestors).
     let mut exp_s = Explorer::new(s, ts, ta);
     while exp_s.more() {
+        occt_parallel::tick();
         map.entry_or_default(ShapeKey(exp_s.current().clone()));
         exp_s.next();
     }
@@ -364,6 +371,7 @@ pub(crate) fn edge_vertices(edge: &Edge, cum_ori: bool) -> (Option<Vertex>, Opti
     let mut v2 = None;
     let mut it = occt_topo::topods::Iterator::new(edge.as_shape(), cum_ori, true);
     while it.more() {
+        occt_parallel::tick();
         let s = it.value();
         if let Some(v) = s.as_vertex() {
             match s.orientation() {

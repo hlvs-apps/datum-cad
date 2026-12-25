@@ -136,6 +136,7 @@ impl ImpParIntersector {
     ) -> Result<()> {
         let mut i = 1;
         while i <= nb_bornes {
+            occt_parallel::tick();
             let mut param1 = inter1[i - 1];
             let mut param2 = inter1[i];
             let mut indice_1 = i;
@@ -302,9 +303,11 @@ impl ImpParIntersector {
                     let (param1_origine, param1_fin) = imp_domain.equivalent_parameters();
                     let periode = param1_fin - param1_origine;
                     while param1_inf < param1_origine {
+                        occt_parallel::tick();
                         param1_inf += periode;
                     }
                     while param1_sup < param1_origine {
+                        occt_parallel::tick();
                         param1_sup += periode;
                     }
                     let mut n2 = Vec2d::new(0.0, 0.0);
@@ -367,6 +370,7 @@ impl ImpParIntersector {
             let dist_mini = eps_nul;
             let mut k = 0;
             while k + 1 < resultat1.len() {
+                occt_parallel::tick();
                 let mut only_one_point = false;
                 let mut p1_on1 = resultat1[k];
                 let mut p1_on2 = resultat2[k];

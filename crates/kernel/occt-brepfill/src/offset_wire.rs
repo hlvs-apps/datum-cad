@@ -437,6 +437,7 @@ impl OffsetWire {
         if !self.is_open_result && !self.shape.is_null() {
             let mut exp = Explorer::find(&self.shape, ShapeEnum::Wire);
             while exp.more() {
+                occt_parallel::tick();
                 if !exp.current().closed() {
                     self.shape = Shape::default();
                     self.is_done = false;
@@ -1064,6 +1065,7 @@ impl OffsetWire {
         let mut done = MapOfShape::new();
         let mut exp = Explorer::find(&self.shape, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = topods::vertex(exp.current())?;
             if done.add(&v) {
                 let p = pnt(&v)?;
@@ -1075,6 +1077,7 @@ impl OffsetWire {
         done.clear();
         let mut exp = Explorer::find(&self.shape, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let edge = topods::edge(exp.current())?;
             let (v1, v2) = vertices(&edge, false);
             let (c, loc, f, l) = bt::curve(&edge);
@@ -1183,6 +1186,7 @@ impl OffsetWire {
         let l = Location::new(&t);
         let mut exp = Explorer::find(&self.spine, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let new_w = exp.current().moved(&l);
             builder.add(&r, &new_w)?;
             for (old, new) in TIterator::of(exp.current()).zip(TIterator::of(&new_w)) {
@@ -1286,6 +1290,7 @@ impl OffsetWire {
         }
         let outside = |u: f64| -> Result<bool> { Ok(!trim.is_inside(&bis.d0(u)?)? || force_add) };
         while ii < verts.len() && ii < params.len() {
+            occt_parallel::tick();
             let u2 = params[ii].on_bisector;
             let v2 = &verts[ii];
             if outside((u2 + u1) * 0.5)? {
@@ -1323,6 +1328,7 @@ impl OffsetWire {
         let builder = Builder;
         let mut wires: Vec<Wire> = Vec::new();
         while !mve.is_empty() {
+            occt_parallel::tick();
             let nw = builder.make_wire();
             // Start at a vertex with one edge if there is one.
             let i = mve.values().iter().position(|l| l.len() == 1).unwrap_or(0) + 1;
@@ -1339,6 +1345,7 @@ impl OffsetWire {
             let mut is_closed = false;
             let mut end = false;
             while !end {
+                occt_parallel::tick();
                 let (v1, v2) = vertices(&ce, false);
                 cv = if !cv.is_same(&v1) { v1.into_shape() } else { v2.into_shape() };
                 builder.add(&nw, &ce)?;
@@ -1477,6 +1484,7 @@ impl OffsetWire {
         let mut max_tol = 0.;
         let mut exp = Explorer::find(&self.spine, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let tol = bt::tolerance_vertex(&topods::vertex(exp.current())?);
             if tol > max_tol {
                 max_tol = tol;
@@ -1487,6 +1495,7 @@ impl OffsetWire {
 
         let mut exp = Explorer::find(&self.shape, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let wire = topods::wire(exp.current())?;
             let mut seen = MapOfShape::new();
             let twice: Vec<Shape> = TIterator::of(&wire).filter(|e| !seen.add(e)).collect();
@@ -1504,6 +1513,7 @@ impl OffsetWire {
 
         const WRONG_WIRE: Error = Error::Failure("BRepFill_OffsetWire::FixHoles(): Wrong wire.");
         while !unclosed.is_empty() {
+            occt_parallel::tick();
             let base = unclosed[0].clone();
             let (mut vf, mut vl) = wire_vertices(&base);
             if vf.is_null() || vl.is_null() {
@@ -1844,6 +1854,7 @@ fn parts_between_corners(e: &Edge) -> Result<Vec<Edge>> {
     let (Some(c), loc, first, last) = bt::curve(e) else { return Ok(Vec::new()) };
     let mut basis = &c;
     while let Curve::Trimmed(t) = &**basis {
+        occt_parallel::tick();
         basis = t.basis_curve();
     }
     let Curve::BSpline(spline) = &**basis else { return Ok(Vec::new()) };
@@ -2034,6 +2045,7 @@ fn trim_edge(
         // Of two vertices at one place one stays.
         let mut k = 0;
         while k + 1 < on_edge.len() {
+            occt_parallel::tick();
             if on_edge[k].0.is_same(&on_edge[k + 1].0) || (on_edge[k].1 - on_edge[k + 1].1).abs() <= PAR_TOL {
                 if k + 2 == on_edge.len() {
                     store_in_map(&on_edge[k].0, &on_edge[k + 1].0, map_vv);

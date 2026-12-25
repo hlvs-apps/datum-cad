@@ -13,8 +13,10 @@ pub(crate) fn rational(w: &[f64], nb_v: usize) -> (bool, bool) {
     let mut vrat = false;
     let mut j = 0;
     while !vrat && j < nb_v {
+        occt_parallel::tick();
         let mut i = 0;
         while !vrat && i + 1 < nb_u {
+            occt_parallel::tick();
             vrat = (at(i, j) - at(i + 1, j)).abs() > epsilon(at(i, j).abs());
             i += 1;
         }
@@ -23,8 +25,10 @@ pub(crate) fn rational(w: &[f64], nb_v: usize) -> (bool, bool) {
     let mut urat = false;
     let mut i = 0;
     while !urat && i < nb_u {
+        occt_parallel::tick();
         let mut j = 0;
         while !urat && j + 1 < nb_v {
+            occt_parallel::tick();
             urat = (at(i, j) - at(i, j + 1)).abs() > epsilon(at(i, j).abs());
             j += 1;
         }
@@ -200,6 +204,7 @@ pub(crate) fn coefficients_poles(coefs: &[XYZ], wcoefs: Option<&[f64]>, poles: &
         for i1 in 1..=(row_len - 1) as usize {
             let mut i2 = nc - 1;
             while i2 >= i1 {
+                occt_parallel::tick();
                 let mut t = XYZ::default();
                 t.set_linear_form(poles[at(np, i2)], poles[at(np, i2 - 1)]);
                 poles[at(np, i2)] = t;
@@ -226,6 +231,7 @@ pub(crate) fn coefficients_poles(coefs: &[XYZ], wcoefs: Option<&[f64]>, poles: &
         for i1 in 1..=(col_len - 1) as usize {
             let mut i2 = nr - 1;
             while i2 >= i1 {
+                occt_parallel::tick();
                 let mut t = XYZ::default();
                 t.set_linear_form(poles[at(i2, nv)], poles[at(i2 - 1, nv)]);
                 poles[at(i2, nv)] = t;

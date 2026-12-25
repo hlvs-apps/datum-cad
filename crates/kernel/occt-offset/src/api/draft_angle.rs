@@ -353,9 +353,11 @@ impl OnSeam {
         exchange_sort(&mut self.cuts, |c| c.0);
         let mut remove = true;
         while remove {
+            occt_parallel::tick();
             remove = false;
             let mut i = 0;
             while i + 1 < self.cuts.len() {
+                occt_parallel::tick();
                 if (self.cuts[i].0 - self.cuts[i + 1].0).abs() <= precision::confusion() {
                     self.cuts.remove(i + 1);
                     remove = true;
@@ -571,6 +573,7 @@ fn cut_seam(
         });
         let mut i = firstind + 1;
         while i + 1 < seq.len() {
+            occt_parallel::tick();
             let j = on.cuts.iter().position(|c| (seq[i] - c.0).abs() <= conf).ok_or(MISSING)?;
             new_edges.push(piece(seq[i], seq[i + 1], vertex(j)?, vertex(j + 1)?)?);
             i += 2;

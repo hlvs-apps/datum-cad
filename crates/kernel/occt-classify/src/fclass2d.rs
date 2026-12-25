@@ -239,6 +239,7 @@ fn is_degenerated(c: &BRepAdaptorCurve, start: f64, end: f64) -> Result<bool> {
     let mut u = start;
     let mut steps = 0usize;
     while u < end && steps < 128 {
+        occt_parallel::tick();
         steps += 1;
         let p = c.d0(u)?;
         if p0.square_distance(&p) > precision::confusion() {
@@ -292,6 +293,7 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
     let mut first = true;
     let mut wex = WireExplorer::with_face(wire, f)?;
     while wex.more() {
+        occt_parallel::tick();
         let edge: Edge = wex.current().clone();
         let or = edge.orientation();
         if or == Orientation::Forward || or == Orientation::Reversed {
@@ -338,12 +340,14 @@ fn reframe(mut x: f64, min: f64, period: f64) -> f64 {
     let mut steps = 0;
     if x < min {
         while x < min && steps < 1_000_000 {
+            occt_parallel::tick();
             x += period;
             steps += 1;
         }
         return x;
     }
     while x >= min && steps < 1_000_000 {
+        occt_parallel::tick();
         x -= period;
         steps += 1;
     }
@@ -407,6 +411,7 @@ impl FClass2d {
         let mut bad_wire = false;
         let mut fex = Explorer::find(&f, ShapeEnum::Wire);
         while fex.more() && !bad_wire {
+            occt_parallel::tick();
             let wire = Wire::from_shape_unchecked(fex.current().clone());
             let mut nbpnts = 0usize;
             let mut seq: Vec<Pnt2d> = Vec::new();
@@ -416,6 +421,7 @@ impl FClass2d {
             let mut nb_edges = 0;
             let mut ex = Explorer::find(&wire, ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 nb_edges += 1;
                 ex.next();
             }
@@ -424,6 +430,7 @@ impl FClass2d {
             let mut ancien_init = false;
             let mut wex = WireExplorer::with_face(&wire, &f)?;
             while wex.more() {
+                occt_parallel::tick();
                 nb_edges -= 1;
                 let edge: Edge = wex.current().clone();
                 let or = edge.orientation();
@@ -536,6 +543,7 @@ impl FClass2d {
                     // The polygon is too coarse for a wire this thin: it is made finer until its deflection is less
                     // than the thickness.
                     while defl > exp_thick && discr_defl > 1e-7 {
+                        occt_parallel::tick();
                         (fu, fv) = (0.0, 0.0);
                         sag = discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
                         if seq.len() < 2 {
@@ -665,6 +673,7 @@ impl FClass2d {
         }
         let mut reframe_steps = 0usize;
         loop {
+            occt_parallel::tick();
             reframe_steps += 1;
             if reframe_steps > 10_000 {
                 return Ok(State::Out);

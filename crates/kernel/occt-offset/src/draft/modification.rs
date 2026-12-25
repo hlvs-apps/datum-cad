@@ -354,6 +354,7 @@ pub fn eval_and_update_tol(
         let mut cnt = 0;
         let mut t = first;
         while t <= last {
+            occt_parallel::tick();
             cnt += 1;
             dmax = f64::max(dmax, square_distance(t)?);
             t += dt;

@@ -566,6 +566,7 @@ fn is_cw(ac: &BRepAdaptorCurve) -> Result<bool> {
     let angle_to = |p: &Pnt| -> Result<f64> {
         let mut a = startv.angle_with_ref(&Vec3::from_points(&center, p), &axis)?;
         while a < 0.0 {
+            occt_parallel::tick();
             a += 2.0 * PI;
         }
         Ok(a)

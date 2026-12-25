@@ -1165,6 +1165,7 @@ fn glued_line(i2s: &IntSS, s1: &HSurface, pfv: &Pnt, d1fv: &Vec3) -> Result<Opti
     let mut to_glue = Vec::new();
     let mut end_point = end(&lines[first_curve])?;
     loop {
+        occt_parallel::tick();
         let mut added = false;
         for k in 0..curves.len() {
             let i = curves[k];
@@ -1475,6 +1476,7 @@ pub fn find_rotation(
         theta = -theta0 - phi;
     }
     while theta.abs() > PI {
+        occt_parallel::tick();
         theta += PI * if theta < 0.0 { 1.0 } else { -1.0 };
     }
     Ok(Some((*li.position(), theta)))

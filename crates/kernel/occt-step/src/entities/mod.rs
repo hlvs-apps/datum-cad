@@ -94,6 +94,7 @@ impl ClassId {
     pub fn is_kind(self, other: Self) -> bool {
         let mut at = Some(self);
         while let Some(c) = at {
+            occt_parallel::tick();
             if c == other {
                 return true;
             }
@@ -283,6 +284,7 @@ pub trait EntityClass: Entity + StdAny {
 pub(crate) fn part_of<T: EntityClass>(entity: &dyn Entity) -> Option<&T> {
     let mut at = entity;
     loop {
+        occt_parallel::tick();
         if let Some(t) = at.as_any().downcast_ref() {
             return Some(t);
         }

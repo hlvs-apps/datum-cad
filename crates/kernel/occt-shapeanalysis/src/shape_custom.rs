@@ -89,6 +89,7 @@ pub fn simplify_bspline2d(b: &mut BSplineCurve2d, tolerance: f64) -> Result<bool
     let mut knot = nb - 1;
     let mut go_on = true;
     while go_on && nb > 2 {
+        occt_parallel::tick();
         let mult = b.multiplicity(knot)?;
         let order = b.degree() - mult;
         if order > 1 && b.is_cn(order)? {

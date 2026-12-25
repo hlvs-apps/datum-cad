@@ -30,9 +30,11 @@ pub fn remove_identical_roots(seq: &mut Vec<Root>, eps_t: f64) {
     let eps_t2 = 0.5 * eps_t;
     let mut j = 0usize;
     while j < seq.len() {
+        occt_parallel::tick();
         let rj = seq[j].root();
         let mut k = j + 1;
         while k < seq.len() {
+            occt_parallel::tick();
             let rk = seq[k].root();
             if (rj - rk).abs() < eps_t2 {
                 seq.remove(k);

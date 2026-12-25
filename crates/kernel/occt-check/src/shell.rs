@@ -23,9 +23,11 @@ fn propagate(map_ef: &MapEF, face: &Shape, map_f: &mut IndexedMapOfShape) {
     map_f.add(face);
     let mut idx = 1;
     while idx <= map_f.extent() {
+        occt_parallel::tick();
         let f = map_f.find_key(idx).clone();
         let mut ex = Explorer::find(&f, ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             if let Some(l) = map_ef.seek(ex.current()) {
                 for g in l {
                     map_f.add(g);
@@ -43,6 +45,7 @@ fn edge_in(f: &Shape, edg: &Shape, skip: usize) -> Shape {
     let mut n = 0;
     let mut ede = Explorer::find(f, ShapeEnum::Edge);
     while ede.more() {
+        occt_parallel::tick();
         if ede.current().is_same(edg) {
             if n == skip {
                 break;
@@ -114,9 +117,11 @@ impl ShellCheck {
         let mut nbface = 0;
         self.map_ef.clear();
         while exp.more() {
+            occt_parallel::tick();
             nbface += 1;
             let mut expe = Explorer::find(exp.current(), ShapeEnum::Edge);
             while expe.more() {
+                occt_parallel::tick();
                 let mut index = self.map_ef.find_index(expe.current());
                 if index == 0 {
                     index = self.map_ef.add(expe.current(), Vec::new());
@@ -158,6 +163,7 @@ impl ShellCheck {
         let me = self.base.shape.clone();
         let mut exp = Explorer::find(s, ShapeEnum::Shell);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -213,9 +219,11 @@ impl ShellCheck {
         self.map_ef.clear();
         let mut exp = Explorer::find(&me, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             if is_oriented(exp.current()) {
                 let mut ede = Explorer::find(exp.current(), ShapeEnum::Edge);
                 while ede.more() {
+                    occt_parallel::tick();
                     if !is_oriented(ede.current()) {
                         avoid.add(ede.current());
                     }
@@ -226,6 +234,7 @@ impl ShellCheck {
         }
         let mut exp = Explorer::find(&me, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             let af = exp.current().clone();
             exp.next();
             if !is_oriented(&af) {
@@ -236,6 +245,7 @@ impl ShellCheck {
             map_s.add(&af);
             let mut ede = Explorer::find(&af, ShapeEnum::Edge);
             while ede.more() {
+                occt_parallel::tick();
                 let ae = ede.current();
                 if !avoid.contains(ae) {
                     let mut index = self.map_ef.find_index(ae);
@@ -253,6 +263,7 @@ impl ShellCheck {
             let mut af = Shape::default();
             let mut exp = Explorer::find(&me, ShapeEnum::Face);
             while exp.more() {
+                occt_parallel::tick();
                 af = exp.current().clone();
                 if is_oriented(&af) {
                     break;
@@ -302,6 +313,7 @@ impl ShellCheck {
         let mut map_ori = OriMap::default();
         let mut exp = Explorer::find(&me, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             if !map_ori.bind(exp.current(), exp.current().orientation()) {
                 self.ostat = Status::RedundantFace;
                 if update {
@@ -342,6 +354,7 @@ impl ShellCheck {
                             // The edge again further on in Fcur (a closed edge), or the explored face when none.
                             let mut ede = Explorer::find(&fcur, ShapeEnum::Edge);
                             while ede.more() {
+                                occt_parallel::tick();
                                 if ede.current().is_same(&edg) {
                                     break;
                                 }
@@ -350,6 +363,7 @@ impl ShellCheck {
                             ede.next();
                             let mut bfound = false;
                             while ede.more() {
+                                occt_parallel::tick();
                                 if ede.current().is_same(&edg) {
                                     bfound = true;
                                     break;
@@ -402,6 +416,7 @@ impl ShellCheck {
             let mut voisin: std::collections::VecDeque<Shape> = std::collections::VecDeque::new();
             voisin.push_back(fref.clone());
             while let Some(f) = voisin.pop_front() {
+                occt_parallel::tick();
                 let mut fref = f;
                 let Some(orf) = map_ori.find(&fref) else {
                     self.ostat = Status::SubshapeNotInShape;
@@ -412,6 +427,7 @@ impl ShellCheck {
                 alre.add(&fref);
                 let mut ede = Explorer::find(&fref, ShapeEnum::Edge);
                 while ede.more() {
+                    occt_parallel::tick();
                     let edg = ede.current().clone();
                     ede.next();
                     let orient = edg.orientation();
@@ -495,6 +511,7 @@ fn nb_sets<'a>(
     let mut left = MapOfShape::new();
     let mut exsh = Explorer::find(shell, ShapeEnum::Face);
     while exsh.more() {
+        occt_parallel::tick();
         left.add(exsh.current());
         exsh.next();
     }
@@ -508,8 +525,10 @@ fn nb_sets<'a>(
         }
         let mut todo = std::collections::VecDeque::from([start.clone()]);
         while let Some(face) = todo.pop_front() {
+            occt_parallel::tick();
             let mut ex = Explorer::find(&face, ShapeEnum::Edge);
             while ex.more() && !left.is_empty() {
+                occt_parallel::tick();
                 if !multi.contains(ex.current()) {
                     todo.extend(faces_of(ex.current()).iter().filter(|f| left.remove(f)).cloned());
                 }

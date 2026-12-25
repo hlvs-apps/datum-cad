@@ -178,6 +178,7 @@ pub(super) fn param_on_spine(
         return Ok(nl);
     };
     loop {
+        occt_parallel::tick();
         let edge = spine.edges(ii)?;
         let o = edge.orientation();
         let first = (o == Orientation::Forward && sens == 1) || (o == Orientation::Reversed && sens == -1);
@@ -248,6 +249,7 @@ pub(super) fn tri(h: &mut Hatcher, i_h: i32, wref: f64, period: f64, pitol: f64)
     let mut ind: Vec<i32> = (1..=nbdom).collect();
     let mut invert = true;
     while invert {
+        occt_parallel::tick();
         invert = false;
         for i in 1..ind.len() {
             let (f1, ..) = adjust_param(h.domain(i_h, ind[i - 1])?, wref, period, pitol);
@@ -798,6 +800,7 @@ fn end_of(support: &Edge, isfirst: bool) -> Vertex {
 fn retain(set_data: &mut Vec<HSurfData>, keep: impl Fn(&HSurfData) -> Result<bool>) -> Result<()> {
     let mut i = 0;
     while let Some(sd) = set_data.get(i) {
+        occt_parallel::tick();
         if keep(sd)? {
             i += 1;
         } else {

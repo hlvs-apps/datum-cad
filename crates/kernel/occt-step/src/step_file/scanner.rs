@@ -66,6 +66,7 @@ impl<'a> Scanner<'a> {
             self.at = self.text.len();
         }
         loop {
+            occt_parallel::tick();
             let t = self.text;
             let Some(&b) = t.get(self.at) else { return Token::End };
             let start = self.at;
@@ -122,6 +123,7 @@ impl<'a> Scanner<'a> {
         let start = self.at;
         let mut i = start + 1;
         while i < t.len() {
+            occt_parallel::tick();
             match t[i] {
                 b'\n' => self.line += 1,
                 b'\'' => {
@@ -144,6 +146,7 @@ impl<'a> Scanner<'a> {
         let t = self.text;
         let mut i = self.at + 2;
         while i < t.len() {
+            occt_parallel::tick();
             match t[i] {
                 b'\n' => self.line += 1,
                 b'*' if t.get(i + 1) == Some(&b'/') => {

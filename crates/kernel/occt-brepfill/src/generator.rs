@@ -453,6 +453,7 @@ impl Generator {
     pub fn result_shape(&self, shape: &Shape) -> Shape {
         let mut a_new = self.my_old_new_shapes.seek(shape).unwrap_or(shape).clone();
         loop {
+            occt_parallel::tick();
             let prev = a_new.clone();
             a_new = self.my_reshaper.value(&a_new);
             if a_new == prev {
@@ -491,6 +492,7 @@ impl Generator {
                 w_point1 = true;
                 let mut ex1 = WireExplorer::new(&wire1)?;
                 while ex1.more() {
+                    occt_parallel::tick();
                     w_point1 = w_point1 && tool::degenerated(ex1.current());
                     ex1.next()?;
                 }
@@ -504,6 +506,7 @@ impl Generator {
                 w_point2 = true;
                 let mut ex2 = WireExplorer::new(&wire2)?;
                 while ex2.more() {
+                    occt_parallel::tick();
                     w_point2 = w_point2 && tool::degenerated(ex2.current());
                     ex2.next()?;
                 }
@@ -517,6 +520,7 @@ impl Generator {
             let mut tantque = ex1.more() && ex2.more();
 
             while tantque {
+                occt_parallel::tick();
                 let an_or_edge1 = ex1.current().clone();
                 let an_or_edge2 = ex2.current().clone();
                 let degen1 = tool::degenerated(&an_or_edge1);

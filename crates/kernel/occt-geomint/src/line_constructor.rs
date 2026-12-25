@@ -148,6 +148,7 @@ fn reject_duplicates(vtx: &mut [GeomIntVertex]) {
     let max_prm = vtx[n - 1].param();
     let mut i = n - 2;
     while i > 0 {
+        occt_parallel::tick();
         let prmi = vtx[i].param();
         if prmi != f64::MAX {
             if max_prm - prmi < tol_pc {

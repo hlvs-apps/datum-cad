@@ -90,6 +90,7 @@ impl MiddlePath {
 
         let mut wexp = WireExplorer::new(&self.start_wire)?;
         while wexp.more() {
+            occt_parallel::tick();
             start_vertices.push(wexp.current_vertex().clone());
             edge_seq.push(wexp.current().clone());
             wexp.next()?;
@@ -100,6 +101,7 @@ impl MiddlePath {
         sections_edges.push(edge_seq.clone());
         let mut wexp = WireExplorer::new(&self.end_wire)?;
         while wexp.more() {
+            occt_parallel::tick();
             end_vertices.add(wexp.current_vertex());
             end_edges.add(wexp.current());
             wexp.next()?;
@@ -146,6 +148,7 @@ impl MiddlePath {
 
         // The other edges. A path stands at a vertex for one section when more than one edge leads on from it.
         loop {
+            occt_parallel::tick();
             let mut next_vertices: Vec<Vertex> = Vec::new();
             for path in &mut self.paths {
                 let the_shape = at(path, path.len())?;
@@ -224,6 +227,7 @@ impl MiddlePath {
         let limit = 2 * self.paths.iter().map(Vec::len).sum::<usize>() + 2;
         let mut i = 1;
         loop {
+            occt_parallel::tick();
             if i > limit {
                 return Err(Error::Construction("BRepOffsetAPI_MiddlePath::Build: the sections do not come to the end"));
             }
@@ -231,6 +235,7 @@ impl MiddlePath {
             let mut to_insert_vertex = false;
             let mut j = 2;
             while j <= nb_ver {
+                occt_parallel::tick();
                 let ej = j - 1;
                 j += 1;
                 if !seq_edge(&edge_seq, ej)?.is_null() {
@@ -473,6 +478,7 @@ impl MiddlePath {
         let is_vertex = |s: &Shape| s.shape_type() == ShapeEnum::Vertex;
         let mut i = 1;
         while i < nb_sec_faces {
+            occt_parallel::tick();
             if !mid_edges[i - 1].is_null() {
                 i += 1;
                 continue;
@@ -683,6 +689,7 @@ pub fn get_unified_wire(the_wire: &Wire, the_unifier: &UnifySameDomain) -> Resul
     let mut generated_edges = MapOfShape::new();
     let mut wexp = WireExplorer::new(the_wire)?;
     while wexp.more() {
+        occt_parallel::tick();
         let ls = the_unifier.history().modified(wexp.current());
         if ls.is_empty() {
             wmaker.add_edge(wexp.current())?;

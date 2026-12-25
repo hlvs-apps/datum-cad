@@ -92,6 +92,7 @@ fn eval_and_update_tol(e: &Edge, c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, f: 
         let mut count = 0;
         let mut t = first;
         while t <= last {
+            occt_parallel::tick();
             count += 1;
             let d = square_distance(t)?;
             if d > dmax {
@@ -613,6 +614,7 @@ impl NurbsConvert {
         let mut own = MapOfShape::new();
         let mut exp = Explorer::find(input, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             own.add(exp.current());
             exp.next();
         }
@@ -621,6 +623,7 @@ impl NurbsConvert {
             let above = tol + (tol.next_up() - tol);
             let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
             while it.more() {
+                occt_parallel::tick();
                 let v = Vertex::from_shape_unchecked(it.value().clone());
                 it.next();
                 if !own.contains(v.as_shape()) {

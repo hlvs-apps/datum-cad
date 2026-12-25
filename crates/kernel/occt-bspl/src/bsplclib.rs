@@ -2924,6 +2924,10 @@ fn extrap_setup(u: f64, periodic: bool, derivative_request: i32, extrap_mode: [i
     let (k2, kup1) = (fk[1], fk[fk.len() - 2]);
     if periodic {
         let period = kup1 - k2;
+        // Not in OCCT: beyond so many rounds the loops take for ever, or do not get on at all.
+        if (local_parameter - k2).abs() > 1.0e6 * period {
+            local_parameter = k2 + (local_parameter - k2) % period;
+        }
         while local_parameter > kup1 {
             local_parameter -= period;
         }

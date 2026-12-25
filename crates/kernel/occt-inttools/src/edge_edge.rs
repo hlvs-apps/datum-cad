@@ -434,6 +434,7 @@ impl EdgeEdge {
         let mut i_com = 1i32;
 
         loop {
+            occt_parallel::tick();
             let tb11 = t11;
             let tb12 = t12;
             let tb21 = t21;
@@ -598,6 +599,7 @@ impl EdgeEdge {
 
         let mut i = 0usize;
         while i < nb_cp {
+            occt_parallel::tick();
             if mi.contains(&i) {
                 i += 1;
                 continue;
@@ -608,6 +610,7 @@ impl EdgeEdge {
 
             let mut j = i + 1;
             while j < nb_cp {
+                occt_parallel::tick();
                 if mi.contains(&j) {
                     j += 1;
                     continue;
@@ -859,8 +862,10 @@ impl EdgeEdge {
         // Fast check for shared vertex
         let mut exp1 = occt_topo::Explorer::find(e1.as_shape(), ShapeEnum::Vertex);
         while exp1.more() {
+            occt_parallel::tick();
             let mut exp2 = occt_topo::Explorer::find(e2.as_shape(), ShapeEnum::Vertex);
             while exp2.more() {
+                occt_parallel::tick();
                 if exp1.current().is_same(exp2.current()) {
                     return Ok(());
                 }
@@ -1112,6 +1117,7 @@ fn find_parameters(
         let mut k = 1.0;
 
         while c * (t - tb) >= 0.0 {
+            occt_parallel::tick();
             let p = bac.value(tb)?;
             let dist = point_box_distance(cbox, &p);
             if dist > tol {
@@ -1152,6 +1158,7 @@ fn find_parameters(
             let mut t_out = tb - c * dt;
             let mut diff = t_in - t_out;
             while diff.abs() > ptol {
+                occt_parallel::tick();
                 tb = t_out + diff * a_cf;
                 let p = bac.value(tb)?;
                 if cbx.is_out_pnt(&p) {
@@ -1354,6 +1361,7 @@ fn find_dist_pc_with_proj(
 
     let an_eps = cmax(eps, occt_bspl::epsilon(cmax(a.abs(), b.abs())) * 10.0);
     loop {
+        occt_parallel::tick();
         let i_err = if (i_c as f64) * (yp - yl) > 0.0 {
             a = xl;
             xl = xp;

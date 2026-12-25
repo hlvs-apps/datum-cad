@@ -59,6 +59,7 @@ impl Circ2dTanCenGeo {
             return Err(Error::Failure);
         }
         while i <= nbext {
+            occt_parallel::tick();
             the_par = distmin.point(i)?.parameter();
             if distmin.square_distance(i)? < the_dist2.at(1)? {
                 the_dist2.set(1, distmin.square_distance(i)?)?;
@@ -79,6 +80,7 @@ impl Circ2dTanCenGeo {
         }
         i = 1;
         while i <= nbsol {
+            occt_parallel::tick();
             let point1: Pnt2d;
             let tan1: Vec2d;
             (point1, tan1) = curve_tool::d1(curve, the_param.at(i)?)?;

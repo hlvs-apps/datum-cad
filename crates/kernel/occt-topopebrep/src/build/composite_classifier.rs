@@ -46,6 +46,7 @@ pub fn composite_compare<C: CompositeClassifier + ?Sized>(c: &mut C, l1: &HLoop,
             let mut bit1 = *l1.block_iterator();
             bit1.initialize();
             while state == State::Unknown && bit1.more() {
+                occt_parallel::tick();
                 let s1 = c.block_builder().element_at(&bit1)?.clone();
                 state = c.compare_element_to_shape(&s1, l2.shape())?;
                 bit1.next();
@@ -56,6 +57,7 @@ pub fn composite_compare<C: CompositeClassifier + ?Sized>(c: &mut C, l1: &HLoop,
             let mut bit2 = *l2.block_iterator();
             bit2.initialize();
             while bit2.more() {
+                occt_parallel::tick();
                 let s2 = c.block_builder().element_at(&bit2)?.clone();
                 if !c.compare_element(&s2)? {
                     break;
@@ -68,11 +70,13 @@ pub fn composite_compare<C: CompositeClassifier + ?Sized>(c: &mut C, l1: &HLoop,
             let mut bit1 = *l1.block_iterator();
             bit1.initialize();
             while state == State::Unknown && bit1.more() {
+                occt_parallel::tick();
                 let s1 = c.block_builder().element_at(&bit1)?.clone();
                 c.reset_element(&s1)?;
                 let mut bit2 = *l2.block_iterator();
                 bit2.initialize();
                 while bit2.more() {
+                    occt_parallel::tick();
                     let s2 = c.block_builder().element_at(&bit2)?.clone();
                     c.compare_element(&s2)?;
                     bit2.next();

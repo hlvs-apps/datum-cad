@@ -298,6 +298,7 @@ impl Elements {
                     lpar = fpar + 1.0;
                 }
                 while probe.cur_edge_par < PROBING_END {
+                    occt_parallel::tick();
                     let here = probe.cur_edge_par;
                     let param = here * fpar + (1.0 - here) * lpar;
                     let d1 = e.d1(param)?;
@@ -347,6 +348,7 @@ impl Elements {
         let mut state = State::Unknown;
         let mut no_wires = true;
         while let Some((line, param)) = segment {
+            occt_parallel::tick();
             no_wires = false;
             classifier.reset(&line, param, tol);
             for (_, item) in self.map.iter() {

@@ -254,6 +254,7 @@ impl JacobiPolynomial {
             let mut p0 = p0 as usize;
             let mut j = 0;
             while j < ncol {
+                occt_parallel::tick();
                 w[j] = db0[p0];
                 p0 += 1;
                 j += 2;
@@ -307,6 +308,7 @@ impl JacobiPolynomial {
         let mut max_error = 0.;
         let mut i = self.work_degree;
         while i >= cut {
+            occt_parallel::tick();
             let off = i * dimension;
             for d in 1..=dimension {
                 err[d] += jac[(off + d - 1) as usize].abs() * tab_max[(i - cut) as usize];
@@ -324,6 +326,7 @@ impl JacobiPolynomial {
             new_degree = 0;
             let mut i = idx;
             while i >= 1 {
+                occt_parallel::tick();
                 let mut bid = 0.;
                 let off = i * dimension;
                 for d in 1..=dimension {

@@ -646,6 +646,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD0 (Value / D0).
     pub fn d0(&self, u: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::value_lin(u, l)),
             CurveData::Circle(c) => Ok(elclib::value_circ(u, c)),
@@ -680,6 +681,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD1.
     pub fn d1(&self, u: f64) -> Result<CurveD1> {
+        occt_parallel::tick();
         let (p, d1) = match &self.data {
             CurveData::Line(l) => elclib::d1_lin(u, l),
             CurveData::Circle(c) => elclib::d1_circ(u, c),
@@ -712,6 +714,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD2.
     pub fn d2(&self, u: f64) -> Result<CurveD2> {
+        occt_parallel::tick();
         let zero = Vec3::new(0., 0., 0.);
         let (p, d1, d2) = match &self.data {
             CurveData::Line(l) => {
@@ -753,6 +756,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD3.
     pub fn d3(&self, u: f64) -> Result<CurveD3> {
+        occt_parallel::tick();
         let zero = Vec3::new(0., 0., 0.);
         let (p, d1, d2, d3) = match &self.data {
             CurveData::Line(l) => {
@@ -799,6 +803,7 @@ impl GeomAdaptorCurve {
     /// conic's formula); Bezier and B-spline curves raise for N < 1 like Geom; offset curves use D1..D3 for
     /// N = 1..3 and the basis adaptor's DN otherwise.
     pub fn dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::dn_lin(u, l, n)),
             CurveData::Circle(c) => Ok(elclib::dn_circ(u, c, n)),
@@ -898,18 +903,22 @@ pub(crate) fn bspl_intervals(
             return Err(Error::Range("BSplCLib::Intervals"));
         }
         while cur_first < lower {
+            occt_parallel::tick();
             cur_first += period;
             first_period -= 1;
         }
         while cur_last < lower {
+            occt_parallel::tick();
             cur_last += period;
             last_period -= 1;
         }
         while cur_first >= upper {
+            occt_parallel::tick();
             cur_first -= period;
             first_period += 1;
         }
         while cur_last >= upper {
+            occt_parallel::tick();
             cur_last -= period;
             last_period += 1;
         }
@@ -1151,6 +1160,7 @@ fn adjust_derivative(
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= TOL && index < MAX_DERIV_ORDER) {

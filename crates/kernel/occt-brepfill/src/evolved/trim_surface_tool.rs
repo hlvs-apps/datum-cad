@@ -106,6 +106,7 @@ impl TrimSurfaceTool<'_> {
         // Points that are one go; as in OCCT the segments do not count here.
         let mut i = 0;
         while i + 1 < nb {
+            occt_parallel::tick();
             if seq[i + 1].0 - seq[i].0 < TOL {
                 seq.remove(i);
                 nb -= 1;

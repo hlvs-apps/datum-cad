@@ -458,6 +458,7 @@ impl BSplineRestriction {
         let (mut max_seg, mut max_deg) = (self.options.max_segments, self.options.max_degree);
         let mut cont = at_first;
         while cont >= 0 {
+            occt_parallel::tick();
             let cont_2d = cont;
             for _ in 0..2 {
                 // An exception asks for less continuity.
@@ -601,9 +602,11 @@ impl BSplineRestriction {
         let (mut cont_u, mut cont_v) = (cont, cont);
         let (mut max_seg, mut max_deg) = (self.options.max_segments, self.options.max_degree);
         loop {
+            occt_parallel::tick();
             let (mut prev, mut new) = (precision::REAL_LAST, 0.);
             for i in 1..=10 {
                 while cont_u >= 0 || cont_v >= 0 {
+                    occt_parallel::tick();
                     let tol = self.options.tol3d * f64::from(i) / 2.;
                     let conts = [smoothness(cont_u), smoothness(cont_v)];
                     let sizes = (max_deg.max(0) as usize, max_seg.max(0) as usize);

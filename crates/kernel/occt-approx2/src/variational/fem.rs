@@ -90,6 +90,7 @@ impl ProfileMatrix {
             s[diag] = a;
             let mut at = diag;
             loop {
+                occt_parallel::tick();
                 let i = self.next[at];
                 if i == 0 {
                     break;
@@ -129,6 +130,7 @@ impl ProfileMatrix {
             let mut j = self.next[diag];
             let mut sum = 0.;
             while j > 0 {
+                occt_parallel::tick();
                 let at = self.diag[j] - (j - i);
                 sum += s[at] * x[j];
                 j = self.next[at];
@@ -272,6 +274,7 @@ impl Assembly {
         let mut nb_blocks = 1;
         let mut i = 2;
         while i <= n {
+            occt_parallel::tick();
             let block_end = i - 1;
             if !self.h.is_in_profile(i, block_end) {
                 match (i + 1..=n).find(|&j| self.h.is_in_profile(j, block_end)) {
@@ -327,6 +330,7 @@ impl Assembly {
     /// AddConstraint. The constraint counts from 1 as in OCCT, element and dimension from 0.
     pub fn add_constraint(&mut self, index: usize, element: usize, dimension: usize, linear_form: &[f64], value: f64) {
         while self.g.len() < index {
+            occt_parallel::tick();
             self.g.push(Vec::new());
             self.c.push(0.);
         }

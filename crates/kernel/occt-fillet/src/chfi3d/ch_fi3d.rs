@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 fn ori_edge_in_face(e: &Edge, f: &Face) -> Result<Orientation> {
     let mut exp = Explorer::find(&f.oriented(Orientation::Forward), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e) {
             return Ok(exp.current().orientation());
         }
@@ -147,6 +148,7 @@ pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the
         let mut an_edge_in_face1 = Edge::default();
         let mut an_explo = Explorer::find(&a_face1, ShapeEnum::Edge);
         while an_explo.more() {
+            occt_parallel::tick();
             if an_explo.current().is_same(the_edge) {
                 an_edge_in_face1 = topods::edge(an_explo.current())?;
                 break;
@@ -243,6 +245,7 @@ pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the
 fn reversed_in(e: &Edge, f: &Face) -> Option<bool> {
     let mut exp = Explorer::find(f, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if e.is_same(exp.current()) {
             return Some(exp.current().orientation() == Orientation::Reversed);
         }

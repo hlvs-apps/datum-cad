@@ -35,6 +35,7 @@ fn sub_shapes(s: &TopoShape, t: ShapeEnum) -> Vec<TopoShape> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, t);
     while ex.more() {
+        occt_parallel::tick();
         v.push(ex.current().clone());
         ex.next();
     }
@@ -623,6 +624,7 @@ impl ShapeIntersector {
         if let (Some(mut i), false) = (index_face, self.nums.is_empty()) {
             self.nums[i] += 1;
             while i >= 1 && self.nums[i] > self.nums[i - 1] {
+                occt_parallel::tick();
                 self.index_nums.swap(i, i - 1);
                 self.nums.swap(i, i - 1);
                 i -= 1;

@@ -131,6 +131,7 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
         let mut e1: Option<Edge> = None;
         let mut ex = Explorer::find(face1.as_shape(), ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             if ex.current().is_same(e.as_shape()) {
                 e1 = Some(Edge::from_shape_unchecked(ex.current().clone()));
                 break;
@@ -176,6 +177,7 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
     let f1r = f1.as_shape().orientation() == Orientation::Reversed;
     let mut i = 0;
     while i <= 20 && cont > Cont::C0 {
+        occt_parallel::tick();
         let u = f + (l - f) * i as f64 / 20.;
         i += 1;
         sp1.calculate(u)?;
@@ -316,6 +318,7 @@ fn encode_shape(s: &Shape, tol_ang: f64, map: &mut MapOfShape, only: Option<&Map
                 let ore = e.as_shape().orientation();
                 let mut ex = Explorer::find(a.as_shape(), ShapeEnum::Edge);
                 while ex.more() && !found {
+                    occt_parallel::tick();
                     let cur = ex.current();
                     if e.as_shape().is_same(cur) && ore != cur.orientation() {
                         found = true;

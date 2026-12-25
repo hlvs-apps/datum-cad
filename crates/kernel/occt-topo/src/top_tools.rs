@@ -29,6 +29,7 @@ impl Table {
         }
         let mut i = (h as usize) & self.mask;
         loop {
+            occt_parallel::tick();
             let s = self.slots[i];
             if s == 0 {
                 return None;
@@ -44,6 +45,7 @@ impl Table {
     fn slot_for_insert(&self, h: u64) -> usize {
         let mut i = (h as usize) & self.mask;
         while self.slots[i] != 0 {
+            occt_parallel::tick();
             i = (i + 1) & self.mask;
         }
         i

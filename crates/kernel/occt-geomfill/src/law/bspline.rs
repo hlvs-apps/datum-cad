@@ -765,9 +765,11 @@ impl LawBSpline {
             let u2 = self.flatknots[self.flatknots.len() - self.deg as usize - 1];
             let period = u2 - u1;
             while parameter > u2 {
+                occt_parallel::tick();
                 parameter -= period;
             }
             while parameter < u1 {
+                occt_parallel::tick();
                 parameter += period;
             }
         }
@@ -1134,6 +1136,7 @@ impl LawBSpline {
             while (i1 as usize) < the_knots.len()
                 && (the_knots[i1 as usize] - new_u).abs() <= tol
             {
+                occt_parallel::tick();
                 i1 += 1;
             }
             let i2 = if (the_knots[(i1 - 1) as usize] - new_u).abs() <= tol {
@@ -1218,6 +1221,7 @@ impl LawBSplineKnotSplitting {
                 splits.push(first_index);
                 let mut index = first_index + 1;
                 while index < last_index {
+                    occt_parallel::tick();
                     if degree - mults[(index - 1) as usize] < continuity_range {
                         splits.push(index);
                     }

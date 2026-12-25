@@ -133,6 +133,7 @@ fn write_locations(locs: &LocationSet, o: &mut String) {
             let _ = write!(o, "2  {} {}", locs.find_index(&l1), p);
             let mut l2 = l2.clone();
             while !l2.is_identity() {
+                occt_parallel::tick();
                 let l1 = Location::from_datum(l2.first_datum());
                 let p = l2.first_power();
                 l2 = l2.next_location().clone();

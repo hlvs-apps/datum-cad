@@ -5,6 +5,8 @@
 //! [`tick`]. Who starts an operation runs it in [`limited`]. Work beyond the limit ends it by a panic whose payload is
 //! [`TooMuchWork`]; it unwinds to `limited`, which returns it as an error. Without `limited` nothing is refused.
 //!
+//! With `OCCT_WHERE` in the environment the place where an operation is stopped is written to stderr.
+//!
 //! The answer does not depend on the number of threads either:
 //!
 //! * The count belongs to a thread, there is nothing that threads share. An item of a parallel loop starts with the count
@@ -88,6 +90,9 @@ fn look_up() {
     if left < 0 {
         SOON.set(0);
         LATER.set(0);
+        if std::env::var_os("OCCT_WHERE").is_some() {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        }
         // No hook is called: this is no fault of the kernel.
         resume_unwind(Box::new(TooMuchWork { limit: LIMIT.get() as u64 }));
     }

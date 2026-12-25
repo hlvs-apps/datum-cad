@@ -471,6 +471,7 @@ fn insertion_sort(a: &mut [f64]) {
     for i in 1..a.len() {
         let mut j = i;
         while j > 0 && a[j] < a[j - 1] {
+            occt_parallel::tick();
             a.swap(j, j - 1);
             j -= 1;
         }

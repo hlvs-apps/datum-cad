@@ -131,6 +131,7 @@ impl AlgoToolsBOP {
             let mut chain = vec![start.clone()];
             let mut head = 0;
             while head < chain.len() {
+                occt_parallel::tick();
                 let n1_id = chain[head].id();
                 head += 1;
                 if let Some(adj) = map.get(n1_id) {
@@ -158,6 +159,7 @@ impl AlgoToolsBOP {
             let mut q = VecDeque::new();
             q.push_back(n);
             while let Some(n1) = q.pop_front() {
+                occt_parallel::tick();
                 if let Some(adj) = map.get(&n1) {
                     for &n2 in adj {
                         if fence.insert(n2) {

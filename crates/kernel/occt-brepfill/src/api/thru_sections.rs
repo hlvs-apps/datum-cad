@@ -48,6 +48,7 @@ fn sub_shapes(s: &Shape, kind: ShapeEnum) -> Vec<Shape> {
     let mut it = Explorer::new(s, kind, ShapeEnum::Shape);
     let mut v = Vec::new();
     while it.more() {
+        occt_parallel::tick();
         v.push(it.current().clone());
         it.next();
     }
@@ -450,6 +451,7 @@ impl ThruSections {
             let (mut i1, mut i2) = (0, 0);
             let mut more = !w1.is_empty() && !w2.is_empty();
             while more {
+                occt_parallel::tick();
                 let (e1, e2) = (&w1[i1], &w2[i2]);
                 let (degen1, degen2) = (tool::degenerated(e1), tool::degenerated(e2));
                 let mut faces = MapOfShape::new();
@@ -836,6 +838,7 @@ impl ThruSections {
             let (mut first_edge, mut start) = (Edge::default(), Vertex::default());
             let mut i = 1;
             while exp.more() {
+                occt_parallel::tick();
                 first_edge = exp.current().clone();
                 if i == index {
                     first_edge = topods::edge(&self.result_of(&first_edge))?;

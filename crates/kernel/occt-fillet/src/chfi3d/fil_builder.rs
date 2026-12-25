@@ -1344,6 +1344,7 @@ impl Builder {
         // (1.1) Finds the first point inside
         let mut ii = 1;
         while ii <= nbpnt && point(ii)?.0 < v_first {
+            occt_parallel::tick();
             ii += 1;
         }
         if ii == 1 {
@@ -1356,7 +1357,9 @@ impl Builder {
         // (1.2) Find a minimum by "points"
         let mut les_vi: Vec<f64> = Vec::new();
         while ii <= nbpnt && point(ii)?.0 <= v_last {
+            occt_parallel::tick();
             while ii <= nbpnt && point(ii)?.0 < v_last && point(ii)?.0 - b < precision::p_confusion() {
+                occt_parallel::tick();
                 ii += 1;
             }
             let (c, suivant) = point(ii)?;

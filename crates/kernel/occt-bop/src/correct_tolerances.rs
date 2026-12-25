@@ -79,6 +79,7 @@ pub fn correct_shape_tolerances(s: &Shape, avoid: &Avoid) -> Result<()> {
 fn each(s: &Shape, kind: ShapeEnum, mut f: impl FnMut(&Shape) -> Result<()>) -> Result<()> {
     let mut exp = Explorer::find(s, kind);
     while exp.more() {
+        occt_parallel::tick();
         f(exp.current())?;
         exp.next();
     }

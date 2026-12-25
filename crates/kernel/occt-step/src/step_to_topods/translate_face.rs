@@ -306,6 +306,7 @@ fn is_reversed(model: &StepModel, surface: Ref<sg::Surface>) -> bool {
     let mut at = surface;
     // A surface that could be made is no endless chain.
     while let Some(basis) = model.get::<sg::RectangularTrimmedSurface>(at).and_then(|t| t.basis_surface) {
+        occt_parallel::tick();
         at = basis;
     }
     model.get::<sg::ToroidalSurface>(at).is_some_and(|t| t.major_radius < 0.)

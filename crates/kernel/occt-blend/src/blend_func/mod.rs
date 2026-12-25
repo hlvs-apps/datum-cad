@@ -207,6 +207,7 @@ pub fn merge_intervals(i1: &[f64], i2: &[f64], seq: &mut Vec<f64>) {
     let epspar = occt_gp::precision::p_confusion() * 0.99;
     let (mut ind1, mut ind2) = (0, 0);
     while ind1 < i1.len() && ind2 < i2.len() {
+        occt_parallel::tick();
         let v1 = i1[ind1];
         let v2 = i2[ind2];
         if (v1 - v2).abs() <= epspar {

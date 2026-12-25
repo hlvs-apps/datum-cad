@@ -203,6 +203,7 @@ fn write_locations(locs: &LocationSet, o: &mut Out) {
         o.index(locs.find_index(&Location::from_datum(l.first_datum())));
         o.int(l.first_power());
         while !l2.is_identity() {
+            occt_parallel::tick();
             o.index(locs.find_index(&Location::from_datum(l2.first_datum())));
             o.int(l2.first_power());
             l2 = l2.next_location().clone();
@@ -392,6 +393,7 @@ impl<'a> In<'a> {
     }
     fn skip_blanks(&mut self) {
         while self.s.get(self.pos).is_some_and(|b| b.is_ascii_whitespace()) {
+            occt_parallel::tick();
             self.pos += 1;
         }
     }
@@ -400,6 +402,7 @@ impl<'a> In<'a> {
         self.skip_blanks();
         let start = self.pos;
         while self.s.get(self.pos).is_some_and(|b| !b.is_ascii_whitespace()) {
+            occt_parallel::tick();
             self.pos += 1;
         }
         std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("")
@@ -499,6 +502,7 @@ impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Reader<'a>> {
         let mut i = In::new(bytes, false);
         let version = loop {
+            occt_parallel::tick();
             let rest = &i.s[i.pos..];
             let Some(end) = rest.iter().position(|b| *b == b'\n') else {
                 return Err(Error::Format("File was not written with this version of the topology"));
@@ -588,6 +592,7 @@ impl<'a> Reader<'a> {
         let p = self.i.pnt();
         let v = Builder.make_vertex(&p, tol);
         loop {
+            occt_parallel::tick();
             let mut p1 = 0.0;
             let val;
             if self.version == FormatVersion::V3 {
@@ -665,6 +670,7 @@ impl<'a> Reader<'a> {
         let flag = self.i.boolean();
         b.degenerated(&e, flag)?;
         loop {
+            occt_parallel::tick();
             let val = self.i.byte();
             self.i.check(())?;
             match val {
@@ -746,6 +752,7 @@ impl<'a> Reader<'a> {
             *f = self.i.boolean();
         }
         while let Some(sub) = self.read_subs(nb)? {
+            occt_parallel::tick();
             Builder.add(s, &sub)?;
         }
         let [free, modified, checked, orientable, closed, infinite, convex] = flags;
@@ -897,6 +904,7 @@ fn read_locations(i: &mut In) -> Result<LocationSet> {
             2 => {
                 let mut l = Location::default();
                 loop {
+                    occt_parallel::tick();
                     let l1 = i.int();
                     if l1 == 0 || i.failed {
                         break;

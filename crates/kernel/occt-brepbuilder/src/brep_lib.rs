@@ -140,6 +140,7 @@ pub fn tolerance_updates(s: &Shape, verify_face_tolerance: bool) -> Result<Vec<(
     if verify_face_tolerance {
         let mut ex = Explorer::find(s, ShapeEnum::Face);
         while ex.more() {
+            occt_parallel::tick();
             let curf = Face::from_shape_unchecked(ex.current().clone());
             ex.next();
             let (surf, _) = bt::surface(&curf);

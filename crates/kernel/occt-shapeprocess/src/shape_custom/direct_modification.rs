@@ -18,6 +18,7 @@ pub struct DirectModification;
 fn is_indirect(s: &HSurface, l: &Location) -> Option<(i32, HSurface)> {
     let mut s = s;
     while let Surface::RectangularTrimmed(t) = &**s {
+        occt_parallel::tick();
         s = t.basis_surface();
     }
     let (position, angle) = match &**s {

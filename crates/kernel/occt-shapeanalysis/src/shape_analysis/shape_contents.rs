@@ -135,12 +135,14 @@ impl ShapeContents {
         // Solids
         let mut exp = Explorer::find(shape, ShapeEnum::Solid);
         while exp.more() {
+            occt_parallel::tick();
             let mut sol = exp.current().clone();
             sol.set_location(Location::default());
             mapsh.add(&sol);
             let mut nbs = 0;
             let mut shel = Explorer::find(&sol, ShapeEnum::Shell);
             while shel.more() {
+                occt_parallel::tick();
                 nbs += 1;
                 shel.next();
             }
@@ -157,12 +159,14 @@ impl ShapeContents {
         let mut nbfaceshell = 0;
         let mut exp = Explorer::find(shape, ShapeEnum::Shell);
         while exp.more() {
+            occt_parallel::tick();
             self.nb_shells += 1;
             let mut she = exp.current().clone();
             she.set_location(Location::default());
             mapsh.add(&she);
             let mut fexp = Explorer::find(&she, ShapeEnum::Face);
             while fexp.more() {
+                occt_parallel::tick();
                 nbfaceshell += 1;
                 fexp.next();
             }
@@ -174,6 +178,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::find(shape, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             let mut face_sh = exp.current().clone();
             self.nb_faces += 1;
             face_sh.set_location(Location::default());
@@ -222,11 +227,13 @@ impl ShapeContents {
             let mut nbwires = 0;
             let mut wexp = Explorer::find(&face_sh, ShapeEnum::Wire);
             while wexp.more() {
+                occt_parallel::tick();
                 let wire = wexp.current().clone();
                 let mut nbseam = 0;
                 nbwires += 1;
                 let mut eexp = Explorer::find(&wire, ShapeEnum::Edge);
                 while eexp.more() {
+                    occt_parallel::tick();
                     if let Ok(edge) = eexp.current().clone().try_into() {
                         if bt::is_closed_on_face(&edge, &face) {
                             nbseam += 1;
@@ -283,6 +290,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::find(shape, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let mut wire = exp.current().clone();
             wire.set_location(Location::default());
             mapsh.add(&wire);
@@ -297,6 +305,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::find(shape, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let mut edge_sh = exp.current().clone();
             edge_sh.set_location(Location::default());
             mapsh.add(&edge_sh);
@@ -323,6 +332,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::find(shape, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let mut vert = exp.current().clone();
             vert.set_location(Location::default());
             self.nb_vertices += 1;
@@ -335,6 +345,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::new(shape, ShapeEnum::Edge, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             let mut edge = exp.current().clone();
             edge.set_location(Location::default());
             self.nb_free_edges += 1;
@@ -347,6 +358,7 @@ impl ShapeContents {
         mapsh.clear();
         let mut exp = Explorer::new(shape, ShapeEnum::Wire, ShapeEnum::Face);
         while exp.more() {
+            occt_parallel::tick();
             let mut wire = exp.current().clone();
             wire.set_location(Location::default());
             self.nb_free_wires += 1;

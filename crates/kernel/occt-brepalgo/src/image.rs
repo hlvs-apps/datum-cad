@@ -176,6 +176,7 @@ impl Image {
             m.add(&x);
         }
         while let Some(x) = self.up.keys().iter().find(|k| k.shape_type() == shape_type && !m.contains(k)).cloned() {
+            occt_parallel::tick();
             self.remove(&x)?;
         }
         Ok(())

@@ -411,6 +411,7 @@ impl CSWalking {
         let mut nbarc = 1;
         if !is_vtx {
             while nbarc < index {
+                occt_parallel::tick();
                 nbarc += 1;
                 iter.next();
             }
@@ -419,10 +420,12 @@ impl CSWalking {
         } else {
             extrem.set_vertex(vtx.clone().ok_or(NULL)?);
             while iter.more() {
+                occt_parallel::tick();
                 let arc = iter.value()?;
                 if nbarc != index {
                     iter.init_vertex_iterator(&arc)?;
                     while iter.more_vertex() {
+                        occt_parallel::tick();
                         if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
                             let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc)?;
                             self.transition(&arc, prm, &mut tline, &mut tarc)?;
@@ -461,6 +464,7 @@ impl CSWalking {
         self.param = parprec + self.sens * stepw;
         let mut arrive = self.sens * (self.param - bound) > 0.0;
         while !arrive {
+            occt_parallel::tick();
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
             raised(func)?;
@@ -492,6 +496,7 @@ impl CSWalking {
                         self.domain.init();
                         let mut nbarc = 1;
                         while nbarc < index {
+                            occt_parallel::tick();
                             nbarc += 1;
                             self.domain.next();
                         }

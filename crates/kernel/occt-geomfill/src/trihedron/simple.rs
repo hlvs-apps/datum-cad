@@ -599,6 +599,7 @@ impl DiscreteTrihedron {
         let tol_conf = confusion();
         let mut i = 0usize;
         while i < self.my_knots.len() {
+            occt_parallel::tick();
             let param = self.my_knots[i];
             let r = trimmed.d1(param)?;
             let mut tangent = r.d1;
@@ -685,6 +686,7 @@ impl TrihedronLaw for DiscreteTrihedron {
         let mut i1 = 0usize;
         let mut i2 = self.my_knots.len() - 1;
         while i2 - i1 > 1 {
+            occt_parallel::tick();
             let mid = (i1 + i2) / 2;
             if param <= self.my_knots[mid] {
                 i2 = mid;

@@ -199,6 +199,7 @@ pub fn translate_edge_loop(
                     }
                 } else if has_pcurve {
                     while let Some(p) = step_pcurve {
+                        occt_parallel::tick();
                         c2d1 = make_pcurve(model, p, &basis, factors)?;
                         let Some(c) = &c2d1 else {
                             tp.add_warning(ec, "Incorrect pcurve is not translated. Pcurve definition is not correct");

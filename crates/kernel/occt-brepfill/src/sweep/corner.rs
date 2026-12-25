@@ -38,6 +38,7 @@ fn keep_edge(face: &Shape, edge: &Shape) -> Result<Vec<Shape>> {
     let mut list = Vec::new();
     let mut exp = Explorer::new(face, ShapeEnum::Edge, ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         let (c, l, _, _) = tool::curve(&topods::edge(exp.current())?);
         let same = match (&cref, &c) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

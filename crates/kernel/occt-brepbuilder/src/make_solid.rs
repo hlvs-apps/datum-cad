@@ -30,6 +30,7 @@ impl MakeSolid {
         let m = Self::new();
         let mut ex = Explorer::find(so.as_shape(), ShapeEnum::Shell);
         while ex.more() {
+            occt_parallel::tick();
             Builder.add(m.solid.as_shape(), ex.current())?;
             ex.next();
         }

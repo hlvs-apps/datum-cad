@@ -195,6 +195,7 @@ impl Algo {
         for fd in faces.iter().flatten().filter(|f| f.selected) {
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
+                occt_parallel::tick();
                 let ed = &mut edges[it.edge(fd)];
                 if ed.selected {
                     ed.status.hide_all();
@@ -218,6 +219,7 @@ impl Algo {
             if visible {
                 let mut it = FaceIterator::new(fd);
                 while it.more_edge() {
+                    occt_parallel::tick();
                     let ed = &mut edges[it.edge(fd)];
                     if ed.selected && !ed.vertical {
                         ed.status.show_all();
@@ -374,6 +376,7 @@ fn hiding_order(ds: &HlrData) -> Result<Vec<usize>> {
         let mut l = (nf >> 1) + 1;
         let mut ir = nf;
         loop {
+            occt_parallel::tick();
             let rra;
             if l > 1 {
                 l -= 1;
@@ -390,6 +393,7 @@ fn hiding_order(ds: &HlrData) -> Result<Vec<usize>> {
             let mut i = l;
             let mut k = l + l;
             while k <= ir {
+                occt_parallel::tick();
                 if k < ir && after(index[k], index[k + 1]) {
                     k += 1;
                 }

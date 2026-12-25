@@ -507,6 +507,7 @@ impl<'a> PWalking<'a> {
 
         arrive = false;
         'walk: while !arrive {
+            occt_parallel::tick();
             a_prev_status = a_status;
             level_of_iter_without_append += 1;
             if level_of_iter_without_append > 20 {
@@ -549,6 +550,7 @@ impl<'a> PWalking<'a> {
             let mut a_try_number = 0;
             let mut a_best_iso = choix_iso;
             loop {
+                occt_parallel::tick();
                 let mut is_bad_point = false;
                 choix_iso = self.inter.perform_iso(&param, &mut rsnld, a_best_iso)?;
                 if self.inter.is_done() && !self.inter.is_empty() {
@@ -657,6 +659,7 @@ impl<'a> PWalking<'a> {
                 if nb_pas_ok_conseq >= 5 {
                     nb_pas_ok_conseq = 0;
                     loop {
+                        occt_parallel::tick();
                         let mut pastroppetit = true;
                         for i in 0..4 {
                             if self.pasuv[i] < self.pas_init[i] {
@@ -720,6 +723,7 @@ impl<'a> PWalking<'a> {
                         level_of_point_confondu += 1;
                         if level_of_point_confondu > 5 {
                             loop {
+                                occt_parallel::tick();
                                 let mut pastroppetit = true;
                                 for i in 0..4 {
                                     if self.pasuv[i] < self.pas_init[i] {

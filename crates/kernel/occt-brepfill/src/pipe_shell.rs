@@ -42,6 +42,7 @@ const OUT_OF_RANGE: Error = Error::OutOfRange("BRepFill_PipeShell::BuildHistory:
 fn only_degenerated(s: &Shape) -> Result<bool> {
     let mut exp = Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         if !tool::degenerated(&topods::edge(exp.current())?) {
             return Ok(false);
         }
@@ -99,6 +100,7 @@ fn is_same_oriented(the_face: &Shape, the_shell: &Shape) -> bool {
 
     let mut face_exp = Explorer::new(the_face, ShapeEnum::Edge, ShapeEnum::Shape);
     while face_exp.more() {
+        occt_parallel::tick();
         let cur_edge = face_exp.current();
         let idx = ef_map.find_index(cur_edge);
         if idx == 0 {
@@ -110,6 +112,7 @@ fn is_same_oriented(the_face: &Shape, the_shell: &Shape) -> bool {
         if let Some(adj_face) = adj_faces.first() {
             let mut adj_exp = Explorer::new(adj_face, ShapeEnum::Edge, ShapeEnum::Shape);
             while adj_exp.more() {
+                occt_parallel::tick();
                 let adj_edge = adj_exp.current();
                 if adj_edge.is_same(cur_edge) {
                     return cur_ori != adj_edge.orientation();
@@ -611,6 +614,7 @@ impl PipeShell {
 
         let mut play_again = true;
         while play_again {
+            occt_parallel::tick();
             play_again = false;
             for i in 0..param.len() {
                 for j in i + 1..param.len() {
@@ -639,6 +643,7 @@ impl PipeShell {
         for w in &self.w_seq {
             let mut explo = Explorer::new(w.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while explo.more() {
+                occt_parallel::tick();
                 let e = topods::edge(explo.current())?;
                 *bound(&mut self.my_edge_new_edges, e.as_shape()) = georges.generated_shapes(&e).to_vec();
                 explo.next();
@@ -666,6 +671,7 @@ impl PipeShell {
         let mut ii = 1;
         let mut u = 0.0;
         while !finis {
+            occt_parallel::tick();
             if u >= length {
                 u = length;
                 finis = true;
@@ -839,6 +845,7 @@ impl PipeShell {
             let mut wexp_sec = WireExplorer::new(&topods::wire(section)?)?;
             let mut inde = 1;
             while wexp_sec.more() {
+                occt_parallel::tick();
                 let original = wexp_sec.current().clone();
                 wexp_sec.next()?;
                 if tool::degenerated(&topods::edge(&sec_info.modified_shape(original.as_shape()))?) {
@@ -853,6 +860,7 @@ impl PipeShell {
                 let mut wexp = WireExplorer::new(the_wire)?;
                 let mut i = 1;
                 while wexp.more() {
+                    occt_parallel::tick();
                     the_edge = wexp.current().clone();
                     if i == inde {
                         break;
@@ -916,6 +924,7 @@ impl PipeShell {
         let mut wexp = WireExplorer::new(&self.my_spine)?;
         let mut inde = 0;
         loop {
+            occt_parallel::tick();
             let to_exit = !wexp.more();
             inde += 1;
             if !to_exit {

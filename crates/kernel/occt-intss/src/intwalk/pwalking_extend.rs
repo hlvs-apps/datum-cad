@@ -56,6 +56,7 @@ impl PWalking<'_> {
         }
 
         while !b_stop {
+            occt_parallel::tick();
             nb_iter_without_append += 1;
             if nb_iter_without_append > 20 || nb_equal_points > 20 {
                 break;
@@ -274,6 +275,7 @@ impl PWalking<'_> {
                         let asqresol = gp::resolution() * gp::resolution();
                         let mut d1;
                         loop {
+                            occt_parallel::tick();
                             d1 = Vec2d::from_points(&uv(&a_seq_of_new_point[ii - 1]), &uv(&a_seq_of_new_point[ii]));
                             ii += 1;
                             if !(d1.square_magnitude() < asqresol && ii < n) {
@@ -282,9 +284,11 @@ impl PWalking<'_> {
                         }
                         let mut nextii = ii;
                         while nextii < n {
+                            occt_parallel::tick();
                             let mut jj = nextii;
                             let mut nextd1;
                             loop {
+                                occt_parallel::tick();
                                 nextd1 =
                                     Vec2d::from_points(&uv(&a_seq_of_new_point[jj - 1]), &uv(&a_seq_of_new_point[jj]));
                                 jj += 1;

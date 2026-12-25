@@ -88,6 +88,7 @@ fn in_order(v: &mut [f64], fixed: &mut [bool], end: f64) {
     if v[n - 1] > end {
         let mut ind = n - 1;
         while ind > 0 && !fixed[ind] {
+            occt_parallel::tick();
             ind -= 1;
         }
         let mut last = v[ind];

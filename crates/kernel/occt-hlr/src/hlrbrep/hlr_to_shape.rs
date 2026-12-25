@@ -90,6 +90,7 @@ impl Drawing {
         let Some(Some(fd)) = faces.get(iface) else { return Ok(()) };
         let mut it = FaceIterator::new(fd);
         while it.more_edge() {
+            occt_parallel::tick();
             let ed = &mut edges[it.edge(fd)];
             if !ed.used {
                 let to_draw = match self.typ {
@@ -129,6 +130,7 @@ impl Drawing {
         if self.visible {
             it.init_visible(&ed.status);
             while it.more_visible() {
+                occt_parallel::tick();
                 let (sta, _, end, _) = it.visible(&ed.status);
                 self.add_part(ed, sta, end)?;
                 it.next_visible();
@@ -136,6 +138,7 @@ impl Drawing {
         } else {
             it.init_hidden(&ed.status);
             while it.more_hidden() {
+                occt_parallel::tick();
                 let (sta, _, end, _) = it.hidden();
                 self.add_part(ed, sta, end)?;
                 it.next_hidden(&ed.status);

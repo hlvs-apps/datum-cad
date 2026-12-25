@@ -148,22 +148,27 @@ impl Surface {
 impl GeomSurface for Surface {
     #[inline]
     fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         dispatch!(self, s => s.d0(u, v))
     }
     #[inline]
     fn d1(&self, u: f64, v: f64) -> Result<SurfD1> {
+        occt_parallel::tick();
         dispatch!(self, s => s.d1(u, v))
     }
     #[inline]
     fn d2(&self, u: f64, v: f64) -> Result<SurfD2> {
+        occt_parallel::tick();
         dispatch!(self, s => s.d2(u, v))
     }
     #[inline]
     fn d3(&self, u: f64, v: f64) -> Result<SurfD3> {
+        occt_parallel::tick();
         dispatch!(self, s => s.d3(u, v))
     }
     #[inline]
     fn dn(&self, u: f64, v: f64, nu: i32, nv: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         dispatch!(self, s => s.dn(u, v, nu, nv))
     }
     fn bounds(&self) -> (f64, f64, f64, f64) {

@@ -614,6 +614,7 @@ impl SurfaceOfRevolutionAdaptor {
             let mut ratio = 1;
             let mut pp;
             loop {
+                occt_parallel::tick();
                 pp = self.basis.d0(first + (last - first) / ratio as f64)?;
                 let dist = Lin::new(self.axis).distance(&pp);
                 ratio += 1;

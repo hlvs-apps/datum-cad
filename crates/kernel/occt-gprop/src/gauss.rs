@@ -388,6 +388,7 @@ impl Gauss {
         gauss_weights(nbg, &mut swv);
         let mut inertia = Inertia::default();
         while d.more() {
+            occt_parallel::tick();
             if !s.load_edge(&d.value())? {
                 // OCCT returns without converting: the outputs keep their previous values.
                 return Ok(GaussResult {
@@ -445,6 +446,7 @@ impl Gauss {
         let u2max = u2b;
         let mut inertia = Inertia::default();
         while d.more() {
+            occt_parallel::tick();
             if !s.load_edge(&d.value())? {
                 return Ok(GaussResult {
                     mass: f64::NAN,
@@ -560,6 +562,7 @@ impl Gauss {
         surf.u_knots(&mut uknots);
 
         while is_natural || dom.more() {
+            occt_parallel::tick();
             if is_natural {
                 nb_lgp[0] = (2 * nb_ugp[0]).min(gpm());
             } else {
@@ -616,6 +619,7 @@ impl Gauss {
                     init_vec(e, 0.0, 1, lmax_subs);
                 }
                 loop {
+                    occt_parallel::tick();
                     // do .. while: L
                     let il;
                     jl += 1;
@@ -708,6 +712,7 @@ impl Gauss {
                                     init_vec(&mut scale_u, 0.0, 1, umax_subs);
                                     error_u = 0.0;
                                     loop {
+                                        occt_parallel::tick();
                                         // do .. while: U
                                         let iu;
                                         ju += 1;

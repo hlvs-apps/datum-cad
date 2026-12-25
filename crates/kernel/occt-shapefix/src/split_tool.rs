@@ -337,6 +337,7 @@ impl ShapeFixSplitTool {
         context.replace(edge.as_shape(), wire.as_shape());
         let mut exp = Explorer::find(wire.as_shape(), ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             if let Ok(e) = Edge::try_from(exp.current().clone()) {
                 occt_brepbuilder::tools::update(e.as_shape());
             }
