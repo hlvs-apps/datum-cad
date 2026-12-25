@@ -11,7 +11,7 @@ use occt_gp::{Pnt, Vec2d, Vec3};
 use occt_math::{Gauss, Matrix, Vector};
 
 use crate::error::{Error, Result};
-use crate::linear::linear2;
+use crate::linear::{linear2, Unit};
 
 /// The point of a surface at a given distance from the point of the spine, in the plane normal to it.
 pub struct BlendFuncCorde {
@@ -59,7 +59,7 @@ impl BlendFuncCorde {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         self.the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         Ok(())
     }

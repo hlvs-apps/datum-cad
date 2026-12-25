@@ -20,7 +20,7 @@ use crate::blend_func::{
     SectionShape,
 };
 use crate::error::{Error, Result};
-use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min};
+use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min, Unit};
 
 /// A rolling ball of constant radius between two surfaces.
 pub struct BlendFuncConstRad {
@@ -262,14 +262,14 @@ impl BlendFuncConstRad {
                     let r = self.tcurv.d1(t)?;
                     self.ptgui = r.p;
                     self.d1gui = r.d1;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                 }
                 1 => {
                     let r = self.tcurv.d2(t)?;
                     self.ptgui = r.p;
                     self.d1gui = r.d1;
                     self.d2gui = r.d2;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                     self.invnormtg = (1.0) / self.d1gui.magnitude();
                     self.dnplan = linear2(
                         self.invnormtg,
@@ -284,7 +284,7 @@ impl BlendFuncConstRad {
                     self.d1gui = r.d1;
                     self.d2gui = r.d2;
                     self.d3gui = r.d3;
-                    self.nplan = self.d1gui.normalized()?;
+                    self.nplan = self.d1gui.unit();
                     self.invnormtg = (1.0) / self.d1gui.magnitude();
                     self.dnplan = linear2(
                         self.invnormtg,
@@ -1700,7 +1700,7 @@ impl BlendFuncConstRad {
         let d1gui = r.d1;
         let d2gui = r.d2;
         let normtg = d1gui.magnitude();
-        let np = d1gui.normalized()?;
+        let np = d1gui.unit();
         let dnp = linear2(1.0 / normtg, d2gui, -1.0 / normtg * (np.dot(&d2gui)), np);
         let dirax = np.crossed(&dnp);
         let mut axrot = Ax1::default();
@@ -1712,7 +1712,7 @@ impl BlendFuncConstRad {
         }
         let mut oriax = Pnt::default();
         if dnp.magnitude() >= gp::resolution() {
-            oriax.set_xyz(ptgui.xyz() + (dnp.normalized()?.xyz() * (normtg / dnp.magnitude())));
+            oriax.set_xyz(ptgui.xyz() + (dnp.unit().xyz() * (normtg / dnp.magnitude())));
         } else {
             oriax.set_xyz(ptgui.xyz());
         }

@@ -8,7 +8,7 @@ LIBS ?= -L$(OCCT)/lib -Wl,--disable-new-dtags,-rpath,$(OCCT)/lib -lTKernel -lTKM
 SRC := $(wildcard *.cpp)
 BIN := $(SRC:%.cpp=bin/%)
 all: $(BIN)
-bin/%: %.cpp oracle.hxx
+bin/%: %.cpp $(wildcard *.hxx)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)
 # *_bench programs time things and print no golden.
