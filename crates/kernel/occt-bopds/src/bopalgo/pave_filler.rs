@@ -83,6 +83,8 @@ pub struct PaveFiller {
     pub(crate) is_primary: bool,
     pub(crate) avoid_build_pcurve: bool,
     pub(crate) glue: GlueEnum,
+    /// The level of check of `BOPAlgo_CheckerSI`, when this is its base.
+    pub(crate) self_check: Option<i32>,
 }
 
 impl Default for PaveFiller {
@@ -108,6 +110,7 @@ impl PaveFiller {
             is_primary: true,
             avoid_build_pcurve: false,
             glue: GlueEnum::Off,
+            self_check: None,
         }
     }
 
@@ -214,6 +217,9 @@ impl PaveFiller {
     }
 
     pub(crate) fn init(&mut self) {
+        if let Some(level) = self.self_check {
+            return self.init_self_check(level);
+        }
         if self.arguments.is_empty() {
             self.options.add_error(AlertKind::TooFewArguments);
             return;

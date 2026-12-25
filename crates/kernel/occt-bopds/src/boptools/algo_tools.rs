@@ -419,9 +419,11 @@ impl AlgoTools {
         if bt::degenerated(e) || !bt::is_geometric_edge(e) {
             return true;
         }
-        let Some((v1, v2)) = edge_vertices(e) else {
+        // The vertices as they lie on the curve, whatever the orientation of the edge.
+        let (v1, v2) = occt_topo::top_exp::vertices(e, false);
+        if v1.as_shape().is_null() || v2.as_shape().is_null() {
             return true;
-        };
+        }
         let Ok(mut t1) = bt::parameter(&v1, e) else {
             return true;
         };

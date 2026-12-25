@@ -15,6 +15,7 @@ static GLOBAL_RUN_PARALLEL: AtomicBool = AtomicBool::new(true);
 pub enum AlertKind {
     UserBreak,
     TooFewArguments,
+    MultipleArguments,
     NullInputShapes,
     IntersectionFailed,
     IntersectionOfPairOfShapesFailed,
@@ -32,6 +33,7 @@ impl AlertKind {
         match self {
             AlertKind::UserBreak => "BOPAlgo_AlertUserBreak",
             AlertKind::TooFewArguments => "BOPAlgo_AlertTooFewArguments",
+            AlertKind::MultipleArguments => "BOPAlgo_AlertMultipleArguments",
             AlertKind::NullInputShapes => "BOPAlgo_AlertNullInputShapes",
             AlertKind::IntersectionFailed => "BOPAlgo_AlertIntersectionFailed",
             AlertKind::IntersectionOfPairOfShapesFailed => {

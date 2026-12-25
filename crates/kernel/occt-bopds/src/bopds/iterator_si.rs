@@ -62,6 +62,11 @@ impl IteratorSI {
         self.inner.collect_pairs(ds, t1, t2)
     }
 
+    /// The iterator over these pairs (`BOPDS_Iterator`, the base class).
+    pub(crate) fn into_iterator(self) -> Iterator {
+        self.inner
+    }
+
     /// Clears lists for interference types strictly above `level`.
     pub fn update_by_level_of_check(&mut self, level: i32) {
         let nb = DS::nb_interf_types();

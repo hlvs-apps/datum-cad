@@ -1058,6 +1058,16 @@ impl DS {
         &self.interf_tb
     }
 
+    /// Forgets the pairs of `interferences` (`BOPAlgo_CheckerSI` clears the map in place).
+    pub fn clear_interferences(&mut self) {
+        self.interf_tb.clear();
+    }
+
+    /// Adds a pair to `interferences` only, as `BOPAlgo_CheckerSI` does.
+    pub fn add_interference(&mut self, i1: i32, i2: i32) {
+        self.interf_tb.insert(Pair::from_indices(i1, i2));
+    }
+
     #[inline]
     pub fn is_sub_shape(&self, candidate: i32, parent: i32) -> bool {
         self.shape_info(parent).sub_shapes().contains(&candidate)

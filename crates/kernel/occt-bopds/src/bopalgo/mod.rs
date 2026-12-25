@@ -18,6 +18,7 @@ mod pave_filler_6_post;
 mod pave_filler_7;
 mod pave_filler_8;
 mod pave_filler_9;
+pub mod self_check;
 pub mod tools;
 
 pub use algo::{Algo, PISteps};
