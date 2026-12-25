@@ -479,6 +479,9 @@ fn memo_parts(b: &mut OcctBackend) -> Vec<Handle> {
     // The cone again, moved.
     let again = b.cone(28.0, 16.0, 6.0).expect("cone");
     hs.push(b.translate(again, 100.0, 0.0, 0.0).expect("moved"));
+    // No kernel proves a bound for its wall, so its coarse mesh is refused. (The Rust kernel's one of a cone is not.)
+    let ellipse = b.profile_ellipse(30.9, 189.2).expect("ellipse");
+    hs.push(b.extrude(ellipse, 15.0).expect("elliptic plate"));
     hs
 }
 

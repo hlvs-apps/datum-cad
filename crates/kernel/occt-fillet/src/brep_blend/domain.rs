@@ -213,7 +213,7 @@ impl HVertex {
 
 enum Kind {
     /// The classifier is built on first use, with the tolerance of that call.
-    Face(Face, OnceCell<FClass2d>),
+    Face(Face, OnceCell<Box<FClass2d>>),
     Natural(Arc<SurfaceAdaptor>),
 }
 
@@ -344,11 +344,11 @@ impl Domain {
         v1.is_same(v2)
     }
 
-    fn face_classifier<'a>(face: &Face, class: &'a OnceCell<FClass2d>, tol: f64) -> Result<&'a FClass2d> {
+    fn face_classifier<'a>(face: &Face, class: &'a OnceCell<Box<FClass2d>>, tol: f64) -> Result<&'a FClass2d> {
         if let Some(c) = class.get() {
             return Ok(c);
         }
-        let c = FClass2d::new(face, tol).map_err(ext)?;
+        let c = Box::new(FClass2d::new(face, tol).map_err(ext)?);
         Ok(class.get_or_init(|| c))
     }
 

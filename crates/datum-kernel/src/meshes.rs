@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
-use occt_mesh::IncrementalMesh;
 use occt_topo::brep_tools::clean;
 use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum};
 
@@ -14,7 +13,9 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_integral;
 use crate::mesh_bounds::{flat, tolerance, Curved};
-use crate::meshed::{faces_missing, for_faces, mesh, triangles_of, MeshedFace, Triangles};
+use crate::meshed::{
+    faces_missing, for_faces, mesh, mesh_coarsely, triangles_of, MeshedFace, Triangles,
+};
 use crate::skins::corners_of;
 
 fn require_deflection(deflection: f64) -> Answer<()> {
@@ -36,7 +37,7 @@ fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
         if round > 0 {
             clean(&own, false)?;
         }
-        mesh(&own, asked, asked)?;
+        mesh(&own, asked)?;
         let faces = MeshedFace::all(&own)?;
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
@@ -216,7 +217,7 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
         out.write_all(b"   outer loop\n")?;
         for n in t.map(|n| n as usize) {
             out.write_all(b"     vertex")?;
-            out.write_all(corners[ends[n]..ends[n + 1]].as_bytes())?;
+            out.write_all(&corners.as_bytes()[ends[n]..ends[n + 1]])?;
         }
         out.write_all(b"   endloop\n endfacet\n")?;
     }
@@ -247,7 +248,7 @@ impl CollisionMesh {
     /// Of `s`, which is a private copy where it stands by itself.
     fn of(s: &Shape, deflection: f64) -> Answer<CollisionMesh> {
         require_deflection(deflection)?;
-        mesh(s, deflection, deflection)?;
+        mesh_coarsely(s, deflection)?;
         let faces = MeshedFace::all(s)?;
         let known: std::collections::BTreeMap<usize, FaceMesh> = faces
             .iter()
@@ -316,7 +317,12 @@ pub(crate) fn hold(face: &MeshedFace, limit: f64) -> Answer<Option<f64>> {
         };
         let bad: Vec<usize> = (0..bounds.len()).filter(|&t| bounds[t] > limit).collect();
         if bad.is_empty() || pass >= 8 || !face.split(&bad)? {
-            return Ok(Some(most(&bounds)));
+            let bound = most(&bounds);
+            if pass > 0 {
+                // (What the mesher said is about triangles that are gone.)
+                face.mesh.write().deflection = bound;
+            }
+            return Ok(Some(bound));
         }
     }
     unreachable!("the loop has no end of its own")
@@ -357,14 +363,7 @@ pub fn missing_without_small_faces(
 ) -> Result<usize> {
     called("missing_without_small_faces", || {
         let own = private_copy(ctx.shape(h)?)?;
-        IncrementalMesh::perform(
-            &own,
-            occt_mesh::Parameters {
-                deflection,
-                angle: 0.5,
-                ..Default::default()
-            },
-        )?;
+        mesh_coarsely(&own, deflection)?;
         for face in Explorer::find(&own, ShapeEnum::Face) {
             if area_integral(&face)?.value < area {
                 Builder.update_face_triangulation(&Face::from_shape_unchecked(face), None, true)?;
@@ -372,4 +371,78 @@ pub fn missing_without_small_faces(
         }
         faces_missing(&own)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::empty_ctx;
+
+    fn text(corners: &[[f64; 3]], triangles: Vec<[u32; 3]>) -> String {
+        let corners = corners.iter().map(|p| occt_gp::Pnt::new(p[0], p[1], p[2]));
+        let mesh = Triangles {
+            corners: corners.collect(),
+            triangles,
+            faces: Vec::new(),
+        };
+        let mut out = Vec::new();
+        write_text(&mesh, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn an_stl_file_has_the_numbers_as_c_writes_them() {
+        let written = text(
+            &[[0.0, -0.0, 1.5], [12.0, 0.0, 1.5], [0.0, 1.25e-7, 1.5]],
+            vec![[0, 1, 2]],
+        );
+        let right = "solid \n facet normal  0.000000e+00 -0.000000e+00  1.000000e+00\n   outer loop\n     \
+                     vertex  0.000000e+00 -0.000000e+00  1.500000e+00\n     \
+                     vertex  1.200000e+01  0.000000e+00  1.500000e+00\n     \
+                     vertex  0.000000e+00  1.250000e-07  1.500000e+00\n   endloop\n endfacet\nendsolid\n";
+        assert_eq!(written, right);
+    }
+
+    #[test]
+    fn an_stl_file_does_not_depend_on_the_threads() {
+        let mut ctx = empty_ctx();
+        let ctx = ctx.pin_mut().get_mut();
+        let block = ctx.box3(20.0, 14.0, 9.0).unwrap();
+        let ball = ctx.sphere(17.0).unwrap();
+        let drill = ctx.cylinder(5.0, 40.0).unwrap();
+        let body = ctx.fuse(block, ball).unwrap();
+        let body = ctx.cut(body, drill).unwrap();
+        let written = |threads: usize| {
+            occt_parallel::set_threads(threads);
+            let mesh = triangles_within(ctx.shape(body).unwrap(), 0.01).unwrap();
+            let mut out = Vec::new();
+            write_text(&mesh, &mut out).unwrap();
+            out
+        };
+        let one = written(1);
+        assert!(one.len() > 100_000);
+        for threads in [2, 5, 16] {
+            assert!(written(threads) == one, "{threads} threads");
+        }
+    }
+
+    /// A ball: how far its triangles are from it is known by a formula, everywhere.
+    #[test]
+    fn a_collision_mesh_of_a_ball_is_within_what_it_says() {
+        let mut ctx = empty_ctx();
+        for diameter in [3.0, 40.0, 300.0] {
+            let ball = ctx.pin_mut().get_mut().sphere(diameter).unwrap();
+            let own = private_copy(ctx.shape(ball).unwrap()).unwrap();
+            let mesh = CollisionMesh::of(&own, 0.005).unwrap();
+            assert!(mesh.off <= COLLISION_LIMIT, "{diameter}: {}", mesh.off);
+            for t in &mesh.triangles.triangles {
+                let [a, b, c] = t.map(|n| mesh.triangles.corners[n as usize].xyz());
+                for (u, v) in [(0.5, 0.5), (0.5, 0.0), (0.0, 0.5), (1.0 / 3.0, 1.0 / 3.0)] {
+                    let p = a + (b - a) * u + (c - a) * v;
+                    let off = (0.5 * diameter - p.modulus()).abs();
+                    assert!(off <= mesh.off + 1e-9, "{diameter}: {off} > {}", mesh.off);
+                }
+            }
+        }
+    }
 }

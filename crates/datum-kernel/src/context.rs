@@ -94,8 +94,6 @@ pub struct OcctCtx {
     epoch: u32,
     /// The shapes kept for the memo. No truncation releases one.
     kept: Vec<Shape>,
-    // (Read by `mesh_keys` and the viewer's `face_keys`, once they are written.)
-    #[allow(dead_code)]
     pub(crate) digests: Digests,
     /// What is known of the shapes whose distances and overlaps were asked for.
     pub(crate) operands: Operands,
