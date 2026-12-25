@@ -260,7 +260,7 @@ impl ShapeFixShape {
         }
         for face in &faces {
             let sff = self.fix_face_tool();
-            sff.init(&as_f(face));
+            sff.init(&as_f(face))?;
             sff.set_context(Some(ctx.clone()));
             sff.perform()?;
         }
