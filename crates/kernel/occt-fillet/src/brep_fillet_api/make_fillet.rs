@@ -189,7 +189,7 @@ impl MakeFillet {
     }
 
     /// `GetLaw(IC, E)`.
-    pub fn get_law(&mut self, ic: i32, e: &Edge) -> Result<HLawFunction> {
+    pub fn get_law(&mut self, ic: i32, e: &Edge) -> Result<Option<HLawFunction>> {
         self.builder.get_law(ic, e)
     }
 
