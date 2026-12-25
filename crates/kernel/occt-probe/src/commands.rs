@@ -113,6 +113,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             return Err("not ported: BRepBndLib::AddOptimal".into());
         }
         "strip" => {
+            say!("truth_area 615.677730"); // Its width times the length of its edge, added up from chords.
             let s = strip_of_issue_162()?;
             say!("area_plain {:.6}", occt_gprop::surface_properties(&s, false)?.mass());
             say!("area_eps {:.6}", occt_gprop::brep_gprop::surface_properties_eps(&s, 1e-6, false)?.0.mass());
