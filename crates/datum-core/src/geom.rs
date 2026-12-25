@@ -2031,6 +2031,12 @@ pub trait GeometryBackend {
         None
     }
 
+    /// [`Self::collision_mesh`], and of a shape that has none because its triangles are too far from its faces those all
+    /// the same: their measured `deviation` says how far. For who takes that into account.
+    fn coarse_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+        self.collision_mesh(h)
+    }
+
     /// The collision mesh of the SOLIDS of `h` alone, with a PROVEN box of all of its
     /// non-solid geometry ([`crate::collide::SolidsMesh`]): only for a shape that HAS
     /// non-solid geometry (so [`Self::collision_mesh`] refuses it as an open surface) and

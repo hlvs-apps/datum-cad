@@ -154,6 +154,8 @@ struct Shown {
     cut: Vec<[[f64; 3]; 3]>,
     /// Of all of them, and nothing cut: the kernel makes no triangles of some pieces.
     whole: Vec<[[f64; 3]; 3]>,
+    /// How far (mm) the faces may be from those, where that is more than a piece's would be.
+    off: f64,
 }
 
 /// What the solids of `body` beside its `mesh` have between the heights `low` and `high` and within the diameter
@@ -188,12 +190,17 @@ fn solids_in(
     if let Some(cut) = backend.collision_mesh(shared) {
         shown.cut = cut.triangles(&Transform::IDENTITY);
     } else {
-        shown.whole = in_triangles(backend, solids).map_err(|e| {
-            GeometryError::new(format!(
-                "the material round a bolt's line could not be meshed: {}",
-                e.message
-            ))
-        })?;
+        let (whole, off) = match backend.collision_mesh(solids) {
+            Some(whole) => (whole, 0.0),
+            None => {
+                let coarse = backend.coarse_mesh(solids).ok_or_else(|| {
+                    GeometryError::new("the material round a bolt's line could not be meshed")
+                })?;
+                let off = coarse.mesh.deviation;
+                (coarse, off)
+            }
+        };
+        (shown.whole, shown.off) = (whole.triangles(&Transform::IDENTITY), off);
     }
     Ok(shown)
 }

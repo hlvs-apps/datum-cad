@@ -869,6 +869,15 @@ impl CollisionMesh {
         }
     }
 
+    /// As much of [`Self::reach`] as is no way along a plane face (that ends a little beside its triangles at a round
+    /// edge, but is as high).
+    pub(crate) fn off_the_plane(&self, t: u32) -> f64 {
+        match self.bands.get(self.tri_band[t as usize] as usize) {
+            Some(b) => b.normal + b.tol,
+            None => self.deviation,
+        }
+    }
+
     /// A bound (mm³) on the volume swept between triangle `t` and its piece of the real
     /// surface ([`FaceBand`]): for a planar face's triangle the slab of its band, for any
     /// other the Steiner volume of the triangle grown by the mesh-wide deviation.

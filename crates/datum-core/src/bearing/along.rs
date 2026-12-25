@@ -7,7 +7,7 @@
 //! heights are looked at, and where they differ the change is halved down to.
 
 use super::{area, crossings, dot, over, plane, solids_in, Footprint, CHORD_MM};
-use crate::geom::{GeometryBackend, GeometryResult, Handle};
+use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
 use std::f64::consts::{PI, TAU};
 
 /// Heights nearer to each other than this (mm) are one: the kernel's noise on a flat face.
@@ -54,10 +54,32 @@ pub(crate) fn along(
     if high - low <= SAME_MM {
         return Ok(Vec::new());
     }
-    let mut mesh = backend.mesh_triangles(body)?;
+    let mesh = backend.mesh_triangles(body)?;
     let solids = solids_in(backend, body, &mesh, Some(within.outer), [low, high])?;
-    mesh.extend(solids.whole);
-    Ok(of_triangles(&mesh, &solids.cut, within, [low, high]))
+    // (The triangles of a whole solid are those of a solid, too: its round walls are no chords that count as such.)
+    let shown = [solids.cut, solids.whole].concat();
+    let found = of_triangles(&mesh, &shown, within, [low, high]);
+    // (Its faces may be farther from the line than those, or nearer: that must not matter.)
+    let differs = |by: f64| {
+        let within = Footprint {
+            inner: within.inner - 2.0 * by,
+            outer: within.outer + 2.0 * by,
+        };
+        let other = of_triangles(&mesh, &shown, within, [low, high]);
+        let alike = |(a, b): (&Stretch, &Stretch)| {
+            let near = |a: f64, b: f64| (a - b).abs() < CHORD_MM;
+            [a.round, a.facing, a.free] == [b.round, b.facing, b.free]
+                && near(a.low, b.low)
+                && near(a.high, b.high)
+        };
+        other.len() != found.len() || !found.iter().zip(&other).all(alike)
+    };
+    if solids.off > 0.0 && (differs(solids.off) || differs(-solids.off)) {
+        return Err(GeometryError::new(
+            "the material round a bolt's line could not be meshed closely enough",
+        ));
+    }
+    Ok(found)
 }
 
 /// [`along`] of these triangles: those of a `mesh`, and what a cut through `solids` left.
