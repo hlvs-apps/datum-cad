@@ -13,3 +13,4 @@
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-topopebrep`, `ds/tki.rs` | Goes through the indices of a kind in ascending order. | OCCT goes by the buckets of its hash map. The orders are the same as long as no index is larger than the number of buckets. |
 | `occt-blend`, `chfids/fil_spine.rs`, `max_rad_from_seq_and_laws` | A periodic law that was never evaluated is evaluated once first. | It has no bounds until then, and OCCT searches from -1e100 for ever. |
+| `occt-topopebrep`, `ds/process_interferences_tool.rs`, `fun_select3d_i` | An interference that another one stands for leaves the list it is in. | OCCT removes it from another list, with an iterator of this one. That breaks both lists, and other interferences get lost. Fillets do not reach it. |
