@@ -6,7 +6,7 @@ use occt_hlr::hlralgo::Projector;
 use occt_hlr::hlrbrep::{compound_of_edges, Algo, TypeOfResultingEdge as Kind};
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_prim::api::{MakeBox, MakeOneAxis};
-use occt_topo::{Edge, Explorer, Shape, ShapeEnum};
+use occt_topo::{Builder, Edge, Explorer, Shape, ShapeEnum};
 use std::f64::consts::FRAC_1_SQRT_2 as S;
 
 /// The length of all seen and of all hidden lines, sharp and outline.
@@ -73,4 +73,17 @@ fn lengths_do_not_change_when_the_page_is_turned() {
             assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "{got:?} for {want:?}");
         }
     }
+}
+
+/// OCCT reads an edge that is not there where a face has a wire without edges.
+#[test]
+fn a_wire_without_edges_changes_nothing() {
+    let ax = Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), dir(0.3, 0.5, 0.7));
+    let plain = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().into_shape();
+    let with_wire = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().into_shape();
+    for f in Explorer::find(&with_wire, ShapeEnum::Face) {
+        f.set_free(true);
+        Builder.add(&f, Builder.make_wire().as_shape()).unwrap();
+    }
+    assert_eq!(lengths(&with_wire, &ax), lengths(&plain, &ax));
 }

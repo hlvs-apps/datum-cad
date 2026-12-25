@@ -39,23 +39,26 @@ static std::string line(const Contap_Line& l) {
   return s + "]}";
 }
 
-int main() {
+// With an argument: where the normal has an angle to the direction, 0.3 or -0.2, instead of a right one.
+int main(int argc, char**) {
   Out o;
   o.begin("hlr_contour");
+  for (double draft : argc > 1 ? std::vector<double>{0.3, -0.2} : std::vector<double>{0.0})
   for (const hlr::Body& b : hlr::bodies()) {
-    o.case_("{\"body\":" + str(b.name) + ",\"text\":" + hlr::quoted(b.text) + "}");
+    if (draft >= 0) o.case_("{\"body\":" + str(b.name) + ",\"text\":" + hlr::quoted(b.text) + "}");
     for (const hlr::View& w : hlr::views()) {
+      if (draft != 0 && w.persp) continue;
       gp_Trsf tr = hlr::projector(w).Transformation();
       tr.Invert();
       gp_Vec z(0, 0, 1);
       z.Transform(tr);
-      std::string s = "{\"on\":" + str(b.name) + ",\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"z\":" + arr({z.X(), z.Y(), z.Z()}) + ",\"focus\":" + num(w.focus) + ",\"faces\":[";
+      std::string s = "{\"on\":" + str(b.name) + ",\"view\":" + str(w.name) + ",\"persp\":" + (w.persp ? "true" : "false") + ",\"z\":" + arr({z.X(), z.Y(), z.Z()}) + ",\"focus\":" + num(w.focus) + (draft != 0 ? ",\"draft\":" + num(draft) : "") + ",\"faces\":[";
       bool first = true;
       for (TopExp_Explorer e(b.shape, TopAbs_FACE); e.More(); e.Next()) {
         TopoDS_Face f = TopoDS::Face(e.Current().Oriented(TopAbs_FORWARD));
         BRepTopAdaptor_Tool t(f, Precision::PConfusion());
         Contap_Contour c;
-        if (w.persp) { gp_Pnt eye; eye.SetXYZ(w.focus * z.XYZ()); c.Init(eye); } else c.Init(gp_Dir(z));
+        if (w.persp) { gp_Pnt eye; eye.SetXYZ(w.focus * z.XYZ()); c.Init(eye); } else if (draft != 0) c.Init(gp_Dir(z), draft); else c.Init(gp_Dir(z));
         if (!first) s += ",";
         first = false;
         try {

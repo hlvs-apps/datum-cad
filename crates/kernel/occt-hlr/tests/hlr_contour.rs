@@ -70,7 +70,17 @@ fn vertices(l: &ContapLine) -> Vec<Vec<f64>> {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn contours() {
-    let (bodies, cases) = bodies_and_cases("hlr_contour");
+    compare("hlr_contour");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn draft_contours() {
+    compare("hlr_contour_draft");
+}
+
+fn compare(golden: &str) {
+    let (bodies, cases) = bodies_and_cases(golden);
     let mut agree = Agreement::default();
     let (mut faces, mut wrong) = (0, Vec::new());
     for c in &cases {
@@ -82,10 +92,12 @@ fn contours() {
         } else {
             // gp_Dir(Vecz), then Init(gp_Vec) and Set(gp_Dir), as HLRTopoBRep_OutLiner does.
             let d = Dir::from_vec(z).unwrap();
-            View::Direction(Dir::from_vec(Vec3::from_dir(&d)).unwrap())
+            let d = Dir::from_vec(Vec3::from_dir(&d)).unwrap();
+            c.get("draft").map_or(View::Direction(d), |a| View::draft(d, f(a)))
         };
         let want = c["faces"].as_array().unwrap();
         let shapes: Vec<_> = Explorer::find(&bodies[on], ShapeEnum::Face).collect();
+        let view = if let Some(a) = c.get("draft") { format!("{view} with a draft of {a}") } else { view.to_string() };
         assert_eq!(shapes.len(), want.len());
         for (i, (s, want)) in shapes.iter().zip(want).enumerate() {
             faces += 1;
@@ -119,5 +131,5 @@ fn contours() {
         }
     }
     assert!(wrong.is_empty(), "{} of {faces} faces have other lines:\n{}", wrong.len(), wrong.join("\n"));
-    agree.assert_within("hlr_contour", 0);
+    agree.assert_within(golden, 0);
 }

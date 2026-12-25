@@ -16,7 +16,7 @@ pub mod projector;
 
 pub use blocks::{EdgesBlock, WiresBlock};
 pub use edge_status::{EdgeIterator, EdgeStatus};
-pub use interference::{Coincidence, Interference, InterferenceList, Intersection};
+pub use interference::{Coincidence, Interference, Intersection};
 pub use intrv::{Interval, Intervals, IntrvPosition};
 pub use minmax::{add_min_max, decode_min_max, encode_min_max, enlarge_min_max, init_min_max, size_box, update_min_max, MinMaxIndices};
 pub use poly_algo::PolyAlgo;

@@ -6,6 +6,7 @@
 | `occt-intss`, `intersection/seams.rs`, `near_parallel_starts` | Two cylinders with axes up to 0.02 rad apart are walked along the line, from computed start points. | The method that goes round the cylinder in steps of its angle steps over such lines (#226). |
 | `occt-intana`, `int_quad_quad.rs` | Any number of curves instead of 12; curves without length are left out. | Pairs of cones need 14 (#115); a curve without length made a boolean run for ever (#86). |
 | `occt-hlr`, `hlralgo/projector.rs`, `project_2d` | A projected point is set from every view. | From the third of the standard views (`TrsfType` 0) OCCT computes the point and forgets to give it back, so all of the drawing lies in one point: a cylinder came out hidden where it is seen. |
+| `occt-hlr`, `hlrbrep/edge_data.rs`, `FaceIterator` | A wire without edges, or with degenerated ones only, is passed over. | OCCT stops there and reads an edge that is not there. |
 | `occt-bop`, `build()` after `new()` | Does not run the boolean a second time. | OCCT does it again on arguments whose tolerances the first run raised. |
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `mesh_algo.rs`, `init_splitter` | A wire of edges inside of a face is no border of it. | OCCT takes two such edges that meet for an outline without area, all of the face lies outside of that, and it gets no nodes: half a ring that lies on a plate had 162 triangles (#159). |
