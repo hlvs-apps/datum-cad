@@ -52,10 +52,10 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut tol = tolerance.abs();
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
+        let dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
         let mut firstparam: f64;
         let mut lastparam: f64;
         s.well_done = false;
@@ -84,14 +84,14 @@ impl Circ2dTanOnRadGeo {
                 coef.set(1, radius)?;
                 coef.set(2, -radius)?;
             }
-            let mut d1 = Domain::default();
+            let d1 = Domain::default();
             let mut intp: Intersection;
             for jcote1 in 1..=nbrcote1 {
                 let h_cu1 = cu1;
-                let mut c2 = OffsetAdaptorCurve2d::new(h_cu1, -coef.at(jcote1)?);
+                let c2 = OffsetAdaptorCurve2d::new(h_cu1, -coef.at(jcote1)?);
                 firstparam = cmax(c2.first_parameter(), thefirst);
                 lastparam = cmin(c2.last_parameter(), thelast);
-                let mut d2 = Domain::new(
+                let d2 = Domain::new(
                     &c2.value(firstparam)?,
                     firstparam,
                     tol,
@@ -105,7 +105,7 @@ impl Circ2dTanOnRadGeo {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                             s.nbr_sol += 1;
-                            let mut center = *intp.point(i)?.value();
+                            let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             s.the_same1.set(s.nbr_sol, 0)?;
@@ -136,12 +136,12 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
+        let dirx = Dir2d::DX;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
         let mut firstparam: f64;
         let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut nbrcote1 = 0;
         s.well_done = false;
         s.nbr_sol = 0;
@@ -180,10 +180,10 @@ impl Circ2dTanOnRadGeo {
             let mut intp: Intersection;
             for jcote1 in 1..=nbrcote1 {
                 let h_cu1 = cu1;
-                let mut c2 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
+                let c2 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
                 firstparam = cmax(c2.first_parameter(), thefirst);
                 lastparam = cmin(c2.last_parameter(), thelast);
-                let mut d2 = Domain::new(
+                let d2 = Domain::new(
                     &c2.value(firstparam)?,
                     firstparam,
                     tol,
@@ -197,7 +197,7 @@ impl Circ2dTanOnRadGeo {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                             s.nbr_sol += 1;
-                            let mut center = *intp.point(i)?.value();
+                            let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             s.the_same1.set(s.nbr_sol, 0)?;
@@ -228,12 +228,12 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
+        let dirx = Dir2d::DX;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
         let mut firstparam: f64;
         let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut nbrcote1 = 0;
         s.well_done = false;
         s.nbr_sol = 0;
@@ -245,9 +245,9 @@ impl Circ2dTanOnRadGeo {
             return Err(Error::BadQualifier);
         }
         let mut cote1: Arr1<f64> = Arr1::new(2);
-        let mut c1 = qualified1.qualified();
-        let mut center1 = *c1.location();
-        let mut r1 = c1.radius();
+        let c1 = qualified1.qualified();
+        let center1 = *c1.location();
+        let r1 = c1.radius();
         if radius < 0.0 {
             return Err(Error::NegativeValue);
         } else {
@@ -264,7 +264,7 @@ impl Circ2dTanOnRadGeo {
             }
             let mut intp: Intersection;
             for jcote1 in 1..=nbrcote1 {
-                let mut circ = circ2d(&c1.x_axis(), r1 + cote1.at(jcote1)?);
+                let circ = circ2d(&c1.x_axis(), r1 + cote1.at(jcote1)?);
                 let mut d1 = Domain::new(
                     &elclib::value_circ2d(0.0, &circ),
                     0.0,
@@ -276,7 +276,7 @@ impl Circ2dTanOnRadGeo {
                 d1.set_equivalent_parameters(0.0, 2.0 * PI)?;
                 firstparam = cmax(on_curv.first_parameter(), thefirst);
                 lastparam = cmin(on_curv.last_parameter(), thelast);
-                let mut d2 = Domain::new(
+                let d2 = Domain::new(
                     &on_curv.value(firstparam)?,
                     firstparam,
                     tol,
@@ -290,9 +290,9 @@ impl Circ2dTanOnRadGeo {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                             s.nbr_sol += 1;
-                            let mut center = *intp.point(i)?.value();
+                            let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                            let mut distcc1 = center.distance(&center1);
+                            let distcc1 = center.distance(&center1);
                             if !qualified1.is_unqualified() {
                                 s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             } else if (distcc1 + radius - r1).abs() < tol {
@@ -331,12 +331,12 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
+        let dirx = Dir2d::DX;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
         let mut firstparam: f64;
         let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified()) {
@@ -344,10 +344,10 @@ impl Circ2dTanOnRadGeo {
         }
         let mut nbrcote1 = 0;
         let mut cote1: Arr1<f64> = Arr1::new(2);
-        let mut l1 = qualified1.qualified();
-        let mut origin1 = *l1.location();
-        let mut dir1 = *l1.direction();
-        let mut norm1 = dir2d(-dir1.y(), dir1.x());
+        let l1 = qualified1.qualified();
+        let origin1 = *l1.location();
+        let dir1 = *l1.direction();
+        let norm1 = dir2d(-dir1.y(), dir1.x());
         if radius < 0.0 {
             return Err(Error::NegativeValue);
         } else {
@@ -364,12 +364,12 @@ impl Circ2dTanOnRadGeo {
             }
             let mut intp: Intersection;
             for jcote1 in 1..=nbrcote1 {
-                let mut point = Pnt2d::from_xy(dir1.xy() + cote1.at(jcote1)? * norm1.xy());
-                let mut line = Lin2d::new(point, dir1);
-                let mut d1 = Domain::default();
+                let point = Pnt2d::from_xy(dir1.xy() + cote1.at(jcote1)? * norm1.xy());
+                let line = Lin2d::new(point, dir1);
+                let d1 = Domain::default();
                 firstparam = cmax(on_curv.first_parameter(), thefirst);
                 lastparam = cmin(on_curv.last_parameter(), thelast);
-                let mut d2 = Domain::new(
+                let d2 = Domain::new(
                     &on_curv.value(firstparam)?,
                     firstparam,
                     tol,
@@ -383,9 +383,9 @@ impl Circ2dTanOnRadGeo {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                             s.nbr_sol += 1;
-                            let mut center = *intp.point(i)?.value();
+                            let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                            let mut dc1 = dir2d_xy(origin1.xy() - center.xy());
+                            let dc1 = dir2d_xy(origin1.xy() - center.xy());
                             if !qualified1.is_unqualified() {
                                 s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             } else if dc1.dot(&norm1) > 0.0 {
@@ -422,12 +422,12 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
+        let dirx = Dir2d::DX;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
         let mut firstparam: f64;
         let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut nbrcote1 = 0;
         s.well_done = false;
         s.nbr_sol = 0;
@@ -457,10 +457,10 @@ impl Circ2dTanOnRadGeo {
             let mut intp = GInter::new();
             for jcote1 in 1..=nbrcote1 {
                 let h_cu1 = cu1;
-                let mut c1 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
+                let c1 = OffsetAdaptorCurve2d::new(h_cu1, -cote1.at(jcote1)?);
                 firstparam = cmax(c1.first_parameter(), thefirst);
                 lastparam = cmin(c1.last_parameter(), thelast);
-                let mut d1 = Domain::new(
+                let d1 = Domain::new(
                     &c1.value(firstparam)?,
                     firstparam,
                     tol,
@@ -469,10 +469,10 @@ impl Circ2dTanOnRadGeo {
                     tol,
                 );
                 let h_on_curv = on_curv;
-                let mut c2 = OffsetAdaptorCurve2d::unloaded(h_on_curv);
+                let c2 = OffsetAdaptorCurve2d::unloaded(h_on_curv);
                 firstparam = cmax(c2.first_parameter(), thefirst);
                 lastparam = cmin(c2.last_parameter(), thelast);
-                let mut d2 = Domain::new(
+                let d2 = Domain::new(
                     &c2.value(firstparam)?,
                     firstparam,
                     tol,
@@ -486,7 +486,7 @@ impl Circ2dTanOnRadGeo {
                         let mut i = 1;
                         while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                             s.nbr_sol += 1;
-                            let mut center = *intp.point(i)?.value();
+                            let center = *intp.point(i)?.value();
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                             s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             s.the_same1.set(s.nbr_sol, 0)?;
@@ -517,18 +517,18 @@ impl Circ2dTanOnRadGeo {
     ) -> Result<Circ2dTanOnRadGeo> {
         let mut s = Circ2dTanOnRadGeo::empty(NB_SOL_MAX);
 
-        let mut dirx = Dir2d::DX;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
+        let tol = tolerance.abs();
         s.well_done = false;
         s.nbr_sol = 0;
         if radius < 0.0 {
             return Err(Error::NegativeValue);
         } else {
-            let mut circ = circ2d(&Ax2d::new(*point1, Dir2d::DX), radius);
+            let circ = circ2d(&Ax2d::new(*point1, Dir2d::DX), radius);
             let mut d1 = Domain::new(
                 &elclib::value_circ2d(0.0, &circ),
                 0.0,
@@ -540,7 +540,7 @@ impl Circ2dTanOnRadGeo {
             d1.set_equivalent_parameters(0.0, 2.0 * PI)?;
             firstparam = cmax(on_curv.first_parameter(), thefirst);
             lastparam = cmin(on_curv.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &on_curv.value(firstparam)?,
                 firstparam,
                 tol,
@@ -548,13 +548,13 @@ impl Circ2dTanOnRadGeo {
                 lastparam,
                 tol,
             );
-            let mut intp = int_conic_curve(&Conic2d::Circ(circ), &d1, on_curv, &d2, tol, tol)?;
+            let intp = int_conic_curve(&Conic2d::Circ(circ), &d1, on_curv, &d2, tol, tol)?;
             if intp.is_done() {
                 if !intp.is_empty()? {
                     let mut i = 1;
                     while i <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
                         s.nbr_sol += 1;
-                        let mut center = *intp.point(i)?.value();
+                        let center = *intp.point(i)?.value();
                         s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                         s.qualifier1.set(s.nbr_sol, Position::NoQualifier)?;
                         s.the_same1.set(s.nbr_sol, 0)?;

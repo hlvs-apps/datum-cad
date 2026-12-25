@@ -10,7 +10,9 @@ use crate::error::{Error, Result};
 use crate::util::{cmax, RESOLUTION};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_gp::{elclib, Circ2d, Dir2d, Lin2d, Pnt2d, Vec2d, XY};
-use occt_math::{Function, FunctionSet, FunctionSetWithDerivatives, FunctionWithDerivative, Matrix, Vector};
+use occt_math::{
+    Function, FunctionSet, FunctionSetRoot, FunctionSetWithDerivatives, FunctionWithDerivative, Matrix, Vector,
+};
 
 /// An argument of a set of equations.
 #[derive(Clone, Copy)]
@@ -189,6 +191,15 @@ impl<'a> FunctionTanObl<'a> {
             dir.crossed(vec2.xy()) / norme_d1 - vec1.xy().dot(vec2.xy()) * dir.crossed(vec1.xy()) / norme_d1;
         Ok((fval, deriv))
     }
+}
+
+/// math_FunctionSetRoot(F, Tolerance). Perform throws Standard_DimensionError when it is started from a point with
+/// as many numbers as the tolerance and that is not the number of variables; this is found here.
+pub(super) fn set_root<F: FunctionSetWithDerivatives>(f: &F, tolerance: &Vector) -> Result<FunctionSetRoot> {
+    if f.nb_variables() != tolerance.length() {
+        return Err(Error::Dimension);
+    }
+    Ok(FunctionSetRoot::with_tolerance(f, tolerance, 100))
 }
 
 /// math_FunctionSetWithDerivatives from `evaluate` and `jacobian`.

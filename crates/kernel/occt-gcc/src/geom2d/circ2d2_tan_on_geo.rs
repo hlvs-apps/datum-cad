@@ -65,15 +65,17 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
+        let tol = tolerance.abs();
         s.nbr_sol = 0;
         let mut rbid: Arr1<f64> = Arr1::new(2);
         let mut r_bid: Arr1<f64> = Arr1::new(2);
-        let mut radius: Arr1<f64> = Arr1::new(2);
+        // OCCT has room for 2 and reads past it. An entry that was never written fits no qualifier.
+            let mut radius: Arr1<f64> = Arr1::new(4);
+            radius.init(f64::INFINITY);
         if !(qualified1.is_enclosed()
             || qualified1.is_enclosing()
             || qualified1.is_outside()
@@ -85,22 +87,22 @@ impl Circ2d2TanOnGeo {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut c2 = qualified2.qualified();
+        let c1 = qualified1.qualified();
+        let c2 = qualified2.qualified();
         let mut r1 = c1.radius();
         let mut r2 = c2.radius();
-        let mut dirx = Dir2d::DX;
-        let mut center1 = *c1.location();
-        let mut center2 = *c2.location();
-        let mut bis = Circ2dBisec::circ_circ(&c1, &c2)?;
+        let dirx = Dir2d::DX;
+        let center1 = *c1.location();
+        let center2 = *c2.location();
+        let bis = Circ2dBisec::circ_circ(&c1, &c2)?;
         if bis.is_done() {
             let mut intp: Intersection;
-            let mut nbsolution = bis.nb_solutions()?;
+            let nbsolution = bis.nb_solutions()?;
             let h_cu2 = on_curv;
-            let mut cu2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let cu2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(cu2.first_parameter(), thefirst);
             lastparam = cmin(cu2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &cu2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -108,14 +110,14 @@ impl Circ2d2TanOnGeo {
                 lastparam,
                 tol,
             );
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
             for i in 1..=nbsolution {
-                let mut sol = bis.this_solution(i)?;
-                let mut type_ = sol.arc_type();
+                let sol = bis.this_solution(i)?;
+                let type_ = sol.arc_type();
                 match type_ {
                     IType::Cir => {
-                        let mut circ = sol.circle()?;
+                        let circ = sol.circle()?;
                         let mut d1 = Domain::new(
                             &elclib::value_circ2d(0.0, &circ),
                             0.0,
@@ -128,7 +130,7 @@ impl Circ2d2TanOnGeo {
                         intp = int_conic_curve(&Conic2d::Circ(circ), &d1, &cu2, &d2, tol1, tol2)?;
                     }
                     IType::Ell => {
-                        let mut elips = sol.ellipse()?;
+                        let elips = sol.ellipse()?;
                         let mut d1 = Domain::new(
                             &elclib::value_elips2d(0.0, &elips),
                             0.0,
@@ -141,8 +143,8 @@ impl Circ2d2TanOnGeo {
                         intp = int_conic_curve(&Conic2d::Elips(elips), &d1, &cu2, &d2, tol1, tol2)?;
                     }
                     IType::Hpr => {
-                        let mut hypr = sol.hyperbola()?;
-                        let mut d1 = Domain::new(
+                        let hypr = sol.hyperbola()?;
+                        let d1 = Domain::new(
                             &elclib::value_hypr2d(-4.0, &hypr),
                             -4.0,
                             tol1,
@@ -153,8 +155,8 @@ impl Circ2d2TanOnGeo {
                         intp = int_conic_curve(&Conic2d::Hypr(hypr), &d1, &cu2, &d2, tol1, tol2)?;
                     }
                     IType::Lin => {
-                        let mut line = sol.line()?;
-                        let mut d1 = Domain::default();
+                        let line = sol.line()?;
+                        let d1 = Domain::default();
                         intp = int_conic_curve(&Conic2d::Lin(line), &d1, &cu2, &d2, tol1, tol2)?;
                     }
                     _ => {
@@ -164,9 +166,9 @@ impl Circ2d2TanOnGeo {
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         for j in 1..=intp.nb_points()? {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = center.distance(c1.location());
-                            let mut dist2 = center.distance(c2.location());
+                            let center = *intp.point(j)?.value();
+                            let dist1 = center.distance(c1.location());
+                            let dist2 = center.distance(c2.location());
                             let mut nbsol = 0;
                             let mut nnsol = 0;
                             r1 = c1.radius();
@@ -217,8 +219,8 @@ impl Circ2d2TanOnGeo {
                                     s.nbr_sol += 1;
                                     s.cirsol
                                         .set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius.at(k)?))?;
-                                    let mut distcc1 = center.distance(&center1);
-                                    let mut distcc2 = center.distance(&center2);
+                                    let distcc1 = center.distance(&center1);
+                                    let distcc2 = center.distance(&center2);
                                     if !qualified1.is_unqualified() {
                                         s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                     } else if (distcc1 + radius.at(i)? - r1).abs() < tol {
@@ -241,7 +243,7 @@ impl Circ2d2TanOnGeo {
                                         s.the_same1.set(s.nbr_sol, 1)?;
                                     } else {
                                         s.the_same1.set(s.nbr_sol, 0)?;
-                                        let mut dc1 = dir2d_xy(c1.location().xy() - center.xy());
+                                        let dc1 = dir2d_xy(c1.location().xy() - center.xy());
                                         s.pnttg1sol
                                             .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(k)? * dc1.xy()))?;
                                         s.par1sol.set(
@@ -260,7 +262,7 @@ impl Circ2d2TanOnGeo {
                                         s.the_same2.set(s.nbr_sol, 1)?;
                                     } else {
                                         s.the_same2.set(s.nbr_sol, 0)?;
-                                        let mut dc2 = dir2d_xy(c2.location().xy() - center.xy());
+                                        let dc2 = dir2d_xy(c2.location().xy() - center.xy());
                                         s.pnttg2sol
                                             .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius.at(k)? * dc2.xy()))?;
                                         s.par2sol.set(
@@ -299,12 +301,12 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
         s.nbr_sol = 0;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut radius: f64;
         if !(qualified1.is_enclosed()
             || qualified1.is_enclosing()
@@ -314,25 +316,25 @@ impl Circ2d2TanOnGeo {
         {
             return Err(Error::BadQualifier);
         }
-        let mut dirx = Dir2d::DX;
-        let mut c1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
-        let mut origin2 = *l2.location();
-        let mut dir2 = *l2.direction();
-        let mut norm_l2 = dir2d(-dir2.y(), dir2.x());
-        let mut bis = CircLin2dBisec::circ_lin(&c1, &l2)?;
+        let dirx = Dir2d::DX;
+        let c1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
+        let origin2 = *l2.location();
+        let dir2 = *l2.direction();
+        let norm_l2 = dir2d(-dir2.y(), dir2.x());
+        let bis = CircLin2dBisec::circ_lin(&c1, &l2)?;
         if bis.is_done() {
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
             let mut intp: Intersection;
-            let mut nbsolution = bis.nb_solutions()?;
+            let nbsolution = bis.nb_solutions()?;
             let h_cu2 = on_curv;
-            let mut c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(c2.first_parameter(), thefirst);
             lastparam = cmin(c2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &c2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -341,17 +343,17 @@ impl Circ2d2TanOnGeo {
                 tol,
             );
             for i in 1..=nbsolution {
-                let mut sol = bis.this_solution(i)?;
-                let mut type_ = sol.arc_type();
+                let sol = bis.this_solution(i)?;
+                let type_ = sol.arc_type();
                 match type_ {
                     IType::Lin => {
-                        let mut line = sol.line()?;
-                        let mut d1 = Domain::default();
+                        let line = sol.line()?;
+                        let d1 = Domain::default();
                         intp = int_conic_curve(&Conic2d::Lin(line), &d1, &c2, &d2, tol1, tol2)?;
                     }
                     IType::Par => {
-                        let mut parab = sol.parabola()?;
-                        let mut d1 = Domain::new(
+                        let parab = sol.parabola()?;
+                        let d1 = Domain::new(
                             &elclib::value_parab2d(-40.0, &parab),
                             -40.0,
                             tol1,
@@ -369,8 +371,8 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = center.distance(&center1);
+                            let center = *intp.point(j)?.value();
+                            let dist1 = center.distance(&center1);
                             let mut ok = false;
                             if qualified1.is_enclosed() {
                                 if dist1 - r1 < tol {
@@ -404,7 +406,7 @@ impl Circ2d2TanOnGeo {
                                 s.nbr_sol += 1;
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                                 let mut dc2 = dir2d_xy(origin2.xy() - center.xy());
-                                let mut distcc1 = center.distance(&center1);
+                                let distcc1 = center.distance(&center1);
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                 } else if (distcc1 + radius - r1).abs() < tol {
@@ -425,7 +427,7 @@ impl Circ2d2TanOnGeo {
                                     s.the_same1.set(s.nbr_sol, 1)?;
                                 } else {
                                     s.the_same1.set(s.nbr_sol, 0)?;
-                                    let mut dc1 = dir2d_xy(center1.xy() - center.xy());
+                                    let dc1 = dir2d_xy(center1.xy() - center.xy());
                                     s.pnttg1sol
                                         .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius * dc1.xy()))?;
                                     s.par1sol.set(
@@ -436,7 +438,7 @@ impl Circ2d2TanOnGeo {
                                         .set(s.nbr_sol, elclib::parameter_circ2d(&c1, &s.pnttg1sol.at(s.nbr_sol)?))?;
                                 }
                                 s.the_same2.set(s.nbr_sol, 0)?;
-                                let mut sign = dc2.dot(&dir2d(-dir2.y(), dir2.x()));
+                                let sign = dc2.dot(&dir2d(-dir2.y(), dir2.x()));
                                 dc2 = dir2d_xy(sign * XY::new(-dir2.y(), dir2.x()));
                                 s.pnttg2sol
                                     .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius * dc2.xy()))?;
@@ -469,38 +471,38 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified())
             || !(qualified2.is_enclosed() || qualified2.is_outside() || qualified2.is_unqualified())
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut radius = 0.0;
-        let mut dirx = Dir2d::DX;
-        let mut l1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
-        let mut dir1 = *l1.direction();
-        let mut dir2 = *l2.direction();
-        let mut dnor1 = dir2d(-dir1.y(), dir1.x());
-        let mut dnor2 = dir2d(-dir2.y(), dir2.x());
-        let mut origin1 = *l1.location();
-        let mut origin2 = *l2.location();
-        let mut bis = Lin2dBisec::lin_lin(&l1, &l2)?;
+        let dirx = Dir2d::DX;
+        let l1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
+        let dir1 = *l1.direction();
+        let dir2 = *l2.direction();
+        let dnor1 = dir2d(-dir1.y(), dir1.x());
+        let dnor2 = dir2d(-dir2.y(), dir2.x());
+        let origin1 = *l1.location();
+        let origin2 = *l2.location();
+        let bis = Lin2dBisec::lin_lin(&l1, &l2)?;
         if bis.is_done() {
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
             let mut intp: Intersection;
-            let mut nbsolution = bis.nb_solutions()?;
+            let nbsolution = bis.nb_solutions()?;
             let h_cu2 = on_curv;
-            let mut c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(c2.first_parameter(), thefirst);
             lastparam = cmin(c2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &c2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -508,16 +510,16 @@ impl Circ2d2TanOnGeo {
                 lastparam,
                 tol,
             );
-            let mut d1 = Domain::default();
+            let d1 = Domain::default();
             for i in 1..=nbsolution {
                 intp = int_conic_curve(&Conic2d::Lin(bis.this_solution(i)?), &d1, &c2, &d2, tol1, tol2)?;
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
-                            let mut center = *intp.point(j)?.value();
-                            let mut dist1 = l1.distance(&center);
-                            let mut dist2 = l2.distance(&center);
+                            let center = *intp.point(j)?.value();
+                            let dist1 = l1.distance(&center);
+                            let dist2 = l2.distance(&center);
                             let mut ok = false;
                             if qualified1.is_enclosed() {
                                 if (origin1.x() - center.x()) * -dir1.y() + (origin1.y() - center.y()) * dir1.x() <= 0.0
@@ -613,10 +615,10 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed()
             || qualified1.is_enclosing()
@@ -625,23 +627,23 @@ impl Circ2d2TanOnGeo {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         let mut radius: f64;
-        let mut dirx = Dir2d::DX;
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
-        let mut center1 = *c1.location();
-        let mut bis = CircPnt2dBisec::circ_pnt(&c1, point2)?;
+        let dirx = Dir2d::DX;
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
+        let center1 = *c1.location();
+        let bis = CircPnt2dBisec::circ_pnt(&c1, point2)?;
         if bis.is_done() {
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
             let mut intp: Intersection;
-            let mut nbsolution = bis.nb_solutions()?;
+            let nbsolution = bis.nb_solutions()?;
             let h_cu2 = on_curv;
-            let mut c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(c2.first_parameter(), thefirst);
             lastparam = cmin(c2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &c2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -650,11 +652,11 @@ impl Circ2d2TanOnGeo {
                 tol,
             );
             for i in 1..=nbsolution {
-                let mut sol = bis.this_solution(i)?;
-                let mut type_ = sol.arc_type();
+                let sol = bis.this_solution(i)?;
+                let type_ = sol.arc_type();
                 match type_ {
                     IType::Cir => {
-                        let mut circ = sol.circle()?;
+                        let circ = sol.circle()?;
                         let mut d1 = Domain::new(
                             &elclib::value_circ2d(0.0, &circ),
                             0.0,
@@ -667,12 +669,12 @@ impl Circ2d2TanOnGeo {
                         intp = int_conic_curve(&Conic2d::Circ(circ), &d1, &c2, &d2, tol1, tol2)?;
                     }
                     IType::Lin => {
-                        let mut line = sol.line()?;
-                        let mut d1 = Domain::default();
+                        let line = sol.line()?;
+                        let d1 = Domain::default();
                         intp = int_conic_curve(&Conic2d::Lin(line), &d1, &c2, &d2, tol1, tol2)?;
                     }
                     IType::Ell => {
-                        let mut elips = sol.ellipse()?;
+                        let elips = sol.ellipse()?;
                         let mut d1 = Domain::new(
                             &elclib::value_elips2d(0.0, &elips),
                             0.0,
@@ -685,8 +687,8 @@ impl Circ2d2TanOnGeo {
                         intp = int_conic_curve(&Conic2d::Elips(elips), &d1, &c2, &d2, tol1, tol2)?;
                     }
                     IType::Hpr => {
-                        let mut hypr = sol.hyperbola()?;
-                        let mut d1 = Domain::new(
+                        let hypr = sol.hyperbola()?;
+                        let d1 = Domain::new(
                             &elclib::value_hypr2d(-4.0, &hypr),
                             -4.0,
                             tol1,
@@ -704,9 +706,9 @@ impl Circ2d2TanOnGeo {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
-                            let mut center = *intp.point(j)?.value();
+                            let center = *intp.point(j)?.value();
                             radius = center.distance(point2);
-                            let mut dist1 = center1.distance(&center);
+                            let dist1 = center1.distance(&center);
                             let mut ok = false;
                             if qualified1.is_enclosed() {
                                 if dist1 - r1 <= tol {
@@ -724,7 +726,7 @@ impl Circ2d2TanOnGeo {
                             if ok {
                                 s.nbr_sol += 1;
                                 s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
-                                let mut distcc1 = center.distance(&center1);
+                                let distcc1 = center.distance(&center1);
                                 if !qualified1.is_unqualified() {
                                     s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                                 } else if (distcc1 + radius - r1).abs() < tol {
@@ -739,7 +741,7 @@ impl Circ2d2TanOnGeo {
                                     s.the_same1.set(s.nbr_sol, 1)?;
                                 } else {
                                     s.the_same1.set(s.nbr_sol, 0)?;
-                                    let mut dc1 = dir2d_xy(center1.xy() - center.xy());
+                                    let dc1 = dir2d_xy(center1.xy() - center.xy());
                                     s.pnttg1sol
                                         .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius * dc1.xy()))?;
                                     s.par1sol.set(s.nbr_sol, 0.0)?;
@@ -780,30 +782,30 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
+        let tol = tolerance.abs();
         s.nbr_sol = 0;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified()) {
             return Err(Error::BadQualifier);
         }
-        let mut dirx = Dir2d::DX;
-        let mut l1 = qualified1.qualified();
-        let mut origin1 = *l1.location();
-        let mut dir1 = *l1.direction();
-        let mut normal = dir2d(-dir1.y(), dir1.x());
-        let mut bis = LinPnt2dBisec::lin_pnt(&l1, point2)?;
+        let dirx = Dir2d::DX;
+        let l1 = qualified1.qualified();
+        let origin1 = *l1.location();
+        let dir1 = *l1.direction();
+        let normal = dir2d(-dir1.y(), dir1.x());
+        let bis = LinPnt2dBisec::lin_pnt(&l1, point2)?;
         if bis.is_done() {
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
-            let mut intp: Intersection;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
+            let intp: Intersection;
             let h_cu2 = on_curv;
-            let mut c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let c2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(c2.first_parameter(), thefirst);
             lastparam = cmin(c2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &c2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -811,17 +813,17 @@ impl Circ2d2TanOnGeo {
                 lastparam,
                 tol,
             );
-            let mut sol = bis.this_solution()?;
-            let mut type_ = sol.arc_type();
+            let sol = bis.this_solution()?;
+            let type_ = sol.arc_type();
             match type_ {
                 IType::Lin => {
-                    let mut line = sol.line()?;
-                    let mut d1 = Domain::default();
+                    let line = sol.line()?;
+                    let d1 = Domain::default();
                     intp = int_conic_curve(&Conic2d::Lin(line), &d1, &c2, &d2, tol1, tol2)?;
                 }
                 IType::Par => {
-                    let mut parab = sol.parabola()?;
-                    let mut d1 = Domain::new(
+                    let parab = sol.parabola()?;
+                    let d1 = Domain::new(
                         &elclib::value_parab2d(-40.0, &parab),
                         -40.0,
                         tol1,
@@ -839,8 +841,8 @@ impl Circ2d2TanOnGeo {
                 if !intp.is_empty()? {
                     let mut j = 1;
                     while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
-                        let mut center = *intp.point(j)?.value();
-                        let mut radius = l1.distance(&center);
+                        let center = *intp.point(j)?.value();
+                        let radius = l1.distance(&center);
                         let mut ok = false;
                         if qualified1.is_enclosed() {
                             if (origin1.x() - center.x()) * -dir1.y() + (origin1.y() - center.y()) * dir1.x() <= 0.0 {
@@ -857,7 +859,7 @@ impl Circ2d2TanOnGeo {
                             s.nbr_sol += 1;
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                             s.qualifier2.set(s.nbr_sol, Position::NoQualifier)?;
-                            let mut dc2 = dir2d_xy(origin1.xy() - center.xy());
+                            let dc2 = dir2d_xy(origin1.xy() - center.xy());
                             if !qualified1.is_unqualified() {
                                 s.qualifier1.set(s.nbr_sol, qualified1.qualifier())?;
                             } else if dc2.dot(&normal) > 0.0 {
@@ -868,7 +870,7 @@ impl Circ2d2TanOnGeo {
                             s.the_same1.set(s.nbr_sol, 0)?;
                             s.the_same2.set(s.nbr_sol, 0)?;
                             let mut dc1 = dir2d_xy(origin1.xy() - center.xy());
-                            let mut sign = dc1.dot(&dir2d(-dir1.y(), dir1.x()));
+                            let sign = dc1.dot(&dir2d(-dir1.y(), dir1.x()));
                             dc1 = dir2d_xy(sign * XY::new(-dir1.y(), dir1.x()));
                             s.pnttg1sol
                                 .set(s.nbr_sol, Pnt2d::from_xy(center.xy() + radius * dc1.xy()))?;
@@ -906,23 +908,23 @@ impl Circ2d2TanOnGeo {
         let mut s = Circ2d2TanOnGeo::empty(NB_SOL_MAX);
 
         s.well_done = false;
-        let mut thefirst = -100000.0;
-        let mut thelast = 100000.0;
-        let mut firstparam: f64;
-        let mut lastparam: f64;
-        let mut tol = tolerance.abs();
+        let thefirst = -100000.0;
+        let thelast = 100000.0;
+        let firstparam: f64;
+        let lastparam: f64;
+        let tol = tolerance.abs();
         s.nbr_sol = 0;
-        let mut dirx = Dir2d::DX;
-        let mut bis = Pnt2dBisec::pnt_pnt(point1, point2)?;
+        let dirx = Dir2d::DX;
+        let bis = Pnt2dBisec::pnt_pnt(point1, point2)?;
         if bis.is_done() {
-            let mut tol1 = tolerance.abs();
-            let mut tol2 = tol1;
-            let mut intp: Intersection;
+            let tol1 = tolerance.abs();
+            let tol2 = tol1;
+            let intp: Intersection;
             let h_cu2 = on_curv;
-            let mut cu2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
+            let cu2 = OffsetAdaptorCurve2d::new(h_cu2, 0.0);
             firstparam = cmax(cu2.first_parameter(), thefirst);
             lastparam = cmin(cu2.last_parameter(), thelast);
-            let mut d2 = Domain::new(
+            let d2 = Domain::new(
                 &cu2.value(firstparam)?,
                 firstparam,
                 tol,
@@ -930,15 +932,15 @@ impl Circ2d2TanOnGeo {
                 lastparam,
                 tol,
             );
-            let mut d1 = Domain::default();
+            let d1 = Domain::default();
             if bis.has_solution()? {
                 intp = int_conic_curve(&Conic2d::Lin(bis.this_solution()?), &d1, &cu2, &d2, tol1, tol2)?;
                 if intp.is_done() {
                     if !intp.is_empty()? {
                         let mut j = 1;
                         while j <= intp.nb_points()? && s.nbr_sol < NB_SOL_MAX {
-                            let mut center = *intp.point(j)?.value();
-                            let mut radius = point2.distance(&center);
+                            let center = *intp.point(j)?.value();
+                            let radius = point2.distance(&center);
                             s.nbr_sol += 1;
                             s.cirsol.set(s.nbr_sol, circ2d(&Ax2d::new(center, dirx), radius))?;
                             s.qualifier1.set(s.nbr_sol, Position::NoQualifier)?;

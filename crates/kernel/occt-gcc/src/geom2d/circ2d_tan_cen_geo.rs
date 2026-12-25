@@ -40,21 +40,21 @@ impl Circ2dTanCenGeo {
 
         let mut tol = tolerance.abs();
         let mut p_tan: Arr1<Pnt2d> = Arr1::new(2);
-        let mut index: Arr1<i32> = Arr1::new(2);
+        let index: Arr1<i32> = Arr1::new(2);
         let mut the_dist2: Arr1<f64> = Arr1::new(2);
         let mut the_param: Arr1<f64> = Arr1::new(2);
         the_dist2.set(1, f64::MAX)?;
         the_dist2.set(2, 0.0)?;
         let mut i = 1;
         let mut nbsol = 0;
-        let mut dirx = Dir2d::DX;
+        let dirx = Dir2d::DX;
         let mut the_par: f64;
         let curve = qualified1.qualified();
         let distmin = curve_tool::ext_pc2d(pcenter, curve, curve.first_parameter(), curve.last_parameter(), tol)?;
         if !distmin.is_done() {
             return Err(Error::Failure);
         }
-        let mut nbext = distmin.nb_ext()?;
+        let nbext = distmin.nb_ext()?;
         if nbext == 0 {
             return Err(Error::Failure);
         }
@@ -79,13 +79,13 @@ impl Circ2dTanCenGeo {
         }
         i = 1;
         while i <= nbsol {
-            let mut point1: Pnt2d;
-            let mut tan1: Vec2d;
+            let point1: Pnt2d;
+            let tan1: Vec2d;
             (point1, tan1) = curve_tool::d1(curve, the_param.at(i)?)?;
-            let mut normetan1 = tan1.magnitude();
-            let mut vec1 = Vec2d::from_points(&point1, pcenter);
-            let mut normevec1 = vec1.magnitude();
-            let mut dot1: f64;
+            let normetan1 = tan1.magnitude();
+            let vec1 = Vec2d::from_points(&point1, pcenter);
+            let normevec1 = vec1.magnitude();
+            let dot1: f64;
             if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                 dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
             } else {
@@ -93,7 +93,7 @@ impl Circ2dTanCenGeo {
             }
             tol = 1e-12;
             if dot1 <= tol {
-                let mut angle1 = vec1.angle(&tan1)?;
+                let angle1 = vec1.angle(&tan1)?;
                 if qualified1.is_unqualified()
                     || qualified1.is_enclosing() && angle1 <= 0.0
                     || qualified1.is_outside() && angle1 >= 0.0

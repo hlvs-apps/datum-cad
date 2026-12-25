@@ -49,15 +49,15 @@ impl Lin2dTanObl {
         s.paral2 = false;
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
+        let type1 = c1.get_type();
         // Appel a GccAna
         s.well_done = false;
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut lin = ana::Lin2dTanObl::circ_lin(&qc1, the_line, angle)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let lin = ana::Lin2dTanObl::circ_lin(&qc1, the_line, angle)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -82,16 +82,16 @@ impl Lin2dTanObl {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut a_first_par = c1.first_parameter();
-            let mut a_last_par = c1.last_parameter();
-            let mut a_nb_samples = curve_tool::nb_samples(c1);
-            let mut a_step = (a_last_par - a_first_par) / a_nb_samples as f64;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let a_first_par = c1.first_parameter();
+            let a_last_par = c1.last_parameter();
+            let a_nb_samples = curve_tool::nb_samples(c1);
+            let a_step = (a_last_par - a_first_par) / a_nb_samples as f64;
             let mut param1 = a_first_par;
             let mut i: i32;
             i = 0;
             while i <= a_nb_samples && s.nbr_sol < 2 {
-                let mut lin = Lin2dTanOblIter::curve_lin(&qc1, the_line, param1, tol_ang, angle)?;
+                let lin = Lin2dTanOblIter::curve_lin(&qc1, the_line, param1, tol_ang, angle)?;
                 if lin.is_done() {
                     if s.add(s.nbr_sol + 1, &lin, tol_ang, c1)? {
                         s.nbr_sol += 1;
@@ -117,15 +117,15 @@ impl Lin2dTanObl {
         s.paral2 = false;
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
+        let type1 = c1.get_type();
         // Appel a GccAna
         s.well_done = false;
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut lin = ana::Lin2dTanObl::circ_lin(&qc1, the_line, angle)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let lin = ana::Lin2dTanObl::circ_lin(&qc1, the_line, angle)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -150,8 +150,8 @@ impl Lin2dTanObl {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut lin = Lin2dTanOblIter::curve_lin(&qc1, the_line, tol_ang, param1, angle)?;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let lin = Lin2dTanOblIter::curve_lin(&qc1, the_line, tol_ang, param1, angle)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.linsol.set(1, lin.this_solution()?)?;
@@ -253,13 +253,13 @@ impl Lin2dTanObl {
         the_c1: &Geom2dAdaptorCurve,
     ) -> Result<bool> {
         let mut i: i32;
-        let mut a_par1sol: f64;
-        let mut a_par2sol: f64;
-        let mut a_par1arg: f64;
-        let mut a_par2arg: f64;
-        let mut a_pnt1_sol: Pnt2d;
-        let mut a_pnt2_sol: Pnt2d;
-        let mut a_lin = the_lin.this_solution()?;
+        let a_par1sol: f64;
+        let a_par2sol: f64;
+        let a_par1arg: f64;
+        let a_par2arg: f64;
+        let a_pnt1_sol: Pnt2d;
+        let a_pnt2_sol: Pnt2d;
+        let a_lin = the_lin.this_solution()?;
         (a_par1sol, a_par1arg, a_pnt1_sol) = the_lin.tangency1()?;
         (a_par2sol, a_par2arg, a_pnt2_sol) = the_lin.intersection2()?;
         i = 1;
@@ -270,9 +270,9 @@ impl Lin2dTanObl {
             }
             i += 1;
         }
-        let mut a_lin_dir = *a_lin.direction();
-        let mut a_v_tan: Vec2d;
-        let mut a_point: Pnt2d;
+        let a_lin_dir = *a_lin.direction();
+        let a_v_tan: Vec2d;
+        let a_point: Pnt2d;
         (a_point, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;
         if a_lin_dir.crossed(&dir2d_vec(a_v_tan)).abs() > the_tol {
             return Ok(false);

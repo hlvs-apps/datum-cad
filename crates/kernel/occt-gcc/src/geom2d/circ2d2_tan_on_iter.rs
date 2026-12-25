@@ -3,13 +3,13 @@
 
 use super::curve_tool;
 use super::curve_tool::QualifiedCurve;
-use super::functions::{Elem, FunctionTanCuCuOnCu};
+use super::functions::{set_root, Elem, FunctionTanCuCuOnCu};
 use crate::ent::{Position, QualifiedCirc, QualifiedLin};
 use crate::error::{Error, Result};
 use crate::util::{circ2d, cmax, RESOLUTION};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_gp::{elclib, sin_cos, Ax2d, Circ2d, Dir2d, Lin2d, Pnt2d, Vec2d, XY};
-use occt_math::{FunctionSetRoot, Vector};
+use occt_math::Vector;
 use std::f64::consts::PI;
 
 #[derive(Clone, Debug)]
@@ -70,7 +70,7 @@ impl Circ2d2TanOnIter {
         s.pararg2 = 0.0;
         s.parcen3 = 0.0;
         s.well_done = false;
-        let mut tol = tolang.abs();
+        let tol = tolang.abs();
         s.qualifier1 = Position::NoQualifier;
         s.qualifier2 = Position::NoQualifier;
         if !(qualified1.is_enclosed() || qualified1.is_outside() || qualified1.is_unqualified())
@@ -81,8 +81,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut dirx = Dir2d::DX;
-        let mut l1 = qualified1.qualified();
+        let dirx = Dir2d::DX;
+        let l1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -105,7 +105,7 @@ impl Circ2d2TanOnIter {
         tol_2[4] = tol_2[1];
         let mut point1 = elclib::value_lin2d(param1, &l1);
         let mut point2 = cu2.value(param2)?;
-        let mut point3 = elclib::value_lin2d(param3, on_line);
+        let point3 = elclib::value_lin2d(param3, on_line);
         ufirst[4] = (point3.distance(&point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
             Elem::Lin(l1),
@@ -113,33 +113,33 @@ impl Circ2d2TanOnIter {
             Elem::Lin(*on_line),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            let mut tan3 = Vec2d::from_xy(on_line.direction().xy());
-            let mut point3new = Pnt2d::from_xy(on_line.location().xy() + ufirst[3] * tan3.xy());
-            let mut dist1 = point3new.distance(&point1);
-            let mut dist2 = point3new.distance(&point2);
+            let tan3 = Vec2d::from_xy(on_line.direction().xy());
+            let point3new = Pnt2d::from_xy(on_line.location().xy() + ufirst[3] * tan3.xy());
+            let dist1 = point3new.distance(&point1);
+            let dist2 = point3new.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3new, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3new);
-                let mut vec2 = Vec2d::from_points(&point2, &point3new);
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&point1, &point3new);
+                let vec2 = Vec2d::from_points(&point2, &point3new);
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut pscal = point3new.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
+                let pscal = point3new.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
                 if qualified1.is_unqualified()
                     || qualified1.is_outside() && pscal <= 0.0
                     || qualified1.is_enclosed() && pscal >= 0.0
@@ -200,8 +200,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
@@ -225,7 +225,7 @@ impl Circ2d2TanOnIter {
         tol_2[4] = tol / 10.0;
         let mut point1 = cu1.value(param1)?;
         let mut point2 = cu2.value(param2)?;
-        let mut point3 = elclib::value_lin2d(param3, on_line);
+        let point3 = elclib::value_lin2d(param3, on_line);
         ufirst[4] = (point3.distance(&point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
             Elem::Curve(cu1),
@@ -233,33 +233,33 @@ impl Circ2d2TanOnIter {
             Elem::Lin(*on_line),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            let mut tan3 = Vec2d::from_xy(on_line.direction().xy());
-            let mut point3new = Pnt2d::from_xy(on_line.location().xy() + ufirst[3] * tan3.xy());
-            let mut dist1 = point3new.distance(&point1);
-            let mut dist2 = point3new.distance(&point2);
+            let tan3 = Vec2d::from_xy(on_line.direction().xy());
+            let point3new = Pnt2d::from_xy(on_line.location().xy() + ufirst[3] * tan3.xy());
+            let dist1 = point3new.distance(&point1);
+            let dist2 = point3new.distance(&point2);
             if (dist1 + dist2) / 2.0 < tol {
                 return Ok(s);
             }
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3new, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3new);
-                let mut vec2 = Vec2d::from_points(&point2, &point3new);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut angle1: f64;
-                let mut angle2: f64;
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &point3new);
+                let vec2 = Vec2d::from_points(&point2, &point3new);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let angle1: f64;
+                let angle2: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {
@@ -326,8 +326,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let mut umin = Vector::new(1, 3);
         let mut umax = Vector::new(1, 3);
@@ -344,8 +344,8 @@ impl Circ2d2TanOnIter {
         tol_2[1] = curve_tool::eps_x(cu1, tolerance.abs());
         tol_2[2] = 1e-15;
         tol_2[3] = tol / 10.0;
-        let mut point1 = cu1.value(param1)?;
-        let mut point3 = elclib::value_lin2d(param2, on_line);
+        let point1 = cu1.value(param1)?;
+        let point3 = elclib::value_lin2d(param2, on_line);
         ufirst[3] = (point3.distance(point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
             Elem::Curve(cu1),
@@ -353,26 +353,26 @@ impl Circ2d2TanOnIter {
             Elem::Lin(*on_line),
             cmax(ufirst[3], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut point1new: Pnt2d;
-            let mut point3new: Pnt2d;
-            let mut tan1: Vec2d;
-            let mut tan3: Vec2d;
+            let point1new: Pnt2d;
+            let point3new: Pnt2d;
+            let tan1: Vec2d;
+            let tan3: Vec2d;
             (point1new, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point3new, tan3) = elclib::d1_lin2d(ufirst[2], on_line);
-            let mut dist1 = point3new.distance(&point1new);
-            let mut dist2 = point3new.distance(point2);
+            let dist1 = point3new.distance(&point1new);
+            let dist2 = point3new.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3new, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1new, &point3new);
-                let mut normevec1 = vec1.magnitude();
-                let mut angle1: f64;
+                let normetan1 = tan1.magnitude();
+                let vec1 = Vec2d::from_points(&point1new, &point3new);
+                let normevec1 = vec1.magnitude();
+                let angle1: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {
@@ -433,10 +433,10 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -467,34 +467,34 @@ impl Circ2d2TanOnIter {
             Elem::Lin(*on_line),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
-            let mut nor2: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
+            let nor2: Vec2d;
             (point1, tan1, nor2) = elclib::d2_circ2d(ufirst[1], &c1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_lin2d(ufirst[1], on_line);
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut vec2 = Vec2d::from_points(&point2, &point3);
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&point1, &point3);
+                let vec2 = Vec2d::from_points(&point2, &point3);
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut dist = c1.location().distance(&point3);
-                let mut rsol = s.cirsol.radius();
+                let dist = c1.location().distance(&point3);
+                let rsol = s.cirsol.radius();
                 if qualified1.is_unqualified()
                     || qualified1.is_enclosing() && rsol >= r1 && dist <= rsol
                     || qualified1.is_outside() && dist >= rsol
@@ -556,10 +556,10 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -590,33 +590,33 @@ impl Circ2d2TanOnIter {
             Elem::Circ(*on_circ),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1, tan1) = elclib::d1_circ2d(ufirst[1], &c1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_circ2d(ufirst[3], on_circ);
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut vec2 = Vec2d::from_points(&point2, &point3);
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&point1, &point3);
+                let vec2 = Vec2d::from_points(&point2, &point3);
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut dist = c1.location().distance(&point3);
-                let mut rsol = s.cirsol.radius();
+                let dist = c1.location().distance(&point3);
+                let rsol = s.cirsol.radius();
                 if qualified1.is_unqualified()
                     || qualified1.is_enclosing() && rsol >= r1 && dist <= rsol
                     || qualified1.is_outside() && dist >= rsol
@@ -675,9 +675,9 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
-        let mut l1 = qualified1.qualified();
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let l1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -698,8 +698,8 @@ impl Circ2d2TanOnIter {
         tol_2[2] = curve_tool::eps_x(cu2, tolerance.abs());
         tol_2[3] = 2e-15 * PI;
         tol_2[4] = tol / 10.0;
-        let mut point1 = elclib::value_lin2d(param1, &l1);
-        let mut point2 = cu2.value(param2)?;
+        let point1 = elclib::value_lin2d(param1, &l1);
+        let point2 = cu2.value(param2)?;
         let mut point3 = elclib::value_circ2d(param3, on_circ);
         ufirst[4] = (point3.distance(&point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
@@ -708,34 +708,34 @@ impl Circ2d2TanOnIter {
             Elem::Circ(*on_circ),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut point1new: Pnt2d;
-            let mut point2new: Pnt2d;
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let point1new: Pnt2d;
+            let point2new: Pnt2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1new, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2new, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = elclib::value_circ2d(ufirst[3], on_circ);
-            let mut dist1 = point3.distance(&point1new);
-            let mut dist2 = point3.distance(&point2new);
+            let dist1 = point3.distance(&point1new);
+            let dist2 = point3.distance(&point2new);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1new, &point3);
-                let mut vec2 = Vec2d::from_points(&point2new, &point3);
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&point1new, &point3);
+                let vec2 = Vec2d::from_points(&point2new, &point3);
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut pscal = point3.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
+                let pscal = point3.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
                 if qualified1.is_unqualified()
                     || qualified1.is_outside() && pscal <= 0.0
                     || qualified1.is_enclosed() && pscal >= 0.0
@@ -796,8 +796,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
@@ -821,7 +821,7 @@ impl Circ2d2TanOnIter {
         tol_2[4] = tol / 10.0;
         let mut point1 = cu1.value(param1)?;
         let mut point2 = cu2.value(param2)?;
-        let mut r1 = on_circ.radius();
+        let r1 = on_circ.radius();
         let mut point3 = Pnt2d::from_xy(on_circ.location().xy() + r1 * XY::new(sin_cos(param3).1, sin_cos(param3).0));
         ufirst[4] = (point3.distance(&point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
@@ -830,29 +830,29 @@ impl Circ2d2TanOnIter {
             Elem::Circ(*on_circ),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             point3 = Pnt2d::from_xy(on_circ.location().xy() + r1 * XY::new(sin_cos(ufirst[3]).1, sin_cos(ufirst[3]).0));
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut vec2 = Vec2d::from_points(&point2, &point3);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut angle1: f64;
-                let mut angle2: f64;
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &point3);
+                let vec2 = Vec2d::from_points(&point2, &point3);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let angle1: f64;
+                let angle2: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {
@@ -919,8 +919,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let mut umin = Vector::new(1, 3);
         let mut umax = Vector::new(1, 3);
@@ -937,8 +937,8 @@ impl Circ2d2TanOnIter {
         tol_2[1] = curve_tool::eps_x(cu1, tolerance.abs());
         tol_2[2] = 2e-15 * PI;
         tol_2[3] = tol / 10.0;
-        let mut point1 = cu1.value(param1)?;
-        let mut point3 = elclib::value_circ2d(param2, on_circ);
+        let point1 = cu1.value(param1)?;
+        let point3 = elclib::value_circ2d(param2, on_circ);
         ufirst[3] = (point3.distance(point2) + point3.distance(&point1)) / 2.0;
         let mut func = FunctionTanCuCuOnCu::new(
             Elem::Curve(cu1),
@@ -946,26 +946,26 @@ impl Circ2d2TanOnIter {
             Elem::Circ(*on_circ),
             cmax(ufirst[3], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut point1new: Pnt2d;
-            let mut point3new: Pnt2d;
-            let mut tan1: Vec2d;
-            let mut tan3: Vec2d;
+            let point1new: Pnt2d;
+            let point3new: Pnt2d;
+            let tan1: Vec2d;
+            let tan3: Vec2d;
             (point1new, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point3new, tan3) = elclib::d1_circ2d(ufirst[2], on_circ);
-            let mut dist1 = point3new.distance(&point1new);
-            let mut dist2 = point3new.distance(point2);
+            let dist1 = point3new.distance(&point1new);
+            let dist2 = point3new.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3new, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1new, &point3new);
-                let mut normevec1 = vec1.magnitude();
-                let mut angle1: f64;
+                let normetan1 = tan1.magnitude();
+                let vec1 = Vec2d::from_points(&point1new, &point3new);
+                let normevec1 = vec1.magnitude();
+                let angle1: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {
@@ -1013,7 +1013,7 @@ impl Circ2d2TanOnIter {
         s.pararg2 = 0.0;
         s.parcen3 = 0.0;
         s.well_done = false;
-        let mut tol = tolerance.abs();
+        let tol = tolerance.abs();
         s.qualifier1 = Position::NoQualifier;
         s.qualifier2 = Position::NoQualifier;
         if !(qualified1.is_enclosed()
@@ -1027,7 +1027,7 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut dirx = Dir2d::DX;
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
@@ -1059,30 +1059,30 @@ impl Circ2d2TanOnIter {
             Elem::Curve(on_curv),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut vec2 = Vec2d::from_points(&point2, &point3);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut angle1: f64;
-                let mut angle2: f64;
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &point3);
+                let vec2 = Vec2d::from_points(&point2, &point3);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let angle1: f64;
+                let angle2: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {
@@ -1154,9 +1154,9 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut c1 = qualified1.qualified();
-        let mut r1 = c1.radius();
+        let tol = tolerance.abs();
+        let c1 = qualified1.qualified();
+        let r1 = c1.radius();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -1187,35 +1187,35 @@ impl Circ2d2TanOnIter {
             Elem::Curve(on_curv),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
             (point1, tan1) = elclib::d1_circ2d(ufirst[1], &c1);
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
-                let mut dirx = Dir2d::DX;
+                let dirx = Dir2d::DX;
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&Pnt2d::from_xy(point1.xy()), &Pnt2d::from_xy(point3.xy()));
-                let mut vec2 = Vec2d::from_points(&Pnt2d::from_xy(point2.xy()), &Pnt2d::from_xy(point3.xy()));
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&Pnt2d::from_xy(point1.xy()), &Pnt2d::from_xy(point3.xy()));
+                let vec2 = Vec2d::from_points(&Pnt2d::from_xy(point2.xy()), &Pnt2d::from_xy(point3.xy()));
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut dist = c1.location().distance(&point3);
-                let mut rsol = s.cirsol.radius();
+                let dist = c1.location().distance(&point3);
+                let rsol = s.cirsol.radius();
                 if qualified1.is_unqualified()
                     || qualified1.is_enclosing() && rsol >= r1 && dist <= rsol
                     || qualified1.is_outside() && dist >= rsol
@@ -1274,9 +1274,9 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
-        let mut l1 = qualified1.qualified();
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
+        let l1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut umin = Vector::new(1, 4);
         let mut umax = Vector::new(1, 4);
@@ -1307,33 +1307,33 @@ impl Circ2d2TanOnIter {
             Elem::Curve(on_curv),
             cmax(ufirst[4], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point1, tan1) = elclib::d1_lin2d(ufirst[1], &l1);
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(&point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(&point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut vec2 = Vec2d::from_points(&point2, &point3);
-                let mut normevec2 = vec2.magnitude();
-                let mut angle2: f64;
+                let normetan2 = tan2.magnitude();
+                let _vec1 = Vec2d::from_points(&point1, &point3);
+                let vec2 = Vec2d::from_points(&point2, &point3);
+                let normevec2 = vec2.magnitude();
+                let angle2: f64;
                 if normevec2 >= RESOLUTION && normetan2 >= RESOLUTION {
                     angle2 = vec2.angle(&tan2)?;
                 } else {
                     angle2 = 0.0;
                 }
-                let mut pscal = point3.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
+                let pscal = point3.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
                 if qualified1.is_unqualified()
                     || qualified1.is_outside() && pscal <= 0.0
                     || qualified1.is_enclosed() && pscal >= 0.0
@@ -1389,8 +1389,8 @@ impl Circ2d2TanOnIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut tol = tolerance.abs();
-        let mut dirx = Dir2d::DX;
+        let tol = tolerance.abs();
+        let dirx = Dir2d::DX;
         let cu1 = qualified1.qualified();
         let mut umin = Vector::new(1, 3);
         let mut umax = Vector::new(1, 3);
@@ -1416,24 +1416,24 @@ impl Circ2d2TanOnIter {
             Elem::Curve(on_curv),
             cmax(ufirst[3], tol),
         );
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         func.evaluate(&ufirst, &mut umin)?;
         if root.is_done() {
             ufirst.assign(root.root()?);
-            let mut tan1: Vec2d;
-            let mut tan3: Vec2d;
+            let tan1: Vec2d;
+            let tan3: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point3, tan3) = curve_tool::d1(on_curv, ufirst[3])?;
-            let mut dist1 = point3.distance(&point1);
-            let mut dist2 = point3.distance(point2);
+            let dist1 = point3.distance(&point1);
+            let dist2 = point3.distance(point2);
             if (dist1 - dist2).abs() / 2.0 <= tol {
                 s.cirsol = circ2d(&Ax2d::new(point3, dirx), (dist1 + dist2) / 2.0);
-                let mut normetan1 = tan1.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &point3);
-                let mut normevec1 = vec1.magnitude();
-                let mut angle1: f64;
+                let normetan1 = tan1.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &point3);
+                let normevec1 = vec1.magnitude();
+                let angle1: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     angle1 = vec1.angle(&tan1)?;
                 } else {

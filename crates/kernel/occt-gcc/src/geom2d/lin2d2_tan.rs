@@ -49,18 +49,18 @@ impl Lin2d2Tan {
 
         let c1 = qualified1.qualified();
         let c2 = qualified2.qualified();
-        let mut type1 = c1.get_type();
-        let mut type2 = c2.get_type();
+        let type1 = c1.get_type();
+        let type2 = c2.get_type();
         // Appel a GccAna
         s.nbr_sol = 0;
         if type1 == CurveType::Circle && type2 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut ccc2 = c2.circle()?;
-            let mut c2_2 = ccc2;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
-            let mut lin = ana::Lin2d2Tan::circ_circ(&qc1, &qc2, tolang)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let ccc2 = c2.circle()?;
+            let c2_2 = ccc2;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
+            let lin = ana::Lin2d2Tan::circ_circ(&qc1, &qc2, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -86,17 +86,17 @@ impl Lin2d2Tan {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut a1_f_par = c1.first_parameter();
-            let mut a1_l_par = c1.last_parameter();
-            let mut a_nb_samples1 = curve_tool::nb_samples(c1);
-            let mut a_step1 = (a1_l_par - a1_f_par) / a_nb_samples1 as f64;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let a1_f_par = c1.first_parameter();
+            let a1_l_par = c1.last_parameter();
+            let a_nb_samples1 = curve_tool::nb_samples(c1);
+            let a_step1 = (a1_l_par - a1_f_par) / a_nb_samples1 as f64;
             let mut param1 = a1_f_par;
-            let mut qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
-            let mut a2_f_par = c2.first_parameter();
-            let mut a2_l_par = c2.last_parameter();
-            let mut a_nb_samples2 = curve_tool::nb_samples(c2);
-            let mut a_step2 = (a2_l_par - a2_f_par) / a_nb_samples2 as f64;
+            let qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
+            let a2_f_par = c2.first_parameter();
+            let a2_l_par = c2.last_parameter();
+            let a_nb_samples2 = curve_tool::nb_samples(c2);
+            let a_step2 = (a2_l_par - a2_f_par) / a_nb_samples2 as f64;
             let mut param2 = a2_f_par;
             let mut i: i32;
             let mut j: i32;
@@ -105,7 +105,7 @@ impl Lin2d2Tan {
                 param2 = a2_f_par;
                 j = 0;
                 while j <= a_nb_samples2 && s.nbr_sol < 4 {
-                    let mut lin = Lin2d2TanIter::curve_curve(&qc1, &qc2, param1, param2, tolang)?;
+                    let lin = Lin2d2TanIter::curve_curve(&qc1, &qc2, param1, param2, tolang)?;
                     if lin.is_done() {
                         if s.add(s.nbr_sol + 1, &lin, tolang, c1, c2)? {
                             s.nbr_sol += 1;
@@ -127,14 +127,14 @@ impl Lin2d2Tan {
         let mut s = Lin2d2Tan::empty(2);
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
+        let type1 = c1.get_type();
         // Appel a GccAna
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut lin = ana::Lin2d2Tan::circ_pnt(&qc1, the_point, tolang)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let lin = ana::Lin2d2Tan::circ_pnt(&qc1, the_point, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -160,16 +160,16 @@ impl Lin2d2Tan {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut a_first_par = c1.first_parameter();
-            let mut a_last_par = c1.last_parameter();
-            let mut a_nb_samples = curve_tool::nb_samples(c1);
-            let mut a_step = (a_last_par - a_first_par) / a_nb_samples as f64;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let a_first_par = c1.first_parameter();
+            let a_last_par = c1.last_parameter();
+            let a_nb_samples = curve_tool::nb_samples(c1);
+            let a_step = (a_last_par - a_first_par) / a_nb_samples as f64;
             let mut param1 = a_first_par;
             let mut i: i32;
             i = 0;
             while i <= a_nb_samples && s.nbr_sol < 2 {
-                let mut lin = Lin2d2TanIter::curve_pnt(&qc1, the_point, param1, tolang)?;
+                let lin = Lin2d2TanIter::curve_pnt(&qc1, the_point, param1, tolang)?;
                 if lin.is_done() {
                     if s.add(s.nbr_sol + 1, &lin, tolang, c1, &Geom2dAdaptorCurve::default())? {
                         s.nbr_sol += 1;
@@ -195,18 +195,18 @@ impl Lin2d2Tan {
 
         let c1 = qualified1.qualified();
         let c2 = qualified2.qualified();
-        let mut type1 = c1.get_type();
-        let mut type2 = c2.get_type();
+        let type1 = c1.get_type();
+        let type2 = c2.get_type();
         // Appel a GccAna
         s.nbr_sol = 0;
         if type1 == CurveType::Circle && type2 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut ccc2 = c2.circle()?;
-            let mut c2_2 = ccc2;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
-            let mut lin = ana::Lin2d2Tan::circ_circ(&qc1, &qc2, tolang)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let ccc2 = c2.circle()?;
+            let c2_2 = ccc2;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
+            let lin = ana::Lin2d2Tan::circ_circ(&qc1, &qc2, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -232,9 +232,9 @@ impl Lin2d2Tan {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
-            let mut lin = Lin2d2TanIter::curve_curve(&qc1, &qc2, param1, param2, tolang)?;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
+            let lin = Lin2d2TanIter::curve_curve(&qc1, &qc2, param1, param2, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = 1;
@@ -271,14 +271,14 @@ impl Lin2d2Tan {
         let mut s = Lin2d2Tan::empty(2);
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
+        let type1 = c1.get_type();
         // Appel a GccAna
         s.nbr_sol = 0;
         if type1 == CurveType::Circle {
-            let mut ccc1 = c1.circle()?;
-            let mut c1_2 = ccc1;
-            let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-            let mut lin = ana::Lin2d2Tan::circ_pnt(&qc1, the_point, tolang)?;
+            let ccc1 = c1.circle()?;
+            let c1_2 = ccc1;
+            let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+            let lin = ana::Lin2d2Tan::circ_pnt(&qc1, the_point, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = lin.nb_solutions()?;
@@ -304,8 +304,8 @@ impl Lin2d2Tan {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut lin = Lin2d2TanIter::curve_pnt(&qc1, the_point, param1, tolang)?;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let lin = Lin2d2TanIter::curve_pnt(&qc1, the_point, param1, tolang)?;
             s.well_done = lin.is_done();
             if s.well_done {
                 s.nbr_sol = 1;
@@ -412,13 +412,13 @@ impl Lin2d2Tan {
         the_c2: &Geom2dAdaptorCurve,
     ) -> Result<bool> {
         let mut i: i32;
-        let mut a_par1sol: f64;
-        let mut a_par2sol: f64;
-        let mut a_par1arg: f64;
-        let mut a_par2arg: f64;
-        let mut a_pnt1_sol: Pnt2d;
-        let mut a_pnt2_sol: Pnt2d;
-        let mut a_lin = the_lin.this_solution()?;
+        let a_par1sol: f64;
+        let a_par2sol: f64;
+        let a_par1arg: f64;
+        let a_par2arg: f64;
+        let a_pnt1_sol: Pnt2d;
+        let a_pnt2_sol: Pnt2d;
+        let a_lin = the_lin.this_solution()?;
         (a_par1sol, a_par1arg, a_pnt1_sol) = the_lin.tangency1()?;
         (a_par2sol, a_par2arg, a_pnt2_sol) = the_lin.tangency2()?;
         i = 1;
@@ -429,7 +429,7 @@ impl Lin2d2Tan {
             }
             i += 1;
         }
-        let mut a_lin_dir = *a_lin.direction();
+        let a_lin_dir = *a_lin.direction();
         let mut a_v_tan: Vec2d;
         let mut a_point: Pnt2d;
         (a_point, a_v_tan) = curve_tool::d1(the_c1, a_par1arg)?;

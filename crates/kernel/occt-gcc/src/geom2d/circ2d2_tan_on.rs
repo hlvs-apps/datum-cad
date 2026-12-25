@@ -67,9 +67,9 @@ impl Circ2d2TanOn {
 
         let c1 = qualified1.qualified();
         let c2 = qualified2.qualified();
-        let mut type1 = c1.get_type();
-        let mut type2 = c2.get_type();
-        let mut type3 = on_curve.get_type();
+        let type1 = c1.get_type();
+        let type2 = c2.get_type();
+        let type3 = on_curve.get_type();
         // Appel a GccAna
         s.invert = false;
         s.nbr_sol = 0;
@@ -78,15 +78,15 @@ impl Circ2d2TanOn {
         {
             if type3 == CurveType::Line || type3 == CurveType::Circle {
                 if type1 == CurveType::Circle {
-                    let mut ccc1 = c1.circle()?;
-                    let mut c1_2 = ccc1;
-                    let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+                    let ccc1 = c1.circle()?;
+                    let c1_2 = ccc1;
+                    let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
                     if type2 == CurveType::Circle {
-                        let mut ccc2 = c2.circle()?;
-                        let mut c2_2 = ccc2;
+                        let ccc2 = c2.circle()?;
+                        let c2_2 = ccc2;
                         if type3 == CurveType::Circle {
-                            let mut c_con = on_curve.circle()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_circ_circ(
+                            let c_con = on_curve.circle()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_circ_circ(
                                 &qc1,
                                 &QualifiedCirc::new(c2_2, qualified2.qualifier()),
                                 &c_con,
@@ -105,8 +105,8 @@ impl Circ2d2TanOn {
                                 s.results_ana(&circ_ana)?;
                             }
                         } else {
-                            let mut l_lon = on_curve.line()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_circ_lin(
+                            let l_lon = on_curve.line()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_circ_lin(
                                 &qc1,
                                 &QualifiedCirc::new(c2_2, qualified2.qualifier()),
                                 &l_lon,
@@ -126,11 +126,11 @@ impl Circ2d2TanOn {
                             }
                         }
                     } else {
-                        let mut ll2 = c2.line()?;
-                        let mut l2 = ll2;
+                        let ll2 = c2.line()?;
+                        let l2 = ll2;
                         if type3 == CurveType::Circle {
-                            let mut c_con = on_curve.circle()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_lin_circ(
+                            let c_con = on_curve.circle()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_lin_circ(
                                 &qc1,
                                 &QualifiedLin::new(l2, qualified2.qualifier()),
                                 &c_con,
@@ -149,8 +149,8 @@ impl Circ2d2TanOn {
                                 s.results_ana(&circ_ana)?;
                             }
                         } else {
-                            let mut l_lon = on_curve.line()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_lin_lin(
+                            let l_lon = on_curve.line()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_lin_lin(
                                 &qc1,
                                 &QualifiedLin::new(l2, qualified2.qualifier()),
                                 &l_lon,
@@ -171,15 +171,15 @@ impl Circ2d2TanOn {
                         }
                     }
                 } else {
-                    let mut ll1 = c1.line()?;
-                    let mut l1 = ll1;
-                    let mut ql1 = QualifiedLin::new(l1, qualified1.qualifier());
+                    let ll1 = c1.line()?;
+                    let l1 = ll1;
+                    let ql1 = QualifiedLin::new(l1, qualified1.qualifier());
                     if type2 == CurveType::Circle {
-                        let mut ccc2 = c2.circle()?;
-                        let mut c2_2 = ccc2;
+                        let ccc2 = c2.circle()?;
+                        let c2_2 = ccc2;
                         if type3 == CurveType::Circle {
-                            let mut c_con = on_curve.circle()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_lin_circ(
+                            let c_con = on_curve.circle()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_lin_circ(
                                 &QualifiedCirc::new(c2_2, qualified2.qualifier()),
                                 &ql1,
                                 &c_con,
@@ -199,8 +199,8 @@ impl Circ2d2TanOn {
                                 s.invert = true;
                             }
                         } else {
-                            let mut l_lon = on_curve.line()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::circ_lin_lin(
+                            let l_lon = on_curve.line()?;
+                            let circ_ana = ana::Circ2d2TanOn::circ_lin_lin(
                                 &QualifiedCirc::new(c2_2, qualified2.qualifier()),
                                 &ql1,
                                 &l_lon,
@@ -221,11 +221,11 @@ impl Circ2d2TanOn {
                             }
                         }
                     } else {
-                        let mut ll2 = c2.line()?;
-                        let mut l2 = ll2;
+                        let ll2 = c2.line()?;
+                        let l2 = ll2;
                         if type3 == CurveType::Circle {
-                            let mut c_con = on_curve.circle()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::lin_lin_circ(
+                            let c_con = on_curve.circle()?;
+                            let circ_ana = ana::Circ2d2TanOn::lin_lin_circ(
                                 &ql1,
                                 &QualifiedLin::new(l2, qualified2.qualifier()),
                                 &c_con,
@@ -244,8 +244,8 @@ impl Circ2d2TanOn {
                                 s.results_ana(&circ_ana)?;
                             }
                         } else {
-                            let mut l_lon = on_curve.line()?;
-                            let mut circ_ana = ana::Circ2d2TanOn::lin_lin_lin(
+                            let l_lon = on_curve.line()?;
+                            let circ_ana = ana::Circ2d2TanOn::lin_lin_lin(
                                 &ql1,
                                 &QualifiedLin::new(l2, qualified2.qualifier()),
                                 &l_lon,
@@ -269,14 +269,14 @@ impl Circ2d2TanOn {
             } else {
                 // Appel a GccGeo
                 if type1 == CurveType::Circle {
-                    let mut ccc1 = c1.circle()?;
-                    let mut c1_2 = ccc1;
-                    let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+                    let ccc1 = c1.circle()?;
+                    let c1_2 = ccc1;
+                    let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
                     if type2 == CurveType::Circle {
-                        let mut ccc2 = c2.circle()?;
-                        let mut c2_2 = ccc2;
-                        let mut qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
-                        let mut circ_geo = Circ2d2TanOnGeo::circ_circ_curve(&qc1, &qc2, on_curve, tolerance)?;
+                        let ccc2 = c2.circle()?;
+                        let c2_2 = ccc2;
+                        let qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
+                        let circ_geo = Circ2d2TanOnGeo::circ_circ_curve(&qc1, &qc2, on_curve, tolerance)?;
                         s.well_done = circ_geo.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_geo.nb_solutions()?;
@@ -290,10 +290,10 @@ impl Circ2d2TanOn {
                             s.results_geo(&circ_geo)?;
                         }
                     } else {
-                        let mut ll2 = c2.line()?;
-                        let mut l2 = ll2;
-                        let mut ql2 = QualifiedLin::new(l2, qualified2.qualifier());
-                        let mut circ_geo = Circ2d2TanOnGeo::circ_lin_curve(&qc1, &ql2, on_curve, tolerance)?;
+                        let ll2 = c2.line()?;
+                        let l2 = ll2;
+                        let ql2 = QualifiedLin::new(l2, qualified2.qualifier());
+                        let circ_geo = Circ2d2TanOnGeo::circ_lin_curve(&qc1, &ql2, on_curve, tolerance)?;
                         s.well_done = circ_geo.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_geo.nb_solutions()?;
@@ -308,14 +308,14 @@ impl Circ2d2TanOn {
                         }
                     }
                 } else {
-                    let mut ll1 = c1.line()?;
-                    let mut l1 = ll1;
-                    let mut ql1 = QualifiedLin::new(l1, qualified1.qualifier());
+                    let ll1 = c1.line()?;
+                    let l1 = ll1;
+                    let ql1 = QualifiedLin::new(l1, qualified1.qualifier());
                     if type2 == CurveType::Circle {
-                        let mut ccc2 = c2.circle()?;
-                        let mut c2_2 = ccc2;
-                        let mut qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
-                        let mut circ_geo = Circ2d2TanOnGeo::circ_lin_curve(&qc2, &ql1, on_curve, tolerance)?;
+                        let ccc2 = c2.circle()?;
+                        let c2_2 = ccc2;
+                        let qc2 = QualifiedCirc::new(c2_2, qualified2.qualifier());
+                        let circ_geo = Circ2d2TanOnGeo::circ_lin_curve(&qc2, &ql1, on_curve, tolerance)?;
                         s.well_done = circ_geo.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_geo.nb_solutions()?;
@@ -330,10 +330,10 @@ impl Circ2d2TanOn {
                             s.invert = true;
                         }
                     } else {
-                        let mut ll2 = c2.line()?;
-                        let mut l2 = ll2;
-                        let mut ql2 = QualifiedLin::new(l2, qualified2.qualifier());
-                        let mut circ_geo = Circ2d2TanOnGeo::lin_lin_curve(&ql1, &ql2, on_curve, tolerance)?;
+                        let ll2 = c2.line()?;
+                        let l2 = ll2;
+                        let ql2 = QualifiedLin::new(l2, qualified2.qualifier());
+                        let circ_geo = Circ2d2TanOnGeo::lin_lin_curve(&ql1, &ql2, on_curve, tolerance)?;
                         s.well_done = circ_geo.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_geo.nb_solutions()?;
@@ -350,12 +350,12 @@ impl Circ2d2TanOn {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let qc2 = QualifiedCurve::new(c2, qualified2.qualifier());
             if type3 == CurveType::Circle || type3 == CurveType::Line {
                 if type3 == CurveType::Circle {
-                    let mut c_con = on_curve.circle()?;
-                    let mut circ =
+                    let c_con = on_curve.circle()?;
+                    let circ =
                         Circ2d2TanOnIter::curve_curve_circ(&qc1, &qc2, &c_con, param1, param2, param_on, tolerance)?;
                     s.well_done = circ.is_done();
                     if s.well_done {
@@ -385,8 +385,8 @@ impl Circ2d2TanOn {
                         }
                     }
                 } else {
-                    let mut l_lon = on_curve.line()?;
-                    let mut circ =
+                    let l_lon = on_curve.line()?;
+                    let circ =
                         Circ2d2TanOnIter::curve_curve_lin(&qc1, &qc2, &l_lon, param1, param2, param_on, tolerance)?;
                     s.well_done = circ.is_done();
                     if s.well_done {
@@ -422,7 +422,7 @@ impl Circ2d2TanOn {
                     }
                 }
             }
-            let mut circ =
+            let circ =
                 Circ2d2TanOnIter::curve_curve_curve(&qc1, &qc2, on_curve, param1, param2, param_on, tolerance)?;
             s.well_done = circ.is_done();
             if s.well_done {
@@ -473,21 +473,21 @@ impl Circ2d2TanOn {
         s.well_done = false;
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
-        let mut type3 = on_curve.get_type();
+        let type1 = c1.get_type();
+        let type3 = on_curve.get_type();
         // Appel a GccAna
         s.invert = false;
         s.nbr_sol = 0;
         if type1 == CurveType::Line || type1 == CurveType::Circle {
             if type3 == CurveType::Line || type3 == CurveType::Circle {
-                let mut pnt = *point;
+                let pnt = *point;
                 if type1 == CurveType::Circle {
-                    let mut ccc1 = c1.circle()?;
-                    let mut c1_2 = ccc1;
-                    let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+                    let ccc1 = c1.circle()?;
+                    let c1_2 = ccc1;
+                    let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
                     if type3 == CurveType::Circle {
-                        let mut c_con = on_curve.circle()?;
-                        let mut circ_ana = ana::Circ2d2TanOn::circ_pnt_circ(&qc1, &pnt, &c_con, tolerance)?;
+                        let c_con = on_curve.circle()?;
+                        let circ_ana = ana::Circ2d2TanOn::circ_pnt_circ(&qc1, &pnt, &c_con, tolerance)?;
                         s.well_done = circ_ana.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_ana.nb_solutions()?;
@@ -501,8 +501,8 @@ impl Circ2d2TanOn {
                             s.results_ana(&circ_ana)?;
                         }
                     } else if type3 == CurveType::Line {
-                        let mut c_con = on_curve.line()?;
-                        let mut circ_ana = ana::Circ2d2TanOn::circ_pnt_lin(&qc1, &pnt, &c_con, tolerance)?;
+                        let c_con = on_curve.line()?;
+                        let circ_ana = ana::Circ2d2TanOn::circ_pnt_lin(&qc1, &pnt, &c_con, tolerance)?;
                         s.well_done = circ_ana.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_ana.nb_solutions()?;
@@ -517,12 +517,12 @@ impl Circ2d2TanOn {
                         }
                     }
                 } else {
-                    let mut lll1 = c1.line()?;
-                    let mut l1 = lll1;
-                    let mut ql1 = QualifiedLin::new(l1, qualified1.qualifier());
+                    let lll1 = c1.line()?;
+                    let l1 = lll1;
+                    let ql1 = QualifiedLin::new(l1, qualified1.qualifier());
                     if type3 == CurveType::Circle {
-                        let mut c_con = on_curve.circle()?;
-                        let mut circ_ana = ana::Circ2d2TanOn::lin_pnt_circ(&ql1, &pnt, &c_con, tolerance)?;
+                        let c_con = on_curve.circle()?;
+                        let circ_ana = ana::Circ2d2TanOn::lin_pnt_circ(&ql1, &pnt, &c_con, tolerance)?;
                         s.well_done = circ_ana.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_ana.nb_solutions()?;
@@ -536,8 +536,8 @@ impl Circ2d2TanOn {
                             s.results_ana(&circ_ana)?;
                         }
                     } else if type3 == CurveType::Line {
-                        let mut l_lon = on_curve.line()?;
-                        let mut circ_ana = ana::Circ2d2TanOn::lin_pnt_lin(&ql1, &pnt, &l_lon, tolerance)?;
+                        let l_lon = on_curve.line()?;
+                        let circ_ana = ana::Circ2d2TanOn::lin_pnt_lin(&ql1, &pnt, &l_lon, tolerance)?;
                         s.well_done = circ_ana.is_done();
                         if s.well_done {
                             s.nbr_sol = circ_ana.nb_solutions()?;
@@ -555,10 +555,10 @@ impl Circ2d2TanOn {
             } else {
                 // Appel a GccGeo
                 if type1 == CurveType::Circle {
-                    let mut ccc1 = c1.circle()?;
-                    let mut c1_2 = ccc1;
-                    let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-                    let mut circ_geo = Circ2d2TanOnGeo::circ_pnt_curve(&qc1, point, on_curve, tolerance)?;
+                    let ccc1 = c1.circle()?;
+                    let c1_2 = ccc1;
+                    let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+                    let circ_geo = Circ2d2TanOnGeo::circ_pnt_curve(&qc1, point, on_curve, tolerance)?;
                     s.well_done = circ_geo.is_done();
                     if s.well_done {
                         s.nbr_sol = circ_geo.nb_solutions()?;
@@ -572,10 +572,10 @@ impl Circ2d2TanOn {
                         s.results_geo(&circ_geo)?;
                     }
                 } else {
-                    let mut lll1 = c1.line()?;
-                    let mut l1 = lll1;
-                    let mut ql1 = QualifiedLin::new(l1, qualified1.qualifier());
-                    let mut circ_geo = Circ2d2TanOnGeo::lin_pnt_curve(&ql1, point, on_curve, tolerance)?;
+                    let lll1 = c1.line()?;
+                    let l1 = lll1;
+                    let ql1 = QualifiedLin::new(l1, qualified1.qualifier());
+                    let circ_geo = Circ2d2TanOnGeo::lin_pnt_curve(&ql1, point, on_curve, tolerance)?;
                     s.well_done = circ_geo.is_done();
                     if s.well_done {
                         s.nbr_sol = circ_geo.nb_solutions()?;
@@ -591,11 +591,11 @@ impl Circ2d2TanOn {
                 }
             }
         } else {
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
             if type3 == CurveType::Circle || type3 == CurveType::Line {
                 if type3 == CurveType::Circle {
-                    let mut c_con = on_curve.circle()?;
-                    let mut circ = Circ2d2TanOnIter::curve_pnt_circ(&qc1, point, &c_con, param1, param_on, tolerance)?;
+                    let c_con = on_curve.circle()?;
+                    let circ = Circ2d2TanOnIter::curve_pnt_circ(&qc1, point, &c_con, param1, param_on, tolerance)?;
                     s.well_done = circ.is_done();
                     if s.well_done {
                         s.nbr_sol = 1;
@@ -624,8 +624,8 @@ impl Circ2d2TanOn {
                         }
                     }
                 } else {
-                    let mut l_lon = on_curve.line()?;
-                    let mut circ = Circ2d2TanOnIter::curve_pnt_lin(&qc1, point, &l_lon, param1, param_on, tolerance)?;
+                    let l_lon = on_curve.line()?;
+                    let circ = Circ2d2TanOnIter::curve_pnt_lin(&qc1, point, &l_lon, param1, param_on, tolerance)?;
                     s.well_done = circ.is_done();
                     if s.well_done {
                         s.nbr_sol = 1;
@@ -655,7 +655,7 @@ impl Circ2d2TanOn {
                     }
                 }
             } else {
-                let mut circ = Circ2d2TanOnIter::curve_pnt_curve(&qc1, point, on_curve, param1, param_on, tolerance)?;
+                let circ = Circ2d2TanOnIter::curve_pnt_curve(&qc1, point, on_curve, param1, param_on, tolerance)?;
                 s.well_done = circ.is_done();
                 if s.well_done {
                     s.nbr_sol = 1;
@@ -703,16 +703,16 @@ impl Circ2d2TanOn {
         let mut s = Circ2d2TanOn::empty(8);
         s.well_done = false;
 
-        let mut type3 = on_curve.get_type();
+        let type3 = on_curve.get_type();
         // Appel a GccAna
         s.invert = false;
         s.nbr_sol = 0;
         if type3 == CurveType::Line || type3 == CurveType::Circle {
-            let mut pnt1 = *point1;
-            let mut pnt2 = *point2;
+            let pnt1 = *point1;
+            let pnt2 = *point2;
             if type3 == CurveType::Circle {
-                let mut c_con = on_curve.circle()?;
-                let mut circ_ana = ana::Circ2d2TanOn::pnt_pnt_circ(&pnt1, &pnt2, &c_con, tolerance)?;
+                let c_con = on_curve.circle()?;
+                let circ_ana = ana::Circ2d2TanOn::pnt_pnt_circ(&pnt1, &pnt2, &c_con, tolerance)?;
                 s.well_done = circ_ana.is_done();
                 if s.well_done {
                     s.nbr_sol = circ_ana.nb_solutions()?;
@@ -726,8 +726,8 @@ impl Circ2d2TanOn {
                     s.results_ana(&circ_ana)?;
                 }
             } else {
-                let mut l_lon = on_curve.line()?;
-                let mut circ_ana = ana::Circ2d2TanOn::pnt_pnt_lin(&pnt1, &pnt2, &l_lon, tolerance)?;
+                let l_lon = on_curve.line()?;
+                let circ_ana = ana::Circ2d2TanOn::pnt_pnt_lin(&pnt1, &pnt2, &l_lon, tolerance)?;
                 s.well_done = circ_ana.is_done();
                 if s.well_done {
                     s.nbr_sol = circ_ana.nb_solutions()?;
@@ -743,7 +743,7 @@ impl Circ2d2TanOn {
             }
         } else {
             // Appel a GccGeo
-            let mut circ_geo = Circ2d2TanOnGeo::pnt_pnt_curve(point1, point2, on_curve, tolerance)?;
+            let circ_geo = Circ2d2TanOnGeo::pnt_pnt_curve(point1, point2, on_curve, tolerance)?;
             s.well_done = circ_geo.is_done();
             if s.well_done {
                 s.nbr_sol = circ_geo.nb_solutions()?;

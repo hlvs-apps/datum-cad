@@ -13,6 +13,8 @@ pub enum Error {
     NegativeValue,
     /// Standard_ConstructionError.
     Construction,
+    /// Standard_DimensionError.
+    Dimension,
     /// Standard_NotImplemented, where OCCT throws it.
     NotImplemented,
     /// GccAna_NoSolution.
@@ -43,6 +45,7 @@ impl std::fmt::Display for Error {
             Error::OutOfRange => write!(f, "Standard_OutOfRange"),
             Error::NegativeValue => write!(f, "Standard_NegativeValue"),
             Error::Construction => write!(f, "Standard_ConstructionError"),
+            Error::Dimension => write!(f, "Standard_DimensionError"),
             Error::NotImplemented => write!(f, "Standard_NotImplemented"),
             Error::NoSolution => write!(f, "GccAna_NoSolution"),
             Error::IsParallel => write!(f, "Geom2dGcc_IsParallel"),

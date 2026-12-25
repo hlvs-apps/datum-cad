@@ -66,11 +66,11 @@ impl Lin2dTanOblIter {
         }
         s.paral2 = false;
         let cu1 = qualified1.qualified();
-        let mut u1 = cu1.first_parameter();
-        let mut u2 = cu1.last_parameter();
-        let mut dir = *the_lin.direction();
-        let mut a = dir.x();
-        let mut b = dir.y();
+        let u1 = cu1.first_parameter();
+        let u2 = cu1.last_parameter();
+        let dir = *the_lin.direction();
+        let a = dir.x();
+        let b = dir.y();
         let mut the_direction = dir;
         if angle.abs() > tol_ang.abs() {
             if (angle.abs() - PI).abs() <= tol_ang.abs() {
@@ -93,13 +93,13 @@ impl Lin2dTanOblIter {
         let sol = FunctionRoot::new_bounded(&mut func, param1, curve_tool::eps_x(cu1, tol_ang.abs()), u1, u2, 100);
         func.take_error()?;
         if sol.is_done() {
-            let mut usol = sol.root()?;
-            let mut origine: Pnt2d;
-            let mut vect1: Vec2d;
-            let mut vect2: Vec2d;
+            let usol = sol.root()?;
+            let origine: Pnt2d;
+            let vect1: Vec2d;
+            let vect2: Vec2d;
             (origine, vect1, vect2) = curve_tool::d2(cu1, usol)?;
-            let mut sign1 = vect1.xy().dot(the_direction.xy());
-            let mut sign2 = vect2.xy().crossed(the_direction.xy());
+            let sign1 = vect1.xy().dot(the_direction.xy());
+            let sign2 = vect2.xy().crossed(the_direction.xy());
             if qualified1.is_unqualified()
                 || qualified1.is_enclosing() && sign2 <= 0.0
                 || qualified1.is_outside() && sign1 <= 0.0 && sign2 >= 0.0
@@ -112,7 +112,7 @@ impl Lin2dTanOblIter {
                 s.pararg1 = usol;
                 s.par1sol = 0.0;
                 if !s.paral2 {
-                    let mut intp = AnaIntersection::lin_lin(&s.linsol, the_lin);
+                    let intp = AnaIntersection::lin_lin(&s.linsol, the_lin);
                     if intp.is_done() && !intp.is_empty()? {
                         if intp.nb_points()? == 1 {
                             s.pntint2sol = *intp.point(1)?.value();

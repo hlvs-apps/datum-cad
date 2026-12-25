@@ -41,16 +41,16 @@ impl Circ2dTanCen {
         let mut s = Circ2dTanCen::empty(2);
 
         let c1 = qualified1.qualified();
-        let mut type1 = c1.get_type();
+        let type1 = c1.get_type();
         // Appel a GccAna
-        let mut pcenter = *p_center;
+        let pcenter = *p_center;
         s.nbr_sol = 0;
         if type1 == CurveType::Line || type1 == CurveType::Circle {
             if type1 == CurveType::Circle {
-                let mut ccc1 = c1.circle()?;
-                let mut c1_2 = ccc1;
-                let mut qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
-                let mut circ = ana::Circ2dTanCen::circ_pnt(&qc1, &pcenter, tolerance)?;
+                let ccc1 = c1.circle()?;
+                let c1_2 = ccc1;
+                let qc1 = QualifiedCirc::new(c1_2, qualified1.qualifier());
+                let circ = ana::Circ2dTanCen::circ_pnt(&qc1, &pcenter, tolerance)?;
                 s.well_done = circ.is_done();
                 s.nbr_sol = circ.nb_solutions()?;
                 for j in 1..=s.nbr_sol {
@@ -72,9 +72,9 @@ impl Circ2dTanCen {
                     }
                 }
             } else {
-                let mut ll1 = c1.line()?;
-                let mut l1 = ll1;
-                let mut circ = ana::Circ2dTanCen::lin_pnt(&l1, &pcenter)?;
+                let ll1 = c1.line()?;
+                let l1 = ll1;
+                let circ = ana::Circ2dTanCen::lin_pnt(&l1, &pcenter)?;
                 s.well_done = circ.is_done();
                 s.nbr_sol = circ.nb_solutions()?;
                 for j in 1..=s.nbr_sol {
@@ -98,8 +98,8 @@ impl Circ2dTanCen {
             }
         } else {
             // Appel a GccGeo
-            let mut qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
-            let mut circ = Circ2dTanCenGeo::curve_pnt(&qc1, &pcenter, tolerance)?;
+            let qc1 = QualifiedCurve::new(c1, qualified1.qualifier());
+            let circ = Circ2dTanCenGeo::curve_pnt(&qc1, &pcenter, tolerance)?;
             s.well_done = circ.is_done();
             s.nbr_sol = circ.nb_solutions()?;
             for j in 1..=s.nbr_sol {

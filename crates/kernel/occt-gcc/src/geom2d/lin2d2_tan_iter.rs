@@ -3,7 +3,7 @@
 
 use super::curve_tool;
 use super::curve_tool::QualifiedCurve;
-use super::functions::{Elem, FunctionTanCirCu, FunctionTanCuCu, FunctionTanCuPnt};
+use super::functions::{set_root, Elem, FunctionTanCirCu, FunctionTanCuCu, FunctionTanCuPnt};
 use crate::ent::{Position, QualifiedCirc};
 use crate::error::{Error, Result};
 use crate::util::{dir2d, dir2d_vec};
@@ -59,28 +59,28 @@ impl Lin2d2TanIter {
         if qualified1.is_enclosed() {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
+        let c1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
-        let mut u1 = cu2.first_parameter();
-        let mut u2 = cu2.last_parameter();
+        let u1 = cu2.first_parameter();
+        let u2 = cu2.last_parameter();
         let mut func = FunctionTanCirCu::new(c1, cu2)?;
         let sol = FunctionRoot::new_bounded(&mut func, param2, curve_tool::eps_x(cu2, tolang.abs()), u1, u2, 100);
         func.take_error()?;
         if sol.is_done() {
-            let mut usol = sol.root()?;
-            let mut norm: f64;
+            let usol = sol.root()?;
+            let norm: f64;
             norm = func.evaluate(usol)?;
             if norm.abs() < tolang {
-                let mut origine: Pnt2d;
+                let origine: Pnt2d;
                 let mut vect1: Vec2d;
-                let mut vect2: Vec2d;
+                let vect2: Vec2d;
                 (origine, vect1, vect2) = curve_tool::d2(cu2, usol)?;
-                let mut vdir = Vec2d::from_xy(c1.location().xy() - origine.xy());
+                let vdir = Vec2d::from_xy(c1.location().xy() - origine.xy());
                 let mut sign1 = vect1.dot(&vdir);
                 if sign1 <= 0.0 {
                     vect1.reverse();
                 }
-                let mut sign2 = vect2.crossed(&vect1);
+                let sign2 = vect2.crossed(&vect1);
                 if qualified2.is_unqualified()
                     || qualified2.is_enclosing() && sign2 <= 0.0
                     || qualified2.is_outside() && sign1 <= 0.0 && sign2 >= 0.0
@@ -90,9 +90,9 @@ impl Lin2d2TanIter {
                         || qualified1.is_outside() && vect1.angle(&vdir)? <= 0.0
                         || qualified1.is_enclosing() && vect1.angle(&vdir)? >= 0.0
                     {
-                        let mut direc = dir2d_vec(vect1);
-                        let mut r1 = c1.radius();
-                        let mut normal = XY::new(-r1 * direc.y(), r1 * direc.x());
+                        let direc = dir2d_vec(vect1);
+                        let r1 = c1.radius();
+                        let normal = XY::new(-r1 * direc.y(), r1 * direc.x());
                         sign1 = vect1.crossed(&vdir);
                         if qualified1.is_enclosing() {
                             s.pnttg1sol = Pnt2d::from_xy(c1.location().xy() - normal);
@@ -165,7 +165,7 @@ impl Lin2d2TanIter {
         ufirst[2] = param2;
         tol[1] = curve_tool::eps_x(cu1, tolang.abs());
         tol[2] = curve_tool::eps_x(cu2, tolang.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol, 100);
+        let mut root = set_root(&func, &tol)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
@@ -173,15 +173,15 @@ impl Lin2d2TanIter {
             let mut norm = Vector::new(1, 2);
             func.evaluate(&ufirst, &mut norm)?;
             if norm[1].abs() < tolang && norm[2].abs() < tolang {
-                let mut point1: Pnt2d;
-                let mut point2: Pnt2d;
-                let mut vect11: Vec2d;
-                let mut vect12: Vec2d;
-                let mut vect21: Vec2d;
-                let mut vect22: Vec2d;
+                let point1: Pnt2d;
+                let point2: Pnt2d;
+                let vect11: Vec2d;
+                let vect12: Vec2d;
+                let vect21: Vec2d;
+                let vect22: Vec2d;
                 (point1, vect11, vect12) = curve_tool::d2(cu1, ufirst[1])?;
                 (point2, vect21, vect22) = curve_tool::d2(cu2, ufirst[2])?;
-                let mut vec = Vec2d::from_points(&Pnt2d::from_xy(point1.xy()), &Pnt2d::from_xy(point2.xy()));
+                let vec = Vec2d::from_points(&Pnt2d::from_xy(point1.xy()), &Pnt2d::from_xy(point2.xy()));
                 let mut angle1 = vec.angle(&vect12)?;
                 let mut sign1 = vect11.dot(&vec);
                 if qualified1.is_unqualified()
@@ -204,7 +204,7 @@ impl Lin2d2TanIter {
                         s.pararg2 = ufirst[2];
                         s.pnttg2sol = point2;
                         s.par2sol = s.pnttg2sol.distance(&s.pnttg1sol);
-                        let mut dir = dir2d(s.pnttg2sol.x() - s.pnttg1sol.x(), s.pnttg2sol.y() - s.pnttg1sol.y());
+                        let dir = dir2d(s.pnttg2sol.x() - s.pnttg1sol.x(), s.pnttg2sol.y() - s.pnttg1sol.y());
                         s.linsol = Lin2d::new(s.pnttg1sol, dir);
                         s.well_done = true;
                     }
@@ -238,23 +238,23 @@ impl Lin2d2TanIter {
             return Err(Error::BadQualifier);
         }
         let cu1 = qualified1.qualified();
-        let mut u1 = cu1.first_parameter();
-        let mut u2 = cu1.last_parameter();
+        let u1 = cu1.first_parameter();
+        let u2 = cu1.last_parameter();
         let mut func = FunctionTanCuPnt::new(cu1, *the_point);
         let sol = FunctionRoot::new_bounded(&mut func, param1, curve_tool::eps_x(cu1, tolang.abs()), u1, u2, 100);
         func.take_error()?;
         if sol.is_done() {
-            let mut usol = sol.root()?;
-            let mut norm: f64;
+            let usol = sol.root()?;
+            let norm: f64;
             norm = func.evaluate(usol)?;
             if norm.abs() < tolang {
-                let mut origine: Pnt2d;
-                let mut vect1: Vec2d;
-                let mut vect2: Vec2d;
+                let origine: Pnt2d;
+                let vect1: Vec2d;
+                let vect2: Vec2d;
                 (origine, vect1, vect2) = curve_tool::d2(cu1, usol)?;
-                let mut vdir = Vec2d::from_xy(the_point.xy() - origine.xy());
-                let mut sign1 = vect1.dot(&vdir);
-                let mut sign2 = vect2.crossed(&vdir);
+                let vdir = Vec2d::from_xy(the_point.xy() - origine.xy());
+                let sign1 = vect1.dot(&vdir);
+                let sign2 = vect2.crossed(&vdir);
                 if qualified1.is_unqualified()
                     || qualified1.is_enclosing() && (sign1 >= 0.0 && sign2 <= 0.0 || sign1 <= 0.0 && sign2 <= 0.0)
                     || qualified1.is_outside() && sign1 <= 0.0 && sign2 >= 0.0

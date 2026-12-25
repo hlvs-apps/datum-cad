@@ -141,15 +141,16 @@ impl<'a> OffsetAdaptorCurve2d<'a> {
     }
 
     /// The bounds of the basis curve's intervals and the first and last one (0-based) inside this curve's range.
+    /// `None`: one interval, also where OCCT looks for a bound outside its array because the range holds none.
     fn basis_intervals(&self, s: Shape) -> Result<Option<(Vec<f64>, usize, usize)>> {
         let sh = Self::basis_shape(s);
         if self.curve.nb_intervals(sh)? == 1 {
             return Ok(None);
         }
         let t = self.curve.intervals(sh)?;
-        let first = t.iter().position(|&x| x > self.first).ok_or(NO_OBJECT)?;
-        let last = t.iter().rposition(|&x| x < self.last).ok_or(NO_OBJECT)?;
-        Ok(Some((t, first, last)))
+        let first = t.iter().position(|&x| x > self.first);
+        let last = t.iter().rposition(|&x| x < self.last);
+        Ok(first.zip(last).map(|(first, last)| (t, first, last)))
     }
 }
 

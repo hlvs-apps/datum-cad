@@ -3,14 +3,13 @@
 
 use super::curve_tool;
 use super::curve_tool::QualifiedCurve;
-use super::functions::{Elem, FunctionTanCuCuCu};
-use super::Circ2d3Tan;
+use super::functions::{set_root, Elem, FunctionTanCuCuCu};
 use crate::ana;
 use crate::ent::{Position, QualifiedCirc, QualifiedLin};
 use crate::error::{Error, Result};
 use crate::util::{circ2d, RESOLUTION};
 use occt_gp::{sin_cos, Ax2d, Circ2d, Dir2d, Pnt2d, Vec2d, XY};
-use occt_math::{FunctionSetRoot, Vector};
+use occt_math::Vector;
 use std::f64::consts::PI;
 
 #[derive(Clone, Debug)]
@@ -118,37 +117,37 @@ impl Circ2d3TanIter {
         tol_2[1] = curve_tool::eps_x(cu1, tolerance.abs());
         tol_2[2] = curve_tool::eps_x(cu2, tolerance.abs());
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut point1: Pnt2d;
-            let mut point2: Pnt2d;
-            let mut point3: Pnt2d;
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let point1: Pnt2d;
+            let point2: Pnt2d;
+            let point3: Pnt2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[1])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(&point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(&point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -247,7 +246,7 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
+        let c1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let cu3 = qualified3.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Curve(cu2), Elem::Curve(cu3));
@@ -267,40 +266,40 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = curve_tool::eps_x(cu2, tolerance.abs());
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *c1.location();
-            let mut r1 = c1.radius();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
-            let mut tan1 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1));
-            let mut point2: Pnt2d;
-            let mut point3: Pnt2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let centre1 = *c1.location();
+            let r1 = c1.radius();
+            let point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
+            let tan1 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1));
+            let point2: Pnt2d;
+            let point3: Pnt2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut dist = centre1.distance(&centre);
-                let mut rsol = s.cirsol.radius();
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(&point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let dist = centre1.distance(&centre);
+                let rsol = s.cirsol.radius();
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(&point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -398,8 +397,8 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut c2 = qualified2.qualified();
+        let c1 = qualified1.qualified();
+        let c2 = qualified2.qualified();
         let cu3 = qualified3.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Circ(c2), Elem::Curve(cu3));
         let mut umin = Vector::new(1, 3);
@@ -418,41 +417,41 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = 2e-15 * PI;
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *c1.location();
-            let mut r1 = c1.radius();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
-            let mut tan1 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1));
-            let mut centre2 = *c2.location();
-            let mut r2 = c2.radius();
-            let mut point2 = Pnt2d::from_xy(centre2.xy() + r2 * XY::new(sin_cos(ufirst[2]).1, sin_cos(ufirst[2]).0));
-            let mut tan2 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[2]).0, sin_cos(ufirst[2]).1));
-            let mut point3: Pnt2d;
-            let mut tan3: Vec2d;
+            let centre1 = *c1.location();
+            let r1 = c1.radius();
+            let point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
+            let tan1 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1));
+            let centre2 = *c2.location();
+            let r2 = c2.radius();
+            let point2 = Pnt2d::from_xy(centre2.xy() + r2 * XY::new(sin_cos(ufirst[2]).1, sin_cos(ufirst[2]).0));
+            let tan2 = Vec2d::from_xy(XY::new(-sin_cos(ufirst[2]).0, sin_cos(ufirst[2]).1));
+            let point3: Pnt2d;
+            let tan3: Vec2d;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
+                let centre = *s.cirsol.location();
                 let mut dist = centre1.distance(&centre);
-                let mut rsol = s.cirsol.radius();
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(&point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let rsol = s.cirsol.radius();
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(&point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -481,8 +480,8 @@ impl Circ2d3TanIter {
                             || qualified1.is_outside() && dist >= rsol
                             || qualified1.is_enclosed() && rsol <= r2 && dist <= rsol
                         {
-                            let mut vec = Vec2d::from_points(&point3, &centre);
-                            let mut angle1 = vec.angle(&tan3)?;
+                            let vec = Vec2d::from_points(&point3, &centre);
+                            let angle1 = vec.angle(&tan3)?;
                             if qualified3.is_unqualified()
                                 || qualified3.is_enclosing() && angle1 <= 0.0
                                 || qualified3.is_outside() && angle1 >= 0.0
@@ -548,7 +547,7 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut l1 = qualified1.qualified();
+        let l1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let cu3 = qualified3.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Lin(l1), Elem::Curve(cu2), Elem::Curve(cu3));
@@ -568,40 +567,40 @@ impl Circ2d3TanIter {
         tol_2[1] = 1e-15;
         tol_2[2] = curve_tool::eps_x(cu2, tolerance.abs());
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *l1.location();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + ufirst[1] * l1.direction().xy());
-            let mut point2: Pnt2d;
-            let mut point3: Pnt2d;
-            let mut tan2: Vec2d;
-            let mut tan3: Vec2d;
+            let centre1 = *l1.location();
+            let point1 = Pnt2d::from_xy(centre1.xy() + ufirst[1] * l1.direction().xy());
+            let point2: Pnt2d;
+            let point3: Pnt2d;
+            let tan2: Vec2d;
+            let tan3: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut dummy1 = centre.xy() - l1.location().xy();
-                let mut dummy2 = XY::new(-l1.direction().y(), l1.direction().x());
-                let mut pscal = dummy1.dot(dummy2);
-                let mut tan1 = Vec2d::from_xy(l1.direction().xy());
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(&point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let dummy1 = centre.xy() - l1.location().xy();
+                let dummy2 = XY::new(-l1.direction().y(), l1.direction().x());
+                let pscal = dummy1.dot(dummy2);
+                let tan1 = Vec2d::from_xy(l1.direction().xy());
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(&point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -694,8 +693,8 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut l1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
+        let l1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
         let cu3 = qualified3.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Lin(l1), Elem::Lin(l2), Elem::Curve(cu3));
         let mut umin = Vector::new(1, 3);
@@ -714,42 +713,42 @@ impl Circ2d3TanIter {
         tol_2[1] = 1e-15;
         tol_2[2] = 1e-15;
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *l1.location();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + ufirst[1] * l1.direction().xy());
-            let mut centre2 = *l2.location();
-            let mut point2 = Pnt2d::from_xy(centre2.xy() + ufirst[2] * l2.direction().xy());
-            let mut point3: Pnt2d;
-            let mut tan3: Vec2d;
+            let centre1 = *l1.location();
+            let point1 = Pnt2d::from_xy(centre1.xy() + ufirst[1] * l1.direction().xy());
+            let centre2 = *l2.location();
+            let point2 = Pnt2d::from_xy(centre2.xy() + ufirst[2] * l2.direction().xy());
+            let point3: Pnt2d;
+            let tan3: Vec2d;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut pscal = centre.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
+                let centre = *s.cirsol.location();
+                let pscal = centre.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
                 if qualified1.is_unqualified()
                     || qualified1.is_outside() && pscal <= 0.0
                     || qualified1.is_enclosed() && pscal >= 0.0
                 {
-                    let mut tan1 = Vec2d::from_xy(l1.direction().xy());
-                    let mut tan2 = Vec2d::from_xy(l2.direction().xy());
-                    let mut normetan1 = tan1.magnitude();
-                    let mut normetan2 = tan2.magnitude();
-                    let mut normetan3 = tan3.magnitude();
-                    let mut vec1 = Vec2d::from_points(&point1, &centre);
-                    let mut vec2 = Vec2d::from_points(&point2, &centre);
-                    let mut vec3 = Vec2d::from_points(&point3, &centre);
-                    let mut normevec1 = vec1.magnitude();
-                    let mut normevec2 = vec2.magnitude();
-                    let mut normevec3 = vec3.magnitude();
-                    let mut dot1: f64;
-                    let mut dot2: f64;
-                    let mut dot3: f64;
+                    let tan1 = Vec2d::from_xy(l1.direction().xy());
+                    let tan2 = Vec2d::from_xy(l2.direction().xy());
+                    let normetan1 = tan1.magnitude();
+                    let normetan2 = tan2.magnitude();
+                    let normetan3 = tan3.magnitude();
+                    let vec1 = Vec2d::from_points(&point1, &centre);
+                    let vec2 = Vec2d::from_points(&point2, &centre);
+                    let vec3 = Vec2d::from_points(&point3, &centre);
+                    let normevec1 = vec1.magnitude();
+                    let normevec2 = vec2.magnitude();
+                    let normevec3 = vec3.magnitude();
+                    let dot1: f64;
+                    let dot2: f64;
+                    let dot3: f64;
                     if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                         dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                     } else {
@@ -771,7 +770,7 @@ impl Circ2d3TanIter {
                             || qualified2.is_outside() && pscal <= 0.0
                             || qualified2.is_enclosed() && pscal >= 0.0
                         {
-                            let mut angle1 = vec3.angle(&tan3)?;
+                            let angle1 = vec3.angle(&tan3)?;
                             if qualified3.is_unqualified()
                                 || qualified3.is_enclosing() && angle1 <= 0.0
                                 || qualified3.is_outside() && angle1 >= 0.0
@@ -835,7 +834,7 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
+        let c1 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
         let cu1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Curve(cu1), Elem::Curve(cu2));
@@ -855,35 +854,35 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = curve_tool::eps_x(cu1, tolerance.abs());
         tol_2[3] = curve_tool::eps_x(cu2, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut point1: Pnt2d;
-            let mut point2: Pnt2d;
-            let mut tan1: Vec2d;
-            let mut tan2: Vec2d;
+            let point1: Pnt2d;
+            let point2: Pnt2d;
+            let tan1: Vec2d;
+            let tan2: Vec2d;
             (point1, tan1) = curve_tool::d1(cu1, ufirst[2])?;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(point3, &point1, &point2, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(point3, &point1, &point2, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut tan3 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let tan3 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -965,8 +964,8 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = circ2d(&Ax2d::new(*point2, Dir2d::DX), 0.0);
-        let mut c2 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
+        let c1 = circ2d(&Ax2d::new(*point2, Dir2d::DX), 0.0);
+        let c2 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
         let cu1 = qualified1.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Circ(c2), Elem::Curve(cu1));
         let mut umin = Vector::new(1, 3);
@@ -985,33 +984,33 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = 2e-15 * PI;
         tol_2[3] = curve_tool::eps_x(cu1, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut point3_2: Pnt2d;
-            let mut tan3: Vec2d;
+            let point3_2: Pnt2d;
+            let tan3: Vec2d;
             (point3_2, tan3) = curve_tool::d1(cu1, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(point2, point3, &point3_2, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(point2, point3, &point3_2, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut tan2 = Vec2d::new(-sin_cos(ufirst[2]).0, sin_cos(ufirst[2]).1);
-                let mut tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(point2, &centre);
-                let mut vec2 = Vec2d::from_points(point3, &centre);
-                let mut vec3 = Vec2d::from_points(&point3_2, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let tan2 = Vec2d::new(-sin_cos(ufirst[2]).0, sin_cos(ufirst[2]).1);
+                let tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(point2, &centre);
+                let vec2 = Vec2d::from_points(point3, &centre);
+                let vec3 = Vec2d::from_points(&point3_2, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -1029,7 +1028,7 @@ impl Circ2d3TanIter {
                 }
                 tol = 1e-12;
                 if dot1 <= tol && dot2 <= tol && dot3 <= tol {
-                    let mut angle1 = vec1.angle(&tan1)?;
+                    let angle1 = vec1.angle(&tan1)?;
                     if qualified1.is_unqualified()
                         || qualified1.is_enclosing() && angle1 <= 0.0
                         || qualified1.is_outside() && angle1 >= 0.0
@@ -1088,9 +1087,9 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut l1 = qualified1.qualified();
+        let l1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
-        let mut c3 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
+        let c3 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c3), Elem::Lin(l1), Elem::Curve(cu2));
         let mut umin = Vector::new(1, 3);
         let mut umax = Vector::new(1, 3);
@@ -1108,36 +1107,36 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15;
         tol_2[2] = 1e-15;
         tol_2[3] = curve_tool::eps_x(cu2, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *l1.location();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + ufirst[2] * l1.direction().xy());
-            let mut point2: Pnt2d;
-            let mut tan2: Vec2d;
+            let centre1 = *l1.location();
+            let point1 = Pnt2d::from_xy(centre1.xy() + ufirst[2] * l1.direction().xy());
+            let point2: Pnt2d;
+            let tan2: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut pscal = centre.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
-                let mut tan1 = Vec2d::from_xy(l1.direction().xy());
-                let mut tan3 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let pscal = centre.xy().dot(XY::new(-l1.direction().y(), l1.direction().x()));
+                let tan1 = Vec2d::from_xy(l1.direction().xy());
+                let tan3 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -1159,7 +1158,7 @@ impl Circ2d3TanIter {
                         || qualified1.is_outside() && pscal <= 0.0
                         || qualified1.is_enclosed() && pscal >= 0.0
                     {
-                        let mut angle1 = vec2.angle(&tan2)?;
+                        let angle1 = vec2.angle(&tan2)?;
                         if qualified2.is_unqualified()
                             || qualified2.is_enclosing() && angle1 <= 0.0
                             || qualified2.is_outside() && angle1 >= 0.0
@@ -1224,8 +1223,8 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
-        let mut l2 = qualified2.qualified();
+        let c1 = qualified1.qualified();
+        let l2 = qualified2.qualified();
         let cu3 = qualified3.qualified();
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Lin(l2), Elem::Curve(cu3));
         let mut umin = Vector::new(1, 3);
@@ -1244,38 +1243,38 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = 1e-15;
         tol_2[3] = curve_tool::eps_x(cu3, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             func.evaluate(&ufirst, &mut umin)?;
             ufirst.assign(root.root()?);
-            let mut centre1 = *c1.location();
-            let mut r1 = c1.radius();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
-            let mut centre2 = *l2.location();
-            let mut point2 = Pnt2d::from_xy(centre2.xy() + ufirst[2] * l2.direction().xy());
-            let mut point3: Pnt2d;
-            let mut tan3: Vec2d;
+            let centre1 = *c1.location();
+            let r1 = c1.radius();
+            let point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
+            let centre2 = *l2.location();
+            let point2 = Pnt2d::from_xy(centre2.xy() + ufirst[2] * l2.direction().xy());
+            let point3: Pnt2d;
+            let tan3: Vec2d;
             (point3, tan3) = curve_tool::d1(cu3, ufirst[3])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, &point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
-                let mut tan2 = Vec2d::from_xy(l2.direction().xy());
-                let mut normetan1 = tan1.magnitude();
-                let mut normetan2 = tan2.magnitude();
-                let mut normetan3 = tan3.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(&point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
+                let tan2 = Vec2d::from_xy(l2.direction().xy());
+                let normetan1 = tan1.magnitude();
+                let normetan2 = tan2.magnitude();
+                let normetan3 = tan3.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(&point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION && normetan1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / (normevec1 * normetan1);
                 } else {
@@ -1293,19 +1292,19 @@ impl Circ2d3TanIter {
                 }
                 tol = 1e-12;
                 if dot1 <= tol && dot2 <= tol && dot3 <= tol {
-                    let mut dist = centre1.distance(&centre);
-                    let mut rsol = s.cirsol.radius();
+                    let dist = centre1.distance(&centre);
+                    let rsol = s.cirsol.radius();
                     if qualified1.is_unqualified()
                         || qualified1.is_enclosing() && rsol >= r1 && dist <= rsol
                         || qualified1.is_outside() && dist >= rsol
                         || qualified1.is_enclosed() && rsol <= r1 && dist <= rsol
                     {
-                        let mut pscal = centre.xy().dot(XY::new(-l2.direction().y(), l2.direction().x()));
+                        let pscal = centre.xy().dot(XY::new(-l2.direction().y(), l2.direction().x()));
                         if qualified2.is_unqualified()
                             || qualified2.is_outside() && pscal <= 0.0
                             || qualified2.is_enclosed() && pscal >= 0.0
                         {
-                            let mut angle1 = vec3.angle(&tan3)?;
+                            let angle1 = vec3.angle(&tan3)?;
                             if qualified3.is_unqualified()
                                 || qualified3.is_enclosing() && angle1 <= 0.0
                                 || qualified3.is_outside() && angle1 >= 0.0
@@ -1369,9 +1368,9 @@ impl Circ2d3TanIter {
         {
             return Err(Error::BadQualifier);
         }
-        let mut c1 = qualified1.qualified();
+        let c1 = qualified1.qualified();
         let cu2 = qualified2.qualified();
-        let mut c3 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
+        let c3 = circ2d(&Ax2d::new(*point3, Dir2d::DX), 0.0);
         let mut func = FunctionTanCuCuCu::new(Elem::Circ(c1), Elem::Circ(c3), Elem::Curve(cu2));
         let mut umin = Vector::new(1, 3);
         let mut umax = Vector::new(1, 3);
@@ -1389,34 +1388,34 @@ impl Circ2d3TanIter {
         tol_2[1] = 2e-15 * PI;
         tol_2[2] = 2e-15 * PI;
         tol_2[3] = curve_tool::eps_x(cu2, tolerance.abs());
-        let mut root = FunctionSetRoot::with_tolerance(&func, &tol_2, 100);
+        let mut root = set_root(&func, &tol_2)?;
         root.perform_bounded(&mut func, &ufirst, &umin, &umax, false);
         func.take_error()?;
         if root.is_done() {
             ufirst.assign(root.root()?);
             func.evaluate(&ufirst, &mut umin)?;
-            let mut centre1 = *c1.location();
-            let mut r1 = c1.radius();
-            let mut point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
-            let mut point2: Pnt2d;
-            let mut tan2: Vec2d;
+            let centre1 = *c1.location();
+            let r1 = c1.radius();
+            let point1 = Pnt2d::from_xy(centre1.xy() + r1 * XY::new(sin_cos(ufirst[1]).1, sin_cos(ufirst[1]).0));
+            let point2: Pnt2d;
+            let tan2: Vec2d;
             (point2, tan2) = curve_tool::d1(cu2, ufirst[2])?;
-            let mut circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, point3, tol)?;
+            let circ = ana::Circ2d3Tan::pnt_pnt_pnt(&point1, &point2, point3, tol)?;
             if circ.is_done() {
                 s.cirsol = circ.this_solution(1)?;
-                let mut centre = *s.cirsol.location();
-                let mut tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
-                let mut tan3 = Vec2d::new(-sin_cos(ufirst[3]).0, sin_cos(ufirst[3]).1);
-                let mut normetan2 = tan2.magnitude();
-                let mut vec1 = Vec2d::from_points(&point1, &centre);
-                let mut vec2 = Vec2d::from_points(&point2, &centre);
-                let mut vec3 = Vec2d::from_points(point3, &centre);
-                let mut normevec1 = vec1.magnitude();
-                let mut normevec2 = vec2.magnitude();
-                let mut normevec3 = vec3.magnitude();
-                let mut dot1: f64;
-                let mut dot2: f64;
-                let mut dot3: f64;
+                let centre = *s.cirsol.location();
+                let tan1 = Vec2d::new(-sin_cos(ufirst[1]).0, sin_cos(ufirst[1]).1);
+                let tan3 = Vec2d::new(-sin_cos(ufirst[3]).0, sin_cos(ufirst[3]).1);
+                let normetan2 = tan2.magnitude();
+                let vec1 = Vec2d::from_points(&point1, &centre);
+                let vec2 = Vec2d::from_points(&point2, &centre);
+                let vec3 = Vec2d::from_points(point3, &centre);
+                let normevec1 = vec1.magnitude();
+                let normevec2 = vec2.magnitude();
+                let normevec3 = vec3.magnitude();
+                let dot1: f64;
+                let dot2: f64;
+                let dot3: f64;
                 if normevec1 >= RESOLUTION {
                     dot1 = vec1.dot(&tan1) / normevec1;
                 } else {
@@ -1434,14 +1433,14 @@ impl Circ2d3TanIter {
                 }
                 tol = 1e-12;
                 if dot1 <= tol && dot2 <= tol && dot3 <= tol {
-                    let mut dist = centre1.distance(&centre);
-                    let mut rsol = s.cirsol.radius();
+                    let dist = centre1.distance(&centre);
+                    let rsol = s.cirsol.radius();
                     if qualified1.is_unqualified()
                         || qualified1.is_enclosing() && rsol >= r1 && dist <= rsol
                         || qualified1.is_outside() && dist >= rsol
                         || qualified1.is_enclosed() && rsol <= r1 && dist <= rsol
                     {
-                        let mut angle1 = vec2.angle(&tan2)?;
+                        let angle1 = vec2.angle(&tan2)?;
                         if qualified2.is_unqualified()
                             || qualified2.is_enclosing() && angle1 <= 0.0
                             || qualified2.is_outside() && angle1 >= 0.0

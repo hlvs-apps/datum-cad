@@ -2,8 +2,11 @@
 //! Reads the figures of oracle/gcc_common.hxx and writes answers in the same order.
 
 use occt_gcc::{Bisec, Error, Position, QualifiedCirc, QualifiedLin, Result};
+use occt_geom::geom2d::{BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, Line2d};
+use occt_geom::Geom2dAdaptorCurve;
 use occt_gp::{Ax22d, Ax2d, Circ2d, Dir2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt2d, XY};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// What an accessor that throws writes.
 const THROWN: f64 = -9e99;
@@ -52,6 +55,46 @@ impl<'a> In<'a> {
     pub fn qlin(&mut self) -> QualifiedLin {
         let c = self.lin();
         QualifiedLin::new(c, self.qual())
+    }
+    fn nums(&mut self, n: usize) -> Vec<f64> {
+        (0..n).map(|_| self.num()).collect()
+    }
+    /// A curve of oracle/gcc_geom2d.cpp.
+    pub fn curve(&mut self) -> Geom2dAdaptorCurve {
+        let (first, last, kind) = (self.num(), self.num(), self.num());
+        let c = if kind == 0.0 {
+            Curve2d::Line(Line2d::from_lin2d(&self.lin()))
+        } else if kind < 3.0 {
+            let p = self.pnt();
+            let x = self.dir();
+            let a = Ax22d::from_parts_unchecked(p, x, self.dir());
+            let r = self.num();
+            if kind == 1.0 {
+                Curve2d::Circle(Circle2d::from_ax22d(a, r).unwrap())
+            } else {
+                Curve2d::Ellipse(Ellipse2d::from_ax22d(a, r, self.num()).unwrap())
+            }
+        } else {
+            let n = self.num() as usize;
+            let poles: Vec<Pnt2d> = (0..n).map(|_| self.pnt()).collect();
+            let n = self.num() as usize;
+            let weights = self.nums(n);
+            let n = self.num() as usize;
+            let knots = self.nums(n);
+            let mults = self.nums(n).iter().map(|&m| m as i32).collect();
+            let degree = self.num() as i32;
+            Curve2d::BSpline(if weights.is_empty() {
+                BSplineCurve2d::new(poles, knots, mults, degree, false).unwrap()
+            } else {
+                BSplineCurve2d::new_rational(poles, weights, knots, mults, degree, false).unwrap()
+            })
+        };
+        Geom2dAdaptorCurve::with_bounds(&Arc::new(c), first, last).unwrap()
+    }
+    /// A curve and its qualifier.
+    pub fn qcurve(&mut self) -> (Geom2dAdaptorCurve, Position) {
+        let c = self.curve();
+        (c, self.qual())
     }
 }
 
@@ -144,6 +187,10 @@ fn exception(e: &Error) -> &'static str {
         Error::Construction => "Standard_ConstructionError",
         Error::NotImplemented => "Standard_NotImplemented",
         Error::NoSolution => "GccAna_NoSolution",
+        Error::IsParallel => "Geom2dGcc_IsParallel",
+        Error::Dimension => "Standard_DimensionError",
+        Error::Failure => "Standard_Failure",
+        Error::Gp(occt_gp::Error::VectorWithNullMagnitude(_)) => "gp_VectorWithNullMagnitude",
         _ => "other",
     }
 }
