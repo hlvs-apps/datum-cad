@@ -18,9 +18,6 @@ use occt_gp::{Ax2, Circ, Dir, Pnt, Pnt2d, Vec3};
 
 use crate::error::Result;
 
-#[allow(dead_code, clippy::all)]
-pub mod geom_fill_circle;
-
 pub mod ch_asym;
 pub mod ch_asym_inv;
 pub mod chamf_inv;

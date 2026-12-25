@@ -9,12 +9,13 @@
 use std::f64::consts::PI;
 
 use occt_blend::blend::{BlendDecrochStatus, BlendPoint};
-use occt_blend::blend_func::{geom_fill_circle, get_minimal_weights, get_shape, next_shape, t3d_to_2d, SectionShape};
+use occt_blend::blend_func::{get_minimal_weights, get_shape, next_shape, t3d_to_2d, SectionShape};
 use occt_blend::error::{Error, Result, NULL};
 use occt_blend::linear::{copy_into, linear1_plus, linear2, std_min, Unit};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
+use occt_geomfill::geom_fill_circle;
 use occt_gp::{elclib, precision, Ax2, Circ, Dir, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{Gauss, Matrix, Svd, Vector};
 
@@ -740,7 +741,7 @@ impl RstRstConstRad {
             dnplan.reverse();
         }
         if !istgt {
-            return geom_fill_circle::get_circle_d1(
+            return Ok(geom_fill_circle::get_circle_d1(
                 self.my_t_conv,
                 &n1,
                 &n2,
@@ -760,7 +761,7 @@ impl RstRstConstRad {
                 d_poles,
                 weights,
                 d_weights,
-            );
+            )?);
         } else {
             geom_fill_circle::get_circle(
                 self.my_t_conv,

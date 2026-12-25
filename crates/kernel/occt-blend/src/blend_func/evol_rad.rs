@@ -11,14 +11,15 @@ use std::f64::consts::PI;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
+use occt_geomfill::geom_fill_circle;
 use occt_geomfill::law::{LawFunc, LawFunction};
 use occt_gp::{elclib, precision, Ax2, Circ, Dir, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_math::{Gauss, Matrix, Svd, Vector};
 
 use crate::blend::BlendPoint;
 use crate::blend_func::{
-    compute_d_normal, compute_normal, geom_fill_circle, get_minimal_weights, get_shape, merge_intervals, next_shape,
-    BlendFuncTensor, SectionShape,
+    compute_d_normal, compute_normal, get_minimal_weights, get_shape, merge_intervals, next_shape, BlendFuncTensor,
+    SectionShape,
 };
 use crate::error::{Error, Result};
 use crate::linear::{copy_into, linear1_plus, linear2, linear2_plus, linear3, std_min, Unit};
@@ -1493,7 +1494,7 @@ impl BlendFuncEvolRad {
             rayprim = -rayprim;
         }
         if !istgt {
-            return geom_fill_circle::get_circle_d1(
+            return Ok(geom_fill_circle::get_circle_d1(
                 self.my_t_conv,
                 &ns1,
                 &ns2,
@@ -1513,7 +1514,7 @@ impl BlendFuncEvolRad {
                 d_poles,
                 weights,
                 d_weights,
-            );
+            )?);
         } else {
             geom_fill_circle::get_circle(
                 self.my_t_conv,
@@ -1721,7 +1722,7 @@ impl BlendFuncEvolRad {
             raysecn = -raysecn;
         }
         if !istgt {
-            return geom_fill_circle::get_circle_d2(
+            return Ok(geom_fill_circle::get_circle_d2(
                 self.my_t_conv,
                 &ns1,
                 &ns2,
@@ -1750,7 +1751,7 @@ impl BlendFuncEvolRad {
                 weights,
                 d_weights,
                 d2weights,
-            );
+            )?);
         } else {
             geom_fill_circle::get_circle(
                 self.my_t_conv,

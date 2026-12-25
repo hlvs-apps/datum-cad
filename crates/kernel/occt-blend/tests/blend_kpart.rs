@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use occt_blend::chfids::{ChFiDSChamfSpine, ChFiDSFaceInterference, ChFiDSFilSpine, ChFiDSSurfData, ChamfMode};
+use occt_blend::chfikpart::fil_pln_con::make_fillet_pln_con;
 use occt_blend::chfikpart::{
     compute, compute_corner_rotule, compute_corner_sphere, compute_corner_torus, ChFiKPartDS, ComputeSpine,
 };
-use occt_blend::chfikpart::fil_pln_con::make_fillet_pln_con;
 use occt_blend::error::Result;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
@@ -415,7 +415,10 @@ fn ball_that_fits_into_a_cone() {
 fn ball_on_the_bottom_of_a_cup() {
     for i in 1..=2000 {
         let part = |f: f64| (f64::from(i) * f).fract();
-        let (a, foot) = (2.4 * part(0.618_033_988_749_895) - 1.2, 0.3 + 40.0 * part(0.754_877_666_246_693));
+        let (a, foot) = (
+            2.4 * part(0.618_033_988_749_895) - 1.2,
+            0.3 + 40.0 * part(0.754_877_666_246_693),
+        );
         let radius = foot * (std::f64::consts::FRAC_PI_4 + a / 2.0).tan();
         let ax = Ax3::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ, Dir::DX).unwrap();
         let (pln, con) = (Pln::new(ax), Cone::new(ax, a, foot).unwrap());
@@ -425,7 +428,19 @@ fn ball_on_the_bottom_of_a_cup() {
         let full = 2.0 * std::f64::consts::PI;
         let first = full * part(0.569_840_290_998_053);
         let ok = make_fillet_pln_con(
-            &mut ds, &mut d, &pln, &con, 0.0, full, f, r, radius, &spine, first, f, i % 2 == 0,
+            &mut ds,
+            &mut d,
+            &pln,
+            &con,
+            0.0,
+            full,
+            f,
+            r,
+            radius,
+            &spine,
+            first,
+            f,
+            i % 2 == 0,
         );
         assert!(ok.unwrap(), "{a} {foot}");
         let Some(Surface::Sphere(ball)) = ds.surface(d.surf()) else {
