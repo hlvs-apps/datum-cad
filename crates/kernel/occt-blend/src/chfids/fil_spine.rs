@@ -454,8 +454,7 @@ impl ChFiDSFilSpine {
         Ok(loi)
     }
 
-    /// `MaxRadFromSeqAndLaws`: the greatest radius that is set, or found at six places of each law. A law that was never
-    /// evaluated has no bounds yet and gives a value far outside, as in the C++.
+    /// `MaxRadFromSeqAndLaws`: the greatest radius that is set, or found at six places of each law.
     pub fn max_rad_from_seq_and_laws(&self) -> Result<f64> {
         let mut max_rad = 0.0;
         for p in &self.parandrad {
@@ -465,8 +464,8 @@ impl ChFiDSFilSpine {
         }
         for (law, els) in self.laws.iter().zip(self.spine.el_spines()) {
             let mut law = law.clone();
-            if law.is_periodic() && law.bounds()?.0 <= -1.0e100 {
-                // The C++ would move the parameter -1e100 into the period step by step, for ever.
+            if law.bounds()?.0 <= -1.0e100 {
+                // The bounds are known after an evaluation. Who evaluates a law here has a copy, the C++ has the law.
                 law.value(els.get().first_parameter())?;
             }
             let (fpar, lpar) = law.bounds()?;

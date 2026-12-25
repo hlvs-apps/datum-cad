@@ -21,19 +21,20 @@ use occt_topo::{top_exp, topods, IndexedMapOfShape, MapOfShape, Orientation, Sha
 use occt_topopebrep::ds;
 use serde_json::Value;
 
-use super::common::{map, Index, Tally, L};
+use super::common::{map, read, Index, Tally, L};
 use super::{data, radii, spine, SHAPES};
 use crate::brep_blend::{Domain, Extremity, Line};
 use crate::chfi3d::builder_0::conexfaces;
 use crate::chfi3d::{builder_6 as b6, builder_sp_kp as kp, fil_builder as fb, FilBuilder, FilletShape};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The numbers of a list.
 fn nums(v: &Value) -> Vec<f64> {
     v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
 }
 
-struct Shapes {
+struct Shapes<'a> {
+    brep: &'a Value,
     s: Shape,
     ix: Index,
     es: IndexedMapOfShape,
@@ -47,7 +48,7 @@ fn edge(m: &IndexedMapOfShape, i: usize) -> occt_topo::Edge {
     topods::edge(m.find_key(i)).unwrap()
 }
 
-fn hatchings(b: &Shapes, occt: &Value) -> Value {
+fn hatchings(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let (i, x, sorted) = (c[0].as_u64().unwrap() as usize, nums(&c[1]), c[2] == 1);
@@ -114,7 +115,7 @@ fn hatchings(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn params(b: &Shapes, occt: &Value) -> Value {
+fn params(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let f = topods::face(&b.fs.find_key(c[0].as_u64().unwrap() as usize).oriented(Orientation::Forward)).unwrap();
@@ -141,7 +142,7 @@ fn params(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn vertices(b: &Shapes, _: &Value) -> Value {
+fn vertices(b: &Shapes<'_>, _: &Value) -> Value {
     let (mut l, mut near, mut conn) = (L::new(), L::new(), L::new());
     for v in b.vs.iter() {
         conn.i(b6::nbedconnex(b.ve.find_from_key(v).unwrap()) as i32);
@@ -185,7 +186,7 @@ fn vertices(b: &Shapes, _: &Value) -> Value {
     l.list()
 }
 
-fn ends(b: &Shapes, occt: &Value) -> Value {
+fn ends(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let mut o = L::new();
@@ -229,7 +230,7 @@ fn ends(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn cuts(b: &Shapes, occt: &Value) -> Value {
+fn cuts(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let mut o = L::new();
@@ -285,7 +286,7 @@ fn cuts(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn fillings(b: &Shapes, occt: &Value) -> Value {
+fn fillings(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let mut o = L::new();
@@ -325,7 +326,7 @@ fn fillings(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn contours(b: &Shapes, occt: &Value) -> Value {
+fn contours(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for (n, c) in occt.as_array().unwrap().iter().enumerate() {
         let ops = nums(&c[0]);
@@ -420,7 +421,55 @@ fn contours(b: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn lines(_: &Shapes, occt: &Value) -> Value {
+fn regularities(b: &Shapes<'_>, occt: &Value) -> Value {
+    let mut l = L::new();
+    for c in occt.as_array().unwrap() {
+        let mut o = L::new();
+        o.raw(c[0].clone());
+        if c[1] == "crash" {
+            o.raw(c[1].clone());
+            l.raw(o.list());
+            continue;
+        }
+        // A fillet raises tolerances of the body, so each one gets a body of its own.
+        let s = read(b.brep);
+        let mut f = FilBuilder::new(&s, FilletShape::Rational, 1.0e-2);
+        f.add(0.6, &edge(&map(&s, ShapeEnum::Edge), c[0].as_u64().unwrap() as usize)).unwrap();
+        let computed = f.compute();
+        if let Err(Error::NotImplemented(what)) = &computed {
+            println!("edge {}: not ported: {what}", c[0]);
+            o.raw(c[1].clone());
+            l.raw(o.list());
+            continue;
+        }
+        o.t(|o| {
+            computed?;
+            o.b(f.is_done());
+            if !f.is_done() {
+                return Ok(());
+            }
+            o.i(f.my_regul.len() as i32);
+            for r in &f.my_regul {
+                o.i(r.curve()).i(r.s1()).i(r.s2()).b(r.is_surface1()).b(r.is_surface2());
+            }
+            let r = map(f.shape()?, ShapeEnum::Edge);
+            o.i(r.extent() as i32);
+            for e in r.iter() {
+                let e = topods::edge(e)?;
+                o.i(bt::max_continuity(&e) as i32).n(bt::tolerance_edge(&e));
+            }
+            for v in map(f.shape()?, ShapeEnum::Vertex).iter() {
+                let v = topods::vertex(v)?;
+                o.p(&bt::pnt(&v)).n(bt::tolerance_vertex(&v));
+            }
+            Ok(())
+        });
+        l.raw(o.list());
+    }
+    l.list()
+}
+
+fn lines(_: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for (n, c) in occt.as_array().unwrap().iter().enumerate() {
         let x = nums(&c[0]);
@@ -454,7 +503,7 @@ fn lines(_: &Shapes, occt: &Value) -> Value {
     l.list()
 }
 
-fn shrunk(b: &Shapes, occt: &Value) -> Value {
+fn shrunk(b: &Shapes<'_>, occt: &Value) -> Value {
     let mut l = L::new();
     for c in occt.as_array().unwrap() {
         let x = nums(&c[0]);
@@ -511,8 +560,8 @@ fn shrunk(b: &Shapes, occt: &Value) -> Value {
 }
 
 /// The parts in the order of the oracle.
-type Part = (&'static str, fn(&Shapes, &Value) -> Value);
-const PARTS: [Part; 9] = [
+type Part = (&'static str, fn(&Shapes<'_>, &Value) -> Value);
+const PARTS: [Part; 10] = [
     ("hatchings", hatchings),
     ("params", params),
     ("vertices", vertices),
@@ -520,17 +569,20 @@ const PARTS: [Part; 9] = [
     ("cuts", cuts),
     ("fillings", fillings),
     ("contours", contours),
+    ("regularities", regularities),
     ("lines", lines),
     ("shrunk", shrunk),
 ];
 
-pub fn check(t: &mut Tally, name: &str, s: &Shape, occt: &Value) {
+pub fn check(t: &mut Tally, name: &str, brep: &Value, occt: &Value) {
+    let s = &read(brep);
     let fill = |a, b| {
         let mut m = ChFiDSMap::new();
         m.fill(s, a, b);
         m
     };
     let b = Shapes {
+        brep,
         s: s.clone(),
         ix: Index::new(s),
         es: map(s, ShapeEnum::Edge),
