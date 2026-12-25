@@ -23,7 +23,7 @@ use occt_topo::{topods, ShapeEnum, State};
 use occt_topopebrep::ds::{HDataStructure, HInterference};
 use serde_json::{json, Value};
 
-use self::common::{equal, map, read, Index, Tally, L};
+use self::common::{difference, map, read, Index, Tally, L};
 use super::{FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
@@ -332,7 +332,7 @@ fn run(name: &str) {
                 std::fs::write(file, port.to_string()).unwrap();
             }
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
-            if !equal(&head(&port), &head(&r[3])) {
+            if difference(&head(&port), &head(&r[3]), "").is_some() {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
             } else {
                 t.check(|| what.clone(), &port, &r[3]);

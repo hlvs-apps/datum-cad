@@ -102,7 +102,7 @@ static Stripe make(DS &d, Rng &r, const Contour &c, const ChFiDS_Map &EF, const 
     if (F[1].IsNull()) F[1] = F[0];
     Data sd = new ChFiDS_SurfData();
     sd->ChangeOrientation() = side(r);
-    int kind = pick(r, 3);
+    int kind = pick(r, 4);
     // One after the other: the order of the arguments of a call is open in C++.
     gp_Pnt loc(rnd3(r, 5));
     gp_Dir dir(rnd3(r, 1));
@@ -132,8 +132,9 @@ static Stripe make(DS &d, Rng &r, const Contour &c, const ChFiDS_Map &EF, const 
     } else {
       double a = r.uniform(0, 1), b = r.uniform(1.5, 3);
       for (int s = 0; s < 2; ++s) for (int k = 0; k < 2; ++k)
-        us[s][k] = kind == 1 ? gp_Pnt2d(s ? b : a, 4. * k + (pick(r, 3) ? 0 : 0.5)) : gp_Pnt2d(k ? b : a, 1. + s + (pick(r, 3) ? 0 : 0.5));
+        us[s][k] = kind != 2 ? gp_Pnt2d(s ? b : a, 4. * k + (pick(r, 3) ? 0 : 0.5)) : gp_Pnt2d(k ? b : a, 1. + s + (pick(r, 3) ? 0 : 0.5));
       if (kind == 1) S = new Geom_CylindricalSurface(ax, 2.0);
+      else if (kind == 3) S = new Geom_Plane(ax);
       else S = new Geom_ToroidalSurface(ax, 6.0, 1.5);
       for (int s = 0; s < 2; ++s) for (int k = 0; k < 2; ++k) P[s][k] = S->Value(us[s][k].X(), us[s][k].Y());
     }
