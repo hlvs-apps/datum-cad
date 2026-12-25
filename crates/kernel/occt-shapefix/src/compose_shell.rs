@@ -24,7 +24,7 @@ use occt_topo::State;
 use crate::edge::{replace_shared_pcurve, ShapeFixEdge};
 use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
-use crate::wire::{analysis_of, ShapeFixWire};
+use crate::wire::{analysis_of, is_one_of, ShapeFixWire};
 use crate::wire_segment::ShapeFixWireSegment;
 use crate::poles::has_poles;
 use crate::{Error, Result};
@@ -2126,7 +2126,7 @@ impl ShapeFixComposeShell {
             }
             let mut sfw = ShapeFixWire::new();
             match surface_of(&self.face) {
-                Some(s) => sfw.set_face_analysis(&self.face, &analysis_of(&s, &self.by_sectors)?)?,
+                Some(s) => sfw.set_face_analysis(&self.face, &analysis_of(&s, is_one_of(&self.face, &self.by_sectors))?)?,
                 None => sfw.set_face(&self.face)?,
             }
             sfw.set_precision(self.root.precision());

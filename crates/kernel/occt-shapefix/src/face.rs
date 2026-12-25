@@ -20,7 +20,7 @@ use crate::compose_shell::ShapeFixComposeShell;
 use crate::intersection_tool::ShapeFixIntersectionTool;
 use crate::root::ShapeFixRoot;
 use crate::shapefix::least_edge_size;
-use crate::wire::{analysis_of, ShapeFixWire};
+use crate::wire::{analysis_of, is_one_of, ShapeFixWire};
 use crate::Result;
 
 /// The modes: -1 leaves the choice to the tool, 0 never, 1 always.
@@ -381,7 +381,7 @@ impl ShapeFixFace {
     pub fn init(&mut self, face: &Face) -> Result<()> {
         self.status = 0;
         if let Some(s) = surface_of(face) {
-            self.surf = Some(analysis_of(&s, &self.fix_wire.by_sectors)?);
+            self.surf = Some(analysis_of(&s, is_one_of(face, &self.fix_wire.by_sectors))?);
         }
         self.fwd = face.orientation() != Orientation::Reversed;
         self.face = face.clone();
@@ -1456,10 +1456,11 @@ impl ShapeFixFace {
         comp.root.set_context(Some(ctx.clone()));
         comp.root.set_max_tolerance(self.root.max_tolerance());
         comp.perform()?;
-        if self.fix_wire.goes_by_sectors() {
+        let by_sectors = self.fix_wire.goes_by_sectors();
+        if by_sectors {
             self.fix_wire.by_sectors.push(rts.clone());
         }
-        self.surf = Some(analysis_of(&rts, &self.fix_wire.by_sectors)?);
+        self.surf = Some(analysis_of(&rts, by_sectors)?);
         self.result = comp.result().clone();
         ctx.replace(&self.face, &self.result);
 

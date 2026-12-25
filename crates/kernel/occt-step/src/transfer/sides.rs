@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use crate::entities::step_shape::FaceSurface;
 use crate::entities::Ref;
-use occt_shapeanalysis::prelude::{surface_of, HSurface};
+use occt_shapeanalysis::prelude::HSurface;
+use occt_topo::brep::tool as bt;
 use occt_topo::Face;
 
 /// A face on a surface that is neither a plane nor a cylinder.
@@ -38,6 +39,6 @@ pub struct Sides {
 impl Sides {
     /// The surfaces of the faces in `by_sectors`.
     pub fn surfaces_by_sectors(&self) -> Vec<HSurface> {
-        self.faces.iter().filter(|f| self.by_sectors.contains(&f.entity)).filter_map(|f| surface_of(&f.face)).collect()
+        self.faces.iter().filter(|f| self.by_sectors.contains(&f.entity)).filter_map(|f| bt::surface(&f.face).0).collect()
     }
 }

@@ -151,19 +151,24 @@ fn pass_on(status: &mut i32, last: i32, done: Status, fail: Status) {
     }
 }
 
-/// Whether a surface, or the one it is cut from, is one of those.
-fn is_one_of(surface: &HSurface, all: &[HSurface]) -> bool {
-    let whole = match &**surface {
+/// Whether the surface of a face, or the one it is cut from, is one of those. The surfaces are compared as the faces hold
+/// them: with its location a face gives a new copy every time.
+pub(crate) fn is_one_of(face: &Face, all: &[HSurface]) -> bool {
+    if all.is_empty() {
+        return false;
+    }
+    let Some(surface) = bt::surface(face).0 else { return false };
+    let whole = match &*surface {
         Surface::RectangularTrimmed(t) => t.basis_surface(),
-        _ => surface,
+        _ => &surface,
     };
-    all.iter().any(|s| std::sync::Arc::ptr_eq(s, whole) || std::sync::Arc::ptr_eq(s, surface))
+    all.iter().any(|s| std::sync::Arc::ptr_eq(s, whole) || std::sync::Arc::ptr_eq(s, &surface))
 }
 
-/// What a tool has to know of the surface of a face, with all its poles if it is one of `by_sectors`.
-pub(crate) fn analysis_of(surface: &HSurface, by_sectors: &[HSurface]) -> Result<HSurfaceAnalysis> {
+/// What a tool has to know of the surface of a face, with all its poles if the face goes by sectors.
+pub(crate) fn analysis_of(surface: &HSurface, by_sectors: bool) -> Result<HSurfaceAnalysis> {
     let surf = HSurfaceAnalysis::from_surface(surface)?;
-    if is_one_of(surface, by_sectors) {
+    if by_sectors {
         surf.borrow_mut().count_inner_poles();
     }
     Ok(surf)
@@ -201,7 +206,7 @@ impl ShapeFixWire {
 
     /// Whether the face that the tool works on is one of `by_sectors`.
     pub(crate) fn goes_by_sectors(&self) -> bool {
-        !self.by_sectors.is_empty() && surface_of(&self.face()).is_some_and(|s| is_one_of(&s, &self.by_sectors))
+        !self.by_sectors.is_empty() && is_one_of(&self.face(), &self.by_sectors)
     }
 
     pub fn load_wire_data(&mut self, sbwd: WireData) {
