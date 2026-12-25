@@ -6,7 +6,8 @@
 //! is not: the coarse mesh that gives the start points does not see it, and a line of two points is dropped. The loop
 //! stays open, the faces are not cut, and the boolean builds its result from whole faces without an error (two rings
 //! nearly stacked). Here every line that ends on a seam is looked at from the other side of the seam. Where no line
-//! goes on there, it is walked on, to the open end of another line or to the next border.
+//! goes on there, it is walked on, to the end of another line or to the next border. A line that runs along a seam does
+//! not end there.
 //!
 //! `near_parallel_starts`: two cylinders whose axes are nearly parallel. IntPatch_ImpImpIntersection's own method goes
 //! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Such a pair is
@@ -64,7 +65,7 @@ struct Two<'a> {
     tol: f64,
 }
 
-/// The end of a line: where it is, and which way the line leaves there.
+/// The end of a line: where it is, and which way the line goes there.
 #[derive(Clone, Copy)]
 struct End {
     at: Uv,
@@ -151,17 +152,19 @@ impl<'a> Two<'a> {
         Some((g.p, if dot(t, like) < 0.0 { [-t[0], -t[1], -t[2]] } else { t }))
     }
 
-    /// The same place from the other side of the seams it lies on. None where it lies on none.
-    fn over_seam(&self, x: &Uv) -> Option<Uv> {
+    /// The end `x` of a line from the other side of the seams it lies on. None where it lies on none, or where the line,
+    /// which has the point `next` before, runs along the seam.
+    fn over_seam(&self, x: &Uv, next: &Uv) -> Option<Uv> {
         let (mut o, mut any) = (*x, false);
         for i in (0..4).filter(|&i| self.closed[i]) {
             let e = 1e-7 * self.width(i);
+            let along = (next[i] - x[i]).abs() < e;
             if (x[i] - self.lo[i]).abs() < e {
                 o[i] = self.hi[i];
-                any = true;
+                any |= !along;
             } else if (x[i] - self.hi[i]).abs() < e {
                 o[i] = self.lo[i];
-                any = true;
+                any |= !along;
             }
         }
         any.then_some(o)
@@ -171,9 +174,9 @@ impl<'a> Two<'a> {
         (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6 * self.width(i))
     }
 
-    /// The ends beyond whose seam no line goes on, seen from the other side of the seam.
-    fn open_ends(&self, lines: &[Line]) -> Vec<End> {
-        let mut all = Vec::new();
+    /// The ends of all lines, and those of them beyond whose seam no line goes on, seen from the other side of the seam.
+    fn ends(&self, lines: &[Line]) -> (Vec<End>, Vec<End>) {
+        let (mut all, mut over) = (Vec::new(), Vec::new());
         for l in lines {
             let Ok(n) = l.nb_pnts() else { continue };
             if !l.is_point_line() || n < 2 {
@@ -181,23 +184,20 @@ impl<'a> Two<'a> {
             }
             for (at, next) in [(1, 2), (n, n - 1)] {
                 let (Ok(a), Ok(b)) = (l.point(at), l.point(next)) else { continue };
-                let ((u1, v1, u2, v2), p) = (a.parameters(), xyz(a.value()));
-                all.push(End { at: [u1, v1, u2, v2], p, out: sub(p, xyz(b.value())) });
+                let uv = |p: &PntOn2S| <Uv>::from(p.parameters());
+                let p = xyz(a.value());
+                over.push(self.over_seam(&uv(a), &uv(b)));
+                all.push(End { at: uv(a), p, out: sub(p, xyz(b.value())) });
             }
         }
-        let mut open = Vec::new();
-        for (i, e) in all.iter().enumerate() {
-            if let Some(at) = self.over_seam(&e.at) {
-                if !all.iter().enumerate().any(|(k, f)| k != i && self.same(&f.at, &at)) {
-                    open.push(End { at, ..*e });
-                }
-            }
-        }
-        open
+        let goes_on = |i: usize, at: &Uv| all.iter().enumerate().any(|(k, f)| k != i && self.same(&f.at, at));
+        let is_open = |(i, at): (usize, Option<Uv>)| at.filter(|at| !goes_on(i, at)).map(|at| End { at, ..all[i] });
+        let open = over.into_iter().enumerate().filter_map(is_open).collect();
+        (all, open)
     }
 
-    /// The line on from `e`, to one of the other `open` ends or to a border. None where it gets nowhere.
-    fn walk(&self, e: &End, open: &[End]) -> Option<Vec<Uv>> {
+    /// The line on from `e`, to one of the `ends` of others or to a border. None where it gets nowhere.
+    fn walk(&self, e: &End, ends: &[End]) -> Option<Vec<Uv>> {
         let mut x = e.at;
         let (mut p, mut t) = self.tangent(&x, e.out)?;
         if norm(sub(p, e.p)) > 10.0 * self.tol {
@@ -219,7 +219,7 @@ impl<'a> Two<'a> {
                 rate[s + 1] = (dot(t, b) * aa - dot(t, a) * ab) / det;
             }
             let h = (0..4).filter(|&i| rate[i].abs() > 1e-15).map(|i| self.step[i] / rate[i].abs()).fold(1e100, f64::min);
-            // The nearest border ahead, and the nearest open end ahead.
+            // The nearest border ahead, and the nearest end ahead. Lines may run side by side where the surfaces nearly touch.
             let (mut stop, mut border) = (1e100, 0);
             for i in 0..4 {
                 let room = if rate[i] > 0.0 {
@@ -234,9 +234,11 @@ impl<'a> Two<'a> {
                 }
             }
             let mut goal: Option<(f64, &End)> = None;
-            for f in open {
-                let a = dot(sub(f.p, p), t);
-                if a > self.tol && a < 2.5 * h && goal.is_none_or(|(near, _)| a < near) {
+            for f in ends {
+                let to = sub(f.p, p);
+                let a = dot(to, t);
+                let aside = norm(along(to, t, -a));
+                if a > self.tol && a < 2.5 * h && aside < 0.2 * a + self.tol && goal.is_none_or(|(near, _)| a < near) {
                     let by = |i: usize| (f.at[i] - x[i] - rate[i] * a).abs() < 0.5 * (rate[i] * a).abs() + 0.2 * self.step[i] + 1e-7;
                     if (0..4).all(by) {
                         goal = Some((a, f));
@@ -339,8 +341,9 @@ pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut 
         return Ok(0);
     }
     for _ in 0..40 {
-        let open = two.open_ends(lines);
-        let Some(w) = open.iter().find_map(|e| two.walk(e, &open).and_then(|at| two.line(&at))) else { break };
+        let (mut ends, open) = two.ends(lines);
+        ends.extend_from_slice(&open);
+        let Some(w) = open.iter().find_map(|e| two.walk(e, &ends).and_then(|at| two.line(&at))) else { break };
         lines.push(Line::W(w));
         added += 1;
     }
