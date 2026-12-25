@@ -22,12 +22,15 @@ pub(crate) mod plib_jacobi_data;
 
 pub use error::{Error, Result};
 pub mod adv_approx;
+pub mod advapp2var;
 pub mod plib_jacobi;
 pub mod geomlib;
 pub mod extrema_pc;
 pub mod approx_same_parameter;
 pub mod approx_curve_on_surface;
 pub mod approx_curve;
+pub mod approx_surface;
+pub mod iso_curve;
 pub mod plib_hermit_jacobi;
 pub mod math_uzawa;
 pub mod resol_constraint;

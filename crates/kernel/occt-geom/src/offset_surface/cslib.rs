@@ -62,6 +62,36 @@ fn dir_of(v: Vec3) -> Dir {
     Dir::from_vec(v).unwrap_or_else(|_| Dir::from_xyz_unchecked(v.xyz()))
 }
 
+/// CSLib_DerivativeStatus
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DerivativeStatus {
+    Done,
+    D1uIsNull,
+    D1vIsNull,
+    D1IsNull,
+    D1uIsParallelD1v,
+}
+
+/// CSLib::Normal(D1U, D1V, SinTol, Status, Normal): the normal is given when the status is Done.
+pub fn normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> (DerivativeStatus, Option<Dir>) {
+    let (u2, v2) = (d1u.square_magnitude(), d1v.square_magnitude());
+    let n = d1u.crossed(d1v);
+    let least = occt_gp::gp::resolution();
+    if u2 <= least && v2 <= least {
+        return (DerivativeStatus::D1IsNull, None);
+    }
+    if u2 <= least {
+        return (DerivativeStatus::D1uIsNull, None);
+    }
+    if v2 <= least {
+        return (DerivativeStatus::D1vIsNull, None);
+    }
+    if n.square_magnitude() / (u2 * v2) < sin_tol * sin_tol {
+        return (DerivativeStatus::D1uIsParallelD1v, None);
+    }
+    (DerivativeStatus::Done, Some(Dir::from_xyz_no_check(n.xyz())))
+}
+
 /// CSLib::Normal(D1U, D1V, MagTol, Status, Normal).
 pub(crate) fn normal_d1(d1u: &Vec3, d1v: &Vec3, mag_tol: f64) -> (NormalStatus, Option<Dir>) {
     let d1u_mag = d1u.magnitude();

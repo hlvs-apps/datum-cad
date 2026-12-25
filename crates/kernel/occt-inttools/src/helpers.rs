@@ -30,7 +30,7 @@ pub(crate) fn dir_nc(x: f64, y: f64, z: f64) -> Dir {
 /// - 1: `gce_ConfusedPoints`
 /// - 2: `gce_ColinearPoints`
 /// - 3: `gce_IntersectionError`
-pub(crate) fn gce_make_circ_3p(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> std::result::Result<Circ, i32> {
+pub fn gce_make_circ_3p(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> std::result::Result<Circ, i32> {
     let a_resolution = gp::resolution();
     let dist1 = p1.distance(p2);
     let dist2 = p1.distance(p3);

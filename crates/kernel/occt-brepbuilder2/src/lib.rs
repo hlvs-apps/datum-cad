@@ -22,6 +22,7 @@ pub mod error;
 pub mod extrema;
 pub mod find_surface;
 pub mod gcpnts;
+pub mod history;
 pub mod make_edge;
 pub mod make_edge2d;
 pub mod make_shell;

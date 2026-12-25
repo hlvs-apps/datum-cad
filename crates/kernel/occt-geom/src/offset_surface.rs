@@ -11,7 +11,7 @@
 //! singular-point handling is used instead) and the AdvApprox approximation of UIso/VIso when there is no
 //! equivalent surface and the basis is not an extrusion (those return Error::NotImplemented).
 
-mod cslib;
+pub(crate) mod cslib;
 pub(crate) mod eval;
 
 use std::sync::Arc;

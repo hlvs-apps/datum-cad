@@ -146,8 +146,9 @@ fn add_wire(
     wire_tool.set_precision(precision::confusion());
 
     let mut order_tool = WireOrder::new();
-    wire_tool.check_order_with(&mut order_tool, true, false, false);
-    if wire_tool.last_check_status(Status::Fail) {
+    if wire_tool.check_order_with(&mut order_tool, true, false, false).is_err()
+        || wire_tool.last_check_status(Status::Fail)
+    {
         return false;
     }
     if wire_tool.last_check_status(Status::Done3) {

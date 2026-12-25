@@ -16,7 +16,7 @@ use occt_geomfill::profiler::GeomFillGenerator;
 use occt_gp::{precision, Dir2d, Pnt2d, Vec3};
 use occt_sewing::Quilt;
 use occt_shapeanalysis::shape_analysis::FreeBounds;
-use occt_shapeanalysis::shape_build::ShapeBuildReShape;
+use occt_shapeanalysis::shape_build::HReShape;
 use occt_shapefix::edge::ShapeFixEdge;
 use occt_topo::brep::{tool as bt, Continuity};
 use occt_topo::{
@@ -39,7 +39,7 @@ pub struct MakeSimpleOffset {
     is_done: bool,
     map_ve: HashMap<ShapeKey, Edge>,
     builder: Option<Modifier>,
-    reshape: ShapeBuildReShape,
+    reshape: HReShape,
     res_shape: Shape,
 }
 
@@ -61,7 +61,7 @@ impl MakeSimpleOffset {
             is_done: false,
             map_ve: HashMap::new(),
             builder: None,
-            reshape: ShapeBuildReShape::new(),
+            reshape: HReShape::new(),
             res_shape: Shape::default(),
         }
     }
@@ -231,12 +231,12 @@ impl MakeSimpleOffset {
         let mut exp_ce = Explorer::find(new_faces.as_shape(), ShapeEnum::Edge);
         while exp_ce.more() {
             if let Ok(curr_edge) = Edge::try_from(exp_ce.current().clone()) {
-                sfe.fix_same_parameter(&curr_edge, precision::confusion());
+                if sfe.fix_same_parameter(&curr_edge, precision::confusion()).is_err() {
+                    self.error = SimpleOffsetStatus::ErrorWallFaceComputation;
+                    return false;
+                }
             }
             exp_ce.next();
-        }
-        if let Some(ctx) = sfe.context() {
-            self.reshape = ctx.clone();
         }
 
         // Combine old faces, offset faces, and wall faces.
@@ -257,9 +257,7 @@ impl MakeSimpleOffset {
             exp_cf.next();
         }
 
-        let applied = self
-            .reshape
-            .apply(res_compound.as_shape(), ShapeEnum::Shape);
+        let applied = self.reshape.apply(res_compound.as_shape());
 
         let mut quilt = Quilt::new();
         if quilt.add(&applied).is_err() {
@@ -431,12 +429,12 @@ impl MakeSimpleOffset {
         if res.is_null() {
             return res.clone();
         }
-        self.reshape.apply(res, ShapeEnum::Shape)
+        self.reshape.apply(res)
     }
 
     pub fn modified(&mut self, shape: &Shape) -> Shape {
-        match self.reshape.base_mut().status(shape, false) {
-            Ok((st, res)) if st != 0 => res,
+        match self.reshape.status_shape(shape, false) {
+            (st, res) if st != 0 => res,
             _ => Shape::default(),
         }
     }
