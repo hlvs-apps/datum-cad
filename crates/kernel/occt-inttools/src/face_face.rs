@@ -409,7 +409,8 @@ impl FaceFace {
         for c in &mut self.my_seq_of_curve {
             let Some(off) = crossings::off(c, [s1, s2])? else { continue };
             let limit = ASTRAY.max(c.tolerance());
-            if off.iter().any(|off| *off > limit) {
+            // (OCCT gives a circle for a cone that leans against a plane by a hair, with the tolerance that this needs.)
+            if off.iter().any(|off| *off > ASTRAY) {
                 let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
                 if let Some(new) = crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off[0].max(off[1]))? {
                     *c = new;
@@ -472,6 +473,9 @@ impl FaceFace {
             }
         };
         let parts = parts.as_ref().map(|[a, b]| [&**a, &**b]);
+        if known != Known::Bad {
+            crossings::to_nodes(&two, &mut self.my_seq_of_curve)?;
+        }
         let mut long = Vec::new();
         let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
         if known != Known::Bad {

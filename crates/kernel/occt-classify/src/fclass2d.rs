@@ -311,7 +311,11 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
                 order.reverse();
             }
             // The point it shares with the edge before is there.
-            for i in order.into_iter().skip(usize::from(!first)) {
+            let is_there = match (seq.last(), order.first()) {
+                (Some(last), Some(&i)) if !first => !leaves_gap(last, &c.value(discr.parameter(i)?)?),
+                _ => false,
+            };
+            for i in order.into_iter().skip(usize::from(is_there)) {
                 seq.push(c.value(discr.parameter(i)?)?);
             }
             for w in seq[seq.len().saturating_sub(nb as usize)..].windows(3) {
@@ -330,6 +334,11 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
         wex.next()?;
     }
     Ok(sag)
+}
+
+/// Whether an edge ends in `a` and the next one begins somewhere else, in `b`.
+fn leaves_gap(a: &Pnt2d, b: &Pnt2d) -> bool {
+    a.distance(b) > precision::confusion()
 }
 
 /// A coordinate moved by whole periods to the first place not below `min`.
@@ -460,6 +469,13 @@ impl FClass2d {
                         du = -du;
                     }
                     if firstpoint == 2 {
+                        // Not in OCCT: where a wide vertex joins two edges that do not meet, the way from the one to the
+                        // second point of the other would cut off a part of the face.
+                        let start = c2.value(u)?;
+                        if seq.last().is_some_and(|last| leaves_gap(last, &start)) {
+                            nbpnts += 1;
+                            seq.push(start);
+                        }
                         u += du;
                     }
                     let avant = nbpnts;

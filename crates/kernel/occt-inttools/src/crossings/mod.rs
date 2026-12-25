@@ -10,12 +10,13 @@
 mod contact;
 mod edge;
 mod fit;
+mod nodes;
 mod pair;
 mod twins;
 
 use std::collections::VecDeque;
 
-use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, V};
+use occt_classify::pieces::vec3::{add as sum, along, cross, dot, length, sub, times, V};
 use occt_classify::pieces::{Node, Part, Piece};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_bnd::BndBox;
@@ -26,10 +27,11 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
-use contact::sides;
+use contact::{branches, sides};
 pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_on, curve_through, off};
+pub(crate) use nodes::to_nodes;
 use pair::{apart, judge, Verdict};
 use twins::Rect;
 pub(crate) use twins::Twins;
@@ -186,6 +188,7 @@ impl<'a> Search<'a> {
             self.look_at_pieces(a, b)?;
         }
         self.go_on();
+        self.at_touches();
         self.over_seams();
         // (Where a line touches a seam it goes on over it by nothing.)
         let short = 10.0 * self.tol;
@@ -295,12 +298,16 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
-                let met = self.first_met(&on, &ends);
-                if let Some((n, y)) = met {
-                    on.truncate(n + 1);
+                while let Some((n, y)) = self.first_met(&on, &ends) {
+                    let rest: Vec<Uv> = std::iter::once(y).chain(on.drain(n + 1..)).collect();
                     on.push(y);
+                    more.push((std::mem::replace(&mut on, rest), true));
+                    // Beyond that end it is the other line, or one that nobody knows, where lines cross each other.
+                    if self.is_known(&on[on.len() / 2]) || self.size(&on) < near {
+                        on.clear();
+                    }
                 }
-                more.push((on, met.is_some() || end != End::Lost));
+                more.push((on, end != End::Lost));
             }
         }
         for (k, number, at) in loops {
@@ -312,6 +319,38 @@ impl<'a> Search<'a> {
             if whole { &mut self.lost.lines } else { &mut self.lost.stuck }.push(on.clone());
             self.tracks.push(Track(on));
         }
+    }
+
+    /// Where a line ends inside both faces because the surfaces touch there, another line goes through that place, or the
+    /// same one goes on. A short one may have been too near to both surfaces to be found by the pieces.
+    fn at_touches(&mut self) {
+        let mut ends: Vec<Uv> = Vec::new();
+        for x in self.tracks.iter().flat_map(|t| t.0.first().into_iter().chain(t.0.last())) {
+            let is_new = |y: &Uv| !(0..4).all(|i| (x[i] - y[i]).abs() < 1e-6 * self.two.width(i));
+            if self.is_well_inside(x) && ends.iter().all(is_new) {
+                ends.push(*x);
+            }
+        }
+        for x in ends {
+            for y in branches(self.two, self.tol, &x).into_iter().flatten() {
+                let is_inside = (0..4).all(|i| y[i] >= self.two.lo[i] && y[i] <= self.two.hi[i]);
+                if !is_inside || self.is_known(&y) {
+                    continue;
+                }
+                let Some(t) = self.two.trace(&y).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else { continue };
+                if self.is_contact(&t.at[t.at.len() / 2]) {
+                    continue;
+                }
+                self.lost.lines.push(t.at.clone());
+                self.tracks.push(Track(t.at));
+            }
+        }
+    }
+
+    /// How long the straight steps between the points of a line are together.
+    fn size(&self, line: &[Uv]) -> f64 {
+        let places: Vec<V> = line.iter().filter_map(|x| self.two.ders(x).map(|g| g.p)).collect();
+        places.windows(2).map(|w| length(sub(w[1], w[0]))).sum()
     }
 
     /// The first of the `ends` that `line` runs over, and after which of its points.
@@ -341,6 +380,8 @@ impl<'a> Search<'a> {
     /// pieces of its own.
     fn over_seams(&mut self) {
         let mut next = 0;
+        // Where a line goes over a seam and comes back at once: no step from there stays on that side.
+        let mut turns: Vec<(usize, Uv)> = Vec::new();
         while next < self.tracks.len() && next < 1000 {
             let at = &self.tracks[next].0;
             next += 1;
@@ -364,12 +405,32 @@ impl<'a> Search<'a> {
                 let Some(i) = (0..4).find(|&i| over[i] != x[i]) else { continue };
                 let Some(mut on) = self.two.solve(over, &Fix::Param(i, over[i])) else { continue };
                 on[i] = over[i];
-                let Some(t) = self.two.trace(&on).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else { continue };
+                let Some(t) = self.two.trace(&on).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else {
+                    let back = turns.iter().position(|(k, from)| *k == i && from[i] == on[i] && self.turn(from, &on).is_some());
+                    if let Some(at) = back.and_then(|n| self.turn(&turns.swap_remove(n).1, &on)) {
+                        self.lost.lines.push(at.clone());
+                        self.tracks.push(Track(at));
+                    } else {
+                        turns.push((i, on));
+                    }
+                    continue;
+                };
                 self.lost.lines.push(t.at.clone());
                 self.tracks.push(Track(t.at));
                 break;
             }
         }
+    }
+
+    /// The short line from `a` to `b`, two places on a seam, if its middle lies inside both faces.
+    fn turn(&self, a: &Uv, b: &Uv) -> Option<Vec<Uv>> {
+        let (p, q) = (self.two.ders(a)?.p, self.two.ders(b)?.p);
+        let (chord, half) = (sub(q, p), std::array::from_fn(|i| 0.5 * (a[i] + b[i])));
+        let size = length(chord);
+        let middle = self.two.solve(half, &Fix::Ahead(times(sum(p, q), 0.5), times(chord, 1.0 / size), 0.0))?;
+        let is_inside = (0..4).all(|i| middle[i] >= self.two.lo[i] && middle[i] <= self.two.hi[i]);
+        let is_beside = length(sub(self.two.ders(&middle)?.p, p)) < size;
+        (is_inside && is_beside).then(|| vec![*a, middle, *b])
     }
 
     /// Two pieces that cross in one stretch at most. Whether that is known now.
@@ -521,7 +582,7 @@ impl<'a> Search<'a> {
         let at = |x: &Uv| self.two.ders(x).map(|g| g.p);
         for t in &self.tracks {
             // (Which points are near is seen by the parameters: a chord is short beside the surface.)
-            for w in t.0.windows(2) {
+            for (n, w) in t.0.windows(2).enumerate() {
                 let (a, mut b) = (w[0], w[1]);
                 for i in 0..4 {
                     if let Some(period) = self.period[i] {
@@ -545,7 +606,10 @@ impl<'a> Search<'a> {
                 }
                 let dir = times(chord, 1.0 / size);
                 let part = dot(sub(g.p, p), dir) / size;
-                if !(-0.05..=1.05).contains(&part) || length(along(sub(g.p, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
+                // (Beyond its ends a line is not known.)
+                let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
+                let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
+                if !ends.contains(&part) || length(along(sub(g.p, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
                     continue;
                 }
                 let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);

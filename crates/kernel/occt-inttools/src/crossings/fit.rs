@@ -15,12 +15,15 @@ use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 
 use crate::curve::Curve3d;
 use crate::error::Result;
+use super::nodes::NODE;
 
 /// So far a line may be off its curve where the surfaces are together but for rounding.
 const NOWHERE: f64 = 1e-4;
 /// So far a curve may be off where Newton's method finds no point of the line to measure it by.
 const UNMEASURED: f64 = 1e-5;
 const MOST_PIECES: usize = 5_000;
+/// Where the sine of the angle of two surfaces is less, the place of their line is known from its direction alone.
+const CLEAR: f64 = 3e-3;
 /// Through more points than this no spline of degree 5 is laid.
 const MOST_POINTS: usize = 200;
 /// Where a whole turn of a parameter moves a point by less (mm), as beside a pole, its speed is rounding.
@@ -188,6 +191,12 @@ fn curve_2d<const N: usize>(k: &[Knot<N>], first: usize) -> Result<HCurve2d> {
     Ok(Arc::new(Curve2d::BSpline(BSplineCurve2d::new(poles, knots, mults, 3, false)?)))
 }
 
+/// The sine of the angle of the two surfaces, by their four derivatives.
+pub(super) fn sine(d: &[V; 4]) -> f64 {
+    let (m, n) = (cross(d[0], d[1]), cross(d[2], d[3]));
+    length(cross(m, n)) / (length(m) * length(n))
+}
+
 /// The curve through the points of a traced line: 3 numbers for the place, 4 for the parameters.
 pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option<Curve3d>> {
     let knot = |x: &Uv, like: V| -> Option<Knot<7>> {
@@ -204,7 +213,18 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     let place = |k: &Knot<7>| -> V { [k.x[0], k.x[1], k.x[2]] };
     let way = |k: &Knot<7>| -> V { [k.dx[0], k.dx[1], k.dx[2]] };
     let points: Option<Vec<V>> = at.iter().map(|x| two.ders(x).map(|g| g.p)).collect();
-    let Some(points) = points else { return Ok(None) };
+    let Some(mut points) = points else { return Ok(None) };
+    // Beside a node the points lie to and fro.
+    let mut at = at.to_vec();
+    let is_node = |x: &Uv| two.ders(x).is_some_and(|g| sine(&g.d) < 1e-7);
+    let ends = [is_node(&at[0]), is_node(&at[at.len() - 1])].map(|is| if is { NODE } else { 0.0 });
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let says = |i: usize, p: V| i == 0 || i + 1 == points.len() || length(sub(p, first)) >= ends[0] && length(sub(p, last)) >= ends[1];
+    let kept: Vec<bool> = points.iter().enumerate().map(|(i, p)| says(i, *p)).collect();
+    let mut i = kept.iter();
+    at.retain(|_| i.next() == Some(&true));
+    let mut i = kept.iter();
+    points.retain(|_| i.next() == Some(&true));
     let mut knots: Vec<Knot<7>> = Vec::with_capacity(at.len());
     for (i, x) in at.iter().enumerate() {
         let like = sub(points[(i + 1).min(points.len() - 1)], points[i.saturating_sub(1)]);
@@ -239,7 +259,10 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         let aside = length(sub([real[0], real[1], real[2]], p));
         Some(if off < 0.1 * tol && aside < NOWHERE { off } else { off.max(aside) })
     };
-    if let Some((spline, worst)) = few(&points, tol, real, miss) {
+    // (Where the surfaces hardly cross the points lie beside the line by chance, and a spline through them swings.)
+    let clear = |x: &Uv| two.ders(x).is_some_and(|g| sine(&g.d) > CLEAR);
+    let fit = if at.iter().all(clear) { few(&points, tol, real, miss) } else { None };
+    if let Some((spline, worst)) = fit {
         let (first, second) = (on_surface(&spline, 3)?, on_surface(&spline, 5)?);
         let poles = spline.0.iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
         let curve: HCurve = Arc::new(Curve::BSpline(BSplineCurve::new(poles, spline.1, spline.2, 5, false)?));
@@ -305,8 +328,17 @@ pub(crate) fn anew(two: &Two<'_>, c: &Curve3d, off: f64) -> Result<Option<Curve3
     let mut at = Vec::with_capacity(ts.len());
     for (i, t) in ts.iter().enumerate() {
         let (a, b, p) = (p1.d0(*t)?, p2.d0(*t)?, places[i]);
-        let way = sub(places[(i + 1).min(pieces)], places[i.saturating_sub(1)]);
-        let on = two.solve([a.x(), a.y(), b.x(), b.y()], &Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0));
+        // (A ring ends in the very point where it begins.)
+        let i = if i == pieces && length(sub(places[0], places[pieces])) < two.tol() { 0 } else { i };
+        let way = sub(places[i + usize::from(i < pieces)], places[i.saturating_sub(1)]);
+        let x = [a.x(), a.y(), b.x(), b.y()];
+        let ahead = Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0);
+        // An end on the border of a face stays there: an edge of the face passes, and the two have to meet.
+        let border = (0..4).filter(|_| i == 0 || i == pieces).find_map(|k| {
+            let speed = length(two.ders(&x)?.d[k]);
+            [two.lo[k], two.hi[k]].into_iter().find(|end| (x[k] - end).abs() * speed <= off).map(|end| Fix::Param(k, end))
+        });
+        let on = border.and_then(|fix| two.solve(x, &fix)).or_else(|| two.solve(x, &ahead));
         let Some((x, g)) = on.and_then(|x| Some((x, two.ders(&x)?))) else { return Ok(None) };
         if length(sub(g.p, p)) > 10.0 * off {
             return Ok(None);

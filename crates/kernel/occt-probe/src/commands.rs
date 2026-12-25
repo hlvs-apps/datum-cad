@@ -65,6 +65,14 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             measure(&boolean(operation, vec![a, b])?, "", points.ok().as_deref());
         }
         "ds" => crate::ds::run(arguments)?,
+        "crosses" => {
+            // Whether faces of one body cross each other.
+            let mut check = occt_bop::ArgumentAnalyzer::new();
+            check.set_shape1(shape(1)?);
+            check.self_inter_mode = true;
+            check.perform();
+            say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
+        }
         "gap" => {
             let (a, b) = (shape(1)?, shape(2)?);
             let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);

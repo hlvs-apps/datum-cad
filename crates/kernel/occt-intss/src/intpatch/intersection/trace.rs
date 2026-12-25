@@ -277,7 +277,8 @@ impl<'a> Two<'a> {
     }
 
     /// The nearest place where the surfaces are side by side: their distance along the normal goes neither up nor down there.
-    fn touch(&self, mut x: Uv) -> Option<(Uv, V, f64)> {
+    /// The parameters, the point and how far apart they are.
+    pub fn touch(&self, mut x: Uv) -> Option<(Uv, V, f64)> {
         let miss = |x: &Uv| -> Option<Uv> {
             let g = self.ders(x)?;
             let (a, b) = (unit(g.d[2], 1e-300)?, unit(g.d[3], 1e-300)?);
