@@ -190,6 +190,10 @@ pub fn pso<F: MultipleVarFunction + ?Sized>(
     }
     let mut cur_value = 0.0;
     let mut worst = pool.worst();
+    // OCCT never leaves the grid when a border is not finite or a step of a later variable is none.
+    if !min_uv.iter().chain(&max_uv).all(|x| x.is_finite()) || !steps.iter().skip(1).all(|s| *s > 0.0) {
+        return pso_given(func, low, upp, steps, &mut pool, nb_particles, nb_iter);
+    }
     loop {
         func.value(&cur, &mut cur_value);
         let at: Vec<f64> = (1..=n as i32).map(|d| cur[d]).collect();

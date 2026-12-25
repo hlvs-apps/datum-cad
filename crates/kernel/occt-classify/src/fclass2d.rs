@@ -285,9 +285,10 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
 }
 
 /// The points of a wire at a deflection, one edge after the other. As in OCCT, the fleche is that of the last three points
-/// of an edge.
-fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &mut f64, fv: &mut f64) -> Result<()> {
+/// of an edge; the largest one over all points is given back.
+fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &mut f64, fv: &mut f64) -> Result<(f64, f64)> {
     seq.clear();
+    let mut sag = (0.0f64, 0.0f64);
     let mut first = true;
     let mut wex = WireExplorer::with_face(wire, f)?;
     while wex.more() {
@@ -313,6 +314,10 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
             for i in order.into_iter().skip(usize::from(!first)) {
                 seq.push(c.value(discr.parameter(i)?)?);
             }
+            for w in seq[seq.len().saturating_sub(nb as usize)..].windows(3) {
+                let (du, dv) = fleche(&w[0], &w[1], &w[2]);
+                sag = (sag.0.max(du), sag.1.max(dv));
+            }
             if nb > 2 {
                 if let [.., a, m, b] = seq[..] {
                     let (du, dv) = fleche(&a, &m, &b);
@@ -324,7 +329,7 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
         }
         wex.next()?;
     }
-    Ok(())
+    Ok(sag)
 }
 
 /// A coordinate moved by whole periods to the first place not below `min`.
@@ -348,6 +353,10 @@ fn reframe(mut x: f64, min: f64, period: f64) -> f64 {
 /// BRepTopAdaptor_FClass2d
 pub struct FClass2d {
     tab_class: Vec<CSLibClass2d>,
+    /// For the narrow wires (by their number) a polygon with the tolerance and the bounds it needs. OCCT takes the
+    /// tolerance of the last three points of an edge, next to nothing across the end of an arc, and the bounds of the
+    /// first, coarse polygon: points inside the face but outside of these were taken for outside.
+    wide_class: Vec<(usize, CSLibClass2d)>,
     tab_orien: Vec<i32>,
     toluv: f64,
     face: Face,
@@ -375,6 +384,7 @@ impl FClass2d {
         let vperiod = if is_vper { surf.v_period()? } else { 0.0 };
         let mut me = FClass2d {
             tab_class: Vec::new(),
+            wide_class: Vec::new(),
             tab_orien: Vec::new(),
             toluv,
             face: face.oriented(Orientation::Forward),
@@ -521,11 +531,13 @@ impl FClass2d {
                     let mut exp_thick = cmax(2.0 * square.abs() / per, 1e-7);
                     let mut defl = cmax(fu, fv);
                     let mut discr_defl = cmin(defl * 0.1, exp_thick * 10.0);
+                    // How far the wire is from the finer polygon, over all its points.
+                    let mut sag = (0.0f64, 0.0f64);
                     // The polygon is too coarse for a wire this thin: it is made finer until its deflection is less
                     // than the thickness.
                     while defl > exp_thick && discr_defl > 1e-7 {
                         (fu, fv) = (0.0, 0.0);
-                        discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
+                        sag = discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
                         if seq.len() < 2 {
                             return Err(Error::OutOfRange("NCollection_Sequence::Value"));
                         }
@@ -544,6 +556,15 @@ impl FClass2d {
                     }
                     if fv < toluv {
                         fv = toluv;
+                    }
+                    if sag.0 > fu || sag.1 > fv {
+                        let (su, sv) = (sag.0.max(fu), sag.1.max(fv));
+                        let mut b = [me.umin, me.vmin, me.umax, me.vmax];
+                        for p in &pclass {
+                            b = [b[0].min(p.x()), b[1].min(p.y()), b[2].max(p.x()), b[3].max(p.y())];
+                        }
+                        let wide = CSLibClass2d::new(&pclass, su, sv, b[0], b[1], b[2], b[3]);
+                        me.wide_class.push((me.tab_class.len(), wide));
                     }
                     me.tab_class.push(CSLibClass2d::new(&pclass, fu, fv, me.umin, me.vmin, me.umax, me.vmax));
                 } else {
@@ -653,7 +674,10 @@ impl FClass2d {
             if self.tab_orien[0] != -1 {
                 for k in 0..n {
                     let cur = match on_tol {
-                        None => self.tab_class[k].si_dans(&p),
+                        None => {
+                            let wide = self.wide_class.iter().find(|(w, _)| *w == k);
+                            wide.map_or(&self.tab_class[k], |(_, c)| c).si_dans(&p)
+                        }
                         Some(t) => self.tab_class[k].si_dans_on_mode(&p, t),
                     };
                     match cur {

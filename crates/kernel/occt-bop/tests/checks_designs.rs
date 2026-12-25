@@ -1,0 +1,342 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! BRepCheck_Analyzer, the boxes of BRepBndLib and the self check of BOPAlgo_ArgumentAnalyzer on bodies like those
+//! datum makes, whole and broken, in many places and sizes (oracle/checks_designs.cpp).
+#[path = "../../occt-check/tests/common/mod.rs"]
+mod common;
+use occt_bnd::{BndBox, BndObb};
+use occt_bop::{ArgumentAnalyzer, Operation};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
+use occt_brepbnd::{add, add_obb, add_optimal, Result};
+use occt_check::Analyzer;
+use occt_classify::fclass2d::FClass2d;
+use occt_gp::{Ax1, Dir, Pnt, Pnt2d, Trsf};
+use occt_testkit::{fs, golden};
+use occt_topo::brep::tool as bt;
+use occt_topo::{top_exp, Edge, Face, IndexedMapOfShape, Location, Shape, ShapeEnum, State, Vertex};
+use serde_json::Value;
+
+/// The .brep text of a variant: some lines of its body's text replaced.
+fn variant(base: &[&str], c: &Value) -> String {
+    let (from, to) = (c["from"].as_u64().unwrap() as usize, c["to"].as_u64().unwrap() as usize);
+    let mut t: String = base[..from].iter().flat_map(|l| [*l, "\n"]).collect();
+    t += c["text"].as_str().unwrap();
+    t.extend(base[to..].iter().flat_map(|l| [*l, "\n"]));
+    t
+}
+
+fn map_of(s: &Shape) -> IndexedMapOfShape {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes_all(s, &mut m, true, true);
+    m
+}
+
+fn measure(s: &Shape, what: &str) -> Result<Vec<f64>> {
+    let flag = |i: usize| what.as_bytes()[i] == b'1';
+    let mut b = BndBox::new();
+    match what {
+        "add0" => add(s, &mut b, false)?,
+        _ if what.starts_with("opt") => add_optimal(s, &mut b, flag(3), flag(4))?,
+        _ => {
+            let mut o = BndObb::new();
+            add_obb(s, &mut o, flag(3), flag(4), flag(5))?;
+            let axes = o.directions().iter().flat_map(|d| [d.x, d.y, d.z]);
+            let c = o.center();
+            return Ok([c.x, c.y, c.z].into_iter().chain(axes).chain(o.half_sizes()).chain([f64::from(u8::from(o.is_aa_box()))]).collect());
+        }
+    }
+    let (v, flags) = b.raw();
+    Ok(v.iter().copied().chain([flags as f64]).collect())
+}
+
+/// Points along the edges and on the faces inside their outlines.
+fn points_of(s: &Shape) -> Vec<Pnt> {
+    const N: i32 = 60;
+    let steps = |a: f64, b: f64| (0..=N).map(move |i| a + (b - a) * f64::from(i) / f64::from(N));
+    let mut all = Vec::new();
+    let m = map_of(s);
+    for i in 1..=m.extent() {
+        let x = m.find_key(i).clone();
+        match x.shape_type() {
+            ShapeEnum::Vertex => all.push(bt::pnt(&Vertex::from_shape_unchecked(x))),
+            ShapeEnum::Edge => {
+                if let Ok(c) = BRepAdaptorCurve::new(&Edge::from_shape_unchecked(x)) {
+                    all.extend(steps(c.first_parameter(), c.last_parameter()).filter_map(|u| c.d0(u).ok()));
+                }
+            }
+            ShapeEnum::Face => {
+                let f = Face::from_shape_unchecked(x);
+                let Ok(surface) = BRepAdaptorSurface::new(&f, true).map(|a| a.to_surface()) else { continue };
+                let Ok(outline) = FClass2d::new(&f, 1e-9) else { continue };
+                let Ok((u1, u2, v1, v2)) = occt_bnd::brep_bnd_lib::uv_bounds(&f) else { continue };
+                for u in steps(u1, u2) {
+                    let inside = steps(v1, v2).filter(|v| outline.perform(&Pnt2d::new(u, *v), true) == Ok(State::In));
+                    all.extend(inside.filter_map(|v| surface.value(u, v).ok()));
+                }
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// By how much points on the shape lie outside a box (upright or turned) at most, and how far the box goes beyond them.
+fn fit(points: &[Pnt], b: &[f64]) -> (f64, f64) {
+    let (mut out, mut lo, mut hi) = (0f64, [f64::MAX; 3], [f64::MIN; 3]);
+    let sides: [(f64, f64); 3] = std::array::from_fn(|k| if b.len() == 8 { (b[2 * k] - b[6], b[2 * k + 1] + b[6]) } else { (-b[12 + k], b[12 + k]) });
+    for p in points {
+        for k in 0..3 {
+            let x = if b.len() == 8 { [p.x(), p.y(), p.z()][k] } else { (0..3).map(|c| ([p.x(), p.y(), p.z()][c] - b[c]) * b[3 + 3 * k + c]).sum() };
+            out = out.max(sides[k].0 - x).max(x - sides[k].1);
+            lo[k] = lo[k].min(x);
+            hi[k] = hi[k].max(x);
+        }
+    }
+    (out, (0..3).map(|k| (lo[k] - sides[k].0).max(sides[k].1 - hi[k])).fold(f64::MIN, f64::max))
+}
+
+/// What `run` found.
+#[derive(Default)]
+struct Found {
+    checks: common::Stats,
+    /// The port does not call a body invalid on which OCCT crashes or answers by the addresses of its shapes.
+    not_invalid: Vec<String>,
+    /// Boxes of whole bodies that leave out more of the body than OCCT's.
+    too_small: Vec<String>,
+    boxes_wrong: Vec<String>,
+    /// Another answer of the analyzer of arguments.
+    arguments: Vec<String>,
+}
+
+type Pairs = Vec<Vec<i64>>;
+fn pairs(v: &Value) -> Pairs {
+    v.as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()).collect()
+}
+
+/// The faults that one mode of BOPAlgo_ArgumentAnalyzer finds: [status, numbers of the sub-shapes...].
+fn analyze(s: &Shape, set: impl Fn(&mut ArgumentAnalyzer)) -> Pairs {
+    let m = map_of(s);
+    let mut a = ArgumentAnalyzer::new();
+    a.set_shape1(s.clone());
+    a.operation = Operation::Fuse;
+    set(&mut a);
+    a.perform();
+    a.check_result().iter().map(|r| [vec![r.status as i64], r.faulty[0].iter().map(|s| m.find_index(s) as i64).collect()].concat()).collect()
+}
+
+/// `an_outline_far_beyond_its_surface_is_boxed_in_time` is about this one.
+const SLOW: &str = "pair 21, squeezed: the pcurves of two edges exchanged";
+
+/// CHECKS_CASE: only the cases whose name has this in it. CHECKS_SKIP: not those. OCCT_PROGRESS: prints each name.
+fn is_wanted(id: &str) -> bool {
+    let has = |what: &str| std::env::var(what).ok().map(|w| id.contains(&w));
+    has("CHECKS_CASE") != Some(false) && has("CHECKS_SKIP") != Some(true)
+}
+
+fn run(name: &str) -> Found {
+    let mut found = Found::default();
+    let (mut crashes, mut boxes, mut same, mut answers, mut faults) = (0, 0, 0, 0, 0);
+    let mut base = String::new();
+    for mut c in golden(name) {
+        if let Some(b) = c.get("base") {
+            base = b.as_str().unwrap().to_string();
+            continue;
+        }
+        let id = c["name"].as_str().unwrap().to_string();
+        if !is_wanted(&id) {
+            continue;
+        }
+        if std::env::var_os("OCCT_PROGRESS").is_some() {
+            eprintln!("{id}");
+        }
+        let lines: Vec<&str> = base.lines().collect();
+        let text = variant(&lines, &c);
+        let shape = occt_topo::brep_tools::read(&text).expect("read .brep").shape;
+        // The curves of a broken face may go far beyond its surface: that takes minutes, see SLOW.
+        let is_whole = id.ends_with(": whole");
+        for row in c.get("boxes").filter(|_| is_whole).map_or(&[][..], |v| v.as_array().unwrap()) {
+            let what = row[0].as_str().unwrap();
+            boxes += 1;
+            match (measure(&shape, what), row[1].is_string()) {
+                (Ok(mine), false) if mine == fs(&row[1]) => same += 1,
+                (Ok(mine), false) => {
+                    // Named in DEPARTURES.md: then points on the body decide.
+                    let points = points_of(&shape);
+                    let ((lack, beyond), (their_lack, their_beyond)) = (fit(&points, &mine), fit(&points, &fs(&row[1])));
+                    if lack > 1e-6 && lack > 1.001 * their_lack {
+                        found.too_small.push(format!("{id}, {what}: lacks {lack:.3e} (beyond {beyond:.3e}), OCCT {their_lack:.3e} ({their_beyond:.3e})"));
+                    }
+                }
+                (Err(_), true) => same += 1,
+                (mine, _) => found.boxes_wrong.push(format!("{id}, {what}: {mine:?}, OCCT {}", row[1])),
+            }
+        }
+        let mut compare = |what: &str, mine: Pairs, occt: Pairs| {
+            answers += 1;
+            faults += occt.len();
+            if mine != occt {
+                let only = |a: &Pairs, b: &Pairs| -> Pairs { a.iter().filter(|x| !b.contains(x)).cloned().collect() };
+                found.arguments.push(format!("{id}, {what}: only the port {:?}, only OCCT {:?}", only(&mine, &occt), only(&occt, &mine)));
+            }
+        };
+        if let Some(occt) = c.get("self") {
+            let mut mine = analyze(&shape, |a| a.self_inter_mode = true);
+            mine.iter_mut().for_each(|x| x[1..].sort());
+            mine.sort();
+            compare("self", mine, pairs(occt));
+        }
+        for (k, occt) in c.get("modes").map_or(&[][..], |v| v.as_array().unwrap()).iter().enumerate() {
+            let mine = analyze(&shape, |a| {
+                a.small_edge_mode = k == 0;
+                a.rebuild_face_mode = k == 1;
+                a.continuity_mode = k == 2;
+                a.curve_on_surface_mode = k == 3;
+            });
+            compare(["small", "rebuild", "c0", "curve on surface"][k], mine, pairs(occt));
+        }
+        if c.get("crash").is_some() || c.get("random").is_some() {
+            crashes += 1;
+            let v = Analyzer::with_options(&shape, true, c.get("exact").is_some()).and_then(|a| a.is_valid_shape());
+            if v != Ok(false) {
+                found.not_invalid.push(format!("{id}: {v:?}"));
+            }
+            continue;
+        }
+        c["brep"] = Value::String(text);
+        common::compare_case(&c, &mut found.checks);
+    }
+    // Which of two faults a shell with an edge of three faces has depends on addresses in OCCT (DEPARTURES.md,
+    // has_more_sets_than_one); the oracle does not always see it.
+    let by_address = |m: &String| m.contains("[14])], OCCT [") && m.contains(", [32])]");
+    let all = found.checks.mismatches.len();
+    found.checks.mismatches.retain(|m| !by_address(m));
+    common::report(name, &found.checks);
+    eprintln!("{name}: {crashes} cases crash OCCT or make it guess, {} faults of shells by address", all - found.checks.mismatches.len());
+    eprintln!("{name}: {boxes} boxes, {same} as OCCT's; {answers} answers of the analyzer of arguments, {faults} faults");
+    let lists = [
+        ("not called invalid", &found.not_invalid),
+        ("box too small", &found.too_small),
+        ("box", &found.boxes_wrong),
+        ("arguments", &found.arguments),
+    ];
+    for (what, list) in lists {
+        eprintln!("{name}: {} times {what}", list.len());
+        list.iter().take(25).for_each(|w| eprintln!("  {}", &w[..w.len().min(400)]));
+    }
+    found
+}
+
+impl Found {
+    /// Statuses, validity, tolerances and deviations. The offset of a ring gives other last digits.
+    fn assert_checks(&self) {
+        assert!(self.checks.cases > 0 && self.checks.mismatches.is_empty() && self.checks.skipped.is_empty() && self.not_invalid.is_empty());
+        assert!(self.checks.agree.max_abs < 1e-9, "{:?}", self.checks.agree);
+    }
+    /// The same, but for the refusal that `conics_on_planes_without_pcurves` is about.
+    fn assert_checks_but_conics(mut self) {
+        self.checks.skipped.retain(|s| !s.contains("ProjLib_ProjectOnPlane"));
+        self.assert_checks();
+    }
+    fn assert_boxes(&self) {
+        assert!(self.too_small.is_empty() && self.boxes_wrong.is_empty());
+    }
+    fn assert_arguments(&self) {
+        assert!(self.arguments.is_empty());
+    }
+    fn assert_all(&self) {
+        self.assert_checks();
+        self.assert_boxes();
+        self.assert_arguments();
+    }
+}
+
+#[test]
+fn few() {
+    run("checks_designs_few").assert_all();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn whole_bodies() {
+    run("checks_designs_whole").assert_all();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn broken_bodies() {
+    run("checks_designs_broken").assert_checks_but_conics();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn broken_bodies_by_the_exact_method() {
+    run("checks_designs_exact").assert_checks_but_conics();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn faces_that_go_beyond_their_surfaces() {
+    run("checks_designs_beyond").assert_checks();
+}
+
+/// Broken bodies on which the pave filler of OCCT ends with an exception: BOPAlgo_OperationAborted or CheckUnknown.
+#[test]
+#[ignore = "fault: occt-bopds swallows exceptions of BOPDS_DS::Init, InitPaveBlocks, MakeBlocks, ProcessDE; the analyzer finds nothing"]
+fn arguments_that_are_broken() {
+    run("checks_designs_aborted").assert_arguments();
+}
+
+/// Cones cut into hyperbolas and parabolas, with a plane a millionth off, as files have them.
+#[test]
+#[ignore = "fault: BRepCheck gives up on valid bodies, ProjLib_ProjectOnPlane is not ported for conics that are none on the plane"]
+fn conics_on_planes_without_pcurves() {
+    run("checks_designs_conics").assert_all();
+}
+
+#[test]
+#[ignore = "fault: the self check of a broken horn torus ends early, AddOBB refuses an infinite cone, swallowed exceptions"]
+fn odd_things() {
+    run("checks_designs_odd").assert_all();
+}
+
+/// A face that got the curves of another one: its outline goes twice as far as its surface. OCCT boxes it in 0.05 s.
+#[test]
+#[ignore = "fault: AddOptimal takes more than six minutes, its range goes on beyond the surface (DEPARTURES.md, within)"]
+fn an_outline_far_beyond_its_surface_is_boxed_in_time() {
+    let cases = golden("checks_designs_slow");
+    let base = cases[0]["base"].as_str().unwrap();
+    let c = cases.iter().find(|c| c["name"] == SLOW).unwrap();
+    let text = variant(&base.lines().collect::<Vec<_>>(), c);
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let shape = occt_topo::brep_tools::read(&text).unwrap().shape;
+        done.send(measure(&shape, "opt00").is_ok()).ok();
+    });
+    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(30)), Ok(true));
+}
+
+/// Bodies turned by up to 0.1: their tight boxes hold the points on them.
+#[test]
+#[ignore = "fault: AddOptimal leaves out up to 0.03 of whole bodies, adjust_face_box misses the highest place inside an outline"]
+fn tight_boxes_hold_bodies_that_lean() {
+    let mut wrong = Vec::new();
+    for pair in golden("checks_designs_turned").chunks(2) {
+        let s = occt_topo::brep_tools::read(pair[0]["base"].as_str().unwrap()).unwrap().shape;
+        assert_eq!(pair[1]["valid"][0], true);
+        let points = points_of(&s);
+        let (mut small, mut worst) = (0, 0f64);
+        for k in 0..60 {
+            let some = |i: u64| ((k * 7919 + i * 104729 + 13) % 10007) as f64 / 10007.;
+            let axis = Dir::new(2. * some(1) - 1., 2. * some(2) - 1., 2. * some(3) - 1.).unwrap();
+            let mut t = Trsf::default();
+            t.set_rotation(&Ax1::new(Pnt::default(), axis), 0.1 * some(4));
+            let turned: Vec<Pnt> = points.iter().map(|p| p.transformed(&t)).collect();
+            let lack = fit(&turned, &measure(&s.moved(&Location::new(&t)), "opt00").unwrap()).0;
+            small += i32::from(lack > 1e-6);
+            worst = worst.max(lack);
+        }
+        if small > 0 {
+            wrong.push(format!("{}: {small} of 60 boxes too small, by up to {worst:.2e}", pair[1]["name"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

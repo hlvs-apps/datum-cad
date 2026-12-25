@@ -134,7 +134,7 @@ pub fn process_micro_edge(the_edge: &Edge) -> Result<bool> {
     if v1.is_null() || v2.is_null() {
         return Ok(false);
     }
-    let micro = AlgoTools::is_micro_edge(the_edge, true);
+    let micro = AlgoTools::is_micro_edge(the_edge, true)?;
     if micro && BRepAdaptorCurve::new(the_edge)?.get_type() == CurveType::Line {
         let len = bt::pnt(&v1).distance(&bt::pnt(&v2));
         Builder.update_vertex_tol(&v1, len / 2.0)?;
@@ -264,7 +264,7 @@ pub fn build_splits_of_face(
     let mut bf = BuilderFace::new();
     bf.set_face(&ff);
     bf.set_shapes(le);
-    bf.perform();
+    bf.perform()?;
     if bf.has_errors() {
         return Ok(());
     }
@@ -1485,7 +1485,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 let mut bf = BuilderFace::new();
                 bf.set_face(&the_f_offset.oriented(Orientation::Forward));
                 bf.set_shapes(le);
-                bf.perform();
+                bf.perform()?;
                 let lf_new = bf.areas();
                 if lf_new.is_empty() {
                     continue;

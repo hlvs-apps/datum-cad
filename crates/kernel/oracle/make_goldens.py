@@ -9,6 +9,15 @@ HERE = pathlib.Path(__file__).resolve().parent
 LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
+DESIGNS = [("plate", 30), ("housing", 20), ("text", 12), ("thread", 12), ("turned", 40), ("gear", 6), ("pair", 100), ("bent", 40),
+           ("wires", 100), ("sheet", 100), ("compound", 80), ("swept", 60)]
+
+
+def designs(first, part, faults, *what):
+    """Arguments of checks_designs: some bodies of each family, from the number `first` on."""
+    return [x for family, count in DESIGNS for x in (family, str(first), str(max(1, count // part)), faults, *what, ",")][:-1]
+
+
 PARTS = {
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
@@ -23,6 +32,20 @@ PARTS = {
     "gaps_simplify": {"gaps_simplify": "0-1 0-2 0-3 2-1 2-2 9-1 12-1 13-1 17-1 17-2".split(),
                       "gaps_simplify_many": [f"{family}-{seed}" for seed in range(1, 11) for family in (*range(20), 24) if family not in (5, 7)]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
+    "checks_designs": {
+        "checks_designs_whole": designs(500, 1, "0", "boxes", "self", "modes"),
+        "checks_designs_broken": designs(10, 2, "4", "boxes"),
+        "checks_designs_exact": designs(300, 4, "4", "exact"),
+        "checks_designs_aborted": designs(10, 2, "3", "self", "modes"),
+        "checks_designs_conics": ["conic", "0", "60", "0", "self", "modes"],
+        "checks_designs_odd": ["odd", "0", "64", "3", "boxes", "self", "modes"],
+        "checks_designs_beyond": ["beyond", "0", "40", "0", "boxes"],
+        "checks_designs_turned": ["sheet", "503", "1", "0", ",", "pair", "515", "1", "0", ",", "pair", "23", "1", "0"],
+        "checks_designs_slow": ["pair", "21", "1", "3", "boxes"],
+        "checks_designs_few": ["plate", "14", "1", "1", "boxes", "self", ",", "pair", "506", "3", "2", "boxes", "self", ",", "wires", "12", "2", "2",
+                               "self", ",", "sheet", "505", "2", "1", "boxes", "self"],
+    },
+    "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
