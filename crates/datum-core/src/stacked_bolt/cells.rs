@@ -40,7 +40,7 @@ pub(super) fn near_each(
     bolt: Shank,
 ) -> GeometryResult<Vec<GeometryResult<Option<Handle>>>> {
     let mut out: Vec<_> = lines.iter().map(|_| Ok(Some(part))).collect();
-    if backend.mesh_triangles(part)?.is_empty() {
+    if !lines.is_empty() && backend.mesh_triangles(part)?.is_empty() {
         let bounds = backend.measure_bbox(part)?;
         let all = lines.iter().copied().enumerate().collect();
         let whole = (part, bounds);
@@ -60,7 +60,7 @@ fn halve(
     out: &mut [GeometryResult<Option<Handle>>],
 ) {
     let faces = backend.face_count(piece).unwrap_or(usize::MAX);
-    if faces <= FEW_FACES || lines.len() == 1 {
+    if faces <= FEW_FACES || lines.len() <= 1 {
         for (k, at) in lines {
             out[k] = match faces <= FEW_FACES {
                 true => Ok(Some(piece)),

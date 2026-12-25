@@ -4,10 +4,11 @@
 
 mod common;
 
+use common::bolts::{as_stl, design, ordered, ordered_in, source, Random, SHAPES};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
-use datum_core::insertion::{solve_order, InsertionOrder, OrderOutcome};
+use datum_core::insertion::{solve_order, OrderOutcome};
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
@@ -17,24 +18,6 @@ use std::path::Path;
 const HEAD: f64 = 5.5;
 const HEAD_HEIGHT: f64 = 3.0;
 const WASHER: f64 = 0.5;
-
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) % n
-    }
-    fn of<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len() as u64) as usize]
-    }
-    /// From `a` to `b` in halves of a millimetre.
-    fn halves(&mut self, a: f64, b: f64) -> f64 {
-        a + 0.5 * self.below((2.0 * (b - a)) as u64 + 1) as f64
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lid {
@@ -331,40 +314,6 @@ fn a_bolt_reaches_as_far_as_its_length_says() {
         "{met:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-const SHAPES: &str = "fn bar(d: Length, from: Length, to: Length) -> Solid {
-    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
-}
-fn plate(w: Length, from: Length, to: Length) -> Solid {
-    return move(box(w, w, to - from), -w / 2, -w / 2, from);
-}
-";
-
-/// The source `body` is the middle of.
-fn source(body: &str) -> String {
-    format!(
-        "struct Hole {{ d: Length }}
-fn main() {{ process fdm; emit it(); }}
-{SHAPES}fn it() -> Part {{
-    let at = bar(3mm, 0mm, 1mm);
-{body}
-}}
-"
-    )
-}
-
-fn design(body: &str) -> Design {
-    let source = source(body);
-    let r = compile(&source);
-    assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
-    r.design.expect("an IR")
-}
-
-fn ordered(body: &str) -> InsertionOrder {
-    let d = design(body);
-    let g = build_graph(&d);
-    solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
 }
 
 /// From where to where (mm) along Z the first screw of `body` reaches in the assembled STEP.
@@ -1118,9 +1067,9 @@ fn a_bolt_among_many_holes_is_measured_at_its_own() {
 }
 
 // Value: protects=where no hole says where a bolt is, it is long enough only when it would be at the bottom
-// of the deepest recess too, and two STLs, whose holes nobody can list, are decided only where all of them
-// must say the same; fails_when=the heights of the parts are enough (ORDERED for a bolt that ends in the
-// recess); why_new=the parts without holes were flat; seam=none; no_claim=holes read off an STL
+// of the deepest recess too, and two STLs are decided only where any other hole they might have must say the
+// same; fails_when=the heights of the parts are enough (ORDERED for a bolt that ends in the
+// recess); why_new=the parts without holes were flat; seam=none; no_claim=which holes are read off an STL
 #[test]
 fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     let unknown = "where its hole is is not known: give both its interfaces a locator";
@@ -1185,11 +1134,8 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
         (both(&deep), 12, OrderOutcome::Indeterminate),
         (both(&deep), 20, OrderOutcome::Ordered),
         (both(&deep), 8, OrderOutcome::Blocked),
-        (
-            [aside(thread), aside(through)],
-            12,
-            OrderOutcome::Indeterminate,
-        ),
+        // (Their holes are read off both, and it is long enough wherever there might be another one.)
+        ([aside(thread), aside(through)], 12, OrderOutcome::Ordered),
     ] {
         let order = found(parts.clone(), length);
         assert_eq!(
@@ -1210,28 +1156,6 @@ enum At {
     Engaged(f64),
     Short,
     Unknown,
-}
-
-/// The solid `made`, written to `dir` as `name.stl`, and the import that brings it back as `its_name`.
-fn as_stl(dir: &Path, name: &str, made: &str) -> String {
-    let alone = format!("fn main() {{ process fdm; emit {made}; }}\n{SHAPES}");
-    let mut b = OcctBackend::new();
-    let alone = compile(&alone).design.expect("a part");
-    let h = datum_core::geom::lower(&alone, &mut b).unwrap();
-    b.write_stl(h, &dir.join(format!("{name}.stl")), 0.01)
-        .unwrap();
-    format!("import_geometry its_{name} \"{name}.stl\";\n")
-}
-
-/// The order of `body` after the `imports`, whose files are in `dir`.
-fn ordered_in(dir: &Path, imports: &str, body: &str) -> InsertionOrder {
-    let path = dir.join("design.datum");
-    std::fs::write(&path, format!("{imports}{}", source(body))).unwrap();
-    let r = compile_path(&path);
-    assert!(r.accepted(), "{:?}\n{body}", r.diagnostics);
-    let d = r.design.expect("an IR");
-    let g = build_graph(&d);
-    solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
 }
 
 // Value: protects=a bolt without a place of its own is ordered when it is long enough at every hole it may be
@@ -2002,4 +1926,18 @@ fn a_washer_may_go_in_before_its_bolt() {
             shut,
         );
     }
+}
+
+// Value: protects=a hole with a draft that is also cut away on one side is measured although the kernel makes no
+// triangles of the piece round the bolt; fails_when=that piece is all that is looked at (INDETERMINATE for a right
+// design); why_new=the kernel meshes the pieces of the other cases; seam=none; no_claim=which pieces it does not
+#[test]
+fn a_drafted_hole_with_a_pocket_is_measured() {
+    engaged(
+        "    let base = cut(move(box(90mm, 80mm, 45mm), -45mm, -40mm, 58.5mm), fuse(move(cone(3.234mm, 3.399mm, 18mm, datum_z()), -27mm, -22mm, 86mm), move(rotate(cylinder(2mm, 18mm, datum_z()), 0, 1, 0, 90deg), -36mm, -22mm, 97.5mm)));
+    let lid = cut(move(box(88mm, 76mm, 6.25mm), -44mm, -38mm, 103.5mm), fuse(move(cylinder(4.4mm, 8.25mm, datum_z()), -27mm, -22mm, 102.5mm), move(cylinder(8mm, 3.25mm, datum_z()), -27mm, -22mm, 107.5mm), move(cylinder(4.4mm, 8.25mm, datum_z()), 0mm, -32mm, 102.5mm)));
+    bolt(provide(base.h, Hole { d: 3mm }), provide(lid.h, Hole { d: 3mm }), cap_screw(M4, 10));
+    return assembly(base, lid);",
+        6.0,
+    );
 }

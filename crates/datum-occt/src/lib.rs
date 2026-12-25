@@ -1360,6 +1360,8 @@ pub struct OcctBackend {
     /// The solids-only collision meshes (`GeometryBackend::solids_collision_mesh`) by handle:
     /// `None` for a handle that has none (not retried).
     solid_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::SolidsMesh>>,
+    /// The meshes of the shapes that have no collision mesh ([`GeometryBackend::coarse_mesh`]), by handle.
+    coarse_meshes: std::collections::BTreeMap<usize, Option<datum_core::collide::MeshInstance>>,
     /// The designs lowered on this backend (`datum_core::geom::LoweringMemo`).
     lowering: datum_core::geom::LoweringMemo,
     /// Which construction node each arena shape is the result of (`datum_core::geom::origin`);
@@ -1870,6 +1872,7 @@ impl OcctBackend {
             pair_memo_stats: CollisionMemoStats::default(),
             display_mesh_stats: DisplayMeshStats::default(),
             solid_meshes: std::collections::BTreeMap::new(),
+            coarse_meshes: std::collections::BTreeMap::new(),
             lowering: datum_core::geom::LoweringMemo::default(),
             origins: datum_core::geom::origin::OriginStore::default(),
             parallel_lowering: true,
@@ -1931,6 +1934,17 @@ impl OcctBackend {
     /// meshing a private copy, so several are built at once by
     /// [`Self::build_collision_meshes`].
     fn build_mesh_at(ctx: &ffi::OcctCtx, h: Handle, of: MeshOf, deflection: f64) -> Meshing {
+        let most = datum_core::collide::MAX_MESH_DEVIATION_MM;
+        Self::build_mesh_within(ctx, h, of, (deflection, most))
+    }
+
+    /// [`Self::build_mesh_at`] with `most` as the largest deviation (mm) of a mesh that is not refused.
+    fn build_mesh_within(
+        ctx: &ffi::OcctCtx,
+        h: Handle,
+        of: MeshOf,
+        (deflection, most): (f64, f64),
+    ) -> Meshing {
         let mut positions: Vec<f64> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut pose: Vec<f64> = Vec::new();
@@ -1961,7 +1975,7 @@ impl OcctBackend {
         let seconds = t0.elapsed().as_secs_f64();
         Self::collision_instance(
             h,
-            deflection,
+            (deflection, most),
             deviation,
             MeshData {
                 positions: &positions,
@@ -2470,13 +2484,12 @@ impl OcctBackend {
 
     /// The outcome of the kernel's meshing of `h` at `deflection` (its measured `deviation`,
     /// or the failure): [`Meshing::Failed`] when the kernel failed; refused
-    /// ([`shared_meshes::Refusal::Deviation`]) when its deviation exceeds
-    /// [`datum_core::collide::MAX_MESH_DEVIATION_MM`]; refused as unusable when the triangles
+    /// ([`shared_meshes::Refusal::Deviation`]) when its deviation exceeds `most`; refused as unusable when the triangles
     /// make no collision mesh; else the mesh, the planar faces' proven bands
     /// ([`datum_core::collide::FaceBand`]) with it.
     fn collision_instance(
         h: Handle,
-        deflection: f64,
+        (deflection, most): (f64, f64),
         deviation: Result<f64, String>,
         data: MeshData<'_>,
         seconds: f64,
@@ -2508,10 +2521,10 @@ impl OcctBackend {
             );
         }
         use shared_meshes::Refusal;
-        if deviation.is_finite() && deviation > datum_core::collide::MAX_MESH_DEVIATION_MM {
+        if deviation.is_finite() && deviation > most {
             return Meshing::Refused(Refusal::Deviation(deviation));
         }
-        if !(deviation.is_finite() && deviation <= datum_core::collide::MAX_MESH_DEVIATION_MM)
+        if !(deviation.is_finite() && deviation <= most)
             || !positions.len().is_multiple_of(3)
             || !indices.len().is_multiple_of(3)
             || pose.len() != 12
@@ -4101,6 +4114,8 @@ impl GeometryBackend for OcctBackend {
         self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.coarse_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.origins.release(|h| (h.0 & 0xFFFF_FFFF) < mark.len);
         Ok(())
     }
@@ -4147,6 +4162,8 @@ impl GeometryBackend for OcctBackend {
         self.moves.retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         self.solid_meshes
             .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
+        self.coarse_meshes
+            .retain(|&h, _| (h & 0xFFFF_FFFF) < mark.len);
         let handles: Vec<Handle> = handles.into_iter().map(Handle).collect();
         let origins = self.origins.take(&handles);
         Ok((
@@ -4176,6 +4193,17 @@ impl GeometryBackend for OcctBackend {
         let built = self.obtain_meshes(&[h], MeshOf::Shape, 1).pop().flatten();
         self.meshes.insert(h.0, built.clone());
         built
+    }
+
+    fn coarse_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        self.collision_mesh(h).or_else(|| {
+            let ctx = &self.ctx;
+            let known = self.coarse_meshes.entry(h.0).or_insert_with(|| {
+                let any = (MESH_LADDER[0], f64::INFINITY);
+                Self::build_mesh_within(ctx, h, MeshOf::Shape, any).mesh()
+            });
+            known.clone()
+        })
     }
 
     fn solids_collision_mesh(&mut self, h: Handle) -> Option<datum_core::collide::SolidsMesh> {

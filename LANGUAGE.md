@@ -2615,53 +2615,69 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
   exit `1`; not certified: exit `3`).
-- **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon
-  as the parts it holds together are in, and later only where it would be in the way of another part.
-  It has a way of its own, along its axis or, once it is off its thread, sideways, past everything
-  that is in, its own two parts included: it needs its hole, deep enough for its length, and a
-  straight way for the tool over its head. From then on it is in the way of the parts that come later.
-  A bolt that can never go in is `OBSTRUCTED` (exit `1`); one that a later part covers is accepted
-  with a warning (`W0369`). A bolt that ends before the part it is screwed into begins, from where its
-  head comes to rest (in its seat, on a wall beside it, on its washer), is `OBSTRUCTED` as well: the
-  report names its length and the length it needs. Its thread is that part's material within the
-  bolt's own width, all round it at one height: a lip on one side of a recess is none, nor are two
-  ribs that face each other (no gap may be half a turn wide, nor any two together three quarters of
-  one), nor is a stretch where the thread is cut away. A washer lies on the outermost face it meets; where
-  only the head gets through an opening over it and the bolt is too short from there, it lies under
-  that roof. Bolt and washer are tried as one piece: where that does not fit, but the washer alone
-  gets under the roof from the side and the bolt alone after it, the result is INDETERMINATE.
-  A hole wider than the thread may hold a nut or an insert that is not modelled, so there the bolt
-  only has to get into the hole. Where it ends in such a stretch and a hole of its own width begins
-  farther in, the result is INDETERMINATE; also where the hole is wider than its head (a nut trap) and
-  no thread follows. (Where one does, the wide stretch is a recess, and the bolt too short.) A bolt
-  that stands beside that part, all of it on one side, is `OBSTRUCTED`, however near it is, also where
-  its thread touches the wall; and so is one that points away from it (the part with the thread comes
-  first in `bolt`; the `+Z` of the markers points to the head). A lip that reaches into the thread's
-  width in a recess of a part that is round the bolt leaves it INDETERMINATE where nothing else holds
-  it. A reach that is not known hides nothing else that is wrong with a bolt: its hole and the room for its
-  tool are judged all the same. Parts that are put together on their own first get the bolts between
-  them there, and those to what they go onto once they are on it. Not so a bolt into a `reference(…)`,
-  which is not mounted: it goes in when the part it holds is where it stays, past the reference as
-  well. (A bolt between two references that have no step of their own, "Reference geometry in the
-  insertion order", is a piece of them: nobody puts it in, and its length is not asked.) The mounting
-  instructions list the bolts with size and count: "Put in 4 x ISO 4762 M4x12 and tighten". A bolt
-  between un-located interfaces stands on the stack's `+Z` axis; only its tool room, its head and its
-  length are checked, never its hole or other bolts. Its head is on the part that lies over the other
-  one where the bolt is, whichever comes first in `bolt`, and whatever else that part has farther down
-  (a skirt round the other, pins into it). Its length is measured in the round holes along
-  `+Z` that both parts have for it, on that axis or beside it: those of its own width in the lower
-  part, or, where there is none, any that lets it in (so a bore for a cable in the middle is not taken
-  for its hole). One that lets the head through and not its washer is a hole for it too. Where that is
-  the axis alone, the bolt is drawn with its head in its seat there, else on top of the stack. Where
-  the parts have no such hole, it is long enough, or too short, when it is so wherever its hole is:
-  also at the bottom of a recess of the lower part. Else, and where one of several holes would do and
-  another not, the result is INDETERMINATE: a locator says where the hole is. The same where one of
-  the holes that were not looked at may not do: of more than 64 only so many are, and an STL lists
-  none. Under a part that is no STL its round holes are read off its facets, not those with a draft or of
-  few facets (fewer than about 9): under those and under slots the bolt may be left undecided. So
-  two STLs mostly leave it open, and so does one on top of a part that has no thread for the
-  bolt and is open somewhere under it, in a bore wider than its head, a slot or a window. A hole beside
-  the other part is no place for the bolt.
+- **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon as the
+  parts it holds together are in, and later only where it would be in the way of another part. It has a way
+  of its own, along its axis or, once it is off its thread, sideways, past everything that is in, its own
+  two parts included: it needs its hole, deep enough for its length, and a straight way for the tool over
+  its head. From then on it is in the way of the parts that come later. A bolt that can never go in is
+  `OBSTRUCTED` (exit `1`); one that a later part covers is accepted with a warning (`W0369`). A bolt that
+  ends before the part it is screwed into begins, from where its head comes to rest (in its seat, on a wall
+  beside it, on its washer), is `OBSTRUCTED` as well: the report names its length and the length it needs.
+  Its thread is that part's material within the bolt's own width, all round it at one height: a lip on one
+  side of a recess is none, nor are two ribs that face each other (no gap may be half a turn wide, nor any
+  two together three quarters of one), nor is a stretch where the thread is cut away. A washer lies on the
+  outermost face it meets; where only the head gets through an opening over it and the bolt is too short
+  from there, it lies under that roof. Bolt and washer are tried as one piece: where that does not fit, but
+  the washer alone gets under the roof from the side and the bolt alone after it, the result is
+  INDETERMINATE. A hole wider than the thread may hold a nut or an insert that is not modelled, so there the
+  bolt only has to get into the hole. Where it ends in such a stretch and a hole of its own width begins
+  farther in, the result is INDETERMINATE; also where the hole is wider than its head (a nut trap) and no
+  thread follows. (Where one does, the wide stretch is a recess, and the bolt too short.) A bolt that stands
+  beside that part, all of it on one side, is `OBSTRUCTED`, however near it is, also where its thread
+  touches the wall; and so is one that points away from it (the part with the thread comes first in `bolt`;
+  the `+Z` of the markers points to the head). A lip that reaches into the thread's width in a recess of a
+  part that is round the bolt leaves it INDETERMINATE where nothing else holds it. A reach that is not known
+  hides nothing else that is wrong with a bolt: its hole and the room for its tool are judged all the same.
+  Parts that are put together on their own first get the bolts between them there, and those to what they go
+  onto once they are on it. Not so a bolt into a `reference(…)`, which is not mounted: it goes in when the
+  part it holds is where it stays, past the reference as well. (A bolt between two references that have no
+  step of their own, "Reference geometry in the insertion order", is a piece of them: nobody puts it in, and
+  its length is not asked.) The mounting instructions list the bolts with size and count: "Put in 4 x ISO
+  4762 M4x12 and tighten". A bolt between un-located interfaces stands on the stack's `+Z` axis; only its
+  tool room, its head and its length are checked, never its hole or other bolts. Its head is on the part
+  that lies over the other one where the bolt is, whichever comes first in `bolt`, and whatever else that
+  part has farther down (a skirt round the other, pins into it). Its length is measured at every place along
+  `+Z` where the upper part lets it through and holds its head, or its washer, on both sides, and the lower
+  one is open: in round holes, square ones, windows and keyholes, and all along a slot, on that axis or
+  beside it. Places over a hole of the thread's width come first; only where there is none, any that lets it
+  in counts (so a bore for a cable in the middle is not taken for its hole, and vents beside the bolts do
+  not matter). In a lower hole narrower than its head it stands in the middle, and places nearer to each
+  other than half its width are one (where the thread of a groove is cut away over so short a piece, the
+  bolt holds there too). Right beside a spot where its head falls through the upper part nothing holds it:
+  not at the wall of a wide window or bore, nor in a corner of one, nor beside the round end of a keyhole
+  (so a hole under that does not count, with a thread or without). And where there is no thread, it is not
+  where its core would cut into the lower part before its tip is in place. The bolt is drawn with its head
+  in its seat on the axis where that is its place and no other is as good: none at all, or only others
+  along the same slot with the head as high; else on top of the stack. Where there is no such place, it is
+  long enough, or too short, when it is so wherever its hole is: also at the bottom of a recess of the
+  lower part. Else, and where one of several places would do and another not (a slot that is over a thread
+  at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
+  is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place
+  was missed: all of the plane is gone over in squares, and at every point of each the bolt gets no hold,
+  or finds no hole that counts, or is long enough, or is right beside a point where it is. Before a bolt is
+  told to be too short it is shown in the same way that it gets into no hole that counts at any point. (One
+  that ends over all of the lower part, wherever its head sits, needs no such proof.) Where that cannot be
+  shown (it is too close to call, the parts have too many walls for it, or nobody knows how far the
+  triangles of a part are from its faces) the result is INDETERMINATE, and the report says so. Only some of
+  the places are measured: of those where the tip, the thread and the seat are the same way round, the ones
+  where it gets in the least and the most (so both ends of a slot in a sloped lid). A bolt that is too
+  short at all of them is told so only when they are all there are; the report says why not all were looked
+  at: more than 64 that differ, or parts with so many walls that the search for their openings ends at its
+  limit. The openings of an STL are read off its facets. A hole of so few (fewer than about 9) that the
+  bolt's core does not get in leaves it undecided. So does an STL on top of a part that has no thread for
+  the bolt and is open somewhere under it, in a bore wider than its head, a slot or a window; and between
+  two STLs a bolt is only ordered when it is long enough wherever its hole is, too. A hole beside the other
+  part is no place for the bolt.
   `robot-plan` does not yet plan located connectors (`E0367`).
 
 ```datum
