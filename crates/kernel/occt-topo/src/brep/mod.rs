@@ -5,8 +5,8 @@
 //! |---|---|
 //! | BRep_TVertex | [`TVertex`] |
 //! | BRep_TEdge | [`TEdge`] |
-//! | BRep_TFace | [`TFace`] (triangulations not ported) |
-//! | BRep_CurveRepresentation, BRep_GCurve, BRep_Curve3D, BRep_CurveOnSurface, BRep_CurveOnClosedSurface, BRep_CurveOn2Surfaces | [`CurveRepresentation`] |
+//! | BRep_TFace | [`TFace`] |
+//! | BRep_CurveRepresentation, BRep_GCurve, BRep_Curve3D, BRep_CurveOnSurface, BRep_CurveOnClosedSurface, BRep_CurveOn2Surfaces, BRep_Polygon3D, BRep_PolygonOnSurface, BRep_PolygonOnClosedSurface, BRep_PolygonOnTriangulation, BRep_PolygonOnClosedTriangulation | [`CurveRepresentation`] |
 //! | BRep_PointRepresentation, BRep_PointOnCurve, BRep_PointOnCurveOnSurface, BRep_PointOnSurface | [`PointRepresentation`] |
 //! | BRep_Builder | `builder` (methods on [`crate::Builder`]) |
 //! | BRep_Tool | [`tool`] |
@@ -14,11 +14,12 @@
 //! OCCT's class hierarchy of representations is a closed set, so it becomes an enum; the virtual predicates
 //! (`IsCurve3D`, `IsCurveOnSurface(S, L)`, ...) are methods with OCCT's answers per kind. Geometry is shared by
 //! `Arc` like OCCT's handles, and compared by pointer where OCCT compares handles (`S == mySurface`).
-//! The polygon representations (BRep_Polygon3D, BRep_PolygonOnSurface, ..., meshing data) are not ported.
+//! The triangulations and polygons themselves are in [`crate::poly`].
 
 pub mod builder;
 pub mod tool;
 
+use crate::poly::{mesh_purpose, same_triangulation, HTriangulation, Polygon2D, Polygon3D, PolygonOnTriangulation};
 use crate::top_loc::Location;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{HCurve, HSurface};
@@ -73,6 +74,30 @@ pub enum CurveRepresentation {
         location2: Location,
         continuity: Continuity,
     },
+    /// BRep_Polygon3D: the edge as a polygon in space.
+    Polygon3D { location: Location, polygon: Option<Arc<Polygon3D>> },
+    /// BRep_PolygonOnSurface: a polygon in the parameters of a surface.
+    PolygonOnSurface { location: Location, surface: Option<HSurface>, polygon: Option<Arc<Polygon2D>> },
+    /// BRep_PolygonOnClosedSurface: the two polygons of a seam edge.
+    PolygonOnClosedSurface {
+        location: Location,
+        surface: Option<HSurface>,
+        polygon: Option<Arc<Polygon2D>>,
+        polygon2: Option<Arc<Polygon2D>>,
+    },
+    /// BRep_PolygonOnTriangulation: the nodes of a face's triangulation that lie on the edge.
+    PolygonOnTriangulation {
+        location: Location,
+        triangulation: Option<HTriangulation>,
+        polygon: Option<Arc<PolygonOnTriangulation>>,
+    },
+    /// BRep_PolygonOnClosedTriangulation: the two polygons of a seam edge.
+    PolygonOnClosedTriangulation {
+        location: Location,
+        triangulation: Option<HTriangulation>,
+        polygon: Option<Arc<PolygonOnTriangulation>>,
+        polygon2: Option<Arc<PolygonOnTriangulation>>,
+    },
 }
 
 const ORIGIN2D: Pnt2d = Pnt2d::new(0., 0.);
@@ -120,14 +145,14 @@ impl CurveRepresentation {
         }
     }
 
-    /// The BRep_GCurve part (None for CurveOn2Surfaces, which is not a GCurve).
+    /// The BRep_GCurve part (None for the kinds that are no GCurve: CurveOn2Surfaces and the polygons).
     #[inline]
     pub fn gcurve(&self) -> Option<&GCurve> {
         match self {
             CurveRepresentation::Curve3D { g, .. }
             | CurveRepresentation::CurveOnSurface { g, .. }
             | CurveRepresentation::CurveOnClosedSurface { g, .. } => Some(g),
-            CurveRepresentation::CurveOn2Surfaces { .. } => None,
+            _ => None,
         }
     }
     #[inline]
@@ -136,7 +161,7 @@ impl CurveRepresentation {
             CurveRepresentation::Curve3D { g, .. }
             | CurveRepresentation::CurveOnSurface { g, .. }
             | CurveRepresentation::CurveOnClosedSurface { g, .. } => Some(g),
-            CurveRepresentation::CurveOn2Surfaces { .. } => None,
+            _ => None,
         }
     }
     #[inline]
@@ -147,15 +172,29 @@ impl CurveRepresentation {
     #[inline]
     pub fn location(&self) -> &Location {
         match self {
-            CurveRepresentation::CurveOn2Surfaces { location, .. } => location,
-            _ => &self.gcurve().unwrap().location,
+            CurveRepresentation::Curve3D { g, .. }
+            | CurveRepresentation::CurveOnSurface { g, .. }
+            | CurveRepresentation::CurveOnClosedSurface { g, .. } => &g.location,
+            CurveRepresentation::CurveOn2Surfaces { location, .. }
+            | CurveRepresentation::Polygon3D { location, .. }
+            | CurveRepresentation::PolygonOnSurface { location, .. }
+            | CurveRepresentation::PolygonOnClosedSurface { location, .. }
+            | CurveRepresentation::PolygonOnTriangulation { location, .. }
+            | CurveRepresentation::PolygonOnClosedTriangulation { location, .. } => location,
         }
     }
     /// BRep_CurveRepresentation::Location(L)
     pub fn set_location(&mut self, l: Location) {
         match self {
-            CurveRepresentation::CurveOn2Surfaces { location, .. } => *location = l,
-            _ => self.gcurve_mut().unwrap().location = l,
+            CurveRepresentation::Curve3D { g, .. }
+            | CurveRepresentation::CurveOnSurface { g, .. }
+            | CurveRepresentation::CurveOnClosedSurface { g, .. } => g.location = l,
+            CurveRepresentation::CurveOn2Surfaces { location, .. }
+            | CurveRepresentation::Polygon3D { location, .. }
+            | CurveRepresentation::PolygonOnSurface { location, .. }
+            | CurveRepresentation::PolygonOnClosedSurface { location, .. }
+            | CurveRepresentation::PolygonOnTriangulation { location, .. }
+            | CurveRepresentation::PolygonOnClosedTriangulation { location, .. } => *location = l,
         }
     }
     /// IsCurve3D
@@ -178,6 +217,99 @@ impl CurveRepresentation {
     pub fn is_regularity(&self) -> bool {
         matches!(self, CurveRepresentation::CurveOnClosedSurface { .. } | CurveRepresentation::CurveOn2Surfaces { .. })
     }
+    /// IsPolygon3D
+    #[inline]
+    pub fn is_polygon3d(&self) -> bool {
+        matches!(self, CurveRepresentation::Polygon3D { .. })
+    }
+    /// IsPolygonOnSurface() (true for the closed kind too, a subclass in OCCT).
+    #[inline]
+    pub fn is_polygon_on_surface(&self) -> bool {
+        matches!(self, CurveRepresentation::PolygonOnSurface { .. } | CurveRepresentation::PolygonOnClosedSurface { .. })
+    }
+    /// IsPolygonOnClosedSurface
+    #[inline]
+    pub fn is_polygon_on_closed_surface(&self) -> bool {
+        matches!(self, CurveRepresentation::PolygonOnClosedSurface { .. })
+    }
+    /// IsPolygonOnTriangulation() (true for the closed kind too, a subclass in OCCT).
+    #[inline]
+    pub fn is_polygon_on_triangulation(&self) -> bool {
+        matches!(
+            self,
+            CurveRepresentation::PolygonOnTriangulation { .. } | CurveRepresentation::PolygonOnClosedTriangulation { .. }
+        )
+    }
+    /// IsPolygonOnClosedTriangulation
+    #[inline]
+    pub fn is_polygon_on_closed_triangulation(&self) -> bool {
+        matches!(self, CurveRepresentation::PolygonOnClosedTriangulation { .. })
+    }
+    /// IsPolygonOnSurface(S, L)
+    pub fn is_polygon_on_surface_sl(&self, s: Option<&HSurface>, l: &Location) -> bool {
+        match self {
+            CurveRepresentation::PolygonOnSurface { location, surface, .. }
+            | CurveRepresentation::PolygonOnClosedSurface { location, surface, .. } => {
+                same(surface.as_ref(), s) && location == l
+            }
+            _ => false,
+        }
+    }
+    /// IsPolygonOnTriangulation(T, L): the same triangulation (the object) at the same location.
+    pub fn is_polygon_on_triangulation_tl(&self, t: Option<&HTriangulation>, l: &Location) -> bool {
+        match self {
+            CurveRepresentation::PolygonOnTriangulation { location, triangulation, .. }
+            | CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, .. } => {
+                same_triangulation(triangulation.as_ref(), t) && location == l
+            }
+            _ => false,
+        }
+    }
+    /// Polygon3D()
+    pub fn polygon3d(&self) -> Option<&Arc<Polygon3D>> {
+        match self {
+            CurveRepresentation::Polygon3D { polygon, .. } => polygon.as_ref(),
+            _ => None,
+        }
+    }
+    /// Polygon(): the polygon on a surface.
+    pub fn polygon(&self) -> Option<&Arc<Polygon2D>> {
+        match self {
+            CurveRepresentation::PolygonOnSurface { polygon, .. }
+            | CurveRepresentation::PolygonOnClosedSurface { polygon, .. } => polygon.as_ref(),
+            _ => None,
+        }
+    }
+    /// Polygon2(): the second one of a seam.
+    pub fn polygon2(&self) -> Option<&Arc<Polygon2D>> {
+        match self {
+            CurveRepresentation::PolygonOnClosedSurface { polygon2, .. } => polygon2.as_ref(),
+            _ => None,
+        }
+    }
+    /// Triangulation()
+    pub fn triangulation(&self) -> Option<&HTriangulation> {
+        match self {
+            CurveRepresentation::PolygonOnTriangulation { triangulation, .. }
+            | CurveRepresentation::PolygonOnClosedTriangulation { triangulation, .. } => triangulation.as_ref(),
+            _ => None,
+        }
+    }
+    /// PolygonOnTriangulation()
+    pub fn polygon_on_triangulation(&self) -> Option<&Arc<PolygonOnTriangulation>> {
+        match self {
+            CurveRepresentation::PolygonOnTriangulation { polygon, .. }
+            | CurveRepresentation::PolygonOnClosedTriangulation { polygon, .. } => polygon.as_ref(),
+            _ => None,
+        }
+    }
+    /// PolygonOnTriangulation2(): the second one of a seam.
+    pub fn polygon_on_triangulation2(&self) -> Option<&Arc<PolygonOnTriangulation>> {
+        match self {
+            CurveRepresentation::PolygonOnClosedTriangulation { polygon2, .. } => polygon2.as_ref(),
+            _ => None,
+        }
+    }
     /// IsCurveOnSurface(S, L): same surface handle and same location.
     pub fn is_curve_on_surface_sl(&self, s: Option<&HSurface>, l: &Location) -> bool {
         match self {
@@ -195,7 +327,8 @@ impl CurveRepresentation {
                 same(surface.as_ref(), s1) && same(surface.as_ref(), s2) && g.location == *l1 && g.location == *l2
             }
             CurveRepresentation::CurveOn2Surfaces { location, surface, surface2, location2, .. } => {
-                same(surface.as_ref(), s1) && same(surface2.as_ref(), s2) && location == l1 && location2 == l2
+                (same(surface.as_ref(), s1) && same(surface2.as_ref(), s2) && location == l1 && location2 == l2)
+                    || (same(surface.as_ref(), s2) && same(surface2.as_ref(), s1) && location == l2 && location2 == l1)
             }
             _ => false,
         }
@@ -228,7 +361,9 @@ impl CurveRepresentation {
         match self {
             CurveRepresentation::CurveOnSurface { surface, .. }
             | CurveRepresentation::CurveOnClosedSurface { surface, .. }
-            | CurveRepresentation::CurveOn2Surfaces { surface, .. } => surface.as_ref(),
+            | CurveRepresentation::CurveOn2Surfaces { surface, .. }
+            | CurveRepresentation::PolygonOnSurface { surface, .. }
+            | CurveRepresentation::PolygonOnClosedSurface { surface, .. } => surface.as_ref(),
             _ => None,
         }
     }
@@ -355,7 +490,7 @@ impl CurveRepresentation {
                 let p = surface.as_ref()?.value(p2.x(), p2.y()).ok()?;
                 Some(p.transformed(g.location.transformation()))
             }
-            CurveRepresentation::CurveOn2Surfaces { .. } => None,
+            _ => None,
         }
     }
     /// Copy(): the representation with its own range and UV points (geometry shared).
@@ -421,6 +556,14 @@ impl PointRepresentation {
             PointRepresentation::OnCurve { location, .. }
             | PointRepresentation::OnCurveOnSurface { location, .. }
             | PointRepresentation::OnSurface { location, .. } => location,
+        }
+    }
+    /// Location(L)
+    pub fn set_location(&mut self, l: Location) {
+        match self {
+            PointRepresentation::OnCurve { location, .. }
+            | PointRepresentation::OnCurveOnSurface { location, .. }
+            | PointRepresentation::OnSurface { location, .. } => *location = l,
         }
     }
     /// IsPointOnCurve(C, L)
@@ -498,15 +641,11 @@ impl std::fmt::Debug for PlaneCurveCache {
 }
 
 impl PlaneCurveCache {
+    /// A curve of its own, as BRep_Tool::CurveOnPlane gives a new one each time: two faces never share it.
     #[inline]
     pub(crate) fn get(&self, key: &PlaneCurveKey) -> Option<HCurve2d> {
         let g = self.0.lock().unwrap();
-        for (k, c) in g.iter() {
-            if k == key {
-                return Some(c.clone());
-            }
-        }
-        None
+        g.iter().find(|(k, _)| k == key).map(|(_, c)| HCurve2d::new((**c).clone()))
     }
     #[inline]
     pub(crate) fn insert(&self, key: PlaneCurveKey, pc: HCurve2d) {
@@ -597,35 +736,122 @@ impl TEdge {
         TEdge {
             tolerance: self.tolerance,
             flags: self.flags,
-            curves: self.curves.iter().map(|c| c.copy()).collect(),
+            // Not the polygons.
+            curves: self
+                .curves
+                .iter()
+                .filter(|c| c.is_gcurve() || matches!(c, CurveRepresentation::CurveOn2Surfaces { .. }))
+                .map(|c| c.copy())
+                .collect(),
             plane_cache: PlaneCurveCache::default(),
         }
     }
 }
 
-/// BRep_TFace: surface, its location, tolerance, NaturalRestriction (triangulations not ported).
+/// BRep_TFace: surface, its location, tolerance, NaturalRestriction, and the triangulations.
 #[derive(Clone, Debug)]
 pub struct TFace {
     pub surface: Option<HSurface>,
     pub location: Location,
     pub tolerance: f64,
     pub natural_restriction: bool,
+    triangulations: Vec<HTriangulation>,
+    active_triangulation: Option<HTriangulation>,
 }
 
 impl Default for TFace {
     fn default() -> Self {
-        TFace { surface: None, location: Location::default(), tolerance: precision::REAL_EPSILON, natural_restriction: false }
+        TFace {
+            surface: None,
+            location: Location::default(),
+            tolerance: precision::REAL_EPSILON,
+            natural_restriction: false,
+            triangulations: Vec::new(),
+            active_triangulation: None,
+        }
+    }
+}
+
+fn set_active(t: &HTriangulation, active: bool) {
+    let mut t = t.write();
+    if active {
+        t.purpose |= mesh_purpose::ACTIVE;
+    } else {
+        t.purpose &= !mesh_purpose::ACTIVE;
     }
 }
 
 impl TFace {
-    /// BRep_TFace::EmptyCopy: surface, location, tolerance (NaturalRestriction is not copied).
+    /// BRep_TFace::EmptyCopy: surface, location, tolerance (not NaturalRestriction, not the triangulations).
     pub(crate) fn empty_copy(&self) -> TFace {
         TFace {
             surface: self.surface.clone(),
             location: self.location.clone(),
             tolerance: self.tolerance,
-            natural_restriction: false,
+            ..TFace::default()
         }
+    }
+    /// ActiveTriangulation
+    pub fn active_triangulation(&self) -> Option<&HTriangulation> {
+        self.active_triangulation.as_ref()
+    }
+    /// Triangulations
+    pub fn triangulations(&self) -> &[HTriangulation] {
+        &self.triangulations
+    }
+    /// Triangulation(purpose): the active one for `mesh_purpose::NONE`, else the first one with that purpose.
+    pub fn triangulation(&self, purpose: u32) -> Option<&HTriangulation> {
+        if purpose == mesh_purpose::NONE {
+            return self.active_triangulation();
+        }
+        let fits = self.triangulations.iter().find(|t| t.read().purpose & purpose != 0);
+        match fits {
+            None if purpose & mesh_purpose::ANY_FALLBACK != 0 => self.triangulations.first(),
+            t => t,
+        }
+    }
+    /// Triangulation(T, ToReset): a null one removes all. With `to_reset` the given one is the only one. Else it
+    /// becomes the active one, if it is in the list, or takes the place of the active one.
+    pub(crate) fn set_triangulation(&mut self, t: Option<HTriangulation>, to_reset: bool) {
+        let t = match t {
+            Some(t) if !to_reset => t,
+            t => {
+                if let Some(a) = self.active_triangulation.take() {
+                    set_active(&a, false);
+                }
+                self.triangulations.clear();
+                if let Some(t) = t {
+                    set_active(&t, true);
+                    self.triangulations.push(t.clone());
+                    self.active_triangulation = Some(t);
+                }
+                return;
+            }
+        };
+        if !self.triangulations.iter().any(|x| x.same(&t)) {
+            let Some(active) = self.active_triangulation.as_ref() else { return };
+            let Some(at) = self.triangulations.iter_mut().find(|x| x.same(active)) else { return };
+            *at = t.clone();
+        }
+        if let Some(a) = self.active_triangulation.take() {
+            set_active(&a, false);
+        }
+        set_active(&t, true);
+        self.active_triangulation = Some(t);
+    }
+    /// Triangulations(list, active): the first one is active, where `active` is null.
+    pub(crate) fn set_triangulations(&mut self, list: Vec<HTriangulation>, active: Option<HTriangulation>) -> crate::Result<()> {
+        if active.as_ref().is_some_and(|a| !list.is_empty() && !list.iter().any(|t| t.same(a))) {
+            return Err(crate::Error::Domain("Active triangulation isn't part of triangulations list"));
+        }
+        for t in &list {
+            set_active(t, false);
+        }
+        self.active_triangulation = active.filter(|_| !list.is_empty()).or_else(|| list.first().cloned());
+        self.triangulations = list;
+        if let Some(a) = &self.active_triangulation {
+            set_active(a, true);
+        }
+        Ok(())
     }
 }

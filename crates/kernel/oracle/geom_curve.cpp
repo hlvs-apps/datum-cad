@@ -17,23 +17,6 @@
 
 using namespace gpo;
 
-// Angles where glibc's sincos differs from sin/cos: the conics' evaluators call sincos.
-static std::vector<double> sincosSensitive() {
-  std::vector<double> out;
-  Rng g(0x51C05u);
-  volatile double vx;
-  while (out.size() < 64) {
-    vx = g.uniform(-10, 10);
-    double x = vx, s, c;
-    sincos(x, &s, &c);
-    vx = x;
-    double s1 = std::sin(vx);
-    vx = x;
-    double c1 = std::cos(vx);
-    if (s != s1 || c != c1) out.push_back(x);
-  }
-  return out;
-}
 
 // ---------------------------------------------------------------------------------------------- curve encoding
 // kind: 0 line (ax1), 1 circle (ax2 r), 2 ellipse (ax2 R r), 3 hyperbola (ax2 R r), 4 parabola (ax2 f),
@@ -77,6 +60,15 @@ static double radius(Rng &r) {
     default: return r.uniform(0.1, 100);
   }
 }
+/// Whether the evaluators take this curve. Unclamped ends can give First >= Last (OCCT accepts it). Where the domain ends
+/// inside a run of equal flat knots, BSplCLib::LocateParameter walks past the last span and OCCT reads beyond the array.
+static bool usable(const Handle(Geom_BSplineCurve) & c) {
+  if (c->FirstParameter() >= c->LastParameter()) return false;
+  if (c->IsPeriodic()) return true;
+  const NCollection_Array1<double> &k = c->KnotSequence();
+  const int first = k.Lower() + c->Degree(), last = k.Upper() - c->Degree();
+  return k(first) != k(first + 1) && k(last) != k(last - 1);
+}
 static Handle(Geom_BSplineCurve) genBS(Rng &r) {
   for (;;) {
     int deg;
@@ -116,12 +108,11 @@ static Handle(Geom_BSplineCurve) genBS(Rng &r) {
         NCollection_Array1<double> w(1, np);
         for (int i = 1; i <= np; ++i) w(i) = r.uniform(0.3, 3);
         Handle(Geom_BSplineCurve) c = new Geom_BSplineCurve(poles, w, knots, mults, deg, periodic);
-        if (c->FirstParameter() < c->LastParameter()) return c;
+        if (usable(c)) return c;
         continue;
       }
       Handle(Geom_BSplineCurve) c = new Geom_BSplineCurve(poles, knots, mults, deg, periodic);
-      // Unclamped ends can give First >= Last (OCCT accepts it); such curves are left out.
-      if (c->FirstParameter() < c->LastParameter()) return c;
+      if (usable(c)) return c;
     } catch (const Standard_Failure &) {
       continue;
     }

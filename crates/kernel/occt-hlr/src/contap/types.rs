@@ -4,8 +4,9 @@
 
 use crate::{Error, Result};
 use occt_gp::{Circ, Dir, Lin, Pnt};
-use occt_intss::adaptor::{HCurve2d, HVertexHandle};
+use occt_intss::adaptor::HCurve2d;
 use occt_intss::intsurf::{LineOn2S, PntOn2S, Transition, TypeTrans};
+use occt_topo::Vertex;
 
 /// `Contap_IType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +39,7 @@ pub struct ContapPoint {
     traarc: Transition,
     prmarc: f64,
     isvtx: bool,
-    vtx: Option<HVertexHandle>,
+    vtx: Option<Vertex>,
     ismult: bool,
     my_internal: bool,
 }
@@ -80,6 +81,10 @@ impl ContapPoint {
         self.pt = pt;
         self.uparam = u;
         self.vparam = v;
+        self.onarc = false;
+        self.isvtx = false;
+        self.ismult = false;
+        self.my_internal = false;
     }
 
     #[inline]
@@ -88,7 +93,7 @@ impl ContapPoint {
     }
 
     #[inline]
-    pub fn set_vertex(&mut self, v: HVertexHandle) {
+    pub fn set_vertex(&mut self, v: Vertex) {
         self.isvtx = true;
         self.vtx = Some(v);
     }
@@ -170,7 +175,7 @@ impl ContapPoint {
     }
 
     #[inline]
-    pub fn vertex(&self) -> Result<&HVertexHandle> {
+    pub fn vertex(&self) -> Result<&Vertex> {
         if !self.isvtx {
             return Err(Error::DomainError("Contap_Point::Vertex"));
         }
@@ -263,14 +268,11 @@ impl ContapLine {
         self.typ_l = IType::Restriction;
     }
 
-    /// Insert vertex sorted by `parameter_on_line()` matching `Contap_Line::Add(Contap_Point)`.
+    /// Add(P): the vertices stay in the order of their parameters; a new one goes before its equals.
     pub fn add_vertex(&mut self, p: ContapPoint) {
-        let param = p.parameter_on_line();
-        if let Some(pos) = self.svtx.iter().position(|v| param < v.parameter_on_line()) {
-            self.svtx.insert(pos, p);
-        } else {
-            self.svtx.push(p);
-        }
+        let prm = p.parameter_on_line();
+        let pos = self.svtx.iter().rposition(|v| prm > v.parameter_on_line()).map_or(0, |i| i + 1);
+        self.svtx.insert(pos, p);
     }
 
     #[inline]
@@ -302,8 +304,10 @@ impl ContapLine {
 
     /// 1-based point access matching OCCT.
     #[inline]
-    pub fn point(&self, index_1based: usize) -> &PntOn2S {
-        self.curv.as_ref().unwrap().value(index_1based as i32)
+    pub fn point(&self, index_1based: usize) -> Result<&PntOn2S> {
+        let points = self.curv.as_ref().filter(|_| self.typ_l == IType::Walking).map(|c| c.points());
+        let points = points.ok_or(Error::DomainError("Contap_Line::Point"))?;
+        points.get(index_1based.wrapping_sub(1)).ok_or(Error::OutOfRange("Contap_Line::Point"))
     }
 
     #[inline]

@@ -11,14 +11,16 @@ use crate::intpatch::point::Point;
 use crate::intsurf::util::set_period;
 use crate::intsurf::PntOn2S;
 use crate::{Error, Result};
-use occt_extrema::ExtPS;
+use occt_extrema2::ext_ps::ExtPS;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
 use occt_geom::SurfaceType;
 use occt_gp::elclib::in_period;
 use occt_gp::gp2d::Vec2d;
 use occt_gp::precision::{self, REAL_LAST};
 use occt_gp::{Cone, Pnt, Trsf, Vec3, XYZ};
 use occt_math::poly::epsilon;
-use occt_math::{FunctionSet, FunctionSetRoot, FunctionSetWithDerivatives, Matrix, NewtonFunctionSetRoot, Vector};
+use occt_math::{FunctionSet, FunctionSetRoot, FunctionSetWithDerivatives, Matrix, Vector};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 /// IntPatch_SpecPntType
@@ -98,171 +100,6 @@ impl FunctionSetWithDerivatives for FuncPreciseSeam<'_> {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// Extrema_GenLocateExtPS(S) (TolU = TolV = Precision::PConfusion()), Perform(P, U0, V0) with the normal criterion.
-
-struct FuncPSNorm<'a> {
-    s: &'a Surface,
-    p: Pnt,
-    u: f64,
-    v: f64,
-    ps: Pnt,
-    sq_dist: Vec<f64>,
-    points: Vec<(f64, f64, Pnt)>,
-    err: Option<Error>,
-}
-
-impl FunctionSet for FuncPSNorm<'_> {
-    fn nb_variables(&self) -> i32 {
-        2
-    }
-    fn nb_equations(&self) -> i32 {
-        2
-    }
-    fn value(&mut self, uv: &Vector, f: &mut Vector) -> bool {
-        self.u = uv[1];
-        self.v = uv[2];
-        let d = match self.s.d1(self.u, self.v) {
-            Ok(d) => d,
-            Err(e) => {
-                self.err.get_or_insert(e.into());
-                return false;
-            }
-        };
-        self.ps = d.p;
-        let pps = Vec3::from_points(&self.p, &self.ps);
-        f[1] = pps.dot(&d.d1u);
-        f[2] = pps.dot(&d.d1v);
-        true
-    }
-    fn get_state_number(&mut self) -> i32 {
-        let tol2d = precision::p_confusion() * precision::p_confusion();
-        for &(au, av, _) in &self.points {
-            if (self.u - au) * (self.u - au) + (self.v - av) * (self.v - av) <= tol2d {
-                return 0;
-            }
-        }
-        self.sq_dist.push(self.ps.square_distance(&self.p));
-        self.points.push((self.u, self.v, self.ps));
-        0
-    }
-}
-
-impl FunctionSetWithDerivatives for FuncPSNorm<'_> {
-    fn derivatives(&mut self, uv: &Vector, df: &mut Matrix) -> bool {
-        let mut f = Vector::new(1, 2);
-        self.values(uv, &mut f, df)
-    }
-    fn values(&mut self, uv: &Vector, f: &mut Vector, df: &mut Matrix) -> bool {
-        self.u = uv[1];
-        self.v = uv[2];
-        let d = match self.s.d2(self.u, self.v) {
-            Ok(d) => d,
-            Err(e) => {
-                self.err.get_or_insert(e.into());
-                return false;
-            }
-        };
-        self.ps = d.p;
-        let pps = Vec3::from_points(&self.p, &self.ps);
-        df[(1, 1)] = d.d1u.square_magnitude() + pps.dot(&d.d2u);
-        df[(1, 2)] = d.d1v.dot(&d.d1u) + pps.dot(&d.d2uv);
-        df[(2, 1)] = df[(1, 2)];
-        df[(2, 2)] = d.d1v.square_magnitude() + pps.dot(&d.d2v);
-        f[1] = pps.dot(&d.d1u);
-        f[2] = pps.dot(&d.d1v);
-        true
-    }
-}
-
-fn correct_tol(u0: f64, v0: f64, tol: &mut Vector) {
-    let tol_ref = precision::p_confusion();
-    let eps_ref = epsilon(1.);
-    #[allow(clippy::approx_constant)] // OCCT's literal, not LOG10_E
-    let tolog10 = 0.43429;
-    for (k, x) in [(1, u0), (2, v0)] {
-        let eps = epsilon(x);
-        if eps > eps_ref {
-            let n = (tolog10 * (eps / eps_ref).ln() + 1.) as i32 + 1;
-            let mut t = tol_ref;
-            for _ in 1..=n {
-                t *= 10.;
-            }
-            tol[k] = tol[k].max(t);
-        }
-    }
-}
-
-/// Extrema errors in occt-intss terms (it has no Extrema variant).
-fn ext_err(e: occt_extrema::Error) -> Error {
-    match e {
-        occt_extrema::Error::NotDone(m) => Error::NotDone(m),
-        occt_extrema::Error::OutOfRange(m) => Error::OutOfRange(m),
-        occt_extrema::Error::NotImplemented(m) => Error::NotImplemented(m),
-        occt_extrema::Error::Domain(m) => Error::Domain(m),
-        occt_extrema::Error::Construction(m) => Error::Construction(m),
-        occt_extrema::Error::TypeMismatch(m) => Error::TypeMismatch(m),
-        occt_extrema::Error::Gp(e) => Error::Gp(e),
-        occt_extrema::Error::Geom(e) => Error::Geom(e),
-        occt_extrema::Error::Math(e) => Error::Math(e),
-        occt_extrema::Error::NoSuchObject(m) => Error::Failure(m),
-    }
-}
-
-/// Some((square distance, u, v, point)) when done.
-fn gen_locate_ext_ps(s: &Surface, p: &Pnt, u0: f64, v0: f64) -> Result<Option<(f64, f64, f64, Pnt)>> {
-    let tolu = precision::p_confusion();
-    let tolv = precision::p_confusion();
-    let mut tol = Vector::new(1, 2);
-    tol[1] = tolu;
-    tol[2] = tolv;
-    let mut start = Vector::new(1, 2);
-    start[1] = u0;
-    start[2] = v0;
-    let mut inf = Vector::new(1, 2);
-    let mut sup = Vector::new(1, 2);
-    inf[1] = s.first_u_parameter();
-    inf[2] = s.first_v_parameter();
-    sup[1] = s.last_u_parameter();
-    sup[2] = s.last_v_parameter();
-    let mut f =
-        FuncPSNorm { s, p: *p, u: 0.0, v: 0.0, ps: Pnt::default(), sq_dist: Vec::new(), points: Vec::new(), err: None };
-    if s.get_type()? == SurfaceType::BSplineSurface {
-        correct_tol(u0, v0, &mut tol);
-    }
-    let is_correct_tol = (tol[1] - tolu).abs() > precision::p_confusion() || (tol[2] - tolv).abs() > precision::p_confusion();
-    let mut sr = FunctionSetRoot::with_tolerance(&f, &tol, 100);
-    sr.perform_bounded(&mut f, &start, &inf, &sup, false);
-    if let Some(e) = f.err.take() {
-        return Err(e);
-    }
-    if !sr.is_done() || is_correct_tol {
-        if is_correct_tol {
-            tol[1] = tolu;
-            tol[2] = tolv;
-        }
-        let mut nsr = NewtonFunctionSetRoot::with_tolerance(&f, &tol, precision::confusion(), 100);
-        nsr.perform_bounded(&mut f, &start, &inf, &sup);
-        if let Some(e) = f.err.take() {
-            return Err(e);
-        }
-        if !sr.is_done() && !nsr.is_done() {
-            return Ok(None);
-        }
-    }
-    if f.sq_dist.is_empty() {
-        return Err(Error::OutOfRange("Extrema_GenLocateExtPS: no solution recorded"));
-    }
-    let mut best = 0;
-    for i in 1..f.sq_dist.len() {
-        if f.sq_dist[i] < f.sq_dist[best] {
-            best = i;
-        }
-    }
-    let (u, v, q) = f.points[best];
-    Ok(Some((f.sq_dist[best], u, v, q)))
-}
-
-// ------------------------------------------------------------------------------------------------------------
 
 /// GetTangent: the tangent with the given (half-angle tangent) parameter.
 fn get_tangent(semi_angle: f64, t: f64) -> XYZ {
@@ -273,71 +110,40 @@ fn get_tangent(semi_angle: f64, t: f64) -> XYZ {
     XYZ::new(tan_a * cos_un, tan_a * sin_un, 1.0)
 }
 
-/// IsPointOnSurface: the foot of the projection of `pt` on `surf` and its parameters when within `tol`.
-/// Surfaces of extrusion/revolution go through occt-extrema2's Extrema_ExtPS (ExtPExtS / ExtPRevS).
+/// IsPointOnSurface: the foot of the projection of `pt` on `surf` and its parameters when within `tol`. (u, v) is where
+/// the search starts on a surface that has no formula.
 fn is_point_on_surface(surf: &Surface, pt: &Pnt, tol: f64, u: f64, v: f64) -> Result<Option<(Pnt, f64, f64)>> {
-    match surf.get_type()? {
-        SurfaceType::SurfaceOfExtrusion | SurfaceType::SurfaceOfRevolution => {
-            // Extrema_ExtPS dispatches these to Extrema_ExtPExtS / ExtPRevS, ported in occt-extrema2.
-            use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-            let e2 = |_e: occt_extrema2::Error| Error::NotImplemented("Extrema_ExtPS (occt-extrema2)");
-            let ext = occt_extrema2::ext_ps::ExtPS::new(
-                pt,
-                surf,
-                surf.u_resolution(tol)?,
-                surf.v_resolution(tol)?,
-                ExtFlag::MinMax,
-                ExtAlgo::Grad,
-            )
-            .map_err(e2)?;
-            if !ext.is_done() || ext.nb_ext().map_err(e2)? < 1 {
+    use SurfaceType::*;
+    let (sq_dist, nearest) = match surf.get_type()? {
+        Plane | Cylinder | Cone | Sphere | Torus | SurfaceOfExtrusion | SurfaceOfRevolution => {
+            let ext = ExtPS::new(pt, surf, surf.u_resolution(tol)?, surf.v_resolution(tol)?, ExtFlag::Min, ExtAlgo::Grad)?;
+            if !ext.is_done() || ext.nb_ext()? < 1 {
                 return Ok(None);
             }
-            let mut idx = 1;
-            let mut sq_min = ext.square_distance(idx).map_err(e2)?;
-            for i in idx + 1..=ext.nb_ext().map_err(e2)? {
-                let d = ext.square_distance(i).map_err(e2)?;
+            let mut nearest = 1;
+            let mut sq_min = ext.square_distance(nearest)?;
+            for i in nearest + 1..=ext.nb_ext()? {
+                let d = ext.square_distance(i)?;
                 if d < sq_min {
-                    sq_min = d;
-                    idx = i;
+                    (sq_min, nearest) = (d, i);
                 }
             }
-            if sq_min > tol * tol {
-                return Ok(None);
-            }
-            let ps = ext.point(idx).map_err(e2)?;
-            let (pu, pv) = ps.parameter();
-            Ok(Some((ps.value(), pu, pv)))
+            (sq_min, ext.point(nearest)?)
         }
-        SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus => {
-            let Surface::Geom(g) = surf else {
-                return Err(Error::NotImplemented("IsPointOnSurface: Extrema_ExtPS on a non-Geom adaptor"));
-            };
-            let ext = ExtPS::new(pt, g, surf.u_resolution(tol)?, surf.v_resolution(tol)?).map_err(ext_err)?;
-            if !ext.is_done() || ext.nb_ext().map_err(ext_err)? < 1 {
-                return Ok(None);
-            }
-            let mut idx = 1;
-            let mut sq_min = ext.square_distance(idx).map_err(ext_err)?;
-            for i in idx + 1..=ext.nb_ext().map_err(ext_err)? {
-                let d = ext.square_distance(i).map_err(ext_err)?;
-                if d < sq_min {
-                    sq_min = d;
-                    idx = i;
-                }
-            }
-            if sq_min > tol * tol {
-                return Ok(None);
-            }
-            let ps = ext.point(idx).map_err(ext_err)?;
-            let (pu, pv) = ps.parameter();
-            Ok(Some((ps.value(), pu, pv)))
-        }
-        _ => match gen_locate_ext_ps(surf, pt, u, v)? {
-            Some((sq, pu, pv, q)) if sq <= tol * tol => Ok(Some((q, pu, pv))),
-            _ => Ok(None),
-        },
+        _ => return near_start(surf, pt, tol, u, v),
+    };
+    Ok((sq_dist <= tol * tol).then_some((nearest.value(), nearest.u, nearest.v)))
+}
+
+/// Extrema_GenLocateExtPS: the foot of the projection of `pt` near (u, v) and its parameters when within `tol`.
+fn near_start(surf: &Surface, pt: &Pnt, tol: f64, u: f64, v: f64) -> Result<Option<(Pnt, f64, f64)>> {
+    let mut ext = GenLocateExtPS::new(surf, precision::p_confusion(), precision::p_confusion());
+    ext.perform(pt, u, v, false)?;
+    if !ext.is_done() || ext.square_distance()? > tol * tol {
+        return Ok(None);
     }
+    let nearest = ext.point()?;
+    Ok(Some((nearest.value(), nearest.u, nearest.v)))
 }
 
 fn mid(a: &Pnt, b: &Pnt) -> Pnt {
@@ -365,12 +171,7 @@ pub fn add_cross_uv_iso_point(
     let (u0, v0) = if reversed { ref_pt.parameters_on_s1() } else { ref_pt.parameters_on_s2() };
     let (uquad, vquad) = (0.0, 0.0);
     let pquad = q_surf.d0(uquad, vquad)?;
-    let Some((sq, u0, v0, p0)) = gen_locate_ext_ps(p_surf, &pquad, u0, v0)? else {
-        return Ok(None);
-    };
-    if sq > tol * tol {
-        return Ok(None);
-    }
+    let Some((p0, u0, v0)) = near_start(p_surf, &pquad, tol, u0, v0)? else { return Ok(None) };
     let mut added = PntOn2S::new();
     set_ordered(&mut added, &mid(&p0, &pquad), uquad, vquad, u0, v0, reversed);
     adjust_point_and_vertex(ref_pt, &periods, &mut added, None);

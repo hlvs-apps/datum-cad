@@ -11,7 +11,7 @@
 //! same template. Differences of the 2D instance: Extrema_Curve2dTool::IsPeriodic is the adaptor's (3D adds circles
 //! and ellipses); Extrema_ExtPElC2d's line and circle cases set IsDone differently (see `extrema2d.rs`).
 //!
-//! Extrema_Curve2dTool::DeflCurvIntervals's GCPnts_TangentialDeflection branch runs through `gcpnts_td`.
+//! Extrema_Curve2dTool::DeflCurvIntervals's curve is sampled with GCPnts_TangentialDeflection.
 //! Follow-up: move to occt-extrema (it has only the 3D instance).
 
 use occt_geom::{CurveType, Shape};
@@ -889,7 +889,7 @@ impl<'a, C: Curve2dTool + ?Sized> ExtPC2d<'a, C> {
     }
 }
 
-/// Extrema_Curve2dTool::DeflCurvIntervals (the GCPnts_TangentialDeflection branch through `gcpnts_td`).
+/// Extrema_Curve2dTool::DeflCurvIntervals.
 pub fn defl_curv_intervals<C: Curve2dTool + ?Sized>(c: &C) -> Result<Vec<f64>> {
     const EPSD: f64 = 1.0e-3;
     const MAXDEFL: f64 = 1.0e3;

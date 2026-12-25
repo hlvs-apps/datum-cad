@@ -1,9 +1,9 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `Contap_SurfProps.{hxx,cxx}`.
 
-use crate::Result;
+use occt_intss::Result;
 use occt_geom::SurfaceType;
-use occt_gp::elslib;
+use occt_gp::{elslib, sin_cos};
 use occt_gp::precision::REAL_EPSILON;
 use occt_gp::{Pnt, Vec3};
 use occt_intss::adaptor::Surface;
@@ -33,12 +33,13 @@ pub fn normale(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3)> {
         }
         SurfaceType::Cylinder => {
             let cy = s.cylinder()?;
+            let (sinu, cosu) = sin_cos(u);
             let p = elslib::cylinder_value(u, v, cy.position(), cy.radius());
             let xax = cy.x_axis();
             let yax = cy.y_axis();
             let mut norm = Vec3::from_dir(xax.direction())
-                .multiplied(u.cos())
-                .added(&Vec3::from_dir(yax.direction()).multiplied(u.sin()));
+                .multiplied(cosu)
+                .added(&Vec3::from_dir(yax.direction()).multiplied(sinu));
             if !cy.direct() {
                 norm.reverse();
             }
@@ -48,8 +49,8 @@ pub fn normale(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3)> {
             let co = s.cone()?;
             let p = elslib::cone_value(u, v, co.position(), co.ref_radius(), co.semi_angle());
             let angle = co.semi_angle();
-            let sina = angle.sin();
-            let cosa = angle.cos();
+            let (sina, cosa) = sin_cos(angle);
+            let (sinu, cosu) = sin_cos(u);
             let rad = co.ref_radius();
             if (v * sina + rad).abs() <= 1e-12 {
                 return Ok((p, Vec3::new(0.0, 0.0, 0.0)));
@@ -59,8 +60,8 @@ pub fn normale(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3)> {
             let yax = co.y_axis();
             let mut norm = Vec3::from_dir(co.axis().direction())
                 .multiplied(zcoef)
-                .added(&Vec3::from_dir(xax.direction()).multiplied(cosa * u.cos()))
-                .added(&Vec3::from_dir(yax.direction()).multiplied(cosa * u.sin()));
+                .added(&Vec3::from_dir(xax.direction()).multiplied(cosa * cosu))
+                .added(&Vec3::from_dir(yax.direction()).multiplied(cosa * sinu));
             if !co.direct() {
                 norm.reverse();
             }
@@ -98,12 +99,13 @@ pub fn deriv_and_norm(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, V
         }
         SurfaceType::Cylinder => {
             let cy = s.cylinder()?;
+            let (sinu, cosu) = sin_cos(u);
             let (p, d1u, d1v) = elslib::cylinder_d1(u, v, cy.position(), cy.radius());
             let xax = cy.x_axis();
             let yax = cy.y_axis();
             let mut norm = Vec3::from_dir(xax.direction())
-                .multiplied(u.cos())
-                .added(&Vec3::from_dir(yax.direction()).multiplied(u.sin()));
+                .multiplied(cosu)
+                .added(&Vec3::from_dir(yax.direction()).multiplied(sinu));
             if !cy.direct() {
                 norm.reverse();
             }
@@ -113,8 +115,8 @@ pub fn deriv_and_norm(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, V
             let co = s.cone()?;
             let (p, d1u, d1v) = elslib::cone_d1(u, v, co.position(), co.ref_radius(), co.semi_angle());
             let angle = co.semi_angle();
-            let sina = angle.sin();
-            let cosa = angle.cos();
+            let (sina, cosa) = sin_cos(angle);
+            let (sinu, cosu) = sin_cos(u);
             let rad = co.ref_radius();
             let mut vcalc = v;
             if (v * sina + rad).abs() <= REAL_EPSILON {
@@ -126,8 +128,8 @@ pub fn deriv_and_norm(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, V
             let yax = co.y_axis();
             let mut norm = Vec3::from_dir(co.axis().direction())
                 .multiplied(zcoef)
-                .added(&Vec3::from_dir(xax.direction()).multiplied(cosa * u.cos()))
-                .added(&Vec3::from_dir(yax.direction()).multiplied(cosa * u.sin()));
+                .added(&Vec3::from_dir(xax.direction()).multiplied(cosa * cosu))
+                .added(&Vec3::from_dir(yax.direction()).multiplied(cosa * sinu));
             if !co.direct() {
                 norm.reverse();
             }
@@ -165,13 +167,14 @@ pub fn norm_and_dn(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, Vec3
         }
         SurfaceType::Cylinder => {
             let cy = s.cylinder()?;
+            let (sinu, cosu) = sin_cos(u);
             let p = elslib::cylinder_value(u, v, cy.position(), cy.radius());
             let xax = cy.x_axis();
             let yax = cy.y_axis();
             let xdir = Vec3::from_dir(xax.direction());
             let ydir = Vec3::from_dir(yax.direction());
-            let mut norm = xdir.multiplied(u.cos()).added(&ydir.multiplied(u.sin()));
-            let mut dnu = xdir.multiplied(-u.sin()).added(&ydir.multiplied(u.cos()));
+            let mut norm = xdir.multiplied(cosu).added(&ydir.multiplied(sinu));
+            let mut dnu = xdir.multiplied(-sinu).added(&ydir.multiplied(cosu));
             if !cy.direct() {
                 norm.reverse();
                 dnu.reverse();
@@ -182,8 +185,8 @@ pub fn norm_and_dn(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, Vec3
             let co = s.cone()?;
             let p = elslib::cone_value(u, v, co.position(), co.ref_radius(), co.semi_angle());
             let angle = co.semi_angle();
-            let sina = angle.sin();
-            let cosa = angle.cos();
+            let (sina, cosa) = sin_cos(angle);
+            let (sinu, cosu) = sin_cos(u);
             let rad = co.ref_radius();
             let mut vcalc = v;
             if (v * sina + rad).abs() <= REAL_EPSILON {
@@ -197,9 +200,9 @@ pub fn norm_and_dn(s: &Surface, u: f64, v: f64) -> Result<(Pnt, Vec3, Vec3, Vec3
             let ydir = Vec3::from_dir(yax.direction());
             let mut norm = Vec3::from_dir(co.axis().direction())
                 .multiplied(zcoef)
-                .added(&xdir.multiplied(cosa * u.cos()))
-                .added(&ydir.multiplied(cosa * u.sin()));
-            let mut dnu = xdir.multiplied(-cosa * u.sin()).added(&ydir.multiplied(cosa * u.cos()));
+                .added(&xdir.multiplied(cosa * cosu))
+                .added(&ydir.multiplied(cosa * sinu));
+            let mut dnu = xdir.multiplied(-cosa * sinu).added(&ydir.multiplied(cosa * cosu));
             if !co.direct() {
                 norm.reverse();
                 dnu.reverse();

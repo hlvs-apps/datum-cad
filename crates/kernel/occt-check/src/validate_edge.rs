@@ -1,16 +1,17 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! BRepLib_ValidateEdge and BRepCheck::PrecCurve / PrecSurface: the deviation between an edge's reference curve and
-//! one of its curves on a surface, sampled at 23 parameters.
-//!
-//! Port of BRepLib_ValidateEdge.cxx (private here; it belongs with BRepLib, see docs/occt-check.md) and of
-//! BRepCheck.cxx (PrecCurve, PrecSurface). Only the approximate method is ported: the exact one
-//! (GeomLib_CheckCurveOnSurface) is used only when the analyzer is asked for it, and returns `NotImplemented`.
+//! BRepLib_ValidateEdge, BRepLib_CheckCurveOnSurface and BRepCheck::PrecCurve / PrecSurface: the deviation between an
+//! edge's reference curve and one of its curves on a surface, sampled at 23 parameters or (exact method) looked for by
+//! GeomLib_CheckCurveOnSurface.
 
 use crate::error::{Error, Result};
 use crate::locate_ext_pc::LocateExtPC;
-use occt_brepadaptor::{CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
-use occt_geom::{CurveType, SurfaceType};
+use crate::tool::curve_on_surface;
+use occt_approx2::check_curve_on_surface::CheckCurveOnSurface;
+use occt_brepadaptor::{BRepAdaptorCurve, Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, SurfaceType};
 use occt_gp::precision;
+use occt_topo::brep::tool as bt;
+use occt_topo::{Edge, Face};
 
 /// BRepCheck::PrecCurve: for an ellipse, the largest Epsilon of its centre coordinates and radii; else RealEpsilon.
 pub fn prec_curve(c: &CurveAdaptor) -> Result<f64> {
@@ -138,9 +139,20 @@ impl<'a> ValidateEdge<'a> {
     /// Process()
     pub fn process(&mut self) -> Result<()> {
         if self.is_exact_method && self.same_parameter {
-            Err(Error::NotImplemented("BRepLib_ValidateEdge: exact method (GeomLib_CheckCurveOnSurface)"))
+            self.process_exact();
+            Ok(())
         } else {
             self.process_approx()
+        }
+    }
+
+    /// processExact(): the early exit has no effect here.
+    fn process_exact(&mut self) {
+        let mut check = CheckCurveOnSurface::new(self.reference, precision::p_confusion());
+        check.perform(self.other);
+        self.is_done = check.is_done();
+        if self.is_done {
+            self.calculated_distance = check.max_distance();
         }
     }
 
@@ -230,5 +242,72 @@ impl<'a> ValidateEdge<'a> {
         }
         self.calculated_distance = max_sq.sqrt();
         Ok(())
+    }
+}
+
+/// BRepLib_CheckCurveOnSurface: the largest distance between an edge's 3D curve and its curve (on a seam: the worse of
+/// its two curves) on a face. Not meant for edges that are not SameParameter.
+#[derive(Clone, Debug)]
+pub struct EdgeOnFace {
+    geom: CheckCurveOnSurface,
+    curve: Option<CurveOnSurface>,
+    curve2: Option<CurveOnSurface>,
+}
+
+impl EdgeOnFace {
+    /// Init(E, F). Without a curve to compare, `perform` ends with error status 1.
+    pub fn new(edge: &Edge, face: &Face) -> Result<EdgeOnFace> {
+        let mut r = EdgeOnFace { geom: CheckCurveOnSurface::default(), curve: None, curve2: None };
+        if edge.is_null() || face.is_null() || bt::degenerated(edge) || !bt::is_geometric_edge(edge) {
+            return Ok(r);
+        }
+        let null = Error::Failure("Standard_NullObject: BRepLib_CheckCurveOnSurface::Init");
+        let c3 = CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(edge)?));
+        let surface = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&bt::surface_transformed(face)?.ok_or(null)?)?);
+        let on_face = |e: &Edge| -> Result<CurveOnSurface> {
+            let (pc, f, l) = curve_on_surface(e, face)?;
+            let pc = Geom2dAdaptorCurve::with_bounds(&pc.ok_or(null)?, f, l)?;
+            Ok(CurveOnSurface::new(Curve2dAdaptor::Geom(pc), surface.clone())?)
+        };
+        r.curve = Some(on_face(edge)?);
+        if bt::is_closed_on_face(edge, face) {
+            r.curve2 = Some(on_face(&Edge::from_shape_unchecked(edge.as_shape().reversed()))?);
+        }
+        r.geom = CheckCurveOnSurface::new(&c3, precision::p_confusion());
+        Ok(r)
+    }
+
+    /// Perform()
+    pub fn perform(&mut self) {
+        let Some(curve) = &self.curve else {
+            // GeomLib_CheckCurveOnSurface::Perform without a curve: error status 1.
+            self.geom.fail_without_curve();
+            return;
+        };
+        self.geom.perform(curve);
+        if self.geom.error_status() != 0 {
+            return;
+        }
+        if let Some(curve2) = &self.curve2 {
+            let first = self.geom.clone();
+            self.geom.perform(curve2);
+            if self.geom.error_status() == 0 && first.max_distance() > self.geom.max_distance() {
+                self.geom = first;
+            }
+        }
+    }
+
+    /// 0: done, 1: no curve or surface, 2: the 2D curve does not cover the range of the 3D one, 3: failed.
+    pub fn error_status(&self) -> i32 {
+        self.geom.error_status()
+    }
+    pub fn is_done(&self) -> bool {
+        self.geom.is_done()
+    }
+    pub fn max_distance(&self) -> f64 {
+        self.geom.max_distance()
+    }
+    pub fn max_parameter(&self) -> f64 {
+        self.geom.max_parameter()
     }
 }

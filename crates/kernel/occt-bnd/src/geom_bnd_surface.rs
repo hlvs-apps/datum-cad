@@ -1,69 +1,25 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! GeomBndLib surfaces (ModelingData/TKGeomBase/GeomBndLib, OCCT 8.0.2), which BndLib_AddSurface::Add / AddOptimal
-//! delegate to: GeomBndLib_Surface's dispatch and the elementary evaluators Plane, Cylinder, Cone, Sphere, Torus
-//! (Box and BoxOptimal, which is Box for all but the torus).
-//!
-//! Not ported (they return `Error::Failure`): Bezier, B-spline, revolution, extrusion and offset surfaces, the
-//! sampled GeomBndLib_OtherSurface, and the torus BoxOptimal (OtherSurface with MathOpt PSO/Powell).
+//! delegate to: GeomBndLib_Surface's dispatch and the evaluators Plane, Cylinder, Cone, Sphere, Torus, BezierSurface,
+//! BSplineSurface, SurfaceOfRevolution, SurfaceOfExtrusion, OffsetSurface and OtherSurface (points on a grid), with
+//! GeomBndLib_SamplingHelpers.pxx. BoxOptimal looks for the extreme points (`occt_bndbase::optimal`) where Box is no
+//! formula.
 
-use crate::bndlib;
+use crate::bndlib::{self, open_max, open_min, open_min_max};
 use crate::error::{Error, Result};
-use crate::geom_bnd_lib::{circle_arc_box, curve_box};
+use crate::geom_bnd_lib::{box_of, circle_arc_box, handle_box as curve_handle_box};
+use crate::optimal::{nb_samples, surface_box_optimal as extreme_points, SplineSize, SurfacePeaks, SurfaceSource};
 use crate::BndBox;
-use occt_geom::{BSplineSurface, BezierSurface, GeomAdaptorSurface, GeomSurface, SurfaceType};
+use occt_brepadaptor::grid_eval::{surface_grid, surface_grid_geom};
+use occt_brepadaptor::SurfaceAdaptor;
+use occt_geom::{
+    BSplineSurface, BezierSurface, Curve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, OffsetSurface, Surface,
+    SurfaceOfLinearExtrusion, SurfaceOfRevolution, SurfaceType, ToroidalSurface,
+};
 use occt_gp::precision::{angular, confusion, is_infinite, is_negative_infinite as neg_inf, is_positive_infinite as pos_inf, p_confusion, REAL_EPSILON};
-use occt_gp::{elclib, elslib, Ax2, Circ, Cone, Cylinder, Dir, Pln, Pnt, Sphere, Vec3};
+use occt_gp::{elclib, elslib, precision, Ax2, Circ, Cone, Cylinder, Dir, Pln, Pnt, Sphere, Torus, Vec3, XYZ};
 use std::f64::consts::PI;
-
-fn geom_err(_: occt_geom::Error) -> Error {
-    Error::Failure("GeomBndLib: geometry evaluation failed")
-}
-
-fn open_min(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        if d.x() > 0. { b.open_x_min() } else { b.open_x_max() }
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        if d.y() > 0. { b.open_y_min() } else { b.open_y_max() }
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        if d.z() > 0. { b.open_z_min() } else { b.open_z_max() }
-    } else {
-        b.open_x_min();
-        b.open_y_min();
-        b.open_z_min();
-    }
-}
-fn open_max(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        if d.x() > 0. { b.open_x_max() } else { b.open_x_min() }
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        if d.y() > 0. { b.open_y_max() } else { b.open_y_min() }
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        if d.z() > 0. { b.open_z_max() } else { b.open_z_min() }
-    } else {
-        b.open_x_max();
-        b.open_y_max();
-        b.open_z_max();
-    }
-}
-fn open_min_max(d: &Dir, b: &mut BndBox) {
-    if d.is_parallel(&Dir::DX, angular()) {
-        b.open_x_max();
-        b.open_x_min();
-    } else if d.is_parallel(&Dir::DY, angular()) {
-        b.open_y_max();
-        b.open_y_min();
-    } else if d.is_parallel(&Dir::DZ, angular()) {
-        b.open_z_max();
-        b.open_z_min();
-    } else {
-        b.open_x_min();
-        b.open_y_min();
-        b.open_z_min();
-        b.open_x_max();
-        b.open_y_max();
-        b.open_z_max();
-    }
-}
+use std::sync::Arc;
 
 // ------------------------------------------------------------------------------------------- plane
 
@@ -275,375 +231,594 @@ pub fn sphere_box(s: &Sphere, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f
 
 // ------------------------------------------------------------------------------------------- bezier surface
 
-/// Exact homogeneous de Casteljau trimming of a 1D Bezier curve `[wx, wy, wz, w]`
-/// from `[0, 1]` to `[t1, t2]` (`0 <= t1 <= t2 <= 1`).
-fn trim_bezier_1d(pts: &mut [[f64; 4]], t1: f64, t2: f64) {
-    let n = pts.len();
-    if n <= 1 {
-        return;
-    }
-    if t2 < 1.0 {
-        let s = 1.0 - t2;
-        let mut left = vec![[0.0; 4]; n];
-        left[0] = pts[0];
-        for r in 1..n {
-            for i in 0..(n - r) {
-                for c in 0..4 {
-                    pts[i][c] = s * pts[i][c] + t2 * pts[i + 1][c];
+/// The poles `[wx, wy, wz, w]` of a Bezier curve on `[0, 1]`, for the same curve on `[a, b]`: the i-th is the polar form
+/// (blossom) with b taken i times and a for the rest.
+fn poles_of_part(poles: &[[f64; 4]], a: f64, b: f64) -> Vec<[f64; 4]> {
+    let degree = poles.len() - 1;
+    (0..=degree)
+        .map(|i| {
+            let mut p = poles.to_vec();
+            for step in 0..degree {
+                let t = if step < i { b } else { a };
+                for k in 0..degree - step {
+                    p[k] = std::array::from_fn(|c| (1. - t) * p[k][c] + t * p[k + 1][c]);
                 }
             }
-            left[r] = pts[0];
-        }
-        pts.copy_from_slice(&left);
+            p[0]
+        })
+        .collect()
+}
+
+/// GeomBndLib_BezierSurface::Box(U1, U2, V1, V2, Tol): the box of the poles, which hold the surface. A part has poles of
+/// its own. OCCT boxes a part by points on it, which leaves out what lies between them (DEPARTURES.md); so does the port
+/// where the part goes on beyond the bounds to where a weight is not positive.
+pub fn bezier_surface_box(bz: &BezierSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64) -> Result<BndBox> {
+    let (u1, u2) = if umin <= umax { (umin, umax) } else { (umax, umin) };
+    let (v1, v2) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
+    let is_whole = |a: f64, b: f64| a.abs() <= p_confusion() && (1. - b).abs() <= p_confusion();
+    if is_whole(u1, u2) && is_whole(v1, v2) {
+        return Ok(grid_box(bz.poles(), tol));
     }
-    if t1 > 0.0 && t2 > 0.0 {
-        let alpha = (t1 / t2).clamp(0.0, 1.0);
-        let s = 1.0 - alpha;
-        let mut right = vec![[0.0; 4]; n];
-        right[n - 1] = pts[n - 1];
-        for r in 1..n {
-            for i in 0..(n - r) {
-                for c in 0..4 {
-                    pts[i][c] = s * pts[i][c] + alpha * pts[i + 1][c];
-                }
-            }
-            right[n - 1 - r] = pts[n - 1 - r];
-        }
-        pts.copy_from_slice(&right);
+    let (nu, nv) = (bz.nb_u_poles() as usize, bz.nb_v_poles() as usize);
+    let weights = (bz.is_u_rational() || bz.is_v_rational()).then(|| bz.weights());
+    let pole = |i: usize, j: usize| {
+        let (p, w) = (&bz.poles()[i * nv + j], weights.map_or(1., |w| w[i * nv + j]));
+        [p.x() * w, p.y() * w, p.z() * w, w]
+    };
+    let rows: Vec<_> = (0..nu).map(|i| poles_of_part(&(0..nv).map(|j| pole(i, j)).collect::<Vec<_>>(), v1, v2)).collect();
+    let part: Vec<_> = (0..nv).flat_map(|j| poles_of_part(&rows.iter().map(|r| r[j]).collect::<Vec<_>>(), u1, u2)).collect();
+    if part.iter().any(|p| p[3] <= occt_gp::gp::resolution()) {
+        let h = Arc::new(Surface::Bezier(bz.clone()));
+        return sampled_box(&h, (2 * bz.nb_u_poles()).min(50), (2 * bz.nb_v_poles()).min(50), u1, u2, v1, v2, tol);
+    }
+    let poles: Vec<Pnt> = part.iter().map(|p| Pnt::new(p[0] / p[3], p[1] / p[3], p[2] / p[3])).collect();
+    Ok(grid_box(&poles, tol))
+}
+
+// ------------------------------------------------------------------------------------------- the surface behind an adaptor
+
+/// Through trimmed surfaces.
+fn through_trims(h: &HSurface) -> &HSurface {
+    match &**h {
+        Surface::RectangularTrimmed(t) => through_trims(t.basis_surface()),
+        _ => h,
     }
 }
 
-/// GeomBndLib_BezierSurface::Box(U1, U2, V1, V2, Tol): strictly conservative bounding box computed from the
-/// exact control net convex hull of the de Casteljau-trimmed sub-patch on `[umin, umax] x [vmin, vmax]`.
-pub fn bezier_surface_box(bz: &BezierSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64) -> Result<BndBox> {
-    let (u0, u1) = if umin <= umax { (umin, umax) } else { (umax, umin) };
-    let (v0, v1) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
-    let t_u1 = u0.clamp(0.0, 1.0);
-    let t_u2 = u1.clamp(0.0, 1.0);
-    let t_v1 = v0.clamp(0.0, 1.0);
-    let t_v2 = v1.clamp(0.0, 1.0);
+/// UMin, UMax, VMin, VMax.
+pub type Part = [f64; 4];
 
+/// Box, or BoxOptimal, of GeomBndLib_Surface(Handle(Geom_Surface)). A trimmed surface is taken for the one it trims,
+/// and a trimmed one of that for one of no known kind.
+fn handle_box(h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    match &**h {
+        Surface::RectangularTrimmed(t) => untrimmed_box(t.basis_surface(), part, tol, is_optimal),
+        _ => untrimmed_box(h, part, tol, is_optimal),
+    }
+}
+
+fn untrimmed_box(h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    let [u1, u2, v1, v2] = part;
+    match &**h {
+        Surface::Plane(p) => Ok(plane_box(&p.pln(), u1, u2, v1, v2, tol)),
+        Surface::Cylinder(c) => cylinder_box(&c.cylinder(), u1, u2, v1, v2, tol),
+        Surface::Cone(c) => cone_box(&c.cone()?, u1, u2, v1, v2, tol),
+        Surface::Sphere(s) => Ok(sphere_box(&s.sphere(), u1, u2, v1, v2, tol)),
+        Surface::Revolution(r) => revolution_box(r, h, part, tol, is_optimal),
+        Surface::LinearExtrusion(e) => extrusion_box(e, h, part, tol, is_optimal),
+        Surface::Offset(o) => offset_box(o, h, part, tol, is_optimal),
+        _ if is_optimal => other_box(h, part, tol, true),
+        Surface::Torus(t) => torus_box(&t.torus()?, u1, u2, v1, v2, tol),
+        Surface::Bezier(b) => bezier_surface_box(b, u1, u2, v1, v2, tol),
+        Surface::BSpline(b) => bspline_box(b, h, u1, u2, v1, v2, tol),
+        Surface::RectangularTrimmed(_) => other_box(h, part, tol, false),
+    }
+}
+
+/// GeomBndLib_Torus::Box(U1, U2, V1, V2, Tol).
+pub fn torus_box(t: &Torus, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
     let mut b = BndBox::new();
-    let full_u = t_u1 <= p_confusion() && (1.0 - t_u2) <= p_confusion();
-    let full_v = t_v1 <= p_confusion() && (1.0 - t_v2) <= p_confusion();
-    if full_u && full_v {
-        for p in bz.poles() {
-            b.add_pnt(p);
-        }
-        b.enlarge(tol);
-        return Ok(b);
-    }
+    bndlib::add_torus_range(t, u1, u2, v1, v2, tol, &mut b)?;
+    Ok(b)
+}
 
-    let nb_u = bz.nb_u_poles() as usize;
-    let nb_v = bz.nb_v_poles() as usize;
-    let rational = bz.is_u_rational() || bz.is_v_rational();
-    let poles = bz.poles();
-    let weights = bz.weights();
-    let mut grid = Vec::with_capacity(nb_u * nb_v);
-    for idx in 0..(nb_u * nb_v) {
-        let p = poles[idx];
-        let w = if rational { weights[idx] } else { 1.0 };
-        grid.push([p.x() * w, p.y() * w, p.z() * w, w]);
-    }
+// ------------------------------------------------------------------------------------------- by points on a grid
 
-    if !full_v {
-        for i in 0..nb_u {
-            let row = &mut grid[i * nb_v..(i + 1) * nb_v];
-            trim_bezier_1d(row, t_v1, t_v2);
-        }
+/// GeomBndLib_OtherSurface(GeomAdaptor_Surface(h)): Box, or BoxOptimal, which GeomBndLib_BezierSurface and
+/// _BSplineSurface write out in the same way.
+fn other_box(h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    let [u1, u2, v1, v2] = part;
+    let (nu, nv) = nb_samples_of_part(h, u1, u2, v1, v2);
+    if !is_optimal {
+        return sampled_box(h, nu, nv, u1, u2, v1, v2, tol);
     }
-    if !full_u {
-        let mut col = vec![[0.0; 4]; nb_u];
-        for j in 0..nb_v {
-            for i in 0..nb_u {
-                col[i] = grid[i * nb_v + j];
-            }
-            trim_bezier_1d(&mut col, t_u1, t_u2);
-            for i in 0..nb_u {
-                grid[i * nb_v + j] = col[i];
-            }
-        }
-    }
+    let a = GeomAdaptorSurface::new(h)?;
+    let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid_geom(h, us, vs)?.pts.iter().map(coordinates).collect());
+    let source = source_of(&a, nu, nv);
+    Ok(box_of(extreme_points(&source, grid, part, tol)?))
+}
 
-    for hp in &grid {
-        let w = hp[3];
-        if w.abs() <= occt_gp::gp::resolution() {
-            return Err(Error::Failure("GeomBndLib_BezierSurface::Box - degenerate rational weight"));
-        }
-        let inv_w = 1.0 / w;
-        b.add_pnt(&Pnt::new(hp[0] * inv_w, hp[1] * inv_w, hp[2] * inv_w));
+fn source_of(a: &GeomAdaptorSurface, nb_u: i32, nb_v: i32) -> SurfaceSource<impl Fn(f64, f64) -> Result<[f64; 3]> + '_> {
+    SurfaceSource {
+        value: |u: f64, v: f64| Ok(coordinates(&a.d0(u, v)?)),
+        range_u: a.last_u_parameter() - a.first_u_parameter(),
+        range_v: a.last_v_parameter() - a.first_v_parameter(),
+        nb_u,
+        nb_v,
+    }
+}
+
+/// The Geom surface behind an adaptor, for [`peaks`].
+pub fn surface_behind<S: Adaptor3dSurface + ?Sized>(s: &S) -> Result<GeomAdaptorSurface> {
+    let h = s.geom_surface()?.ok_or(Error::Failure("GeomBndLib_Surface: an adaptor without a surface"))?;
+    Ok(GeomAdaptorSurface::new(through_trims(h))?)
+}
+
+/// The places on a part of a surface that are the farthest out among the points around. OCCT has no such function;
+/// `occt-brepbnd` needs it for the outlines of faces.
+pub fn peaks(a: &GeomAdaptorSurface, part: Part) -> Result<SurfacePeaks<impl Fn(f64, f64) -> Result<[f64; 3]> + '_>> {
+    let h = a.surface().ok_or(Error::Failure("GeomBndLib_Surface: an adaptor without a surface"))?;
+    let [u1, u2, v1, v2] = part;
+    let (nu, nv) = nb_samples_of_part(h, u1, u2, v1, v2);
+    let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid_geom(h, us, vs)?.pts.iter().map(coordinates).collect());
+    SurfacePeaks::new(source_of(a, nu, nv), grid, part)
+}
+
+/// GeomBndLib_OtherSurface on a swept adaptor, which holds no Geom surface.
+fn swept_adaptor_box(s: &SurfaceAdaptor, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    const NB: i32 = 33;
+    let [u1, u2, v1, v2] = part;
+    if !is_optimal {
+        return Ok(grid_box(&surface_grid(s, &samples(u1, u2, NB), &samples(v1, v2, NB))?.pts, tol));
+    }
+    let source = SurfaceSource {
+        value: |u: f64, v: f64| Ok(coordinates(&s.value(u, v)?)),
+        range_u: s.last_u_parameter() - s.first_u_parameter(),
+        range_v: s.last_v_parameter() - s.first_v_parameter(),
+        nb_u: NB,
+        nb_v: NB,
+    };
+    let grid = |us: &[f64], vs: &[f64]| Ok(surface_grid(s, us, vs)?.pts.iter().map(coordinates).collect());
+    Ok(box_of(extreme_points(&source, grid, part, tol)?))
+}
+
+fn coordinates(p: &Pnt) -> [f64; 3] {
+    [p.x(), p.y(), p.z()]
+}
+
+fn sampled_box(h: &HSurface, nu: i32, nv: i32, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
+    Ok(grid_box(&surface_grid_geom(h, &samples(u1, u2, nu), &samples(v1, v2, nv))?.pts, tol))
+}
+
+/// `theMin + ((theMax - theMin) * (i - 1) / (N - 1))`, i = 1..N.
+fn samples(a: f64, b: f64, n: i32) -> Vec<f64> {
+    (1..=n).map(|i| a + ((b - a) * f64::from(i - 1) / f64::from(n - 1))).collect()
+}
+
+fn grid_box(points: &[Pnt], tol: f64) -> BndBox {
+    let mut b = BndBox::new();
+    for p in points {
+        b.add_pnt(p);
     }
     b.enlarge(tol);
-    Ok(b)
+    b
+}
+
+/// The degrees, knots or poles of a spline surface along U and V.
+fn spline_sizes(h: &HSurface) -> [SplineSize; 2] {
+    match &**through_trims(h) {
+        Surface::Bezier(b) => [SplineSize::Bezier { poles: b.nb_u_poles() }, SplineSize::Bezier { poles: b.nb_v_poles() }],
+        Surface::BSpline(b) => {
+            let (umin, umax, vmin, vmax) = b.bounds();
+            [
+                SplineSize::BSpline { degree: b.u_degree(), knots: b.nb_u_knots(), first: umin, last: umax },
+                SplineSize::BSpline { degree: b.v_degree(), knots: b.nb_v_knots(), first: vmin, last: vmax },
+            ]
+        }
+        _ => [SplineSize::None; 2],
+    }
+}
+
+/// ComputeNbUSamples and ComputeNbVSamples of GeomBndLib_SamplingHelpers.pxx for a part of the surface.
+fn nb_samples_of_part(h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64) -> (i32, i32) {
+    let [u, v] = spline_sizes(h);
+    (nb_samples(u, u1, u2, 33, 50), nb_samples(v, v1, v2, 33, 50))
 }
 
 // ------------------------------------------------------------------------------------------- bspline, swept, offset surfaces
 
-/// GeomBndLib_BSplineSurface::Box(U1, U2, V1, V2, Tol): strictly conservative bounding box
-/// from the control net convex hull of the segmented sub-patch on `[umin, umax] x [vmin, vmax]`.
-pub fn bspline_surface_box(
-    bs: &BSplineSurface,
-    umin: f64,
-    umax: f64,
-    vmin: f64,
-    vmax: f64,
-    tol: f64,
-) -> Result<BndBox> {
-    let (u_first, u_last, v_first, v_last) = bs.bounds();
-    let (mut a_u1, mut a_u2) = if umin <= umax { (umin, umax) } else { (umax, umin) };
-    let (mut a_v1, mut a_v2) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
-
-    if bs.is_u_periodic() {
-        (a_u1, a_u2) = elclib::adjust_periodic(u_first, u_last, p_confusion(), a_u1, a_u2);
-    } else {
-        a_u1 = a_u1.clamp(u_first, u_last);
-        a_u2 = a_u2.clamp(u_first, u_last);
-    }
-    if bs.is_v_periodic() {
-        (a_v1, a_v2) = elclib::adjust_periodic(v_first, v_last, p_confusion(), a_v1, a_v2);
-    } else {
-        a_v1 = a_v1.clamp(v_first, v_last);
-        a_v2 = a_v2.clamp(v_first, v_last);
-    }
-
-    let need_u = (a_u1 - u_first).abs() > p_confusion() || (u_last - a_u2).abs() > p_confusion();
-    let need_v = (a_v1 - v_first).abs() > p_confusion() || (v_last - a_v2).abs() > p_confusion();
-
-    let mut seg_opt = None;
-    if (need_u || need_v) && a_u2 > a_u1 + p_confusion() && a_v2 > a_v1 + p_confusion() {
-        let mut s = bs.clone();
-        let utol = (2.0 * p_confusion()).min((a_u2 - a_u1) * 0.01);
-        let vtol = (2.0 * p_confusion()).min((a_v2 - a_v1) * 0.01);
-        if s.segment(a_u1, a_u2, a_v1, a_v2, utol, vtol).is_ok() {
-            seg_opt = Some(s);
-        }
-    }
-    let surf = seg_opt.as_ref().unwrap_or(bs);
+/// GeomBndLib_BSplineSurface::Box: the box of the poles that the part depends on. A part that leaves the period of a
+/// closed surface is followed through it, where OCCT takes points on a grid and misses what bulges out between them
+/// (DEPARTURES.md); so does the port where a part goes on beyond the ends of an open surface.
+fn bspline_box(g: &BSplineSurface, h: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
+    let (ufirst, ulast, vfirst, vlast) = g.bounds();
+    let along_u = SplineWay {
+        knots: g.u_knots(),
+        mults: g.u_multiplicities(),
+        degree: g.u_degree(),
+        poles: g.nb_u_poles(),
+        first: ufirst,
+        last: ulast,
+        periodic: g.is_u_periodic(),
+    };
+    let along_v = SplineWay {
+        knots: g.v_knots(),
+        mults: g.v_multiplicities(),
+        degree: g.v_degree(),
+        poles: g.nb_v_poles(),
+        first: vfirst,
+        last: vlast,
+        periodic: g.is_v_periodic(),
+    };
+    let (Some(rows), Some(columns)) = (along_u.poles_of(u1, u2), along_v.poles_of(v1, v2)) else {
+        let nu = 2 * (g.u_degree() + 1) * (g.nb_u_knots() - 1);
+        let nv = 2 * (g.v_degree() + 1) * (g.nb_v_knots() - 1);
+        return sampled_box(h, nu.min(50), nv.min(50), u1, u2, v1, v2, tol);
+    };
     let mut b = BndBox::new();
-    for p in surf.poles() {
-        b.add_pnt(p);
-    }
-    b.enlarge(tol);
-    Ok(b)
-}
-
-fn add_translated_box(dst: &mut BndBox, src: &BndBox, shift: Vec3) {
-    if src.is_void() {
-        return;
-    }
-    if src.is_whole() {
-        dst.set_whole();
-        return;
-    }
-    if let Ok((x0, y0, z0, x1, y1, z1)) = src.get() {
-        dst.add_pnt(&Pnt::new(x0 + shift.x(), y0 + shift.y(), z0 + shift.z()));
-        dst.add_pnt(&Pnt::new(x1 + shift.x(), y1 + shift.y(), z1 + shift.z()));
-    }
-    if src.is_open_x_min() { dst.open_x_min(); }
-    if src.is_open_x_max() { dst.open_x_max(); }
-    if src.is_open_y_min() { dst.open_y_min(); }
-    if src.is_open_y_max() { dst.open_y_max(); }
-    if src.is_open_z_min() { dst.open_z_min(); }
-    if src.is_open_z_max() { dst.open_z_max(); }
-}
-
-/// GeomBndLib bounding box for `SurfaceOfLinearExtrusion`: `S(u, v) = C(u) + v * D`.
-pub fn extrusion_surface_box(
-    s: &GeomAdaptorSurface,
-    umin: f64,
-    umax: f64,
-    vmin: f64,
-    vmax: f64,
-    tol: f64,
-) -> Result<BndBox> {
-    let bc_curve = s.basis_curve().map_err(geom_err)?;
-    let d = s.direction().map_err(geom_err)?;
-    let (u0, u1) = if umin <= umax { (umin, umax) } else { (umax, umin) };
-    let cb = curve_box(&bc_curve, u0, u1, 0.0)?;
-    if cb.is_void() {
-        return Ok(cb);
-    }
-    let dv = Vec3::from_dir(&d);
-    axial_box(
-        &d,
-        vmin,
-        vmax,
-        tol,
-        "GeomBndLib_SurfaceOfExtrusion::Box - bad parameter",
-        |b| b.add(&cb),
-        |v1, v2, b| {
-            add_translated_box(b, &cb, dv.multiplied(v1));
-            add_translated_box(b, &cb, dv.multiplied(v2));
-        },
-    )
-}
-
-/// GeomBndLib bounding box for `SurfaceOfRevolution`: `S(u, v) = Rot(axis, u)(C(v))`.
-pub fn revolution_surface_box(
-    s: &GeomAdaptorSurface,
-    umin: f64,
-    umax: f64,
-    vmin: f64,
-    vmax: f64,
-    tol: f64,
-) -> Result<BndBox> {
-    let bc_curve = s.basis_curve().map_err(geom_err)?;
-    let ax1 = s.axe_of_revolution().map_err(geom_err)?;
-    let (u0, u1) = if umin <= umax { (umin, umax) } else { (umax, umin) };
-    let (v0, v1) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
-    let cb = curve_box(&bc_curve, v0, v1, 0.0)?;
-    if cb.is_void() {
-        return Ok(cb);
-    }
-    if cb.is_whole() || cb.is_open() {
-        let mut b = BndBox::new();
-        b.set_whole();
-        return Ok(b);
-    }
-    let (x0, y0, z0, x1, y1, z1) = cb.get()?;
-    let ax_loc = *ax1.location();
-    let ax_dir = *ax1.direction();
-    let ax_v = Vec3::from_dir(&ax_dir);
-    let mut b = BndBox::new();
-    for &x in &[x0, x1] {
-        for &y in &[y0, y1] {
-            for &z in &[z0, z1] {
-                let p = Pnt::new(x, y, z);
-                let vp = Vec3::from_points(&ax_loc, &p);
-                let h = vp.dot(&ax_v);
-                let center = ax_loc.translated(&ax_v.multiplied(h));
-                let rad_v = vp.subtracted(&ax_v.multiplied(h));
-                let r = rad_v.magnitude();
-                if r <= confusion() {
-                    b.add_pnt(&center);
-                } else if let Ok(r_dir) = Dir::from_vec(rad_v) {
-                    if let Ok(ax2) = Ax2::new(center, ax_dir, r_dir) {
-                        if let Ok(circ) = Circ::new(ax2, r) {
-                            b.add(&circle_arc_box(&circ, u0, u1, 0.0));
-                        }
-                    }
-                }
-            }
+    for &i in &rows {
+        for &j in &columns {
+            b.add_pnt(&g.pole(i, j)?);
         }
     }
     b.enlarge(tol);
     Ok(b)
 }
 
-/// GeomBndLib bounding box for `OffsetSurface`.
-pub fn offset_surface_box(
-    s: &GeomAdaptorSurface,
-    umin: f64,
-    umax: f64,
-    vmin: f64,
-    vmax: f64,
-    tol: f64,
-) -> Result<BndBox> {
-    let basis = s.basis_surface().map_err(geom_err)?;
-    let off = s.offset_value().map_err(geom_err)?.abs();
-    let mut b = surface_box(&basis, umin, umax, vmin, vmax, 0.0)?;
-    b.enlarge(off + tol);
-    Ok(b)
+/// One of the two parameters of a spline surface.
+struct SplineWay<'a> {
+    knots: &'a [f64],
+    mults: &'a [i32],
+    degree: i32,
+    poles: i32,
+    first: f64,
+    last: f64,
+    periodic: bool,
 }
 
-/// Fallback sampled surface bounding box for `OtherSurface`.
-fn sampled_surface_box(
-    s: &GeomAdaptorSurface,
-    umin: f64,
-    umax: f64,
-    vmin: f64,
-    vmax: f64,
-    tol: f64,
-) -> Result<BndBox> {
-    if is_infinite(umin) || is_infinite(umax) || is_infinite(vmin) || is_infinite(vmax) {
-        let mut b = BndBox::new();
-        b.set_whole();
-        return Ok(b);
+impl SplineWay<'_> {
+    /// The poles on which the surface depends between `a` and `b`; `None` beyond the ends of an open surface.
+    fn poles_of(&self, a: f64, b: f64) -> Option<Vec<i32>> {
+        let tol = precision::parametric(precision::confusion());
+        let mut parts = vec![(a, b)];
+        if a - self.first < -tol || b - self.last > tol {
+            if !self.periodic {
+                return None;
+            }
+            let (a, b) = (a.min(b), a.max(b));
+            let period = self.last - self.first;
+            parts = vec![(self.first, self.last)];
+            if b - a < period - tol {
+                let (a, b) = elclib::adjust_periodic(self.first, self.last, tol, a, b);
+                parts = if b <= self.last { vec![(a, b)] } else { vec![(a, self.last), (self.first, b - period)] };
+            }
+        }
+        let mut found = vec![];
+        for (a, b) in parts {
+            let (from, to) = if a > self.first || b < self.last { self.poles_indexes(a, b) } else { (1, self.poles) };
+            found.extend((from..=to).map(|i| if self.periodic { (i - 1).rem_euclid(self.poles) + 1 } else { i }));
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
     }
-    const NU: usize = 16;
-    const NV: usize = 16;
-    let mut grid = Vec::with_capacity((NU + 1) * (NV + 1));
-    let mut b = BndBox::new();
-    for i in 0..=NU {
-        let u = umin + (umax - umin) * (i as f64) / (NU as f64);
-        for j in 0..=NV {
-            let v = vmin + (vmax - vmin) * (j as f64) / (NV as f64);
-            let p = s.d0(u, v).map_err(geom_err)?;
-            b.add_pnt(&p);
-            grid.push(p);
+
+    /// ComputePolesIndexes of GeomBndLib_BSplineSurface.cxx, for a range within the bounds.
+    fn poles_indexes(&self, min: f64, max: f64) -> (i32, i32) {
+        let n = self.knots.len() as i32;
+        let lo = occt_bspl::bsplclib::hunt(self.knots, min).clamp(1, n);
+        let hi = (occt_bspl::bsplclib::hunt(self.knots, max) + 1).clamp(1, n);
+        let mult = self.mults[hi as usize - 1];
+        let lo = (occt_bspl::bsplclib::pole_index(self.degree, lo, self.periodic, self.mults) + 1).max(1);
+        let hi = occt_bspl::bsplclib::pole_index(self.degree, hi, self.periodic, self.mults) + 1 + self.degree - mult;
+        (lo, if self.periodic { hi } else { hi.min(self.poles) })
+    }
+}
+
+/// The clamping of a range to a non-periodic basis curve shared by the swept evaluators.
+fn clamp_range(c: &Curve, a: f64, b: f64) -> (f64, f64) {
+    let (mut a, mut b) = (a, b);
+    if !c.is_periodic() {
+        let (f, l) = (c.first_parameter(), c.last_parameter());
+        if a < f {
+            a = f;
+        } else if a > l {
+            a = l;
+        }
+        if b < f {
+            b = f;
+        } else if b > l {
+            b = l;
+        }
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
         }
     }
-    let mut max_defl = 0.0f64;
-    for i in 0..NU {
-        let um = umin + (umax - umin) * ((i as f64) + 0.5) / (NU as f64);
-        for j in 0..NV {
-            let vm = vmin + (vmax - vmin) * ((j as f64) + 0.5) / (NV as f64);
-            if let Ok(pm) = s.d0(um, vm) {
-                let p00 = grid[i * (NV + 1) + j];
-                let p10 = grid[(i + 1) * (NV + 1) + j];
-                let p01 = grid[i * (NV + 1) + j + 1];
-                let p11 = grid[(i + 1) * (NV + 1) + j + 1];
-                let avg = Pnt::new(
-                    0.25 * (p00.x() + p10.x() + p01.x() + p11.x()),
-                    0.25 * (p00.y() + p10.y() + p01.y() + p11.y()),
-                    0.25 * (p00.z() + p10.z() + p01.z() + p11.z()),
-                );
-                max_defl = max_defl.max(pm.distance(&avg));
+    (a, b)
+}
+
+/// The box of the basis curve, exact in its tolerance. `None` stands for a void one and for the Standard_Failure that
+/// send the swept evaluators to GeomBndLib_OtherSurface.
+fn basis_box(c: &HCurve, a: f64, b: f64, is_optimal: bool) -> Result<Option<BndBox>> {
+    match curve_handle_box(c, a, b, 0., is_optimal) {
+        Ok(b) => Ok((!b.is_void()).then_some(b)),
+        Err(Error::NotImplemented(m)) => Err(Error::NotImplemented(m)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// GeomBndLib_SurfaceOfRevolution::Box and BoxOptimal.
+fn revolution_box(r: &SurfaceOfRevolution, h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    let [u1, u2, v1, v2] = part;
+    let basis = r.basis_curve();
+    let axis = r.axis();
+    let (origin, axis_dir) = (*axis.location(), *axis.direction());
+    let vf = basis.first_parameter();
+    let vl = basis.last_parameter();
+    let vmin = if precision::is_negative_infinite(v1) { vf } else { v1 };
+    let vmax = if precision::is_positive_infinite(v2) { vl } else { v2 };
+    let (vmin, vmax) = clamp_range(basis, vmin, vmax);
+    let revolved = match basis_box(basis, vmin, vmax, is_optimal)? {
+        Some(cb) => build_revolution_box(&cb, &origin, &axis_dir, u1, u2, tol),
+        None => return other_box(h, part, tol, is_optimal),
+    };
+    revolved.or_else(|_| other_box(h, part, tol, is_optimal))
+}
+
+fn add_revolution_circle(origin: &Pnt, axis_dir: &Dir, basis_pt: &Pnt, u1: f64, u2: f64, b: &mut BndBox) -> Result<()> {
+    let delta = basis_pt.xyz().subtracted(origin.xyz());
+    let hh = delta.dot(axis_dir.xyz());
+    let center = origin.xyz().added(axis_dir.xyz().multiplied(hh));
+    let radial = basis_pt.xyz().subtracted(center);
+    let radius = radial.modulus();
+    if radius < precision::confusion() {
+        b.add_pnt(basis_pt);
+        return Ok(());
+    }
+    let xdir = Dir::from_xyz(radial)?;
+    let ax2 = Ax2::new(Pnt::from_xyz(center), *axis_dir, xdir)?;
+    let circ = Circ::new(ax2, radius)?;
+    b.add(&circle_arc_box(&circ, u1, u2, 0.));
+    Ok(())
+}
+
+fn corners8(l: [f64; 6]) -> [Pnt; 8] {
+    // aXVals / aYVals / aZVals loops: x outer, then y, then z.
+    let xs = [l[0], l[1]];
+    let ys = [l[2], l[3]];
+    let zs = [l[4], l[5]];
+    let mut out = [Pnt::new(0., 0., 0.); 8];
+    let mut k = 0;
+    for x in xs {
+        for y in ys {
+            for z in zs {
+                out[k] = Pnt::new(x, y, z);
+                k += 1;
             }
         }
     }
-    b.enlarge(1.5 * max_defl + tol);
+    out
+}
+
+fn copy_open(from: &BndBox, to: &mut BndBox) {
+    if from.is_open_x_min() {
+        to.open_x_min();
+    }
+    if from.is_open_x_max() {
+        to.open_x_max();
+    }
+    if from.is_open_y_min() {
+        to.open_y_min();
+    }
+    if from.is_open_y_max() {
+        to.open_y_max();
+    }
+    if from.is_open_z_min() {
+        to.open_z_min();
+    }
+    if from.is_open_z_max() {
+        to.open_z_max();
+    }
+}
+
+fn build_revolution_box(cb: &BndBox, origin: &Pnt, axis_dir: &Dir, u1: f64, u2: f64, tol: f64) -> Result<BndBox> {
+    let mut b = BndBox::new();
+    if cb.is_void() {
+        b.enlarge(tol);
+        return Ok(b);
+    }
+    if cb.is_open() {
+        if cb.has_finite_part() {
+            let f = cb.finite_part();
+            for p in corners8(f.limits()) {
+                add_revolution_circle(origin, axis_dir, &p, u1, u2, &mut b)?;
+            }
+        }
+        copy_open(cb, &mut b);
+        b.enlarge(tol);
+        return Ok(b);
+    }
+    for p in corners8(cb.limits()) {
+        add_revolution_circle(origin, axis_dir, &p, u1, u2, &mut b)?;
+    }
+    b.enlarge(tol);
+    Ok(b)
+}
+
+fn add_shifted(b: &mut BndBox, l: [f64; 6], d: &XYZ, v: f64) {
+    let sh = d.multiplied(v);
+    b.add_pnt(&Pnt::new(l[0] + sh.x(), l[2] + sh.y(), l[4] + sh.z()));
+    b.add_pnt(&Pnt::new(l[1] + sh.x(), l[3] + sh.y(), l[5] + sh.z()));
+}
+
+fn build_extrusion_box(cb: &BndBox, dir: &Dir, v1: f64, v2: f64, tol: f64) -> BndBox {
+    let mut b = BndBox::new();
+    if cb.is_void() {
+        b.enlarge(tol);
+        return b;
+    }
+    let dxyz = dir.xyz();
+    let vmin_inf = precision::is_negative_infinite(v1);
+    let vmax_inf = precision::is_positive_infinite(v2);
+    if cb.is_open() {
+        copy_open(cb, &mut b);
+        if vmin_inf && vmax_inf {
+            open_min_max(dir, &mut b);
+        } else if vmin_inf {
+            open_min(dir, &mut b);
+        } else if vmax_inf {
+            open_max(dir, &mut b);
+        }
+        if cb.has_finite_part() {
+            let l = cb.finite_part().limits();
+            if !vmin_inf {
+                add_shifted(&mut b, l, &dxyz, v1);
+            }
+            if !vmax_inf {
+                add_shifted(&mut b, l, &dxyz, v2);
+            }
+        }
+        b.enlarge(tol);
+        return b;
+    }
+    if vmin_inf && vmax_inf {
+        b.add(cb);
+        open_min_max(dir, &mut b);
+        b.enlarge(tol);
+        return b;
+    }
+    let l = cb.limits();
+    if vmin_inf {
+        open_min(dir, &mut b);
+        add_shifted(&mut b, l, &dxyz, v2);
+    } else if vmax_inf {
+        open_max(dir, &mut b);
+        add_shifted(&mut b, l, &dxyz, v1);
+    } else {
+        add_shifted(&mut b, l, &dxyz, v1);
+        add_shifted(&mut b, l, &dxyz, v2);
+    }
+    b.enlarge(tol);
+    b
+}
+
+/// GeomBndLib_SurfaceOfExtrusion::Box and BoxOptimal.
+fn extrusion_box(e: &SurfaceOfLinearExtrusion, h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    let [u1, u2, v1, v2] = part;
+    let basis = e.basis_curve();
+    let dir = *e.direction();
+    let (c1, c2) = clamp_range(basis, u1, u2);
+    match basis_box(basis, c1, c2, is_optimal)? {
+        Some(cb) => Ok(build_extrusion_box(&cb, &dir, v1, v2, tol)),
+        None => other_box(h, part, tol, is_optimal),
+    }
+}
+
+/// GeomBndLib_OffsetSurface::Box: the surface it is equal to, else the box of the basis enlarged by the offset.
+/// BoxOptimal looks for the extreme points of the offset surface itself.
+fn offset_box(o: &OffsetSurface, h: &HSurface, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    if let Some(equal) = o.surface()? {
+        let trimmed_twice = matches!(&equal, Surface::RectangularTrimmed(t) if matches!(&**t.basis_surface(), Surface::RectangularTrimmed(_)));
+        if !trimmed_twice {
+            return handle_box(&Arc::new(equal), part, tol, is_optimal);
+        }
+    }
+    if is_optimal {
+        return other_box(h, part, tol, true);
+    }
+    let mut b = handle_box(o.basis_surface(), part, 0., false)?;
+    b.enlarge(o.offset().abs());
+    b.enlarge(tol);
     Ok(b)
 }
 
 // ------------------------------------------------------------------------------------------- dispatch
 
-/// GeomBndLib_Surface(adaptor).Box(U1, U2, V1, V2, Tol).
-pub fn surface_box(s: &GeomAdaptorSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64) -> Result<BndBox> {
-    match s.get_type() {
-        SurfaceType::Plane => Ok(plane_box(&s.plane().map_err(geom_err)?, umin, umax, vmin, vmax, tol)),
-        SurfaceType::Cylinder => cylinder_box(&s.cylinder().map_err(geom_err)?, umin, umax, vmin, vmax, tol),
-        SurfaceType::Cone => cone_box(&s.cone().map_err(geom_err)?, umin, umax, vmin, vmax, tol),
-        SurfaceType::Sphere => Ok(sphere_box(&s.sphere().map_err(geom_err)?, umin, umax, vmin, vmax, tol)),
-        SurfaceType::Torus => {
-            let mut b = BndBox::new();
-            bndlib::add_torus_range(&s.torus().map_err(geom_err)?, umin, umax, vmin, vmax, tol, &mut b)?;
-            Ok(b)
-        }
-        SurfaceType::BezierSurface => bezier_surface_box(s.bezier().map_err(geom_err)?, umin, umax, vmin, vmax, tol),
-        SurfaceType::BSplineSurface => bspline_surface_box(s.bspline().map_err(geom_err)?, umin, umax, vmin, vmax, tol),
-        SurfaceType::SurfaceOfExtrusion => extrusion_surface_box(s, umin, umax, vmin, vmax, tol),
-        SurfaceType::SurfaceOfRevolution => revolution_surface_box(s, umin, umax, vmin, vmax, tol),
-        SurfaceType::OffsetSurface => offset_surface_box(s, umin, umax, vmin, vmax, tol),
-        SurfaceType::OtherSurface => sampled_surface_box(s, umin, umax, vmin, vmax, tol),
+/// What GeomBndLib_Surface asks of an Adaptor3d_Surface.
+pub trait Adaptor3dSurface {
+    /// The Geom surface behind the adaptor, moved to where the adaptor has it.
+    fn geom_surface(&self) -> Result<Option<&HSurface>>;
+    /// The adaptor, where it may have no Geom surface.
+    fn swept(&self) -> Option<&SurfaceAdaptor>;
+    /// FirstUParameter, LastUParameter, FirstVParameter, LastVParameter
+    fn range(&self) -> [f64; 4];
+}
+
+impl Adaptor3dSurface for GeomAdaptorSurface {
+    fn geom_surface(&self) -> Result<Option<&HSurface>> {
+        Ok(self.surface())
+    }
+    fn swept(&self) -> Option<&SurfaceAdaptor> {
+        None
+    }
+    fn range(&self) -> [f64; 4] {
+        [self.first_u_parameter(), self.last_u_parameter(), self.first_v_parameter(), self.last_v_parameter()]
     }
 }
 
-/// GeomBndLib_Surface(adaptor).BoxOptimal(U1, U2, V1, V2, Tol) (plane, cylinder, cone, sphere: = Box).
-pub fn surface_box_optimal(s: &GeomAdaptorSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64) -> Result<BndBox> {
-    match s.get_type() {
-        SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere => surface_box(s, umin, umax, vmin, vmax, tol),
-        _ => Err(Error::Failure("GeomBndLib: BoxOptimal of this surface (OtherSurface, MathOpt PSO/Powell) is not ported")),
+impl Adaptor3dSurface for SurfaceAdaptor {
+    fn geom_surface(&self) -> Result<Option<&HSurface>> {
+        Ok(match self {
+            SurfaceAdaptor::Geom(g) => g.surface(),
+            SurfaceAdaptor::Transformed(t) => t.geom_surface_transformed()?,
+            SurfaceAdaptor::Extrusion(_) | SurfaceAdaptor::Revolution(_) => None,
+        })
     }
+    fn swept(&self) -> Option<&SurfaceAdaptor> {
+        matches!(self, SurfaceAdaptor::Extrusion(_) | SurfaceAdaptor::Revolution(_)).then_some(self)
+    }
+    fn range(&self) -> [f64; 4] {
+        [self.first_u_parameter(), self.last_u_parameter(), self.first_v_parameter(), self.last_v_parameter()]
+    }
+}
+
+/// GeomBndLib_Surface(const Adaptor3d_Surface&): the Geom surface behind the adaptor decides, through all its trims. A
+/// swept adaptor has none and goes by its type.
+fn adaptor_box<S: Adaptor3dSurface + ?Sized>(s: &S, part: Part, tol: f64, is_optimal: bool) -> Result<BndBox> {
+    if let Some(h) = s.geom_surface()? {
+        return untrimmed_box(through_trims(h), part, tol, is_optimal);
+    }
+    let s = s.swept().ok_or(Error::Failure("GeomBndLib_Surface: an adaptor without a surface"))?;
+    let [u1, u2, v1, v2] = part;
+    match s.get_type()? {
+        SurfaceType::Plane => Ok(plane_box(&s.plane()?, u1, u2, v1, v2, tol)),
+        SurfaceType::Cylinder => cylinder_box(&s.cylinder()?, u1, u2, v1, v2, tol),
+        SurfaceType::Cone => cone_box(&s.cone()?, u1, u2, v1, v2, tol),
+        SurfaceType::Sphere => Ok(sphere_box(&s.sphere()?, u1, u2, v1, v2, tol)),
+        SurfaceType::Torus if is_optimal => {
+            other_box(&Arc::new(Surface::Torus(ToroidalSurface::from_torus(&s.torus()?))), part, tol, true)
+        }
+        SurfaceType::Torus => torus_box(&s.torus()?, u1, u2, v1, v2, tol),
+        _ => swept_adaptor_box(s, part, tol, is_optimal),
+    }
+}
+
+/// GeomBndLib_Surface(adaptor).Box(U1, U2, V1, V2, Tol).
+pub fn surface_box<S: Adaptor3dSurface + ?Sized>(s: &S, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
+    adaptor_box(s, [u1, u2, v1, v2], tol, false)
+}
+/// GeomBndLib_Surface(adaptor).BoxOptimal(U1, U2, V1, V2, Tol): for plane, cylinder, cone and sphere it is Box.
+pub fn surface_box_optimal<S: Adaptor3dSurface + ?Sized>(s: &S, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64) -> Result<BndBox> {
+    adaptor_box(s, [u1, u2, v1, v2], tol, true)
 }
 
 /// BndLib_AddSurface::Add(S, UMin, UMax, VMin, VMax, Tol, B).
-pub fn add_surface_range(s: &GeomAdaptorSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64, b: &mut BndBox) -> Result<()> {
-    let r = surface_box(s, umin, umax, vmin, vmax, tol)?;
-    b.add(&r);
+pub fn add_surface_range<S: Adaptor3dSurface + ?Sized>(s: &S, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
+    b.add(&surface_box(s, u1, u2, v1, v2, tol)?);
     Ok(())
 }
 /// BndLib_AddSurface::Add(S, Tol, B).
-pub fn add_surface(s: &GeomAdaptorSurface, tol: f64, b: &mut BndBox) -> Result<()> {
-    add_surface_range(s, s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), tol, b)
+pub fn add_surface<S: Adaptor3dSurface + ?Sized>(s: &S, tol: f64, b: &mut BndBox) -> Result<()> {
+    let [u1, u2, v1, v2] = s.range();
+    add_surface_range(s, u1, u2, v1, v2, tol, b)
 }
 /// BndLib_AddSurface::AddOptimal(S, UMin, UMax, VMin, VMax, Tol, B).
-pub fn add_surface_optimal_range(s: &GeomAdaptorSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64, b: &mut BndBox) -> Result<()> {
-    let r = surface_box_optimal(s, umin, umax, vmin, vmax, tol)?;
-    b.add(&r);
+pub fn add_surface_optimal_range<S: Adaptor3dSurface + ?Sized>(s: &S, u1: f64, u2: f64, v1: f64, v2: f64, tol: f64, b: &mut BndBox) -> Result<()> {
+    b.add(&surface_box_optimal(s, u1, u2, v1, v2, tol)?);
     Ok(())
 }
 /// BndLib_AddSurface::AddOptimal(S, Tol, B).
-pub fn add_surface_optimal(s: &GeomAdaptorSurface, tol: f64, b: &mut BndBox) -> Result<()> {
-    add_surface_optimal_range(s, s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), tol, b)
+pub fn add_surface_optimal<S: Adaptor3dSurface + ?Sized>(s: &S, tol: f64, b: &mut BndBox) -> Result<()> {
+    let [u1, u2, v1, v2] = s.range();
+    add_surface_optimal_range(s, u1, u2, v1, v2, tol, b)
 }

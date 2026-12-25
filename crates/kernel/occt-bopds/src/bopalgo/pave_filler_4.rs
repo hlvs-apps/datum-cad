@@ -3,8 +3,9 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 
 use occt_topo::ShapeEnum;
 
@@ -42,7 +43,7 @@ impl PaveFiller {
             f: occt_topo::Face,
         }
         let mut tasks: Vec<VfTask> = Vec::new();
-        let mut mvf_pairs: HashMap<Pair, BTreeSet<i32>> = HashMap::new();
+        let mut mvf_pairs: HashMap<Pair, IntSet> = HashMap::new();
 
         for (nv, nf) in pairs {
             if self.ds().is_sub_shape(nv, nf) || self.ds().has_interf(nv, nf) {
@@ -58,7 +59,7 @@ impl PaveFiller {
                 mv.insert(nv);
                 continue;
             }
-            let mut mv = BTreeSet::new();
+            let mut mv = IntSet::new();
             mv.insert(nv);
             mvf_pairs.insert(pair, mv);
 
@@ -72,10 +73,11 @@ impl PaveFiller {
         }
 
         let fuzz = self.options.fuzzy_value();
-        for task in tasks {
-            let res = self.context.compute_vf(&task.v, &task.f, fuzz);
+        // All are intersected before the first vertex gets a larger tolerance.
+        let results: Vec<_> = tasks.iter().map(|t| self.context.compute_vf(&t.v, &t.f, fuzz)).collect();
+        for (task, res) in tasks.into_iter().zip(results) {
             let Ok((flag, u, v, tol_v_new)) = res else {
-                self.add_intersection_failed_warning();
+                self.add_intersection_failed_warning(task.v.as_shape(), task.f.as_shape());
                 continue;
             };
             if flag != 0 {
@@ -83,7 +85,8 @@ impl PaveFiller {
             }
 
             let pair = Pair::from_indices(task.nvx, task.nf);
-            let mv = mvf_pairs.get(&pair).cloned().unwrap_or_default();
+            // Taken out, not copied: a copy of the map gives its keys in another order.
+            let mv = mvf_pairs.remove(&pair).unwrap_or_default();
             let mut last_nvx = task.nvx;
             for nv in mv {
                 let mut vf = InterfVF::default();
@@ -109,7 +112,7 @@ impl PaveFiller {
     pub(crate) fn treat_vertices_ee(&mut self) {
         let mut liv: Vec<i32> = Vec::new();
         let mut lif: Vec<i32> = Vec::new();
-        let mut mi: HashSet<i32> = HashSet::new();
+        let mut mi: IntSet = IntSet::new();
         {
             let ds = self.ds();
             for ee in ds.interf_ee() {

@@ -40,7 +40,7 @@ fn approx_curve_matches_occt() {
             ApproxCurve3d::new(&c3, t[0], cont, prm[3], prm[2]).map(|a| {
                 cmp_c3d(&mut ag, &format!("{what}.c3"), a.curve(), &c["c3"], &mut fails);
                 (a.is_done(), a.has_result(), vec![a.max_error()])
-            })
+            }).map_err(Into::into)
         };
         match res {
             Err(err) if err.is_not_implemented() => gaps += 1,

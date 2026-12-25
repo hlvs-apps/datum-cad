@@ -62,6 +62,11 @@ impl IteratorSI {
         self.inner.collect_pairs(ds, t1, t2)
     }
 
+    /// The iterator over these pairs (`BOPDS_Iterator`, the base class).
+    pub(crate) fn into_iterator(self) -> Iterator {
+        self.inner
+    }
+
     /// Clears lists for interference types strictly above `level`.
     pub fn update_by_level_of_check(&mut self, level: i32) {
         let nb = DS::nb_interf_types();
@@ -75,9 +80,9 @@ impl IteratorSI {
     pub fn prepare(
         &mut self,
         ds: &DS,
-        _ctx: Option<&mut Context>,
-        _check_obb: bool,
-        _fuzzy_value: f64,
+        ctx: Option<&mut Context>,
+        check_obb: bool,
+        fuzzy_value: f64,
     ) {
         for list in self.inner.lists_mut() {
             list.clear();
@@ -113,6 +118,9 @@ impl IteratorSI {
             if ix >= 0 {
                 lists[ix as usize].push(Pair::from_indices(id1.min(id2), id1.max(id2)));
             }
+        }
+        if let (true, Some(ctx)) = (check_obb, ctx) {
+            self.inner.keep_meeting_obbs(ds, ctx, fuzzy_value);
         }
     }
 }

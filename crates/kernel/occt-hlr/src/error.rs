@@ -15,7 +15,7 @@ pub enum Error {
     DomainError(&'static str),
     /// `Standard_ConstructionError` / degenerate construction.
     ConstructionError(&'static str),
-    /// `Standard_NotImplemented` / deferred branch (documented in `docs/occt-hlr.md`).
+    /// `Standard_NotImplemented` / deferred branch.
     NotImplemented(&'static str),
     /// `StdFail_NotDone` / algorithm did not complete.
     NotDone(&'static str),
@@ -37,8 +37,22 @@ pub enum Error {
     IntSs(occt_intss::Error),
     /// Propagated error from `occt-extrema`.
     Extrema(occt_extrema::Error),
+    /// Propagated error from `occt-extrema2`.
+    Extrema2(occt_extrema2::Error),
     /// Propagated error from `occt-brepbuilder`.
     BRepBuilder(occt_brepbuilder::Error),
+    /// Propagated error from `occt-brepbuilder2`.
+    BRepBuilder2(occt_brepbuilder2::Error),
+    /// Propagated error from `occt-inttools`.
+    IntTools(occt_inttools::Error),
+    /// Propagated error from `occt-bnd`.
+    Bnd(occt_bnd::Error),
+    /// Propagated error from `occt-gprop`.
+    GProp(occt_gprop::Error),
+    /// Propagated error from `occt-geomint`.
+    GeomInt(occt_geomint::Error),
+    /// Propagated error from `occt-projapprox`.
+    ProjApprox(occt_projapprox::Error),
     /// Propagated error from `occt-classify`.
     Classify(occt_classify::Error),
     /// Propagated error from `occt-brepadaptor`.
@@ -62,7 +76,14 @@ impl fmt::Display for Error {
             Error::IntAna(e) => write!(f, "IntAna: {e}"),
             Error::IntSs(e) => write!(f, "IntSs: {e}"),
             Error::Extrema(e) => write!(f, "Extrema: {e}"),
+            Error::Extrema2(e) => write!(f, "Extrema2: {e}"),
             Error::BRepBuilder(e) => write!(f, "BRepBuilder: {e}"),
+            Error::BRepBuilder2(e) => write!(f, "BRepBuilder2: {e:?}"),
+            Error::IntTools(e) => write!(f, "IntTools: {e:?}"),
+            Error::Bnd(e) => write!(f, "Bnd: {e:?}"),
+            Error::GProp(e) => write!(f, "GProp: {e:?}"),
+            Error::GeomInt(e) => write!(f, "GeomInt: {e:?}"),
+            Error::ProjApprox(e) => write!(f, "ProjApprox: {e:?}"),
             Error::Classify(e) => write!(f, "Classify: {e}"),
             Error::BRepAdaptor(e) => write!(f, "BRepAdaptor: {e}"),
         }
@@ -70,6 +91,13 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// True for code that is not ported, here or in a crate below; false for what OCCT throws.
+    pub fn is_not_implemented(&self) -> bool {
+        format!("{self:?}").contains("NotImplemented")
+    }
+}
 
 impl From<occt_gp::Error> for Error {
     fn from(e: occt_gp::Error) -> Self {
@@ -111,9 +139,24 @@ impl From<occt_extrema::Error> for Error {
         Error::Extrema(e)
     }
 }
+impl From<occt_extrema2::Error> for Error {
+    fn from(e: occt_extrema2::Error) -> Self {
+        Error::Extrema2(e)
+    }
+}
 impl From<occt_brepbuilder::Error> for Error {
     fn from(e: occt_brepbuilder::Error) -> Self {
         Error::BRepBuilder(e)
+    }
+}
+impl From<occt_geomint::Error> for Error {
+    fn from(e: occt_geomint::Error) -> Self {
+        Error::GeomInt(e)
+    }
+}
+impl From<occt_projapprox::Error> for Error {
+    fn from(e: occt_projapprox::Error) -> Self {
+        Error::ProjApprox(e)
     }
 }
 impl From<occt_classify::Error> for Error {
@@ -124,5 +167,25 @@ impl From<occt_classify::Error> for Error {
 impl From<occt_brepadaptor::Error> for Error {
     fn from(e: occt_brepadaptor::Error) -> Self {
         Error::BRepAdaptor(e)
+    }
+}
+impl From<occt_brepbuilder2::Error> for Error {
+    fn from(e: occt_brepbuilder2::Error) -> Self {
+        Error::BRepBuilder2(e)
+    }
+}
+impl From<occt_gprop::Error> for Error {
+    fn from(e: occt_gprop::Error) -> Self {
+        Error::GProp(e)
+    }
+}
+impl From<occt_inttools::Error> for Error {
+    fn from(e: occt_inttools::Error) -> Self {
+        Error::IntTools(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bnd(e)
     }
 }

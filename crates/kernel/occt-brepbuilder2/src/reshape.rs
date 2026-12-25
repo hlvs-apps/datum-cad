@@ -1,7 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools_ReShape (TKBRep/BRepTools/BRepTools_ReShape.cxx): recorded replace / remove / merge requests on
-//! sub-shapes, then applied to a shape by rebuilding every container above a changed sub-shape. Not ported:
-//! History() (BRepTools_History is not ported).
+//! sub-shapes, then applied to a shape by rebuilding every container above a changed sub-shape.
 //!
 //! The replacement map is OCCT's DataMap keyed by IsSame (TShape and location); only History iterates it, so its
 //! order does not show here.
@@ -14,6 +13,7 @@ use occt_topo::topods::Iterator as TIter;
 use occt_topo::{Builder, Face, IndexedDataMapOfShape, Location, MapOfShape, Orientation, Shape, ShapeEnum, Vertex};
 use occt_gp::Pnt;
 
+use crate::history::History;
 use crate::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +194,11 @@ impl ReShape {
             }
         }
         self.new_shapes.add(&newshape);
+    }
+
+    /// All shapes that were replaced, and what they were replaced by.
+    pub fn recorded(&self) -> impl Iterator<Item = &Shape> {
+        self.map.iter().flat_map(|(old, new)| [old, &new.result])
     }
 
     pub fn is_recorded(&self, ashape: &Shape) -> bool {
@@ -415,6 +420,47 @@ impl ReShape {
 
     pub fn is_new_shape(&self, s: &Shape) -> bool {
         self.new_shapes.contains(s)
+    }
+
+    /// History(): each recorded shape with what its chain of replacements ends in.
+    pub fn history(&self) -> History {
+        /// Adds the shape, or the parts of a wire, a shell or a compsolid.
+        fn add(map: &mut Vec<Shape>, s: &Shape) {
+            let mut one = |x: &Shape| {
+                if !map.iter().any(|y| y.is_equal(x)) {
+                    map.push(x.clone());
+                }
+            };
+            if matches!(s.shape_type(), ShapeEnum::Wire | ShapeEnum::Shell | ShapeEnum::CompSolid) {
+                TIter::of(s).for_each(|x| one(&x));
+            } else {
+                one(s);
+            }
+        }
+        let mut history = History::new();
+        for (shape, _) in self.map.iter() {
+            if !History::is_supported_type(shape) || self.new_shapes.contains(shape) {
+                continue;
+            }
+            let mut intermediates = vec![shape.clone()];
+            let mut modified = Vec::new();
+            let mut i = 0;
+            while i < intermediates.len() {
+                match self.map.seek(&intermediates[i]) {
+                    None => add(&mut modified, &intermediates[i]),
+                    Some(r) if r.kind != Kind::Remove && !r.result.is_null() => add(&mut intermediates, &r.result),
+                    _ => {}
+                }
+                i += 1;
+            }
+            if modified.is_empty() {
+                history.remove(shape);
+            }
+            for m in &modified {
+                history.add_modified(shape, m);
+            }
+        }
+        history
     }
 }
 

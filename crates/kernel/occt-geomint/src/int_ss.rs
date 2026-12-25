@@ -12,6 +12,7 @@ use occt_approx::app_par_curves::MultiBSpCurve;
 use occt_approx::bspl_compute_line::ParametrizationType;
 use occt_approx2::approx_curve_on_surface::ApproxCurveOnSurface;
 use occt_bnd::bnd_box2d::BndBox2d;
+use occt_brepadaptor::geom_adaptor::make_surface;
 use occt_brepadaptor::Curve2dAdaptor;
 use occt_bspl::{bsplclib, epsilon};
 use occt_projapprox::geom_proj_lib;
@@ -44,6 +45,7 @@ fn surf_from_hsurface(s: &HSurface) -> Result<Surface> {
     Ok(Surface::Geom(GeomAdaptorSurface::new(s)?))
 }
 
+/// GeomAdaptor_Surface::Surface. GeomInt_IntSS is given no other adaptor.
 fn surface_to_hsurface(s: &Surface) -> Result<HSurface> {
     match s {
         Surface::Geom(g) => g.surface().cloned().ok_or(Error::Construction("GeomInt_IntSS: no surface")),
@@ -51,7 +53,7 @@ fn surface_to_hsurface(s: &Surface) -> Result<HSurface> {
             .geom_surface_transformed()?
             .cloned()
             .ok_or(Error::Construction("GeomInt_IntSS: no transformed surface")),
-        _ => Err(Error::NotImplemented("GeomInt_IntSS: MakeSurface for swept surface")),
+        _ => Err(Error::Construction("GeomInt_IntSS: no GeomAdaptor_Surface")),
     }
 }
 
@@ -59,6 +61,7 @@ fn curve2d_adaptor_to_geom(c: &Curve2dAdaptor) -> Result<HCurve2d> {
     match c {
         Curve2dAdaptor::Geom(g) => g.curve().cloned().ok_or(Error::Construction("TreatRLine: no 2d curve")),
         Curve2dAdaptor::Line(l) => Ok(Arc::new(Curve2d::Line(Line2d::from_lin2d(&l.line())))),
+        Curve2dAdaptor::Other(_) => Err(Error::Construction("TreatRLine: no 2d curve")),
     }
 }
 
@@ -759,11 +762,11 @@ impl IntSS {
         let mut tol_reached = app.max_error_3d();
         let mut a_tol = precision::confusion();
         if rl.is_arc_on_s1() {
-            let s = surface_to_hsurface(hs2)?;
+            let s = make_surface(hs2, true)?;
             Self::build_pcurves(tf, tl, &mut a_tol, &s, &c3d, &mut c2d2)?;
         }
         if rl.is_arc_on_s2() {
-            let s = surface_to_hsurface(hs1)?;
+            let s = make_surface(hs1, true)?;
             Self::build_pcurves(tf, tl, &mut a_tol, &s, &c3d, &mut c2d1)?;
         }
         if a_tol > tol_reached {

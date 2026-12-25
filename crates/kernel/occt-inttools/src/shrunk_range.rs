@@ -10,7 +10,7 @@ use occt_topo::{Edge, Vertex};
 
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::error::Result;
-use crate::helpers::find_valid_range;
+use occt_brepbuilder2::brep_lib::find_valid_range;
 
 /// Computes a working (shrunk) range `[ts1, ts2]` for the 3D curve of an edge.
 #[derive(Debug, Clone)]

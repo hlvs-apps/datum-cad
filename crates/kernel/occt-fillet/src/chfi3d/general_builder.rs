@@ -3142,7 +3142,7 @@ fn build_step_tool(
             )?;
 
             let ax1 = Ax1::new(*center, *z_dir);
-            let revol = if (rev_angle - 2.0 * PI).abs() < 1e-6 {
+            let mut revol = if (rev_angle - 2.0 * PI).abs() < 1e-6 {
                 MakeRevol::full(face.as_shape(), &ax1, true)
             } else {
                 MakeRevol::new(face.as_shape(), &ax1, rev_angle, true)
@@ -3150,7 +3150,7 @@ fn build_step_tool(
             .map_err(|e| Error::Message(e.to_string()))?;
 
             let mut tool = revol.shape().clone();
-            let mut blend_face = revol.generated(blend_edge.as_shape()).into_iter().next();
+            let mut blend_face = revol.generated(blend_edge.as_shape()).map_err(|e| Error::Message(e.to_string()))?.into_iter().next();
 
             if !*is_full {
                 let (baked_tool, fmap) = bake_non_identity_locations(&tool)?;
@@ -4560,11 +4560,12 @@ fn build_tangent_chain_tool(
                 )?;
 
                 let ax1 = Ax1::new(*center, *z_dir);
-                let revol = MakeRevol::new(face.as_shape(), &ax1, ang1 - ang0, true)
+                let mut revol = MakeRevol::new(face.as_shape(), &ax1, ang1 - ang0, true)
                     .map_err(|e| Error::Message(e.to_string()))?;
-                let raw_first = revol.first_shape().cloned();
-                let raw_last = revol.last_shape().cloned();
-                let raw_bf = revol.generated(blend_edge.as_shape()).into_iter().next();
+                let message = |e: occt_prim::Error| Error::Message(e.to_string());
+                let raw_first = Some(revol.first_shape().map_err(message)?).filter(|s| !s.is_null());
+                let raw_last = Some(revol.last_shape().map_err(message)?).filter(|s| !s.is_null());
+                let raw_bf = revol.generated(blend_edge.as_shape()).map_err(message)?.into_iter().next();
 
                 let (mut seg_solid, fmap) = bake_non_identity_locations(revol.shape())?;
                 let map_f = |opt: Option<Shape>| -> Option<Shape> {

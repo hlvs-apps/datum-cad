@@ -11,12 +11,14 @@ use std::sync::Arc;
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn bnd_surf() {
-    run("bnd_surf", 0, |op, rd| {
+    let departure = std::cell::Cell::new(Departure::None);
+    run_with_departures("bnd_surf", 0, &departure, |op, rd| {
         let mut b = rd.box3();
         let (mode, u1, u2, v1, v2, t) = (rd.n(), rd.n(), rd.n(), rd.n(), rd.n(), rd.n());
         let (load, lu1, lu2, lv1, lv2) = (rd.n(), rd.n(), rd.n(), rd.n(), rd.n());
         let (trimmed, tu1, tu2, tv1, tv2) = (rd.n(), rd.n(), rd.n(), rd.n(), rd.n());
         let kind = rd.k();
+        departure.set(if kind == 4 { Departure::Farther } else { Departure::None });
         let (p, n, x, y) = (rd.pnt(), rd.dir(), rd.dir(), rd.dir());
         let a = Ax3::from_parts_unchecked(p, n, x, y);
         let (r1, r2) = (rd.n(), rd.n());

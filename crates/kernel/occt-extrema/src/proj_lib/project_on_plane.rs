@@ -1,13 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectOnPlane (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectOnPlane.cxx): the projection of a 3D curve
 //! onto a plane along a direction, as a 3D curve. Lines, conics, Bezier and B-spline curves are projected exactly
-//! (OCCT's closed forms); OCCT's approximation branches (PerformApprox, BuildByApprox, the parabola/hyperbola "by
-//! apex" fits) are not ported and return `Err(NotImplemented)`.
+//! (OCCT's closed forms), other curves and circles and ellipses seen from their edge are approximated. A parabola or
+//! hyperbola that is none any more returns `Err(NotImplemented)` here: BuildParabolaByApex, BuildHyperbolaByApex and
+//! BuildByApprox are in occt-projapprox.
 //!
 //! Also GeomLib_Tool::Parameter (TKGeomBase/GeomLib/GeomLib_Tool.cxx), which the circle and ellipse branches use.
 
 use std::sync::Arc;
 
+use occt_approx::fit_on_plane::{fit_on_plane, joined_pieces, OnPlane};
 use occt_bspl::bsplclib;
 use occt_geom::{
     BSplineCurve, Circle, Curve, CurveType, Ellipse, GeomAdaptorCurve, GeomCurve, HCurve, Hyperbola, Line, Parabola, TrimmedCurve,
@@ -317,10 +319,27 @@ impl ProjectOnPlane {
                 self.set_result(proj.into(), None)?;
             }
             _ => {
-                return Err(Error::NotImplemented("ProjLib_ProjectOnPlane: approximation of offset/other curves"));
+                self.keep_param = true;
+                self.is_approx = true;
+                self.perform_approx(&c)?;
             }
         }
         Ok(())
+    }
+
+    /// PerformApprox, and its curve as the result. OCCT raises Standard_NullObject when there is none.
+    fn perform_approx(&mut self, c: &GeomAdaptorCurve) -> Result<()> {
+        self.ty = CurveType::BSplineCurve;
+        let f = OnPlane {
+            first: c.first_parameter(),
+            last: c.last_parameter(),
+            value: |t| Ok::<_, Error>(c.value(t)?),
+            d1: |t| Ok::<_, Error>(c.d1(t)?.d1),
+            plane: &self.plane,
+            dir: &self.direction,
+        };
+        let bs = joined_pieces(&fit_on_plane(&f, c.get_type())?)?.ok_or(Error::NoSuchObject("ProjLib_ProjectOnPlane: PerformApprox"))?;
+        self.set_result(bs.into(), None)
     }
 
     fn load_circle_ellipse(&mut self, c: &GeomAdaptorCurve, axis: &Ax2, r1: f64, r2: f64) -> Result<()> {
@@ -390,8 +409,7 @@ impl ProjectOnPlane {
             }
         }
         if self.is_approx {
-            self.ty = CurveType::BSplineCurve;
-            return Err(Error::NotImplemented("ProjLib_ProjectOnPlane: PerformApprox"));
+            return self.perform_approx(c);
         }
         if is_circle || is_ellipse {
             let g = result_curve.expect("circle or ellipse");

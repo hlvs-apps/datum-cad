@@ -1,34 +1,22 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `BOPTools_AlgoTools` and `BOPAlgo_Tools` methods needed by
-//! `BOPAlgo_{WireSplitter,ShellSplitter,BuilderFace,BuilderSolid,Builder,BOP,Section,Splitter,CellsBuilder}`
-//! that are not already exported by `occt-bopds`.
-//!
-//! OCCT 8.0.2 sources:
-//! - `ModelingAlgorithms/TKBO/BOPTools/BOPTools_AlgoTools.cxx`
-//! - `ModelingAlgorithms/TKBO/BOPTools/BOPTools_AlgoTools_1.cxx`
-//! - `ModelingAlgorithms/TKBO/BOPTools/BOPTools_AlgoTools_2.cxx`
-//! - `ModelingAlgorithms/TKBO/BOPTools/BOPTools_AlgoTools3D.cxx`
-//! - `ModelingAlgorithms/TKBO/BOPAlgo/BOPAlgo_Tools.cxx`
-//!
-//! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0.
+//! What of `BOPTools_AlgoTools` works on whole faces, shells and solids (BOPTools_AlgoTools.cxx, _2.cxx), and
+//! `BOPAlgo_Tools::ClassifyFaces` and `FillInternals` (BOPAlgo_Tools.cxx). The rest is in `occt-bopds::boptools`.
 
 use std::collections::{HashMap, HashSet};
 
 use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_bopds::boptools::box_tree::{BoxTree, BvhBox3};
+use occt_bopds::boptools::algo_tools_3d::NearEdge;
+use occt_bopds::boptools::box_tree::BoxTree;
 use occt_bopds::boptools::parallel::is_simple_face;
 use occt_bopds::boptools::{AlgoTools as BopdsAlgoTools, AlgoTools2D, AlgoTools3D, ConnexityBlock};
-use occt_geom::geom2d::{Curve2d, GeomCurve2d, Line2d, TrimmedCurve2d};
-use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};
-use occt_gp::{precision, Dir, Dir2d, Lin, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_extrema::ExtPElS;
+use occt_geom::{GeomCurve, SurfaceType};
+use occt_gp::{precision, Dir, Lin, Pln, Pnt, Vec3};
 use occt_inttools::{Context, Tools as IntTools};
 use occt_topo::brep::tool as brep_tool;
-use occt_topo::{
-    Builder as BRepBuilder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Solid, State,
-    Vertex,
-};
+use occt_topo::{Builder as BRepBuilder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Solid, State, Vertex};
 
-use crate::error::{BopAlertKind, BopReport};
+use crate::error::{BopAlertKind, BopReport, Error, Result};
 use crate::shape_ext::{
     edge_vertices, first_vertex, map_shapes_and_ancestors, map_shapes_type, IndexedDataMap,
     IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
@@ -335,341 +323,72 @@ pub fn orient_edges_on_wire(wire: &mut Shape) {
 pub fn orient_faces_on_shell(shell: &mut Shape) {
     let bb = BRepBuilder;
     let new_shell = make_container(ShapeEnum::Shell);
-
-    // Map each edge -> deduplicated list of (face, edge_orientation_in_original_face) in O(E).
-    let mut ef_map: IndexedDataMap<ShapeKey, Vec<(Shape, Orientation)>> = IndexedDataMap::new();
-    let mut exp_f = Explorer::find(shell, ShapeEnum::Face);
-    while exp_f.more() {
-        let f = exp_f.current().clone();
-        exp_f.next();
-        let mut seen_e: HashSet<ShapeKey> = HashSet::new();
-        let mut exp_e = Explorer::find(&f, ShapeEnum::Edge);
-        while exp_e.more() {
-            let es = exp_e.current();
-            let ek = ShapeKey(es.clone());
-            if seen_e.insert(ek.clone()) {
-                ef_map
-                    .entry_or_default(ek)
-                    .push((f.clone(), es.orientation()));
-            }
-            exp_e.next();
-        }
-    }
-
-    let n_e = ef_map.len();
-    let mut processed: IndexedSet<ShapeKey> = IndexedSet::new();
-    let mut flipped: HashSet<ShapeKey> = HashSet::new();
-
-    for i in 0..n_e {
-        let (ek, lf) = ef_map.get_index(i).unwrap();
-        let Some(e) = ek.0.as_edge() else {
-            continue;
-        };
+    let mut ef_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+    map_shapes_and_ancestors(shell, ShapeEnum::Edge, ShapeEnum::Face, &mut ef_map);
+    let mut faces_of: Vec<(Edge, Vec<Shape>)> = Vec::with_capacity(ef_map.len());
+    for i in 0..ef_map.len() {
+        let Some((key, faces)) = ef_map.get_index(i) else { continue };
+        let Some(e) = key.0.as_edge() else { continue };
         if brep_tool::degenerated(&e) {
             continue;
         }
-        if lf.len() != 2 {
-            continue;
+        let mut once: IndexedSet<ShapeKey> = IndexedSet::new();
+        for f in faces {
+            once.add(ShapeKey(f.clone()));
         }
-        let (mut f1, raw_or1) = lf[0].clone();
-        let (mut f2, raw_or2) = lf[1].clone();
-        let fk1 = ShapeKey(f1.clone());
-        let fk2 = ShapeKey(f2.clone());
-        let p1 = processed.contains(&fk1);
-        let p2 = processed.contains(&fk2);
-        if p1 && p2 {
-            continue;
-        }
-        let p1_now = if !p1 && !p2 {
-            processed.add(fk1.clone());
-            let _ = bb.add(&new_shell, &f1);
-            true
-        } else {
-            p1
-        };
-
-        let or1 = if flipped.contains(&fk1) {
-            raw_or1.reverse()
-        } else {
-            raw_or1
-        };
-        let or2 = if flipped.contains(&fk2) {
-            raw_or2.reverse()
-        } else {
-            raw_or2
-        };
-
-        if p1_now && !p2 {
-            if or1 == or2 {
-                if let (Some(ff1), Some(ff2)) = (f1.as_face(), f2.as_face()) {
-                    if !brep_tool::is_closed_on_face(&e, &ff1)
-                        && !brep_tool::is_closed_on_face(&e, &ff2)
-                    {
-                        f2.reverse();
-                        flipped.insert(fk2.clone());
-                    }
-                }
-            }
-            processed.add(fk2);
-            let _ = bb.add(&new_shell, &f2);
-        } else if !p1_now && p2 {
-            if or1 == or2 {
-                if let (Some(ff1), Some(ff2)) = (f1.as_face(), f2.as_face()) {
-                    if !brep_tool::is_closed_on_face(&e, &ff1)
-                        && !brep_tool::is_closed_on_face(&e, &ff2)
-                    {
-                        f1.reverse();
-                        flipped.insert(fk1.clone());
-                    }
-                }
-            }
-            processed.add(fk1);
-            let _ = bb.add(&new_shell, &f1);
-        }
+        faces_of.push((e, once.iter().map(|k| k.0.clone()).collect()));
     }
 
-    for i in 0..n_e {
-        let (ek, lf) = ef_map.get_index(i).unwrap();
-        let Some(e) = ek.0.as_edge() else {
-            continue;
-        };
-        if brep_tool::degenerated(&e) {
+    // The faces of the new shell, each as it was put there.
+    let mut processed: IndexedDataMap<ShapeKey, Shape> = IndexedDataMap::new();
+    let add = |processed: &mut IndexedDataMap<ShapeKey, Shape>, f: &Shape| {
+        processed.add(ShapeKey(f.clone()), f.clone());
+        let _ = bb.add(&new_shell, f);
+    };
+    for (e, faces) in &faces_of {
+        let [f1, f2] = &faces[..] else { continue };
+        let known = |processed: &IndexedDataMap<ShapeKey, Shape>, f: &Shape| processed.get(&ShapeKey(f.clone())).cloned();
+        let mut done1 = known(&processed, f1);
+        let done2 = known(&processed, f2);
+        if done1.is_some() && done2.is_some() {
             continue;
         }
-        if lf.len() != 2 {
-            for (f, _) in lf {
-                if !processed.contains(&ShapeKey(f.clone())) {
-                    processed.add(ShapeKey(f.clone()));
-                    let _ = bb.add(&new_shell, f);
+        if done1.is_none() && done2.is_none() {
+            add(&mut processed, f1);
+            done1 = Some(f1.clone());
+        }
+        let or1 = orientation_in(e, done1.as_ref().unwrap_or(f1));
+        let or2 = orientation_in(e, done2.as_ref().unwrap_or(f2));
+        let seam = |f: &Shape| f.as_face().is_some_and(|f| brep_tool::is_closed_on_face(e, &f));
+        let mut next = if done1.is_some() { f2.clone() } else { f1.clone() };
+        if or1 == or2 && !seam(f1) && !seam(f2) {
+            next.reverse();
+        }
+        add(&mut processed, &next);
+    }
+    // The faces without an edge that two faces share.
+    for (_, faces) in &faces_of {
+        if faces.len() != 2 {
+            for f in faces {
+                if !processed.contains_key(&ShapeKey(f.clone())) {
+                    add(&mut processed, f);
                 }
             }
         }
     }
-
     *shell = new_shell;
 }
 
-// ---------------------------------------------------------------------------
-// Point-in-face & Point-near-edge (BOPTools_AlgoTools3D.cxx)
-// ---------------------------------------------------------------------------
-
-/// Finds an interior point on `face` (mirroring `BOPTools_AlgoTools3D::PointInFace`).
-///
-/// Uses `AlgoTools3D::point_near_edge_step` along non-degenerated edges first? No,
-/// first probes a scanline grid inside UV bounds via `IntTools_FClass2d` (matching
-/// OCCT's hatcher strategy), then falls back to `point_near_edge`.
-pub fn point_in_face(face: &Face, ctx: &mut Context) -> Option<(Pnt, Pnt2d)> {
-    let (surf_opt, loc) = brep_tool::surface(face);
-    let surf = surf_opt?;
-    let (u_min, u_max, v_min, v_max) = ctx.uv_bounds(face).ok()?;
-    if !u_min.is_finite() || !u_max.is_finite() || !v_min.is_finite() || !v_max.is_finite() {
-        return None;
-    }
-    let du = u_max - u_min;
-    let dv = v_max - v_min;
-    if du <= 0.0 || dv <= 0.0 {
-        return None;
-    }
-
-    // Try center and deterministic interior grid points using FClass2d.
-    let fclass = ctx.fclass2d(face).ok()?;
-    let candidates: &[(f64, f64)] = &[
-        (0.5, 0.5),
-        (0.43213918, 0.5),
-        (0.5, 0.43213918),
-        (0.25, 0.25),
-        (0.75, 0.25),
-        (0.25, 0.75),
-        (0.75, 0.75),
-    ];
-    for &(fu, fv) in candidates {
-        let p2d = Pnt2d::new(u_min + fu * du, v_min + fv * dv);
-        if matches!(fclass.perform(&p2d), Ok(State::In)) {
-            if let Ok(mut p3d) = surf.value(p2d.x(), p2d.y()) {
-                if !loc.is_identity() {
-                    p3d.transform(loc.transformation());
-                }
-                return Some((p3d, p2d));
-            }
-        }
-    }
-
-    // Broader deterministic grid.
-    for iy in 1..10 {
-        let v = v_min + (iy as f64) * 0.1 * dv;
-        for ix in 1..10 {
-            let u = u_min + (ix as f64) * 0.1 * du;
-            let p2d = Pnt2d::new(u, v);
-            if matches!(fclass.perform(&p2d), Ok(State::In)) {
-                if let Ok(mut p3d) = surf.value(u, v) {
-                    if !loc.is_identity() {
-                        p3d.transform(loc.transformation());
-                    }
-                    return Some((p3d, p2d));
-                }
-            }
-        }
-    }
-
-    // Fallback: near an edge.
-    let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
+/// The orientation that the edge has in the face, `Internal` when the face has no such edge.
+fn orientation_in(e: &Edge, f: &Shape) -> Orientation {
+    let mut exp = Explorer::find(f, ShapeEnum::Edge);
     while exp.more() {
-        if let Some(e) = exp.current().as_edge() {
-            if !brep_tool::degenerated(&e) {
-                if let Some((p2d, p3d)) = point_near_edge(&e, face, ctx) {
-                    return Some((p3d, p2d));
-                }
-            }
+        if exp.current().is_same(e.as_shape()) {
+            return exp.current().orientation();
         }
         exp.next();
     }
-    None
-}
-
-/// Finds a point inside `face` near `edge` (mirroring `BOPTools_AlgoTools3D::PointNearEdge`).
-pub fn point_near_edge(edge: &Edge, face: &Face, ctx: &mut Context) -> Option<(Pnt2d, Pnt)> {
-    let (_c2d, f, l, _) = AlgoTools2D::curve_on_surface(edge, face, ctx).ok()?;
-    let t = AlgoTools2D::intermediate_point(f, l);
-    let step = AlgoTools3D::min_step_in_2d();
-    AlgoTools3D::point_near_edge_step(edge, face, t, step)
-        .ok()
-        .flatten()
-}
-
-/// `BOPTools_AlgoTools3D::DoSplitSEAMOnFace(e_origin, e_split, face)`.
-pub fn do_split_seam_on_face_origin(e_orig: &Edge, e_split: &Edge, face: &Face) -> bool {
-    if !brep_tool::is_closed_on_face(e_orig, face) {
-        return false;
-    }
-    if brep_tool::is_closed_on_face(e_split, face) {
-        return true;
-    }
-    let e_sp_fwd = e_split
-        .as_shape()
-        .oriented_shape(Orientation::Forward)
-        .as_edge()
-        .unwrap();
-    let f_fwd = face
-        .as_shape()
-        .oriented_shape(Orientation::Forward)
-        .as_face()
-        .unwrap();
-    let (Some(c2d_sp), ts1, ts2, _) = brep_tool::curve_on_surface(&e_sp_fwd, &f_fwd) else {
-        return false;
-    };
-
-    let e_orig_fwd = e_orig
-        .as_shape()
-        .oriented_shape(Orientation::Forward)
-        .as_edge()
-        .unwrap();
-    let e_orig_rev = e_orig
-        .as_shape()
-        .oriented_shape(Orientation::Reversed)
-        .as_edge()
-        .unwrap();
-    let (Some(c2d_1), t1, t2, _) = brep_tool::curve_on_surface(&e_orig_fwd, &f_fwd) else {
-        return false;
-    };
-    let (Some(c2d_2), _, _, _) = brep_tool::curve_on_surface(&e_orig_rev, &f_fwd) else {
-        return false;
-    };
-
-    let t = AlgoTools2D::intermediate_point(ts1, ts2);
-    let Ok(d1_sp) = c2d_sp.d1(t) else {
-        return false;
-    };
-    let (p_mid, v_tgt) = (d1_sp.p, d1_sp.d1);
-
-    let (d1, u1) = project_pnt2d_on_curve(&p_mid, &c2d_1, t1, t2);
-    let (d2, u2) = project_pnt2d_on_curve(&p_mid, &c2d_2, t1, t2);
-    if !d1.is_finite() && !d2.is_finite() {
-        return false;
-    }
-    if d1 > precision::p_confusion() && d2 > precision::p_confusion() {
-        return false;
-    }
-
-    let (new_pnt, v_tgt_orig) = if d1 < d2 {
-        let Ok(np) = c2d_2.value(u1) else {
-            return false;
-        };
-        let Ok(d1o) = c2d_1.d1(u1) else {
-            return false;
-        };
-        (np, d1o.d1)
-    } else {
-        let Ok(np) = c2d_1.value(u2) else {
-            return false;
-        };
-        let Ok(d1o) = c2d_2.d1(u2) else {
-            return false;
-        };
-        (np, d1o.d1)
-    };
-
-    let Ok(c1) = TrimmedCurve2d::new(c2d_sp.clone(), ts1, ts2, true, true) else {
-        return false;
-    };
-    let mut c2_base = (*c2d_sp).clone();
-    let tr = Vec2d::from_points(&p_mid, &new_pnt);
-    let _ = c2_base.translate(&tr);
-    let Ok(c2) = TrimmedCurve2d::new(std::sync::Arc::new(c2_base), ts1, ts2, true, true) else {
-        return false;
-    };
-    let h1 = std::sync::Arc::new(Curve2d::Trimmed(c1));
-    let h2 = std::sync::Arc::new(Curve2d::Trimmed(c2));
-
-    let same_dir = v_tgt.dot(&v_tgt_orig) > 0.0;
-    let tol = brep_tool::tolerance_edge(&e_sp_fwd);
-    let bb = BRepBuilder;
-    let (first_c, second_c) = if (d1 < d2) == same_dir {
-        (h1, h2)
-    } else {
-        (h2, h1)
-    };
-    bb.update_edge_pcurves_face(&e_sp_fwd, Some(first_c), Some(second_c), &f_fwd, tol)
-        .is_ok()
-}
-
-fn project_pnt2d_on_curve(p: &Pnt2d, c: &occt_geom::geom2d::HCurve2d, t1: f64, t2: f64) -> (f64, f64) {
-    let mut best_d = f64::INFINITY;
-    let mut best_u = t1;
-    let n = 64;
-    for i in 0..=n {
-        let u = t1 + (t2 - t1) * (i as f64) / (n as f64);
-        if let Ok(q) = c.value(u) {
-            let d = p.distance(&q);
-            if d < best_d {
-                best_d = d;
-                best_u = u;
-            }
-        }
-    }
-    // Golden-section refine
-    let step = (t2 - t1) / (n as f64);
-    let mut a = (best_u - step).max(t1);
-    let mut b = (best_u + step).min(t2);
-    for _ in 0..40 {
-        let m1 = a + (b - a) * 0.3819660112501051;
-        let m2 = b - (b - a) * 0.3819660112501051;
-        let d1 = c.value(m1).map(|q| p.distance(&q)).unwrap_or(f64::INFINITY);
-        let d2 = c.value(m2).map(|q| p.distance(&q)).unwrap_or(f64::INFINITY);
-        if d1 < d2 {
-            b = m2;
-            if d1 < best_d {
-                best_d = d1;
-                best_u = m1;
-            }
-        } else {
-            a = m1;
-            if d2 < best_d {
-                best_d = d2;
-                best_u = m2;
-            }
-        }
-    }
-    (best_d, best_u)
+    Orientation::Internal
 }
 
 // ---------------------------------------------------------------------------
@@ -746,10 +465,23 @@ pub fn compute_state_face(
         exp.next();
     }
 
-    if let Some((p3d, _)) = point_in_face(f, ctx) {
-        return compute_state_pnt(&p3d, ref_solid, tol, ctx);
+    // All edges are edges of the solid: a point inside the face decides, or one near an edge.
+    let mut found = AlgoTools3D::point_in_face(f, ctx).ok().flatten().map(|(p, _)| p);
+    let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
+    while exp.more() && found.is_none() {
+        if let Some(e) = exp.current().as_edge() {
+            if !brep_tool::degenerated(&e) {
+                if let Ok(NearEdge::In(_, p)) = AlgoTools3D::point_near_edge(&e, f, ctx) {
+                    found = Some(p);
+                }
+            }
+        }
+        exp.next();
     }
-    State::Unknown
+    match found {
+        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx),
+        None => State::Unknown,
+    }
 }
 
 /// `BOPTools_AlgoTools::ComputeStateByOnePoint`.
@@ -776,13 +508,7 @@ pub fn compute_state_by_one_point(
                 .unwrap_or(State::Unknown)
         }
         _ => {
-            let it = occt_topo::topods::Iterator::new(s, true, true);
-            if it.more() {
-                // Note OCCT quirk: ignores return value in default branch; here we stay faithful?
-                // Actually Wait: in BOPTools_AlgoTools.cxx:650 it forgets `aState =`, returning UNKNOWN.
-                // Let's check: only used on VERTEX/EDGE/FACE in Builder/BOP. Return Unknown to be faithful.
-                let _ = compute_state_by_one_point(it.value(), ref_solid, tol, ctx);
-            }
+            // OCCT classifies the first sub-shape here and drops the answer.
             State::Unknown
         }
     }
@@ -803,93 +529,78 @@ pub fn get_edge_off(e1: &Edge, f2: &Face) -> Option<Edge> {
 }
 
 fn angle_with_ref(d1: &Dir, d2: &Dir, d_ref: &Dir) -> f64 {
-    let mut beta = d1.angle(d2);
     let mut cross = d1.xyz();
     cross.cross(d2.xyz());
-    let sc = d_ref.xyz().dot(cross);
-    if sc < 0.0 {
-        beta = -beta;
+    // Not the angle itself, but it grows with it from 0 to PI. The modulus of the cross product is never negative, so
+    // the other branch of the C++ is dead.
+    let beta = 0.5 * std::f64::consts::PI * (1.0 - d1.dot(d2));
+    if cross.dot(d_ref.xyz()) < 0.0 {
+        -beta
+    } else {
+        beta
     }
-    beta
 }
 
-fn min_step_3d(
-    e1: &Edge,
-    f1: &Face,
-    lcs: &[(Edge, Face)],
-    p: &Pnt,
-    ctx: &mut Context,
-) -> (f64, bool) {
+/// `MinStep3D`: how far from the edge the directions into the faces are measured, and whether a face is too small for it.
+fn min_step_3d(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], p: &Pnt, ctx: &mut Context) -> Result<(f64, bool)> {
     let tol_e = brep_tool::tolerance_edge(e1);
     let mut dt_max = -1.0_f64;
     let mut dt_min = 5.0e-6_f64;
-    let mut small_faces = false;
-
-    let mut all: Vec<(&Edge, &Face)> = lcs.iter().map(|(e, f)| (e, f)).collect();
-    all.push((e1, f1));
-
-    for (_, f) in all {
-        let tol_f = brep_tool::tolerance_face(f);
-        let dt = 2.0 * (tol_e + tol_f);
+    let faces: Vec<&Face> = lcs.iter().map(|(_, f)| f).chain([f1]).collect();
+    for f in &faces {
+        let dt = 2.0 * (tol_e + brep_tool::tolerance_face(f));
         if dt > dt_max {
             dt_max = dt;
         }
-        let (surf_opt, _) = brep_tool::surface(f);
-        if let Some(ref s) = surf_opt {
-            match s.as_ref() {
-                Surface::Plane(_) => continue,
-                Surface::Cylinder(c) => {
-                    let r = c.radius();
-                    if r > 0.0 && r < dt_max {
-                        small_faces = true;
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        let Ok(bas) = ctx.surface_adaptor(f) else {
-            continue;
-        };
-        let r = match bas.get_type() {
-            occt_geom::SurfaceType::Cylinder => bas.cylinder().map(|c| c.radius()).unwrap_or(0.0),
-            occt_geom::SurfaceType::Cone => bas
-                .cone()
-                .map(|c| {
-                    let ax = c.axis();
-                    Lin::new(*ax).distance(p)
-                })
-                .unwrap_or(0.0),
-            occt_geom::SurfaceType::Sphere => {
+        let bas = ctx.surface_adaptor(f)?;
+        let mut r = 0.0;
+        match bas.get_type() {
+            SurfaceType::Cylinder => r = bas.cylinder()?.radius(),
+            SurfaceType::Cone => r = Lin::new(*bas.cone()?.axis()).distance(p),
+            SurfaceType::Sphere => {
                 dt_min = dt_min.max(5.0e-4);
-                bas.sphere().map(|s| s.radius()).unwrap_or(0.0)
+                r = bas.sphere()?.radius();
             }
-            occt_geom::SurfaceType::Torus => bas.torus().map(|t| t.major_radius()).unwrap_or(0.0),
-            _ => 0.0,
-        };
-        if r > 0.0 && r < dt_max {
-            small_faces = true;
+            SurfaceType::Torus => r = bas.torus()?.major_radius(),
+            // Planes too.
+            _ => dt_min = dt_min.max(5.0e-4),
+        }
+        if r > 100.0 {
+            let d = 10.0 * precision::p_confusion();
+            dt_min = dt_min.max((d * d + 2.0 * d * r).sqrt());
         }
     }
-
-    let mut dt = dt_max.max(dt_min);
-    if small_faces {
-        dt = dt_min;
+    if dt_max < dt_min {
+        dt_max = dt_min;
     }
-    (dt, small_faces)
+    for f in &faces {
+        let (umin, umax, vmin, vmax) = ctx.uv_bounds(f)?;
+        let bas = ctx.surface_adaptor(f)?;
+        let (du, dv) = (umax - umin, vmax - vmin);
+        if (du > 0.0 && 2.0 * bas.u_resolution(dt_max) > du) || (dv > 0.0 && 2.0 * bas.v_resolution(dt_max) > dv) {
+            return Ok((dt_max, true));
+        }
+    }
+    Ok((dt_max, false))
 }
 
-#[inline]
-fn project_onto_plane(pt: &Pnt, pl_orig: &Pnt, pl_norm: &Dir) -> Pnt {
-    let v = Vec3::from_points(pl_orig, pt);
-    let d = v.x() * pl_norm.x() + v.y() * pl_norm.y() + v.z() * pl_norm.z();
-    Pnt::new(
-        pt.x() - d * pl_norm.x(),
-        pt.y() - d * pl_norm.y(),
-        pt.z() - d * pl_norm.z(),
-    )
+/// The nearest point of the plane, as GeomAPI_ProjectPointOnSurf finds it.
+fn project_onto_plane(p: &Pnt, plane: &Pln) -> Result<Pnt> {
+    let mut ext = ExtPElS::new();
+    ext.perform_plane(p, plane, precision::confusion());
+    Ok(ext.point(1)?.value())
 }
 
+/// gp_Dir::Crossed without the check for parallel directions.
+fn crossed(a: &Dir, b: &Dir) -> Dir {
+    let mut c = a.xyz();
+    c.cross(b.xyz());
+    Dir::from_xyz_unchecked(c.divided(c.modulus()))
+}
+
+/// `GetFaceDir`: the normal of the face at a point of its edge, the direction from there into the face, and whether that
+/// direction was found with certainty.
+#[allow(clippy::too_many_arguments)]
 fn get_face_dir(
     e: &Edge,
     f: &Face,
@@ -897,233 +608,110 @@ fn get_face_dir(
     t: f64,
     d_tgt: &Dir,
     small_faces: bool,
-    ctx: &mut Context,
-    pl_orig: &Pnt,
-    pl_norm: &Dir,
+    plane: &Pln,
     dt: f64,
-) -> Option<(Dir, Dir, bool)> {
-    // Analytic fast path for Planes and axial-ruling Cylinders: compute normal directly
-    // from the surface geometry without pcurve lookup or ExtPS projection.
-    if !small_faces {
-        let (surf_opt, loc) = brep_tool::surface(f);
-        if let Some(ref s) = surf_opt {
-            match s.as_ref() {
-                Surface::Plane(pl) => {
-                    let ax = pl.position();
-                    let mut n = Vec3::from_dir(ax.x_direction())
-                        .crossed(&Vec3::from_dir(ax.y_direction()));
-                    if !loc.is_identity() {
-                        n.transform(loc.transformation());
-                    }
-                    let mut dn = Dir::from_xyz(n.xyz()).ok()?;
-                    if f.as_shape().orientation() == Orientation::Reversed {
-                        dn.reverse();
-                    }
-                    let mut db_xyz = dn.xyz();
-                    db_xyz.cross(d_tgt.xyz());
-                    let db = Dir::from_xyz(db_xyz).ok()?;
-                    return Some((dn, db, true));
-                }
-                Surface::Cylinder(cyl) => {
-                    let ax = cyl.position();
-                    let (orig, z_dir) = if loc.is_identity() {
-                        (*ax.location(), *ax.direction())
-                    } else {
-                        let tr = loc.transformation();
-                        (ax.location().transformed(tr), ax.direction().transformed(tr))
-                    };
-                    let v = Vec3::from_points(&orig, p);
-                    let zv = Vec3::from_dir(&z_dir);
-                    let rad = v.subtracted(&zv.multiplied(v.dot(&zv)));
-                    if rad.square_magnitude() > precision::square_confusion() {
-                        let mut dn = Dir::from_xyz(rad.xyz()).ok()?;
-                        if !ax.direct() {
-                            dn.reverse();
-                        }
-                        if f.as_shape().orientation() == Orientation::Reversed {
-                            dn.reverse();
-                        }
-                        let mut db_xyz = dn.xyz();
-                        db_xyz.cross(d_tgt.xyz());
-                        if let Ok(db) = Dir::from_xyz(db_xyz) {
-                            if db.dot(&z_dir).abs() > 1.0 - 1.0e-12 {
-                                return Some((dn, db, true));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut dn = AlgoTools3D::get_normal_to_face_on_edge_at(e, f, t, ctx).ok()?;
+    ctx: &mut Context,
+) -> Result<(Dir, Dir, bool)> {
+    let mut dn = AlgoTools3D::get_normal_to_face_on_edge_at(e, f, t, ctx)?;
     if f.as_shape().orientation() == Orientation::Reversed {
         dn.reverse();
     }
-    let tol_e = brep_tool::tolerance_edge(e);
-    let mut db_xyz = dn.xyz();
-    db_xyz.cross(d_tgt.xyz());
-    let mut db = Dir::from_xyz(db_xyz).ok()?;
-
-    let mut found = false;
-    if !small_faces {
-        if let Some(new_db) = find_point_in_face(f, p, &db, ctx, pl_orig, pl_norm, dt, tol_e) {
-            db = new_db;
-            found = true;
-        }
+    let mut db = crossed(&dn, d_tgt);
+    if !small_faces && find_point_in_face(f, p, &mut db, plane, dt, brep_tool::tolerance_edge(e), ctx)? {
+        return Ok((dn, db, true));
     }
-    if !found {
-        let step = AlgoTools3D::min_step_in_2d();
-        if let Ok(Some((_, px))) = AlgoTools3D::point_near_edge_step(e, f, t, step) {
-            let px_pl = project_onto_plane(&px, pl_orig, pl_norm);
-            let v = Vec3::from_points(p, &px_pl);
-            if let Ok(nd) = Dir::from_xyz(v.xyz()) {
-                db = nd;
-                found = true;
-            }
-        }
-    }
-    Some((dn, db, found))
+    let (near, normal, found) = AlgoTools3D::approx_normal_to_face_on_edge(e, f, t, dt, ctx)?;
+    let on_plane = project_onto_plane(&near.unwrap_or_default(), plane)?;
+    let db = Dir::from_xyz_no_check(Vec3::from_points(p, &on_plane).xyz());
+    Ok((normal.unwrap_or(dn), db, found))
 }
 
+/// `FindPointInFace`: turns `db` until it points to a point that lies on the face, `dt` away from `p`. All happens in the
+/// plane across the edge.
 fn find_point_in_face(
     f: &Face,
     p: &Pnt,
-    db_init: &Dir,
-    ctx: &mut Context,
-    pl_orig: &Pnt,
-    pl_norm: &Dir,
+    db: &mut Dir,
+    plane: &Pln,
     dt: f64,
     tol_e: f64,
-) -> Option<Dir> {
-    let mut d_tol = precision::angular();
+    ctx: &mut Context,
+) -> Result<bool> {
     let pm = p.xyz().modulus();
-    if pm > 1000.0 {
-        d_tol = 5.0e-16 * pm;
-    }
-    let eps = precision::square_confusion();
-    let mut db = *db_init;
+    let d_tol = if pm > 1000.0 { 5.0e-16 * pm } else { precision::angular() };
+    let Some((_, _, _, near)) = ctx.project_point_on_face(p, f)? else { return Ok(false) };
+    let ps = project_onto_plane(&near, plane)?;
+    let ps = Pnt::from_xyz(ps.xyz() + db.xyz() * (2.0 * tol_e));
+    let Some((_, _, _, near)) = ctx.project_point_on_face(&ps, f)? else { return Ok(false) };
+    let ps = project_onto_plane(&near, plane)?;
 
-    let (_, _, _, p_near) = ctx.project_point_on_face(p, f).ok()??;
-    let mut ps = project_onto_plane(&p_near, pl_orig, pl_norm);
-
-    let p_shifted = Pnt::from_xyz(ps.xyz() + db.xyz() * (2.0 * tol_e));
-    let (_, _, _, p_near2) = ctx.project_point_on_face(&p_shifted, f).ok()??;
-    ps = project_onto_plane(&p_near2, pl_orig, pl_norm);
-
-    let mut nb_it = 15;
-    let mut dist;
+    let mut iterations = 15;
     loop {
         let p1 = Pnt::from_xyz(ps.xyz() + db.xyz() * dt);
-        let (_, _, d_cur, p_near3) = ctx.project_point_on_face(&p1, f).ok()??;
-        let p_out = project_onto_plane(&p_near3, pl_orig, pl_norm);
-        dist = d_cur;
-        let v = Vec3::from_points(&ps, &p_out);
-        if v.square_magnitude() < eps {
-            return None;
+        let Some((_, _, dist, near)) = ctx.project_point_on_face(&p1, f)? else { return Ok(false) };
+        let v = Vec3::from_points(&ps, &project_onto_plane(&near, plane)?);
+        if v.square_magnitude() < precision::square_confusion() {
+            return Ok(false);
         }
-        db = Dir::from_xyz(v.xyz()).ok()?;
-        nb_it -= 1;
-        if !(dist > d_tol && nb_it > 0) {
-            break;
+        *db = Dir::from_xyz_no_check(v.xyz());
+        if dist > d_tol {
+            iterations -= 1;
+            if iterations > 0 {
+                continue;
+            }
         }
-    }
-    if dist < d_tol {
-        Some(db)
-    } else {
-        None
+        return Ok(dist < d_tol);
     }
 }
 
-/// `BOPTools_AlgoTools::GetFaceOff`.
-pub fn get_face_off(
-    e1: &Edge,
-    f1: &Face,
-    lcs: &[(Edge, Face)],
-    ctx: &mut Context,
-) -> (bool, Option<Face>) {
-    let mut angle_min = 100.0_f64;
+/// `BOPTools_AlgoTools::GetFaceOff`: the face of `lcs` that comes first when one turns around the edge from the inside of
+/// `f1`, and whether the answer is certain.
+pub fn get_face_off(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], ctx: &mut Context) -> Result<(bool, Option<Face>)> {
     let two_pi = std::f64::consts::PI + std::f64::consts::PI;
-    let Ok((Some(c3d), t1, t2)) = brep_tool::curve_transformed(e1) else {
-        return (false, None);
+    let (Some(c3d), t1, t2) = brep_tool::curve_transformed(e1)? else {
+        return Err(Error::InvalidInput("BOPTools_AlgoTools::GetFaceOff: edge without a curve"));
     };
     let t = AlgoTools2D::intermediate_point(t1, t2);
-    let Ok(px) = c3d.value(t) else {
-        return (false, None);
-    };
-    let Ok(Some(vtgt)) = AlgoTools2D::edge_tangent(e1, t) else {
-        return (false, None);
-    };
-    let Ok(d_tgt) = Dir::from_xyz(vtgt.xyz()) else {
-        return (false, None);
-    };
+    let px = c3d.value(t)?;
+    let d_tgt = Dir::from_xyz_no_check(AlgoTools2D::edge_tangent(e1, t)?.unwrap_or_default().xyz());
     let or1 = e1.as_shape().orientation();
+    let plane = Pln::from_pnt_dir(px, d_tgt);
 
-    let (dt, small_faces) = min_step_3d(e1, f1, lcs, &px, ctx);
-    let Some((dn1, dbf, _)) =
-        get_face_dir(e1, f1, &px, t, &d_tgt, small_faces, ctx, &px, &d_tgt, dt)
-    else {
-        return (false, None);
-    };
-    let mut dtf_xyz = dn1.xyz();
-    dtf_xyz.cross(dbf.xyz());
-    let Ok(dtf) = Dir::from_xyz(dtf_xyz) else {
-        return (false, None);
-    };
+    let (dt, small_faces) = min_step_3d(e1, f1, lcs, &px, ctx)?;
+    let (dn1, dbf, _) = get_face_dir(e1, f1, &px, t, &d_tgt, small_faces, &plane, dt, ctx)?;
+    let dtf = crossed(&dn1, &dbf);
 
-    let angle_criteria = precision::confusion();
-    let mut ret = true;
-    let mut best_face: Option<Face> = None;
-
+    let mut angle_min = 100.0_f64;
+    let mut certain = true;
+    let mut face_off = None;
     for (e2, f2) in lcs {
-        let d_tgt2 = if e2.as_shape().orientation() == or1 {
-            d_tgt
-        } else {
-            let mut r = d_tgt;
-            r.reverse();
-            r
-        };
-        let (dbf2, is_comp) = match get_face_dir(
-            e2,
-            f2,
-            &px,
-            t,
-            &d_tgt2,
-            small_faces,
-            ctx,
-            &px,
-            &d_tgt,
-            dt,
-        ) {
-            Some((_, d, ok)) => (d, ok),
-            None => continue,
-        };
+        let d_tgt2 = if e2.as_shape().orientation() == or1 { d_tgt } else { d_tgt.reversed() };
+        let (_, dbf2, is_computed) = get_face_dir(e2, f2, &px, t, &d_tgt2, small_faces, &plane, dt, ctx)?;
         let mut angle = angle_with_ref(&dbf, &dbf2, &dtf);
         if angle.abs() < precision::angular() {
             if f2.as_shape().is_equal(f1.as_shape()) {
                 angle = std::f64::consts::PI;
-            } else if f2.as_shape().is_same(f1.as_shape()) || !is_comp {
+            } else if f2.as_shape().is_same(f1.as_shape()) || !is_computed {
                 angle = two_pi;
             }
         }
-        if angle.abs() < angle_criteria || (angle - angle_min).abs() < angle_criteria {
-            ret = false;
+        if angle.abs() < precision::confusion() || (angle - angle_min).abs() < precision::confusion() {
+            certain = false;
         }
         if angle < 0.0 {
             angle += two_pi;
         }
         if angle < angle_min {
             angle_min = angle;
-            best_face = Some(f2.clone());
+            face_off = Some(f2.clone());
         }
     }
-    (ret, best_face)
+    Ok((certain, face_off))
 }
 
 /// `BOPTools_AlgoTools::AreFacesSameDomain`.
 pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> bool {
-    let Some((p1, _)) = point_in_face(f1, ctx) else {
+    let Ok(Some((p1, _))) = AlgoTools3D::point_in_face(f1, ctx) else {
         return false;
     };
     let mut tol_f1 = brep_tool::tolerance_face(f1);
@@ -1155,48 +743,47 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.
 pub fn is_split_to_reverse_face(f_sp: &Face, f_sr: &Face, ctx: &mut Context) -> (bool, i32) {
-    let (s_sp_opt, loc_sp) = brep_tool::surface(f_sp);
-    let (s_sr_opt, loc_sr) = brep_tool::surface(f_sr);
-    let (Some(s_sp), Some(s_sr)) = (s_sp_opt, s_sr_opt) else {
-        return (false, 1);
-    };
-    if same_surface_ptr(&s_sp, &s_sr) && loc_sp == loc_sr {
-        return (f_sp.as_shape().orientation() != f_sr.as_shape().orientation(), 0);
+    let (s_sp, loc_sp) = brep_tool::surface(f_sp);
+    let (s_sr, loc_sr) = brep_tool::surface(f_sr);
+    if let (Some(a), Some(b)) = (&s_sp, &s_sr) {
+        // Moved surfaces are copies in OCCT, never the same one.
+        if std::sync::Arc::ptr_eq(a, b) && loc_sp.is_identity() && loc_sr.is_identity() {
+            return (f_sp.as_shape().orientation() != f_sr.as_shape().orientation(), 0);
+        }
     }
-
-    let p_opt = point_in_face(f_sp, ctx);
-    let Some((p_fsp, p2d_fsp)) = p_opt else {
+    let mut found = AlgoTools3D::point_in_face(f_sp, ctx).ok().flatten();
+    let mut exp = Explorer::find(f_sp.as_shape(), ShapeEnum::Edge);
+    while exp.more() && found.is_none() {
+        if let Some(e) = exp.current().as_edge() {
+            if !brep_tool::degenerated(&e) && !brep_tool::is_closed_on_face(&e, f_sp) {
+                if let Ok(NearEdge::In(p2d, p)) = AlgoTools3D::point_near_edge(&e, f_sp, ctx) {
+                    found = Some((p, p2d));
+                }
+            }
+        }
+        exp.next();
+    }
+    let Some((p, p2d)) = found else {
         return (false, 1);
     };
-    let Some(mut dn_fsp) = AlgoTools3D::get_normal_to_surface(&s_sp, p2d_fsp.x(), p2d_fsp.y())
-    else {
+    let normal = |f: &Face, u: f64, v: f64| -> Option<Dir> {
+        let s = brep_tool::surface_transformed(f).ok()??;
+        let mut n = AlgoTools3D::get_normal_to_surface(&s, u, v)?;
+        if f.as_shape().orientation() == Orientation::Reversed {
+            n.reverse();
+        }
+        Some(n)
+    };
+    let Some(n_sp) = normal(f_sp, p2d.x(), p2d.y()) else {
         return (false, 2);
     };
-    if !loc_sp.is_identity() {
-        dn_fsp = dn_fsp.transformed(loc_sp.transformation());
-    }
-    if f_sp.as_shape().orientation() == Orientation::Reversed {
-        dn_fsp.reverse();
-    }
-
-    if let Ok(Some((u, v, _, _))) = ctx.project_point_on_face(&p_fsp, f_sr) {
-        let Some(mut dn_for) = AlgoTools3D::get_normal_to_surface(&s_sr, u, v) else {
-            return (false, 4);
-        };
-        if !loc_sr.is_identity() {
-            dn_for = dn_for.transformed(loc_sr.transformation());
-        }
-        if f_sr.as_shape().orientation() == Orientation::Reversed {
-            dn_for.reverse();
-        }
-        let cos = dn_fsp.dot(&dn_for);
-        return (cos < 0.0, 0);
-    }
-    (false, 3)
-}
-
-fn same_surface_ptr(a: &HSurface, b: &HSurface) -> bool {
-    std::sync::Arc::ptr_eq(a, b)
+    let Ok(Some((u, v, _, _))) = ctx.project_point_on_face(&p, f_sr) else {
+        return (false, 3);
+    };
+    let Some(n_sr) = normal(f_sr, u, v) else {
+        return (false, 4);
+    };
+    (n_sp.dot(&n_sr) < 0.0, 0)
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` dispatching on shape type.
@@ -1237,238 +824,28 @@ pub fn is_split_to_reverse_with_warn(
 }
 
 // ---------------------------------------------------------------------------
-// Tolerance correction (BOPTools_AlgoTools_1.cxx)
-// ---------------------------------------------------------------------------
-
-/// `BOPTools_AlgoTools::CorrectTolerances`.
-pub fn correct_tolerances(
-    shape: &Shape,
-    map_to_avoid: &IndexedSet<ShapeKey>,
-    max_tol: f64,
-    _run_parallel: bool,
-) {
-    let bb = BRepBuilder;
-    let mut seen_edges: HashSet<ShapeKey> = HashSet::new();
-    let mut exp_e = Explorer::find(shape, ShapeEnum::Edge);
-    while exp_e.more() {
-        let es = exp_e.current().clone();
-        exp_e.next();
-        let ek = ShapeKey(es.clone());
-        if !seen_edges.insert(ek.clone()) || map_to_avoid.contains(&ek) {
-            continue;
-        }
-        if let Some(e) = es.as_edge() {
-            let (c3d_opt, loc_e, _, _) = brep_tool::curve(&e);
-            if let Some(c3d) = c3d_opt {
-                let mut it_v = occt_topo::topods::Iterator::new(&es, false, true);
-                while it_v.more() {
-                    if let Some(v) = it_v.value().as_vertex() {
-                        if !map_to_avoid.contains(&ShapeKey(v.as_shape().clone())) {
-                            if let Ok(t) = brep_tool::parameter(&v, &e) {
-                                if let Ok(mut pc) = c3d.value(t) {
-                                    if !loc_e.is_identity() {
-                                        pc.transform(loc_e.transformation());
-                                    }
-                                    let pv = brep_tool::pnt(&v);
-                                    let d = pv.distance(&pc);
-                                    let tol_v = brep_tool::tolerance_vertex(&v);
-                                    if d > tol_v && d < max_tol {
-                                        let _ = bb.update_vertex_tol(&v, d);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    it_v.next();
-                }
-            }
-        }
-    }
-
-    let mut exp_f = Explorer::find(shape, ShapeEnum::Face);
-    while exp_f.more() {
-        let fs = exp_f.current().clone();
-        exp_f.next();
-        let Some(f) = fs.as_face() else {
-            continue;
-        };
-        let (Some(surf), loc_f) = brep_tool::surface(&f) else {
-            continue;
-        };
-        let is_plane = matches!(surf.as_ref(), Surface::Plane(_));
-        let mut exp_fe = Explorer::find(&fs, ShapeEnum::Edge);
-        while exp_fe.more() {
-            let es = exp_fe.current().clone();
-            exp_fe.next();
-            if map_to_avoid.contains(&ShapeKey(es.clone())) {
-                continue;
-            }
-            if let Some(e) = es.as_edge() {
-                if brep_tool::degenerated(&e) {
-                    continue;
-                }
-                let (c3d_opt, loc_e, t1, t2) = brep_tool::curve(&e);
-                let (c2d_opt, p1, p2, _) = brep_tool::curve_on_surface(&e, &f);
-                if let (Some(c3d), Some(c2d)) = (c3d_opt, c2d_opt) {
-                    let tol_e = brep_tool::tolerance_edge(&e);
-                    let mut max_d = tol_e;
-                    let n = if is_plane
-                        && matches!(c3d.as_ref(), occt_geom::Curve::Line(_))
-                        && matches!(c2d.as_ref(), Curve2d::Line(_))
-                    {
-                        1
-                    } else {
-                        11
-                    };
-                    for k in 0..=n {
-                        let frac = (k as f64) / (n as f64);
-                        let t3 = t1 + (t2 - t1) * frac;
-                        let t2d = p1 + (p2 - p1) * frac;
-                        if let (Ok(mut p3), Ok(uv)) = (c3d.value(t3), c2d.value(t2d)) {
-                            if let Ok(mut ps) = surf.value(uv.x(), uv.y()) {
-                                if !loc_e.is_identity() {
-                                    p3.transform(loc_e.transformation());
-                                }
-                                if !loc_f.is_identity() {
-                                    ps.transform(loc_f.transformation());
-                                }
-                                let d = p3.distance(&ps);
-                                if d > max_d {
-                                    max_d = d;
-                                }
-                            }
-                        }
-                    }
-                    if max_d > tol_e && max_d < max_tol {
-                        let _ = bb.update_edge_tol(&e, max_d);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// `BOPTools_AlgoTools::CorrectShapeTolerances`: enforce `tol(V) >= tol(E) >= tol(F)`.
-pub fn correct_shape_tolerances(
-    shape: &Shape,
-    map_to_avoid: &IndexedSet<ShapeKey>,
-    _run_parallel: bool,
-) {
-    let bb = BRepBuilder;
-    let mut seen_edges: HashSet<ShapeKey> = HashSet::new();
-    let mut exp_e = Explorer::find(shape, ShapeEnum::Edge);
-    while exp_e.more() {
-        let es = exp_e.current().clone();
-        exp_e.next();
-        if !seen_edges.insert(ShapeKey(es.clone())) {
-            continue;
-        }
-        if let Some(e) = es.as_edge() {
-            let tol_e = brep_tool::tolerance_edge(&e);
-            let mut it_v = occt_topo::topods::Iterator::new(&es, false, true);
-            while it_v.more() {
-                let vs = it_v.value();
-                if !map_to_avoid.contains(&ShapeKey(vs.clone())) {
-                    if let Some(v) = vs.as_vertex() {
-                        if brep_tool::tolerance_vertex(&v) < tol_e {
-                            let _ = bb.update_vertex_tol(&v, tol_e);
-                        }
-                    }
-                }
-                it_v.next();
-            }
-        }
-    }
-    let mut exp_f = Explorer::find(shape, ShapeEnum::Face);
-    while exp_f.more() {
-        let fs = exp_f.current().clone();
-        exp_f.next();
-        if let Some(f) = fs.as_face() {
-            let tol_f = brep_tool::tolerance_face(&f);
-            let mut exp_fe = Explorer::find(&fs, ShapeEnum::Edge);
-            while exp_fe.more() {
-                let es = exp_fe.current().clone();
-                exp_fe.next();
-                if !map_to_avoid.contains(&ShapeKey(es.clone())) {
-                    if let Some(e) = es.as_edge() {
-                        if brep_tool::tolerance_edge(&e) < tol_f {
-                            let _ = bb.update_edge_tol(&e, tol_f);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // IsInternalFace & BOPAlgo_Tools::ClassifyFaces / FillInternals
 // ---------------------------------------------------------------------------
 
-/// `BOPTools_AlgoTools::IsInternalFace(face, edge, f1, f2, ctx)`.
-pub fn is_internal_face_pair(
-    face: &Face,
-    edge: &Edge,
-    f1: &Face,
-    f2: &Face,
-    ctx: &mut Context,
-) -> i32 {
-    let Some(e1) = BopdsAlgoTools::get_edge_on_face(edge, f1) else {
-        return 2;
-    };
-    let e2 = if e1.as_shape().orientation() == Orientation::Internal
-        || f1.as_shape().is_equal(f2.as_shape())
-    {
-        e1.clone()
+/// `BOPTools_AlgoTools::IsInternalFace(face, edge, f1, f2, ctx)`: whether the face lies between the two faces of a solid
+/// that meet in the edge. `None` when that can not be told.
+fn is_internal_face_pair(face: &Face, edge: &Edge, f1: &Face, f2: &Face, ctx: &mut Context) -> Option<bool> {
+    let mut e1 = BopdsAlgoTools::get_edge_on_face(edge, f1)?;
+    let mut e2 = e1.clone();
+    if e1.as_shape().orientation() == Orientation::Internal || f1.as_shape().is_equal(f2.as_shape()) {
+        e1.set_orientation(Orientation::Forward);
+        e2.set_orientation(Orientation::Reversed);
     } else {
-        let Some(found) = BopdsAlgoTools::get_edge_on_face(edge, f2) else {
-            return 2;
-        };
-        found
-    };
-    is_internal_face_pair_edges(face, edge, f1, e1, f2, e2, ctx)
-}
-
-fn is_internal_face_pair_edges(
-    face: &Face,
-    edge: &Edge,
-    f1: &Face,
-    mut e1: Edge,
-    f2: &Face,
-    mut e2: Edge,
-    ctx: &mut Context,
-) -> i32 {
-    if e1.as_shape().orientation() == Orientation::Internal
-        || f1.as_shape().is_equal(f2.as_shape())
-    {
-        e2 = e1.clone();
-        e1 = e1
-            .as_shape()
-            .oriented_shape(Orientation::Forward)
-            .as_edge()
-            .unwrap();
-        e2 = e2
-            .as_shape()
-            .oriented_shape(Orientation::Reversed)
-            .as_edge()
-            .unwrap();
+        e2 = BopdsAlgoTools::get_edge_on_face(edge, f2)?;
     }
-
-    let lcs = vec![(edge.clone(), face.clone()), (e2, f2.clone())];
-    let (ok, f_off) = get_face_off(&e1, f1, &lcs, ctx);
-    if !ok {
-        2
-    } else if f_off
-        .as_ref()
-        .is_some_and(|fo| face.as_shape().is_equal(fo.as_shape()))
-    {
-        1
-    } else {
-        0
+    let lcs = [(edge.clone(), face.clone()), (e2, f2.clone())];
+    match get_face_off(&e1, f1, &lcs, ctx) {
+        Ok((true, off)) => Some(off.is_some_and(|off| face.as_shape().is_equal(off.as_shape()))),
+        _ => None,
     }
 }
 
-/// `BOPTools_AlgoTools::IsInternalFace(face, solid, mef, tol, ctx)`.
+/// `BOPTools_AlgoTools::IsInternalFace(face, solid, mef, tol, ctx)`; `mef` holds the faces of the solid by their edges.
 pub fn is_internal_face(
     face: &Face,
     solid: &Solid,
@@ -1476,128 +853,44 @@ pub fn is_internal_face(
     tol: f64,
     ctx: &mut Context,
 ) -> bool {
-    is_internal_face_with_bounds(face, solid, mef, None, tol, ctx)
-}
-
-fn is_internal_face_with_edge_map(
-    face: &Face,
-    solid: &Solid,
-    mef_edges: &IndexedDataMap<ShapeKey, Vec<(Shape, Edge)>>,
-    solid_bounds: &IndexedSet<ShapeKey>,
-    tol: f64,
-    ctx: &mut Context,
-) -> bool {
-    let mut i_ret = 0;
-    let mut found_edge = false;
-
     let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
     while exp.more() {
-        let es = exp.current();
-        if let Some(e) = es.as_edge() {
-            if let Some(lf) = mef_edges.get(&ShapeKey(es.clone())) {
-                if es.orientation() != Orientation::Internal && !brep_tool::degenerated(&e) {
-                    if lf.len() == 1 {
-                        if let Some(f1) = lf[0].0.as_face() {
-                            if lf[0].1.as_shape().orientation() == Orientation::Internal {
-                                i_ret = is_internal_face_pair_edges(
-                                    face,
-                                    &e,
-                                    &f1,
-                                    lf[0].1.clone(),
-                                    &f1,
-                                    lf[0].1.clone(),
-                                    ctx,
-                                );
-                                found_edge = true;
-                                break;
-                            }
-                        }
-                    } else if lf.len() == 2 {
-                        if let (Some(f1), Some(f2)) = (lf[0].0.as_face(), lf[1].0.as_face()) {
-                            i_ret = is_internal_face_pair_edges(
-                                face,
-                                &e,
-                                &f1,
-                                lf[0].1.clone(),
-                                &f2,
-                                lf[1].1.clone(),
-                                ctx,
-                            );
-                            if i_ret != 2 {
-                                found_edge = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let es = exp.current().clone();
         exp.next();
+        let (Some(e), Some(lf)) = (es.as_edge(), mef.get(&ShapeKey(es.clone()))) else { continue };
+        if es.orientation() == Orientation::Internal || brep_tool::degenerated(&e) {
+            continue;
+        }
+        let answer = match &lf[..] {
+            [f1] => {
+                let Some(f1) = f1.as_face() else { continue };
+                let on_face = BopdsAlgoTools::get_edge_on_face(&e, &f1);
+                if on_face.is_none_or(|e1| e1.as_shape().orientation() != Orientation::Internal) {
+                    continue;
+                }
+                let answer = is_internal_face_pair(face, &e, &f1, &f1, ctx);
+                if answer.is_none() {
+                    // No other edge is asked then.
+                    break;
+                }
+                answer
+            }
+            [f1, f2] => {
+                let (Some(f1), Some(f2)) = (f1.as_face(), f2.as_face()) else { continue };
+                is_internal_face_pair(face, &e, &f1, &f2, ctx)
+            }
+            _ => None,
+        };
+        if let Some(inside) = answer {
+            return inside;
+        }
     }
-
-    if found_edge && i_ret != 2 {
-        return i_ret == 1;
-    }
-
-    compute_state_face(face, solid, tol, solid_bounds, ctx) == State::In
+    let mut bounds = IndexedSet::new();
+    map_shapes_type(solid.as_shape(), ShapeEnum::Edge, &mut bounds);
+    compute_state_face(face, solid, tol, &bounds, ctx) == State::In
 }
 
-fn is_internal_face_with_bounds(
-    face: &Face,
-    solid: &Solid,
-    mef: &IndexedDataMap<ShapeKey, Vec<Shape>>,
-    solid_bounds: Option<&IndexedSet<ShapeKey>>,
-    tol: f64,
-    ctx: &mut Context,
-) -> bool {
-    let mut i_ret = 0;
-    let mut found_edge = false;
-
-    let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
-    while exp.more() {
-        let es = exp.current();
-        if let Some(e) = es.as_edge() {
-            if let Some(lf) = mef.get(&ShapeKey(es.clone())) {
-                if es.orientation() != Orientation::Internal && !brep_tool::degenerated(&e) {
-                    if lf.len() == 1 {
-                        if let Some(f1) = lf[0].as_face() {
-                            if let Some(e1) = BopdsAlgoTools::get_edge_on_face(&e, &f1) {
-                                if e1.as_shape().orientation() == Orientation::Internal {
-                                    i_ret = is_internal_face_pair(face, &e, &f1, &f1, ctx);
-                                    found_edge = true;
-                                    break;
-                                }
-                            }
-                        }
-                    } else if lf.len() == 2 {
-                        if let (Some(f1), Some(f2)) = (lf[0].as_face(), lf[1].as_face()) {
-                            i_ret = is_internal_face_pair(face, &e, &f1, &f2, ctx);
-                            if i_ret != 2 {
-                                found_edge = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        exp.next();
-    }
-
-    if found_edge && i_ret != 2 {
-        return i_ret == 1;
-    }
-
-    if let Some(bounds) = solid_bounds {
-        compute_state_face(face, solid, tol, bounds, ctx) == State::In
-    } else {
-        let mut bounds = IndexedSet::new();
-        map_shapes_type(solid.as_shape(), ShapeEnum::Edge, &mut bounds);
-        compute_state_face(face, solid, tol, &bounds, ctx) == State::In
-    }
-}
-
-/// `BOPAlgo_Tools::ClassifyFaces`.
+/// `BOPAlgo_Tools::ClassifyFaces`: for every solid, the faces that lie inside it.
 pub fn classify_faces(
     faces: &[Shape],
     solids: &[Shape],
@@ -1606,11 +899,8 @@ pub fn classify_faces(
     shape_box_map: &HashMap<ShapeKey, BndBox>,
     solids_if: &HashMap<ShapeKey, Vec<Shape>>,
 ) -> IndexedDataMap<ShapeKey, Vec<Shape>> {
-    let mut in_parts: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
-
-    // Build face boxes and BVH tree.
-    let mut face_boxes: Vec<(Shape, BndBox)> = faces.iter().map(|f| (f.clone(), BndBox::new())).collect();
-    occt_parallel::map_mut(run_parallel, false, &mut face_boxes, &mut (), || (), |_, _, (f, b)| {
+    let mut boxed: Vec<(Shape, BndBox)> = faces.iter().map(|f| (f.clone(), BndBox::new())).collect();
+    occt_parallel::map_mut(run_parallel, false, &mut boxed, &mut (), || (), |_, _, (f, b)| {
         if let Some(known) = shape_box_map.get(&ShapeKey(f.clone())) {
             *b = *known;
         } else {
@@ -1618,221 +908,132 @@ pub fn classify_faces(
         }
     });
     let mut tree = BoxTree::with_capacity(faces.len());
-    for (i, (_, bx)) in face_boxes.iter().enumerate() {
+    for (i, (_, bx)) in boxed.iter().enumerate() {
         tree.add_bnd(i as i32, bx);
     }
     tree.build();
 
     // The solids do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
-    let mut solids: Vec<(&Shape, Solid)> = solids.iter().filter_map(|s| Some((s, s.as_solid()?))).collect();
+    let mut tasks: Vec<Solid> = solids.iter().filter_map(ShapeExt::as_solid).collect();
     let long = !faces.iter().all(|f| f.as_face().is_some_and(|f| is_simple_face(&f)));
-    let inside = occt_parallel::map_mut(run_parallel, long, &mut solids, ctx, Context::new, |ctx, _, (sol_s, solid)| {
-        let (sol_s, solid) = (*sol_s, &*solid);
-        let mut indices = Vec::new();
-        let box_s = if let Some(b) = shape_box_map.get(&ShapeKey(sol_s.clone())) {
-            *b
-        } else {
+    let inside = occt_parallel::map_mut(run_parallel, long, &mut tasks, ctx, Context::new, |ctx, _, solid| {
+        let key = ShapeKey(solid.as_shape().clone());
+        let bx = shape_box_map.get(&key).copied().unwrap_or_else(|| {
             let mut b = BndBox::new();
-            let _ = brep_bnd_lib::add(sol_s, &mut b, false);
+            let _ = brep_bnd_lib::add(solid.as_shape(), &mut b, false);
             if !b.is_whole() && BopdsAlgoTools::is_inverted_solid(solid) {
                 b.set_whole();
             }
             b
-        };
-
-        // Select candidate faces via BVH before exploring the solid's own sub-shapes.
-        if box_s.is_whole() {
-            indices.extend(0..face_boxes.len() as i32);
-        } else if let Some(bvh) = BvhBox3::from_bnd(&box_s) {
-            tree.select_box(&bvh, &mut indices);
-        }
-        if indices.is_empty() {
-            return Vec::new();
-        }
-
-        let own_if = solids_if
-            .get(&ShapeKey(sol_s.clone()))
-            .cloned()
-            .unwrap_or_default();
-
-        // Collect solid faces/edges to exclude.
-        let mut own_faces: HashSet<ShapeKey> = HashSet::new();
-        let mut solid_edges: IndexedSet<ShapeKey> = IndexedSet::new();
-        let mut exp_f = Explorer::find(sol_s, ShapeEnum::Face);
-        while exp_f.more() {
-            own_faces.insert(ShapeKey(exp_f.current().clone()));
-            exp_f.next();
-        }
-        map_shapes_type(sol_s, ShapeEnum::Edge, &mut solid_edges);
-
-        // Build EF map of candidate faces (excluding solid's own faces, own_if, and any face
-        // that has a vertex strictly outside the solid's bounding box).
-        let mut own_if_set: HashSet<ShapeKey> = own_if.iter().map(|s| ShapeKey(s.clone())).collect();
-        let mut ef_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
-        let mut cand_faces: Vec<Shape> = Vec::new();
-        let box_s_bounded = !box_s.is_whole();
-        let box_s_limits = if box_s_bounded { box_s.get().ok() } else { None };
-        for &idx in &indices {
-            let (f, bx_f) = &face_boxes[idx as usize];
-            let fk = ShapeKey(f.clone());
-            if own_faces.contains(&fk) || own_if_set.contains(&fk) {
-                continue;
-            }
-            // Fast reject: if the face's bbox extends beyond the solid's bbox, check whether
-            // any vertex of the face lies outside `box_s` before iterating all its edges
-            // (prevents O(N^2) scans of giant multi-hole planar faces against every small solid).
-            if let Some((sx0, sy0, sz0, sx1, sy1, sz1)) = box_s_limits {
-                let bx_inside = bx_f.get().is_ok_and(|(fx0, fy0, fz0, fx1, fy1, fz1)| {
-                    fx0 >= sx0 && fy0 >= sy0 && fz0 >= sz0 && fx1 <= sx1 && fy1 <= sy1 && fz1 <= sz1
-                });
-                if !bx_inside {
-                    let mut v_out = false;
-                    let mut exp_v = Explorer::find(f, ShapeEnum::Vertex);
-                    while exp_v.more() {
-                        if let Some(v) = exp_v.current().as_vertex() {
-                            let mut bbv = BndBox::new();
-                            bbv.add_pnt(&brep_tool::pnt(&v));
-                            bbv.set_gap(brep_tool::tolerance_vertex(&v));
-                            if box_s.is_out(&bbv) {
-                                v_out = true;
-                                break;
-                            }
-                        }
-                        exp_v.next();
-                    }
-                    if v_out {
-                        continue;
-                    }
-                }
-            }
-            cand_faces.push(f.clone());
-            let mut it_f = occt_topo::topods::Iterator::new(f, true, true);
-            while it_f.more() {
-                let w = it_f.value();
-                if w.shape_type() == ShapeEnum::Wire {
-                    let mut it_w = occt_topo::topods::Iterator::new(w, true, true);
-                    while it_w.more() {
-                        let e = it_w.value();
-                        if !solid_edges.contains(&ShapeKey(e.clone())) {
-                            ef_map
-                                .entry_or_default(ShapeKey(e.clone()))
-                                .push(f.clone());
-                        }
-                        it_w.next();
-                    }
-                }
-                it_f.next();
-            }
-        }
-        own_if_set.clear();
-
-        // Build connexity blocks of candidate faces bounded by solid edges and classify one face per block.
-        let mut mf_done: HashSet<ShapeKey> = HashSet::new();
-        let mut mef_ds: IndexedDataMap<ShapeKey, Vec<(Shape, Edge)>> = IndexedDataMap::new();
-        let mut in_faces: Vec<Shape> = Vec::new();
-
-        for f_start in &cand_faces {
-            if !mf_done.insert(ShapeKey(f_start.clone())) {
-                continue;
-            }
-            let mut lcb: Vec<Shape> = vec![f_start.clone()];
-            let mut face_to_classify: Option<Face> = None;
-
-            let mut bi = 0;
-            while bi < lcb.len() {
-                let f = lcb[bi].clone();
-                bi += 1;
-                let mut it_f = occt_topo::topods::Iterator::new(&f, true, true);
-                while it_f.more() {
-                    let w = it_f.value();
-                    if w.shape_type() == ShapeEnum::Wire {
-                        let mut it_w = occt_topo::topods::Iterator::new(w, true, true);
-                        while it_w.more() {
-                            let es = it_w.value();
-                            let degen = es
-                                .as_edge()
-                                .map(|e| brep_tool::degenerated(&e))
-                                .unwrap_or(false);
-                            if solid_edges.contains(&ShapeKey(es.clone())) || degen {
-                                if face_to_classify.is_none() {
-                                    face_to_classify = f.as_face();
-                                }
-                            } else if let Some(lf) = ef_map.get(&ShapeKey(es.clone())) {
-                                for f_add in lf {
-                                    if mf_done.insert(ShapeKey(f_add.clone())) {
-                                        lcb.push(f_add.clone());
-                                    }
-                                }
-                            }
-                            it_w.next();
-                        }
-                    }
-                    it_f.next();
-                }
-            }
-
-            // Vertex bounding box quick reject when solid box is bounded.
-            if !box_s.is_whole() {
-                let mut is_out = false;
-                'outer: for bf in &lcb {
-                    let mut exp_v = Explorer::find(bf, ShapeEnum::Vertex);
-                    while exp_v.more() {
-                        if let Some(v) = exp_v.current().as_vertex() {
-                            let mut bbv = BndBox::new();
-                            bbv.add_pnt(&brep_tool::pnt(&v));
-                            bbv.set_gap(brep_tool::tolerance_vertex(&v));
-                            if box_s.is_out(&bbv) {
-                                is_out = true;
-                                break 'outer;
-                            }
-                        }
-                        exp_v.next();
-                    }
-                }
-                if is_out {
-                    continue;
-                }
-            }
-
-            let Some(f_cls) = face_to_classify.or_else(|| f_start.as_face()) else {
-                continue;
-            };
-            if mef_ds.is_empty() {
-                let mut exp_f = Explorer::find(sol_s, ShapeEnum::Face);
-                while exp_f.more() {
-                    let fs = exp_f.current().clone();
-                    let mut exp_e = Explorer::find(&fs, ShapeEnum::Edge);
-                    while exp_e.more() {
-                        let es = exp_e.current();
-                        if let Some(e) = es.as_edge() {
-                            mef_ds
-                                .entry_or_default(ShapeKey(es.clone()))
-                                .push((fs.clone(), e));
-                        }
-                        exp_e.next();
-                    }
-                    exp_f.next();
-                }
-            }
-            if is_internal_face_with_edge_map(
-                &f_cls,
-                solid,
-                &mef_ds,
-                &solid_edges,
-                precision::confusion(),
-                ctx,
-            ) {
-                in_faces.extend(lcb);
-            }
-        }
-
-        in_faces
+        });
+        let own = solids_if.get(&key).map_or(&[][..], |v| &v[..]);
+        faces_in_solid(solid, &bx, own, &boxed, &tree, ctx)
     });
-    for ((sol_s, _), in_faces) in solids.into_iter().zip(inside) {
-        in_parts.add(ShapeKey(sol_s.clone()), in_faces);
+    let mut in_parts: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+    for (solid, in_faces) in tasks.into_iter().zip(inside) {
+        in_parts.add(ShapeKey(solid.into_shape()), in_faces);
+    }
+    in_parts
+}
+
+/// The edges of a face, by the wires.
+fn edges_of_wires(f: &Shape) -> Vec<Shape> {
+    let wires = f.children(true, true).into_iter().filter(|w| w.shape_type() == ShapeEnum::Wire);
+    wires.flat_map(|w| w.children(true, true)).collect()
+}
+
+/// `BOPAlgo_FillIn3DParts::Perform`: the faces inside one solid. Faces that hang together without crossing the solid lie
+/// all inside or all outside, so one of them is asked.
+fn faces_in_solid(
+    solid: &Solid,
+    box_s: &BndBox,
+    own_internal: &[Shape],
+    boxed: &[(Shape, BndBox)],
+    tree: &BoxTree,
+    ctx: &mut Context,
+) -> Vec<Shape> {
+    let mut indices = tree.select(box_s);
+    if indices.is_empty() {
+        return Vec::new();
+    }
+    let mut own_edges: IndexedSet<ShapeKey> = IndexedSet::new();
+    map_shapes_type(solid.as_shape(), ShapeEnum::Edge, &mut own_edges);
+    let mut own_faces: IndexedSet<ShapeKey> = IndexedSet::new();
+    map_shapes_type(solid.as_shape(), ShapeEnum::Face, &mut own_faces);
+    let is_empty = own_faces.is_empty();
+    for f in own_internal {
+        own_faces.add(ShapeKey(f.clone()));
+    }
+    indices.retain(|&i| !own_faces.contains(&ShapeKey(boxed[i as usize].0.clone())));
+    indices.sort_unstable();
+    let candidates: Vec<&Shape> = indices.iter().map(|&i| &boxed[i as usize].0).collect();
+    if is_empty {
+        return candidates.into_iter().cloned().collect();
     }
 
-    in_parts
+    let mut faces_by_edge: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+    if candidates.len() > 1 {
+        for f in &candidates {
+            for e in edges_of_wires(f) {
+                faces_by_edge.entry_or_default(ShapeKey(e)).push((*f).clone());
+            }
+        }
+    }
+    let mut faces_of_solid: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
+    let mut done: HashSet<ShapeKey> = HashSet::new();
+    let mut in_faces = Vec::new();
+    for start in candidates {
+        if !done.insert(ShapeKey(start.clone())) {
+            continue;
+        }
+        // MakeConnexityBlock
+        let mut block = vec![start.clone()];
+        let mut to_classify: Option<Shape> = None;
+        let mut i = 0;
+        while !faces_by_edge.is_empty() && i < block.len() {
+            let f = block[i].clone();
+            i += 1;
+            for e in edges_of_wires(&f) {
+                let key = ShapeKey(e.clone());
+                if own_edges.contains(&key) || e.as_edge().is_some_and(|e| brep_tool::degenerated(&e)) {
+                    to_classify.get_or_insert_with(|| f.clone());
+                    continue;
+                }
+                for next in faces_by_edge.get(&key).into_iter().flatten() {
+                    if done.insert(ShapeKey(next.clone())) {
+                        block.push(next.clone());
+                    }
+                }
+            }
+        }
+        if !box_s.is_whole() && block.iter().any(|f| has_vertex_outside(f, box_s)) {
+            continue;
+        }
+        if faces_of_solid.is_empty() {
+            map_shapes_and_ancestors(solid.as_shape(), ShapeEnum::Edge, ShapeEnum::Face, &mut faces_of_solid);
+        }
+        let Some(asked) = to_classify.as_ref().unwrap_or(start).as_face() else { continue };
+        if is_internal_face(&asked, solid, &faces_of_solid, precision::confusion(), ctx) {
+            in_faces.append(&mut block);
+        }
+    }
+    in_faces
+}
+
+fn has_vertex_outside(f: &Shape, bx: &BndBox) -> bool {
+    let mut exp = Explorer::find(f, ShapeEnum::Vertex);
+    while exp.more() {
+        if let Some(v) = exp.current().as_vertex() {
+            let mut b = BndBox::new();
+            b.add_pnt(&brep_tool::pnt(&v));
+            b.set_gap(brep_tool::tolerance_vertex(&v));
+            if bx.is_out(&b) {
+                return true;
+            }
+        }
+        exp.next();
+    }
+    false
 }
 
 /// `BOPAlgo_Tools::FillInternals`.
@@ -1884,7 +1085,7 @@ pub fn fill_internals(
     }
 
     let bb = BRepBuilder;
-    let mut in_faces_map: HashMap<ShapeKey, (Shape, Vec<Shape>)> = HashMap::new();
+    let mut in_faces_map: IndexedDataMap<ShapeKey, Vec<Shape>> = IndexedDataMap::new();
     for s in solids {
         let Some(sd) = s.as_solid() else {
             continue;
@@ -1894,11 +1095,7 @@ pub fn fill_internals(
             let state = compute_state_by_one_point(&part, &sd, precision::confusion(), ctx);
             if state == State::In {
                 if part.shape_type() == ShapeEnum::Face {
-                    in_faces_map
-                        .entry(ShapeKey(s.clone()))
-                        .or_insert_with(|| (s.clone(), Vec::new()))
-                        .1
-                        .push(part);
+                    in_faces_map.entry_or_default(ShapeKey(s.clone())).push(part);
                 } else {
                     let _ = bb.add(s, &part.oriented_shape(Orientation::Internal));
                 }
@@ -1909,9 +1106,10 @@ pub fn fill_internals(
         l_parts = remaining;
     }
 
-    for (_, (sd, faces)) in in_faces_map {
+    for i in 0..in_faces_map.len() {
+        let Some((ShapeKey(sd), faces)) = in_faces_map.get_index(i) else { continue };
         let cf = bb.make_compound().into_shape();
-        for f in &faces {
+        for f in faces {
             let _ = bb.add(&cf, f);
         }
         let blocks = make_connexity_blocks_compounds(&cf, ShapeEnum::Edge, ShapeEnum::Face);
@@ -1922,24 +1120,7 @@ pub fn fill_internals(
                 let _ = bb.add(&sh, &exp_f.current().oriented_shape(Orientation::Internal));
                 exp_f.next();
             }
-            let _ = bb.add(&sd, &sh);
+            let _ = bb.add(sd, &sh);
         }
     }
-}
-
-/// Helper: 2D angle of `Dir2d` in `[0, 2*PI)` from `+X` (`WireSplitter_1.cxx:Angle`).
-#[allow(dead_code)]
-pub(crate) fn angle_2d_dir(d: &Dir2d) -> f64 {
-    let ref_d = Dir2d::new(1.0, 0.0).unwrap();
-    let mut a = ref_d.angle(d);
-    if a < 0.0 {
-        a += std::f64::consts::PI + std::f64::consts::PI;
-    }
-    a
-}
-
-/// Helper: `Line2d` construct check used by `WireSplitter_1.cxx`.
-#[allow(dead_code)]
-pub(crate) fn make_line2d(p: Pnt2d, d: Dir2d) -> std::sync::Arc<Curve2d> {
-    std::sync::Arc::new(Curve2d::Line(Line2d::from_pnt_dir(p, d)))
 }

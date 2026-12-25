@@ -31,7 +31,7 @@ use occt_topo::{
 use crate::bopalgo::builder::Builder as BopBuilder;
 use crate::bopalgo::builder_shape::BuilderShapeState;
 use crate::bopalgo::builder_solid::BuilderSolid;
-use crate::brepalgoapi::fuse::Fuse;
+use crate::brepalgoapi::Fuse;
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
 use crate::shape_ext::{ShapeExt, ShapeKey};

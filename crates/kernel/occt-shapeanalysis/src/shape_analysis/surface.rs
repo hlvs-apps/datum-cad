@@ -9,7 +9,8 @@ use occt_bnd::BndBox;
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::ExtFlag;
-use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface, SurfaceType};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Shape, Surface, SurfaceOfRevolution, SurfaceType};
+use occt_approx2::iso_curve::iso_curve;
 use occt_gp::{elslib, Pnt, Pnt2d, precision, Vec3};
 
 use crate::shape_analysis::curve::ShapeAnalysisCurve;
@@ -38,8 +39,71 @@ fn restrict_bounds(uf: &mut f64, ul: &mut f64, vf: &mut f64, vl: &mut f64) {
 }
 
 fn compute_iso(surf: &HSurface, utype: bool, par: f64) -> Option<HCurve> {
-    let res = if utype { surf.u_iso(par) } else { surf.v_iso(par) };
-    res.ok().map(Arc::new)
+    iso_curve(surf, utype, par).ok().map(Arc::new)
+}
+
+/// Where the meridian of a turned surface meets the axis between `vf` and `vl`: the parameters, and how far it stays away.
+fn poles_inside(s: &SurfaceOfRevolution, vf: f64, vl: f64) -> Vec<(f64, f64)> {
+    const STEPS: usize = 8;
+    const HALVES: usize = 60;
+    let Ok(meridian) = GeomAdaptorCurve::new(s.basis_curve()) else { return Vec::new() };
+    let (origin, axis) = (*s.location(), Vec3::from_dir(s.direction()));
+    let across = |p: Vec3| p - axis * p.dot(&axis);
+    let place = |v: f64| meridian.d1(v).map(|d| (across(Vec3::from_points(&origin, &d.p)), across(d.d1))).ok();
+
+    let mut knots = if precision::is_infinite(vf) || precision::is_infinite(vl) {
+        // Of the curves without an end only a line is asked for.
+        let (Curve::Line(_), Some((p, d))) = (s.basis_curve().as_ref(), place(0.)) else { return Vec::new() };
+        if d.magnitude() < precision::angular() {
+            return Vec::new();
+        }
+        let v = -p.dot(&d) / d.dot(&d);
+        vec![(v - 1.).max(vf), (v + 1.).min(vl)]
+    } else {
+        let inner = meridian.intervals(Shape::CN).unwrap_or_default();
+        std::iter::once(vf).chain(inner.into_iter().filter(|v| (vf..vl).contains(v))).chain([vl]).collect()
+    };
+    knots.dedup();
+    let mut all = Vec::new();
+    for k in knots.windows(2) {
+        let steps = if knots.len() == 2 { 4 * STEPS } else { STEPS };
+        all.extend((0..steps).map(|i| k[0] + (k[1] - k[0]) * i as f64 / steps as f64));
+    }
+    all.extend(knots.last());
+    let Some(places) = all.iter().map(|&v| Some((v, place(v)?))).collect::<Option<Vec<_>>>() else { return Vec::new() };
+
+    // The meridian lies in a plane with the axis: how far it is from the axis has a sign.
+    let far = |p: &(f64, (Vec3, Vec3))| p.1 .0.magnitude();
+    let Some(side) = places.iter().max_by(|a, b| far(a).total_cmp(&far(b))).map(|p| p.1 .0) else { return Vec::new() };
+    if side.magnitude() < precision::confusion() {
+        return Vec::new();
+    }
+    let side = side * (1. / side.magnitude());
+    let mut poles: Vec<(f64, f64)> = Vec::new();
+    for w in places.windows(2) {
+        // It touches the axis where the distance is least, or crosses it where the sign changes.
+        for touches in [true, false] {
+            let of = |p: &(Vec3, Vec3)| if touches { p.1.dot(&side) } else { p.0.dot(&side) };
+            let (mut a, mut b) = (w[0].0, w[1].0);
+            let first = of(&w[0].1);
+            if first * of(&w[1].1) > 0. {
+                continue;
+            }
+            for _ in 0..HALVES {
+                let mid = 0.5 * (a + b);
+                let Some(at) = place(mid) else { break };
+                *(if of(&at) * first > 0. { &mut a } else { &mut b }) = mid;
+            }
+            let v = 0.5 * (a + b);
+            let Some((p, _)) = place(v) else { continue };
+            let small = 1e-6 * (vl - vf).min(1.);
+            let is_new = poles.iter().all(|q| (q.0 - v).abs() > small);
+            if p.magnitude() <= precision::confusion() && is_new && v - vf > small && vl - v > small {
+                poles.push((v, p.magnitude()));
+            }
+        }
+    }
+    poles
 }
 
 /// `ShapeAnalysis_Surface`: surface analysis, singularity detection, closedness checks,
@@ -50,13 +114,13 @@ pub struct ShapeAnalysisSurface {
     ext_ps: Option<ExtPS>,
     ext_ok: bool,
     nb_deg: i32,
-    preci: [f64; 4],
-    p3d: [Pnt; 4],
-    first_p2d: [Pnt2d; 4],
-    last_p2d: [Pnt2d; 4],
-    first_par: [f64; 4],
-    last_par: [f64; 4],
-    u_iso_deg: [bool; 4],
+    preci: Vec<f64>,
+    p3d: Vec<Pnt>,
+    first_p2d: Vec<Pnt2d>,
+    last_p2d: Vec<Pnt2d>,
+    first_par: Vec<f64>,
+    last_par: Vec<f64>,
+    u_iso_deg: Vec<bool>,
     isos: bool,
     iso_boxes: bool,
     iso_uf: Option<HCurve>,
@@ -88,13 +152,13 @@ impl ShapeAnalysisSurface {
             ext_ps: None,
             ext_ok: false,
             nb_deg: -1,
-            preci: [0.0; 4],
-            p3d: [Pnt::new(0.0, 0.0, 0.0); 4],
-            first_p2d: [Pnt2d::new(0.0, 0.0); 4],
-            last_p2d: [Pnt2d::new(0.0, 0.0); 4],
-            first_par: [0.0; 4],
-            last_par: [0.0; 4],
-            u_iso_deg: [false; 4],
+            preci: vec![0.0; 4],
+            p3d: vec![Pnt::new(0.0, 0.0, 0.0); 4],
+            first_p2d: vec![Pnt2d::new(0.0, 0.0); 4],
+            last_p2d: vec![Pnt2d::new(0.0, 0.0); 4],
+            first_par: vec![0.0; 4],
+            last_par: vec![0.0; 4],
+            u_iso_deg: vec![false; 4],
             isos: false,
             iso_boxes: false,
             iso_uf: None,
@@ -262,9 +326,9 @@ impl ShapeAnalysisSurface {
                 self.first_p2d[3] = Pnt2d::new(su2, sv2);
                 self.last_p2d[3] = Pnt2d::new(su1, sv2);
 
-                self.first_par = [sv1, sv1, su1, su1];
-                self.last_par = [sv2, sv2, su2, su2];
-                self.u_iso_deg = [true, true, false, false];
+                self.first_par = vec![sv1, sv1, su1, su1];
+                self.last_par = vec![sv2, sv2, su2, su2];
+                self.u_iso_deg = vec![true, true, false, false];
 
                 let c1 = self.value(su1, sv1);
                 let c2 = self.value(su1, sv2);
@@ -279,6 +343,26 @@ impl ShapeAnalysisSurface {
                 self.nb_deg = 4;
             }
             _ => {}
+        }
+        // OCCT only looks at the borders. A meridian that is a whole circle also meets the axis between them.
+        let poles = match self.surf.as_ref() {
+            Surface::Revolution(s) => poles_inside(s, sv1, sv2),
+            _ => Vec::new(),
+        };
+        for (v, gap) in poles {
+            let at = self.nb_deg as usize;
+            self.preci.truncate(at);
+            self.p3d.truncate(at);
+            self.first_p2d.truncate(at);
+            self.last_p2d.truncate(at);
+            self.preci.push(gap);
+            self.p3d.push(self.value(su1, v));
+            self.first_p2d.push(Pnt2d::new(su1, v));
+            self.last_p2d.push(Pnt2d::new(su2, v));
+            self.first_par.push(su1);
+            self.last_par.push(su2);
+            self.u_iso_deg.push(false);
+            self.nb_deg += 1;
         }
         self.sort_singularities();
     }
@@ -1289,5 +1373,28 @@ impl ShapeAnalysisSurface {
     pub fn box_vl(&mut self) -> &BndBox {
         self.compute_boxes();
         &self.bnd_vl
+    }
+}
+
+/// A ShapeAnalysis_Surface that several tools share, as they share a handle in C++.
+#[derive(Clone)]
+pub struct HSurfaceAnalysis(std::rc::Rc<std::cell::RefCell<ShapeAnalysisSurface>>);
+
+impl HSurfaceAnalysis {
+    pub fn new(s: ShapeAnalysisSurface) -> Self {
+        HSurfaceAnalysis(std::rc::Rc::new(std::cell::RefCell::new(s)))
+    }
+    pub fn from_surface(s: &HSurface) -> Self {
+        Self::new(ShapeAnalysisSurface::new(s.clone()))
+    }
+    /// True when both are the same object.
+    pub fn is_same(&self, o: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &o.0)
+    }
+    pub fn borrow(&self) -> std::cell::Ref<'_, ShapeAnalysisSurface> {
+        self.0.borrow()
+    }
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, ShapeAnalysisSurface> {
+        self.0.borrow_mut()
     }
 }

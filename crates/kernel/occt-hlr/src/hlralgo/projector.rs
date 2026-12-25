@@ -4,7 +4,6 @@
 use crate::{Error, Result};
 use occt_gp::precision::angular;
 use occt_gp::{Ax2, Dir, Lin, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
-use std::f64::consts::PI;
 
 #[inline]
 fn trsf_type(trsf: &Trsf) -> i32 {
@@ -245,63 +244,27 @@ impl Projector {
         pnt.transform(&self.my_trsf);
     }
 
-    #[inline]
-    pub fn project_2d_in_place(&self, p: &Pnt, pout: &mut Pnt2d) {
-        match self.my_type {
-            // Faithful quirk: OCCT HLRAlgo_Projector.cxx case 0 omits Pout.SetCoord(X, Y).
-            0 => {}
-            1 => *pout = Pnt2d::new(p.x(), p.y()),
-            2 => *pout = Pnt2d::new(p.x(), p.z()),
-            3 => {
-                let xmy05 = (p.x() - p.y()) * 0.5;
-                let z07 = p.z() * 0.7071067811865476;
-                let x = 0.7071067811865476 * (p.x() + p.y());
-                let y = -xmy05 + z07;
-                *pout = Pnt2d::new(x, y);
-            }
-            _ => {
-                let mut p2 = *p;
-                self.transform_pnt(&mut p2);
-                if self.my_persp {
-                    let r = 1.0 - p2.z() / self.my_focus;
-                    *pout = Pnt2d::new(p2.x() / r, p2.y() / r);
-                } else {
-                    *pout = Pnt2d::new(p2.x(), p2.y());
-                }
-            }
-        }
-    }
-
-    #[inline]
+    /// Project(P, Pout). OCCT leaves the point as it was from the view of type 0.
     pub fn project_2d(&self, p: &Pnt) -> Pnt2d {
-        let mut pout = Pnt2d::new(0.0, 0.0);
-        self.project_2d_in_place(p, &mut pout);
-        pout
+        let (x, y, _) = self.project_xyz(p);
+        Pnt2d::new(x, y)
     }
 
-    #[inline]
+    /// Project(P, X, Y, Z)
     pub fn project_xyz(&self, p: &Pnt) -> (f64, f64, f64) {
         match self.my_type {
             0 => {
                 let x07 = p.x() * 0.7071067811865475;
                 let y05 = p.y() * 0.5;
                 let z05 = p.z() * 0.5;
-                (
-                    x07 - y05 + z05,
-                    x07 + y05 - z05,
-                    0.7071067811865475 * (p.y() + p.z()),
-                )
+                (x07 - y05 + z05, x07 + y05 - z05, 0.7071067811865475 * (p.y() + p.z()))
             }
             1 => (p.x(), p.y(), p.z()),
             2 => (p.x(), p.z(), -p.y()),
             3 => {
                 let xmy05 = (p.x() - p.y()) * 0.5;
                 let z07 = p.z() * 0.7071067811865476;
-                (
-                    0.7071067811865476 * (p.x() + p.y()),
-                    -xmy05 + z07,
-                    xmy05 + z07,
-                )
+                (0.7071067811865476 * (p.x() + p.y()), -xmy05 + z07, xmy05 + z07)
             }
             _ => {
                 let mut p2 = *p;
@@ -336,30 +299,19 @@ impl Projector {
         }
     }
 
-    pub fn shoot(&self, x: f64, y: f64) -> Lin {
+    /// Shoot(X, Y): the line of sight through a point of the drawing.
+    pub fn shoot(&self, x: f64, y: f64) -> Result<Lin> {
         let mut l = if self.my_persp {
-            Lin::new(occt_gp::Ax1::new(
-                Pnt::new(0.0, 0.0, self.my_focus),
-                Dir::new(x, y, -self.my_focus).unwrap(),
-            ))
+            Lin::new(occt_gp::Ax1::new(Pnt::new(0.0, 0.0, self.my_focus), Dir::new(x, y, -self.my_focus)?))
         } else {
-            Lin::new(occt_gp::Ax1::new(
-                Pnt::new(x, y, 0.0),
-                Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, -1.0)),
-            ))
+            Lin::new(occt_gp::Ax1::new(Pnt::new(x, y, 0.0), Dir::DZ.reversed()))
         };
         l.transform(&self.my_inv_trsf);
-        l
+        Ok(l)
     }
 
     #[inline]
     pub fn trsf_type(&self) -> i32 {
         self.my_type
-    }
-
-    /// Helper for computing the standard 2D projection direction (`PI/14` grid unused here; kept for convenience).
-    #[allow(dead_code)]
-    pub(crate) fn _pi(&self) -> f64 {
-        PI
     }
 }

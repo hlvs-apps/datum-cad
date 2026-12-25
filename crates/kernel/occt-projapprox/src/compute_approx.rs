@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
 use occt_brepadaptor::SurfaceAdaptor;
-use occt_brepbuilder2::gcpnts::AbscissaPoint;
+use occt_extrema::gcpnts::AbscissaPoint;
 use occt_bspl::bsplclib;
 use occt_convert::comp_bezier::CompBezierCurves2dToBSplineCurve2d;
 use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, GeomCurve2d};
@@ -729,6 +729,7 @@ impl<'a, C: Curve3d + ?Sized> ProjLibFunction<'a, C> {
 }
 
 impl<C: Curve3d + ?Sized> AppContFunction for ProjLibFunction<'_, C> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         0
     }
