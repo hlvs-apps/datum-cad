@@ -268,7 +268,9 @@ pub fn trimmed_on_plane(
         if o.direction().is_parallel(normal, precision::angular()) {
             let of_basis = trimmed_on_plane(o.basis_curve().clone(), f, l, plane)?;
             let of_basis = occt_geom::geom2d::TrimmedCurve2d::new(of_basis, f, l, true, false)?;
-            let offset = if o.direction().dot(normal) > 0. { o.offset() } else { -o.offset() };
+            // The side to the left in the plane is that of its axes, which are left-handed in a mirrored one.
+            let up = pos.x_direction().xyz().crossed(pos.y_direction().xyz());
+            let offset = if o.direction().xyz().dot(up) > 0. { o.offset() } else { -o.offset() };
             return Ok(Arc::new(occt_geom::geom2d::OffsetCurve2d::new(Arc::new(of_basis.into()), offset, true)?.into()));
         }
     }

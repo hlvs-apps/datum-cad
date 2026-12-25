@@ -4,7 +4,7 @@
 
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Curve, Ellipse, GeomCurve, GeomSurface, HCurve, OffsetCurve, Plane, Surface, TrimmedCurve};
-use occt_gp::{Ax2, Dir, Elips, Pnt};
+use occt_gp::{Ax2, Dir, Elips, Pln, Pnt};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Builder, Location};
 use std::sync::Arc;
@@ -20,10 +20,14 @@ fn an_offset_curve_on_planes_of_both_senses() {
             let v = if turned { n.reversed() } else { n };
             let c = Curve::Offset(OffsetCurve::new(ellipse.clone(), offset, v, false).unwrap());
             let c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(Arc::new(c), 0.5, 4., true, true).unwrap()));
-            for normal in [n, n.reversed()] {
+            for (normal, mirrored) in [(n, false), (n.reversed(), false), (n, true), (n.reversed(), true)] {
                 let e = Builder.make_edge(Some(c.clone()), 1e-7);
                 Builder.range(&e, 0.5, 4., false).unwrap();
-                let s = Arc::new(Surface::Plane(Plane::from_pnt_dir(Pnt::new(at.x() + 2., at.y() + 1., at.z()), normal)));
+                let mut axes = *Plane::from_pnt_dir(Pnt::new(at.x() + 2., at.y() + 1., at.z()), normal).pln().position();
+                if mirrored {
+                    axes.y_reverse();
+                }
+                let s = Arc::new(Surface::Plane(Plane::from_pln(&Pln::new(axes))));
                 let (p, f, l) = bt::curve_on_plane(&e, Some(&s), &Location::default()).unwrap();
                 let p = p.unwrap();
                 assert_eq!((f, l), (0.5, 4.));
