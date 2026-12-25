@@ -54,6 +54,16 @@ pub(crate) fn bound<'a>(map: &'a mut IndexedDataMapOfShape<Vec<Shape>>, key: &Sh
     l
 }
 
+/// `NCollection_DataMap::Bind`: a key that is there gets the new value.
+pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, v: V) {
+    match map.change_seek(key) {
+        Some(x) => *x = v,
+        None => {
+            map.add(key, v);
+        }
+    }
+}
+
 /// What the shape is made of directly.
 pub(crate) fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
@@ -381,7 +391,9 @@ fn make_new_shape_no_loc(
 // EdgeToBSpline (from BRepFill_NSections.cxx & BRepOffsetAPI_ThruSections.cxx)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
+/// `EdgeToBSpline`, as `BRepFill_NSections` has it (every curve is approximated) or as `BRepOffsetAPI_ThruSections` has
+/// it (`only_conics`; other curves are converted). None: the edge has no curve.
+pub(crate) fn edge_to_bspline(edge: &Edge, only_conics: bool) -> Result<Option<BSplineCurve>> {
     let mut bs = if tool::degenerated(edge) {
         let knots = vec![0.0, 1.0];
         let mults = vec![2, 2];
@@ -390,14 +402,17 @@ pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
         BSplineCurve::new(poles, knots, mults, 1, false)?
     } else {
         let (c_opt, loc, first, last) = tool::curve(edge);
-        let c = c_opt.ok_or(Error::NullObject("EdgeToBSpline: null 3D curve"))?;
-        let trim_c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(
-            c, first, last, true, true,
-        )?));
-        let appr = GeomConvertApproxCurve::from_curve(&trim_c, confusion(), GeomShape::C1, 16, 14)?;
-        let mut b = match appr.curve() {
-            Some(c) if appr.has_result() => c.clone(),
-            _ => curve_to_bspline_curve(&trim_c, ParameterisationType::TgtThetaOver2)?,
+        let Some(c) = c_opt else { return Ok(None) };
+        let trimmed = TrimmedCurve::new(c, first, last, true, true)?;
+        let conic = matches!(&**trimmed.basis_curve(), Curve::Circle(_) | Curve::Ellipse(_) | Curve::Hyperbola(_) | Curve::Parabola(_));
+        let trim_c: HCurve = Arc::new(Curve::Trimmed(trimmed));
+        let mut near = None;
+        if conic || !only_conics {
+            near = GeomConvertApproxCurve::from_curve(&trim_c, confusion(), GeomShape::C1, 16, 14)?.curve().cloned();
+        }
+        let mut b = match near {
+            Some(c) => c,
+            None => curve_to_bspline_curve(&trim_c, ParameterisationType::TgtThetaOver2)?,
         };
         if !loc.is_identity() {
             b.transform(loc.transformation())?;
@@ -411,7 +426,7 @@ pub(crate) fn edge_to_bspline(edge: &Edge) -> Result<BSplineCurve> {
     if edge.orientation() == Orientation::Reversed {
         bs.reverse();
     }
-    Ok(bs)
+    Ok(Some(bs))
 }
 
 // ---------------------------------------------------------------------------

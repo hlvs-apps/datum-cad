@@ -32,7 +32,7 @@ use occt_topo::top_exp;
 use occt_topo::top_tools::IndexedDataMapOfShape;
 use occt_topo::topods::{Builder, Edge, Shape, Vertex, Wire};
 
-use crate::helpers::{brep_lprop_continuity, edge_to_bspline, wire_edges};
+use crate::helpers::{bind, brep_lprop_continuity, edge_to_bspline, wire_edges};
 use crate::{Error, Result};
 
 /// Trait porting `BRepFill_SectionLaw`.
@@ -54,16 +54,6 @@ pub trait SectionLaw {
     fn edge(&self, index: usize) -> Option<&Edge>;
     fn init_wire_iter(&mut self, w: &Wire) -> Result<()>;
     fn current_edge(&mut self) -> Result<Edge>;
-}
-
-/// `NCollection_DataMap::Bind`: a key that is there gets the new value.
-fn bind(map: &mut IndexedDataMapOfShape<i32>, e: &Edge, v: i32) {
-    match map.change_seek(e.as_shape()) {
-        Some(x) => *x = v,
-        None => {
-            map.add(e.as_shape(), v);
-        }
-    }
 }
 
 /// Evaluate gap tolerance between two adjacent section laws at `param`.
@@ -219,7 +209,7 @@ impl ShapeLaw {
             };
             ii += 1;
             my_edges.push(e.as_shape().clone());
-            bind(&mut my_indices, &e, ii as i32);
+            bind(&mut my_indices, e.as_shape(), ii as i32);
             if build {
                 if e.orientation() == Orientation::Reversed {
                     let mut cbis = (*c).clone();
@@ -520,12 +510,13 @@ fn totalsurf(
             }
         } else {
             let mut prev_edge = edges[0][j].clone();
-            let first_bs = edge_to_bspline(&prev_edge)?;
+            let no_curve = || Error::NullObject("EdgeToBSpline: null 3D curve");
+            let first_bs = edge_to_bspline(&prev_edge, false)?.ok_or_else(no_curve)?;
             let mut comp = CompCurveToBSplineCurve::new(ParameterisationType::TgtThetaOver2);
             let _ = comp.add(&Curve::BSpline(first_bs), confusion(), true, false, 1)?;
             for i in 1..nb_edges {
                 let next_edge = edges[i][j].clone();
-                let next_bs = edge_to_bspline(&next_edge)?;
+                let next_bs = edge_to_bspline(&next_edge, false)?.ok_or_else(no_curve)?;
                 let c_next = Curve::BSpline(next_bs);
                 let eps_v = match top_exp::common_vertex(&prev_edge, &next_edge) {
                     Some(v) => tool::tolerance_vertex(&v),
@@ -752,7 +743,7 @@ impl NSections {
                     } else {
                         -((ii + 1) as i32)
                     };
-                    bind(&mut self.my_indices, e, sign);
+                    bind(&mut self.my_indices, e.as_shape(), sign);
                 }
                 ii += 1;
             }

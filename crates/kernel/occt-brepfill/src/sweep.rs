@@ -44,6 +44,7 @@ use occt_topo::top_loc::Location;
 use occt_topo::topods::{self, Builder, Edge, Face, Iterator as TIterator, Shape, Shell, Vertex, Wire};
 
 use crate::enums::TransitionStyle;
+use crate::helpers::bind;
 use crate::location_law::LocationLaw;
 use crate::section_law::SectionLaw;
 use crate::{Error, Result};
@@ -341,17 +342,6 @@ fn force_edge_tol(e: &Edge, tol: f64) {
     if let Some(tsh) = e.as_shape().tshape() {
         if let Some(mut te) = tsh.edge_data_mut() {
             te.tolerance = tol;
-        }
-    }
-}
-
-
-/// `NCollection_DataMap::Bind`.
-fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, v: V) {
-    match map.change_seek(key) {
-        Some(x) => *x = v,
-        None => {
-            map.add(key, v);
         }
     }
 }
