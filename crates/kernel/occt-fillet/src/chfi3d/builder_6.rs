@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_Builder_6.cxx`: the approximation of a line of contacts, and its simulation
+//! `ChFi3d_Builder_6.cxx`: the approximation of a line of contacts, and its simulation.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use occt_blend::blend::{
     BlendSurfPointFuncInv, BlendSurfRstFunction,
 };
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, HElSpine, HSpine, HSurfData};
-use occt_brepadaptor::{Curve2dAdaptor, SurfaceAdaptor};
+use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{Geom2dAdaptorCurve, HSurface};
 use occt_geomfill::app_blend::AppBlendApprox;
@@ -21,8 +21,7 @@ use occt_math::Vector;
 use occt_topo::{Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 
 use super::Builder;
-use crate::brep_blend::Line;
-use crate::brep_top_adaptor::TopolTool;
+use crate::brep_blend::{HArc, HDomain, Line};
 use crate::error::{Error, Result};
 
 /// `SearchIndex`, ChFi3d_Builder_6.cxx line 94.
@@ -173,10 +172,10 @@ impl Builder {
         h_guide: &HElSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &SurfaceAdaptor,
-        pc2: &Curve2dAdaptor,
-        i2: &mut TopolTool,
+        pc2: &HArc,
+        i2: &HDomain,
         decroch: &mut bool,
         func: &mut dyn BlendSurfRstFunction,
         f_inv: &mut dyn BlendFuncInv,
@@ -206,12 +205,12 @@ impl Builder {
         h_guide: &HElSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        pc1: &Curve2dAdaptor,
-        i1: &mut TopolTool,
+        pc1: &HArc,
+        i1: &HDomain,
         decroch1: &mut bool,
         s2: &SurfaceAdaptor,
-        pc2: &Curve2dAdaptor,
-        i2: &mut TopolTool,
+        pc2: &HArc,
+        i2: &HDomain,
         decroch2: &mut bool,
         func: &mut dyn BlendRstRstFunction,
         f_inv1: &mut dyn BlendSurfCurvFuncInv,
@@ -243,10 +242,10 @@ impl Builder {
         h_guide: &HElSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &SurfaceAdaptor,
-        pc2: &Curve2dAdaptor,
-        i2: &mut TopolTool,
+        pc2: &HArc,
+        i2: &HDomain,
         decroch: &mut bool,
         func: &mut dyn BlendSurfRstFunction,
         f_inv: &mut dyn BlendFuncInv,
@@ -277,12 +276,12 @@ impl Builder {
         h_guide: &HElSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        pc1: &Curve2dAdaptor,
-        i1: &mut TopolTool,
+        pc1: &HArc,
+        i1: &HDomain,
         decroch1: &mut bool,
         s2: &SurfaceAdaptor,
-        pc2: &Curve2dAdaptor,
-        i2: &mut TopolTool,
+        pc2: &HArc,
+        i2: &HDomain,
         decroch2: &mut bool,
         func: &mut dyn BlendRstRstFunction,
         f_inv1: &mut dyn BlendSurfCurvFuncInv,
@@ -317,9 +316,9 @@ impl Builder {
         spine: &HSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &SurfaceAdaptor,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         func: &mut dyn BlendFunction,
         f_inv: &mut dyn BlendFuncInv,
         p_first: f64,
@@ -353,9 +352,9 @@ impl Builder {
         additional_h_guide: &HElSpine,
         lin: &mut Option<Arc<Line>>,
         s1: &SurfaceAdaptor,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &SurfaceAdaptor,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         func: &mut dyn BlendFunction,
         f_inv: &mut dyn BlendFuncInv,
         p_first: f64,

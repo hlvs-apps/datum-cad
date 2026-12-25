@@ -7,7 +7,9 @@
 //! `ChFi3d_Builder_0.{hxx,cxx}`: the functions that all builders use.
 //!
 //! `ChFi3d_BoundFac` and `ChFi3d_BoundSrf` are one template in the C++ (`ChFi3d_BoundSrfImpl`, line 159, with
-//! `ChFi3d_BaseSurface` and `ChFi3d_ApplyBounds`): that part is up to the port
+//! `ChFi3d_BaseSurface` and `ChFi3d_ApplyBounds`): that part is up to the port.
+//!
+//! The header also declares `ChFi3d_EnlargeFace`, which has no body in OCCT.
 
 use occt_blend::chfids::{
     ChFiDSCommonPoint, ChFiDSFaceInterference, ChFiDSMap, ChFiDSRegul, HElSpine, HSpine, HStripe, HSurfData,

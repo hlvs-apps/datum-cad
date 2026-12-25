@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_Builder_C1.cxx`: the end of one stripe at a vertex
+//! `ChFi3d_Builder_C1.cxx`: the end of one stripe at a vertex.
 
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, HStripe};
 use occt_brepadaptor::{BRepAdaptorSurface, Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};

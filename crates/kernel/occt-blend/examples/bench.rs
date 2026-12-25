@@ -116,7 +116,7 @@ fn main() {
         let mut rng = Rng(0x0fed_cba9_8765_4321);
         let mut er = BlendFuncEvolRad::new(pl1.clone(), pl2.clone(), sp_lin.clone(), law.clone());
         er.set_section_shape(SectionShape::Rational);
-        er.set(1);
+        er.set_choix(1);
         let mut x = Vector::new(1, 4);
         let mut f = Vector::new(1, 4);
         let mut d = Matrix::new(1, 4, 1, 4);

@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_FilBuilder_C2.cxx`: two fillets at a vertex
+//! `ChFi3d_FilBuilder_C2.cxx`: two fillets at a vertex.
 
 use occt_blend::chfids::HStripe;
 use occt_brepadaptor::BRepAdaptorSurface;

@@ -6,7 +6,7 @@
 
 //! `ChFi3d`: the builder of fillets and chamfers, one file for each C++ file.
 //!
-//! # How the classes map
+//! # How the classes map.
 //!
 //! `ChFi3d_Builder` is the struct [`Builder`] with all members; [`BuilderKind`] says which of the C++ classes below it
 //! it is and holds the member that class adds. [`FilBuilder`] and [`ChBuilder`] (and `FilletSurf_InternalBuilder`) wrap
@@ -15,7 +15,7 @@
 //! `PerformSurf` that differ in their arguments are `_rst1` (the first support is a curve on a face), `_rst2` (the
 //! second one) and `_rst_rst` (both); `ComputeData`, `SimulData` and `CompleteData` are named the same way.
 //!
-//! # How the C++ types map
+//! # How the C++ types map.
 //!
 //! The rules are those of `occt_topopebrep`. For this module they mean:
 //! - `ChFiDS_SurfData`, `ChFiDS_ElSpine`, `ChFiDS_Spine` and `ChFiDS_Stripe` are changed through more than one handle:
@@ -28,7 +28,9 @@
 //!   `&BRepAdaptorSurface`; where the C++ changes the adaptor or puts in another one it is `&mut`; where it may be null
 //!   it is an `Option`. `Adaptor3d_Surface` is `SurfaceAdaptor`; it remembers its face, so the C++ casts to
 //!   `BRepAdaptor_Surface` are `BRepAdaptorSurface::from_surface` and `SurfaceAdaptor::brep_face`.
-//! - `Adaptor3d_TopolTool` has state in its iterators and is `&mut TopolTool`, also where the C++ handle is const.
+//! - `BRepTopAdaptor_TopolTool` and `Adaptor3d_TopolTool` are `brep_blend::HDomain`; `Initialize` is a new domain in the
+//!   `&mut` argument. The handles of `BRepAdaptor_Curve2d` and those of `Adaptor2d_Curve2d` that a walk gets are
+//!   `brep_blend::HArc`, which `Arc::ptr_eq` compares.
 //! - Geometry is `HCurve`, `HSurface` and `HCurve2d`; an `occ::handle<Geom_Curve>&` that is filled is
 //!   `&mut Option<HCurve>`. The C++ never changes such an object that others hold, but for a pcurve that it makes itself.
 //! - `Blend_Function` and its kin are `&mut dyn` traits, `math_Vector` is `occt_math::Vector`.

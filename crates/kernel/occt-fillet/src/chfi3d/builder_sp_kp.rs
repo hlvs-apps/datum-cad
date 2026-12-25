@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_Builder_SpKP.cxx`: surfaces known in advance, cut at the bounds of the faces
+//! `ChFi3d_Builder_SpKP.cxx`: surfaces known in advance, cut at the bounds of the faces.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ use occt_topo::{Edge, Orientation, Vertex};
 use occt_topopebrep::ds::DataStructure;
 
 use super::Builder;
-use crate::brep_top_adaptor::{HArc, TopolTool};
+use crate::brep_blend::{HArc, HDomain};
 use crate::error::{Error, Result};
 use crate::geom2d_hatch::{Domain, Hatcher, PointOnElement};
 
@@ -135,9 +135,9 @@ impl Builder {
         spine: &HSpine,
         iedge: i32,
         s1: &SurfaceAdaptor,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &SurfaceAdaptor,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         intf: &mut bool,
         intl: &mut bool,
     ) -> Result<bool> {

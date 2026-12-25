@@ -9,7 +9,7 @@ use occt_math::{Function, FunctionRoots, FunctionWithDerivative};
 /// A 2D array of vectors indexed from 0 (NCollection_Array2<gp_Vec> with lower bounds 0); entries start at zero
 /// like gp_Vec's default constructor.
 #[derive(Clone, Debug)]
-pub(crate) struct VecArray2 {
+pub struct VecArray2 {
     rows: usize,
     cols: usize,
     data: Vec<Vec3>,
@@ -18,25 +18,25 @@ pub(crate) struct VecArray2 {
 #[allow(dead_code)]
 impl VecArray2 {
     /// Rows 0..=upper_row, columns 0..=upper_col.
-    pub(crate) fn new(upper_row: usize, upper_col: usize) -> VecArray2 {
+    pub fn new(upper_row: usize, upper_col: usize) -> VecArray2 {
         let (rows, cols) = (upper_row + 1, upper_col + 1);
         VecArray2 { rows, cols, data: vec![Vec3::new(0.0, 0.0, 0.0); rows * cols] }
     }
     #[inline]
-    pub(crate) fn upper_row(&self) -> usize {
+    pub fn upper_row(&self) -> usize {
         self.rows - 1
     }
     #[inline]
-    pub(crate) fn upper_col(&self) -> usize {
+    pub fn upper_col(&self) -> usize {
         self.cols - 1
     }
     #[inline]
-    pub(crate) fn get(&self, i: usize, j: usize) -> Vec3 {
+    pub fn get(&self, i: usize, j: usize) -> Vec3 {
         assert!(i < self.rows && j < self.cols, "NCollection_Array2 index out of range");
         self.data[i * self.cols + j]
     }
     #[inline]
-    pub(crate) fn set(&mut self, i: usize, j: usize, v: Vec3) {
+    pub fn set(&mut self, i: usize, j: usize, v: Vec3) {
         assert!(i < self.rows && j < self.cols, "NCollection_Array2 index out of range");
         self.data[i * self.cols + j] = v;
     }
@@ -44,7 +44,7 @@ impl VecArray2 {
 
 /// CSLib_NormalStatus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NormalStatus {
+pub enum NormalStatus {
     Singular,
     Defined,
     InfinityOfSolutions,
@@ -64,7 +64,7 @@ fn dir_of(v: Vec3) -> Dir {
 }
 
 /// CSLib::Normal(D1U, D1V, MagTol, Status, Normal).
-pub(crate) fn normal_d1(d1u: &Vec3, d1v: &Vec3, mag_tol: f64) -> (NormalStatus, Option<Dir>) {
+pub fn normal_d1(d1u: &Vec3, d1v: &Vec3, mag_tol: f64) -> (NormalStatus, Option<Dir>) {
     let d1u_mag = d1u.magnitude();
     let d1v_mag = d1v.magnitude();
     let n_mag = d1u.crossed(d1v).magnitude();
@@ -139,7 +139,7 @@ const ROOT_FINDING_TOL: f64 = 1e-5;
 
 /// CSLib::Normal(MaxOrder, DerNUV, SinTol, U, V, Umin, Umax, Vmin, Vmax, Status, Normal, OrderU, OrderV).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn normal_singular(
+pub fn normal_singular(
     max_order: i32,
     der_nuv: &VecArray2,
     sin_tol: f64,
@@ -276,7 +276,7 @@ pub(crate) fn normal_singular(
 }
 
 /// CSLib::DNNUV(Nu, Nv, DerSurf): the (Nu, Nv) derivative of D1U ^ D1V.
-pub(crate) fn dnnuv(nu: usize, nv: usize, der_surf: &VecArray2) -> Vec3 {
+pub fn dnnuv(nu: usize, nv: usize, der_surf: &VecArray2) -> Vec3 {
     let mut r = Vec3::new(0.0, 0.0, 0.0);
     for i in 0..=nu {
         for j in 0..=nv {
@@ -292,7 +292,7 @@ pub(crate) fn dnnuv(nu: usize, nv: usize, der_surf: &VecArray2) -> Vec3 {
 
 /// CSLib::DNNormal: the (Nu, Nv) derivative of the normalised normal, from the derivatives of the non-normalised
 /// one; (iduref, idvref) is the first non-null derivative found by [`normal_singular`].
-pub(crate) fn dnnormal(nu: usize, nv: usize, der_nuv: &VecArray2, iduref: usize, idvref: usize) -> Vec3 {
+pub fn dnnormal(nu: usize, nv: usize, der_nuv: &VecArray2, iduref: usize, idvref: usize) -> Vec3 {
     let k = nu + nv;
     let n = k + 1;
     let mut vn = vec![Vec3::new(0.0, 0.0, 0.0); n * n];

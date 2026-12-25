@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_Builder_C2.cxx`: two stripes that end at a vertex, by intersection
+//! `ChFi3d_Builder_C2.cxx`: two stripes that end at a vertex, by intersection.
 
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface};
 

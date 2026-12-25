@@ -7,8 +7,6 @@
 //! Private helper porting the circular-section subset of OCCT 8.0.2
 //! `ModelingAlgorithms/TKGeomAlgo/GeomFill/{GeomFill.cxx, GeomFill_PolynomialConvertor.cxx,
 //! GeomFill_QuasiAngularConvertor.cxx}` used by `BlendFunc`.
-//!
-//! Recorded as a follow-up in `docs/occt-blend.md` to expose from `occt-geomfill`.
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -21,11 +19,13 @@ use occt_geom::{Circle, Curve, TrimmedCurve};
 use occt_gp::{Ax2, Mat, Pnt, Vec3, XYZ};
 use occt_math::{Matrix, Vector};
 
+use crate::error::Result;
+
 const NULL_ANGLE: f64 = 1.0e-6;
 
 /// `GeomFill::GetShape(MaxAng, NbPoles, NbKnots, Degree, TConv)`.
 #[allow(dead_code)]
-pub(crate) fn get_shape(
+pub fn get_shape(
     max_ang: f64,
     t_conv: &mut ParameterisationType,
 ) -> (i32, i32, i32) {
@@ -50,7 +50,7 @@ pub(crate) fn get_shape(
 }
 
 /// `GeomFill::Knots(TConv, TKnots)`.
-pub(crate) fn knots(t_conv: ParameterisationType, t_knots: &mut [f64]) {
+pub fn knots(t_conv: ParameterisationType, t_knots: &mut [f64]) {
     if t_conv != ParameterisationType::QuasiAngular && t_conv != ParameterisationType::Polynomial {
         let mut val = 0.0;
         for k in t_knots.iter_mut() {
@@ -64,7 +64,7 @@ pub(crate) fn knots(t_conv: ParameterisationType, t_knots: &mut [f64]) {
 }
 
 /// `GeomFill::Mults(TConv, TMults)`.
-pub(crate) fn mults(t_conv: ParameterisationType, t_mults: &mut [i32]) {
+pub fn mults(t_conv: ParameterisationType, t_mults: &mut [i32]) {
     match t_conv {
         ParameterisationType::QuasiAngular => {
             t_mults[0] = 7;
@@ -86,24 +86,24 @@ pub(crate) fn mults(t_conv: ParameterisationType, t_mults: &mut [i32]) {
 }
 
 /// `GeomFill::GetTolerance(TConv, AngleMin, Radius, AngularTol, SpatialTol)`.
-pub(crate) fn get_tolerance(
+pub fn get_tolerance(
     t_conv: ParameterisationType,
     angle_min: f64,
     radius: f64,
     angular_tol: f64,
     spatial_tol: f64,
-) -> f64 {
+) -> Result<f64> {
     let pop_ax2 = Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DZ);
-    let c = occt_gp::Circ::new(pop_ax2, radius).unwrap();
+    let c = occt_gp::Circ::new(pop_ax2, radius)?;
     let pop_circle = Curve::Circle(Circle::from_circ(&c));
     let sect = Curve::Trimmed(
-        TrimmedCurve::new(std::sync::Arc::new(pop_circle), 0.0, angle_min.max(0.02), true, true).unwrap(),
+        TrimmedCurve::new(std::sync::Arc::new(pop_circle), 0.0, angle_min.max(0.02), true, true)?,
     );
-    let c_to_bspl = curve_to_bspline_curve(&sect, t_conv).unwrap();
-    let p1 = c_to_bspl.pole(1).unwrap();
-    let p2 = c_to_bspl.pole(2).unwrap();
+    let c_to_bspl = curve_to_bspline_curve(&sect, t_conv)?;
+    let p1 = c_to_bspl.pole(1)?;
+    let p2 = c_to_bspl.pole(2)?;
     let dist = p1.distance(&p2) + spatial_tol;
-    dist * angular_tol / 2.0
+    Ok(dist * angular_tol / 2.0)
 }
 
 fn poly_bh_matrix() -> &'static Matrix {
@@ -257,8 +257,7 @@ fn poly_section_d0(
     poles: &mut [Pnt],
 ) {
     let bh = poly_bh_matrix();
-    let cos_b = angle.cos();
-    let sin_b = angle.sin();
+    let (sin_b, cos_b) = occt_gp::sin_cos(angle);
     let v1 = Vec3::from_points(center, first_pnt);
     let v2 = dir.crossed(&v1);
     let beta = angle / 2.0;
@@ -309,8 +308,7 @@ fn poly_section_d1(
     d_poles: &mut [Vec3],
 ) {
     let bh = poly_bh_matrix();
-    let cos_b = angle.cos();
-    let sin_b = angle.sin();
+    let (sin_b, cos_b) = occt_gp::sin_cos(angle);
     let v1 = Vec3::from_points(center, first_pnt);
     let v2 = dir.crossed(&v1);
     let beta = angle / 2.0;
@@ -383,8 +381,7 @@ fn poly_section_d2(
     d2_poles: &mut [Vec3],
 ) {
     let bh = poly_bh_matrix();
-    let cos_b = angle.cos();
-    let sin_b = angle.sin();
+    let (sin_b, cos_b) = occt_gp::sin_cos(angle);
     let v1 = Vec3::from_points(center, first_pnt);
     let v2 = dir.crossed(&v1);
     let beta = angle / 2.0;
@@ -564,8 +561,7 @@ fn quasi_section_d1(
     let mut v1 = Vec3::from_points(center, first_pnt);
     let mut rot = Mat::default();
     let _ = rot.set_rotation(dir.xyz(), angle / 2.0);
-    let sina = (angle / 2.0).sin();
-    let cosa = (angle / 2.0).cos();
+    let (sina, cosa) = occt_gp::sin_cos(angle / 2.0);
     let mut d = Mat::default();
     d.set_cross(dir.xyz());
     let mut d_prim = Mat::default();
@@ -694,8 +690,7 @@ fn quasi_section_d2(
     let mut v1 = Vec3::from_points(center, first_pnt);
     let mut rot = Mat::default();
     let _ = rot.set_rotation(dir.xyz(), angle / 2.0);
-    let sina = (angle / 2.0).sin();
-    let cosa = (angle / 2.0).cos();
+    let (sina, cosa) = occt_gp::sin_cos(angle / 2.0);
     let mut d = Mat::default();
     d.set_cross(dir.xyz());
     let mut d_prim = Mat::default();
@@ -894,7 +889,7 @@ fn compute_angle(ns1: &Vec3, ns2: &Vec3, nplan: &Vec3) -> (f64, f64, f64) {
 
 /// `GeomFill::GetCircle` (D0).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn get_circle(
+pub fn get_circle(
     t_conv: ParameterisationType,
     ns1: &Vec3,
     ns2: &Vec3,
@@ -905,7 +900,7 @@ pub(crate) fn get_circle(
     center: &Pnt,
     poles: &mut [Pnt],
     weights: &mut [f64],
-) {
+) -> Result<()> {
     let (_cosa, _sina, angle) = compute_angle(ns1, ns2, nplan);
     match t_conv {
         ParameterisationType::QuasiAngular => {
@@ -929,9 +924,8 @@ pub(crate) fn get_circle(
             for i in 1..nb_span {
                 let jj = 2 * i;
                 let lambda = (i as f64) * alpha;
-                let cosa = lambda.cos();
-                let sina = lambda.sin();
-                let temp = crate::blend_func::corde::set_linear_form_2(cosa - 1.0, *ns1, sina, np2);
+                let (sina, cosa) = occt_gp::sin_cos(lambda);
+                let temp = crate::linear::linear2(cosa - 1.0, *ns1, sina, np2);
                 poles[jj] = Pnt::from_xyz(pts1.xyz().added(temp.xyz().multiplied(rayon)));
                 weights[jj] = 1.0;
             }
@@ -947,11 +941,12 @@ pub(crate) fn get_circle(
             }
         }
     }
+    Ok(())
 }
 
 /// `GeomFill::GetCircle` (D1).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn get_circle_d1(
+pub fn get_circle_d1(
     t_conv: ParameterisationType,
     ns1: &Vec3,
     ns2: &Vec3,
@@ -971,7 +966,7 @@ pub(crate) fn get_circle_d1(
     d_poles: &mut [Vec3],
     weights: &mut [f64],
     d_weights: &mut [f64],
-) -> bool {
+) -> Result<bool> {
     let nb_span = (poles.len() - 1) / 2;
     let upp = poles.len() - 1;
     let (cosa, sina, angle) = compute_angle(ns1, ns2, nplan);
@@ -998,7 +993,7 @@ pub(crate) fn get_circle_d1(
                 pts1, tang1, center, d_center, nplan, dnplan, angle, d_angle, poles, d_poles,
                 weights, d_weights,
             );
-            true
+            Ok(true)
         }
         ParameterisationType::Polynomial => {
             poly_section_d1(
@@ -1006,25 +1001,23 @@ pub(crate) fn get_circle_d1(
             );
             weights.fill(1.0);
             d_weights.fill(0.0);
-            true
+            Ok(true)
         }
         _ => {
             let np2 = nplan.crossed(ns1);
             let dnp2 = dnplan.crossed(ns1).added(&nplan.crossed(dn1w));
             let alpha = angle / (nb_span as f64);
-            let cosas2 = (alpha / 2.0).cos();
-            let sinas2 = (alpha / 2.0).sin();
+            let (sinas2, cosas2) = occt_gp::sin_cos(alpha / 2.0);
 
             for i in 1..nb_span {
                 let jj = 2 * i;
                 let lambda = (i as f64) * alpha;
-                let c = lambda.cos();
-                let s = lambda.sin();
-                let temp = crate::blend_func::corde::set_linear_form_2(c - 1.0, *ns1, s, np2);
+                let (s, c) = occt_gp::sin_cos(lambda);
+                let temp = crate::linear::linear2(c - 1.0, *ns1, s, np2);
                 poles[jj] = Pnt::from_xyz(pts1.xyz().added(temp.xyz().multiplied(rayon)));
 
                 let mut dp = Vec3::from_xyz(linform_xyz(d_rayon, temp.xyz(), 0.0, XYZ::default(), tang1.xyz()));
-                let mut t2 = crate::blend_func::corde::set_linear_form_2(-s, *ns1, c, np2);
+                let mut t2 = crate::linear::linear2(-s, *ns1, c, np2);
                 t2.multiply(((i as f64) / (nb_span as f64)) * d_angle);
                 t2 = t2.added(&dn1w.multiplied(c - 1.0).added(&dnp2.multiplied(s)));
                 dp = dp.added(&t2.multiplied(rayon));
@@ -1058,14 +1051,14 @@ pub(crate) fn get_circle_d1(
                 d_weights[i + 1] = d_lambda_w;
                 i += 2;
             }
-            true
+            Ok(true)
         }
     }
 }
 
 /// `GeomFill::GetCircle` (D2).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn get_circle_d2(
+pub fn get_circle_d2(
     t_conv: ParameterisationType,
     ns1: &Vec3,
     ns2: &Vec3,
@@ -1094,7 +1087,7 @@ pub(crate) fn get_circle_d2(
     weights: &mut [f64],
     d_weights: &mut [f64],
     d2_weights: &mut [f64],
-) -> bool {
+) -> Result<bool> {
     let nb_span = (poles.len() - 1) / 2;
     let upp = poles.len() - 1;
     let (cosa, sina, angle) = compute_angle(ns1, ns2, nplan);
@@ -1144,7 +1137,7 @@ pub(crate) fn get_circle_d2(
                 pts1, tang1, d_tang1, center, d_center, d2_center, nplan, dnplan, d2nplan, angle,
                 d_angle, d2_angle, poles, d_poles, d2_poles, weights, d_weights, d2_weights,
             );
-            true
+            Ok(true)
         }
         ParameterisationType::Polynomial => {
             poly_section_d2(
@@ -1154,7 +1147,7 @@ pub(crate) fn get_circle_d2(
             weights.fill(1.0);
             d_weights.fill(0.0);
             d2_weights.fill(0.0);
-            true
+            Ok(true)
         }
         _ => {
             let np2 = nplan.crossed(ns1);
@@ -1164,19 +1157,17 @@ pub(crate) fn get_circle_d2(
             d2np2 = d2np2.added(&dnplan.crossed(dn1w).multiplied(2.0));
 
             let alpha = angle / (nb_span as f64);
-            let cosas2 = (alpha / 2.0).cos();
-            let sinas2 = (alpha / 2.0).sin();
+            let (sinas2, cosas2) = occt_gp::sin_cos(alpha / 2.0);
 
             for i in 1..nb_span {
                 let jj = 2 * i;
                 let lambda = (i as f64) * alpha;
-                let c = lambda.cos();
-                let s = lambda.sin();
-                let temp = crate::blend_func::corde::set_linear_form_2(c - 1.0, *ns1, s, np2);
+                let (s, c) = occt_gp::sin_cos(lambda);
+                let temp = crate::linear::linear2(c - 1.0, *ns1, s, np2);
                 poles[jj] = Pnt::from_xyz(pts1.xyz().added(temp.xyz().multiplied(rayon)));
 
                 let mut dp = Vec3::from_xyz(linform_xyz(d_rayon, temp.xyz(), 0.0, XYZ::default(), tang1.xyz()));
-                let mut dtemp = crate::blend_func::corde::set_linear_form_2(-s, *ns1, c, np2);
+                let mut dtemp = crate::linear::linear2(-s, *ns1, c, np2);
                 let aux = (i as f64) / (nb_span as f64);
                 dtemp.multiply(aux * d_angle);
                 dtemp = dtemp.added(&dn1w.multiplied(c - 1.0).added(&dnp2.multiplied(s)));
@@ -1190,8 +1181,8 @@ pub(crate) fn get_circle_d2(
                     dtemp.xyz(),
                     d_tang1.xyz(),
                 ));
-                let mut t2 = crate::blend_func::corde::set_linear_form_2(c - 1.0, *dn2w, s, d2np2);
-                let dt2 = crate::blend_func::corde::set_linear_form_2(-s, *ns1, c, np2);
+                let mut t2 = crate::linear::linear2(c - 1.0, *dn2w, s, d2np2);
+                let dt2 = crate::linear::linear2(-s, *ns1, c, np2);
                 t2 = t2.added(&dt2.multiplied(aux * aux * d2_angle));
                 let dt3 = Vec3::from_xyz(linform_xyz_3(
                     -s,
@@ -1257,7 +1248,7 @@ pub(crate) fn get_circle_d2(
                 d2_weights[i + 1] = d2_lambda_w;
                 i += 2;
             }
-            true
+            Ok(true)
         }
     }
 }

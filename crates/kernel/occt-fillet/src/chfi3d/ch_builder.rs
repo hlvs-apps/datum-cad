@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_ChBuilder.{hxx,cxx}`: chamfers
+//! `ChFi3d_ChBuilder.{hxx,cxx}`: chamfers.
 
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use occt_math::Vector;
 use occt_topo::{Edge, Face, Shape, State, Vertex};
 
 use super::{Builder, BuilderKind};
-use crate::brep_top_adaptor::TopolTool;
+use crate::brep_blend::HDomain;
 use crate::error::{Error, Result};
 use std::ops::{Deref, DerefMut};
 
@@ -170,9 +170,9 @@ impl Builder {
         spine: &HSpine,
         choix: i32,
         s1: &BRepAdaptorSurface,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &BRepAdaptorSurface,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         tol_guide: f64,
         first: &mut f64,
         last: &mut f64,
@@ -196,8 +196,8 @@ impl Builder {
         choix: i32,
         s1: &mut BRepAdaptorSurface,
         s2: &mut BRepAdaptorSurface,
-        i1: &mut TopolTool,
-        i2: &mut TopolTool,
+        i1: &HDomain,
+        i2: &HDomain,
         par: f64,
         sol_dep: &mut Vector,
         pos1: &mut State,
@@ -214,9 +214,9 @@ impl Builder {
         spine: &HSpine,
         choix: i32,
         s1: &BRepAdaptorSurface,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &BRepAdaptorSurface,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         max_step: f64,
         fleche: f64,
         tol_guide: f64,

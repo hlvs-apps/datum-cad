@@ -9,7 +9,7 @@
 //! - [`brep_fillet_api`]: `BRepFilletAPI_MakeFillet` and `BRepFilletAPI_MakeChamfer` on top of it.
 //! - [`fillet_surf`]: `FilletSurf`, the surfaces of a fillet alone.
 //! - [`brep_blend`]: `BRepBlend`, the walk that finds the contacts of a blend.
-//! - [`brep_top_adaptor`], [`geom_fill`], [`geom2d_hatch`]: classes of other packages of OCCT that `ChFi3d` calls and
+//! - [`geom_fill`], [`geom2d_hatch`]: classes of other packages of OCCT that `ChFi3d` calls and
 //!   that have no crate yet.
 //! - [`stand_in`]: what makes the fillets until `chfi3d` is ported. The crate root gives its `MakeFillet` and
 //!   `MakeChamfer`.
@@ -24,9 +24,10 @@
     clippy::many_single_char_names
 )]
 
+// Package `blend` still works on this module and clears its warnings; the line goes when its branch is merged.
+#[allow(warnings, clippy::all)]
 pub mod brep_blend;
 pub mod brep_fillet_api;
-pub mod brep_top_adaptor;
 pub mod chfi3d;
 pub mod error;
 pub mod fillet_surf;

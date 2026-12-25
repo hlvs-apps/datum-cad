@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_Builder.{hxx,cxx}`: the class, its construction, and `Compute`
+//! `ChFi3d_Builder.{hxx,cxx}`: the class, its construction, and `Compute`.
 
 use std::rc::Rc;
 

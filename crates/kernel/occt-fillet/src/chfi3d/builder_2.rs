@@ -6,13 +6,13 @@
 
 //! `ChFi3d_Builder_2.cxx`: `PerformSetOfSurf` and what it calls: the walk along the guideline.
 //!
-//! `Projection` (line 325) has the `Extrema_ExtPC` of its curve as an argument in the C++; here it makes one
+//! `Projection` (line 325) has the `Extrema_ExtPC` of its curve as an argument in the C++; here it makes one.
 
 use std::rc::Rc;
 
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, HElSpine, HSpine, HStripe, HSurfData};
 use occt_bnd::BndBox;
-use occt_brepadaptor::{BRepAdaptorCurve2d, BRepAdaptorSurface, CurveAdaptor};
+use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{GeomAdaptorSurface, HCurve};
 use occt_gp::{Pnt, Pnt2d, Vec3};
@@ -21,7 +21,7 @@ use occt_topo::{Edge, Face, Orientation, Shape, Vertex};
 use occt_topopebrep::ds::{DataStructure, HDataStructure};
 
 use super::Builder;
-use crate::brep_top_adaptor::TopolTool;
+use crate::brep_blend::{HArc, HDomain};
 use crate::error::{Error, Result};
 
 /// `getCurveOnSurface`, ChFi3d_Builder_2.cxx line 79.
@@ -203,12 +203,12 @@ impl Builder {
         hs3: Option<&BRepAdaptorSurface>,
         pp1: &Pnt2d,
         pp3: &Pnt2d,
-        it1: &mut TopolTool,
+        it1: &mut HDomain,
         hs2: &BRepAdaptorSurface,
         hs4: Option<&BRepAdaptorSurface>,
         pp2: &Pnt2d,
         pp4: &Pnt2d,
-        it2: &mut TopolTool,
+        it2: &mut HDomain,
         max_step: f64,
         fleche: f64,
         tol_guide: f64,
@@ -257,8 +257,8 @@ impl Builder {
         h_guide: &HElSpine,
         hs1: &mut BRepAdaptorSurface,
         hs2: &mut BRepAdaptorSurface,
-        i1: &mut TopolTool,
-        i2: &mut TopolTool,
+        i1: &mut Option<HDomain>,
+        i2: &mut Option<HDomain>,
         p1: &mut Pnt2d,
         p2: &mut Pnt2d,
         first: &mut f64,
@@ -272,13 +272,13 @@ impl Builder {
         spine: &HSpine,
         hs: &mut BRepAdaptorSurface,
         pons: &mut Pnt2d,
-        hc: &mut Option<BRepAdaptorCurve2d>,
+        hc: &mut Option<HArc>,
         w: &mut f64,
         sd: &HSurfData,
         isfirst: bool,
         ons: i32,
         h_sref: &mut BRepAdaptorSurface,
-        h_cref: &mut BRepAdaptorCurve2d,
+        h_cref: &mut Option<HArc>,
         rec_p: &mut bool,
         rec_s: &mut bool,
         rec_rst: &mut bool,
@@ -302,8 +302,8 @@ impl Builder {
         &mut self,
         h_guide: &HElSpine,
         stripe: &mut HStripe,
-        it1: &mut TopolTool,
-        it2: &mut TopolTool,
+        it1: &mut Option<HDomain>,
+        it2: &mut Option<HDomain>,
         simul: bool,
     ) -> Result<()> {
         Err(Error::NotImplemented("ChFi3d_Builder::PerformSetOfSurfOnElSpine"))

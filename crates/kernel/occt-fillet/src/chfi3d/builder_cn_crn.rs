@@ -7,7 +7,7 @@
 //! `ChFi3d_Builder_CnCrn.cxx`: more than three stripes at a vertex, by a plate.
 //!
 //! `ParametrePlate` (line 1084) takes a `GeomPlate_BuildPlateSurface`: it is declared with the port, when
-//! `occt-geomplate` is there
+//! `occt-geomplate` is there.
 
 use occt_blend::chfids::{ChFiDSMap, ChFiDSStripeMap, HStripe};
 use occt_geom::geom2d::HCurve2d;

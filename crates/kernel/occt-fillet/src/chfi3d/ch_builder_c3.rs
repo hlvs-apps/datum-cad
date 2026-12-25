@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `ChFi3d_ChBuilder_C3.cxx`: three chamfers at a vertex
+//! `ChFi3d_ChBuilder_C3.cxx`: three chamfers at a vertex.
 
 use occt_blend::chfids::HSurfData;
 use occt_geom::geom2d::HCurve2d;

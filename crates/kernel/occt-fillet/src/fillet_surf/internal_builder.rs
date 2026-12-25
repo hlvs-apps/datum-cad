@@ -15,7 +15,7 @@ use occt_math::Vector;
 use occt_topo::{Face, Shape};
 
 use super::StatusType;
-use crate::brep_top_adaptor::TopolTool;
+use crate::brep_blend::HDomain;
 use crate::chfi3d::{Builder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 use std::ops::{Deref, DerefMut};
@@ -177,9 +177,9 @@ impl Builder {
         spine: &HSpine,
         choix: i32,
         s1: &BRepAdaptorSurface,
-        i1: &mut TopolTool,
+        i1: &HDomain,
         s2: &BRepAdaptorSurface,
-        i2: &mut TopolTool,
+        i2: &HDomain,
         max_step: f64,
         fleche: f64,
         tol_guide: f64,
