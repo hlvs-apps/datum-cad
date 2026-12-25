@@ -5,7 +5,8 @@
 //! plates 40 3, texts 34 4, polygons 70 5, opens 48 6, booleans 45 7, sections 36 8, moved 80 9, curves 50 10,
 //! covers 150 41; and those of `offset2d_designs <family> <count> 1` with ribs 60, bosses 40, slots 75, threads 40, spirals
 //! 24, nameplates 30, solids 40, odd 70, sizes 72, again 60, grid 60, and profiles 200 with the seed 3.
-//! goldens/offset2d_check_faults.json and goldens/offset2d_designs_faults.json hold single calls of longer runs.
+//! goldens/offset2d_check_faults.json, offset2d_designs_faults.json and offset2d_repair_faults.json hold single calls of
+//! longer runs.
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -111,11 +112,11 @@ fn judge(contour: &Contour, a: &Answer, d: f64, open: bool, sharp: bool, plane: 
     let (e, what) = deviation(contour, &result, d, open, sharp);
     if !r.is_null() {
         if let Some(t) = topology(&r, true) {
-            return (e.max(1.), format!("{t}; {e:.1e} {what}"));
+            return (e.max(contour.size), format!("{t}; {e:.1e} {what}"));
         }
         let g = gap(a);
         if g > 0.01 * contour.size / 50. {
-            return (e.max(1.), format!("a vertex with the tolerance {g:.1e}; {e:.1e} {what}"));
+            return (e.max(contour.size), format!("a vertex with the tolerance {g:.1e}; {e:.1e} {what}"));
         }
     }
     (e, what)
@@ -338,8 +339,9 @@ fn check(c: &Value) -> Tally {
             t.coarse.push(format!("a vertex with the tolerance {g:.1e}, OCCT {h:.1e}: {line}"));
         }
         match (ok(mine.0), ok(yours.0) && yours.2 == 1.) {
-            // A positive distance goes outwards, whatever the sense of the wires and of the face is.
-            (true, _) if mine.2 != 1. => t.bad.push(format!("on the other side: {line}")),
+            // A positive distance goes outwards, whatever the sense of the wires and of the face is. Edges that go there and
+            // back again have no inside.
+            (true, _) if mine.2 != 1. && contour.has_area() => t.bad.push(format!("on the other side: {line}")),
             (true, true) if is_equal => {}
             (true, true) => t.both_right += 1,
             (true, false) => {
@@ -367,16 +369,11 @@ macro_rules! families {
 }
 families! {
     "needs OCCT_GOLDENS": housings gears plates covers texts polygons booleans sections curves opens
-        ribs bosses threads spirals nameplates sizes again profiles;
-    "fault: see the single calls below (needs OCCT_GOLDENS)": moved slots grid solids odd;
+        ribs bosses threads spirals nameplates sizes again profiles moved slots grid solids odd;
 }
 
 /// Single calls out of longer runs that once came out wrong. The answer has to be right, whatever OCCT says.
-fn right(name: &str) {
-    right_in("offset2d_check_faults", name);
-}
-
-fn right_in(file: &str, name: &str) {
+fn right(file: &str, name: &str) {
     let cases = golden(file);
     let c = cases.iter().find(|c| c["name"] == name).unwrap();
     let t = check(c);
@@ -385,14 +382,15 @@ fn right_in(file: &str, name: &str) {
 }
 
 macro_rules! single_calls {
-    ($($name:ident $case:literal)*) => { $(
+    ($($file:literal: { $($name:ident $case:literal)* })*) => { $($(
         #[test]
         fn $name() {
-            right($case);
+            right($file, $case);
         }
-    )* };
+    )*)* };
 }
 single_calls! {
+"offset2d_check_faults": {
     // An ellipse whose minor axis is the longer one by the last digit.
     gear_with_a_bore "gear-with-bore"
     cover_with_a_bolt_circle "cover-with-bolt-circle"
@@ -415,36 +413,42 @@ single_calls! {
     sharp_disc_with_a_lug "disc-with-lug-sharp"
     sharp_disc_with_a_keyhole "disc-keyhole-sharp"
 }
-
-macro_rules! faults {
-    ($($why:literal: $($name:ident $case:literal)*;)*) => { $($(
-        #[test]
-        #[ignore = $why]
-        fn $name() {
-            right_in("offset2d_designs_faults", $case);
-        }
-    )*)* };
+"offset2d_designs_faults": {
+    // Walls of twice the offset: the bisector between the sides is shorter than the parallels on each other.
+    pocket_beside_a_slot "pocket-beside-a-slot"
+    box_with_diagonal_ribs "box-with-diagonal-ribs-mirrored"
+    disc_with_kidney_slots "disc-with-kidney-slots"
+    housing_with_bored_bosses "housing-with-bored-bosses"
+    // Such walls all round: OCCT's map of bisectors breaks off, and the parallels lie on each other.
+    housing_with_ribs "housing-with-ribs-half-the-wall"
+    // One wire touches itself in two points, once on a side that is longer than 2 pi.
+    pocket_that_touches_the_border "pocket-that-touches-the-border"
+    // The pcurve of an edge on an offset curve is a curve in the range of the edge.
+    wire_on_an_offset_curve "wire-on-an-offset-curve"
+    bore_in_an_offset_ellipse "offset-ellipse-with-a-bore"
+    honeycomb_with_a_thin_wall "honeycomb-with-a-wall-of-two-millionths"
+    // With sharp corners the wires are offset one by one.
+    sharp_grid_of_pockets "sharp-grid-of-pockets-mirrored"
+    // The vertex of a whole circle is in its place already.
+    bore_in_the_side_of_a_box "side-of-a-box-with-a-bore-inwards"
+    bore_in_a_box_elsewhere "box-side-with-a-bore-as-in-occt"
 }
-faults! {
-    // The crossings on a wall that `is_flat` leaves out keep their places in on_edges, and the places on the second
-    // parallel are wrong where the bisector is shorter than the parallel. OCCT is right in the first two, and says not
-    // done in the next two.
-    "fault: walls twice the offset, edges that end millimetres apart in one vertex": pocket_beside_a_slot "pocket-beside-a-slot"
-        box_with_diagonal_ribs "box-with-diagonal-ribs-mirrored" disc_with_kidney_slots "disc-with-kidney-slots"
-        housing_with_bored_bosses "housing-with-bored-bosses";
-    "fault: walls twice the offset, a wire with an edge on another one, OCCT gives two wires": housing_with_ribs "housing-with-ribs-half-the-wall";
-    "fault: a wire touches itself, OCCT gives two wires": pocket_that_touches_the_border "pocket-that-touches-the-border";
-    "fault: not implemented, a wire with an edge on an offset curve": wire_on_an_offset_curve "wire-on-an-offset-curve";
-    // trimmed_on_plane drops the range of the ellipse. The offset curve then counts as periodic, and Extrema_ExtPC2d
-    // finds nothing on it.
-    "fault: refused, the pcurve of an offset ellipse has lost its range": bore_in_an_offset_ellipse "offset-ellipse-with-a-bore";
-    "fault: refused, the points behind a wall of 2e-6 count as missing": honeycomb_with_a_thin_wall "honeycomb-with-a-wall-of-two-millionths";
-    "fault: refused with sharp corners, where OCCT is right": sharp_grid_of_pockets "sharp-grid-of-pockets-mirrored";
-    // The vertex of a whole circle is in its place already when the vertices are moved there from the plane z = 0, and
-    // the way back becomes its tolerance. In OCCT this happens to circles that meet nothing only (the second case), here
-    // to all that `whole_circle` leaves whole (the first).
-    "fault: the vertex of a bore has a tolerance of 40 mm": bore_in_the_side_of_a_box "side-of-a-box-with-a-bore-inwards";
-    "fault: the vertex of a bore has a tolerance of 100 mm, as in OCCT": bore_in_a_box_elsewhere "box-side-with-a-bore-as-in-occt";
+"offset2d_repair_faults": {
+    // A corner of a wire touches an edge of the same wire.
+    disc_beside_a_corner "disc-beside-a-corner"
+    // The first of the wires is a hole.
+    frame_with_a_bore_in_front "frame-with-a-bore-in-front"
+    // Touches that are found with a wide tolerance, 0.2 beside their place.
+    hexagon_beside_a_bore "hexagon-beside-a-bore"
+    plate_of_twelve_bores "plate-of-twelve-bores"
+    triangles_with_ribs "triangles-with-ribs"
+    // The parallel of a spline ends on the circle about the end of the spline.
+    spline_beside_a_corner "spline-beside-a-corner"
+    // A polygon as one B-spline.
+    polygon_of_one_spline "polygon-of-one-spline"
+    // A curve that bends more than the offset allows, near another one.
+    wavy_outline_inwards "wavy-outline-inwards"
+}
 }
 
 /// One object asked for one distance after the other gives what a new object gives, and tells the same origin of the

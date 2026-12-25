@@ -173,6 +173,12 @@ impl Contour {
         inside
     }
 
+    /// Whether the edges go round anything.
+    pub fn has_area(&self) -> bool {
+        let h = 1e-3 * self.size;
+        self.beside().iter().any(|(p, n)| [h, -h].iter().any(|h| self.contains([p[0] + h * n[0], p[1] + h * n[1]])))
+    }
+
     /// Whether all edges are segments and arcs.
     pub fn is_simple(&self) -> bool {
         self.pieces.iter().all(|p| p.straight || p.circle.is_some())
