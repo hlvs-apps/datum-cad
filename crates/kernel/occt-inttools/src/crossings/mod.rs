@@ -26,7 +26,7 @@ use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;
 use crate::error::Result;
-use contact::sides;
+use contact::{branches, sides};
 pub use contact::cross_at;
 pub(crate) use edge::places;
 pub(crate) use fit::{anew, curve_on, curve_through, off};
@@ -186,6 +186,7 @@ impl<'a> Search<'a> {
             self.look_at_pieces(a, b)?;
         }
         self.go_on();
+        self.at_touches();
         self.over_seams();
         // (Where a line touches a seam it goes on over it by nothing.)
         let short = 10.0 * self.tol;
@@ -295,12 +296,16 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 let Some((mut on, end)) = self.two.follow(&x, &beside) else { continue };
-                let met = self.first_met(&on, &ends);
-                if let Some((n, y)) = met {
-                    on.truncate(n + 1);
+                while let Some((n, y)) = self.first_met(&on, &ends) {
+                    let rest: Vec<Uv> = std::iter::once(y).chain(on.drain(n + 1..)).collect();
                     on.push(y);
+                    more.push((std::mem::replace(&mut on, rest), true));
+                    // Beyond that end it is the other line, or one that nobody knows, where lines cross each other.
+                    if self.is_known(&on[on.len() / 2]) || self.size(&on) < near {
+                        on.clear();
+                    }
                 }
-                more.push((on, met.is_some() || end != End::Lost));
+                more.push((on, end != End::Lost));
             }
         }
         for (k, number, at) in loops {
@@ -312,6 +317,38 @@ impl<'a> Search<'a> {
             if whole { &mut self.lost.lines } else { &mut self.lost.stuck }.push(on.clone());
             self.tracks.push(Track(on));
         }
+    }
+
+    /// Where a line ends inside both faces because the surfaces touch there, another line goes through that place, or the
+    /// same one goes on. A short one may have been too near to both surfaces to be found by the pieces.
+    fn at_touches(&mut self) {
+        let mut ends: Vec<Uv> = Vec::new();
+        for x in self.tracks.iter().flat_map(|t| t.0.first().into_iter().chain(t.0.last())) {
+            let is_new = |y: &Uv| !(0..4).all(|i| (x[i] - y[i]).abs() < 1e-6 * self.two.width(i));
+            if self.is_well_inside(x) && ends.iter().all(is_new) {
+                ends.push(*x);
+            }
+        }
+        for x in ends {
+            for y in branches(self.two, self.tol, &x).into_iter().flatten() {
+                let is_inside = (0..4).all(|i| y[i] >= self.two.lo[i] && y[i] <= self.two.hi[i]);
+                if !is_inside || self.is_known(&y) {
+                    continue;
+                }
+                let Some(t) = self.two.trace(&y).filter(|t| t.at.len() > 1 && !t.ends.contains(&End::Lost)) else { continue };
+                if self.is_contact(&t.at[t.at.len() / 2]) {
+                    continue;
+                }
+                self.lost.lines.push(t.at.clone());
+                self.tracks.push(Track(t.at));
+            }
+        }
+    }
+
+    /// How long the straight steps between the points of a line are together.
+    fn size(&self, line: &[Uv]) -> f64 {
+        let places: Vec<V> = line.iter().filter_map(|x| self.two.ders(x).map(|g| g.p)).collect();
+        places.windows(2).map(|w| length(sub(w[1], w[0]))).sum()
     }
 
     /// The first of the `ends` that `line` runs over, and after which of its points.
@@ -543,7 +580,7 @@ impl<'a> Search<'a> {
         let at = |x: &Uv| self.two.ders(x).map(|g| g.p);
         for t in &self.tracks {
             // (Which points are near is seen by the parameters: a chord is short beside the surface.)
-            for w in t.0.windows(2) {
+            for (n, w) in t.0.windows(2).enumerate() {
                 let (a, mut b) = (w[0], w[1]);
                 for i in 0..4 {
                     if let Some(period) = self.period[i] {
@@ -567,7 +604,10 @@ impl<'a> Search<'a> {
                 }
                 let dir = times(chord, 1.0 / size);
                 let part = dot(sub(g.p, p), dir) / size;
-                if !(-0.05..=1.05).contains(&part) || length(along(sub(g.p, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
+                // (Beyond its ends a line is not known.)
+                let beyond = |is_end: bool| if is_end { (10.0 * self.tol / size).min(0.05) } else { 0.05 };
+                let ends = -beyond(n == 0)..=1.0 + beyond(n + 2 == t.0.len());
+                if !ends.contains(&part) || length(along(sub(g.p, p), -part * size, dir)) > 0.3 * size + 10.0 * self.tol {
                     continue;
                 }
                 let guess = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
