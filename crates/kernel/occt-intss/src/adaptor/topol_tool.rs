@@ -51,6 +51,8 @@ pub struct TopolTool<'a> {
     samples_undefined: bool,
     /// Set for an IntTools_TopolTool, whose grid it is.
     adaptive: Option<Grid>,
+    /// Set for a BRepTopAdaptor_TopolTool without a face: no restrictions, and no point is in or out.
+    no_domain: bool,
 }
 
 /// The parameter range of a restriction: [pinf, psup] clipped to +-Precision::Infinite().
@@ -292,7 +294,15 @@ fn deflection_pass(
 impl<'a> TopolTool<'a> {
     /// Adaptor3d_TopolTool(S)
     pub fn new(s: &'a Surface) -> Result<TopolTool<'a>> {
-        let mut t = TopolTool {
+        let mut t = Self::without_face(s);
+        t.no_domain = false;
+        t.initialize(s)?;
+        Ok(t)
+    }
+
+    /// BRepTopAdaptor_TopolTool(), made without a face: a surface that ends nowhere.
+    pub fn without_face(s: &'a Surface) -> TopolTool<'a> {
+        TopolTool {
             s,
             nb_samples_u: -1,
             nb_samples_v: -1,
@@ -308,9 +318,8 @@ impl<'a> TopolTool<'a> {
             vtx: Vec::new(),
             samples_undefined: false,
             adaptive: None,
-        };
-        t.initialize(s)?;
-        Ok(t)
+            no_domain: true,
+        }
     }
 
     /// IntTools_TopolTool(S)
@@ -512,6 +521,9 @@ impl<'a> TopolTool<'a> {
     /// With 3 restrictions (a cone bounded in U) or another count, the per-direction tests apply; note the
     /// asymmetric `U >= Usup + Tol` test when only Usup is finite (faithful).
     pub fn classify(&self, p: &Pnt2d, tol: f64, _recadre_on_periodic: bool) -> State {
+        if self.no_domain {
+            return State::Unknown;
+        }
         let n = self.restr.len();
         if n == 4 {
             let (out, on) = self.box4(p, tol);

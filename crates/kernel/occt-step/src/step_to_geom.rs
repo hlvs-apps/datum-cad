@@ -1197,7 +1197,7 @@ fn extract_parameter(
 ) -> Result<Option<f64>> {
     let of_point = |t: Ref<sg::CartesianPoint>| -> Result<Option<f64>> {
         let p = make_cartesian_point(model, t, factors)?.or_null("a point that trims a curve")?;
-        Ok(Some(ShapeAnalysisCurve::new().project(curve, &p, precision::confusion(), true).2))
+        Ok(Some(ShapeAnalysisCurve::new().project(curve, &p, precision::confusion(), true)?.2))
     };
     for &t in trims {
         match master_rep {

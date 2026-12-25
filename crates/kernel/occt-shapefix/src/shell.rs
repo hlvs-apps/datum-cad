@@ -637,7 +637,7 @@ impl ShapeFixShell {
         if ShapeFixRoot::need_fix(self.fix_face_mode, true) {
             let s = ctx.apply(&self.shell);
             for f in TIter::new(&s, true, true) {
-                self.fix_face.init(&as_f(&f));
+                self.fix_face.init(&as_f(&f))?;
                 if self.fix_face.perform()? {
                     status = true;
                     self.status |= encode_status(Status::Done1);

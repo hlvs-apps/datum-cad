@@ -150,17 +150,18 @@ impl ShapeFixWire {
         Self::default()
     }
 
-    pub fn from_wire_face(wire: &Wire, face: &Face, prec: f64) -> Self {
+    pub fn from_wire_face(wire: &Wire, face: &Face, prec: f64) -> Result<Self> {
         let mut s = Self::default();
         s.root.set_max_tolerance(prec);
-        s.init(wire, face, prec);
-        s
+        s.init(wire, face, prec)?;
+        Ok(s)
     }
 
-    pub fn init(&mut self, wire: &Wire, face: &Face, prec: f64) {
+    pub fn init(&mut self, wire: &Wire, face: &Face, prec: f64) -> Result<()> {
         self.load(wire);
-        self.set_face(face);
+        self.set_face(face)?;
         self.set_precision(prec);
+        Ok(())
     }
 
     pub fn load(&mut self, wire: &Wire) {
@@ -182,14 +183,15 @@ impl ShapeFixWire {
         }
     }
 
-    pub fn set_face(&mut self, face: &Face) {
-        self.analyzer.set_face(face);
+    pub fn set_face(&mut self, face: &Face) -> Result<()> {
+        Ok(self.analyzer.set_face(face)?)
     }
 
     /// SetFace(face, surfaceAnalysis).
-    pub fn set_face_analysis(&mut self, face: &Face, surf: &HSurfaceAnalysis) {
-        self.analyzer.set_face(face);
+    pub fn set_face_analysis(&mut self, face: &Face, surf: &HSurfaceAnalysis) -> Result<()> {
+        self.analyzer.set_face(face)?;
         self.analyzer.set_surface_analysis(surf);
+        Ok(())
     }
 
     pub fn set_context(&mut self, context: Option<HReShape>) {
@@ -620,7 +622,7 @@ impl ShapeFixWire {
                 }
                 i += 1;
             }
-            if overdegen != 0 && surf.borrow_mut().is_u_closed(self.root.precision()) {
+            if overdegen != 0 && surf.borrow_mut().is_u_closed(self.root.precision())? {
                 let (suf, sul, _, _) = surf.borrow().bounds();
                 let range = (sul - suf).abs();
                 let sae = ShapeAnalysisEdge::new();
@@ -652,7 +654,7 @@ impl ShapeFixWire {
         if Self::need_fix(self.modes.fix_add_curve3d, true) {
             let mut i = 1;
             while i <= nb {
-                self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i));
+                self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i))?;
                 if self.fix_edge.status(Status::Done) {
                     st |= enc(Status::Done5);
                 }
@@ -732,9 +734,9 @@ impl ShapeFixWire {
         let mut seq: Vec<f64> = Vec::new();
         {
             let mut s = surf.borrow_mut();
-            for j in 1..=s.nb_singularities(min_tol) {
-                let Some((preci, p3d, ..)) = s.singularity(j) else { continue };
-                let (dist, _, split) = ShapeAnalysisCurve::new().project_adaptor(&gac, &p3d, min_tol, true);
+            for j in 1..=s.nb_singularities(min_tol)? {
+                let Some((preci, p3d, ..)) = s.singularity(j)? else { continue };
+                let (dist, _, split) = ShapeAnalysisCurve::new().project_adaptor(&gac, &p3d, min_tol, true)?;
                 let near = if preci < min_tol { min_tol } else { preci };
                 if dist >= near || split - a <= P_CONFUSION || b - split <= P_CONFUSION {
                     continue;

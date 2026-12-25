@@ -212,6 +212,15 @@ impl ShapeFixFixSmallFace {
 
     /// SplitOneFace: cuts a face by a line from the vertex to the edge it lies on; the pieces go to the compound.
     pub fn split_one_face(&mut self, f: &Face, splitted: &Compound) -> Result<bool> {
+        self.split_face_at(f, splitted, 0)
+    }
+
+    /// SplitOneFace, with the number of cuts that led to the face. OCCT has no limit and dies when its stack is full.
+    fn split_face_at(&mut self, f: &Face, splitted: &Compound, depth: usize) -> Result<bool> {
+        const MOST_CUTS: usize = 100;
+        if depth > MOST_CUTS {
+            return Err(crate::Error::NotDone("ShapeFix_FixSmallFace: a face is cut without end"));
+        }
         let b = Builder;
         let ctx = self.context();
         let f = as_f(&ctx.apply(f));
@@ -227,7 +236,7 @@ impl ShapeFixFixSmallFace {
             if v.is_same(&v1) || v.is_same(&v2) {
                 continue;
             }
-            let (dist, proj, param) = ShapeAnalysisCurve::new().project_range(&c, &vp, vt * 10., cf, cl, true);
+            let (dist, proj, param) = ShapeAnalysisCurve::new().project_range(&c, &vp, vt * 10., cf, cl, true)?;
             if dist == 0. || !(dist <= vt) {
                 continue;
             }
@@ -260,7 +269,7 @@ impl ShapeFixFixSmallFace {
 
         let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
         let [wire] = &wires[..] else { return Ok(false) };
-        let mut sfw = ShapeFixWire::from_wire_face(&as_w(wire), &f, CONFUSION);
+        let mut sfw = ShapeFixWire::from_wire_face(&as_w(wire), &f, CONFUSION)?;
         sfw.fix_reorder(false)?;
         let wire = sfw.wire();
         for ce in Explorer::find(&wire, ShapeEnum::Edge).filter(|x| x.is_same(&e)).collect::<Vec<_>>() {
@@ -268,7 +277,7 @@ impl ShapeFixFixSmallFace {
             b.add(&wire, &first.oriented(Orientation::Forward))?;
             b.add(&wire, &second.oriented(Orientation::Forward))?;
         }
-        sfw.init(&wire, &f, CONFUSION);
+        sfw.init(&wire, &f, CONFUSION)?;
         sfw.fix_reorder(false)?;
         // The edges go to the two wires by turns, changing at the new edge.
         let (mut w1, mut w2) = (b.make_wire(), b.make_wire());
@@ -288,7 +297,7 @@ impl ShapeFixFixSmallFace {
             b.add(face, w)?;
         }
         for face in &faces {
-            if !self.split_one_face(face, splitted)? {
+            if !self.split_face_at(face, splitted, depth + 1)? {
                 b.add(splitted, face)?;
             }
         }
@@ -299,7 +308,7 @@ impl ShapeFixFixSmallFace {
     pub fn fix_face(&mut self, f: &Face) -> Result<Face> {
         let mut sff = ShapeFixFace::new();
         sff.set_context(Some(self.context()));
-        sff.init(f);
+        sff.init(f)?;
         sff.perform()?;
         Ok(sff.face().clone())
     }

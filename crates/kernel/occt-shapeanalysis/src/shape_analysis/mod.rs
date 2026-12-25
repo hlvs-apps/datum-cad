@@ -96,7 +96,7 @@ pub fn find_bounds(shape: &Shape) -> (Vertex, Vertex) {
 }
 
 /// `ShapeAnalysis::TotCross2D`.
-pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> f64 {
+pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> Result<f64> {
     let mut nbc = 0;
     let mut fuv = Pnt2d::new(0.0, 0.0);
     let mut uv0 = Pnt2d::new(0.0, 0.0);
@@ -107,7 +107,7 @@ pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> f64 {
         if let Some(c2d) = c2d {
             nbc += 1;
             let mut seq = Vec::new();
-            ShapeAnalysisCurve::get_sample_points_2d(&c2d, f2d, l2d, &mut seq);
+            ShapeAnalysisCurve::get_sample_points_2d(&c2d, f2d, l2d, &mut seq)?;
             if edge.as_shape().orientation() == Orientation::Reversed {
                 seq.reverse();
             }
@@ -122,11 +122,11 @@ pub fn tot_cross_2d(sewd: &WireData, face: &Face) -> f64 {
         }
     }
     totcross += (fuv.x() - uv0.x()) * (fuv.y() + uv0.y()) / 2.0;
-    totcross
+    Ok(totcross)
 }
 
 /// `ShapeAnalysis::ContourArea`.
-pub fn contour_area(wire: &Wire) -> f64 {
+pub fn contour_area(wire: &Wire) -> Result<f64> {
     let mut nbc = 0;
     let mut fuv = Pnt::new(0.0, 0.0, 0.0);
     let mut uv0 = Pnt::new(0.0, 0.0, 0.0);
@@ -139,7 +139,7 @@ pub fn contour_area(wire: &Wire) -> f64 {
         let (c3d, first, last) = crate::prelude::curve3d(&edge);
         if let Some(c3d) = c3d {
             let mut seq = Vec::new();
-            if !ShapeAnalysisCurve::get_sample_points_3d(&c3d, first, last, &mut seq) {
+            if !ShapeAnalysisCurve::get_sample_points_3d(&c3d, first, last, &mut seq)? {
                 continue;
             }
             nbc += 1;
@@ -157,7 +157,7 @@ pub fn contour_area(wire: &Wire) -> f64 {
         }
     }
     total = total.added(uv0.xyz().crossed(fuv.xyz()));
-    total.modulus() * 0.5
+    Ok(total.modulus() * 0.5)
 }
 
 /// `ShapeAnalysis::IsOuterBound`: true when the material lies inside the wires.
@@ -169,7 +169,7 @@ pub fn is_outer_bound(face: &Face) -> Result<bool> {
     let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
     if let [w] = &wires[..] {
         let (sewd, _) = WireData::from_wire(&crate::prelude::as_w(w), true, true);
-        return Ok(tot_cross_2d(&sewd, &f) >= 0.0);
+        return Ok(tot_cross_2d(&sewd, &f)? >= 0.0);
     }
     let ads = occt_brepadaptor::BRepAdaptorSurface::new(&f, false)?;
     let tol = bt::tolerance_face(&f);
@@ -179,7 +179,7 @@ pub fn is_outer_bound(face: &Face) -> Result<bool> {
 }
 
 /// `ShapeAnalysis::OuterWire`.
-pub fn outer_wire(face: &Face) -> Wire {
+pub fn outer_wire(face: &Face) -> Result<Wire> {
     let mut af = face.clone();
     af.set_orientation(Orientation::Forward);
     let mut it = Explorer::find(af.as_shape(), ShapeEnum::Wire);
@@ -187,14 +187,14 @@ pub fn outer_wire(face: &Face) -> Wire {
         let wire = Wire::from_shape_unchecked(it.current().clone());
         it.next();
         if !it.more() {
-            return wire;
+            return Ok(wire);
         }
         let (sewd, _) = WireData::from_wire(&wire, true, true);
-        if tot_cross_2d(&sewd, &af) >= 0.0 {
-            return wire;
+        if tot_cross_2d(&sewd, &af)? >= 0.0 {
+            return Ok(wire);
         }
     }
-    Wire::default()
+    Ok(Wire::default())
 }
 
 /// `ShapeAnalysis::GetFaceUVBounds`: umin, umax, vmin, vmax.
@@ -213,7 +213,7 @@ pub fn get_face_uv_bounds(face: &Face) -> Result<(f64, f64, f64, f64)> {
         if let Ok(edge) = ex.current().clone().try_into() {
             let (c2d, f, l) = sae.pcurve_face(&edge, face, false);
             if let Some(c2d) = c2d {
-                sac.fill_bnd_box(&c2d, f, l, 20, true, &mut b);
+                sac.fill_bnd_box(&c2d, f, l, 20, true, &mut b)?;
             }
         }
         ex.next();

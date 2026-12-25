@@ -142,8 +142,8 @@ impl WireVertex {
                 self.stat[i as usize - 1] = stat;
                 continue;
             }
-            let (dj1, pj1, u1) = sac.project_range(&c1, &p2, self.preci, (cf + upre) / 2., upre, true);
-            let (dj2, pj2, u2) = sac.project_range(&c2, &p1, self.preci, ufol, (ufol + cl) / 2., true);
+            let (dj1, pj1, u1) = sac.project_range(&c1, &p2, self.preci, (cf + upre) / 2., upre, true)?;
+            let (dj2, pj2, u2) = sac.project_range(&c2, &p1, self.preci, ufol, (ufol + cl) / 2., true)?;
             if dj1 <= self.preci {
                 self.set_start(i, pj1.xyz(), u1);
             } else if dj2 <= self.preci {

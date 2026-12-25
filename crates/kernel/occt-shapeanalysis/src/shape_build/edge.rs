@@ -6,6 +6,7 @@ use std::sync::Arc;
 use occt_brepbuilder::MakeEdge;
 use occt_brepbuilder2::brep_lib::curves as bl_curves;
 use occt_convert::ParameterisationType;
+use occt_extrema2::int_cs::cvtt;
 use occt_geom::geom2d::{self, BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::{Curve, GeomCurve, HCurve, HSurface};
 use occt_gp::{elclib, Dir2d, GTrsf2d, Lin2d, Pnt2d, precision, Trsf2d, TrsfForm, Vec2d};
@@ -34,7 +35,7 @@ fn adjust_by_period(val: f64, to_val: f64, period: f64) -> f64 {
     if p < 1e-100 {
         return diff;
     }
-    (if diff > 0.0 { -p } else { p }) * ((d / p + 0.5) as i32 as f64)
+    (if diff > 0.0 { -p } else { p }) * f64::from(cvtt(d / p + 0.5))
 }
 
 fn is_periodic_3d(curve: &HCurve) -> bool {

@@ -217,9 +217,9 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
             Ok(inv) => pt.transformed(&inv),
             Err(_) => pt,
         };
-        let mut sas = ShapeAnalysisSurface::new(surf);
-        let uv = sas.value_of_uv(pt_local, 1e-6);
-        if sas.value(uv.x(), uv.y()).distance(&pt_local) < 1e-5 {
+        let mut sas = ShapeAnalysisSurface::new(surf).unwrap();
+        let uv = sas.value_of_uv(pt_local, 1e-6).unwrap();
+        if sas.value(uv.x(), uv.y()).unwrap().distance(&pt_local) < 1e-5 {
             let mut fc = FaceClassifier::new();
             if fc.perform(&f, &uv, 1e-5, false, 0.1).is_ok()
                 && matches!(fc.state(), State::In | State::On)

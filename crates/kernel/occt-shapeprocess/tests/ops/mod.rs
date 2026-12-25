@@ -48,7 +48,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
         write!(said, "\nface{} outer={} {} ", nf + 1, i32::from(sa::is_outer_bound(&f)?), arr(&[a, b, c, d]))?;
         for w in TIter::of(&f.oriented(Orientation::Forward)) {
             let wire = as_w(&w);
-            let mut q = ShapeAnalysisWire::from_wire_face(&wire, &f, 1e-6);
+            let mut q = ShapeAnalysisWire::from_wire_face(&wire, &f, 1e-6)?;
             write!(said, "\n  wire {} ", i32::from(q.perform()?))?;
             for (n, v) in [
                 ("order", q.status_order), ("connected", q.status_connected), ("curves", q.status_edge_curves), ("degenerated", q.status_degenerated),
@@ -56,24 +56,24 @@ fn analyze(s: &Shape, said: &mut String) -> R {
             ] {
                 write!(said, "{n}={} ", flags(|s| decode_status(v, s)))?;
             }
-            q.check_gaps_3d();
+            q.check_gaps_3d()?;
             write!(said, "{} ", num(q.min_distance_3d()))?;
-            q.check_gaps_2d();
+            q.check_gaps_2d()?;
             write!(said, "{} ", num(q.min_distance_2d()))?;
-            q.check_curve_gaps();
+            q.check_curve_gaps()?;
             write!(said, "{} ", num(q.min_distance_3d()))?;
             for (n, v) in [("gaps3d", q.status_gaps_3d), ("gaps2d", q.status_gaps_2d), ("curvegaps", q.status_curve_gaps)] {
                 write!(said, "{n}={} ", flags(|s| decode_status(v, s)))?;
             }
-            write!(said, "bound={} smallarea={} area={} ", i32::from(q.check_outer_bound(true)), i32::from(q.check_small_area(&wire)), num(sa::contour_area(&wire)))?;
+            write!(said, "bound={} smallarea={} area={} ", i32::from(q.check_outer_bound(true)?), i32::from(q.check_small_area(&wire)?), num(sa::contour_area(&wire)?))?;
             let nb = q.nb_edges();
             for i in 1..=nb {
-                if let Some((n, p)) = q.check_notched_edges(i, 1e-4) {
+                if let Some((n, p)) = q.check_notched_edges(i, 1e-4)? {
                     write!(said, "notch{i}:{n},{} ", num(p))?;
                 }
                 let wd = q.wire_data().unwrap();
                 let (e1, e2) = (wd.edge(i), wd.edge(if i == nb { 1 } else { i + 1 }));
-                if let Some((a, b, c, d)) = q.check_tail(&e1, &e2, 0.1f64.sin(), 1e-2, 1e-2) {
+                if let Some((a, b, c, d)) = q.check_tail(&e1, &e2, 0.1f64.sin(), 1e-2, 1e-2)? {
                     write!(said, "tail{i}:{}{}{}{} ", i32::from(!a.is_null()), i32::from(!b.is_null()), i32::from(!c.is_null()), i32::from(!d.is_null()))?;
                 }
             }
@@ -87,11 +87,11 @@ fn analyze(s: &Shape, said: &mut String) -> R {
 
 fn projection(s: &Shape, said: &mut String) -> R {
     for f in Explorer::find(s, ShapeEnum::Face) {
-        let mut q = ShapeAnalysisSurface::new(surface_of(&as_f(&f)).ok_or("no surface")?);
-        write!(said, "\nface {}{}", i32::from(q.is_u_closed(-1.)), i32::from(q.is_v_closed(-1.)))?;
-        write!(said, "{}{} {} ", i32::from(q.is_u_closed(1e-3)), i32::from(q.is_v_closed(1e-3)), q.nb_singularities(1e-4))?;
-        for i in 1..=q.nb_singularities(1e3) {
-            let (p, z, m, n, x, y, u) = q.singularity(i).ok_or("singularity")?;
+        let mut q = ShapeAnalysisSurface::new(surface_of(&as_f(&f)).ok_or("no surface")?)?;
+        write!(said, "\nface {}{}", i32::from(q.is_u_closed(-1.)?), i32::from(q.is_v_closed(-1.)?))?;
+        write!(said, "{}{} {} ", i32::from(q.is_u_closed(1e-3)?), i32::from(q.is_v_closed(1e-3)?), q.nb_singularities(1e-4)?)?;
+        for i in 1..=q.nb_singularities(1e3)? {
+            let (p, z, m, n, x, y, u) = q.singularity(i)?.ok_or("singularity")?;
             write!(said, "{}{} ", arr(&[p, z.x(), z.y(), z.z(), m.x(), m.y(), n.x(), n.y(), x, y]), i32::from(u))?;
         }
         let mut last = Pnt2d::new(0., 0.);
@@ -101,13 +101,13 @@ fn projection(s: &Shape, said: &mut String) -> R {
                 let t = f64::from(i);
                 let mut p = c.value(a + (b - a) * t / 4.)?;
                 p.translate(&Vec3::new(1e-3 * t, 2e-3 * t, -1e-3 * t));
-                let m = q.value_of_uv(p, 1e-6);
+                let m = q.value_of_uv(p, 1e-6)?;
                 write!(said, "\n v {}", arr(&[m.x(), m.y(), q.gap()]))?;
-                last = q.next_value_of_uv(last, p, 1e-6, if i % 2 == 1 { -1. } else { 1e-2 });
+                last = q.next_value_of_uv(last, p, 1e-6, if i % 2 == 1 { -1. } else { 1e-2 })?;
                 write!(said, " n {}", arr(&[last.x(), last.y(), q.gap()]))?;
-                let (g, z, t) = ShapeAnalysisCurve::new().project_range(&c, &p, 1e-6, a, b, true);
+                let (g, z, t) = ShapeAnalysisCurve::new().project_range(&c, &p, 1e-6, a, b, true)?;
                 write!(said, " c {}", arr(&[g, t, z.x()]))?;
-                let (g, z, t) = ShapeAnalysisCurve::new().project(&c, &p, 1e-6, true);
+                let (g, z, t) = ShapeAnalysisCurve::new().project(&c, &p, 1e-6, true)?;
                 write!(said, " w {}", arr(&[g, t, z.x()]))?;
             }
         }
@@ -120,7 +120,7 @@ fn project(s: &Shape, said: &mut String) -> R {
         let surf = surface_of(&as_f(&f)).ok_or("no surface")?;
         for mode in [1, 0, -1] {
             let mut q = ProjectCurveOnSurface::new();
-            q.init(&surf, if mode == 0 { 1e-3 } else { 1e-7 });
+            q.init(&surf, if mode == 0 { 1e-3 } else { 1e-7 })?;
             q.set_adjust_over_degen_mode(mode);
             write!(said, "\nface {mode}")?;
             for k in Explorer::find(&f, ShapeEnum::Edge) {
@@ -197,7 +197,7 @@ fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
 fn fix_faces(s: &Shape, said: &mut String) -> R {
     let ctx = HReShape::new();
     for x in Explorer::find(s, ShapeEnum::Face) {
-        let mut f = ShapeFixFace::from_face(&as_f(&x));
+        let mut f = ShapeFixFace::from_face(&as_f(&x))?;
         f.set_context(Some(ctx.clone()));
         write!(said, "{} ", i32::from(f.perform()?))?;
         write!(said, "face={} ", flags(|x| f.status(x)))?;
