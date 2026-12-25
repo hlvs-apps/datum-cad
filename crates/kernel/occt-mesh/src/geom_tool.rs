@@ -6,7 +6,8 @@ use occt_geom::{CurveType, SurfaceType};
 use occt_gp::{gp, precision, Dir, Lin, Pnt, Pnt2d, Vec3, XY};
 use occt_topo::top_abs::Orientation;
 
-use crate::cslib::{normal_d1, normal_d2, DerivativeStatus};
+use crate::cslib::normal_d2;
+use occt_geom::cslib::{self, DerivativeStatus};
 use crate::error::Result;
 
 /// `BRepMesh_GeomTool::IntFlag`.
@@ -36,7 +37,7 @@ pub fn square_deflection_of_segment(first: &Pnt, last: &Pnt, mid: &Pnt) -> f64 {
 pub fn normal(surface: &BRepAdaptorSurface, u: f64, v: f64) -> Option<(Pnt, Dir)> {
     let d1 = surface.d1(u, v).ok()?;
     let mut p = d1.p;
-    let (status, mut n) = normal_d1(&d1.d1u, &d1.d1v, precision::angular());
+    let (status, mut n) = cslib::normal(&d1.d1u, &d1.d1v, precision::angular());
     let mut is_ok = true;
     if status != DerivativeStatus::Done {
         let d2 = surface.d2(u, v).ok()?;

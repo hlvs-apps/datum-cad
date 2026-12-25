@@ -579,13 +579,12 @@ static void lost(int sig) {
   _exit(1);
 }
 
-int main(int argc, char** argv) {
+// <what> <seed> <count> [first]: each case in a process of its own.
+static int every(int argc, char** argv, void (*const make)(const string&, Pick&)) {
   if (argc < 4) return 2;
   const string what = argv[1];
   const uint64_t seed = std::strtoull(argv[2], nullptr, 10);
   const int count = std::atoi(argv[3]), first = argc > 4 ? std::atoi(argv[4]) : 0;
-  evolved::volume = what == "volume";
-  void (*const make)(const string&, Pick&) = what == "pipeshell" ? make_pipeshell : what == "corner" ? make_corner : what == "support" ? make_support : what == "datum" ? make_datum : what == "loft" ? make_loft : what == "pipe" ? make_pipe : what == "draft" ? make_draft : make_evolve;
   const int limit = std::getenv("SECONDS_EACH") ? std::atoi(std::getenv("SECONDS_EACH")) : 20;
   bool any = false;
   std::printf("{\"oracle\":\"check_sweeps_%s\",\"occt\":\"8.0.2\",\"cases\":[\n", what.c_str());
@@ -629,4 +628,13 @@ int main(int argc, char** argv) {
     any = true;
   }
   std::printf("\n]}\n");
+  return 0;
 }
+
+#ifndef CHECK_SWEEPS_TAKEN_IN
+int main(int argc, char** argv) {
+  const string what = argc > 1 ? argv[1] : "";
+  evolved::volume = what == "volume";
+  return every(argc, argv, what == "pipeshell" ? make_pipeshell : what == "corner" ? make_corner : what == "support" ? make_support : what == "datum" ? make_datum : what == "loft" ? make_loft : what == "pipe" ? make_pipe : what == "draft" ? make_draft : make_evolve);
+}
+#endif

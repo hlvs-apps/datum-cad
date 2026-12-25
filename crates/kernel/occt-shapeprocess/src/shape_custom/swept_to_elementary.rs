@@ -10,7 +10,7 @@ use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisSurface;
 use occt_topo::brep::Continuity;
 
-use super::{copy_of_curve, Answer, NewCurve};
+use super::{copy_of_curve, failed, Answer, NewCurve};
 
 pub struct SweptToElementary;
 
@@ -74,7 +74,8 @@ impl Modification for SweptToElementary {
             let (u1, _, v1, _) = r.bounds();
             match &**new {
                 Surface::Torus(_) => {
-                    let p = ShapeAnalysisSurface::new(new.clone()).value_of_uv(r.value(u1, v1)?, CONFUSION);
+                    let mut sas = ShapeAnalysisSurface::new(new.clone()).map_err(failed)?;
+                    let p = sas.value_of_uv(r.value(u1, v1)?, CONFUSION).map_err(failed)?;
                     c.translate(&Vec2d::new(p.x() - u1, p.y() - v1))?;
                 }
                 Surface::Sphere(s) => {

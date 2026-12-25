@@ -11,7 +11,6 @@ description = "Port of OCCT 8.0.2 gp (geometric primitives), Precision and ElCLi
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
 # float_roundtrip: without it serde_json parses some %.17g doubles 1 ulp off, which would perturb golden inputs.
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

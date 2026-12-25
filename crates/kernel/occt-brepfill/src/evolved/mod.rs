@@ -25,7 +25,7 @@ use occt_brepbuilder2::find_surface::{make_face_wire, FindSurface};
 use occt_brepbuilder2::modifier::{Modifier, TrsfModification};
 use occt_extrema2::ext_cc2d::ExtremaCurveCurve2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
-use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HCurve, HSurface, Plane, Surface, TrimmedCurve};
+use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HSurface, Plane, Surface};
 use occt_gp::{gp, precision, Ax1, Ax3, Dir, Dir2d, Pln, Pnt, Pnt2d, Trsf, Vec3};
 use occt_int2d::GInter;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer as MatExplorer, LinkTopoBilo};
@@ -41,14 +41,14 @@ use occt_topo::top_exp::{vertices, wire_vertices};
 use occt_topo::top_tools::{IndexedDataMapOfShape, MapOfShape};
 use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Shape, ShapeEnum, Vertex, Wire};
 
-use crate::helpers::{bind, children, orient_closed_solid_shell};
+use crate::helpers::{bind, children, orient_closed_solid_shell, point, vertex_tolerance};
 use crate::offset_ancestors::OffsetAncestors;
 use crate::offset_wire::OffsetWire;
 use crate::pipe::Pipe;
 use crate::trim_edge_tool::simple_expression;
 use crate::{Error, Result};
 
-use multi_line::on_plane;
+use multi_line::{on_plane, placed_curve};
 use trim_surface_tool::{Crossing, TrimSurfaceTool};
 
 /// BRepFill_Confusion()
@@ -105,26 +105,26 @@ fn walk(w: &Wire) -> Result<Vec<Edge>> {
     Ok(edges)
 }
 
-fn distance_to_oz(v: &Vertex) -> f64 {
-    tool::pnt(v).y().abs()
+fn distance_to_oz(v: &Vertex) -> Result<f64> {
+    Ok(point(v)?.y().abs())
 }
 
-fn altitude(v: &Vertex) -> f64 {
-    tool::pnt(v).z()
+fn altitude(v: &Vertex) -> Result<f64> {
+    Ok(point(v)?.z())
 }
 
 fn is_line(e: &Edge) -> bool {
     matches!(tool::curve(e).0.as_deref(), Some(Curve::Line(_)))
 }
 
-fn is_vertical(e: &Edge) -> bool {
+fn is_vertical(e: &Edge) -> Result<bool> {
     let (v1, v2) = vertices(e, false);
-    (tool::pnt(&v1).y() - tool::pnt(&v2).y()).abs() < CONFUSION && is_line(e)
+    Ok((point(&v1)?.y() - point(&v2)?.y()).abs() < CONFUSION && is_line(e))
 }
 
-fn is_planar(e: &Edge) -> bool {
+fn is_planar(e: &Edge) -> Result<bool> {
     let (v1, v2) = vertices(e, false);
-    (tool::pnt(&v1).z() - tool::pnt(&v2).z()).abs() < CONFUSION && is_line(e)
+    Ok((point(&v1)?.z() - point(&v2)?.z()).abs() < CONFUSION && is_line(e))
 }
 
 /// The way in which a part of the profile makes its faces.
@@ -140,10 +140,10 @@ fn side(profile: &Wire) -> Result<(bool, Kind)> {
     let e = Explorer::find(profile, ShapeEnum::Edge).find(|_| true).ok_or(Error::NoSuchObject("TopExp_Explorer::Current"))?;
     let e = Edge::from_shape_unchecked(e);
     let (v1, v2) = vertices(&e, false);
-    let left = !(tool::pnt(&v1).y() < -CONFUSION || tool::pnt(&v2).y() < -CONFUSION);
-    let kind = if is_vertical(&e) {
+    let left = !(point(&v1)?.y() < -CONFUSION || point(&v2)?.y() < -CONFUSION);
+    let kind = if is_vertical(&e)? {
         Kind::Vertical
-    } else if is_planar(&e) {
+    } else if is_planar(&e)? {
         Kind::Planar
     } else {
         Kind::Other
@@ -224,14 +224,10 @@ fn double_or_not_in_face(edges: &[Shape], v: &Shape) -> bool {
 }
 
 /// Compare: the orientation in which the second edge runs like the first.
-fn compare(e1: &Edge, e2: &Edge) -> Orientation {
-    let p1 = tool::pnt(&vertices(e1, false).0);
+fn compare(e1: &Edge, e2: &Edge) -> Result<Orientation> {
+    let p1 = point(&vertices(e1, false).0)?;
     let (v1, v2) = vertices(e2, false);
-    if p1.distance(&tool::pnt(&v2)) < p1.distance(&tool::pnt(&v1)) {
-        Orientation::Reversed
-    } else {
-        Orientation::Forward
-    }
+    Ok(if p1.distance(&point(&v2)?) < p1.distance(&point(&v1)?) { Orientation::Reversed } else { Orientation::Forward })
 }
 
 /// Relative: whether both wires have an edge at the vertex.
@@ -251,10 +247,7 @@ fn cut_edge_prof(e: &Edge, plane: &HSurface, axis: &HCurve2d, moved: &mut Origin
     let Surface::Plane(pl) = &**plane else {
         return Err(Error::NullObject("BRepFill_Evolved: not a plane"));
     };
-    let (c, loc, f, l) = tool::curve(e);
-    let ct = Curve::Trimmed(TrimmedCurve::with_defaults(c.ok_or(Error::NullObject("BRep_Tool::Curve"))?, f, l)?);
-    let ct: HCurve = Arc::new(ct.transformed(loc.transformation())?);
-    let c = project_on_plane(&ct, pl.position(), pl.position().direction(), false)?.ok_or(Error::NullObject("GeomProjLib::ProjectOnPlane"))?;
+    let c = project_on_plane(&placed_curve(e)?, pl.position(), pl.position().direction(), false)?.ok_or(Error::NullObject("GeomProjLib::ProjectOnPlane"))?;
     let c2d = on_plane(&c, plane)?;
     let (f, l) = (c2d.first_parameter(), c2d.last_parameter());
 
@@ -279,7 +272,7 @@ fn cut_edge_prof(e: &Edge, plane: &HSurface, axis: &HCurve2d, moved: &mut Origin
         if let Some(there) = moved.seek(v) {
             return Ok(topods::vertex(there)?);
         }
-        let new = Builder.make_vertex(&c.d0(u)?, tool::tolerance_vertex(v));
+        let new = Builder.make_vertex(&c.d0(u)?, vertex_tolerance(v)?);
         moved.add(v, new.as_shape().clone());
         Ok(new)
     };
@@ -534,7 +527,7 @@ type NodeVertices = std::collections::BTreeMap<NodeId, Origins>;
 /// VertexFromNode: where a node lies on the face of an edge of the profile, and its vertex there.
 fn vertex_from_node(locus: &BisectingLocus, node: NodeId, e: &Edge, vf: &Vertex, vl: &Vertex, made: &mut NodeVertices) -> Result<(Position, Option<Vertex>)> {
     let n = &locus.graph()[node];
-    let place = if n.infinite() { Position::Out } else { position(n.distance, distance_to_oz(vf), distance_to_oz(vl)) };
+    let place = if n.infinite() { Position::Out } else { position(n.distance, distance_to_oz(vf)?, distance_to_oz(vl)?) };
     let on = match place {
         Position::Out => return Ok((place, None)),
         Position::First => vf.as_shape(),
@@ -629,8 +622,19 @@ impl Evolved {
         let mut glue = Quilt::new();
         let mut make = |face: &Face, left: bool| -> Result<()> {
             let exp = MatExplorer::new(face)?;
-            let locus = BisectingLocus::new(&exp, 1, MatSide::Left, JoinType::Arc, false, Rules::Occt)?;
-            let link = LinkTopoBilo::new(&exp, &locus)?;
+            let map = |rules: Rules| -> Result<(BisectingLocus, LinkTopoBilo)> {
+                let locus = BisectingLocus::new(&exp, 1, MatSide::Left, JoinType::Arc, false, rules)?;
+                let link = LinkTopoBilo::new(&exp, &locus)?;
+                let graph = locus.graph();
+                for i in 1..=graph.number_of_arcs() {
+                    let arc = &graph[graph.arc(i)?];
+                    link.generating_shape(arc.first_element)?;
+                    link.generating_shape(arc.second_element)?;
+                }
+                Ok((locus, link))
+            };
+            // The bisectors between circles about one centre have no shapes by OCCT's rules.
+            let (locus, link) = map(Rules::Occt).or_else(|_| map(Rules::Repaired))?;
             for (w, &(is_left, kind)) in work_profiles.iter().zip(&sides) {
                 if is_left != left {
                     continue;
@@ -773,7 +777,7 @@ impl Evolved {
                     Builder.continuity_faces(&new, &f[0], &f[1], brep_continuity(continuity))?;
                     let ori = [ori_edge_in_face(&at_first[0], &f[0])?, ori_edge_in_face(&at_first[1], &f[1])?];
                     // The edge runs along the first face like its edge at the spine, or against it on the inner side.
-                    let same = if distance_to_oz(&vf) < distance_to_oz(&vl) { 0 } else { 1 };
+                    let same = if distance_to_oz(&vf)? < distance_to_oz(&vl)? { 0 } else { 1 };
                     for k in [same, 1 - same] {
                         let o = if k == same { ori[k] } else { ori[k].complement() };
                         let at = if map_bis.contains(&f[k]) { map_bis.find_index(&f[k]) } else { map_bis.add(&f[k], Vec::new()) };
@@ -882,8 +886,8 @@ impl Evolved {
             let mut restrictor = FaceRestrictor::new();
             let mut ancestors = OffsetAncestors::new();
             let (v1, v2) = edge_vertices(&e);
-            let alt = altitude(&v1);
-            let offsets = [distance_to_oz(&v1), distance_to_oz(&v2)];
+            let alt = altitude(&v1)?;
+            let offsets = [distance_to_oz(&v1)?, distance_to_oz(&v2)?];
             let farther = if offsets[0] < offsets[1] { 1 } else { 0 };
             for (i, v) in [&v1, &v2].into_iter().enumerate() {
                 if !parallels.contains(v) {
@@ -931,11 +935,11 @@ impl Evolved {
         let mut base: Option<Shape> = None;
         for e in walk(&self.profile)? {
             let (v1, v2) = edge_vertices(&e);
-            let (alt1, alt2) = (altitude(&v1), altitude(&v2));
+            let (alt1, alt2) = (altitude(&v1)?, altitude(&v2)?);
             let from = match base.take() {
                 Some(b) => b,
                 None => {
-                    let mut offset = distance_to_oz(&v1);
+                    let mut offset = distance_to_oz(&v1)?;
                     if offset.abs() < CONFUSION {
                         offset = 0.;
                     }
@@ -985,7 +989,7 @@ impl Evolved {
                 }
                 Builder.add(&wires[wires.len() - 1], new)?;
                 let is_end = k + 1 == cuts.len() && i + 1 == edges.len();
-                if distance_to_oz(&v2) < CONFUSION && distance_to_oz(&v1) > CONFUSION && !is_end {
+                if distance_to_oz(&v2)? < CONFUSION && distance_to_oz(&v1)? > CONFUSION && !is_end {
                     // The edge ends on the axis: what follows is another wire.
                     wires.push(Builder.make_wire());
                 }
@@ -995,15 +999,16 @@ impl Evolved {
         let mut work = Vec::new();
         for w in wires {
             let edges: Vec<Edge> = Explorer::find(&w, ShapeEnum::Edge).map(Edge::from_shape_unchecked).collect();
-            if !edges.iter().any(|e| is_vertical(e) || is_planar(e)) {
+            let split = edges.iter().map(|e| Ok(is_vertical(e)? || is_planar(e)?)).collect::<Result<Vec<_>>>()?;
+            if !split.contains(&true) {
                 work.push(w);
                 continue;
             }
             let mut before = None;
             for e in &edges {
-                let kind = if is_vertical(e) {
+                let kind = if is_vertical(e)? {
                     Kind::Vertical
-                } else if is_planar(e) {
+                } else if is_planar(e)? {
                     Kind::Planar
                 } else {
                     Kind::Other
@@ -1072,7 +1077,7 @@ impl Evolved {
                 for (i, m) in mine.iter().enumerate() {
                     let m = topods::edge(m)?;
                     let n = topods::edge(new.get(i).ok_or(Error::NoSuchObject("NCollection_List::Iterator"))?)?;
-                    glue.bind_edge(&n.oriented(Orientation::Forward), &m.oriented(compare(&m, &n)))?;
+                    glue.bind_edge(&n.oriented(Orientation::Forward), &m.oriented(compare(&m, &n)?))?;
                 }
             }
         }
@@ -1136,7 +1141,7 @@ impl Evolved {
         }
         let u_at = |f: f64, l: f64| 0.3 * f + 0.7 * l;
         for (i, v) in [v0, v1].iter().enumerate() {
-            let plane: HSurface = Arc::new(Surface::Plane(Plane::from_pln(&Pln::from_coefficients(0., 0., 1., -altitude(v))?)));
+            let plane: HSurface = Arc::new(Surface::Plane(Plane::from_pln(&Pln::from_coefficients(0., 0., 1., -altitude(v)?)?)));
             let mut lp = Loop::new();
             lp.init(MakeFace::surface(&plane, precision::confusion())?.face_result()?);
             for es in Explorer::find(&self.spine, ShapeEnum::Edge) {
@@ -1156,7 +1161,7 @@ impl Evolved {
                     lp.add_const_edge(&e.oriented(if to_reverse { o.reverse() } else { o }));
                 }
             }
-            let is_out = tool::pnt(v).y() < 0.;
+            let is_out = point(v)?.y() < 0.;
             let mut seen = MapOfShape::new();
             for vs in Explorer::find(&self.spine, ShapeEnum::Vertex) {
                 if !seen.add(&vs) {
@@ -1170,7 +1175,7 @@ impl Evolved {
                     // The arc goes round the corner of the spine, which lies in the cap when the profile is outside.
                     let (f, l) = tool::range(&e);
                     let d = BRepAdaptorCurve::new(&e)?.d1(u_at(f, l))?;
-                    let turn = Vec3::from_points(&tool::pnt(&topods::vertex(&vs)?), &d.p).crossed(&d.d1).z();
+                    let turn = Vec3::from_points(&point(&topods::vertex(&vs)?)?, &d.p).crossed(&d.d1).z();
                     let to_reverse = if is_out { turn < 0. } else { turn > 0. };
                     lp.add_const_edge(&e.oriented(if to_reverse { Orientation::Reversed } else { Orientation::Forward }));
                 }
@@ -1242,7 +1247,7 @@ impl Evolved {
                 bind(&mut of, &vf, vec![pipe.edge(e, &cf)?.into_shape()]);
             }
             bind(&mut of, &vl, vec![pipe.edge(e, &cl)?.into_shape()]);
-            bind(&mut of, pe, vec![pipe.face(e, &ce)?.into_shape()]);
+            bind(&mut of, pe, vec![pipe.face(e, &ce)?]);
         }
         bind(&mut self.map, e, of);
         Ok(())
@@ -1251,7 +1256,7 @@ impl Evolved {
     /// MakeRevol: the revolutions about a corner of the spine.
     fn make_revol(&mut self, e: &Edge, corner: &Vertex, axe_ref: &Ax3) -> Result<()> {
         let mut placed = self.profile_at(e, axe_ref, false)?;
-        let axis = Ax1::new(tool::pnt(corner), Dir::DZ.reversed());
+        let axis = Ax1::new(point(corner)?, Dir::DZ.reversed());
         // The seam goes where no bisector crosses it.
         let mut t = Trsf::new();
         t.set_rotation(&axis, 1.5 * PI);
@@ -1298,7 +1303,7 @@ impl Evolved {
         while we.more() {
             let e = we.current().clone();
             let v = we.current_vertex().clone();
-            if distance_to_oz(&v) <= CONFUSION {
+            if distance_to_oz(&v)? <= CONFUSION {
                 code(&v, &e, &before)?;
             }
             before = e.clone();

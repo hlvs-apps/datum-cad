@@ -45,6 +45,23 @@ pub(super) fn need_pcurve(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, a, b) = pcurve(e, f);
     Ok((c.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no pcurve"))?, a, b))
 }
+/// The pcurve of an edge as BRepAdaptor_Curve2d takes it. An edge whose curve cannot be laid on the plane of the face, or
+/// whose range runs backwards, is an error.
+fn try_adapted_pcurve(e: &Edge, f: &Face) -> Result<Option<(HCurve2d, f64, f64)>> {
+    let (Some(c), a, b) = pcurve(e, f) else {
+        let (s, l) = bt::surface(f);
+        bt::curve_on_plane(e, s.as_ref(), &l).map_err(occt_extrema2::Error::from)?;
+        return Ok(None);
+    };
+    if a > b + CONFUSION {
+        return Err(Error::InvalidInput("Geom2dAdaptor_Curve::Load: the range runs backwards"));
+    }
+    Ok(Some((c, a, b)))
+}
+/// `try_adapted_pcurve` of an edge that must have a pcurve.
+fn adapted_pcurve(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
+    try_adapted_pcurve(e, f)?.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no pcurve"))
+}
 /// The X or Y of a point: 0 and 1.
 pub(super) fn coord(p: &Pnt2d, i: usize) -> f64 {
     if i == 0 {
@@ -93,9 +110,22 @@ impl PCurveMap {
 
 /// IsUiso: does the pcurve begin more along V than along U?
 pub(super) fn is_uiso(e: &Edge, f: &Face) -> Result<bool> {
-    let (c, a, _) = need_pcurve(e, f)?;
+    let (c, a, _) = adapted_pcurve(e, f)?;
     let v = c.d1(a)?.d1;
     Ok(v.y().abs() > v.x().abs())
+}
+
+/// A vector divided by its length without a check, as OCCT's library does it: one without length becomes a direction
+/// that is not a number, and no comparison with its angle holds.
+pub(super) fn unit_or_nan(v: &Vec3) -> Vec3 {
+    let mut v = *v;
+    v.divide(v.magnitude());
+    v
+}
+
+/// Whether two vectors differ by more than an angle; never when one has no direction.
+pub(super) fn turns_more(a: &Vec3, b: &Vec3, ang_tol: f64) -> bool {
+    a.angle(b).is_ok_and(|angle| angle > ang_tol)
 }
 
 /// IsLinear: the direction of a straight edge.
@@ -106,7 +136,7 @@ pub(super) fn is_linear(c: &BRepAdaptorCurve) -> Result<Option<Dir>> {
     }
     if matches!(ty, CurveType::BezierCurve | CurveType::BSplineCurve) && c.nb_poles()? == 2 {
         let (a, b) = (c.d0(c.first_parameter())?, c.d0(c.last_parameter())?);
-        return Ok(Some(Dir::from_vec(Vec3::from_points(&a, &b))?));
+        return Ok(Some(Dir::from_xyz_unchecked(unit_or_nan(&Vec3::from_points(&a, &b)).xyz())));
     }
     Ok(None)
 }
@@ -179,7 +209,8 @@ pub(super) fn try_make_line(c: &HCurve2d, first: f64, last: f64) -> Result<Optio
     if (v.square_magnitude() - (last - first) * (last - first)).abs() > CONFUSION {
         return Ok(None);
     }
-    let dir = Dir2d::from_vec(&v)?;
+    // A pcurve without length stays as it is; OCCT makes a line of it that has no direction.
+    let Ok(dir) = Dir2d::from_vec(&v) else { return Ok(None) };
     let mut offset = Vec2d::from_dir(&dir.reversed());
     offset.multiply(first);
     let lin = Lin2d::new(p1.translated(&offset), dir);
@@ -214,7 +245,7 @@ pub(super) fn min_edge_size(edges: &[Shape], ref_face: &Face, edges_map: &mut Ma
         let e = as_e(x);
         edges_map.add(x);
         let (v1, v2) = top_exp::vertices(&e, false);
-        let (Some(c), a, b) = pcurve(&e, ref_face) else { continue };
+        let Some((c, a, b)) = try_adapted_pcurve(&e, ref_face)? else { continue };
         let first = c.value(a)?;
         let to = if v1.is_same(&v2) && !bt::degenerated(&e) { c.value((a + b) / 2.)? } else { c.value(b)? };
         size = min(size, first.square_distance(&to));
@@ -291,7 +322,7 @@ pub(super) fn find_coord_bounds(
 
 /// getCurveParams: begin and end of an edge on the face, as the edge runs.
 fn curve_ends(e: &Edge, f: &Face) -> Result<(Pnt2d, Pnt2d)> {
-    let (c, a, b) = need_pcurve(e, f)?;
+    let (c, a, b) = adapted_pcurve(e, f)?;
     let (a, b) = if is_forward(e) { (a, b) } else { (b, a) };
     Ok((c.value(a)?, c.value(b)?))
 }
@@ -393,7 +424,7 @@ pub(super) fn relocate_pcurves(
 pub(super) fn insert_wires_into_faces(wires: &[Shape], faces: &[Shape], ref_face: &Face) -> Result<()> {
     for w in wires {
         let Some(e) = first_child(w) else { continue };
-        let (c, a, b) = need_pcurve(&as_e(&e), ref_face)?;
+        let (c, a, b) = adapted_pcurve(&as_e(&e), ref_face)?;
         let p = c.value((a + b) / 2.)?;
         for f in faces {
             if FClass2d::new(&as_f(f), CONFUSION)?.perform(&p, true)? == State::In {
@@ -533,15 +564,12 @@ impl UvChange {
         c.x_reverse = cross_ref.dot(&cross) < 0.;
         c.y_reverse = ax.direction().dot(ax_ref.direction()) < 0.;
         let (x, x_ref) = (ax.x_direction(), ax_ref.x_direction());
-        c.angle = if !c.x_reverse && !c.y_reverse {
-            let mut dir = *ax_ref.direction();
-            if !ax_ref.direct() {
-                dir.reverse();
-            }
-            x_ref.angle_with_ref(x, &dir)
-        } else {
-            x_ref.angle(x)
-        };
+        // Seen from the reference surface, also when the other one is mirrored or turned round.
+        let mut dir = *ax_ref.direction();
+        if !ax_ref.direct() {
+            dir.reverse();
+        }
+        c.angle = x_ref.angle_with_ref(x, &dir);
         c.to_rotate = c.angle.abs() > P_CONFUSION;
         c.to_translate = c.translation.abs() > P_CONFUSION;
         Ok(c)
@@ -762,7 +790,7 @@ pub(super) fn is_same_domain(face: &Face, checked: &Face, lin_tol: f64, ang_tol:
         let same = || -> Result<bool> {
             let a1 = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s1)?);
             let a2 = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s2)?);
-            let (mut t1, mut t2) = (TopolTool::new(&a1)?, TopolTool::new(&a2)?);
+            let (mut t1, mut t2) = (TopolTool::without_face(&a1), TopolTool::without_face(&a2));
             let i = ImpImpIntersection::with(&a1, &mut t1, &a2, &mut t2, lin_tol, lin_tol, false)?;
             Ok(i.is_done() && !i.is_empty()? && i.tangent_faces()?)
         };
@@ -792,11 +820,11 @@ pub(super) fn is_same_sets(a: Option<&MapOfShape>, b: Option<&MapOfShape>) -> bo
     }
 }
 
-/// The direction of a pcurve at the begin or the end of its edge, as the edge runs.
+/// The direction of a pcurve at the begin or the end of its edge, as the edge runs; not a number where it stands still.
 pub(super) fn direction_at(e: &Edge, f: &Face, at_end: bool) -> Result<Option<(Pnt2d, Vec2d)>> {
     let (Some(c), a, b) = pcurve(e, f) else { return Ok(None) };
     let mut d = c.d1(if is_forward(e) == at_end { b } else { a })?;
-    d.d1.normalize()?;
+    d.d1.divide(d.d1.magnitude());
     if e.orientation() == Orientation::Reversed {
         d.d1.reverse();
     }

@@ -5,7 +5,7 @@ use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_geom::{CurveType, Shape};
 use occt_gp::{Dir, Vec3};
 
-use crate::trihedron::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
+use occt_geom::cslib::{dnnormal, dnnuv, normal_d1, normal_singular, NormalStatus, VecArray2};
 use crate::trihedron::{d_deriv, f_deriv, TrihedronD0, TrihedronD1, TrihedronD2, TrihedronLaw};
 use crate::{Error, Result};
 
@@ -34,7 +34,7 @@ fn normal_d0_surf(u: f64, v: f64, surf: &SurfaceAdaptor) -> Result<(Dir, usize, 
     }
     for i in 0..=max_order {
         for j in 0..=max_order {
-            der_nuv.set(i, j, dnnuv(i, j, &der_surf));
+            der_nuv.set(i, j, dnnuv(i, j, &der_surf, &der_surf));
         }
     }
     let (st, n, ou, ov) = normal_singular(
@@ -77,7 +77,7 @@ fn normal_d1_surf(u: f64, v: f64, surf: &SurfaceAdaptor) -> Result<(Dir, Vec3, V
     }
     for i in 0..=max_order + 1 {
         for j in 0..=max_order + 1 {
-            der_nuv.set(i, j, dnnuv(i, j, &der_surf));
+            der_nuv.set(i, j, dnnuv(i, j, &der_surf, &der_surf));
         }
     }
     let (st, n, ou, ov) = normal_singular(
@@ -130,7 +130,7 @@ fn normal_d2_surf(
     }
     for i in 0..=max_order + 2 {
         for j in 0..=max_order + 2 {
-            der_nuv.set(i, j, dnnuv(i, j, &der_surf));
+            der_nuv.set(i, j, dnnuv(i, j, &der_surf, &der_surf));
         }
     }
     let (st, n, ou, ov) = normal_singular(

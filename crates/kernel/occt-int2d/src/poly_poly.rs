@@ -177,7 +177,7 @@ impl Polygon2d {
                 let mut nbpassagedeflection = 0;
                 loop {
                     nbpassagedeflection += 1;
-                    let mut new_deflection = self.deflection;
+                    let new_deflection = self.deflection;
                     let mut i = 2;
                     while i <= nbp {
                         let ii = self.index[i as usize] as usize;
@@ -211,13 +211,9 @@ impl Polygon2d {
                                     self.index[i as usize] = max_index_used;
                                     self.pnts[max_index_used as usize] = pm;
                                     self.params[max_index_used as usize] = u;
-                                    // OCCT evaluates a midpoint and a distance here that it never uses.
-                                    let u1m = 0.5 * (u + self.params[self.idx(i - 1)]);
-                                    let p1m = c.value(u1m)?;
-                                    let _ = lin_distance(&pim1, &pm, &p1m)?;
+                                    // OCCT evaluates a midpoint and a distance here that it never uses. Where no point fits
+                                    // in any more it leaves the deflection as it is.
                                     i -= 1;
-                                } else if t > new_deflection {
-                                    new_deflection = t;
                                 }
                             }
                         }

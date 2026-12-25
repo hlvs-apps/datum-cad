@@ -6,7 +6,6 @@
 //! `GeomFill_SnglrFunc`, and `GeomFill_PlanFunc`.
 
 pub mod corrected_frenet;
-pub(crate) mod cslib;
 pub mod darboux;
 pub mod frenet;
 pub mod guide;

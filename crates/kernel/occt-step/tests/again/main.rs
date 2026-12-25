@@ -5,6 +5,7 @@ mod balls_on_boxes;
 mod bodies;
 mod conics_and_patches;
 mod spline_tubes;
+mod touching;
 mod turned_circles;
 
 use occt_step::error::Result;

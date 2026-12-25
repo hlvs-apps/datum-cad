@@ -104,7 +104,7 @@ impl ShapeDivide {
         for f in Explorer::find(&self.result, ShapeEnum::Face) {
             let face = as_f(&f.oriented(Orientation::Forward));
             for w in Explorer::find(&face, ShapeEnum::Wire) {
-                let mut sfw = ShapeFixWire::from_wire_face(&as_w(&w), &face, self.precision);
+                let mut sfw = ShapeFixWire::from_wire_face(&as_w(&w), &face, self.precision)?;
                 sfw.fix_reorder(false)?;
                 sfw.fix_shifted()?;
                 let wd = sfw.wire_data().clone();

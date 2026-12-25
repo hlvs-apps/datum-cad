@@ -111,26 +111,21 @@ impl ShapeFixEdgeProjAux {
         let sae = ShapeAnalysisEdge::new();
         let (c3d, a, b) = sae.curve3d(&self.edge, false);
         let (pt1, pt2) = if let Some(c) = c3d {
-            let (Ok(p1), Ok(p2)) = (c.value(a), c.value(b)) else {
-                return Ok(());
-            };
-            (p1, p2)
+            (c.value(a)?, c.value(b)?)
         } else {
             (point_of(&v1)?, point_of(&v2)?)
         };
 
         if v1.as_shape().is_same(v2.as_shape()) {
-            let mut stsu = ShapeAnalysisSurface::new(surface.clone());
-            if let Some((apt1, apt2, firstpar, lastpar)) = stsu.degenerated_values(pt1, preci) {
+            let mut stsu = ShapeAnalysisSurface::new(surface.clone())?;
+            if let Some((apt1, apt2, firstpar, lastpar)) = stsu.degenerated_values(pt1, preci)? {
                 if matches!(curve2d.as_ref(), Curve2d::Line(_)) {
-                    if let (Ok(cp1), Ok(cp2)) = (curve2d.value(firstpar), curve2d.value(lastpar)) {
-                        if apt1.is_equal(&cp1, preci) && apt2.is_equal(&cp2, preci) {
-                            self.first_param = firstpar;
-                            self.last_param = lastpar;
-                            self.first_done = true;
-                            self.last_done = true;
-                            return Ok(());
-                        }
+                    if apt1.is_equal(&curve2d.value(firstpar)?, preci) && apt2.is_equal(&curve2d.value(lastpar)?, preci) {
+                        self.first_param = firstpar;
+                        self.last_param = lastpar;
+                        self.first_done = true;
+                        self.last_done = true;
+                        return Ok(());
                     }
                 }
             }
@@ -138,9 +133,7 @@ impl ShapeFixEdgeProjAux {
 
         let mut par_u = false;
         let mut par_v = false;
-        let Ok(sa) = GeomAdaptorSurface::new(&surface) else {
-            return Ok(());
-        };
+        let sa = GeomAdaptorSurface::new(&surface)?;
         let _ = (cf, cl);
         cf = curve2d.first_parameter();
         cl = curve2d.last_parameter();
@@ -262,33 +255,25 @@ impl ShapeFixEdgeProjAux {
                             bs.is_periodic(),
                         )
                     };
-                    if let Ok(r) = rebuilt {
-                        curve2d = Arc::new(Curve2d::BSpline(r));
-                    }
+                    curve2d = Arc::new(Curve2d::BSpline(rebuilt?));
                 }
             }
         }
 
-        let Ok(mut ca) = Geom2dAdaptorCurve::new(&curve2d) else {
-            return Ok(());
-        };
-        let _ = ca.load_with_bounds(&curve2d, cf, cl);
-        let Ok(cons) = CurveOnSurface::new(Curve2dAdaptor::Geom(ca), SurfaceAdaptor::Geom(sa))
-        else {
-            return Ok(());
-        };
+        let ca = Geom2dAdaptorCurve::with_bounds(&curve2d, cf, cl)?;
+        let cons = CurveOnSurface::new(Curve2dAdaptor::Geom(ca), SurfaceAdaptor::Geom(sa))?;
         let uinf = cons.first_parameter();
         let usup = cons.last_parameter();
 
         let sac = ShapeAnalysisCurve::new();
-        let (dist1, mut w1, _) = project_cos(&sac, &cons, &pt1, preci);
+        let (dist1, mut w1, _) = project_cos(&sac, &cons, &pt1, preci)?;
         if precision::is_infinite(dist1) {
             return Ok(());
         }
         self.first_done = true;
         self.first_param = w1;
 
-        let (dist2, mut w2, _) = project_cos(&sac, &cons, &pt2, preci);
+        let (dist2, mut w2, _) = project_cos(&sac, &cons, &pt2, preci)?;
         if precision::is_infinite(dist2) {
             return Ok(());
         }
@@ -312,19 +297,14 @@ impl ShapeFixEdgeProjAux {
             return Ok(());
         }
 
-        if let (Ok(pu1), Ok(pu2)) = (cons.value(uinf), cons.value(usup)) {
-            if pu1.distance(&pu2) < precision::confusion() {
-                if (self.first_param - uinf).abs() < precision::p_confusion()
-                    && (self.last_param - uinf).abs() < precision::p_confusion()
-                {
-                    self.last_param = usup;
-                    w2 = usup;
-                } else if (self.first_param - usup).abs() < precision::p_confusion()
-                    && (self.last_param - usup).abs() < precision::p_confusion()
-                {
-                    self.first_param = uinf;
-                    w1 = uinf;
-                }
+        if cons.value(uinf)?.distance(&cons.value(usup)?) < precision::confusion() {
+            let both_at = |u: f64| (self.first_param - u).abs() < precision::p_confusion() && (self.last_param - u).abs() < precision::p_confusion();
+            if both_at(uinf) {
+                self.last_param = usup;
+                w2 = usup;
+            } else if both_at(usup) {
+                self.first_param = uinf;
+                w1 = uinf;
             }
         }
 
@@ -339,11 +319,8 @@ impl ShapeFixEdgeProjAux {
                 self.update_param_2d(&mut curve2d);
                 return Ok(());
             };
-            let Ok(mid) = c3d1.value((c3f + c3l) / 2.0) else {
-                self.update_param_2d(&mut curve2d);
-                return Ok(());
-            };
-            let (_, mut wmid, _) = project_cos(&sac, &cons, &mid, preci);
+            let mid = c3d1.value((c3f + c3l) / 2.0)?;
+            let (_, mut wmid, _) = project_cos(&sac, &cons, &mid, preci)?;
             wmid += adjust_to_period(wmid, 0.0, period);
             if w1 >= w2 {
                 if w2 > wmid {
@@ -415,10 +392,10 @@ fn project_cos(
     cons: &CurveOnSurface,
     pt: &Pnt,
     preci: f64,
-) -> (f64, f64, Pnt) {
+) -> Result<(f64, f64, Pnt)> {
     let tool = occt_shapeanalysis::shape_analysis::curve::AdaptorCurveTool::new(
         occt_brepadaptor::CurveAdaptor::OnSurface(Box::new(cons.clone())),
     );
-    let (dist, pnt, param) = sac.project_adaptor(&tool, pt, preci, false);
-    (dist, param, pnt)
+    let (dist, pnt, param) = sac.project_adaptor(&tool, pt, preci, false)?;
+    Ok((dist, param, pnt))
 }

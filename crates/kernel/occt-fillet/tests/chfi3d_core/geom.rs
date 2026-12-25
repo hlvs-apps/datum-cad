@@ -576,6 +576,7 @@ fn run(golden: &str, small: bool) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn few_faces() {
     run("chfi3d_geom_small", true);
 }

@@ -97,14 +97,6 @@ impl Assembly {
         self.link
     }
 
-    /// `ItemLocation`.
-    pub fn item_location(&self) -> Handle<Axis2Placement3d> {
-        match self.placing {
-            Placing::Axes(_, location) => location,
-            Placing::Operator(_) => None,
-        }
-    }
-
     /// `GetNAUO`.
     pub fn nauo(&self, model: &StepModel) -> Handle<NextAssemblyUsageOccurrence> {
         nauo_of(model, self.link?)

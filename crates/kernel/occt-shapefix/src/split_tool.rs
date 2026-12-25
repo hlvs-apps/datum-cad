@@ -61,9 +61,9 @@ impl ShapeFixSplitTool {
             let (Some(surf), loc) = bt::surface(face) else {
                 return Ok(None);
             };
-            let sas = ShapeAnalysisSurface::new(surf);
+            let sas = ShapeAnalysisSurface::new(surf)?;
             let uv = c2d.value(param)?;
-            let pt = sas.value_pnt2d(uv);
+            let pt = sas.value_pnt2d(uv)?;
             if loc.is_identity() {
                 pt
             } else {
@@ -73,12 +73,12 @@ impl ShapeFixSplitTool {
         let p2 = point_of(vert)?;
         let builder = Builder;
         if p1.distance(&p2) > tol3d {
-            let _ = builder.update_vertex_tol(vert, p1.distance(&p2));
+            builder.update_vertex_tol(vert, p1.distance(&p2))?;
         }
 
         let mut tp = TransferParametersProj::new();
         tp.set_max_tolerance(tol3d);
-        tp.init(edge, face);
+        tp.init(edge, face)?;
         let (first, last) = if a < b { (a, b) } else { (b, a) };
 
         let sbe = ShapeBuildEdge;
@@ -91,16 +91,16 @@ impl ShapeFixSplitTool {
         v_rev.set_orientation(Orientation::Reversed);
         let mut new_e1 = sbe.copy_replace_vertices(&we, sae.first_vertex(&we).as_shape(), v_rev.as_shape());
         sbe.copy_pcurves(&new_e1, &we);
-        tp.transfer_range(&new_e1, first, param, true);
-        let _ = builder.same_range(&new_e1, false);
+        tp.transfer_range(&new_e1, first, param, true)?;
+        builder.same_range(&new_e1, false)?;
         sfe.fix_same_parameter(&new_e1, -1.0)?;
 
         let mut v_fwd = vert.clone();
         v_fwd.set_orientation(Orientation::Forward);
         let mut new_e2 = sbe.copy_replace_vertices(&we, v_fwd.as_shape(), sae.last_vertex(&we).as_shape());
         sbe.copy_pcurves(&new_e2, &we);
-        tp.transfer_range(&new_e2, param, last, true);
-        let _ = builder.same_range(&new_e2, false);
+        tp.transfer_range(&new_e2, param, last, true)?;
+        builder.same_range(&new_e2, false)?;
         sfe.fix_same_parameter(&new_e2, -1.0)?;
 
         new_e1.set_orientation(orient);
@@ -165,20 +165,20 @@ impl ShapeFixSplitTool {
                 if let Curve2d::Trimmed(tc) = crv.as_ref() {
                     if matches!(tc.basis_curve().as_ref(), Curve2d::Line(_)) {
                         let builder = Builder;
-                        let _ = builder.range(edge, pend.min(cut), pend.max(cut), false);
+                        builder.range(edge, pend.min(cut), pend.max(cut), false)?;
                         if (pend - lp).abs() < precision::p_confusion() {
                             let cut3d = (cut - fp) * (b - a) / (lp - fp);
                             if cut3d <= precision::p_confusion() {
                                 return Ok((false, is_cut_line));
                             }
-                            let _ = builder.range(edge, a + cut3d, b, true);
+                            builder.range(edge, a + cut3d, b, true)?;
                             is_cut_line = true;
                         } else if (pend - fp).abs() < precision::p_confusion() {
                             let cut3d = (lp - cut) * (b - a) / (lp - fp);
                             if cut3d <= precision::p_confusion() {
                                 return Ok((false, is_cut_line));
                             }
-                            let _ = builder.range(edge, a, b - cut3d, true);
+                            builder.range(edge, a, b - cut3d, true)?;
                             is_cut_line = true;
                         }
                     }
@@ -206,9 +206,9 @@ impl ShapeFixSplitTool {
                     precision::p_confusion(),
                 );
                 if changed && (na != a || nb != b) {
-                    let _ = builder.range(edge, na, nb, true);
+                    builder.range(edge, na, nb, true)?;
                     if ShapeAnalysisEdge::new().has_pcurve_face(edge, face) {
-                        let _ = builder.same_range(edge, false);
+                        builder.same_range(edge, false)?;
                     }
                     let mut sfe = ShapeFixEdge::new();
                     sfe.fix_same_parameter(edge, -1.0)?;
@@ -216,7 +216,7 @@ impl ShapeFixSplitTool {
                 }
             }
         }
-        let _ = builder.range(edge, a, b, false);
+        builder.range(edge, a, b, false)?;
         Ok((true, is_cut_line))
     }
 
@@ -259,9 +259,9 @@ impl ShapeFixSplitTool {
             (lp, fp, true)
         };
 
-        let replace_v = |ctx: &HReShape, old_v: &Vertex, target: &Vertex, newtol: f64, old_tol: f64| {
+        let replace_v = |ctx: &HReShape, old_v: &Vertex, target: &Vertex, newtol: f64, old_tol: f64| -> Result<()> {
             if old_tol < newtol {
-                let _ = builder.update_vertex_tol(target, newtol);
+                builder.update_vertex_tol(target, newtol)?;
             }
             if old_v.as_shape().orientation() == target.as_shape().orientation() {
                 ctx.replace(old_v.as_shape(), target.as_shape());
@@ -270,26 +270,27 @@ impl ShapeFixSplitTool {
                 rev.set_orientation(target.as_shape().orientation().reverse());
                 ctx.replace(old_v.as_shape(), rev.as_shape());
             }
+            Ok(())
         };
 
         let a_num: i32 = if (a - par1).abs() <= tol2d && (b - par2).abs() <= tol2d {
             if is_reverse {
-                replace_v(context, &vf, v2, tol_vf + p_vf.distance(&p_v2), tol_v2);
-                replace_v(context, &vl, v1, tol_vl + p_vl.distance(&p_v1), tol_v1);
+                replace_v(context, &vf, v2, tol_vf + p_vf.distance(&p_v2), tol_v2)?;
+                replace_v(context, &vl, v1, tol_vl + p_vl.distance(&p_v1), tol_v1)?;
             } else {
-                replace_v(context, &vf, v1, tol_vf + p_vf.distance(&p_v1), tol_v1);
-                replace_v(context, &vl, v2, tol_vl + p_vl.distance(&p_v2), tol_v2);
+                replace_v(context, &vf, v1, tol_vf + p_vf.distance(&p_v1), tol_v1)?;
+                replace_v(context, &vl, v2, tol_vl + p_vl.distance(&p_v2), tol_v2)?;
             }
             seq_e.push(edge.clone());
             1
         } else if (a - par1).abs() <= tol2d && (b - par2).abs() > tol2d {
             let (new_e1, new_e2) = if is_reverse {
                 let Some(res) = self.split_edge(edge, par2, v1, face, tol3d, tol2d)? else { return Ok(None) };
-                replace_v(context, &vf, v2, tol_vf + p_vf.distance(&p_v2), tol_v2);
+                replace_v(context, &vf, v2, tol_vf + p_vf.distance(&p_v2), tol_v2)?;
                 res
             } else {
                 let Some(res) = self.split_edge(edge, par2, v2, face, tol3d, tol2d)? else { return Ok(None) };
-                replace_v(context, &vf, v1, tol_vf + p_vf.distance(&p_v1), tol_v1);
+                replace_v(context, &vf, v1, tol_vf + p_vf.distance(&p_v1), tol_v1)?;
                 res
             };
             seq_e.push(new_e1);
@@ -298,11 +299,11 @@ impl ShapeFixSplitTool {
         } else if (a - par1).abs() > tol2d && (b - par2).abs() <= tol2d {
             let (new_e1, new_e2) = if is_reverse {
                 let Some(res) = self.split_edge(edge, par1, v2, face, tol3d, tol2d)? else { return Ok(None) };
-                replace_v(context, &vl, v1, tol_vl + p_vl.distance(&p_v1), tol_v1);
+                replace_v(context, &vl, v1, tol_vl + p_vl.distance(&p_v1), tol_v1)?;
                 res
             } else {
                 let Some(res) = self.split_edge(edge, par1, v1, face, tol3d, tol2d)? else { return Ok(None) };
-                replace_v(context, &vl, v2, tol_vl + p_vl.distance(&p_v2), tol_v2);
+                replace_v(context, &vl, v2, tol_vl + p_vl.distance(&p_v2), tol_v2)?;
                 res
             };
             seq_e.push(new_e1);

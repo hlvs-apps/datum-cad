@@ -33,7 +33,6 @@ occt-projapprox = { path = "../occt-projapprox" }
 occt-sewing = { path = "../occt-sewing" }
 
 [dev-dependencies]
-occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

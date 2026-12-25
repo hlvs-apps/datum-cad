@@ -139,7 +139,6 @@ fn random_pockets(beside: &[f64]) {
 }
 
 #[test]
-#[ignore = "fault: edges that end millimetres apart in one vertex, on walls exactly twice the offset"]
 fn random_pockets_half_the_wall() {
     random_pockets(&[0.]);
 }

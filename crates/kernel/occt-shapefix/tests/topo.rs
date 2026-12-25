@@ -34,7 +34,7 @@ fn shapefix_topo_suite() {
                     .unwrap();
                 let f = Face::try_from(brep_tools::read(c["face"].as_str().unwrap()).unwrap().shape)
                     .unwrap();
-                let mut sfw = ShapeFixWire::from_wire_face(&w, &f, 1e-4);
+                let mut sfw = ShapeFixWire::from_wire_face(&w, &f, 1e-4).unwrap();
                 let reord = sfw.fix_reorder(false).unwrap();
                 let conn = sfw.fix_connected(-1.0).unwrap();
                 assert_eq!(reord, c["reord"].as_i64().unwrap() != 0, "wire_reorder reord");
@@ -49,7 +49,7 @@ fn shapefix_topo_suite() {
             "face_orient" => {
                 let f = Face::try_from(brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape)
                     .unwrap();
-                let mut sff = ShapeFixFace::from_face(&f);
+                let mut sff = ShapeFixFace::from_face(&f).unwrap();
                 let fixed = sff.fix_orientation().unwrap();
                 assert_eq!(fixed, c["fixed"].as_i64().unwrap() != 0, "face_orient fixed");
                 assert_eq!(
@@ -61,7 +61,7 @@ fn shapefix_topo_suite() {
             "face_natural_bound" => {
                 let f = Face::try_from(brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape)
                     .unwrap();
-                let mut sff = ShapeFixFace::from_face(&f);
+                let mut sff = ShapeFixFace::from_face(&f).unwrap();
                 sff.modes.fix_add_natural_bound = 1;
                 let added = sff.fix_add_natural_bound().unwrap();
                 assert_eq!(added, c["added"].as_i64().unwrap() != 0, "natural bound added");

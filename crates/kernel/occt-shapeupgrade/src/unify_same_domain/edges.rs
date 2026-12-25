@@ -89,8 +89,7 @@ fn line_edge_points(e: &Edge) -> Result<Option<(Pnt, Vec3)>> {
     }
     let (a, b) = if e.orientation() == Orientation::Reversed { (b, a) } else { (a, b) };
     let first = c.value(a)?;
-    let mut dir = Vec3::from_points(&first, &c.value(b)?);
-    dir.normalize()?;
+    let dir = unit_or_nan(&Vec3::from_points(&first, &c.value(b)?));
     Ok(Some((first, dir)))
 }
 
@@ -124,14 +123,14 @@ fn is_merging_possible(
     }
     let diff1 = if is_forward(edge1) { ade1.d1(ade1.last_parameter())?.d1 } else { ade1.d1(ade1.first_parameter())?.d1.reversed() };
     let diff2 = if is_forward(edge2) { ade2.d1(ade2.first_parameter())?.d1 } else { ade2.d1(ade2.last_parameter())?.d1.reversed() };
-    if diff1.angle(&diff2)? > ang_tol {
+    if turns_more(&diff1, &diff2, ang_tol) {
         return Ok(false);
     }
     if let (Some((first, dir)), CurveType::Line) = (line, t2) {
         // Small angles must not add up along a chain.
         let last = if is_forward(edge2) { ade2.last_parameter() } else { ade2.first_parameter() };
         let cur = Vec3::from_points(first, &ade2.d0(last)?);
-        if dir.cross_square_magnitude(&cur) > lin_tol * lin_tol || dir.angle(&cur)? > ang_tol || diff2.angle(&cur)? > ang_tol {
+        if dir.cross_square_magnitude(&cur) > lin_tol * lin_tol || turns_more(&dir, &cur, ang_tol) || turns_more(&diff2, &cur, ang_tol) {
             return Ok(false);
         }
     }
@@ -353,7 +352,7 @@ impl UnifySameDomain {
                 let surf = surface_of(face).ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: a face without surface"))?;
                 let c3d = c3d.as_ref().ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no curve"))?;
                 let mut proj = ProjectCurveOnSurface::new();
-                proj.init(&surf, CONFUSION);
+                proj.init(&surf, CONFUSION)?;
                 let c = match proj.perform(c3d, first3d, last3d, -1., -1.)? {
                     Some(c) => c,
                     None => over_range(&r.0, r.1, r.2, first3d, last3d)?,
@@ -421,7 +420,9 @@ impl UnifySameDomain {
         if (c.or1 == Orientation::Forward && ind1 == 1) || (c.or1 == Orientation::Reversed && ind1 == 0) {
             std::mem::swap(&mut start, &mut end);
         }
-        let line = Line2d::from_pnt_dir(start, Dir2d::from_vec(&Vec2d::from_points(&start, &end))?);
+        // Without a way between the ends the edges stay as they are; OCCT makes one without a pcurve.
+        let Ok(dir) = Dir2d::from_vec(&Vec2d::from_points(&start, &end)) else { return Ok(None) };
+        let line = Line2d::from_pnt_dir(start, dir);
         let v = top_exp::first_vertex(&first, false);
         let e = Builder.make_edge_empty();
         Builder.update_edge_pcurve_face(&e, Some(Arc::new(Curve2d::Line(line))), &c.face, CONFUSION)?;

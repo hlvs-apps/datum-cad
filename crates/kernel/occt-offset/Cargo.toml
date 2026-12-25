@@ -10,7 +10,6 @@ description = "Port of OCCT 8.0.2 TKOffset/{BRepOffset, BRepOffsetAPI, Draft} (o
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-mat2d = { path = "../occt-mat2d" }
-occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
@@ -29,7 +28,6 @@ occt-approx2 = { path = "../occt-approx2" }
 occt-projapprox = { path = "../occt-projapprox" }
 occt-int2d = { path = "../occt-int2d" }
 occt-intana = { path = "../occt-intana" }
-occt-intss = { path = "../occt-intss" }
 occt-geomint = { path = "../occt-geomint" }
 occt-geomfill = { path = "../occt-geomfill" }
 occt-classify = { path = "../occt-classify" }

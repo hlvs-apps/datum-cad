@@ -261,7 +261,7 @@ fn edge_ops_and_proj_aux_and_regularity() {
                 let s = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
                 let e = Edge::try_from(s).unwrap();
                 let mut sfe = ShapeFixEdge::new();
-                let r = sfe.fix_add_curve3d(&e);
+                let r = sfe.fix_add_curve3d(&e).unwrap();
                 let sae = ShapeAnalysisEdge::new();
                 assert_eq!(r, c["ret"].as_i64().unwrap() != 0);
                 assert_eq!(sae.has_curve3d(&e), c["has_c3d"].as_i64().unwrap() != 0);

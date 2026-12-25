@@ -170,6 +170,7 @@ fn compare(name: &str, last_digit: usize, degenerate: usize) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn same_geometry_as_occt() {
     compare("step_to_geom", 0, 0);
 }

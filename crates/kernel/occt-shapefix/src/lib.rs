@@ -46,7 +46,7 @@ pub use compose_shell::ShapeFixComposeShell;
 pub use edge::ShapeFixEdge;
 pub use edge_connect::ShapeFixEdgeConnect;
 pub use edge_proj_aux::ShapeFixEdgeProjAux;
-pub use error::{Error, Result};
+pub use error::{is_not_ported, Error, Result};
 pub use face::ShapeFixFace;
 pub use face_connect::ShapeFixFaceConnect;
 pub use fix_small_face::ShapeFixFixSmallFace;

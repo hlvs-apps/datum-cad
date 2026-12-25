@@ -340,8 +340,9 @@ impl StepReaderData {
         }
         for num in 1..=nb {
             let ident = self.idents[num as usize];
-            if ident < ENDSCOPE {
-                subs[-(ident + 2) as usize] = num;
+            // The number of an entity with more digits than fit may look like that of a list, which there is not.
+            if let Some(sub) = usize::try_from(-(i64::from(ident) + 2)).ok().and_then(|n| subs.get_mut(n)).filter(|_| ident < ENDSCOPE) {
+                *sub = num;
             }
             let (start, end) = (self.ends[num as usize - 1], self.ends[num as usize]);
             for at in (start..end).rev() {

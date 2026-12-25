@@ -351,11 +351,6 @@ fn make_spline<S: Spline>(model: &StepModel, data: Option<SplineData>, factors: 
     Ok(Some(curve))
 }
 
-/// `StepToGeom::MakeBSplineCurve`.
-pub fn make_bspline_curve(model: &StepModel, c: Ref<sg::BSplineCurve>, factors: &StepFactors) -> Result<Option<BSplineCurve>> {
-    make_spline(model, spline_data(model, c), factors)
-}
-
 /// `StepToGeom::MakeBSplineCurve2d`.
 pub fn make_bspline_curve2d(
     model: &StepModel,
@@ -741,15 +736,6 @@ fn should_be_periodic(mults: &[i32], nb_poles: usize, degree: i32) -> bool {
     let sum: i64 = mults.iter().map(|&m| i64::from(m)).sum();
     let (first, nb_poles) = (mults[0], nb_poles as i64);
     sum != nb_poles + i64::from(degree) + 1 && first == mults[mults.len() - 1] && sum - i64::from(first) == nb_poles
-}
-
-/// `StepToGeom::MakeBSplineSurface`.
-pub fn make_bspline_surface(
-    model: &StepModel,
-    s: Ref<sg::BSplineSurface>,
-    factors: &StepFactors,
-) -> Result<Option<BSplineSurface>> {
-    make_spline_surface(model, spline_surface_data(model, s), factors)
 }
 
 fn make_spline_surface(
@@ -1197,7 +1183,7 @@ fn extract_parameter(
 ) -> Result<Option<f64>> {
     let of_point = |t: Ref<sg::CartesianPoint>| -> Result<Option<f64>> {
         let p = make_cartesian_point(model, t, factors)?.or_null("a point that trims a curve")?;
-        Ok(Some(ShapeAnalysisCurve::new().project(curve, &p, precision::confusion(), true).2))
+        Ok(Some(ShapeAnalysisCurve::new().project(curve, &p, precision::confusion(), true)?.2))
     };
     for &t in trims {
         match master_rep {

@@ -405,7 +405,7 @@ impl<'a> Shell<'a> {
         if normal.square_modulus() < precision::confusion() {
             let Some(surf) = surf else { return Ok(false) };
             let d = surf.d1(data.uv.x(), data.uv.y())?;
-            let (_, mut norm) = cslib::normal_d1(&d.d1u, &d.d1v, precision::angular());
+            let (_, mut norm) = occt_geom::cslib::normal(&d.d1u, &d.d1v, precision::angular());
             if norm.is_none() {
                 let d = surf.d2(data.uv.x(), data.uv.y())?;
                 norm = match cslib::normal_d2(&d.d1u, &d.d1v, &d.d2u, &d.d2v, &d.d2uv, precision::angular()) {

@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Analyzer, the boxes of BRepBndLib and the self check of BOPAlgo_ArgumentAnalyzer on bodies like those
-//! datum makes, whole and broken, in many places and sizes (oracle/checks_designs.cpp).
+//! datum makes, whole and broken, in many places and sizes (oracle/checks_designs.cpp, oracle/checks_again.cpp).
 #[path = "../../occt-check/tests/common/mod.rs"]
 mod common;
 use occt_bnd::{BndBox, BndObb};
@@ -35,7 +35,7 @@ fn measure(s: &Shape, what: &str) -> Result<Vec<f64>> {
     let flag = |i: usize| what.as_bytes()[i] == b'1';
     let mut b = BndBox::new();
     match what {
-        "add0" => add(s, &mut b, false)?,
+        "add0" | "add1" => add(s, &mut b, flag(3))?,
         _ if what.starts_with("opt") => add_optimal(s, &mut b, flag(3), flag(4))?,
         _ => {
             let mut o = BndObb::new();
@@ -100,11 +100,17 @@ fn fit(points: &[Pnt], b: &[f64]) -> (f64, f64) {
 #[derive(Default)]
 struct Found {
     checks: common::Stats,
+    /// Texts that the reader refuses.
+    unread: Vec<String>,
+    /// Cases on which the port panics.
+    panicked: Vec<String>,
     /// The port does not call a body invalid on which OCCT crashes or answers by the addresses of its shapes.
     not_invalid: Vec<String>,
     /// Boxes of whole bodies that leave out more of the body than OCCT's.
     too_small: Vec<String>,
     boxes_wrong: Vec<String>,
+    /// Boxes of whole bodies that hold more beside the body than OCCT's.
+    too_large: Vec<String>,
     /// Another answer of the analyzer of arguments.
     arguments: Vec<String>,
     /// Self checks that OCCT gives up on a drawn up Bezier curve, and the port does not (DEPARTURES.md).
@@ -168,7 +174,13 @@ fn run(name: &str) -> Found {
         }
         let lines: Vec<&str> = base.lines().collect();
         let text = variant(&lines, &c);
-        let shape = occt_topo::brep_tools::read(&text).expect("read .brep").shape;
+        let shape = match occt_topo::brep_tools::read(&text) {
+            Ok(r) => r.shape,
+            Err(e) => {
+                found.unread.push(format!("{id}: {e}"));
+                continue;
+            }
+        };
         // What a face with a broken outline reaches, no points can tell.
         let is_whole = id.ends_with(": whole");
         for row in c.get("boxes").filter(|_| is_whole).map_or(&[][..], |v| v.as_array().unwrap()) {
@@ -182,6 +194,8 @@ fn run(name: &str) -> Found {
                     let ((lack, beyond), (their_lack, their_beyond)) = (fit(&points, &mine), fit(&points, &fs(&row[1])));
                     if lack > 1e-6 && lack > 1.001 * their_lack {
                         found.too_small.push(format!("{id}, {what}: lacks {lack:.3e} (beyond {beyond:.3e}), OCCT {their_lack:.3e} ({their_beyond:.3e})"));
+                    } else if lack.max(their_lack) < 1e-6 && beyond > 1e-5 + 1.001 * their_beyond {
+                        found.too_large.push(format!("{id}, {what}: beyond {beyond:.3e}, OCCT {their_beyond:.3e}"));
                     }
                 }
                 (Err(_), true) => same += 1,
@@ -197,11 +211,18 @@ fn run(name: &str) -> Found {
             }
         };
         if let Some(occt) = c.get("self") {
-            let mut mine = analyze(&shape, |a| a.self_inter_mode = true);
+            // Once: the check can raise tolerances of the body, and then a second one finds more, in OCCT too.
+            let check = || analyze(&shape, |a| a.self_inter_mode = true);
+            let Ok(mut mine) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) else {
+                found.panicked.push(id);
+                continue;
+            };
             mine.iter_mut().for_each(|x| x[1..].sort());
             mine.sort();
             let occt = pairs(occt);
-            if occt == [[8, 1]] && !mine.iter().any(|x| x[0] == 8) && has_drawn_up_bezier(&shape) {
+            // Two failures in one check cancel each other in OCCT (Message_Report::AddAlert): it says that all is well.
+            let gives_up = occt == [[8, 1]] || (occt.is_empty() && mine == [[8, 1]]);
+            if gives_up && mine != occt && has_drawn_up_bezier(&shape) {
                 found.bezier += 1;
             } else if id == LONGER_THAN_A_ROUND {
                 assert!(mine.is_empty());
@@ -239,14 +260,17 @@ fn run(name: &str) -> Found {
     eprintln!("{name}: {boxes} boxes, {same} as OCCT's; {answers} answers of the analyzer of arguments, {faults} faults");
     eprintln!("{name}: {} self checks that only OCCT gives up", found.bezier);
     let lists = [
+        ("not read", &found.unread),
+        ("panicked", &found.panicked),
         ("not called invalid", &found.not_invalid),
         ("box too small", &found.too_small),
+        ("box too large", &found.too_large),
         ("box", &found.boxes_wrong),
         ("arguments", &found.arguments),
     ];
     for (what, list) in lists {
         eprintln!("{name}: {} times {what}", list.len());
-        list.iter().take(25).for_each(|w| eprintln!("  {}", &w[..w.len().min(400)]));
+        list.iter().take(60).for_each(|w| eprintln!("  {}", &w[..w.len().min(400)]));
     }
     found
 }
@@ -254,7 +278,7 @@ fn run(name: &str) -> Found {
 impl Found {
     /// Statuses, validity, tolerances and deviations.
     fn assert_checks(&self) {
-        assert!(self.checks.cases > 0 && self.checks.mismatches.is_empty() && self.checks.skipped.is_empty() && self.not_invalid.is_empty());
+        assert!(self.unread.is_empty() && self.panicked.is_empty() && self.checks.cases > 0 && self.checks.mismatches.is_empty() && self.checks.skipped.is_empty() && self.not_invalid.is_empty());
         assert!(self.checks.agree.max_ulps == 0, "{:?}", self.checks.agree);
     }
     fn assert_boxes(&self) {
@@ -268,6 +292,20 @@ impl Found {
         self.assert_boxes();
         self.assert_arguments();
     }
+}
+
+/// The answers in the files that CHECKS_FILES names, for a search by hand.
+#[test]
+#[ignore = "needs CHECKS_FILES"]
+fn given_files() {
+    let mut wrong = 0;
+    let files = std::env::var("CHECKS_FILES").unwrap_or_default();
+    for f in files.split(',').filter(|f| !f.is_empty()) {
+        let found = run(f);
+        wrong += found.panicked.len() + found.checks.mismatches.len() + found.checks.skipped.len() + found.not_invalid.len() + found.too_small.len();
+        wrong += found.boxes_wrong.len() + found.arguments.len() + usize::from(found.checks.agree.max_ulps > 0);
+    }
+    assert_eq!(wrong, 0);
 }
 
 #[test]
@@ -317,6 +355,65 @@ fn conics_on_planes_without_pcurves() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn odd_things() {
     run("checks_designs_odd").assert_all();
+}
+
+/// Other bodies and other faults (oracle/checks_again.cpp): offsets, drafts, chamfers, bodies of splines only, sewn
+/// sheets, tangent and coaxial booleans, cells, sections, outlines across seams, narrow bands, sheets with many hills.
+#[test]
+fn again_few() {
+    run("checks_again_few").assert_all();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn again_whole() {
+    run("checks_again_whole").assert_all();
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn again_broken() {
+    run("checks_again_broken").assert_all();
+}
+
+/// The self check leaves a body as it was: here a vertex of 0.00002 gets a tolerance of 0.89.
+#[test]
+#[ignore = "fault: BOPAlgo_CheckerSI raises tolerances of its argument though it is told not to, as OCCT does"]
+fn the_self_check_leaves_the_body_as_it_was() {
+    let cases = golden("checks_again_broken");
+    let at = cases.iter().position(|c| c["name"] == "cells 113, as it is: whole").expect("cells 113");
+    let base = cases[at - 1]["base"].as_str().unwrap();
+    let shape = occt_topo::brep_tools::read(&variant(&base.lines().collect::<Vec<_>>(), &cases[at])).unwrap().shape;
+    let largest = || {
+        let m = map_of(&shape);
+        let vertices = (1..=m.extent()).map(|i| m.find_key(i).clone()).filter(|x| x.shape_type() == ShapeEnum::Vertex);
+        vertices.map(|v| bt::tolerance_vertex(&Vertex::from_shape_unchecked(v))).fold(0., f64::max)
+    };
+    let before = largest();
+    analyze(&shape, |a| a.self_inter_mode = true);
+    assert_eq!(largest(), before);
+}
+
+/// Bodies with one wrong number in their text.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn wrong_numbers() {
+    run("checks_again_numbers").assert_all();
+}
+
+/// Letters of Bezier curves, some across each other. OCCT gives up on them; its answers are those for the same letters
+/// of B-splines.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn letters_of_bezier_curves() {
+    run("checks_again_letters").assert_all();
+}
+
+/// Bodies with triangles, some with faces that have nothing else.
+#[test]
+#[ignore = "fault: AddOBB leaves faces without a surface out of the axes of inertia, BRepGProp_MeshProps is not ported"]
+fn faces_of_triangles() {
+    run("checks_again_facets").assert_all();
 }
 
 /// A face that got the curves of another one: its outline goes twice as far as its surface. OCCT boxes it in 0.05 s.

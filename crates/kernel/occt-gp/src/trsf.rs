@@ -169,12 +169,16 @@ impl Trsf {
         if s.abs() <= RESOLUTION {
             return Err(Error::Construction("gp_Trsf::SetScaleFactor"));
         }
+        self.set_scale_nc(p, s);
+        Ok(())
+    }
+    /// gp_Trsf::SetScale without the check, as OCCT's libraries have it: a scale of 0 brings everything to the point.
+    pub fn set_scale_nc(&mut self, p: &Pnt, s: f64) {
         self.shape = TrsfForm::Scale;
         self.scale = s;
         self.loc = p.0;
         self.matrix.set_identity();
         self.loc.multiply(1. - s);
-        Ok(())
     }
     /// gp_Trsf::SetTransformation(FromA1, ToA2): coordinates in ToA2 of a point given in FromA1.
     pub fn set_transformation(&mut self, from: &Ax3, to: &Ax3) {

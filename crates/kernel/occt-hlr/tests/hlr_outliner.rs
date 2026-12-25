@@ -36,6 +36,7 @@ fn compare(golden: &str, nb_iso: i32) {
         let on = c["on"].as_str().unwrap();
         let at = format!("{on} from {}", c["view"].as_str().unwrap());
         let mut l = OutLiner::new(bodies[on].clone());
+        l.set_as_occt(true);
         if let Err(e) = l.fill(&projector(c), &mut MapOfShapeTool::default(), nb_iso) {
             if c.get("throws").is_none() {
                 wrong.push(format!("{at}: {e}"));

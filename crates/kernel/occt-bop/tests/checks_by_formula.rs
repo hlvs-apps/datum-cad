@@ -4,9 +4,9 @@
 use occt_bnd::{BndBox, BndObb};
 use occt_bop::{ArgumentAnalyzer, CheckStatus};
 use occt_brepbnd::{add, add_obb, add_optimal};
-use occt_brepbuilder::{MakeEdge, MakeWire};
+use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_check::Analyzer;
-use occt_geom::{BezierCurve, HCurve, HSurface, Line, Plane};
+use occt_geom::{BSplineSurface, BezierCurve, HCurve, HSurface, Line, Plane};
 use occt_gp::{Ax2, Ax3, Dir, Pnt, Trsf, Vec3};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::prism::MakePrism;
@@ -497,4 +497,59 @@ fn no_shape_is_no_crash() {
     let (mut a, mut b, mut o) = (BndBox::new(), BndBox::new(), BndObb::new());
     let _ = (add(&none, &mut a, true), add_optimal(&none, &mut b, true, true), add_obb(&none, &mut o, true, true, true));
     assert!(a.is_void() && b.is_void() && o.is_void());
+}
+
+/// A rod with a rim that has no curve in space, only those on its faces, as a damaged file gives it: not valid, no
+/// argument, and no crash. OCCT reads a null handle there (IntTools_EdgeEdge.cxx, ResolutionCoeff).
+#[test]
+#[ignore = "fault: the self check and the booleans panic on an edge without a 3D curve (occt-inttools edge_edge.rs, resolution_coeff)"]
+fn an_edge_without_a_curve_in_space_is_no_crash() {
+    let rod = || MakeOneAxis::cylinder(3., 5.).solid().unwrap().as_shape().clone();
+    let broken = rod();
+    let mut edges = Explorer::find(&broken, ShapeEnum::Edge);
+    let mut rims = 0;
+    while edges.more() {
+        let e = Edge::from_shape_unchecked(edges.current().clone());
+        if matches!(tool::curve(&e).0.as_deref(), Some(occt_geom::Curve::Circle(_))) {
+            Builder.update_edge_curve(&e, None, &Location::default(), 0.).unwrap();
+            rims += 1;
+        }
+        edges.next();
+    }
+    assert!(rims > 0);
+    assert_eq!(Analyzer::new(&broken, true).and_then(|a| a.is_valid_shape()), Ok(false));
+    let ends = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
+    assert!(ends(&|| assert!(is_faulty(&broken))), "the self check");
+    assert!(ends(&|| drop(occt_bop::Fuse::new(broken.clone(), MakeBox::new(4., 4., 4.).solid().unwrap().as_shape().clone()))), "a boolean");
+}
+
+/// A flat sheet of many poles with one pole pulled up, as the relief of a scan or a letter gives it: the tight box
+/// reaches that pole, wherever it lies. The sheet is linear between its poles. OCCT's boxes are too low as well.
+#[test]
+#[ignore = "fault: AddOptimal misses hills smaller than a cell of its grid (occt-bndbase optimal.rs), as OCCT does"]
+fn tight_boxes_hold_a_narrow_hill() {
+    let mut rng = Rng(15);
+    let mut wrong = Vec::new();
+    for case in 0..60 {
+        let (nu, nv) = (20 + rng.upto(130), 20 + rng.upto(130));
+        let (i, j, high) = (1 + rng.upto(nu - 2), 1 + rng.upto(nv - 2), rng.within(0.5, 3.));
+        let pole = |k: usize| {
+            let (a, b) = (k / nv, k % nv);
+            Pnt::new(a as f64, b as f64, if (a, b) == (i, j) { high } else { 0. })
+        };
+        let poles: Vec<Pnt> = (0..nu * nv).map(pole).collect();
+        let knots = |n: usize| -> Vec<f64> { (0..n).map(|k| k as f64).collect() };
+        let mults = |n: usize| -> Vec<i32> { (0..n).map(|k| if k == 0 || k == n - 1 { 2 } else { 1 }).collect() };
+        let s = BSplineSurface::new(&poles, nv, &knots(nu), &knots(nv), &mults(nu), &mults(nv), 1, 1, false, false).unwrap();
+        let f = MakeFace::surface(&(Arc::new(s.into()) as HSurface), 1e-7).unwrap().face_result().unwrap().as_shape().clone();
+        let mut b = BndBox::new();
+        add_optimal(&f, &mut b, false, false).unwrap();
+        let top = b.get().unwrap().5;
+        if top < high - 1e-6 {
+            wrong.push(format!("case {case}: {nu} by {nv} poles, the box ends at {top:.3} of {high:.3}"));
+        }
+    }
+    eprintln!("{} of 60 wrong", wrong.len());
+    wrong.iter().take(20).for_each(|w| eprintln!("  {w}"));
+    assert!(wrong.is_empty());
 }

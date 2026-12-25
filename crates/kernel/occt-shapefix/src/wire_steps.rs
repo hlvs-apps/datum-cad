@@ -104,7 +104,7 @@ fn loop_on_curve(e: &Edge, face: &Face, c2d: &HCurve2d, crv: &HCurve, t1: f64, t
     let acs = CurveOnSurface::new(Curve2dAdaptor::Geom(Geom2dAdaptorCurve::new(c2d)?), SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s)?))?;
     let (p1, p2) = (acs.d0(t1)?, acs.d0(t2)?);
     let mid = Pnt::new((p1.x() + p2.x()) / 2., (p1.y() + p2.y()) / 2., (p1.z() + p2.z()) / 2.);
-    let seq = TransferParametersProj::from_edge_face(e, face).perform_seq(&[t1, t2, (t1 + t2) / 2.], false);
+    let seq = TransferParametersProj::from_edge_face(e, face)?.perform_seq(&[t1, t2, (t1 + t2) / 2.], false)?;
     let [s1, s2, s3] = seq[..] else { return Ok(None) };
     let d = |t: f64| -> Result<f64> { Ok(mid.distance(&crv.value(t)?)) };
     Ok(Some(([s1, s2, s3], [d(s1)?, d(s2)?, d(s3)?])))
@@ -333,26 +333,27 @@ pub(crate) struct Turning {
 
 impl Turning {
     /// `None`: the surface has no pole.
-    pub fn of(surf: &mut ShapeAnalysisSurface, prec: f64) -> Option<Self> {
+    pub fn of(surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<Option<Self>> {
         const TURN: f64 = 2. * std::f64::consts::PI;
         let s = surf.surface().clone();
-        match &*s {
+        Ok(match &*s {
             Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_) => Some(Self { by_u: true, turn: TURN }),
             Surface::BSpline(_) | Surface::Bezier(_) => {
                 let (u1, u2, v1, v2) = s.bounds();
-                for i in 1..=surf.nb_singularities(prec) {
-                    let is_side_of_u = surf.singularity(i)?.6;
-                    if !is_side_of_u && surf.is_u_closed(prec) {
-                        return Some(Self { by_u: true, turn: u2 - u1 });
+                for i in 1..=surf.nb_singularities(prec)? {
+                    let Some(singularity) = surf.singularity(i)? else { break };
+                    let is_side_of_u = singularity.6;
+                    if !is_side_of_u && surf.is_u_closed(prec)? {
+                        return Ok(Some(Self { by_u: true, turn: u2 - u1 }));
                     }
-                    if is_side_of_u && surf.is_v_closed(prec) {
-                        return Some(Self { by_u: false, turn: v2 - v1 });
+                    if is_side_of_u && surf.is_v_closed(prec)? {
+                        return Ok(Some(Self { by_u: false, turn: v2 - v1 }));
                     }
                 }
                 None
             }
             _ => None,
-        }
+        })
     }
 
     /// How far round a point is, and how far up between the poles. Seen from outside, up is to the left of round.
@@ -381,6 +382,12 @@ fn border_at_pole(before: &Edge, after: &Edge, face: &Face, turning: Turning) ->
     Ok(if from * to > 0. { from.signum() } else { 0. })
 }
 
+/// Whether a face has a single wire and its surface a single pole. Such a wire never goes round the pole with the face on its
+/// left: that face would have no end. A wire that does so runs the wrong way, and `ShapeFix_Face` turns it.
+fn only_wire_at_only_pole(face: &Face, surf: &mut ShapeAnalysisSurface, prec: f64) -> Result<bool> {
+    Ok(surf.nb_singularities(prec)? < 2 && Explorer::find(face, ShapeEnum::Wire).count() < 2)
+}
+
 /// Turns the wire of a face on a turned surface round at the poles to the side on which its face is. `true`: it went the
 /// other way. Into `long` come the edges before and after a pole at which it still does: the edge without length between
 /// them has to go the long way round.
@@ -406,7 +413,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
         }
         ends.push((turning.at(&c.value(a)?).0, turning.at(&c.value(b)?).0));
         let mut pole = 0.;
-        if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?)).is_some() {
+        if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?))?.is_some() {
             let before = &edges[before(i)];
             pole = border_at_pole(before, e, face, turning)?;
             // Where the edge before does not come to the vertex, the wire has a gap, and nothing is known about it.
@@ -455,8 +462,7 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
     }
     // More than once round no wire goes, nor once if there is no other pole and no other wire: this one has its face on the
     // right, against what the file says.
-    let is_alone = || TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).count() == 1;
-    if lap.abs() > 1. || (lap != 0. && surf.nb_singularities(prec) < 2 && is_alone()) {
+    if lap.abs() > 1. || (lap != 0. && only_wire_at_only_pole(face, surf, prec)?) {
         return Ok(false);
     }
     let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 0.1 * turn;
@@ -497,8 +503,8 @@ impl ShapeFixWire {
         let gs = surf.surface().clone();
         let prec = self.root.precision();
         let max_tol = self.root.max_tolerance();
-        let uclosed = surf.is_u_closed(prec);
-        let mut vclosed = surf.is_v_closed(prec) || matches!(*gs, Surface::Sphere(_));
+        let uclosed = surf.is_u_closed(prec)?;
+        let mut vclosed = surf.is_v_closed(prec)? || matches!(*gs, Surface::Sphere(_));
         let mut v_crv_period = None;
         let is_revolution = matches!(*gs, Surface::Revolution(_));
         if let Surface::Revolution(r) = &*gs {
@@ -568,7 +574,7 @@ impl ShapeFixWire {
             let p = point_of(&v)?;
             // 1: singular along u, 2: along v.
             let mut is_deg = 0;
-            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, tol_of(&v)?)) {
+            if let Some((d1, d2, _, _)) = surf.degenerated_values(p, max(prec, tol_of(&v)?))? {
                 is_deg = if (d1.x() - d2.x()).abs() > (d1.y() - d2.y()).abs() { 1 } else { 2 };
             }
             let c1 = sae.pcurve_face(e1, &face, true);
@@ -585,7 +591,7 @@ impl ShapeFixWire {
                     };
                     let (pa, pb) = (c.value(*a1)?, c.value(*b1)?);
                     let (p1, p2) = if deg == 1 { (Pnt2d::new(suf, pb.y()), Pnt2d::new(sul, pb.y())) } else { (Pnt2d::new(pb.x(), svf), Pnt2d::new(pb.x(), svl)) };
-                    if surf.is_degenerated_segment(p1, p2, max_tol, 10.) && !surf.is_degenerated_segment(pa, pb, max_tol, 10.) {
+                    if surf.is_degenerated_segment(p1, p2, max_tol, 10.)? && !surf.is_degenerated_segment(pa, pb, max_tol, 10.)? {
                         is_deg = deg;
                     }
                 }
@@ -689,7 +695,7 @@ impl ShapeFixWire {
             update_edge_uv_points(e2, &face)?;
         }
         let mut long = Vec::new();
-        if let Some(turning) = Turning::of(&mut surf, prec) {
+        if let Some(turning) = Turning::of(&mut surf, prec)? {
             if turn_at_poles(&edges, &face, &mut surf, turning, prec, |e| self.has_own_pcurve(e, &face), &mut long)? {
                 self.statuses.last_fix |= enc(Status::Done1);
             }
@@ -745,7 +751,11 @@ impl ShapeFixWire {
         let lack = self.analyzer.last_check_status(Status::Done1);
         let (before, after) = (self.analyzer.edge(n1), self.analyzer.edge(n2));
         if lack && self.long_at_pole.iter().any(|(a, b)| a.is_same(&before) && b.is_same(&after)) {
-            if let Some(turning) = self.surface().and_then(|s| Turning::of(&mut s.borrow_mut(), self.root.precision())) {
+            let turning = match self.surface() {
+                Some(s) => Turning::of(&mut s.borrow_mut(), self.root.precision())?,
+                None => None,
+            };
+            if let Some(turning) = turning {
                 let by = turning.at(&p2d2).0 - turning.at(&p2d1).0;
                 let (du, dv) = turning.round(-by.signum() * turning.turn);
                 p2d2 = Pnt2d::new(p2d2.x() + du, p2d2.y() + dv);
@@ -1225,13 +1235,13 @@ impl ShapeFixWire {
                 p3d1 = c1.value(b1)?;
                 p3d2 = c2.value(a2)?;
                 let s = surf.borrow();
-                tol1 = max(tole1, p3d1.distance(&s.value_pnt2d(p2d1)));
-                tol2 = max(tole2, p3d2.distance(&s.value_pnt2d(p2d2)));
+                tol1 = max(tole1, p3d1.distance(&s.value_pnt2d(p2d1)?));
+                tol2 = max(tole2, p3d2.distance(&s.value_pnt2d(p2d2)?));
                 let tol0 = tol1 + tol2;
                 let dist3d2 = p3d1.square_distance(&p3d2);
                 do_add_long = !self.analyzer.last_check_status(Status::Done2) && dist3d2 > 1.25 * tol0 * tol0 && (force || dist3d2 > prec * prec || inctol > max_tol);
             }
-            if !do_add_long && inctol < max_tol && !surf.borrow().is_degenerated_segment(p2d1, p2d2, 2. * tol, 10.) {
+            if !do_add_long && inctol < max_tol && !surf.borrow().is_degenerated_segment(p2d1, p2d2, 2. * tol, 10.)? {
                 if can_bend && bend1.tol < inctol && bend2.tol < inctol {
                     do_bend = true;
                 } else {
@@ -1240,7 +1250,7 @@ impl ShapeFixWire {
             } else if !do_add_long {
                 let (a, b) = (point_of(&v1)?, point_of(&v2)?);
                 let pv = Pnt::from_xyz(a.xyz().added(b.xyz()).multiplied(0.5));
-                let pm = surf.borrow().value(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()));
+                let pm = surf.borrow().value(0.5 * (p2d1.x() + p2d2.x()), 0.5 * (p2d1.y() + p2d2.y()))?;
                 let dist = pv.distance(&pm);
                 if dist <= tol {
                     do_add_degen = true;
@@ -1354,7 +1364,7 @@ impl ShapeFixWire {
         let mut last = OK;
         let mut i = 1;
         while i <= self.nb_edges() && self.nb_edges() > 2 {
-            let Some((to_remove, param)) = self.analyzer.check_notched_edges(i, self.root.min_tolerance()) else {
+            let Some((to_remove, param)) = self.analyzer.check_notched_edges(i, self.root.min_tolerance())? else {
                 i += 1;
                 continue;
             };
@@ -1382,14 +1392,14 @@ impl ShapeFixWire {
                 let b_ = Builder;
                 let mut transfer = TransferParametersProj::new();
                 transfer.set_max_tolerance(self.root.max_tolerance());
-                transfer.init(&split_e, &face);
+                transfer.init(&split_e, &face)?;
                 let (first, last_par) = if a < b { (a, b) } else { (b, a) };
-                let vnew = b_.make_vertex(&surf.borrow().value_pnt2d(c2d.value(param)?), CONFUSION);
+                let vnew = b_.make_vertex(&surf.borrow().value_pnt2d(c2d.value(param)?)?, CONFUSION);
                 let we = split_e.oriented(Orientation::Forward);
                 let sbe = ShapeBuildEdge;
                 let part = |n: Edge, from: f64, to: f64| -> Result<Edge> {
                     sbe.copy_pcurves(&n, &we);
-                    transfer.transfer_range(&n, from, to, true);
+                    transfer.transfer_range(&n, from, to, true)?;
                     b_.same_range(&n, false)?;
                     b_.same_parameter(&n, false)?;
                     Ok(n)
@@ -1501,6 +1511,12 @@ impl ShapeFixWire {
         let mut ens = [count, 1];
         let mut check_angle = true;
         while count >= 2 && ens[1] <= count {
+            // The last edge may be gone: then the one before it is the last. An edge that stands twice was taken out twice.
+            let nb = self.nb_edges();
+            if ens[1] > nb {
+                break;
+            }
+            (count, ens[0]) = (count.min(nb), ens[0].min(nb));
             let es = [self.analyzer.edge(ens[0]), self.analyzer.edge(ens[1])];
             let sine = if check_angle { self.max_tail_angle_sine } else { -1. };
             let step = |ens: &mut [i32; 2], check_angle: &mut bool| {
@@ -1508,7 +1524,7 @@ impl ShapeFixWire {
                 ens[1] += 1;
                 *check_angle = true;
             };
-            let Some((e11, e12, e21, e22)) = self.analyzer.check_tail(&es[0], &es[1], sine, self.max_tail_width, self.root.max_tolerance()) else {
+            let Some((e11, e12, e21, e22)) = self.analyzer.check_tail(&es[0], &es[1], sine, self.max_tail_width, self.root.max_tolerance())? else {
                 step(&mut ens, &mut check_angle);
                 continue;
             };

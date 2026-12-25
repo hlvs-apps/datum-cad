@@ -32,6 +32,7 @@ use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Sh
 
 use crate::spine_distance::SpineDistance;
 use crate::trim_edge_tool::{extends, pcurve, Crossing, Ends, TrimEdgeTool};
+use crate::wire_crossings::{edges_meet, Meeting};
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -196,15 +197,15 @@ struct Way {
     /// Edges that bend more than the offset allows keep their parallels, which turn back on themselves: only the parts
     /// that no other point of the edge is nearer to count.
     beyond_bend: bool,
-    /// These edges become chains of segments.
-    segments: bool,
+    /// How far these edges may be from chains of segments that stand in for them, as a part of the offset. 0: none do.
+    segments: f64,
     /// Whole circles are cut in parts: the map breaks off at some of them.
     cut_circles: bool,
 }
 
 impl Way {
-    const NONE: Way = Way { beyond_bend: false, segments: false, cut_circles: false };
-    const OCCT: Way = Way { segments: true, ..Way::NONE };
+    const NONE: Way = Way { beyond_bend: false, segments: 0., cut_circles: false };
+    const OCCT: Way = Way { segments: 0.01, ..Way::NONE };
 }
 
 /// What a Perform leaves behind.
@@ -213,7 +214,6 @@ struct Answer {
     is_done: bool,
     map: OrientedMap<Vec<Shape>>,
     map_spine: IndexedDataMapOfShape<Shape>,
-    last_spine: Face,
 }
 
 /// What [`OffsetWire::whole_circle`] finds out about a parallel.
@@ -226,10 +226,10 @@ enum Circle {
     Cut,
 }
 
-/// A point where the parallels of two shapes of the spine touch, with its parameters on them.
+/// A point where parallels touch, with its parameters on those that have it inside. On others it is a corner.
 struct Touch {
     vertex: Shape,
-    sides: [(Shape, f64); 2],
+    sides: Vec<(Shape, f64)>,
 }
 
 /// What KPartCircle makes: nothing when the radius would vanish.
@@ -439,20 +439,27 @@ impl OffsetWire {
             return self.attempt(Rules::Occt, Way::OCCT, offset, alt);
         }
         const TOL: f64 = 1.0e-5;
+        // How far an answer may be off, as a part of the offset: with OCCT segments may stand in for a curve.
+        const SHARES: [f64; 4] = [1.0e-4, 1.1e-3, 3.0e-3, 0.011];
+        const WRONG: Error = Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel");
+        let mut error = None;
         // Only the parallel with round corners is known without an algorithm: all points at the offset. Of the others it
         // is known that no point is nearer, and as a rule the points at the offset belong to them too.
         if self.join_type != JoinType::Arc || self.is_open_result {
-            let mut answers = Vec::with_capacity(2);
+            let mut near = None;
             for rules in [Rules::Occt, Rules::Repaired] {
                 let r = self.attempt(rules, Way::OCCT, offset, alt);
-                if self.is_right(&r, offset, TOL, true) {
+                let crosses = r.is_ok() && edges_meet(&self.shape)? == Meeting::Crossing;
+                if !crosses && self.is_right(&r, offset, TOL, true) {
                     return r;
                 }
-                answers.push((self.is_right(&r, offset, TOL, false), r, self.answer()));
+                let is_near = !crosses && SHARES.iter().any(|s| self.is_right(&r, offset, TOL.max(s * offset), false));
+                if is_near && near.is_none() {
+                    near = Some((r.clone(), self.answer()));
+                }
+                error = error.or(r.err());
             }
-            // That of OCCT, unless only the other one can be right.
-            let i = usize::from(!answers[0].0 && answers[1].0);
-            let (_, r, answer) = answers.swap_remove(i);
+            let (r, answer) = near.ok_or(error.unwrap_or(WRONG))?;
             self.set_answer(answer);
             return r;
         }
@@ -460,12 +467,13 @@ impl OffsetWire {
         // What OCCT does fails here and there. The answer is held against the definition, and other ways are tried.
         let bad_edges = !self.bad_edges(Rules::Occt, offset).is_ok_and(|b| b.is_empty());
         let circles = !whole_circles(&self.work_spine)?.is_empty();
-        // The best of the answers that are off by no more than segments may be that stand in for a curve.
+        // The best of the answers that are not right.
         let mut near: Option<(f64, Result<bool>, Answer)> = None;
-        let mut error = None;
         for (rules, way, is_of_use) in [
             (Rules::Occt, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
             (Rules::Repaired, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
+            (Rules::Occt, Way { segments: 0.001, ..Way::NONE }, bad_edges),
+            (Rules::Repaired, Way { segments: 0.001, ..Way::NONE }, bad_edges),
             (Rules::Occt, Way::OCCT, true),
             (Rules::Repaired, Way::OCCT, true),
             (Rules::Repaired, Way { cut_circles: true, ..Way::OCCT }, circles),
@@ -473,19 +481,28 @@ impl OffsetWire {
             if !is_of_use {
                 continue;
             }
-            // The segments are off by about a hundredth of the offset themselves.
-            if way.segments && bad_edges && near.as_ref().is_some_and(|n| n.0 < 0.01) {
+            // Segments cannot be better than that.
+            if bad_edges && near.as_ref().is_some_and(|n| n.0 < 1.1 * way.segments) {
                 break;
             }
             let r = self.attempt(rules, way, offset, alt);
-            if self.is_right(&r, offset, TOL, true) {
-                return r;
-            }
-            for share in [1.0e-4, 1.0e-3, 3.0e-3, 0.01] {
-                let is_better = near.as_ref().is_none_or(|n| share < n.0);
-                if is_better && self.is_right(&r, offset, share * offset, true) {
-                    near = Some((share, r.clone(), self.answer()));
+            let is_exact = self.is_right(&r, offset, TOL, true);
+            let mut share = if is_exact { Some(TOL) } else { SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true)) };
+            if share.is_some() {
+                // The edges end that far from their vertices.
+                let tolerances = Explorer::find(&self.shape, ShapeEnum::Vertex).map(|v| Ok(bt::tolerance_vertex(&topods::vertex(&v)?)));
+                let loose = tolerances.collect::<Result<Vec<f64>>>()?.into_iter().fold(0., f64::max);
+                match edges_meet(&self.shape)? {
+                    Meeting::No if is_exact && loose <= 10. * TOL => return r,
+                    Meeting::No => {}
+                    // Where the map lacks a bisector a wire goes through one point twice and is not cut there.
+                    Meeting::Touch => share = share.map(|s| s.max(0.002)),
+                    Meeting::Crossing => share = None,
                 }
+                share = share.map(|s| s.max(loose / offset)).filter(|s| *s <= SHARES[3]);
+            }
+            if let Some(share) = share.filter(|s| near.as_ref().is_none_or(|n| *s < n.0)) {
+                near = Some((share, r.clone(), self.answer()));
             }
             error = error.or(r.err());
         }
@@ -493,7 +510,7 @@ impl OffsetWire {
             self.set_answer(answer);
             return r;
         }
-        Err(error.unwrap_or(Error::NotDone("BRepFill_OffsetWire: the wires are not the whole parallel")))
+        Err(error.unwrap_or(WRONG))
     }
 
     /// The map of the work spine.
@@ -518,9 +535,9 @@ impl OffsetWire {
         self.is_done = false;
         self.shape = Shape::default();
         let mut chains = Vec::new();
-        if way.segments {
+        if way.segments > 0. {
             for e in self.bad_edges(rules, offset)? {
-                let chain = self.segments_of(&topods::edge(&e)?, offset)?;
+                let chain = segments_of(&topods::edge(&e)?, way.segments * offset.abs())?;
                 chains.push((e, chain));
             }
         }
@@ -541,7 +558,7 @@ impl OffsetWire {
         r.is_ok()
             && self.is_done
             && is_closed()
-            && self.is_parallel(&self.last_spine, offset, tolerance, whole).unwrap_or(false)
+            && self.is_parallel(&self.work_spine, offset, tolerance, whole).unwrap_or(false)
     }
 
     /// What a Perform leaves behind.
@@ -551,7 +568,6 @@ impl OffsetWire {
             is_done: self.is_done,
             map: self.map.clone(),
             map_spine: self.map_spine.clone(),
-            last_spine: self.last_spine.clone(),
         }
     }
     fn set_answer(&mut self, a: Answer) {
@@ -562,7 +578,6 @@ impl OffsetWire {
         if self.prepared_map_spine.is_none() {
             self.prepared_map_spine = Some(of_last);
         }
-        self.last_spine = a.last_spine;
     }
 
     /// Each Perform starts from the spine as it was prepared. In OCCT an edge that was replaced once is no longer an
@@ -618,12 +633,20 @@ impl OffsetWire {
         Ok(false)
     }
 
+    /// Whether no point of the last parallel is nearer to the edges of a face than the offset, as far as points can tell.
+    pub fn keeps_away_from(&self, face: &Face, offset: f64) -> Result<bool> {
+        self.is_parallel(face, offset, 1.0e-5, false)
+    }
+
     /// Whether the pieces in the map are the parallel of a spine at the offset, all of it, as far as points on every
     /// edge can tell: a point of a piece has no point of the spine nearer than the offset, something is left on one side
     /// of each piece, and a point at the offset from an edge that has none nearer lies on a piece. Without `whole` only
     /// the first is asked for.
     fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
+        let last = if self.last_spine.is_same(spine) { None } else { Some(SpineDistance::new(&self.last_spine)?) };
         let spine = SpineDistance::new(spine)?;
+        // The pieces are the parallels of this one.
+        let last = last.as_ref().unwrap_or(&spine);
         let mut pieces = Vec::new();
         for x in self.map.values.iter().flatten() {
             let (c, f, l) = pcurve(&topods::edge(x)?)?;
@@ -634,7 +657,7 @@ impl OffsetWire {
                     return Ok(false);
                 }
             }
-            if whole && is_flat(&spine, &c, offset)? {
+            if whole && is_flat(last, &c, offset)? {
                 return Ok(false);
             }
         }
@@ -679,25 +702,6 @@ impl OffsetWire {
             }
         }
         Ok(true)
-    }
-
-    /// The segments that stand in for an edge, as close to it as a hundredth of the offset.
-    fn segments_of(&self, e: &Edge, offset: f64) -> Result<Vec<Shape>> {
-        let (vf, vl) = vertices(e, false);
-        let (c, f, l) = bt::curve_transformed(e)?;
-        let c = c.ok_or(Error::NullObject("BRep_Tool::Curve"))?;
-        let points = perform_curve(&GeomAdaptorCurve::with_bounds(&c, f, l)?, 0.01 * offset.abs(), f, l, CONF, 2)?;
-        let mut chain = Vec::new();
-        let mut fv = vf;
-        if points.len() > 2 {
-            for p in &points[1..points.len() - 1] {
-                let lv = MakeVertex::new(p);
-                chain.push(segment(&fv, &lv)?.into_shape());
-                fv = lv;
-            }
-        }
-        chain.push(segment(&fv, &vl)?.into_shape());
-        Ok(chain)
     }
 
     /// The new edges and vertices come from where the replaced edge came from.
@@ -806,6 +810,7 @@ impl OffsetWire {
         let mut detromp: OrientedMap<Vec<Shape>> = OrientedMap::default();
         let mut touches: Vec<Touch> = Vec::new();
         let graph = locus.graph();
+        let repaired = self.rules == Rules::Repaired && self.join_type == JoinType::Arc;
         for i in 1..=graph.number_of_arcs() {
             let arc_id = graph.arc(i)?;
             let arc = &graph[arc_id];
@@ -842,7 +847,8 @@ impl OffsetWire {
             let (g1, g2) = (locus.geom_elt(arc.first_element)?, locus.geom_elt(arc.second_element)?);
             let trim = TrimEdgeTool::new(bisec, g1, g2, offset)?
                 .only_nearest(self.beyond_bend)
-                .only_met(self.rules == Rules::Repaired && self.join_type == JoinType::Arc);
+                .only_met(repaired)
+                .exact(self.beyond_bend || repaired);
             let mut params = trim.intersect_with(&e[0], &e[1], s[0], s[1], &ends, self.join_type, open)?;
             let mut verts: Vec<Shape> = Vec::new();
             for p in &params {
@@ -874,23 +880,32 @@ impl OffsetWire {
                 continue;
             }
             let counted = self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)?;
-            for (v, p) in verts.iter().zip(&params) {
-                if verts.len() != params.len() || counted.iter().filter(|x| x.is_same(v)).count() != 2 {
+            // Crossings between which the bisector does not leave the parallels are one place. At an end of the bisector it
+            // is no touch.
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for i in 0..params.len().min(verts.len()) {
+                match groups.last_mut() {
+                    Some(g) if !trim.is_apart(&params[i - 1], &params[i])? => g.push(i),
+                    _ => groups.push(vec![i]),
+                }
+            }
+            for g in groups {
+                if vs.is_some() && g.contains(&0) || ve.is_some() && g.contains(&(verts.len() - 1)) {
                     continue;
                 }
-                let place = pnt(&topods::vertex(v)?)?;
-                // Crossings that were found with a wide tolerance may be apart.
-                let mut is_touch = true;
-                for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
-                    let q = pcurve(e)?.0.d0(u)?;
-                    is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
-                }
-                // Curves that touch may give two crossings beside each other.
-                if let Some(t) = touches.last() {
-                    is_touch = is_touch && pnt(&topods::vertex(&t.vertex)?)?.distance(&place) > 10. * CONF;
-                }
-                if is_touch {
-                    touches.push(Touch { vertex: v.clone(), sides: [(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                for i in g {
+                    let (v, p) = (&verts[i], &params[i]);
+                    let place = pnt(&topods::vertex(v)?)?;
+                    // Crossings that were found with a wide tolerance may be apart.
+                    let mut is_touch = counted.iter().filter(|x| x.is_same(v)).count() == 2;
+                    for (e, u) in [(&e[0], p.on_first), (&e[1], p.on_second)] {
+                        let q = pcurve(e)?.0.d0(u)?;
+                        is_touch = is_touch && Pnt::new(q.x(), q.y(), 0.).distance(&place) <= 10. * CONF;
+                    }
+                    if is_touch {
+                        touches.push(Touch { vertex: v.clone(), sides: vec![(s[0].clone(), p.on_first), (s[1].clone(), p.on_second)] });
+                        break;
+                    }
                 }
             }
             for v in counted {
@@ -919,6 +934,21 @@ impl OffsetWire {
             }
         }
 
+        // The border of the zone may touch a parallel where the zones of two others meet: their corner lies on it.
+        for (spine, list) in detromp.keys.iter().zip(&detromp.values) {
+            for v in list.iter().filter(|v| list.iter().filter(|x| x.is_same(v)).count() == 2) {
+                let is_corner = detromp.values.iter().any(|l| stands_once(l, v));
+                if !is_corner || touches.iter().any(|t| t.vertex.is_same(v)) {
+                    continue;
+                }
+                let parallel = self.map.get(spine).and_then(|l| l.first());
+                let place = parallel.and_then(|e| on_edges.seek(e)).and_then(|l| l.iter().find(|x| x.0.is_same(v)));
+                if let Some((_, u)) = place {
+                    touches.push(Touch { vertex: v.clone(), sides: vec![(spine.clone(), *u)] });
+                }
+            }
+        }
+
         // The pieces of the parallels.
         let mut map_vv: IndexedDataMapOfShape<Shape> = IndexedDataMapOfShape::new();
         let mut distance = None;
@@ -929,7 +959,7 @@ impl OffsetWire {
             let Some(on_edge) = on_edges.change_seek(&current_edge) else { continue };
             if on_edge.is_empty() {
                 // A whole circle.
-                vertex_to_z0(&current_edge)?;
+                vertices_to_z0(&current_edge)?;
                 self.map.values[j].push(current_edge.into_shape());
                 continue;
             }
@@ -947,7 +977,7 @@ impl OffsetWire {
                 match self.whole_circle(&current_spine, &current_edge, on_edge, &mut distance)? {
                     Circle::None => {}
                     Circle::Whole => {
-                        vertex_to_z0(&current_edge)?;
+                        vertices_to_z0(&current_edge)?;
                         self.map.values[j].push(current_edge.into_shape());
                         continue;
                     }
@@ -982,6 +1012,12 @@ impl OffsetWire {
 
         self.make_wires()?;
         if !open {
+            // Two corners that touch are one vertex already.
+            for w in Explorer::find(&self.shape, ShapeEnum::Wire) {
+                let mut seen = MapOfShape::new();
+                let twice = ends_in_order(&w)?.into_iter().flatten().filter(|v| !seen.add(v));
+                touches.extend(twice.map(|v| Touch { vertex: v.into_shape(), sides: Vec::new() }));
+            }
             for t in &touches {
                 self.split_at_touch(t)?;
             }
@@ -1130,22 +1166,36 @@ impl OffsetWire {
             let nw = builder.make_wire();
             let mut edge_map = IndexedMapOfShape::new();
             map_shapes(&wire, ShapeEnum::Edge, &mut edge_map);
-            let nb_edges = edge_map.extent();
+            let mut nb_edges = edge_map.extent();
+            // Each edge, or the parts of it between corners, with the edge it comes from.
+            let mut edges = Vec::new();
+            for e in TIterator::of(&wire) {
+                let e = topods::edge(&e)?;
+                let parts = parts_between_corners(&e.oriented(Orientation::Forward))?;
+                if parts.is_empty() {
+                    edges.push((e.clone(), e));
+                    continue;
+                }
+                nb_edges += parts.len() - 1;
+                edges.extend(parts.into_iter().map(|part| (part.oriented(e.orientation()), e.clone())));
+            }
             // A closed wire of one edge needs three parts, one of two edges three in all.
             let mut forced_cut = if nb_edges == 1 && !self.is_open_result { 2 } else { 0 };
             let mut nb_res_edges = -1;
-            for e in TIterator::of(&wire) {
-                let e = topods::edge(&e)?;
+            for (part, e) in edges {
                 let (v1, v2) = edge_vertices(&e);
                 bind(&mut self.map_spine, &v1, &v1);
                 bind(&mut self.map_spine, &v2, &v2);
                 let nb_curves =
-                    e.tshape().and_then(|t| t.edge_data().map(|d| d.curves.len())).unwrap_or(0);
+                    part.tshape().and_then(|t| t.edge_data().map(|d| d.curves.len())).unwrap_or(0);
                 if nb_edges == 2 && nb_res_edges == 0 && nb_curves > 1 {
                     forced_cut = 1;
                 }
-                let cuts = cut_edge(&e.oriented(Orientation::Forward), &self.spine, forced_cut)?;
+                let mut cuts = cut_edge(&part.oriented(Orientation::Forward), &self.spine, forced_cut)?;
                 nb_res_edges = cuts.len() as i32;
+                if cuts.is_empty() && !part.is_same(&e) {
+                    cuts.push(part);
+                }
                 if cuts.is_empty() {
                     builder.add(&nw, &e)?;
                     bind(&mut self.map_spine, &e, &e);
@@ -1295,8 +1345,8 @@ impl OffsetWire {
         Ok(())
     }
 
-    /// Where two parallels touch, nothing of the region is left between them. If they belong to one wire, it goes through
-    /// the point twice, and becomes two wires there. OCCT leaves it as it is, which is no border of a face.
+    /// Where parallels touch, nothing of the region is left between them. If they belong to one wire, it goes through the
+    /// point more than once, and becomes several wires there. OCCT leaves it as it is, which is no border of a face.
     fn split_at_touch(&mut self, t: &Touch) -> Result<()> {
         // The pieces that have the point inside.
         let mut found = Vec::new();
@@ -1310,65 +1360,59 @@ impl OffsetWire {
                 }
             }
         }
-        let [a, b] = found.as_slice() else { return Ok(()) };
-        if a.2.is_same(&b.2) {
-            return Ok(());
-        }
         let mut wires: Vec<Shape> = Explorer::find(&self.shape, ShapeEnum::Wire).collect();
-        let holds = |w: &Shape, x: &Shape| TIterator::of(w).any(|e| e.is_same(x));
-        let Some(i) = wires.iter().position(|w| holds(w, &a.2) && holds(w, &b.2)) else { return Ok(()) };
-        let edges: Vec<Shape> = TIterator::of(&wires[i]).collect();
+        let Some((i, leaves)) = wires.iter().enumerate().find_map(|(i, w)| {
+            let leaves = ends_in_order(w).ok().flatten()?;
+            let nb_cuts = TIterator::of(w).filter(|x| found.iter().any(|c| c.2.is_same(x))).count();
+            (nb_cuts + leaves.iter().filter(|v| v.is_same(&t.vertex)).count() > 1).then_some((i, leaves))
+        }) else {
+            return Ok(());
+        };
 
-        // The edges of the wire follow each other: find out in which vertex each one ends.
-        let ends = |x: &Shape| -> Result<(Vertex, Vertex)> { Ok(vertices(&topods::edge(x)?, false)) };
-        let n = edges.len();
-        let mut leaves: Vec<Vertex> = Vec::with_capacity(n);
-        for (k, x) in edges.iter().enumerate() {
-            let (v1, v2) = ends(x)?;
-            let next = ends(&edges[(k + 1) % n])?;
-            let shared = |v: &Vertex| v.is_same(&next.0) || v.is_same(&next.1);
-            let v = match leaves.last() {
-                Some(from) if from.is_same(&v1) => v2,
-                Some(from) if from.is_same(&v2) => v1,
-                Some(_) => return Ok(()),
-                None if shared(&v2) => v2,
-                None if shared(&v1) => v1,
-                None => return Ok(()),
-            };
-            leaves.push(v);
-        }
-
+        // Each time the wire comes to the point a new ring begins; the last one goes on in the first.
         let builder = Builder;
-        let mut rings: [Vec<Shape>; 2] = Default::default();
-        let mut ring = 0;
-        for (x, leave) in edges.iter().zip(&leaves) {
-            let Some((spine, k, _, u, f, l)) = [a, b].into_iter().find(|c| c.2.is_same(x)) else {
-                rings[ring].push(x.clone());
-                continue;
-            };
-            let e = topods::edge(x)?;
-            let (v1, v2) = vertices(&e, false);
-            let part = |from: &Shape, to: &Shape, f: f64, l: f64| -> Result<Shape> {
-                let new = e.empty_copied().oriented(Orientation::Forward);
-                builder.add(&new, &from.oriented(Orientation::Forward))?;
-                builder.add(&new, &to.oriented(Orientation::Reversed))?;
-                builder.range(&new, f, l, false)?;
-                Ok(new.oriented(e.orientation()).into_shape())
-            };
-            let parts = [part(&v1, &t.vertex, *f, *u)?, part(&t.vertex, &v2, *u, *l)?];
-            let to_second = leave.is_same(&v2);
-            let (before, behind) = if to_second { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
-            rings[ring].push(before.clone());
-            ring = 1 - ring;
-            rings[ring].push(behind.clone());
-            if let Some(list) = self.map.get_mut(spine) {
-                // The parts stand at the end: the places of other pieces do not move.
-                list[*k] = parts[0].clone();
-                list.push(parts[1].clone());
+        let mut rings: Vec<Vec<Shape>> = vec![Vec::new()];
+        for (x, leave) in TIterator::of(&wires[i]).zip(&leaves) {
+            if let Some((spine, k, _, u, f, l)) = found.iter().find(|c| c.2.is_same(&x)) {
+                let e = topods::edge(&x)?;
+                let (v1, v2) = vertices(&e, false);
+                let part = |from: &Shape, to: &Shape, f: f64, l: f64| -> Result<Shape> {
+                    let new = e.empty_copied().oriented(Orientation::Forward);
+                    builder.add(&new, &from.oriented(Orientation::Forward))?;
+                    builder.add(&new, &to.oriented(Orientation::Reversed))?;
+                    builder.range(&new, f, l, false)?;
+                    Ok(new.oriented(e.orientation()).into_shape())
+                };
+                let parts = [part(&v1, &t.vertex, *f, *u)?, part(&t.vertex, &v2, *u, *l)?];
+                let (before, behind) = if leave.is_same(&v2) { (&parts[0], &parts[1]) } else { (&parts[1], &parts[0]) };
+                rings.last_mut().ok_or(NOT_FOUND)?.push(before.clone());
+                rings.push(vec![behind.clone()]);
+                if let Some(list) = self.map.get_mut(spine) {
+                    // The parts stand at the end: the places of other pieces do not move.
+                    list[*k] = parts[0].clone();
+                    list.push(parts[1].clone());
+                }
+            } else {
+                rings.last_mut().ok_or(NOT_FOUND)?.push(x);
+            }
+            if leave.is_same(&t.vertex) {
+                rings.push(Vec::new());
             }
         }
-        let mut new = Vec::with_capacity(2);
+        let mut last = rings.pop().ok_or(NOT_FOUND)?;
+        let first = rings.first_mut().ok_or(NOT_FOUND)?;
+        last.append(first);
+        *first = last;
+
+        let mut new = Vec::with_capacity(rings.len());
         for r in &rings {
+            // Edges that do not leave the point: crossings beside each other.
+            if r.iter().map(|x| is_at(x, &t.vertex)).collect::<Result<Vec<_>>>()?.into_iter().all(|x| x) {
+                for list in &mut self.map.values {
+                    list.retain(|x| !r.iter().any(|y| y.is_same(x)));
+                }
+                continue;
+            }
             let w = builder.make_wire();
             for x in r {
                 builder.add(&w, x)?;
@@ -1377,6 +1421,10 @@ impl OffsetWire {
             new.push(w.into_shape());
         }
         wires.splice(i..=i, new);
+        if let [one] = wires.as_slice() {
+            self.shape = one.clone();
+            return Ok(());
+        }
         let r = builder.make_compound();
         for w in &wires {
             builder.add(&r, w)?;
@@ -1543,12 +1591,73 @@ fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Re
     Ok(false)
 }
 
-/// The vertex of a whole circle is in its place already. All others are made in the plane z = 0 and go to their places at
-/// the end. OCCT moves this one a second time, and the way back becomes its tolerance.
-fn vertex_to_z0(circle: &Edge) -> Result<()> {
-    let (c, f, _) = pcurve(circle)?;
-    let p = c.d0(f)?;
-    Ok(Builder.update_vertex(&vertices(circle, false).0, &Pnt::new(p.x(), p.y(), 0.), CONF)?)
+/// The vertices of a parallel that stays whole, as a rule a circle, are in their places already. All others are made in
+/// the plane z = 0 and go to their places at the end. OCCT moves these a second time, and the way back becomes their
+/// tolerance.
+fn vertices_to_z0(edge: &Edge) -> Result<()> {
+    let (c, f, l) = pcurve(edge)?;
+    let (v1, v2) = vertices(edge, false);
+    for (v, u) in [(v1, f), (v2, l)] {
+        // The parallel of a line with sharp corners has no ends.
+        if !v.is_null() {
+            let p = c.d0(u)?;
+            Builder.update_vertex(&v, &Pnt::new(p.x(), p.y(), 0.), CONF)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an edge of the parallel lies in a point, before the vertices go to their places in space.
+fn is_at(edge: &Shape, vertex: &Shape) -> Result<bool> {
+    let p = pnt(&topods::vertex(vertex)?)?;
+    let (c, f, l) = pcurve(&topods::edge(edge)?)?;
+    for u in [f, (f + l) / 2., l] {
+        let q = c.d0(u)?;
+        if q.distance(&Pnt2d::new(p.x(), p.y())) > 10. * CONF {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The vertex in which each edge of a closed wire ends when one follows the other. None if they do not.
+fn ends_in_order(wire: &Shape) -> Result<Option<Vec<Vertex>>> {
+    let mut ends = Vec::new();
+    for x in TIterator::of(wire) {
+        ends.push(vertices(&topods::edge(&x)?, false));
+    }
+    let mut leaves: Vec<Vertex> = Vec::with_capacity(ends.len());
+    for (k, (v1, v2)) in ends.iter().enumerate() {
+        let next = &ends[(k + 1) % ends.len()];
+        let shared = |v: &Vertex| v.is_same(&next.0) || v.is_same(&next.1);
+        leaves.push(match leaves.last() {
+            Some(from) if from.is_same(v1) => v2.clone(),
+            Some(from) if from.is_same(v2) => v1.clone(),
+            None if shared(v2) => v2.clone(),
+            None if shared(v1) => v1.clone(),
+            _ => return Ok(None),
+        });
+    }
+    Ok(Some(leaves))
+}
+
+/// The segments that stand in for an edge.
+fn segments_of(e: &Edge, deflection: f64) -> Result<Vec<Shape>> {
+    let (vf, vl) = vertices(e, false);
+    let (c, f, l) = bt::curve_transformed(e)?;
+    let c = c.ok_or(Error::NullObject("BRep_Tool::Curve"))?;
+    let points = perform_curve(&GeomAdaptorCurve::with_bounds(&c, f, l)?, deflection, f, l, CONF, 2)?;
+    let mut chain = Vec::new();
+    let mut fv = vf;
+    if points.len() > 2 {
+        for p in &points[1..points.len() - 1] {
+            let lv = MakeVertex::new(p);
+            chain.push(segment(&fv, &lv)?.into_shape());
+            fv = lv;
+        }
+    }
+    chain.push(segment(&fv, &vl)?.into_shape());
+    Ok(chain)
 }
 
 /// Whether each vertex of a wire ends an even number of its edges. MakeWires calls a single edge closed that nothing
@@ -1660,30 +1769,65 @@ fn trimmed_on_face(e: &Edge, f: &Face) -> Result<((f64, f64), TrimmedCurve2d)> {
 
 /// An edge for each part of the curve of an edge, with new vertices between them.
 fn edges_of_cuts(e: &Edge, curves: &[TrimmedCurve2d]) -> Result<Vec<Edge>> {
+    let ranges: Vec<_> = curves.iter().map(|c| (c.first_parameter(), c.last_parameter())).collect();
+    edges_of_ranges(e, &ranges, |_, _| Ok(e.empty_copied()))
+}
+
+/// The same for the ranges of the curve; `new` makes the edges without their vertices.
+fn edges_of_ranges(e: &Edge, ranges: &[(f64, f64)], new: impl Fn(f64, f64) -> Result<Edge>) -> Result<Vec<Edge>> {
     let builder = Builder;
     let tol = bt::tolerance_edge(e);
     let (v1, v2) = vertices(e, false);
     let (c, _, _) = bt::curve_transformed(e)?;
-    let nb = curves.len();
+    let nb = ranges.len();
     let mut cuts = Vec::with_capacity(nb);
     let mut vf = v1;
-    for (k, cc) in curves.iter().enumerate() {
+    for (k, &(f, l)) in ranges.iter().enumerate() {
         let vl = if k + 1 == nb {
             v2.clone()
         } else {
             let c = c.as_ref().ok_or(Error::NullObject("BRep_Tool::Curve"))?;
-            let v = MakeVertex::new(&c.d0(cc.last_parameter())?);
+            let v = MakeVertex::new(&c.d0(l)?);
             builder.update_vertex_tol(&v, tol)?;
             v
         };
-        let ne = e.empty_copied().oriented(Orientation::Forward);
+        let ne = new(f, l)?.oriented(Orientation::Forward);
         builder.add(&ne, &vf.oriented(Orientation::Forward))?;
         builder.add(&ne, &vl.oriented(Orientation::Reversed))?;
-        builder.range(&ne, cc.first_parameter(), cc.last_parameter(), false)?;
+        builder.range(&ne, f, l, false)?;
         cuts.push(ne.oriented(e.orientation()));
         vf = vl;
     }
     Ok(cuts)
+}
+
+/// An edge on a B-spline with corners as edges between them, each with a curve of its own; none when there is no corner.
+/// OCCT leaves the corners in, and Geom2d_OffsetCurve refuses such a curve.
+fn parts_between_corners(e: &Edge) -> Result<Vec<Edge>> {
+    let (Some(c), loc, first, last) = bt::curve(e) else { return Ok(Vec::new()) };
+    let mut basis = &c;
+    while let Curve::Trimmed(t) = &**basis {
+        basis = t.basis_curve();
+    }
+    let Curve::BSpline(spline) = &**basis else { return Ok(Vec::new()) };
+    let mut ranges = Vec::new();
+    let mut from = first;
+    for w in GeomAdaptorCurve::with_bounds(&c, first, last)?.intervals(Continuity::C1)?.windows(3) {
+        let beside = 1.0e-6 * (w[1] - w[0]).min(w[2] - w[1]);
+        if !spline.is_g1(w[1] - beside, w[1] + beside, precision::angular())? {
+            ranges.push((from, w[1]));
+            from = w[1];
+        }
+    }
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    ranges.push((from, last));
+    edges_of_ranges(e, &ranges, |f, l| {
+        let mut part = spline.clone();
+        part.segment(f, l, P_CONF)?;
+        Ok(Builder.make_edge_loc(Some(Arc::new(part.into())), &loc, bt::tolerance_edge(e)))
+    })
 }
 
 /// CutCurve: the curve in parts of equal length of the parameter.

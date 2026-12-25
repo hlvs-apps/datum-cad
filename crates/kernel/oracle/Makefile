@@ -35,5 +35,5 @@ bin/%: %.cpp $(wildcard *.hxx)
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LIBS)
 # It takes the other programs in.
-bin/check_sweeps: brepfill_pipeshell.cpp brepfill_thrusections.cpp brepfill_pipe.cpp brepfill_draft.cpp brepfill_evolved.cpp
+bin/check_sweeps bin/check_sweeps_solids: brepfill_pipeshell.cpp brepfill_thrusections.cpp brepfill_pipe.cpp brepfill_draft.cpp brepfill_evolved.cpp
 .PHONY: all

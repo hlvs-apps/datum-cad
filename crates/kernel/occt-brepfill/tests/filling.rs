@@ -54,6 +54,19 @@ fn fillings_with_corners_in_a_pcurve() {
     compare("check_filling_c0_all");
 }
 
+/// Bodies of booleans, faces beside a filled one, polylines, bodies far from the origin, edges across the contour, outlines
+/// on curved surfaces, rational curves, needles (oracle/check2_filling.cpp).
+#[test]
+fn some_fillings_of_other_shapes() {
+    compare("check2_filling_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn fillings_of_other_shapes() {
+    compare("check2_filling");
+}
+
 fn order(x: f64) -> GeomShape {
     [GeomShape::C0, GeomShape::G1, GeomShape::C1, GeomShape::G2][x as usize]
 }
@@ -64,8 +77,8 @@ struct Built {
     bounds: Vec<Edge>,
 }
 
-fn build(c: &Value, shapes: &[Shape]) -> Result<Built> {
-    let [degree, npc, nit, tol2d, tol3d, tol_ang, tol_curv, max_deg, max_segments] = fa::<9>(&c["set"]);
+fn build(set: &[f64; 9], ops: &[Vec<f64>], builds: i64, shapes: &[Shape]) -> Result<Built> {
+    let [degree, npc, nit, tol2d, tol3d, tol_ang, tol_curv, max_deg, max_segments] = *set;
     let mut filling = MakeFilling::new(FillingSettings {
         degree: degree as i32,
         nb_pts_on_cur: npc as i32,
@@ -80,8 +93,7 @@ fn build(c: &Value, shapes: &[Shape]) -> Result<Built> {
     let edge = |i: f64| Edge::from_shape_unchecked(shapes[i as usize].clone());
     let face = |i: f64| Face::from_shape_unchecked(shapes[i as usize].clone());
     let (mut ret, mut bounds) = (vec![], vec![]);
-    for op in c["ops"].as_array().unwrap() {
-        let p = fs(op);
+    for p in ops {
         ret.push(match p[0] as i32 {
             0 => {
                 if p[3] != 0. {
@@ -104,12 +116,8 @@ fn build(c: &Value, shapes: &[Shape]) -> Result<Built> {
             }
         } as f64);
     }
-    let start = std::time::Instant::now();
-    for _ in 0..c["n"].as_i64().unwrap() {
+    for _ in 0..builds {
         filling.build()?;
-    }
-    if std::env::var_os("GPL_TIME").is_some() {
-        eprintln!("case {}: {:.6} s", c["c"], start.elapsed().as_secs_f64());
     }
     Ok(Built { filling, ret, bounds })
 }
@@ -159,7 +167,12 @@ fn compare(name: &str) {
         let who = format!("case {k} kind {}", c["kind"]);
         let input = read_text(c["in"].as_str().unwrap()).expect("input compound");
         let shapes: Vec<Shape> = TIter::of(&input).collect();
-        let built = build(&c, &shapes);
+        let ops: Vec<Vec<f64>> = c["ops"].as_array().unwrap().iter().map(fs).collect();
+        let start = std::time::Instant::now();
+        let built = build(&fa(&c["set"]), &ops, c["n"].as_i64().unwrap(), &shapes);
+        if std::env::var_os("GPL_TIME").is_some() {
+            eprintln!("{who}: {:.6} s", start.elapsed().as_secs_f64());
+        }
         if c.get("crash").is_some() {
             crashed += 1;
             if let Err(e) = built {
@@ -238,4 +251,67 @@ fn compare(name: &str) {
     eprintln!("{} faces have an edge beyond its tolerance, in OCCT too:\n{}", loose.len(), loose.join("\n"));
     assert!(fails.is_empty(), "{} fail:\n{}", fails.len(), fails.join("\n"));
     agr.assert_within(name, 0);
+}
+
+/// The stored inputs with settings and orders that nobody means, with edges twice, left out or null: an answer or an
+/// error, no panic and no endless loop.
+#[test]
+fn wild_settings() {
+    let cases: Vec<Value> = ["check_filling_small", "brepfill_filling_small", "check_filling_c0"].iter().flat_map(|n| golden(n)).collect();
+    let mut seed = 0x3e77_u64;
+    let mut next = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize
+    };
+    let wild: [&[f64]; 9] = [
+        &[-1., 0., 1., 2., 3., 9., 10.],
+        &[-7., 0., 1., 2., 15., 40.],
+        &[-1., 0., 1., 2., 5.],
+        &[f64::NAN, -1., 0., 1e-12, 1., 1e9],
+        &[f64::NAN, -1., 0., 1e-12, 1., 1e9],
+        &[f64::NAN, -1., 0., 1e-12, 1., 1e9],
+        &[f64::NAN, -1., 0., 1e9],
+        &[0., 1., 2., 14., 15., 40.],
+        &[0., 1., 2., 30.],
+    ];
+    let mut bad = vec![];
+    for k in 0..400 {
+        let c = cases[next() % cases.len()].clone();
+        let mut set = fa::<9>(&c["set"]);
+        for _ in 0..1 + next() % 3 {
+            let i = next() % 9;
+            set[i] = wild[i][next() % wild[i].len()];
+        }
+        let mut ops: Vec<Vec<f64>> = c["ops"].as_array().unwrap().iter().map(fs).collect();
+        match next() % 5 {
+            0 => ops.push(ops[0].clone()),
+            1 => {
+                ops.remove(next() % ops.len());
+            }
+            2 => ops.iter_mut().filter(|o| o[0] == 1.).for_each(|o| o[3] = (next() % 4) as f64),
+            3 => ops.reverse(),
+            _ => {}
+        }
+        let null = (next() % 6 == 0).then(&mut next);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let what = format!("case {k} from {}: {set:?} {null:?}", c["c"]);
+        std::thread::spawn(move || {
+            let run = std::panic::AssertUnwindSafe(|| {
+                let input = read_text(c["in"].as_str().unwrap()).unwrap();
+                let mut shapes: Vec<Shape> = TIter::of(&input).collect();
+                if let Some(at) = null {
+                    let n = shapes.len();
+                    shapes[at % n] = Shape::default();
+                }
+                build(&set, &ops, 1 + k % 2, &shapes).map(|b| b.filling.shape().map(|f| brep_tools::write(f).len()).unwrap_or(0))
+            });
+            let _ = tx.send(std::panic::catch_unwind(run).map(|r| r.map_err(|e| e.to_string())).map_err(|_| "panics"));
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(100)) {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => bad.push(format!("{what}: {e}")),
+            Err(_) => bad.push(format!("{what}: more than 100 s")),
+        }
+    }
+    assert!(bad.is_empty(), "{} of 400:\n{}", bad.len(), bad.join("\n"));
 }

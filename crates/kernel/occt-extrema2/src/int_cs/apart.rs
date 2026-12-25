@@ -636,6 +636,7 @@ mod tests {
                 born_inf: Vector::from_xyz([u[0], v[0], w[0]]),
                 born_sup: Vector::from_xyz([u[1], v[1], w[1]]),
                 tolerance: Vector::from_xyz([1e-9, 1e-9, 1e-9]),
+                steps: 100,
             };
             let found = refine.some(&c, &s, &starts).unwrap().len();
             assert!(!clear || found == 0, "{found} roots where none can be");

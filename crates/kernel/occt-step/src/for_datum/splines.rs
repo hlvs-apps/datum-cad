@@ -436,7 +436,11 @@ impl StepShapes {
         if let Some(known) = self.made.seek(&shape.located(Location::default())) {
             return Ok(known.located(shape.location().clone()).oriented(shape.orientation()));
         }
-        Ok(apply_modifier(shape, &OnSplines, &mut self.made, &mut Modifier::default(), None)?)
+        apply_modifier(shape, &OnSplines, &mut self.made, &mut Modifier::default(), None).map_err(|e| match e {
+            // What `failed` made of it.
+            occt_shapeprocess::Error::BRepBuilder2(BuildError::Modification(text)) => StepError::Raised(text),
+            e => e.into(),
+        })
     }
 }
 

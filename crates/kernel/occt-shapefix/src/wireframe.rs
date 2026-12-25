@@ -292,7 +292,7 @@ impl ShapeFixWireframe {
                 if w.shape_type() != ShapeEnum::Wire {
                     continue;
                 }
-                sfw.init(&as_w(&ctx.apply(&w)), &face, prec);
+                sfw.init(&as_w(&ctx.apply(&w)), &face, prec)?;
                 sfw.fix_reorder(false)?;
                 sfw.fix_gaps3d()?;
                 self.note_gaps(sfw.statuses.gaps3d, Status::Done1, Status::Fail1);
@@ -337,7 +337,7 @@ impl ShapeFixWireframe {
                 if w.shape_type() != ShapeEnum::Wire {
                     continue;
                 }
-                sfw.init(&as_w(&w), &face, prec);
+                sfw.init(&as_w(&w), &face, prec)?;
                 finish(&mut sfw, &w)?;
             }
         }
@@ -390,7 +390,7 @@ impl ShapeFixWireframe {
             for w in TIter::new(&face, true, true) {
                 if w.shape_type() == ShapeEnum::Wire {
                     let (wd, _) = WireData::from_wire(&as_w(&w), true, false);
-                    let saw = ShapeAnalysisWire::from_wire_data_face(wd, &face, prec);
+                    let saw = ShapeAnalysisWire::from_wire_data_face(wd, &face, prec)?;
                     check_wire(saw, Some(&facet), prec, found, &mut edge_list)?;
                 }
             }
@@ -587,7 +587,7 @@ impl ShapeFixWireframe {
                 let place = if take_next { next } else { prev };
                 sfw.wire_data().set(&edge3, place);
                 let mut saw = match face {
-                    Some((_, f)) => ShapeAnalysisWire::from_wire_data_face(sfw.wire_data().clone(), f, prec),
+                    Some((_, f)) => ShapeAnalysisWire::from_wire_data_face(sfw.wire_data().clone(), f, prec)?,
                     None => {
                         let mut s = ShapeAnalysisWire::new();
                         s.load(sfw.wire_data().clone());

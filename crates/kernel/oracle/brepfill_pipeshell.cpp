@@ -53,7 +53,15 @@ static occ::handle<Law_Function> law_of(const vector<double>& l) {
   return f;
 }
 
+// Of some broken bodies BRepCheck raises.
+static bool valid(const TopoDS_Shape& s) {
+  try { return BRepCheck_Analyzer(s).IsValid(); } catch (const Standard_Failure&) { return false; }
+}
+
+static void (*change)(Pipe&) = nullptr;  // what check_sweeps_solids does to the case before it is run
+
 static void run(Pipe c) {
+  if (change) change(c);
   std::fflush(stdout);
   std::fprintf(stderr, "%s\n", c.name.c_str());
   c.spine = reread(c.spine);
@@ -118,7 +126,7 @@ static void run(Pipe c) {
     j += ",\"done\":" + string(yes(mk.IsDone())) + ",\"status\":" + std::to_string((int)mk.GetStatus());
     if (!mk.IsDone()) { out.case_(j + "}"); return; }
     const TopoDS_Shape shell = mk.Shape();
-    j += ",\"err\":" + oracle::num(mk.ErrorOnSurface()) + ",\"shell\":" + shape_json(shell) + ",\"shell_valid\":" + yes(BRepCheck_Analyzer(shell).IsValid());
+    j += ",\"err\":" + oracle::num(mk.ErrorOnSurface()) + ",\"shell\":" + shape_json(shell) + ",\"shell_valid\":" + yes(valid(shell));
     j += ",\"first\":" + shape_json(mk.FirstShape()) + ",\"last\":" + shape_json(mk.LastShape());
     if (c.generated) {
       j += ",\"history\":[";
@@ -141,7 +149,7 @@ static void run(Pipe c) {
     }
     const bool solid = mk.MakeSolid();
     j += ",\"solid_ok\":" + string(yes(solid));
-    if (solid) j += ",\"solid\":" + shape_json(mk.Shape()) + ",\"solid_valid\":" + yes(BRepCheck_Analyzer(mk.Shape()).IsValid());
+    if (solid) j += ",\"solid\":" + shape_json(mk.Shape()) + ",\"solid_valid\":" + yes(valid(mk.Shape()));
     out.case_(j + "}");
   } catch (const Standard_Failure& e) {
     fail(e.what());
@@ -575,10 +583,10 @@ static void run_support(const Pipe& q, const TopoDS_Shape& both) {
     mk.Build();
     j += ",\"done\":" + string(yes(mk.IsDone())) + ",\"status\":" + std::to_string((int)mk.GetStatus());
     if (mk.IsDone()) {
-      j += ",\"err\":" + oracle::num(mk.ErrorOnSurface()) + ",\"shell\":" + shape_json(mk.Shape()) + ",\"shell_valid\":" + yes(BRepCheck_Analyzer(mk.Shape()).IsValid());
+      j += ",\"err\":" + oracle::num(mk.ErrorOnSurface()) + ",\"shell\":" + shape_json(mk.Shape()) + ",\"shell_valid\":" + yes(valid(mk.Shape()));
       const bool ok = mk.MakeSolid();
       j += ",\"solid_ok\":" + string(yes(ok));
-      if (ok) j += ",\"solid\":" + shape_json(mk.Shape()) + ",\"solid_valid\":" + yes(BRepCheck_Analyzer(mk.Shape()).IsValid());
+      if (ok) j += ",\"solid\":" + shape_json(mk.Shape()) + ",\"solid_valid\":" + yes(valid(mk.Shape()));
     }
     out.case_(j + "}");
   } catch (const Standard_Failure& e) {

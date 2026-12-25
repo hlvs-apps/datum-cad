@@ -265,7 +265,7 @@ impl CheckSmallFace {
             let gac = GeomAdaptorCurve::new(to)?;
             let mut u = *a;
             for _ in 0..=NBINT {
-                let (dist, _, para) = ShapeAnalysisCurve::new().project_adaptor(&gac, &from.value(u)?, toler, true);
+                let (dist, _, para) = ShapeAnalysisCurve::new().project_adaptor(&gac, &from.value(u)?, toler, true)?;
                 if para < *f || para > *l {
                     return Ok((false, dmax));
                 }
@@ -391,7 +391,7 @@ impl CheckSmallFace {
                 if v.is_same(&v1) || v.is_same(&v2) {
                     continue;
                 }
-                let (dist, _, param) = ShapeAnalysisCurve::new().project_range(&c, &p, tol * 10., cf, cl, true);
+                let (dist, _, param) = ShapeAnalysisCurve::new().project_range(&c, &p, tol * 10., cf, cl, true)?;
                 if dist == 0. || !(dist < tol) || param >= cl || param <= cf {
                     continue;
                 }
@@ -543,7 +543,7 @@ impl CheckSmallFace {
             (&c2, if paramc2 == cf2 { paramc2 + (coef2 - 3.) * d2 } else { paramc2 - 3. * d2 })
         };
         let proj = c3.value(par)?;
-        let (dist, _, param) = ShapeAnalysisCurve::new().project_adaptor(&GeomAdaptorCurve::new(c3)?, &proj, tol, true);
+        let (dist, _, param) = ShapeAnalysisCurve::new().project_adaptor(&GeomAdaptorCurve::new(c3)?, &proj, tol, true)?;
         if param < c3.first_parameter() || param > c3.last_parameter() || !(dist <= tol) {
             return Ok(false);
         }

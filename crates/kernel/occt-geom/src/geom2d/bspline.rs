@@ -717,8 +717,18 @@ impl BSplineCurve2d {
         Ok(())
     }
 
-    /// Geom2d_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()).
+    /// Geom2d_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()). An error for a piece without length at the
+    /// end of the curve: OCCT makes a curve with a single knot of it, and reads behind its arrays as soon as a point is asked for.
     pub fn segment(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
+        self.segment_or_point(u1, u2, tolerance)?;
+        if self.knots.len() < 2 {
+            return Err(Error::Domain("BSpline curve: Segment: shorter than the tolerance"));
+        }
+        Ok(())
+    }
+
+    /// `segment` that leaves a single knot and at most one pole of such a piece. Then only the poles may be asked.
+    pub fn segment_or_point(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
         // Once round, one end may lie as near as the tolerance to a knot that the other one does not reach, if only by the
         // last digits that are left when whole periods are taken away. OCCT keeps a part of the curve then, or reads
         // behind its arrays; here the curve is cut again, with a tolerance that takes both ends to the knot.

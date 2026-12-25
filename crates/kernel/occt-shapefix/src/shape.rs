@@ -2,6 +2,7 @@
 //! ShapeFix_Shape: repairs any shape with the tool for its kind.
 
 use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
 
 use crate::edge::ShapeFixEdge;
 use crate::face::ShapeFixFace;
@@ -190,7 +191,7 @@ impl ShapeFixShape {
                 let sff = self.fix_face_tool();
                 let sav_topo = sff.fix_wire_tool().modes.modify_topology;
                 sff.fix_wire_tool().modes.modify_topology = true;
-                sff.init(&as_f(&s));
+                sff.init(&as_f(&s))?;
                 sff.set_context(Some(ctx.clone()));
                 status = sff.perform()?;
                 sff.fix_wire_tool().modes.modify_topology = sav_topo;
@@ -204,7 +205,7 @@ impl ShapeFixShape {
                 if !s.closed() {
                     sfw.modes.closed_wire = false;
                 }
-                sfw.set_face(&Face::default());
+                sfw.set_face(&Face::default())?;
                 sfw.load(&as_w(&s));
                 sfw.set_context(Some(ctx.clone()));
                 if sfw.perform()? {
@@ -227,6 +228,7 @@ impl ShapeFixShape {
 
         self.result = ctx.apply(&s);
         if need(self.modes.fix_same_parameter) {
+            self.fix_faces_without_pcurves(&s, &ctx)?;
             shapefix::same_parameter(&self.result, false, 0., None)?;
         }
         if need(self.modes.fix_vertex_tol) {
@@ -244,4 +246,33 @@ impl ShapeFixShape {
         self.fix_face_tool().modes.fix_small_area_wire = sav_small_area_wire;
         Ok(status)
     }
+
+    /// Where wires cross or touch on a face, their edges are cut, also in the faces on the other side. Those that were worked
+    /// on before have pieces without a curve on their surface then, and are worked on once more. OCCT leaves them so.
+    fn fix_faces_without_pcurves(&mut self, before: &Shape, ctx: &HReShape) -> Result<()> {
+        let mut faces: Vec<Shape> = Explorer::find(&self.result, ShapeEnum::Face).filter(|f| edges_without_pcurve(&as_f(f)).next().is_some()).collect();
+        if !faces.is_empty() {
+            let mut given = MapOfShape::new();
+            Explorer::find(before, ShapeEnum::Edge).for_each(|e| {
+                given.add(&e);
+            });
+            faces.retain(|f| edges_without_pcurve(&as_f(f)).any(|e| !given.contains(&e)));
+        }
+        for face in &faces {
+            let sff = self.fix_face_tool();
+            sff.init(&as_f(face))?;
+            sff.set_context(Some(ctx.clone()));
+            sff.perform()?;
+        }
+        if !faces.is_empty() {
+            self.result = ctx.apply(&self.result);
+        }
+        Ok(())
+    }
+}
+
+fn edges_without_pcurve(face: &Face) -> impl Iterator<Item = Shape> + '_ {
+    let is_plane = surface_of(face).is_none_or(|s| matches!(&*s, Surface::Plane(_)));
+    let has_none = move |e: &Shape| !bt::degenerated(&as_e(e)) && !ShapeAnalysisEdge::new().has_pcurve_face(&as_e(e), face);
+    Explorer::find(face, ShapeEnum::Edge).filter(move |e| !is_plane && has_none(e))
 }

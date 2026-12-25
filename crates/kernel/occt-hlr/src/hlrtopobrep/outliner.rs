@@ -20,11 +20,16 @@ pub struct OutLiner {
     original: Shape,
     outlined: Shape,
     ds: Data,
+    as_occt: bool,
 }
 
 impl OutLiner {
     pub fn new(original: Shape) -> Self {
         OutLiner { original, ..Default::default() }
+    }
+    /// The outlines are left as OCCT makes them, bad ones too. This is for comparing.
+    pub fn set_as_occt(&mut self, on: bool) {
+        self.as_occt = on;
     }
     pub fn original_shape(&self) -> &Shape {
         &self.original
@@ -56,7 +61,7 @@ impl OutLiner {
             // A gp_Dir, handed on as a gp_Vec and made a gp_Dir again.
             View::Direction(Dir::from_vec(Vec3::from_dir(&Dir::from_vec(vecz)?))?)
         };
-        ds_filler::insert(&self.original, &mut Contour::new(view), &mut self.ds, mst, nb_iso)?;
+        ds_filler::insert(&self.original, &mut Contour::new(view), &mut self.ds, mst, nb_iso, self.as_occt)?;
         self.build_shape(mst)
     }
 

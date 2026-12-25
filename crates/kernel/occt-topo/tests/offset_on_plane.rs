@@ -10,7 +10,7 @@ use occt_topo::{Builder, Location};
 use std::sync::Arc;
 
 #[test]
-fn an_offset_curve_on_planes_of_both_senses() {
+fn an_offset_curve_on_planes_of_both_senses_and_hands() {
     let at = Pnt::new(1., 2., 3.);
     let n = Dir::new(1., -2., 2.).unwrap();
     let ellipse: HCurve =
@@ -20,10 +20,17 @@ fn an_offset_curve_on_planes_of_both_senses() {
             let v = if turned { n.reversed() } else { n };
             let c = Curve::Offset(OffsetCurve::new(ellipse.clone(), offset, v, false).unwrap());
             let c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::new(Arc::new(c), 0.5, 4., true, true).unwrap()));
-            for normal in [n, n.reversed()] {
+            let right = [n, n.reversed()].map(|z| Plane::from_pnt_dir(Pnt::new(at.x() + 2., at.y() + 1., at.z()), z));
+            // A mirror leaves a frame that is left-handed.
+            let left = right.map(|p| {
+                let mut frame = *p.pln().position();
+                frame.y_reverse();
+                Plane::new(frame)
+            });
+            for plane in right.into_iter().chain(left) {
                 let e = Builder.make_edge(Some(c.clone()), 1e-7);
                 Builder.range(&e, 0.5, 4., false).unwrap();
-                let s = Arc::new(Surface::Plane(Plane::from_pnt_dir(Pnt::new(at.x() + 2., at.y() + 1., at.z()), normal)));
+                let s = Arc::new(Surface::Plane(plane));
                 let (p, f, l) = bt::curve_on_plane(&e, Some(&s), &Location::default()).unwrap();
                 let p = p.unwrap();
                 assert_eq!((f, l), (0.5, 4.));

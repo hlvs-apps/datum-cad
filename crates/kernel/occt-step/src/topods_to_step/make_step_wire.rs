@@ -66,7 +66,7 @@ fn poly_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderPr
 }
 
 fn edge_loop(model: &mut StepModel, w: &Wire, tool: &mut Tool, fp: &mut FinderProcess, factors: &StepFactors) -> Made {
-    let mut fix = ShapeFixWire::from_wire_face(&w.oriented(Orientation::Forward), &tool.current_face, precision::confusion());
+    let mut fix = ShapeFixWire::from_wire_face(&w.oriented(Orientation::Forward), &tool.current_face, precision::confusion())?;
     // On a torus the edges can only be brought into order in space and on the surface at once.
     fix.fix_reorder(true)?;
     let wire = fix.wire_data();

@@ -38,18 +38,27 @@ pub struct Algo {
     shapes: Vec<ShapeBounds>,
     tools: MapOfShapeTool,
     failures: Vec<Error>,
+    /// How many of them come from the last update.
+    failures_of_update: usize,
+    as_occt: bool,
 }
 
 impl Algo {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Draws to the last bit what OCCT draws, for comparing: bad approximations of outlines stay, and what is hidden is
+    /// known by the count of the crossings alone. To be called before the shapes are added.
+    pub fn set_as_occt(&mut self, on: bool) {
+        self.as_occt = on;
+    }
     /// Add(S, nbIso)
     pub fn add(&mut self, s: &Shape, nb_iso: i32) {
         self.load(OutLiner::new(s.clone()), nb_iso);
     }
     /// Load(S, nbIso)
-    pub fn load(&mut self, shape: OutLiner, nb_iso: i32) {
+    pub fn load(&mut self, mut shape: OutLiner, nb_iso: i32) {
+        shape.set_as_occt(self.as_occt);
         self.shapes.push(ShapeBounds {
             shape,
             nb_iso,
@@ -58,14 +67,19 @@ impl Algo {
             faces: (0, 0),
             min_max: MinMaxIndices::default(),
         });
+        self.forget_drawing();
+    }
+    fn forget_drawing(&mut self) {
         self.ds = None;
+        self.failures.clear();
+        self.failures_of_update = 0;
     }
     /// Remove(I)
     pub fn remove(&mut self, i: usize) -> Result<()> {
         self.shape_bounds(i)?;
         self.shapes.remove(i - 1);
         self.tools.clear();
-        self.ds = None;
+        self.forget_drawing();
         Ok(())
     }
     /// Index(S): the number of the shape, given itself or with its outlines; 0 when it is not here.
@@ -99,8 +113,9 @@ impl Algo {
     pub(super) fn data_mut(&mut self) -> Option<&mut HlrData> {
         self.ds.as_mut()
     }
-    /// What OCCT catches and passes over: a shape whose outlines cannot be found is left out of the drawing, an edge
-    /// whose crossings with a face cannot be found keeps what was hidden of it before.
+    /// What OCCT catches and passes over, of the last update and of the last hiding of everything with what was hidden
+    /// since: a shape whose outlines cannot be found is left out of the drawing, an edge whose crossings with a face
+    /// cannot be found keeps what was hidden of it before.
     pub fn failures(&self) -> &[Error] {
         &self.failures
     }
@@ -110,6 +125,7 @@ impl Algo {
         if self.shapes.is_empty() {
             return Ok(());
         }
+        self.failures.clear();
         let mut loaded = Vec::with_capacity(self.shapes.len());
         for sb in &mut self.shapes {
             let ds = match shape_to_hlr::load(&mut sb.shape, &self.proj, &mut self.tools, sb.nb_iso) {
@@ -125,6 +141,7 @@ impl Algo {
             sb.faces = (1, ds.nb_faces());
             loaded.push(ds);
         }
+        self.failures_of_update = self.failures.len();
         let mut ds = if loaded.len() == 1 {
             loaded.remove(0)
         } else {
@@ -261,6 +278,7 @@ impl Algo {
 
     /// PartialHide(): hides every shape by itself only.
     pub fn partial_hide(&mut self) -> Result<()> {
+        self.failures.truncate(self.failures_of_update);
         for i in 1..=self.shapes.len() {
             self.hide_by_itself(i)?;
         }
@@ -269,6 +287,7 @@ impl Algo {
     }
     /// Hide(): hides every shape by itself and by the others.
     pub fn hide(&mut self) -> Result<()> {
+        self.failures.truncate(self.failures_of_update);
         let n = self.shapes.len();
         for i in 1..=n {
             self.hide_by_itself(i)?;
@@ -293,7 +312,7 @@ impl Algo {
             return self.hide_by_itself(i);
         }
         let (bi, bj) = (self.shape_bounds(i)?.min_max, self.shape_bounds(j)?.min_max);
-        if bi.meets(&bj) {
+        if bj.meets(&bi) {
             self.select_edges(i)?;
             self.select_faces(j)?;
             self.hide_selected(i)?;
@@ -316,7 +335,7 @@ impl Algo {
         for f in hiding_order(ds)? {
             let fd = ds.face(f)?;
             if fd.selected && fd.hiding {
-                hider::hide(ds, f, &mut self.tools, &mut self.failures)?;
+                hider::hide(ds, f, &mut self.tools, self.as_occt, &mut self.failures)?;
             }
         }
         Ok(())

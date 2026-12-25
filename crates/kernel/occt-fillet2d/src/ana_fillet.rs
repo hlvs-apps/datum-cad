@@ -135,7 +135,7 @@ impl AnaFilletAlgo {
             let face = MakeFace::surface(&plane(&self.plane), precision::confusion())?;
             if wire.is_done() && face.is_done() {
                 let mut analyzer = ShapeAnalysisWire::new();
-                analyzer.init_wire(wire.wire()?, face.face_result()?, precision::confusion());
+                analyzer.init_wire(wire.wire()?, face.face_result()?, precision::confusion())?;
                 if analyzer.check_self_intersection()? {
                     is_cut = true;
                     if !self.cut()? {

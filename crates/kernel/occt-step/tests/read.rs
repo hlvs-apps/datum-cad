@@ -396,8 +396,9 @@ fn rings_and_chains_come_to_an_end() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_shapes_as_occt_for_many_files() {
     // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`). In another
-    // the outline of a cone goes to its turn in one step less, which changes a last digit.
-    read_golden("step_read_files", 2);
+    // the outline of a cone goes to its turn in one step less, which changes a last digit. In the third a shell touches itself
+    // and OCCT turns it inside out (`tests/again/touching.rs`).
+    read_golden("step_read_files", 3);
 }
 
 /// The files that the names in a golden lead to, for a look at a folder of files (`oracle/step_corpus.py`):

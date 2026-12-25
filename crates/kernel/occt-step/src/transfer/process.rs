@@ -12,7 +12,7 @@ use crate::error::{Result, StepError};
 use crate::interface::Graph;
 use crate::step_data::StepModel;
 use occt_geom::HCurve;
-use occt_topo::{Orientation, Shape};
+use occt_topo::Shape;
 
 /// What a [`Process`] keeps results of.
 pub trait ProcessKey: Clone {
@@ -123,14 +123,6 @@ impl<K: ProcessKey> Process<K> {
 
     pub fn add_warning(&mut self, start: &K, text: impl Into<String>) {
         self.find_else_bind(start).check.add_warning(text);
-    }
-
-    /// `BindTransient`.
-    pub fn bind_transient(&mut self, start: &K, result: Handle<Any>) -> Result<()> {
-        match result {
-            Some(r) => self.bind(start, Binder::transient(r)),
-            None => Ok(()),
-        }
     }
 
     /// `FindTransient`.
@@ -305,22 +297,5 @@ impl FinderProcess {
     /// `FindTypedTransient`: the first entity of class `T` among the results of a shape.
     pub fn find_typed<T: EntityClass>(&self, model: &StepModel, shape: &Shape) -> Handle<T> {
         self.find(shape)?.transients().find_map(|r| model.cast::<T>(r))
-    }
-
-    /// `TransferBRep::SetTransientFromShape`.
-    pub fn set_transient(&mut self, shape: &Shape, result: Handle<Any>) -> Result<()> {
-        if shape.is_null() {
-            return Ok(());
-        }
-        self.process.bind_transient(shape, result)
-    }
-
-    /// `TransferBRep::ShapeState`: how a shape is turned against the one that was written. `External`: it was not.
-    pub fn shape_state(&self, shape: &Shape) -> Orientation {
-        match self.process.map_item(self.process.map_index(shape)) {
-            None => Orientation::External,
-            Some((mapped, _)) if mapped.orientation() != shape.orientation() => Orientation::Reversed,
-            Some(_) => Orientation::Forward,
-        }
     }
 }

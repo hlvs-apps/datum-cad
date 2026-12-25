@@ -59,11 +59,12 @@ impl TransferParamTool {
             Self::Proj(t) => t.set_max_tolerance(tol),
         }
     }
-    pub fn init(&mut self, e: &Edge, f: &Face) {
+    pub fn init(&mut self, e: &Edge, f: &Face) -> Result<()> {
         match self {
             Self::Linear(t) => t.init(e, f),
-            Self::Proj(t) => t.init(e, f),
+            Self::Proj(t) => t.init(e, f)?,
         }
+        Ok(())
     }
     pub fn is_same_range(&self) -> bool {
         match self {
@@ -71,17 +72,18 @@ impl TransferParamTool {
             Self::Proj(t) => t.is_same_range(),
         }
     }
-    pub fn perform_seq(&self, params: &[f64], to_2d: bool) -> Vec<f64> {
-        match self {
+    pub fn perform_seq(&self, params: &[f64], to_2d: bool) -> Result<Vec<f64>> {
+        Ok(match self {
             Self::Linear(t) => t.perform_seq(params, to_2d),
-            Self::Proj(t) => t.perform_seq(params, to_2d),
-        }
+            Self::Proj(t) => t.perform_seq(params, to_2d)?,
+        })
     }
-    pub fn transfer_range(&self, e: &Edge, a: f64, b: f64, is_2d: bool) {
+    pub fn transfer_range(&self, e: &Edge, a: f64, b: f64, is_2d: bool) -> Result<()> {
         match self {
             Self::Linear(t) => t.transfer_range(e, a, b, is_2d),
-            Self::Proj(t) => t.transfer_range(e, a, b, is_2d),
+            Self::Proj(t) => t.transfer_range(e, a, b, is_2d)?,
         }
+        Ok(())
     }
 }
 
@@ -778,7 +780,7 @@ impl ShapeFixComposeShell {
         let mut vertices: Vec<Shape> = Vec::new();
         let mut result = ShapeFixWireSegment::new();
         let surf = surface_of(&self.face).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
-        let mut surf_tool = ShapeAnalysisSurface::new(surf);
+        let mut surf_tool = ShapeAnalysisSurface::new(surf)?;
         let nb_splits = indexes.len();
         let mut start = 0;
         let wire_orient = wire.orientation();
@@ -840,9 +842,9 @@ impl ShapeFixComposeShell {
                     let p = point_of(&as_v(&v))?;
                     let mut par = first_par;
                     if let Some(c) = &c3d {
-                        par = ShapeAnalysisCurve::new().project(c, &p, CONFUSION, true).2;
+                        par = ShapeAnalysisCurve::new().project(c, &p, CONFUSION, true)?.2;
                     } else {
-                        let p2 = surf_tool.value_of_uv(p, CONFUSION);
+                        let p2 = surf_tool.value_of_uv(p, CONFUSION)?;
                         let ext = ExtPC2d::new(&p2, &adc, 1.0e-10)?;
                         if ext.is_done() && ext.nb_ext()? > 0 {
                             let mut best = (ext.square_distance(1)?, 1);
@@ -1017,8 +1019,8 @@ impl ShapeFixComposeShell {
                 sbe.copy_pcurves(&new_edge, &init_edge);
                 let max_tol = self.root.max_tolerance();
                 self.transfer_param_tool.set_max_tolerance(max_tol);
-                self.transfer_param_tool.init(&init_edge, &self.face);
-                self.transfer_param_tool.transfer_range(&new_edge, prev_par, curr_par, true);
+                self.transfer_param_tool.init(&init_edge, &self.face)?;
+                self.transfer_param_tool.transfer_range(&new_edge, prev_par, curr_par, true)?;
                 if !ismanifold {
                     new_edge.set_orientation(if code == IOR_UNDEF { Orientation::External } else { edge.orientation() });
                 }
@@ -1092,7 +1094,7 @@ impl ShapeFixComposeShell {
             let surf = surface_of(&self.face).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
             let vert = wire.get_vertex().clone();
             let p3d = point_of(&vert)?;
-            let p2d = ShapeAnalysisSurface::new(surf).value_of_uv(p3d, CONFUSION);
+            let p2d = ShapeAnalysisSurface::new(surf)?.value_of_uv(p3d, CONFUSION)?;
             if point_line_position(&p2d, line).0 != IOR_UNDEF {
                 return Ok(false);
             }
@@ -1131,7 +1133,7 @@ impl ShapeFixComposeShell {
             let mut shift_next = Vec2d::new(0., 0.);
             if self.closed_mode && closed_dir != 0 {
                 let mut bx = occt_bnd::BndBox2d::new();
-                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, f, l, 41, true, &mut bx);
+                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, f, l, 41, true, &mut bx)?;
                 let (umin, vmin, umax, vmax) = bx.get()?;
                 let by_u = closed_dir < 0;
                 let (x, period, bmin, bmax) = if by_u {
@@ -1747,7 +1749,7 @@ impl ShapeFixComposeShell {
                     for k in 1..=nbe {
                         let edge = if at_last { as_e(&wire.edge(nbe - k + 1).reversed()) } else { wire.edge(k) };
                         edge_tol = bt::tolerance_edge(&edge);
-                        if sae.end_tangent2d(&edge, &surf, &loc, false, &mut l_pnt, &mut l_vec, 1.0e-3) {
+                        if sae.end_tangent2d(&edge, &surf, &loc, false, &mut l_pnt, &mut l_vec, 1.0e-3)? {
                             found = true;
                             break;
                         }
@@ -1828,14 +1830,14 @@ impl ShapeFixComposeShell {
             if end_v.is_null() {
                 first_edge = wd.edge(1);
                 first_v = sae.first_vertex(&first_edge);
-                sae.end_tangent2d(&first_edge, &surf, &loc, false, &mut first_pnt, &mut first_tan, 1.0e-3);
+                sae.end_tangent2d(&first_edge, &surf, &loc, false, &mut first_pnt, &mut first_tan, 1.0e-3)?;
             }
             if index.is_some_and(|ix| shorts[ix] <= 0 || end_v.is_null()) {
                 last_edge = wd.edge(wd.nb_edges());
                 end_v = sae.last_vertex(&last_edge);
                 tol = tol_of(&end_v)?;
                 let mut k = wd.nb_edges();
-                while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3) {
+                while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3)? {
                     k -= 1;
                 }
                 if k < 1 {
@@ -1882,7 +1884,7 @@ impl ShapeFixComposeShell {
             let mut samepatch = false;
             let mut range: [i32; 4] = seqw[i].get_patch_index(1).into();
             let (mut p2d, mut vec) = (Pnt2d::new(0., 0.), Vec2d::new(0., 0.));
-            sae.end_tangent2d(&wd.edge(1), &surf, &loc, false, &mut p2d, &mut vec, 0.);
+            sae.end_tangent2d(&wd.edge(1), &surf, &loc, false, &mut p2d, &mut vec, 0.)?;
             for (j, w) in wires.iter().enumerate() {
                 for k in 1..=w.nb_edges() {
                     let e = w.edge(k);
@@ -1894,7 +1896,7 @@ impl ShapeFixComposeShell {
                         continue;
                     }
                     let mut pp = Pnt2d::new(0., 0.);
-                    sae.end_tangent2d(&e, &surf, &loc, false, &mut pp, &mut vec, 0.);
+                    sae.end_tangent2d(&e, &surf, &loc, false, &mut pp, &mut vec, 0.)?;
                     let dist = pp.square_distance(&p2d);
                     if (sp && !samepatch) || best.is_none() || mindist > dist {
                         best = Some((j, k));
@@ -1919,13 +1921,13 @@ impl ShapeFixComposeShell {
     fn middle_point(&self, wire: &ShapeFixWireSegment) -> Result<Pnt2d> {
         if wire.is_vertex() {
             let surf = surface_of(&self.face).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
-            return Ok(ShapeAnalysisSurface::new(surf).value_of_uv(point_of(wire.get_vertex())?, CONFUSION));
+            return Ok(ShapeAnalysisSurface::new(surf)?.value_of_uv(point_of(wire.get_vertex())?, CONFUSION)?);
         }
         let mut bx = occt_bnd::BndBox2d::new();
         let sae = ShapeAnalysisEdge::new();
         for i in 1..=wire.nb_edges() {
             if let (Some(c2d), cf, cl) = sae.pcurve_face(&wire.edge(i), &self.face, false) {
-                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, cf, cl, 3, false, &mut bx);
+                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, cf, cl, 3, false, &mut bx)?;
             }
         }
         if bx.is_void() {
@@ -1947,7 +1949,7 @@ impl ShapeFixComposeShell {
             b.add(&face, &loops[0])?;
             if self.invert_edge_status {
                 // Some edges were taken against their direction: which side is the face?
-                let mut sff = ShapeFixFace::from_face(&face);
+                let mut sff = ShapeFixFace::from_face(&face)?;
                 sff.modes.fix_add_natural_bound = 0;
                 sff.fix_orientation()?;
                 faces.push(sff.face().as_shape().clone());
@@ -1959,7 +1961,7 @@ impl ShapeFixComposeShell {
         let ctx = self.context();
         let pf = new_face(&self.loc);
         let tr_surf = surface_of(&pf).ok_or(Error::NullObject("ShapeFix_ComposeShell: no surface"))?;
-        let mut surf_tool = ShapeAnalysisSurface::new(tr_surf);
+        let mut surf_tool = ShapeAnalysisSurface::new(tr_surf)?;
         let bounds_face = |s: &Shape| s.shape_type() == ShapeEnum::Wire && is_manifold(s.orientation());
 
         // The wires that lie in no other are the outer ones.
@@ -2048,7 +2050,7 @@ impl ShapeFixComposeShell {
                             }
                         }
                     }
-                    ShapeEnum::Vertex => surf_tool.value_of_uv(point_of(&as_v(&loops[j]))?, CONFUSION),
+                    ShapeEnum::Vertex => surf_tool.value_of_uv(point_of(&as_v(&loops[j]))?, CONFUSION)?,
                     _ => {
                         j += 1;
                         continue;
@@ -2117,10 +2119,13 @@ impl ShapeFixComposeShell {
                 }
             }
             let mut sfw = ShapeFixWire::new();
-            sfw.set_face(&self.face);
+            sfw.set_face(&self.face)?;
             sfw.set_precision(self.root.precision());
             sfw.is_cut = true;
-            let is_at_poles = surface_of(&self.face).is_some_and(|s| Turning::of(&mut ShapeAnalysisSurface::new(s), self.root.precision()).is_some());
+            let is_at_poles = match surface_of(&self.face) {
+                Some(s) => Turning::of(&mut ShapeAnalysisSurface::new(s)?, self.root.precision())?.is_some(),
+                None => false,
+            };
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {
@@ -2231,13 +2236,13 @@ impl ShapeFixComposeShell {
                 }
                 if !bt::same_range(&new_edge) {
                     let etmp = if ismanifold { sbe.copy(&new_edge, false) } else { sbe.copy(&as_e(&new_edge.oriented(Orientation::Forward)), false) };
-                    sfe.fix_add_curve3d(&etmp);
+                    sfe.fix_add_curve3d(&etmp)?;
                     if let (Some(c3d), cf, cl) = sae.curve3d(&etmp, false) {
                         b.update_edge_curve(&new_edge, Some(c3d), &Location::default(), 0.)?;
                         sbe.set_range_3d(&new_edge, cf, cl);
                     }
                 } else {
-                    sfe.fix_add_curve3d(&new_edge);
+                    sfe.fix_add_curve3d(&new_edge)?;
                 }
                 w.wire_data_mut().set(&new_edge, j);
             }
