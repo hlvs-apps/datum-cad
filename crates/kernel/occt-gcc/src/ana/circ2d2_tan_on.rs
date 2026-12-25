@@ -297,10 +297,9 @@ impl Circ2d2TanOn {
                                                     &s.pnttg1sol.at(s.nbr_sol)?,
                                                 ),
                                             )?;
-                                            s.pararg1.set(
-                                                s.nbr_sol,
-                                                elclib::parameter_circ2d(&c1, &s.pnttg2sol.at(s.nbr_sol)?),
-                                            )?;
+                                            // OCCT takes the second point here, before it is written.
+                                            let point = *s.pnttg2sol.at_mut(s.nbr_sol)?;
+                                            s.pararg1.set(s.nbr_sol, elclib::parameter_circ2d(&c1, &point))?;
                                         }
                                         if center.distance(&center2) <= tol
                                             && (radius.at(k)? - c2.radius()).abs() <= tol

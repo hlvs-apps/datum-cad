@@ -118,10 +118,8 @@ void answer(V &v, const GccAna_Pnt2dBisec &s) {
   guarded(v, [&] { put(v, s.ThisSolution()); });
 }
 
-int main(int argc, char **argv) {
-  int n = argc > 1 ? std::atoi(argv[1]) : 8;
-  Gen g(20261225);
-  out.begin("gcc_ana");
+/// Every constructor on `n` figures of the generator.
+void figures(Gen &g, int n) {
 #define EACH for (int k = 0; k < n; k++)
 #define ARG(T, name, e) T name = e
   EACH { ARG(auto, a, g.qcirc()); ARG(auto, b, g.qcirc()); ARG(double, r, g.radius()); run<GccAna_Circ2d2TanRad>("Circ2d2TanRad.circ_circ", a, b, r, g.tol()); }
@@ -167,5 +165,13 @@ int main(int argc, char **argv) {
   EACH { ARG(auto, a, g.circ()); ARG(auto, b, g.pnt()); run<GccAna_CircPnt2dBisec>("CircPnt2dBisec.circ_pnt_tol", a, b, g.tol()); }
   EACH { ARG(auto, a, g.lin()); ARG(auto, b, g.pnt()); run<GccAna_LinPnt2dBisec>("LinPnt2dBisec.lin_pnt", a, b); }
   EACH { ARG(auto, a, g.pnt()); ARG(auto, b, g.pnt()); run<GccAna_Pnt2dBisec>("Pnt2dBisec.pnt_pnt", a, b); }
+}
+#ifndef GCC_FIGURES_ONLY
+int main(int argc, char **argv) {
+  int n = argc > 1 ? std::atoi(argv[1]) : 8;
+  Gen g(20261225);
+  out.begin("gcc_ana");
+  figures(g, n);
   out.end();
 }
+#endif

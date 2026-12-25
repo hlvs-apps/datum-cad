@@ -73,12 +73,22 @@ impl TrimmedCurve2d {
             }
         }
         if !same_sense {
-            if matches!(&*self.basis, Curve2d::Other(c) if !c.can_reverse()) {
-                return Err(Error::NotImplemented("Geom2d_Curve::Reverse"));
-            }
-            self.reverse();
+            self.try_reverse()?;
         }
         Ok(())
+    }
+
+    /// Geom2d_TrimmedCurve::Reverse. The final SetTrim can fail: two parameters that are a bit apart may have the same
+    /// counterpart on the reversed curve, and a spline that is not clamped may have a reversed range that is not the
+    /// mirror of its range (Standard_ConstructionError in OCCT).
+    pub fn try_reverse(&mut self) -> Result<()> {
+        if matches!(&*self.basis, Curve2d::Other(c) if !c.can_reverse()) {
+            return Err(Error::NotImplemented("Geom2d_Curve::Reverse"));
+        }
+        let u1 = self.basis.reversed_parameter(self.u_trim2);
+        let u2 = self.basis.reversed_parameter(self.u_trim1);
+        Arc::make_mut(&mut self.basis).reverse();
+        self.set_trim(u1, u2, true, false)
     }
 
     /// Geom2d_TrimmedCurve::BasisCurve.
@@ -170,12 +180,10 @@ impl GeomCurve2d for TrimmedCurve2d {
     fn parametric_transformation(&self, t: &Trsf2d) -> f64 {
         self.basis.parametric_transformation(t)
     }
+    /// Infallible form of [`TrimmedCurve2d::try_reverse`]: when OCCT would raise, the basis is left reversed and the
+    /// trims unchanged (OCCT's state after the exception).
     fn reverse(&mut self) {
-        let u1 = self.basis.reversed_parameter(self.u_trim2);
-        let u2 = self.basis.reversed_parameter(self.u_trim1);
-        Arc::make_mut(&mut self.basis).reverse();
-        // SetTrim(U1, U2, true, false) on reversed parameters of a valid trim cannot fail.
-        let _ = self.set_trim(u1, u2, true, false);
+        let _ = self.try_reverse();
     }
     fn transform(&mut self, t: &Trsf2d) -> Result<()> {
         Arc::make_mut(&mut self.basis).transform(t)?;

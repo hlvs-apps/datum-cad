@@ -4,7 +4,9 @@
 #![allow(dead_code)]
 
 use occt_gcc::{Bisec, Error, Position, QualifiedCirc, QualifiedLin, Result};
-use occt_geom::geom2d::{BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, Line2d};
+use occt_geom::geom2d::{
+    BSplineCurve2d, BezierCurve2d, Circle2d, Curve2d, Ellipse2d, Hyperbola2d, Line2d, OffsetCurve2d, Parabola2d,
+};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_gp::{Ax22d, Ax2d, Circ2d, Dir2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt2d, XY};
 use serde_json::Value;
@@ -64,37 +66,57 @@ impl<'a> In<'a> {
     fn nums(&mut self, n: usize) -> Vec<f64> {
         (0..n).map(|_| self.num()).collect()
     }
-    /// A curve of oracle/gcc_geom2d.cpp.
-    pub fn curve(&mut self) -> Geom2dAdaptorCurve {
-        let (first, last, kind) = (self.num(), self.num(), self.num());
-        let c = if kind == 0.0 {
-            Curve2d::Line(Line2d::from_lin2d(&self.lin()))
-        } else if kind < 3.0 {
+    fn weights(&mut self) -> Vec<f64> {
+        let n = self.num() as usize;
+        self.nums(n)
+    }
+    /// What a curve of oracle/gcc_geom2d.cpp is made of.
+    fn basis(&mut self) -> Curve2d {
+        let kind = self.num() as i32;
+        if kind == 0 {
+            return Curve2d::Line(Line2d::from_lin2d(&self.lin()));
+        }
+        if matches!(kind, 1 | 2 | 5 | 6) {
             let p = self.pnt();
             let x = self.dir();
             let a = Ax22d::from_parts_unchecked(p, x, self.dir());
             let r = self.num();
-            if kind == 1.0 {
-                Curve2d::Circle(Circle2d::from_ax22d(a, r).unwrap())
+            return match kind {
+                1 => Curve2d::Circle(Circle2d::from_ax22d(a, r).unwrap()),
+                2 => Curve2d::Ellipse(Ellipse2d::from_ax22d(a, r, self.num()).unwrap()),
+                5 => Curve2d::Hyperbola(Hyperbola2d::from_ax22d(a, r, self.num()).unwrap()),
+                _ => Curve2d::Parabola(Parabola2d::from_ax22d(a, r).unwrap()),
+            };
+        }
+        if kind == 7 {
+            let distance = self.num();
+            return Curve2d::Offset(OffsetCurve2d::new(Arc::new(self.basis()), distance, false).unwrap());
+        }
+        let n = self.num() as usize;
+        let poles: Vec<Pnt2d> = (0..n).map(|_| self.pnt()).collect();
+        let weights = self.weights();
+        if kind == 4 {
+            return Curve2d::Bezier(if weights.is_empty() {
+                BezierCurve2d::new(poles).unwrap()
             } else {
-                Curve2d::Ellipse(Ellipse2d::from_ax22d(a, r, self.num()).unwrap())
-            }
+                BezierCurve2d::new_rational(poles, &weights).unwrap()
+            });
+        }
+        let n = self.num() as usize;
+        let knots = self.nums(n);
+        let mults = self.nums(n).iter().map(|&m| m as i32).collect();
+        let degree = self.num() as i32;
+        let periodic = kind == 8;
+        Curve2d::BSpline(if weights.is_empty() {
+            BSplineCurve2d::new(poles, knots, mults, degree, periodic).unwrap()
         } else {
-            let n = self.num() as usize;
-            let poles: Vec<Pnt2d> = (0..n).map(|_| self.pnt()).collect();
-            let n = self.num() as usize;
-            let weights = self.nums(n);
-            let n = self.num() as usize;
-            let knots = self.nums(n);
-            let mults = self.nums(n).iter().map(|&m| m as i32).collect();
-            let degree = self.num() as i32;
-            Curve2d::BSpline(if weights.is_empty() {
-                BSplineCurve2d::new(poles, knots, mults, degree, false).unwrap()
-            } else {
-                BSplineCurve2d::new_rational(poles, weights, knots, mults, degree, false).unwrap()
-            })
-        };
-        Geom2dAdaptorCurve::with_bounds(&Arc::new(c), first, last).unwrap()
+            BSplineCurve2d::new_rational(poles, weights, knots, mults, degree, periodic).unwrap()
+        })
+    }
+    /// A curve of oracle/gcc_geom2d.cpp.
+    pub fn curve(&mut self) -> Geom2dAdaptorCurve {
+        let (first, last) = (self.num(), self.num());
+        Geom2dAdaptorCurve::with_bounds(&Arc::new(self.basis()), first, last).unwrap()
     }
     /// A curve and its qualifier.
     pub fn qcurve(&mut self) -> (Geom2dAdaptorCurve, Position) {
@@ -196,18 +218,42 @@ fn exception(e: &Error) -> &'static str {
         Error::Dimension => "Standard_DimensionError",
         Error::Failure => "Standard_Failure",
         Error::Gp(occt_gp::Error::VectorWithNullMagnitude(_)) => "gp_VectorWithNullMagnitude",
+        Error::Geom(occt_geom::Error::UndefinedDerivative) => "Geom2d_UndefinedDerivative",
         _ => "other",
     }
 }
 
+type Solve = fn(&str, &mut In) -> Result<Vec<f64>>;
+
+/// The answer on a thread of its own, or what happened instead of one. A thread that hangs is left behind.
+fn limited(solve: Solve, name: &str, input: &Value) -> std::result::Result<Result<Vec<f64>>, &'static str> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let (name, input) = (name.to_string(), input.clone());
+    std::thread::spawn(move || send.send(solve(&name, &mut In::new(&input))));
+    receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => "takes more than 20 s",
+            std::sync::mpsc::RecvTimeoutError::Disconnected => "panics",
+        })
+}
+
 /// Compares the answers of a golden with those of `solve(name, inputs)`: 0 ulps. Figures on which OCCT breaks its
-/// memory have to give any answer; numbers it never wrote are not compared.
-pub fn compare(golden: &str, solve: impl Fn(&str, &mut In) -> Result<Vec<f64>>) {
+/// memory have to give any answer (outside_the_arrays.rs looks at some); numbers it never wrote are not compared.
+pub fn compare(golden: &str, solve: Solve) {
     let (mut cases, mut numbers, mut crashes) = (0, 0, 0);
     let mut bad: Vec<String> = Vec::new();
-    for (n, case) in occt_testkit::golden(golden).iter().enumerate() {
+    // OCCT reads outside an array on these: DEPARTURES.md, Adaptor2d_OffsetCurve.
+    let known = |c: &&Value| c.get("fault").and_then(Value::as_str) != Some("range");
+    for (n, case) in occt_testkit::golden(golden).iter().filter(known).enumerate() {
         let name = case["f"].as_str().unwrap();
-        let r = solve(name, &mut In::new(&case["a"]));
+        let r = match limited(solve, name, &case["a"]) {
+            Ok(r) => r,
+            Err(e) => {
+                bad.push(format!("{n} {name}: {e}, OCCT {}", case["e"]));
+                continue;
+            }
+        };
         cases += 1;
         if let Some(e) = case["e"].as_str() {
             if e == "crash" || e == "uninitialised" {
