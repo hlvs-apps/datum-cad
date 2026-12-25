@@ -403,6 +403,29 @@ mod tests {
         assert_eq!(written, right);
     }
 
+    #[test]
+    fn an_stl_file_does_not_depend_on_the_threads() {
+        let mut ctx = empty_ctx();
+        let ctx = ctx.pin_mut().get_mut();
+        let block = ctx.box3(20.0, 14.0, 9.0).unwrap();
+        let ball = ctx.sphere(17.0).unwrap();
+        let drill = ctx.cylinder(5.0, 40.0).unwrap();
+        let body = ctx.fuse(block, ball).unwrap();
+        let body = ctx.cut(body, drill).unwrap();
+        let written = |threads: usize| {
+            occt_parallel::set_threads(threads);
+            let mesh = triangles_within(ctx.shape(body).unwrap(), 0.01).unwrap();
+            let mut out = Vec::new();
+            write_text(&mesh, &mut out).unwrap();
+            out
+        };
+        let one = written(1);
+        assert!(one.len() > 100_000);
+        for threads in [2, 5, 16] {
+            assert!(written(threads) == one, "{threads} threads");
+        }
+    }
+
     /// A ball: how far its triangles are from it is known by a formula, everywhere.
     #[test]
     fn a_collision_mesh_of_a_ball_is_within_what_it_says() {
