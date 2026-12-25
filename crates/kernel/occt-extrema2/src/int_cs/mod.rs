@@ -1005,7 +1005,7 @@ impl HInter {
     }
 
     /// Is there a point before that parameter on the curve that `wanted` takes? The points come about in the order of the parameter on the curve. Of many
-    /// triangles near one point only a few are followed, so that this takes a fraction of the time of finding all points,
+    /// triangles near one point only one is followed, so that this takes a fraction of the time of finding all points,
     /// but of two points on the same small piece of the surface one may be missed.
     pub fn any_point_on_grid<C: Curve + ?Sized>(
         c: &C,
@@ -1022,19 +1022,16 @@ impl HInter {
         refine.steps = 20;
         let (nbu, nbv) = ph.size();
         let (du, dv) = ((range[2] - range[0]) / nbu as f64, (range[3] - range[1]) / nbv as f64);
-        // Where a search ended or began in vain; beside the first no other begins, beside the second a few more.
-        const IN_VAIN: usize = 2;
-        let mut found: Vec<(f64, f64)> = Vec::new();
-        let mut vain: Vec<(f64, f64)> = Vec::new();
+        // Where a search ended, or began in vain. No other begins beside it.
+        let mut done: Vec<(f64, f64)> = Vec::new();
         for start in starts.into_iter().take_while(|s| s.2 < before) {
-            let beside = |l: &[(f64, f64)]| l.iter().filter(|p| (p.0 - start.0).abs() <= du && (p.1 - start.1).abs() <= dv).count();
-            if beside(&found) > 0 || beside(&vain) >= IN_VAIN {
+            if done.iter().any(|p| (p.0 - start.0).abs() <= du && (p.1 - start.1).abs() <= dv) {
                 continue;
             }
             match refine.some(c, s, &[start])?.first() {
                 Some(p) if p.w < before && wanted(p) => return Ok(true),
-                Some(p) => found.push((p.u, p.v)),
-                None => vain.push((start.0, start.1)),
+                Some(p) => done.push((p.u, p.v)),
+                None => done.push((start.0, start.1)),
             }
         }
         Ok(false)

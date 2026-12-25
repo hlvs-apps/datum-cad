@@ -212,7 +212,8 @@ pub fn min_knot_mult(mults: &[i32], from_k1: i32, to_k2: i32) -> i32 {
     m
 }
 
-/// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid.
+/// BSplCLib::NbPoles: the number of poles of a curve with these multiplicities, or 0 when they are invalid. So are fewer
+/// than two; OCCT reads past the end of the list then.
 pub fn nb_poles(degree: i32, periodic: bool, mults: &[i32]) -> i32 {
     let &[mf, ref inner @ .., ml] = mults else { return 0 };
     if mf <= 0 || ml <= 0 {
