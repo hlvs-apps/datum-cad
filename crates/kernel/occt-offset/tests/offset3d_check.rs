@@ -46,7 +46,7 @@ fn known_bodies_as_occt() {
     compare(&golden_name("offset3d_known"));
 }
 
-/// A part of a turned body, hollow with one face open, as datum makes it: OCCT has a valid result.
+/// A piece of a round body, hollow with one face open, as datum calls it: OCCT comes back with a result (not a valid one).
 #[test]
 #[ignore = "fault: NewtonMinimum takes an eigenvalue at -1 when the second derivatives are no numbers"]
 fn a_crossing_with_a_pole_does_not_panic() {
