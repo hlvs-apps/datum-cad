@@ -212,6 +212,15 @@ impl ShapeFixFixSmallFace {
 
     /// SplitOneFace: cuts a face by a line from the vertex to the edge it lies on; the pieces go to the compound.
     pub fn split_one_face(&mut self, f: &Face, splitted: &Compound) -> Result<bool> {
+        self.split_face_at(f, splitted, 0)
+    }
+
+    /// SplitOneFace, with the number of cuts that led to the face. OCCT has no limit and dies when its stack is full.
+    fn split_face_at(&mut self, f: &Face, splitted: &Compound, depth: usize) -> Result<bool> {
+        const MOST_CUTS: usize = 100;
+        if depth > MOST_CUTS {
+            return Err(crate::Error::NotDone("ShapeFix_FixSmallFace: a face is cut without end"));
+        }
         let b = Builder;
         let ctx = self.context();
         let f = as_f(&ctx.apply(f));
@@ -288,7 +297,7 @@ impl ShapeFixFixSmallFace {
             b.add(face, w)?;
         }
         for face in &faces {
-            if !self.split_one_face(face, splitted)? {
+            if !self.split_face_at(face, splitted, depth + 1)? {
                 b.add(splitted, face)?;
             }
         }
