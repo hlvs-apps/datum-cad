@@ -71,6 +71,7 @@
 using oracle::Rng;
 static oracle::Out out;
 static BRep_Builder B;
+static bool coarse = false;  // the meshes of the small golden
 using Map = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 static const double PI = M_PI;
 using Points = NCollection_Array2<gp_Pnt>;
@@ -154,7 +155,7 @@ static std::vector<Body> bodies(bool few) {
   add("cylinder, turned", [](R r) { return put(cyl(2, 9), anywhere(r), true); }, 0.1);
   add("ball, turned", [](R r) { return put(BRepPrimAPI_MakeSphere(3).Shape(), anywhere(r), true); }, 0.2);
   add("half a ball, turned", [](R r) { return put(BRepPrimAPI_MakeSphere(3, 0, PI / 2, 5).Shape(), anywhere(r), true); });
-  add("torus, turned", [](R r) { return put(BRepPrimAPI_MakeTorus(5, 1.5).Shape(), anywhere(r), true); }, few ? 1.2 : 0.2);
+  add("torus, turned", [](R r) { return put(BRepPrimAPI_MakeTorus(5, 1.5).Shape(), anywhere(r), true); }, 0.2);
   add("cone, turned", [](R r) { return put(BRepPrimAPI_MakeCone(5, 1.5, 7).Shape(), anywhere(r), true); }, 0.2);
   add("filleted box", [](R r) { TopoDS_Shape b = box(10, 12, 8); BRepFilletAPI_MakeFillet f(b); Map m; TopExp::MapShapes(b, TopAbs_EDGE, m); for (int i = 1; i <= 12; i += 3) f.Add(1.5, TopoDS::Edge(m(i))); f.Build(); return put(f.Shape(), anywhere(r), true); }, 0.2);
   add("rounded cylinder", [](R r) { TopoDS_Shape b = cyl(4, 6); BRepFilletAPI_MakeFillet f(b); for (TopExp_Explorer e(b, TopAbs_EDGE); e.More(); e.Next()) if (!BRep_Tool::Degenerated(TopoDS::Edge(e.Current())) && BRepAdaptor_Curve(TopoDS::Edge(e.Current())).GetType() == GeomAbs_Circle) { f.Add(1, TopoDS::Edge(e.Current())); } f.Build(); return put(f.Shape(), anywhere(r), true); });
@@ -208,7 +209,7 @@ static std::string one(const std::string &text, double mesh) {
   TopoDS_Shape s = check::brep_read(text);
   std::string j;
   if (mesh > 0) {
-    BRepMesh_IncrementalMesh(s, mesh, false, 0.5, false);
+    BRepMesh_IncrementalMesh(s, mesh, false, coarse ? 1.2 : 0.5, false);
     Map m; TopExp::MapShapes(s, m);
     std::string faces, polygons, on;
     for (int i = 1; i <= m.Extent(); ++i) {
@@ -264,7 +265,7 @@ static std::string apart(const std::function<std::string()> &f) {
 }
 
 int main(int argc, char **) {
-  bool few = argc > 1;
+  bool few = coarse = argc > 1;
   out.begin("brepbnd");
   int b = 0;
   for (auto &body : bodies(few)) {

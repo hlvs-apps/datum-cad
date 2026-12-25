@@ -9,6 +9,8 @@
 | `occt-check`, `shell.rs`, `has_more_sets_than_one` | Where the number of face sets that meet at edges of three or more faces depends on the first edge taken, every edge is tried and the shell is refused if one of them says so. | OCCT takes the edges in the order of their addresses in memory: the answer changes from run to run. |
 | `occt-check`, `edge.rs`, `in_face` | An edge without a 3D curve and without a curve on a plane it bounds gets `NoCurveOnSurface`. | OCCT reads a null pointer. |
 | `occt-check`, `solid.rs`, `ToolSolid` | An edge without a 3D curve is passed over when a point of a shell is looked for, and a shell that was not looked at is outside none. | OCCT reads a null pointer; both solids are invalid already. |
+| `occt-bnd`, `geom_bnd_surface.rs`, `bezier_surface_box` | The box of a part of a Bezier surface is the box of the poles of that part. | OCCT takes points on a grid and adds nothing for what lies between them: the box is too small (OCCT #1799). |
+| `occt-bndbase`, `geom_bnd_lib2d.rs`, `bspline2d_box` | A range that leaves the period of a closed B-spline curve is followed through it. | OCCT cuts the range off at the end of the period, and the box lacks the rest (OCCT #1915). |
 | `occt-bop`, `build()` after `new()` | Does not run the boolean a second time. | OCCT does it again on arguments whose tolerances the first run raised. |
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
