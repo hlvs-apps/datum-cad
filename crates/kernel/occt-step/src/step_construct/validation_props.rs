@@ -203,7 +203,7 @@ impl ValidationProps {
     pub fn load_props(model: &StepModel) -> Vec<Ref<PropertyDefinitionRepresentation>> {
         let is_check = |r: &Ref<PropertyDefinitionRepresentation>| {
             let name = model.get::<PropertyDefinition>(model[*r].definition).and_then(|p| p.name.as_deref());
-            name.map_or(true, |n| n.replace('_', " ").to_ascii_lowercase() == "geometric validation property")
+            name.map_or(true, |n| n.replace('_', " ").eq_ignore_ascii_case("geometric validation property"))
         };
         model.entities_of().filter(is_check).collect()
     }

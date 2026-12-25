@@ -104,12 +104,17 @@ impl UnitContext {
         })
     }
 
-    /// The units of a context (`GlobalUnitAssignedContext()` with `Units()`). `None`: it is of a class that has none.
+    /// The units of a context (`GlobalUnitAssignedContext()` with `Units()`). `None`: it is of a class that has none, or a
+    /// part of its record has the wrong number of parameters, after which OCCT gives it up.
     pub fn units(model: &StepModel, context: Handle<RepresentationContext>) -> Option<&[Handle<NamedUnit>]> {
-        if let Some(c) = model.get::<GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx>(context) {
-            return Some(&c.units);
-        }
-        Some(&model.get::<GeometricRepresentationContextAndGlobalUnitAssignedContext>(context)?.units)
+        let units = if let Some(c) = model.get::<GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx>(context) {
+            &c.units
+        } else {
+            &model.get::<GeometricRepresentationContextAndGlobalUnitAssignedContext>(context)?.units
+        };
+        // The part with these two is the last one.
+        let last = &model[context?];
+        (last.context_identifier.is_some() || last.context_type.is_some()).then_some(units)
     }
 
     /// The precisions of a context (`GlobalUncertaintyAssignedContext()` with `Uncertainty()`).

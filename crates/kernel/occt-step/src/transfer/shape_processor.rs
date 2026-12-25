@@ -76,6 +76,11 @@ fn six_digits(x: f64) -> String {
 }
 
 impl ShapeProcessor {
+    /// What became of the parts of the last shape that was healed.
+    pub fn modified(&self) -> &IndexedDataMapOfShape<Shape> {
+        &self.modified
+    }
+
     /// Heals a shape, with the tolerance and the largest tolerance of the file in [`ShapeProcessor::parameters`]. The new
     /// shapes of old ones are kept for [`ShapeProcessor::merge_transfer_info`].
     pub fn process_shape(&mut self, shape: &Shape, operations: ShapeOperations) -> Result<Shape> {
@@ -150,7 +155,12 @@ impl ShapeProcessor {
 
     /// Gives the original shapes the entities of the healed ones.
     pub fn merge_transfer_info_written(&self, fp: &mut FinderProcess) -> Result<()> {
-        for (original, result) in self.modified.iter() {
+        Self::merge_shape_transfer_info(fp, &self.modified)
+    }
+
+    /// `MergeShapeTransferInfo`: gives the original shapes the entities of those that were made of them.
+    pub fn merge_shape_transfer_info(fp: &mut FinderProcess, modified: &IndexedDataMapOfShape<Shape>) -> Result<()> {
+        for (original, result) in modified.iter() {
             let binder = match fp.find(result) {
                 Some(binder) => binder.clone(),
                 None => {
@@ -176,6 +186,7 @@ impl ShapeProcessor {
             };
             match fp.process.find(original) {
                 None => fp.process.bind(original, binder)?,
+                Some(_) if original.is_same(result) => {}
                 Some(_) => fp.process.find_else_bind(original).add_result(binder),
             }
         }
