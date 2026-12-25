@@ -1,12 +1,19 @@
 // BRepOffset_Tool and BRepOffset_Offset on random faces of every kind (badapt_common.hxx), alone and in pairs that cut
 // each other.
-//   oracle/bin/offset3d_random tool|pairs|offset [take every n-th case]
-// "tool" and "pairs" write calls as offset3d_tool.cpp does, "offset" as offset3d_offset.cpp.
+//   oracle/bin/offset3d_random tool|pairs|offset|sides_tool|sides_offset [take every n-th case]
+// "tool" and "pairs" write calls as offset3d_tool.cpp does, "offset" as offset3d_offset.cpp. "sides": faces on surfaces
+// with sides that are points, that are closed or infinite.
 #include "offset3d_calls.hxx"
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepLib.hxx>
 #include <BRepOffset_Tool.cxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ToroidalSurface.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <Geom2dAPI_PointsToBSpline.hxx>
 #include <Geom2d_BSplineCurve.hxx>
@@ -268,10 +275,168 @@ static void sphereCases(const std::string &name) {
   }
 }
 
+/// A smooth B-spline surface; the poles of its first or last side, or of both, in one point.
+static occ::handle<Geom_Surface> pinched() {
+  int n = 4 + int(rng.next() % 3), m = 4 + int(rng.next() % 3), deg = 2 + int(rng.next() % 2);
+  NCollection_Array2<gp_Pnt> p(1, n, 1, m);
+  int which = int(rng.next() % 4);  // 0 none, 1 first, 2 last, 3 both
+  double w = rng.uniform(2, 6);
+  for (int i = 1; i <= n; ++i)
+    for (int j = 1; j <= m; ++j) {
+      double t = double(i - 1) / (n - 1), a = -1 + 2. * (j - 1) / (m - 1);
+      bool point = (i == 1 && which % 2) || (i == n && which / 2);
+      double wide = point ? 0 : w;
+      p(i, j) = gp_Pnt(12 * t, wide * a, point ? 0 : 2 * std::sin(3 * t) + 0.7 * a * a + rng.uniform(-0.2, 0.2));
+    }
+  auto knots = [&](int np, NCollection_Array1<double> &k, NCollection_Array1<int> &mu) {
+    for (int i = 1; i <= k.Upper(); ++i) { k(i) = i - 1; mu(i) = i == 1 || i == k.Upper() ? deg + 1 : 1; }
+    (void)np;
+  };
+  NCollection_Array1<double> uk(1, n - deg + 1), vk(1, m - deg + 1);
+  NCollection_Array1<int> um(1, n - deg + 1), vm(1, m - deg + 1);
+  knots(n, uk, um);
+  knots(m, vk, vm);
+  occ::handle<Geom_BSplineSurface> s = new Geom_BSplineSurface(p, uk, vk, um, vm, deg, deg);
+  if (rng.next() % 2) s->ExchangeUV();
+  if (rng.next() % 4 == 0) s->UReverse();
+  return s;
+}
+static occ::handle<Geom_BSplineCurve> meridian(bool first, bool last) {
+  NCollection_Array1<gp_Pnt> p(1, 5);
+  for (int i = 1; i <= 5; ++i) p(i) = gp_Pnt((i == 1 && first) || (i == 5 && last) ? 0 : 3 + rng.uniform(-1, 1), 0, 3 * i);
+  return GeomAPI_PointsToBSpline(p).Curve();
+}
+static TopoDS_Face sideFace(bool infinite) {
+  gp_Ax3 ax = rng.next() % 2 ? gp_Ax3(gp::XOY()) : ba::bax3(rng);
+  if (rng.next() % 3 == 0) ax.YReverse();
+  double a1 = rng.uniform(-1, 1), a2 = a1 + (rng.next() % 2 ? 2 * M_PI : rng.uniform(0.5, 5));
+  TopoDS_Face f;
+  int kind = int(rng.next() % 8);
+  switch (kind == 5 && !infinite ? 0 : kind) {
+    case 0: case 1: case 2: f = BRepBuilderAPI_MakeFace(pinched(), 1e-7).Face(); break;
+    case 3: {  // a cone up to its apex or beyond, above and below it
+      double r = rng.uniform(0.5, 5), ang = rng.uniform(0.2, 1.2) * (rng.next() % 2 ? 1 : -1), apex = -r / std::sin(ang);
+      double from = rng.next() % 2 ? 0 : rng.uniform(0.5, 3), to = from + rng.uniform(1, 6);
+      bool below = rng.next() % 2;
+      occ::handle<Geom_Surface> c = new Geom_ConicalSurface(ax, ang, r);
+      f = BRepBuilderAPI_MakeFace(c, a1, a2, below ? apex - to : apex + from, below ? apex - from : apex + to, 1e-7).Face();
+      break;
+    }
+    case 4: {  // turned splines that touch the axis
+      occ::handle<Geom_Surface> s = new Geom_SurfaceOfRevolution(meridian(rng.next() % 2, rng.next() % 2), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)));
+      if (rng.next() % 2) {
+        occ::handle<Geom_BSplineSurface> b = GeomConvert::SurfaceToBSplineSurface(new Geom_RectangularTrimmedSurface(s, a1, a2, 0., 1.));
+        if (rng.next() % 2) b->ExchangeUV();
+        f = BRepBuilderAPI_MakeFace(b, 1e-7).Face();
+      } else {
+        f = BRepBuilderAPI_MakeFace(s, a1, a2, 0, 1, 1e-7).Face();
+      }
+      break;
+    }
+    case 5: {  // infinite
+      occ::handle<Geom_Surface> s;
+      switch (rng.next() % 4) {
+        case 0: s = new Geom_Plane(ax); break;
+        case 1: s = new Geom_CylindricalSurface(ax, 3); break;
+        case 2: s = new Geom_SurfaceOfLinearExtrusion(meridian(false, false), gp_Dir(0, 1, 0.2)); break;
+        default: s = new Geom_SurfaceOfLinearExtrusion(new Geom_Line(gp_Pnt(1, 2, 3), gp_Dir(0, 0, 1)), gp_Dir(0, 1, 0.2));
+      }
+      f = BRepBuilderAPI_MakeFace(s, 1e-7).Face();
+      break;
+    }
+    case 6: {  // spheres and rings, whole or up to a pole, as they are or as splines
+      occ::handle<Geom_Surface> s;
+      double v1, v2;
+      if (rng.next() % 2) { s = new Geom_SphericalSurface(ax, rng.uniform(1, 5)); v1 = rng.next() % 2 ? -M_PI / 2 : rng.uniform(-1, 0); v2 = rng.next() % 2 ? M_PI / 2 : rng.uniform(0.1, 1); }
+      else { s = new Geom_ToroidalSurface(ax, 6, rng.uniform(1, 4)); v1 = rng.uniform(-3, 3); v2 = v1 + (rng.next() % 2 ? 2 * M_PI : rng.uniform(0.5, 4)); }
+      if (rng.next() % 2) {
+        occ::handle<Geom_BSplineSurface> b = GeomConvert::SurfaceToBSplineSurface(new Geom_RectangularTrimmedSurface(s, a1, a2, v1, v2));
+        if (rng.next() % 2) b->ExchangeUV();
+        f = BRepBuilderAPI_MakeFace(b, 1e-7).Face();
+      } else {
+        f = BRepBuilderAPI_MakeFace(s, a1, a2, v1, v2, 1e-7).Face();
+      }
+      break;
+    }
+    default: {  // a wall round a closed line
+      occ::handle<Geom_Curve> c = rng.next() % 2 ? occ::handle<Geom_Curve>(new Geom_Circle(ax.Ax2(), 3)) : occ::handle<Geom_Curve>(new Geom_Ellipse(ax.Ax2(), 5, 3));
+      occ::handle<Geom_Surface> s = new Geom_SurfaceOfLinearExtrusion(c, ax.Direction());
+      f = BRepBuilderAPI_MakeFace(s, a1, a2, 0, 5, 1e-7).Face();
+    }
+  }
+  if (rng.next() % 3 == 0) f.Reverse();
+  std::string t;
+  return TopoDS::Face(roundTrip(f, t));
+}
+
+/// The larger face made twice: the edges of the first one stay.
+static void extentTwice() {
+  for (const Body &b : bodies()) {
+    NCollection_IndexedDataMap<TopoDS_Shape, List, TopTools_ShapeMapHasher> ef;
+    TopExp::MapShapesAndAncestors(b.s, TopAbs_EDGE, TopAbs_FACE, ef);
+    IMap faces;
+    TopExp::MapShapes(b.s, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent() && i <= 4; ++i) {
+      TopoDS_Face f = TopoDS::Face(faces(i));
+      if (changedInPlace(f)) continue;
+      Names args = {f};
+      std::vector<int> which;
+      IMap es;
+      TopExp::MapShapes(f, TopAbs_EDGE, es);
+      for (int k = 1; k <= es.Extent(); ++k) {
+        if (!ef.Contains(es(k)) || BRep_Tool::Degenerated(TopoDS::Edge(es(k)))) continue;
+        const List &lf = ef.FindFromKey(es(k));
+        if (lf.Extent() != 2 || rng.next() % 4 == 0) continue;
+        const TopoDS_Shape &g = lf.First().IsSame(f) ? lf.Last() : lf.First();
+        try { args.push_back(offsetFace(TopoDS::Face(g), 0.3)); which.push_back(k); } catch (const Standard_Failure &) { }
+      }
+      std::vector<int> par = which;
+      int side = int(rng.next() % 2);
+      par.push_back(side);
+      run("extenttwice", b.name + " " + std::to_string(i), args, {}, par, [&](const Names &s, std::vector<double> &) {
+        NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> con;
+        IMap e2;
+        TopExp::MapShapes(s[0], TopAbs_EDGE, e2);
+        Names r = {s[0]};
+        for (int twice = 0; twice < 2; ++twice) {
+          NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> build;
+          for (size_t k = 0; k < which.size(); ++k) build.Bind(e2(which[k]), s[k + 1]);
+          TopoDS_Face nf;
+          BRepOffset_Tool::ExtentFace(TopoDS::Face(s[0]), con, build, side ? TopAbs_OUT : TopAbs_IN, 1e-6, nf);
+          r.push_back(nf);
+        }
+        for (int k = 1; k <= e2.Extent(); ++k)
+          if (con.IsBound(e2(k))) r.push_back(con(e2(k)));
+        return r;
+      });
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
   only = mode == "tool" ? "enlarge inter2d concat " : mode == "pairs" ? "inter3d pipeinter " : "";
   bool tool = mode != "offset";
+  if (mode == "sides_tool" || mode == "sides_offset") {
+    if (argc > 2) every = std::atoi(argv[2]);
+    out.begin("offset3d_random");
+    for (int n = 0; n < 400; ++n) {
+      TopoDS_Face f;
+      try { f = sideFace(mode == "sides_tool"); } catch (const Standard_Failure &) { continue; }
+      std::string name = std::to_string(n);
+      if (mode == "sides_offset") {
+        offsetCases(name, f);
+        continue;
+      }
+      for (int k = 0; k < 3; ++k) enlarge(name, f);
+      double d = rng.uniform(-0.5, 0.5);
+      if (!survives([&] { offsetFace(f, d); })) continue;
+      try { enlarge(name + " offset", offsetFace(f, d)); } catch (const Standard_Failure &) { }
+    }
+    if (mode == "sides_tool") extentTwice();
+    out.end();
+    return 0;
+  }
   if (argc > 2) every = std::atoi(argv[2]);
   out.begin("offset3d_random");
   for (int n = 0; n < 400; ++n) {

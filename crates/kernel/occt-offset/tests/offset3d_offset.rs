@@ -112,3 +112,10 @@ fn random_calls() {
 fn all_calls() {
     run("offset3d_offset", call);
 }
+
+/// Faces on surfaces with sides that are points, closed or infinite.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sides() {
+    run("offset3d_sides_offset", call);
+}

@@ -108,6 +108,20 @@ fn call(q: &str, s: &[Shape], a: &[f64], i: &[i64]) -> Result<(Vec<Shape>, Vec<f
             r.extend(edges.iter().filter_map(|x| con.seek(x).cloned()));
             r
         }
+        "extenttwice" => {
+            let mut con = DataMapOfShapeShape::new();
+            let edges = map(&s[0], ShapeEnum::Edge);
+            let mut r = vec![s[0].clone()];
+            for _ in 0..2 {
+                let mut build = DataMapOfShapeShape::new();
+                for (k, n) in i[..i.len() - 1].iter().enumerate() {
+                    build.bind(edges.find_key(*n as usize), s[k + 1].clone());
+                }
+                r.push(tool::extent_face(&f(0), &mut con, &mut build, side(i[i.len() - 1]), 1e-6)?.into_shape());
+            }
+            r.extend(edges.iter().filter_map(|x| con.seek(x).cloned()));
+            r
+        }
         "project" => {
             v.push(flag(tool::try_project(&f(0), &f(1), &s[2..3], &mut l1, &mut l2, State::In, 1e-5)?));
             lists(s, &l1, &l2)
@@ -172,6 +186,13 @@ fn some_calls() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn random_calls() {
     run("offset3d_random_tool", call);
+}
+
+/// Faces on surfaces with sides that are points, closed or infinite, and larger faces made twice.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sides() {
+    run("offset3d_sides_tool", call);
 }
 
 /// Pairs of random faces. The line that `IntTools_FaceFace` walks between the known ones has other digits than OCCT's, or
