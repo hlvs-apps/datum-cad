@@ -1190,8 +1190,10 @@ impl ShapeFixFace {
         }
         if w2.is_null() {
             // The other wire is the singular point of the surface.
-            let s = handle.borrow();
-            let same = |a: (f64, f64), b: (f64, f64)| s.value(a.0, a.1).distance(&s.value(b.0, b.1)) < CONFUSION;
+            let same = |a: (f64, f64), b: (f64, f64)| {
+                let s = handle.borrow();
+                s.value(a.0, a.1).distance(&s.value(b.0, b.1)) < CONFUSION
+            };
             let is_spline = matches!(*gs, Surface::BSpline(_));
             let (p, d, range);
             if let (true, Some((ra, ri)), true) = (ismodeu != 0, torus, is_degenerated_tor) {
@@ -1218,9 +1220,21 @@ impl ShapeFixFace {
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { u_range }, v);
                 d = (-f64::from(ismodeu), 0.);
                 range = u_range;
+            } else if ismodeu != 0 && torus.is_none() {
+                // The next pole on the left of the wire. OCCT leaves the face as it is.
+                let mut surf = handle.borrow_mut();
+                let side = f64::from(ismodeu);
+                let edge_of_wire = side * if ismodeu > 0 { fv2 } else { fv1 };
+                let poles = (1..=surf.nb_singularities(self.root.precision())).filter_map(|i| surf.singularity(i));
+                let beyond = poles.filter(|p| !p.6).map(|p| side * p.2.y()).filter(|v| *v > edge_of_wire + P_CONFUSION);
+                let Some(v) = beyond.min_by(f64::total_cmp) else { return Ok(false) };
+                p = Pnt2d::new(if ismodeu < 0 { suf } else { sul }, side * v);
+                d = (-side, 0.);
+                range = u_range;
             } else {
                 return Ok(false);
             }
+            let s = handle.borrow();
             let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(p, Dir2d::new(d.0, d.1)?)));
             let edge = b.make_edge_empty();
             b.degenerated(&edge, true)?;

@@ -75,10 +75,9 @@ fn is_valid(s: &Shape) -> bool {
     Analyzer::new(s, true).unwrap().is_valid_shape().unwrap()
 }
 
-/// The face of the ball says that it is on the other side of its surface. Of a file without curves on the surface OCCT makes the
-/// cap or the rest, both bodies with these borders. The port makes a solid that is larger than the ball.
+/// The face of the ball says that it is on the other side of its surface. The cap and the rest are both bodies with these borders,
+/// if the file has no curves on the surface. (OCCT makes the cap of all of these, the port sees by the seam that it is the rest.)
 #[test]
-#[ignore = "fault: a wrong flag on a ball's face gives a solid larger than the ball"]
 fn a_wrong_flag_at_a_pole_gives_one_of_the_two_sides() {
     let mut wrong = Vec::new();
     for lean in [0.3, 0.6, 0.9, 1.2] {
@@ -99,6 +98,32 @@ fn a_wrong_flag_at_a_pole_gives_one_of_the_two_sides() {
             let is_right = |v: f64| (v - truth).abs() < 1e-2 || (what == "wrong" && (v - cap).abs() < 1e-2);
             if !is_right(volume(&back)) || !is_valid(&back) {
                 wrong.push(format!("lean {lean}, flag {what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A ball of radius 4 without an eighth, whose corner is in the middle of the ball and one of whose edges goes to the pole, and
+/// that eighth. In the files, which have no curves on the surface, one flag of one face or loop is wrong at a time. Four faces
+/// say what the body is, so that the wrong flag cannot mislead.
+#[test]
+fn one_wrong_flag_of_many_is_found() {
+    let eighth = 4. / 3. * PI * 64. / 8.;
+    let ball = || MakeOneAxis::sphere(4.).solid().unwrap().as_shape().clone();
+    let mut common = BooleanOperation::with_shapes(ball(), boxed([9., 9., 9.], [0.; 3]), Operation::Common);
+    common.build();
+    let mut wrong = Vec::new();
+    for (body, truth) in [(common.shape().clone(), eighth), (cut(ball(), boxed([9., 9., 9.], [0.; 3])), 7. * eighth)] {
+        assert!((volume(&body) - truth).abs() < 1e-3, "{} {truth}", volume(&body));
+        let text = without_pcurves(&text_of(&body));
+        let flags: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).collect();
+        assert_eq!(flags.len(), 8);
+        for flag in flags {
+            let turned = if flag.ends_with(".T.);") { flag.replace(".T.);", ".F.);") } else { flag.replace(".F.);", ".T.);") };
+            let back = read(&text.replace(&flag, &turned)).unwrap();
+            if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+                wrong.push(format!("{turned}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
             }
         }
     }
@@ -128,7 +153,6 @@ fn blocks_beside_a_cone() -> impl Iterator<Item = Shape> {
 
 /// One millimetre of the file is nothing: every length becomes 0.
 #[test]
-#[ignore = "fault: panic in bsplclib::build_knots"]
 fn a_unit_without_length_is_no_panic() {
     let mut wrong = Vec::new();
     for (i, body) in blocks_beside_a_cone().enumerate() {
@@ -150,7 +174,6 @@ fn a_unit_without_length_is_no_panic() {
 
 /// A number that is too large for a double. OCCT reads infinity and walks along the line for ever.
 #[test]
-#[ignore = "fault: reading does not end"]
 fn an_endless_number_comes_to_an_end() {
     let text = text_of(MakeOneAxis::cone(3., 0., 2.).unwrap().solid().unwrap().as_shape());
     let vectors: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= VECTOR(")).collect();
@@ -165,10 +188,8 @@ fn an_endless_number_comes_to_an_end() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Representations that hold the next one twice, `n` deep, are 2^n bodies in a file of a few lines. Products that do this by
-/// usage are refused before anything is translated; those that do it by mapped items are not, and all bodies are healed.
+/// Representations that hold the next one twice by mapped items, 40 deep, are 2^40 bodies in a file of a few lines.
 #[test]
-#[ignore = "fault: 2^40 bodies are healed one by one"]
 fn mapped_items_that_explode_are_refused() {
     let text = text_of(&boxed([1., 2., 3.], [0.; 3]));
     let all = records(&text);
@@ -193,9 +214,9 @@ fn mapped_items_that_explode_are_refused() {
 }
 
 /// A patch between two by two points whose file says degree 4 or 8: its knots look like those of a periodic surface
-/// (`should_be_periodic`), but do not go round far enough. OCCT reads the file (`oracle/step_check read`).
+/// (`should_be_periodic`), but do not go round far enough. OCCT reads beyond the end of the knots and makes something else of
+/// the file each time.
 #[test]
-#[ignore = "fault: panic in bsplclib::knot_sequence, OCCT reads the file"]
 fn a_spline_of_another_degree_is_no_panic() {
     let mut wide = GTrsf::new();
     wide.set_value(1, 1, 1.5).unwrap();
@@ -219,7 +240,6 @@ fn a_spline_of_another_degree_is_no_panic() {
 /// Files in which a number or two are absurd (`oracle/step_check_mutate.py --far`). OCCT reads the first two and crashes on the
 /// others.
 #[test]
-#[ignore = "fault: panics in a sort of HInter, in wire_order.rs and in bsplclib::increase_degree"]
 fn absurd_numbers_are_no_panic() {
     let mut wrong = Vec::new();
     for case in golden("step_check").iter().filter(|c| c["text"].is_string()) {
@@ -231,10 +251,9 @@ fn absurd_numbers_are_no_panic() {
 }
 
 /// Half of an ellipse, 8 long and 5 wide, turned about its long axis, with a bore of radius 1 beside the axis whose wall goes
-/// through both poles. The bodies differ only in which way the ellipse was drawn and where its parameters begin. After
-/// writing and reading some are a sliver, inside out or larger than the whole ball.
+/// through both poles. The bodies differ only in which way the ellipse was drawn and where its parameters begin: the file names
+/// the whole ellipse, and only the curves on the surface tell which half of it was turned.
 #[test]
-#[ignore = "fault: turned ellipses that are cut at a pole come back wrong"]
 fn a_turned_ellipse_with_a_bore_stays_what_it_is() {
     let n = 2000;
     let mut bore = 0.;
@@ -257,11 +276,10 @@ fn a_turned_ellipse_with_a_bore_stays_what_it_is() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A corner of a turned ellipse whose edges meet at its pole, written without curves on the surface. OCCT reads a valid solid. In
-/// the port the edges without length at the pole go once more round than they should (`fix_degenerated_edge` with
-/// `long_at_pole`), and the wires of two faces do not close.
+/// A corner of a turned ellipse whose edges meet at its pole, written without curves on the surface. The file names the whole
+/// ellipse, so that the flag of the face means nothing: with one half it is the corner, with the other one the rest, turned inside
+/// out against what the plane faces say.
 #[test]
-#[ignore = "fault: a file that OCCT reads as a valid solid gives an invalid one"]
 fn a_corner_of_a_turned_ellipse_is_valid() {
     for case in golden("step_check").iter().filter(|c| c["file"].is_string()) {
         let body = read(case["file"].as_str().unwrap()).unwrap();

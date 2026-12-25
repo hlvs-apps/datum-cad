@@ -22,7 +22,8 @@ use crate::step_to_geom::{caught, make_axis2_placement, make_transformation3d};
 use crate::step_to_topods::make_transformed::transform;
 use crate::step_to_topods::translate_face::translate_face_surface;
 use crate::step_to_topods::{builder, NmTool, Tool};
-use crate::transfer::{Binder, ShapeOperations, ShapeProcessor, TransientProcess};
+use super::other_side;
+use crate::transfer::{Binder, ShapeOperations, ShapeProcessor, Sides, TransientProcess};
 use occt_check::shell::ShellCheck;
 use occt_check::Status;
 use occt_geom::{Plane, Surface};
@@ -845,24 +846,86 @@ impl ActorRead {
         factors: &StepFactors,
         is_manifold: bool,
     ) -> Result<Option<Binder>> {
-        let nb_tp_items = tp.process.nb_mapped();
+        let first = tp.process.nb_mapped();
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
             self.find_units(model, item, tp, &mut local)?;
         }
-        let made = self.within(item, tp, None, |actor, tp| {
-            caught_exception(actor.geometric_item(model, item, tp, &local, is_manifold), item, tp)
-        });
-        let result = match made {
-            Ok(Some((shape, has_geom))) if is_manifold && has_geom => self.heal(&shape, item, tp, nb_tp_items).map(Some),
-            Ok(made) => Ok(made.map(|(shape, _)| shape)),
-            Err(e) => Err(e),
-        };
+        tp.sides = Sides::default();
+        let mut result = self.healed_item(model, item, tp, &local, is_manifold);
+        if let Ok((Some(body), nb)) = &result {
+            let turned = self.other_side(model, item, tp, &local, body, *nb);
+            if !turned.is_empty() {
+                tp.process.forget_after(first);
+                tp.sides = Sides { turned, unsure: Vec::new() };
+                result = self.healed_item(model, item, tp, &local, is_manifold);
+                tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
+            }
+        }
+        tp.sides = Sides::default();
         if old.is_none() && self.sr_context.is_some() {
             self.prepare_units(model, old, tp, &mut local)?;
         }
-        keep(tp, item, result?.filter(|s| !s.is_null()))
+        keep(tp, item, result?.0.filter(|s| !s.is_null()))
+    }
+
+    /// Translates an item and heals it. With the shape: how many faces were turned against what the file says, if there are
+    /// any of which that is not sure.
+    fn healed_item(
+        &mut self,
+        model: &StepModel,
+        item: Ref<GeometricRepresentationItem>,
+        tp: &mut TransientProcess,
+        factors: &StepFactors,
+        is_manifold: bool,
+    ) -> Result<(Option<Shape>, usize)> {
+        let first = tp.process.nb_mapped();
+        let made = self.within(item, tp, None, |actor, tp| {
+            caught_exception(actor.geometric_item(model, item, tp, factors, is_manifold), item, tp)
+        })?;
+        let shape = match made {
+            Some((shape, has_geom)) if is_manifold && has_geom => shape,
+            made => return Ok((made.map(|m| m.0), 0)),
+        };
+        let told = if tp.sides.unsure.is_empty() { Vec::new() } else { other_side::sides_of(&shape) };
+        let healed = self.heal(&shape, item, tp, first)?;
+        let nb = other_side::nb_turned(&told, &healed);
+        Ok((Some(healed), nb))
+    }
+
+    /// The faces and bounds whose flag has to be wrong for the body that needs the fewest wrong flags. None, if that is `body`,
+    /// of which `nb_turned` faces are turned.
+    fn other_side(
+        &mut self,
+        model: &StepModel,
+        item: Ref<GeometricRepresentationItem>,
+        tp: &TransientProcess,
+        factors: &StepFactors,
+        body: &Shape,
+        nb_turned: usize,
+    ) -> BTreeSet<Ref<Any>> {
+        let mut best = BTreeSet::new();
+        let all = other_side::hypotheses(model, &tp.sides, self.precision);
+        if all.is_empty() {
+            return best;
+        }
+        let mut least = other_side::cost(Some(body), nb_turned);
+        if least == 0 {
+            return best;
+        }
+        for (turned, nb_flags) in all {
+            let mut trial = TransientProcess { graph: tp.graph.clone(), ..TransientProcess::default() };
+            trial.sides.turned = turned;
+            let Ok((body, nb)) = self.healed_item(model, item, &mut trial, factors, true) else { continue };
+            if nb_flags + nb < least {
+                let cost = other_side::cost(body.as_ref(), nb_flags + nb);
+                if cost < least {
+                    (least, best) = (cost, trial.sides.turned);
+                }
+            }
+        }
+        best
     }
 
     /// The units of an item that is in no representation that is being read: those of one that uses it.

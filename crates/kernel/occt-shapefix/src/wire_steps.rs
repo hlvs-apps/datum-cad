@@ -398,13 +398,17 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
     let before = |i: usize| if i == 0 { nb - 1 } else { i - 1 };
     // The first and the last u of each edge, and at which pole it begins, as `border_at_pole` says it. 0: none.
     let (mut ends, mut poles) = (Vec::with_capacity(nb), Vec::with_capacity(nb));
+    // How far up each edge begins.
+    let mut starts_at = Vec::with_capacity(nb);
     for (i, e) in edges.iter().enumerate() {
         let v = sae.first_vertex(e);
         let (Some(c), a, b) = sae.pcurve_face(e, face, true) else { return Ok(false) };
         if bt::degenerated(e) || v.is_null() {
             return Ok(false);
         }
-        ends.push((turning.at(&c.value(a)?).0, turning.at(&c.value(b)?).0));
+        let start = turning.at(&c.value(a)?);
+        ends.push((start.0, turning.at(&c.value(b)?).0));
+        starts_at.push(start.1);
         let mut pole = 0.;
         if surf.degenerated_values(point_of(&v)?, max(prec, tol_of(&v)?)).is_some() {
             let before = &edges[before(i)];
@@ -416,49 +420,78 @@ fn turn_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, t
         }
         poles.push(pole);
     }
-    // From the end of the edge before to the beginning of an edge: as it is, and as it has to be.
+    // From the end of the edge before to the beginning of an edge, as it is.
     let is: Vec<f64> = (0..nb).map(|i| ends[i].0 - ends[before(i)].1).collect();
-    let mut touching = vec![false; nb];
-    let mut must: Vec<f64> = Vec::with_capacity(nb);
-    for i in 0..nb {
-        let nearest = is[i] - turn * (is[i] / turn).round();
-        must.push(if poles[i] == 0. {
-            nearest
-        } else if is_given(&edges[i]) && is_given(&edges[before(i)]) {
-            is[i]
-        } else if nearest.abs() > SAME_DIRECTION * turn {
-            -poles[i] * (-poles[i] * is[i]).rem_euclid(turn)
-        } else if edges[i].is_partner(&edges[before(i)]) {
-            nearest - poles[i] * turn
-        } else {
-            touching[i] = true;
-            nearest
-        });
+    let along: f64 = ends.iter().map(|(a, b)| b - a).sum();
+    // The highest and the lowest place of the wire, and whether the face may go on beyond them: over a pole that is not on
+    // the wire, or to another wire.
+    let mut heights = Vec::with_capacity(3 * nb);
+    for e in edges {
+        if let (Some(c), a, b) = sae.pcurve_face(e, face, true) {
+            for t in [a, 0.5 * (a + b), b] {
+                heights.push(turning.at(&c.value(t)?).1);
+            }
+        }
     }
-    // Between two edges that touch each other at a pole is nothing, or everything. If they touch at both poles it is a narrow
-    // strip, or all of the surface, cut open.
-    if touching.iter().all(|&t| t) {
+    let reach = |side: f64| heights.iter().map(|h| side * h).fold(-precision::infinite(), f64::max);
+    let is_alone = TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).count() == 1;
+    let mut goes_on = |side: f64| {
+        let is_beyond = |s: (f64, Pnt, Pnt2d, Pnt2d, f64, f64, bool)| {
+            let [p, q] = [s.2, s.3].map(|p| side * turning.at(&p).1);
+            (p - q).abs() < P_CONFUSION && p > reach(side) + P_CONFUSION
+        };
+        !is_alone || (1..=surf.nb_singularities(prec)).any(|i| surf.singularity(i).is_some_and(is_beyond))
+    };
+    let goes_on = [goes_on(1.), goes_on(-1.)];
+
+    // As it has to be, if the face is on the left (`side` 1) or on the right (-1) of the wire. `None`: no face there has this
+    // border.
+    let jumps = |side: f64| -> Option<(Vec<f64>, Vec<bool>)> {
+        let poles: Vec<f64> = poles.iter().map(|p| side * p).collect();
+        let mut touching = vec![false; nb];
+        let mut must: Vec<f64> = Vec::with_capacity(nb);
         for i in 0..nb {
-            let width = (-poles[i] * is[i]).rem_euclid(turn);
-            must[i] = -poles[i] * if width < precision::parametric(CONFUSION) { turn } else { width };
+            let nearest = is[i] - turn * (is[i] / turn).round();
+            must.push(if poles[i] == 0. {
+                nearest
+            } else if is_given(&edges[i]) && is_given(&edges[before(i)]) {
+                is[i]
+            } else if nearest.abs() > SAME_DIRECTION * turn {
+                -poles[i] * (-poles[i] * is[i]).rem_euclid(turn)
+            } else if edges[i].is_partner(&edges[before(i)]) {
+                nearest - poles[i] * turn
+            } else {
+                touching[i] = true;
+                nearest
+            });
         }
-        touching.fill(false);
-    }
-    // A wire comes back to the u where it began, or goes once round the pole at which it is not, and that one is inside the
-    // face.
-    let mut lap = (ends.iter().map(|(a, b)| b - a).chain(must.iter().copied()).sum::<f64>() / turn).round();
-    for i in 0..nb {
-        if touching[i] && poles[i] * lap > 0. {
-            must[i] -= poles[i] * turn;
-            lap -= poles[i];
+        // Between two edges that touch each other at a pole is nothing, or everything. If they touch at both poles it is a
+        // narrow strip, or all of the surface, cut open.
+        if touching.iter().all(|&t| t) {
+            for i in 0..nb {
+                let width = (-poles[i] * is[i]).rem_euclid(turn);
+                must[i] = -poles[i] * if width < precision::parametric(CONFUSION) { turn } else { width };
+            }
+            touching.fill(false);
         }
-    }
-    // More than once round no wire goes, nor once if there is no other pole and no other wire: this one has its face on the
-    // right, against what the file says.
-    let is_alone = || TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).count() == 1;
-    if lap.abs() > 1. || (lap != 0. && surf.nb_singularities(prec) < 2 && is_alone()) {
-        return Ok(false);
-    }
+        // A wire comes back to the u where it began, or goes once round, and the face goes on beyond it.
+        let mut lap = ((along + must.iter().sum::<f64>()) / turn).round();
+        for i in 0..nb {
+            if touching[i] && poles[i] * lap > 0. {
+                must[i] -= poles[i] * turn;
+                lap -= poles[i];
+            }
+        }
+        // The sectors of the face at one pole have room beside each other.
+        let has_room = (0..nb).filter(|&i| poles[i] != 0.).all(|i| {
+            let at_pole = (0..nb).filter(|&j| poles[j] == poles[i] && (starts_at[j] - starts_at[i]).abs() < P_CONFUSION);
+            at_pole.map(|j| must[j].abs()).sum::<f64>() < (1. + SAME_DIRECTION) * turn
+        });
+        let is_possible = lap == 0. || (lap.abs() == 1. && goes_on[usize::from(side * lap < 0.)]);
+        (is_possible && has_room).then_some((must, touching))
+    };
+    // If the face cannot be where the file says, it is on the other side, and the wire is turned round later.
+    let Some((must, touching)) = jumps(1.).or_else(|| jumps(-1.)) else { return Ok(false) };
     let wrong = |i: usize| poles[i] != 0. && (must[i] - is[i]).abs() > 0.1 * turn;
     if !(0..nb).any(wrong) {
         return Ok(false);
@@ -1308,6 +1341,15 @@ impl ShapeFixWire {
             }
             self.wire_data().add_edge(&edge, n2);
             self.statuses.last_fix |= enc(Status::Done2);
+            if do_add_degen && nb > 2 {
+                // The edges before and after the new one were neighbours, and they may cross beside the pole. OCCT does not look
+                // at them again.
+                let after = n2 % (nb + 1) + 1;
+                let before = if n2 > 1 { n2 - 1 } else { nb + 1 };
+                let status = self.statuses.last_fix;
+                self.fix_intersecting_edges_pair(before.min(after), before.max(after))?;
+                self.statuses.last_fix = status;
+            }
         } else if inctol > tol && inctol < max_tol {
             if can_bend && bend1.tol < inctol && bend2.tol < inctol {
                 do_bend = true;

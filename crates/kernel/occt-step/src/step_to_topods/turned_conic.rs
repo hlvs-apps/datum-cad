@@ -19,7 +19,7 @@ use crate::step_to_geom::{caught, make_curve};
 use crate::transfer::TransientProcess;
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{Curve, GeomCurve, GeomSurface, OffsetSurface, Surface, SurfaceOfRevolution, TrimmedCurve};
-use occt_gp::{elclib, precision, Pnt};
+use occt_gp::{elclib, precision, Ax2, Pnt};
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisCurve;
 
 /// The same surface as `made`, or the one below its offset, of another curve.
@@ -42,6 +42,21 @@ fn turned_curve(made: &Surface) -> Option<&Curve> {
     }
 }
 
+/// The curve that a surface, or the one below its offset, turns, if the file names a curve and not a part of one.
+fn swept_curve(model: &StepModel, surface: Ref<sg::Surface>) -> Option<Ref<sg::Curve>> {
+    let mut turned = surface;
+    while let Some(basis) = model.get::<sg::OffsetSurface>(turned).and_then(|o| o.basis_surface) {
+        turned = basis;
+    }
+    let swept = model.get::<sg::SurfaceOfRevolution>(turned)?.swept_curve?;
+    model.cast::<sg::Conic>(swept).map(Into::into)
+}
+
+/// Whether `StepToGeom` cut the curve of the surface `made` in halves.
+pub(super) fn is_cut_by_reader(model: &StepModel, surface: Ref<sg::Surface>, made: &Surface) -> bool {
+    matches!(turned_curve(made), Some(Curve::Trimmed(_))) && swept_curve(model, surface).is_some()
+}
+
 /// The surface with the half that the file means. `None`: `made` is no such surface, is right, or nothing tells.
 pub(super) fn with_meant_half(
     model: &StepModel,
@@ -50,11 +65,7 @@ pub(super) fn with_meant_half(
     tp: &TransientProcess,
     factors: &StepFactors,
 ) -> Result<Option<Surface>> {
-    let mut turned = surface;
-    while let Some(basis) = model.get::<sg::OffsetSurface>(turned).and_then(|o| o.basis_surface) {
-        turned = basis;
-    }
-    let Some(swept) = model.get::<sg::SurfaceOfRevolution>(turned).and_then(|r| r.swept_curve) else { return Ok(None) };
+    let Some(swept) = swept_curve(model, surface) else { return Ok(None) };
     let Some(cut) = turned_curve(made).filter(|c| matches!(c, Curve::Trimmed(_))) else { return Ok(None) };
     // Where the half that was taken begins on the curve of the file.
     let Some(whole) = make_curve(model, swept, factors)? else { return Ok(None) };
@@ -101,7 +112,14 @@ pub(super) fn with_meant_half(
     if nb_taken > 0 || nb_other == 0 {
         return Ok(None);
     }
-    // As it lies in the file, so that the curves on the surface fit.
-    let half = TrimmedCurve::new(Arc::new(whole), begin + PI, begin + 2. * PI, true, true)?;
-    of_curve(made, Curve::Trimmed(half))
+    // As the half that was taken, it begins at 0, on the axis.
+    let Curve::Trimmed(cut) = cut else { return Ok(None) };
+    let mut other = (**cut.basis_curve()).clone();
+    let turn = |a: &Ax2| Ax2::new(*a.location(), *a.direction(), a.x_direction().reversed());
+    match &mut other {
+        Curve::Circle(c) => c.set_position(turn(c.position())?),
+        Curve::Ellipse(e) => e.set_position(turn(e.position())?),
+        _ => return Ok(None),
+    }
+    of_curve(made, Curve::Trimmed(TrimmedCurve::new(Arc::new(other), 0., PI, true, true)?))
 }
