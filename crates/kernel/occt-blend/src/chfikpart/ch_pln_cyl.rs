@@ -207,7 +207,7 @@ pub fn make_chamfer_pln_cyl_circ(
         u = lu;
     }
     if u < fu || u > lu {
-        u = in_period(u, fu, fu + 2.0 * PI, tol);
+        u = in_period(u, fu, fu + 2.0 * PI, tol)?;
     }
 
     let (_pt, deru, derv) = elslib::cylinder_d1(u, v, cyl.position(), cyl.radius());

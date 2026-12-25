@@ -393,7 +393,7 @@ pub fn make_fillet_pln_cyl_circ(
         uc = lu;
     }
     if uc < fu || uc > lu {
-        uc = in_period(uc, fu, fu + 2.0 * PI, tol);
+        uc = in_period(uc, fu, fu + 2.0 * PI, tol)?;
     }
     let (_, deru, derv) = elslib::cylinder_d1(uc, vc, cyl.position(), cyl.radius());
     let norcyl = dir_unchecked(deru.crossed(&derv));

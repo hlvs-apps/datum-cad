@@ -7,6 +7,9 @@
 
 use occt_gp::{Dir, Dir2d, Vec2d, Vec3, XY, XYZ};
 
+/// How many periods a parameter may lie away from the place where it is wanted.
+pub const MAX_TURNS: usize = 1_000_000;
+
 /// `Normalized` and `Normalize` of `gp_Vec` and `gp_XYZ` as a release build of OCCT has them, without the check for a zero
 /// length: such a vector becomes one of NaN, and the solver goes on to another section.
 pub trait Unit: Copy {

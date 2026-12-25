@@ -168,12 +168,12 @@ fn differential_blend_chfi() {
         let c = find("in_period");
         ag.check(
             || "in_period.r1".into(),
-            in_period(7.0, 0.0, 2.0 * PI, 1e-7),
+            in_period(7.0, 0.0, 2.0 * PI, 1e-7).unwrap(),
             f(&c["r1"]),
         );
         ag.check(
             || "in_period.r2".into(),
-            in_period(-1.0, 0.0, 2.0 * PI, 1e-7),
+            in_period(-1.0, 0.0, 2.0 * PI, 1e-7).unwrap(),
             f(&c["r2"]),
         );
     }
