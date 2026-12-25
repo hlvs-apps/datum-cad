@@ -179,7 +179,7 @@ fn extrema2_ics() {
                 }),
                 "ifs" => r.q(|o| {
                     let (restr, pmin, pmax) = (a[0] != 0.0, a[1], a[2]);
-                    let mut ifs = CurvesFaceIntersector::new(&face, restr)?;
+                    let mut ifs = CurvesFaceIntersector::with_options(&face, 1e-7, restr, false)?;
                     if ac.get_type() == CurveType::Line {
                         ifs.perform(&ac.line()?, pmin, pmax)?;
                     } else {

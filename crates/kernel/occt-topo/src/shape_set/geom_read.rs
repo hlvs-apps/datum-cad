@@ -82,7 +82,7 @@ pub(crate) fn read_curve<S: Source>(i: &mut S) -> Option<HCurve> {
         6 => {
             let rational = i.boolean();
             let degree = i.degree();
-            let n = (degree + 1).max(0) as usize;
+            let n = degree.saturating_add(1).max(0) as usize;
             let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt());
@@ -214,7 +214,7 @@ pub(crate) fn read_curve2d<S: Source>(i: &mut S) -> Option<HCurve2d> {
         6 => {
             let rational = i.boolean();
             let degree = i.degree();
-            let n = (degree + 1).max(0) as usize;
+            let n = degree.saturating_add(1).max(0) as usize;
             let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..n {
                 poles.push(i.pnt2d());
@@ -331,7 +331,7 @@ pub(crate) fn read_surface<S: Source>(i: &mut S) -> Option<HSurface> {
         8 => {
             let (ur, vr) = (i.boolean(), i.boolean());
             let (ud, vd) = (i.degree(), i.degree());
-            let (nu, nv) = ((ud + 1).max(0) as usize, (vd + 1).max(0) as usize);
+            let (nu, nv) = (ud.saturating_add(1).max(0) as usize, vd.saturating_add(1).max(0) as usize);
             let (mut poles, mut weights) = (Vec::new(), Vec::new());
             for _ in 0..nu * nv {
                 poles.push(i.pnt());
