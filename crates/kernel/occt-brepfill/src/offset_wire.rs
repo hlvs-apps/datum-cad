@@ -216,6 +216,16 @@ struct Answer {
     map_spine: IndexedDataMapOfShape<Shape>,
 }
 
+/// What is asked of an answer besides that no point is nearer to the spine than the offset.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Nothing,
+    /// Of each wire of the spine that has points at the offset with nothing nearer, one of them is there.
+    EachWire,
+    /// All such points are there, and nothing lies on another parallel.
+    All,
+}
+
 /// What [`OffsetWire::whole_circle`] finds out about a parallel.
 enum Circle {
     /// It is not that of a whole circle.
@@ -350,6 +360,21 @@ impl OffsetWire {
             ..OffsetWire::empty()
         };
         w.prepare_spine()?;
+        // The explorer puts a new edge or corner for one that leaves a gap to its neighbour. In OCCT nothing leads back from
+        // it to the edge of the spine.
+        let old = [ShapeEnum::Edge, ShapeEnum::Vertex].into_iter().flat_map(|k| Explorer::find(&spine, k));
+        for x in old {
+            let new = exp.modified_shape(&x);
+            if new.is_same(&x) {
+                continue;
+            }
+            for i in 1..=w.map_spine.extent() {
+                let origin = w.map_spine.change_from_index(i);
+                if origin.is_same(&new) {
+                    *origin = x.oriented(origin.orientation());
+                }
+            }
+        }
         Ok(w)
     }
 
@@ -450,10 +475,10 @@ impl OffsetWire {
             for rules in [Rules::Occt, Rules::Repaired] {
                 let r = self.attempt(rules, Way::OCCT, offset, alt);
                 let crosses = r.is_ok() && edges_meet(&self.shape)? == Meeting::Crossing;
-                if !crosses && self.is_right(&r, offset, TOL, true) {
+                if !crosses && self.is_right(&r, offset, TOL, Ask::All) {
                     return r;
                 }
-                let is_near = !crosses && SHARES.iter().any(|s| self.is_right(&r, offset, TOL.max(s * offset), false));
+                let is_near = !crosses && SHARES.iter().any(|s| self.is_right(&r, offset, TOL.max(s * offset), Ask::EachWire));
                 if is_near && near.is_none() {
                     near = Some((r.clone(), self.answer()));
                 }
@@ -486,8 +511,8 @@ impl OffsetWire {
                 break;
             }
             let r = self.attempt(rules, way, offset, alt);
-            let is_exact = self.is_right(&r, offset, TOL, true);
-            let mut share = if is_exact { Some(TOL) } else { SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true)) };
+            let is_exact = self.is_right(&r, offset, TOL, Ask::All);
+            let mut share = if is_exact { Some(TOL) } else { SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, Ask::All)) };
             if share.is_some() {
                 // The edges end that far from their vertices.
                 let tolerances = Explorer::find(&self.shape, ShapeEnum::Vertex).map(|v| Ok(bt::tolerance_vertex(&topods::vertex(&v)?)));
@@ -552,13 +577,13 @@ impl OffsetWire {
         r
     }
 
-    /// Whether an attempt has succeeded, with closed wires that are the parallel (`whole`) or at least no nearer.
-    fn is_right(&self, r: &Result<bool>, offset: f64, tolerance: f64, whole: bool) -> bool {
+    /// Whether an attempt has succeeded, with closed wires that are the parallel as far as it is asked.
+    fn is_right(&self, r: &Result<bool>, offset: f64, tolerance: f64, ask: Ask) -> bool {
         let is_closed = || self.is_open_result || Explorer::find(&self.shape, ShapeEnum::Wire).all(|w| is_ring(&w));
         r.is_ok()
             && self.is_done
             && is_closed()
-            && self.is_parallel(&self.work_spine, offset, tolerance, whole).unwrap_or(false)
+            && self.is_parallel(&self.work_spine, offset, tolerance, ask).unwrap_or(false)
     }
 
     /// What a Perform leaves behind.
@@ -635,14 +660,13 @@ impl OffsetWire {
 
     /// Whether no point of the last parallel is nearer to the edges of a face than the offset, as far as points can tell.
     pub fn keeps_away_from(&self, face: &Face, offset: f64) -> Result<bool> {
-        self.is_parallel(face, offset, 1.0e-5, false)
+        self.is_parallel(face, offset, 1.0e-5, Ask::Nothing)
     }
 
-    /// Whether the pieces in the map are the parallel of a spine at the offset, all of it, as far as points on every
-    /// edge can tell: a point of a piece has no point of the spine nearer than the offset, something is left on one side
-    /// of each piece, and a point at the offset from an edge that has none nearer lies on a piece. Without `whole` only
-    /// the first is asked for.
-    fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, whole: bool) -> Result<bool> {
+    /// Whether the pieces in the map are the parallel of a spine at the offset, as far as points on every edge can tell: a
+    /// point of a piece has no point of the spine nearer than the offset, something is left on one side of each piece,
+    /// and a point at the offset from an edge that has none nearer lies on a piece.
+    fn is_parallel(&self, spine: &Face, offset: f64, tolerance: f64, ask: Ask) -> Result<bool> {
         let last = if self.last_spine.is_same(spine) { None } else { Some(SpineDistance::new(&self.last_spine)?) };
         let spine = SpineDistance::new(spine)?;
         // The pieces are the parallels of this one.
@@ -657,13 +681,15 @@ impl OffsetWire {
                     return Ok(false);
                 }
             }
-            if whole && is_flat(last, &c, offset)? {
+            if ask == Ask::All && is_flat(last, &c, offset)? {
                 return Ok(false);
             }
         }
-        if !whole {
+        if ask == Ask::Nothing {
             return Ok(true);
         }
+        // For each wire the number of points that should be there, and of those that are.
+        let mut found = vec![[0usize; 2]; spine.edges.iter().map(|e| e.wire + 1).max().unwrap_or(0)];
         let pieces = SpineDistance::from_curves(pieces)?;
         for e in &spine.edges {
             let mut ranges = Vec::new();
@@ -681,7 +707,12 @@ impl OffsetWire {
                 // At the ends of the edge the neighbour is as near.
                 let margin = 0.01 * (l - f);
                 let is_on = |u: f64| ranges.iter().any(|r| u >= r.0 && u <= r.1);
-                if u < f + margin || u > l - margin || is_on(u) || is_on(u + turn) || is_on(u - turn) {
+                if u < f + margin || u > l - margin {
+                    continue;
+                }
+                if is_on(u) || is_on(u + turn) || is_on(u - turn) {
+                    found[e.wire][0] += 1;
+                    found[e.wire][1] += 1;
                     continue;
                 }
                 let d = c.d1(u)?;
@@ -695,13 +726,19 @@ impl OffsetWire {
                         continue;
                     }
                 }
+                if !spine.is_free(&d.p, &n, offset)? {
+                    continue;
+                }
                 // Parallels that meet at a small angle may be cut beside their crossing and are near all the same.
-                if spine.is_free(&d.p, &n, offset)? && !pieces.is_nearer(&q, 2. * tolerance)? {
+                let is_there = pieces.is_nearer(&q, 2. * tolerance)?;
+                if !is_there && ask == Ask::All {
                     return Ok(false);
                 }
+                found[e.wire][0] += 1;
+                found[e.wire][1] += usize::from(is_there);
             }
         }
-        Ok(true)
+        Ok(found.iter().all(|f| f[0] == 0 || f[1] > 0))
     }
 
     /// The new edges and vertices come from where the replaced edge came from.
