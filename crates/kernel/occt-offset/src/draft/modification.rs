@@ -3,19 +3,22 @@
 //! computation
 //! is in `modification_1` (`Draft_Modification_1.cxx`).
 
-// The functions that are not ported do not read their arguments, and nobody calls some of them. This goes with the
-// last.
-#![allow(unused_variables, dead_code)]
+use std::sync::Arc;
 
+use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_brepbuilder2::modifier::{Modification, NewSurface};
 use occt_brepbuilder2::Error as ModError;
-use occt_geom::geom2d::HCurve2d;
-use occt_geom::HCurve;
-use occt_gp::{Dir, Pln, Pnt};
+use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
+use occt_geom::{
+    Curve, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface,
+    TrimmedCurve,
+};
+use occt_gp::{precision, Dir, Pln, Pnt, Vec2d};
+use occt_projapprox::check_curve_on_surface::CheckCurveOnSurface;
 use occt_topo::brep::{tool as bt, Continuity};
 use occt_topo::{
-    top_exp, Edge, Face, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, Location, Shape, ShapeEnum,
-    Vertex,
+    top_exp, Builder, Edge, Face, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, Location,
+    Shape, ShapeEnum, Vertex,
 };
 
 use super::{DraftErrorStatus, EdgeInfo, FaceInfo, VertexInfo};
@@ -177,21 +180,15 @@ impl Modification for DraftModification {
         e: &Edge,
         f: &Face,
         new_e: &Edge,
-        new_f: Option<&Face>,
+        _new_f: Option<&Face>,
     ) -> occt_brepbuilder2::Result<Option<(Option<HCurve2d>, f64)>> {
         self.check_done()?;
-        if self.e_map.seek(e).is_none() {
-            return Ok(None);
-        }
-        Err(ModError::NotImplemented("Draft_Modification::NewCurve2d"))
+        self.compute_curve2d(e, f, new_e).map_err(mod_error)
     }
 
     fn new_parameter(&self, v: &Vertex, e: &Edge) -> occt_brepbuilder2::Result<Option<(f64, f64)>> {
         self.check_done()?;
-        if self.v_map.seek(v).is_none() {
-            return Ok(None);
-        }
-        Err(ModError::NotImplemented("Draft_Modification::NewParameter"))
+        self.compute_parameter(v, e).map_err(mod_error)
     }
 
     fn continuity(
@@ -205,4 +202,173 @@ impl Modification for DraftModification {
     ) -> occt_brepbuilder2::Result<Continuity> {
         Ok(bt::continuity_faces(e, f1, f2))
     }
+}
+
+/// The error as one of the crate that calls a `Modification`.
+fn mod_error(e: Error) -> ModError {
+    match e {
+        Error::BRepBuilder2(e) => e,
+        Error::Geom(e) => ModError::Geom(e),
+        Error::Gp(e) => ModError::Gp(e),
+        Error::Topo(e) => ModError::Topo(e),
+        Error::BRepAdaptor(e) => ModError::Adaptor(e),
+        Error::NullObject(m) => ModError::NullObject(m),
+        Error::NoSuchObject(m) => ModError::NoSuchObject(m),
+        Error::NotImplemented(m) => ModError::NotImplemented(m),
+        Error::Domain(m) => ModError::Domain(m),
+        _ => ModError::Failure("Draft_Modification"),
+    }
+}
+
+impl DraftModification {
+    /// `Draft_Modification::NewCurve2d`: the pcurve of the new edge `new_e` on the new surface of `f`.
+    fn compute_curve2d(&self, e: &Edge, f: &Face, new_e: &Edge) -> Result<Option<(Option<HCurve2d>, f64)>> {
+        const NAME: &str = "Draft_Modification::NewCurve2d";
+        let Some(einf) = self.e_map.seek(e) else {
+            return Ok(None);
+        };
+        let (mut fp, mut lp) = bt::range(new_e);
+        let mut sb = self.f_map.seek(f).ok_or(Error::NoSuchObject(NAME))?.geometry.clone();
+        let mut c = if einf.first_face().is_same(f) && einf.first_pc.is_some() {
+            einf.first_pc.clone()
+        } else if einf.second_face().is_same(f) && einf.second_pc.is_some() {
+            einf.second_pc.clone()
+        } else {
+            if !einf.new_geometry() {
+                let (fpi, lpi) = bt::range(e);
+                if fpi <= fp && fp <= lpi && fpi <= lp && lp <= lpi {
+                    return Ok(None);
+                }
+            }
+            let geometry = einf.geometry.clone().ok_or(Error::NullObject(NAME))?;
+            let tc = Curve::Trimmed(TrimmedCurve::new(geometry, fp, lp, true, true)?);
+            fp = tc.first_parameter();
+            lp = tc.last_parameter();
+            Builder.range(new_e, fp, lp, false)?;
+            let s = sb.as_ref().ok_or(Error::NullObject(NAME))?;
+            let tol = bt::tolerance_edge(e);
+            occt_projapprox::geom_proj_lib::curve2d_range(&Arc::new(tc), fp, lp, s, tol)?.0
+        }
+        .ok_or(Error::NullObject(NAME))?;
+
+        if let Some(Surface::RectangularTrimmed(t)) = sb.as_deref() {
+            sb = Some(t.basis_surface().clone());
+        }
+        let sb = sb.ok_or(Error::NullObject(NAME))?;
+        let je_recadre = match sb.as_ref() {
+            Surface::LinearExtrusion(s) => matches!(s.basis_curve().as_ref(), Curve::Circle(_)),
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) => true,
+            _ => false,
+        };
+        if je_recadre {
+            // Put the pcurve where the old one is, not a turn beside it.
+            let vectra = Vec2d::new(2.0 * std::f64::consts::PI, 0.0);
+            let (a_c2de, a_t1, a_t2, _) = bt::curve_on_surface(e, f);
+            let pf = a_c2de.ok_or(Error::NullObject(NAME))?.value(0.5 * (a_t1 + a_t2))?;
+            let new_pf = c.value(0.5 * (fp + lp))?;
+            let a_d2 = new_pf.square_distance(&pf);
+            for v in [vectra, vectra.reversed()] {
+                if new_pf.translated(&v).square_distance(&pf) < a_d2 {
+                    let mut moved = c.as_ref().clone();
+                    moved.translate(&v)?;
+                    c = Arc::new(moved);
+                    break;
+                }
+            }
+        }
+        let (a_c3d, fp, lp) = bt::curve_transformed(new_e)?;
+        let a_c3d = a_c3d.ok_or(Error::NullObject(NAME))?;
+        let tol = eval_and_update_tol(new_e, &a_c3d, &c, &sb, fp, lp)?;
+        Ok(Some((Some(c), tol)))
+    }
+
+    /// `Draft_Modification::NewParameter`: the parameter of the new vertex of `v` on the new edge of `e`.
+    fn compute_parameter(&self, v: &Vertex, e: &Edge) -> Result<Option<(f64, f64)>> {
+        const NAME: &str = "Draft_Modification::NewParameter";
+        let Some(info) = self.v_map.seek(v) else {
+            return Ok(None);
+        };
+        let mut p = info.parameter(e)?;
+        let gc = &self.e_map.seek(e).ok_or(Error::NoSuchObject(NAME))?.geometry;
+        let gc = gc.as_ref().ok_or(Error::NullObject(NAME))?;
+        if gc.is_closed() {
+            let fv = top_exp::first_vertex(e, false);
+            let mut paramf = match self.v_map.seek(&fv) {
+                Some(info) => info.parameter(e)?,
+                None => bt::parameter(&fv, e)?,
+            };
+            let (first_par, last_par) = (gc.first_parameter(), gc.last_parameter());
+            let is_first = v.is_equal(&fv.oriented(e.orientation()));
+            if (paramf - last_par).abs() <= precision::p_confusion() {
+                paramf = first_par;
+                if is_first {
+                    p = paramf;
+                }
+            }
+            if !is_first && p <= paramf {
+                if gc.is_periodic() {
+                    p += gc.period()?;
+                } else {
+                    p = gc.last_parameter();
+                }
+            }
+        }
+        Ok(Some((p, bt::tolerance_vertex(v).max(bt::tolerance_edge(e)))))
+    }
+}
+
+/// `BRepTools::EvalAndUpdateTol`: raises the tolerance of the edge to the largest distance between the curve and the
+/// pcurve on the surface, and gives the tolerance.
+pub fn eval_and_update_tol(
+    the_e: &Edge,
+    c3d: &HCurve,
+    c2d: &HCurve2d,
+    s: &HSurface,
+    f: f64,
+    l: f64,
+) -> Result<f64> {
+    let (mut first, mut last) = (f, l);
+    if !c3d.is_periodic() {
+        first = first.max(c3d.first_parameter());
+        last = last.min(c3d.last_parameter());
+    }
+    if !c2d.is_periodic() {
+        first = first.max(c2d.first_parameter());
+        last = last.min(c2d.last_parameter());
+    }
+    let curve = CurveAdaptor::from(GeomAdaptorCurve::with_bounds(c3d, first, last)?);
+    let pcurve = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(c2d, first, last)?);
+    let on_surface = CurveOnSurface::new(pcurve, SurfaceAdaptor::Geom(GeomAdaptorSurface::new(s)?))?;
+    let mut ct = CheckCurveOnSurface::new(&curve, precision::p_confusion());
+    ct.perform(&on_surface);
+    let mut newtol = 0.0;
+    if ct.is_done() {
+        newtol = ct.max_distance();
+    } else if ct.error_status() == 3 || ct.error_status() == 2 && (c3d.is_periodic() || c2d.is_periodic()) {
+        // Measure at some points.
+        const NBINT: i32 = 22;
+        let dt = ((last - first) / f64::from(NBINT)).max(precision::confusion());
+        let square_distance = |t: f64| -> Result<f64> {
+            let p2d = c2d.d0(t)?;
+            Ok(s.d0(p2d.x(), p2d.y())?.square_distance(&c3d.d0(t)?))
+        };
+        let mut dmax = 0.0;
+        let mut cnt = 0;
+        let mut t = first;
+        while t <= last {
+            cnt += 1;
+            dmax = f64::max(dmax, square_distance(t)?);
+            t += dt;
+        }
+        if cnt < NBINT + 1 {
+            dmax = f64::max(dmax, square_distance(last)?);
+        }
+        newtol = 1.2 * dmax.sqrt();
+    }
+    let mut tol = bt::tolerance_edge(the_e);
+    if newtol > tol {
+        tol = newtol;
+        Builder.update_edge_tol(the_e, tol)?;
+    }
+    Ok(tol)
 }

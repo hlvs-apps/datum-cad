@@ -17,13 +17,13 @@ pub struct FaceInfo {
 }
 
 impl FaceInfo {
-    /// A trimmed surface is taken without its bounds.
-    pub fn new(s: &HSurface, has_new_geometry: bool) -> Self {
-        let geometry = match s.as_ref() {
+    /// A trimmed surface is taken without its bounds. Without a surface: it is computed later.
+    pub fn new(s: Option<&HSurface>, has_new_geometry: bool) -> Self {
+        let geometry = s.map(|s| match s.as_ref() {
             Surface::RectangularTrimmed(t) => t.basis_surface().clone(),
             _ => s.clone(),
-        };
-        Self { new_geom: has_new_geometry, geometry: Some(geometry), ..Self::default() }
+        });
+        Self { new_geom: has_new_geometry, geometry, ..Self::default() }
     }
 
     pub fn set_root_face(&mut self, f: &Face) {

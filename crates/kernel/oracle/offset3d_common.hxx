@@ -208,3 +208,35 @@ inline TopoDS_Shape compound(const List &l) {
   return c;
 }
 }  // namespace o3
+
+#include <sys/wait.h>
+#include <unistd.h>
+namespace o3 {
+/// The text f gives, made in a process of its own: "crash" where OCCT ends it.
+inline std::string apart(const std::function<std::string()> &f) {
+  int p[2];
+  if (pipe(p) != 0) return "\"crash\"";
+  std::fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(p[0]);
+    std::string s = f();
+    size_t at = 0;
+    while (at < s.size()) {
+      ssize_t n = write(p[1], s.data() + at, s.size() - at);
+      if (n <= 0) break;
+      at += size_t(n);
+    }
+    _exit(0);
+  }
+  close(p[1]);
+  std::string s;
+  char buf[65536];
+  ssize_t n;
+  while ((n = read(p[0], buf, sizeof buf)) > 0) s.append(buf, size_t(n));
+  close(p[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) && !s.empty() ? s : "\"crash\"";
+}
+}  // namespace o3
