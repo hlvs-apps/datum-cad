@@ -188,15 +188,17 @@ impl CurveRepresentation {
             _ => false,
         }
     }
-    /// IsRegularity(S1, S2, L1, L2).
+    /// IsRegularity(S1, S2, L1, L2): the two faces of a regularity come in either order.
     pub fn is_regularity_ssll(&self, s1: Option<&HSurface>, s2: Option<&HSurface>, l1: &Location, l2: &Location) -> bool {
         match self {
             CurveRepresentation::CurveOnClosedSurface { g, surface, .. } => {
                 same(surface.as_ref(), s1) && same(surface.as_ref(), s2) && g.location == *l1 && g.location == *l2
             }
             CurveRepresentation::CurveOn2Surfaces { location, surface, surface2, location2, .. } => {
-                (same(surface.as_ref(), s1) && same(surface2.as_ref(), s2) && location == l1 && location2 == l2)
-                    || (same(surface.as_ref(), s2) && same(surface2.as_ref(), s1) && location == l2 && location2 == l1)
+                let is = |a, la, b, lb| {
+                    same(surface.as_ref(), a) && same(surface2.as_ref(), b) && location == la && location2 == lb
+                };
+                is(s1, l1, s2, l2) || is(s2, l2, s1, l1)
             }
             _ => false,
         }

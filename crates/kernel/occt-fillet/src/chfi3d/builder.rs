@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use occt_blend::blend_func::SectionShape;
 use occt_blend::chfids::{
-    ChFiDSCommonPoint, ChFiDSFaceInterference, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, ChFiDSSurfData, ChamfMode, ErrorStatus, HSpine, HStripe,
-    HSurfData, State as ChFiDSState,
+    ChFiDSCommonPoint, ChFiDSFaceInterference, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, ChFiDSSurfData, ChamfMode,
+    ErrorStatus, HSpine, HStripe, HSurfData, State as ChFiDSState,
 };
 use occt_blend::linear::{std_max, std_min};
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
