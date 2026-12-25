@@ -98,6 +98,19 @@ pub(super) fn is_uiso(e: &Edge, f: &Face) -> Result<bool> {
     Ok(v.y().abs() > v.x().abs())
 }
 
+/// A vector divided by its length without a check, as OCCT's library does it: one without length becomes a direction
+/// that is not a number, and no comparison with its angle holds.
+pub(super) fn unit_or_nan(v: &Vec3) -> Vec3 {
+    let mut v = *v;
+    v.divide(v.magnitude());
+    v
+}
+
+/// Whether two vectors differ by more than an angle; never when one has no direction.
+pub(super) fn turns_more(a: &Vec3, b: &Vec3, ang_tol: f64) -> bool {
+    a.angle(b).is_ok_and(|angle| angle > ang_tol)
+}
+
 /// IsLinear: the direction of a straight edge.
 pub(super) fn is_linear(c: &BRepAdaptorCurve) -> Result<Option<Dir>> {
     let ty = c.get_type();
@@ -106,7 +119,7 @@ pub(super) fn is_linear(c: &BRepAdaptorCurve) -> Result<Option<Dir>> {
     }
     if matches!(ty, CurveType::BezierCurve | CurveType::BSplineCurve) && c.nb_poles()? == 2 {
         let (a, b) = (c.d0(c.first_parameter())?, c.d0(c.last_parameter())?);
-        return Ok(Some(Dir::from_vec(Vec3::from_points(&a, &b))?));
+        return Ok(Some(Dir::from_xyz_unchecked(unit_or_nan(&Vec3::from_points(&a, &b)).xyz())));
     }
     Ok(None)
 }
@@ -179,7 +192,8 @@ pub(super) fn try_make_line(c: &HCurve2d, first: f64, last: f64) -> Result<Optio
     if (v.square_magnitude() - (last - first) * (last - first)).abs() > CONFUSION {
         return Ok(None);
     }
-    let dir = Dir2d::from_vec(&v)?;
+    // A pcurve without length stays as it is; OCCT makes a line of it that has no direction.
+    let Ok(dir) = Dir2d::from_vec(&v) else { return Ok(None) };
     let mut offset = Vec2d::from_dir(&dir.reversed());
     offset.multiply(first);
     let lin = Lin2d::new(p1.translated(&offset), dir);
@@ -762,7 +776,7 @@ pub(super) fn is_same_domain(face: &Face, checked: &Face, lin_tol: f64, ang_tol:
         let same = || -> Result<bool> {
             let a1 = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s1)?);
             let a2 = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s2)?);
-            let (mut t1, mut t2) = (TopolTool::new(&a1)?, TopolTool::new(&a2)?);
+            let (mut t1, mut t2) = (TopolTool::without_face(&a1), TopolTool::without_face(&a2));
             let i = ImpImpIntersection::with(&a1, &mut t1, &a2, &mut t2, lin_tol, lin_tol, false)?;
             Ok(i.is_done() && !i.is_empty()? && i.tangent_faces()?)
         };
@@ -792,11 +806,11 @@ pub(super) fn is_same_sets(a: Option<&MapOfShape>, b: Option<&MapOfShape>) -> bo
     }
 }
 
-/// The direction of a pcurve at the begin or the end of its edge, as the edge runs.
+/// The direction of a pcurve at the begin or the end of its edge, as the edge runs; not a number where it stands still.
 pub(super) fn direction_at(e: &Edge, f: &Face, at_end: bool) -> Result<Option<(Pnt2d, Vec2d)>> {
     let (Some(c), a, b) = pcurve(e, f) else { return Ok(None) };
     let mut d = c.d1(if is_forward(e) == at_end { b } else { a })?;
-    d.d1.normalize()?;
+    d.d1.divide(d.d1.magnitude());
     if e.orientation() == Orientation::Reversed {
         d.d1.reverse();
     }
