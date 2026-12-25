@@ -21,8 +21,7 @@
 )]
 
 pub mod error;
-pub mod app_cont;
-pub mod compute_cline;
+pub use occt_approx::{app_cont, compute_cline};
 pub mod curve;
 pub mod compute_approx;
 pub mod projected_curve;
