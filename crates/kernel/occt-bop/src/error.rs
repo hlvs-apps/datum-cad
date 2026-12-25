@@ -59,6 +59,16 @@ impl From<occt_bopds::Error> for Error {
         Error::Bopds(e)
     }
 }
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bopds(e.into())
+    }
+}
+impl From<occt_int2d::Error> for Error {
+    fn from(e: occt_int2d::Error) -> Self {
+        Error::Bopds(e.into())
+    }
+}
 impl From<occt_inttools::Error> for Error {
     fn from(e: occt_inttools::Error) -> Self {
         Error::IntTools(e)

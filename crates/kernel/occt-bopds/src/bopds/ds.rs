@@ -29,6 +29,10 @@ use crate::bopds::pave::Pave;
 use crate::bopds::pave_block::PaveBlockHandle;
 use crate::bopds::shape_info::ShapeInfo;
 use crate::boptools::algo_tools::AlgoTools;
+use crate::error::{Error, Result};
+
+const NO_EDGE: Error = Error::NoSuchObject("TopoDS::Edge: another shape");
+const NO_VERTEX: Error = Error::NoSuchObject("TopoDS::Vertex: another shape");
 
 /// Data structure for Boolean Operations (`BOPDS_DS`).
 pub struct DS {
@@ -225,14 +229,14 @@ impl DS {
     }
 
     /// Initializes the data structure for the arguments (`BOPDS_DS::Init`).
-    pub fn init(&mut self, fuzz: f64) {
-        self.init_with(fuzz, false);
+    pub fn init(&mut self, fuzz: f64) -> Result<()> {
+        self.init_with(fuzz, false)
     }
 
     /// `init`; with `parallel` the boxes of the edges and faces are worked out on several threads.
-    pub fn init_with(&mut self, fuzz: f64, parallel: bool) {
+    pub fn init_with(&mut self, fuzz: f64, parallel: bool) -> Result<()> {
         if self.arguments.is_empty() {
-            return;
+            return Ok(());
         }
         let args = self.arguments.clone();
         self.ranges.reserve(args.len());
@@ -253,15 +257,16 @@ impl DS {
         self.nb_source_shapes = self.nb_shapes();
 
         let additional_tol = fuzz.max(precision::confusion()) * 0.5;
-        let _vc = self.prepare_vertices(additional_tol);
-        let ec = self.prepare_edges(additional_tol, parallel);
-        let fc = self.prepare_faces(additional_tol, parallel);
-        let _sc = self.prepare_solids();
+        self.prepare_vertices(additional_tol);
+        let ec = self.prepare_edges(additional_tol, parallel)?;
+        let fc = self.prepare_faces(additional_tol, parallel)?;
+        self.prepare_solids()?;
 
         self.build_vertex_edge_map();
 
         self.pave_blocks_pool.reserve(ec);
         self.face_info_pool.reserve(fc);
+        Ok(())
     }
 
     fn init_shape(&mut self, shape_info_idx: i32, s: &Shape) {
@@ -329,9 +334,9 @@ impl DS {
         }
     }
 
-    pub fn change_pave_blocks(&mut self, index: i32) -> &mut Vec<PaveBlockHandle> {
+    pub fn change_pave_blocks(&mut self, index: i32) -> Result<&mut Vec<PaveBlockHandle>> {
         if !self.lines[index as usize].has_reference() {
-            self.init_pave_blocks(index);
+            self.init_pave_blocks(index)?;
         }
         if !self.lines[index as usize].has_reference() {
             // Edge has no vertices: push empty list and keep behavior safe.
@@ -340,17 +345,17 @@ impl DS {
             self.lines[index as usize].set_reference(pool_idx as i32);
         }
         let r = self.lines[index as usize].reference() as usize;
-        &mut self.pave_blocks_pool[r]
+        Ok(&mut self.pave_blocks_pool[r])
     }
 
-    fn init_pave_blocks(&mut self, edge_index: i32) {
+    fn init_pave_blocks(&mut self, edge_index: i32) -> Result<()> {
         let edge_shape = self.lines[edge_index as usize].shape_unwrap().clone();
         let Some(edge) = edge_shape.as_edge() else {
-            return;
+            return Ok(());
         };
         let vertex_indices = self.lines[edge_index as usize].sub_shapes().to_vec();
         if vertex_indices.is_empty() {
-            return;
+            return Ok(());
         }
         let edge_has_flag = self.lines[edge_index as usize].has_flag();
 
@@ -365,9 +370,9 @@ impl DS {
                     continue;
                 };
                 let v_param = if v_info.has_flag() {
-                    compute_parameter(&v, &edge)
+                    compute_parameter(&v, &edge)?
                 } else {
-                    bt::parameter(&v, &edge).unwrap_or(0.0)
+                    bt::parameter(&v, &edge)?
                 };
                 let v_idx = self.get_same_domain_index(v_idx_raw);
                 let pave = Pave::from(v_idx, v_param);
@@ -380,7 +385,7 @@ impl DS {
                 if vertex_indices.len() == 1 {
                     let rev_ori = v.orientation().reverse();
                     v.set_orientation(rev_ori);
-                    let rev_param = bt::parameter(&v, &edge).unwrap_or(v_param);
+                    let rev_param = bt::parameter(&v, &edge)?;
                     pb.borrow_mut()
                         .append_ext_pave1(Pave::from(v_idx, rev_param));
                 }
@@ -391,9 +396,9 @@ impl DS {
                     let v_idx_raw = self.index(&sub);
                     let v_has_flag = self.lines[v_idx_raw as usize].has_flag();
                     let v_param = if v_has_flag {
-                        compute_parameter(&v, &edge)
+                        compute_parameter(&v, &edge)?
                     } else {
-                        bt::parameter(&v, &edge).unwrap_or(0.0)
+                        bt::parameter(&v, &edge)?
                     };
                     let v_idx = self.get_same_domain_index(v_idx_raw);
                     pb.borrow_mut().append_ext_pave1(Pave::from(v_idx, v_param));
@@ -406,6 +411,7 @@ impl DS {
         let pool_idx = self.pave_blocks_pool.len();
         self.pave_blocks_pool.push(list);
         self.lines[edge_index as usize].set_reference(pool_idx as i32);
+        Ok(())
     }
 
     pub fn update_pave_blocks(&mut self) {
@@ -439,10 +445,10 @@ impl DS {
         }
     }
 
-    pub fn update_common_block(&mut self, cb: &CommonBlockHandle, fuzz: f64) {
+    pub fn update_common_block(&mut self, cb: &CommonBlockHandle, fuzz: f64) -> Result<()> {
         let cb_pbs: Vec<PaveBlockHandle> = cb.borrow().pave_blocks().to_vec();
         if cb_pbs.is_empty() || !cb_pbs[0].borrow().is_to_update() {
-            return;
+            return Ok(());
         }
         let cb_faces: Vec<i32> = cb.borrow().faces().to_vec();
 
@@ -481,7 +487,7 @@ impl DS {
                     if !lpbx_n.is_empty() {
                         let pbx = lpbx[i].clone();
                         let pbcx = lpbx_n[0].clone();
-                        if self.check_coincidence(&pbx, &pbcx, fuzz) {
+                        if self.check_coincidence(&pbx, &pbcx, fuzz)? {
                             lpbx_n.push(lpbx.remove(i));
                             continue;
                         }
@@ -501,6 +507,7 @@ impl DS {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn real_pave_block(&self, pb: &PaveBlockHandle) -> PaveBlockHandle {
@@ -1111,13 +1118,14 @@ impl DS {
         }
     }
 
-    pub fn init_pave_blocks_for_vertex(&mut self, vertex_idx: i32) {
+    pub fn init_pave_blocks_for_vertex(&mut self, vertex_idx: i32) -> Result<()> {
         let Some(edges) = self.map_ve.get(&vertex_idx).cloned() else {
-            return;
+            return Ok(());
         };
         for e_idx in edges {
-            let _ = self.change_pave_blocks(e_idx);
+            self.change_pave_blocks(e_idx)?;
         }
+        Ok(())
     }
 
     pub fn release_pave_blocks(&mut self) {
@@ -1145,42 +1153,30 @@ impl DS {
         }
     }
 
-    pub fn is_valid_shrunk_data(&self, pb: &PaveBlockHandle) -> bool {
+    pub fn is_valid_shrunk_data(&self, pb: &PaveBlockHandle) -> Result<bool> {
         let b = pb.borrow();
         if !b.has_shrunk_data() {
-            return false;
+            return Ok(false);
         }
         let (ts1, ts2, _, _) = b.shrunk_data();
         let (v1, v2) = b.indices();
         let orig = b.original_edge();
         drop(b);
 
-        let Some(edge) = self.shape(orig).as_edge() else {
-            return false;
-        };
-        let Ok(ba) = BRepAdaptorCurve::new(&edge) else {
-            return false;
-        };
+        let edge = self.shape(orig).as_edge().ok_or(NO_EDGE)?;
+        let ba = BRepAdaptorCurve::new(&edge)?;
         let eps = bt::tolerance_edge(&edge) * 0.01;
-        let params = [ts1, ts2];
-        let vidxs = [v1, v2];
-        for i in 0..2 {
-            let Some(v) = self.shape(vidxs[i]).as_vertex() else {
-                return false;
-            };
+        for (t, nv) in [(ts1, v1), (ts2, v2)] {
+            let v = self.shape(nv).as_vertex().ok_or(NO_VERTEX)?;
             let tol = bt::tolerance_vertex(&v) + precision::confusion();
-            let pv = bt::pnt(&v);
-            let Ok(pe) = ba.d0(params[i]) else {
-                return false;
-            };
-            if tol - pv.distance(&pe) > eps {
-                return false;
+            if tol - bt::pnt(&v).distance(&ba.d0(t)?) > eps {
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
 
-    pub fn build_bnd_box_solid(&self, index: i32, out_box: &mut BndBox, check_inverted: bool) {
+    pub fn build_bnd_box_solid(&self, index: i32, out_box: &mut BndBox, check_inverted: bool) -> Result<()> {
         let si = self.shape_info(index);
         let mut is_open = false;
         for &sub_idx in si.sub_shapes() {
@@ -1213,59 +1209,41 @@ impl DS {
             out_box.set_whole();
         } else if check_inverted {
             if let Some(sol) = si.shape_unwrap().as_solid() {
-                if AlgoTools::is_inverted_solid(&sol) {
+                if AlgoTools::is_inverted_solid(&sol)? {
                     out_box.set_whole();
                 }
             }
         }
+        Ok(())
     }
 
-    fn check_coincidence(&self, pb1: &PaveBlockHandle, pb2: &PaveBlockHandle, fuzz: f64) -> bool {
+    fn check_coincidence(&self, pb1: &PaveBlockHandle, pb2: &PaveBlockHandle, fuzz: f64) -> Result<bool> {
         let (t11, t12) = pb1.borrow().range();
-        let orig1 = pb1.borrow().original_edge();
-        let (t21, t22) = pb2.borrow().range();
-        let orig2 = pb2.borrow().original_edge();
+        let e1 = self.shape(pb1.borrow().original_edge()).as_edge().ok_or(NO_EDGE)?;
+        let p_mid = AlgoTools::point_on_edge(&e1, IntTools::intermediate_point(t11, t12))?;
 
-        let tm = IntTools::intermediate_point(t11, t12);
-        let Some(e1) = self.shape(orig1).as_edge() else {
-            return false;
-        };
-        let Ok(p_mid) = AlgoTools::point_on_edge(&e1, tm) else {
-            return false;
-        };
-        let Some(e2) = self.shape(orig2).as_edge() else {
-            return false;
-        };
-        let Ok((Some(c2), f2, l2)) = bt::curve_transformed(&e2) else {
-            return false;
-        };
-        let Ok(proj) = ProjectPointOnCurve::with_range(&p_mid, &c2, f2, l2) else {
-            return false;
-        };
+        let (t21, t22) = pb2.borrow().range();
+        let e2 = self.shape(pb2.borrow().original_edge()).as_edge().ok_or(NO_EDGE)?;
+        let (c2, f2, l2) = bt::curve_transformed(&e2)?;
+        let c2 = c2.ok_or(Error::NoSuchObject("BOPDS_DS::CheckCoincidence: an edge without a 3D curve"))?;
+        let proj = ProjectPointOnCurve::with_range(&p_mid, &c2, f2, l2)?;
         if proj.nb_points() != 0 {
-            if let Ok(dist) = proj.lower_distance() {
-                let tol = bt::max_tolerance(e1.as_shape(), ShapeEnum::Vertex)
-                    + bt::max_tolerance(e2.as_shape(), ShapeEnum::Vertex)
-                    + fuzz.max(precision::confusion());
-                if dist < tol {
-                    if let Ok(param) = proj.lower_distance_parameter() {
-                        if param > t21 && param < t22 {
-                            return true;
-                        }
-                    }
-                }
+            let tol = bt::max_tolerance(e1.as_shape(), ShapeEnum::Vertex)
+                + bt::max_tolerance(e2.as_shape(), ShapeEnum::Vertex)
+                + fuzz.max(precision::confusion());
+            if proj.lower_distance()? < tol {
+                let param = proj.lower_distance_parameter()?;
+                return Ok(param > t21 && param < t22);
             }
         }
-        false
+        Ok(false)
     }
 
-    fn prepare_vertices(&mut self, additional_tol: f64) -> usize {
-        let mut count = 0usize;
+    fn prepare_vertices(&mut self, additional_tol: f64) {
         for i in 0..self.nb_source_shapes {
             if self.lines[i].shape_type() != ShapeEnum::Vertex {
                 continue;
             }
-            count += 1;
             let v_shape = self.lines[i].shape_unwrap().clone();
             if let Some(v) = v_shape.as_vertex() {
                 let bx = self.lines[i].change_box();
@@ -1273,10 +1251,9 @@ impl DS {
                 bx.add_pnt(&bt::pnt(&v));
             }
         }
-        count
     }
 
-    fn prepare_edges(&mut self, additional_tol: f64, parallel: bool) -> usize {
+    fn prepare_edges(&mut self, additional_tol: f64, parallel: bool) -> Result<usize> {
         let mut count = 0usize;
         let mut boxes = Vec::new();
         for i in 0..self.nb_source_shapes {
@@ -1292,26 +1269,18 @@ impl DS {
             if !bt::degenerated(&e) {
                 let mut e_fwd = e.clone();
                 e_fwd.set_orientation(Orientation::Forward);
-                if let Ok((Some(c), f, l)) = bt::curve_transformed(&e_fwd) {
-                    let mut inf_params = Vec::new();
-                    if precision::is_negative_infinite(f) {
-                        inf_params.push(f);
-                    }
-                    if precision::is_positive_infinite(l) {
-                        inf_params.push(l);
-                    }
-                    for param in inf_params {
-                        if let Ok(p) = c.d0(param) {
-                            let mut v = Builder.make_vertex(&p, e_tol);
-                            v.set_orientation(Orientation::Forward);
-                            let mut vi = ShapeInfo::new();
-                            vi.set_shape(v.into_shape());
-                            vi.set_shape_type(ShapeEnum::Vertex);
-                            vi.set_flag(1);
-                            let vi_idx = self.append_shape_info(vi);
-                            self.lines[i].change_sub_shapes().push(vi_idx);
-                        }
-                    }
+                let (c, f, l) = bt::curve_transformed(&e_fwd)?;
+                let ends = [(precision::is_negative_infinite(f), f), (precision::is_positive_infinite(l), l)];
+                for (_, param) in ends.into_iter().filter(|(is_infinite, _)| *is_infinite) {
+                    let c = c.as_ref().ok_or(Error::NoSuchObject("BOPDS_DS::Init: an infinite edge without a 3D curve"))?;
+                    let mut v = Builder.make_vertex(&c.d0(param)?, e_tol);
+                    v.set_orientation(Orientation::Forward);
+                    let mut vi = ShapeInfo::new();
+                    vi.set_shape(v.into_shape());
+                    vi.set_shape_type(ShapeEnum::Vertex);
+                    vi.set_flag(1);
+                    let vi_idx = self.append_shape_info(vi);
+                    self.lines[i].change_sub_shapes().push(vi_idx);
                 }
             } else {
                 self.lines[i].set_flag(i as i32);
@@ -1319,7 +1288,7 @@ impl DS {
             boxes.push((i, e_shape, *self.lines[i].bnd_box()));
         }
 
-        add_shapes(parallel, &mut boxes);
+        add_shapes(parallel, &mut boxes)?;
         for (i, _, mut bx) in boxes {
             let subs: Vec<i32> = self.lines[i].sub_shapes().to_vec();
             for v_idx in subs {
@@ -1330,10 +1299,10 @@ impl DS {
             bx.set_gap(gap + additional_tol);
             self.lines[i].set_box(bx);
         }
-        count
+        Ok(count)
     }
 
-    fn prepare_faces(&mut self, additional_tol: f64, parallel: bool) -> usize {
+    fn prepare_faces(&mut self, additional_tol: f64, parallel: bool) -> Result<usize> {
         let mut count = 0usize;
         let mut boxes = Vec::new();
         for i in 0..self.nb_source_shapes {
@@ -1346,7 +1315,7 @@ impl DS {
                 boxes.push((i, f_shape, *self.lines[i].bnd_box()));
             }
         }
-        add_shapes(parallel, &mut boxes);
+        add_shapes(parallel, &mut boxes)?;
 
         let mut boxes = boxes.into_iter().peekable();
         for i in 0..self.nb_source_shapes {
@@ -1395,7 +1364,7 @@ impl DS {
 
             if is_bounded_plane {
                 if fb.is_void() {
-                    let _ = brep_bnd::add(&f_shape, &mut fb);
+                    brep_bnd::add(&f_shape, &mut fb)?;
                 } else if let Some(f) = f_shape.as_face() {
                     fb.enlarge(bt::tolerance_face(&f));
                 }
@@ -1406,21 +1375,19 @@ impl DS {
             self.lines[i].set_box(fb);
             *self.lines[i].change_sub_shapes() = new_subs.iter().copied().collect();
         }
-        count
+        Ok(count)
     }
 
-    fn prepare_solids(&mut self) -> usize {
+    fn prepare_solids(&mut self) -> Result<()> {
         if self.arguments.len() != 1 {
-            return 0;
+            return Ok(());
         }
-        let mut count = 0usize;
         for i in 0..self.nb_source_shapes {
             if self.lines[i].shape_type() != ShapeEnum::Solid {
                 continue;
             }
-            count += 1;
             let mut sb = *self.lines[i].bnd_box();
-            self.build_bnd_box_solid(i as i32, &mut sb, true);
+            self.build_bnd_box_solid(i as i32, &mut sb, true)?;
             self.lines[i].set_box(sb);
 
             let shell_indices: Vec<i32> = self.lines[i].sub_shapes().to_vec();
@@ -1444,7 +1411,7 @@ impl DS {
             }
             *self.lines[i].change_sub_shapes() = new_subs.iter().copied().collect();
         }
-        count
+        Ok(())
     }
 
     fn build_vertex_edge_map(&mut self) {
@@ -1486,36 +1453,25 @@ fn update_pb_with_sd(pb: &PaveBlockHandle, sd: &IntMap<i32>) {
     b.set_pave2(p2);
 }
 
-fn compute_parameter(vertex: &Vertex, edge: &Edge) -> f64 {
+fn compute_parameter(vertex: &Vertex, edge: &Edge) -> Result<f64> {
     let e_tol = bt::tolerance_edge(edge);
-    let e_tol2 = e_tol * e_tol;
     let vp = bt::pnt(vertex);
     let mut e_fwd = edge.clone();
     e_fwd.set_orientation(Orientation::Forward);
-    let Ok((Some(c), f, l)) = bt::curve_transformed(&e_fwd) else {
-        return 0.0;
-    };
-    let is_match = |param: f64| -> bool {
-        if let Ok(p) = c.d0(param) {
-            p.square_distance(&vp) < e_tol2
-        } else {
-            false
+    let (c, f, l) = bt::curve_transformed(&e_fwd)?;
+    let c = c.ok_or(Error::NoSuchObject("BOPDS_DS::ComputeParameter: an edge without a 3D curve"))?;
+    for end in [f, l] {
+        if c.d0(end)?.square_distance(&vp) < e_tol * e_tol {
+            return Ok(end);
         }
-    };
-    if is_match(f) {
-        f
-    } else if is_match(l) {
-        l
-    } else {
-        0.0
     }
+    Ok(0.0)
 }
 
 /// Adds each shape to its box (the first number says whose it is). None depends on another one.
-fn add_shapes(parallel: bool, boxes: &mut [(usize, Shape, BndBox)]) {
-    occt_parallel::map_mut(parallel, false, boxes, &mut (), || (), |_, _, (_, s, b)| {
-        let _ = brep_bnd::add(s, b);
-    });
+fn add_shapes(parallel: bool, boxes: &mut [(usize, Shape, BndBox)]) -> Result<()> {
+    let added = occt_parallel::map_mut(parallel, false, boxes, &mut (), || (), |_, _, (_, s, b)| brep_bnd::add(s, b));
+    Ok(added.into_iter().collect::<std::result::Result<(), _>>()?)
 }
 
 /// Is it a plane with its own bounds? Its edges say how far it reaches.

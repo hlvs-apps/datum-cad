@@ -67,7 +67,7 @@ impl CheckerSI {
     }
     /// Why the check failed (`BOPAlgo_AlertIntersectionFailed`), where that is known.
     pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
+        self.failure.as_deref().or(self.filler.failure())
     }
 
     /// `PDS()`: none when nothing was done.

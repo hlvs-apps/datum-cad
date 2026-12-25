@@ -418,10 +418,7 @@ impl EdgeFace {
             sa.first_v_parameter(),
             sa.last_v_parameter(),
         );
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouch: null surface"))?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
@@ -507,10 +504,7 @@ impl EdgeFace {
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouchVertex: null surface"))?;
         let (u1f, u1l, v1f, v1l) = occt_geom::GeomSurface::bounds(surf_h.as_ref());
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
             &surf_h, u1f, u1l, v1f, v1l, 0.0, 0.0,
         )?);

@@ -742,13 +742,17 @@ impl Builder {
             bf.set_shapes(std::mem::take(le));
             bf.set_run_parallel(run_parallel);
             bf.set_context(std::mem::take(ctx));
-            bf.perform();
+            let done = bf.perform();
             if let Some(used) = bf.take_context() {
                 *ctx = used;
             }
-            (*idx, bf.report().clone(), bf.areas().to_vec())
+            done.map(|()| (*idx, bf.report().clone(), bf.areas().to_vec()))
         });
-        for (idx, report, areas) in split {
+        for done in split {
+            let Ok((idx, report, areas)) = done else {
+                self.report.add_error(BopAlertKind::BuilderFailed);
+                return;
+            };
             self.report.merge(&report);
             faces_im.add(idx, areas);
         }
@@ -1052,7 +1056,10 @@ impl Builder {
                 let s = ds.shape_info(i as i32).shape_unwrap().clone();
                 let mut bx = *ds.shape_info(i as i32).bnd_box();
                 if bx.is_void() {
-                    ds.build_bnd_box_solid(i as i32, &mut bx, self.check_inverted);
+                    if ds.build_bnd_box_solid(i as i32, &mut bx, self.check_inverted).is_err() {
+                        self.report.add_error(BopAlertKind::BuilderFailed);
+                        return;
+                    }
                     *ds.change_shape_info(i as i32).change_box() = bx;
                 }
                 l_solids_raw.push((s, bx));
@@ -1075,8 +1082,11 @@ impl Builder {
             draft_solid_map.add(ShapeKey(sol_s), sd);
         }
 
-        let in_parts_map =
-            tools::classify_faces(&l_faces, &l_solids, self.run_parallel, &mut self.context, &shape_box_map, &solids_if);
+        let sorted = tools::classify_faces(&l_faces, &l_solids, self.run_parallel, &mut self.context, &shape_box_map, &solids_if);
+        let Ok(in_parts_map) = sorted else {
+            self.report.add_error(BopAlertKind::BuilderFailed);
+            return;
+        };
 
         for i in 0..draft_solid_map.len() {
             let (sol_k, sd) = draft_solid_map.get_index(i).unwrap();

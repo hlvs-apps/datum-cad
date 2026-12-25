@@ -508,7 +508,7 @@ impl AlgoTools2D {
         let (Some(ce1), t11, t12) = bt::curve_transformed(&e1)? else {
             return Ok(3);
         };
-        let Ok(Some(sr)) = same_range(tol_ppc, &c2d_t, t21, t22, t11, t12) else {
+        let Some(sr) = same_range(tol_ppc, &c2d_t, t21, t22, t11, t12)? else {
             return Ok(2);
         };
         c2d_t = sr;
@@ -516,9 +516,7 @@ impl AlgoTools2D {
         let Some(sf) = bt::surface_transformed(&f)? else {
             return Ok(3);
         };
-        let Ok(Some((tol_sp, _))) =
-            IntTools::compute_tolerance(&ce1, &c2d_t, &sf, t11, t12, tol_ppc)
-        else {
+        let Some((tol_sp, _)) = IntTools::compute_tolerance(&ce1, &c2d_t, &sf, t11, t12, tol_ppc)? else {
             return Ok(3);
         };
 

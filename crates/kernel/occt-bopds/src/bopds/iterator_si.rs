@@ -11,6 +11,7 @@ use crate::bopds::iterator::Iterator;
 use crate::bopds::pair::Pair;
 use crate::bopds::tools::Tools;
 use crate::boptools::box_tree::BoxTree;
+use crate::error::Result;
 
 /// Self-intersection bounding-box iterator (`BOPDS_IteratorSI`).
 #[derive(Default)]
@@ -83,7 +84,7 @@ impl IteratorSI {
         ctx: Option<&mut Context>,
         check_obb: bool,
         fuzzy_value: f64,
-    ) {
+    ) -> Result<()> {
         for list in self.inner.lists_mut() {
             list.clear();
         }
@@ -96,12 +97,13 @@ impl IteratorSI {
             if !si.is_interfering() {
                 continue;
             }
-            bb_tree.add_bnd(i, si.bnd_box());
+            bb_tree.add_bnd(i, si.bnd_box())?;
         }
         bb_tree.build();
 
         let mut raw_pairs = Vec::new();
         BoxTree::select_pairs(&bb_tree, &bb_tree, true, &mut raw_pairs);
+        raw_pairs.sort_unstable();
 
         let lists = self.inner.lists_mut();
         for (id1, id2) in raw_pairs {
@@ -120,7 +122,8 @@ impl IteratorSI {
             }
         }
         if let (true, Some(ctx)) = (check_obb, ctx) {
-            self.inner.keep_meeting_obbs(ds, ctx, fuzzy_value);
+            self.inner.keep_meeting_obbs(ds, ctx, fuzzy_value)?;
         }
+        Ok(())
     }
 }

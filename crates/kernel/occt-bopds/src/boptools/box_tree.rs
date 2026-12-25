@@ -8,6 +8,8 @@ pub use occt_bnd::bvh::BvhBox3;
 use occt_bnd::bvh::{BoxSet, PairTraverse, Traverse};
 use occt_bnd::{BndBox, BndBox2d};
 
+use crate::error::{Error, Result};
+
 /// The numbers of boxes, to be found by what they meet (`BOPTools_BoxTree`).
 #[derive(Debug, Clone, Default)]
 pub struct BoxTree(BoxSet<i32>);
@@ -76,27 +78,23 @@ impl BoxTree {
         self.0.add(element, bvh);
     }
 
-    /// Adds a box; one that holds nothing can not be found.
-    pub fn add_bnd(&mut self, element: i32, bx: &BndBox) {
-        if let Some(bvh) = BvhBox3::from_bnd(bx) {
-            self.add(element, bvh);
-        }
+    /// Adds a box. One that holds nothing is an error, as in OCCT.
+    pub fn add_bnd(&mut self, element: i32, bx: &BndBox) -> Result<()> {
+        self.add(element, solid(bx)?);
+        Ok(())
     }
 
-    /// Adds a box of the parameter plane; one that holds nothing can not be found.
-    pub fn add_bnd_2d(&mut self, element: i32, bx: &BndBox2d) {
-        if let Some(bvh) = flat(bx) {
-            self.add(element, bvh);
-        }
+    /// Adds a box of the parameter plane.
+    pub fn add_bnd_2d(&mut self, element: i32, bx: &BndBox2d) -> Result<()> {
+        self.add(element, flat(bx)?);
+        Ok(())
     }
 
     /// `select` for a tree of boxes of the parameter plane.
-    pub fn select_2d(&self, query: &BndBox2d) -> Vec<i32> {
+    pub fn select_2d(&self, query: &BndBox2d) -> Result<Vec<i32>> {
         let mut out = Vec::new();
-        if let Some(q) = flat(query) {
-            self.select_box(&q, &mut out);
-        }
-        out
+        self.select_box(&flat(query)?, &mut out);
+        Ok(out)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,12 +111,10 @@ impl BoxTree {
     }
 
     /// `select_box` for a `Bnd_Box`.
-    pub fn select(&self, query: &BndBox) -> Vec<i32> {
+    pub fn select(&self, query: &BndBox) -> Result<Vec<i32>> {
         let mut out = Vec::new();
-        if let Some(q) = BvhBox3::from_bnd(query) {
-            self.select_box(&q, &mut out);
-        }
-        out
+        self.select_box(&solid(query)?, &mut out);
+        Ok(out)
     }
 
     /// Appends the pairs of boxes that meet, in OCCT's order. For a tree with itself (`same`) each pair comes once.
@@ -127,8 +123,15 @@ impl BoxTree {
     }
 }
 
+const VOID: Error = Error::Construction("Bnd_Box is void");
+
+/// `Bnd_Tools::Bnd2BVH(Bnd_Box)`.
+fn solid(b: &BndBox) -> Result<BvhBox3> {
+    BvhBox3::from_bnd(b).ok_or(VOID)
+}
+
 /// `Bnd_Tools::Bnd2BVH(Bnd_Box2d)`.
-fn flat(b: &BndBox2d) -> Option<BvhBox3> {
-    let (xmin, ymin, xmax, ymax) = if b.is_void() { return None } else { b.get().ok()? };
-    Some(BvhBox3::from_minmax([xmin, ymin, 0.0], [xmax, ymax, 0.0]))
+fn flat(b: &BndBox2d) -> Result<BvhBox3> {
+    let (xmin, ymin, xmax, ymax) = b.get().map_err(|_| VOID)?;
+    Ok(BvhBox3::from_minmax([xmin, ymin, 0.0], [xmax, ymax, 0.0]))
 }
