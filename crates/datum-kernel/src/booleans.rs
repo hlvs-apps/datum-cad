@@ -1,15 +1,22 @@
 //! Booleans and compounds.
 
+use occt_bndbase::uv_bounds::uv_bounds;
 use occt_bop::{BooleanOperation, Operation};
+use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
 use occt_classify::brep_class3d::{outer_shell, SolidClassifier};
-use occt_gp::{Trsf, Vec3};
+use occt_classify::fclass2d::FClass2d;
+use occt_geom::SurfaceType;
+use occt_gp::precision::confusion;
+use occt_gp::{Pnt2d, Vec3};
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool::pnt;
 use occt_topo::top_exp::map_shapes;
 use occt_topo::topods::Iterator as Children;
-use occt_topo::{Builder, Explorer, IndexedMapOfShape, Shape, ShapeEnum, Solid, State, Vertex};
+use occt_topo::{
+    Builder, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State, Vertex,
+};
 
 use crate::batch::side_by_side;
 use crate::brep::is_valid;
@@ -17,8 +24,7 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
-use crate::primitives::{finite, positive};
-use crate::transforms::transformed;
+use crate::primitives::{finite, valid_positive_solid};
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
@@ -338,8 +344,9 @@ impl OcctCtx {
         (parts.into_iter().map(|part| self.push(part, piece()))).collect()
     }
 
-    /// What solid `h` sweeps over as it moves by (`dx`, `dy`, `dz`): the union of itself at both
-    /// ends and of each of its faces drawn along. (The kernel draws no solid.)
+    /// What `h` sweeps over as it moves by (`dx`, `dy`, `dz`): itself, and what each of its faces that look
+    /// ahead leaves behind. (The kernel draws no solid.) An error for a curved face that looks ahead in one
+    /// place and back in another: drawn along it runs through itself.
     pub fn prism_solid(&mut self, h: usize, dx: f64, dy: f64, dz: f64) -> Result<usize> {
         called("prism_solid", || {
             if !finite(&[dx, dy, dz]) {
@@ -349,33 +356,49 @@ impl OcctCtx {
             if along.magnitude() < 1e-9 {
                 fail!("the sweep vector is degenerate (zero length sweeps nothing)");
             }
-            let solid = private_copy(self.shape(h)?)?;
-            // Of a solid the faces outside: a cavity is not swept.
-            let mut boundary = solid.clone();
-            if solid.shape_type() == ShapeEnum::Solid {
-                if let Some(outer) = outer_shell(&Solid::from_shape_unchecked(solid.clone()))? {
-                    boundary = outer.into_shape();
-                }
-            }
-            let mut end = Trsf::default();
-            end.set_translation(&along);
-            let mut parts = vec![solid.clone(), transformed(&solid, &end)?];
-            for face in Explorer::find(&boundary, ShapeEnum::Face) {
-                let wall = MakePrism::new(&face, &along, false, true)?.shape;
-                // (Nothing, of a face without an area.)
-                if !wall.is_null() {
-                    parts.push(wall);
-                }
-            }
-            if parts.len() == 2 {
+            // (Of a copy: the kernel writes the curves on the new walls into the edges it draws.)
+            let body = private_copy(self.shape(h)?)?;
+            if !Explorer::find(&body, ShapeEnum::Face).more() {
                 fail!("the solid has no boundary faces to sweep");
             }
-            let swept = boolean(Operation::Fuse, &parts)?.shape().clone();
-            if !is_valid(&swept)? {
-                fail!("the swept solid is invalid (the insert may self-intersect along this axis)");
+            let mut parts = vec![body.clone()];
+            let mut most = volume_of(&body)?;
+            for face in Explorer::find(&body, ShapeEnum::Face) {
+                match looks(&Face::from_shape_unchecked(face.clone()), &along)? {
+                    Looks::Ahead => {
+                        let wall = MakePrism::new(&face, &along, false, true)?.shape;
+                        let wall = valid_positive_solid(wall)?;
+                        most += volume_of(&wall)?;
+                        parts.push(wall);
+                    }
+                    Looks::BothWays => fail!(
+                        code "E0417",
+                        "a curved face looks both ahead and back along the sweep, and drawn along it \
+                         runs through itself"
+                    ),
+                    Looks::Aside | Looks::Back => {}
+                }
             }
-            if !positive(&[signed_volume(&swept)?]) {
-                fail!("the swept solid has no positive volume");
+            let (swept, volume) = match parts.len() {
+                1 => fail!("the solid has no face that looks along the sweep"),
+                _ => {
+                    let swept = boolean(Operation::Fuse, &parts)?.shape().clone();
+                    let volume = volume_of(&swept)?;
+                    (swept, volume)
+                }
+            };
+            if !is_valid(&swept)? {
+                fail!("the swept solid is invalid");
+            }
+            let least = volume_of(&body)?;
+            if !may_overlap_itself(&body)?
+                && f64::max(least - volume, volume - most) > VOLUME_OFF * most
+            {
+                fail!(
+                    code "E0417",
+                    "the geometry kernel returned a wrong solid: its volume is {volume:.3} mm^3, and the \
+                     body and its faces allow only {least:.3} to {most:.3} mm^3"
+                );
             }
             self.push(swept, FaceHist::Unknown)
         })
@@ -417,6 +440,56 @@ impl OcctCtx {
     }
 }
 
+/// Where a face looks, against a direction.
+#[derive(Clone, Copy, PartialEq)]
+enum Looks {
+    Ahead,
+    Back,
+    Aside,
+    BothWays,
+}
+
+/// In how many places of its range in u, and in v, a curved face is asked where it looks.
+const PLACES: usize = 24;
+
+/// A face whose normal is this near (cosine) to a right angle with the direction looks aside.
+const ASIDE: f64 = 1e-9;
+
+fn looks(face: &Face, along: &Vec3) -> Answer<Looks> {
+    let surface = BRepAdaptorSurface::new(face, true)?;
+    let out = if face.orientation() == Orientation::Reversed {
+        -1.0
+    } else {
+        1.0
+    };
+    let (u0, u1, v0, v1) = uv_bounds(face)?;
+    let flat = surface.get_type() == SurfaceType::Plane;
+    let places = if flat { 1 } else { PLACES };
+    let within = FClass2d::new(face, confusion())?;
+    let mut looks = Looks::Aside;
+    for i in 0..places * places {
+        // In the middle of each cell: at its border the surface may have no normal.
+        let at = |k: usize, a: f64, b: f64| a + (b - a) * (k as f64 + 0.5) / places as f64;
+        let (u, v) = (at(i % places, u0, u1), at(i / places, v0, v1));
+        if !flat && within.perform(&Pnt2d::new(u, v), true)? == State::Out {
+            continue;
+        }
+        let near = surface.d1(u, v)?;
+        let normal = near.d1u.crossed(&near.d1v);
+        let ahead = out * normal.dot(along) / (normal.magnitude() * along.magnitude());
+        let here = match ahead {
+            a if a > ASIDE => Looks::Ahead,
+            a if a < -ASIDE => Looks::Back,
+            _ => continue,
+        };
+        if looks != Looks::Aside && looks != here {
+            return Ok(Looks::BothWays);
+        }
+        looks = here;
+    }
+    Ok(looks)
+}
+
 /// How many separate bodies the shells of `solid` bound: one, and one more for each shell that is no cavity.
 fn lumps(solid: &Shape) -> Answer<usize> {
     let shells: Vec<Shape> = Children::of(solid)
@@ -428,7 +501,9 @@ fn lumps(solid: &Shape) -> Answer<usize> {
     let Some(outer) = outer_shell(&Solid::from_shape_unchecked(solid.clone()))? else {
         fail!("a solid without an outer shell");
     };
-    let mut filled = MakeSolid::from_shells(&[outer.clone()])?.solid().clone();
+    let mut filled = MakeSolid::from_shells(std::slice::from_ref(&outer))?
+        .solid()
+        .clone();
     orient_closed_solid(&mut filled)?;
     let mut place = SolidClassifier::new(&filled)?;
     let mut bodies = 1;

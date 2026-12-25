@@ -224,3 +224,48 @@ fn a_miss_leaves_the_base_as_it_is() {
     let shared = b.boolean(INTERSECT, both, beside);
     near(b.0.volume(shared).unwrap(), 0.0);
 }
+
+#[test]
+fn a_swept_body_and_the_pieces_of_a_shape() {
+    let b = &mut Build(ctx());
+    let block = b.cube([0.0; 3], [2.0, 3.0, 4.0]);
+    // Its box drawn along: what its outline sweeps over, and itself.
+    let swept = b.0.pin_mut().prism_solid(block, 10.0, 0.0, 0.0).unwrap();
+    near(b.0.volume(swept).unwrap(), 144.0);
+    let slanted = b.0.pin_mut().prism_solid(block, 1.0, 1.0, 1.0).unwrap();
+    near(b.0.volume(slanted).unwrap(), 24.0 + 12.0 + 8.0 + 6.0);
+    assert!(b.0.pin_mut().prism_solid(block, 0.0, 0.0, 0.0).is_err());
+    // A post along its axis, and askew, where its wall looks both ahead and back.
+    let post = b.pin([0.0; 3], 10.0, 10.0);
+    let longer = b.0.pin_mut().prism_solid(post, 0.0, 0.0, -5.0).unwrap();
+    near(b.0.volume(longer).unwrap(), 25.0 * PI * 15.0);
+    let askew = b.0.pin_mut().prism_solid(post, 3.0, 2.0, 5.0).unwrap_err();
+    assert!(askew.what().starts_with("E0417"), "{}", askew.what());
+
+    let mut pieces = |parts: &[usize]| {
+        let all = b.union(parts);
+        b.0.pin_mut().connected_pieces(all).unwrap()
+    };
+    assert_eq!(pieces(&[block]), 1);
+    assert_eq!(pieces(&[block, swept]), 1);
+    let touching = b.cube([2.0, 0.0, 0.0], [1.0; 3]);
+    let apart = b.cube([20.0, 0.0, 0.0], [1.0; 3]);
+    let ball = b.0.pin_mut().sphere(1.0).unwrap();
+    let ball = b.at(ball, [1.0, 1.0, 1.0]);
+    // A ball inside, cut out: a cavity is no piece, and a ball in the cavity is one.
+    let hollow = b.boolean(CUT, block, ball);
+    let core = b.0.pin_mut().sphere(0.5).unwrap();
+    let core = b.at(core, [1.0, 1.0, 1.0]);
+    let mut pieces = |parts: &[usize]| {
+        let all = b.union(parts);
+        b.0.pin_mut().connected_pieces(all).unwrap()
+    };
+    assert_eq!(pieces(&[block, touching]), 1);
+    assert_eq!(pieces(&[block, apart, touching]), 2);
+    assert_eq!(pieces(&[hollow]), 1);
+    assert_eq!(pieces(&[hollow, core, apart]), 3);
+
+    let two = b.union(&[block, apart]);
+    let mut single = |h| b.0.pin_mut().valid_single_solid(h).unwrap();
+    assert!(single(block) && single(hollow) && !single(two));
+}

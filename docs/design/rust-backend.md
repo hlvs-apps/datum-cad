@@ -88,23 +88,36 @@ State: **done**, or **-** only declared: it returns the error "not yet written f
 | `profile_outline`, `profile_area` | call | done | `occt_gce` for arcs, `MakeWire`, `MakeFace` |
 | `profile_ellipse` | call | done | One edge, which begins at +X. |
 | `profile_spline` | call | done | `GeomApiInterpolate`: closed, C1 at the first point and C2 at the others. `InterCurveCurve` finds where it crosses itself. |
-| `offset_profile` | call | - | `occt_offset::api::MakeOffset` |
-| `fillet_profile` | call | - | `occt_fillet2d::make_fillet2d` |
+| `offset_profile` | call | done | `MakeWireOffset` with round corners: one loop, or an error. |
+| `fillet_profile` | call | done | `MakeFillet2d`. The holes of a face stay; the C++ side refuses such a face. |
 | `face_surface_types` | call | done | |
-| `surface_patch`, `trim_surface` | call | - | `brep_lib::make_face` |
-| `stitch` | call | - | `occt_sewing`, `orient_closed_solid`, `ArgumentAnalyzer` |
-| `thicken` | call | - | `MakeThickSolid`, the simple one |
+| `surface_patch`, `trim_surface` | call | done | `MakeFace` |
+| `stitch` | call | done | `occt_sewing`, `orient_closed_solid`, `primitives::sound_solid` |
+| `thicken` | call | done | `MakeThickSolid`, the simple one, `primitives::sound_solid` |
 
 ### Booleans and compounds: `booleans.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. No check of the result: `E0417` is not told. |
+| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. `E0417` where the volume of the result is none that its operands allow, or the result is an open surface. |
+| operands of several solids: `groups.rs` | own | done | See below. |
 | `booleans`, `cut_measures`, `shape_measures` | own | done | |
 | `compound`, `compound_children`, `solids_of` | call | done | |
-| `prism_solid` | call | - | Prisms of all faces, fused. |
-| `connected_pieces` | own | - | A fuse, then shells inside one another: `outer_shell`, `SolidClassifier`. |
-| `valid_single_solid` | call | - | |
+| `prism_solid` | own | done | The body and the prisms of the faces that look ahead, in one fuse. `E0417` for a curved face that looks both ways. |
+| `connected_pieces` | own | done | A fuse, then shells inside one another: `outer_shell`, `SolidClassifier`. |
+| `valid_single_solid` | call | done | |
+
+**Operands of several solids.** The kernel does not cross the solids within one argument. Where two of them overlap, it loses
+one of them, or the whole cut (#92). Whether two may overlap is told by their boxes. Then:
+
+- A fuse takes every solid as an argument of its own, also where they only touch: it welds them.
+- A cut takes the solids of its tools so. The base is welded first where its solids overlap. If the tool misses, the base stays
+  as it is.
+- An intersect welds both sides first where their solids overlap.
+
+Welded first, for in one boolean the outline of the one solid would stay as a line in a bore through the other. Solids that only
+touch stay two bodies in a cut and an intersect, and go in as one argument: else the outline of the one would be drawn into the
+face of the other. The C++ side says `E0417` for operands that overlap themselves.
 
 ### Fillets, chamfers, offsets, shells, regions: `blends.rs`, `regions.rs`
 
@@ -239,12 +252,8 @@ part.
 | `a_line_beside_an_edge_is_told_by_the_volume` | Two half rings nearly in one place: a boolean holds 194.56 mm3, where 299.58 is right. |
 | `a_result_whose_faces_do_not_meet_their_edges_is_wrong` | A ball on a ring, 0.023 mm deep: 6339.0849 mm3 for 6339.0805. |
 
-Two questions are open, for they are no fault of the kernel:
+One question is open, for it is no fault of the kernel:
 
-- **An operand whose own solids overlap** (`union` of two boxes that run through each other). The kernel does not split the solids of
-  one operand against each other, and the result lacks one of them. The C++ side finds that by the volume and says `E0417`
-  (`boolean_operands.rs`, `an_operand_whose_parts_overlap_is_an_error_that_names_it`). Something has to ask this before the boolean:
-  the boxes of the solids of an operand, and where two meet, `common_volume`.
 - **Tests that watch the C++ side** (counters, `overlap`, `check_boolean_volume`) cannot pass. They go with the hooks, or keep to the
   other build.
 
