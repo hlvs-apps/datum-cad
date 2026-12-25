@@ -249,7 +249,7 @@ impl FaceDivide {
                 }
                 // A seam cuts the face even when its curves are not to be had.
                 values.get_or_insert((false, vec![]));
-                if let Some((du, dv, f)) = seam_distance(&wd.edge(i), &face) {
+                if let Some((du, dv, f)) = seam_distance(&wd.edge(i), &face)? {
                     values = Some(if du > dv { (true, steps(f.x(), du)) } else { (false, steps(f.y(), dv)) });
                 }
                 break 'wires;
@@ -367,21 +367,21 @@ impl FaceDivide {
 }
 
 /// How far apart the two curves of a seam lie in U and V, and where the gap between them begins.
-fn seam_distance(e: &Edge, f: &Face) -> Option<(f64, f64, Pnt2d)> {
+fn seam_distance(e: &Edge, f: &Face) -> Result<Option<(f64, f64, Pnt2d)>> {
     let sae = ShapeAnalysisEdge::new();
     let (c1, f1, l1) = sae.pcurve_face(e, f, false);
     let (c2, f2, l2) = sae.pcurve_face(&as_e(&e.as_shape().reversed()), f, false);
-    let (c1, c2) = (c1?, c2?);
+    let (Some(c1), Some(c2)) = (c1, c2) else { return Ok(None) };
     if Arc::ptr_eq(&c1, &c2) {
-        return None;
+        return Ok(None);
     }
-    let bounds = |c: &HCurve2d, f: f64, l: f64| {
+    let bounds = |c: &HCurve2d, f: f64, l: f64| -> Result<(f64, f64, f64, f64)> {
         let mut b = BndBox2d::new();
-        ShapeAnalysisCurve::new().fill_bnd_box(c, f, l, 20, true, &mut b);
-        b.get()
+        ShapeAnalysisCurve::new().fill_bnd_box(c, f, l, 20, true, &mut b)?;
+        b.get().map_err(|_| crate::Error::Construction("Bnd_Box2d is void"))
     };
-    let (a, b) = (bounds(&c1, f1, l1).ok()?, bounds(&c2, f2, l2).ok()?);
+    let (a, b) = (bounds(&c1, f1, l1)?, bounds(&c2, f2, l2)?);
     let gap = |min1: f64, max1: f64, min2: f64, max2: f64| if min1 < min2 { (max1, min2) } else { (max2, min1) };
     let ((xf, xl), (yf, yl)) = (gap(a.0, a.2, b.0, b.2), gap(a.1, a.3, b.1, b.3));
-    Some((xl - xf, yl - yf, Pnt2d::new(xf, yf)))
+    Ok(Some((xl - xf, yl - yf, Pnt2d::new(xf, yf))))
 }

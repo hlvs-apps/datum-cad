@@ -1152,7 +1152,7 @@ impl StepWriter {
         }
 
         let outer_addr = if raw_wires.len() > 1 {
-            let ow = outer_wire(face);
+            let ow = outer_wire(face).unwrap_or_default();
             if !ow.is_null() {
                 Some(ow.tshape_addr())
             } else {

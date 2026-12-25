@@ -6,7 +6,7 @@
 //! Port of `ShapeFix_Edge.{hxx,cxx}`: repair pcurves, 3D curves, vertex tolerances, reversed 2D
 //! curves, and same-parameter flags on edges.
 
-use crate::Result;
+use crate::{is_not_ported, Error, Result};
 use std::sync::Arc;
 
 use occt_approx2::geomlib::same_range as same_range_2d;
@@ -14,7 +14,7 @@ use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge;
 use occt_geom::geom2d::{
     BezierCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d,
 };
-use occt_geom::{GeomCurve, GeomSurface, HSurface, Surface};
+use occt_geom::{GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::{precision, Pnt2d, Trsf2d, Vec2d};
 use occt_shapeanalysis::shape_analysis::{
     HSurfaceAnalysis, ShapeAnalysisCurve, ShapeAnalysisEdge,
@@ -26,7 +26,7 @@ use occt_shapeanalysis::shape_extend::{decode_status, encode_status, Status};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::CurveRepresentation;
 use occt_topo::top_exp;
-use occt_topo::{Builder, Edge, Face, Location, ShapeEnum};
+use occt_topo::{Builder, Edge, Face, Location, ShapeEnum, Vertex};
 
 use occt_shapeanalysis::prelude::tol_of;
 use crate::shape_tolerance::ShapeFixShapeTolerance;
@@ -135,7 +135,7 @@ impl ShapeFixEdge {
             surface.clone()
         } else {
             let mut s = (**surface).clone();
-            let _ = s.transform(loc.transformation());
+            s.transform(loc.transformation())?;
             Arc::new(s)
         };
         Ok(self.fix_add_pcurve_sas(edge, surface, loc, is_seam, &HSurfaceAnalysis::from_surface(&trans_surf)?, prec)?)
@@ -188,107 +188,89 @@ impl ShapeFixEdge {
             return Ok(false);
         };
 
-        let b = Builder;
-        let (c2d, a1, b1) = if !sae.has_pcurve(edge, surf, loc) {
-            let (v1, v2) = top_exp::vertices(edge, false);
-            let tol_first = if v1.is_null() {
-                -1.0
-            } else {
-                tol_of(&v1)?
-            };
-            let tol_last = if v2.is_null() {
-                -1.0
-            } else {
-                tol_of(&v2)?
-            };
-            self.projector.init_analysis(sas, preci);
-            let proj = match self.projector.perform(&c3d, first, last, tol_first, tol_last) {
-                Ok(Some(c)) => c,
-                // No curve was found: OCCT takes a pcurve that is there away and says that it added one.
-                Ok(None) if !is_seam => {
-                    if self.projector.status(Status::Done4) {
-                        self.status |= encode_status(Status::Done2);
-                    }
-                    let _ = b.update_edge_pcurve(edge, None, Some(surf), loc, 0.0);
-                    self.status |= encode_status(Status::Done1);
-                    return Ok(true);
-                }
-                _ => {
-                    self.status |= encode_status(Status::Fail2);
-                    self.status |= encode_status(Status::Done1);
-                    return Ok(true);
-                }
-            };
-            if self.projector.status(Status::Done4) {
-                self.status |= encode_status(Status::Done2);
-            }
-            (proj, first, last)
-        } else {
-            let (Some(pc), f, l) = sae.pcurve(edge, surf, loc, false) else {
-                self.status |= encode_status(Status::Fail2);
-                self.status |= encode_status(Status::Done1);
-                return Ok(true);
-            };
-            (pc, f, l)
-        };
-
-        if is_seam {
-            let mut c2d2 = Arc::new((*c2d).clone());
-            let (uf, ul, vf, vl) = surf.bounds();
-            let mut sas = sas.borrow_mut();
-            let u_closed = sas.is_u_closed(prec)?;
-            let v_closed = sas.is_v_closed(prec)?;
-            if u_closed && !v_closed {
-                let mut inner = (*c2d2).clone();
-                let _ = inner.translate(&Vec2d::new(ul - uf, 0.0));
-                c2d2 = Arc::new(inner);
-            } else if v_closed && !u_closed {
-                let mut inner = (*c2d2).clone();
-                let _ = inner.translate(&Vec2d::new(0.0, vl - vf));
-                c2d2 = Arc::new(inner);
-            } else if sas.is_u_closed(-1.0)? && sas.is_v_closed(-1.0)? {
-                match translate_pcurve(sas.surface(), &c2d2, prec) {
-                    Ok(c) => c2d2 = c,
-                    // A spline that ends where it begins has no direction.
-                    Err(_) => {
-                        self.status |= encode_status(Status::Fail2) | encode_status(Status::Done1);
-                        return Ok(true);
-                    }
-                }
-            }
-            let _ = b.update_edge_pcurves(edge, Some(c2d), Some(c2d2), Some(&surf.clone()), loc, 0.0);
-            let _ = b.range_on_surface(edge, Some(&surf.clone()), loc, a1, b1);
-        } else {
-            let _ = b.update_edge_pcurve(edge, Some(c2d), Some(&surf.clone()), loc, 0.0);
+        match self.add_pcurve(edge, surf, loc, is_seam, sas, (preci, prec), (&c3d, first, last)) {
+            Err(e) if is_not_ported(&e) => return Err(e),
+            Err(_) => self.status |= encode_status(Status::Fail2),
+            Ok(()) => {}
         }
-
-        if self.projector.status(Status::Done3) {
-            let g3_f = c3d.first_parameter();
-            let g3_l = c3d.last_parameter();
-            let _ = b.update_edge_curve(edge, Some(c3d), &Location::default(), 0.0);
-            let _ = b.range(edge, g3_f, g3_l, true);
-        }
-
         self.status |= encode_status(Status::Done1);
         Ok(true)
     }
 
+    /// The part of FixAddPCurve that may throw: then OCCT says that it failed and yet that it added a curve.
+    #[allow(clippy::too_many_arguments)]
+    fn add_pcurve(
+        &mut self,
+        edge: &Edge,
+        surf: &HSurface,
+        loc: &Location,
+        is_seam: bool,
+        sas: &HSurfaceAnalysis,
+        (preci, prec): (f64, f64),
+        (c3d, first, last): (&HCurve, f64, f64),
+    ) -> Result<()> {
+        let b = Builder;
+        let (c2d, a1, b1) = match ShapeAnalysisEdge::new().pcurve(edge, surf, loc, false) {
+            (Some(pc), f, l) => (Some(pc), f, l),
+            _ => {
+                let (v1, v2) = top_exp::vertices(edge, false);
+                let tol = |v: &Vertex| if v.is_null() { Ok(-1.0) } else { tol_of(v) };
+                self.projector.init_analysis(sas, preci);
+                let c = self.projector.perform(c3d, first, last, tol(&v1)?, tol(&v2)?)?;
+                if self.projector.status(Status::Done4) {
+                    self.status |= encode_status(Status::Done2);
+                }
+                (c, first, last)
+            }
+        };
+        if is_seam {
+            // Which of the two is the forward one is not known here; the wire is put right later.
+            let c2d = c2d.ok_or(Error::NullObject("ShapeFix_Edge::FixAddPCurve"))?;
+            let (uf, ul, vf, vl) = surf.bounds();
+            let mut sas = sas.borrow_mut();
+            let shifted = |du: f64, dv: f64| -> Result<HCurve2d> {
+                let mut c = (*c2d).clone();
+                c.translate(&Vec2d::new(du, dv))?;
+                Ok(Arc::new(c))
+            };
+            let c2d2 = if sas.is_u_closed(prec)? && !sas.is_v_closed(prec)? {
+                shifted(ul - uf, 0.0)?
+            } else if sas.is_v_closed(prec)? && !sas.is_u_closed(prec)? {
+                shifted(0.0, vl - vf)?
+            } else if sas.is_u_closed(-1.0)? && sas.is_v_closed(-1.0)? {
+                translate_pcurve(sas.surface(), &c2d, prec)?
+            } else {
+                shifted(0.0, 0.0)?
+            };
+            b.update_edge_pcurves(edge, Some(c2d), Some(c2d2), Some(surf), loc, 0.0)?;
+            b.range_on_surface(edge, Some(surf), loc, a1, b1)?;
+        } else {
+            // Without a curve OCCT takes a pcurve that is there away.
+            b.update_edge_pcurve(edge, c2d, Some(surf), loc, 0.0)?;
+        }
+        if self.projector.status(Status::Done3) {
+            b.update_edge_curve(edge, Some(c3d.clone()), &Location::default(), 0.0)?;
+            b.range(edge, c3d.first_parameter(), c3d.last_parameter(), true)?;
+        }
+        Ok(())
+    }
+
     /// `ShapeFix_Edge::FixAddCurve3d`.
-    pub fn fix_add_curve3d(&mut self, edge: &Edge) -> bool {
+    pub fn fix_add_curve3d(&mut self, edge: &Edge) -> Result<bool> {
         self.status = encode_status(Status::Ok);
         let sae = ShapeAnalysisEdge::new();
         if bt::degenerated(edge) || sae.has_curve3d(edge) {
-            return false;
+            return Ok(false);
         }
         if !bt::same_range(edge) {
-            temp_same_range(edge, precision::p_confusion());
+            temp_same_range(edge, precision::p_confusion())?;
         }
         if !ShapeBuildEdge.build_curve3d(edge) {
             self.status |= encode_status(Status::Fail1);
-            return false;
+            return Ok(false);
         }
         self.status |= encode_status(Status::Done1);
-        true
+        Ok(true)
     }
 
     /// `ShapeFix_Edge::FixVertexTolerance(edge, face)`.
@@ -320,12 +302,12 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.copy_vertex(&v1, tol1);
-            let _ = ctx.copy_vertex(&v2, tol2);
+            ctx.copy_vertex(&v1, tol1)?;
+            ctx.copy_vertex(&v2, tol2)?;
         } else {
             let b = Builder;
-            let _ = b.update_vertex_tol(&v1, tol1);
-            let _ = b.update_vertex_tol(&v2, tol2);
+            b.update_vertex_tol(&v1, tol1)?;
+            b.update_vertex_tol(&v2, tol2)?;
         }
         Ok(true)
     }
@@ -359,12 +341,12 @@ impl ShapeFixEdge {
         let v1 = sae.first_vertex(&edge_copy);
         let v2 = sae.last_vertex(&edge_copy);
         if let Some(ctx) = self.context.as_mut() {
-            let _ = ctx.copy_vertex(&v1, tol1);
-            let _ = ctx.copy_vertex(&v2, tol2);
+            ctx.copy_vertex(&v1, tol1)?;
+            ctx.copy_vertex(&v2, tol2)?;
         } else {
             let b = Builder;
-            let _ = b.update_vertex_tol(&v1, tol1);
-            let _ = b.update_vertex_tol(&v2, tol2);
+            b.update_vertex_tol(&v1, tol1)?;
+            b.update_vertex_tol(&v2, tol2)?;
         }
         Ok(true)
     }
@@ -403,8 +385,8 @@ impl ShapeFixEdge {
         b.range_on_surface(edge, Some(surface), loc, newf, newl)?;
         let (first, last) = bt::range(edge);
         if first != newf || last != newl {
-            let _ = b.same_range(edge, false);
-            let _ = b.same_parameter(edge, false);
+            b.same_range(edge, false)?;
+            b.same_parameter(edge, false)?;
         }
         self.status |= encode_status(Status::Done1);
         Ok(true)
@@ -426,9 +408,9 @@ impl ShapeFixEdge {
         let b = Builder;
         if bt::degenerated(edge) {
             if !bt::same_range(edge) {
-                temp_same_range(edge, precision::p_confusion());
+                temp_same_range(edge, precision::p_confusion())?;
             }
-            let _ = b.same_parameter(edge, true);
+            b.same_parameter(edge, true)?;
             return Ok(false);
         }
 
@@ -452,39 +434,41 @@ impl ShapeFixEdge {
         let mut sp = false;
         let mut copy_edge = Edge::default();
 
-        if !bt::same_range(edge) {
-            temp_same_range(edge, precision::p_confusion());
-        }
-        if !was_sp {
+        let tried = (|| -> Result<()> {
+            if !bt::same_range(edge) {
+                temp_same_range(edge, precision::p_confusion())?;
+            }
+            if was_sp {
+                return Ok(());
+            }
             copy_edge = ShapeBuildEdge.copy(edge, false);
-            let _ = b.same_parameter(&copy_edge, false);
+            b.same_parameter(&copy_edge, false)?;
+            // The copy may have another range where the curve is periodic, but its pcurves are taken back later.
             let (af, al) = bt::range(edge);
-            let _ = b.range(&copy_edge, af, al, true);
-            let sp_tol = if tolerance >= precision::confusion() {
-                tolerance
-            } else {
-                tol
-            };
-            if same_parameter_edge(&copy_edge, sp_tol).is_ok() {
-                sp = bt::same_parameter(&copy_edge);
-            }
-            if !sp {
-                self.status |= encode_status(Status::Fail2);
-            }
+            b.range(&copy_edge, af, al, true)?;
+            same_parameter_edge(&copy_edge, if tolerance >= precision::confusion() { tolerance } else { tol })?;
+            sp = bt::same_parameter(&copy_edge);
+            Ok(())
+        })();
+        match tried {
+            Err(e) if is_not_ported(&e) => return Err(e),
+            Err(_) => self.status |= encode_status(Status::Fail2),
+            Ok(()) if !was_sp && !sp => self.status |= encode_status(Status::Fail2),
+            Ok(()) => {}
         }
 
-        let _ = b.same_parameter(edge, true);
+        b.same_parameter(edge, true)?;
         let empty_face = Face::default();
         let a_face = if !was_sp { &empty_face } else { face };
 
-        let (_, mut maxdev) = sae.check_same_parameter_face(edge, a_face, 23);
+        let (_, mut maxdev) = sae.check_same_parameter_face(edge, a_face, 23)?;
         if sae.status(Status::Fail2) {
             self.status |= encode_status(Status::Fail1);
         }
 
         if sp {
             let mut brl_tol = bt::tolerance_edge(&copy_edge);
-            let (_, brl_dev) = sae.check_same_parameter(&copy_edge, 23);
+            let (_, brl_dev) = sae.check_same_parameter(&copy_edge, 23)?;
             self.status |= encode_status(Status::Done3);
             if brl_tol < brl_dev {
                 brl_tol = brl_dev;
@@ -508,7 +492,7 @@ impl ShapeFixEdge {
         }
         if maxdev > tol {
             self.status |= encode_status(Status::Done1);
-            let _ = b.update_edge_tol(edge, maxdev);
+            b.update_edge_tol(edge, maxdev)?;
             self.fix_vertex_tolerance(edge)?;
         }
         if !was_sp && !sp {
@@ -575,7 +559,7 @@ fn translate_pcurve(surf: &HSurface, c2d: &HCurve2d, tol: f64) -> Result<HCurve2
 }
 
 /// `TempSameRange` from `ShapeFix_Edge.cxx`.
-pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
+pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) -> Result<()> {
     let (c3d, _, mut current_first, mut current_last) = bt::curve(edge);
     let mut first_time_in = c3d.is_none();
 
@@ -609,13 +593,10 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
                         };
                         if let Some(mut c2d) = pc {
                             if ShapeAnalysisCurve::is_periodic_2d(&c2d) {
-                                if let Ok(tc) =
-                                    TrimmedCurve2d::new(c2d.clone(), old_first, old_last, true, true)
-                                {
-                                    let shift = tc.first_parameter() - old_first;
-                                    old_first += shift;
-                                    old_last += shift;
-                                }
+                                let tc = TrimmedCurve2d::new(c2d.clone(), old_first, old_last, true, true)?;
+                                let shift = tc.first_parameter() - old_first;
+                                old_first += shift;
+                                old_last += shift;
                             }
                             let mut old_f1 = old_first;
                             let mut old_l1 = old_last;
@@ -623,20 +604,20 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
                                 let preci = precision::p_confusion();
                                 if old_first.abs() > preci || (old_last - 1.0).abs() > preci {
                                     let mut b2: BezierCurve2d = bez.clone();
-                                    let _ = b2.segment(old_first, old_last);
+                                    b2.segment(old_first, old_last)?;
                                     c2d = Arc::new(Curve2d::Bezier(b2));
                                 }
                                 old_f1 = 0.0;
                                 old_l1 = 1.0;
                             }
-                            if let Ok(Some(new_c)) = same_range_2d(
+                            if let Some(new_c) = same_range_2d(
                                 tolerance,
                                 &c2d,
                                 old_f1,
                                 old_l1,
                                 current_first,
                                 current_last,
-                            ) {
+                            )? {
                                 match cr {
                                     CurveRepresentation::CurveOnSurface { pcurve, .. }
                                     | CurveRepresentation::CurveOnClosedSurface { pcurve, .. } => {
@@ -656,20 +637,20 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
                                 let preci = precision::p_confusion();
                                 if old_first.abs() > preci || (old_last - 1.0).abs() > preci {
                                     let mut b2: BezierCurve2d = bez.clone();
-                                    let _ = b2.segment(old_first, old_last);
+                                    b2.segment(old_first, old_last)?;
                                     c2d2 = Arc::new(Curve2d::Bezier(b2));
                                 }
                                 old_f2 = 0.0;
                                 old_l2 = 1.0;
                             }
-                            if let Ok(Some(new_c2)) = same_range_2d(
+                            if let Some(new_c2) = same_range_2d(
                                 tolerance,
                                 &c2d2,
                                 old_f2,
                                 old_l2,
                                 current_first,
                                 current_last,
-                            ) {
+                            )? {
                                 *pcurve2 = new_c2;
                             }
                         }
@@ -679,9 +660,9 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
         }
     }
 
-    let b = Builder;
-    let _ = b.range(edge, current_first, current_last, false);
-    let _ = b.same_range(edge, true);
+    Builder.range(edge, current_first, current_last, false)?;
+    Builder.same_range(edge, true)?;
+    Ok(())
 }
 
 /// Puts `new` wherever the edge holds the pcurve `old`. The C++ changes the curve itself, which all holders of the

@@ -175,7 +175,8 @@ impl ShapeFixFaceConnect {
             }
             sewer.add(&aux)?;
         }
-        if sewer.perform().is_err() || sewer.sewed_shape().is_null() {
+        sewer.perform()?;
+        if sewer.sewed_shape().is_null() {
             return Ok(());
         }
         // An edge that comes out of two free edges is shared, the others stay free.

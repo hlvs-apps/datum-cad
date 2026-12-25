@@ -40,15 +40,14 @@ impl ShapeAnalysisEdge {
         self.status
     }
 
-    pub fn bound_uv_face(&self, edge: &Edge, face: &Face) -> Option<(Pnt2d, Pnt2d)> {
+    pub fn bound_uv_face(&self, edge: &Edge, face: &Face) -> Result<Option<(Pnt2d, Pnt2d)>> {
         let (s, l) = bt::surface(face);
-        self.bound_uv(edge, s.as_ref()?, &l)
+        s.map_or(Ok(None), |s| self.bound_uv(edge, &s, &l))
     }
 
-    pub fn bound_uv(&self, edge: &Edge, surface: &HSurface, location: &Location) -> Option<(Pnt2d, Pnt2d)> {
-        let (c2d, uf, ul) = self.pcurve(edge, surface, location, true);
-        let c2d = c2d?;
-        Some((c2d.value(uf).ok()?, c2d.value(ul).ok()?))
+    pub fn bound_uv(&self, edge: &Edge, surface: &HSurface, location: &Location) -> Result<Option<(Pnt2d, Pnt2d)>> {
+        let (Some(c2d), uf, ul) = self.pcurve(edge, surface, location, true) else { return Ok(None) };
+        Ok(Some((c2d.value(uf)?, c2d.value(ul)?)))
     }
 
     pub fn has_curve3d(&self, edge: &Edge) -> bool {
@@ -146,9 +145,9 @@ impl ShapeAnalysisEdge {
         }
     }
 
-    pub fn get_end_tangent2d_face(&self, edge: &Edge, face: &Face, at_end: bool, dparam: f64) -> Option<(Pnt2d, Vec2d)> {
+    pub fn get_end_tangent2d_face(&self, edge: &Edge, face: &Face, at_end: bool, dparam: f64) -> Result<Option<(Pnt2d, Vec2d)>> {
         let (s, l) = bt::surface(face);
-        self.get_end_tangent2d(edge, s.as_ref()?, &l, at_end, dparam)
+        s.map_or(Ok(None), |s| self.get_end_tangent2d(edge, &s, &l, at_end, dparam))
     }
 
     pub fn get_end_tangent2d(
@@ -158,34 +157,20 @@ impl ShapeAnalysisEdge {
         l: &Location,
         at_end: bool,
         dparam: f64,
-    ) -> Option<(Pnt2d, Vec2d)> {
+    ) -> Result<Option<(Pnt2d, Vec2d)>> {
         let (mut pnt, mut v) = (Pnt2d::new(0.0, 0.0), Vec2d::new(0.0, 0.0));
-        self.end_tangent2d(edge, s, l, at_end, &mut pnt, &mut v, dparam).then_some((pnt, v))
+        Ok(self.end_tangent2d(edge, s, l, at_end, &mut pnt, &mut v, dparam)?.then_some((pnt, v)))
     }
 
     /// `ShapeAnalysis_Edge::GetEndTangent2d` with the results where the caller has them: without a tangent the point
     /// is still set, without a pcurve it is left as it was.
     #[allow(clippy::too_many_arguments)]
-    pub fn end_tangent2d(&self, edge: &Edge, s: &HSurface, l: &Location, at_end: bool, pnt: &mut Pnt2d, v: &mut Vec2d, dparam: f64) -> bool {
+    pub fn end_tangent2d(&self, edge: &Edge, s: &HSurface, l: &Location, at_end: bool, pnt: &mut Pnt2d, v: &mut Vec2d, dparam: f64) -> Result<bool> {
         let (c2d, cf, cl) = self.pcurve(edge, s, l, true);
         let Some(c2d) = c2d else {
             *v = Vec2d::new(0.0, 0.0);
-            return false;
+            return Ok(false);
         };
-        self.curve_end_tangent2d(edge, &c2d, (cf, cl), at_end, pnt, v, dparam).unwrap_or(false)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn curve_end_tangent2d(
-        &self,
-        edge: &Edge,
-        c2d: &HCurve2d,
-        (cf, cl): (f64, f64),
-        at_end: bool,
-        pnt: &mut Pnt2d,
-        v: &mut Vec2d,
-        dparam: f64,
-    ) -> occt_geom::Result<bool> {
         let mut dpnew = dparam;
         let pc2 = precision::p_confusion() * precision::p_confusion();
         if dpnew > precision::confusion() {
@@ -264,17 +249,10 @@ impl ShapeAnalysisEdge {
         }
         let preci1 = tol_of(&fv)?;
         let preci2 = tol_of(&lv)?;
-        let (Ok(p2d1), Ok(p2d2)) = (c2d.value(f2d), c2d.value(l2d)) else {
-            return Ok(false);
-        };
-        let (Ok(p1a), Ok(p1b)) = (c3d.value(f3d), c3d.value(l3d)) else {
-            return Ok(false);
-        };
-        let (Ok(mut p2a), Ok(mut p2b)) = (surface.value(p2d1.x(), p2d1.y()), surface.value(p2d2.x(), p2d2.y())) else {
-            return Ok(false);
-        };
-        p2a.transform(location.transformation());
-        p2b.transform(location.transformation());
+        let (p2d1, p2d2) = (c2d.value(f2d)?, c2d.value(l2d)?);
+        let (p1a, p1b) = (c3d.value(f3d)?, c3d.value(l3d)?);
+        let p2a = surface.value(p2d1.x(), p2d1.y())?.transformed(location.transformation());
+        let p2b = surface.value(p2d2.x(), p2d2.y())?.transformed(location.transformation());
         Ok(self.check_points(&p1a, &p1b, &p2a, &p2b, preci1, preci2))
     }
 
@@ -301,20 +279,13 @@ impl ShapeAnalysisEdge {
             self.status |= encode_status(Status::Fail1);
             return Ok(false);
         };
-        if vtx != 2 {
-            if let Ok(p13d) = c3d.value(cf) {
-                let tol = if preci < 0.0 { tol_of(&v1)? } else { preci };
-                if p1v.distance(&p13d) > tol {
-                    self.status |= encode_status(Status::Done1);
-                }
+        for (nb, v, p, u, done) in [(1, &v1, p1v, cf, Status::Done1), (2, &v2, p2v, cl, Status::Done2)] {
+            if vtx == 3 - nb {
+                continue;
             }
-        }
-        if vtx != 1 {
-            if let Ok(p23d) = c3d.value(cl) {
-                let tol = if preci < 0.0 { tol_of(&v2)? } else { preci };
-                if p2v.distance(&p23d) > tol {
-                    self.status |= encode_status(Status::Done2);
-                }
+            let tol = if preci < 0.0 { tol_of(v)? } else { preci };
+            if p.distance(&c3d.value(u)?) > tol {
+                self.status |= encode_status(done);
             }
         }
         Ok(self.status(Status::Done))
@@ -349,30 +320,18 @@ impl ShapeAnalysisEdge {
             self.status |= encode_status(Status::Fail1);
             return Ok(false);
         };
-        if vtx != 2 {
-            if let Ok(p1uv) = c2d.value(cf) {
-                if let Ok(mut p12d) = surf.value(p1uv.x(), p1uv.y()) {
-                    if !loc.is_identity() {
-                        p12d.transform(loc.transformation());
-                    }
-                    let tol = if preci < 0.0 { tol_of(&v1)? } else { preci };
-                    if p1v.distance(&p12d) > tol {
-                        self.status |= encode_status(Status::Done1);
-                    }
-                }
+        for (nb, v, p, u, done) in [(1, &v1, p1v, cf, Status::Done1), (2, &v2, p2v, cl, Status::Done2)] {
+            if vtx == 3 - nb {
+                continue;
             }
-        }
-        if vtx != 1 {
-            if let Ok(p2uv) = c2d.value(cl) {
-                if let Ok(mut p22d) = surf.value(p2uv.x(), p2uv.y()) {
-                    if !loc.is_identity() {
-                        p22d.transform(loc.transformation());
-                    }
-                    let tol = if preci < 0.0 { tol_of(&v2)? } else { preci };
-                    if p2v.distance(&p22d) > tol {
-                        self.status |= encode_status(Status::Done2);
-                    }
-                }
+            let uv = c2d.value(u)?;
+            let mut on_surface = surf.value(uv.x(), uv.y())?;
+            if !loc.is_identity() {
+                on_surface.transform(loc.transformation());
+            }
+            let tol = if preci < 0.0 { tol_of(v)? } else { preci };
+            if p.distance(&on_surface) > tol {
+                self.status |= encode_status(done);
             }
         }
         Ok(self.status(Status::Done))
@@ -395,53 +354,33 @@ impl ShapeAnalysisEdge {
         let mut toler2 = 0.0_f64;
         let (c3d, a, b) = self.curve3d(edge, true);
         if let Some(c3d) = c3d {
-            if let (Ok(pa), Ok(pb)) = (c3d.value(a), c3d.value(b)) {
-                toler1 = pnt1.square_distance(&pa);
-                toler2 = pnt2.square_distance(&pb);
-            }
+            toler1 = pnt1.square_distance(&c3d.value(a)?);
+            toler2 = pnt2.square_distance(&c3d.value(b)?);
         } else if !bt::degenerated(edge) {
             status |= encode_status(Status::Fail2);
         }
 
+        let mut on_surface = |sae: &Self, s: &HSurface, l: &Location| -> Result<bool> {
+            let (Some(pc), a, b) = sae.pcurve(edge, s, l, true) else { return Ok(false) };
+            let place = |u: f64| -> Result<Pnt> {
+                let p = pc.value(u)?;
+                Ok(s.value(p.x(), p.y())?.transformed(l.transformation()))
+            };
+            toler1 = toler1.max(pnt1.square_distance(&place(a)?));
+            toler2 = toler2.max(pnt2.square_distance(&place(b)?));
+            Ok(true)
+        };
         if check_all {
-            if let Some(te) = edge.tshape().and_then(|t| t.edge_data()) {
-                for cr in &te.curves {
-                    if !cr.is_gcurve() || !cr.is_curve_on_surface() {
-                        continue;
-                    }
-                    let (Some(s), l) = (cr.surface().cloned(), edge.as_shape().location().multiplied(cr.location())) else {
-                        continue;
-                    };
-                    let (pc, pa_u, pb_u) = self.pcurve(edge, &s, &l, true);
-                    if let Some(pc) = pc {
-                        if let (Ok(p1), Ok(p2)) = (pc.value(pa_u), pc.value(pb_u)) {
-                            if let (Ok(mut p1_3), Ok(mut p2_3)) = (s.value(p1.x(), p1.y()), s.value(p2.x(), p2.y())) {
-                                p1_3.transform(l.transformation());
-                                p2_3.transform(l.transformation());
-                                toler1 = toler1.max(pnt1.square_distance(&p1_3));
-                                toler2 = toler2.max(pnt2.square_distance(&p2_3));
-                            }
-                        }
-                    }
+            let curves = edge.tshape().and_then(|t| t.edge_data()).map(|te| te.curves.clone()).unwrap_or_default();
+            for cr in curves.iter().filter(|cr| cr.is_gcurve() && cr.is_curve_on_surface()) {
+                if let Some(s) = cr.surface() {
+                    on_surface(self, s, &edge.location().multiplied(cr.location()))?;
                 }
             }
-        } else if let Some(face) = face {
-            if !face.as_shape().is_null() {
-                let (s, l) = bt::surface(face);
-                if let Some(s) = s {
-                    let (pc, pa_u, pb_u) = self.pcurve(edge, &s, &l, true);
-                    if let Some(pc) = pc {
-                        if let (Ok(p1), Ok(p2)) = (pc.value(pa_u), pc.value(pb_u)) {
-                            if let (Ok(mut p1_3), Ok(mut p2_3)) = (s.value(p1.x(), p1.y()), s.value(p2.x(), p2.y())) {
-                                p1_3.transform(l.transformation());
-                                p2_3.transform(l.transformation());
-                                toler1 = toler1.max(pnt1.square_distance(&p1_3));
-                                toler2 = toler2.max(pnt2.square_distance(&p2_3));
-                            }
-                        }
-                    } else {
-                        status |= encode_status(Status::Fail3);
-                    }
+        } else if let Some(face) = face.filter(|f| !f.is_null()) {
+            if let (Some(s), l) = bt::surface(face) {
+                if !on_surface(self, &s, &l)? {
+                    status |= encode_status(Status::Fail3);
                 }
             }
         }
@@ -467,95 +406,64 @@ impl ShapeAnalysisEdge {
         Ok(self.check_vertex_tol_impl(edge, None, true)?)
     }
 
-    pub fn check_same_parameter(&mut self, edge: &Edge, nb_control: i32) -> (bool, f64) {
+    pub fn check_same_parameter(&mut self, edge: &Edge, nb_control: i32) -> Result<(bool, f64)> {
         self.check_same_parameter_face(edge, &Face::default(), nb_control)
     }
 
-    pub fn check_same_parameter_face(&mut self, edge: &Edge, face: &Face, nb_control: i32) -> (bool, f64) {
+    /// CheckSameParameter: how far the pcurves of an edge are from its curve, that on one face or all.
+    pub fn check_same_parameter_face(&mut self, edge: &Edge, face: &Face, nb_control: i32) -> Result<(bool, f64)> {
         self.status = encode_status(Status::Ok);
         let mut maxdev = 0.0_f64;
         if bt::degenerated(edge) {
-            return (false, maxdev);
+            return Ok((false, maxdev));
         }
-        let same_parameter = bt::same_parameter(edge);
-        let (c3d_opt, curve_loc, mut a_first, mut a_last) = bt::curve(edge);
-        let Some(mut c3d) = c3d_opt else {
+        // The tolerance as it is stored: BRep_Tool::Tolerance gives at least 1e-7.
+        let stored = edge.tshape().and_then(|t| t.edge_data()).map(|te| (te.same_parameter(), te.tolerance));
+        let (same_parameter, tolerance) = stored.unwrap_or((false, 0.));
+        let (Some(c3d), a_first, a_last) = self.curve3d(edge, false) else {
             self.status |= encode_status(Status::Fail1);
-            return (false, maxdev);
+            return Ok((false, maxdev));
         };
-        if !curve_loc.is_identity() {
-            if let Ok(tc) = c3d.transformed(curve_loc.transformation()) {
-                a_first = tc.transformed_parameter(a_first, curve_loc.transformation());
-                a_last = tc.transformed_parameter(a_last, curve_loc.transformation());
-                c3d = Arc::new(tc);
-            }
-        }
-        let Ok(gac) = GeomAdaptorCurve::with_bounds(&c3d, a_first, a_last) else {
-            self.status |= encode_status(Status::Fail2);
-            return (false, maxdev);
-        };
-        let gac = CurveAdaptor::Geom(gac);
+        let gac = CurveAdaptor::Geom(GeomAdaptorCurve::with_bounds(&c3d, a_first, a_last)?);
+        let (face_surf, face_loc) = if face.is_null() { (None, Location::default()) } else { bt::surface(face) };
 
-        let (face_surf, face_loc) = if !face.as_shape().is_null() {
-            bt::surface(face)
-        } else {
-            (None, Location::default())
+        let mut measure = |pc: &HCurve2d, f: f64, l: f64, s: &HSurface, loc: &Location| -> Result<bool> {
+            let s = if loc.is_identity() { s.clone() } else { Arc::new(s.transformed(loc.transformation())?) };
+            let pc = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(pc, f, l)?);
+            let acs = CurveOnSurface::new(pc, SurfaceAdaptor::Geom(GeomAdaptorSurface::new(&s)?))?;
+            let mut v = ValidateEdge::new(&gac, &acs, same_parameter);
+            v.set_control_points_number(nb_control - 1);
+            v.process()?;
+            v.update_tolerance(&mut maxdev);
+            Ok(v.is_done())
         };
-
+        let mut is_done = true;
         let mut is_pcurve_found = false;
         let mut i = 1;
-        loop {
-            let Some((pc_opt, s_opt, loc, f, l)) = bt::curve_on_surface_index(edge, i) else { break };
+        while let Some((Some(pc), Some(s), loc, f, l)) = bt::curve_on_surface_index(edge, i) {
             i += 1;
-            let (Some(pc), Some(s)) = (pc_opt, s_opt) else {
-                break;
-            };
-            if let Some(fs) = &face_surf {
-                if !Arc::ptr_eq(fs, &s) || face_loc != loc {
-                    continue;
-                }
+            if face_surf.as_ref().is_some_and(|fs| !Arc::ptr_eq(fs, &s) || face_loc != loc) {
+                continue;
             }
             is_pcurve_found = true;
-            let st = if loc.is_identity() {
-                s
-            } else {
-                match s.transformed(loc.transformation()) {
-                    Ok(t) => Arc::new(t),
-                    Err(_) => {
-                        self.status |= encode_status(Status::Fail2);
-                        continue;
-                    }
-                }
-            };
-            match deviation(&gac, &pc, f, l, &st, same_parameter, nb_control - 1) {
-                Some(d) => maxdev = maxdev.max(d),
-                None => self.status |= encode_status(Status::Fail2),
+            is_done &= measure(&pc, f, l, &s, &loc)?;
+        }
+        if let (false, Some(fs)) = (is_pcurve_found, &face_surf) {
+            // On a plane without a pcurve: the projection of the curve.
+            if let (Some(pc), _, _) = bt::curve_on_plane(edge, Some(fs), &face_loc)? {
+                is_done &= measure(&pc, a_first, a_last, fs, &face_loc)?;
             }
         }
-
-        if !is_pcurve_found {
-            if let Some(fs) = &face_surf {
-                if let Ok((Some(pc), _, _)) = bt::curve_on_plane(edge, Some(fs), &face_loc) {
-                    let st = if face_loc.is_identity() {
-                        fs.clone()
-                    } else {
-                        fs.transformed(face_loc.transformation()).map(Arc::new).unwrap_or_else(|_| fs.clone())
-                    };
-                    match deviation(&gac, &pc, a_first, a_last, &st, same_parameter, nb_control - 1) {
-                        Some(d) => maxdev = maxdev.max(d),
-                        None => self.status |= encode_status(Status::Fail2),
-                    }
-                }
-            }
+        if !is_done {
+            self.status |= encode_status(Status::Fail2);
         }
-
-        if maxdev > bt::tolerance_edge(edge) {
+        if maxdev > tolerance {
             self.status |= encode_status(Status::Done1);
         }
         if !same_parameter {
             self.status |= encode_status(Status::Done2);
         }
-        (self.status(Status::Done), maxdev)
+        Ok((self.status(Status::Done), maxdev))
     }
 
     pub fn check_overlapping(&mut self, edge1: &Edge, edge2: &Edge, tol_overlap: &mut f64, domain_dist: f64) -> Result<bool> {
@@ -651,16 +559,6 @@ impl ShapeAnalysisEdge {
         }
         is_valid
     }
-}
-
-/// `BRepLib_ValidateEdge`: how far the curve on the surface is from the curve in space. `None` where it fails.
-fn deviation(c3d: &CurveAdaptor, pc: &HCurve2d, f: f64, l: f64, s: &HSurface, same_parameter: bool, nb_intervals: i32) -> Option<f64> {
-    let pc = Curve2dAdaptor::Geom(Geom2dAdaptorCurve::with_bounds(pc, f, l).ok()?);
-    let acs = CurveOnSurface::new(pc, SurfaceAdaptor::Geom(GeomAdaptorSurface::new(s).ok()?)).ok()?;
-    let mut v = ValidateEdge::new(c3d, &acs, same_parameter);
-    v.set_control_points_number(nb_intervals);
-    v.process().ok()?;
-    v.is_done().then(|| v.get_max_distance())
 }
 
 /// Whether the points of `first_edge` between two arc lengths lie on `sec_edge`. A step of nothing asks one point only.

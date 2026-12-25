@@ -298,7 +298,8 @@ fn compute_ellipse(c: &HCurve, tol: f64, c1: f64, c2: f64) -> Result<Option<AnaC
     // The direction of the axis counts as normalised, as gp_Dir has it.
     let axis = Dir::new(axis.x(), axis.y(), 0.)?;
     let beside = Pnt::new(centre.x() + axis.x() * 10., centre.y() + axis.y() * 10., centre.z() + axis.z() * 10.).transformed(&back);
-    let main = Dir::new(beside.x() - new_centre.x(), beside.y() - new_centre.y(), beside.z() - new_centre.z())?;
+    // A centre far away swallows the step along the axis. The direction is then not a number, as in the release build of OCCT.
+    let main = Dir::from_xyz_no_check(beside.xyz().subtracted(new_centre.xyz()));
     let mut elips = Elips::new(Ax2::new(new_centre, normal, main)?, rmax, rmin)?;
     elips.translate(&shift.multiplied(-1.));
     let ellipse = Curve::Ellipse(Ellipse::from_elips(&elips));

@@ -106,8 +106,8 @@ fn edges(s: &Shape, r: &mut Rng, said: &mut String) {
             write!(said, "\ne{n}").unwrap();
             n += 1;
             let mut q = ShapeAnalysisEdge::new();
-            ask(said, "same", |o| { let (k, a) = q.check_same_parameter(&e, 23); say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[a])); Ok(()) });
-            ask(said, "samef", |o| { let (k, a) = q.check_same_parameter_face(&e, &f, 7); say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[a])); Ok(()) });
+            ask(said, "same", |o| { let (k, a) = q.check_same_parameter(&e, 23)?; say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[a])); Ok(()) });
+            ask(said, "samef", |o| { let (k, a) = q.check_same_parameter_face(&e, &f, 7)?; say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[a])); Ok(()) });
             ask(said, "tol", |o| { let (k, u, v) = q.check_vertex_tolerance(&e)?; say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[u, v])); Ok(()) });
             ask(said, "tolf", |o| { let (k, u, v) = q.check_vertex_tolerance_face(&e, &f)?; say!(o, "{}{}{}", b(k), flags(q.status_flags()), arr(&[u, v])); Ok(()) });
             ask(said, "c3p", |o| { let k = q.check_curve3d_with_pcurve_face(&e, &f)?; say!(o, "{}{}", b(k), flags(q.status_flags())); Ok(()) });
@@ -126,11 +126,11 @@ fn edges(s: &Shape, r: &mut Rng, said: &mut String) {
                 Ok(())
             });
             ask(said, "cl", |o| { say!(o, "{}{}{}{}", b(q.is_closed3d(&e)), b(q.has_pcurve_face(&e, &f)), b(q.has_curve3d(&e)), b(q.is_seam_face(&e, &f))); Ok(()) });
-            ask(said, "uv", |o| { let z = q.bound_uv_face(&e, &f); say!(o, "{}", b(z.is_some())); let (u, v) = z.unwrap_or((P2::new(0., 0.), P2::new(0., 0.))); say!(o, "{}{}", p2(&u), p2(&v)); Ok(()) });
+            ask(said, "uv", |o| { let z = q.bound_uv_face(&e, &f)?; say!(o, "{}", b(z.is_some())); let (u, v) = z.unwrap_or((P2::new(0., 0.), P2::new(0., 0.))); say!(o, "{}{}", p2(&u), p2(&v)); Ok(()) });
             for d in [0., 0.1, 0.7] {
                 for at in [false, true] {
                     ask(said, "tan", |o| {
-                        let z = q.get_end_tangent2d_face(&e, &f, at, d);
+                        let z = q.get_end_tangent2d_face(&e, &f, at, d)?;
                         say!(o, "{}", b(z.is_some()));
                         if let Some((p, v)) = z {
                             say!(o, "{}", arr(&[p.x(), p.y(), v.x(), v.y()]));
@@ -219,7 +219,7 @@ fn curves(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
         });
         ask(said, "pts", |o| {
             let mut l = Vec::new();
-            let k = ShapeAnalysisCurve::get_sample_points_3d(&c, a, z, &mut l);
+            let k = ShapeAnalysisCurve::get_sample_points_3d(&c, a, z, &mut l)?;
             say!(o, "{}{}", b(k), l.len());
             if !l.is_empty() {
                 say!(o, "{}{}{}", p3(&l[0]), p3(&l[l.len().div_ceil(2) - 1]), p3(&l[l.len() - 1]));
@@ -246,7 +246,7 @@ fn curves(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
                 for k in [false, true] {
                     for m in [2, 7] {
                         let mut w = occt_bnd::BndBox2d::default();
-                        q.fill_bnd_box(&c, a, z, m, k, &mut w);
+                        q.fill_bnd_box(&c, a, z, m, k, &mut w)?;
                         let (i, j, u, v) = w.get().map_err(|_| "void")?;
                         say!(o, "{}", arr(&[i, j, u, v]));
                     }
@@ -257,7 +257,7 @@ fn curves(s: &Shape, r: &mut Rng, said: &mut String) -> Result<(), E> {
             ask(said, "per", |o| { say!(o, "{}", b(ShapeAnalysisCurve::is_periodic_2d(&c))); Ok(()) });
             ask(said, "pts", |o| {
                 let mut l = Vec::new();
-                let k = ShapeAnalysisCurve::get_sample_points_2d(&c, a, z, &mut l);
+                let k = ShapeAnalysisCurve::get_sample_points_2d(&c, a, z, &mut l)?;
                 say!(o, "{}{}", b(k), l.len());
                 if !l.is_empty() {
                     say!(o, "{}{}{}", p2(&l[0]), p2(&l[l.len().div_ceil(2) - 1]), p2(&l[l.len() - 1]));
@@ -458,7 +458,7 @@ fn build(s: &Shape, r: &mut Rng, said: &mut String) -> Result<Shape, E> {
             ask(said, "reassign", |o| { let m = q.copy(&e, false); say!(o, "{}", b(q.reassign_pcurve(&m, &f, &as_f(&fs[(j + 1) % fs.len()])))); keep(&m) });
             ask(said, "nopc", |o| { let m = q.copy(&e, false); q.remove_pcurve_face(&m, &f); let k = fix.fix_add_pcurve_face(&m, &f, bt::is_closed_on_face(&e, &f), 0.)?; say!(o, "{}{}", b(k), flags(fix.status_flags())); keep(&m) });
             ask(said, "noc3", |o| { let m = q.copy(&e, false); if !bt::degenerated(&m) { q.remove_curve3d(&m); say!(o, "{}", b(q.build_curve3d(&m))); keep(&m)?; } Ok(()) });
-            ask(said, "c3", |o| { let m = q.copy(&e, false); if !bt::degenerated(&m) { q.remove_curve3d(&m); say!(o, "{}{}", b(fix.fix_add_curve3d(&m)), flags(fix.status_flags())); keep(&m)?; } Ok(()) });
+            ask(said, "c3", |o| { let m = q.copy(&e, false); if !bt::degenerated(&m) { q.remove_curve3d(&m); say!(o, "{}{}", b(fix.fix_add_curve3d(&m)?), flags(fix.status_flags())); keep(&m)?; } Ok(()) });
             ask(said, "rm", |o| {
                 let m = q.copy(&e, false);
                 let k = fix.fix_remove_pcurve_face(&m, &f)?;

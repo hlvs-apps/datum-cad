@@ -60,7 +60,7 @@ impl<'a> ShapeVisitor<'a> {
         occt_brepbuilder::tools::update(face);
         let face_idx = self.model.add_face(face.clone());
         // The outer wire is the first one in the model.
-        let outer = outer_wire(face);
+        let outer = outer_wire(face).map_err(|e| crate::Error::Geom(e.to_string()))?;
         if !self.add_wire(&outer, face_idx)? {
             self.model.faces[face_idx].set_status(STATUS_FAILURE);
             return Ok(());

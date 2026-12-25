@@ -40,6 +40,12 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Whether an error says that something is not ported. Such a one is no exception of OCCT and never swallowed.
+pub fn is_not_ported(e: &Error) -> bool {
+    let text = format!("{e:?}");
+    text.contains("NotImplemented") || text.contains("not ported")
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")

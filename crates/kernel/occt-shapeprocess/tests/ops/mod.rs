@@ -65,7 +65,7 @@ fn analyze(s: &Shape, said: &mut String) -> R {
             for (n, v) in [("gaps3d", q.status_gaps_3d), ("gaps2d", q.status_gaps_2d), ("curvegaps", q.status_curve_gaps)] {
                 write!(said, "{n}={} ", flags(|s| decode_status(v, s)))?;
             }
-            write!(said, "bound={} smallarea={} area={} ", i32::from(q.check_outer_bound(true)?), i32::from(q.check_small_area(&wire)?), num(sa::contour_area(&wire)))?;
+            write!(said, "bound={} smallarea={} area={} ", i32::from(q.check_outer_bound(true)?), i32::from(q.check_small_area(&wire)?), num(sa::contour_area(&wire)?))?;
             let nb = q.nb_edges();
             for i in 1..=nb {
                 if let Some((n, p)) = q.check_notched_edges(i, 1e-4)? {

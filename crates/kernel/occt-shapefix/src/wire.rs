@@ -654,7 +654,7 @@ impl ShapeFixWire {
         if Self::need_fix(self.modes.fix_add_curve3d, true) {
             let mut i = 1;
             while i <= nb {
-                self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i));
+                self.fix_edge.fix_add_curve3d(&self.analyzer.edge(i))?;
                 if self.fix_edge.status(Status::Done) {
                     st |= enc(Status::Done5);
                 }

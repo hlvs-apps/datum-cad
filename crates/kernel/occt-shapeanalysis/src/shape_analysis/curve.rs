@@ -36,10 +36,6 @@ impl AdaptorCurveTool {
         Self { inner, bezier_cache, bspline_cache }
     }
 
-    pub fn is_closed(&self) -> bool {
-        self.inner.is_closed().unwrap_or(false)
-    }
-
     pub fn inner(&self) -> &CurveAdaptor {
         &self.inner
     }
@@ -507,46 +503,39 @@ impl ShapeAnalysisCurve {
         n_points: i32,
         exact: bool,
         box2d: &mut BndBox2d,
-    ) {
+    ) -> Result<()> {
         if !exact {
             let nseg = if n_points < 2 { 1 } else { n_points - 1 };
             let step = (last - first) / nseg as f64;
             for i in 0..=nseg {
-                let par = first + i as f64 * step;
-                if let Ok(pnt) = c2d.value(par) {
-                    box2d.add_pnt(&pnt);
-                }
+                box2d.add_pnt(&c2d.value(first + i as f64 * step)?);
             }
-            return;
+            return Ok(());
         }
 
-        let Ok(ac) = Geom2dAdaptorCurve::with_bounds(c2d, first, last) else {
-            return;
-        };
-        let nb_int = ac.nb_intervals(occt_geom::Shape::C2).unwrap_or(1);
+        let ac = Geom2dAdaptorCurve::with_bounds(c2d, first, last)?;
+        let nb_int = ac.nb_intervals(occt_geom::Shape::C2)?;
         let nb_samples = if nb_int < 2 { n_points - 1 } else { nb_int };
         let params: Vec<f64> = if nb_samples == nb_int {
-            ac.intervals(occt_geom::Shape::C2).unwrap_or_default()
+            ac.intervals(occt_geom::Shape::C2)?
         } else {
             let step = (last - first) / nb_samples as f64;
             (0..=nb_samples).map(|i| first + i as f64 * step).collect()
         };
         for i in 0..params.len() {
             let par1 = params[i];
-            if let Ok(pnt) = c2d.value(par1) {
-                box2d.add_pnt(&pnt);
-            }
+            box2d.add_pnt(&c2d.value(par1)?);
             if i + 1 < params.len() {
                 let par2 = params[i + 1];
                 let par = (par1 + par2) * 0.5;
-                if let Some(pextr) = search_for_extremum(c2d, par1, par2, Vec2d::new(1.0, 0.0), par) {
-                    box2d.add_pnt(&pextr);
-                }
-                if let Some(pextr) = search_for_extremum(c2d, par1, par2, Vec2d::new(0.0, 1.0), par) {
-                    box2d.add_pnt(&pextr);
+                for dir in [Vec2d::new(1.0, 0.0), Vec2d::new(0.0, 1.0)] {
+                    if let Some(pextr) = search_for_extremum(c2d, par1, par2, dir, par)? {
+                        box2d.add_pnt(&pextr);
+                    }
                 }
             }
         }
+        Ok(())
     }
 
     pub fn select_forward_seam(&self, c1: &HCurve2d, c2: &HCurve2d) -> i32 {
@@ -678,10 +667,10 @@ impl ShapeAnalysisCurve {
         Self::is_planar_points(&seq, normal, precision)
     }
 
-    pub fn get_sample_points_3d(curve: &HCurve, first: f64, last: f64, seq: &mut Vec<Pnt>) -> bool {
+    pub fn get_sample_points_3d(curve: &HCurve, first: f64, last: f64, seq: &mut Vec<Pnt>) -> Result<bool> {
         let adelta = curve.last_parameter() - curve.first_parameter();
         if adelta == 0.0 {
-            return false;
+            return Ok(false);
         }
         let ak = ((last - first) / adelta).ceil() as i32;
         let mut nbp = 100 * ak;
@@ -701,39 +690,27 @@ impl ShapeAnalysisCurve {
             Curve::Trimmed(t) => return Self::get_sample_points_3d(t.basis_curve(), first, last, seq),
             _ => {}
         }
-        let Ok(gac) = GeomAdaptorCurve::new(curve) else {
-            return false;
-        };
+        let gac = GeomAdaptorCurve::new(curve)?;
         let step = (last - first) / (nbp - 1) as f64;
         for i in 0..nbp - 1 {
-            if let Ok(p) = gac.d0(first + step * i as f64) {
-                seq.push(p);
-            }
+            seq.push(gac.d0(first + step * i as f64)?);
         }
-        if let Ok(p) = gac.d0(last) {
-            seq.push(p);
-        }
-        true
+        seq.push(gac.d0(last)?);
+        Ok(true)
     }
 
-    pub fn get_sample_points_2d(curve: &HCurve2d, first: f64, last: f64, seq: &mut Vec<Pnt2d>) -> bool {
-        let Ok(c) = Geom2dAdaptorCurve::with_bounds(curve, first, last) else {
-            return false;
-        };
-        let mut nbs = Geom2dCurveTool(&c).nb_samples_all().unwrap_or(2);
+    pub fn get_sample_points_2d(curve: &HCurve2d, first: f64, last: f64, seq: &mut Vec<Pnt2d>) -> Result<bool> {
+        let c = Geom2dAdaptorCurve::with_bounds(curve, first, last)?;
+        let mut nbs = Geom2dCurveTool(&c).nb_samples_all()?;
         if nbs > 2 {
             nbs *= 4;
         }
         let step = (last - first) / (nbs - 1) as f64;
         for i in 0..nbs - 1 {
-            if let Ok(p) = c.d0(first + step * i as f64) {
-                seq.push(p);
-            }
+            seq.push(c.d0(first + step * i as f64)?);
         }
-        if let Ok(p) = c.d0(last) {
-            seq.push(p);
-        }
-        true
+        seq.push(c.d0(last)?);
+        Ok(true)
     }
 
     pub fn is_closed(curve: &HCurve, preci: f64) -> bool {
@@ -781,37 +758,37 @@ fn search_for_extremum(
     last: f64,
     dir: Vec2d,
     mut par: f64,
-) -> Option<Pnt2d> {
+) -> Result<Option<Pnt2d>> {
     let mut nb_out = 0;
     let mut res = Pnt2d::new(0.0, 0.0);
     for _ in 0..10 {
         let prev_par = par;
-        let d2 = c2d.d2(par).ok()?;
+        let d2 = c2d.d2(par)?;
         res = d2.p;
         let det = d2.d2.dot(&dir);
         if det.abs() < 1e-10 {
-            return Some(res);
+            return Ok(Some(res));
         }
         par -= d2.d1.dot(&dir) / det;
         if (par - prev_par).abs() < precision::p_confusion() {
-            return Some(res);
+            return Ok(Some(res));
         }
         if par < first {
             nb_out += 1;
             if nb_out > 3 || prev_par == first {
-                return None;
+                return Ok(None);
             }
             par = first;
         }
         if par > last {
             nb_out += 1;
             if nb_out > 3 || prev_par == last {
-                return None;
+                return Ok(None);
             }
             par = last;
         }
     }
-    Some(res)
+    Ok(Some(res))
 }
 
 fn line_from_curve2d(c: &HCurve2d) -> Option<Line2d> {

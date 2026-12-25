@@ -3034,7 +3034,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
     // pcurve1/pcurve2 (and rebuild degenerated pole edges) so the UV loop is CCW.
     if !is_plane && has_seams {
         let (wd, _) = WireData::from_wire(&wire, true, true);
-        let cross = tot_cross_2d(&wd, face_fwd);
+        let cross = tot_cross_2d(&wd, face_fwd).unwrap_or(0.);
         if cross < -1e-6 {
             let mut swapped = HashSet::new();
             for e in edges {

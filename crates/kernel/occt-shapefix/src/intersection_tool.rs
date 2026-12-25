@@ -28,22 +28,22 @@ struct Side {
 }
 
 impl Side {
-    fn new(edge: &Edge, face: &Face) -> Option<Side> {
-        let (c, a, b) = ShapeAnalysisEdge::new().pcurve_face(edge, face, false);
-        Some(Side { edge: edge.clone(), a, b, curve: Geom2dAdaptorCurve::new(&c?).ok()? })
+    fn new(edge: &Edge, face: &Face) -> Result<Option<Side>> {
+        let (Some(c), a, b) = ShapeAnalysisEdge::new().pcurve_face(edge, face, false) else { return Ok(None) };
+        Ok(Some(Side { edge: edge.clone(), a, b, curve: Geom2dAdaptorCurve::new(&c)? }))
     }
-    fn domain(&self) -> Option<Domain> {
+    fn domain(&self) -> Result<Domain> {
         const TOLINT: f64 = 1.0e-10;
-        Some(Domain::new(&self.curve.value(self.a).ok()?, self.a, TOLINT, &self.curve.value(self.b).ok()?, self.b, TOLINT))
+        Ok(Domain::new(&self.curve.value(self.a)?, self.a, TOLINT, &self.curve.value(self.b)?, self.b, TOLINT))
     }
     fn point(&self, surf: &ShapeAnalysisSurface, param: f64) -> Result<Pnt> {
         point_on_edge(&self.edge, surf, &self.curve, param)
     }
-    fn intersect(&self, other: &Side) -> Option<GInter> {
+    fn intersect(&self, other: &Side) -> Result<Option<GInter>> {
         const TOLINT: f64 = 1.0e-10;
         let mut inter = GInter::new();
-        inter.perform_domains(&self.curve, &self.domain()?, &other.curve, &other.domain()?, TOLINT, TOLINT).ok()?;
-        inter.is_done().then_some(inter)
+        inter.perform_domains(&self.curve, &self.domain()?, &other.curve, &other.domain()?, TOLINT, TOLINT)?;
+        Ok(inter.is_done().then_some(inter))
     }
     /// The end that a common piece from `p1` to `p2` reaches: the vertex, how far it is, the end of the edge to keep and
     /// where to cut.
@@ -96,27 +96,26 @@ pub(crate) fn point_on_edge(edge: &Edge, surf: &ShapeAnalysisSurface, c: &Geom2d
 }
 
 /// The box around the pcurve of an edge.
-fn box_of(edge: &Edge, face: &Face) -> Option<BndBox2d> {
-    let (c, cf, cl) = ShapeAnalysisEdge::new().pcurve_face(edge, face, false);
-    let c = c?;
+fn box_of(edge: &Edge, face: &Face) -> Result<Option<BndBox2d>> {
+    let (Some(c), cf, cl) = ShapeAnalysisEdge::new().pcurve_face(edge, face, false) else { return Ok(None) };
     let outside = matches!(&*c, Curve2d::BSpline(_)) && (cf < c.first_parameter() || cl > c.last_parameter());
     let gac = if outside { Geom2dAdaptorCurve::new(&c) } else { Geom2dAdaptorCurve::with_bounds(&c, cf, cl) };
     let mut b = BndBox2d::new();
-    geom_bnd_lib2d::add_curve2d(&gac.ok()?, CONFUSION, &mut b).ok()?;
-    Some(b)
+    geom_bnd_lib2d::add_curve2d(&gac?, CONFUSION, &mut b)?;
+    Ok(Some(b))
 }
 
 /// CreateBoxes2d: a box for each edge, and one around them all.
-fn create_boxes_2d(sewd: &WireData, face: &Face, boxes: &mut Boxes) -> BndBox2d {
+fn create_boxes_2d(sewd: &WireData, face: &Face, boxes: &mut Boxes) -> Result<BndBox2d> {
     let mut total = BndBox2d::new();
     for i in 1..=sewd.nb_edges() {
         let e = sewd.edge(i);
-        if let Some(b) = box_of(&e, face) {
+        if let Some(b) = box_of(&e, face)? {
             bind(boxes, &e, b);
             total.add(&b);
         }
     }
-    total
+    Ok(total)
 }
 
 /// SelectIntPnt: of two points the one that lies inside more curves. With it, whether it lies inside each.
@@ -250,7 +249,7 @@ impl ShapeFixIntersectionTool {
     }
 
     /// Puts two edges into the wire in place of edge `num`.
-    fn set_split(&self, sewd: &mut WireData, face: &Face, num: i32, edge: &Edge, parts: (Edge, Edge), boxes: &mut Boxes) {
+    fn set_split(&self, sewd: &mut WireData, face: &Face, num: i32, edge: &Edge, parts: (Edge, Edge), boxes: &mut Boxes) -> Result<()> {
         let mut wd = WireData::new();
         wd.add_edge(&parts.0, 0);
         wd.add_edge(&parts.1, 0);
@@ -262,10 +261,11 @@ impl ShapeFixIntersectionTool {
             boxes.remove_from_index(i);
         }
         for e in [&parts.0, &parts.1] {
-            if let Some(b) = box_of(e, face) {
+            if let Some(b) = box_of(e, face)? {
                 bind(boxes, e, b);
             }
         }
+        Ok(())
     }
 
     /// SplitEdge1: splits edge `num` of the wire at a parameter.
@@ -275,7 +275,7 @@ impl ShapeFixIntersectionTool {
         }
         let edge = sewd.edge(num);
         let Some(parts) = self.split_edge(&edge, param, vert, face, preci)? else { return Ok(false) };
-        self.set_split(sewd, face, num, &edge, parts, boxes);
+        self.set_split(sewd, face, num, &edge, parts, boxes)?;
         Ok(true)
     }
 
@@ -294,7 +294,7 @@ impl ShapeFixIntersectionTool {
             self.cut_edge(&parts.0, keep1, cut1, face)?;
             self.cut_edge(&parts.1, keep2, cut2, face)?;
         }
-        self.set_split(sewd, face, num, &edge, parts, boxes);
+        self.set_split(sewd, face, num, &edge, parts, boxes)?;
         Ok(true)
     }
 
@@ -382,7 +382,7 @@ impl ShapeFixIntersectionTool {
             max_tol_vert = self.max_tol;
         }
         let mut boxes = Boxes::new();
-        create_boxes_2d(sewd, face, &mut boxes);
+        create_boxes_2d(sewd, face, &mut boxes)?;
         let Some(surf) = surface_of(face) else { return Ok(false) };
         let sas = ShapeAnalysisSurface::new(surf)?;
         *nb_split = 0;
@@ -423,8 +423,8 @@ impl ShapeFixIntersectionTool {
         if b1.is_out(&b2) {
             return NEXT;
         }
-        let (Some(s1), Some(s2)) = (Side::new(&edge1, face), Side::new(&edge2, face)) else { return Ok(None) };
-        let Some(inter) = s1.intersect(&s2) else { return NEXT };
+        let (Some(s1), Some(s2)) = (Side::new(&edge1, face)?, Side::new(&edge2, face)?) else { return Ok(None) };
+        let Some(inter) = s1.intersect(&s2)? else { return NEXT };
         let nb_points = inter.nb_points()?;
         if nb_points > 0 && nb_points < 3 {
             let (ip, mid1, mid2) = select_int_pnt(&inter)?;
@@ -722,7 +722,7 @@ impl ShapeFixIntersectionTool {
         let mut wire_boxes: Vec<BndBox2d> = Vec::new();
         for w in &wires {
             let mut boxes = Boxes::new();
-            wire_boxes.push(create_boxes_2d(&WireData::from_wire(&as_w(w), true, true).0, face, &mut boxes));
+            wire_boxes.push(create_boxes_2d(&WireData::from_wire(&as_w(w), true, true).0, face, &mut boxes)?);
             edge_boxes.push(boxes);
         }
         let mut is_done = false;
@@ -761,12 +761,12 @@ impl ShapeFixIntersectionTool {
                     wires[n1] = new1.clone();
                     wire1 = new1;
                     boxes1.clear();
-                    wire_boxes[n1] = create_boxes_2d(&sewd1, face, boxes1);
+                    wire_boxes[n1] = create_boxes_2d(&sewd1, face, boxes1)?;
                     let new2 = sewd2.wire().into_shape();
                     ctx.replace(&wire2, &new2);
                     wires[n2] = new2;
                     boxes2.clear();
-                    wire_boxes[n2] = create_boxes_2d(&sewd2, face, boxes2);
+                    wire_boxes[n2] = create_boxes_2d(&sewd2, face, boxes2)?;
                 }
             }
         }
@@ -797,8 +797,8 @@ impl ShapeFixIntersectionTool {
         if b1.is_out(&b2) {
             return NEXT;
         }
-        let (Some(s1), Some(s2)) = (Side::new(edge1, face), Side::new(&edge2, face)) else { return NEXT };
-        let Some(inter) = s1.intersect(&s2) else { return NEXT };
+        let (Some(s1), Some(s2)) = (Side::new(edge1, face)?, Side::new(&edge2, face)?) else { return NEXT };
+        let Some(inter) = s1.intersect(&s2)? else { return NEXT };
         let nb_points = inter.nb_points()?;
         if nb_points > 0 && nb_points < 3 {
             let (ip, mid1, mid2) = select_int_pnt(&inter)?;

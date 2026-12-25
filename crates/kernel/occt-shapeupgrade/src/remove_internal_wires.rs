@@ -106,19 +106,19 @@ impl RemoveInternalWires {
 
     fn finish(&mut self) -> Result<bool> {
         if self.remove_face_mode {
-            self.remove_small_faces();
+            self.remove_small_faces()?;
         }
         self.result = self.tool.context().apply(&self.shape);
         Ok(self.status(Status::Done))
     }
 
     fn remove_small_wires(&mut self, f: &Face, only: Option<&Shape>) -> Result<()> {
-        let outer = outer_wire(f);
+        let outer = outer_wire(f)?;
         for w in TIter::of(f) {
             if w.shape_type() != ShapeEnum::Wire || w.is_same(&outer) || only.is_some_and(|o| !o.is_same(&w)) {
                 continue;
             }
-            if contour_area(&as_w(&w)) >= self.min_area - CONFUSION {
+            if contour_area(&as_w(&w))? >= self.min_area - CONFUSION {
                 continue;
             }
             self.tool.context().remove(&w);
@@ -133,7 +133,7 @@ impl RemoveInternalWires {
         Ok(())
     }
 
-    fn remove_small_faces(&mut self) {
+    fn remove_small_faces(&mut self) -> Result<()> {
         let ctx = self.tool.context();
         for w in self.removed_wires.clone() {
             let mut candidates = IndexedMapOfShape::new();
@@ -149,13 +149,14 @@ impl RemoveInternalWires {
                     if f.is_null() || cut.by_ref().any(|c| f.is_same(&ctx.apply(c))) {
                         continue;
                     }
-                    if TIter::new(&outer_wire(&as_f(&f)), false, true).any(|x| e.is_same(&x)) {
+                    let outer = outer_wire(&as_f(&f))?;
+                    if TIter::new(&outer, false, true).any(|x| e.is_same(&x)) {
                         candidates.add(&f);
                     }
                 }
             }
             for f in candidates.iter() {
-                let mut wd = WireData::from_wire(&outer_wire(&as_f(f)), true, true).0;
+                let mut wd = WireData::from_wire(&outer_wire(&as_f(f))?, true, true).0;
                 let mut has_other = false;
                 for n in 1..=wd.nb_edges() {
                     if wd.is_seam(n) {
@@ -179,5 +180,6 @@ impl RemoveInternalWires {
         if !self.removed_faces.is_empty() {
             self.status |= encode_status(Status::Done2);
         }
+        Ok(())
     }
 }

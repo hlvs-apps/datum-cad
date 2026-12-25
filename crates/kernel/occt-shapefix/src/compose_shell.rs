@@ -1132,7 +1132,7 @@ impl ShapeFixComposeShell {
             let mut shift_next = Vec2d::new(0., 0.);
             if self.closed_mode && closed_dir != 0 {
                 let mut bx = occt_bnd::BndBox2d::new();
-                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, f, l, 41, true, &mut bx);
+                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, f, l, 41, true, &mut bx)?;
                 let (umin, vmin, umax, vmax) = bx.get()?;
                 let by_u = closed_dir < 0;
                 let (x, period, bmin, bmax) = if by_u {
@@ -1748,7 +1748,7 @@ impl ShapeFixComposeShell {
                     for k in 1..=nbe {
                         let edge = if at_last { as_e(&wire.edge(nbe - k + 1).reversed()) } else { wire.edge(k) };
                         edge_tol = bt::tolerance_edge(&edge);
-                        if sae.end_tangent2d(&edge, &surf, &loc, false, &mut l_pnt, &mut l_vec, 1.0e-3) {
+                        if sae.end_tangent2d(&edge, &surf, &loc, false, &mut l_pnt, &mut l_vec, 1.0e-3)? {
                             found = true;
                             break;
                         }
@@ -1829,14 +1829,14 @@ impl ShapeFixComposeShell {
             if end_v.is_null() {
                 first_edge = wd.edge(1);
                 first_v = sae.first_vertex(&first_edge);
-                sae.end_tangent2d(&first_edge, &surf, &loc, false, &mut first_pnt, &mut first_tan, 1.0e-3);
+                sae.end_tangent2d(&first_edge, &surf, &loc, false, &mut first_pnt, &mut first_tan, 1.0e-3)?;
             }
             if index.is_some_and(|ix| shorts[ix] <= 0 || end_v.is_null()) {
                 last_edge = wd.edge(wd.nb_edges());
                 end_v = sae.last_vertex(&last_edge);
                 tol = tol_of(&end_v)?;
                 let mut k = wd.nb_edges();
-                while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3) {
+                while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3)? {
                     k -= 1;
                 }
                 if k < 1 {
@@ -1883,7 +1883,7 @@ impl ShapeFixComposeShell {
             let mut samepatch = false;
             let mut range: [i32; 4] = seqw[i].get_patch_index(1).into();
             let (mut p2d, mut vec) = (Pnt2d::new(0., 0.), Vec2d::new(0., 0.));
-            sae.end_tangent2d(&wd.edge(1), &surf, &loc, false, &mut p2d, &mut vec, 0.);
+            sae.end_tangent2d(&wd.edge(1), &surf, &loc, false, &mut p2d, &mut vec, 0.)?;
             for (j, w) in wires.iter().enumerate() {
                 for k in 1..=w.nb_edges() {
                     let e = w.edge(k);
@@ -1895,7 +1895,7 @@ impl ShapeFixComposeShell {
                         continue;
                     }
                     let mut pp = Pnt2d::new(0., 0.);
-                    sae.end_tangent2d(&e, &surf, &loc, false, &mut pp, &mut vec, 0.);
+                    sae.end_tangent2d(&e, &surf, &loc, false, &mut pp, &mut vec, 0.)?;
                     let dist = pp.square_distance(&p2d);
                     if (sp && !samepatch) || best.is_none() || mindist > dist {
                         best = Some((j, k));
@@ -1926,7 +1926,7 @@ impl ShapeFixComposeShell {
         let sae = ShapeAnalysisEdge::new();
         for i in 1..=wire.nb_edges() {
             if let (Some(c2d), cf, cl) = sae.pcurve_face(&wire.edge(i), &self.face, false) {
-                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, cf, cl, 3, false, &mut bx);
+                ShapeAnalysisCurve::new().fill_bnd_box(&c2d, cf, cl, 3, false, &mut bx)?;
             }
         }
         if bx.is_void() {
@@ -2221,13 +2221,13 @@ impl ShapeFixComposeShell {
                 }
                 if !bt::same_range(&new_edge) {
                     let etmp = if ismanifold { sbe.copy(&new_edge, false) } else { sbe.copy(&as_e(&new_edge.oriented(Orientation::Forward)), false) };
-                    sfe.fix_add_curve3d(&etmp);
+                    sfe.fix_add_curve3d(&etmp)?;
                     if let (Some(c3d), cf, cl) = sae.curve3d(&etmp, false) {
                         b.update_edge_curve(&new_edge, Some(c3d), &Location::default(), 0.)?;
                         sbe.set_range_3d(&new_edge, cf, cl);
                     }
                 } else {
-                    sfe.fix_add_curve3d(&new_edge);
+                    sfe.fix_add_curve3d(&new_edge)?;
                 }
                 w.wire_data_mut().set(&new_edge, j);
             }

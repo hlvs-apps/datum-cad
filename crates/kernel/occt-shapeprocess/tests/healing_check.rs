@@ -189,7 +189,7 @@ fn deviation_of_a_pcurve_over_another_range() {
     Builder.same_range(&e, false).unwrap();
     Builder.same_parameter(&e, false).unwrap();
     let mut q = ShapeAnalysisEdge::new();
-    let (_, deviation) = q.check_same_parameter(&e, 23);
+    let (_, deviation) = q.check_same_parameter(&e, 23).unwrap();
     assert!(deviation < 1e-5, "{deviation}");
 }
 

@@ -550,7 +550,7 @@ impl ShapeAnalysisWire {
                 self.status_edge_curves |= encode_status(Status::Fail6);
             }
 
-            sae.check_same_parameter(&e, 23);
+            sae.check_same_parameter(&e, 23)?;
             if sae.status(Status::Done) {
                 self.status_edge_curves |= encode_status(Status::Done7);
             }
