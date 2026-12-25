@@ -14,7 +14,8 @@ use std::f64::consts::TAU;
 use common::splines::{drop, Spline};
 use common::tessellated::read;
 use datum_core::geom::{
-    GeometryBackend, Handle, OutlinePoint, PathSpec, PathSpecKind, ProfileAxis,
+    circle_outline, BooleanOp, GeometryBackend, Handle, OutlinePoint, PathSpec, PathSpecKind,
+    ProfileAxis,
 };
 use datum_occt::OcctBackend;
 
@@ -1625,4 +1626,84 @@ fn a_hollow_ball_and_a_post_are_one_solid() {
     assert!(b.valid_single_solid(whole).expect("checked"), "one solid");
     let common = b.common_volume(hollow, stands).expect("common");
     assert!((common - both).abs() < 0.5, "{common}, not {both}");
+}
+
+// Value: protects=the gap of parts that fit into each other with the same play everywhere is told: a disc in a
+// ring, a ball in its socket, a ring in its groove, in any pose, in the middle or a little beside it; fails_when=
+// the search for the nearest places cuts such faces up until its looks are used up (a disc of 300 mm with
+// 0.02 mm of play, 400 balls in their sockets: INDETERMINATE for a right design); why_new=the known gaps of the
+// other pairs are at one place; seam=Carrier::apart, limit_crossing_looks; no_claim=walls that are no plane,
+// cylinder, cone, ball or ring
+#[test]
+fn a_play_that_is_the_same_everywhere_is_told() {
+    struct Limit;
+    impl Drop for Limit {
+        fn drop(&mut self) {
+            datum_occt::limit_crossing_looks(0);
+        }
+    }
+    let _whole = Limit;
+    datum_occt::limit_crossing_looks(60_000);
+    let mut r = Random(11);
+    let ring = |b: &mut OcctBackend, radius: f64, tube: f64| {
+        let outline = circle_outline((radius, 0.0), tube).to_vec();
+        let face = b.profile_outline(&outline).expect("circle");
+        b.revolve_profile(face, ProfileAxis::Y, TAU).expect("ring")
+    };
+    for (what, play) in [0, 1, 2]
+        .into_iter()
+        .flat_map(|what| [0.02, 0.2].map(|play| (what, play)))
+    {
+        let mut b = backend();
+        // What fits, what is taken out for it, and the block that is taken from.
+        let [part, room, block] = match what {
+            0 => {
+                let room = b.cylinder(300.0 + 2.0 * play, 24.0).unwrap();
+                [
+                    b.cylinder(300.0, 20.0).unwrap(),
+                    b.translate(room, 0.0, 0.0, -2.0).unwrap(),
+                    b.cylinder(340.0, 20.0).unwrap(),
+                ]
+            }
+            1 => {
+                let block = b.box3(100.0, 100.0, 50.0).unwrap();
+                [
+                    b.sphere(60.0).unwrap(),
+                    b.sphere(60.0 + 2.0 * play).unwrap(),
+                    b.translate(block, -50.0, -50.0, -50.0).unwrap(),
+                ]
+            }
+            _ => {
+                let block = b.cylinder(100.0, 10.0).unwrap();
+                [
+                    ring(&mut b, 30.0, 4.0),
+                    ring(&mut b, 30.0, 4.0 + play),
+                    b.translate(block, 0.0, 0.0, -10.0).unwrap(),
+                ]
+            }
+        };
+        let block = b
+            .construct(BooleanOp::Cut, &[block, room])
+            .expect("the room");
+        for beside in [0.0, 0.5 * play] {
+            // (The ring goes deeper into its groove: again it is as near all round.)
+            let way = if what == 2 {
+                [0.0, 0.0, -beside]
+            } else {
+                [beside, 0.0, 0.0]
+            };
+            let (axis, turn) = (r.direction(), r.within(0.0, TAU));
+            let at = [0; 3].map(|_| r.within(-200.0, 200.0));
+            let moved = b.translate(part, way[0], way[1], way[2]).unwrap();
+            let [x, y] = [moved, block].map(|h| b.locate(h, axis, turn, at).expect("placed"));
+            let is = b.separation(x, y);
+            let told = format!("{what}, play {play}, {beside} beside: {is:?}");
+            assert!(
+                is.is_ok_and(|is| (is - play + beside).abs() < 1e-5),
+                "{told}"
+            );
+            assert_eq!(b.separation_exceeds(x, y, 0.4 * play), Ok(true), "{told}");
+            assert_eq!(b.separation_exceeds(x, y, 1.1 * play), Ok(false), "{told}");
+        }
+    }
 }

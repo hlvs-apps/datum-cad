@@ -168,6 +168,8 @@ fn fem_source_hash(manifest: &str) -> String {
         "src/boolean.h",
         "src/bounds.cpp",
         "src/bounds.h",
+        "src/carriers.cpp",
+        "src/carriers.h",
         "src/chords.cpp",
         "src/chords.h",
         "src/cone_crossing.cpp",
@@ -226,6 +228,8 @@ const SHIM_SOURCES: &[&str] = &[
     "src/boolean.cpp",
     "src/boolean.h",
     "src/boxes.h",
+    "src/carriers.cpp",
+    "src/carriers.h",
     "src/chords.cpp",
     "src/chords.h",
     "src/cone_crossing.cpp",
@@ -339,6 +343,7 @@ fn main() {
     // After the shim, which needs it.
     cxx_build::bridges(Vec::<&str>::new())
         .file("src/bounds.cpp")
+        .file("src/carriers.cpp")
         .file("src/chords.cpp")
         .file("src/crossings.cpp")
         .file("src/hulls.cpp")

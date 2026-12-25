@@ -3099,13 +3099,23 @@ static std::unique_ptr<SolidBoolean> boolean_made(
 static TopoDS_Shape boolean_of(BooleanKind kind, const char* name,
                                const std::vector<TopoDS_Shape>& operands,
                                const std::vector<std::size_t>* handles = nullptr,
-                               FaceHist* hist = nullptr, FaceShares* shares = nullptr) {
+                               FaceHist* hist = nullptr, FaceShares* shares = nullptr,
+                               bool* searched = nullptr) {
   const std::vector<TopoDS_Shape> shapes = imprint_crossings(operands);
   LineSearch lines(shapes);
+  if (searched != nullptr) {
+    *searched = lines.complete();
+  }
   const auto in_turn = [&] {
     TopoDS_Shape so_far = operands.front();
+    bool all = true;
     for (std::size_t k = 1; k < operands.size(); ++k) {
-      so_far = boolean_of(kind, name, {so_far, operands[k]});
+      bool one = false;
+      so_far = boolean_of(kind, name, {so_far, operands[k]}, nullptr, nullptr, nullptr, &one);
+      all = all && one;
+    }
+    if (searched != nullptr) {
+      *searched = all;
     }
     return so_far;
   };
@@ -3200,8 +3210,9 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
     }
   }
   CheckedBoolean out;
+  bool searched = false;
   try {
-    out.shape = boolean_of(kind, name, operands, &handles, &out.hist, shares.get());
+    out.shape = boolean_of(kind, name, operands, &handles, &out.hist, shares.get(), &searched);
   } catch (const WrongBoolean& wrong) {
     throw WrongBoolean(wrong.what() + triangle_remedy(operands));
   }
@@ -3226,7 +3237,7 @@ static CheckedBoolean checked_boolean(const OcctCtx& ctx, BooleanKind kind, cons
   require_shared(kind == BooleanKind::Cut    ? Makes::Difference
                  : kind == BooleanKind::Fuse ? Makes::Union
                                              : Makes::Intersection,
-                 name, operands, out.shape);
+                 name, operands, out.shape, searched);
   if (wanted == VolumeOf::Check && !bounded) {
     return out;
   }
@@ -10388,7 +10399,8 @@ static double in_tolerances(const TopoDS_Shape& s) {
 // is and how far its volume may be off: where no attempt agrees with that measurement, it is between
 // the two. Every other question (interference, collision, insertion, motion) does without, but where
 // one of the two is made of triangles: there no answer that is not what `TriangleCheck` measures
-// counts.
+// counts. What that cannot measure is held against the search for crossings alone, as that of any other
+// two is, where that could look everywhere.
 static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, gp_Pnt* centre,
                                const SolidFacts* facts_a, const SolidFacts* facts_b,
                                const Overlap* seen = nullptr, CommonAt* about = nullptr) {
@@ -10396,7 +10408,8 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
   SharedByTwo shared(lines, seen);
   TriangleCheck own(sa, sb);
   const auto fits = [&](double volume) {
-    return seen == nullptr ? own.allows(volume) : seen->can_be(volume);
+    return seen == nullptr ? own.allows(volume) || (own.unknown() && lines.complete())
+                           : seen->can_be(volume);
   };
   // (A verdict on two bodies takes 1e-4 mm³ for none.)
   const auto known = [](const Integral& v) {
@@ -10459,7 +10472,7 @@ static Integral checked_common(const TopoDS_Shape& sa, const TopoDS_Shape& sb, g
       return believed(first);
     }
   }
-  if (own.unknown()) {
+  if (own.unknown() && !lines.complete()) {
     throw std::runtime_error("common_volume: " + own.why(vol));
   }
   const auto again = [&](double fuzzy) -> std::optional<Integral> {

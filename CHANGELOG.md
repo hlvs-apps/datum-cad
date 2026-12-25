@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`clearance` finds the nearest place on curved faces and edges.** A cone and a cylinder read 9.01 mm where 8.93 mm are
   right, so an obligation could pass falsely (#180).
 - Two equal curved parts in one place no longer read as 0 mm³ shared.
+- **Parts with a few flat faces at small angles are no longer left undecided.** Since v0.43.1.0 a collision check of two
+  such parts was INDETERMINATE where their large curved faces could not be measured closely enough.
 - **`fillet_in`, `chamfer_in` and FEM regions** no longer take an edge or a face through a narrow notch in a region with a
   free-form face (#63).
 - A `fillet_in` that the kernel gives up on is an error (E0430) and no longer a crash.
@@ -26,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Where only a range is known, `interference` and `datum assembly` pass or fail if both of its ends do, and the report
   shows the range.
-- Some booleans of rings that cross at a small angle are still refused. That takes up to 5 s now, up from 0.1 s (#225).
+- Some booleans of rings that cross at a small angle are still refused. That takes some seconds now, up from 0.1 s (#225).
 - Some plain pairs of rings that were built before are refused (E0417), because the kernel leaves two faces that do not
   meet; a later cut of such a solid could silently do nothing (#235).
 - An obligation with `==` passes where the whole range of the value lies within its tolerance.

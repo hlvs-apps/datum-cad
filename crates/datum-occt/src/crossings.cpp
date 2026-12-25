@@ -44,6 +44,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 
+#include "src/carriers.h"
 #include "src/bounds.h"
 #include "src/hulls.h"
 #include "src/shape_box.h"
@@ -848,8 +849,10 @@ struct Crosser::Faces {
     bool is_edge;
     bool flat = false, ruled = false;  // of a face; and a straight edge is both
     std::array<double, 6> box;
+    Carrier on;
 
-    explicit Known(const TopoDS_Shape& of) : shape(of), is_edge(of.ShapeType() == TopAbs_EDGE) {
+    explicit Known(const TopoDS_Shape& of)
+        : shape(of), is_edge(of.ShapeType() == TopAbs_EDGE), on(of) {
       if (is_edge) {
         double from = 0.0, to = 0.0;
         const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(shape), from, to);
@@ -1098,6 +1101,13 @@ std::optional<double> Crosser::nearer(const TopoDS_Shape& a, const TopoDS_Shape&
   for (const Faces::Pair& pair : pairs) {
     if (pair.far >= gap - exact) {
       break;  // (a nearer place was found)
+    }
+    // Two that run beside each other are as near everywhere: no piece of them could be left out. And a
+    // circle in the plane of a face crosses its border, or is nearest to that (both are pairs of edges), or
+    // lies in it with its ends, which the kernel tells.
+    if (Carrier::apart(pair.x->on, pair.x->box, pair.y->on, pair.y->box) >= gap - exact ||
+        Carrier::in_one_plane(pair.x->on, pair.y->on)) {
+      continue;
     }
     Sheet *x = pair.x->read(), *y = pair.y->read();
     if (x == nullptr || y == nullptr ||

@@ -49,7 +49,8 @@ class TriangleCheck {
   std::vector<Integral> seen_;
 };
 
-// Throws where `a` and `b`, between which the kernel finds a gap, share a volume.
+// Throws where `a` and `b`, between which the kernel finds a gap, share a volume. Where that cannot be
+// measured: where their faces cross, or not all of them could be looked at (`Crosser`).
 void require_apart(const TopoDS_Shape& a, const TopoDS_Shape& b);
 
 // What a boolean of the first of its operands with the others makes.
@@ -57,9 +58,10 @@ enum class Makes { Difference, Union, Intersection };
 
 // Throws (E0417) where one of `operands` holds a body of triangles and the volume of `result`, what the
 // kernel made of them, is not what follows from the volumes that each two of them share. `name` is the
-// boolean's.
+// boolean's. Where that cannot be measured it throws, too, unless the crossings of their faces were
+// `searched` everywhere: then the result is as good as that of any other bodies.
 void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shape>& operands,
-                    const TopoDS_Shape& result);
+                    const TopoDS_Shape& result, bool searched);
 
 // What to do where a boolean of `operands` is refused and one of them holds a body of triangles, to be put
 // behind the reason. Empty where none does.

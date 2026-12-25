@@ -37,6 +37,7 @@
 #include <gp_Dir.hxx>
 #include <gp_XYZ.hxx>
 
+#include "src/crossings.h"
 #include "src/overlap.h"
 
 namespace datum_occt {
@@ -260,13 +261,21 @@ std::string TriangleCheck::why(double volume) const {
 
 void require_apart(const TopoDS_Shape& a, const TopoDS_Shape& b) {
   TriangleCheck check(a, b);
-  if (!check.allows(0.0)) {
-    throw std::runtime_error(check.why(0.0));
+  if (check.allows(0.0)) {
+    return;
   }
+  if (check.unknown()) {
+    Crosser crosser;
+    const Crossings seen = crosser.between(a, b, true);
+    if (seen.complete && seen.found.empty()) {
+      return;
+    }
+  }
+  throw std::runtime_error(check.why(0.0));
 }
 
 void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shape>& operands,
-                    const TopoDS_Shape& result) {
+                    const TopoDS_Shape& result, bool searched) {
   if (!any_of_triangles(operands)) {
     return;
   }
@@ -316,6 +325,7 @@ void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shap
     return std::tie(x.later, x.earlier, x.a, x.b) < std::tie(y.later, y.earlier, y.a, y.b);
   });
   std::string wrong = std::string("the result could not be checked: ") + NOT_KNOWN;
+  bool known = false;
   for (const Along along : ALL) {
     // What each operand shares with those before it is no less than with one of them, and no more
     // than with each. (Of two operands that is one number.)
@@ -344,6 +354,7 @@ void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shap
     if (!std::isfinite(error)) {
       continue;
     }
+    known = true;
     const double low = makes == Makes::Difference     ? first - most
                        : makes == Makes::Union        ? whole - most
                        : operands.size() == 2         ? fewest
@@ -359,7 +370,9 @@ void require_shared(Makes makes, const char* name, const std::vector<TopoDS_Shap
             (operands.size() > 2 ? number(low) + " to " : std::string()) + measured({high, error}) +
             ". " + REMEDY;
   }
-  throw std::runtime_error(std::string("E0417: ") + name + ": " + wrong);
+  if (known || !searched) {
+    throw std::runtime_error(std::string("E0417: ") + name + ": " + wrong);
+  }
 }
 
 std::string triangle_remedy(const std::vector<TopoDS_Shape>& operands) {
