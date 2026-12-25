@@ -306,16 +306,35 @@ fn a_crossing_or_none() {
     }
 }
 
-/// A post in the inner corner of an angle touches it along an edge, which goes through the plane of its top at a corner of it.
-#[test]
-fn an_edge_in_a_corner_goes_through_nothing() {
+/// A prism along Z from `z` to `z + h` over this polygon.
+fn prism(corners: &[[f64; 2]], z: f64, h: f64) -> Shape {
     use occt_brepbuilder::{MakeFace, MakePolygon};
-    let corners = [(0.0, 0.0), (9.0, 0.0), (9.0, 4.0), (4.0, 4.0), (4.0, 9.0), (0.0, 9.0)].map(|(x, y)| Pnt::new(x, y, 0.0));
+    let corners: Vec<Pnt> = corners.iter().map(|[x, y]| Pnt::new(*x, *y, z)).collect();
     let plane = std::sync::Arc::new(occt_geom::Surface::Plane(occt_geom::Plane::from_pnt_dir(corners[0], Dir::DZ)));
     let outline = MakePolygon::from_points(&corners, true).unwrap();
     let face = MakeFace::surface_wire(&plane, outline.wire().unwrap(), true).unwrap();
-    let angle = occt_prim::prism::MakePrism::new(face.face_result().unwrap().as_shape(), &Vec3::new(0.0, 0.0, 3.0), false, true).unwrap();
-    let angle = Body::new(&angle.shape).unwrap();
+    occt_prim::prism::MakePrism::new(face.face_result().unwrap().as_shape(), &Vec3::new(0.0, 0.0, h), false, true).unwrap().shape
+}
+
+/// Two bars of many flat faces, one through the other: they cross, however many pairs of faces there are.
+#[test]
+fn bars_of_many_faces() {
+    let round: Vec<[f64; 2]> = (0..600).map(|k| (k as f64 * TAU / 600.0).sin_cos()).map(|(s, c)| [5.0 * c, 5.0 * s]).collect();
+    let bar = Body::new(&prism(&round, -30.0, 60.0)).unwrap();
+    for (off, near) in [(0.0, 0.0), (9.99, 0.0), (10.5, 0.5)] {
+        let lying = place([1.0, 0.01, 0.0], PI / 3.0, [off, 0.0, 0.0]);
+        let gap = nearest(&bar, &bar, &lying).unwrap().unwrap().distance;
+        assert!((gap - near).abs() < 1e-3, "{gap}, not {near}");
+        assert_eq!(within(&bar, &bar, &lying, 1e-7).unwrap().is_some(), near == 0.0, "{off}");
+        assert_eq!(crossing(&bar, &bar, &lying).unwrap().is_some(), near == 0.0, "{off}");
+    }
+}
+
+/// A post in the inner corner of an angle touches it along an edge, which goes through the plane of its top at a corner of it.
+#[test]
+fn an_edge_in_a_corner_goes_through_nothing() {
+    let corners = [[0.0, 0.0], [9.0, 0.0], [9.0, 4.0], [4.0, 4.0], [4.0, 9.0], [0.0, 9.0]];
+    let angle = Body::new(&prism(&corners, 0.0, 3.0)).unwrap();
     for (at, crosses) in [([4.0, 4.0], false), ([3.99, 4.0], true)] {
         let post = Solid { kind: Kind::Block([3.0, 3.0, 6.0]), place: place([0.0, 0.0, 1.0], 0.0, [at[0], at[1], -1.0]) };
         let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default()).unwrap();

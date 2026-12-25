@@ -222,7 +222,7 @@ impl Operand {
         Ok(place.map_or(0.0, |place| place.distance))
     }
 
-    /// Whether `p` lies in this solid.
+    /// Whether `p` lies in this solid, and not on its surface.
     fn has(&self, p: &Pnt) -> Answer<bool> {
         let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
         let side = match &mut *side {
@@ -230,7 +230,7 @@ impl Operand {
             none => none.insert(SolidClassifier::new(&self.shape)?),
         };
         side.perform(p, ON_A_FACE)?;
-        Ok(side.state() != State::Out)
+        Ok(side.state() == State::In)
     }
 }
 

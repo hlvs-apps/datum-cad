@@ -105,7 +105,8 @@ fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
 
 /// What two solids share.
 fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
-    if apart(a, b, TOUCHING)? {
+    // (Where that cannot be told the boolean has to say it.)
+    if apart(a, b, TOUCHING).unwrap_or(false) {
         // One of them is wholly in the other or has all of the other around it. (Where each holds a part of
         // the surface of the other, one lies around a hollow of the other.)
         let whole = |s: &Placed| -> Answer<Shared> {

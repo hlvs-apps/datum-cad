@@ -7,7 +7,7 @@ use occt_gp::{Pnt, Trsf};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
 use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Sheet, What};
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// Two points of two bodies.
 #[derive(Clone, Copy, Debug)]
@@ -30,10 +30,16 @@ pub fn nearest(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
     Search::new(a, b, place, f64::INFINITY, 0.0).run()
 }
 
-/// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest.
+/// A place where `a` and `b` are no farther than `reach` apart, if there is one. It need not be the nearest. An error where
+/// that cannot be told: the two are just as far apart all along.
 pub fn within(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<Option<Place>> {
     // (The first number above it: two that are just as far apart as it are within it.)
-    Search::new(a, b, place, reach.next_up(), reach).run()
+    let mut search = Search::new(a, b, place, reach.next_up(), reach);
+    let found = search.run()?;
+    if found.is_none() && search.looks > MOST {
+        return Err(Error::NotDone("whether two shapes come so near could not be told"));
+    }
+    Ok(found)
 }
 
 /// A place where a face of the one goes through a face or an edge of the other, well within both: there the insides of two
@@ -77,7 +83,9 @@ struct Search<'a> {
     best: f64,
     enough: f64,
     found: Option<Place>,
+    /// How many pairs of bent pieces were looked at, and how many pairs came at all.
     looks: usize,
+    count: usize,
     as_near: usize,
     /// Only places count where they go through one another.
     through: bool,
@@ -134,10 +142,10 @@ type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
     }
 
-    fn run(mut self) -> Result<Option<Place>> {
+    fn run(&mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
@@ -195,8 +203,12 @@ impl<'a> Search<'a> {
 
     /// What cannot come nearer than this is left out.
     fn limit(&self) -> f64 {
-        let same = if self.found.is_some() { SAME.max(1e-4 * self.best.min(1.0)) } else { 0.0 };
+        // (As long as there is no place nothing is left out that may be one.)
+        if self.found.is_none() {
+            return self.best;
+        }
         let tired = (self.looks as f64 / CAREFUL as f64).max(self.as_near as f64 / AS_NEAR as f64);
+        let same = SAME.max(1e-4 * self.best.min(1.0));
         self.best - if tired > 1.0 { same + 1e-6 * tired * tired * tired } else { same }
     }
 
@@ -208,7 +220,7 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        self.looks += 1;
+        self.count += 1;
         let between = sub(a.centre, self.place.point(b.centre));
         let limit = self.limit();
         if length(between) - a.reach - b.reach >= limit {
@@ -219,6 +231,7 @@ impl<'a> Search<'a> {
             if gap.off == 0.0 {
                 return self.meet_flat(a, b, &gap);
             }
+            self.looks += 1;
             if gap.falls_across(0, p, limit) || gap.falls_across(a.count, q, limit) {
                 return Ok(());
             }
@@ -229,7 +242,7 @@ impl<'a> Search<'a> {
                 (Some(p), Some(q)) => gap.holds([p, q], a.count, &self.place, limit),
                 _ => Holds::Unknown,
             };
-            let number = self.looks;
+            let number = self.count;
             self.pairs.push(Pair { a, b, least, flat, at, size: a.reach + b.reach, number, wait, holds });
         }
         Ok(())
