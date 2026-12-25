@@ -3,14 +3,13 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/{BRepBlend, ChFi3d, BRepFilletAPI}`.
+//! Port of OCCT 8.0.2 `ModelingAlgorithms/TKFillet/{BRepBlend, ChFi3d, BRepFilletAPI, FilletSurf}`.
 //!
 //! - [`chfi3d`]: `ChFi3d`, the builder of fillets and chamfers. Its module page says how the C++ types map.
 //! - [`brep_fillet_api`]: `BRepFilletAPI_MakeFillet` and `BRepFilletAPI_MakeChamfer` on top of it.
 //! - [`fillet_surf`]: `FilletSurf`, the surfaces of a fillet alone.
 //! - [`brep_blend`]: `BRepBlend`, the walk that finds the contacts of a blend.
-//! - [`geom_fill`], classes of other packages of OCCT that `ChFi3d` calls and
-//!   that have no crate yet.
+//! - [`geom_fill`]: classes of `GeomFill` that only `ChFi3d` calls.
 
 #![allow(
     clippy::too_many_arguments,

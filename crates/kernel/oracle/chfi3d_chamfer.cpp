@@ -100,7 +100,8 @@ int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
   std::string only = argc > 2 ? argv[2] : "";
   bool small = mode == "small", random = mode == "random", more = mode == "more";
-  hashes = !small && only.empty();
+  // On these OCCT raises the degree of a surface in place, so that only the numbers can be compared, not the texts.
+  static const std::set<std::string> RAISED = {"taper_round", "twist", "narrow_taper"};
   static const std::set<std::string> FEW = {"box", "pyramid4"};
   oracle::Out out;
   out.begin("chfi3d_chamfer");
@@ -111,6 +112,7 @@ int main(int argc, char **argv) {
   if (more || small) add(cornerBodies());
   if (!random && !more) { add(allBodies(false)); if (!small) add(walkBodies()); }
   for (auto &b : bs) {
+    hashes = !small && only.empty() && !RAISED.count(b.name);
     Index ix(b.s);
     IMap es, vs;
     TopExp::MapShapes(b.s, TopAbs_EDGE, es);
