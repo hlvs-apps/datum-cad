@@ -77,9 +77,9 @@ pub(crate) struct Level {
     pub solid: Handle,
     pub bottom: f64,
     pub top: f64,
-    /// The design itself says how high it is: a block or a cylinder, with bores right through it at most
-    /// ([`crate::history::shape_height`]).
-    pub plain: bool,
+    /// How wide (mm) the widest bore is (0: there is none) of a part the design itself says all of: a block or
+    /// a cylinder, with bores right through it at most ([`crate::history::widest_bore`]).
+    pub bore: Option<f64>,
 }
 
 /// Member `m`, whose placed solid is `solid`, in the stack: by its own height where the design
@@ -100,12 +100,12 @@ pub(crate) fn level(
         Some((height, z)) => (z, z + height),
         None => member_box(backend, solid).map(|b| (b.min[2], b.max[2]))?,
     };
-    let plain = known.is_some();
+    let bore = crate::history::widest_bore(design, part.shape);
     Some(Level {
         solid,
         bottom,
         top,
-        plain,
+        bore,
     })
 }
 

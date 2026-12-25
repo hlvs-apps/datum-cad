@@ -97,6 +97,24 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
     }
 }
 
+/// How wide (mm) the widest bore right through a shape whose [`shape_height`] is known is (0: it has none):
+/// besides those its base primitive, a block, a cylinder or a gear, has no holes. `None`: any other shape.
+pub(crate) fn widest_bore(design: &Design, id: ShapeId) -> Option<f64> {
+    shape_height(design, id)?;
+    let (mut cur, mut widest) = (id, 0.0_f64);
+    for _ in 0..=design.shapes.len() {
+        let s = design.shapes.get(cur.0)?;
+        match &s.kind {
+            ShapeKind::BoreHole { bore } => widest = widest.max(bore.value),
+            ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => {}
+            ShapeKind::Cone { .. } => return None,
+            _ => return Some(widest),
+        }
+        cur = *s.inputs.first()?;
+    }
+    None
+}
+
 /// The IR number [`shape_height`] reads — the height / `dz` / width slot of the base
 /// primitive, found by the same walk — or `None` exactly when [`shape_height`] is `None`.
 /// The parametric export expresses a legacy `+Z` stack offset by that slot's expression.

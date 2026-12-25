@@ -348,9 +348,11 @@ fn stacked(
     let mut why = NOT_ALL_LOOKED_AT.to_string();
     let found = found.unwrap_or_else(|e| {
         why = format!("their holes could not be measured ({})", e.message);
-        // (Of plain parts nothing depends on where it is, as far as their holes cannot be measured.)
+        // (Of a block or a cylinder the design says all, and where no bore of theirs lets the head through
+        // nothing depends on where the bolt is.)
+        let narrow = |p: Level| p.bore.is_some_and(|d| d < bolt.bears);
         InHoles {
-            complete: upper.plain && lower.plain,
+            complete: narrow(upper) && narrow(lower),
             ..Default::default()
         }
     });
@@ -488,7 +490,7 @@ fn lowest_beginning(
     (upper, lower): (Level, Level),
 ) -> Option<f64> {
     let Some(faces) = faces_up(backend, lower.solid) else {
-        return lower.plain.then_some(lower.top);
+        return lower.bore.map(|_| lower.top);
     };
     let there = backend.measure_bbox(upper.solid).ok()?;
     if faces.len() > MAX_FACES {

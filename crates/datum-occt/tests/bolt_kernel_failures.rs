@@ -139,7 +139,32 @@ fn it() -> Part {
 }
 ";
     let source = source.replace("OVER", over).replace("MORE", more);
-    let r = compile(&source);
+    let why = undecided_whatever_fails(&source);
+    assert!(why.contains("and not at another"), "{why}");
+}
+
+// Value: protects=a bolt between a plate and a disc with a bore each, wider than its head in the lower one, stays
+// undecided whatever the kernel fails at; fails_when=what the design says of the heights of such plain parts is
+// taken for an answer when their holes cannot be measured (ORDERED for a bolt that hangs in the bore); why_new=the
+// parts of the other test are made with `cut`; seam=the kernel's answers; no_claim=none
+#[test]
+fn a_wide_bore_in_a_plain_part_is_never_left_out() {
+    undecided_whatever_fails(
+        "struct Hole { d: Length }
+fn main() { process fdm; emit it(); }
+fn it() -> Part {
+    let base = bore_hole(cylinder(40mm, 20mm, datum_z()), 12mm, datum_z());
+    let lid = bore_hole(cylinder(40mm, 5mm, datum_z()), 3.4mm, datum_z());
+    bolt(provide(base.h, Hole { d: 3mm }), provide(lid.h, Hole { d: 3mm }), cap_screw(M3, 12));
+    return assembly(base, lid);
+}
+",
+    );
+}
+
+/// Holds the order of `source` to be undecided, and never found when one thing fails. Returns why it is.
+fn undecided_whatever_fails(source: &str) -> String {
+    let r = compile(source);
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.expect("an IR");
     let g = build_graph(&d);
@@ -155,7 +180,6 @@ fn it() -> Part {
     };
     let (found, why, asked) = outcome(0);
     assert_eq!(found, OrderOutcome::Indeterminate, "{why}");
-    assert!(why.contains("and not at another"), "{why}");
     let next = std::sync::atomic::AtomicUsize::new(1);
     std::thread::scope(|scope| {
         for _ in 0..8 {
@@ -173,4 +197,5 @@ fn it() -> Part {
             });
         }
     });
+    why
 }
