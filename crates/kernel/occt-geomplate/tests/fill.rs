@@ -47,7 +47,11 @@ fn build(c: &Value) -> Result<BuildPlateSurface> {
             PointConstraint::new(Pnt::new(v[0], v[1], v[2]), v[3] as i32, 1e-4)?
         });
     }
+    let start = std::time::Instant::now();
     b.perform()?;
+    if std::env::var_os("GPL_TIME").is_some() {
+        eprintln!("case {}: {:.6} s", c["c"], start.elapsed().as_secs_f64());
+    }
     Ok(b)
 }
 
