@@ -5454,6 +5454,8 @@ mod tests {
         assert!(measured.iter().all(Option::is_some), "both ends bear");
         // The case is one where the seat WOULD be written: the pushed mask is extruded from
         // the seat's own patches, and its prisms add curves to the bore edges.
+        // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
+        #[cfg(not(feature = "rust-kernel"))]
         assert!(
             exact_bytes(&mut b, seat) != before,
             "the pushing bearing no longer writes the seat: this test lost its case"
@@ -5521,6 +5523,8 @@ mod tests {
         assert!(measured.iter().all(Option::is_some), "both ends bear");
         // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
         // extrude the shared pad faces and add curves to their edges.
+        // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
+        #[cfg(not(feature = "rust-kernel"))]
         assert!(
             exact_bytes(&mut b, coil) != before,
             "the pushing bearing no longer writes the coil: this test lost its case"

@@ -165,7 +165,9 @@ fn solids_of(
                 Stand::Unclear if overlap => continue,
                 Stand::Unclear => return Ok(Err(INSIDE_ONE_ANOTHER)),
             };
-            if is_cavity(inner) == is_cavity(outer) && !overlap {
+            // One in another is a cavity only where the bodies were told apart already. (A mesh whose triangles are all
+            // the wrong way round would else count the body in its hollow.)
+            if !overlap {
                 return Ok(Err(INSIDE_ONE_ANOTHER));
             }
             let smaller = |known: usize| skins[outer].volume.abs() < skins[known].volume.abs();
