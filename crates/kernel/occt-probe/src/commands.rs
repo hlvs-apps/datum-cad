@@ -7,17 +7,11 @@ use crate::shapes::{boolean, build, distinct, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
-use occt_brepbuilder::MakeFace;
 use occt_brepextrema::nearest::{self, nearest};
-use occt_brepextrema::DistShapeShape;
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_classify::inter::Inter;
-use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_geom::{HSurface, Plane, Surface};
-use occt_gp::{Ax2, Ax3, Dir, Lin, Pln, Pnt, Trsf};
-use occt_topo::{Face, Shape, ShapeEnum, State};
-use std::sync::Arc;
+use occt_gp::{Dir, Lin, Pln, Pnt, Trsf};
+use occt_topo::{Shape, ShapeEnum, State};
 use std::time::Instant;
 
 pub fn run(arguments: &[String]) -> Outcome<()> {
