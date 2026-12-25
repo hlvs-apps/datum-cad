@@ -91,7 +91,8 @@ impl<'a> Two<'a> {
             let Some(rate) = self.ders(&now.x).and_then(|g| Self::rates(&g, now.t)) else { return (out, End::Lost) };
             let widest = (0..4).filter(|&i| rate[i].abs() > 1e-15).map(|i| self.step[i] / rate[i].abs()).fold(1e100, f64::min);
             let mut h = widest.min(wish);
-            let short = 0.5 * self.tol;
+            // (Beside a pole an angle turns within less than the tolerance.)
+            let short = (0.5 * self.tol).min(0.1 * widest);
             let next = loop {
                 if h < short {
                     break None;
@@ -116,7 +117,16 @@ impl<'a> Two<'a> {
             // The first border on the way.
             let over = |x: &Uv| (0..4).any(|i| x[i] < self.lo[i] || x[i] > self.hi[i]);
             if over(&next.x) {
-                return self.end_at_border(out, &now, &next);
+                if let Some(end) = self.at_border(&now, &next) {
+                    out.extend(end);
+                    return (out, End::Border);
+                }
+                // It may pass a hair beside the pole of a ball, which a long step jumps over.
+                if h > 2.0 * short {
+                    wish = 0.5 * h;
+                    continue;
+                }
+                return self.end_at_touch(out, &now, 2.0 * norm(sub(next.p, now.p)));
             }
             // It may go over a border and come back within the step.
             if h > 2.0 * short && self.peeks_out(&now, &rate, &next, h) {
@@ -157,7 +167,8 @@ impl<'a> Two<'a> {
         (steady && aside < TURN * h && dot(now.t, next.t) > TURN.cos()).then_some(next)
     }
 
-    fn end_at_border(&self, mut out: Vec<Uv>, now: &Stand, next: &Stand) -> (Vec<Uv>, End) {
+    /// The last points of a line that goes over a border between these two.
+    fn at_border(&self, now: &Stand, next: &Stand) -> Option<Vec<Uv>> {
         // The part of the step up to each border that is crossed, the nearest first.
         let mut cuts: Vec<(f64, usize, f64)> = Vec::new();
         for i in 0..4 {
@@ -180,21 +191,18 @@ impl<'a> Two<'a> {
             }
             let x = std::array::from_fn(|c| x[c].clamp(self.lo[c], self.hi[c]));
             // (A line of two points is no line.)
-            if let Some(g) = self.ders(&x) {
-                let far = norm(sub(g.p, now.p));
-                if far > 4.0 * self.tol {
-                    if let Some(middle) = self.solve(std::array::from_fn(|c| 0.5 * (now.x[c] + x[c])), &Fix::Ahead(now.p, now.t, 0.5 * far)) {
-                        out.push(middle);
-                    }
-                }
-                if far > 0.0 {
-                    out.push(x);
-                }
-                return (out, End::Border);
+            let Some(g) = self.ders(&x) else { continue };
+            let far = norm(sub(g.p, now.p));
+            let mut out = Vec::new();
+            if far > 4.0 * self.tol {
+                out.extend(self.solve(std::array::from_fn(|c| 0.5 * (now.x[c] + x[c])), &Fix::Ahead(now.p, now.t, 0.5 * far)));
             }
+            if far > 0.0 {
+                out.push(x);
+            }
+            return Some(out);
         }
-        let far = norm(sub(next.p, now.p));
-        self.end_at_touch(out, now, 2.0 * far)
+        None
     }
 
     /// Where the line goes through the pole of a surface, at which the parameter `i` has this value and the other one may
