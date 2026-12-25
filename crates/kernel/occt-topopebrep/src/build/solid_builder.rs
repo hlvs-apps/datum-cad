@@ -8,7 +8,9 @@
 
 use occt_topo::Shape;
 
-use crate::build::{BlockBuilder, BlockIterator, LoopSet, ShapeSetClass, ShellFaceSet, SolidAreaBuilder};
+use crate::build::{
+    BlockBuilder, BlockIterator, Loop, LoopSet, ShapeSetClass, ShellFaceClassifier, ShellFaceSet, SolidAreaBuilder,
+};
 use crate::error::{Error, Result};
 
 /// Builds the solids that a set of shells and faces bounds.
@@ -27,79 +29,100 @@ impl SolidBuilder {
 }
 
 impl SolidBuilder {
-    /// `TopOpeBRepBuild_SolidBuilder::TopOpeBRepBuild_SolidBuilder`, TopOpeBRepBuild_SolidBuilder.cxx line 28.
-    /// C++ defaults: `force_class = false`.
+    /// `TopOpeBRepBuild_SolidBuilder(SFS, ForceClass = false)`.
     pub fn from_shell_face_set(sfs: &mut ShellFaceSet, force_class: bool) -> Result<Self> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::TopOpeBRepBuild_SolidBuilder"))
+        let mut b = Self::new();
+        b.init_solid_builder(sfs, force_class)?;
+        Ok(b)
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::InitSolidBuilder`, TopOpeBRepBuild_SolidBuilder.cxx line 36.
+    /// `InitSolidBuilder`: finds which shells and faces bound which solid.
     pub fn init_solid_builder(&mut self, sfs: &mut ShellFaceSet, force_class: bool) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::InitSolidBuilder"))
+        self.make_loops(sfs)?;
+        let mut sfc = ShellFaceClassifier::new(&self.block_builder);
+        self.solid_area_builder.init_solid_area_builder(&mut self.loop_set, &mut sfc, force_class)
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::InitSolid`, TopOpeBRepBuild_SolidBuilder.cxx line 48.
-    pub fn init_solid(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::InitSolid"))
+    /// `InitSolid`: the number of solids.
+    pub fn init_solid(&mut self) -> i32 {
+        self.solid_area_builder.init_area()
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::MoreSolid`, TopOpeBRepBuild_SolidBuilder.cxx line 56.
-    pub fn more_solid(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::MoreSolid"))
+    pub fn more_solid(&self) -> bool {
+        self.solid_area_builder.more_area()
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::NextSolid`, TopOpeBRepBuild_SolidBuilder.cxx line 64.
-    pub fn next_solid(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::NextSolid"))
+    pub fn next_solid(&mut self) {
+        self.solid_area_builder.next_area();
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::InitShell`, TopOpeBRepBuild_SolidBuilder.cxx line 71.
-    pub fn init_shell(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::InitShell"))
+    /// `InitShell`: the number of shells of the current solid.
+    pub fn init_shell(&mut self) -> i32 {
+        self.solid_area_builder.init_loop()
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::MoreShell`, TopOpeBRepBuild_SolidBuilder.cxx line 79.
-    pub fn more_shell(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::MoreShell"))
+    pub fn more_shell(&self) -> bool {
+        self.solid_area_builder.more_loop()
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::NextShell`, TopOpeBRepBuild_SolidBuilder.cxx line 87.
-    pub fn next_shell(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::NextShell"))
+    pub fn next_shell(&mut self) {
+        self.solid_area_builder.next_loop();
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::IsOldShell`, TopOpeBRepBuild_SolidBuilder.cxx line 94.
+    /// `IsOldShell`: is the current shell one that was given, and not a block of faces?
     pub fn is_old_shell(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::IsOldShell"))
+        Ok(self.solid_area_builder.current_loop()?.get().is_shape())
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::OldShell`, TopOpeBRepBuild_SolidBuilder.cxx line 103.
+    /// `OldShell`.
     pub fn old_shell(&self) -> Result<Shape> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::OldShell"))
+        Ok(self.solid_area_builder.current_loop()?.get().shape().clone())
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::InitFace`, TopOpeBRepBuild_SolidBuilder.cxx line 112.
+    /// `InitFace`: the number of faces of the current shell, which has to be a block of faces.
     pub fn init_face(&mut self) -> Result<i32> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::InitFace"))
+        let l = self.solid_area_builder.current_loop()?.get();
+        if l.is_shape() {
+            return Err(Error::Domain("TopOpeBRepBuild_SolidBuilder:InitFace"));
+        }
+        self.block_iterator = *l.block_iterator();
+        self.block_iterator.initialize();
+        Ok(self.block_iterator.extent())
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::MoreFace`, TopOpeBRepBuild_SolidBuilder.cxx line 130.
-    pub fn more_face(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::MoreFace"))
+    pub fn more_face(&self) -> bool {
+        self.block_iterator.more()
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::NextFace`, TopOpeBRepBuild_SolidBuilder.cxx line 138.
-    pub fn next_face(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::NextFace"))
+    pub fn next_face(&mut self) {
+        self.block_iterator.next();
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::Face`, TopOpeBRepBuild_SolidBuilder.cxx line 145.
+    /// `Face()`.
     pub fn face(&self) -> Result<Shape> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::Face"))
+        Ok(self.block_builder.element_at(&self.block_iterator)?.clone())
     }
 
-    /// `TopOpeBRepBuild_SolidBuilder::MakeLoops`, TopOpeBRepBuild_SolidBuilder.cxx line 156.
+    /// `MakeLoops`: one loop for each shape of the set, then one for each block of connected elements.
     pub fn make_loops(&mut self, ss: &mut dyn ShapeSetClass) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_SolidBuilder::MakeLoops"))
+        make_loops(&mut self.block_builder, &mut self.loop_set, ss)
     }
+}
+
+/// `MakeLoops` of `TopOpeBRepBuild_SolidBuilder` and `TopOpeBRepBuild_FaceBuilder`.
+pub(crate) fn make_loops(bb: &mut BlockBuilder, loop_set: &mut LoopSet, ss: &mut dyn ShapeSetClass) -> Result<()> {
+    bb.make_block(ss)?;
+    let ll = loop_set.change_list_of_loop();
+    ll.clear();
+    ss.base_mut().init_shapes();
+    while ss.base().more_shapes() {
+        ll.push(Loop::new(ss.base().shape()?));
+        ss.base_mut().next_shape();
+    }
+    bb.init_block();
+    while bb.more_block() {
+        ll.push(Loop::from_block(bb.block_iterator()?));
+        bb.next_block();
+    }
+    Ok(())
 }
