@@ -1,8 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Boxes of parts of closed splines, wherever the part begins and however long it is: points on the part are in the box,
 //! and the box reaches no farther than the poles do. No answers of OCCT: its boxes are too small here (DEPARTURES.md).
-//! The points come from the curves and surfaces themselves: an adaptor, in OCCT as here, now and then gives a point far
-//! away for a parameter that is the end of the period but for its last digit.
 
 use occt_bnd::geom_bnd_lib::add_curve_range;
 use occt_bnd::geom_bnd_surface::add_surface_range;
@@ -279,6 +277,32 @@ fn a_whole_round_cut_out_is_the_same_curve() {
         let far = steps(range, 60).map(|t| t.min(range.1)).map(|t| cut.d0(t).unwrap().distance(&c.d0(t).unwrap())).fold(0.0, f64::max);
         if far > 1e-5 {
             bad.push(format!("case {case}: {range:?} of {knots:?}: {far:.3e} apart"));
+        }
+    }
+    assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
+}
+
+/// An adaptor gives the points of its curve and surface, also at a parameter that is the end of the period but for its
+/// last digits, some periods away. OCCT now and then gives a point far off the curve there (DEPARTURES.md).
+#[test]
+fn an_adaptor_stays_on_a_closed_spline() {
+    let mut r = Random(4);
+    let mut bad = vec![];
+    for case in 0..4000 {
+        let degree = 1 + r.below(6) as i32;
+        let (k, m, n) = knots(&mut r, degree, true);
+        let period = k[k.len() - 1] - k[0];
+        let c = Arc::new(Curve::BSpline(BSplineCurve::new((0..n).map(|_| point(&mut r, 20.0)).collect(), k.clone(), m.clone(), degree, true).unwrap()));
+        let poles: Vec<Pnt> = (0..3 * n).map(|_| point(&mut r, 20.0)).collect();
+        let s = Arc::new(Surface::BSpline(BSplineSurface::new(&poles, 3, &k, &[0.0, 1.0], &m, &[3, 3], degree, 2, true, false).unwrap()));
+        let (curve, surface) = (GeomAdaptorCurve::new(&c).unwrap(), GeomAdaptorSurface::new(&s).unwrap());
+        for _ in 0..30 {
+            let end = k[[0, k.len() - 1][r.below(2)]] + period * f64::from(r.below(9) as i32 - 4);
+            let u = f64::from_bits((end.to_bits() as i64 + r.below(9) as i64 - 4) as u64);
+            let off = curve.value(u).unwrap().distance(&c.d0(u).unwrap()).max(surface.value(u, 0.3).unwrap().distance(&s.d0(u, 0.3).unwrap()));
+            if off > 1e-9 {
+                bad.push(format!("case {case}: {off:.3e} at {u} of {:?}", (k[0], k.last())));
+            }
         }
     }
     assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
