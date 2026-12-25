@@ -15,10 +15,15 @@ occt-mesh = { path = "../occt-mesh" }
 occt-topo = { path = "../occt-topo" }
 occt-convert = { path = "../occt-convert" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-check = { path = "../occt-check" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
+occt-shapefix = { path = "../occt-shapefix" }
+occt-shapeprocess = { path = "../occt-shapeprocess" }
 occt-approx = { path = "../occt-approx" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = "1"
 

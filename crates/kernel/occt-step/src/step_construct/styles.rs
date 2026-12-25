@@ -1,18 +1,24 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `STEPConstruct_Styles`: which shape has which colour, in the entities of a file.
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::RenderingProperties;
-use crate::entities::step_repr::{ProductDefinitionShape, Representation, RepresentationContext, RepresentationItem};
-use crate::entities::step_shape::{ContextDependentShapeRepresentation, ShapeRepresentation};
+use crate::api_header_section::add_schema_identifier;
+use crate::destep::StepSchema;
+use crate::entities::step_basic::SizeSelect;
+use crate::entities::step_geom::GeometricRepresentationItem;
+use crate::entities::step_repr::{
+    ItemDefinedTransformation, ProductDefinitionShape, PropertyDefinitionRepresentation, Representation, RepresentationContext,
+    RepresentationItem, RepresentationRelationshipWithTransformation, RepresentedDefinition,
+};
+use crate::entities::step_shape::{ContextDependentShapeRepresentation, ShapeDefinitionRepresentation, ShapeRepresentation};
 use crate::entities::step_visual::*;
-use crate::entities::{text, EntityClass, Handle, Ref};
-use crate::error::{OrNull, Result, StepError};
+use crate::entities::{text, EntityClass, Handle, Ref, ToAny};
+use crate::error::{OrNull, Result};
 use crate::step_caf_control::Color;
 use crate::step_control::WorkSession;
-use crate::step_data::StepModel;
+use crate::step_data::{MemberClass, SelectMember, StepModel};
 use occt_topo::Shape;
 
 /// The entities of colours that were written already: `DPDCs` and `ColRGBs`.
@@ -22,7 +28,7 @@ pub struct ColorMap {
     others: BTreeMap<[u64; 3], Ref<Colour>>,
 }
 
-/// What `GetColors` finds. In C++ these are out parameters.
+/// What `GetColors` finds. In C++ these are out parameters, and [`StyleColours::is_any`] is what it gives back.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StyleColours {
     pub surface: Handle<Colour>,
@@ -31,6 +37,12 @@ pub struct StyleColours {
     pub rendering: RenderingProperties,
     /// The style is for a component of an assembly, not for a shape.
     pub is_component: bool,
+}
+
+impl StyleColours {
+    pub fn is_any(&self) -> bool {
+        self.surface.is_some() || self.boundary.is_some() || self.curve.is_some() || self.rendering.is_defined
+    }
 }
 
 /// Styles in the order in which they came in, each once.
@@ -54,6 +66,8 @@ pub struct Styles {
     root_styles: StyleSet,
     /// `myMapOfStyles`.
     of_color: BTreeMap<Ref<Colour>, Ref<PresentationStyleAssignment>>,
+    /// `myPSA`: what [`Styles::add_for_item`] got.
+    assignments: Vec<Ref<PresentationStyleAssignment>>,
 }
 
 /// The colours with a name of their own in a file.
@@ -83,6 +97,7 @@ impl Styles {
     pub fn clear(&mut self) {
         self.styles = StyleSet::default();
         self.root_styles = StyleSet::default();
+        self.assignments.clear();
     }
 
     /// `AddStyle(style)`.
@@ -90,56 +105,103 @@ impl Styles {
         self.styles.add(style);
     }
 
-    /// Makes a style for an item. `over`: the style that it overrides.
-    /// `STEPConstruct_Styles::AddStyle(StepRepr_RepresentationItem)`.
+    /// `AddStyle` for an item. `over`: the style that it overrides.
     pub fn add_for_item(
         &mut self,
         model: &mut StepModel,
         item: Ref<RepresentationItem>,
         psa: Ref<PresentationStyleAssignment>,
         over: Handle<StyledItem>,
-    ) -> Result<Ref<StyledItem>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::AddStyle(StepRepr_RepresentationItem)"))
+    ) -> Ref<StyledItem> {
+        let base = |name| StyledItem {
+            base: RepresentationItem { name: text(name) },
+            styles: vec![Some(psa)],
+            item: Some(item),
+            item_ap242: item.to_any(),
+        };
+        let style = match over {
+            None => model.make(base("color")),
+            Some(_) => model.make(OverRidingStyledItem { base: base("overriding color"), over_ridden_style: over }).into(),
+        };
+        self.styles.add(style);
+        self.assignments.push(psa);
+        style
     }
 
-    /// The same for the item that was written for a shape. `None`: there is none.
-    /// `STEPConstruct_Styles::AddStyle(TopoDS_Shape)`.
+    /// `AddStyle` for the item that was written for a shape. `None`: there is none.
     pub fn add_for_shape(
         &mut self,
         ws: &mut WorkSession,
         shape: &Shape,
         psa: Ref<PresentationStyleAssignment>,
         over: Handle<StyledItem>,
-    ) -> Result<Handle<StyledItem>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::AddStyle(TopoDS_Shape)"))
+    ) -> Handle<StyledItem> {
+        let item = super::find_entity(&ws.model, &ws.fp, shape)?;
+        Some(self.add_for_item(&mut ws.model, item, psa, over))
     }
 
-    /// Puts all styles into one representation and that into the model. `None`: there are no styles.
-    /// `STEPConstruct_Styles::CreateMDGPR`.
+    /// `CreateMDGPR`: puts all styles into one representation, which the caller puts into the model. `None`: there are no
+    /// styles.
     pub fn create_mdgpr(
         &mut self,
         model: &mut StepModel,
         context: Handle<RepresentationContext>,
-    ) -> Result<Handle<MechanicalDesignGeometricPresentationRepresentation>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::CreateMDGPR"))
+    ) -> Handle<MechanicalDesignGeometricPresentationRepresentation> {
+        if self.styles.list.is_empty() {
+            return None;
+        }
+        let items = self.styles.list.iter().map(|&s| Some(s.into())).collect();
+        let base = Representation { name: text(""), items, context_of_items: context };
+        let representation = MechanicalDesignGeometricPresentationRepresentation { base: PresentationRepresentation { base } };
+        let made = model.make(representation);
+        if model.parameters.write_schema == StepSchema::Ap203 {
+            add_schema_identifier(model, "SHAPE_APPEARANCE_LAYER_MIM");
+        }
+        Some(made)
     }
 
-    /// The representation for the styles of a component of an assembly.
-    /// `STEPConstruct_Styles::CreateNAUOSRD`.
+    /// `CreateNAUOSRD`: the representation for the styles of a component of an assembly, put into the model. `init_pds`: for
+    /// another place in the tree than that of the component. `false`: the component has no transformation.
     pub fn create_nauo_srd(
         &mut self,
         model: &mut StepModel,
         context: Handle<RepresentationContext>,
         cdsr: Ref<ContextDependentShapeRepresentation>,
         init_pds: Handle<ProductDefinitionShape>,
-    ) -> Result<bool> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::CreateNAUOSRD"))
+    ) -> bool {
+        let pds = init_pds.or(model[cdsr].represented_product_relation);
+        let relation = model.get::<RepresentationRelationshipWithTransformation>(model[cdsr].representation_relation);
+        let Some(operator) = relation.map(|r| r.transformation_operator) else { return false };
+        // OCCT takes it for granted that this is no operator, which there is for a scaled or mirrored component.
+        let item = match model.get::<ItemDefinedTransformation>(operator) {
+            Some(t) => t.transform_item2,
+            None => model.cast(operator),
+        };
+        let base = Representation { name: text(""), items: vec![item], context_of_items: context };
+        let sr = model.make(ShapeRepresentation { base });
+        for &psa in &self.assignments {
+            if let Some(by_context) = model.cast::<PresentationStyleByContext>(psa) {
+                model[by_context].style_context = StyleContextSelect(sr.to_any());
+            }
+        }
+        let sdr = model.make(ShapeDefinitionRepresentation {
+            base: PropertyDefinitionRepresentation {
+                definition: RepresentedDefinition(pds.to_any()),
+                used_representation: Some(sr.into()),
+            },
+        });
+        model.add_with_refs(sdr);
+        true
     }
 
-    /// The context of the representation in which a shape was written.
-    /// `STEPConstruct_Styles::FindContext`.
-    pub fn find_context(&self, ws: &WorkSession, shape: &Shape) -> Result<Handle<RepresentationContext>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::FindContext"))
+    /// `FindContext`: the context of the representation in which a shape was written.
+    pub fn find_context(ws: &WorkSession, shape: &Shape) -> Handle<RepresentationContext> {
+        let model = &ws.model;
+        if let Some(sr) = ws.fp.find_typed::<ShapeRepresentation>(model, shape) {
+            return model[sr].context_of_items;
+        }
+        let item = ws.fp.find_typed::<GeometricRepresentationItem>(model, shape)?;
+        ws.tp.graph.sharings_of::<ShapeRepresentation>(model, item).find_map(|sr| model[sr].context_of_items)
     }
 
     /// `LoadStyles`: finds all styles of a file. `false`: there are none, or only some of whole representations.
@@ -178,38 +240,73 @@ impl Styles {
             .collect()
     }
 
-    /// `STEPConstruct_Styles::MakeColorPSA`.
+    /// `MakeColorPSA`. `None`: there is no colour.
     pub fn make_color_psa(
-        &self,
         model: &mut StepModel,
-        item: Handle<RepresentationItem>,
         surface: Handle<Colour>,
         curve: Handle<Colour>,
         rendering: &RenderingProperties,
         is_for_nauo: bool,
-    ) -> Result<Ref<PresentationStyleAssignment>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::MakeColorPSA"))
+    ) -> Handle<PresentationStyleAssignment> {
+        let mut styles = Vec::new();
+        if surface.is_some() {
+            let colour = model.make(FillAreaStyleColour { name: text(""), fill_colour: surface });
+            let fill_styles = vec![FillStyleSelect(colour.to_any())];
+            let fill_area = model.make(FillAreaStyle { name: text(""), fill_styles });
+            let area = model.make(SurfaceStyleFillArea { fill_area: Some(fill_area) });
+            let mut elements = vec![SurfaceStyleElementSelect(area.to_any())];
+            if let Some(rendering) = rendering.create(model, surface) {
+                elements.push(SurfaceStyleElementSelect(rendering.to_any()));
+            }
+            let style = model.make(SurfaceSideStyle { name: text(""), styles: elements });
+            let usage = model.make(SurfaceStyleUsage { side: SurfaceSide::Both, style: Some(style) });
+            styles.push(PresentationStyleSelect(usage.to_any()));
+        }
+        if curve.is_some() {
+            let base = PreDefinedCurveFont { base: PreDefinedItem { name: text("continuous") } };
+            let font = model.make(DraughtingPreDefinedCurveFont { base });
+            let width = model.make(SelectMember::named_real(MemberClass::Measure, "POSITIVE_LENGTH_MEASURE", 0.1));
+            let style = model.make(CurveStyle {
+                name: text(""),
+                curve_font: CurveStyleFontSelect(font.to_any()),
+                curve_width: SizeSelect(width.to_any()),
+                curve_colour: curve,
+            });
+            styles.push(PresentationStyleSelect(style.to_any()));
+        }
+        if styles.is_empty() {
+            return None;
+        }
+        let base = PresentationStyleAssignment { styles };
+        Some(if is_for_nauo {
+            model.make(PresentationStyleByContext { base, ..Default::default() }).into()
+        } else {
+            model.make(base)
+        })
     }
 
     /// `GetColorPSA`: the style that was made for this colour before, or a new one.
-    pub fn color_psa(
-        &mut self,
-        model: &mut StepModel,
-        item: Handle<RepresentationItem>,
-        color: Ref<Colour>,
-    ) -> Result<Ref<PresentationStyleAssignment>> {
+    pub fn color_psa(&mut self, model: &mut StepModel, color: Ref<Colour>) -> Handle<PresentationStyleAssignment> {
         if let Some(&psa) = self.of_color.get(&color) {
-            return Ok(psa);
+            return Some(psa);
         }
-        let psa = self.make_color_psa(model, item, Some(color), Some(color), &RenderingProperties::default(), false)?;
+        let psa = Self::make_color_psa(model, Some(color), Some(color), &RenderingProperties::default(), false)?;
         self.of_color.insert(color, psa);
-        Ok(psa)
+        Some(psa)
     }
 
-    /// The colours of a style. `None`: it has none.
-    /// `STEPConstruct_Styles::GetColors`.
-    pub fn colors(&self, model: &StepModel, style: Ref<StyledItem>) -> Result<Option<StyleColours>> {
-        Err(StepError::NotImplemented("STEPConstruct_Styles::GetColors"))
+    /// `GetColors`: the colours of a style.
+    pub fn colors(model: &StepModel, style: Ref<StyledItem>) -> Result<StyleColours> {
+        let mut found = StyleColours::default();
+        for &psa in model[style].styles.iter().flatten() {
+            found.is_component = true;
+            for &select in &model[psa].styles {
+                if !process_as_surface_style_usage(model, select, &mut found)? {
+                    process_as_curve_style(model, select, &mut found.curve);
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// `EncodeColor`: always a new entity.
@@ -256,47 +353,69 @@ fn rgb(model: &mut StepModel, [red, green, blue]: [f64; 3]) -> Ref<Colour> {
     model.make(ColourRgb { base, red, green, blue }).into()
 }
 
-/// `false`: the style is of another kind.
-/// `STEPConstruct_Styles.cxx ProcessAsSurfaceStyleRendering`.
+/// `ProcessAsSurfaceStyleRendering`. `false`: the element is of another kind, as in the functions below.
 fn process_as_surface_style_rendering(
     model: &StepModel,
-    style: SurfaceStyleElementSelect,
+    element: SurfaceStyleElementSelect,
     rendering: &mut RenderingProperties,
 ) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPConstruct_Styles.cxx ProcessAsSurfaceStyleRendering"))
+    if !model.is_kind(element, SurfaceStyleRendering::CLASS) {
+        return Ok(false);
+    }
+    let Some(style) = model.cast::<SurfaceStyleRenderingWithProperties>(element) else { return Ok(true) };
+    *rendering = RenderingProperties::from_step(model, style)?;
+    Ok(rendering.is_defined)
 }
 
-/// `STEPConstruct_Styles.cxx ProcessAsSurfaceStyleBoundary`.
+/// `ProcessAsSurfaceStyleBoundary`.
 fn process_as_surface_style_boundary(
     model: &StepModel,
-    style: SurfaceStyleElementSelect,
+    element: SurfaceStyleElementSelect,
     boundary: &mut Handle<Colour>,
-) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPConstruct_Styles.cxx ProcessAsSurfaceStyleBoundary"))
+) -> bool {
+    let Some(style) = model.get::<SurfaceStyleBoundary>(element) else { return false };
+    if let Some(curve) = style.style_of_boundary {
+        *boundary = model[curve].curve_colour;
+    }
+    true
 }
 
-/// `STEPConstruct_Styles.cxx ProcessAsSurfaceStyleFillArea`.
+/// `ProcessAsSurfaceStyleFillArea`. The colour of the back is only taken if there is no other one.
 fn process_as_surface_style_fill_area(
     model: &StepModel,
-    style: SurfaceStyleElementSelect,
+    element: SurfaceStyleElementSelect,
     side: SurfaceSide,
     surface: &mut Handle<Colour>,
-) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPConstruct_Styles.cxx ProcessAsSurfaceStyleFillArea"))
+) -> bool {
+    let Some(style) = model.get::<SurfaceStyleFillArea>(element) else { return false };
+    let Some(area) = style.fill_area else { return true };
+    for &fill in &model[area].fill_styles {
+        if let Some(colour) = model.get::<FillAreaStyleColour>(fill) {
+            if surface.is_none() || side != SurfaceSide::Negative {
+                *surface = colour.fill_colour;
+            }
+        }
+    }
+    true
 }
 
-/// `STEPConstruct_Styles.cxx ProcessAsSurfaceStyleUsage`.
-fn process_as_surface_style_usage(
-    model: &StepModel,
-    style: PresentationStyleSelect,
-    surface: &mut Handle<Colour>,
-    boundary: &mut Handle<Colour>,
-    rendering: &mut RenderingProperties,
-) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPConstruct_Styles.cxx ProcessAsSurfaceStyleUsage"))
+/// `ProcessAsSurfaceStyleUsage`.
+fn process_as_surface_style_usage(model: &StepModel, select: PresentationStyleSelect, found: &mut StyleColours) -> Result<bool> {
+    let Some(usage) = model.get::<SurfaceStyleUsage>(select) else { return Ok(false) };
+    let Some(style) = usage.style else { return Ok(true) };
+    for &element in &model[style].styles {
+        if !process_as_surface_style_fill_area(model, element, usage.side, &mut found.surface)
+            && !process_as_surface_style_boundary(model, element, &mut found.boundary)
+        {
+            process_as_surface_style_rendering(model, element, &mut found.rendering)?;
+        }
+    }
+    Ok(true)
 }
 
-/// `STEPConstruct_Styles.cxx ProcessAsCurveStyle`.
-fn process_as_curve_style(model: &StepModel, style: PresentationStyleSelect, curve: &mut Handle<Colour>) -> Result<bool> {
-    Err(StepError::NotImplemented("STEPConstruct_Styles.cxx ProcessAsCurveStyle"))
+/// `ProcessAsCurveStyle`.
+fn process_as_curve_style(model: &StepModel, select: PresentationStyleSelect, curve: &mut Handle<Colour>) -> bool {
+    let Some(style) = model.get::<CurveStyle>(select) else { return false };
+    *curve = style.curve_colour;
+    true
 }

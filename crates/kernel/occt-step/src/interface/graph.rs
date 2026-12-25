@@ -2,6 +2,7 @@
 //! `Interface_Graph` and `Interface_ShareTool`: which entity uses which.
 
 use crate::entities::{Any, EntityClass, Ref, ToAny};
+use crate::error::{Result, StepError};
 use crate::step_data::StepModel;
 
 /// Who uses whom in a model, as it was when the graph was made.
@@ -59,6 +60,44 @@ impl Graph {
     /// Those of them that are of class `T`.
     pub fn sharings_of<'a, T: EntityClass>(&'a self, model: &'a StepModel, used: impl ToAny) -> impl Iterator<Item = Ref<T>> + 'a {
         self.sharings(used).iter().filter_map(|&r| model.cast::<T>(r))
+    }
+
+    /// The entities of class `T` that use `used`, or that use one that uses it and is not of class `T`, and so on
+    /// (`TypedSharings`). One that is reached on two ways stands there twice. An entity that uses itself in the end is left
+    /// out, which the C++ does not survive.
+    pub fn typed_sharings<T: EntityClass>(&self, model: &StepModel, used: impl ToAny) -> Result<Vec<Ref<T>>> {
+        // So many ways lead from no entity of a sensible file to those of one class.
+        const MOST: usize = 10_000_000;
+        let mut found = Vec::new();
+        let Some(used) = used.to_any() else { return Ok(found) };
+        if let Some(t) = model.cast(used) {
+            return Ok(vec![t]);
+        }
+        // The way down to where the search is: an entity, how many of its users were seen, and the number of finds at which
+        // it is given up.
+        let mut way = vec![(used, 0, self.starts.len().saturating_sub(1))];
+        let mut open = std::collections::BTreeSet::from([used]);
+        let mut steps = 0;
+        while let Some((at, seen, most)) = way.last_mut() {
+            let users = self.sharings(*at);
+            let next = users.get(*seen).copied().filter(|_| *seen > 0 || found.len() <= *most);
+            let Some(user) = next else {
+                open.remove(at);
+                way.pop();
+                continue;
+            };
+            *seen += 1;
+            steps += 1;
+            if steps > MOST {
+                return Err(StepError::Limit("too many ways lead from one entity of the file to others".into()));
+            }
+            if let Some(t) = model.cast(user) {
+                found.push(t);
+            } else if open.insert(user) {
+                way.push((user, 0, users.len()));
+            }
+        }
+        Ok(found)
     }
 
     /// The entities that `user` uses, in the order in which its class names them (`Shareds`).
