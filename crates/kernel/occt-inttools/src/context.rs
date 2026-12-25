@@ -75,8 +75,9 @@ enum FaceProjCache {
     General(Box<ExtPS>),
 }
 
-/// So many bytes the grids of samples of all faces may take together, but for that of the last one.
-const MOST_OF_GRIDS: usize = 256 << 20;
+/// So many bytes the grids of samples of all faces may take together, but for that of the last one. (Each thread has a
+/// context of its own.)
+const MOST_OF_GRIDS: usize = 32 << 20;
 
 /// Cached geometric tools and intersection helpers (`IntTools_Context`).
 pub struct Context {
