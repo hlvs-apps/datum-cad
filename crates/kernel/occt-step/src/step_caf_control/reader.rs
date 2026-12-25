@@ -83,8 +83,8 @@ impl Reader {
         Ok(self.transfer_root(Some(num), doc)?.is_some())
     }
 
-    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT has all shapes as one for other files that
-    /// this one names; they are not opened here.
+    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT takes the shapes of another file that this
+    /// one names as one; here each stays a shape of its own.
     fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document) -> Result<Option<Vec<Label>>> {
         self.reader.clear_shapes();
         let mut factors = StepFactors::default();
@@ -281,7 +281,7 @@ impl Reader {
         reader.reading = std::mem::take(&mut self.reading);
         reader.reading.push(path.into());
         let parameters = self.reader.ws.model.parameters.clone();
-        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc, false));
+        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc));
         reader.reading.pop();
         self.files = std::mem::take(&mut reader.files);
         self.reading = std::mem::take(&mut reader.reading);

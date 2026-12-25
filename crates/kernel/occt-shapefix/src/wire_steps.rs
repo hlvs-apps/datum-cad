@@ -401,7 +401,7 @@ struct Jump {
     touching: bool,
     /// There is an edge without length already.
     settled: bool,
-    /// Both edges had their curve on the surface before the healing: the way stays as it is.
+    /// They do so, and both had their curve on the surface before the healing: nothing or a whole turn, it stays as it is.
     given: bool,
 }
 
@@ -453,11 +453,11 @@ fn jumps_at_poles(edges: &[Edge], face: &Face, surf: &mut ShapeAnalysisSurface, 
             }
             if j.settled {
                 j.must = without_length + nearest(j.is - without_length);
+            } else if j.must.abs() > SAME_DIRECTION * turn {
+                j.must = -j.pole * (-j.pole * j.is).rem_euclid(turn);
             } else if is_given(e) && is_given(before) {
                 j.given = true;
                 j.must = j.is;
-            } else if j.must.abs() > SAME_DIRECTION * turn {
-                j.must = -j.pole * (-j.pole * j.is).rem_euclid(turn);
             } else if e.is_partner(before) {
                 j.must -= j.pole * turn;
             } else {
