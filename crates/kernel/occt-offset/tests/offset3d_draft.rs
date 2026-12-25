@@ -87,15 +87,26 @@ fn case(t: &mut Tally, crashes: &mut usize, name: &str, c: &Value) {
     t.check(format!("{name} modified"), &a.modified_faces().map_or(json!("x"), |l| ix.list(l)), &r["modified"]);
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn draft_angle() {
+fn compare(golden_name: &str) {
     let mut t = Tally::default();
     let mut crashes = 0;
-    for c in golden("offset3d_draft") {
+    for c in golden(golden_name) {
         case(&mut t, &mut crashes, &format!("{} {}", c["name"].as_str().unwrap(), c["n"]), &c);
     }
     println!("{crashes} cases end OCCT");
     t.finish("draft angle");
     assert!(t.near <= 4, "{} shapes differ in the last digits", t.near);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn draft_angle() {
+    compare("offset3d_draft");
+}
+
+/// The bodies of `oracle/offset3d_check.cpp`.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn other_bodies_as_occt() {
+    compare("offset3d_check_draft");
 }

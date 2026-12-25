@@ -746,14 +746,12 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            let smallest = values.min();
-            if smallest == 0 {
-                // No eigenvalue is a number. OCCT reads outside the vector here.
-                self.done = false;
-                self.status = Status::FunctionError;
-                return;
-            }
-            self.min_eigen_value = values[smallest];
+            // Second derivatives that are no numbers have no smallest eigenvalue. OCCT then reads what lies before the
+            // vector: the comparisons may go either way, the matrix has no solution in all cases.
+            self.min_eigen_value = match values.min() {
+                0 => f64::NAN,
+                i => values[i],
+            };
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {
@@ -807,14 +805,20 @@ impl NewtonMinimum {
                     }
                 }
             }
+            // Halving takes the longest step to zero in fewer turns. A step that is infinite or no number stays what it is.
+            let mut turns = 0;
             loop {
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
-                let has_problem = !f.value(&pts[suiv], &mut self.minimum);
-                if has_problem {
-                    self.step.divide(2.0).unwrap();
-                } else {
+                if f.value(&pts[suiv], &mut self.minimum) {
                     break;
+                }
+                self.step.multiply(0.5);
+                turns += 1;
+                if turns > 2200 {
+                    self.done = false;
+                    self.status = Status::FunctionError;
+                    return;
                 }
             }
             if converged(self) {

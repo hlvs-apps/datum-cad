@@ -8,7 +8,10 @@ use occt_bop::tools::make_connexity_blocks_raw;
 use occt_bopds::boptools::algo_tools_3d::NearEdge;
 use occt_bopds::AlgoTools3D;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
-use occt_geom::{GeomCurve, Shape as Cont, SurfaceType};
+use occt_brepbuilder2::local_analysis::{Limits, SurfaceContinuity};
+use occt_fillet::chfi3d::ch_fi3d;
+use occt_geom::geom2d::HCurve2d;
+use occt_geom::{GeomCurve, HSurface, Shape as Cont, SurfaceType};
 use occt_gp::{Dir, Pnt, Vec3};
 use occt_inttools::Context;
 use occt_prim::prism::MakePrism;
@@ -19,7 +22,6 @@ use occt_topo::{
     MapOfShape, Orientation, Shape, ShapeEnum, Vertex,
 };
 
-use crate::chfi3d::{self, EdgeOnFaces};
 use crate::enums::TypeOfConcavity;
 use crate::error::{Error, Result};
 use crate::interval::{Interval, ListOfInterval};
@@ -45,20 +47,76 @@ pub fn edge_analyse(e: &Edge, f1: &Face, f2: &Face, sin_tol: f64, li: &mut ListO
         if bt::continuity_faces(e, f1, f2) > Continuity::C0 {
             TypeOfConcavity::Tangential
         } else {
-            chfi3d::define_connect_type(e, f1, f2, sin_tol, false)?
+            ch_fi3d::define_connect_type(e, f1, f2, sin_tol, false)?
         }
     } else {
         let is_spline = |t| t == SurfaceType::BSplineSurface || t == SurfaceType::BezierSurface;
         if is_spline(surf_type1) && is_spline(surf_type2) && check_mixed_continuity(e, f1, f2, 0.1)? {
             TypeOfConcavity::Mixed
-        } else if chfi3d::is_tangent_faces(e, f1, f2, Cont::G1)? {
+        } else if ch_fi3d::is_tangent_faces(e, f1, f2, Cont::G1)? {
             TypeOfConcavity::Tangential
         } else {
-            chfi3d::define_connect_type(e, f1, f2, sin_tol, false)?
+            ch_fi3d::define_connect_type(e, f1, f2, sin_tol, false)?
         }
     };
     li.push(Interval::new(f, l, connect_type));
     Ok(())
+}
+
+/// The two pcurves of the edge between two faces, their range, and the two surfaces. Nothing when one is missing.
+struct EdgeOnFaces {
+    c2d1: HCurve2d,
+    c2d2: HCurve2d,
+    first: f64,
+    last: f64,
+    surf1: HSurface,
+    surf2: HSurface,
+}
+
+impl EdgeOnFaces {
+    fn new(the_edge: &Edge, the_face1: &Face, the_face2: &Face) -> Result<Option<Self>> {
+        let one;
+        let two;
+        if !the_face1.is_same(the_face2)
+            && bt::is_closed_on_face(the_edge, the_face1)
+            && bt::is_closed_on_face(the_edge, the_face2)
+        {
+            // A seam of both faces: the edge as it stands in the first face, and turned round in the second.
+            let a_face1 = the_face1.oriented(Orientation::Forward);
+            let Some(an_edge) = Explorer::find(&a_face1, ShapeEnum::Edge).find(|e| e.is_same(the_edge)) else {
+                return Ok(None);
+            };
+            let an_edge = topods::edge(&an_edge)?;
+            one = bt::curve_on_surface(&an_edge, &a_face1);
+            two = bt::curve_on_surface(&an_edge.reversed(), &the_face2.oriented(Orientation::Forward));
+        } else {
+            one = bt::curve_on_surface(the_edge, the_face1);
+            // A seam between a face and itself: the other pcurve.
+            let ee = if the_face1.is_same(the_face2) { the_edge.reversed() } else { the_edge.clone() };
+            two = bt::curve_on_surface(&ee, the_face2);
+        }
+        let (Some(c2d1), Some(c2d2)) = (one.0, two.0) else {
+            return Ok(None);
+        };
+        let (Some(surf1), Some(surf2)) = (bt::surface_transformed(the_face1)?, bt::surface_transformed(the_face2)?)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self { c2d1, c2d2, first: two.1, last: two.2, surf1, surf2 }))
+    }
+
+    /// The continuity of the surfaces at a parameter of the edge.
+    fn continuity(&self, par: f64, order: Cont, tol_c0: f64, ang_tol: f64) -> Result<SurfaceContinuity> {
+        let limits = Limits {
+            eps_nul: 0.001,
+            eps_c0: tol_c0,
+            eps_c1: ang_tol,
+            eps_c2: ang_tol,
+            eps_g1: ang_tol,
+            ..Limits::default()
+        };
+        Ok(SurfaceContinuity::on_curves(&self.c2d1, &self.c2d2, par, &self.surf1, &self.surf2, order, limits)?)
+    }
 }
 
 /// `CheckMixedContinuity`: whether the faces meet convexly on one part of the edge and concavely on another.
@@ -521,15 +579,13 @@ impl Analyse {
     }
 
     /// `BRepOffset_Analyse::AddFaces`: adds to the compound the faces that can be reached from the face across edges of
-    /// the
-    /// type. `the_map`: the faces that have been met.
+    /// the type. `the_map`: the faces that have been met.
     pub fn add_faces(&self, face: &Face, co: &Compound, the_map: &mut MapOfShape, t: TypeOfConcavity) -> Result<()> {
         self.add_faces_two(face, co, the_map, t, t)
     }
 
     /// `BRepOffset_Analyse::AddFaces` with two types. C++ calls itself for each face; here a list of open faces does
-    /// the
-    /// same in the same order.
+    /// the same in the same order.
     pub fn add_faces_two(
         &self,
         face: &Face,

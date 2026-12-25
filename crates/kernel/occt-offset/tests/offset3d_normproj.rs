@@ -6,7 +6,7 @@ mod offset3d;
 use occt_brepalgo::NormalProjection;
 use occt_testkit::{f, golden};
 use occt_topo::{topods, Explorer, ShapeEnum};
-use offset3d::{dump, map, read, text, Tally};
+use offset3d::{dump, map, near, read, text, Tally};
 use serde_json::{json, Value};
 
 /// Curves that run along the border of a surface cut to less than its period, or end at it: the port projects them, OCCT
@@ -44,10 +44,15 @@ fn case(t: &mut Tally, name: &str, c: &Value) -> Result<(), Box<dyn std::error::
         return Ok(());
     }
     let r = text(p.projection());
-    if json!(r) != c["r"] {
-        dump(&name.replace(' ', "_"), &r, c["r"].as_str().unwrap());
+    let occt = c["r"].as_str().unwrap();
+    if r != occt {
+        dump(&name.replace(' ', "_"), &r, occt);
     }
-    t.check(format!("{name} projection"), &json!(r), &c["r"]);
+    if r != occt && near(&r, occt, 1.0e-13) {
+        t.near += 1;
+    } else {
+        t.check(format!("{name} projection"), &json!(r), &c["r"]);
+    }
     let mut of = Vec::new();
     for e in Explorer::find(p.projection(), ShapeEnum::Edge) {
         let e = topods::edge(&e)?;
@@ -74,4 +79,21 @@ fn normal_projection() {
         }
     }
     t.finish("normal projection");
+    assert_eq!(t.near, 0);
+}
+
+/// The bodies of `oracle/offset3d_check.cpp`. Where OCCT throws, `offset3d_check.rs` looks whether the port's projection
+/// is one.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn projections_on_other_bodies() {
+    let mut t = Tally::default();
+    for c in golden("offset3d_check_normproj").iter().filter(|c| c["done"] != "x") {
+        let name = format!("{} {}", c["name"].as_str().unwrap(), c["n"]);
+        if let Err(e) = case(&mut t, &name, c) {
+            t.check(format!("{name}: {e}"), &json!("x"), &c["done"]);
+        }
+    }
+    t.finish("normal projection");
+    assert!(t.near <= 1, "{} differ in the last digits", t.near);
 }

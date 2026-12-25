@@ -3,6 +3,7 @@
 //! A round that does not fit is refused: the builder of the kernel, as that of OpenCASCADE, may give back an
 //! open or an invalid body for one, so every result is checked.
 
+use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use occt_extrema::gcpnts::AbscissaPoint;
@@ -13,13 +14,19 @@ use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{map_shapes_and_ancestors, vertices};
 use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum};
 
+use crate::bounds::tight_box;
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
+use crate::integral::area_properties;
 use crate::regions::{curve_of, edges_of_region};
 use crate::viewer::display::normal_on_edge;
-use crate::volumes::{has_open_surface, volume_of};
+use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
+use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
+
+/// The tolerance of an offset.
+const OFFSET_TOLERANCE: f64 = 1.0e-3;
 
 /// The edges listed in a message, and the chains tried on their own.
 const LISTED: usize = 8;
@@ -201,7 +208,7 @@ fn rounded(
 
 /// The edge of `solid` whose middle is nearest to each key `[x, y, z, length]`.
 fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
-    if keys.is_empty() || keys.len() % 4 != 0 {
+    if keys.is_empty() || !keys.len().is_multiple_of(4) {
         fail!("fillet/chamfer_edges: edge keys must be a non-empty multiple of 4 doubles");
     }
     if !keys.iter().all(|k| k.is_finite()) {
@@ -213,7 +220,7 @@ fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
         centres.push((Edge::from_shape_unchecked(edge), centre));
     }
     let mut selected = Vec::new();
-    for key in keys.chunks_exact(4) {
+    for key in keys.as_chunks::<4>().0 {
         let target = Pnt::new(key[0], key[1], key[2]);
         let nearest = centres
             .iter()
@@ -562,16 +569,146 @@ fn describe(edges: &[Edge]) -> Answer<String> {
     Ok(format!("[{}]", out.join("; ")))
 }
 
+/// The solids of `s`.
+fn solid_total(s: &Shape) -> usize {
+    Explorer::find(s, ShapeEnum::Solid).count()
+}
+
+/// Whether `result`, made by an offset of `solid`, is a body like it: closed, valid and as many solids.
+fn same_kind_of_body(solid: &Shape, result: &Shape) -> Answer<bool> {
+    Ok(solid_total(result) == solid_total(solid)
+        && (!has_open_surface(result) || has_open_surface(solid))
+        && (is_valid(result)? || !is_valid(solid)?))
+}
+
 impl OcctCtx {
     /// Solid `h` grown by `dist` (mm) on all sides, its corners rounded. An error unless it has
     /// more volume than before.
     pub fn offset_shape(&mut self, h: usize, dist: f64) -> Result<usize> {
-        crate::error::not_yet("offset_shape")
+        called("offset_shape", || {
+            if !dist.is_finite() || dist <= 0.0 {
+                fail!("the offset distance must be positive and finite");
+            }
+            let solid = self.at(h)?;
+            if solid.is_null() {
+                fail!("base solid is null");
+            }
+            let solid = private_copy(solid)?;
+            let mut offset = MakeOffsetShape::new();
+            offset.perform_by_join(
+                &solid,
+                dist,
+                OFFSET_TOLERANCE,
+                OffsetMode::Skin,
+                false,
+                false,
+                JoinType::Arc,
+                false,
+            )?;
+            if !offset.is_done() {
+                fail!("the outward offset failed (the geometry may be too complex to offset; reduce the clearance or supply a simpler (STEP) solid)");
+            }
+            let result = offset.shape().clone();
+            if result.is_null() {
+                fail!("produced a null solid");
+            }
+            if !same_kind_of_body(&solid, &result)? {
+                fail!("the outward offset produced an invalid solid (the geometry may be too complex to offset; reduce the clearance or supply a simpler (STEP) solid)");
+            }
+            let before = signed_volume(&solid)?;
+            let after = signed_volume(&result)?;
+            if !after.is_finite() {
+                fail!("the offset solid has a non-finite volume");
+            }
+            // The grown solid lies in the box of the input, wider by `dist` on every side.
+            let (x0, y0, z0, x1, y1, z1) = tight_box(&solid)?.get()?;
+            let wide = |a: f64, b: f64| b - a + 2.0 * dist;
+            let most = wide(x0, x1) * wide(y0, y1) * wide(z0, z1);
+            if !(after > before * (1.0 + 1.0e-6) && after <= most * (1.0 + 1.0e-6)) {
+                fail!("the outward offset removed/did not add material — the geometry may be too complex to offset; reduce the clearance or supply a simpler (STEP) solid");
+            }
+            self.push(result, FaceHist::New)
+        })
     }
 
     /// Solid `h` hollowed to a wall of `thickness` (mm), without the faces `[x, y, z, nx, ny,
     /// nz]*`: each names the face whose centre is nearest.
     pub fn shell(&mut self, h: usize, open_faces: &[f64], thickness: f64) -> Result<usize> {
-        crate::error::not_yet("shell")
+        called("shell", || {
+            if !thickness.is_finite() || thickness <= 0.0 {
+                fail!("thickness must be positive and finite");
+            }
+            if open_faces.is_empty() || !open_faces.len().is_multiple_of(6) {
+                fail!("open-face keys must be a non-empty multiple of 6 doubles");
+            }
+            if !open_faces.iter().all(|v| v.is_finite()) {
+                fail!("non-finite open-face key");
+            }
+            if self.at(h)?.is_null() {
+                fail!("base solid is null");
+            }
+            let solid = private_copy(self.at(h)?)?;
+            let closing = faces_by_centres(&solid, open_faces)?;
+            let mut thick = MakeThickSolid::new();
+            thick.make_thick_solid_by_join(
+                &solid,
+                &closing,
+                -thickness,
+                OFFSET_TOLERANCE,
+                OffsetMode::Skin,
+                false,
+                false,
+                JoinType::Arc,
+                false,
+            )?;
+            if !thick.is_done() {
+                fail!("the operation failed (the thickness is likely too large for the wall)");
+            }
+            let result = thick.shape().clone();
+            if result.is_null() {
+                fail!("produced a null solid");
+            }
+            let before = signed_volume(&solid)?;
+            let after = signed_volume(&result)?;
+            if !(after > 0.0 && after < before * (1.0 - 1.0e-6)) {
+                fail!("the wall is too thick — the solid could not be hollowed (the result removed no material)");
+            }
+            // A wall has no more volume than its thickness times the outside, twice that round inner edges.
+            if !(same_kind_of_body(&solid, &result)? && after <= 2.0 * thickness * area_of(&solid)?)
+            {
+                fail!("the operation produced an invalid solid (the thickness is likely too large for the wall)");
+            }
+            let thick = RefCell::new(thick);
+            let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| {
+                thick.borrow_mut().modified(face).to_vec()
+            });
+            self.push(result, hist)
+        })
     }
+}
+
+/// The face of `solid` whose centre is nearest to each key `[x, y, z, nx, ny, nz]`.
+fn faces_by_centres(solid: &Shape, keys: &[f64]) -> Answer<Vec<Face>> {
+    let mut centres = Vec::new();
+    for face in Explorer::find(solid, ShapeEnum::Face) {
+        let centre = area_properties(&face)?.centre;
+        centres.push((Face::from_shape_unchecked(face), centre));
+    }
+    keys.as_chunks::<6>()
+        .0
+        .iter()
+        .map(|key| {
+            let away = |c: &XYZ| Pnt::from_xyz(*c).distance(&Pnt::new(key[0], key[1], key[2]));
+            let Some((face, centre)) = centres
+                .iter()
+                .min_by(|a, b| away(&a.1).total_cmp(&away(&b.1)))
+            else {
+                fail!("the solid has no faces to open");
+            };
+            if away(centre) > 1e-3 {
+                fail!("a resolved open face did not match any face of the solid");
+            }
+            Ok(face.clone())
+        })
+        .collect()
 }

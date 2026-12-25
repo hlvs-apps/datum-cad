@@ -88,3 +88,10 @@ fn simple_offset_as_occt() {
 fn sheets_as_occt() {
     compare("offset3d_sheets");
 }
+
+/// The bodies of `oracle/offset3d_check.cpp`.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn other_bodies_as_occt() {
+    compare("offset3d_check_simple");
+}

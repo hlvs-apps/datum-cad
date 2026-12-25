@@ -105,6 +105,9 @@ struct Pair<'a> {
     /// The size of both, and whether one is more than a piece of a part.
     size: f64,
     whole: bool,
+    /// Where a reach is asked for, the distance of the flat pieces, else 0: of those that may be as near as that, those that
+    /// look nearest come first.
+    hope: f64,
     number: usize,
     /// So many cuts to wait before Newton's method is tried again.
     wait: u8,
@@ -130,7 +133,7 @@ impl Ord for Pair<'_> {
         // is left out if the search has to end early.
         let size = match (self.whole, o.whole) {
             (true, true) => o.size.total_cmp(&self.size),
-            (false, false) => self.size.total_cmp(&o.size),
+            (false, false) => o.hope.total_cmp(&self.hope).then(self.size.total_cmp(&o.size)),
             (whole, _) => whole.cmp(&!whole),
         };
         nearer.then(size).then(o.number.cmp(&self.number))
@@ -263,7 +266,8 @@ impl<'a> Search<'a> {
             };
             let number = self.count;
             let whole = a.piece().is_none() || b.piece().is_none();
-            let pair = Pair { a, b, least, flat, at, size: a.reach + b.reach, whole, number, wait, holds };
+            let hope = if self.enough > 0.0 { flat } else { 0.0 };
+            let pair = Pair { a, b, least, flat, at, size: a.reach + b.reach, whole, hope, number, wait, holds };
             // The first pieces of two parts are tried at once: where the bodies cross that is often all.
             if !whole && wait == TRY_NOW {
                 if let Some(pair) = self.solve(pair)? {
