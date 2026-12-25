@@ -354,8 +354,8 @@ pub fn surface_behind<S: Adaptor3dSurface + ?Sized>(s: &S) -> Result<GeomAdaptor
     Ok(GeomAdaptorSurface::new(through_trims(h))?)
 }
 
-/// The places on a part of a surface that are the farthest out among the points around. OCCT has no such function;
-/// `occt-brepbnd` needs it for the outlines of faces.
+/// How far a part of a surface reaches where only some places of it count. OCCT has no such function; `occt-brepbnd`
+/// needs it for the outlines of faces.
 pub fn peaks(a: &GeomAdaptorSurface, part: Part) -> Result<SurfacePeaks<impl Fn(f64, f64) -> Result<[f64; 3]> + '_>> {
     let h = a.surface().ok_or(Error::Failure("GeomBndLib_Surface: an adaptor without a surface"))?;
     let [u1, u2, v1, v2] = part;
