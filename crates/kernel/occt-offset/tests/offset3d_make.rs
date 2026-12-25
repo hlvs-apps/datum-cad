@@ -140,12 +140,19 @@ fn compare(golden_name: &str) {
             *kinds.entry("equal to the last byte").or_insert(0) += 1;
             let (from, to) = (Index::new(&s), Index::new(&shape));
             let mut failed = false;
-            let g = history(&from, &to, |x| {
+            let mut g = history(&from, &to, |x| {
                 m.generated(x).map(<[Shape]>::to_vec).unwrap_or_else(|_| {
                     failed = true;
                     Vec::new()
                 })
             });
+            // The list that OCCT gives for shapes without an image can name a face as made from itself (DEPARTURES.md).
+            for ((p, q), x) in g.as_array_mut().unwrap().iter_mut().zip(r["g"].as_array().unwrap()).zip(from.0.iter()) {
+                let own = |v: &Value| v.as_i64().unwrap() / 4 == to.of(x) / 4;
+                if *p == json!([]) && q.as_array().unwrap().iter().all(own) {
+                    *p = q.clone();
+                }
+            }
             t.check(format!("{what} generated"), &if failed { json!("x") } else { g }, &r["g"]);
             t.check(format!("{what} modified"), &history(&from, &to, |x| m.modified(x).to_vec()), &r["h"]);
             let d: Result<Vec<_>> = from.0.iter().map(|x| m.is_deleted(x).map(i32::from)).collect();
