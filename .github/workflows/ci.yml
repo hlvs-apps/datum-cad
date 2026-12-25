@@ -1,5 +1,7 @@
 # The gates of AGENTS.md on GitHub: every pull request, and main.
-# The container brings Ubuntu 26.04, which packages the OCCT 7.9 the build needs.
+# datum's geometry kernel is in Rust (crates/kernel): no gate needs OpenCASCADE. Only `lint` installs it,
+# to compile the C++ side (the feature `opencascade`) too.
+# The container brings Ubuntu 26.04, which packages OCCT 7.9.
 name: ci
 on:
   pull_request:
@@ -88,7 +90,7 @@ jobs:
     container: { image: "ubuntu:26.04" }
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
-    env: &build-packages
+    env:
       FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
       PACKAGES: >-
         libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev
@@ -138,24 +140,26 @@ jobs:
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
+      # Before the packages of OpenCASCADE are there: a plain build needs none.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets -- -D warnings
       - &wait-for-packages
         name: Wait for the other packages
         if: ${{ !cancelled() }}
         run: |
           timeout 600 bash -c 'until [ -s /tmp/packages.exit ]; do sleep 0.2; done' || true
           [ "$(cat /tmp/packages.exit)" = 0 ] || { tail -40 /tmp/packages.log; exit 1; }
-      - name: Clippy
+      # Nothing else in CI compiles the C++ kernel: a change of the bridge would break the way back to it unseen.
+      - name: Clippy, C++ kernel
         if: ${{ !cancelled() }}
-        run: cargo clippy --all-targets -- -D warnings
-      # Nothing else in CI compiles datum over the Rust kernel yet: a change of the bridge would break it unseen.
-      - name: Clippy, Rust kernel
-        if: ${{ !cancelled() }}
-        run: cargo clippy -p datum-kernel -p datum-occt --features datum-kernel/kernel,datum-occt/rust-kernel --all-targets -- -D warnings
+        run: cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
       - &keep-dependencies
         name: Keep only the dependencies
         if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
         run: |
-          find target -type d \( -path '*/build/datum-*' -o -path '*/build/occt-*' \) -prune -exec rm -rf {} +
+          # (cargo compiles the crates of a path again in a new checkout: those of the kernel too.)
+          find target \( -path '*/build/datum-*' -o -name '*occt*' -o -name '*datum_kernel*' -o -name 'datum-kernel-*' \) -prune -exec rm -rf {} +
           rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
           du -sh target
       - &save-dependencies
@@ -175,13 +179,13 @@ jobs:
       volumes: &unused ["/usr/local/lib/android:/host/android", "/usr/share/dotnet:/host/dotnet", "/opt/ghc:/host/ghc"]
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
-    env: *build-packages
+    env:
+      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
     steps:
       - &free-disk
         name: Delete the VM's unused tools (it starts with 13 GB free)
         run: nohup rm -rf /host/android/* /host/dotnet/* /host/ghc/* > /dev/null 2>&1 &
       - *first-packages
-      - *packages
       - uses: actions/checkout@v7
       - *delete-unread
       - *rust
@@ -192,7 +196,6 @@ jobs:
           path: *cached
           key: *build
           restore-keys: dependencies-
-      - *wait-for-packages
       - name: Build all tests
         run: |
           cargo test -p datum-core --no-run --target-dir target/core --message-format=json-render-diagnostics > /tmp/core.json &
@@ -227,10 +230,9 @@ jobs:
     defaults: { run: { shell: bash } }
     env:
       FIRST_PACKAGES: git ca-certificates python3 zstd
+      # (Gmsh, which the FEM tests load, brings libraries of OpenCASCADE for itself; datum links none.)
       PACKAGES: >-
-        acl libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
-        libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
-        libgmsh4.14 libvulkan1 mesa-vulkan-drivers
+        acl libgmsh4.14 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
       matrix:
@@ -258,7 +260,7 @@ jobs:
           echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
-  # The geometry kernel (crates/kernel), a cargo workspace of its own. datum uses it with the feature `rust-kernel` only.
+  # The geometry kernel (crates/kernel), a cargo workspace of its own, with its own tests.
   # It needs no package of OpenCASCADE. The same container as the other jobs: its stored numbers hold for
   # one version of the C library's sine and cosine.
   kernel:
