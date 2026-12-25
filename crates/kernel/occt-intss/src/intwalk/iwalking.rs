@@ -878,6 +878,7 @@ impl IWalking {
         Ok(arrive)
     }
 
+    /// The end with that number: of line |irang| the last point, or the first for a negative one.
     fn alone_end(&self, irang: i32) -> PntOn2S {
         let line = &self.lines[irang.unsigned_abs() as usize - 1];
         if irang > 0 {
@@ -900,6 +901,11 @@ impl IWalking {
         let mut seq_to_remove: Vec<i32> = Vec::new();
         let mut bad_solutions: HashSet<i32> = HashSet::new();
         let len = copy_seq_alone.len();
+        // A line that was opened and then given up leaves the number of its end behind, and there may be no line of that
+        // number. OCCT reads past the end of its list there.
+        for irang in copy_seq_alone.iter_mut().filter(|n| n.unsigned_abs() as usize > self.lines.len()) {
+            *irang = 0;
+        }
 
         let mut i = 1usize;
         while i < len {
