@@ -45,12 +45,10 @@ fn run(c: &Shape, o: &Value) -> Value {
     })
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn volumes_as_occt() {
+fn compare(golden_name: &str) {
     let one: Option<usize> = std::env::var("CASE").ok().and_then(|x| x.parse().ok());
     let (mut same, mut moved, mut other) = (0, 0, Vec::new());
-    for (n, c) in golden("bop_maker_volume").iter().enumerate() {
+    for (n, c) in golden(golden_name).iter().enumerate() {
         if one.is_some_and(|o| o != n) {
             continue;
         }
@@ -86,4 +84,15 @@ fn volumes_as_occt() {
     }
     assert!(other.is_empty(), "{} differ", other.len());
     assert!(same > 0);
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn volumes_as_occt() {
+    compare("bop_maker_volume");
+}
+
+#[test]
+fn some_volumes_as_occt() {
+    compare("bop_maker_volume_small");
 }

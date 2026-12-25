@@ -3,7 +3,8 @@
 // there are errors and warnings; "s": the text of the result; "f": the number of faces the solids were built from; "h",
 // "g", "d": for each subshape of the arguments Modified and Generated as places in the result (4 * place +
 // orientation, -2 when it is not there), and IsDeleted. "other": the same with other addresses in memory, when
-// something comes out different. "x": an exception.
+// something comes out different. "x": an exception. An argument is the number of cases (11 for
+// goldens/bop_maker_volume_small.json).
 #include "offset3d_common.hxx"
 
 #include <BOPAlgo_MakerVolume.hxx>
@@ -76,11 +77,12 @@ static TopoDS_Shape part(Rng &r) {
   }
 }
 
-int main() {
+int main(int argc, char **argv) {
+  const int cases = argc > 1 ? std::atoi(argv[1]) : 220;
   oracle::Out out;
   out.begin("bop_maker_volume");
   Rng r(2026);
-  for (int n = 0; n < 220; ++n) {
+  for (int n = 0; n < cases; ++n) {
     List l;
     if (n % 4 == 0) {
       // The faces of a body, one after the other, and something inside.
