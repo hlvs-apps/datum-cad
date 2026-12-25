@@ -619,46 +619,32 @@ fn is_degenerated_zone(p2d: &Pnt2d, s: &HSurface, i_dir: i32) -> Result<bool> {
     }
 }
 
+/// The C++ returns the opposite of what the last look at a border said, or of `true` where the point lies on none:
+/// a point on a border that is no pole counts as degenerated too, one inside does not.
 fn is_point_in_degenerated_zone(p2s: &PntOn2S, f1: &Face, f2: &Face) -> Result<bool> {
-    let s1 = bt::surface_transformed(f1)?
-        .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S1"))?;
-    let (us11, us12, vs11, vs12) = s1.bounds();
-    let gas1 = GeomAdaptorSurface::new(&s1)?;
-
-    let s2 = bt::surface_transformed(f2)?
-        .ok_or(crate::error::Error::NoSuchObject("WLineTool: null S2"))?;
-    // Faithful OCCT quirk (IntTools_WLineTool.cxx:143): queries aS1->Bounds() for S2.
-    let (us21, us22, vs21, vs22) = s1.bounds();
-    let gas2 = GeomAdaptorSurface::new(&s2)?;
-
-    let (u1, v1, u2, v2) = p2s.parameters();
+    let surface = |f: &Face| -> Result<HSurface> {
+        bt::surface_transformed(f)?.ok_or(crate::error::Error::NoSuchObject("WLineTool: a face without a surface"))
+    };
+    let (s1, s2) = (surface(f1)?, surface(f2)?);
+    // The C++ takes the bounds of the first surface for the second one too.
+    let (us1, us2, vs1, vs2) = s1.bounds();
     const DELTA: f64 = 1.0e-7;
-
-    let d = gas1.u_resolution(DELTA);
-    let p1 = Pnt2d::new(u1, v1);
-    if ((u1 - us11).abs() < d || (u1 - us12).abs() < d) && is_degenerated_zone(&p1, &s1, 1)? {
-        return Ok(true);
+    let resolution = GeomAdaptorSurface::new(&s1)?.u_resolution(DELTA);
+    let (u1, v1, u2, v2) = p2s.parameters();
+    let mut on_border = false;
+    for (s, u, v, tol_u) in [(&s1, u1, v1, resolution), (&s2, u2, v2, DELTA)] {
+        let p = Pnt2d::new(u, v);
+        let near = |x: f64, border: f64, tol: f64| (x - border).abs() < tol;
+        for (at, dir) in [(near(u, us1, tol_u) || near(u, us2, tol_u), 1), (near(v, vs1, DELTA) || near(v, vs2, DELTA), 2)] {
+            if at {
+                if is_degenerated_zone(&p, s, dir)? {
+                    return Ok(true);
+                }
+                on_border = true;
+            }
+        }
     }
-    let _ = gas1.v_resolution(DELTA);
-    if ((v1 - vs11).abs() < DELTA || (v1 - vs12).abs() < DELTA) && is_degenerated_zone(&p1, &s1, 2)?
-    {
-        return Ok(true);
-    }
-
-    let _ = gas2.u_resolution(DELTA);
-    let p2 = Pnt2d::new(u2, v2);
-    if ((u2 - us21).abs() < DELTA || (u2 - us22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 1)?
-    {
-        return Ok(true);
-    }
-    let _ = gas2.v_resolution(DELTA);
-    if ((v2 - vs21).abs() < DELTA || (v2 - vs22).abs() < DELTA) && is_degenerated_zone(&p2, &s2, 2)?
-    {
-        return Ok(true);
-    }
-    // Faithful OCCT quirk (IntTools_WLineTool.cxx:222): returns `!bFlag` (= true) when no
-    // degenerated zone triggered an early return.
-    Ok(true)
+    Ok(on_border)
 }
 
 fn is_point_on_boundary(par: f64, lo: f64, hi: f64, res: f64) -> Option<bool> {
