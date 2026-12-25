@@ -327,7 +327,8 @@ impl CurveRepresentation {
                 same(surface.as_ref(), s1) && same(surface.as_ref(), s2) && g.location == *l1 && g.location == *l2
             }
             CurveRepresentation::CurveOn2Surfaces { location, surface, surface2, location2, .. } => {
-                same(surface.as_ref(), s1) && same(surface2.as_ref(), s2) && location == l1 && location2 == l2
+                (same(surface.as_ref(), s1) && same(surface2.as_ref(), s2) && location == l1 && location2 == l2)
+                    || (same(surface.as_ref(), s2) && same(surface2.as_ref(), s1) && location == l2 && location2 == l1)
             }
             _ => false,
         }
