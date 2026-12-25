@@ -114,3 +114,55 @@ fn compare(name: &str) {
     eprintln!("{} wrong on both sides:\n{}", both_wrong.len(), both_wrong.join("\n"));
     assert!(fails.is_empty(), "{} worse than OCCT:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// Projections with numbers at their ends: curves whose parameters lie far from 0, small and null tolerances, surfaces cut
+/// so that the projection stops half way. Each has to end. DichExactBound halves an interval until it is shorter than a
+/// tolerance that can be smaller than the distance between two numbers there; OCCT does not end either.
+#[test]
+#[ignore = "fault: the halving in dich_exact_bound has no limit"]
+fn wild_ranges() {
+    use occt_geom::{BSplineCurve, ConicalSurface, Curve, CylindricalSurface, HCurve, HSurface, Plane, SphericalSurface, Surface, ToroidalSurface};
+    use occt_gp::{Ax3, Dir, Pnt};
+    use std::sync::Arc;
+    let mut state = 0x5eed_u64;
+    let mut uniform = move |a: f64, b: f64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        a + (b - a) * ((state >> 11) as f64 / 9_007_199_254_740_992.0)
+    };
+    let ax = Ax3::new(Pnt::new(0., 0., 0.), Dir::new(0., 0., 1.).unwrap(), Dir::new(1., 0., 0.).unwrap()).unwrap();
+    let mut bad = vec![];
+    for k in 0..300 {
+        let (s, u, v): (Surface, [f64; 2], [f64; 2]) = match k % 5 {
+            0 => (Surface::Plane(Plane::new(ax)), [-1., 0.3], [-1., 0.4]),
+            1 => (Surface::Cylinder(CylindricalSurface::new(ax, 1.).unwrap()), [0.3, uniform(1., 6.5)], [-1., 0.2]),
+            2 => (Surface::Sphere(SphericalSurface::new(ax, 1.).unwrap()), [0., uniform(1., 6.)], [-1.5, 0.7]),
+            3 => (Surface::Torus(ToroidalSurface::new(ax, 2., 0.5).unwrap()), [0.1, uniform(1., 6.)], [0.2, uniform(1., 6.)]),
+            _ => (Surface::Cone(ConicalSurface::new(ax, 0.4, 1.).unwrap()), [0., 4.], [-2.4, 1.]),
+        };
+        let s: HSurface = Arc::new(s);
+        let hs = SurfaceAdaptor::Geom(GeomAdaptorSurface::with_bounds(&s, u[0], u[1], v[0], v[1], 0., 0.).unwrap());
+        let poles: Vec<Pnt> = (0..4).map(|_| Pnt::new(uniform(-2., 2.), uniform(-2., 2.), uniform(-1., 1.))).collect();
+        let start = [0., 1e3, 1e6, 1e9, -1e12][(uniform(0., 5.)) as usize];
+        let length = [1e-6, 1e-3, 1., 1e3][(uniform(0., 4.)) as usize];
+        // A range that vanishes beside its start makes no curve.
+        let Ok(c) = BSplineCurve::new(poles, vec![start, start + length], vec![4, 4], 3, false) else { continue };
+        let c: HCurve = Arc::new(Curve::BSpline(c));
+        let hc = CurveAdaptor::Geom(GeomAdaptorCurve::new(&c).unwrap());
+        let tol = [0., 1e-14, 1e-9, 1e-5, 0.1][(uniform(0., 5.)) as usize];
+        let most = [-1., 0.5, 1e-9][(uniform(0., 3.)) as usize];
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = CompProjectedCurve::new(&hs, &hc, tol, tol, most).map(|p| (p.nb_curves() > 0).then(|| p.d1(start + 0.5 * length)));
+            let _ = tx.send(());
+        });
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => bad.push(format!("case {k} (from {start:e}, length {length:e}, tolerance {tol:e}, at most {most}) does not end")),
+            Err(_) => bad.push(format!("case {k} panics")),
+        }
+        if bad.len() > 2 {
+            break;
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
