@@ -183,11 +183,17 @@ fn whole_fillets_of_all_bodies() {
     run("chfi3d_compute", 1);
 }
 
+/// How long this thread has had a processor, in seconds.
+fn processor_time() -> f64 {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    stat.split(' ').next().and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0) * 1.0e-9
+}
+
 /// The time of one fillet on each edge, for a comparison with the C++.
 #[test]
 #[ignore = "needs OCCT_GOLDENS; a measurement"]
 fn time_of_fillets() {
-    let (mut n, mut sum) = (0, std::time::Duration::ZERO);
+    let (mut n, mut sum) = (0, 0.0);
     for c in occt_testkit::golden("chfi3d_compute") {
         if c["name"] == "many_at_edge" || c["name"] == "pipe_boss" {
             continue;
@@ -195,15 +201,15 @@ fn time_of_fillets() {
         for i in 0..edges(&read(&c["brep"])).len() {
             let s = read(&c["brep"]);
             let e = edges(&s).swap_remove(i);
-            let start = std::time::Instant::now();
+            let start = processor_time();
             let mut b = FilBuilder::new(&s, FilletShape::Rational, 1.0e-2);
             let _ = b.add(0.5, &e);
             if b.nb_elements() > 0 {
                 n += 1;
                 let _ = b.compute();
             }
-            sum += start.elapsed();
+            sum += processor_time() - start;
         }
     }
-    println!("{n} fillets {:.3} s", sum.as_secs_f64());
+    println!("{n} fillets {sum:.3} s");
 }
