@@ -125,8 +125,8 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 |---|---|---|---|
 | `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. |
 | `round_in` | own | done | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
-| `offset_shape` | call | - | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
-| `shell` | call | - | `MakeThickSolid::make_thick_solid_by_join` |
+| `offset_shape` | call | done | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
+| `shell` | call | done | `MakeThickSolid::make_thick_solid_by_join` |
 | `edges_in_region` | own | done | Crossings of an edge with the faces of a region: `occt_classify::inter` |
 | `classify_points`, `faces_in_region` | own | done | `SolidClassifier` alone. |
 | `region_overlap` | call | done | A common of a compound of faces with a solid, and its area. |
