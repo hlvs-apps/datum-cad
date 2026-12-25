@@ -180,16 +180,19 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | `cylindrical_spans`, `conical_spans` | own | - | |
 | `ray_hits` | call | - | `curves_face::Intersector`. On a free face it looks at 40 x 40 points and loses narrow openings. An `Err` where it cannot tell, never a hit left out. |
 
-### Meshes: `meshes.rs`
+### Meshes: `meshes.rs`, `meshed.rs`, `mesh_bounds.rs`
 
 | function | kind | state | |
 |---|---|---|---|
-| `triangulate`, `write_stl` | call | - | `IncrementalMesh`, `occt_io::stl`; finer where the mesh leaves the surface (`mesh_for_export`), an error for a hole (`meshed.cpp`). |
-| `collision_mesh`, `solids_collision_mesh` | bound | - | A proven band for each face. |
-| `collision_face_bounds` | hook | - | Holds those bands against samples: stays as long as they do. |
+| `triangulate`, `write_stl` | own | done | `IncrementalMesh`, then every triangle that is measured to be off is split (`MeshedFace::split_to`). The shape is meshed again, finer, only where the lines of the edges are off or a face has no triangles. An error for a deflection that is not reached and for a hole. The slot of the shape keeps the last triangles. |
+| `collision_mesh`, `solids_collision_mesh` | bound | done | A proven band for each plane face. A curved face that the mesher says is off by more than 0.0125 mm is split until that is proven (`Curved`); a face without a proof keeps what the mesher says. |
+| `collision_face_bounds` | hook | done | `mesh_samples.rs` holds those bounds against samples. |
 | `face_counts` | own | done | |
-| `mesh_triangles`, `all_solid` | own | - | `mesh_part.cpp` |
-| `missing_without_small_faces` | hook | - | For `meshed.cpp`: stays with it. |
+| `mesh_triangles`, `all_solid` | own | done | |
+| `missing_without_small_faces` | hook | done | For `faces_missing` in `meshed.rs`. |
+
+What the C++ side does besides, and is not needed here: finer rounds of the mesher before triangles are split, the geometric bound
+beside the parametric one (the latter is looked at in smaller pieces instead), settings of the mesher for sweeps alone.
 
 ### Exact bytes and descriptions: `brep.rs`, `describe.rs`
 
@@ -224,8 +227,8 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 
 | function | kind | state | |
 |---|---|---|---|
-| `own_frame`, `turned_face_boxes` | call | - | |
-| `new_display_model`, `face_keys`, `face_part`, `display_body` | own | - | The steps of the mesher one by one: `edge_discret::discretize_edges`, then each face for itself. |
+| `own_frame`, `turned_face_boxes` | call | done | |
+| `new_display_model`, `face_keys`, `face_part`, `display_body` | own | done | The steps of the mesher one by one: `discretize_edges`, `heal_model`, `pre_process_model`, then `MeshAlgo` for each face by itself. |
 | `closest_points` | own | - | First the kernel's distance between two sub-shapes. `viewer_closest.cpp` (1360 lines) only if the kernel cannot be made to find the nearest place. |
 | `point_on` | own | - | |
 

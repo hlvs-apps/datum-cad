@@ -362,8 +362,8 @@ pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
         }
     }
     let mut gaps: BTreeMap<usize, Vec<&Shape>> = BTreeMap::new();
-    for k in 1..=bare.extent() {
-        gaps.entry(gap[k]).or_default().push(bare.find_key(k));
+    for (face, gap) in bare.iter().zip(&gap[1..]) {
+        gaps.entry(*gap).or_default().push(face);
     }
     let mut missing = 0;
     for faces in gaps.values() {
