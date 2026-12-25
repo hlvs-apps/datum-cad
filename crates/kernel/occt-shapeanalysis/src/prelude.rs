@@ -70,3 +70,13 @@ pub fn pcurve(e: &Edge, f: &Face) -> (Option<HCurve2d>, f64, f64) {
 pub fn surface_of(f: &Face) -> Option<HSurface> {
     bt::surface_transformed(f).ok().flatten()
 }
+
+/// The first child of a shape, with its own orientation (as an iterator that does not add the one of the shape).
+pub fn first_child(s: &Shape) -> Option<Shape> {
+    std::iter::Iterator::next(&mut TIter::new(s, false, true))
+}
+
+/// TopExp_Explorer(S, T).Current(): the first shape of a kind.
+pub fn first_of(s: &Shape, t: ShapeEnum) -> Option<Shape> {
+    std::iter::Iterator::next(&mut Explorer::find(s, t))
+}

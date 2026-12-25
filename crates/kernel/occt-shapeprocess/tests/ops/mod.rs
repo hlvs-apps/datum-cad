@@ -8,6 +8,8 @@ use occt_shapeanalysis::shape_analysis as sa;
 use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_analysis::{FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
+use occt_shapefix::{shapefix, ShapeFixFace, ShapeFixShape, ShapeFixShell, ShapeFixWire};
+
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
 const STATUSES: [Status; 18] = [
@@ -133,8 +135,88 @@ fn project(s: &Shape, said: &mut String) -> R {
     Ok(s.clone())
 }
 
+fn say_wire(w: &ShapeFixWire, said: &mut String) {
+    let t = &w.statuses;
+    for (n, v) in [
+        ("reorder", t.reorder), ("small", t.small), ("connected", t.connected), ("curves", t.edge_curves), ("degenerated", t.degenerated),
+        ("selfint", t.self_intersection), ("lacking", t.lacking), ("closed", t.closed), ("gaps3d", t.gaps3d), ("gaps2d", t.gaps2d),
+        ("notches", t.notches), ("tails", t.tails),
+    ] {
+        *said += &format!("{n}={} ", flags(|s| decode_status(v, s)));
+    }
+}
+
+fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
+    let mut f = ShapeFixShape::from_shape(s);
+    if op == "shape_step" {
+        f.set_precision(1e-5);
+        f.set_max_tolerance(1.0);
+        f.set_min_tolerance(1e-7);
+        f.fix_face_tool().modes.fix_small_area_wire = 1;
+    }
+    if op == "shape_all" {
+        f.set_max_tolerance(1e-2);
+        f.modes.fix_vertex_position = 1;
+        let q = &mut f.fix_face_tool().modes;
+        q.fix_small_area_wire = 1;
+        q.remove_small_area_face = 1;
+        q.fix_split_face = 1;
+        let w = f.fix_wire_tool();
+        w.modes.fix_gaps3d = 1;
+        w.modes.fix_gaps2d = 1;
+        w.modes.fix_notched_edges = 1;
+        w.modes.fix_tails = 1;
+        w.set_max_tail_angle(0.1);
+        w.set_max_tail_width(1e-2);
+        w.modes.fix_self_intersecting_edge = 1;
+        w.modes.fix_intersecting_edges = 1;
+        w.modes.fix_non_adjacent_intersecting_edges = 1;
+    }
+    write!(said, "{} ", i32::from(f.perform()?))?;
+    write!(said, "shape={} ", flags(|x| f.status(x)))?;
+    let t = f.fix_solid_tool();
+    write!(said, "solid={} ", flags(|x| t.status(x)))?;
+    let t = f.fix_shell_tool();
+    write!(said, "shell={} ", flags(|x| t.status(x)))?;
+    let t = f.fix_face_tool();
+    write!(said, "face={} ", flags(|x| t.status(x)))?;
+    say_wire(f.fix_wire_tool(), said);
+    Ok(f.shape())
+}
+
+fn fix_faces(s: &Shape, said: &mut String) -> R {
+    let ctx = HReShape::new();
+    for x in Explorer::find(s, ShapeEnum::Face) {
+        let mut f = ShapeFixFace::from_face(&as_f(&x));
+        f.set_context(Some(ctx.clone()));
+        write!(said, "{} ", i32::from(f.perform()?))?;
+        write!(said, "face={} ", flags(|x| f.status(x)))?;
+        say_wire(f.fix_wire_tool(), said);
+        ctx.replace(&x, f.result());
+    }
+    Ok(ctx.apply(s))
+}
+
+fn fix_shells(s: &Shape, said: &mut String) -> R {
+    let ctx = HReShape::new();
+    for x in Explorer::find(s, ShapeEnum::Shell) {
+        let mut f = ShapeFixShell::new();
+        f.set_context(Some(ctx.clone()));
+        let r = f.fix_face_orientation(&as_shell(&x), true, false)?;
+        write!(said, "{} {} shell={} ", i32::from(r), f.nb_shells(), flags(|x| f.status(x)))?;
+    }
+    Ok(ctx.apply(s))
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
+        "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
+        "faces" => fix_faces(s, said),
+        "shell" => fix_shells(s, said),
+        "sameparameter" => {
+            write!(said, "{} ", i32::from(shapefix::same_parameter(s, false, 0.)?))?;
+            Ok(s.clone())
+        }
         "analyze" => analyze(s, said),
         "project" => project(s, said),
         "projection" => projection(s, said),

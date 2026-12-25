@@ -13,7 +13,6 @@ occt-topo = { path = "../occt-topo" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 occt-shapefix = { path = "../occt-shapefix" }
-occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
 occt-shapediff = { path = "../occt-shapediff" }

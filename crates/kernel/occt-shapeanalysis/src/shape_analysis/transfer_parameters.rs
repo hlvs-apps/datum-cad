@@ -149,6 +149,7 @@ fn correct_parameter(crv: &HCurve2d, param: f64) -> f64 {
 
 /// `ShapeAnalysis_TransferParametersProj`: transfers parameters between 3D curve and pcurve
 /// by projection when the edge is not `SameParameter` (or when `force_proj` is enabled).
+#[derive(Clone)]
 pub struct TransferParametersProj {
     base: TransferParameters,
     curve: Option<HCurve>,

@@ -439,7 +439,7 @@ impl ShapeFixFace {
         let mut need_check_split_wire = false;
         if !second && self.modes.auto_correct_precision {
             let sav = self.root.precision();
-            let size = least_edge_size(&s);
+            let size = least_edge_size(&s)?;
             let mut newpreci = min(sav, size / 2.);
             newpreci *= 1.00001;
             if sav > newpreci && newpreci > CONFUSION {
@@ -1348,7 +1348,7 @@ impl ShapeFixFace {
             }
         };
         let mut comp = ShapeFixComposeShell::new();
-        comp.init(grid, &Location::default(), &tmp_f, CONFUSION);
+        comp.init(grid, &Location::default(), &tmp_f, CONFUSION)?;
         comp.closed_mode = true;
         comp.root.set_context(Some(ctx.clone()));
         comp.root.set_max_tolerance(self.root.max_tolerance());

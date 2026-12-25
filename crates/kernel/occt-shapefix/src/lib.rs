@@ -16,13 +16,19 @@
     clippy::type_complexity
 )]
 
+pub mod compose_shell;
 pub mod edge;
 pub mod edge_connect;
 pub mod edge_proj_aux;
 pub mod error;
+pub mod face;
 pub mod intersection_tool;
 pub mod root;
+pub mod shape;
 pub mod shape_tolerance;
+pub mod shapefix;
+pub mod shell;
+pub mod solid;
 pub mod split_tool;
 pub mod wire;
 pub mod wire_gaps;
@@ -30,13 +36,18 @@ pub mod wire_segment;
 pub mod wire_steps;
 pub mod wire_vertex;
 
+pub use compose_shell::ShapeFixComposeShell;
 pub use edge::ShapeFixEdge;
 pub use edge_connect::ShapeFixEdgeConnect;
 pub use edge_proj_aux::ShapeFixEdgeProjAux;
 pub use error::{Error, Result};
+pub use face::ShapeFixFace;
 pub use intersection_tool::ShapeFixIntersectionTool;
 pub use root::ShapeFixRoot;
+pub use shape::ShapeFixShape;
 pub use shape_tolerance::ShapeFixShapeTolerance;
+pub use shell::ShapeFixShell;
+pub use solid::ShapeFixSolid;
 pub use split_tool::ShapeFixSplitTool;
 pub use wire::ShapeFixWire;
 pub use wire_segment::ShapeFixWireSegment;
