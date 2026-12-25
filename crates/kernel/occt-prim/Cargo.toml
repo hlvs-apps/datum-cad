@@ -14,6 +14,7 @@ occt-bnd = { path = "../occt-bnd" }
 occt-extrema = { path = "../occt-extrema" }
 
 [dev-dependencies]
+occt-gprop = { path = "../occt-gprop" }
 occt-check = { path = "../occt-check" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
