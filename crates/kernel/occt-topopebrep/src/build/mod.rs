@@ -12,7 +12,7 @@
 //! `KPart`, `Section` and `makeedges` a few functions. Dead for `ChFi3d`, because only `Perform(HDS, S1, S2)`,
 //! `MergeKPart` and `MergeShapes` of two bodies lead there: `BuilderON`, `BuilderON2d`, `Builder1_1`, `Builder1_2`,
 //! `CorrectFace2d`, `End`, `FREGU`, `FuseFace`, `GIter`, `KPart`, `SREGU`, `ShellToSolid`, `Tools`, `Tools_1`,
-//! `Tools2d`, `VertexInfo`, `WireToFace`, `fctwes`, `ffsfs`, `ffwesk`, `keep`, `kpkole`, `makefaces`, `makesolids`, `on`,
+//! `Tools2d`, `VertexInfo`, `fctwes`, `ffsfs`, `ffwesk`, `keep`, `kpkole`, `makefaces`, `makesolids`, `on`,
 //! `Griddump`, `trace`.
 //!
 //! `loops.rs` is `TopOpeBRepBuild_Loop.cxx`.
@@ -34,7 +34,6 @@ pub mod face_area_builder;
 pub mod face_builder;
 pub mod g_tool;
 pub mod g_topo;
-pub mod grid;
 pub mod grid_ee;
 pub mod grid_ff;
 pub mod grid_ss;
@@ -57,6 +56,7 @@ pub mod solid_area_builder;
 pub mod solid_builder;
 pub mod wire_edge_classifier;
 pub mod wire_edge_set;
+pub mod wire_to_face;
 
 pub use area1d_builder::Area1dBuilder;
 pub use area2d_builder::Area2dBuilder;
@@ -90,3 +90,4 @@ pub use solid_area_builder::SolidAreaBuilder;
 pub use solid_builder::SolidBuilder;
 pub use wire_edge_classifier::WireEdgeClassifier;
 pub use wire_edge_set::WireEdgeSet;
+pub use wire_to_face::WireToFace;

@@ -1,0 +1,207 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+//! What the tests of `ChFi3d` against OCCT share (`oracle/chfi3d_common.hxx`).
+
+use occt_fillet::{Error, Result};
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
+use occt_geom::{Curve, GeomCurve, HCurve};
+use occt_gp::{Pnt, Pnt2d, Vec2d, Vec3};
+use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
+use serde_json::{json, Value};
+
+pub fn read(v: &Value) -> Shape {
+    occt_topo::brep_tools::read(v.as_str().unwrap()).unwrap().shape
+}
+
+pub fn map(s: &Shape, t: ShapeEnum) -> IndexedMapOfShape {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes(s, t, &mut m);
+    m
+}
+
+/// Shapes as the oracle writes them: 4 * place in the list of all shapes of a body + orientation; -1 for a null shape,
+/// -2 for one that is not there.
+pub struct Index(IndexedMapOfShape);
+
+impl Index {
+    pub fn new(s: &Shape) -> Self {
+        let mut m = IndexedMapOfShape::new();
+        top_exp::map_shapes_all(s, &mut m, true, true);
+        Self(m)
+    }
+    pub fn of(&self, s: &Shape) -> i32 {
+        if s.is_null() {
+            return -1;
+        }
+        match self.0.find_index(s) {
+            0 => -2,
+            i => 4 * i as i32 + s.orientation() as i32,
+        }
+    }
+}
+
+/// A list of values, as `L` of the oracle.
+#[derive(Default)]
+pub struct L(pub Vec<Value>);
+
+impl L {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn raw(&mut self, v: Value) -> &mut Self {
+        self.0.push(v);
+        self
+    }
+    pub fn n(&mut self, x: f64) -> &mut Self {
+        let v = if x.is_nan() {
+            json!("nan")
+        } else if x.is_infinite() {
+            json!(if x > 0.0 { "inf" } else { "-inf" })
+        } else {
+            json!(x)
+        };
+        self.raw(v)
+    }
+    pub fn i(&mut self, x: i32) -> &mut Self {
+        self.raw(json!(x))
+    }
+    pub fn b(&mut self, x: bool) -> &mut Self {
+        self.i(i32::from(x))
+    }
+    pub fn p(&mut self, x: &Pnt) -> &mut Self {
+        self.n(x.x()).n(x.y()).n(x.z())
+    }
+    pub fn v(&mut self, x: &Vec3) -> &mut Self {
+        self.n(x.x()).n(x.y()).n(x.z())
+    }
+    pub fn q(&mut self, x: &Pnt2d) -> &mut Self {
+        self.n(x.x()).n(x.y())
+    }
+    pub fn w(&mut self, x: &Vec2d) -> &mut Self {
+        self.n(x.x()).n(x.y())
+    }
+    /// What `f` writes, or `["throw"]`. A function that is not ported is a failure of the test.
+    pub fn t(&mut self, f: impl FnOnce(&mut L) -> Result<()>) -> &mut Self {
+        let mut l = L::new();
+        match f(&mut l) {
+            Ok(()) => self.raw(Value::Array(l.0)),
+            Err(Error::NotImplemented(s)) => panic!("not ported: {s}"),
+            Err(_) => self.raw(json!(["throw"])),
+        }
+    }
+    pub fn list(self) -> Value {
+        Value::Array(self.0)
+    }
+    pub fn curve(&mut self, c: Option<&HCurve>) -> &mut Self {
+        let Some(c) = c else { return self.raw(Value::Null) };
+        let mut o = L::new();
+        let (a, b) = (c.first_parameter().max(-20.0), c.last_parameter().min(20.0));
+        o.n(c.first_parameter()).n(c.last_parameter()).b(c.is_periodic());
+        for k in 0..=6 {
+            let d = c.d1(a + (b - a) * f64::from(k) / 6.0).unwrap();
+            o.p(&d.p).v(&d.d1);
+        }
+        if let Curve::BSpline(s) = &**c {
+            o.i(s.degree()).i(s.nb_knots()).b(s.is_rational());
+            for (k, m) in s.knots().iter().zip(s.multiplicities()) {
+                o.n(*k).i(*m);
+            }
+            for (p, w) in s.poles().iter().zip(s.weights()) {
+                o.p(p).n(w);
+            }
+        }
+        self.raw(o.list())
+    }
+    pub fn curve2d(&mut self, c: Option<&HCurve2d>) -> &mut Self {
+        let Some(c) = c else { return self.raw(Value::Null) };
+        let mut o = L::new();
+        let (a, b) = (c.first_parameter().max(-20.0), c.last_parameter().min(20.0));
+        o.n(c.first_parameter()).n(c.last_parameter()).b(c.is_periodic());
+        for k in 0..=6 {
+            let d = c.d1(a + (b - a) * f64::from(k) / 6.0).unwrap();
+            o.q(&d.p).w(&d.d1);
+        }
+        if let Curve2d::BSpline(s) = &**c {
+            o.i(s.degree()).i(s.nb_knots()).b(s.is_rational());
+            for (k, m) in s.knots().iter().zip(s.multiplicities()) {
+                o.n(*k).i(*m);
+            }
+            for (p, w) in s.poles().iter().zip(s.weights()) {
+                o.q(p).n(w);
+            }
+        }
+        self.raw(o.list())
+    }
+}
+
+/// Counts what agrees and keeps the first differences.
+#[derive(Default)]
+pub struct Tally {
+    same: usize,
+    other: Vec<String>,
+}
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| match v.as_str() {
+        Some("inf") => Some(f64::INFINITY),
+        Some("-inf") => Some(f64::NEG_INFINITY),
+        Some("nan") => Some(f64::NAN),
+        _ => None,
+    })
+}
+
+/// The first place where two values differ, with the distance of two numbers in the last place.
+fn difference(port: &Value, occt: &Value, at: &str) -> Option<String> {
+    match (port, occt) {
+        (Value::Array(x), Value::Array(y)) => {
+            if let Some(d) =
+                x.iter().zip(y).enumerate().find_map(|(i, (x, y))| difference(x, y, &format!("{at}[{i}]")))
+            {
+                return Some(d);
+            }
+            (x.len() != y.len()).then(|| format!("{at}: {} values, OCCT {}", x.len(), y.len()))
+        }
+        _ => match (number(port), number(occt)) {
+            (Some(x), Some(y)) => {
+                let u = occt_testkit::ulps(x, y);
+                (u != 0).then(|| format!("{at}: port {x:e} occt {y:e}, {u} ulps"))
+            }
+            _ => (port != occt).then(|| format!("{at}: port {port} occt {occt}")),
+        },
+    }
+}
+
+impl Tally {
+    pub fn check(&mut self, what: impl Fn() -> String, port: &Value, occt: &Value) {
+        match difference(port, occt, "") {
+            None => self.same += 1,
+            Some(d) => {
+                let cut = |v: &Value| v.to_string().chars().take(400).collect::<String>();
+                self.other.push(format!("{} {d}\n   port {}\n   occt {}", what(), cut(port), cut(occt)));
+            }
+        }
+    }
+    /// The members of two lists one by one.
+    pub fn check_each(&mut self, what: &str, port: &Value, occt: &Value) {
+        match (port, occt) {
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                for (i, (x, y)) in x.iter().zip(y).enumerate() {
+                    self.check(|| format!("{what} {i}"), x, y);
+                }
+            }
+            _ => self.check(|| what.to_string(), port, occt),
+        }
+    }
+    pub fn finish(&self, name: &str) {
+        println!("{name}: {} of {} agree", self.same, self.same + self.other.len());
+        for d in self.other.iter().take(40) {
+            println!("  {d}");
+        }
+        assert!(self.other.is_empty(), "{name}: {} differ", self.other.len());
+        assert!(self.same > 0);
+    }
+}

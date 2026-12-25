@@ -7,7 +7,7 @@
 //! `TopOpeBRepBuild_Area2dBuilder.{hxx,cxx}`.
 
 use crate::build::{AreaBuilder, LoopClassifier, Loops};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// Areas on a face, bounded by wires.
 #[derive(Clone, Debug, Default)]
@@ -35,14 +35,19 @@ impl Area2dBuilder {
 }
 
 impl Area2dBuilder {
-    /// `TopOpeBRepBuild_Area2dBuilder::InitAreaBuilder`, TopOpeBRepBuild_Area2dBuilder.cxx line 41.
-    /// C++ defaults: `force_class = false`.
+    /// `InitAreaBuilder`: as the one of the base class; boundary loops alone make one area. C++ default: `force_class` =
+    /// false.
     pub fn init_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area2dBuilder::InitAreaBuilder"))
+        let boundaryloops = self.base.make_areas(ls, lc, force_class)?;
+        if !boundaryloops.is_empty() && self.base.area.is_empty() {
+            self.base.area.push(boundaryloops);
+        }
+        self.base.init_area();
+        Ok(())
     }
 }
