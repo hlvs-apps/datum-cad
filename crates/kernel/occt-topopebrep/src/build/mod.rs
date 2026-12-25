@@ -34,7 +34,6 @@ pub mod face_area_builder;
 pub mod face_builder;
 pub mod g_tool;
 pub mod g_topo;
-pub mod grid;
 pub mod grid_ee;
 pub mod grid_ff;
 pub mod grid_ss;

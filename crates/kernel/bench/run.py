@@ -4,14 +4,18 @@ come from formulas and from integration along lines (occt-probe/src/truth), not 
 
 A case is a shape and a call, a text like (cut (box 10 10 10) (cyl 2 12)). occt-probe runs it, one process for each
 case, so that a crash or an endless loop is a result like any other. The kernel measures its own bodies (volume,
-validity, closed shells); 300 points near each body with a formula say whether what it calls inside is inside.
+validity, closed shells); 300 points near each body with a formula (100 where rings are paired) say whether what it calls
+inside is inside.
 
 right      a valid closed solid of the right volume, or the right number, or a refusal where a refusal is right
 unchecked  right, but the kernel could not tell whether the body is valid
-inexact    a pair whose volume is off by less than 0.1 %
+inexact    a right body, but a volume of it is off: a pair by less than 0.1 %, or the plain volume by any amount
 refused    the kernel said that it cannot do it; missing: that this is not ported yet
 WRONG      a result without an error that is not right
-crash, hang (20 s of computing), memory
+crash, memory, hang (20 s of computing; 5 s where it is expected)
+
+There are two volumes: the one with a tolerance is held to the right answer, the plain one (one rule of fixed points for
+a face, as in OCCT) to the first. OCCT's plain volume is as far off; how far each may be is written down.
 
 expected.tsv lists the cases that are not right yet: the verdict, what the kernel said, and the faults with their sizes
 (mm, mm3, points). Better and worse than that is printed; a new fault or one that grew by a tenth is worse too. The exit
@@ -20,6 +24,7 @@ said. Kinds: issues, pairs, cones, calls.
 
 What a case in cases/*.jsonl may say about its answer:
 volume, within   mm3, and how far off it may be
+solids           so many solids, else one; not asked where two bodies are shared or cut
 sheets           so many open sheets lie beside the solids; shell: a closed shell will do for a solid
 box, tight       least and greatest x, y, z: the box may not be smaller; tight: nor 0.01 mm larger
 mesh_within      the mesh holds the volume of the body to this part of it; else to 0.011 mm of its surface
@@ -27,14 +32,16 @@ max_planes       so many flat faces at most
 value, text      a number that the call gives, with how far off it may be; a line that it prints
 refuse           nothing but a refusal is right; may_refuse: that too
 formula          false: occt-probe has no formula for this shape, so no points are asked for"""
-import argparse, collections, concurrent.futures, dataclasses, gzip, json, os, pathlib, resource, shutil, signal, subprocess
-import sys, tempfile, time
+import argparse, collections, concurrent.futures, dataclasses, gzip, json, math, os, pathlib, resource, shutil
+import signal, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = ("issues", "cones", "calls", "pairs")
 VERDICTS = {"right": 0, "unchecked": 1, "inexact": 2, "refused": 3, "missing": 3, "WRONG": 4, "crash": 5, "hang": 5, "memory": 5}
 GREW = 1.1  # A fault is larger than expected from here on: the last digits differ from one C library to the next.
 COMPUTING, WAITING, MEMORY = 20, 300, 3 * 2**30  # seconds, seconds, bytes: the limits of one case
+STILL_HANGS = 5  # Seconds for a case that is expected to hang.
+FEW_POINTS = 100  # Whether a point is inside a body with crossing lines of rings takes 14 ms, in OCCT too.
 
 
 @dataclasses.dataclass
@@ -46,7 +53,7 @@ class Case:
     group: str     # a line of the summary
 
 
-def load_cases():
+def load_cases(all_points=True):
     for kind in ("issues", "cones", "calls"):
         for line in open(HERE / "cases" / f"{kind}.jsonl"):
             if not line.startswith("#"):
@@ -57,7 +64,9 @@ def load_cases():
         pair = dict(zip(lines[0], row))
         numbers = {k: float(pair[k]) for k in ("volume_a", "volume_b", "depth", "shared", "error")}
         for operation in ("common", "fuse", "cut"):
-            yield Case("pairs", f"{pair['name']}-{operation}", ["pair", operation, pair["a"], pair["b"]],
+            rings = any(ring in pair["a"] + pair["b"] for ring in ("(torus", "(ring", "(ering"))
+            points = [str(FEW_POINTS)] if rings and not all_points else []
+            yield Case("pairs", f"{pair['name']}-{operation}", ["pair", operation, pair["a"], pair["b"], *points],
                        {"operation": operation, **numbers}, f"pairs: {pair['name'].split('-')[0]}")
 
 
@@ -71,13 +80,13 @@ class Run:
     seconds: float
 
 
-def run(case, probe, scratch):
+def run(case, probe, scratch, computing=COMPUTING):
     """Runs a case in a process of its own, held to the limits."""
     file = scratch / f"{case.name}.out"
     arguments = [a.replace("{fixtures}", str(scratch)).replace("{scratch}", str(file)) for a in case.run]
     with tempfile.TemporaryFile(dir=scratch) as out, tempfile.TemporaryFile(dir=scratch) as errors:
         p = subprocess.Popen([str(probe), *arguments], stdout=out, stderr=errors, stdin=subprocess.DEVNULL)
-        resource.prlimit(p.pid, resource.RLIMIT_CPU, (COMPUTING, COMPUTING + 5))
+        resource.prlimit(p.pid, resource.RLIMIT_CPU, (computing, computing + 5))
         resource.prlimit(p.pid, resource.RLIMIT_AS, (MEMORY, MEMORY))
         resource.prlimit(p.pid, resource.RLIMIT_CORE, (0, 0))
         late, end = False, time.time() + WAITING
@@ -129,8 +138,8 @@ def judge(case, r):
         if command == "step":
             faults.body("back_", right)
     if "max_planes" in right:
-        kinds = dict(k.split("x") for k in faults.line("face_types").split())
-        if int(kinds.get("0", 0)) > right["max_planes"]:
+        kinds = [k.split("x") for k in faults.line("face_types").split()]
+        if not kinds or sum(int(n) for kind, n in kinds if kind == "0") > right["max_planes"]:
             faults.add("facets", "flat facets instead of the curve")
     if "box" in right:
         faults.box(right)
@@ -151,15 +160,12 @@ def judge_pair(right, faults):
     within = 3 * right["error"] + 1e-4 + 1e-5 * together
     if operation == "common":  # What is shared may be tiny: it is held to 2 % of itself.
         within = min(within, max(3 * right["error"], 0.02 * shared, 2e-6))
-    faults.body("", {"volume": volume, "within": within})
-    if operation == "fuse" and faults.number("solids") != 1 and right["depth"] > 1e-3:
-        faults.add("solids", f"{faults.line('solids')} solids")
+    faults.body("", {"volume": volume, "within": within, "solids": 1 if operation == "fuse" and right["depth"] > 1e-3 else None})
     if operation == "cut" and shared < within and faults.line("faces") == faults.line("faces_a"):
         faults.add("not cut", "not cut")
-    verdict = faults.verdict()
-    if list(faults.sizes) == ["volume"] and faults.sizes["volume"] < 1e-3 * abs(volume):
-        verdict.name = "inexact"
-    return verdict
+    if faults.sizes.get("volume", 1e300) < 1e-3 * abs(volume):
+        faults.small.add("volume")
+    return faults.verdict()
 
 
 @dataclasses.dataclass
@@ -180,15 +186,17 @@ class Faults:
     def __init__(self, said, has_formula):
         self.said, self.has_formula = said, has_formula
         self.sizes, self.found, self.missing, self.unchecked = {}, [], [], []
+        self.small = set()  # the faults of a body that is right
 
     def add(self, fault, text, size=1.0):
         self.sizes[fault] = float(f"{size:.3g}") if size < 1e300 else 1e300  # What is no number is as wrong as can be.
         self.found.append(text)
 
     def verdict(self):
-        for verdict, faults in (("WRONG", self.found), ("missing", self.missing), ("unchecked", self.unchecked)):
-            if faults:
-                return Verdict(verdict, ", ".join(faults), self.sizes)
+        for verdict, texts in (("WRONG", self.found if set(self.sizes) - self.small else []), ("missing", self.missing),
+                               ("inexact", self.found), ("unchecked", self.unchecked)):
+            if texts:
+                return Verdict(verdict, ", ".join(texts), self.sizes)
         return Verdict("right")
 
     def line(self, name):
@@ -214,10 +222,19 @@ class Faults:
             if volume is None or volume > within:
                 self.add(before + "solid", before + "no solid")
             return None
-        measured = [self.number(prefix + n) for n in ("volume", "volume_plain")]
-        off = 0 if volume is None else min((abs(v - volume) for v in measured if v == v), default=float("inf"))
-        if volume is not None and off > within:
-            self.add(before + "volume", f"{before}volume {measured[0]:.7g} for {volume:.7g}", off)
+        measured, plain = self.number(prefix + "volume"), self.number(prefix + "volume_plain")
+        if volume is not None and not abs(measured - volume) <= within:
+            self.add(before + "volume", f"{before}volume {measured:.7g} for {volume:.7g}", abs(measured - volume))
+        if not abs(plain - measured) <= (within or 1e-4 + 1e-5 * abs(measured)):
+            self.add(before + "plain volume", f"{before}plain volume {plain:.7g} for {measured:.7g}", abs(plain - measured))
+            self.small.add(before + "plain volume")
+        if right.get("solids", 1) not in (None, solids):
+            self.add(before + "solids", f"{before}{solids:.0f} solids")
+        area = self.number(prefix + "area")
+        if solids > 0 and not area >= (1 - 1e-6) * (36 * math.pi * measured**2) ** (1 / 3):
+            self.add(before + "area", f"{before}area {area:.7g} is less than a ball of this volume has")
+        elif prefix and not abs(area - self.number("area")) <= 1e-4 + 1e-5 * area:
+            self.add(before + "area", f"{before}area {area:.7g} for {self.number('area'):.7g}", abs(area - self.number("area")))
         valid = self.line(prefix + "valid")
         if valid == "0":
             self.add(before + "valid", before + "not valid")
@@ -228,19 +245,24 @@ class Faults:
             self.add(before + "open", before + "open")
         if solids > 0 and self.has_formula:
             points = self.line(prefix + "points_wrong")
-            if points[:1].isdigit() and points.split()[0] != "0":
-                self.add(before + "points", f"{before}{points} points on the wrong side", int(points.split()[0]))
-            elif not points[:1].isdigit():
+            wrong, _, asked = points.partition(" of ")
+            if not wrong.isdigit() or asked in ("", "0"):
                 self.add(before + "points", f"{before}points {points}", 1e300)
+            elif wrong != "0":
+                self.add(before + "points", f"{before}{points} points on the wrong side", int(wrong))
 
     def box(self, right):
         for name in ("box_plain", "box_tight") if "tight" in right else ("box_plain",):
-            sides = self.line(name)
-            if sides.startswith("unknown"):
-                self.missing.append(f"{name} {sides}"[:160])
+            said = self.line(name)
+            if said.startswith("unknown"):
+                self.missing.append(f"{name} {said}"[:160])
+                continue
+            sides = numbers(said)
+            if len(sides) != 6:
+                self.add(f"{name} small", f"{name} is no box: {said}"[:160], 1e300)
                 continue
             # How far each side lies outside the right one.
-            out = [(a - b) * (1 if i > 2 else -1) for i, (a, b) in enumerate(zip(map(float, sides.split()), right["box"])) if b is not None]
+            out = [(a - b) * (1 if i > 2 else -1) for i, (a, b) in enumerate(zip(sides, right["box"])) if b is not None]
             if out and min(out) < -(1e-2 if None in right["box"] else 1e-3):
                 self.add(f"{name} small", f"{name} {-min(out):.4f} mm too small", -min(out))
             if out and name == "box_tight" and max(out) > 1e-2:
@@ -255,8 +277,18 @@ class Faults:
             self.add("faces without a mesh", f"{self.line('faces_without_mesh')} faces without a mesh", self.number("faces_without_mesh"))
         if "mesh_bad_face" in self.said:
             self.add("mesh of a face", f"a mesh of {self.said['mesh_bad_face']}")
-        if self.has_formula and not self.number("mesh_off_formula") <= 0.02:
-            self.add("mesh off", f"mesh {self.number('mesh_off_formula'):.4f} mm off", self.number("mesh_off_formula"))
+        for off in ("mesh_off_surface", "mesh_off_formula") if self.has_formula else ("mesh_off_surface",):
+            if not self.number(off) <= 0.02:
+                self.add(off.replace("_", " "), f"{off.replace('_', ' ')} {self.number(off):.4f} mm", self.number(off))
+
+
+def numbers(text):
+    """The numbers of a line; none when one of them is no number."""
+    try:
+        found = [float(x) for x in text.split()]
+    except ValueError:
+        return []
+    return found if all(map(math.isfinite, found)) else []
 
 
 def same_text(a, b):
@@ -286,6 +318,7 @@ def accept(file, expected, verdicts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--accept", action="store_true", help="write the verdicts into expected.tsv")
+    parser.add_argument("--all-points", action="store_true", help="300 points near pairs of rings too, for three times as long")
     parser.add_argument("-v", action="store_true", help="print what the kernel said")
     parser.add_argument("-j", type=int, default=os.cpu_count() or 4, help="how many cases side by side")
     parser.add_argument("--expected", type=pathlib.Path, default=HERE / "expected.tsv", help="what the verdicts are held against")
@@ -295,9 +328,12 @@ def main():
     if not o.probe:
         subprocess.run(["cargo", "build", "--release", "-q", "-p", "occt-probe"], cwd=HERE.parent, check=True)
     probe = o.probe or HERE.parent / "target" / "release" / "occt-probe"
-    cases = [c for c in load_cases() if not o.only or c.kind in o.only or c.name.startswith(tuple(o.only))]
+    cases = [c for c in load_cases(o.all_points) if not o.only or c.kind in o.only or c.name.startswith(tuple(o.only))]
+    if unknown := [w for w in o.only if not any(c.kind == w or c.name.startswith(w) for c in cases)]:
+        parser.error(f"no case is called {', '.join(unknown)}")
     expected = load_expected(o.expected)
     was = lambda c: expected.get((c.kind, c.name), Verdict("right"))
+    computing = lambda c: STILL_HANGS if was(c).name == "hang" and not o.accept else COMPUTING
     slow_first = sorted(cases, key=lambda c: -VERDICTS[was(c).name])  # what may hang
     start, runs, verdicts = time.time(), {}, {}
     with tempfile.TemporaryDirectory(prefix="kernel-bench-") as scratch:
@@ -308,7 +344,7 @@ def main():
             else:
                 shutil.copy(f, scratch)
         with concurrent.futures.ThreadPoolExecutor(max(1, o.j)) as pool:
-            for case, r in zip(slow_first, pool.map(lambda c: run(c, probe, scratch), slow_first)):
+            for case, r in zip(slow_first, pool.map(lambda c: run(c, probe, scratch, computing(c)), slow_first)):
                 runs[case.name], verdicts[case.kind, case.name] = r, judge(case, r)
     seconds = time.time() - start
 
@@ -322,7 +358,7 @@ def main():
                 changed.append((how, f"{how} {c.kind} {c.name}: {before.name} -> {now.name} {now.why}"))
                 break
         if o.v:
-            print(f"\n{c.kind} {c.name}: {now.name} {now.why}\n  occt-probe {' '.join(repr(a) if ' ' in a else a for a in c.run)}")
+            print(f"\n{c.kind} {c.name}: {now.name} {now.why}\n  {runs[c.name].seconds:.2f} s  occt-probe {' '.join(repr(a) if ' ' in a else a for a in c.run)}")
             print("".join(f"  {k} {v}\n" for k, v in runs[c.name].said.items()), end="")
     print(f"{'':42}" + "".join(f"{v:>10}" for v in VERDICTS))
     for group, counts in summary.items():

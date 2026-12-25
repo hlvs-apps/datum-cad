@@ -8,18 +8,19 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use occt_gp::{elclib, elslib, precision, Circ, Cone, Dir, Pln};
+use occt_gp::{elclib, elslib, precision, Circ, Cone, Pln};
 use occt_topo::Orientation;
 
 use crate::chfids::{ChFiDSSurfData, ChamfMode};
 use crate::chfikpart::ch_asym_pln_con::make_ch_asym_pln_con;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
 /// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_con(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     mode: ChamfMode,
     pln: &Pln,
@@ -71,7 +72,7 @@ pub fn make_chamfer_pln_con(
     let (pt_sp, _dsp) = elclib::circle_d1(first, spine.position(), spine.radius());
     let (u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt_sp);
     let (_pt_con, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
-    let mut dcon = Dir::from_vec(deru.crossed(&derv))?;
+    let mut dcon = dir_unchecked(deru.crossed(&derv));
     if or2 == Orientation::Reversed {
         dcon.reverse();
     }

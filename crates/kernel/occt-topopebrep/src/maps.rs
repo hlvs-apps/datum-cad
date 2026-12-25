@@ -6,9 +6,9 @@
 
 //! Maps keyed by shapes with `TopoDS_Shape::IsEqual`, orientation included: `NCollection_IndexedMap<TopoDS_Shape>`
 //! and `NCollection_IndexedDataMap<TopoDS_Shape, V>` without `TopTools_ShapeMapHasher`. The maps that leave the
-//! orientation out are in `occt_topo`.
+//! orientation out are in `occt_topo`. And maps keyed by numbers, which go through their entries as the C++ does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use occt_topo::Shape;
 
@@ -67,5 +67,138 @@ impl IndexedMapOfOrientedShape {
 
     pub fn iter(&self) -> std::slice::Iter<'_, Shape> {
         self.keys.iter()
+    }
+}
+
+/// `NCollection_DataMap<int, V>`.
+///
+/// It goes through its entries in the order of the C++: bucket by bucket, in a bucket the newest first. The bucket of a
+/// key is the key modulo the number of buckets, so the order depends on nothing but the keys and when they came. The
+/// functions of the data structure that go through such a map hand its order on to their results.
+#[derive(Clone, Debug)]
+pub struct DataMapOfInteger<V> {
+    values: BTreeMap<i32, V>,
+    buckets: Vec<Vec<i32>>,
+}
+
+impl<V> Default for DataMapOfInteger<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `NCollection_Primes::NextPrimeForMap`: the numbers of buckets.
+const PRIMES: [usize; 24] = [
+    101, 1009, 2003, 5003, 10007, 20011, 37003, 57037, 65003, 100019, 209953, 472393, 995329, 2359297, 4478977, 9437185,
+    17915905, 35831809, 71663617, 150994945, 301989889, 573308929, 1019215873, 2038431745,
+];
+
+fn next_prime_for_map(n: usize) -> usize {
+    PRIMES.iter().copied().find(|&p| p > n).unwrap_or(n + 1)
+}
+
+impl<V> DataMapOfInteger<V> {
+    pub fn new() -> Self {
+        Self { values: BTreeMap::new(), buckets: Vec::new() }
+    }
+
+    /// `myHasher(theKey) % theUpperBound`: the hash of a number is the number itself, as an unsigned one.
+    fn bucket_of(k: i32, nb: usize) -> usize {
+        (i64::from(k) as u64 % nb as u64) as usize
+    }
+
+    fn resize(&mut self, n: usize) {
+        let nb = next_prime_for_map(n);
+        if nb <= self.buckets.len() {
+            return;
+        }
+        let mut new: Vec<Vec<i32>> = vec![Vec::new(); nb];
+        for k in self.buckets.iter().flat_map(|b| b.iter().rev()) {
+            if let Some(b) = new.get_mut(Self::bucket_of(*k, nb)) {
+                b.push(*k);
+            }
+        }
+        self.buckets = new;
+    }
+
+    /// `Bind`: `false` when the key was there, its value is then replaced.
+    pub fn bind(&mut self, k: i32, v: V) -> bool {
+        if self.values.is_empty() || self.values.len() > self.buckets.len() {
+            self.resize(self.values.len());
+        }
+        if self.values.insert(k, v).is_some() {
+            return false;
+        }
+        let i = Self::bucket_of(k, self.buckets.len());
+        if let Some(b) = self.buckets.get_mut(i) {
+            b.push(k);
+        }
+        true
+    }
+
+    /// `UnBind`.
+    pub fn un_bind(&mut self, k: i32) -> bool {
+        if self.values.remove(&k).is_none() {
+            return false;
+        }
+        let i = Self::bucket_of(k, self.buckets.len());
+        if let Some(b) = self.buckets.get_mut(i) {
+            b.retain(|&x| x != k);
+        }
+        true
+    }
+
+    /// `IsBound`.
+    pub fn is_bound(&self, k: i32) -> bool {
+        self.values.contains_key(&k)
+    }
+
+    /// `Seek`.
+    pub fn seek(&self, k: i32) -> Option<&V> {
+        self.values.get(&k)
+    }
+
+    /// `ChangeSeek`.
+    pub fn change_seek(&mut self, k: i32) -> Option<&mut V> {
+        self.values.get_mut(&k)
+    }
+
+    pub fn extent(&self) -> i32 {
+        self.values.len() as i32
+    }
+
+    /// `Clear()`: the number of buckets stays.
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.buckets.iter_mut().for_each(Vec::clear);
+    }
+
+    /// The keys in the order of the C++ iterator.
+    pub fn keys(&self) -> impl Iterator<Item = i32> + '_ {
+        // A bucket holds its newest key last.
+        self.buckets.iter().flat_map(|b| b.iter().rev().copied())
+    }
+
+    /// The key after `k` in that order; the first one for `None`.
+    pub fn key_after(&self, k: Option<i32>) -> Option<i32> {
+        let mut from = 0;
+        if let Some(k) = k {
+            if self.buckets.is_empty() {
+                return None;
+            }
+            from = Self::bucket_of(k, self.buckets.len());
+            let b = self.buckets.get(from)?;
+            let at = b.iter().position(|&x| x == k)?;
+            if at > 0 {
+                return b.get(at - 1).copied();
+            }
+            from += 1;
+        }
+        self.buckets.iter().skip(from).find_map(|b| b.last().copied())
+    }
+
+    /// The keys and values in the order of the C++ iterator.
+    pub fn iter(&self) -> impl Iterator<Item = (i32, &V)> {
+        self.keys().filter_map(|k| self.values.get(&k).map(|v| (k, v)))
     }
 }

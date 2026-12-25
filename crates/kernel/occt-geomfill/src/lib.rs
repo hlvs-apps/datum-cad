@@ -28,7 +28,6 @@ pub mod geom_convert_approx {
 }
 pub mod geom_fill_circle;
 pub mod geomlib;
-pub mod geomlib_extend;
 pub mod gordon;
 pub mod law;
 pub mod location;
@@ -39,7 +38,7 @@ pub mod section;
 pub mod section_placement;
 pub mod sweep;
 pub mod sweep_section_generator;
-pub(crate) mod sweep_approx;
+pub mod sweep_approx;
 pub mod trihedron;
 
 pub use error::{Error, Result};

@@ -38,7 +38,7 @@ impl Error {
             Error::Approx(occt_approx::Error::NotImplemented(_)) => true,
             Error::Extrema(e) => format!("{e:?}").starts_with("NotImplemented"),
             Error::Extrema2(e) => format!("{e:?}").starts_with("NotImplemented"),
-            Error::Approx2(e) => format!("{e:?}").starts_with("NotImplemented"),
+            Error::Approx2(e) => format!("{e:?}").contains("NotImplemented("),
             _ => false,
         }
     }

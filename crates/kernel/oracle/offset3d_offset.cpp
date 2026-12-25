@@ -83,17 +83,6 @@ static BRepOffset_Offset pipeOf(const Names &s, double d, bool first, bool last,
   if (!first && !last) return BRepOffset_Offset(TopoDS::Edge(s[0]), TopoDS::Edge(s[1]), TopoDS::Edge(s[2]), d, poly, tol, conts[conti]);
   return BRepOffset_Offset(TopoDS::Edge(s[0]), TopoDS::Edge(s[1]), TopoDS::Edge(s[2]), d, first ? TopoDS::Edge(s[3]) : none, last ? TopoDS::Edge(s[4]) : none, poly, tol, conts[conti]);
 }
-/// Whether OCCT gets through the call: it writes past the end of arrays in a few cases.
-static bool survives(const std::function<void()> &f) {
-  pid_t child = fork();
-  if (child == 0) {
-    try { f(); } catch (const Standard_Failure &) { _exit(2); }
-    _exit(0);
-  }
-  int status = 0;
-  waitpid(child, &status, 0);
-  return status == 0;
-}
 /// `s`: path, two long edges, first and last edge, and what else is to be written (the faces the edges lie on).
 static void pipeCase(const std::string &name, const Names &s, double d, bool first, bool last) {
   bool poly = rng.next() % 3 == 0;

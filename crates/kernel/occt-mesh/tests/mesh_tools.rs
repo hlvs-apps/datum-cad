@@ -311,6 +311,7 @@ fn triangles(v: &serde_json::Value) -> Option<Vec<[usize; 3]>> {
 /// Rows of points in a plane: BRepMesh_Triangulator. Answers from oracle/mesh_triangulator.cpp.
 #[test]
 fn triangulator() {
+    occt_mesh::AS_OCCT.store(true, std::sync::atomic::Ordering::Relaxed);
     for (i, c) in golden("mesh_triangulator").iter().enumerate().filter(|(_, c)| c["op"] == "polygon") {
         let points: Vec<XYZ> = c["points"].as_array().unwrap().iter().map(fa::<3>).map(|[x, y, z]| XYZ::new(x, y, z)).collect();
         let wires: Vec<Vec<usize>> = c["wires"]

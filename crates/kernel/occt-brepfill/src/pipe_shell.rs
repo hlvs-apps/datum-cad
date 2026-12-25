@@ -26,7 +26,7 @@ use occt_topo::topods::{self, Builder, Edge, Shape, Vertex, Wire};
 use crate::brep_fill;
 use crate::compatible_wires::CompatibleWires;
 use crate::enums::{TransitionStyle, TypeOfContact};
-use crate::helpers::{bound, children, orient_closed_solid_shell};
+use crate::helpers::{bound, children, not_null, orient_closed_solid_shell};
 use crate::location_law::LocationLaw;
 use crate::section::Section;
 use crate::section_law::{NSections, SectionLaw, ShapeLaw};
@@ -35,6 +35,8 @@ use crate::sweep::{ShapeGrid, Sweep, SweepResult, TapeMap};
 use crate::{Error, Result};
 
 const NO_LOCATION: Error = Error::Construction("PipeShell: no law of location");
+const NOT_FOUND: Error = Error::NoSuchObject("BRepFill_PipeShell::BuildHistory: a shape that the maps do not have");
+const OUT_OF_RANGE: Error = Error::OutOfRange("BRepFill_PipeShell::BuildHistory: an edge beyond the rows of the shell");
 
 /// Is every edge of the shape degenerated?
 fn only_degenerated(s: &Shape) -> Result<bool> {
@@ -192,7 +194,7 @@ pub struct PipeShell {
 impl PipeShell {
     pub fn new(spine: &Wire) -> Self {
         let s = spine.clone();
-        if !s.as_shape().closed() {
+        if !s.is_null() && !s.as_shape().closed() {
             let (vf, vl) = top_exp::wire_vertices(&s);
             if vf.as_shape().is_same(vl.as_shape()) {
                 s.as_shape().set_closed(true);
@@ -228,10 +230,15 @@ impl PipeShell {
         }
     }
 
+    fn spine(&self) -> Result<&Wire> {
+        not_null(&self.my_spine)?;
+        Ok(&self.my_spine)
+    }
+
     /// The sections have to be placed again after this.
     fn set_trihedron(&mut self, kind: TrihedronKind, law: Box<dyn TrihedronLaw>) -> Result<()> {
         self.my_trihedron = kind;
-        self.my_location = Some(LocationLaw::edge_3d_law(&self.my_spine, &CurveAndTrihedron::new(law))?);
+        self.my_location = Some(LocationLaw::edge_3d_law(self.spine()?, &CurveAndTrihedron::new(law))?);
         self.my_section = None;
         Ok(())
     }
@@ -257,7 +264,7 @@ impl PipeShell {
 
     /// `Set(SpineSupport)`: the normal of the faces that the path lies on. False when they do not carry it.
     pub fn set_spine_support(&mut self, spine_support: &Shape) -> Result<bool> {
-        let Some(law) = LocationLaw::edge_on_surf_law(&self.my_spine, spine_support)? else { return Ok(false) };
+        let Some(law) = LocationLaw::edge_on_surf_law(self.spine()?, not_null(spine_support)?)? else { return Ok(false) };
         self.my_location = Some(law);
         self.my_trihedron = TrihedronKind::Darboux;
         self.my_section = None;
@@ -270,7 +277,7 @@ impl PipeShell {
             return Err(Error::Construction("PipeShell: null auxiliary spine"));
         }
         let mut the_guide = auxiliary_spine.clone();
-        let sp_close = self.my_spine.closed();
+        let sp_close = self.spine()?.closed();
         let guide_close = auxiliary_spine.closed();
         if keep_contact == TypeOfContact::ContactOnBorder {
             self.my_is_automatic_law = true;
@@ -502,7 +509,7 @@ impl PipeShell {
                 return Err(Error::Construction("PipeShell"));
             }
             let law = CurveAndTrihedron::new(Box::new(CorrectedFrenet::new(false)));
-            self.my_location = Some(LocationLaw::edge_3d_law(&self.my_spine, &law)?);
+            self.my_location = Some(LocationLaw::edge_3d_law(self.spine()?, &law)?);
         }
         perform_transition(self.my_transition, self.my_location.as_mut().ok_or(NO_LOCATION)?, self.angmin)?;
 
@@ -815,7 +822,7 @@ impl PipeShell {
         let bb = Builder;
         let (a_faces, an_u_edges, a_v_edges) = (&r.faces, &r.u_edges, &r.sections);
         let mut ind_wire: Vec<Option<Vec<Shape>>> = vec![None; an_u_edges.nb_rows() + 1];
-        let index_of = |e: &Shape| sec_law.index_of_edge(&topods::edge(e).unwrap_or_default());
+        let index_of = |e: &Shape| -> Result<i32> { sec_law.index_of_edge(&topods::edge(e)?).ok_or(NOT_FOUND) };
 
         for (indw, sec_info) in self.my_seq.iter().enumerate() {
             let section = sec_info.original_shape();
@@ -828,7 +835,7 @@ impl PipeShell {
                 }
                 continue;
             }
-            let Some(the_wire) = self.my_ind_of_sec.get(indw).and_then(|&i| self.w_seq.get(i - 1)) else { continue };
+            let the_wire = self.my_ind_of_sec.get(indw).and_then(|&i| self.w_seq.get(i - 1)).ok_or(OUT_OF_RANGE)?;
             let mut wexp_sec = WireExplorer::new(&topods::wire(section)?)?;
             let mut inde = 1;
             while wexp_sec.more() {
@@ -854,25 +861,24 @@ impl PipeShell {
                     wexp.next()?;
                 }
                 inde += 1;
-                let Some(new_edges) = self.my_edge_new_edges.seek(the_edge.as_shape()) else { continue };
-                let (Some(first_new), Some(last_new)) = (new_edges.first(), new_edges.last()) else { continue };
+                let new_edges = self.my_edge_new_edges.seek(the_edge.as_shape()).ok_or(NOT_FOUND)?;
+                let (Some(first_new), Some(last_new)) = (new_edges.first(), new_edges.last()) else { return Err(NOT_FOUND) };
                 let a_shell = bb.make_shell();
                 let mut sign_of_a_new_edge = 0;
                 let mut sign_of_index = 0;
                 for e in new_edges {
                     sign_of_a_new_edge = sign(e.orientation() == Orientation::Forward);
-                    let Some(ind) = index_of(e) else { continue };
+                    let ind = index_of(e)?;
                     sign_of_index = sign(ind > 0);
-                    if let Some(tape) = r.tapes.get(ind.unsigned_abs() as usize - 1) {
-                        for f in children(tape.as_shape()) {
-                            bb.add(a_shell.as_shape(), &f)?;
-                        }
+                    let tape = (ind.unsigned_abs() as usize).checked_sub(1).and_then(|i| r.tapes.get(i)).ok_or(OUT_OF_RANGE)?;
+                    for f in children(tape.as_shape()) {
+                        bb.add(a_shell.as_shape(), &f)?;
                     }
                 }
 
                 // The rows of the rails that start at the edge's vertices.
                 let to_reverse = sign_of_an_edge * sign_of_a_new_edge * sign_of_index;
-                let mut u_index = [index_of(first_new).unwrap_or(1).abs(), index_of(last_new).unwrap_or(1).abs() + to_reverse];
+                let mut u_index = [index_of(first_new)?.abs(), index_of(last_new)?.abs() + to_reverse];
                 if to_reverse == -1 {
                     u_index[0] += 1;
                     u_index[1] += 1;
@@ -891,10 +897,10 @@ impl PipeShell {
                 let mut ve_map = IndexedDataMapOfShapeListOfShape::new();
                 top_exp::map_shapes_and_ancestors(a_shell.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge, &mut ve_map);
                 for (v, u) in [v0, v1].iter().zip(u_index) {
-                    let u = u as usize;
-                    if self.my_gen_map.contains(v.as_shape()) || u == 0 || u > an_u_edges.nb_rows() {
+                    if self.my_gen_map.contains(v.as_shape()) {
                         continue;
                     }
+                    let u = usize::try_from(u).ok().filter(|u| (1..=an_u_edges.nb_rows()).contains(u)).ok_or(OUT_OF_RANGE)?;
                     if ind_wire[u].is_none() {
                         ind_wire[u] = rail(an_u_edges, u, &ve_map, loc.is_closed())?;
                     }
@@ -956,7 +962,7 @@ impl PipeShell {
 /// of the shell that closes it comes in between.
 fn rail(an_u_edges: &ShapeGrid, u: usize, ve_map: &IndexedDataMapOfShapeListOfShape, path_closed: bool) -> Result<Option<Vec<Shape>>> {
     let bridge = |from: &Vertex, to: &Vertex, but: &Edge| -> Result<Option<Shape>> {
-        for candidate in ve_map.seek(from.as_shape()).map_or(&[][..], |l| l.as_slice()) {
+        for candidate in ve_map.seek(from.as_shape()).ok_or(NOT_FOUND)? {
             if candidate.is_same(but.as_shape()) {
                 continue;
             }

@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffsetAPI_ThruSections` against `oracle/brepfill_thrusections.cpp`.
 
-mod common;
+pub mod common;
 
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, Tally};
 use occt_approx::bspl_compute_line::ParametrizationType;
@@ -50,7 +50,7 @@ fn build(c: &Value, all: &Shape) -> Result<ThruSections> {
     Ok(mk)
 }
 
-fn run(c: &Value, t: &mut Tally) -> Result<()> {
+pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let all = shape(&c["sections"]);
     let mk = build(c, &all)?;

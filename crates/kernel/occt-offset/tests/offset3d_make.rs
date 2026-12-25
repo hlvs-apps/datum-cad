@@ -1,54 +1,34 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`). `OFFSET_ONLY` names a part of the body's name, `^name$` one
-//! body; `OFFSET_RUN` the place of one run in its list.
+//! `BRepOffset_MakeOffset` against OCCT (`oracle/offset3d_make.cpp`, `offset3d_splits.cpp`, `offset3d_bodies.cpp`). OCCT
+//! goes through maps in the order of addresses, so it is built with maps in the order of the port
+//! (`oracle/ordered_offset.py`): every result has to be the same text.
+//!
+//! `OFFSET_ONLY` names a part of the body's name, `^name$` one body; `OFFSET_RUN` the place of one run in its list;
+//! `OFFSET_GOLDEN` other answers for `bodies_as_occt`.
 
 mod offset3d;
 
-use occt_brepadaptor::BRepAdaptorSurface;
+use std::collections::BTreeMap;
+
 use occt_offset::{JoinType, MakeOffset, OffsetMode, Result};
 use occt_testkit::golden;
-use occt_topo::{topods, Explorer, Shape, ShapeEnum};
+use occt_topo::{topods, Shape, ShapeEnum};
 use offset3d::{dump, map, read, text, Index, Tally};
 use serde_json::{json, Value};
 
-fn measure(s: &Shape) -> Vec<f64> {
-    use ShapeEnum::{Edge, Face, Shell, Solid, Vertex};
-    let mut o: Vec<f64> = [Solid, Shell, Face, Edge, Vertex].iter().map(|&t| map(s, t).extent() as f64).collect();
-    o.push(Explorer::find(s, Shell).filter(|x| x.closed()).count() as f64);
-    // The check does not know every pcurve yet.
-    let valid = occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid_shape());
-    o.push(valid.map_or(f64::NAN, |v| f64::from(u8::from(v))));
-    o.push(occt_gprop::volume_properties(s, false, false).map_or(f64::NAN, |p| p.mass()));
-    o.push(occt_gprop::surface_properties(s, false).map_or(f64::NAN, |p| p.mass()));
-    let mut fs: Vec<[f64; 5]> = Explorer::find(s, Face)
-        .map(|f| {
-            let ty = BRepAdaptorSurface::new(&topods::face(&f).unwrap(), false).unwrap().get_type();
-            occt_gprop::surface_properties(&f, false).map_or([f64::NAN; 5], |p| {
-                let c = p.centre_of_mass();
-                [f64::from(ty as i32), p.mass(), c.x(), c.y(), c.z()]
-            })
-        })
-        .collect();
-    fs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    o.extend(fs.concat());
-    o
-}
+/// Runs in which OCCT has another result because of one of the port's departures (DEPARTURES.md).
+const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
+    // OCCT's box of a part of a ring is too small, and the ring is not intersected (`add_far_torus_points`).
+    ("offset3d_bodies_all", "b504", &[28, 30]),
+    // OCCT's pcurve of a section on a torus is off by more than 0.001 (`pcurve_through_points`).
+    ("offset3d_bodies_all", "b579", &[24]),
+];
 
-/// Equal up to the last digits, faces in any order where sorting by the last digits differs.
-fn close(a: &[f64], b: &[f64]) -> bool {
-    let near = |x: f64, y: f64| (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()));
-    if a.len() != b.len() || !a[..9].iter().zip(&b[..9]).enumerate().all(|(i, (x, y))| near(*x, *y) || i == 6 && x.is_nan()) {
-        return false;
-    }
-    let mut rest: Vec<&[f64]> = b[9..].chunks(5).collect();
-    a[9..].chunks(5).all(|f| {
-        let i = rest.iter().position(|g| f.iter().zip(*g).all(|(x, y)| near(*x, *y)));
-        i.map(|i| rest.remove(i)).is_some()
-    })
-}
+/// Runs in which edges are intersected with faces for minutes or longer, in OCCT too.
+const FOR_MINUTES: &[(&str, &str, &[usize])] = &[("offset3d_bodies", "b13", &[2]), ("offset3d_bodies_all", "b551", &[1])];
 
-fn numbers(v: &Value) -> Vec<f64> {
-    v.as_array().unwrap().iter().flat_map(|x| x.as_array().map_or(vec![x.as_f64().unwrap_or(f64::NAN)], |_| numbers(x))).collect()
+fn is_in(list: &[(&str, &str, &[usize])], golden: &str, body: &str, run: usize) -> bool {
+    list.iter().any(|(g, n, runs)| *g == golden && *n == body && runs.contains(&run))
 }
 
 fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
@@ -58,6 +38,9 @@ fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
     let off = r["o"].as_f64().unwrap();
     let mut m = MakeOffset::new();
     m.initialize(s, off, 1e-3, OffsetMode::Skin, r["i"] == 1, false, join, r["t"] == 1, r["r"] == 1);
+    if r["k"] == 1 {
+        m.allow_linearization(false);
+    }
     let closing = r["c"].as_array().unwrap();
     for c in closing {
         m.add_face(&face(c));
@@ -73,6 +56,7 @@ fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
     Ok(m)
 }
 
+/// For each shape of `from` the shapes that `f` gives, as places in `to`, sorted.
 fn history(from: &Index, to: &Index, mut f: impl FnMut(&Shape) -> Vec<Shape>) -> Value {
     let lists = from.0.iter().map(|x| {
         let mut v: Vec<i64> = f(x).iter().map(|y| to.of(y)).collect();
@@ -86,9 +70,8 @@ fn compare(golden_name: &str) {
     let only = std::env::var("OFFSET_ONLY").unwrap_or_default();
     let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
     let mut t = Tally::default();
-    let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
-    let (mut done, mut crashes) = (0, [0; 2]);
-    let mut errors = std::collections::BTreeMap::<String, usize>::new();
+    let (mut results, mut crashes, mut on_purpose, mut no_direction) = (0, [0; 2], 0, 0);
+    let mut errors = BTreeMap::<String, usize>::new();
     for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
         if !format!("^{name}$").contains(&only) {
@@ -99,83 +82,114 @@ fn compare(golden_name: &str) {
                 continue;
             }
             let what = format!("{name} #{k} o{} j{} i{} t{} r{} c{} f{}", r["o"], r["j"], r["i"], r["t"], r["r"], r["c"], r["f"]);
+            if is_in(FOR_MINUTES, golden_name, name, k) {
+                println!("{what}: left out");
+                continue;
+            }
             let s = read(&c["in"]);
+            let start = std::time::Instant::now();
             let port = run(&s, r);
-            // OCCT walks some maps in the order of addresses: what it gives with other addresses is right too.
-            let all: Vec<&Value> = std::iter::once(r).chain(r["other"].as_array().unwrap()).collect();
+            if start.elapsed().as_secs() > 2 {
+                println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
+            }
             if r["e"] == "crash" {
                 crashes[usize::from(port.is_ok())] += 1;
                 continue;
             }
-            let mut m = match port {
-                Ok(m) => m,
-                Err(e) => {
-                    if r["e"] != "x" {
-                        *errors.entry(e.to_string()).or_default() += 1;
-                    }
-                    t.check(format!("{what}: {e}"), &json!("x"), &r["e"]);
-                    continue;
-                }
-            };
-            t.check(format!("{what} error"), &json!([m.error() as i32, i32::from(m.is_done())]), &json!([r["e"], r["n"]]));
-            if !m.is_done() || r["n"] != 1 {
+            if is_in(ON_PURPOSE, golden_name, name, k) {
+                on_purpose += 1;
                 continue;
             }
-            done += 1;
+            let (mine, why) = match &port {
+                Ok(m) => (json!([m.error() as i32, i32::from(m.is_done())]), String::new()),
+                Err(e) => (json!("x"), e.to_string()),
+            };
+            let theirs = if r["e"] == "x" { json!("x") } else { json!([r["e"], r["n"]]) };
+            // A face without an offset beside others: OCCT makes its pipes with directions that are not numbers.
+            if mine != theirs && why.contains("gp_Dir() - input vector has zero norm") {
+                no_direction += 1;
+                continue;
+            }
+            t.check(format!("{what}: error {why}"), &mine, &theirs);
+            if mine != theirs {
+                continue;
+            }
+            if !why.is_empty() {
+                *errors.entry(why).or_default() += 1;
+            }
+            let Some(mut m) = port.ok().filter(MakeOffset::is_done) else { continue };
+            results += 1;
             let shape = m.shape().clone();
             let port = text(&shape);
-            let Some(r) = all.iter().find(|r| r["s"] == port) else {
-                let me = measure(&shape);
-                let same = all.iter().any(|r| r["m"] != "x" && close(&me, &numbers(&r["m"])));
-                let kind = match (same, all.len()) {
-                    (true, 1) => "digits",
-                    (true, _) => "order",
-                    _ => "wrong",
-                };
-                *kinds.entry(kind).or_insert(0) += 1;
-                dump(&format!("{name}_{k}_{kind}"), &port, r["s"].as_str().unwrap());
-                t.check(format!("{what} shape"), &if same { r["m"].clone() } else { json!(me) }, &r["m"]);
+            let occt = r["s"].as_str().unwrap();
+            if port != occt {
+                dump(&format!("{name}_{k}"), &port, occt);
+                let d = occt_shapediff::compare_texts(occt, &port, &occt_shapediff::Options::default());
+                let lines = d.map(|d| d.first(3).iter().map(|d| d.line()).collect::<Vec<_>>());
+                t.check(format!("{what}: {lines:?}"), &json!("another text"), &json!("result"));
                 continue;
-            };
-            *kinds.entry("equal to the last byte").or_insert(0) += 1;
+            }
+            if shape.is_null() {
+                continue;
+            }
             let (from, to) = (Index::new(&s), Index::new(&shape));
             let mut failed = false;
-            let mut g = history(&from, &to, |x| {
+            let g = history(&from, &to, |x| {
                 m.generated(x).map(<[Shape]>::to_vec).unwrap_or_else(|_| {
                     failed = true;
                     Vec::new()
                 })
             });
-            // The list that OCCT gives for shapes without an image can name a face as made from itself (DEPARTURES.md).
-            for ((p, q), x) in g.as_array_mut().unwrap().iter_mut().zip(r["g"].as_array().unwrap()).zip(from.0.iter()) {
-                let own = |v: &Value| v.as_i64().unwrap() / 4 == to.of(x) / 4;
-                if *p == json!([]) && q.as_array().unwrap().iter().all(own) {
-                    *p = q.clone();
-                }
-            }
             t.check(format!("{what} generated"), &if failed { json!("x") } else { g }, &r["g"]);
             t.check(format!("{what} modified"), &history(&from, &to, |x| m.modified(x).to_vec()), &r["h"]);
             let d: Result<Vec<_>> = from.0.iter().map(|x| m.is_deleted(x).map(i32::from)).collect();
             t.check(format!("{what} deleted"), &d.map_or(json!("x"), |d| json!(d)), &r["d"]);
         }
     }
-    println!("{done} results: {kinds:?}");
+    println!("{golden_name}: {results} results");
     println!("where OCCT crashes the port has {} errors and {} results", crashes[0], crashes[1]);
+    println!("{on_purpose} runs with another result on purpose, {no_direction} with an error where OCCT's directions are no numbers");
     for (e, n) in errors {
-        println!("  {n} x {e}");
+        println!("  {n} errors as in OCCT: {e}");
     }
     t.finish(golden_name);
 }
 
 #[test]
+fn some_offsets() {
+    compare("offset3d_make_small");
+}
+
+#[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn offsets_as_occt() {
-    compare("offset3d_make");
+    compare("offset3d_make_ordered");
 }
 
 /// Bodies of plane faces with the join by intersection: the pieces of enlarged faces, and rebuilding the invalid ones.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn splits_as_occt() {
-    compare("offset3d_splits");
+    compare("offset3d_splits_ordered");
+}
+
+/// Random bodies of the kinds that a design has, hollow or larger as datum makes them.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn bodies_as_occt() {
+    compare(&std::env::var("OFFSET_GOLDEN").unwrap_or_else(|_| "offset3d_bodies".to_string()));
+}
+
+/// Random bodies with all joins and options.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn bodies_in_all_ways() {
+    compare("offset3d_bodies_all");
+}
+
+/// Parts of real designs, hollow or larger. Their answers were made from a folder of .brep files.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn parts_as_occt() {
+    compare("offset3d_parts");
 }

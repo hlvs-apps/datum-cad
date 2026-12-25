@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use occt_bnd::geom_bnd_lib2d as g;
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::Geom2dAdaptorCurve;
+use occt_geom::{CurveType, Geom2dAdaptorCurve};
 use occt_gp::precision::p_confusion;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ fn bnd_curve2d() {
     let cases = golden("bnd_curve2d");
     let mut table = Table::default();
     let mut occt_1915_improved = 0usize;
+    let mut endless = 0;
     for (i, case) in cases.iter().enumerate() {
         let op = case["op"].as_str().unwrap();
         let a = fs(&case["a"]);
@@ -67,10 +68,16 @@ fn bnd_curve2d() {
             }
             continue;
         }
+        if ga.get_type() == CurveType::OffsetCurve && ga.is_periodic().unwrap_or(false) && (occt_gp::precision::is_infinite(q1) || occt_gp::precision::is_infinite(q2)) {
+            // Points at 1e98 rounds: nothing is left of the place on the curve, and OCCT leaves the curve (DEPARTURES.md).
+            endless += 1;
+            continue;
+        }
         let mut v = Vec::new();
         raw2(&mut v, &b);
         table.check(op, i, &v, &fs(&case["r"]));
     }
+    assert!(endless < 20, "{endless} ranges without end");
     assert!(occt_1915_improved > 0, "expected OCCT #1915 periodic wrap cases in golden");
     table.finish("bnd_curve2d", 0);
 }

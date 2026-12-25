@@ -13,13 +13,15 @@ use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use crate::chfikpart::fcts::{index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
 /// Port of `ChFiKPart_MakeFillet` (plane / plane).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_pln(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pl1: &Pln,
     pl2: &Pln,
@@ -54,21 +56,17 @@ pub fn make_fillet_pln_pln(
     let v = Vec3::from_xyz(d1.xyz()).added(&Vec3::from_xyz(d2.xyz()));
     let s = Dir::from_vec(v)?;
     let fac = radius / (ang / 2.0).cos();
-    let c = Pnt::new(
-        pv.x() + fac * s.x(),
-        pv.y() + fac * s.y(),
-        pv.z() + fac * s.z(),
-    );
+    let c = Pnt::new(pv.x() + fac * s.x(), pv.y() + fac * s.y(), pv.z() + fac * s.z());
     let xdir = d1.reversed();
     let mut cyl_ax3 = Ax3::new(c, axis_cylinder, xdir)?;
     if cyl_ax3.y_direction().dot(&d2) >= 0.0 {
         cyl_ax3.y_reverse();
     }
     let gcyl = Surface::Cylinder(CylindricalSurface::new(cyl_ax3, radius)?);
-    data.change_surf(dstr.add_surface(gcyl));
+    data.change_surf(index_surface_in_ds(gcyl, dstr));
 
     let (p, deru, derv) = elslib::cylinder_d1(0.0, 0.0, &cyl_ax3, radius);
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let norpl = pos1.x_direction().crossed(pos1.y_direction())?;
     let mut norface = norpl;
     if of1 == Orientation::Reversed {
@@ -95,13 +93,13 @@ pub fn make_fillet_pln_pln(
     } else {
         Orientation::Forward
     };
-    let idx1 = dstr.add_curve(Some(g_lin_pln1));
+    let idx1 = index_curve_in_ds(Some(g_lin_pln1), dstr);
     data.change_interference_on_s1()
-        .set_interference(idx1, trans1, Some(g_lin2d_pln1), Some(g_lin2d_cyl1));
+        .set_interference(idx1, trans1, Some(g_lin2d_pln1.into()), Some(g_lin2d_cyl1.into()));
 
     // Face 2.
     let (p2, deru, derv) = elslib::cylinder_d1(ang, 0.0, &cyl_ax3, radius);
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let norpl = pos2.x_direction().crossed(pos2.y_direction())?;
     let toreverse = norcyl.dot(&norpl) <= 0.0;
     let (u, v) = elslib::plane_parameters(pos2, &p2);
@@ -118,8 +116,8 @@ pub fn make_fillet_pln_pln(
     } else {
         Orientation::Reversed
     };
-    let idx2 = dstr.add_curve(Some(g_lin_pln2));
+    let idx2 = index_curve_in_ds(Some(g_lin_pln2), dstr);
     data.change_interference_on_s2()
-        .set_interference(idx2, trans2, Some(g_lin2d_pln2), Some(g_lin2d_cyl2));
+        .set_interference(idx2, trans2, Some(g_lin2d_pln2.into()), Some(g_lin2d_cyl2.into()));
     Ok(true)
 }

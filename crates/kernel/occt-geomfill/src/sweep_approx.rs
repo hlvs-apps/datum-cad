@@ -741,6 +741,16 @@ impl<'a> SweepApproximation<'a> {
         &self.seq_poles2d[index]
     }
 
+    /// `NbCurves2d`
+    pub fn nb_curves_2d(&self) -> usize {
+        self.num_2dss
+    }
+
+    /// `TolCurveOnSurf(Index)`, from 0.
+    pub fn tol_curve_on_surf(&self, index: usize) -> f64 {
+        self.c_on_surf_err[index]
+    }
+
     pub fn max_2d_error(&self, index: usize) -> f64 {
         self.tab_2d_error[index]
     }

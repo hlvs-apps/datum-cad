@@ -3,25 +3,84 @@
 
 Builds the oracle programs and writes the stored answers that are missing in the folder, side by side.
 A file that is there stays as it is: remove it to have it made again. A name is one of an answer file, without .json."""
-import concurrent.futures as cf, os, pathlib, subprocess, sys, time
+import concurrent.futures as cf, os, pathlib, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
+DESIGNS = [("plate", 30), ("housing", 20), ("text", 12), ("thread", 12), ("turned", 40), ("gear", 6), ("pair", 100), ("bent", 40),
+           ("wires", 100), ("sheet", 100), ("compound", 80), ("swept", 60)]
+
+
+def designs(first, part, faults, *what):
+    """Arguments of checks_designs: some bodies of each family, from the number `first` on."""
+    return [x for family, count in DESIGNS for x in (family, str(first), str(max(1, count // part)), faults, *what, ",")][:-1]
+
+
 PARTS = {
+    "blend_free": {},  # These five take the number of a body; the stored files are cases picked from many bodies.
+    "blend_laws": {},
+    "blend_nasty": {},
+    "blend_ops": {},
+    "blend_rest": {},
+    "blend_kpart": {"blend_kpart": ["small"], "blend_kpart_all": []},
+    "blend_spine": {"blend_spine": ["60"], "blend_spine_all": ["2000"]},
+    "blend_walk": {"blend_walk": ["small"], "blend_walk_all": []},
+    "blend_ways": {"blend_ways": ["small"], "blend_ways_all": [], "blend_sections_all": ["sections"], "blend_smooth": ["smooth"],
+                   "blend_smooth_all": ["smooth_all"]},
+    "appdef_variational": {"appdef_variational": [], "appdef_variational_small": ["small"]},
+    "brepfill_evolved": {"brepfill_evolved": [], "brepfill_evolved_volume": ["volume"]},
+    "brepfill_pipeshell": {f"brepfill_pipeshell_{k}": [k] for k in ("datum", "modes", "corners")},
+    "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
-                  "gchk_booleans_leaning": ["json", "18-59", "18-55"],
+                  "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
+                  "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
+                  "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
                   "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
     "gchk_measure": {"gchk_measure": ["40"]},
     "gchk_query": {"gchk_query": ["json", "cflidDvn2pgsxkjaAPm", "1-3", "4-2"],
                    "gchk_query_many": ["json", "cflidDvn2pgsxkjaA", *(f"{family}-{seed}" for seed in range(300, 304) for family in range(14) if family != 5)]},
+    "gaps_cells": {"gaps_cells": ["30"], "gaps_cells_many": ["300"]},
+    "gaps_defeature": {"gaps_defeature": ["14"], "gaps_defeature_many": ["240"]},
+    "gaps_periodic": {"gaps_periodic": ["14"], "gaps_periodic_many": ["200"]},
+    "gaps_section": {"gaps_section": ["0-1", "1-2", "4-2", "9-2"],
+                     "gaps_section_many": [f"{family}-{seed}" for seed in range(1, 7) for family in (*range(13), 18, 19, 21)]},
+    "gaps_simplify": {"gaps_simplify": "0-1 0-2 0-3 2-1 2-2 9-1 12-1 13-1 17-1 17-2".split(),
+                      "gaps_simplify_many": [f"{family}-{seed}" for seed in range(1, 11) for family in (*range(20), 24) if family not in (5, 7)]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
+    "check_mutants": {"check_mutants": ["60"], "check_mutants_exact": ["30", "exact"]},
+    "checks_designs": {
+        "checks_designs_whole": designs(500, 1, "0", "boxes", "self", "modes"),
+        "checks_designs_broken": designs(10, 2, "4", "boxes"),
+        "checks_designs_exact": designs(300, 4, "4", "exact"),
+        "checks_designs_aborted": designs(10, 2, "3", "self", "modes"),
+        "checks_designs_conics": ["conic", "0", "60", "0", "self", "modes"],
+        "checks_designs_odd": ["odd", "0", "64", "3", "boxes", "self", "modes"],
+        "checks_designs_beyond": ["beyond", "0", "40", "0", "boxes"],
+        "checks_designs_turned": ["sheet", "503", "1", "0", ",", "pair", "515", "1", "0", ",", "pair", "23", "1", "0"],
+        "checks_designs_slow": ["pair", "21", "1", "3", "boxes"],
+        "checks_designs_few": ["plate", "14", "1", "1", "boxes", "self", ",", "pair", "506", "3", "2", "boxes", "self", ",", "wires", "12", "2", "2",
+                               "self", ",", "sheet", "505", "2", "1", "boxes", "self"],
+    },
+    "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
+    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{kind}": [kind] for kind in ("more", "open", "random")}},
+    "chfi3d_corner": {"chfi3d_corner_all": [], **{f"chfi3d_corner_{kind}": [kind] for kind in ("more", "prepare", "random", "round")}},
+    "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_more": ["more"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
+    "fillet2d_api": {"fillet2d_api": [], "fillet2d_api_many": ["4000"]},
+    "fillet2d_builder": {"fillet2d_builder": [], "fillet2d_builder_many": ["4000"]},
+    "gcc_ana": {"gcc_ana": [], "gcc_ana_many": ["400"]},
+    "gcc_geom2d": {"gcc_geom2d": [], "gcc_geom2d_many": ["500"]},
+    "gce": {"gce": [], "gce_many": ["200"]},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
+    "heal_ops": {"heal_many": []},  # Its arguments: see FROM_FILES.
+    **{name: {} for name in ("heal_corpus", "heal_step", "heal_wires")},  # They write the bodies for it.
+    "hlr_contour": {"hlr_contour": [], "hlr_contour_draft": ["draft"]},
+    "hlr_outliner": {"hlr_outliner": [], "hlr_outliner_iso": ["3"]},
     "intss_impimp": {"intss_impimp": ["0"], "intss_impimp_ct": ["1"], "intss_impimp_cycy": ["2"], "intss_impimp_cycy2": ["3"]},
     "intss_inter": {"intss_inter_gg": ["0"], "intss_inter_inf": ["1"], "intss_inter_gp": ["2"], "intss_inter_pp": ["3"],
                     "intss_inter_aux": ["4"]},
@@ -29,8 +88,34 @@ PARTS = {
     "intss_prmprm": {"intss_prmprm": ["0"], "intss_prmprm_q": ["1"], "intss_prmprm_lst": ["2"], "intss_prmprm_grid": ["3"],
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
+    "offset3d_random": {"offset3d_random_tool": ["tool"], "offset3d_random_pairs": ["pairs", "2"], "offset3d_random_offset": ["offset", "2"],
+                        "offset3d_sides_tool": ["sides_tool"], "offset3d_sides_offset": ["sides_offset", "2"]},
+    "step_caf": {"step_caf_all": ["100", "400"], "step_caf_odd": ["1000", "1150", "odd"], "step_caf_some": ["2000", "2300", "some"]},
+    "step_geom_write": {"step_geom_write": [], "step_geom_write_many": ["100"]},
+    "step_write": {"step_write": [], "step_write_own": ["all"]},
+    "offset2d_make": {"offset2d_make": [], "offset2d_make_tangent": ["12", "tangent"]},
+    "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
+    # These take shapes in files, or write such files: the head of each source names the calls.
+    **{name: {} for name in ("mesh_copy", "mesh_corpus", "mesh_gen", "mesh_steps", "meshcheck", "meshcheck_cuts", "meshcheck_gen",
+                              "meshcheck_odd")},
+    # Ten kinds of bodies in turn; "all": with all joins and options.
+    "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    "offset3d_make": {"offset3d_make_ordered": []},
+    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
+    "offset3d_splits": {"offset3d_splits_ordered": []},
+    "step_read": {"step_read_files": ["step_read_many.py", "3", "500", "20"]},  # By a script that runs the program.
+    "step_rewrite": {"step_rewrite_all": []},  # These two take files that scripts write: see FROM_FILES.
+    "step_to_geom": {"step_to_geom_many": []},
+    "tob_hbuilder": {"tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_parts": ["parts", "0", "200"],
+                     "tob_hbuilder_approx": ["approx", "0", "100"], "tob_hbuilder_bounded": ["bounded", "0", "100"]},
+    "tob_tool": {"tob_tool_many": ["150"], "tob_tool_rest_many": ["rest", "150"]},
+    "topopebrepds_funcs": {"topopebrepds_funcs": [], "topopebrepds_approx": ["approx"]},
+    "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_fuzz": ["fuzz"], "topopebrepds_rest": ["rest"]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
+
+# OCCT leaves numbers unwritten here, among the answers: unwritten.py finds them.
+UNWRITTEN = {"gcc_ana", "gcc_geom2d"}
 
 
 def jobs():
@@ -40,17 +125,69 @@ def jobs():
                 yield name, source.stem, args
 
 
+def heal_questions(folder):
+    """The arguments that make heal_many: an operation and a body each. The bodies are written into the folder."""
+    fixtures = HERE.parent / "bench" / "fixtures"
+    questions = [line.split(":") for line in open(HERE / "heal_many.txt") if not line.startswith("#")]
+    questions = [(operation, body) for operation, bodies in questions for body in bodies.split()]
+    for program in ("heal_corpus", "heal_wires"):
+        subprocess.run([HERE / "bin" / program, folder], check=True, stderr=subprocess.DEVNULL)
+    for body in {b for _, b in questions if b.startswith("step_")}:
+        step = fixtures / f"{body.removeprefix('step_')}.step"
+        subprocess.run([HERE / "bin" / "heal_step", step, f"{folder}/{body}.brep"], check=True, stdout=subprocess.DEVNULL)
+    return ["--json", "heal_many", *(f"{operation}:{folder}/{body}.brep" for operation, body in questions)]
+
+
+def written_by(script, folder, *args):
+    """The names of the files that a script writes into the folder."""
+    return subprocess.run([sys.executable, HERE / script, folder, *args], check=True, capture_output=True, text=True).stdout.split()
+
+
+# The arguments of answers about files that are made first, in a folder that is gone afterwards.
+FROM_FILES = {
+    "heal_many": heal_questions,
+    "step_rewrite_all": lambda folder: ["--json", *written_by("step_inputs.py", folder, "2", "4", "2500")],
+    "step_to_geom_many": lambda folder: written_by("step_geom_inputs.py", folder, "2", "400"),
+}
+# Answers that lie in the folder and cannot be made here: picked from many runs, or about files that are not in the repository.
+BY_HAND = {
+    **{f"blend_{part}_all": "cases of many bodies, one after the other, see the heads of blend_nasty.cpp, blend_laws.cpp and blend_rest.cpp"
+       for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
+    "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
+    "check_sweeps_closed_guide": "two cases of check_sweeps",
+    **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
+       for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
+    "offset3d_parts": "parts from STEP files",
+    **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
+    "step_write_booleans": "the bodies of the bench as .brep files",
+    "step_write_corpus": "the bodies of heal_corpus and heal_wires",
+}
+
+
 def make(job, folder):
     name, program, args = job
+    if name not in FROM_FILES:
+        return run(job, folder)
+    with tempfile.TemporaryDirectory(prefix="goldens-") as files:
+        return run((name, program, FROM_FILES[name](files)), folder)
+
+
+def run(job, folder):
+    name, program, args = job
     part, start = folder / f"{name}.json.{os.getpid()}", time.time()
+    command = [HERE / "bin" / program, *args]
+    if program in UNWRITTEN:
+        command = [sys.executable, HERE / "unwritten.py", HERE / "bin" / program, part, *args]
+    if args and args[0].endswith(".py"):
+        command = [sys.executable, HERE / args[0], *args[1:]]
     try:
-        with open(part, "w") as out:
-            code = subprocess.run([str(HERE / "bin" / program), *args], stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
+        with open(os.devnull if program in UNWRITTEN else part, "w") as out:
+            code = subprocess.run(command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
                                   env={**os.environ, "OMP_NUM_THREADS": "1"}).returncode
     except subprocess.TimeoutExpired:
         code = f"stopped after {LIMIT} s"
     if code:
-        part.unlink()
+        part.unlink(missing_ok=True)
     else:
         part.rename(folder / f"{name}.json")
     return name, code, time.time() - start
@@ -62,9 +199,12 @@ def main():
     occt, folder, only = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), set(sys.argv[3:])
     todo = [j for j in jobs() if (not only or j[0] in only) and not (folder / f"{j[0]}.json").exists()]
     if unknown := only - {j[0] for j in jobs()}:
-        sys.exit(f"no such answers: {', '.join(sorted(unknown))}")
+        sys.exit("\n".join(f"{name}: {BY_HAND.get(name, 'no such answers')}" for name in sorted(unknown)))
     cores = os.cpu_count() or 4
-    programs = sorted({f"bin/{program}" for _, program, _ in todo})
+    programs = {program for _, program, _ in todo}
+    if "heal_ops" in programs:
+        programs |= {"heal_corpus", "heal_step", "heal_wires"}
+    programs = sorted(f"bin/{program}" for program in programs)
     if programs:
         subprocess.run(["make", "-s", "-C", str(HERE), f"-j{cores}", f"OCCT={occt}", *programs], check=True)
     failed = 0

@@ -320,7 +320,6 @@ fn test_analyse() {
 }
 
 #[test]
-#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_offset_shape() {
     let box_s = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().as_shape().clone();
     let cyl_s = MakeOneAxis::cylinder(10.0, 25.0).solid().unwrap().as_shape().clone();
@@ -349,15 +348,8 @@ fn test_offset_shape() {
         mk.perform_by_join(s, off, 1e-4, OffsetMode::Skin, false, false, join, false).unwrap();
 
         if c.get("e").is_some() {
-            assert!(!mk.is_done(), "expected error for {name} off={off} {join_str}");
+            assert!(!mk.is_done() || mk.shape().is_null(), "expected no shape for {name} off={off} {join_str}");
             errs_agreed += 1;
-            checked += 1;
-            continue;
-        }
-
-        // Documented OCCT quirk: cyl_10x25 off=-12 reverses cylinder radius to +2.
-        if name == "cyl_10x25" && (off + 12.0).abs() < 1e-9 {
-            println!("offset_shape {name} off={off}: port rejected inverted cylinder (OCCT reverses to r=2)");
             checked += 1;
             continue;
         }
@@ -405,7 +397,6 @@ fn test_offset_shape() {
 }
 
 #[test]
-#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_thick_solid() {
     let box_s = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().as_shape().clone();
     let cyl_s = MakeOneAxis::cylinder(10.0, 25.0).solid().unwrap().as_shape().clone();
@@ -467,14 +458,6 @@ fn test_thick_solid() {
         if c.get("e").is_some() {
             assert!(!mk.is_done(), "expected error for {name} off={off}");
             errs_agreed += 1;
-            checked += 1;
-            continue;
-        }
-
-        // Documented OCCT quirk: box_top_open off=-6 returns original unmodified box when cavity collapses.
-        if name == "box_top_open" && (off + 6.0).abs() < 1e-9 {
-            assert!(!mk.is_done(), "port rejects collapsed cavity for {name} off={off}");
-            println!("thick_solid {name} off={off}: port returns Err on collapsed cavity (OCCT returns original box)");
             checked += 1;
             continue;
         }

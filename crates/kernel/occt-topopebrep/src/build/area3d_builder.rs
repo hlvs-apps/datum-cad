@@ -7,7 +7,7 @@
 //! `TopOpeBRepBuild_Area3dBuilder.{hxx,cxx}`.
 
 use crate::build::{AreaBuilder, LoopClassifier, Loops};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// Areas in space, bounded by shells.
 #[derive(Clone, Debug, Default)]
@@ -35,14 +35,13 @@ impl Area3dBuilder {
 }
 
 impl Area3dBuilder {
-    /// `TopOpeBRepBuild_Area3dBuilder::InitAreaBuilder`, TopOpeBRepBuild_Area3dBuilder.cxx line 37.
-    /// C++ defaults: `force_class = false`.
+    /// `InitAreaBuilder`, the same as the one of the base class. C++ default: `force_class` = false.
     pub fn init_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area3dBuilder::InitAreaBuilder"))
+        self.base.init_area_builder(ls, lc, force_class)
     }
 }

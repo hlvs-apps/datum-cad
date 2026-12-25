@@ -8,10 +8,10 @@
 
 use std::rc::Rc;
 
-use crate::ds::{DataMapOfShapeListOfShapeOn1State, HDataStructure};
-use crate::error::{Error, Result};
+use crate::ds::{DataMapOfShapeListOfShapeOn1State, Eir, Fir, HDataStructure};
+use crate::error::Result;
 
-/// Reduces the interferences of the faces.
+/// Reduces the interferences of the edges and faces.
 #[derive(Clone, Debug)]
 pub struct Reducer {
     hds: Rc<HDataStructure>,
@@ -25,8 +25,13 @@ impl Reducer {
 }
 
 impl Reducer {
+    /// `TopOpeBRepDS_Reducer::ProcessEdgeInterferences`, TopOpeBRepDS_Reducer.cxx line 30.
+    pub fn process_edge_interferences(&mut self) -> Result<()> {
+        Eir::new(&self.hds).process_edge_interferences()
+    }
+
     /// `TopOpeBRepDS_Reducer::ProcessFaceInterferences`, TopOpeBRepDS_Reducer.cxx line 38.
     pub fn process_face_interferences(&mut self, m: &DataMapOfShapeListOfShapeOn1State) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepDS_Reducer::ProcessFaceInterferences"))
+        Fir::new(&self.hds).process_face_interferences(m)
     }
 }

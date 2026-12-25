@@ -173,8 +173,9 @@ impl InterferencePolygon2d {
         let d1 = o1.deflection_over_estimation();
         let d2 = o2.deflection_over_estimation();
 
-        // Precompute `o2` segments and enlarged AABBs once (filtering against `o1.bounding()`),
-        // preserving exact ascending `i2` order for 0-ULP identity.
+        // The segments of `o2` with their enlarged boxes, in ascending order. Those that no segment of `o1` can meet are
+        // left out: the box of `o1` was made with the deflection it had at first, so `d1` is added to it.
+        let (o1_x0, o1_y0, o1_x1, o1_y1) = (o1_x0 - d1, o1_y0 - d1, o1_x1 + d1, o1_y1 + d1);
         struct Seg2 {
             idx: i32,
             p0: Pnt2d,

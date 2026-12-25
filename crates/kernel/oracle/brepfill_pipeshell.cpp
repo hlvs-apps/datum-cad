@@ -71,6 +71,13 @@ static void run(Pipe c) {
     j += string(i ? "," : "") + "{\"shape\":" + shape_json(s.shape) + ",\"vertex\":" + std::to_string(s.vertex) + ",\"contact\":" + yes(s.contact) + ",\"correction\":" + yes(s.correction) + "}";
   }
   j += "],\"simulate\":" + std::to_string(c.simulate) + ",\"generated\":" + yes(c.generated);
+  // The test makes these from the same numbers, and that turns them into unit vectors once more.
+  {
+    const gp_Dir z = c.ax.Direction(), x = c.ax.XDirection();
+    c.ax = gp_Ax2(c.ax.Location(), gp_Dir(z.X(), z.Y(), z.Z()), gp_Dir(x.X(), x.Y(), x.Z()));
+    c.dir = gp_Dir(c.dir.X(), c.dir.Y(), c.dir.Z());
+  }
+  started = j;
   auto fail = [&](const string& what) { out.case_(j + ",\"error\":" + esc(what) + "}"); };
   auto set_up = [&](BRepOffsetAPI_MakePipeShell& mk) {
     if (c.mode == "corrected") mk.SetMode(false);

@@ -20,7 +20,7 @@ use occt_topo::{Edge, Face};
 
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::context::Context;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use occt_gp::{cmax, cmin};
 use crate::marked_range_set::MarkedRangeSet;
 use crate::range::Range;
@@ -570,12 +570,6 @@ impl BeanFaceIntersector {
         let bas = self.my_surface.as_ref().unwrap().clone();
         let sa = bas.to_surface();
         let (c_opt, _, _) = bt::curve_transformed(bac.edge())?;
-        let Some(a_curve) = c_opt else {
-            return Ok(());
-        };
-        let first = a_curve.first_parameter();
-        let last = a_curve.last_parameter();
-        let is_per = a_curve.is_periodic();
 
         let mut i = 1i32;
         while i <= self.my_range_manager.length() {
@@ -595,7 +589,11 @@ impl BeanFaceIntersector {
                 continue;
             }
 
-            let gac = GeomAdaptorCurve::with_bounds(&a_curve, arg1, arg2)?;
+            let a_curve =
+                c_opt.as_ref().ok_or(Error::NoSuchObject("IntTools_BeanFaceIntersector: an edge without a curve in space"))?;
+            let (first, last) = (a_curve.first_parameter(), a_curve.last_parameter());
+            let is_per = a_curve.is_periodic();
+            let gac = GeomAdaptorCurve::with_bounds(a_curve, arg1, arg2)?;
             let mut ext_cs = ExtCS::initialize(
                 &sa,
                 self.my_u_min,
