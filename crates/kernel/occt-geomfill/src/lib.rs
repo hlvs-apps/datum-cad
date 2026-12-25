@@ -37,6 +37,7 @@ pub mod profiler;
 pub mod section;
 pub mod section_placement;
 pub mod sweep;
+pub mod sweep_section_generator;
 pub(crate) mod sweep_approx;
 pub mod trihedron;
 

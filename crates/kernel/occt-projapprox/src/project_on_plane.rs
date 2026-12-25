@@ -201,8 +201,9 @@ pub fn perform_approx<C: Curve3d + ?Sized>(
     Ok(Some(bs))
 }
 
-/// LProp_CLProps3d on an Adaptor3d_Curve (the GeomLProp_CLPropsBase template with its LProp_CurveUtils).
-struct CLProps3d<'a> {
+/// LProp_CLProps3d on an Adaptor3d_Curve (the GeomLProp_CLPropsBase template with its LProp_CurveUtils), which is
+/// also GeomLProp_CLProps on a Geom_Curve. `eval` gives the point and the derivatives up to an order.
+pub struct CLProps3d<'a> {
     eval: &'a dyn Fn(f64, i32) -> Result<(Pnt, [Vec3; 3])>,
     u: f64,
     der_order: i32,
@@ -217,7 +218,7 @@ struct CLProps3d<'a> {
 }
 
 impl<'a> CLProps3d<'a> {
-    fn new(eval: &'a dyn Fn(f64, i32) -> Result<(Pnt, [Vec3; 3])>, n: i32, resolution: f64) -> Self {
+    pub fn new(eval: &'a dyn Fn(f64, i32) -> Result<(Pnt, [Vec3; 3])>, n: i32, resolution: f64) -> Self {
         CLProps3d {
             eval,
             u: f64::MAX,
@@ -239,7 +240,7 @@ impl<'a> CLProps3d<'a> {
         }
         Ok(())
     }
-    fn set_parameter(&mut self, u: f64) -> Result<()> {
+    pub fn set_parameter(&mut self, u: f64) -> Result<()> {
         self.u = u;
         self.evaluate(self.der_order)?;
         self.tangent_status = 0;
@@ -252,7 +253,7 @@ impl<'a> CLProps3d<'a> {
         }
         Ok(self.deriv[(req - 1) as usize])
     }
-    fn is_tangent_defined(&mut self) -> Result<bool> {
+    pub fn is_tangent_defined(&mut self) -> Result<bool> {
         if self.tangent_status == 1 {
             return Ok(false);
         }
@@ -285,7 +286,7 @@ impl<'a> CLProps3d<'a> {
         }
         Ok(false)
     }
-    fn curvature(&mut self) -> Result<f64> {
+    pub fn curvature(&mut self) -> Result<f64> {
         let _ = self.is_tangent_defined()?;
         if self.sig_order > 1 {
             return Ok(f64::MAX);
@@ -308,8 +309,27 @@ impl<'a> CLProps3d<'a> {
         };
         Ok(self.curvature)
     }
+    /// Tangent(D) for a curve with the parameters `first` to `last`: LProp_NotDefined (thrown) when there is none.
+    pub fn tangent(&mut self, first: f64, last: f64) -> Result<Dir> {
+        if !self.is_tangent_defined()? {
+            return Err(Error::Failure("CLProps::Tangent(): not defined"));
+        }
+        let mut v = self.deriv[(self.sig_order - 1) as usize];
+        if self.sig_order > 1 {
+            // The first derivative is null: the chord to a near point gives the sense.
+            let du = if last >= f64::MAX || first <= -f64::MAX { 0.0 } else { last - first };
+            let delta = (du * 1.0e-3).max(1.0e-7);
+            let other = if self.u - first < delta { self.u + delta } else { self.u - delta };
+            let (p1, _) = (self.eval)(self.u.min(other), 0)?;
+            let (p2, _) = (self.eval)(self.u.max(other), 0)?;
+            if v.dot(&Vec3::from_points(&p1, &p2)) < 0.0 {
+                v = -v;
+            }
+        }
+        Ok(Dir::from_vec(v)?)
+    }
     /// Normal(N): LProp_NotDefined (thrown) when the curvature is null or infinite.
-    fn normal(&mut self) -> Result<Dir> {
+    pub fn normal(&mut self) -> Result<Dir> {
         let k = self.curvature()?;
         if k == f64::MAX || k.abs() <= self.lin_tol {
             return Err(Error::Failure("CLProps::Normal(): Curvature is null or infinity"));
