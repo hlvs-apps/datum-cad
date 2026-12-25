@@ -288,8 +288,8 @@ fn outlines_have_true_arcs_and_holes_and_turn_about_a_line_of_their_plane() {
         near(c.volume(half).unwrap(), 40.0 * PI * PI);
         // It starts at +X and turns counterclockwise, whichever way the line runs.
         let b = measure_bbox_tight(c.pin_mut(), half).unwrap();
-        near(b.max_y, 12.0);
-        assert!(b.min_y.abs() < 1e-9);
+        // (The kernel's tight box may be 1e-7 mm larger than the body.)
+        assert!((b.max_y - 12.0).abs() < 2e-7 && b.min_y.abs() < 2e-7);
     }
     let across = c.pin_mut().revolve_profile(disc, 10.5, 0.0, 0.0, 1.0, 1.0);
     assert!(across

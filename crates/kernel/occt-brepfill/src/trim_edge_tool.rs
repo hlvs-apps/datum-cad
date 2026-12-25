@@ -82,8 +82,8 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
     Ok(params)
 }
 
-/// The curve of a parallel edge with its range.
-fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
+/// The curve of a parallel edge, which is its only pcurve, with its range.
+pub(crate) fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
     let (c, _, _, f, l) = bt::curve_on_surface_first(e);
     Ok((c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?, f, l))
 }
@@ -316,14 +316,22 @@ impl TrimEdgeTool {
         const TOL: f64 = 10. * precision::confusion();
         let (c1, f, l) = pcurve(edge1)?;
         let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
+        let (c2, f2, l2) = pcurve(edge2)?;
         let u_bis = if start { self.bis.first_parameter() } else { self.bis.last_parameter() };
         let p_bis = self.bis.value(u_bis)?;
-        if let Some(p) = if start { params.first() } else { params.last() } {
+        if let Some(p) = if start { params.first_mut() } else { params.last_mut() } {
             if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
+                // A bisector that leaves the second parallel at no angle is found on it up to 1e-3 beside its end. OCCT
+                // does not look.
+                if !c2.d0(p.on_second)?.is_equal(&p_bis, TOL) {
+                    let projector = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
+                    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(&p_bis, TOL) {
+                        p.on_second = projector.lower_distance_parameter()?;
+                    }
+                }
                 return Ok(());
             }
         }
-        let (c2, f2, l2) = pcurve(edge2)?;
         let projector1 = ProjectPointOnCurve2d::init(&p_bis, &c1, f, l)?;
         let projector2 = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
         for p in [&projector1, &projector2] {
@@ -349,11 +357,17 @@ impl TrimEdgeTool {
         Ok(self.distance(p)? < self.offset.abs() - precision::confusion())
     }
 
-    /// The two parallels lie on each other from the start of the bisector to its end, and nothing is left between them.
-    /// (Both ends are known to be at the offset.)
-    pub fn is_flat(&self) -> Result<bool> {
-        let middle = (self.bis.first_parameter() + self.bis.last_parameter()) * 0.5;
-        Ok(self.distance(&self.bis.value(middle)?)? < self.offset.abs() + precision::confusion())
+    /// No piece of the bisector between two crossings is farther from the elements than the offset: nothing is left
+    /// between the two parallels. Where they lie on each other all along it, the crossings are no places of their own.
+    pub fn is_flat(&self, params: &[Crossing]) -> Result<bool> {
+        let mut from = self.bis.first_parameter();
+        for to in params.iter().map(|p| p.on_bisector).chain([self.bis.last_parameter()]) {
+            if self.distance(&self.bis.value((from + to) * 0.5)?)? >= self.offset.abs() + precision::confusion() {
+                return Ok(false);
+            }
+            from = to;
+        }
+        Ok(true)
     }
 
     /// The distance of a point of the bisector from the elements.

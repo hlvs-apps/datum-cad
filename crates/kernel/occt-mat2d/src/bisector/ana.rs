@@ -73,7 +73,7 @@ fn distance(s: &Sector, bisector: &GccBisec, mut sense: bool, is_bisec_of_two_li
     // The vectors are null where two contours touch: their connection has no length.
     let first = Dir2d::new_nc(s.first.x(), s.first.y());
     let second = Dir2d::new_nc(s.second.x(), s.second.y());
-    let tang = Dir2d::from_vec(&tangent)?;
+    let tang = Dir2d::new_nc(tangent.x(), tangent.y());
     let sec_rev = second.reversed();
 
     if sense {

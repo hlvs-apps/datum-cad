@@ -42,6 +42,7 @@ mod doubts;
 mod drawings;
 mod error;
 mod facets;
+mod groups;
 mod history;
 mod import;
 mod integral;
