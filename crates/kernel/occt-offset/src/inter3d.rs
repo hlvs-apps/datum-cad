@@ -73,13 +73,13 @@ impl Inter3d {
             a_bb_tree.add_bnd(i as i32, &a_box_f);
         }
         a_bb_tree.build();
-        // Each pair once, the smaller index first.
+        // Each pair comes once, sorted by its first index, which need not be the smaller one.
         let mut a_pairs = Vec::new();
         BoxTree::select_pairs(&a_bb_tree, &a_bb_tree, true, &mut a_pairs);
         a_pairs.sort_unstable();
         for (id1, id2) in a_pairs {
-            let a_f1 = topods::face(a_m_faces.find_key(id1 as usize))?;
-            let a_f2 = topods::face(a_m_faces.find_key(id2 as usize))?;
+            let a_f1 = topods::face(a_m_faces.find_key(id1.min(id2) as usize))?;
+            let a_f2 = topods::face(a_m_faces.find_key(id1.max(id2) as usize))?;
             self.face_inter(&a_f1, &a_f2, init_offset_face)?;
         }
         Ok(())

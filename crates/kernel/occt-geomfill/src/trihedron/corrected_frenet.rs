@@ -2,9 +2,8 @@
 //! Port of `GeomFill_CorrectedFrenet.cxx`.
 
 use occt_approx2::geomlib::tools::fuse_intervals;
-use occt_bnd::bnd_box::BndBox;
-use occt_bnd::geom_bnd_lib::add_curve_range;
-use occt_geom::{CurveType, GeomAdaptorCurve, HCurve, Plane, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Plane, Shape};
 use occt_gp::precision::{angular, confusion, p_confusion, square_confusion, REAL_SMALL};
 use occt_gp::{Ax3, Pnt, Pnt2d, Vec2d, Vec3};
 
@@ -14,7 +13,7 @@ use crate::geomlib::axe_of_inertia;
 use crate::trihedron::{SnglrFunc, TrihedronD0, TrihedronD1, TrihedronD2, TrihedronKind, TrihedronLaw};
 use crate::{Error, Result};
 
-fn compute_torsion(param: f64, a_curve: &GeomAdaptorCurve) -> Result<f64> {
+fn compute_torsion(param: f64, a_curve: &CurveAdaptor) -> Result<f64> {
     let r = a_curve.d3(param)?;
     let cross = r.d1.crossed(&r.d2);
     let norm = cross.magnitude();
@@ -84,7 +83,7 @@ fn smoothlaw(
     Ok(())
 }
 
-fn find_plane(c: &GeomAdaptorCurve) -> Result<bool> {
+fn find_plane(c: &CurveAdaptor) -> Result<bool> {
     let mut tab_p: Option<Vec<Pnt>> = None;
     let plane: Option<Plane> = match c.get_type() {
         CurveType::Line => return Ok(false),
@@ -172,8 +171,8 @@ pub struct CorrectedFrenet {
     arr_angle: Vec<f64>,
     arr_tangent: Vec<Vec3>,
     arr_normal: Vec<Vec3>,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl Default for CorrectedFrenet {
@@ -288,18 +287,9 @@ impl CorrectedFrenet {
         let my_curve = self.my_curve.as_ref().ok_or(Error::NullObject("CorrectedFrenet"))?.clone();
         let cs = SnglrFunc::new(my_curve.clone());
 
-        // Approximate BndLib_Add3dCurve on SnglrFunc (same bounding box gap estimate)
-        let mut b = BndBox::new();
-        let nb_seg = 10;
-        for s in 0..=nb_seg {
-            let u = first + (last - first) * (s as f64 / nb_seg as f64);
-            if let Ok(p) = cs.eval_d0(u) {
-                b.add_pnt(&p);
-            }
-        }
-        let _ = add_curve_range; // keeps unused warning away if needed
-        let _ = HCurve::clone;
-        let length_min = b.get_gap() * 1.0e-4;
+        // OCCT takes the gap of the box that BndLib_Add3dCurve makes round CS with the tolerance 1e-2. That gap is
+        // the tolerance itself, whatever the curve.
+        let length_min = 1.0e-2 * 1.0e-4;
 
         let mut at = Vec3::new(0.0, 0.0, 0.0);
         let mut an = Vec3::new(0.0, 0.0, 0.0);
@@ -472,7 +462,7 @@ impl CorrectedFrenet {
 }
 
 impl TrihedronLaw for CorrectedFrenet {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         self.frenet.set_curve(c)?;

@@ -10,6 +10,8 @@ pub enum Error {
     BadParameter,
     /// Another Standard_Failure (named).
     Failure(&'static str),
+    /// The named part of OCCT is not ported.
+    NotImplemented(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -18,6 +20,7 @@ impl std::fmt::Display for Error {
             Error::VoidBox => f.write_str("Bnd_Box is void"),
             Error::BadParameter => f.write_str("BndLib::bad parameter"),
             Error::Failure(s) => f.write_str(s),
+            Error::NotImplemented(s) => write!(f, "not ported: {s}"),
         }
     }
 }
