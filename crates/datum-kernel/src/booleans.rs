@@ -91,13 +91,23 @@ pub(crate) fn boolean_of_groups(
         );
     }
     if !op.is_done() {
-        let why: Vec<&str> = op
-            .report()
-            .errors()
-            .iter()
-            .map(|e| e.kind.as_str())
-            .collect();
-        fail!("the boolean failed ({})", why.join(", "));
+        let errors = op.report().errors();
+        // The kernel looks at its own pieces, and for every line in which two faces cross.
+        for e in errors {
+            let why = e.why.as_deref().unwrap_or("it does not say where");
+            match e.kind {
+                BopAlertKind::WrongPieces => {
+                    fail!(code "E0417", "the geometry kernel returned a wrong solid: {why}")
+                }
+                BopAlertKind::IntersectionOfPairOfShapesFailed => fail!(
+                    code "E0417",
+                    "the geometry kernel returned a wrong solid: where two faces cross is not known ({why})"
+                ),
+                _ => {}
+            }
+        }
+        let kinds: Vec<&str> = errors.iter().map(|e| e.kind.as_str()).collect();
+        fail!("the boolean failed ({})", kinds.join(", "));
     }
     if op.shape().is_null() {
         fail!("produced a null shape");
