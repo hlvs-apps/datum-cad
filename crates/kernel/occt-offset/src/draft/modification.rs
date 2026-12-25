@@ -1,7 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `Draft_Modification.{hxx,cxx}`: the new surfaces, curves and points of a shape whose faces are tilted. The
-//! computation
-//! is in `modification_1` (`Draft_Modification_1.cxx`).
+//! computation is in `modification_1` (`Draft_Modification_1.cxx`).
 
 use std::sync::Arc;
 
@@ -66,8 +65,7 @@ impl DraftModification {
 
     /// Adds the face `f` and the faces tangent to it. `angle`: the draft angle; `direction`: that of pulling;
     /// `neutral_plane`: where the faces keep their place; `flag`: which side of it grows (C++ default: true). False
-    /// when
-    /// the face cannot be drafted; `problematic_shape` says where.
+    /// when the face cannot be drafted; `problematic_shape` says where.
     pub fn add(&mut self, f: &Face, direction: &Dir, angle: f64, neutral_plane: &Pln, flag: bool) -> Result<bool> {
         if !self.bad_shape.is_null() {
             return Err(Error::Construction("Draft_Modification::Add"));

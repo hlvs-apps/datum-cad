@@ -105,8 +105,7 @@ impl FaceRestrictor {
     }
 
     /// Builds the faces from wires that are turned first: each closed wire so that its inside is on its left, then
-    /// those
-    /// inside another one alternately.
+    /// those inside another one alternately.
     pub fn perform_with_correction(&mut self) -> Result<()> {
         self.done = false;
         let face_of = |face: &Face, w: &Shape| -> Result<Face> {

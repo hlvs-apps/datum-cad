@@ -60,7 +60,6 @@
 pub mod analyse;
 pub mod api;
 pub mod brep_offset;
-pub mod chfi3d;
 pub mod draft;
 pub mod enums;
 pub mod error;

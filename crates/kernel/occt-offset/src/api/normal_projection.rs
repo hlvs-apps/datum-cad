@@ -2,7 +2,6 @@
 //! `BRepOffsetAPI_NormalProjection.{hxx,cxx}`: projects wires onto a shape along its normals.
 //!
 //! The class adds nothing to `BRepAlgo_NormalProjection` but `Build()` of `BRepBuilderAPI_MakeShape`, whose `Shape()`
-//! is
-//! `projection()`.
+//! is `projection()`.
 
 pub use occt_brepalgo::NormalProjection;
