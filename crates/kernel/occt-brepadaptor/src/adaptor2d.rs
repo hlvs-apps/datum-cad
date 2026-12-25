@@ -1,5 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Adaptor2d_Curve2d as a closed enum (Geom2dAdaptor_Curve, Adaptor2d_Line2d) and Adaptor2d_Line2d.
+//! Adaptor2d_Curve2d as an enum (Geom2dAdaptor_Curve, Adaptor2d_Line2d, adaptors of other crates) and Adaptor2d_Line2d.
 //!
 //! Port of Adaptor2d_Curve2d.hxx and Adaptor2d_Line2d.cxx (TKG2d). BRepAdaptor_Curve2d is a Geom2dAdaptor_Curve
 //! (see `brep_curve2d`); inside a curve on surface it is carried as the `Geom` variant.
@@ -63,6 +63,27 @@ impl Line2dAdaptor {
     }
 }
 
+/// An Adaptor2d_Curve2d of type GeomAbs_OtherCurve that a crate above this one defines, such as
+/// ProjLib_CompProjectedCurve. The methods that are not here raise Standard_NotImplemented in OCCT's base class.
+pub trait OtherCurve2d: std::fmt::Debug + Send {
+    fn clone_box(&self) -> Box<dyn OtherCurve2d>;
+    fn first_parameter(&self) -> f64;
+    fn last_parameter(&self) -> f64;
+    fn continuity(&self) -> Result<Shape>;
+    fn intervals(&self, s: Shape) -> Result<Vec<f64>>;
+    fn trim(&self, first: f64, last: f64, tol: f64) -> Result<Box<dyn OtherCurve2d>>;
+    fn d0(&self, u: f64) -> Result<Pnt2d>;
+    fn d1(&self, u: f64) -> Result<Curve2dD1>;
+    fn d2(&self, u: f64) -> Result<Curve2dD2>;
+    fn dn(&self, u: f64, n: i32) -> Result<Vec2d>;
+}
+
+impl Clone for Box<dyn OtherCurve2d> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
 /// An Adaptor2d_Curve2d: the 2D curve adaptors the ported algorithms use.
 #[derive(Clone, Debug)]
 pub enum Curve2dAdaptor {
@@ -70,6 +91,8 @@ pub enum Curve2dAdaptor {
     Geom(Geom2dAdaptorCurve),
     /// Adaptor2d_Line2d.
     Line(Line2dAdaptor),
+    /// An adaptor of a crate above this one.
+    Other(Box<dyn OtherCurve2d>),
 }
 
 impl From<Geom2dAdaptorCurve> for Curve2dAdaptor {
@@ -84,30 +107,35 @@ impl From<Line2dAdaptor> for Curve2dAdaptor {
 }
 
 const NSO: Error = Error::NoSuchObject("Adaptor2d_Line2d");
+const NOT_BASE: Error = Error::NotImplemented("Adaptor2d_Curve2d");
 
 impl Curve2dAdaptor {
     pub fn first_parameter(&self) -> f64 {
         match self {
             Curve2dAdaptor::Geom(c) => c.first_parameter(),
             Curve2dAdaptor::Line(l) => l.first,
+            Curve2dAdaptor::Other(c) => c.first_parameter(),
         }
     }
     pub fn last_parameter(&self) -> f64 {
         match self {
             Curve2dAdaptor::Geom(c) => c.last_parameter(),
             Curve2dAdaptor::Line(l) => l.last,
+            Curve2dAdaptor::Other(c) => c.last_parameter(),
         }
     }
     pub fn continuity(&self) -> Result<Shape> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.continuity()?),
             Curve2dAdaptor::Line(_) => Ok(Shape::CN),
+            Curve2dAdaptor::Other(c) => c.continuity(),
         }
     }
     pub fn nb_intervals(&self, s: Shape) -> Result<i32> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.nb_intervals(s)?),
             Curve2dAdaptor::Line(_) => Ok(1),
+            Curve2dAdaptor::Other(c) => Ok(c.intervals(s)?.len() as i32 - 1),
         }
     }
     /// Intervals(T, S): the NbIntervals + 1 bounds.
@@ -115,30 +143,35 @@ impl Curve2dAdaptor {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.intervals(s)?),
             Curve2dAdaptor::Line(l) => Ok(vec![l.first, l.last]),
+            Curve2dAdaptor::Other(c) => c.intervals(s),
         }
     }
     pub fn trim(&self, first: f64, last: f64, tol: f64) -> Result<Curve2dAdaptor> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(Curve2dAdaptor::Geom(c.trim(first, last, tol)?)),
             Curve2dAdaptor::Line(l) => Ok(Curve2dAdaptor::Line(l.trim(first, last))),
+            Curve2dAdaptor::Other(c) => Ok(Curve2dAdaptor::Other(c.trim(first, last, tol)?)),
         }
     }
     pub fn is_closed(&self) -> Result<bool> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.is_closed()?),
             Curve2dAdaptor::Line(_) => Ok(false),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn is_periodic(&self) -> Result<bool> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.is_periodic()?),
             Curve2dAdaptor::Line(_) => Ok(false),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn period(&self) -> Result<f64> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.period()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     #[inline]
@@ -146,6 +179,7 @@ impl Curve2dAdaptor {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.d0(u)?),
             Curve2dAdaptor::Line(l) => Ok(l.d0(u)),
+            Curve2dAdaptor::Other(c) => c.d0(u),
         }
     }
     #[inline]
@@ -157,6 +191,7 @@ impl Curve2dAdaptor {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.d1(u)?),
             Curve2dAdaptor::Line(l) => Ok(l.d1(u)),
+            Curve2dAdaptor::Other(c) => c.d1(u),
         }
     }
     #[inline]
@@ -167,6 +202,7 @@ impl Curve2dAdaptor {
                 let r = l.d1(u);
                 Ok(Curve2dD2 { p: r.p, d1: r.d1, d2: Vec2d::new(0., 0.) })
             }
+            Curve2dAdaptor::Other(c) => c.d2(u),
         }
     }
     #[inline]
@@ -177,6 +213,7 @@ impl Curve2dAdaptor {
                 let r = l.d1(u);
                 Ok(Curve2dD3 { p: r.p, d1: r.d1, d2: Vec2d::new(0., 0.), d3: Vec2d::new(0., 0.) })
             }
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn dn(&self, u: f64, n: i32) -> Result<Vec2d> {
@@ -191,84 +228,99 @@ impl Curve2dAdaptor {
                 }
                 Ok(Vec2d::new(0., 0.))
             }
+            Curve2dAdaptor::Other(c) => c.dn(u, n),
         }
     }
     pub fn resolution(&self, r3d: f64) -> f64 {
         match self {
             Curve2dAdaptor::Geom(c) => c.resolution(r3d),
             Curve2dAdaptor::Line(_) => r3d,
+            // Standard_NotImplemented in OCCT.
+            Curve2dAdaptor::Other(_) => f64::NAN,
         }
     }
     pub fn get_type(&self) -> CurveType {
         match self {
             Curve2dAdaptor::Geom(c) => c.get_type(),
             Curve2dAdaptor::Line(_) => CurveType::Line,
+            Curve2dAdaptor::Other(_) => CurveType::OtherCurve,
         }
     }
     pub fn line(&self) -> Result<Lin2d> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.line()?),
             Curve2dAdaptor::Line(l) => Ok(l.line()),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn circle(&self) -> Result<Circ2d> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.circle()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn ellipse(&self) -> Result<Elips2d> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.ellipse()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn hyperbola(&self) -> Result<Hypr2d> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.hyperbola()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn parabola(&self) -> Result<Parab2d> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.parabola()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn degree(&self) -> Result<i32> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.degree()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn is_rational(&self) -> Result<bool> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.is_rational()),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn nb_poles(&self) -> Result<i32> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.nb_poles()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn nb_knots(&self) -> Result<i32> {
         match self {
             Curve2dAdaptor::Geom(c) => Ok(c.nb_knots()?),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn bezier(&self) -> Result<&BezierCurve2d> {
         match self {
             Curve2dAdaptor::Geom(c) => c.bezier().ok_or(Error::NoSuchObject("Geom2dAdaptor_Curve::Bezier")),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
     pub fn bspline(&self) -> Result<&BSplineCurve2d> {
         match self {
             Curve2dAdaptor::Geom(c) => c.bspline().ok_or(Error::NoSuchObject("Geom2dAdaptor_Curve::BSpline")),
             Curve2dAdaptor::Line(_) => Err(NSO),
+            Curve2dAdaptor::Other(_) => Err(NOT_BASE),
         }
     }
 }

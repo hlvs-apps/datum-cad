@@ -22,6 +22,7 @@ pub mod bspline_curves;
 pub mod error;
 pub mod filling;
 pub(crate) mod geom_convert_approx;
+pub mod geomlib;
 pub mod law;
 pub mod location;
 pub(crate) mod plib;

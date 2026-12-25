@@ -349,6 +349,20 @@ impl GInter {
         Ok(d1)
     }
 
+    /// Perform(C, TolConf, Tol): the curve with itself, over all of it. A conic does not cross itself.
+    pub fn perform_self(&mut self, c: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
+        if CurveTool(c).conic()?.is_none()
+            && precision::is_infinite(c.first_parameter())
+            && precision::is_infinite(c.last_parameter())
+        {
+            self.base.done = false;
+            return Ok(());
+        }
+        let tol_domain = if tol < tol_conf { tol_conf } else { tol };
+        let d1 = Self::compute_domain(c, tol_domain)?;
+        self.perform_self_domain(&CurveTool(c), &d1, tol_conf, tol)
+    }
+
     /// Perform(C1, C2, TolConf, Tol): both domains from the curves' bounds.
     pub fn perform(&mut self, c1: &dyn Adaptor2dCurve, c2: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
         let tol_domain = if tol_conf > tol { tol_conf } else { tol };
@@ -436,8 +450,8 @@ impl GInter {
         self.min_nb_samples = n;
     }
 
-    /// Perform(C, D, TolConf, Tol): the curve against itself.
-    pub fn perform_self<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+    /// Perform(C, D, TolConf, Tol): the curve with itself inside a domain.
+    pub fn perform_self_domain<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
         self.base.reset_fields();
         if !matches!(
             c.get_type(),
@@ -674,6 +688,22 @@ impl InterCurveCurve {
         let ac2 = Geom2dAdaptorCurve::new(c2)?;
         let mut g = GInter::new();
         g.perform(&ac1, &ac2, tol, tol)?;
+        self.done = g.is_done();
+        self.intersector = g;
+        Ok(())
+    }
+    /// Geom2dAPI_InterCurveCurve(C1, Tol): where the curve meets itself.
+    pub fn new_self(c1: &HCurve2d, tol: f64) -> Result<Self> {
+        let mut me = InterCurveCurve::default();
+        me.init_self(c1, tol)?;
+        Ok(me)
+    }
+    /// Init(C1, Tol)
+    pub fn init_self(&mut self, c1: &HCurve2d, tol: f64) -> Result<()> {
+        self.curve1 = Some(c1.clone());
+        self.curve2 = None;
+        let mut g = GInter::new();
+        g.perform_self(&Geom2dAdaptorCurve::new(c1)?, tol, tol)?;
         self.done = g.is_done();
         self.intersector = g;
         Ok(())

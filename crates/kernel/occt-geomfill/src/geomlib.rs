@@ -1,6 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Private port of `GeomLib::Inertia` and `GeomLib::AxeOfInertia` (`GeomLib.cxx:1975-2121`).
-//! Follow-up: move to `occt-approx2::geomlib`.
+//! Ports of `GeomLib::Inertia` and `GeomLib::AxeOfInertia`.
 
 use occt_gp::{Ax2, Dir, Pnt, XYZ};
 use occt_math::linalg::Jacobi;
@@ -9,7 +8,7 @@ use occt_math::Matrix;
 use crate::Result;
 
 /// Port of `GeomLib::Inertia`.
-pub(crate) fn inertia(points: &[Pnt]) -> Result<(Pnt, Dir, Dir, f64, f64, f64)> {
+pub fn inertia(points: &[Pnt]) -> Result<(Pnt, Dir, Dir, f64, f64, f64)> {
     let nb = points.len();
     let mut gb = XYZ::new(0.0, 0.0, 0.0);
     for p in points {
@@ -63,8 +62,8 @@ pub(crate) fn inertia(points: &[Pnt]) -> Result<(Pnt, Dir, Dir, f64, f64, f64)> 
     Ok((bary, xdir, ydir, xgap, ygap, zgap))
 }
 
-/// Port of `GeomLib::AxeOfInertia`.
-pub(crate) fn axe_of_inertia(points: &[Pnt], tol: f64) -> Result<(Ax2, bool)> {
+/// `GeomLib::AxeOfInertia`: the frame of the points, and whether they lie on one line.
+pub fn axe_of_inertia(points: &[Pnt], tol: f64) -> Result<(Ax2, bool)> {
     let (bary, ox, mut oy, _gx, gy, _gz) = inertia(points)?;
     let is_singular = if gy * points.len() as f64 <= tol {
         let axe = Ax2::from_pnt_dir(bary, ox);

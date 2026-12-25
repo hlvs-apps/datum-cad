@@ -208,8 +208,8 @@ impl CLPropsBase2d {
     }
 
     /// CentreOfCurvature(P): LProp_NotDefined when the curvature is null.
-    pub fn centre_of_curvature(&mut self) -> Result<Pnt2d> {
-        let k = self.curvature()?;
+    pub fn centre_of_curvature<C: LPropCurve2d + ?Sized>(&mut self, c: &C) -> Result<Pnt2d> {
+        let k = self.curvature(c)?;
         if k.abs() <= self.lin_tol {
             return Err(Error::LPropNotDefined);
         }
@@ -250,6 +250,10 @@ impl<'a> CLProps2d<'a> {
     pub fn set_parameter(&mut self, u: f64) -> Result<()> {
         self.base.set_parameter(self.curve, u)
     }
+    /// Value()
+    pub fn value(&self) -> Pnt2d {
+        self.base.value()
+    }
     pub fn is_tangent_defined(&mut self) -> Result<bool> {
         self.base.is_tangent_defined(self.curve)
     }
@@ -258,6 +262,10 @@ impl<'a> CLProps2d<'a> {
     }
     pub fn curvature(&mut self) -> Result<f64> {
         self.base.curvature(self.curve)
+    }
+    /// CentreOfCurvature(P)
+    pub fn centre_of_curvature(&mut self) -> Result<Pnt2d> {
+        self.base.centre_of_curvature(self.curve)
     }
     pub fn normal(&mut self) -> Result<Dir2d> {
         self.base.normal(self.curve)

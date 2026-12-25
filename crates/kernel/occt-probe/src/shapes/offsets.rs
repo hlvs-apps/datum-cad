@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Outlines and bodies made larger, smaller or hollow.
 
-use super::{each, outlines, turned_right_side_out};
+use super::{each, turned_right_side_out};
 use crate::Outcome;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_offset::api::make_offset::MakeWireOffset;
