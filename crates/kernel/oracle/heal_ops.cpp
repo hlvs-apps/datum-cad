@@ -10,10 +10,13 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <Message_Msg.hxx>
+#include <Message_MsgFile.hxx>
 #include <Message_PrinterOStream.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
+#include <ShapeExtend_MsgRegistrator.hxx>
 #include <ShapeExtend_WireData.hxx>
 #include <GeomConvert_CurveToAnaCurve.hxx>
 #include <GeomConvert_SurfToAnaSurf.hxx>
@@ -203,8 +206,39 @@ static const Process PROCESSES[] = {
   {"sequence", "", 4, "s.exec.op:SplitAngle,FixShape;nothing DirectFaces|s.SplitAngle.Angle:2|s.FixShape.FixFaceMode:0"},
 };
 
-static TopoDS_Shape process(const std::string &k, const TopoDS_Shape &s) {
+// The messages are told by their names, not by their texts.
+static const char *const MESSAGES[] = {
+    "FixEdge.SameParameter.MSG0",
+    "BSplineRestriction.NewCurve.MSG0", "BSplineRestriction.NewCurve.MSG1", "BSplineRestriction.NewSurface.MSG0",
+    "BSplineRestriction.NewSurface.MSG1", "ConvertToBSpline.NewCurve.MSG0", "ConvertToBSpline.NewSurface.MSG0",
+    "ConvertToRevolution.NewSurface.MSG0", "DirectModification.NewSurface.MSG0", "Fix.SplitCommonVertex.MSG0",
+    "FixAdvFace.FixLoopWire.MSG0", "FixAdvFace.FixMissingSeam.MSG0", "FixAdvFace.FixOrientation.MSG0",
+    "FixAdvFace.FixOrientation.MSG11", "FixAdvFace.FixOrientation.MSG5", "FixAdvFace.FixSmallAreaWire.MSG0",
+    "FixAdvFace.FixSpotFace.MSG0", "FixAdvFace.FixStripFace.MSG0", "FixAdvShell.FixClosedFlag.MSG0",
+    "FixAdvShell.FixOrientation.MSG0", "FixAdvShell.FixOrientation.MSG20", "FixAdvShell.FixOrientation.MSG30",
+    "FixAdvSolid.FixOrientation.MSG20", "FixAdvSolid.FixOrientation.MSG30", "FixAdvSolid.FixShell.MSG10",
+    "FixAdvWire.FixIntersection.MSG10", "FixAdvWire.FixIntersection.MSG5", "FixAdvWire.FixSmall.MSG0",
+    "FixWire.FixCurve3d.Removed", "FixWireframe.FixFixWireGaps.MSG0", "FixWireframe.FixSmallEdges.MSG0",
+    "FixWireframe.FixSmallEdges.MSG1", "FixWireframe.FixSmallEdges.MSG2", "ShapeDivide.EdgeConvertToBezier.MSG0",
+    "ShapeDivide.EdgeDivide.MSG0", "ShapeDivide.FaceConvertToBezier.MSG0", "ShapeDivide.FaceDivide.MSG0",
+    "ShapeDivide.WireConvertToBezier.MSG0", "ShapeDivide.WireDivide.MSG0", "ShapeFix.FixSmallSolid.MSG0",
+    "ShapeFix.FixSmallSolid.MSG1", "SweptToElementary.NewSurface.MSG0",
+};
+static void say_messages(const occ::handle<ShapeExtend_MsgRegistrator> &r, const TopoDS_Shape &s) {
+  said << r->MapShape().Extent();
+  TopTools_IndexedMapOfShape m;
+  TopExp::MapShapes(s, m);
+  for (int i = 1; i <= m.Extent(); ++i) {
+    const NCollection_List<Message_Msg> *l = r->MapShape().Seek(m(i));
+    if (!l) continue;
+    said << "\n" << i;
+    for (const Message_Msg &x : *l) said << " " << TCollection_AsciiString(x.Original()).ToCString();
+  }
+}
+
+static TopoDS_Shape process(const std::string &k, const TopoDS_Shape &s, bool messages) {
   ShapeProcess_OperLibrary::Init();
+  for (const char *x : MESSAGES) Message_MsgFile::AddMsg(x, TCollection_ExtendedString(x));
   for (const Process &p : PROCESSES) {
     if (k != p.name) continue;
     occ::handle<ShapeProcess_ShapeContext> c = new ShapeProcess_ShapeContext(s, nullptr);
@@ -223,6 +257,7 @@ static TopoDS_Shape process(const std::string &k, const TopoDS_Shape &s) {
       done = ShapeProcess::Perform(c, f);
     }
     said << done << " ";
+    if (messages) { say_messages(c->Messages(), s); return c->Result(); }
     TopTools_IndexedMapOfShape m;
     TopExp::MapShapes(s, m);
     for (int i = 1; i <= m.Extent(); ++i) {
@@ -442,7 +477,8 @@ static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
     return c;
   }
   if (op.rfind("algo-", 0) == 0) return algo(op.substr(5), s);
-  if (op.rfind("process-", 0) == 0) return process(op.substr(8), s);
+  if (op.rfind("process-", 0) == 0) return process(op.substr(8), s, false);
+  if (op.rfind("messages-", 0) == 0) return process(op.substr(9), s, true);
   if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);
   if (op.rfind("divide-", 0) == 0) return divide(op.substr(7), s);
   if (op == "internalwires") {
