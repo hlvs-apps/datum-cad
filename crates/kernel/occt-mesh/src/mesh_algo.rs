@@ -136,7 +136,12 @@ impl MeshAlgo {
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
         };
-        match m.perform(face) {
+        let r = m.perform(face);
+        if std::env::var_os("DBGE").is_some() && (r.is_err() || face.is_set(STATUS_FAILURE)) {
+            eprintln!("face {face_idx} {:?} status {} {:?}", self.splitter, face.status, r.as_ref().err());
+            for w in &face.wires { eprintln!(" wire status {}", w.status); for &(e, o) in &w.edges { let p = edges[e].find_pcurve_index(face_idx, o).map(|i| &edges[e].pcurves[i]); eprintln!("  edge {e} {o:?} defl {:.4} degenerated {} points {:?}", edges[e].deflection, edges[e].degenerated, p.map(|p| p.points.iter().map(|q| (q.x(), q.y())).collect::<Vec<_>>())); } }
+        }
+        match r {
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
             _ => {}

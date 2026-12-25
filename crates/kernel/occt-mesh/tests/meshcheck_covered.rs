@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! The triangles cover each face once, on the shapes of oracle/meshcheck_cuts.cpp and with the rules of DEPARTURES.md. That
-//! needs no answer of another kernel. Shapes that failed are in goldens/meshcheck_second.json (`meshcheck cases`, EMBED set).
+//! needs no answer of another kernel. Shapes that failed are in goldens/meshcheck_second.json and meshcheck_near.json
+//! (`meshcheck cases`, EMBED set).
 
 mod common;
 #[path = "common/check.rs"]
@@ -86,7 +87,11 @@ fn wrong_faces(s: &Shape) -> Vec<usize> {
 }
 
 fn stored(file: &str) -> (Shape, String) {
-    let cases = occt_testkit::golden("meshcheck_second");
+    stored_in("meshcheck_second", file)
+}
+
+fn stored_in(golden: &str, file: &str) -> (Shape, String) {
+    let cases = occt_testkit::golden(golden);
     let of = |key: &str| cases.iter().find(|c| c["file"] == file && c[key].is_string()).unwrap()[key].as_str().unwrap().to_string();
     (brep_tools::read(&of("brep")).unwrap().shape, of("spec"))
 }
@@ -124,9 +129,29 @@ fn faces_with_crossed_outlines_have_triangles() {
     }
 }
 
-/// Delabella, on a valid body of 0.02 mm. The triangles have 8 % more area than the body.
+/// Edges that run beside each other: a crescent 0.006 mm wide, and cones with one tangent plane, cut and fused. Their
+/// coarse polygons cross at a small angle. OCCT fills the disk that the crescent goes round, and leaves out triangles of
+/// the cones, both with the status 0.
 #[test]
-#[ignore = "fault: triangles outside of the outline, with status 0; OCCT leaves out a few"]
+fn edges_beside_each_other() {
+    let faults = |file: &str, d: f64| {
+        let (mut s, _) = stored_in("meshcheck_near", file);
+        let status = check::run(&mut s, &format!("D{d}A0.5d{d}a0.5S"));
+        let m = check::measure(&s);
+        let wrong = wrong_faces(&s);
+        let is_right = status == 0 && wrong.is_empty() && m.open_sides == 0;
+        let volume = if file == "moon-175" { (m.volume - 0.26141382376911348).abs() / 0.26 } else { 0.0 };
+        (!is_right || volume > 0.01).then(|| format!("{file} at {d}: status {status}, faces {wrong:?}, {m:?}"))
+    };
+    let mut bad: Vec<_> = [0.0096, 0.00966, 0.01, 0.05].into_iter().filter_map(|d| faults("moon-175", d)).collect();
+    for file in ["pairs-cones-004-fuse", "pairs-cones-020-cut", "pairs-cones-046-fuse"] {
+        bad.extend([0.02, 0.05, 0.1, 0.2, 0.3].into_iter().filter_map(|d| faults(file, d)));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Delabella, on a valid body of 0.02 mm. OCCT leaves out a few triangles.
+#[test]
 fn a_tiny_cut_body_with_delabella() {
     let (mut s, spec) = stored("tiny-cut");
     let status = check::run(&mut s, &spec);
@@ -136,12 +161,10 @@ fn a_tiny_cut_body_with_delabella() {
 }
 
 /// The sizes of the deflections that the test below takes, as parts of the size of the shape.
-const PARTS: [f64; 2] = [0.002, 0.01];
+const PARTS: [f64; 3] = [0.002, 0.01, 0.03];
 
-/// These have a face that stays wrong with a coarse deflection, in OCCT as well.
-const WRONG_IN_OCCT_TOO: [&str; 2] = ["thread-6", "cut-356"];
-
-/// Valid bodies, and faces with long teeth, spirals and holes on curved surfaces.
+/// Valid bodies, and faces with long teeth, spirals and holes on curved surfaces. In OCCT the end face of the bolt thread-6
+/// loses half of its triangles, and cut-356 has a face without any.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn faces_are_covered_once() {
@@ -151,7 +174,7 @@ fn faces_are_covered_once() {
     let bad = all(&rows, |row| {
         let (file, size) = (row[0].as_str().unwrap(), row[3].as_str().unwrap().parse::<f64>().unwrap());
         let is_body = !row[2].as_str().unwrap().starts_with('-');
-        if !(is_body || file.starts_with("rows")) || WRONG_IN_OCCT_TOO.contains(&file) {
+        if !(is_body || file.starts_with("rows")) {
             return None;
         }
         let text = std::fs::read_to_string(folder.join(format!("{file}.brep"))).unwrap();
@@ -168,16 +191,4 @@ fn faces_are_covered_once() {
         (!wrong.is_empty()).then(|| wrong.join("\n"))
     });
     assert!(bad.is_empty(), "{} shapes:\n{}", bad.len(), bad.join("\n"));
-}
-
-/// A valid bolt whose end face loses half of its triangles, and a valid cut body with a face without any.
-#[test]
-#[ignore = "fault: as in OCCT; needs OCCT_GOLDENS"]
-fn faces_that_occt_covers_wrong_too() {
-    let folder = occt_testkit::golden_path("meshcheck_cuts").with_extension("");
-    for (file, spec) in WRONG_IN_OCCT_TOO.into_iter().zip(["D0.2423A0.5d0.2423a0.5S", "D0.5308A0.5d0.5308a0.5S"]) {
-        let mut s = brep_tools::read(&std::fs::read_to_string(folder.join(format!("{file}.brep"))).unwrap()).unwrap().shape;
-        let status = check::run(&mut s, spec);
-        assert!(wrong_faces(&s).is_empty(), "{file}: status {status}, faces {:?}", wrong_faces(&s));
-    }
 }
