@@ -117,7 +117,8 @@ impl MeshAlgo {
     }
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
-    /// As in OCCT a face whose meshing failed halfway has no triangulation, and its status says nothing about that.
+    /// As in OCCT a face whose meshing failed halfway has no triangulation, and its status says nothing about that, unless
+    /// something is not ported.
     pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
         let mut m = Mesher {
             algo: *self,
@@ -131,8 +132,9 @@ impl MeshAlgo {
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
         };
-        // (BRepMesh_BaseMeshAlgo::Perform catches the failure and leaves it at that.)
-        let _ = m.perform(face);
+        if let Err(Error::NotImplemented(_)) = m.perform(face) {
+            face.set_status(STATUS_FAILURE);
+        }
         m.pcurve_nodes
     }
 }

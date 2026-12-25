@@ -25,6 +25,8 @@ fn parts() -> Shape {
 
 fn mesh(shape: &Shape, in_parallel: bool) -> Vec<u64> {
     let params = Parameters { deflection: 0.01, angle: 0.2, in_parallel, ..Parameters::default() };
+    // Else the second one would keep what the first one left.
+    occt_topo::brep_tools::clean(shape, false).unwrap();
     let m = IncrementalMesh::with_parameters(shape, params);
     let mut out = Vec::new();
     for f in Explorer::new(shape, ShapeEnum::Face, ShapeEnum::Shape) {

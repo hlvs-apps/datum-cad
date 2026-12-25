@@ -14,6 +14,7 @@ occt-bspl = { path = "../occt-bspl" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
+occt-approx2 = { path = "../occt-approx2" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }

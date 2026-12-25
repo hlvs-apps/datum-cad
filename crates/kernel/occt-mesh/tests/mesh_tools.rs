@@ -213,7 +213,7 @@ fn test_classifier() {
                     Pnt2d::new(xy[0], xy[1])
                 })
                 .collect();
-            cls.register_wire(&pts, (tol[0], tol[1]), (ru[0], ru[1]), (rv[0], rv[1]));
+            cls.register_wire(&pts, (tol[0], tol[1]), (ru[0], ru[1]), (rv[0], rv[1])).unwrap();
         }
         let queries = c["queries"].as_array().unwrap();
         let states = c["states"].as_array().unwrap();
@@ -253,12 +253,12 @@ fn test_delaun_2d() {
                 MeshVertex::new(XY::new(xy[0], xy[1]), i as i32, DegreeOfFreedom::Free)
             })
             .collect();
-        let d = Delaun::from_vertices(&pts);
+        let d = Delaun::from_vertices(&pts).unwrap();
         let got_tris: BTreeSet<[usize; 3]> = d
             .mesh_data
             .elements_of_domain()
             .iter()
-            .map(|&tid| {
+            .map(|tid| {
                 let e = d.mesh_data.get_element(tid);
                 d.mesh_data.element_nodes(e)
             })

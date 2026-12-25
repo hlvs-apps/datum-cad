@@ -156,7 +156,7 @@ mod tests {
         };
         for i in 0..400_000 {
             let (a, b, mut c, d) = (next(), next(), next(), next());
-            if i % 5 == 0 {
+            if i % 5 == 0 && d != 0.0 {
                 c = -a * b / d * (1.0 + 2f64.powi(-(i % 53)));
             }
             let ours = F80::from(a) * F80::from(b) + F80::from(c) * F80::from(d);

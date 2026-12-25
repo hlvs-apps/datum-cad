@@ -82,9 +82,9 @@ pub fn free_edges(s: &Shape) -> impl Iterator<Item = Edge> {
     Explorer::new(s, ShapeEnum::Edge, ShapeEnum::Face).map(Edge::from_shape_unchecked)
 }
 
-/// Meshes the shape and gives the status, -1 where the mesher raises.
-pub fn mesh(s: &Shape, k: char) -> i32 {
-    IncrementalMesh::perform(s, preset(k)).map_or(-1, |m| m.status_flags())
+/// Meshes the shape once for each letter and gives the last status, -1 where the mesher raises.
+pub fn mesh(s: &Shape, presets: &str) -> i32 {
+    presets.chars().fold(0, |_, k| IncrementalMesh::perform(s, preset(k)).map_or(-1, |m| m.status_flags()))
 }
 
 /// The parts of the mesh: a hash and the number of triangles for each face and then for each free edge.
@@ -101,7 +101,7 @@ pub fn parts(s: &Shape) -> Vec<(String, usize)> {
 /// Compares with the answers of `mesh_corpus list`: the lines that tell what differs, and how many parts agree.
 pub fn compare(case: &serde_json::Value, s: &Shape) -> (Vec<String>, usize) {
     let (file, k) = (case["file"].as_str().unwrap(), case["preset"].as_str().unwrap());
-    let status = mesh(s, k.chars().next().unwrap());
+    let status = mesh(s, k);
     let (ours, theirs) = (parts(s), case["parts"].as_array().unwrap());
     let mut bad = Vec::new();
     if status as i64 != case["status"].as_i64().unwrap() || ours.len() != theirs.len() {

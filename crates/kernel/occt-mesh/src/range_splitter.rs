@@ -11,9 +11,10 @@ use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder2::gcpnts::TangentialDeflection;
-use occt_geom::{CurveType, GeomAdaptorCurve, GeomSurface, HSurface, Shape as GeomAbsShape, SurfaceType};
+use occt_geom::{CurveType, GeomAdaptorCurve, HSurface, Shape as GeomAbsShape, SurfaceType};
 use occt_gp::{gp, precision, Pnt, Pnt2d, Vec3};
 use occt_topo::brep::tool as bt;
 
@@ -736,7 +737,7 @@ impl AnalyticalFilter<'_> {
         let mut to_remove = RealSet::default();
         let inner = if self.is_iso_u { 0..params.len() } else { 1..params.len().saturating_sub(1) };
         for &param in params.get(inner).unwrap_or(&[]) {
-            let iso = if self.is_iso_u { self.surface.u_iso(param)? } else { self.surface.v_iso(param)? };
+            let iso = iso_curve(self.surface, self.is_iso_u, param)?;
             let iso = GeomAdaptorCurve::new(&Arc::new(iso))?;
             let first = *control_params.first().ok_or(Error::OutOfRange("NCollection_Sequence::Value"))?;
             let mut prev = control(&iso, first)?;

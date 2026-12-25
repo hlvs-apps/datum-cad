@@ -18,11 +18,10 @@ fn read(file: &str) -> Shape {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     occt_mesh::range_splitter::TORUS_GRID_OF_OCCT.store(true, std::sync::atomic::Ordering::Relaxed);
-    let preset = |s: &str| s.chars().next().expect("a preset");
     match a[0].as_str() {
         "dump" => {
             let s = read(&a[2]);
-            println!("status {}", common::mesh(&s, preset(&a[1])));
+            println!("status {}", common::mesh(&s, &a[1]));
             for (i, f) in common::faces(&s).enumerate() {
                 print!("face {i}\n{}", common::face(&f).0);
             }
@@ -36,7 +35,7 @@ fn main() {
                     .map(|_| {
                         let s = read(file);
                         let t = std::time::Instant::now();
-                        common::mesh(&s, preset(&a[1]));
+                        common::mesh(&s, &a[1]);
                         t.elapsed().as_secs_f64()
                     })
                     .fold(f64::MAX, f64::min);

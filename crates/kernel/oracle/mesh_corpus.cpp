@@ -1,8 +1,12 @@
 // The meshes that OCCT 8.0.2 makes of shapes in .brep files, as BRep_Tool finds them on the shape afterwards.
 //
 //   mesh_corpus list <presets> <file.brep> ...    JSON: a hash of each face's mesh (goldens/mesh_corpus.json)
+//   mesh_corpus embed <presets> <file.brep> ...   the same with the text of the files (goldens/mesh_small.json)
 //   mesh_corpus dump <preset> <file.brep>         everything, one thing a line, numbers by their bits
 //   mesh_corpus time <preset> <file.brep> ...     seconds for each, best of 3
+//
+// Presets are parted by commas. One of several letters meshes the same shape once for each, one after the other: what
+// the first one left on the shape is kept or replaced.
 //
 // The shape is the one that BRepTools::Read makes of the file: the port reads the same file and starts from the same
 // numbers. examples/dump.rs of occt-mesh prints the same text.
@@ -24,7 +28,9 @@
 
 #include <chrono>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -112,13 +118,28 @@ void free_edge(const TopoDS_Edge& e, const Line& out) {
   }
 }
 
-int mesh(const TopoDS_Shape& s, char k) {
-  try {
-    BRepMesh_IncrementalMesh m(s, preset(k));
-    return m.GetStatusFlags();
-  } catch (const Standard_Failure&) {
-    return -1;
+int mesh(const TopoDS_Shape& s, const std::string& presets) {
+  int status = 0;
+  for (const char k : presets) {
+    try {
+      BRepMesh_IncrementalMesh m(s, preset(k));
+      status = m.GetStatusFlags();
+    } catch (const Standard_Failure&) {
+      status = -1;
+    }
   }
+  return status;
+}
+
+std::string text_of(const char* file) {
+  std::ifstream in(file);
+  std::string out;
+  for (char c; in.get(c);) {
+    if (c == '\n') out += "\\n";
+    else if (c == '"' || c == '\\') { out += '\\'; out += c; }
+    else out += c;
+  }
+  return out;
 }
 
 TopoDS_Shape read(const char* file) {
@@ -149,7 +170,7 @@ int main(int argc, char** argv) {
   if (what == "dump") {
     const TopoDS_Shape s = read(argv[3]);
     const Line out = [](const std::string& l) { std::puts(l.c_str()); };
-    std::printf("status %d\n", mesh(s, argv[2][0]));
+    std::printf("status %d\n", mesh(s, argv[2]));
     int n = 0;
     for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next()) {
       std::printf("face %d\n", n++);
@@ -165,19 +186,21 @@ int main(int argc, char** argv) {
       for (int k = 0; k < 3; ++k) {
         const TopoDS_Shape s = read(argv[i]);
         const auto t = std::chrono::steady_clock::now();
-        mesh(s, argv[2][0]);
+        mesh(s, argv[2]);
         best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
       }
       std::printf("%s %.6f\n", stem(argv[i]).c_str(), best);
     }
-  } else if (what == "list") {
+  } else if (what == "list" || what == "embed") {
     oracle::Out o;
     o.begin("mesh_corpus");
     for (int i = 3; i < argc; ++i) {
-      for (const char* k = argv[2]; *k; ++k) {
+      std::istringstream presets(argv[2]);
+      bool is_first = true;
+      for (std::string k; std::getline(presets, k, ',');) {
         const TopoDS_Shape s = read(argv[i]);
-        std::string j = "{\"file\":" + oracle::str(stem(argv[i])) + ",\"preset\":\"" + *k + "\",\"status\":" +
-                        std::to_string(mesh(s, *k)) + ",\"parts\":[";
+        std::string j = "{\"file\":" + oracle::str(stem(argv[i])) + ",\"preset\":\"" + k + "\",\"status\":" +
+                        std::to_string(mesh(s, k)) + ",\"parts\":[";
         bool first = true;
         const auto part = [&](uint64_t h, int triangles) {
           char b[60];
@@ -193,7 +216,10 @@ int main(int argc, char** argv) {
         for (TopExp_Explorer e(s, TopAbs_EDGE, TopAbs_FACE); e.More(); e.Next()) {
           part(hashed([&](const Line& out) { free_edge(TopoDS::Edge(e.Current()), out); }), 0);
         }
-        o.case_(j + "]}");
+        j += "]";
+        if (what == "embed" && is_first) j += ",\"brep\":\"" + text_of(argv[i]) + "\"";
+        is_first = false;
+        o.case_(j + "}");
       }
     }
     o.end();
