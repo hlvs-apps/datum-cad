@@ -69,7 +69,8 @@ pub fn ulps(a: f64, b: f64) -> u64 {
     key(a).abs_diff(key(b))
 }
 
-/// Tracks the worst disagreement over a run of comparisons, so a test can report it and assert a budget.
+/// Tracks the worst disagreement over a run of comparisons, so a test can report it and assert a budget. With
+/// `OCCT_DIFFS` set, every number that differs is printed.
 #[derive(Default, Debug)]
 pub struct Agreement {
     pub compared: u64,
@@ -80,13 +81,16 @@ pub struct Agreement {
 }
 
 impl Agreement {
-    pub fn check(&mut self, what: impl FnOnce() -> String, rust: f64, occt: f64) {
+    pub fn check(&mut self, what: impl Fn() -> String, rust: f64, occt: f64) {
         self.compared += 1;
         let u = ulps(rust, occt);
         if u == 0 {
             self.exact += 1;
         }
         let abs = (rust - occt).abs();
+        if u > 0 && std::env::var_os("OCCT_DIFFS").is_some() {
+            eprintln!("{}: rust {rust:?} occt {occt:?}", what());
+        }
         if u > self.max_ulps {
             self.max_ulps = u;
             self.max_abs = abs;
