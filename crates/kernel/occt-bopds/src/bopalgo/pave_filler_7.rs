@@ -80,9 +80,9 @@ impl PaveFiller {
     }
 
     /// `BOPAlgo_PaveFiller::MakeSplitEdges`.
-    pub(crate) fn make_split_edges(&mut self) {
+    pub(crate) fn make_split_edges(&mut self) -> Result<()> {
         if self.ds().pave_blocks_pool().is_empty() {
-            return;
+            return Ok(());
         }
         self.update_common_blocks_with_sd_vertices();
 
@@ -169,30 +169,22 @@ impl PaveFiller {
             }
         }
 
-        for task in tasks {
-            let tol = if let Some(ref cb) = task.cb {
-                if let Some(ds) = self.ds.as_ref() {
-                    AlgoToolsBOP::compute_tolerance_of_cb(cb, ds, &mut self.context)
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
+        // All edges are made before the data structure changes. An edge from infinity to infinity has no box: then the
+        // whole intersection fails.
+        let mut made = Vec::with_capacity(tasks.len());
+        for task in &tasks {
+            let tol = match (&task.cb, self.ds.as_ref()) {
+                (Some(cb), Some(ds)) => AlgoToolsBOP::compute_tolerance_of_cb(cb, ds, &mut self.context),
+                _ => 0.0,
             };
-            let Ok(sp) = AlgoTools::make_split_edge(
-                &task.e,
-                Some(&task.v1),
-                task.t1,
-                Some(&task.v2),
-                task.t2,
-            ) else {
-                continue;
-            };
+            let sp = AlgoTools::make_split_edge(&task.e, Some(&task.v1), task.t1, Some(&task.v2), task.t2)?;
             let mut bx = BndBox::new();
-            let _ = brep_bnd::add(sp.as_shape(), &mut bx);
+            brep_bnd::add(sp.as_shape(), &mut bx)?;
             let gap = bx.get_gap();
             bx.set_gap(gap + precision::confusion());
-
+            made.push((tol, sp, bx));
+        }
+        for (task, (tol, sp, bx)) in tasks.into_iter().zip(made) {
             let (v1_idx, v2_idx) = task.pb.borrow().indices();
             let mut si = ShapeInfo::new();
             si.set_shape_type(ShapeEnum::Edge);
@@ -208,6 +200,7 @@ impl PaveFiller {
                 task.pb.borrow_mut().set_edge(n_sp);
             }
         }
+        Ok(())
     }
 
     /// `BOPAlgo_PaveFiller::SplitEdge`.
