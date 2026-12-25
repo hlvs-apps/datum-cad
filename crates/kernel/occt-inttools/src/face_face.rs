@@ -418,8 +418,12 @@ impl FaceFace {
         let pieces = [ctx.pieces(&face1)?, ctx.pieces(&face2)?];
         let two = Two::new(sa1, sa2, self.my_tol)?;
         let mut search = Search::new(&two, [s1, s2], self.my_tol);
-        for (c, _) in self.my_seq_of_curve.iter().zip(astray).filter(|(_, astray)| !**astray) {
-            search.know(c)?;
+        // (Where one is astray all are made anew, so that their ends meet.)
+        let anew = astray.contains(&true);
+        if !anew {
+            for c in &self.my_seq_of_curve {
+                search.know(c)?;
+            }
         }
         let lost = search.run(&pieces[0], &pieces[1])?;
         let say = std::env::var_os("SAY").is_some();
@@ -430,9 +434,8 @@ impl FaceFace {
                 lost.lines.len(), lost.stuck.len(), lost.pairs, lost.left
             );
         }
-        if !lost.lines.is_empty() && lost.stuck.is_empty() {
-            let mut good = astray.iter().map(|a| !a);
-            self.my_seq_of_curve.retain(|_| good.next().unwrap_or(true));
+        if anew && !lost.lines.is_empty() && lost.stuck.is_empty() {
+            self.my_seq_of_curve.clear();
         }
         for at in &lost.lines {
             self.my_seq_of_curve.extend(crossings::curve_through(&two, at, 0.5 * precision::confusion())?);
