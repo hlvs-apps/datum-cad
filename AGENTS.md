@@ -484,6 +484,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     stacked_bolt.rs          a bolt without a position: the holes both parts have for it (`places`) and whether there may be others (`elsewhere`), and where its head sits when that is on the stack axis (`head_over`), for its reach, its tool and its drawing alike; which of the two parts is the upper one there (`upper_and_lower`, `orders`: rays, not boxes); stacked_bolt/cells.rs: the piece of a part that is measured at each hole; stacked_bolt/mesh_hole.rs: the round holes of an STL, read off its facets
     accessibility.rs         tool access of the finished machine, read by the mounting order (`judge_in_order`: a bolt covered later W0369), and a bolt's tool room (`ToolRoom`)
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
+    discharge/held.rs        the one rule for what an obligation is measured on: whether the emitted deliverables hold an operand as it is, and where they put it (`Held`, `Frame`); pairs, single operands, volumes and masses ask it
+    discharge/references.rs  what is not made: `reference(…)` geometry, also moved, mirrored, copied or in a group with a part (`groups_as_made`); obligations, `optimize` and the print files ask it
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     fem_run/springs.rs       the requested printed-spring FEM cross-check (`spring_fem`: deflection and root strain against the analytic law)
     optimize.rs              parameter + material optimizer

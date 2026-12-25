@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use super::{DesignVolume, Figure, NoVolume};
 use crate::discharge::{
-    body_volume, discharge_with_check_view, first_message, not_made, part_volume, references_in,
-    DischargeOptions, DischargeReport, PartVolume,
+    body_volume, discharge_with_check_view, first_message, groups_as_made, not_made, part_volume,
+    references_in, DischargeOptions, DischargeReport, PartVolume,
 };
 use crate::eval::EmittedDeliverable;
 use crate::geom::{GeometryBackend, Handle};
@@ -90,7 +90,9 @@ impl<'a> Emitted<'a> {
             }
             envelopes(&bought, backend)
         } else {
-            part_volume(self.design, &counted.parts, &counted.references, backend)
+            let groups = groups_as_made(self.design, &counted.parts);
+            let design = groups.as_ref().map_or(self.design, |(design, _)| design);
+            part_volume(design, &counted.parts, &counted.references, backend)
         };
         match measured {
             Ok(volume) => Ok(DesignVolume {

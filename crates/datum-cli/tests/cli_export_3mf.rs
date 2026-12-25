@@ -250,6 +250,42 @@ fn each_deliverable_gets_one_3mf_of_its_printed_parts_with_a_copy_per_item() {
     assert_eq!(std::fs::read(again.join("assembly.3mf")).unwrap(), bytes);
 }
 
+// Value: protects=reference geometry that is moved or mirrored after it was marked, or moved with a part in one
+// group, is not printed, as it is not weighed; fails_when=the print file has a body for the field, or the field
+// in the body of the part; why_new=the reference above is moved before it is marked; seam=
+// Design::is_reference, groups_as_made; no_claim=the STEP, which shows it
+#[test]
+fn moved_reference_geometry_is_not_printed() {
+    let dir = scratch("moved_reference");
+    for (i, all) in [
+        "assembly(a, move(room, 60mm, 0mm, 5mm), mirror(room, 1, 0, 0))",
+        "assembly(a, move(union(b, room), 0mm, 30mm, 0mm))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = dir.join(format!("moved{i}.datum"));
+        let source = format!(
+            "fn main() {{
+                process fdm;
+                let a = box(10mm, 10mm, 10mm);
+                let b = box(12mm, 10mm, 10mm);
+                let room = reference(move(box(10mm, 10mm, 10mm), 50mm, 0mm, 0mm));
+                emit {all};
+            }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let bytes = std::fs::read(out.join("assembly.3mf")).expect("assembly.3mf");
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let (objects, _) = read_model(&model);
+        let volumes: Vec<f64> = objects.iter().map(|o| o.volume().round()).collect();
+        assert_eq!(volumes, [&[1000.0][..], &[1000.0, 1200.0]][i], "{all}");
+    }
+}
+
 // Value: protects=`export -o x.3mf` is refused like the other single-file names (it writes a
 // DIRECTORY, which would be named like a file); fails_when=a directory `x.3mf` is created;
 // why_new=`.3mf` joined the export's file kinds; seam=run_export's E0508 guard.

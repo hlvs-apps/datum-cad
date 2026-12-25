@@ -9829,11 +9829,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
         for ob in &self.design.obligations {
             if let Some(pred) = &ob.predicate {
-                let is_fit_pocket = matches!(
-                    self.design.shapes.get(pred.a.0).map(|s| &s.kind),
-                    Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
-                );
-                if is_fit_pocket {
+                if self.design.is_fit_pair(pred.a, pred.b) {
                     pairs.push((pred.a, pred.b));
                 }
             }

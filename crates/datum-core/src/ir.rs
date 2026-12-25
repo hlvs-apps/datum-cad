@@ -2953,14 +2953,50 @@ impl Design {
         None
     }
 
+    /// Whether `pocket` is a fit pocket (or its bevel) and `part` the foreign part that it is made for.
+    /// The lowering seats that part in it, wherever else the design has it.
+    pub fn is_fit_pair(&self, pocket: ShapeId, part: ShapeId) -> bool {
+        let shape = self.shapes.get(pocket.0);
+        shape.is_some_and(|s| {
+            let fit = matches!(
+                s.kind,
+                ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. }
+            );
+            fit && s.inputs.get(1) == Some(&part)
+        })
+    }
+
+    /// Whether `id` is marked `reference(…)`, or is a marked shape moved, turned, mirrored or copied by a
+    /// pattern after that.
+    fn is_marked_reference(&self, id: ShapeId) -> bool {
+        let mut at = id;
+        for _ in 0..=self.shapes.len() {
+            if self.references.contains(&at) {
+                return true;
+            }
+            let Some(shape) = self.shapes.get(at.0) else {
+                return false;
+            };
+            match (&shape.kind, shape.inputs.first()) {
+                (
+                    ShapeKind::Translate { .. }
+                    | ShapeKind::Rotate { .. }
+                    | ShapeKind::Mirror { .. }
+                    | ShapeKind::LinearPattern { .. }
+                    | ShapeKind::CircularPattern { .. },
+                    Some(&of),
+                ) => at = of,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
     /// imported solid (moved / rotated): assembled and checked, never a print part.
     pub fn is_reference(&self, id: ShapeId) -> bool {
-        if self.references.contains(&id) {
-            return true;
-        }
         let base = crate::history::strip_rigid_transforms(self, id);
-        self.references.contains(&base)
+        self.is_marked_reference(id)
             || matches!(
                 self.shapes.get(base.0).map(|s| &s.kind),
                 Some(ShapeKind::ImportedSolid { .. })
@@ -2975,10 +3011,7 @@ impl Design {
         if crate::mounting::applies(self) {
             return self.is_reference(id);
         }
-        self.references.contains(&id)
-            || self
-                .references
-                .contains(&crate::history::strip_rigid_transforms(self, id))
+        self.is_marked_reference(id)
     }
 
     /// A copy of this design whose single-root analyses (the assembly graph, the

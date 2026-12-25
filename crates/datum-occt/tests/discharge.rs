@@ -949,3 +949,29 @@ fn a_pin_buried_in_a_block_has_no_clearance() {
     let m = r.measured.expect("measured");
     assert!((m - 2.0).abs() < 1e-6, "2 mm above the block: {m}");
 }
+
+// Value: protects=a design whose obligations are all on springs is not verified either while a deliverable
+// cannot be built; fails_when=nothing builds the other deliverables for them, and `verify` ends with 0;
+// why_new=the unbuilt deliverables of the CLI tests stand beside obligations on geometry; seam=
+// discharge_with; no_claim=the force
+#[test]
+fn a_deliverable_beside_a_spring_has_to_be_built() {
+    let coil = include_str!("../../../examples/printed_coil_spring.datum");
+    let end = coil.rfind('}').expect("a body");
+    let hollow = "emit cut(box(1mm, 1mm, 1mm), box(9mm, 9mm, 9mm)); }";
+    let d = datum_core::pipeline::compile(&format!("{}{hollow}", &coil[..end]));
+    assert!(d.accepted(), "{:?}", d.diagnostics);
+    let roots = d.emits.iter().filter_map(|e| e.shape).collect();
+    let opts = DischargeOptions::on_emitted(roots);
+    let report = discharge_with(
+        d.design.as_ref().expect("design"),
+        &mut OcctBackend::new(),
+        &opts,
+    );
+    assert_eq!(
+        (report.passed(), report.unbuilt.len()),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.status(), Status::Indeterminate, "{report:?}");
+}
