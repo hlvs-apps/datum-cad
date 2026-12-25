@@ -32,7 +32,7 @@ use occt_topo::{topods, Builder, Edge, Explorer, Face, Location, Orientation, Sh
 
 use crate::spine_distance::SpineDistance;
 use crate::trim_edge_tool::{extends, pcurve, Crossing, Ends, TrimEdgeTool};
-use crate::wire_crossings::edges_cross;
+use crate::wire_crossings::{edges_meet, Meeting};
 use crate::{Error, Result};
 
 const CONF: f64 = precision::confusion();
@@ -449,7 +449,7 @@ impl OffsetWire {
             let mut near = None;
             for rules in [Rules::Occt, Rules::Repaired] {
                 let r = self.attempt(rules, Way::OCCT, offset, alt);
-                let crosses = r.is_ok() && edges_cross(&self.shape)?;
+                let crosses = r.is_ok() && edges_meet(&self.shape)? == Meeting::Crossing;
                 if !crosses && self.is_right(&r, offset, TOL, true) {
                     return r;
                 }
@@ -486,14 +486,19 @@ impl OffsetWire {
                 break;
             }
             let r = self.attempt(rules, way, offset, alt);
-            if self.is_right(&r, offset, TOL, true) {
-                return r;
-            }
-            let share = SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true));
-            if let Some(share) = share.filter(|s| near.as_ref().is_none_or(|n| *s < n.0)) {
-                if !edges_cross(&self.shape)? {
-                    near = Some((share, r.clone(), self.answer()));
+            let is_exact = self.is_right(&r, offset, TOL, true);
+            let mut share = if is_exact { Some(TOL) } else { SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true)) };
+            if share.is_some() {
+                match edges_meet(&self.shape)? {
+                    Meeting::No if is_exact => return r,
+                    Meeting::No => {}
+                    // Where the map lacks a bisector a wire goes through one point twice and is not cut there.
+                    Meeting::Touch => share = share.map(|s| s.max(0.002)),
+                    Meeting::Crossing => share = None,
                 }
+            }
+            if let Some(share) = share.filter(|s| near.as_ref().is_none_or(|n| *s < n.0)) {
+                near = Some((share, r.clone(), self.answer()));
             }
             error = error.or(r.err());
         }

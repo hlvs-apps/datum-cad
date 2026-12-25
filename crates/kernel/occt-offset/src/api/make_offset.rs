@@ -7,7 +7,7 @@ use occt_brepbuilder2::brep_lib::build_curves3d;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepfill::convert_wire::convert_wire;
 use occt_brepfill::offset_wire::OffsetWire;
-use occt_brepfill::wire_crossings::edges_cross;
+use occt_brepfill::wire_crossings::{edges_meet, Meeting};
 use occt_brepfill::wire_to_face::restrict_faces;
 use occt_classify::fclass2d::FClass2d;
 use occt_extrema2::ext_ps::ExtPS;
@@ -106,7 +106,7 @@ fn wires_alone(face: &Face, join: occt_mat2d::JoinType, offset: f64, alt: f64) -
         Builder.add(all.as_shape(), algo.shape())?;
         algos.push(algo);
     }
-    Ok((!edges_cross(all.as_shape())?).then_some(algos))
+    Ok((edges_meet(all.as_shape())? != Meeting::Crossing).then_some(algos))
 }
 
 /// BRepLib::BuildCurves3d(S)

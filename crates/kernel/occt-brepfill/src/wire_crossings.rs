@@ -6,27 +6,45 @@ use occt_int2d::intres2d::TypeTrans;
 use occt_int2d::GInter;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::vertices;
+use occt_topo::topods::Iterator as TIterator;
 use occt_topo::{topods, Explorer, Shape, ShapeEnum};
 
 use crate::spine_distance::SpineDistance;
 use crate::trim_edge_tool::pcurve;
 use crate::{Error, Result};
 
-/// Whether two edges cross beside the vertices that they share. Edges that only touch do not cross.
-pub fn edges_cross(wires: &Shape) -> Result<bool> {
+/// How the edges of wires meet beside the vertices that they share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meeting {
+    No,
+    /// A wire touches itself: it is the border of nothing until it is cut there.
+    Touch,
+    Crossing,
+}
+
+/// Whether edges cross, or else two of one wire touch.
+pub fn edges_meet(shape: &Shape) -> Result<Meeting> {
+    const CONF: f64 = precision::confusion();
     let mut curves = Vec::new();
-    for x in Explorer::find(wires, ShapeEnum::Edge) {
-        let (c, f, l) = pcurve(&topods::edge(&x)?)?;
-        curves.push((x, c, f, l));
+    let mut wire_of = Vec::new();
+    for (i, w) in Explorer::find(shape, ShapeEnum::Wire).enumerate() {
+        for x in TIterator::of(&w) {
+            let (c, f, l) = pcurve(&topods::edge(&x)?)?;
+            curves.push((x, c, f, l));
+            wire_of.push(i);
+        }
     }
-    let edges = SpineDistance::from_curves(curves)?.edges;
+    let edges = SpineDistance::from_curves(curves)?;
+    // Edges that leave their vertex without an angle are apart when they have gone on by about the root of the tolerance.
+    let cusp = 12. * (CONF * edges.size()).sqrt();
+    let edges = edges.edges;
     let mut ends = Vec::with_capacity(edges.len());
     for e in &edges {
         let (v1, v2) = vertices(&topods::edge(&e.edge)?, false);
         let place = |u: f64| e.adaptor.value(u);
         ends.push([(v1, place(e.adaptor.first_parameter())?), (v2, place(e.adaptor.last_parameter())?)]);
     }
-    const CONF: f64 = precision::confusion();
+    let mut r = Meeting::No;
     for i in 0..edges.len() {
         for j in 0..i {
             if !edges[i].may_meet(&edges[j]) {
@@ -48,10 +66,19 @@ pub fn edges_cross(wires: &Shape) -> Result<bool> {
                     && crosses(p.transition_of_second().transition_type())
                     && !shared.iter().any(|(q, tol)| q.distance(p.value()) <= *tol)
                 {
-                    return Ok(true);
+                    return Ok(Meeting::Crossing);
+                }
+            }
+            if wire_of[i] == wire_of[j] {
+                let mut places: Vec<Pnt2d> = inter.points().iter().map(|p| *p.value()).collect();
+                for s in inter.segments() {
+                    places.extend([*s.first_point()?.value(), *s.last_point()?.value()]);
+                }
+                if places.iter().any(|p| !shared.iter().any(|(q, tol)| q.distance(p) <= tol.max(cusp))) {
+                    r = Meeting::Touch;
                 }
             }
         }
     }
-    Ok(false)
+    Ok(r)
 }
