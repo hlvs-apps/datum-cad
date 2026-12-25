@@ -6,7 +6,8 @@
 //!   CASE-INSENSITIVELY (collision-free on every file system) in order by appending `-2`,
 //!   `-3`, … — deterministic.
 //! - **Distinct prints** ([`PrintKeys`]): two parts are ONE print when their geometry has the
-//!   same content digest ([`crate::geom::memo::shape_digests`]) AND their whole RESOLVED
+//!   same content digest ([`crate::geom::memo::shape_digests`]), also without the `reference(…)`
+//!   geometry in it, which is not printed, AND their whole RESOLVED
 //!   manufacturing is equal — the `print_up` that decides the STL's frame, the process and
 //!   its settings, the material. A part without a digest is a print of its own.
 //! - **Print names** ([`base_name`]): the one file (or component) all copies share is named
@@ -28,23 +29,28 @@ use crate::ir::{Design, ManufacturingResolver, NutRef, PartManufacturing, ShapeI
 /// name limit even with a `-<n>` de-duplication suffix and the extension.
 pub const MAX_STEM: usize = 96;
 
-/// What makes two parts ONE print: their geometry's content digest and their whole
-/// RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
+/// What makes two parts ONE print: their geometry's content digest, the one of what of it is made
+/// ([`crate::discharge::groups_as_made`]) and their whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
 /// its settings, the material — so parts made or printed differently are separate prints.
-pub type PrintKey = (GeomDigest, PartManufacturing);
+pub type PrintKey = ([GeomDigest; 2], PartManufacturing);
 
 /// The [`PrintKey`] of every shape of one design: its content digests (computed once) and
 /// its manufacturing resolver.
 pub struct PrintKeys<'d> {
     digests: Vec<Option<GeomDigest>>,
+    /// Those without the reference geometry in moved groups, where there is such.
+    as_made: Option<Vec<Option<GeomDigest>>>,
     resolver: ManufacturingResolver<'d>,
 }
 
 impl<'d> PrintKeys<'d> {
     /// The keys of `design`'s shapes.
     pub fn new(design: &'d Design) -> Self {
+        let shapes: Vec<ShapeId> = design.shapes.iter().map(|shape| shape.id).collect();
+        let made = crate::discharge::groups_as_made(design, &shapes);
         PrintKeys {
             digests: crate::geom::memo::shape_digests(design),
+            as_made: made.map(|(made, _)| crate::geom::memo::shape_digests(&made)),
             resolver: design.manufacturing_resolver(),
         }
     }
@@ -52,11 +58,12 @@ impl<'d> PrintKeys<'d> {
     /// The print key of part `shape`; `None` when its geometry has no content digest (it is
     /// then a print of its own — never merged with another part).
     pub fn key(&self, shape: ShapeId) -> Option<PrintKey> {
-        self.digests
-            .get(shape.0)
-            .copied()
-            .flatten()
-            .map(|d| (d, self.resolver.part(shape)))
+        let whole = self.digest(shape)?;
+        let made = match &self.as_made {
+            Some(made) => made.get(shape.0).copied().flatten()?,
+            None => whole,
+        };
+        Some(([whole, made], self.resolver.part(shape)))
     }
 
     /// The content digest of `shape` alone; `None` when its geometry has none.

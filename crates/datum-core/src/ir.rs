@@ -45,6 +45,22 @@ pub struct Shape {
     pub inputs: Vec<ShapeId>,
 }
 
+impl Shape {
+    /// The shapes that this one is, as they are: those of a `union` next to each other, the one that a `move`,
+    /// `rotate`, `mirror` or pattern puts somewhere else or copies. None where it is a body of its own.
+    pub fn grouped(&self) -> &[ShapeId] {
+        match self.kind {
+            ShapeKind::Union => &self.inputs,
+            ShapeKind::Translate { .. }
+            | ShapeKind::Rotate { .. }
+            | ShapeKind::Mirror { .. }
+            | ShapeKind::LinearPattern { .. }
+            | ShapeKind::CircularPattern { .. } => self.inputs.get(..1).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+}
+
 /// A stable index into [`Design::profiles`] — the profile arena (Pillar 2).
 /// Newtyped (like [`ShapeId`]) so a profile handle can't be confused with a
 /// shape handle. Indices are assigned in deterministic evaluation order.
@@ -2953,32 +2969,61 @@ impl Design {
         None
     }
 
-    /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
-    /// imported solid (moved / rotated): assembled and checked, never a print part.
-    pub fn is_reference(&self, id: ShapeId) -> bool {
-        if self.references.contains(&id) {
-            return true;
+    /// The fit pocket (or its bevel) and the foreign part that it is made for, if these two are that, in either
+    /// order. The lowering seats that part in it, wherever else the design has it.
+    pub fn fit_pair(&self, a: ShapeId, b: ShapeId) -> Option<(ShapeId, ShapeId)> {
+        let is_pair = |(pocket, part): &(ShapeId, ShapeId)| {
+            let shape = self.shapes.get(pocket.0);
+            shape.is_some_and(|s| {
+                let fit = matches!(
+                    s.kind,
+                    ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. }
+                );
+                fit && s.inputs.get(1) == Some(part)
+            })
+        };
+        [(a, b), (b, a)].into_iter().find(is_pair)
+    }
+
+    /// Whether the shape is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a
+    /// group of nothing else. With `imports` an imported solid counts as well, moved or turned (its mirror image
+    /// is another part).
+    fn is_nothing_but_references(&self, id: ShapeId, imports: bool) -> bool {
+        if self.references.is_empty() && self.imported_assets.is_empty() {
+            return false;
         }
-        let base = crate::history::strip_rigid_transforms(self, id);
-        self.references.contains(&base)
-            || matches!(
-                self.shapes.get(base.0).map(|s| &s.kind),
-                Some(ShapeKind::ImportedSolid { .. })
-            )
+        let mut open = vec![(id, imports)];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some((id, imports)) = open.pop() {
+            if self.references.contains(&id) || !seen.insert((id, imports)) {
+                continue;
+            }
+            let Some(shape) = self.shapes.get(id.0) else {
+                return false;
+            };
+            let rigid = match shape.kind {
+                ShapeKind::ImportedSolid { .. } if imports => continue,
+                _ if shape.grouped().is_empty() => return false,
+                ShapeKind::Union | ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => true,
+                _ => false,
+            };
+            open.extend(shape.grouped().iter().map(|&of| (of, imports && rigid)));
+        }
+        true
+    }
+
+    /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
+    /// imported solid (moved / rotated), or a group of such alone: assembled and checked, never a print part.
+    pub fn is_reference(&self, id: ShapeId) -> bool {
+        self.is_nothing_but_references(id, true)
     }
 
     /// Whether member shape `id` stands where the assembly is put together and is not mounted
     /// itself: marked `reference(…)`, or an imported solid in a design that gets mounting
-    /// instructions ([`crate::mounting::applies`]). In any other design an import (a bought
-    /// bearing glued in) is a part like the others.
+    /// instructions ([`crate::mounting::applies`]), or a group of such alone. In any other design an import (a
+    /// bought bearing glued in) is a part like the others.
     pub fn is_environment(&self, id: ShapeId) -> bool {
-        if crate::mounting::applies(self) {
-            return self.is_reference(id);
-        }
-        self.references.contains(&id)
-            || self
-                .references
-                .contains(&crate::history::strip_rigid_transforms(self, id))
+        self.is_nothing_but_references(id, crate::mounting::applies(self))
     }
 
     /// A copy of this design whose single-root analyses (the assembly graph, the

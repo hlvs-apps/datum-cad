@@ -72,6 +72,7 @@ mod part_export;
 mod phases;
 #[cfg(feature = "occt")]
 mod plan_view;
+mod quiet;
 mod serve;
 mod simulate;
 mod sources;
@@ -2517,28 +2518,40 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         eprintln!("error: internal: compile succeeded but produced no IR to verify");
         return ExitCode::from(2);
     };
-    if let Err(code) = laser::verify(design, &emit_roots(&result), &source) {
+    verify_design(design, &emit_roots(&result), &source, fem, motion)
+}
+
+/// All that `datum verify` proves of a compiled design and its emitted deliverables `roots`, reported as
+/// it goes. (`datum optimize` calls a value feasible that comes out of this with
+/// [`ExitCode::SUCCESS`].)
+fn verify_design(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    source: &SourceMap,
+    fem: bool,
+    motion: bool,
+) -> ExitCode {
+    if let Err(code) = laser::verify(design, roots, source) {
         return code;
     }
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
-    emit_layout_warnings(design, &source);
+    emit_layout_warnings(design, source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
-    let roots = emit_roots(&result);
-    let (joints, orders) = gate_verdict(design, &roots);
+    let (joints, orders) = gate_verdict(design, roots);
     let jointed_roots: Vec<_> = orders
         .iter()
         .filter_map(|(scope, _)| joints.scopes.get(*scope)?.root)
         .collect();
     let reports = if motion {
-        circulations(design, &roots, false, true)
+        circulations(design, roots, false, true)
     } else {
         circulations(design, &jointed_roots, true, true)
     };
     let threading = reports.iter().fold(ExitCode::SUCCESS, |code, report| {
         combine_exit(
             code,
-            status_exit(report_threading_circulation(report, &source, motion)),
+            status_exit(report_threading_circulation(report, source, motion)),
         )
     });
     let joint_verdict = if joints.is_empty() {
@@ -2549,16 +2562,15 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         let (order_status, order_diag) = insertion_verdict(&joints, &orders);
         diags.extend(order_diag);
         if !diags.is_empty() {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            eprint!("{}", render_all_mapped(&diags, source));
         }
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
-    let spring_status =
-        spring_report::check_roots(design, &roots, &source, Some((&joints, &orders)));
-    let discharged = discharge_obligations(design, &source, true, fem, &roots);
+    let spring_status = spring_report::check_roots(design, roots, source, Some((&joints, &orders)));
+    let discharged = discharge_obligations(design, source, true, fem, roots);
     let spring_status = datum_core::joint::worst(
         spring_status,
-        spring_report::fem_status(design, &roots, &source, fem, None, true),
+        spring_report::fem_status(design, roots, source, fem, None, true),
     );
     let discharged = combine_exit(discharged, status_exit(spring_status));
     let code = match joint_verdict {
@@ -2577,7 +2589,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     };
     let code = combine_exit(code, threading);
     if motion {
-        report_motion(code, design, &reports, &source)
+        report_motion(code, design, &reports, source)
     } else {
         code
     }
@@ -5032,6 +5044,7 @@ fn run_optimize(
     material_name: &str,
     material_budget: Option<f64>,
 ) -> ExitCode {
+    use datum_core::discharge::Status;
     use datum_core::pipeline::CompileInput;
 
     // The optimizer recompiles the WHOLE input each probe; a `.datum` file and a
@@ -5111,8 +5124,22 @@ fn run_optimize(
     };
 
     let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective);
-    let outcome = run_param_search(&config);
-    report_optimize_outcome(&config, &outcome)
+    let filename = file.display().to_string();
+    // The answer has to pass everything that `datum verify` asks, not the obligations alone.
+    let verify = |result: &CompileResult| {
+        let source = result.source_map(&filename);
+        quiet::quietly(|| match result.design.as_ref() {
+            Some(design) => verify_design(design, &emit_roots(result), &source, false, false),
+            None => ExitCode::from(EXIT_INDETERMINATE),
+        })
+    };
+    let verdict = |result: &CompileResult| match verify(result) {
+        ExitCode::SUCCESS => Status::Pass,
+        code if code == ExitCode::from(EXIT_INDETERMINATE) => Status::Indeterminate,
+        _ => Status::Fail,
+    };
+    let outcome = run_param_search(&config, &verdict);
+    report_optimize_outcome(&config, &outcome, &filename)
 }
 
 /// Parse a `<lo>..<hi>` range string into `(lo, hi)`. A missing `..`, an
@@ -5151,9 +5178,10 @@ fn parse_mass_budget(s: &str) -> Result<f64, String> {
 #[cfg(feature = "occt")]
 fn run_param_search(
     config: &datum_core::optimize::OptimizeConfig,
+    verify: datum_core::optimize::Verify,
 ) -> datum_core::optimize::OptimizeOutcome {
     use datum_occt::OcctBackend;
-    datum_core::optimize::optimize(config, &mut OcctBackend::new)
+    datum_core::optimize::optimize_verified(config, verify, &mut OcctBackend::new)
 }
 
 /// Without OCCT every probe measures with the stub (feasibility INDETERMINATE,
@@ -5162,9 +5190,10 @@ fn run_param_search(
 #[cfg(not(feature = "occt"))]
 fn run_param_search(
     config: &datum_core::optimize::OptimizeConfig,
+    verify: datum_core::optimize::Verify,
 ) -> datum_core::optimize::OptimizeOutcome {
     use datum_core::geom::StubBackend;
-    datum_core::optimize::optimize(config, &mut StubBackend::new)
+    datum_core::optimize::optimize_verified(config, verify, &mut StubBackend::new)
 }
 
 /// Report a param-search outcome and choose the exit code: success with the optimum
@@ -5173,6 +5202,7 @@ fn run_param_search(
 fn report_optimize_outcome(
     config: &datum_core::optimize::OptimizeConfig,
     outcome: &datum_core::optimize::OptimizeOutcome,
+    filename: &str,
 ) -> ExitCode {
     use datum_core::optimize::{NoFeasibleReason, ObjectiveKind, OptimizeOutcome};
 
@@ -5184,7 +5214,11 @@ fn report_optimize_outcome(
     match outcome {
         OptimizeOutcome::Found(p) => {
             println!(
-                "OK: optimal {} = {}{} [{}] ({} {})",
+                "OK: {} {} = {}{} [{}] ({} {})",
+                match p.open {
+                    Some(_) => "best known",
+                    None => "optimal",
+                },
                 config.variable,
                 fmt(p.value),
                 unit,
@@ -5210,6 +5244,15 @@ fn report_optimize_outcome(
                     None => println!("objective: (not measured)"),
                 },
             }
+            if let Some(open) = p.open {
+                println!(
+                    "not known: {} = {}{unit} {} be better, and whether it is feasible is \
+                     INDETERMINATE (set it and run `datum verify` to see why)",
+                    config.variable,
+                    fmt(open.value),
+                    if open.better { "would" } else { "could" },
+                );
+            }
             if let Some(weighed) = &p.weighed {
                 println!("{weighed}");
             }
@@ -5222,6 +5265,11 @@ fn report_optimize_outcome(
             ExitCode::SUCCESS
         }
         OptimizeOutcome::NoFeasible(reason) => {
+            if let NoFeasibleReason::NoneCompiles { .. } = reason {
+                let rejected = config.compile_at(config.lo);
+                let source = rejected.source_map(filename);
+                eprint!("{}", render_all_mapped(&rejected.diagnostics, &source));
+            }
             eprintln!(
                 "error: no feasible value for `{}` — {}",
                 config.variable,
@@ -5235,6 +5283,7 @@ fn report_optimize_outcome(
                 NoFeasibleReason::NoneInRange {
                     any_indeterminate: false,
                 }
+                | NoFeasibleReason::NoneCompiles { .. }
                 | NoFeasibleReason::InvalidConfig(_) => ExitCode::FAILURE,
             }
         }
@@ -5998,6 +6047,7 @@ fn discharge_obligations_with_backend(
     roots: &[datum_core::ir::ShapeId],
     backend: Option<&mut datum_occt::OcctBackend>,
 ) -> ExitCode {
+    use datum_core::discharge::Status;
     if design.obligations.is_empty() {
         println!("OK: no obligations to discharge");
         return ExitCode::SUCCESS;
@@ -6015,7 +6065,7 @@ fn discharge_obligations_with_backend(
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
         fem: fem.then(simulate::fem_run_options),
-        roots: roots.to_vec(),
+        ..datum_core::discharge::DischargeOptions::on_emitted(roots.to_vec())
     };
     // A mechanism design measures only the forms that are CONSERVATIVE on its check view
     // there (printed threads as their envelope cylinders, screwed parts as their turn
@@ -6048,6 +6098,9 @@ fn discharge_obligations_with_backend(
     }
 
     print_obligation_results(&report, source);
+    if !report.unbuilt.is_empty() {
+        eprint!("{}", render_all_mapped(&report.unbuilt, source));
+    }
 
     let not_run = report
         .results
@@ -6068,23 +6121,23 @@ fn discharge_obligations_with_backend(
             )
         );
     }
-    if report.has_hard_failure() {
-        eprintln!("error: one or more obligations FAILED against the built geometry");
-        ExitCode::FAILURE
-    } else if report.indeterminate() > 0 {
+    let status = report.status();
+    match status {
+        Status::Fail => eprintln!("error: one or more obligations FAILED against the built geometry"),
         // Indeterminate is NOT a pass: the design was never measured, so exit 3
         // (distinct from 1 = a measured violation, 0 = measured + passed). CI
         // must not green-light a design whose obligations could not be measured.
-        eprintln!(
+        Status::Indeterminate if report.indeterminate() > 0 => eprintln!(
             "error: {} obligation(s) could NOT be measured (indeterminate); the design was not \
              verified — exit 3",
             report.indeterminate()
-        );
-        ExitCode::from(EXIT_INDETERMINATE)
-    } else {
-        println!("OK: all obligations discharged against the built geometry");
-        ExitCode::SUCCESS
+        ),
+        Status::Indeterminate => eprintln!(
+            "error: an emitted deliverable could NOT be built, so the design was not verified — exit 3"
+        ),
+        Status::Pass => println!("OK: all obligations discharged against the built geometry"),
     }
+    status_exit(status)
 }
 
 fn print_obligation_results(report: &datum_core::discharge::DischargeReport, source: &SourceMap) {

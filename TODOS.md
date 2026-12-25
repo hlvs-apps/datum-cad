@@ -809,10 +809,15 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
-#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #181 to #239. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #187 to #190, #215), builds that never end (#118, #158, #159, #223), crashes (#115, #117).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #101, #103 to #106, #108 to #110,
+#115 to #134, #137 to #143, #158 to #171, #173, #176, #178, #179, #181 to #239, #242 to #244, #246, #247, #250 to #253, #256 to #259, #262 to #265,
+#267 and #268. Worst first: wrong geometry or results that pass (#262, #265, #267, #92, #116, #119 to #121, #160 to #164, #173, #187 to #190, #215,
+#256), builds that never end (#118, #158, #159, #223), crashes (#115, #117).
 
 ## Completed
+
+- **[P1] `datum optimize` and `datum verify` say different things (#99, #144, #147, #174, #175)** — **Completed:** v0.44.2.0 (2026-12-25). `optimize` puts its values to a quiet `verify` (`quiet.rs`).
+- **[P1] Obligations are measured on what is not emitted (#102, #145, #146, #177)** — **Completed:** v0.44.2.0 (2026-12-25). One answer says what is measured and where (`discharge/held.rs`, `discharge/references.rs`).
 
 - **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).
 - **[P2] The remaining side and point tests of the kernel use OCCT's coarse face search (#63)** — **Completed:** v0.43.3.0 (2026-12-25). They go through the exact rays (`rays.cpp`).

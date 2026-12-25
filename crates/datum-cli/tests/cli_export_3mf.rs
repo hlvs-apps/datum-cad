@@ -250,6 +250,195 @@ fn each_deliverable_gets_one_3mf_of_its_printed_parts_with_a_copy_per_item() {
     assert_eq!(std::fs::read(again.join("assembly.3mf")).unwrap(), bytes);
 }
 
+// Value: protects=reference geometry that is moved or mirrored after it was marked, or moved with a part in one
+// group, is not printed, as it is not weighed; fails_when=the print file has a body for the field, or the field
+// in the body of the part; why_new=the reference above is moved before it is marked; seam=
+// Design::is_reference, groups_as_made; no_claim=the STEP, which shows it
+#[test]
+fn moved_reference_geometry_is_not_printed() {
+    let dir = scratch("moved_reference");
+    for (i, all) in [
+        "assembly(a, move(room, 60mm, 0mm, 5mm), mirror(room, 1, 0, 0))",
+        "assembly(a, move(union(b, room), 0mm, 30mm, 0mm))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = dir.join(format!("moved{i}.datum"));
+        let source = format!(
+            "fn main() {{
+                process fdm;
+                let a = box(10mm, 10mm, 10mm);
+                let b = box(12mm, 10mm, 10mm);
+                let room = reference(move(box(10mm, 10mm, 10mm), 50mm, 0mm, 0mm));
+                emit {all};
+            }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let bytes = std::fs::read(out.join("assembly.3mf")).expect("assembly.3mf");
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let (objects, _) = read_model(&model);
+        let volumes: Vec<f64> = objects.iter().map(|o| o.volume().round()).collect();
+        assert_eq!(volumes, [&[1000.0][..], &[1000.0, 1200.0]][i], "{all}");
+    }
+}
+
+// Value: protects=what is printed of a part differs from its STEP by the reference geometry alone: a hole that is
+// made with a group which holds some stays, also where that group is moved beside the part, and a moved group of
+// nothing else is not printed; fails_when=the group is changed for all that is made with it, or only the marked
+// shapes themselves are asked for; why_new=no reference was in a tool, and none grouped with nothing else; seam=
+// groups_as_made, Design::is_reference; no_claim=the kernel's cut
+#[test]
+fn a_print_differs_from_its_step_by_the_reference_geometry_alone() {
+    let dir = scratch("reference_tool");
+    let shapes = "let plate = box(60mm, 20mm, 5mm);
+        let pin = move(box(4mm, 4mm, 30mm), 10mm, 8mm, -10mm);
+        let field = reference(move(box(6mm, 6mm, 30mm), 40mm, 7mm, -10mm));
+        let tools = union(pin, field);
+        let moved = move(tools, 0mm, 60mm, 0mm);";
+    // The plate without its two holes, and the pin; the field alone would hold 1080 mm³.
+    let (plate, pin) = (6000.0 - 80.0 - 180.0, 480.0);
+    let cases: [(&str, &[f64], f64); 4] = [
+        (
+            "move(union(cut(plate, tools), moved), 0mm, 0mm, 5mm)",
+            &[plate + pin],
+            1080.0,
+        ),
+        (
+            "move(union(cut(plate, move(moved, 0mm, -60mm, 0mm)), moved), 0mm, 0mm, 5mm)",
+            &[plate + pin],
+            1080.0,
+        ),
+        ("assembly(cut(plate, tools), moved)", &[plate, pin], 1080.0),
+        (
+            "assembly(plate, move(union(field, move(field, 0mm, 40mm, 0mm)), 0mm, 0mm, 5mm))",
+            &[6000.0],
+            0.0,
+        ),
+    ];
+    for (i, (emit, printed, field)) in cases.into_iter().enumerate() {
+        let src = dir.join(format!("tool{i}.datum"));
+        let source = format!("fn main() {{ process fdm; {shapes} emit {emit}; }}");
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let file = |ending: &str| -> Vec<PathBuf> {
+            let files = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path());
+            let mut files: Vec<_> = files
+                .filter(|f| f.to_str().unwrap().ends_with(ending))
+                .collect();
+            files.sort();
+            files
+        };
+        let bytes = std::fs::read(&file(".3mf")[0]).unwrap();
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let volumes: Vec<f64> = read_model(&model)
+            .0
+            .iter()
+            .map(|o| o.volume().round())
+            .collect();
+        assert_eq!(volumes, printed, "{emit}");
+        if field > 0.0 {
+            let inspect = |file: &Path| {
+                let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
+                let said = datum.arg("inspect").arg(file).output().unwrap().stdout;
+                let said = String::from_utf8(said).unwrap();
+                let volumes = said.split("volume ").skip(1);
+                volumes
+                    .map(|v| v.split(' ').next().unwrap().parse::<f64>().unwrap())
+                    .sum::<f64>()
+            };
+            let all = |files: Vec<PathBuf>| files.iter().map(|f| inspect(f)).sum::<f64>().round();
+            assert_eq!(all(file(".step")), plate + pin + field, "{emit}");
+            assert_eq!(all(file(".stl")), plate + pin, "{emit}");
+        }
+    }
+}
+
+// Value: protects=two parts of a mechanism that are alike but for what of them is reference geometry are two prints;
+// fails_when=they are one file with two copies, both with the marked body or both without it; why_new=no two parts of
+// one geometry differed in that; seam=PrintKeys; no_claim=parts of other designs, of which each is a file of its own
+#[test]
+fn parts_that_differ_in_their_reference_geometry_are_two_prints() {
+    let dir = scratch("reference_twins");
+    for (i, order) in ["made, shown, made2", "shown, made, made2"]
+        .into_iter()
+        .enumerate()
+    {
+        let src = dir.join(format!("twins{i}.datum"));
+        let source = format!(
+            "struct S {{ d: Length }}
+            fn arm() -> Solid {{ return box(10mm, 10mm, 10mm); }}
+            fn cap() -> Solid {{ return move(box(5mm, 10mm, 10mm), 20mm, 0mm, 0mm); }}
+            fn main() {{
+                process fdm;
+                let z: Axis = datum_z();
+                let table = box(100mm, 100mm, 5mm);
+                let plate = box(30mm, 30mm, 3mm);
+                rest(provide(table.top, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, z), 10mm, 30mm, 5mm)),
+                    provide(plate.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, z)));
+                let made = move(union(arm(), cap()), 0mm, 0mm, 50mm);
+                let made2 = move(union(arm(), cap()), 0mm, 0mm, 50mm);
+                let shown = move(union(arm(), reference(cap())), 0mm, 0mm, 50mm);
+                emit assembly(table, plate, {order});
+            }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let bytes = std::fs::read(out.join("assembly.3mf")).expect("assembly.3mf");
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let (objects, items) = read_model(&model);
+        let copies = |at: usize| items.iter().filter(|item| **item == at + 1).count();
+        let prints = objects.iter().enumerate().skip(2);
+        let mut prints: Vec<(f64, usize)> = prints
+            .map(|(at, object)| (object.volume().round(), copies(at)))
+            .collect();
+        prints.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(prints, [(1000.0, 1), (1500.0, 2)], "{order}\n{stdout}");
+    }
+}
+
+// Value: protects=reference geometry that cannot be built, or that is built with a warning, is told also where it is
+// moved with a part in one group; fails_when=the export ends with exit 0 and a STEP without it; why_new=no
+// reference geometry failed to build; seam=export_parts; no_claim=-
+#[test]
+fn reference_geometry_that_cannot_be_built_stops_the_export() {
+    let dir = scratch("broken_reference");
+    for (tool, code, told) in [
+        (
+            "move(box(9mm, 9mm, 9mm), 28mm, -2mm, -2mm)",
+            Some(1),
+            "E0467",
+        ),
+        (
+            "move(box(9mm, 9mm, 9mm), 80mm, -2mm, -2mm)",
+            Some(0),
+            "W0491",
+        ),
+    ] {
+        let src = dir.join("broken.datum");
+        let source = format!(
+            "fn main() {{
+                process fdm;
+                let room = cut_opt(move(box(1mm, 1mm, 1mm), 30mm, 0mm, 0mm), {tool});
+                emit move(union(box(10mm, 10mm, 10mm), reference(room)), 5mm, 0mm, 0mm);
+            }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(told);
+        let (exit, stdout, stderr) = export(&src, &out);
+        assert_eq!(exit, code, "{stdout}\n{stderr}");
+        assert_eq!(stderr.matches(told).count(), 1, "{stdout}\n{stderr}");
+        assert_eq!(out.join("move.step").exists(), code == Some(0), "{stdout}");
+    }
+}
+
 // Value: protects=`export -o x.3mf` is refused like the other single-file names (it writes a
 // DIRECTORY, which would be named like a file); fails_when=a directory `x.3mf` is created;
 // why_new=`.3mf` joined the export's file kinds; seam=run_export's E0508 guard.

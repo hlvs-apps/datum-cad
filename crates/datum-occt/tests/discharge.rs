@@ -368,13 +368,17 @@ fn the_volume_of_a_part_counts_what_its_solids_share_once() {
             "let p{i} = {part};
              obligation(volume(p{i}) == {volume} * mm3, fdm);
              obligation(volume(p{i}) >= {} * mm3, fdm);
-             obligation(volume(p{i}) <= {} * mm3, fdm);\n",
+             obligation(volume(p{i}) <= {} * mm3, fdm);
+             emit p{i};\n",
             volume * 1.00001,
             volume * 0.99999,
         );
     }
-    src += "emit b; }";
-    let report = discharge(&design_of_src(&src), &mut OcctBackend::new());
+    src += "}";
+    let d = compile(&src);
+    let opts = DischargeOptions::on_emitted(d.emits.iter().filter_map(|e| e.shape).collect());
+    let design = d.design.as_ref().expect("design");
+    let report = discharge_with(design, &mut OcctBackend::new(), &opts);
     assert_eq!(report.results.len(), 3 * cases.len());
     for (r, (part, volume)) in report.results.chunks(3).zip(&cases) {
         let status = [r[0].status, r[1].status, r[2].status];
@@ -434,7 +438,9 @@ fn a_part_with_moved_members_does_not_lend_its_volume_to_its_twin() {
         obligation(volume(welded_twin) >= 23000 * mm3, fdm);
         obligation(volume(kept) >= 23000 * mm3, fdm);
         obligation(volume(kept_twin) >= 23000 * mm3, fdm);
-        emit assembly(g1, g2, kept, kept_twin);",
+        emit assembly(g1, g2, kept, kept_twin);
+        emit welded;
+        emit welded_twin;",
     );
     use Status::{Fail, Pass};
     assert_eq!(verdicts(&d), [Pass, Fail, Pass, Fail]);
@@ -516,7 +522,7 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         ));
         assert_eq!(verdicts(&d), want, "{rest}");
     }
-    // A blank in the machine and a boss in no deliverable.
+    // A blank in the machine and a boss in no deliverable: the volume is that of the union itself.
     let d = gears(
         "let g1 = gear(17); let g2 = gear(31);
         connect(mesh(g1), mesh(g2), 60mm);
@@ -590,7 +596,9 @@ fn the_volume_of_many_overlapping_solids_is_told_closely() {
         let pattern = linear_pattern(cube, 4, 1mm, datum_z());
         obligation(volume(pattern) >= 999 * mm3, fdm);
         obligation(volume(pattern) <= 1301 * mm3, fdm);
-        emit frame;",
+        emit frame;
+        emit row;
+        emit pattern;",
     );
     assert_eq!(
         verdicts(&d),
@@ -948,4 +956,30 @@ fn a_pin_buried_in_a_block_has_no_clearance() {
     assert_eq!(r.status, Status::Pass, "{}", r.detail);
     let m = r.measured.expect("measured");
     assert!((m - 2.0).abs() < 1e-6, "2 mm above the block: {m}");
+}
+
+// Value: protects=a design whose obligations are all on springs is not verified either while a deliverable
+// cannot be built; fails_when=nothing builds the other deliverables for them, and `verify` ends with 0;
+// why_new=the unbuilt deliverables of the CLI tests stand beside obligations on geometry; seam=
+// discharge_with; no_claim=the force
+#[test]
+fn a_deliverable_beside_a_spring_has_to_be_built() {
+    let coil = include_str!("../../../examples/printed_coil_spring.datum");
+    let end = coil.rfind('}').expect("a body");
+    let hollow = "emit cut(box(1mm, 1mm, 1mm), box(9mm, 9mm, 9mm)); }";
+    let d = datum_core::pipeline::compile(&format!("{}{hollow}", &coil[..end]));
+    assert!(d.accepted(), "{:?}", d.diagnostics);
+    let roots = d.emits.iter().filter_map(|e| e.shape).collect();
+    let opts = DischargeOptions::on_emitted(roots);
+    let report = discharge_with(
+        d.design.as_ref().expect("design"),
+        &mut OcctBackend::new(),
+        &opts,
+    );
+    assert_eq!(
+        (report.passed(), report.unbuilt.len()),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.status(), Status::Indeterminate, "{report:?}");
 }
