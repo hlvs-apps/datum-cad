@@ -9,6 +9,7 @@
 
 #[path = "../chfi3d_core/common.rs"]
 mod common;
+mod stripe;
 
 use std::sync::Arc;
 
