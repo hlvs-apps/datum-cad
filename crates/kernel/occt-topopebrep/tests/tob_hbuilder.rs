@@ -348,6 +348,16 @@ fn builds_what_occt_builds_of_two_bodies() {
 }
 
 #[test]
+fn builds_what_occt_builds_of_some_shells_faces_and_compounds() {
+    run_all("tob_hbuilder_parts_small");
+}
+
+#[test]
+fn builds_what_occt_builds_on_an_extended_surface() {
+    run_all("tob_hbuilder_bounded_small");
+}
+
+#[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn builds_what_occt_builds_of_many_two_bodies() {
     run_all("tob_hbuilder_pairs_many");

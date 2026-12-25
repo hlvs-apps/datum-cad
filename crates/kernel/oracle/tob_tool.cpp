@@ -870,7 +870,7 @@ static void lines_on(Calls& c, const Shape& s, oracle::Rng& r, int n) {
   for (int i = 0; i < n; i++) {
     int iff = 1 + int(r.next() % uint64_t(s.faces.Extent())), jf = 1 + int(r.next() % uint64_t(s.faces.Extent()));
     int counts[] = {2, 3, 4, 7, 20, 60, 101, 130, 180};
-    int np = counts[r.next() % 9], flags = int(r.next() % 4), kind = int(r.next() % 4);
+    int np = counts[r.next() % (n > 5 ? 9 : 5)], flags = int(r.next() % 4), kind = int(r.next() % 4);
     BRepAdaptor_Surface a(s.f(iff)), z(s.f(jf));
     std::vector<double> q;
     for (int k = 0; k < 9; k++) q.push_back(r.uniform(0.05, 0.95));
@@ -1100,7 +1100,7 @@ int main(int argc, char** argv) {
       FC2D_Prepare(TopoDS_Shape(), TopoDS_Shape());
       rest_on(c, s, t, r, n);
       tables_on(c, r, n / 4 + 1);
-      lines_on(c, s, r, n / 2);
+      lines_on(c, s, r, (n + 1) / 2);
       faces_on(c, s, r, name == "many_wires" ? 3 * n : n);
       remembered_on(c, s, r, 3 * n);
       rare_on(c, s, r, n / 3 + 1);
