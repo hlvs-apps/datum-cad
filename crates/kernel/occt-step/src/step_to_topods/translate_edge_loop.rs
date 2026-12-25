@@ -9,7 +9,8 @@ use crate::destep::SurfaceCurveMode;
 use crate::entities::step_geom as sg;
 use crate::entities::step_shape as ss;
 use crate::entities::{Handle, Ref};
-use crate::error::{OrNull, Result};
+use crate::error::{OrNull, Result, StepError};
+use crate::step_to_geom::is_too_deep;
 use crate::step_data::{StepFactors, StepModel};
 use crate::transfer::{ShapeProcessor, TransientProcess};
 use occt_geom::geom2d::HCurve2d;
@@ -60,6 +61,13 @@ pub fn translate_edge_loop(
     tool.compute_pcurve = false;
     let b = Builder;
     let wire = b.make_wire();
+
+    // Not in OCCT: an oriented edge that holds itself is left out there like any that holds no curve, and the face
+    // without a border that remains has a volume of 1e202.
+    let inner = |oe: Ref<ss::OrientedEdge>| model.cast::<ss::OrientedEdge>(model[oe].edge_element?);
+    if edges.iter().any(|&edge| edge.is_some_and(|edge| is_too_deep(edge, inner))) {
+        return Err(StepError::raised("an oriented edge holds itself"));
+    }
 
     // Vertices and curves in space. Two vertices in the same place become one.
     for &listed in edges {

@@ -57,7 +57,7 @@ fn basis_surface(model: &StepModel, s: Ref<sg::Surface>) -> Handle<sg::Surface> 
     }
 }
 
-fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
+pub(crate) fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
     std::iter::successors(Some(first), |&c| next(c)).nth(DEEPEST).is_some()
 }
 
