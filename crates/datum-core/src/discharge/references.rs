@@ -2,10 +2,14 @@
 //! mechanism joints. The one answer for a `volume`, `mass` or `weight` obligation, for the mass that `optimize`
 //! looks for and for what is printed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::held::is_group;
-use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::assembly::Transform;
+use crate::geom::MemberTransforms;
+use crate::geom_stub::{rotate_shape, translate_shape};
+use crate::ir::{Design, Shape, ShapeId, ShapeKind};
+use crate::span::Span;
+use crate::units::Quantity;
 
 /// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
 /// screws or mechanism joints imports too) in all of them: they are not made.
@@ -13,66 +17,118 @@ pub(crate) fn not_made(design: &Design, roots: impl Iterator<Item = ShapeId>) ->
     if design.references.is_empty() && design.imported_assets.is_empty() {
         return Default::default();
     }
-    crate::part_plan::reference_only(design, roots, |shape| is_not_made(design, shape))
-}
-
-/// Whether the shape is geometry that is not made, or nothing but a group of such.
-fn is_not_made(design: &Design, id: ShapeId) -> bool {
-    let mut open = vec![id];
-    let mut seen = BTreeSet::new();
-    while let Some(id) = open.pop() {
-        if design.is_environment(id) || !seen.insert(id) {
-            continue;
-        }
-        match design.shapes.get(id.0) {
-            Some(shape) if is_group(&shape.kind) && !shape.inputs.is_empty() => {
-                open.extend(&shape.inputs);
-            }
-            _ => return false,
-        }
-    }
-    true
+    crate::part_plan::reference_only(design, roots, |shape| design.is_environment(shape))
 }
 
 /// The design in which every group that the `parts` move, mirror or copy as a whole (`move(union(part,
 /// field), …)`) is without its geometry that is not made, and the names of that. (Such a group is one member,
-/// so `not_made` cannot name what is in it.) `None` where there is none.
+/// so `not_made` cannot name what is in it.) A body that something is made with stays what it was, also where it
+/// is such a group: a hole for a field is made. `None` where there is none.
 pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTreeSet<String>)> {
     if design.references.is_empty() && design.imported_assets.is_empty() {
         return None;
     }
-    let mut made: Option<Design> = None;
+    // The unions that hold geometry that is not made, and what they hold else.
+    let mut without: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut open: Vec<(ShapeId, bool)> = parts.iter().map(|&part| (part, false)).collect();
     let mut seen = BTreeSet::new();
     while let Some((id, below)) = open.pop() {
-        let Some(shape) = design.shapes.get(id.0).filter(|s| is_group(&s.kind)) else {
+        let Some(shape) = design.shapes.get(id.0) else {
             continue;
         };
-        if !seen.insert((id, below)) || is_not_made(design, id) {
+        if !seen.insert((id, below)) || design.is_environment(id) {
             continue;
         }
         let is_union = matches!(shape.kind, ShapeKind::Union);
-        let kept = |&input: &ShapeId| !is_not_made(design, input);
-        if is_union && below && !shape.inputs.iter().all(kept) {
+        if is_union && below {
             let told = design.union_member_names(id).unwrap_or_default();
-            for (i, _) in shape.inputs.iter().enumerate().filter(|(_, x)| !kept(x)) {
-                let name = told.get(i).cloned().flatten();
-                names.insert(name.unwrap_or_else(|| "reference".to_string()));
+            let mut made = Vec::new();
+            for (i, &input) in shape.inputs.iter().enumerate() {
+                if design.is_environment(input) {
+                    let name = told.get(i).cloned().flatten();
+                    names.insert(name.unwrap_or_else(|| "reference".to_string()));
+                } else {
+                    made.push(input);
+                }
             }
-            let made = made.get_or_insert_with(|| design.clone());
-            if let Some(group) = made.shapes.get_mut(id.0) {
-                group.inputs.retain(kept);
+            if made.len() < shape.inputs.len() {
+                without.insert(id, made);
             }
         }
-        open.extend(
-            shape
-                .inputs
-                .iter()
-                .map(|&input| (input, below || !is_union)),
-        );
+        let inputs = shape.grouped().iter();
+        open.extend(inputs.map(|&input| (input, below || !is_union)));
     }
-    made.map(|made| (made, names))
+    if without.is_empty() {
+        return None;
+    }
+    let mut made = design.clone();
+    copy_operands(design, &mut made, |id| without.contains_key(&id));
+    for (id, inputs) in without {
+        if let Some(group) = made.shapes.get_mut(id.0) {
+            group.inputs = inputs;
+        }
+    }
+    Some((made, names))
+}
+
+/// Give every body of `made` that is made from a group which holds one that `changes` a copy of that group, as
+/// the `design` has it.
+fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -> bool) {
+    // (The inputs of a shape come before it.)
+    let mut holds: BTreeSet<ShapeId> = BTreeSet::new();
+    for shape in &design.shapes {
+        if changes(shape.id) || shape.grouped().iter().any(|input| holds.contains(input)) {
+            holds.insert(shape.id);
+        }
+    }
+    let mut needed: BTreeSet<ShapeId> = BTreeSet::new();
+    for shape in design.shapes.iter().rev() {
+        if shape.grouped().is_empty() || needed.contains(&shape.id) {
+            needed.extend(shape.inputs.iter().filter(|input| holds.contains(input)));
+        }
+    }
+    if needed.is_empty() {
+        return;
+    }
+    let connected = MemberTransforms::new(design, None, false);
+    // Each copy, and as a member of a `union` or `fuse`, where a connector may put the group somewhere else.
+    let mut copies: BTreeMap<ShapeId, [ShapeId; 2]> = BTreeMap::new();
+    let copied = |shape: &mut Shape, copies: &BTreeMap<ShapeId, [ShapeId; 2]>| {
+        let member = matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse);
+        for input in &mut shape.inputs {
+            if let Some(copy) = copies.get(input) {
+                *input = copy[usize::from(member)];
+            }
+        }
+    };
+    for &id in &needed {
+        let Some(mut copy) = design.shapes.get(id.0).cloned() else {
+            continue;
+        };
+        copied(&mut copy, &copies);
+        let span = copy.span;
+        let copy = made.add_shape(copy.kind, span, copy.inputs);
+        copies.insert(id, [copy, placed(made, copy, connected.get(id), span)]);
+    }
+    for shape in made.shapes.iter_mut().take(design.shapes.len()) {
+        if shape.grouped().is_empty() {
+            copied(shape, &copies);
+        }
+    }
+}
+
+/// The `shape` at this place: turned about the origin, then moved.
+fn placed(design: &mut Design, shape: ShapeId, at: Transform, span: Span) -> ShapeId {
+    if at == Transform::IDENTITY {
+        return shape;
+    }
+    // (What is no rotation the lowering refuses.)
+    let ([x, y, z], angle) = at.axis_angle().unwrap_or(([0.0, 0.0, 1.0], f64::NAN));
+    let [x, y, z] = [x, y, z].map(Quantity::ratio);
+    let turned = rotate_shape(design, shape, x, y, z, Quantity::rad(angle), span);
+    let [dx, dy, dz] = at.trans.map(Quantity::mm);
+    translate_shape(design, turned, dx, dy, dz, span)
 }
 
 /// The names of those of the `references` that the part `root` holds, copies of one part under one

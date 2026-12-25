@@ -219,48 +219,49 @@ pub fn export_parts(
         } else {
             canon.id(part.shape)
         };
-        // The ISO STEP solid of a part whose geometry the export view changes.
-        let iso_step = match &iso {
+        // A STEP of its own: the ISO thread of a part whose geometry the export view changes, or all of a group.
+        let of_step = match &iso {
             Some(view)
                 if part.coil.is_none() && part.hinge.is_none() && view.changes(part.shape) =>
             {
-                match key.and_then(|k| iso_once.get(&k)) {
-                    Some(h) => Some(*h),
-                    None => {
-                        let t0 = std::time::Instant::now();
-                        let built =
-                            lower_shape_to_with_warnings(&view.design, &mut backend, part.shape);
-                        export_profile(&format!("lower ISO STEP `{}`", part.name), t0);
-                        match built {
-                            Ok(l) => {
-                                if let Some(k) = key {
-                                    iso_once.insert(k, l.handle);
-                                }
-                                Some(l.handle)
+                let instead = " (`--printed-threads` writes the printed thread)";
+                Some((&view.design, "ISO-thread STEP", instead))
+            }
+            _ => made.as_ref().map(|_| (design, "STEP", "")),
+        };
+        let own_step = match of_step {
+            None => None,
+            Some((of, what, instead)) => match key.and_then(|k| iso_once.get(&k)) {
+                Some(h) => Some(*h),
+                None => {
+                    let t0 = std::time::Instant::now();
+                    let built = lower_shape_to_with_warnings(of, &mut backend, part.shape);
+                    export_profile(&format!("lower {what} `{}`", part.name), t0);
+                    match built {
+                        Ok(l) => {
+                            if let Some(k) = key {
+                                iso_once.insert(k, l.handle);
                             }
-                            Err(diags) => {
-                                return Err(ExportError {
-                                    diags,
-                                    message: format!(
-                                        "error: geometry build failed for the ISO-thread STEP of \
-                                         part `{}` — nothing was written (`--printed-threads` \
-                                         writes the printed thread)",
-                                        part.name
-                                    ),
-                                    code: std::process::ExitCode::FAILURE,
-                                })
-                            }
+                            // (Of a group the print has less, so the warnings are those of all of it.)
+                            warnings.extend(l.warnings.into_iter().filter(|_| made.is_some()));
+                            Some(l.handle)
+                        }
+                        Err(diags) => {
+                            return Err(ExportError {
+                                diags,
+                                message: format!(
+                                    "error: geometry build failed for the {what} of part `{}` — \
+                                     nothing was written{instead}",
+                                    part.name
+                                ),
+                                code: std::process::ExitCode::FAILURE,
+                            })
                         }
                     }
                 }
-            }
-            _ if made.is_some() => {
-                let whole = lower_shape_to_with_warnings(design, &mut backend, part.shape);
-                whole.ok().map(|l| l.handle)
-            }
-            _ => None,
+            },
         };
-        step_handles.push(iso_step);
+        step_handles.push(own_step);
         if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
             warnings.extend(w.iter().cloned());
             lowered.push((part, *h));
@@ -300,7 +301,7 @@ pub fn export_parts(
                 if let Some(k) = key {
                     built_once.insert(k, (l.handle, l.warnings.clone()));
                 }
-                warnings.extend(l.warnings);
+                warnings.extend(l.warnings.into_iter().filter(|_| made.is_none()));
                 lowered.push((part, l.handle));
             }
             Err(diags) => {
