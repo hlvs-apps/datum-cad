@@ -145,6 +145,20 @@ pub struct DischargeReport {
     /// Informational notes of the FEM runs (W4b): a result that could not be stored in
     /// the result cache (`case: why`). They never change any obligation's status.
     pub notes: Vec<String>,
+    /// Why an emitted deliverable could not be built, one error for each. The design is not
+    /// verified then, whatever its obligations say of the other deliverables.
+    pub unbuilt: Vec<Diagnostic>,
+}
+
+impl DischargeOptions {
+    /// Measured on the emitted deliverables with these root shapes (a bought part has none).
+    pub fn on_emitted(roots: Vec<ShapeId>) -> Self {
+        DischargeOptions {
+            nothing_made: roots.is_empty(),
+            roots,
+            ..DischargeOptions::default()
+        }
+    }
 }
 
 impl DischargeReport {
@@ -177,7 +191,20 @@ impl DischargeReport {
     /// Whether the design discharged completely cleanly: every obligation passed
     /// (no hard fails, no indeterminate). This is the strong, all-green outcome.
     pub fn is_all_pass(&self) -> bool {
-        self.results.iter().all(|r| r.status == Status::Pass)
+        self.status() == Status::Pass
+    }
+
+    /// The verdict on the design: FAIL if an obligation is violated, else INDETERMINATE if one could
+    /// not be decided or an emitted deliverable not be built. The one rule for `datum verify` and
+    /// for what `datum optimize` calls feasible.
+    pub fn status(&self) -> Status {
+        if self.has_hard_failure() {
+            Status::Fail
+        } else if self.indeterminate() > 0 || !self.unbuilt.is_empty() {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        }
     }
 }
 
@@ -189,10 +216,10 @@ impl DischargeReport {
 /// error, so every measurable obligation is [`Status::Indeterminate`] (the
 /// no-kernel path), never a silent pass.
 ///
-/// Obligations are discharged in IR order, so the report is deterministic. The
-/// geometry is lowered ONCE (with placements) and shared across all obligations.
-/// If the geometry cannot be built at all, every obligation is reported
-/// indeterminate with the lowering error as its detail (never a panic).
+/// Obligations are discharged in IR order, so the report is deterministic. Each
+/// deliverable is lowered ONCE (with placements) and shared across all obligations.
+/// If one cannot be built, every obligation on it is reported indeterminate with the
+/// lowering error as its detail (never a panic).
 pub fn discharge(design: &Design, backend: &mut impl GeometryBackend) -> DischargeReport {
     discharge_with(design, backend, &DischargeOptions::default())
 }
@@ -205,10 +232,15 @@ pub struct DischargeOptions {
     /// `build`/`verify`) reports each FEM obligation INDETERMINATE with
     /// [`FEM_NOT_RUN`] (`W0800`): it is never measured, never a pass.
     pub fem: Option<FemRunOptions>,
-    /// The emitted deliverables' root shapes. A MECHANISM design (several poses of one
-    /// machine emitted side by side) places every one of them, so an obligation may read a
-    /// member of any pose. Empty = the historical single inferred root.
+    /// The emitted deliverables' root shapes: what the obligations are measured on ([`Poses`]).
+    /// Nothing else that stands in the source changes a verdict. Empty = the design's own root
+    /// (the last shape that nothing uses), or none at all with [`Self::nothing_made`].
     pub roots: Vec<crate::ir::ShapeId>,
+    /// The design emits bought parts alone, so no shape of it is a deliverable.
+    pub nothing_made: bool,
+    /// Build only the deliverables that an obligation asks for. That another one cannot be built
+    /// is not told then ([`DischargeReport::unbuilt`]).
+    pub asked_only: bool,
 }
 
 /// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
@@ -223,6 +255,7 @@ pub fn discharge_with(
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,
 ) -> DischargeReport {
+    let design = &*scoped_to_emitted(design, &opts.roots);
     let mut spring_forces = SpringMetrics::collect(design, &opts.roots, backend);
     if design.obligations.iter().all(is_spring_metric) && !design.obligations.is_empty() {
         return DischargeReport {
@@ -236,108 +269,11 @@ pub fn discharge_with(
             ..DischargeReport::default()
         };
     }
-    // Build the assembly once, capturing each member's placed handle so parts are
-    // measured in their assembled positions.
-    let (placements, mut warnings, mut untraced) =
-        match lower_with_placements_with_warnings(design, backend) {
-            Ok(lowered) => (Some(lowered.placements), lowered.warnings, lowered.untraced),
-            Err(diags) => {
-                // The geometry could not be built. We still emit one result per
-                // obligation (never a silent pass): every one is indeterminate,
-                // attributing the lowering failure.
-                let detail = diags
-                    .first()
-                    .map(|d| format!("geometry could not be built: {}", d.message))
-                    .unwrap_or_else(|| "geometry could not be built".to_string());
-                let results = design
-                    .obligations
-                    .iter()
-                    .enumerate()
-                    .map(|(i, o)| {
-                        if is_spring_metric(o) {
-                            spring_forces.discharge(i, o)
-                        } else {
-                            indeterminate_obligation(o, &detail)
-                        }
-                    })
-                    .collect();
-                return DischargeReport {
-                    results,
-                    warnings: spring_forces.warnings,
-                    notes: Vec::new(),
-                };
-            }
-        };
-    let mut placements = placements.unwrap_or_default();
-    // In a design whose shapes all stay where they were built (no connectors), an operand
-    // that is not a member of the emitted union — `obligation(interference(layout) <= 0.0)`
-    // on the `layout` inside `emit move(layout, …)`, a part of a sub-assembly — IS its own
-    // placed geometry: lower it on its own instead of leaving the obligation INDETERMINATE.
-    // Every operand is then measured at its BUILT pose (a recorded member placement as
-    // much), which is where the emitted deliverable puts the two only when it moves both
-    // alike ([`deliverable_frames`]): an obligation whose operands it places differently
-    // (`emit union(move(a, …), b)` with `clearance(a, b)`) is INDETERMINATE, never measured
-    // where they are not.
-    let mut unframed: Vec<bool> = vec![false; design.obligations.len()];
-    if crate::geom::design_is_unplaced(design) {
-        let frames = deliverable_frames(design, &opts.roots);
-        for (i, pred) in design
-            .obligations
-            .iter()
-            .enumerate()
-            .filter_map(|(i, o)| o.predicate.as_ref().map(|p| (i, p)))
-        {
-            if pred.metric.is_physical()
-                || pred.metric.fem_case().is_some()
-                || matches!(
-                    pred.metric,
-                    Metric::SpringForce(_)
-                        | Metric::SpringTorque(_)
-                        | Metric::StopReaction(_)
-                        | Metric::DriveForce(..)
-                        | Metric::DriveTorque(..)
-                )
-            {
-                continue;
-            }
-            // A fit pocket's foreign part is seated in the pocket as built (both at the
-            // built pose by construction).
-            let fit_pocket = matches!(
-                design.shapes.get(pred.a.0).map(|s| &s.kind),
-                Some(
-                    crate::ir::ShapeKind::PocketToFit { .. }
-                        | crate::ir::ShapeKind::InsertionBevel { .. }
-                )
-            );
-            if pred.a != pred.b && !fit_pocket && !same_frame(&frames, pred.a, pred.b) {
-                unframed[i] = true;
-                continue;
-            }
-            for id in [pred.a, pred.b] {
-                if placement_of(&placements, id).is_none() {
-                    if let Ok((h, _)) = crate::geom::lower_shape_to(design, backend, id) {
-                        placements.push((id, h));
-                    }
-                }
-            }
-        }
-    }
-
-    // A MECHANISM design: every emitted deliverable (each pose of the machine) is lowered
-    // on its own, and each obligation is measured within ONE pose's placements — never a
-    // member of one pose against a member of another ([`Poses`]).
-    let mut poses = if crate::mounting::applies(design) || !design.printed_leaves.is_empty() {
-        Some(Poses::lower(
-            design,
-            backend,
-            opts,
-            &placements,
-            &mut warnings,
-            &mut untraced,
-        ))
-    } else {
-        None
-    };
+    // Every emitted deliverable is lowered on its own, and each obligation is measured within one
+    // of them ([`Poses`]).
+    let (mut warnings, mut untraced) = (Vec::new(), Vec::new());
+    let mut poses = Poses::lower(design, backend, opts, &mut warnings, &mut untraced);
+    let unbuilt = std::mem::take(&mut poses.unbuilt);
 
     let mut fem_runs: std::collections::BTreeMap<FemCaseId, FemCaseRun> =
         std::collections::BTreeMap::new();
@@ -348,10 +284,6 @@ pub fn discharge_with(
     for (i, obligation) in design.obligations.iter().enumerate() {
         if is_spring_metric(obligation) {
             results.push(spring_forces.discharge(i, obligation));
-            continue;
-        }
-        if unframed.get(i).copied().unwrap_or(false) {
-            results.push(indeterminate_obligation(obligation, UNFRAMED_OPERANDS));
             continue;
         }
         // An assembly view's screwed part it could not turn (W0771) stands at its modeled
@@ -424,12 +356,9 @@ pub fn discharge_with(
                     ),
                 }
             }
-            (None, _) => match (obligation.predicate.as_ref(), poses.as_mut()) {
-                (Some(pred), Some(poses)) => poses.discharge(design, obligation, pred, backend),
-                (Some(pred), None) if pred.metric == Metric::InterferenceWithin => {
-                    discharge_within(design, obligation, &placements, backend)
-                }
-                _ => discharge_one(obligation, &placements, backend),
+            (None, _) => match obligation.predicate.as_ref() {
+                Some(pred) => poses.discharge(design, obligation, pred, backend),
+                None => discharge_one(obligation, &Placements::new(), backend),
             },
         };
         results.push(result);
@@ -451,7 +380,15 @@ pub fn discharge_with(
         results,
         warnings,
         notes,
+        unbuilt,
     }
+}
+
+/// The design with one of its emitted deliverables (`roots`) as its root, so that what is lowered or
+/// asked without naming a deliverable never means a shape that nobody emits. Of several it is the one
+/// made last: an assembly comes after its parts, whichever of them is emitted first.
+fn scoped_to_emitted<'d>(design: &'d Design, roots: &[ShapeId]) -> std::borrow::Cow<'d, Design> {
+    crate::joint::scoped_design(design, roots.iter().max().copied())
 }
 
 /// Whether this obligation reads the axial force of a spring at its emitted poses.
@@ -901,10 +838,14 @@ impl SpringForces {
 
 /// The detail of an obligation of a mechanism design whose two operands are members of
 /// different emitted deliverables and of no one deliverable together ([`Poses`]).
-pub const NO_COMMON_POSE: &str = "the two operands are members of different emitted deliverables and of no one deliverable together, so they never stand together: not measured; left indeterminate, never reported between two poses";
+pub const NO_COMMON_POSE: &str = "the two operands are members of different emitted deliverables and of no one deliverable together, so they never stand together: not measured; left indeterminate, never reported between two poses (emit an assembly that holds both)";
 
-/// One emitted deliverable of a MECHANISM design — one pose of the machine — lowered on
-/// its own ([`Poses`]).
+/// The detail of an obligation with an operand whose place in a deliverable is not known ([`Poses`]).
+const UNRESOLVED: &str =
+    "could not resolve a referenced part to built geometry; left indeterminate";
+
+/// One emitted deliverable — of a mechanism, one pose of the machine — lowered on its own
+/// ([`Poses`]).
 struct Pose {
     /// The design scoped to the root (its assembly graph is the pose's).
     scoped: Design,
@@ -912,6 +853,8 @@ struct Pose {
     placements: Placements,
     /// Every shape in the construction of one of the pose's members, and the root.
     owned: Vec<bool>,
+    /// Where the deliverable puts every shape, relative to where the lowering recorded it.
+    frames: Vec<Frame>,
     /// Why the pose's geometry could not be built.
     error: Option<String>,
     /// The assembly graph and its solution, built on first use (the thread exemptions).
@@ -931,21 +874,8 @@ impl Pose {
         root: Option<crate::ir::ShapeId>,
         lowered: Result<Placements, String>,
     ) -> Pose {
-        let mut owned = vec![false; design.shapes.len()];
-        if let Some(r) = root {
-            let members = crate::assembly::leaf_members(design, r);
-            for (i, o) in crate::assembly::member_owner_map(design, &members)
-                .into_iter()
-                .enumerate()
-            {
-                if o.is_some() {
-                    owned[i] = true;
-                }
-            }
-            if let Some(slot) = owned.get_mut(r.0) {
-                *slot = true;
-            }
-        }
+        let frames = deliverable_frames(design, root.as_slice());
+        let owned = owned_by(design, root);
         let mut screws = Vec::new();
         if !design.screws.is_empty() {
             let graph = crate::assembly::build_graph(&scoped);
@@ -970,6 +900,7 @@ impl Pose {
             scoped,
             placements,
             owned,
+            frames,
             error,
             solved: None,
             screws,
@@ -981,16 +912,28 @@ impl Pose {
     /// Whether `id` stands in this pose: the root, a shape in a member's construction, or a
     /// `union` of (some of) its members.
     fn holds(&self, design: &Design, id: crate::ir::ShapeId) -> bool {
-        let owned = |i: crate::ir::ShapeId| self.owned.get(i.0).copied().unwrap_or(false);
-        if owned(id) {
-            return true;
-        }
-        matches!(
-            design.shapes.get(id.0).map(|s| &s.kind),
-            Some(crate::ir::ShapeKind::Union)
-        ) && crate::assembly::leaf_members(design, id)
-            .into_iter()
-            .any(owned)
+        holds_operand(design, &self.owned, id)
+    }
+
+    /// Whether the operand `id` can be measured here: this pose [`Self::holds`] it, or its lowering
+    /// put it somewhere (the part that a fit pocket is made for).
+    fn places(&self, design: &Design, id: crate::ir::ShapeId) -> bool {
+        self.holds(design, id) || placement_of(&self.placements, id).is_some()
+    }
+
+    /// Whether the two operands stand here as the lowering placed them to each other. A union that is no
+    /// part of the deliverable stands where its members do, which have to be moved alike themselves.
+    fn keeps(&self, design: &Design, pred: &ObligationPredicate) -> bool {
+        let stands = |id: ShapeId| match is_seen(&self.frames, id) {
+            true => vec![id],
+            false => crate::assembly::leaf_members(design, id),
+        };
+        let (a, b) = (stands(pred.a), stands(pred.b));
+        // (One shape by itself is as it is, wherever it stands.)
+        (a.len() == 1 && a == b)
+            || a.iter()
+                .chain(&b)
+                .all(|&id| same_frame(&self.frames, a[0], id))
     }
 
     /// The thread exemption of `screw` connector `ci` in this pose (built once).
@@ -1014,21 +957,89 @@ impl Pose {
     }
 }
 
-/// The emitted deliverables of a MECHANISM design, each lowered on its own: every
-/// obligation is measured WITHIN one pose — a member of one deliverable is never measured
-/// against a member of another (`assembly(base, a, b)` and `assembly(a, base)` place `a`
-/// differently). An operand stands in each pose that [`Pose::holds`] it; one that stands in
-/// none (a reference, a free-standing union) is measured where it was built, in every pose.
-/// The obligation is measured in EVERY pose that holds both operands (one that holds only
-/// one of them and the other free counts), and the worst verdict is reported
-/// ([`worst_of`]); two operands held only by different poses are INDETERMINATE
-/// ([`NO_COMMON_POSE`]). On an assembly CHECK VIEW, the two parts of a `screw` are measured
-/// outside the screw's thread exemption ([`Poses::screw_pair_result`],
+/// Every shape in the construction of one of the members of deliverable `root`, and the root.
+fn owned_by(design: &Design, root: Option<ShapeId>) -> Vec<bool> {
+    let members = root.map(|r| crate::assembly::leaf_members(design, r));
+    let owner = crate::assembly::member_owner_map(design, &members.unwrap_or_default());
+    let mut owned: Vec<bool> = owner.iter().map(Option::is_some).collect();
+    if let Some(slot) = root.and_then(|r| owned.get_mut(r.0)) {
+        *slot = true;
+    }
+    owned
+}
+
+/// Whether the deliverable that has these shapes holds operand `id`: it is one of them, or a `union` of
+/// (some of) its members.
+fn holds_operand(design: &Design, owned: &[bool], id: ShapeId) -> bool {
+    let owned = |i: ShapeId| owned.get(i.0).copied().unwrap_or(false);
+    if owned(id) {
+        return true;
+    }
+    matches!(
+        design.shapes.get(id.0).map(|s| &s.kind),
+        Some(crate::ir::ShapeKind::Union)
+    ) && crate::assembly::leaf_members(design, id)
+        .into_iter()
+        .any(owned)
+}
+
+/// Whether an obligation is measured on the deliverable `root`.
+fn is_asked_for(design: &Design, root: ShapeId) -> bool {
+    let owned = owned_by(design, Some(root));
+    let predicates = design
+        .obligations
+        .iter()
+        .filter_map(|o| o.predicate.as_ref());
+    let mut operands = predicates.flat_map(|p| [p.a, p.b]);
+    operands.any(|id| holds_operand(design, &owned, id))
+}
+
+/// The emitted deliverables of a design, each lowered on its own: every obligation is measured
+/// WITHIN one of them, never a member of one against a member of another (`assembly(base, a, b)`
+/// and `assembly(a, base)` place `a` differently). It is measured in EVERY deliverable that holds
+/// both operands, and the worst verdict is reported ([`worst_of`]); two operands held only by
+/// different ones are INDETERMINATE ([`NO_COMMON_POSE`]). A deliverable that moves the two
+/// differently (one of them in a union below a `move`) does not hold them where they are lowered:
+/// INDETERMINATE too ([`UNFRAMED_OPERANDS`]).
+///
+/// Where nothing is placed by a connector ([`Poses::as_built`]) all deliverables build a shape in the
+/// same place, so an operand is measured there whichever of them holds it, or none does.
+///
+/// In a MECHANISM design an operand that stands in no pose (a reference, a free-standing union) is
+/// measured where it was built, in every pose. On an assembly CHECK VIEW, the two parts of a `screw`
+/// are measured outside the screw's thread exemption ([`Poses::screw_pair_result`],
 /// [`Poses::within`]), as the collision check measures them.
 struct Poses {
     poses: Vec<Pose>,
+    /// Why deliverables could not be built.
+    unbuilt: Vec<Diagnostic>,
     /// The shapes in no pose, lowered where they were built (`None`: they cannot be).
     free: std::collections::BTreeMap<crate::ir::ShapeId, Option<Handle>>,
+    /// Printed screws, mechanism joints or printed springs.
+    mechanism: bool,
+    /// Of a design in which every shape stays where it was built: every shape's frame in all of the
+    /// deliverables.
+    built: Option<Vec<Frame>>,
+}
+
+/// Whether no connector of the design moves a shape from where it was built. (A `move` in the
+/// deliverable does: [`deliverable_frames`].)
+fn stays_as_built(design: &Design) -> bool {
+    design.connectors.is_empty()
+        && design.connections.is_empty()
+        && design.joints.is_empty()
+        && design.rides.is_empty()
+}
+
+/// Whether the shape is a pocket that is made for a part of its own: the lowering seats that part in
+/// it, wherever else the design has it.
+fn is_fit_pocket(design: &Design, id: ShapeId) -> bool {
+    matches!(
+        design.shapes.get(id.0).map(|s| &s.kind),
+        Some(
+            crate::ir::ShapeKind::PocketToFit { .. } | crate::ir::ShapeKind::InsertionBevel { .. }
+        )
+    )
 }
 
 fn working_placements(
@@ -1092,53 +1103,151 @@ fn working_placements(
 }
 
 impl Poses {
-    /// Lower every emitted deliverable of `opts.roots` (the design's inferred root —
-    /// already lowered to `inferred` — when there are none), collecting each pose's
-    /// screwed parts its view could not turn (W0771) once into `warnings` / `untraced`.
+    /// Lower every emitted deliverable of `opts` (the design's inferred root when it names none),
+    /// collecting the warnings, and each pose's screwed parts its view could not turn (W0771) once
+    /// into `untraced`.
     fn lower(
         design: &Design,
         backend: &mut impl GeometryBackend,
         opts: &DischargeOptions,
-        inferred: &Placements,
-        warnings: &mut Vec<crate::diag::Diagnostic>,
+        warnings: &mut Vec<Diagnostic>,
         untraced: &mut Vec<crate::mechanism::UntracedTurn>,
     ) -> Poses {
+        let scoped: Vec<(Option<ShapeId>, Design)> = if opts.nothing_made {
+            Vec::new()
+        } else if opts.roots.is_empty() {
+            vec![(crate::history::assembly_root(design), design.clone())]
+        } else {
+            let mut seen = std::collections::BTreeSet::new();
+            let distinct = opts.roots.iter().filter(|r| seen.insert(**r));
+            let distinct = distinct.filter(|&&r| !opts.asked_only || is_asked_for(design, r));
+            distinct
+                .map(|&root| (Some(root), design.scoped_to(root)))
+                .collect()
+        };
         let mut poses = Vec::new();
-        if opts.roots.is_empty() {
-            let root = crate::history::assembly_root(design);
-            let placed = working_placements(design, inferred.clone(), backend);
-            poses.push(Pose::new(design, design.clone(), root, placed));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for &root in opts.roots.iter().filter(|r| seen.insert(**r)) {
-            let scoped = design.scoped_to(root);
-            let lowered = match crate::geom::lower_shape_to_with_warnings(&scoped, backend, root) {
+        let mut unbuilt: Vec<Diagnostic> = Vec::new();
+        for (root, scoped) in scoped {
+            let lowered = match lower_with_placements_with_warnings(&scoped, backend) {
                 Ok(l) => {
-                    for u in &l.untraced {
-                        let w = u.warning(&scoped);
+                    for w in l.warnings {
                         if !warnings.contains(&w) {
                             warnings.push(w);
                         }
+                    }
+                    for u in l.untraced {
                         if !untraced.iter().any(|v| v.shape == u.shape) {
-                            untraced.push(u.clone());
+                            untraced.push(u);
                         }
                     }
                     working_placements(&scoped, l.placements, backend)
                 }
-                Err(diags) => Err(diags
-                    .first()
-                    .map(|d| d.message.clone())
-                    .unwrap_or_else(|| "it could not be lowered".to_string())),
+                Err(diags) => {
+                    let why = diags.first().map(|d| d.message.clone());
+                    for d in diags {
+                        if !unbuilt.contains(&d) {
+                            unbuilt.push(d);
+                        }
+                    }
+                    Err(why.unwrap_or_else(|| "it could not be lowered".to_string()))
+                }
             };
-            poses.push(Pose::new(design, scoped, Some(root), lowered));
+            poses.push(Pose::new(design, scoped, root, lowered));
         }
+        let mechanism = crate::mounting::applies(design) || !design.printed_leaves.is_empty();
         Poses {
             poses,
+            unbuilt,
             free: std::collections::BTreeMap::new(),
+            mechanism,
+            built: (!mechanism && stays_as_built(design)).then(|| match opts.nothing_made {
+                true => vec![Frame::Unseen; design.shapes.len()],
+                false => deliverable_frames(design, &opts.roots),
+            }),
         }
     }
 
-    /// Discharge one geometric obligation pose by pose (see [`Poses`]).
+    /// Discharge an obligation of a design in which every shape stays where it was built
+    /// ([`stays_as_built`]). An operand that is no member of a deliverable (the layout inside
+    /// `emit move(layout, …)`, a part of a sub-assembly) IS its own placed geometry. Every operand is
+    /// measured at its BUILT pose, which is where the deliverables put the two only if they move both
+    /// alike.
+    fn as_built(
+        &mut self,
+        design: &Design,
+        frames: &[Frame],
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        // (A fit pocket's foreign part is seated in the pocket as built.)
+        let fit = is_fit_pocket(design, pred.a);
+        // In every deliverable that holds both; where none does, by where each of them is moved to.
+        let holds_both = |f: &&Vec<Frame>| is_seen(f, pred.a) && is_seen(f, pred.b);
+        let together: Vec<_> = self
+            .poses
+            .iter()
+            .map(|p| &p.frames)
+            .filter(holds_both)
+            .collect();
+        let alike = match together.is_empty() {
+            true => same_frame(frames, pred.a, pred.b),
+            false => together.iter().all(|f| same_frame(f, pred.a, pred.b)),
+        };
+        if pred.a != pred.b && !fit && !alike {
+            return indeterminate_obligation(obligation, UNFRAMED_OPERANDS);
+        }
+        let both = |placed: &Placements| -> Option<Placements> {
+            let of = |id| placement_of(placed, id).map(|h| (id, h));
+            Some(vec![of(pred.a)?, of(pred.b)?])
+        };
+        let mut placed: Vec<Placements> = Vec::new();
+        for pose in &self.poses {
+            placed.extend(both(&pose.placements));
+        }
+        if !fit {
+            placed.truncate(1);
+        } else if placed.is_empty() {
+            let alone = crate::geom::lower_shape_to(design, backend, pred.a);
+            placed.extend(alone.ok().and_then(|(_, p)| both(&p)));
+        }
+        if placed.is_empty() && !fit {
+            let mut one_by_one = Placements::new();
+            for id in [pred.a, pred.b] {
+                let mut places = self.poses.iter().map(|p| placement_of(&p.placements, id));
+                let handle = match places.find_map(|h| h) {
+                    Some(h) => Some(h),
+                    None => {
+                        let failed = |p: &&Pose| p.error.is_some() && p.holds(design, id);
+                        if let Some(e) = self
+                            .poses
+                            .iter()
+                            .find(failed)
+                            .and_then(|p| p.error.as_ref())
+                        {
+                            return unbuilt_obligation(obligation, e);
+                        }
+                        self.alone(design, id, backend)
+                    }
+                };
+                one_by_one.extend(handle.map(|h| (id, h)));
+            }
+            placed.push(one_by_one);
+        }
+        let results = placed
+            .iter()
+            .map(|p| match placement_of(p, pred.a) {
+                Some(h) if pred.metric == Metric::InterferenceWithin => {
+                    layout_result(design, obligation, pred, h, backend)
+                }
+                _ => discharge_one(obligation, p, backend),
+            })
+            .collect();
+        worst_of(results, obligation, pred, &in_each(placed.len()))
+    }
+
+    /// Discharge one geometric obligation (see [`Poses`]). A pass says so where a deliverable that holds
+    /// both operands also moves a copy of one to somewhere else.
     fn discharge(
         &mut self,
         design: &Design,
@@ -1146,10 +1255,35 @@ impl Poses {
         pred: &ObligationPredicate,
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
+        let mut result = self.pose_by_pose(design, obligation, pred, backend);
+        let copied = |pose: &Pose| {
+            is_seen(&pose.frames, pred.a)
+                && is_seen(&pose.frames, pred.b)
+                && (is_copied(design, pose, pred.a, pred.b)
+                    || is_copied(design, pose, pred.b, pred.a))
+        };
+        if result.status == Status::Pass && self.poses.iter().any(copied) {
+            result.detail += COPIED;
+        }
+        result
+    }
+
+    fn pose_by_pose(
+        &mut self,
+        design: &Design,
+        obligation: &Obligation,
+        pred: &ObligationPredicate,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        if let Some(frames) = self.built.take() {
+            let result = self.as_built(design, &frames, obligation, pred, backend);
+            self.built = Some(frames);
+            return result;
+        }
         let within = pred.metric == Metric::InterferenceWithin;
         let holding = |id: crate::ir::ShapeId| -> Vec<usize> {
             (0..self.poses.len())
-                .filter(|&i| self.poses[i].holds(design, id))
+                .filter(|&i| self.poses[i].places(design, id))
                 .collect()
         };
         let in_a = holding(pred.a);
@@ -1159,6 +1293,10 @@ impl Poses {
             holding(pred.b)
         };
         let candidates: Vec<Option<usize>> = match (in_a.is_empty(), in_b.is_empty()) {
+            // (Where connectors place the members, nothing says where another shape stands.)
+            (true, _) | (_, true) if !self.mechanism => {
+                return indeterminate_obligation(obligation, UNRESOLVED);
+            }
             (true, true) => vec![None],
             (true, false) => in_b.into_iter().map(Some).collect(),
             (false, true) => in_a.into_iter().map(Some).collect(),
@@ -1179,10 +1317,7 @@ impl Poses {
             .into_iter()
             .map(|pose| self.measure(design, obligation, pred, pose, backend))
             .collect();
-        let note = format!(
-            "measured in each of the {n} emitted deliverables that hold the operands, the closest shown"
-        );
-        worst_of(results, obligation, pred, &note)
+        worst_of(results, obligation, pred, &in_each(n))
     }
 
     /// Measure the obligation in pose `pose` (`None`: both operands stand in no pose).
@@ -1194,11 +1329,13 @@ impl Poses {
         pose: Option<usize>,
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
-        if let Some(e) = pose.and_then(|i| self.poses[i].error.clone()) {
-            return indeterminate_obligation(
-                obligation,
-                &format!("the deliverable's geometry could not be built: {e}; left indeterminate"),
-            );
+        if let Some(pose) = pose.map(|i| &self.poses[i]) {
+            if let Some(e) = &pose.error {
+                return unbuilt_obligation(obligation, e);
+            }
+            if !pose.keeps(design, pred) && !is_fit_pocket(design, pred.a) {
+                return indeterminate_obligation(obligation, UNFRAMED_OPERANDS);
+            }
         }
         if pred.metric == Metric::InterferenceWithin {
             return self.within(design, obligation, pred, pose, backend);
@@ -1296,13 +1433,25 @@ impl Poses {
         if let Some(h) = self.free.get(&id) {
             return *h;
         }
-        let h = if self.poses.iter().any(|p| p.holds(design, id)) {
-            None
-        } else {
-            crate::geom::lower_shape_to(design, backend, id)
-                .ok()
-                .map(|(h, _)| h)
-        };
+        if !self.mechanism || self.poses.iter().any(|p| p.holds(design, id)) {
+            return None;
+        }
+        self.alone(design, id, backend)
+    }
+
+    /// A shape lowered on its own where it was built (once).
+    fn alone(
+        &mut self,
+        design: &Design,
+        id: crate::ir::ShapeId,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        if let Some(h) = self.free.get(&id) {
+            return *h;
+        }
+        let h = crate::geom::lower_shape_to(design, backend, id)
+            .ok()
+            .map(|(h, _)| h);
         self.free.insert(id, h);
         h
     }
@@ -1327,28 +1476,21 @@ impl Poses {
             Some(crate::ir::ShapeKind::Union)
         );
         let unmeasured = |why: String| indeterminate_obligation(obligation, &why);
-        let unresolved =
-            "could not resolve a referenced part to built geometry; left indeterminate";
         if !is_union {
-            let Some(h) = self.resolve(design, pose, x, backend) else {
-                return unmeasured(unresolved.to_string());
-            };
-            return match backend.interference_within(h) {
-                Ok(pairs) => {
-                    let tree = crate::step_names::named_tree(design, x, "");
-                    within_result(obligation, pred, &pairs, tree.as_ref(), None)
-                }
-                Err(e) => unmeasured(format!(
-                    "could not measure {}: {}; left indeterminate, not silently passed",
-                    pred.metric.name(),
-                    e.message
-                )),
+            return match self.resolve(design, pose, x, backend) {
+                Some(h) => layout_result(design, obligation, pred, h, backend),
+                None => unmeasured(UNRESOLVED.to_string()),
             };
         }
-        let leaves = crate::assembly::leaf_members(design, x);
+        // (Only a mechanism's screwed parts need the members one by one.)
+        let placed = pose.filter(|_| !self.mechanism);
+        if let Some(h) = placed.and_then(|i| placement_of(&self.poses[i].placements, x)) {
+            return layout_result(design, obligation, pred, h, backend);
+        }
         let Some(handles) = self.leaf_handles(design, pose, x, backend) else {
-            return unmeasured(unresolved.to_string());
+            return unmeasured(UNRESOLVED.to_string());
         };
+        let leaves = crate::assembly::leaf_members(design, x);
         let measured = (|| -> Result<(Vec<crate::geom::SolidOverlap>, Option<String>), String> {
             let c = backend.compound(&handles).map_err(|e| e.message)?;
             let mut pairs = backend.interference_within(c).map_err(|e| e.message)?;
@@ -1546,6 +1688,20 @@ impl Poses {
     }
 }
 
+/// An obligation on a deliverable that could not be built.
+fn unbuilt_obligation(obligation: &Obligation, why: &str) -> ObligationResult {
+    let detail =
+        format!("the deliverable's geometry could not be built: {why}; left indeterminate");
+    indeterminate_obligation(obligation, &detail)
+}
+
+/// Where an obligation was measured that `n` deliverables hold.
+fn in_each(n: usize) -> String {
+    format!(
+        "measured in each of the {n} emitted deliverables that hold the operands, the closest shown"
+    )
+}
+
 /// Why a `screw`'s thread exemption is missing.
 fn screw_zone_unbuilt(ci: usize) -> String {
     format!("the thread zone of `screw` connector #{ci} could not be built")
@@ -1602,12 +1758,12 @@ fn worst_of(
     r
 }
 
-/// The detail of an obligation of a design without connectors whose two operands the
-/// emitted deliverable places differently ([`deliverable_frames`]).
-pub const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and a design without connectors measures each where it was built: not measured; left indeterminate, never reported where they are not";
+/// The detail of an obligation whose two operands the emitted deliverable moves differently
+/// ([`deliverable_frames`]).
+pub const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
 
-/// Where the emitted deliverable puts a shape of a design without connectors, relative to
-/// where it was built: the chain of PLACING shapes above it on its way down from the
+/// Where the emitted deliverable puts a shape, relative to where it was built, or to where the
+/// connectors of its union place it: the chain of PLACING shapes above it on its way down from the
 /// deliverable roots.
 #[derive(Clone, Debug, PartialEq)]
 enum Frame {
@@ -1618,72 +1774,135 @@ enum Frame {
     One(Vec<usize>),
     /// Under different chains, or copied by a pattern: no one frame.
     Many,
+    /// Under none: a member of the deliverable, or in one. Copies of it that the deliverable also moves
+    /// (`assembly(a, move(a, …))`) are parts of their own.
+    Member,
+}
+
+/// Whether the shape is another one, put somewhere else.
+fn moves(kind: &crate::ir::ShapeKind) -> bool {
+    use crate::ir::ShapeKind;
+    matches!(
+        kind,
+        ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. }
+    )
+}
+
+/// Whether the shape is another one several times.
+fn copies(kind: &crate::ir::ShapeKind) -> bool {
+    use crate::ir::ShapeKind;
+    matches!(
+        kind,
+        ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }
+    )
 }
 
 /// Every shape's [`Frame`] in the deliverables `roots` (the design's inferred root when
-/// empty). Each shape's frame only ever goes `Unseen → One → Many`, so the walk ends;
-/// deterministic.
-fn deliverable_frames(design: &Design, roots: &[crate::ir::ShapeId]) -> Vec<Frame> {
-    use crate::ir::ShapeKind;
+/// empty): first the members, then what the placing shapes among them carry. The frame of
+/// what they carry only ever goes `Unseen → One → Many`, so the walk ends; deterministic.
+fn deliverable_frames(design: &Design, roots: &[ShapeId]) -> Vec<Frame> {
     let mut frames = vec![Frame::Unseen; design.shapes.len()];
-    let roots: Vec<crate::ir::ShapeId> = if roots.is_empty() {
+    let mut open: Vec<ShapeId> = if roots.is_empty() {
         crate::history::assembly_root(design).into_iter().collect()
     } else {
         roots.to_vec()
     };
     let mut work: Vec<usize> = Vec::new();
-    let merge = |frames: &mut Vec<Frame>, work: &mut Vec<usize>, id: usize, f: Frame| {
-        let Some(slot) = frames.get_mut(id) else {
-            return;
+    while let Some(id) = open.pop() {
+        let Some(shape) = design.shapes.get(id.0) else {
+            continue;
         };
-        let next = match (&*slot, &f) {
-            (Frame::Unseen, _) => f,
-            (Frame::Many, _) => return,
-            (a, b) if a == b => return,
-            _ => Frame::Many,
-        };
-        *slot = next;
-        work.push(id);
-    };
-    for r in roots {
-        merge(&mut frames, &mut work, r.0, Frame::One(Vec::new()));
+        if frames[id.0] == Frame::Member {
+            continue;
+        }
+        frames[id.0] = Frame::Member;
+        if copies(&shape.kind) || moves(&shape.kind) {
+            work.push(id.0);
+        } else {
+            open.extend(&shape.inputs);
+        }
     }
     while let Some(id) = work.pop() {
         let Some(shape) = design.shapes.get(id) else {
             continue;
         };
-        let child = match (&frames[id], &shape.kind) {
-            (Frame::Unseen, _) => continue,
-            (Frame::Many, _)
-            | (_, ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }) => {
-                Frame::Many
-            }
-            (
-                Frame::One(chain),
-                ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } | ShapeKind::Mirror { .. },
-            ) => {
-                let mut c = chain.clone();
-                c.push(id);
-                Frame::One(c)
-            }
-            (Frame::One(chain), _) => Frame::One(chain.clone()),
-        };
+        let mut child = frames[id].clone();
+        if copies(&shape.kind) {
+            child = Frame::Many;
+        } else if moves(&shape.kind) {
+            child = match child {
+                Frame::One(mut chain) => {
+                    chain.push(id);
+                    Frame::One(chain)
+                }
+                Frame::Member => Frame::One(vec![id]),
+                other => other,
+            };
+        }
         for input in &shape.inputs {
-            merge(&mut frames, &mut work, input.0, child.clone());
+            let Some(slot) = frames.get_mut(input.0) else {
+                continue;
+            };
+            let next = match slot {
+                Frame::Member | Frame::Many => continue,
+                Frame::Unseen => child.clone(),
+                Frame::One(_) if *slot == child => continue,
+                Frame::One(_) => Frame::Many,
+            };
+            *slot = next;
+            work.push(input.0);
         }
     }
     frames
 }
 
-/// Whether the deliverable moves `a` and `b` alike (one chain each, the same; a shape in
-/// no deliverable stands where it was built, as one under no placing shape).
-fn same_frame(frames: &[Frame], a: crate::ir::ShapeId, b: crate::ir::ShapeId) -> bool {
-    let of = |id: crate::ir::ShapeId| match frames.get(id.0) {
-        None | Some(Frame::Unseen) => Some(Vec::new()),
-        Some(Frame::One(c)) => Some(c.clone()),
+/// The end of a verdict on a member of which there are copies ([`Frame::Member`]).
+const COPIED: &str = "; the deliverable also holds a copy of an operand that it moves elsewhere, \
+                      which is a part of its own and not measured here";
+
+/// Whether the deliverable moves a copy of its member `id` elsewhere, other than as `other` or a part
+/// of it.
+fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool {
+    if pose.frames.get(id.0) != Some(&Frame::Member) {
+        return false;
+    }
+    let root = crate::history::assembly_root(&pose.scoped);
+    let mut open: Vec<(ShapeId, bool)> = root.into_iter().map(|root| (root, false)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((at, moved)) = open.pop() {
+        if at == id && moved {
+            return true;
+        }
+        if at == id || at == other || !seen.insert((at, moved)) {
+            continue;
+        }
+        if let Some(shape) = design.shapes.get(at.0) {
+            let moved = moved || moves(&shape.kind) || copies(&shape.kind);
+            open.extend(shape.inputs.iter().map(|&input| (input, moved)));
+        }
+    }
+    false
+}
+
+/// The one chain that shape `id` stands under; a shape in no deliverable stands where it was built, as
+/// a member does. `None`: there is no such one.
+fn chain(frames: &[Frame], id: ShapeId) -> Option<&[usize]> {
+    match frames.get(id.0) {
+        None | Some(Frame::Unseen | Frame::Member) => Some(&[]),
+        Some(Frame::One(chain)) => Some(chain),
         Some(Frame::Many) => None,
-    };
-    matches!((of(a), of(b)), (Some(x), Some(y)) if x == y)
+    }
+}
+
+/// Whether the deliverable moves `a` and `b` alike.
+fn same_frame(frames: &[Frame], a: ShapeId, b: ShapeId) -> bool {
+    let of_a = chain(frames, a);
+    of_a.is_some() && of_a == chain(frames, b)
+}
+
+/// Whether one of the deliverables holds the shape.
+fn is_seen(frames: &[Frame], id: ShapeId) -> bool {
+    !matches!(frames.get(id.0), None | Some(Frame::Unseen))
 }
 
 /// Whether obligation `o` is CONSERVATIVE when measured on a mechanism's assembly CHECK
@@ -1803,6 +2022,7 @@ pub fn discharge_with_check_view(
     if !crate::mounting::applies(design) {
         return discharge_with(design, backend, opts);
     }
+    let design = &*scoped_to_emitted(design, &opts.roots);
     let view = crate::mechanism::check_view(design);
     if view == *design {
         return discharge_with(design, backend, opts);
@@ -1892,10 +2112,17 @@ fn merge_in_order(
     }
     let mut notes = viewed.notes;
     notes.extend(real.notes);
+    let mut unbuilt = viewed.unbuilt;
+    for why in real.unbuilt {
+        if !unbuilt.contains(&why) {
+            unbuilt.push(why);
+        }
+    }
     DischargeReport {
         results,
         warnings,
         notes,
+        unbuilt,
     }
 }
 
@@ -2021,6 +2248,7 @@ pub fn discharge_fem(design: &Design, runs: &[FemCaseRun]) -> DischargeReport {
         results,
         warnings: Vec::new(),
         notes: Vec::new(),
+        ..DischargeReport::default()
     }
 }
 
@@ -2721,28 +2949,31 @@ fn decided_obligation(
 /// How many overlapping pairs a report lists.
 const WITHIN_PAIRS_LISTED: usize = 5;
 
-/// Discharge `interference(x) <op> threshold`: the volume the solids of `x` share pair by
-/// pair, and — when any do — the largest overlapping pairs BY NAME (the members of the
-/// union they lie in, [`crate::step_names`]) and where they meet. `x`'s placed handle is
-/// the lowering's own compound (the union tree's nesting).
-fn discharge_within(
+/// Discharge `interference(x) <op> threshold` on `x`'s placed handle `h` (the lowering's own
+/// compound, nested like the union tree): the volume the solids of `x` share pair by pair, and —
+/// when any do — the largest overlapping pairs BY NAME (the members of the union they lie in,
+/// [`crate::step_names`]) and where they meet.
+fn layout_result(
     design: &Design,
     obligation: &Obligation,
-    placements: &Placements,
+    pred: &ObligationPredicate,
+    h: Handle,
     backend: &mut impl GeometryBackend,
 ) -> ObligationResult {
-    let Some(pred) = &obligation.predicate else {
-        return discharge_one(obligation, placements, backend);
-    };
-    let Some(h) = placement_of(placements, pred.a) else {
-        return discharge_one(obligation, placements, backend);
-    };
-    let pairs = match backend.interference_within(h) {
-        Ok(p) => p,
-        Err(_) => return discharge_one(obligation, placements, backend),
-    };
-    let tree = crate::step_names::named_tree(design, pred.a, "");
-    within_result(obligation, pred, &pairs, tree.as_ref(), None)
+    match backend.interference_within(h) {
+        Ok(pairs) => {
+            let tree = crate::step_names::named_tree(design, pred.a, "");
+            within_result(obligation, pred, &pairs, tree.as_ref(), None)
+        }
+        Err(e) => indeterminate_obligation(
+            obligation,
+            &format!(
+                "could not measure {}: {}; left indeterminate, not silently passed",
+                pred.metric.name(),
+                e.message
+            ),
+        ),
+    }
 }
 
 /// The result of `interference(x) <op> threshold` from its overlapping solid pairs (`tree`
@@ -3748,9 +3979,13 @@ pub(crate) fn fills_own_place(
 /// INDETERMINATE, never a number.
 ///
 /// The mass is the SOLID mass (density × volume): an UPPER bound for an FDM part printed
-/// with sparse infill, so on such a part only `<=` / `<` can be proven — a `>=`, `>` or
-/// `==` claim is INDETERMINATE (named), never a pass on an overstated value. Nor does the solid
-/// mass violate a `<=`: only what the members without sparse infill hold does.
+/// with sparse infill. How much lighter the print is, is not known, so the part weighs something
+/// between what its members without sparse infill hold and that: an obligation is decided where
+/// both say the same, else INDETERMINATE (named).
+///
+/// `reference(…)` geometry in the part is not made, but the obligation names a part that holds it. So
+/// the part is measured without it and with it, both are told, and again both have to say the same.
+/// A part that is nothing but reference geometry is what was asked for.
 fn discharge_physical(
     design: &Design,
     obligation: &Obligation,
@@ -3758,6 +3993,82 @@ fn discharge_physical(
     resolver: &crate::ir::ManufacturingResolver<'_>,
     backend: &mut impl GeometryBackend,
     memo: &mut VolumeMemo,
+) -> ObligationResult {
+    let references = not_made(design, memo.roots.iter().copied().chain([pred.a]));
+    let (names, nothing_else) = references_in(design, pred.a, &references);
+    let nothing = Default::default();
+    let mut of = |but| physical_without(design, obligation, pred, resolver, backend, memo, but);
+    let all = of(&nothing);
+    if names.is_empty() || nothing_else {
+        return all;
+    }
+    let made = of(&references);
+    let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let mut detail = format!(
+        "without its reference geometry ({}), which is not made: {}; with it: {}",
+        names.join(", "),
+        made.detail,
+        all.detail
+    );
+    let status = if made.status == all.status {
+        made.status
+    } else {
+        detail +=
+            "; the two do not say the same: left indeterminate (ask for the part without its \
+                   reference geometry, or for each by itself)";
+        Status::Indeterminate
+    };
+    ObligationResult {
+        status,
+        detail,
+        ..made
+    }
+}
+
+/// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
+/// screws or mechanism joints imports too) in all of them: they are not made.
+pub(crate) fn not_made(
+    design: &Design,
+    roots: impl Iterator<Item = ShapeId>,
+) -> std::collections::BTreeSet<ShapeId> {
+    if design.references.is_empty() && design.imported_assets.is_empty() {
+        return Default::default();
+    }
+    crate::part_plan::reference_only(design, roots, |shape| design.is_environment(shape))
+}
+
+/// The names of those of the `references` that the part `root` holds, copies of one part under one
+/// name, and whether it holds nothing else.
+pub(crate) fn references_in(
+    design: &Design,
+    root: ShapeId,
+    references: &std::collections::BTreeSet<ShapeId>,
+) -> (std::collections::BTreeSet<String>, bool) {
+    if references.is_empty() {
+        return (Default::default(), false);
+    }
+    let graph = crate::assembly::build_graph_for(design, root);
+    let names = crate::assembly::member_display_names(design, &graph);
+    let is_reference = |shape: ShapeId| references.contains(&shape);
+    let inside = graph.parts.iter().zip(names);
+    let inside = inside.filter(|(part, _)| is_reference(part.shape));
+    (
+        inside
+            .map(|(_, name)| crate::part_plan::base_name(&name))
+            .collect(),
+        graph.parts.iter().all(|part| is_reference(part.shape)),
+    )
+}
+
+/// [`discharge_physical`] of the part without the leaf members `but`.
+fn physical_without(
+    design: &Design,
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    resolver: &crate::ir::ManufacturingResolver<'_>,
+    backend: &mut impl GeometryBackend,
+    memo: &mut VolumeMemo,
+    but: &std::collections::BTreeSet<ShapeId>,
 ) -> ObligationResult {
     let metric = pred.metric.name();
     let indeterminate = |detail: String| ObligationResult {
@@ -3777,11 +4088,10 @@ fn discharge_physical(
              not silently passed"
         ))
     };
-    let mut solids =
-        match PartSolids::measure(design, backend, memo, &[pred.a], &Default::default()) {
-            Ok(solids) => solids,
-            Err(message) => return unmeasured(message),
-        };
+    let mut solids = match PartSolids::measure(design, backend, memo, &[pred.a], but) {
+        Ok(solids) => solids,
+        Err(message) => return unmeasured(message),
+    };
     // Of each leaf, at least and at most: the density is 1 where only the volume is asked for, and
     // what is printed with sparse infill holds something, but nobody knows how much.
     let mut densities: std::collections::BTreeMap<ShapeId, (f64, f64)> = Default::default();
@@ -3829,10 +4139,13 @@ fn discharge_physical(
     let decide = |(low, high): (f64, f64)| {
         verdict_between([low, high], threshold, |v| evaluate_physical(v, pred))
     };
-    let one_sided = sparse.is_some() && !matches!(pred.op, CompareOp::Le | CompareOp::Lt);
-    // Only what lies between the two needs a look at what the members share.
+    // Only what lies between the two needs a look at what the members share. (Where all of the part is
+    // printed with sparse infill, and even the least its solids can hold leaves it open, that says no
+    // more.)
     let mut whatever = "";
-    if one_sided || decide(of_made(&solids)) != Status::Indeterminate {
+    let all_sparse = densities.values().all(|(least, _)| *least == 0.0);
+    let open = all_sparse && decide((0.0, of_solid(&solids).0)) == Status::Indeterminate;
+    if open || decide(of_made(&solids)) != Status::Indeterminate {
         if solids.bodies.iter().any(|b| b.members.len() > 1) {
             whatever = " whatever its solids share";
         }
@@ -3877,38 +4190,34 @@ fn discharge_physical(
             pairs_text(&pairs, tree.as_ref())
         )
     };
-    if let Some(infill) = sparse.filter(|_| one_sided) {
-        return ObligationResult {
-            measured: Some(nearer),
-            ..indeterminate(format!(
-                "the {metric} is of the SOLID part ({m}); printed with {} % infill it is lower, \
-                 so only an upper bound (`<=` / `<`) can be proven — `{op}` is left \
-                 indeterminate{overlaps}",
-                trim(infill * 100.0),
-            ))
-        };
-    }
     let solid = if sparse.is_some() {
         " (solid part: an upper bound of the printed one)"
     } else {
         ""
     };
-    let detail = match status {
-        Status::Pass => {
-            format!("measured {metric} {m}{solid} satisfies required {op} {t}{unit}")
-        }
-        Status::Fail if sparse.is_some() => format!(
-            "measured {metric} {m}{solid} violates required {op} {t}{unit}: what of it is printed \
-             solid or not printed holds {}{unit} alone",
+    // What the lighter end decides, of a part with sparse infill.
+    let alone = match sparse.is_some() && evaluate_physical(at_least, pred) == status {
+        true if at_least > threshold => format!(
+            ": what of it is printed solid or not printed holds {}{unit} alone",
             show(at_least)
         ),
-        Status::Fail => {
-            format!("measured {metric} {m} violates required {op} {t}{unit}")
+        _ => String::new(),
+    };
+    let detail = match status {
+        Status::Pass => {
+            format!("measured {metric} {m}{solid} satisfies required {op} {t}{unit}{alone}")
         }
-        // (The solid part would violate it for sure.)
-        Status::Indeterminate if sparse.is_some() && decide((low, high)) == Status::Fail => {
+        Status::Fail => {
+            format!("measured {metric} {m}{solid} violates required {op} {t}{unit}{alone}")
+        }
+        // (The solid part would decide it.)
+        Status::Indeterminate if sparse.is_some() && decide((low, high)) != status => {
+            let over = match decide((low, high)) {
+                Status::Fail if low > threshold => ", over",
+                _ => ", for",
+            };
             format!(
-                "the {metric} is of the SOLID part ({m}), over the required {op} {t}{unit}; printed \
+                "the {metric} is of the SOLID part ({m}){over} the required {op} {t}{unit}; printed \
                  with {} % infill it is lower, and by how much is not known: left indeterminate",
                 trim(sparse.unwrap_or(1.0) * 100.0),
             )
@@ -3934,7 +4243,8 @@ fn discharge_physical(
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured: (one_number || status != Status::Indeterminate).then_some(nearer),
+        measured: (one_number || sparse.is_some() || status != Status::Indeterminate)
+            .then_some(nearer),
         threshold: Some(threshold),
         metric: Some(pred.metric),
         detail: format!("{detail}{overlaps}"),
@@ -4844,6 +5154,45 @@ mod tests {
             "{}",
             r[5].detail
         );
+    }
+
+    // Value: protects=what is known of a part with sparse infill decides a lower bound: not even the solid
+    // part is heavy enough, or what is printed solid is alone; fails_when=every `>=` on such a part is
+    // INDETERMINATE (issue #102), or the solid weight passes one; why_new=the tests above ask for upper
+    // bounds, and for a lower one the solid part meets; seam=physical_without; no_claim=as above
+    #[test]
+    fn what_a_sparse_part_cannot_weigh_violates_a_lower_bound() {
+        // As above: `b` weighs up to 0.01216 N, and `c` just that.
+        let d = design_of(&mass_program(
+            "0.2",
+            "c.process = fdm { infill: 1.0 };
+             obligation(weight(b) >= 0.02N, fdm);
+             obligation(weight(b) > 0.0121N, fdm);
+             obligation(weight(b) == 0.02N, fdm);
+             obligation(weight(b) == 0.01N, fdm);
+             obligation(weight(pair) >= 0.012N, fdm);
+             obligation(weight(pair) >= 0.013N, fdm);
+             obligation(weight(pair) >= 0.025N, fdm);
+             obligation(weight(pair) == 0.012N, fdm);",
+        ));
+        let r = discharge(&d, &mut FakeBackend::with_volume(1000.0)).results;
+        use Status::{Fail, Indeterminate, Pass};
+        let status: Vec<Status> = r.iter().map(|r| r.status).collect();
+        let want = [
+            Fail,
+            Indeterminate,
+            Fail,
+            Indeterminate,
+            Pass,
+            Indeterminate,
+            Fail,
+            Fail,
+        ];
+        assert_eq!(status, want, "{r:#?}");
+        let told = "printed solid or not printed holds 0.0121602N alone";
+        assert!(r[4].detail.contains(told), "{}", r[4].detail);
+        assert!(r[7].detail.contains(told), "{}", r[7].detail);
+        assert!(!r[0].detail.contains("alone"), "{}", r[0].detail);
     }
 
     #[test]

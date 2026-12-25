@@ -5970,6 +5970,7 @@ fn discharge_obligations_with_backend(
     roots: &[datum_core::ir::ShapeId],
     backend: Option<&mut datum_occt::OcctBackend>,
 ) -> ExitCode {
+    use datum_core::discharge::Status;
     if design.obligations.is_empty() {
         println!("OK: no obligations to discharge");
         return ExitCode::SUCCESS;
@@ -5987,7 +5988,7 @@ fn discharge_obligations_with_backend(
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
         fem: fem.then(simulate::fem_run_options),
-        roots: roots.to_vec(),
+        ..datum_core::discharge::DischargeOptions::on_emitted(roots.to_vec())
     };
     // A mechanism design measures only the forms that are CONSERVATIVE on its check view
     // there (printed threads as their envelope cylinders, screwed parts as their turn
@@ -6020,6 +6021,9 @@ fn discharge_obligations_with_backend(
     }
 
     print_obligation_results(&report, source);
+    if !report.unbuilt.is_empty() {
+        eprint!("{}", render_all_mapped(&report.unbuilt, source));
+    }
 
     let not_run = report
         .results
@@ -6040,23 +6044,23 @@ fn discharge_obligations_with_backend(
             )
         );
     }
-    if report.has_hard_failure() {
-        eprintln!("error: one or more obligations FAILED against the built geometry");
-        ExitCode::FAILURE
-    } else if report.indeterminate() > 0 {
+    let status = report.status();
+    match status {
+        Status::Fail => eprintln!("error: one or more obligations FAILED against the built geometry"),
         // Indeterminate is NOT a pass: the design was never measured, so exit 3
         // (distinct from 1 = a measured violation, 0 = measured + passed). CI
         // must not green-light a design whose obligations could not be measured.
-        eprintln!(
+        Status::Indeterminate if report.indeterminate() > 0 => eprintln!(
             "error: {} obligation(s) could NOT be measured (indeterminate); the design was not \
              verified — exit 3",
             report.indeterminate()
-        );
-        ExitCode::from(EXIT_INDETERMINATE)
-    } else {
-        println!("OK: all obligations discharged against the built geometry");
-        ExitCode::SUCCESS
+        ),
+        Status::Indeterminate => eprintln!(
+            "error: an emitted deliverable could NOT be built, so the design was not verified — exit 3"
+        ),
+        Status::Pass => println!("OK: all obligations discharged against the built geometry"),
     }
+    status_exit(status)
 }
 
 fn print_obligation_results(report: &datum_core::discharge::DischargeReport, source: &SourceMap) {
