@@ -459,11 +459,14 @@ pub(crate) fn change_transition(
     let mut tochange = true;
     let f = topods::face(&ds.shape(face_index, true))?;
     let arc = precedant.arc()?;
-    let p_curve1 = get_curve_on_surface(arc, &f);
-    let p_curve2 = get_curve_on_surface(&arc.reversed(), &f);
-    let same = match (&p_curve1, &p_curve2) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
+    // A pcurve that the edge does not hold itself is made for each call, in the C++ as another object each time.
+    let p_curve = |e: &Edge| {
+        let (pc, _, _, stored) = if f.is_null() { (None, 0.0, 0.0, false) } else { brep_tool::curve_on_surface(e, &f) };
+        (pc, stored)
+    };
+    let same = match (p_curve(arc), p_curve(&arc.reversed())) {
+        ((Some(a), true), (Some(b), true)) => Arc::ptr_eq(&a, &b),
+        ((None, _), (None, _)) => true,
         _ => false,
     };
     if !same {
