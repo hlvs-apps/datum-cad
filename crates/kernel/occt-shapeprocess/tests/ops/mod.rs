@@ -11,6 +11,7 @@ use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalys
 
 use occt_shapefix::{
     shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+use occt_shapeprocess::shape_custom::{self as sc, ConvertToBSpline, Restriction, RestrictionParameters};
 use occt_shapeupgrade::shell_sewing::apply_sewing;
 use occt_shapeupgrade::{AreaOptions, BezierModes, ContinuityOptions, RemoveInternalWires, RemoveLocations, ShapeDivide, UnifySameDomain};
 
@@ -319,6 +320,38 @@ fn divide(k: &str, s: &Shape, said: &mut String) -> R {
     Ok(d.result().clone())
 }
 
+/// custom-<...>, as in the oracle.
+fn custom(k: &str, s: &Shape) -> R {
+    let mut p = RestrictionParameters::default();
+    match k {
+        "direct" => return Ok(sc::direct_faces(s)?),
+        "scale" => return Ok(sc::scale_shape(s, 2.5)?),
+        "revolution" => return Ok(sc::convert_to_revolution(s)?),
+        "elementary" => return Ok(sc::swept_to_elementary(&sc::convert_to_revolution(s)?)?),
+        "bspline" => return Ok(sc::convert_to_bspline(s, &ConvertToBSpline::default())?),
+        "planes" => return Ok(sc::convert_to_bspline(s, &ConvertToBSpline { extrusion: true, revolution: false, offset: false, plane: true })?),
+        "elementaries" => p = RestrictionParameters { plane: true, cone: true, sphere: true, cylinder: true, torus: true, bezier_surface: true, ..p },
+        "untrimmed" => p = RestrictionParameters { segment_surface: false, extrusion: false, revolution: false, ..p },
+        "conics" => p = RestrictionParameters { curve3d: false, curve2d: false, offset_surface: false, offset_curve3d: false, ..p },
+        _ => {}
+    }
+    let c1 = occt_geom::Shape::C1;
+    let (max_degree, max_segments, priority_degree) = if k == "segments" { (3, 20, false) } else { (5, 200, true) };
+    let r = Restriction {
+        tol3d: 1e-3,
+        tol2d: 1e-4,
+        max_degree,
+        max_segments,
+        continuity3d: c1,
+        continuity2d: c1,
+        priority_degree,
+        convert_rational: k == "conics",
+        parameters: p,
+        ..Restriction::default()
+    };
+    Ok(sc::bspline_restriction(s, r)?)
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
@@ -375,6 +408,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         _ if op.starts_with("unify") => unify(op, s, said),
+        _ if op.starts_with("custom-") => custom(&op[7..], s),
         _ if op.starts_with("divide-") => divide(&op[7..], s, said),
         "internalwires" => {
             let mut r = RemoveInternalWires::new(s);

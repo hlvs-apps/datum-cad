@@ -1,2 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ShapeCustom, ShapeProcess, ShapeProcessAPI and ShapeAlgo of TKShHealing.
+
+pub mod error;
+pub mod shape_custom;
+
+pub use error::{Error, Result};

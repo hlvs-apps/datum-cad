@@ -15,6 +15,8 @@
 #include <ShapeBuild_ReShape.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
+#include <ShapeCustom.hxx>
+#include <ShapeCustom_RestrictionParameters.hxx>
 #include <ShapeFix.hxx>
 #include <ShapeFix_EdgeConnect.hxx>
 #include <ShapeFix_EdgeProjAux.hxx>
@@ -109,7 +111,27 @@ static TopoDS_Shape divide(const std::string &k, const TopoDS_Shape &s) {
   return d->Result();
 }
 
+// custom-<direct, scale, revolution, elementary, bspline, planes, restrict, segments, elementaries, untrimmed, conics>
+static TopoDS_Shape custom(const std::string &k, const TopoDS_Shape &s) {
+  if (k == "direct") return ShapeCustom::DirectFaces(s);
+  if (k == "scale") return ShapeCustom::ScaleShape(s, 2.5);
+  if (k == "revolution") return ShapeCustom::ConvertToRevolution(s);
+  if (k == "elementary") return ShapeCustom::SweptToElementary(ShapeCustom::ConvertToRevolution(s));
+  if (k == "bspline") return ShapeCustom::ConvertToBSpline(s, true, true, true);
+  if (k == "planes") return ShapeCustom::ConvertToBSpline(s, true, false, false, true);
+  occ::handle<ShapeCustom_RestrictionParameters> p = new ShapeCustom_RestrictionParameters;
+  if (k == "elementaries") {
+    p->ConvertPlane() = p->ConvertConicalSurf() = p->ConvertSphericalSurf() = p->ConvertCylindricalSurf() = p->ConvertToroidalSurf() = true;
+    p->ConvertBezierSurf() = true;
+  }
+  if (k == "untrimmed") p->SegmentSurfaceMode() = p->ConvertExtrusionSurf() = p->ConvertRevolutionSurf() = false;
+  if (k == "conics") p->ConvertCurve3d() = p->ConvertCurve2d() = p->ConvertOffsetSurf() = p->ConvertOffsetCurv3d() = false;
+  bool seg = k == "segments";
+  return ShapeCustom::BSplineRestriction(s, 1e-3, 1e-4, seg ? 3 : 5, seg ? 20 : 200, GeomAbs_C1, GeomAbs_C1, !seg, k == "conics", p);
+}
+
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("custom-", 0) == 0) return custom(op.substr(7), s);
   if (op.rfind("divide-", 0) == 0) return divide(op.substr(7), s);
   if (op == "internalwires") {
     ShapeUpgrade_RemoveInternalWires r(s);
