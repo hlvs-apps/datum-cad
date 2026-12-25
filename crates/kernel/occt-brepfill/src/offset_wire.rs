@@ -1555,7 +1555,16 @@ fn check_bad_edges(spine: &Face, offset: f64, locus: &BisectingLocus, link: &Lin
                 }
                 Ok(false)
             };
-            if is_bad(first)? || is_bad(last)? {
+            // OCCT looks at the ends only, because the edges are cut at the extrema of their curvature. The cuts miss
+            // an extremum at a knot, where the curvature has a corner.
+            let mut is_any = is_bad(first)? || is_bad(last)?;
+            for w in ac.intervals(Continuity::C3)?.windows(2) {
+                const N: i32 = 8;
+                for i in 0..N {
+                    is_any = is_any || is_bad(w[0] + (w[1] - w[0]) * f64::from(i) / f64::from(N))?;
+                }
+            }
+            if is_any {
                 bad.push(se.clone());
                 map.add(se);
             }

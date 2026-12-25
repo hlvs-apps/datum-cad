@@ -250,7 +250,7 @@ fn random_plates() {
 }
 
 /// The faces of the goldens. An edge that bends more than the distance allows may become a chain of segments that keeps
-/// to about a hundredth of the distance (BRepFill_OffsetWire).
+/// to a hundredth of the distance (BRepFill_OffsetWire), and is a little farther off where two of them meet.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn parallels_have_their_distance() {
@@ -275,12 +275,7 @@ fn parallels_have_their_distance() {
             for d in ds {
                 n += 1;
                 let f = topods::face(&brep_tools::read(c[brep].as_str().unwrap()).unwrap().shape).unwrap();
-                // Here a wire does not close, in OCCT too: an error, no wrong wire.
-                if name == "spline4" && d < -6.0 {
-                    assert!(fault(&f, d, 1e-3).is_some_and(|e| e.contains("not closed")));
-                    continue;
-                }
-                if let Some(e) = fault(&f, d, 1e-3 + if curved { 0.025 * d.abs() } else { 0.0 }) {
+                if let Some(e) = fault(&f, d, 1e-3 + if curved { 0.02 * d.abs() } else { 0.0 }) {
                     bad.push(format!("{name} {d}: {e}"));
                 }
             }

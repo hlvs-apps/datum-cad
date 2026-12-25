@@ -89,7 +89,7 @@ fn check(c: &mut Count, label: &str, want: &Value, got: Result<(bool, Option<(St
 /// in occt-offset/tests/offset2d_true.rs.
 fn may_differ(name: &str, holes: bool, join: JoinType) -> bool {
     let curved = ["ellipse", "ell", "spline", "open-spline"].iter().any(|n| name.starts_with(n));
-    curved && join == JoinType::Arc
+    curved
         || holes && (join == JoinType::Intersection || name.ends_with("-turned"))
         || ["ring-off", "hole0", "circle-in-square"].contains(&name)
 }
