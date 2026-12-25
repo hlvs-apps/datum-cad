@@ -430,6 +430,11 @@ impl WireOrder {
                     }
                 }
 
+                if main_loop_it1 == 0 {
+                    // No loop is at a distance that can be compared. OCCT goes on with the place 0 of its lists.
+                    self.stat = -10;
+                    return;
+                }
                 let lp = loops.remove(loop_num1);
                 let factor = if direct1 { 1 } else { -1 };
                 let lp_len = lp.len();

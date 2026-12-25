@@ -103,6 +103,11 @@ pub struct TangentialDeflection {
     pub pso_runs: i32,
 }
 
+/// The points of a curve and the corrections of a step end here. OCCT goes on for ever where the numbers of the curve are
+/// infinite or none.
+const MAX_POINTS: usize = 1_000_000;
+const MAX_CORRECTIONS: usize = 1000;
+
 impl TangentialDeflection {
     /// GCPnts_TangentialDeflection(C, U1, U2, AngularDeflection, CurvatureDeflection, MinimumOfPoints, UTol,
     /// MinLen). OCCT's "Zero Deflection" check is a Raise_if (compiled out in release): not reproduced either.
@@ -390,6 +395,9 @@ impl TangentialDeflection {
         let mut prev_point = *self.points.last().unwrap();
 
         while more_points {
+            if self.points.len() > MAX_POINTS {
+                return Err(Error::NotDone("GCPnts_TangentialDeflection: too many points"));
+            }
             idx[0] = interval_idx(u1, &intervs, idx[0]);
             u2 += du;
             if u2 >= self.last_u {
@@ -406,7 +414,12 @@ impl TangentialDeflection {
             let mut too_large = false;
             let mut correction = true;
             let mut too_small = false;
+            let mut nb_corrections = 0;
             loop {
+                nb_corrections += 1;
+                if nb_corrections > MAX_CORRECTIONS {
+                    return Err(Error::NotDone("GCPnts_TangentialDeflection: no step is right"));
+                }
                 if need_check {
                     idx[1] = interval_idx(u2, &intervs, idx[0]);
                     if idx[1] > idx[0] {
