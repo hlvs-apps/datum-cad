@@ -416,6 +416,7 @@ dependencies = [
  "occt-blend",
  "occt-bnd",
  "occt-bop",
+ "occt-bopds",
  "occt-brepadaptor",
  "occt-brepalgo",
  "occt-brepbuilder",

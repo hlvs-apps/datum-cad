@@ -1056,7 +1056,7 @@ impl Builder {
             let okfin = (!forward && !inside)
                 || on_rst(line.end_point_on_first(), line.end_point_on_second())
                 || (*last - lpointpar) < 10.0 * tol_guide;
-            let factor = 1.0 / f64::from(nbptmin + 1);
+            let factor = 1.0 / (nbptmin + 1) as f64;
             if !okdeb || !okfin || nbpnt == 1 {
                 // It drags: once more without the controls, with a step that may do.
                 if tchernobyl {
