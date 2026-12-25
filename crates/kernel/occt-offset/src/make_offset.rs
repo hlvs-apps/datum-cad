@@ -1341,9 +1341,12 @@ impl MakeOffset {
             let (mut loe, mut loe2) = (Vec::new(), Vec::new());
             self.init_offset_edge.last_image(&an_edge, &mut loe);
             self.image_offset.last_image(loe.last().ok_or(null.clone())?, &mut loe2);
-            let mut oe = topods::edge(loe2.last().ok_or(null.clone())?)?;
+            let mut oe = there(topods::edge(loe2.last().ok_or(null.clone())?)?, "BRepOffset_MakeOffset::MakeMissingWalls")?;
             let (mut v4, mut v3) = top_exp::vertices(&oe, false);
             let (mut v1, mut v2) = top_exp::vertices(&an_edge, false);
+            if v1.is_null() || v2.is_null() {
+                return Err(null);
+            }
             let (c, af, al) = bt::curve_transformed(&an_edge)?;
             if v3.is_null() && v4.is_null() {
                 // The offset edge gets its vertices when it is cut at its crossings. Where that has failed, it gets
@@ -1359,6 +1362,9 @@ impl MakeOffset {
                 bb.range(&oe, af, al, false)?;
                 oe.set_orientation(oe_ori);
                 (v4, v3) = top_exp::vertices(&oe, false);
+            }
+            if v3.is_null() || v4.is_null() {
+                return Err(null);
             }
             if let Some(c) = c.as_ref().filter(|c| !c.is_closed() && !c.is_periodic()) {
                 let pnt_f = bt::pnt(&v1);
@@ -1929,7 +1935,8 @@ impl MakeOffset {
             for e in Explorer::find(&f, ShapeEnum::Edge) {
                 let e = topods::edge(&e)?;
                 if bt::degenerated(&e) {
-                    bad3d_pnts.push(bt::pnt(&top_exp::first_vertex(&e, false)));
+                    let v = there(top_exp::first_vertex(&e, false), "BRepOffset_MakeOffset::CheckInputData")?;
+                    bad3d_pnts.push(bt::pnt(&v));
                 }
             }
             for i in 0..=pnt_per_dim {
@@ -2178,6 +2185,15 @@ fn cmax(a: f64, b: f64) -> f64 {
         b
     } else {
         a
+    }
+}
+
+/// The shape, or an error when it is null, where C++ would read through the null handle.
+fn there<T: std::ops::Deref<Target = Shape>>(s: T, what: &'static str) -> Result<T> {
+    if s.is_null() {
+        Err(Error::NullObject(what))
+    } else {
+        Ok(s)
     }
 }
 
@@ -2611,7 +2627,7 @@ pub fn trim_edges(
                         return Ok(false);
                     }
                 } else {
-                    let an_edge = topods::edge(&ne)?;
+                    let an_edge = there(topods::edge(&ne)?, "TrimEdges")?;
                     if BRepAdaptorCurve::new(&an_edge)?.get_type() == CurveType::Line {
                         let (_, new_edge) = inter2d::extent_edge(&an_edge, the_offset)?;
                         the_e_trim_e_inf.bind(&an_edge, new_edge.into_shape());

@@ -106,6 +106,8 @@ pub enum Error {
     GeomFill(occt_geomfill::Error),
     Approx2(occt_approx2::Error),
     GProp(occt_gprop::Error),
+    Approx(occt_approx::Error),
+    Extrema2(occt_extrema2::Error),
 }
 
 impl fmt::Display for Error {
@@ -139,6 +141,8 @@ impl fmt::Display for Error {
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
             Error::Approx2(e) => write!(f, "approx2: {e}"),
             Error::GProp(e) => write!(f, "gprop: {e}"),
+            Error::Approx(e) => write!(f, "approx: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema2: {e}"),
         }
     }
 }
@@ -175,6 +179,8 @@ from!(
     GeomFill(occt_geomfill::Error),
     Approx2(occt_approx2::Error),
     GProp(occt_gprop::Error),
+    Approx(occt_approx::Error),
+    Extrema2(occt_extrema2::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;
