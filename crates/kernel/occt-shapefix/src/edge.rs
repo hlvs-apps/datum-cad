@@ -722,7 +722,7 @@ pub(crate) fn temp_same_range(edge: &Edge, tolerance: f64) {
 
 /// Puts `new` wherever the edge holds the pcurve `old`. The C++ changes the curve itself, which all holders of the
 /// handle see.
-pub(crate) fn replace_shared_pcurve(e: &Edge, old: &HCurve2d, new: &HCurve2d) {
+pub fn replace_shared_pcurve(e: &Edge, old: &HCurve2d, new: &HCurve2d) {
     use occt_topo::brep::CurveRepresentation as Cr;
     let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) else { return };
     for cr in &mut te.curves {

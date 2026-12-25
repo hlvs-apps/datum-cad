@@ -302,13 +302,14 @@ fn define_patch(wire: &mut ShapeFixWireSegment, code: i32, is_cut_by_u: bool, cu
     }
 }
 
-/// GetGridResolution: a third of the smaller patch beside a joint.
-fn grid_resolution(split_values: &[f64], cut_index: i32) -> Result<f64> {
+/// GetGridResolution: a third of the smaller patch beside a joint. On a closed grid the index can lie past the last joint;
+/// OCCT then reads what stands behind the array, here it is 0.
+fn grid_resolution(split_values: &[f64], cut_index: i32) -> f64 {
     let nb = split_values.len() as i32;
-    let v = |i: i32| split_values.get((i - 1) as usize).copied().ok_or(Error::OutOfRange("ShapeFix_ComposeShell: no such joint"));
-    let left = if cut_index > 1 { v(cut_index)? - v(cut_index - 1)? } else { v(nb)? - v(nb - 1)? };
-    let right = if cut_index < nb { v(cut_index + 1)? - v(cut_index)? } else { v(2)? - v(1)? };
-    Ok(min(left, right) / 3.)
+    let v = |i: i32| split_values.get((i - 1) as usize).copied().unwrap_or(0.);
+    let left = if cut_index > 1 { v(cut_index) - v(cut_index - 1) } else { v(nb) - v(nb - 1) };
+    let right = if cut_index < nb { v(cut_index + 1) - v(cut_index) } else { v(2) - v(1) };
+    min(left, right) / 3.
 }
 
 /// IsSamePatch: can the first edge of the wire lie in one patch with the ranges given; `extend` takes its range in.
@@ -747,14 +748,14 @@ impl ShapeFixComposeShell {
     }
 
     /// The resolutions near a vertex: no more than a third of a patch in the direction that is cut.
-    fn resolutions_at(&self, is_cut_by_u: bool, cut_index: i32, vtol: f64) -> Result<(f64, f64)> {
+    fn resolutions_at(&self, is_cut_by_u: bool, cut_index: i32, vtol: f64) -> (f64, f64) {
         let (mut ures, mut vres) = (self.u_resolution, self.v_resolution);
         if is_cut_by_u {
-            ures = min(ures, grid_resolution(self.grid.u_joint_values(), cut_index)? / vtol);
+            ures = min(ures, grid_resolution(self.grid.u_joint_values(), cut_index) / vtol);
         } else {
-            vres = min(vres, grid_resolution(self.grid.v_joint_values(), cut_index)? / vtol);
+            vres = min(vres, grid_resolution(self.grid.v_joint_values(), cut_index) / vtol);
         }
-        Ok((ures, vres))
+        (ures, vres)
     }
 
     /// SplitWire: cuts the edges of a wire at the parameters `values` (of the edges `indexes`) and gives the vertices
@@ -899,7 +900,7 @@ impl ShapeFixComposeShell {
                         && last_pnt.distance(&self.grid.value_pnt2d(c2d.value(0.5 * (curr_par + last_par))?)?) <= last_vtol;
                     if near_last {
                         v = Some(last_v.clone());
-                        let (ures, vres) = self.resolutions_at(is_cut_by_u, cut_index, last_vtol)?;
+                        let (ures, vres) = self.resolutions_at(is_cut_by_u, cut_index, last_vtol);
                         if is_coincided(&last_pnt2d, &curr_pnt2d, ures, vres, last_vtol)
                             && is_coincided(&last_pnt2d, &c2d.value(0.5 * (curr_par + last_par))?, ures, vres, last_vtol)
                         {
@@ -910,7 +911,7 @@ impl ShapeFixComposeShell {
                         && prev_pnt.distance(&self.grid.value_pnt2d(c2d.value(0.5 * (curr_par + prev_par))?)?) <= prev_vtol
                     {
                         v = Some(prev_v.clone());
-                        let (ures, vres) = self.resolutions_at(is_cut_by_u, cut_index, prev_vtol)?;
+                        let (ures, vres) = self.resolutions_at(is_cut_by_u, cut_index, prev_vtol);
                         if is_coincided(&prev_pnt2d, &curr_pnt2d, ures, vres, prev_vtol)
                             && is_coincided(&prev_pnt2d, &c2d.value(0.5 * (curr_par + prev_par))?, ures, vres, prev_vtol)
                         {
