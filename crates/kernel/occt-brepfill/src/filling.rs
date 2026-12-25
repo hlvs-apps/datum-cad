@@ -21,6 +21,7 @@ use occt_topo::brep::tool;
 use occt_topo::top_exp;
 use occt_topo::{Builder, Edge, Face, IndexedDataMapOfShape, Location, Orientation, Shape, Vertex, Wire};
 
+use crate::helpers::{point, vertex_tolerance};
 use crate::{Error, Result};
 
 /// The numbers of a BRepFill_Filling; [`FillingSettings::default`] holds OCCT's defaults.
@@ -83,14 +84,6 @@ fn bind(m: &mut ShapeMap, k: &Shape, v: Shape) {
             m.add(k, v);
         }
     }
-}
-
-/// BRep_Tool::Pnt, which throws for a null vertex.
-fn point(v: &Vertex) -> Result<Pnt> {
-    if v.is_null() {
-        return Err(Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
-    }
-    Ok(tool::pnt(v))
 }
 
 /// gp_Vec::Angle without the check for a null vector, as in OCCT's libraries: such an angle is no number.
@@ -304,7 +297,7 @@ impl Filling {
                     for (end, place) in ends.iter().zip(&places) {
                         for v in [&a, &b] {
                             let dist = place.distance(&point(v)?);
-                            if dist < tool::tolerance_vertex(end) && dist < tool::tolerance_vertex(v) {
+                            if dist < vertex_tolerance(end)? && dist < vertex_tolerance(v)? {
                                 close = Some(at);
                                 break 'edges;
                             }

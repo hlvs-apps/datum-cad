@@ -15,6 +15,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{self, Edge, Shape, Vertex};
 
+use crate::helpers::{point, vertex_tolerance};
 use crate::location_law::LocationLaw;
 use crate::{Error, Result};
 
@@ -57,7 +58,7 @@ fn section_geometry(section: &Shape) -> Result<Section> {
         if !v.more() {
             return Err(Error::NoSuchObject("BRepFill_SectionPlacement: an empty section"));
         }
-        return Ok(Section::Point(tool::pnt(&topods::vertex(v.current())?)));
+        return Ok(Section::Point(point(&topods::vertex(v.current())?)?));
     };
     if !exp.more() {
         return Ok(Section::Curve(Arc::new(first)));
@@ -67,7 +68,7 @@ fn section_geometry(section: &Shape) -> Result<Section> {
         let e = topods::edge(exp.current())?;
         if let Some(c) = trimmed(&e)? {
             let (vf, vl) = top_exp::vertices(&e, false);
-            let vertex_tol = tool::tolerance_vertex(&vf).max(tool::tolerance_vertex(&vl));
+            let vertex_tol = vertex_tolerance(&vf)?.max(vertex_tolerance(&vl)?);
             if !conv.add(&c, confusion().min(vertex_tol), false, true, 0)? {
                 conv.add(&c, confusion().max(vertex_tol), false, true, 0)?;
             }

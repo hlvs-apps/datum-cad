@@ -4,13 +4,13 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use occt_bnd::geom_bnd_lib::add_curve_range;
+use occt_bnd::geom_bnd_lib::add_curve;
 use occt_bnd::geom_bnd_surface::{add_surface, add_surface_range};
 use occt_bnd::{brep_bnd_lib, BndBox};
 use occt_bop::{Builder as BopBuilder, History, Operation, Section};
 use occt_bopds::bopalgo::pave_filler::{GlueEnum, PaveFiller};
 use occt_brepadaptor::wire_explorer::WireExplorer;
-use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor};
 use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder::make_face::MakeFace;
 use occt_geom::cslib;
@@ -18,7 +18,7 @@ use occt_brepbuilder2::make_wire::MakeWire;
 use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Line, Plane, RectangularTrimmedSurface, Shape as GeomShape, Surface, TrimmedCurve};
+use occt_geom::{Curve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Line, Plane, RectangularTrimmedSurface, Shape as GeomShape, Surface, TrimmedCurve};
 use occt_geomfill::location::LocationDraft;
 use occt_gp::precision::{confusion, infinite};
 use occt_gp::{Ax1, Ax3, Dir, Pln, Pnt, Trsf, Vec3, XYZ};
@@ -31,7 +31,7 @@ use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, MapOfShape};
 use occt_topo::topods::{self, Builder, Edge, Shape, Shell, Wire};
 
 use crate::enums::{ApproxStyle, TransitionStyle};
-use crate::helpers::{children, not_null, orient_closed_solid_shell};
+use crate::helpers::{children, not_null, orient_closed_solid_shell, point};
 use crate::location_law::LocationLaw;
 use crate::section_law::ShapeLaw;
 use crate::sweep::{ShapeGrid, Sweep, TapeMap};
@@ -59,7 +59,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut nb = 0;
     let mut exp = WireExplorer::new(w)?;
     while exp.more() {
-        bary += tool::pnt(exp.current_vertex()).xyz();
+        bary += point(exp.current_vertex())?.xyz();
         nb += 1;
         exp.next()?;
     }
@@ -69,10 +69,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut b = BndBox::new();
     let mut exp = WireExplorer::new(&w.located(Location::new(&tf)))?;
     while exp.more() {
-        let c = BRepAdaptorCurve::new(exp.current())?;
-        let curve = c.geom_curve().curve().ok_or(Error::NullObject("BRepAdaptor_Curve: an edge without a 3D curve"))?;
-        let moved: HCurve = Arc::new(curve.transformed(c.trsf())?);
-        add_curve_range(&GeomAdaptorCurve::new(&moved)?, c.first_parameter(), c.last_parameter(), 0.1, &mut b)?;
+        add_curve(&CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(exp.current())?)), 0.1, &mut b)?;
         exp.next()?;
     }
     Ok((b, tf))

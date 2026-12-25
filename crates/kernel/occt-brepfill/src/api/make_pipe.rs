@@ -90,7 +90,7 @@ impl MakePipe {
         if s_profile.shape_type() == ShapeEnum::Edge {
             let es = topods::edge(s_spine)?;
             let ep = topods::edge(s_profile)?;
-            Ok(self.my_pipe.face(&es, &ep)?.into_shape())
+            self.my_pipe.face(&es, &ep)
         } else if s_profile.shape_type() == ShapeEnum::Vertex {
             let es = topods::edge(s_spine)?;
             let vp = topods::vertex(s_profile)?;

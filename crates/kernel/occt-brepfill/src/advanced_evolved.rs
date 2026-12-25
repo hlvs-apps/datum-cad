@@ -26,7 +26,7 @@ use occt_topo::top_tools::{IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, 
 use occt_topo::{topods, Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, State, Vertex, Wire};
 
 use crate::enums::TransitionStyle;
-use crate::helpers::children;
+use crate::helpers::{children, point, vertex_tolerance};
 use crate::pipe_shell::PipeShell;
 use crate::{Error, Result};
 
@@ -197,7 +197,7 @@ impl AdvancedEvolved {
             let (t1, t2) = tangents_at(&v, &topods::edge(&l[0])?, &topods::edge(&l[l.len() - 1])?)?;
             normal = t1.crossed(&t2);
             if normal.square_magnitude() > precision::square_confusion() {
-                origin = tool::pnt(&v);
+                origin = point(&v)?;
                 break;
             }
         }
@@ -335,7 +335,7 @@ impl AdvancedEvolved {
             let p = plane_of(&topods::face(&f)?).ok_or(Error::NullObject("BRepFill_AdvancedEvolved: a lid that is not flat"))?;
             let mut above = false;
             for v in points.iter() {
-                let delta = tool::pnt(&topods::vertex(v)?).xyz() - p.position().location().xyz();
+                let delta = point(&topods::vertex(v)?)?.xyz() - p.position().location().xyz();
                 let square = delta.square_modulus();
                 let height = delta.dot(p.position().direction().xyz());
                 if square < precision::square_confusion() || height * height < square * precision::square_confusion() {
@@ -603,7 +603,7 @@ fn is_lid(f: &Face, lids: &IndexedMapOfShape) -> Result<bool> {
 /// points are one too.
 fn make_edge_degenerated(v: &Vertex, face: &Face, from: Pnt2d, to: Pnt2d, edges: &mut Vec<Shape>) -> Result<bool> {
     let s = BRepAdaptorSurface::new(face, false)?.to_surface();
-    let tol = 2. * tool::tolerance_vertex(v);
+    let tol = 2. * vertex_tolerance(v)?;
     if (from.x() - to.x()).abs() < s.u_resolution(tol)? && (from.y() - to.y()).abs() < s.v_resolution(tol)? {
         return Ok(false);
     }
@@ -728,7 +728,7 @@ fn reduce_vertex_tolerance(s: &Shape) -> Result<()> {
 }
 
 fn process_vertex(v: &Vertex, edges: &[Shape], faces: &[Shape]) -> Result<()> {
-    let tol = tool::tolerance_vertex(v);
+    let tol = vertex_tolerance(v)?;
     // The point of the vertex without its location.
     let p = v.tshape().and_then(|t| t.vertex_data().map(|d| d.pnt)).ok_or(Error::NullObject("BRep_TVertex"))?;
     let mut farthest: f64 = -1.0e6;

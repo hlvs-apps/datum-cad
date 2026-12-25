@@ -58,6 +58,24 @@ pub(crate) fn not_null(s: &Shape) -> Result<&Shape> {
     Ok(s)
 }
 
+/// `BRep_Tool::Pnt`, which throws for a null vertex.
+pub(crate) fn point(v: &Vertex) -> Result<Pnt> {
+    if v.is_null() {
+        return Err(NO_VERTEX);
+    }
+    Ok(tool::pnt(v))
+}
+
+/// `BRep_Tool::Tolerance`, which throws for a null vertex.
+pub(crate) fn vertex_tolerance(v: &Vertex) -> Result<f64> {
+    if v.is_null() {
+        return Err(NO_VERTEX);
+    }
+    Ok(tool::tolerance_vertex(v))
+}
+
+const NO_VERTEX: Error = Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt");
+
 /// What the shape is made of directly.
 pub(crate) fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
@@ -330,9 +348,9 @@ fn make_new_shape_no_loc(
             a_new_shape = anew_edge.into_shape();
         } else if shtype == ShapeEnum::Vertex {
             let old_v = occt_topo::topods::vertex(&a_shape)?;
-            let p = tool::pnt(&old_v);
+            let p = point(&old_v)?;
             let nv = b
-                .make_vertex(&p, tool::tolerance_vertex(&old_v))
+                .make_vertex(&p, vertex_tolerance(&old_v)?)
                 .oriented(old_v.orientation());
             a_new_shape = nv.into_shape();
             a_rebuild = true;
@@ -383,7 +401,7 @@ pub(crate) fn edge_to_bspline(edge: &Edge, only_conics: bool) -> Result<Option<B
         let knots = vec![0.0, 1.0];
         let mults = vec![2, 2];
         let (vl, vf) = top_exp::vertices(edge, false);
-        let poles = vec![tool::pnt(&vf), tool::pnt(&vl)];
+        let poles = vec![point(&vf)?, point(&vl)?];
         BSplineCurve::new(poles, knots, mults, 1, false)?
     } else {
         let (c_opt, loc, first, last) = tool::curve(edge);

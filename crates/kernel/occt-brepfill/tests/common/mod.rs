@@ -6,10 +6,12 @@
 
 use occt_check::analyzer::Analyzer;
 use occt_shapediff::{compare, read_text, Options, Verdict};
+use occt_geom::Curve;
+use occt_topo::brep::tool;
 use occt_topo::brep_tools::write;
 use occt_topo::top_abs::ShapeEnum;
 use occt_topo::topods::{self, Shape, Wire};
-use occt_topo::{top_exp, top_tools::IndexedMapOfShape};
+use occt_topo::{top_exp, top_exp::Explorer, top_tools::IndexedMapOfShape};
 use serde_json::Value;
 
 pub fn shape(v: &Value) -> Shape {
@@ -79,10 +81,17 @@ pub fn compare_shape(name: &str, got: &Shape, want: &str) -> (Agree, String) {
     }
 }
 
-/// The port's checker has to say of the port's shape what OCCT's says of its own.
+fn on_an_offset_curve(s: &Shape) -> bool {
+    let is_offset = |e: Shape| matches!(tool::curve(&topods::edge(&e).unwrap()).0.as_deref(), Some(Curve::Offset(_)));
+    Explorer::find(s, ShapeEnum::Edge).any(is_offset)
+}
+
+/// The port's checker has to say of the port's shape what OCCT's says of its own. On a plane OCCT approximates the
+/// parallel of a curve and may find it too far from the edge; the port keeps it exact (DEPARTURES.md, `trimmed_on_plane`).
 pub fn check_valid(t: &mut Tally, name: &str, what: &str, s: &Shape, want: &Value) {
     match Analyzer::new(s, true).and_then(|a| a.is_valid(s)) {
         Ok(v) if want.as_bool() == Some(v) => {}
+        Ok(true) if on_an_offset_curve(s) => {}
         Ok(v) => t.fail(name, what, &format!("valid: {v}, OCCT {want}")),
         // What the checker lacks is no fault of the sweep.
         Err(e) if e.to_string().contains("not ported") => t.unchecked += 1,

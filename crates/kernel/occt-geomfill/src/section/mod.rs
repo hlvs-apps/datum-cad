@@ -513,7 +513,7 @@ impl SectionLaw for EvolvedSection {
             + lw.value(self.last)?)
             / 3.0;
         let mut t = Trsf::new();
-        t.set_scale(&Pnt::new(0.0, 0.0, 0.0), scale)?;
+        t.set_scale_nc(&Pnt::new(0.0, 0.0, 0.0), scale);
         let mut c = self.my_section.clone();
         c.transform(&t)?;
         Ok(c)

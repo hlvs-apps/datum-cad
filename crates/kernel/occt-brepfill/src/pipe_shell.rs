@@ -26,7 +26,7 @@ use occt_topo::topods::{self, Builder, Edge, Shape, Vertex, Wire};
 use crate::brep_fill;
 use crate::compatible_wires::CompatibleWires;
 use crate::enums::{TransitionStyle, TypeOfContact};
-use crate::helpers::{bound, children, not_null, orient_closed_solid_shell};
+use crate::helpers::{bound, children, not_null, orient_closed_solid_shell, point};
 use crate::location_law::LocationLaw;
 use crate::section::Section;
 use crate::section_law::{NSections, SectionLaw, ShapeLaw};
@@ -297,8 +297,8 @@ impl PipeShell {
                 (d.p, d.d1)
             } else {
                 let (vf, vl) = top_exp::wire_vertices(&self.my_spine);
-                let mut sp_or = tool::pnt(&vf);
-                let p = tool::pnt(&vl);
+                let mut sp_or = point(&vf)?;
+                let p = point(&vl)?;
                 let v = Vec3::from_points(&p, &sp_or);
                 sp_or.bary_center(0.5, &p, 0.5);
                 (sp_or, v)
@@ -341,7 +341,7 @@ impl PipeShell {
     }
 
     pub fn add_at(&mut self, profile: &Shape, location: &Vertex, with_contact: bool, with_correction: bool) -> Result<()> {
-        self.delete_profile(profile);
+        self.delete_profile(profile)?;
         let mut s = Section::new(profile, location, with_contact, with_correction)?;
         if self.my_is_automatic_law {
             self.my_seq.clear();
@@ -411,12 +411,12 @@ impl PipeShell {
         self.reset_loc()
     }
 
-    pub fn delete_profile(&mut self, profile: &Shape) {
+    pub fn delete_profile(&mut self, profile: &Shape) -> Result<()> {
         if let Some(i) = self.my_seq.iter().position(|sec| profile.is_same(sec.original_shape())) {
             self.my_seq.remove(i);
             self.my_section = None;
         }
-        let _ = self.reset_loc();
+        self.reset_loc()
     }
 
     /// `ResetLoc`: the laws of location forget the sections.
