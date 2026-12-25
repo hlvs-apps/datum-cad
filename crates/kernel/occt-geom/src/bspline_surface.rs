@@ -1042,12 +1042,12 @@ impl BSplineSurface {
     /// Geom_BSplineSurface::SetUPeriodic.
     pub fn set_u_periodic(&mut self) {
         let (first, last) = (self.first_u_knot_index() as usize, self.last_u_knot_index() as usize);
-        self.uknots = self.uknots[first - 1..last].to_vec();
         let mut cm = self.umults[first - 1..last].to_vec();
         let n = cm.len();
         let v = self.udeg.min(cm[0].max(cm[n - 1]));
         cm[0] = v;
         cm[n - 1] = v;
+        self.uknots = self.uknots[first - 1..last].to_vec();
         self.umults = cm;
         let nbp = cl::nb_poles(self.udeg, true, &self.umults) as usize;
         let nbu = self.poles.len() / self.nb_v;
@@ -1067,12 +1067,12 @@ impl BSplineSurface {
     /// Geom_BSplineSurface::SetVPeriodic.
     pub fn set_v_periodic(&mut self) {
         let (first, last) = (self.first_v_knot_index() as usize, self.last_v_knot_index() as usize);
-        self.vknots = self.vknots[first - 1..last].to_vec();
         let mut cm = self.vmults[first - 1..last].to_vec();
         let n = cm.len();
         let v = self.vdeg.min(cm[0].max(cm[n - 1]));
         cm[0] = v;
         cm[n - 1] = v;
+        self.vknots = self.vknots[first - 1..last].to_vec();
         self.vmults = cm;
         let nbp = cl::nb_poles(self.vdeg, true, &self.vmults) as usize;
         let nbu = self.poles.len() / self.nb_v;

@@ -445,7 +445,7 @@ fn bounded_arc<D: ArcDomain, F: BoundaryFunction>(
             })
             .collect();
         // std::sort on operator<; for up to 16 entries it is an insertion sort, which is stable like this one.
-        a_si.sort_by(|x, y| x.value.partial_cmp(&y.value).unwrap_or(std::cmp::Ordering::Equal));
+        a_si.sort_by(|x, y| occt_gp::ccmp(x.value, y.value));
         let touches = treat_lc(a, domain, &quadric, tol_boundary, pnt)?;
         if !touches {
             for i in 0..nbp - 1 {

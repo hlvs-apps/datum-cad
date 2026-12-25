@@ -132,6 +132,9 @@ pub fn define_connect_type(
 /// `ChFi3d::IsTangentFaces`, ChFi3d.cxx line 160.
 /// C++ defaults: `the_order = GeomAbs_G1`.
 pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the_order: GeomAbsShape) -> Result<bool> {
+    if the_face1.is_null() || the_face2.is_null() {
+        return Err(Error::NoSuchObject("ChFi3d::IsTangentFaces: no face"));
+    }
     if the_order == GeomAbsShape::G1 && brep_tool::continuity_faces(the_edge, the_face1, the_face2) != Continuity::C0 {
         return Ok(true);
     }

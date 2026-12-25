@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use super::{Binder, StatusExec};
+use super::{Binder, Sides, StatusExec};
 use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
@@ -125,6 +125,12 @@ impl<K: ProcessKey> Process<K> {
         self.find_else_bind(start).check.add_warning(text);
     }
 
+    /// Forgets the results from place `first` + 1 on.
+    pub fn forget_after(&mut self, first: usize) {
+        self.items.truncate(first);
+        self.index.retain(|_, i| *i < first);
+    }
+
     /// `FindTransient`.
     pub fn find_transient(&self, start: &K) -> Handle<Any> {
         self.find(start)?.transient_result()
@@ -199,6 +205,8 @@ pub struct TransientProcess {
     pub graph: Arc<Graph>,
     /// `RootsForTransfer`.
     pub roots: Vec<Ref<Any>>,
+    /// Of the item that is being translated.
+    pub sides: Sides,
 }
 
 impl TransientProcess {

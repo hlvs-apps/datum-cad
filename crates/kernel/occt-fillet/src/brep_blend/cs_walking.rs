@@ -15,7 +15,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
-use super::walk_common::{arc_transition, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, NormalBy};
 use super::{BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// Walks along the spine and computes the sections of a blend between a curve and a surface. It does not follow the
@@ -93,7 +93,7 @@ impl CSWalking {
         self.line = Line::new();
         let nbvar = func.nb_variables();
         self.tolpoint3d = tol3d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.fleche = fleche.abs();
         self.rebrou = false;
         self.pasmax = max_step.abs();

@@ -579,7 +579,7 @@ crates/datum-fem/     approximate print-aware FEM: Gmsh meshing and native Field
   src/assembly.rs            FEM of an ASSEMBLY: members meshed separately, interfaces found geometrically (contact pairs / ties), fasteners (printed screw: tied thread + thermal preload; bolt: spring + length-node preload), two steps (preload, load), per-member gate + joint gap
 crates/datum-cudss/   optional NVIDIA cuDSS acceleration for structural solves
 crates/kernel/        geometry kernel in Rust, a port of OpenCASCADE 8.0.2 under the LGPL 2.1; a cargo workspace of its own (`cd crates/kernel; python3 test_all.py`), used only with the cargo feature `rust-kernel`. Rules for changing it: crates/kernel/PORTING.md
-crates/datum-kernel/  the bridge of datum-occt over that kernel: the functions of `shim.h` under the same names, one module per group. Empty without its feature `kernel`. docs/design/rust-backend.md: every function, how it is made, what is still missing
+crates/datum-kernel/  the bridge of datum-occt over that kernel: the functions of `shim.h` under the same names, one module per group. Empty without its feature `kernel`. docs/design/rust-backend.md: every function, how it is made, what is not translated
 crates/datum-param/   parametric export to other CAD programs (no OCCT; depends on datum-core only): the neutral ParamModel (src/model/: parameters, components, features, occurrences, connectors, evaluate), the ParamTarget trait (src/target.rs) and the writers; contract + capability table in docs/targets/MODEL.md
   src/export.rs              the pipeline of `datum export --target`: prepare (compile_parametric + check_bindings) → lower → emit (a component the target cannot build re-lowered frozen, W0921)
   src/model/loops.rs         a profile sketch's closed loops as numbers at a point, and the check that its filled areas are clear of each other (datum_core::areas)
@@ -650,8 +650,7 @@ Everything builds and tests **natively** — no container:
 **The Rust kernel.** The feature `rust-kernel` of `datum-occt` and `datum-cli` puts `crates/datum-kernel` over
 `crates/kernel` in the place of OpenCASCADE. No C++ of datum is compiled (the crate `cxx` still brings a small file of
 its own), and nothing of OpenCASCADE has to be installed. Without the feature nothing of the two crates is built. The
-tests are the same for both kernels; many fail with the Rust one as long as functions are only declared
-(`docs/design/rust-backend.md`).
+tests are the same for both kernels; a few fail with the Rust one (`docs/design/rust-backend.md`).
 
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0   # as CI does: or the target folder grows to 90 GB

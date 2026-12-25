@@ -2038,7 +2038,7 @@ fn trim_edge(
     at_end: Option<bool>,
 ) -> Result<Vec<Shape>> {
     let builder = Builder;
-    on_edge.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    on_edge.sort_by(|a, b| occt_gp::ccmp(a.1, b.1));
     if !bt::degenerated(e) {
         // A vertex counts if it stands once in the list.
         on_edge.retain(|(v, _)| stands_once(detromp, v));

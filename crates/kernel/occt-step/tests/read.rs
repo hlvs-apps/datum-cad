@@ -397,8 +397,9 @@ fn rings_and_chains_come_to_an_end() {
 fn same_shapes_as_occt_for_many_files() {
     // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`). In another
     // the outline of a cone goes to its turn in one step less, which changes a last digit. In the third a shell touches itself
-    // and OCCT turns it inside out (`tests/again/touching.rs`).
-    read_golden("step_read_files", 3);
+    // and OCCT turns it inside out (`tests/again/touching.rs`). In three a half of a ball has a wrong flag: OCCT makes both halves
+    // the same one, with nothing in between, or a ball that is inside out (`step_control/other_side.rs`).
+    read_golden("step_read_files", 6);
 }
 
 /// The files that the names in a golden lead to, for a look at a folder of files (`oracle/step_corpus.py`):

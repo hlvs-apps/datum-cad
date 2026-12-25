@@ -218,13 +218,6 @@ trait Spline: Sized {
     fn close(&mut self);
 }
 
-/// Whether the knots go far enough round for the degree. OCCT reads beyond the end of the knots if they do not.
-fn can_be_periodic(degree: i32, mults: &[i32]) -> bool {
-    let [first, inner @ .., last] = mults else { return false };
-    let ends = degree.min(*first.max(last));
-    ends + inner.iter().sum::<i32>() > degree - ends
-}
-
 impl Spline for BSplineCurve {
     type Point = Pnt;
     fn point(model: &StepModel, p: Handle<sg::CartesianPoint>, factors: &StepFactors) -> Result<Option<Pnt>> {
@@ -240,8 +233,7 @@ impl Spline for BSplineCurve {
         })
     }
     fn close(&mut self) {
-        let used = self.first_u_knot_index() as usize - 1..self.last_u_knot_index() as usize;
-        if self.degree() > 1 && self.is_closed() && can_be_periodic(self.degree(), &self.multiplicities()[used]) {
+        if self.degree() > 1 && self.is_closed() {
             self.set_periodic();
         }
     }
@@ -262,8 +254,7 @@ impl Spline for BSplineCurve2d {
         })
     }
     fn close(&mut self) {
-        let used = self.first_u_knot_index() as usize - 1..self.last_u_knot_index() as usize;
-        if self.degree() > 1 && self.is_closed() && can_be_periodic(self.degree(), &self.multiplicities()[used]) {
+        if self.degree() > 1 && self.is_closed() {
             self.set_periodic();
         }
     }
@@ -368,13 +359,13 @@ pub fn make_cartesian_point(model: &StepModel, c: Ref<sg::CartesianPoint>, facto
 fn make_point(model: &StepModel, c: Handle<sg::CartesianPoint>, factors: &StepFactors) -> Option<Pnt> {
     let c = &model[c?].coordinates;
     let lf = factors.length_factor;
-    (c.len() == 3).then(|| Pnt::new(c.xyz[0] * lf, c.xyz[1] * lf, c.xyz[2] * lf))
+    (c.len() == 3).then(|| Pnt::new(c.xyz[0] * lf, c.xyz[1] * lf, c.xyz[2] * lf)).filter(is_valid_point)
 }
 
 /// `StepToGeom::MakeCartesianPoint2d`.
 pub fn make_cartesian_point2d(model: &StepModel, c: Ref<sg::CartesianPoint>, _factors: &StepFactors) -> Result<Option<Pnt2d>> {
     let c = &model[c].coordinates;
-    Ok((c.len() == 2).then(|| Pnt2d::new(c.xyz[0], c.xyz[1])))
+    Ok((c.len() == 2).then(|| Pnt2d::new(c.xyz[0], c.xyz[1])).filter(is_valid_point2d))
 }
 
 fn make_point2d(model: &StepModel, c: Handle<sg::CartesianPoint>, factors: &StepFactors) -> Result<Option<Pnt2d>> {
@@ -401,14 +392,14 @@ fn conic_axes2d(model: &StepModel, position: sg::Axis2Placement, factors: &StepF
 pub fn make_circle(model: &StepModel, c: Ref<sg::Circle>, factors: &StepFactors) -> Result<Option<Circle>> {
     let c = &model[c];
     let Some(a) = conic_axes(model, c.position, factors)? else { return Ok(None) };
-    Ok(Some(Circle::new(a, c.radius * factors.length_factor)?))
+    Ok(Some(Circle::new(a, valid(c.radius * factors.length_factor)?)?))
 }
 
 /// `StepToGeom::MakeCircle2d`.
 pub fn make_circle2d(model: &StepModel, c: Ref<sg::Circle>, factors: &StepFactors) -> Result<Option<Circle2d>> {
     let c = &model[c];
     let Some(a) = conic_axes2d(model, c.position, factors)? else { return Ok(None) };
-    Ok(Some(Circle2d::new(&a, c.radius, true)?))
+    Ok(Some(Circle2d::new(&a, valid(c.radius)?, true)?))
 }
 
 /// `StepToGeom::MakeConic`.
@@ -467,7 +458,8 @@ pub fn make_curve(model: &StepModel, c: Ref<sg::Curve>, factors: &StepFactors) -
     if let Some(o) = model.get::<sg::OffsetCurve3d>(c) {
         let Some(d) = make_direction(model, o.ref_direction.or_null("the direction of an offset")?)? else { return Ok(None) };
         // OCCT forgets the unit of length here.
-        return Ok(Some(Curve::Offset(OffsetCurve::new(Arc::new(made), -(o.distance * factors.length_factor), d, false)?)));
+        let distance = valid(o.distance * factors.length_factor)?;
+        return Ok(Some(Curve::Offset(OffsetCurve::new(Arc::new(made), -distance, d, false)?)));
     }
     Ok(Some(made))
 }
@@ -499,7 +491,7 @@ pub fn make_ellipse(model: &StepModel, c: Ref<sg::Ellipse>, factors: &StepFactor
     let c = &model[c];
     let Some(mut a) = conic_axes(model, c.position, factors)? else { return Ok(None) };
     let lf = factors.length_factor;
-    let (major, minor) = (c.semi_axis1 * lf, c.semi_axis2 * lf);
+    let (major, minor) = (valid(c.semi_axis1 * lf)?, valid(c.semi_axis2 * lf)?);
     if major - minor >= 0. {
         return Ok(Some(Ellipse::new(a, major, minor)?));
     }
@@ -513,7 +505,7 @@ pub fn make_ellipse2d(model: &StepModel, c: Ref<sg::Ellipse>, factors: &StepFact
     let c = &model[c];
     let Some(a) = conic_axes2d(model, c.position, factors)? else { return Ok(None) };
     let mut a = Ax22d::from_ax2d(&a, true);
-    let (major, minor) = (c.semi_axis1, c.semi_axis2);
+    let (major, minor) = (valid(c.semi_axis1)?, valid(c.semi_axis2)?);
     if major - minor >= 0. {
         return Ok(Some(Ellipse2d::from_ax22d(a, major, minor)?));
     }
@@ -527,14 +519,14 @@ pub fn make_hyperbola(model: &StepModel, c: Ref<sg::Hyperbola>, factors: &StepFa
     let c = &model[c];
     let Some(a) = conic_axes(model, c.position, factors)? else { return Ok(None) };
     let lf = factors.length_factor;
-    Ok(Some(Hyperbola::new(a, c.semi_axis * lf, c.semi_imag_axis * lf)?))
+    Ok(Some(Hyperbola::new(a, valid(c.semi_axis * lf)?, valid(c.semi_imag_axis * lf)?)?))
 }
 
 /// `StepToGeom::MakeHyperbola2d`.
 pub fn make_hyperbola2d(model: &StepModel, c: Ref<sg::Hyperbola>, factors: &StepFactors) -> Result<Option<Hyperbola2d>> {
     let c = &model[c];
     let Some(a) = conic_axes2d(model, c.position, factors)? else { return Ok(None) };
-    Ok(Some(Hyperbola2d::from_ax22d(Ax22d::from_ax2d(&a, true), c.semi_axis, c.semi_imag_axis)?))
+    Ok(Some(Hyperbola2d::from_ax22d(Ax22d::from_ax2d(&a, true), valid(c.semi_axis)?, valid(c.semi_imag_axis)?)?))
 }
 
 /// `StepToGeom::MakeLine`.
@@ -563,14 +555,14 @@ pub fn make_line2d(model: &StepModel, c: Ref<sg::Line>, factors: &StepFactors) -
 pub fn make_parabola(model: &StepModel, c: Ref<sg::Parabola>, factors: &StepFactors) -> Result<Option<Parabola>> {
     let c = &model[c];
     let Some(a) = conic_axes(model, c.position, factors)? else { return Ok(None) };
-    Ok(Some(Parabola::new(a, c.focal_dist * factors.length_factor)?))
+    Ok(Some(Parabola::new(a, valid(c.focal_dist * factors.length_factor)?)?))
 }
 
 /// `StepToGeom::MakeParabola2d`.
 pub fn make_parabola2d(model: &StepModel, c: Ref<sg::Parabola>, factors: &StepFactors) -> Result<Option<Parabola2d>> {
     let c = &model[c];
     let Some(a) = conic_axes2d(model, c.position, factors)? else { return Ok(None) };
-    Ok(Some(Parabola2d::from_ax22d(Ax22d::from_ax2d(&a, true), c.focal_dist)?))
+    Ok(Some(Parabola2d::from_ax22d(Ax22d::from_ax2d(&a, true), valid(c.focal_dist)?)?))
 }
 
 /// The curve of degree 1 through points.
@@ -621,8 +613,8 @@ fn make_dir(model: &StepModel, d: Handle<sg::Direction>) -> Result<Option<Dir>> 
 pub fn make_direction2d(model: &StepModel, d: Ref<sg::Direction>) -> Result<Option<Dir2d>> {
     let c = &model[d].direction_ratios;
     let [x, y, _] = c.xyz;
-    if c.len() >= 2 && XY::new(x, y).square_modulus() > gp::resolution() * gp::resolution() {
-        let d = (x * x + y * y).sqrt();
+    let d = (x * x + y * y).sqrt();
+    if c.len() >= 2 && d.is_finite() && XY::new(x, y).square_modulus() > gp::resolution() * gp::resolution() {
         return Ok(Some(Dir2d::new(x / d, y / d)?));
     }
     Ok(None)
@@ -755,6 +747,10 @@ fn make_spline_surface(
         let Some(p) = make_point(model, p, factors) else { return Ok(None) };
         poles.push(p);
     }
+    let mut numbers = data.u_knots.iter().chain(&*data.v_knots).chain(data.weights.iter().flat_map(|w| w.iter()));
+    if !numbers.all(|&x| is_valid_real(x)) {
+        return Err(StepError::raised("a knot or a weight that is no number"));
+    }
     let (uk, um) = unique_knots(&data.u_knots, &data.u_mults)?;
     let (vk, vm) = unique_knots(&data.v_knots, &data.v_mults)?;
     let uper = should_be_periodic(&um, nb_u, udeg);
@@ -783,8 +779,8 @@ pub fn make_conical_surface(
 ) -> Result<Option<ConicalSurface>> {
     let s = &model[s];
     let Some(a) = surface_axes(model, s, factors)? else { return Ok(None) };
-    let r = s.radius * factors.length_factor;
-    let angle = s.semi_angle * factors.plane_angle_factor;
+    let r = valid(s.radius * factors.length_factor)?;
+    let angle = valid(s.semi_angle * factors.plane_angle_factor)?;
     // `std::max` gives back its first argument if the other one is not larger.
     let angle = if angle < precision::angular() { precision::angular() } else { angle };
     Ok(Some(ConicalSurface::new(a, angle, r)?))
@@ -798,7 +794,7 @@ pub fn make_cylindrical_surface(
 ) -> Result<Option<CylindricalSurface>> {
     let s = &model[s];
     let Some(a) = surface_axes(model, s, factors)? else { return Ok(None) };
-    Ok(Some(CylindricalSurface::new(a, s.radius * factors.length_factor)?))
+    Ok(Some(CylindricalSurface::new(a, valid(s.radius * factors.length_factor)?)?))
 }
 
 /// `StepToGeom::MakeElementarySurface`.
@@ -857,7 +853,7 @@ pub fn make_spherical_surface(
 ) -> Result<Option<SphericalSurface>> {
     let s = &model[s];
     let Some(a) = surface_axes(model, s, factors)? else { return Ok(None) };
-    Ok(Some(SphericalSurface::new(a, s.radius * factors.length_factor)?))
+    Ok(Some(SphericalSurface::new(a, valid(s.radius * factors.length_factor)?)?))
 }
 
 /// `StepToGeom::MakeSurface`. An exception of OCCT while the surface is made is no result.
@@ -882,7 +878,7 @@ fn make_surface_of_class(model: &StepModel, s: Ref<sg::Surface>, factors: &StepF
     if let Some(o) = model.get::<sg::OffsetSurface>(s) {
         let Some(basis) = make_surface(model, basis, factors)? else { return Ok(None) };
         let mut basis = Arc::new(basis);
-        let offset = o.distance * factors.length_factor;
+        let offset = valid(o.distance * factors.length_factor)?;
         if basis.continuity() == Continuity::C0 {
             let face = make_face(&basis, precision::confusion())?;
             if face.is_done() {
@@ -983,7 +979,7 @@ pub fn make_toroidal_surface(
     let s = &model[s];
     let Some(a) = surface_axes(model, s, factors)? else { return Ok(None) };
     let lf = factors.length_factor;
-    Ok(Some(ToroidalSurface::new(a, (s.major_radius * lf).abs(), (s.minor_radius * lf).abs())?))
+    Ok(Some(ToroidalSurface::new(a, valid(s.major_radius * lf)?.abs(), valid(s.minor_radius * lf)?.abs())?))
 }
 
 /// `StepToGeom::MakeTransformation2d`.
@@ -1024,7 +1020,7 @@ pub fn make_transformation3d(
     let mut made = Trsf::new();
     made.set_transformation_to(&Ax3::new(p, d3, d1)?);
     if let Some(scale) = t.scale {
-        made.set_scale_factor(scale)?;
+        made.set_scale_factor(valid(scale)?)?;
     }
     Ok(Some(made.inverted()?))
 }
@@ -1150,6 +1146,7 @@ pub fn make_trimmed_curve2d(
 pub fn make_vector_with_magnitude(model: &StepModel, v: Ref<sg::Vector>, factors: &StepFactors) -> Result<Option<Vec3>> {
     let v = &model[v];
     let d = make_direction(model, v.orientation.or_null("the orientation of a vector")?)?;
+    valid(v.magnitude * factors.length_factor)?;
     Ok(d.map(|d| Vec3::new(d.x(), d.y(), d.z()).multiplied(v.magnitude).multiplied(factors.length_factor)))
 }
 
@@ -1157,6 +1154,7 @@ pub fn make_vector_with_magnitude(model: &StepModel, v: Ref<sg::Vector>, factors
 pub fn make_vector_with_magnitude2d(model: &StepModel, v: Ref<sg::Vector>) -> Result<Option<Vec2d>> {
     let v = &model[v];
     let d = make_direction2d(model, v.orientation.or_null("the orientation of a vector")?)?;
+    valid(v.magnitude)?;
     Ok(d.map(|d| Vec2d::new(d.x() * v.magnitude, d.y() * v.magnitude)))
 }
 
@@ -1165,14 +1163,32 @@ fn is_valid_real(value: f64) -> bool {
     value.is_finite() && !precision::is_infinite(value)
 }
 
-/// `StepToGeom.cxx isValidPoint(gp_Pnt)`.
-fn is_valid_point(p: &Pnt) -> bool {
-    is_valid_real(p.x()) && is_valid_real(p.y()) && is_valid_real(p.z())
+/// Between numbers of this size and the next ones is more than a tenth of a millimetre, or of a turn. Beyond it no body has
+/// points, and a period that is added to one does not change it: OCCT, which asks [`is_valid_real`] of B-spline curves only,
+/// goes on for ever, crashes, or makes something of infinities.
+const FARTHEST: f64 = 1e15;
+
+fn is_near(value: f64) -> bool {
+    value.abs() < FARTHEST
 }
 
-/// `StepToGeom.cxx isValidPoint(gp_Pnt2d)`.
+/// A length or an angle of the file, or an error if no body has one like it.
+fn valid(value: f64) -> Result<f64> {
+    if is_near(value) {
+        Ok(value)
+    } else {
+        Err(StepError::raised(format!("{value} is beyond all measure")))
+    }
+}
+
+/// `StepToGeom.cxx isValidPoint(gp_Pnt)`, for any point.
+pub(crate) fn is_valid_point(p: &Pnt) -> bool {
+    is_near(p.x()) && is_near(p.y()) && is_near(p.z())
+}
+
+/// `StepToGeom.cxx isValidPoint(gp_Pnt2d)`, for any point.
 fn is_valid_point2d(p: &Pnt2d) -> bool {
-    is_valid_real(p.x()) && is_valid_real(p.y())
+    is_near(p.x()) && is_near(p.y())
 }
 
 /// `StepToGeom.cxx ExtractParameter`: a parameter is preferred if the file does not say what counts.

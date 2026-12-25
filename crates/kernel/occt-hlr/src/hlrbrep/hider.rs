@@ -66,7 +66,12 @@ fn hide_edge(ds: &mut HlrData, e: usize, as_occt: bool) -> Result<()> {
     } else {
         by_count(ds, e, &eit, &mut hidden, &mut on)?
     };
-    let hiding = if as_occt { hiding } else { checked(ds, e, cuts, hiding)? };
+    // When a ray fails the count stands, and the error is told all the same.
+    let checked = if as_occt { Ok(None) } else { checked(ds, e, cuts, &hiding) };
+    let (hiding, failed) = match checked {
+        Ok(better) => (better.unwrap_or(hiding), None),
+        Err(err) => (hiding, Some(err)),
+    };
     if hiding.all {
         ds.edges[e].status.hide_all();
     }
@@ -81,7 +86,7 @@ fn hide_edge(ds: &mut HlrData, e: usize, as_occt: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// What one face hides of an edge: all, or parts, each with the tolerances of its ends and whether it lies on the border
@@ -155,21 +160,21 @@ fn by_count(ds: &mut HlrData, e: usize, eit: &EdgeInterferenceTool, hidden: &mut
     Ok(hiding)
 }
 
-/// What the crossings at `cuts` said, checked with rays from points between them. The place of an outline is known to
-/// about a thousandth of the face, so of a line that runs nearer beside it some crossings are found twice and others not
-/// at all, and the count goes wrong.
-fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> Result<Hiding> {
+/// What the crossings at `cuts` said, checked with rays from points between them; None when they agree. The place of an
+/// outline is known to about a thousandth of the face, so of a line that runs nearer beside it some crossings are found
+/// twice and others not at all, and the count goes wrong.
+fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: &Hiding) -> Result<Option<Hiding>> {
     // An edge of the face goes behind the face without a crossing where it runs along an outline, and other crossings may
     // not have been looked for.
     let unsure = ds.hides_itself() || ds.passed_over();
     let hidden_outline = ds.edges[e].outline && (counted.all || !counted.parts.is_empty());
     if !unsure && !hidden_outline && (ds.simple_hiding_face() || cuts.is_empty()) {
-        return Ok(counted);
+        return Ok(None);
     }
     let (start, tol_start, end, tol_end) = ds.edges[e].status.bounds();
     let length = end - start;
     if !(length > 0.0 && length < precision::infinite()) {
-        return Ok(counted);
+        return Ok(None);
     }
     let least = 1e-3 * length;
     cuts.retain(|p| *p > start + least && *p < end - least);
@@ -196,7 +201,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> R
         right = right && ds.is_behind(e, p, true)?.is_none_or(|state| state == by_count(p));
     }
     if right {
-        return Ok(counted);
+        return Ok(None);
     }
 
     let mut right = true;
@@ -226,7 +231,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> R
         ends.push((w[1], last.is_some_and(|l| l.1)));
     }
     if right {
-        return Ok(counted);
+        return Ok(None);
     }
     let tol = ds.edges[e].tolerance;
     let mut hiding = Hiding { all: ends.iter().all(|x| x.1), parts: Vec::new(), asked: Vec::new() };
@@ -241,7 +246,7 @@ fn checked(ds: &mut HlrData, e: usize, mut cuts: Vec<f64>, counted: Hiding) -> R
         }
         from = to;
     }
-    Ok(hiding)
+    Ok(Some(hiding))
 }
 
 /// The two ends of a segment along which the edge runs behind the border, where nothing changes at either: one

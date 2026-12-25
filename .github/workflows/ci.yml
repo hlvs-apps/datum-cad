@@ -147,11 +147,15 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
+      # Nothing else in CI compiles datum over the Rust kernel yet: a change of the bridge would break it unseen.
+      - name: Clippy, Rust kernel
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p datum-kernel -p datum-occt --features datum-kernel/kernel,datum-occt/rust-kernel --all-targets -- -D warnings
       - &keep-dependencies
         name: Keep only the dependencies
         if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
         run: |
-          find target -type d -path '*/build/datum-*' -prune -exec rm -rf {} +
+          find target -type d \( -path '*/build/datum-*' -o -path '*/build/occt-*' \) -prune -exec rm -rf {} +
           rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
           du -sh target
       - &save-dependencies

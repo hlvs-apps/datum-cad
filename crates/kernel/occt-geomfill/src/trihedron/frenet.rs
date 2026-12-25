@@ -95,7 +95,7 @@ impl Frenet {
                         }
                     }
                 }
-                seq_array[i].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                seq_array[i].sort_by(|&a, &b| occt_gp::ccmp(a, b));
             }
         }
         for seq in &seq_array {
@@ -130,7 +130,7 @@ impl Frenet {
         }
 
         if !sngl_seq.is_empty() {
-            sngl_seq.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sngl_seq.sort_by(|&a, &b| occt_gp::ccmp(a, b));
             let mut dedup = Vec::with_capacity(sngl_seq.len());
             for v in sngl_seq {
                 if dedup.last().is_none_or(|&prev| v - prev > ptol) {

@@ -861,6 +861,11 @@ fn offset_dn3_aliased(o: &OffsetData, u: f64) -> Result<Vec3> {
 
 // ---------------------------------------------------------------------------------------------- BSplCLib::Intervals
 
+/// How many periods a range may hold, and how many may lie between it and the first one. OCCT takes the memory for all of
+/// them, and counts them one by one, or for ever if a number is so large that a period does not change it.
+const MAX_PERIODS: f64 = 10_000.;
+const FARTHEST_PERIOD: f64 = 1e7;
+
 /// BSplCLib::Intervals: the number of intervals of continuity `continuity` of a B-spline on [first, last], and
 /// (when `fill`) their `n + 1` bounds. The fill loops keep OCCT's running index.
 #[allow(clippy::too_many_arguments, clippy::explicit_counter_loop)]
@@ -897,10 +902,10 @@ pub(crate) fn bspl_intervals(
         let upper = knots[knots.len() - 1];
         period = upper - lower;
         // Other than OCCT (DEPARTURES.md), which turns round for ever, or fills the memory with the intervals.
-        const MAX_PERIODS: f64 = 1.0e6;
-        let periods = (last.max(upper) - first.min(lower)) / period;
-        if !(periods <= MAX_PERIODS) {
-            return Err(Error::Range("BSplCLib::Intervals"));
+        let is_far = |u: f64| u < lower - FARTHEST_PERIOD * period || u > upper + FARTHEST_PERIOD * period;
+        // (A range that is no number fails the first comparison.)
+        if !(last - first <= MAX_PERIODS * period) || is_far(first) || is_far(last) {
+            return Err(Error::Range("BSplCLib::Intervals: a range of too many periods"));
         }
         while cur_first < lower {
             occt_parallel::tick();

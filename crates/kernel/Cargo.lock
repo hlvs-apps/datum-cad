@@ -794,6 +794,7 @@ version = "0.1.0"
 dependencies = [
  "occt-approx2",
  "occt-bnd",
+ "occt-bndbase",
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",

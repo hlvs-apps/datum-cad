@@ -9,7 +9,7 @@
 //! stripes and in the data structure.
 //!
 //! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>`
-//! writes what the port makes of the last one.
+//! writes what the port makes of the last one. `STOP=<number>`: only so many corners, for the oracle too.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
@@ -276,7 +276,8 @@ fn corners(
         return Ok(());
     }
     stripes(o, ix, &b)?;
-    for j in 1..=b.my_v_data_map.extent() {
+    let stop = std::env::var("STOP").map_or(b.my_v_data_map.extent(), |n| n.parse().unwrap());
+    for j in 1..=stop {
         o.i(ix.of(b.my_v_data_map.find_key(j)?.as_shape()));
         match if prepare { b.perform_one_corner(j, true) } else { b.perform_fillet_on_vertex(j) } {
             Ok(()) => o.b(b.done),
@@ -293,7 +294,28 @@ fn corners(
 
 /// Runs in which `ProjLib_CompProjectedCurve` of OCCT fails on a curve along the border of a face that is cut out of a
 /// periodic surface, and the port projects it: `has_seam` in DEPARTURES.md.
-const PROJECTED: [(&str, i64); 2] = [("round_100", 121), ("round_210", 95)];
+const PROJECTED: [(&str, &str, &[i64]); 7] = [
+    ("chfi3d_corner_round", "round_100", &[121]),
+    ("chfi3d_corner_round", "round_210", &[95]),
+    ("chfi3d_corner_round_5", "round_100", &[132]),
+    ("chfi3d_corner_random_5", "random_204", &[18, 59, 114, 115]),
+    ("chfi3d_corner_random_5", "random_61", &[87, 88]),
+    ("chfi3d_corner_random_5", "random_141", &[40]),
+    (
+        "chfi3d_corner_random_5",
+        "random_116",
+        &[
+            24, 25, 26, 30, 31, 33, 34, 35, 39, 40, 41, 54, 57, 58, 59, 64, 65, 66, 70, 89, 90, 91, 92, 97, 98, 99, 100, 101,
+            102, 103, 104, 113,
+        ],
+    ),
+];
+
+/// Three runs that end as OCCT's, with curves that lie within 1e-8 mm of OCCT's but have other parameters or degrees. The C++
+/// raises the degree of a surface of the fillet in place when it lengthens a copy of it (GeomLib::ExtendSurfByLength), and works
+/// on with the raised one. If it copies the surface first, all three are the same to the last bit.
+const OTHER_CURVES: [(&str, &str, i64); 3] =
+    [("chfi3d_corner_round_5", "round_59", 24), ("chfi3d_corner_random_5", "random_141", 1), ("chfi3d_corner_random_5", "random_51", 164)];
 
 /// What the runs of one body or of all of them give.
 #[derive(Default)]
@@ -305,7 +327,7 @@ struct Counts {
     raised: usize,
 }
 
-fn run_body(c: &Value) -> Counts {
+fn run_body(name: &str, c: &Value) -> Counts {
     let only = std::env::var("ONLY").unwrap_or_default();
     let number = std::env::var("RUN").ok().map(|n| n.parse::<i64>().unwrap());
     let Counts { mut t, mut before, mut not_ported, mut crashes, mut raised } = Counts::default();
@@ -351,8 +373,10 @@ fn run_body(c: &Value) -> Counts {
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
             if difference(&head(&port), &head(&r[3]), "").is_some() {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
-            } else if PROJECTED.iter().any(|&(b, n)| b == body && r[0] == n) {
+            } else if PROJECTED.iter().any(|&(g, b, n)| g == name && b == body && n.iter().any(|n| r[0] == *n)) {
                 println!("{what}: OCCT fails to project a curve");
+            } else if OTHER_CURVES.iter().any(|&(g, b, n)| g == name && b == body && r[0] == n) {
+                println!("{what}: other curves than OCCT's");
             } else if r[4] == 1 && difference(&port, &r[3], "").is_some() && nearly(&port, &r[3]) {
                 // OCCT has raised the degree of the surface of a given face in place, which moves its points by
                 // roundings and gives curves on it another degree: `extend_surface` in DEPARTURES.md.
@@ -367,7 +391,7 @@ fn run_body(c: &Value) -> Counts {
 
 fn run(name: &str) {
     let Counts { mut t, mut before, mut not_ported, mut crashes, mut raised } = Counts::default();
-    for c in common::side_by_side(&occt_testkit::golden(name), run_body) {
+    for c in common::side_by_side(&occt_testkit::golden(name), |c| run_body(name, c)) {
         t.add(c.t);
         before.add(c.before);
         for (f, whats) in c.not_ported {
@@ -395,6 +419,12 @@ fn the_corners_of_a_few_bodies() {
     run("chfi3d_corner_small");
 }
 
+/// Both ends of a closed contour lie at one vertex, and there a surface is taken away at each end.
+#[test]
+fn the_corner_where_a_contour_closes() {
+    run("chfi3d_corner_closed");
+}
+
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_all_bodies() {
@@ -411,12 +441,14 @@ fn the_corners_of_bodies_with_many_kinds() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_random_bodies() {
     run("chfi3d_corner_random");
+    run("chfi3d_corner_random_5");
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_round_bodies() {
     run("chfi3d_corner_round");
+    run("chfi3d_corner_round_5");
 }
 
 #[test]

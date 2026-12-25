@@ -343,6 +343,11 @@ impl MultiLineTool for MultiLine<'_> {
             s += ds;
         }
         result.push(*self.point(high));
+        if result.len() < 2 {
+            // All points lie at one place. The C++ reads a second point that is not there.
+            sv.borrow_mut().set_use_solver(save_use_solver);
+            return self.empty_line();
+        }
 
         // The check of the new points' regularity in both parameter spaces.
         let par = |p: &PntOn2S| p.parameters();

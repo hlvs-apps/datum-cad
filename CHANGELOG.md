@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.44.2.0] - 2026-12-25
+
+### Fixed
+
+- **The simulation of a printed screw meshes a plain cylinder in place of the thread.** The crests of the thread had left
+  their edges on that cylinder, and the mesh followed a helix that was no longer there. Results of such joints change a
+  little.
+- **A leaf spring whose host is not one valid solid is refused with E0845**, which says so. The leaf was measured wrongly
+  before.
+
+### Internal
+
+- **datum can be built on the Rust kernel**: `cargo build -p datum-cli --features rust-kernel`. No OpenCASCADE is needed
+  then. It is off by default, because some booleans still come out wrong or are refused;
+  `docs/design/rust-backend.md` names the tests that fail.
+
 ## [0.44.1.0] - 2026-12-25
 
 ### Fixed

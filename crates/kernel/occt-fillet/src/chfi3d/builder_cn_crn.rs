@@ -105,6 +105,9 @@ fn edge_curve2d(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
 
 /// `BRep_Tool::Surface(F)`, which must be there.
 fn surface_of(f: &Face) -> Result<HSurface> {
+    if f.is_null() {
+        return Err(Error::NoSuchObject("ChFi3d_Builder::PerformMoreThreeCorner: no face"));
+    }
     there(brep_tool::surface_transformed(f)?, "BRep_Tool::Surface")
 }
 

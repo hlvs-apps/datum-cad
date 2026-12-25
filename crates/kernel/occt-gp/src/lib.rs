@@ -70,6 +70,13 @@ pub fn cmax(a: f64, b: f64) -> f64 {
     }
 }
 
+/// The order of `operator<`, for sorting. Numbers that are none stand at the ends: for `operator<` they are equal to every
+/// other one, which is no order, and a sort may then end the program.
+#[inline]
+pub fn ccmp(a: f64, b: f64) -> std::cmp::Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
+}
+
 /// `std::min(a, b)`: with a NaN in either place it gives `a`, unlike `f64::min`.
 #[inline]
 pub fn cmin(a: f64, b: f64) -> f64 {

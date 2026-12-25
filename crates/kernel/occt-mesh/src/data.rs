@@ -350,12 +350,14 @@ pub struct FaceData {
     /// None where the face has a surface that cannot be adapted.
     pub surface: Option<FaceSurface>,
     pub wires: Vec<WireData>,
+    /// Places in the parameters where the mesh is to have nodes in any case.
+    pub extra_nodes: Vec<Pnt2d>,
 }
 
 impl FaceData {
     pub fn new(face: Face) -> Self {
         let surface = BRepAdaptorSurface::new(&face, false).ok().map(FaceSurface::new);
-        FaceData { face, status: STATUS_NO_ERROR, deflection: f64::MAX, surface, wires: Vec::new() }
+        FaceData { face, status: STATUS_NO_ERROR, deflection: f64::MAX, surface, wires: Vec::new(), extra_nodes: Vec::new() }
     }
     pub fn set_status(&mut self, s: i32) {
         self.status |= s;

@@ -41,6 +41,11 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
                 measure_mesh(&s, number(2)?, formula.as_ref())?;
             }
         }
+        "whole" => {
+            let s = shape(1)?;
+            measure(&s, "", None);
+            crate::whole::check(&s, number(2)?, number(3).unwrap_or(200.0) as usize)?;
+        }
         "pair" => {
             let (a, b) = (shape(2)?, shape(3)?);
             say!("built {:.2}", start.elapsed().as_secs_f64());

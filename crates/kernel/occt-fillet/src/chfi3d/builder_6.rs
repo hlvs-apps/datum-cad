@@ -30,7 +30,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{top_exp, topods, Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 use occt_topopebrep::ds;
 
-use super::builder::MOST_PIECES;
+use super::builder::{MOST_PIECES, MOST_STEPS};
 use super::builder_0::{check_same_parameter, fil_common_point, same_parameter, trsf_trans};
 use super::unchecked;
 use super::Builder;
@@ -1027,6 +1027,9 @@ impl Builder {
         while again < 3 {
             occt_parallel::tick();
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
+            if self.repaired && (target - new_first).abs() > MOST_STEPS * ms {
+                return Ok(false);
+            }
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;
             if !the_walk.is_done() {
                 return Ok(false);
@@ -1348,6 +1351,9 @@ impl Builder {
             occt_parallel::tick();
             // When the start point is inside, the path goes first to the left, to find the end of a closed one.
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
+            if self.repaired && (target - new_first).abs() > MOST_STEPS * ms {
+                return Ok(false);
+            }
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;
             if !the_walk.is_done() {
                 return Ok(false);

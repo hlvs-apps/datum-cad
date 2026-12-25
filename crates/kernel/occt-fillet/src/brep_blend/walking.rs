@@ -22,7 +22,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::State;
 
-use super::walk_common::{arc_transition, inters_into, line_direction, plane_normal, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, plane_normal, NormalBy};
 use super::{ext, BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// `CosRef3D` of `InternalPerform`: the guide may turn by 20 degrees in a step.
@@ -165,7 +165,7 @@ impl Walking {
             doextremities = false;
         }
         self.tolpoint3d = tol3d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.fleche = fleche.abs();
         self.rebrou = false;
         self.pasmax = max_step.abs();
@@ -260,7 +260,7 @@ impl Walking {
         self.line = Line::new();
         self.has_line = true;
         self.tolpoint3d = tol3d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         *pos2 = State::Unknown;
         *pos1 = *pos2;
         self.param = pdep;
@@ -314,7 +314,7 @@ impl Walking {
         self.line = Line::new();
         self.has_line = true;
         self.tolpoint3d = tol3d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         if pmax - pdep >= 0.0 {
             self.sens = 1.0;
         } else {

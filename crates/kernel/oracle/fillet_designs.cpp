@@ -5,6 +5,7 @@
 //
 // Arguments: the first design and how many.
 #include "chfi3d_compute.hxx"
+#include "chfi3d_corner_bodies.hxx"
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
