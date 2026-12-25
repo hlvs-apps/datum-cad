@@ -358,8 +358,7 @@ pub fn surface_box_optimal<F: Fn(f64, f64) -> Result<[f64; 3]>>(
 
 /// How far a part of a surface reaches in one direction where only some places of it count, looked for from points on a
 /// grid. OCCT has no such class.
-pub struct SurfacePeaks<F> {
-    source: SurfaceSource<F>,
+pub struct SurfacePeaks {
     us: Vec<f64>,
     vs: Vec<f64>,
     points: Vec<[f64; 3]>,
@@ -367,36 +366,36 @@ pub struct SurfacePeaks<F> {
     counts: Vec<Option<bool>>,
 }
 
-impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
+impl SurfacePeaks {
+    /// `grid` gives the points on the parameters, all V of the first U first; there are `nu` times `nv`.
     pub fn new(
-        source: SurfaceSource<F>,
+        (nu, nv): (i32, i32),
         grid: impl FnOnce(&[f64], &[f64]) -> Result<Vec<[f64; 3]>>,
         [umin, umax, vmin, vmax]: [f64; 4],
     ) -> Result<Self> {
         let along = |a: f64, b: f64, n: i32| -> Vec<f64> { (0..n).map(|i| a + (b - a) * f64::from(i) / f64::from(n - 1)).collect() };
-        let (us, vs) = (along(umin, umax, source.nb_u), along(vmin, vmax, source.nb_v));
+        let (us, vs) = (along(umin, umax, nu), along(vmin, vmax, nv));
         let points = grid(&us, &vs)?;
         let counts = vec![None; points.len()];
-        Ok(SurfacePeaks { source, us, vs, points, counts })
+        Ok(SurfacePeaks { us, vs, points, counts })
     }
 
-    /// The least (`is_min`) or greatest value of a coordinate (0, 1, 2) at the places that are the farthest out among
-    /// those around them and that `is_inside` accepts. `None` where none is farther out than `beyond`. What reaches
-    /// farther out at the border of the places that count is not looked for. Without `asks_points` only the ends of the
+    /// The largest value of a coordinate (0, 1, 2) times `sign` at the places where it is larger than at those around
+    /// them and that `is_inside` accepts; `value` gives a point of the surface. `None` where none is above `least`. What
+    /// is larger at the border of the places that count is not looked for. Without `asks_points` only the ends of the
     /// ways up are asked for, for an `is_inside` that takes long.
-    pub fn farthest<E: From<crate::Error>>(
+    pub fn farthest<E>(
         &mut self,
+        value: impl Fn(f64, f64) -> std::result::Result<[f64; 3], E>,
         coordinate: usize,
-        is_min: bool,
-        beyond: f64,
+        sign: f64,
+        least: f64,
         asks_points: bool,
         mut is_inside: impl FnMut(f64, f64) -> std::result::Result<bool, E>,
     ) -> std::result::Result<Option<f64>, E> {
-        let side = Side { coordinate, is_min };
         let (nu, nv) = (self.us.len(), self.vs.len());
-        let height = |i: usize, j: usize| -side.sign() * self.points[i * nv + j][coordinate];
+        let height = |i: usize, j: usize| sign * self.points[i * nv + j][coordinate];
         let around = |i: usize, n: usize, steps: usize| i.saturating_sub(steps)..(i + steps + 1).min(n);
-        let least = -side.sign() * beyond;
         // A place between the points is higher than the points around it by less than these differ from each other.
         let reach = |i: usize, j: usize| {
             let h = height(i, j);
@@ -404,8 +403,8 @@ impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
             h + beside.fold(0.0f64, |most, (x, y)| mx(most, (h - height(x, y)).abs()))
         };
         let all = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j)));
-        let near: Vec<(usize, usize, f64)> = all.map(|(i, j)| (i, j, reach(i, j))).filter(|n| n.2 > least).collect();
-        for &(i, j, _) in &near {
+        let mut starts: Vec<(usize, usize, f64)> = all.map(|(i, j)| (i, j, reach(i, j))).filter(|n| n.2 > least).collect();
+        for &(i, j, _) in &starts {
             if asks_points && self.counts[i * nv + j].is_none() {
                 self.counts[i * nv + j] = Some(is_inside(self.us[i], self.vs[j])?);
             }
@@ -418,7 +417,6 @@ impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
             let flat = 1e-12 * height(i, j).abs();
             beside.all(|(x, y)| height(x, y) <= height(i, j) + flat || (only && !counts(x, y)))
         };
-        let mut starts = near;
         starts.retain(|&(i, j, _)| is_top(i, j, false) || (counts(i, j) && is_top(i, j, true)));
         starts.sort_by(|a, b| height(b.0, b.1).total_cmp(&height(a.0, a.1)));
         let mut highest = least;
@@ -430,7 +428,7 @@ impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
             if reach <= highest {
                 continue;
             }
-            let (at, top) = self.climb(i, j, side)?;
+            let (at, top) = self.climb([self.us[i], self.vs[j]], |[u, v]| value(u, v).map(|p| sign * p[coordinate]))?;
             let is_known = |q: &[f64; 2]| (0..2).all(|k| (q[k] - at[k]).abs() <= 1e-9 * (1. + at[k].abs()));
             if top <= highest || outside.iter().any(is_known) {
                 continue;
@@ -441,20 +439,23 @@ impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
                 outside.push(at);
             }
         }
-        Ok((highest > least).then_some(-side.sign() * highest))
+        Ok((highest > least).then_some(highest))
     }
 
-    /// From a point of the grid to the top of the hill it lies on: the parameters and how far out it is. The way leads
-    /// through windows of two cells each way.
-    fn climb(&self, i: usize, j: usize, side: Side) -> Result<([f64; 2], f64)> {
+    /// From a place to the top of the hill it lies on: the parameters and the height there. The way leads through
+    /// windows of two cells of the grid each way.
+    fn climb<E>(
+        &self,
+        start: [f64; 2],
+        height: impl Fn([f64; 2]) -> std::result::Result<f64, E>,
+    ) -> std::result::Result<([f64; 2], f64), E> {
         const WINDOWS: usize = 200;
         let (first, last) = ([self.us[0], self.vs[0]], [self.us[self.us.len() - 1], self.vs[self.vs.len() - 1]]);
         let cell = [(last[0] - first[0]) / (self.us.len() - 1) as f64, (last[1] - first[1]) / (self.vs.len() - 1) as f64];
-        let depth = |[u, v]: [f64; 2]| -> Result<f64> { Ok(side.sign() * (self.source.value)(u, v)?[side.coordinate]) };
-        let mut at = [self.us[i], self.vs[j]];
-        let mut best = depth(at)?;
+        let mut at = start;
+        let mut best = height(at)?;
         if !(cell[0] > 0. && cell[1] > 0.) {
-            return Ok((at, -best));
+            return Ok((at, best));
         }
         for _ in 0..WINDOWS {
             // The nearest place in the window, and how far outside of it, in cells.
@@ -469,29 +470,26 @@ impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
                 });
                 (place, out)
             };
-            let slope = {
-                let mut most = 0.0f64;
-                for x in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.]] {
-                    most = mx(most, (depth(within(&x).0)? - best).abs());
-                }
-                10. * most
-            };
-            let f = |x: &[f64; 2]| -> Result<Option<f64>> {
+            let mut steepest = 0.0f64;
+            for x in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.]] {
+                steepest = mx(steepest, (height(within(&x).0)? - best).abs());
+            }
+            let depth = |x: &[f64; 2]| -> std::result::Result<Option<f64>, E> {
                 let (place, out) = within(x);
-                Ok(Some(depth(place)? + slope * out))
+                Ok(Some(10. * steepest * out - height(place)?))
             };
-            let Some((x, _)) = powell_with_directions(f, &[0., 0.], &[[0.2, 0.], [0., 0.2]], 1e-8, 1e-16, 50)?.1 else { break };
+            let Some((x, _)) = powell_with_directions(depth, &[0., 0.], &[[0.2, 0.], [0., 0.2]], 1e-8, 1e-16, 50)?.1 else { break };
             let place = within(&x).0;
-            let value = depth(place)?;
-            let gain = best - value;
+            let top = height(place)?;
+            let gain = top - best;
             if gain > 0. {
-                (at, best) = (place, value);
+                (at, best) = (place, top);
             }
             if gain <= 1e-13 * best.abs() {
                 break;
             }
         }
-        Ok((at, -best))
+        Ok((at, best))
     }
 }
 
