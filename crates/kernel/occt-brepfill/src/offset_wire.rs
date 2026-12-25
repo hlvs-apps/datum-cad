@@ -870,13 +870,12 @@ impl OffsetWire {
 
             detromp.add(s[0], Vec::new());
             detromp.add(s[1], Vec::new());
-            // Between the two sides of a wall as thick as twice the offset OCCT leaves both parallels, on each other.
-            let is_flat = vs.is_some() && ve.is_some() && trim.is_flat()?;
-            let counted = if is_flat {
-                Vec::new()
-            } else {
-                self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)?
-            };
+            // Between the two sides of a wall as thick as twice the offset OCCT leaves both parallels, on each other. The
+            // pieces on both sides of the wall find its ends at their own bisectors.
+            if vs.is_some() && ve.is_some() && trim.is_flat(&params)? {
+                continue;
+            }
+            let counted = self.vertices_that_count(&verts, &params, bisec, vs.is_some(), ve.is_some(), &trim)?;
             for (v, p) in verts.iter().zip(&params) {
                 if verts.len() != params.len() || counted.iter().filter(|x| x.is_same(v)).count() != 2 {
                     continue;
@@ -932,6 +931,7 @@ impl OffsetWire {
             let Some(on_edge) = on_edges.change_seek(&current_edge) else { continue };
             if on_edge.is_empty() {
                 // A whole circle.
+                vertex_to_z0(&current_edge)?;
                 self.map.values[j].push(current_edge.into_shape());
                 continue;
             }
@@ -949,6 +949,7 @@ impl OffsetWire {
                 match self.whole_circle(&current_spine, &current_edge, on_edge, &mut distance)? {
                     Circle::None => {}
                     Circle::Whole => {
+                        vertex_to_z0(&current_edge)?;
                         self.map.values[j].push(current_edge.into_shape());
                         continue;
                     }
@@ -1521,6 +1522,14 @@ impl OffsetWire {
         };
         Ok(())
     }
+}
+
+/// The vertex of a whole circle is in its place already. All others are made in the plane z = 0 and go to their places at
+/// the end. OCCT moves this one a second time, and the way back becomes its tolerance.
+fn vertex_to_z0(circle: &Edge) -> Result<()> {
+    let (c, _, _, f, _) = bt::curve_on_surface_first(circle);
+    let p = c.ok_or(Error::NullObject("BRep_Tool::CurveOnSurface"))?.d0(f)?;
+    Ok(Builder.update_vertex(&vertices(circle, false).0, &Pnt::new(p.x(), p.y(), 0.), CONF)?)
 }
 
 /// Whether each vertex of a wire ends an even number of its edges. MakeWires calls a single edge closed that nothing

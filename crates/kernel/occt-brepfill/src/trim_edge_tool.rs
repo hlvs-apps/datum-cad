@@ -349,11 +349,17 @@ impl TrimEdgeTool {
         Ok(self.distance(p)? < self.offset.abs() - precision::confusion())
     }
 
-    /// The two parallels lie on each other from the start of the bisector to its end, and nothing is left between them.
-    /// (Both ends are known to be at the offset.)
-    pub fn is_flat(&self) -> Result<bool> {
-        let middle = (self.bis.first_parameter() + self.bis.last_parameter()) * 0.5;
-        Ok(self.distance(&self.bis.value(middle)?)? < self.offset.abs() + precision::confusion())
+    /// No piece of the bisector between two crossings is farther from the elements than the offset: nothing is left
+    /// between the two parallels. Where they lie on each other all along it, the crossings are no places of their own.
+    pub fn is_flat(&self, params: &[Crossing]) -> Result<bool> {
+        let mut from = self.bis.first_parameter();
+        for to in params.iter().map(|p| p.on_bisector).chain([self.bis.last_parameter()]) {
+            if self.distance(&self.bis.value((from + to) * 0.5)?)? >= self.offset.abs() + precision::confusion() {
+                return Ok(false);
+            }
+            from = to;
+        }
+        Ok(true)
     }
 
     /// The distance of a point of the bisector from the elements.
