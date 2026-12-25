@@ -1241,13 +1241,11 @@ impl ShapeFixFace {
                 // OCCT leaves such a face as it is.
                 let mut surf = handle.borrow_mut();
                 let side = f64::from(ismodeu);
-                let end_of_wire = if ismodeu > 0 { fv2 } else { fv1 };
-                let poles = (1..=surf.nb_singularities(self.root.precision())).filter_map(|i| surf.singularity(i)).collect::<Vec<_>>();
-                // A wire that ends beside a pole has gone up to it.
-                let is_beyond = |p: &Pnt2d, at: &Pnt| {
-                    side * p.y() > side * end_of_wire && at.distance(&surf.value(p.x(), end_of_wire)) > self.root.max_tolerance().min(1e-2)
-                };
-                let beyond = poles.iter().filter(|p| !p.6 && is_beyond(&p.2, &p.1)).map(|p| side * p.2.y());
+                // A wire that ends a little before a pole has gone up to it.
+                const LITTLE: f64 = 1e-3;
+                let end_of_wire = side * (if ismodeu > 0 { fv2 } else { fv1 }) + LITTLE * (fv2 - fv1) + P_CONFUSION;
+                let poles = (1..=surf.nb_singularities(self.root.precision())).filter_map(|i| surf.singularity(i));
+                let beyond = poles.filter(|p| !p.6).map(|p| side * p.2.y()).filter(|v| *v > end_of_wire);
                 let Some(v) = beyond.min_by(f64::total_cmp) else { return Ok(false) };
                 p = Pnt2d::new(if ismodeu < 0 { suf } else { sul }, side * v);
                 d = (-side, 0.);
