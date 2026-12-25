@@ -12,7 +12,7 @@ use occt_blend::blend::{
     raised, BlendFuncInv, BlendPoint, BlendStatus, BlendSurfCurvFuncInv, BlendSurfPointFuncInv, BlendSurfRstFunction,
 };
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{std_max, std_min};
+use occt_blend::linear::{std_max, std_min, Unit};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_gp::{Pnt2d, Vec2d, Vec3};
 use occt_intss::intsurf::transition::{Transition, TypeTrans};
@@ -1107,8 +1107,7 @@ impl SurfRstLineBuilder {
         }
         if !curpointistangent && !prevpointistangent {
             // Estimate of the deflection
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
@@ -1170,8 +1169,7 @@ impl SurfRstLineBuilder {
         }
         if !curpointistangent && !prevpointistangent {
             // Estimate of the deflection
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
@@ -1252,7 +1250,7 @@ impl SurfRstLineBuilder {
             if !self.comptra && !curpointistangent {
                 let contact = func.decroch(&self.sol)?;
                 let (mut nors, tgsecs) = (contact.1, contact.2);
-                nors.normalize()?;
+                nors.make_unit();
                 let mut testra = tgsecs.dot(&nors.crossed(&tgs));
                 if testra.abs() > self.tolpoint3d {
                     if testra < 0.0 {

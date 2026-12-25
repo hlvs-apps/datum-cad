@@ -14,7 +14,7 @@ use occt_math::{Gauss, Matrix, Svd, Vector};
 use crate::blend::BlendPoint;
 use crate::blend_func::next_shape;
 use crate::error::{Error, Result};
-use crate::linear::{copy_into, linear2, std_min};
+use crate::linear::{copy_into, linear2, std_min, Unit};
 
 /// A chamfer given by a distance and an angle.
 pub struct BlendFuncChAsym {
@@ -120,7 +120,7 @@ impl BlendFuncChAsym {
         let d1gui = r.d1;
         let d2gui = r.d2;
         let mut normg = d1gui.magnitude();
-        let mut np = d1gui.normalized()?;
+        let mut np = d1gui.unit();
         let mut dnp = (d2gui - (np * np.dot(&d2gui))).divided(normg);
         if self.choix % 2 != 0 {
             np.reverse();
@@ -205,7 +205,7 @@ impl BlendFuncChAsym {
         let r = self.tcurv.d1(self.param)?;
         let ptgui = r.p;
         let d1gui = r.d1;
-        self.nplan = d1gui.normalized()?;
+        self.nplan = d1gui.unit();
         let mut np = self.nplan;
         if self.choix % 2 != 0 {
             np.reverse();
@@ -350,7 +350,7 @@ impl BlendFuncChAsym {
         let mut rev_l = false;
         let r = self.tcurv.d1(self.param)?;
         let d1gui = r.d1;
-        let np = d1gui.normalized()?;
+        let np = d1gui.unit();
         let r = self.surf1.d1(u1, v1)?;
         let d1u1 = r.d1u;
         let d1v1 = r.d1v;
@@ -359,8 +359,8 @@ impl BlendFuncChAsym {
         let d1u2 = r.d1u;
         let d1v2 = r.d1v;
         let nm_l = d1u2.crossed(&d1v2);
-        let mut tg_f = np.crossed(&nm_f).normalized()?;
-        let mut tg_l = np.crossed(&nm_l).normalized()?;
+        let mut tg_f = np.crossed(&nm_f).unit();
+        let mut tg_l = np.crossed(&nm_l).unit();
         if (self.choix == 2) || (self.choix == 5) {
             rev_f = true;
             rev_l = true;
@@ -506,7 +506,7 @@ impl BlendFuncChAsym {
         let d1gui = r.d1;
         let d2gui = r.d2;
         let mut normg = d1gui.magnitude();
-        let mut np = d1gui.normalized()?;
+        let mut np = d1gui.unit();
         let mut dnp = (d2gui - (np * np.dot(&d2gui))).divided(normg);
         if self.choix % 2 != 0 {
             np.reverse();

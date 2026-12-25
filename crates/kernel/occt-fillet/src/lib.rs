@@ -9,7 +9,7 @@
 //! - [`brep_fillet_api`]: `BRepFilletAPI_MakeFillet` and `BRepFilletAPI_MakeChamfer` on top of it.
 //! - [`fillet_surf`]: `FilletSurf`, the surfaces of a fillet alone.
 //! - [`brep_blend`]: `BRepBlend`, the walk that finds the contacts of a blend.
-//! - [`geom_fill`], [`geom2d_hatch`]: classes of other packages of OCCT that `ChFi3d` calls and
+//! - [`geom_fill`], classes of other packages of OCCT that `ChFi3d` calls and
 //!   that have no crate yet.
 //! - [`stand_in`]: what makes the fillets until `chfi3d` is ported. The crate root gives its `MakeFillet` and
 //!   `MakeChamfer`.
@@ -29,9 +29,12 @@ pub mod brep_fillet_api;
 pub mod chfi3d;
 pub mod error;
 pub mod fillet_surf;
-pub mod geom2d_hatch;
 pub mod geom_fill;
 pub mod stand_in;
 
 pub use stand_in::brep_fillet_api::{LocalOperation, MakeChamfer, MakeFillet};
 pub use error::{Error, Result};
+
+// What the unit tests share with the tests of `tests/` calls the crate by its name.
+#[cfg(test)]
+extern crate self as occt_fillet;

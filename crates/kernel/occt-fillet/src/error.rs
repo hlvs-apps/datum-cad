@@ -138,6 +138,8 @@ keep_not_implemented!(
     occt_int2d::Error,
     occt_approx::Error,
     occt_intss::Error,
+    occt_classify::Error,
+    occt_inttools::Error,
 );
 
 /// Error kinds that say themselves whether something below them is not ported.

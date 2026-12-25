@@ -7,7 +7,7 @@
 //! Port of `BRepBlend_SurfPointConstRadInv`. Finds the section of a rolling ball of constant radius that goes through a point and touches a surface.
 
 use occt_blend::error::{Error, Result};
-use occt_blend::linear::{linear1_plus, linear1_plus_xyz, linear2, linear2_plus, linear2_xyz};
+use occt_blend::linear::{linear1_plus, linear1_plus_xyz, linear2, linear2_plus, linear2_xyz, Unit};
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_gp::{Pnt, Vec3};
 use occt_math::{Matrix, Vector};
@@ -62,7 +62,7 @@ impl SurfPointConstRadInv {
         let r = self.curv.d1(x[1])?;
         let ptcur = r.p;
         let d1cur = r.d1;
-        let nplan = d1cur.normalized()?.xyz();
+        let nplan = d1cur.unit().xyz();
         let ptcur_xyz = ptcur.xyz();
         let mut the_d = nplan.dot(ptcur_xyz);
         the_d = the_d * (-1.0);

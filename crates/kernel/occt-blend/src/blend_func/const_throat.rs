@@ -13,7 +13,7 @@ use occt_math::{Gauss, Matrix, Vector};
 use crate::blend_func::gen_chamfer::gen_chamfer_methods;
 use crate::blend_func::BlendFuncGenChamfer;
 use crate::error::{Error, Result};
-use crate::linear::{linear2, std_min};
+use crate::linear::{linear2, std_min, Unit};
 
 /// A symmetric chamfer of constant throat.
 pub struct BlendFuncConstThroat {
@@ -79,7 +79,7 @@ impl BlendFuncConstThroat {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         self.the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
         Ok(())
     }
@@ -230,8 +230,8 @@ impl BlendFuncConstThroat {
         d1u = r.d1u;
         d1v = r.d1v;
         let nm_l = d1u.crossed(&d1v);
-        let mut tg_f = self.nplan.crossed(&nm_f).normalized()?;
-        let mut tg_l = self.nplan.crossed(&nm_l).normalized()?;
+        let mut tg_f = self.nplan.crossed(&nm_f).unit();
+        let mut tg_l = self.nplan.crossed(&nm_l).unit();
         if (self.base.choix == 2) || (self.base.choix == 5) {
             rev_f = true;
             rev_l = true;

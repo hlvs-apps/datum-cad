@@ -13,7 +13,7 @@ use occt_blend::blend_func::{
     geom_fill_circle, get_minimal_weights, get_shape, merge_intervals, next_shape, t3d_to_2d, SectionShape,
 };
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{copy_into, linear2, linear2_plus, std_min};
+use occt_blend::linear::{copy_into, linear2, linear2_plus, std_min, Unit};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_convert::ParameterisationType;
 use occt_geom::Shape as GeomAbsShape;
@@ -186,7 +186,7 @@ impl RstRstEvolRad {
         self.d1gui = r.d1;
         self.d2gui = r.d2;
         self.normtg = self.d1gui.magnitude();
-        self.nplan.set_xyz(self.d1gui.normalized()?.xyz());
+        self.nplan.set_xyz(self.d1gui.unit().xyz());
         let nplan_xyz = self.nplan.xyz();
         let ptgui_xyz = self.ptgui.xyz();
         self.the_d = nplan_xyz.dot(ptgui_xyz);
@@ -280,8 +280,8 @@ impl RstRstEvolRad {
             }
             let mut n1 = Vec3::from_points(&center, &self.ptrst1);
             let mut n2 = Vec3::from_points(&center, &self.ptrst2);
-            n1.normalize()?;
-            n2.normalize()?;
+            n1.make_unit();
+            n2.make_unit();
             let cosa = n1.dot(&n2);
             let mut sina = self.nplan.dot(&n1.crossed(&n2));
             if self.choix % 2 != 0 {
@@ -450,7 +450,7 @@ impl RstRstEvolRad {
         }
         if dist > 1.0e-7 {
             dist = dist.sqrt();
-            let vdmed_nor = (*vd_med).normalized()?;
+            let vdmed_nor = (*vd_med).unit();
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz() + (vdmed_nor.xyz() * dist));
         } else {
             (*center).set_xyz(rst1rst2.xyz() * 0.5 + pt_rst1.xyz());
@@ -463,7 +463,7 @@ impl RstRstEvolRad {
         self.ptgui = r.p;
         self.d1gui = r.d1;
         self.ray = self.tevol.value(param)?;
-        let mut np = self.d1gui.normalized()?;
+        let mut np = self.d1gui.unit();
         self.ptrst1 = self.cons1.value(u)?;
         self.ptrst2 = self.cons2.value(v)?;
         let mut not_used = Vec3::default();
@@ -471,7 +471,7 @@ impl RstRstEvolRad {
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, np, &mut center, &mut not_used)?;
         let mut c = Circ::default();
         c.set_radius(self.ray.abs())?;
-        let ns = Vec3::from_points(&center, &self.ptrst1).normalized()?;
+        let ns = Vec3::from_points(&center, &self.ptrst1).unit();
         if self.choix % 2 != 0 {
             np.reverse();
         }
@@ -556,8 +556,7 @@ impl RstRstEvolRad {
     ) -> Result<()> {
         let low = tol3d.lower();
         let up = tol3d.upper();
-        let tol =
-            geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
+        let tol = geom_fill_circle::get_tolerance(self.my_t_conv, self.minang, self.ray.abs(), angle_tol, surf_tol)?;
         tol1d.init(surf_tol);
         tol3d.init(surf_tol);
         tol3d[up - 1] = std_min(tol, surf_tol);
@@ -591,7 +590,7 @@ impl RstRstEvolRad {
         self.ptgui = r.p;
         self.d1gui = r.d1;
         self.ray = self.tevol.value(prm)?;
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let u = p.parameter_on_c1()?;
         let v = p.parameter_on_c2()?;
         let pt2d1 = self.rst1.value(u)?;
@@ -614,8 +613,8 @@ impl RstRstEvolRad {
         let mut center = Pnt::default();
         self.center_circle_rst1rst2(self.ptrst1, self.ptrst2, self.nplan, &mut center, &mut not_used)?;
         // normals to the section with points
-        let n1 = Vec3::from_points(&center, &self.ptrst1).normalized()?;
-        let n2 = Vec3::from_points(&center, &self.ptrst2).normalized()?;
+        let n1 = Vec3::from_points(&center, &self.ptrst1).unit();
+        let n2 = Vec3::from_points(&center, &self.ptrst2).unit();
         if self.choix % 2 != 0 {
             self.nplan.reverse();
         }
@@ -661,7 +660,7 @@ impl RstRstEvolRad {
         self.d2gui = r.d2;
         (self.ray, self.dray) = self.tevol.d1(prm)?;
         self.normtg = self.d1gui.magnitude();
-        self.nplan = self.d1gui.normalized()?;
+        self.nplan = self.d1gui.unit();
         let mut dnplan = linear2(
             1.0 / self.normtg,
             self.d2gui,
@@ -708,7 +707,7 @@ impl RstRstEvolRad {
             return Ok(false);
         }
         let normmed = med.magnitude();
-        med.normalize()?;
+        med.make_unit();
         let mut n1 = Vec3::from_points(&center, &self.ptrst1);
         let mut n2 = Vec3::from_points(&center, &self.ptrst2);
         if !istgt {
@@ -745,8 +744,8 @@ impl RstRstEvolRad {
                 d1n2 = (d1rst1rst2 - (n2 * invdray)).divided(self.ray);
             }
         }
-        n1.normalize()?;
-        n2.normalize()?;
+        n1.make_unit();
+        n2.make_unit();
         // 2D poles
         poles2d[0].set_coord(self.pt2drst1.x(), self.pt2drst1.y());
         poles2d[poles2d.len() - 1].set_coord(self.pt2drst2.x(), self.pt2drst2.y());

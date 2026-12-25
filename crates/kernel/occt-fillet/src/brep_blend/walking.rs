@@ -12,7 +12,7 @@ use std::rc::Rc;
 use occt_blend::blend::{raised, BlendFuncInv, BlendFunction, BlendPoint, BlendStatus};
 use occt_blend::chfids::ChFiDSElSpine;
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{std_max, std_min};
+use occt_blend::linear::{std_max, std_min, Unit};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema::ExtPC;
 use occt_extrema2::ext_ps::ExtPS;
@@ -109,6 +109,11 @@ impl Walking {
 
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    /// The guide after a change: the C++ shares it, this walker has a snapshot.
+    pub fn set_guide(&mut self, h_guide: Rc<ChFiDSElSpine>) {
+        self.hguide = h_guide;
     }
 
     /// `Line`: the sections found so far.
@@ -733,8 +738,8 @@ impl Walking {
             if !self.comptra && !curpointistangent {
                 let (tgp1, tgp2, mut nor1, mut nor2) =
                     function.tangent(self.sol[1], self.sol[2], self.sol[3], self.sol[4])?;
-                nor1.normalize()?;
-                nor2.normalize()?;
+                nor1.make_unit();
+                nor2.make_unit();
                 let mut testra = tgp1.dot(&nor1.crossed(&v1));
                 if testra.abs() > precision::confusion() {
                     let mut tras1 = TypeTrans::In;
@@ -896,8 +901,7 @@ impl Walking {
         }
         if !curpointistangent && !prevpointistangent {
             // Estimate of the deflection
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }

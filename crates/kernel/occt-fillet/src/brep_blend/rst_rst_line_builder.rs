@@ -13,7 +13,7 @@ use occt_blend::blend::{
     BlendSurfCurvFuncInv,
 };
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::{std_max, std_min};
+use occt_blend::linear::{std_max, std_min, Unit};
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_gp::{Vec2d, Vec3};
 use occt_intss::intsurf::transition::{Transition, TypeTrans};
@@ -1278,8 +1278,7 @@ impl RstRstLineBuilder {
         }
         if !curpointistangent && !prevpointistangent {
             // Estimate of the deflection
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
@@ -1341,8 +1340,7 @@ impl RstRstLineBuilder {
         }
         if !curpointistangent && !prevpointistangent {
             // Estimate of the deflection
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }

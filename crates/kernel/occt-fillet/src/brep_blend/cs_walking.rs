@@ -8,7 +8,7 @@
 
 use occt_blend::blend::{raised, BlendCSFunction, BlendPoint, BlendStatus};
 use occt_blend::error::{Error, Result, NULL};
-use occt_blend::linear::std_min;
+use occt_blend::linear::{std_min, Unit};
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_gp::{precision, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_intss::intsurf::transition::{Transition, TypeTrans};
@@ -327,8 +327,7 @@ impl CSWalking {
         if cosi2 < cos_ref2d || cosi < 0.0 {
             return Ok(BlendStatus::StepTooLarge);
         }
-        let fleche_courante =
-            (prev_tg.normalized()?.xyz() - tgsurf.normalized()?.xyz()).square_modulus() * norme / 64.0;
+        let fleche_courante = (prev_tg.unit().xyz() - tgsurf.unit().xyz()).square_modulus() * norme / 64.0;
         if fleche_courante <= 0.25 * self.fleche * self.fleche {
             return Ok(BlendStatus::StepTooSmall);
         }
@@ -378,8 +377,7 @@ impl CSWalking {
             return Ok(BlendStatus::StepTooLarge);
         }
         if prev_norme > toler3d * toler3d {
-            let fleche_courante =
-                (prev_tg.normalized()?.xyz() - tgcurv.normalized()?.xyz()).square_modulus() * norme / 64.0;
+            let fleche_courante = (prev_tg.unit().xyz() - tgcurv.unit().xyz()).square_modulus() * norme / 64.0;
             if fleche_courante <= 0.25 * self.fleche * self.fleche {
                 return Ok(BlendStatus::StepTooSmall);
             }
