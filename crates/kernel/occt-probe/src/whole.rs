@@ -127,7 +127,7 @@ pub fn check(s: &Shape, deflection: f64, nb: usize) -> Outcome<()> {
             wrong.push((p, turns));
         }
     }
-    say!("points_wrong {} of {asked}", wrong.len());
+    say!("points_unlike {} of {asked}", wrong.len());
     if let Some((p, turns)) = wrong.first() {
         say!("wrong_point {:?} {:?} {:?} turns {turns:.3}", p[0], p[1], p[2]);
     }

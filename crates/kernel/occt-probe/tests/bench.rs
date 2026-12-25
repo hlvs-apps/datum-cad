@@ -90,7 +90,7 @@ fn a_slightly_wrong_volume_fails_the_bench() {
 fn a_lost_line_fails_the_bench() {
     let written = format!("{}written 1\n{}end ok", body("", 874.336294), body("back_", 874.336294));
     let meshed = format!(
-        "{}mesh_volume 523\nfaces_without_mesh 0\nmesh_off_surface 0.01\nmesh_off_formula 0.01\nend ok",
+        "{}mesh_volume 523\nmesh_crossings 0\nfaces_without_mesh 0\nmesh_off_surface 0.01\nmesh_off_formula 0.01\nend ok",
         body("", 523.598776)
     );
     let of_every_body = ["solids", "open_shells", "loose", "valid", "volume ", "volume_plain", "area ", "area_plain", "points_wrong"];
@@ -101,7 +101,7 @@ fn a_lost_line_fails_the_bench() {
     };
     lines(RINGS, &rings(RINGS_VOLUME), &[]);
     lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_area ", "back_points_wrong", "back_"]);
-    lines("mesh-ball", &meshed, &["mesh_volume", "faces_without_mesh", "mesh_off_surface", "mesh_off_formula"]);
+    lines("mesh-ball", &meshed, &["mesh_volume", "mesh_crossings", "faces_without_mesh", "mesh_off_surface", "mesh_off_formula"]);
 }
 
 /// A program that dies after the box has not done what it was asked for.

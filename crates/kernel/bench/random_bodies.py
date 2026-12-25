@@ -2,8 +2,11 @@
 """random_bodies.py [-n COUNT] [--seed S] [--probe FILE] [-j N] [--show NUMBER] [kind ...]: random bodies held against
 themselves, without a formula and without another kernel (occt-probe whole).
 
-turned, swept, lofted, mirrored, joined (balls, cones, drums, rings and blocks fused and cut) and thin ones. Each is meshed
-at a random deflection. Told as faults:
+turned, swept, lofted, mirrored, joined (balls, cones, drums, rings and blocks fused and cut) and thin ones; those that are
+joined with their mirror image or a turned copy (twice), or that are cut in the middle first (halves). The last two have a
+formula, as the joined ones. Each is meshed at a random deflection. Told as faults:
+volume     not that of the formula by more than 1e-4 of the body (and what the lines that measure it leave open)
+formula    points on the other side of the surface than the formula says
 crossing   triangles run through one another by more than 0.0001 mm
 open       a side of a triangle has no other one
 lacks      the box does not hold the triangles
@@ -13,7 +16,7 @@ invalid    the kernel calls the body it made not valid; error: it cannot make or
 import argparse, collections, concurrent.futures, math, os, pathlib, random, subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
-KINDS = ("turned", "swept", "lofted", "mirrored", "joined", "thin")
+KINDS = ("turned", "swept", "lofted", "mirrored", "joined", "thin", "twice", "halves")
 
 
 def n(x):
@@ -88,6 +91,32 @@ def mirrored(r):
     return f"(mirrorx {s})" if r.random() < 0.6 else f"(fuse (move 0.5 0 0 {s}) (mirrorx (move 0.5 0 0 {s})))"
 
 
+def ring(r, size):
+    """A turned ellipse, whole or a part of it."""
+    a, b = size * r.uniform(0.1, 0.4), size * r.uniform(0.1, 0.4)
+    turn = r.choice([360, n(r.uniform(20, 340))])
+    return f"(rot 0 0 1 {n(r.uniform(0, 360))} (ering {n(a + size * r.uniform(0.05, 1))} {n(a)} {n(b)} {turn}))"
+
+
+def twice(r):
+    size = r.uniform(3, 20)
+    s = r.choice([ring, simple, lambda r, size: f"(cut {ring(r, size)} {simple(r, size)})", lambda r, size: f"(fuse {simple(r, size)} {simple(r, size)})"])(r, size)
+    s = f"(move {' '.join(n(size * r.uniform(-0.3, 0.3)) for _ in range(3))} {s})"
+    axis = r.choice(["0 0 1", "1 0 0", "0 1 0", f"{n(r.uniform(-1, 1))} {n(r.uniform(-1, 1))} 1"])
+    other = r.choice([f"(mirrorx {s})", f"(rot {axis} {n(r.choice([180, 90, r.uniform(1, 180)]))} {s})"])
+    return f"({r.choice(['fuse', 'fuse', 'cut', 'common'])} {s} {other})"
+
+
+def halves(r):
+    """A body with bores, cut in the middle, joined with its mirror image."""
+    size = r.uniform(3, 20)
+    s = r.choice([ring, simple])(r, size)
+    for _ in range(r.randrange(3)):
+        s = f"({r.choice(['fuse', 'cut'])} {s} {simple(r, size)})"
+    s = f"(cut {s} (move {n(-6 * size)} {n(-3 * size)} {n(-3 * size)} (box {n(6 * size)} {n(6 * size)} {n(6 * size)})))"
+    return f"(fuse {s} (mirrorx {s}))"
+
+
 def thin(r):
     """Walls thinner than the deflection."""
     a, wall = r.uniform(3, 15), r.uniform(0.02, 0.5)
@@ -112,7 +141,7 @@ def run(probe, shape, deflection):
     except subprocess.TimeoutExpired:
         return {}, ["hang"]
     said = dict(line.split(" ", 1) for line in out.stdout.splitlines() if " " in line)
-    if "points_wrong" not in said:
+    if "points_unlike" not in said:
         return said, ["error: " + (out.stderr.strip().splitlines() or list(said.values()) or ["?"])[-1][:100]]
     faults = [] if said.get("valid") == "1" else ["invalid"]
     if int(said["mesh_crossings"]):
@@ -123,8 +152,14 @@ def run(probe, shape, deflection):
         faults.append(f"lacks {said['box_plain_lacks']} {said['box_tight_lacks']}")
     if float(said["box_plain_excess"]) > 0.01 + 0.2 * float(deflection):
         faults.append(f"excess {said['box_plain_excess']}")
-    if not said["points_wrong"].startswith("0 "):
-        faults.append("points " + said["points_wrong"])
+    if "right_volume" in said:
+        right, by = map(float, said["right_volume"].split())
+        if abs(float(said["volume"]) - right) > 1e-4 * right + 4 * by:
+            faults.append(f"volume {said['volume']} for {right:.6g} +- {by}")
+        if not said.get("points_wrong", "0 ").startswith("0 "):
+            faults.append("formula " + said["points_wrong"])
+    if not said["points_unlike"].startswith("0 "):
+        faults.append("points " + said["points_unlike"])
     return said, faults
 
 

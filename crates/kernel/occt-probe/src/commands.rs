@@ -43,7 +43,11 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
         }
         "whole" => {
             let s = shape(1)?;
-            measure(&s, "", None);
+            let formula = known(1).ok();
+            measure(&s, "", formula.as_ref().map(|b| b.test_points(TEST_POINTS)).as_deref());
+            if let Some(v) = formula.map(|b| b.volume(400)) {
+                say!("right_volume {} {:.1e}", v.value, v.error);
+            }
             crate::whole::check(&s, number(2)?, number(3).unwrap_or(200.0) as usize)?;
         }
         "pair" => {
