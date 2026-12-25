@@ -13,10 +13,12 @@ use occt_gp::Trsf;
 use occt_projapprox::geom2d_convert_approx::ApproxCurve2dConvert;
 
 use crate::prelude::*;
+use crate::shape_analysis::ShapeAnalysisEdge;
 use crate::{Error, Result};
 
 pub mod curve;
 pub mod geom_api;
+pub mod make_triangulation;
 pub mod project_curve_on_surface;
 
 pub use project_curve_on_surface::ProjectCurveOnSurface;
@@ -268,4 +270,83 @@ pub fn join_curves_2d(ac1: &HCurve2d, ac2: &HCurve2d, orient1: Orientation, orie
     }
     let Some(c) = connect.bspline_curve() else { return Ok(None) };
     Ok(Some(Joined { curve: Arc::new(Curve2d::BSpline(to_2d(c)?)), is_rev1, is_rev2 }))
+}
+
+/// JoinPCurves: gives `edge` one pcurve on the face, joined from those of a chain of edges. The answer is that of OCCT:
+/// `false` when all edges were joined, `true` on a plane or when an edge of the chain could not be used.
+pub fn join_pcurves(edges: &[Shape], face: &Face, edge: &Edge) -> bool {
+    join_pcurves_checked(edges, face, edge).unwrap_or(false)
+}
+
+fn join_pcurves_checked(edges: &[Shape], face: &Face, edge: &Edge) -> Result<bool> {
+    let sae = ShapeAnalysisEdge::new();
+    let mut surf = surface_of(face).ok_or(Error::NullObject("ShapeConstruct::JoinPCurves: a face without a surface"))?;
+    while let Surface::RectangularTrimmed(t) = &*surf {
+        let basis = t.basis_surface().clone();
+        surf = basis;
+    }
+    if matches!(&*surf, Surface::Plane(_)) {
+        return Ok(true);
+    }
+    let mut seam = false;
+    let (mut res1, mut res2): (Option<HCurve2d>, Option<HCurve2d>) = (None, None);
+    let mut range = (0., 0.);
+    let mut stopped = false;
+    for (i, e) in edges.iter().enumerate() {
+        let e = as_e(e);
+        if i == 0 {
+            seam = sae.is_seam_face(&e, face);
+        } else if seam != sae.is_seam_face(&e, face) {
+            stopped = true;
+            break;
+        }
+        let (Some(c2d), first, last) = sae.pcurve_face(&e, face, false) else {
+            stopped = true;
+            break;
+        };
+        let (mut c2d2, mut range2) = (None, (0., 0.));
+        if seam {
+            let (c, f, l) = sae.pcurve_face(&as_e(&e.reversed()), face, false);
+            (c2d2, range2) = (c, (f, l));
+        }
+        if i == 0 {
+            res1 = Some(c2d);
+            res2 = c2d2;
+            range = (first, last);
+            continue;
+        }
+        let Some(c1) = &res1 else { break };
+        let mut second = (first, last);
+        let mut new_range = range;
+        // The orientation of the joined curve is forward for every edge after the first.
+        let Some(joined) = join_curves_2d(c1, &c2d, Orientation::Forward, e.orientation(), &mut new_range, &mut second, false)? else {
+            stopped = true;
+            break;
+        };
+        if seam {
+            let (Some(c1), Some(c2)) = (&res2, &c2d2) else {
+                return Err(Error::NullObject("ShapeConstruct::JoinPCurves: a seam without a second pcurve"));
+            };
+            let mut r1 = new_range;
+            let Some(j) = join_curves_2d(c1, c2, Orientation::Forward, e.orientation(), &mut r1, &mut range2, false)? else {
+                stopped = true;
+                break;
+            };
+            res2 = Some(j.curve);
+        }
+        range = new_range;
+        range.1 += second.1 - second.0;
+        range = (range.0.max(joined.curve.first_parameter()), range.1.min(joined.curve.last_parameter()));
+        res1 = Some(joined.curve);
+    }
+    let b = Builder;
+    if seam {
+        b.update_edge_pcurves_face(edge, res1, res2, face, 0.)?;
+    } else {
+        b.update_edge_pcurve_face(edge, res1, face, 0.)?;
+    }
+    b.range_face(edge, face, range.0, range.1)?;
+    b.same_range(edge, false)?;
+    b.same_parameter(edge, false)?;
+    Ok(stopped)
 }

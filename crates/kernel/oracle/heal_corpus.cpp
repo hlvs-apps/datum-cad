@@ -398,6 +398,21 @@ static std::vector<std::pair<std::string, Break>> breaks() {
     }
     return s;
   }});
+  v.push_back({"novertex", [](const TopoDS_Shape &s, Rng &r) {
+    // Edges lose one of their vertices, or both.
+    return rewire(copy(s), [&](const TopoDS_Face &, std::vector<std::vector<TopoDS_Shape>> w) {
+      for (auto &l : w) for (auto &e : l) {
+        if (!chance(r, 0.3)) continue;
+        TopoDS_Edge f = TopoDS::Edge(e.Oriented(TopAbs_FORWARD)), n = TopoDS::Edge(f.EmptyCopied());
+        for (TopoDS_Iterator it(f); it.More(); it.Next()) if (chance(r, 0.3)) B.Add(n, it.Value());
+        double a, b;
+        BRep_Tool::Range(f, a, b);
+        B.Range(n, a, b);
+        e = n.Oriented(e.Orientation());
+      }
+      return w;
+    });
+  }});
   return v;
 }
 
@@ -407,7 +422,8 @@ int main(int argc, char **argv) {
   uint64_t seed = 1;
   for (const auto &b : bases())
     for (const auto &k : breaks()) {
-      Rng r(seed++);
+      // This kind came later; the other bodies keep their seeds.
+      Rng r(k.first == "novertex" ? 5000 + seed : seed++);
       std::string name = b.first + "_" + k.first;
       try {
         std::string t = heal::text(heal::read(heal::text(b.second)));

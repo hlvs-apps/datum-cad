@@ -31,3 +31,4 @@ pub mod iso_curve;
 pub mod plib_hermit_jacobi;
 pub mod math_uzawa;
 pub mod resol_constraint;
+pub mod variational;

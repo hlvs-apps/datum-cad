@@ -195,7 +195,7 @@ pub(super) fn perform(op: Operation, ctx: &mut ShapeContext) -> Result<bool> {
             let mut f = ShapeFixSplitCommonVertex::new();
             f.root.set_context(Some(reshape.clone()));
             f.init(&whole);
-            f.perform();
+            f.perform()?;
             Ok(changed(ctx, &f.shape(), &reshape))
         }
     }

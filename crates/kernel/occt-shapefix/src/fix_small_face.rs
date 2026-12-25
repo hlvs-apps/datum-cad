@@ -215,8 +215,8 @@ impl ShapeFixFixSmallFace {
         let f = as_f(&ctx.apply(f));
         let found = self.analyzer.check_splitting_vertices(&f)?;
         let Some(v) = found.vertices.first().map(as_v) else { return Ok(false) };
-        let vp = bt::pnt(&v);
-        let vt = bt::tolerance_vertex(&v);
+        let vp = point_of(&v)?;
+        let vt = tol_of(&v)?;
         let mut cut: Option<(Shape, Vertex, Edge, Edge, Pnt)> = None;
         for x in Explorer::find(&f, ShapeEnum::Edge) {
             let e = as_e(&x);
@@ -254,12 +254,12 @@ impl ShapeFixFixSmallFace {
         b.add(&split, &v.oriented(Orientation::Forward))?;
         b.add(&split, &new_v.oriented(Orientation::Reversed))?;
         b.range(&split, parameter_lin(&lin, &vp), parameter_lin(&lin, &proj), false)?;
-        ShapeFixEdge::new().fix_add_pcurve_face(&split, &f, false, 0.);
+        ShapeFixEdge::new().fix_add_pcurve_face(&split, &f, false, 0.)?;
 
         let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
         let [wire] = &wires[..] else { return Ok(false) };
         let mut sfw = ShapeFixWire::from_wire_face(&as_w(wire), &f, CONFUSION);
-        sfw.fix_reorder(false);
+        sfw.fix_reorder(false)?;
         let wire = sfw.wire();
         for ce in Explorer::find(&wire, ShapeEnum::Edge).filter(|x| x.is_same(&e)).collect::<Vec<_>>() {
             b.remove(&wire, &ce)?;
@@ -267,7 +267,7 @@ impl ShapeFixFixSmallFace {
             b.add(&wire, &second.oriented(Orientation::Forward))?;
         }
         sfw.init(&wire, &f, CONFUSION);
-        sfw.fix_reorder(false);
+        sfw.fix_reorder(false)?;
         // The edges go to the two wires by turns, changing at the new edge.
         let (mut w1, mut w2) = (b.make_wire(), b.make_wire());
         for x in Explorer::find(&sfw.wire(), ShapeEnum::Edge) {
@@ -330,18 +330,18 @@ fn replace_vertices_in_case_of_spot(ctx: &HReShape, f: &Face) -> Result<Face> {
     let mut max_tol = 0.;
     let mut position = XYZ::new(0., 0., 0.);
     for v in &vertices {
-        let t = bt::tolerance_vertex(v);
+        let t = tol_of(v)?;
         if max_tol <= t {
             max_tol = t;
         }
-        position = position.added(bt::pnt(v).xyz());
+        position = position.added(point_of(v)?.xyz());
     }
     if vertices.len() > 1 {
         position = position.divided(vertices.len() as f64);
     }
     let mut max_dev = 0.;
     for v in &vertices {
-        let d = position.subtracted(bt::pnt(v).xyz()).modulus();
+        let d = position.subtracted(point_of(v)?.xyz()).modulus();
         if d > max_dev {
             max_dev = d;
         }
@@ -361,14 +361,14 @@ fn compute_shared_edge(ctx: &HReShape, e1: &Edge, e2: &Edge, f1: &Face, tol: f64
     let b = Builder;
     let (v1, v2) = top_exp::vertices(e1, false);
     let (v3, v4) = top_exp::vertices(e2, false);
-    let near = |a: &Vertex, c: &Vertex| {
-        let dev = bt::pnt(a).distance(&bt::pnt(c));
-        dev <= bt::tolerance_vertex(a) || dev <= bt::tolerance_vertex(c) || dev <= tol
+    let near = |a: &Vertex, c: &Vertex| -> Result<bool> {
+        let dev = point_of(a)?.distance(&point_of(c)?);
+        Ok(dev <= tol_of(a)? || dev <= tol_of(c)? || dev <= tol)
     };
     // Which end of the second edge lies at the first vertex?
-    let (at1, at2) = if near(&v1, &v3) {
+    let (at1, at2) = if near(&v1, &v3)? {
         (&v3, &v4)
-    } else if near(&v1, &v4) {
+    } else if near(&v1, &v4)? {
         (&v4, &v3)
     } else {
         return Ok(None);
@@ -378,7 +378,7 @@ fn compute_shared_edge(ctx: &HReShape, e1: &Edge, e2: &Edge, f1: &Face, tol: f64
     if v1.is_same(at1) {
         first_ver = v1.clone();
     } else {
-        let (p1, p2) = (bt::pnt(&v1), bt::pnt(at1));
+        let (p1, p2) = (point_of(&v1)?, point_of(at1)?);
         b.update_vertex(&first_ver, &middle(&p1, &p2), (p1.distance(&p2) / 2.) * 1.0001)?;
         ctx.replace(&v1, &like(&first_ver, &v1));
         ctx.replace(at1, &like(&first_ver, at1));
@@ -388,7 +388,7 @@ fn compute_shared_edge(ctx: &HReShape, e1: &Edge, e2: &Edge, f1: &Face, tol: f64
     } else if v2.is_same(at2) {
         second_ver = v2.clone();
     } else {
-        let (p1, p2) = (bt::pnt(&v2), bt::pnt(at2));
+        let (p1, p2) = (point_of(&v2)?, point_of(at2)?);
         b.update_vertex(&second_ver, &middle(&p1, &p2), p1.distance(&p2))?;
     }
     if !v2.is_same(&second_ver) {
@@ -406,7 +406,7 @@ fn compute_shared_edge(ctx: &HReShape, e1: &Edge, e2: &Edge, f1: &Face, tol: f64
             }
         }
     }
-    let (t1, t2) = (bt::tolerance_vertex(&first_ver), bt::tolerance_vertex(&second_ver));
+    let (t1, t2) = (tol_of(&first_ver)?, tol_of(&second_ver)?);
     let maxdev = if t1 <= t2 { t2 } else { t1 };
     b.update_vertex_tol(&first_ver, maxdev)?;
     b.update_vertex_tol(&second_ver, maxdev)?;

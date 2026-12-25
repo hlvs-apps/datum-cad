@@ -18,6 +18,7 @@ occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
 
 [dev-dependencies]
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-bnd = { path = "../occt-bnd" }
 occt-testkit = { path = "../occt-testkit" }
 occt-shapediff = { path = "../occt-shapediff" }

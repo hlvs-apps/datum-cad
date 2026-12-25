@@ -24,7 +24,7 @@ impl ShapeFixFreeBounds {
 
     /// Without: only faces that share an edge are neighbours.
     pub fn shared(shape: &Shape, close_toler: f64, split_closed: bool, split_open: bool) -> Result<Self> {
-        let safb = FreeBounds::from_shape_shared(shape, split_closed, split_open, false);
+        let safb = FreeBounds::from_shape_shared(shape, split_closed, split_open, false)?;
         Self::perform(shape, safb, 0., close_toler, true)
     }
 
@@ -34,7 +34,7 @@ impl ShapeFixFreeBounds {
         if close_toler > sew_toler {
             let mut open = seq_from_compound(&edges, false);
             let mut vertices: IndexedDataMapOfShape<Shape> = IndexedDataMapOfShape::new();
-            let new_wires = FreeBounds::connect_wires_to_wires_map(&mut open, close_toler, shared, &mut vertices);
+            let new_wires = FreeBounds::connect_wires_to_wires_map(&mut open, close_toler, shared, &mut vertices)?;
             edges = Compound::default();
             FreeBounds::dispatch_wires(&new_wires, &mut wires, &mut edges);
             // The vertices that were joined are joined in the shape too.

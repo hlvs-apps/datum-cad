@@ -76,7 +76,7 @@ fn outline_crosses_itself(s: &Surface) -> Result<bool> {
     };
     let ac = Geom2dAdaptorCurve::with_bounds(&pcurve, flat.first_parameter(), flat.last_parameter())?;
     let mut inter = GInter::new();
-    inter.perform_self_whole(&ac, precision::confusion(), precision::confusion())?;
+    inter.perform_self(&ac, precision::confusion(), precision::confusion())?;
     let none = inter.points().is_empty() && inter.segments().is_empty();
     Ok(!(inter.is_done() && (none || (ac.is_closed()? && inter.points().len() == 1))))
 }

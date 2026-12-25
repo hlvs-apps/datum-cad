@@ -13,7 +13,6 @@ pub mod make_solid;
 pub mod make_wire;
 pub mod precision;
 pub mod tools;
-pub mod transform;
 
 pub use error::{Error, Result};
 pub use make_edge::{EdgeError, MakeEdge, MakeVertex};

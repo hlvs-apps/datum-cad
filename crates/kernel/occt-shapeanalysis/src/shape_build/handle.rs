@@ -44,6 +44,11 @@ impl HReShape {
     pub fn is_recorded(&self, s: &Shape) -> bool {
         self.0.borrow().is_recorded(s)
     }
+    /// The edges that were replaced or that replace another shape.
+    pub fn edges(&self) -> Vec<Shape> {
+        let is_edge = |s: &&Shape| !s.is_null() && s.shape_type() == ShapeEnum::Edge;
+        self.0.borrow().base().recorded().filter(is_edge).cloned().collect()
+    }
     pub fn is_new_shape(&self, s: &Shape) -> bool {
         self.0.borrow().base().is_new_shape(s)
     }

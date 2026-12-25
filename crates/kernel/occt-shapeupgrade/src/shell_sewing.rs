@@ -16,7 +16,7 @@ pub fn apply_sewing(s: &Shape, tol: f64) -> Result<Option<Shape>> {
     if s.is_null() {
         return Ok(Some(s.clone()));
     }
-    let tol = if tol <= 0. { ShapeTolerance::new().tolerance(s, 0, ShapeEnum::Shape) } else { tol };
+    let tol = if tol <= 0. { ShapeTolerance::new().tolerance(s, 0, ShapeEnum::Shape)? } else { tol };
     let mut shells = IndexedMapOfShape::new();
     for x in Explorer::find(s, ShapeEnum::Shell) {
         shells.add(&x);

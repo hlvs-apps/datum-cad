@@ -176,10 +176,10 @@ fn glue_edges_with_3d_curves(chain: &[Shape], first: &Vertex, last: &Vertex) -> 
         let e = as_e(x);
         let (v1, v2) = top_exp::vertices(&e, false);
         let to_reverse = !v1.is_same(&prev_vertex);
-        max_tol = max(max(max_tol, bt::tolerance_vertex(&v1)), bt::tolerance_vertex(&v2));
+        max_tol = max(max(max_tol, tol_of(&v1)?), tol_of(&v2)?);
         if i > 0 {
             let v = top_exp::common_vertex(&prev_edge, &e).ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: edges without a common vertex"))?;
-            tolerances[i - 1] = bt::tolerance_vertex(&v);
+            tolerances[i - 1] = tol_of(&v)?;
         }
         let (Some(c), a, b) = curve3d(&e) else { return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no curve")) };
         let c = Curve::Trimmed(TrimmedCurve::new(c, a, b, true, true)?);
@@ -334,7 +334,7 @@ impl UnifySameDomain {
                         if before.is_some() {
                             let v = prev_edge.as_ref().and_then(|p| top_exp::common_vertex(p, &e));
                             let v = v.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: edges without a common vertex"))?;
-                            tol_vertices.push(bt::tolerance_vertex(&v));
+                            tol_vertices.push(tol_of(&v)?);
                         }
                         pieces.push(Piece { curve: without_trim(&c), first: a, last: b, forward });
                         current_type = ty;
@@ -440,8 +440,8 @@ impl UnifySameDomain {
         let mut v = [sae.first_vertex(&fe), sae.last_vertex(&as_e(&chain[chain.len() - 1]))];
         let mut is_closed = v[0].is_same(&v[1]);
         if !is_closed {
-            let tol = max(bt::tolerance_vertex(&v[0]), bt::tolerance_vertex(&v[1]));
-            if bt::pnt(&v[0]).square_distance(&bt::pnt(&v[1])) < tol * tol {
+            let tol = max(tol_of(&v[0])?, tol_of(&v[1])?);
+            if point_of(&v[0])?.square_distance(&point_of(&v[1])?) < tol * tol {
                 is_closed = true;
                 v[1] = as_v(&v[0].reversed());
             }
@@ -469,7 +469,7 @@ impl UnifySameDomain {
             let param_first = bt::parameter(&v[0], &fe)?;
             let mut param_last = bt::parameter(&sae.last_vertex(&fe), &fe)?;
             let v = self.vertices_of_union(v);
-            let point_first = bt::pnt(&v[0]);
+            let point_first = point_of(&v[0])?;
             // Two directions in the plane that are far enough from a half circle.
             while (param_last - param_first).abs() > 7. * PI / 8. {
                 param_last = (param_first + param_last) / 2.;
@@ -480,7 +480,7 @@ impl UnifySameDomain {
             let dir1 = towards(&point_first)?;
             let vdir = dir1.crossed(&towards(&point_last)?)?;
             let new_circle: HCurve = Arc::new(Curve::Circle(Circle::new(Ax2::new(origin, vdir, dir1)?, circle.circ().radius())?));
-            let mut lpar = dir1.angle_with_ref(&towards(&bt::pnt(&v[1]))?, &vdir);
+            let mut lpar = dir1.angle_with_ref(&towards(&point_of(&v[1])?)?, &vdir);
             if lpar < 0. {
                 lpar += 2. * PI;
             }
@@ -500,7 +500,7 @@ impl UnifySameDomain {
         let b = Builder;
         let sae = ShapeAnalysisEdge::new();
         let v = [sae.first_vertex(&as_e(&chain[0])), sae.last_vertex(&as_e(&chain[chain.len() - 1]))];
-        let (p1, p2) = (bt::pnt(&v[0]), bt::pnt(&v[1]));
+        let (p1, p2) = (point_of(&v[0])?, point_of(&v[1])?);
         let v = self.vertices_of_union(v);
         let line = Line::from_pnt_dir(p1, Dir::from_vec(Vec3::from_points(&p1, &p2))?);
         let dist = p1.distance(&p2);

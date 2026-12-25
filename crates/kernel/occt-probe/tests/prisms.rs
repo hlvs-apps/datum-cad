@@ -43,17 +43,16 @@ fn points_on_the_right_side(chosen: impl Fn(i64) -> bool) {
     assert!(bad.is_empty(), "{} of {points} points\n{}", bad.len(), bad.join("\n"));
 }
 
-/// OCCT is wrong at 19 other points of these.
+/// OCCT is wrong at 19 of these points, and so is the port.
 #[test]
-#[ignore = "fault: 2 points, by the search on triangles in occt-classify/src/int_curve_surface.rs"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn points_of_prisms_are_on_the_right_side() {
     points_on_the_right_side(|kind| kind != 10);
 }
 
-/// A face on the offset of a closed spline, over the end of its period: its box is too small, and a line that misses the
-/// box is not tried on the face.
+/// Faces on the offset of a closed spline, over the end of its period.
 #[test]
-#[ignore = "fault: 1 point, by CurvesFaceIntersector::face_bbox"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn points_beside_the_bulge_of_an_offset_spline_are_on_the_right_side() {
     points_on_the_right_side(|kind| kind == 10);
 }

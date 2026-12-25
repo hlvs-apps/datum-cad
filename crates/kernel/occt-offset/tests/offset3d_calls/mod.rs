@@ -34,15 +34,8 @@ pub fn run(name: &str, call: Call) {
             continue;
         }
         let args: Vec<Shape> = TIterator::of(&read(&c["in"])).collect();
-        if std::env::var_os("OCCT_TRACE").is_some() {
-            println!("case {k}");
-        }
-        let start = std::time::Instant::now();
         let r = std::panic::catch_unwind(|| call(q, &args, &fs(&c["a"]), &ints(&c["i"])))
             .unwrap_or(Err(occt_offset::Error::NotDone("panic")));
-        if start.elapsed().as_secs_f64() > 1. {
-            println!("slow: case {k} {q} {}: {:.1} s", c["name"], start.elapsed().as_secs_f64());
-        }
         let (port, v) = match &r {
             Ok((s, v)) => (text(&compound(s)), v.clone()),
             Err(_) => ("x".to_string(), vec![]),
@@ -50,11 +43,14 @@ pub fn run(name: &str, call: Call) {
         let occt = c["out"].as_str().unwrap();
         let n = count.entry(q.to_string()).or_default();
         n[1] += 1;
-        if port == occt && v == fs(&c["v"]) {
+        // Where OCCT throws, the port has an error too, but not one that says that something is missing.
+        let missing = r.as_ref().is_err_and(|e| ["NotImplemented", "panic"].iter().any(|x| format!("{e:?}").contains(x)));
+        if port == occt && v == fs(&c["v"]) && !missing {
             n[0] += 1;
             continue;
         }
         let why = match r {
+            Err(e) if occt == "x" => format!("{e} where OCCT throws"),
             Err(e) => format!("{e}"),
             Ok(_) if occt == "x" => "OCCT throws".to_string(),
             Ok(_) if port == occt => format!("{v:?} instead of {}", c["v"]),

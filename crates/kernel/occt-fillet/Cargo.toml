@@ -32,7 +32,6 @@ occt-classify = { path = "../occt-classify" }
 occt-check = { path = "../occt-check" }
 occt-prim = { path = "../occt-prim" }
 occt-sewing = { path = "../occt-sewing" }
-occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 occt-inttools = { path = "../occt-inttools" }
 occt-bopds = { path = "../occt-bopds" }
 occt-bop = { path = "../occt-bop" }

@@ -118,8 +118,8 @@ impl WireVertex {
             let (e1, e2) = (self.wire.edge(i), self.wire.edge(if i == nb { 1 } else { i + 1 }));
             let v1 = ea.last_vertex(&e1);
             let v2 = ea.first_vertex(&e2);
-            let (pv1, pv2) = (bt::pnt(&v1), bt::pnt(&v2));
-            let (tol1, tol2) = (bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
+            let (pv1, pv2) = (point_of(&v1)?, point_of(&v2)?);
+            let (tol1, tol2) = (tol_of(&v1)?, tol_of(&v2)?);
             let (c1, cf, upre) = ea.curve3d(&e1, true);
             let (c2, ufol, cl) = ea.curve3d(&e2, true);
             let (Some(c1), Some(c2)) = (c1, c2) else { continue };

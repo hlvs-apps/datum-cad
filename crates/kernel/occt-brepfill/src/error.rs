@@ -55,6 +55,8 @@ pub enum Error {
     ProjApprox(occt_projapprox::Error),
     /// `GeomFill` error
     GeomFill(occt_geomfill::Error),
+    /// `GeomPlate` error
+    GeomPlate(occt_geomplate::Error),
     /// `Check` error
     Check(occt_check::Error),
     /// `BRepClass3d` error
@@ -64,6 +66,7 @@ pub enum Error {
     Sewing(occt_sewing::Error),
     BRepAlgo(occt_brepalgo::Error),
     Bop(occt_bop::Error),
+    ShapeFix(occt_shapefix::Error),
     ShapeUpgrade(occt_shapeupgrade::Error),
     Prim(occt_prim::Error),
     /// `Geom2dInt` error
@@ -98,6 +101,7 @@ impl fmt::Display for Error {
             Error::Extrema2(e) => write!(f, "extrema2: {e}"),
             Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
+            Error::GeomPlate(e) => write!(f, "geomplate: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
             Error::Classify(e) => write!(f, "classify: {e}"),
             Error::GProp(e) => write!(f, "gprop: {e}"),
@@ -105,6 +109,7 @@ impl fmt::Display for Error {
             Error::Sewing(e) => write!(f, "sewing: {e}"),
             Error::BRepAlgo(e) => write!(f, "brepalgo: {e}"),
             Error::Bop(e) => write!(f, "bop: {e}"),
+            Error::ShapeFix(e) => write!(f, "shapefix: {e}"),
             Error::ShapeUpgrade(e) => write!(f, "shapeupgrade: {e}"),
             Error::Prim(e) => write!(f, "prim: {e}"),
             Error::Int2d(e) => write!(f, "int2d: {e}"),
@@ -139,6 +144,7 @@ impl_from_err!(occt_extrema::Error, Extrema);
 impl_from_err!(occt_extrema2::Error, Extrema2);
 impl_from_err!(occt_projapprox::Error, ProjApprox);
 impl_from_err!(occt_geomfill::Error, GeomFill);
+impl_from_err!(occt_geomplate::Error, GeomPlate);
 impl_from_err!(occt_check::Error, Check);
 impl_from_err!(occt_classify::Error, Classify);
 impl_from_err!(occt_gprop::Error, GProp);
@@ -146,6 +152,7 @@ impl_from_err!(occt_bnd::Error, Bnd);
 impl_from_err!(occt_sewing::Error, Sewing);
 impl_from_err!(occt_brepalgo::Error, BRepAlgo);
 impl_from_err!(occt_bop::Error, Bop);
+impl_from_err!(occt_shapefix::Error, ShapeFix);
 impl_from_err!(occt_shapeupgrade::Error, ShapeUpgrade);
 impl_from_err!(occt_prim::Error, Prim);
 impl_from_err!(occt_int2d::Error, Int2d);

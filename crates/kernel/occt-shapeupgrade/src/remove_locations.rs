@@ -137,7 +137,7 @@ impl RemoveLocations {
                 }
                 ShapeEnum::Vertex if !shape.location().is_identity() => {
                     let v = as_v(&shape);
-                    new = Builder.make_vertex(&bt::pnt(&v), bt::tolerance_vertex(&v)).as_shape().clone();
+                    new = Builder.make_vertex(&point_of(&v)?, tol_of(&v)?).as_shape().clone();
                     new.set_orientation(shape.orientation());
                     rebuilt = true;
                 }

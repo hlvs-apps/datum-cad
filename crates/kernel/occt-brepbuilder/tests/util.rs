@@ -3,7 +3,8 @@
 //! BRepLib_MakeSolid against goldens/brepb_util.json (oracle/brepb_util.cpp).
 mod common;
 use common::*;
-use occt_brepbuilder::{brep_lib, tools, transform, MakeSolid, Result};
+use occt_brepbuilder::{brep_lib, tools, MakeSolid, Result};
+use occt_brepbuilder2::modifier::api::Transform;
 use occt_gp::{Ax1, Dir, Trsf, Vec3};
 use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, Shell, Solid};
 
@@ -111,7 +112,8 @@ fn utilities() {
                         tr = tr.multiplied(&mt);
                     }
                     let x = fresh();
-                    Ok((0, written(Some(&transform::transform(&x, &tr, false)?))))
+                    let made = Transform::new(&x, &tr, false).expect("BRepBuilderAPI_Transform");
+                    Ok((0, written(Some(made.shape().expect("BRepBuilderAPI_Transform")))))
                 }
                 o => panic!("op {o}"),
             })();

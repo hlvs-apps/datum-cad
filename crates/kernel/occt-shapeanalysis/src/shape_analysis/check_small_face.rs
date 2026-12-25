@@ -192,9 +192,9 @@ impl CheckSmallFace {
                 _ => {}
             }
             let v = as_v(&v);
-            m.add(&bt::pnt(&v));
+            m.add(&point_of(&v)?);
             if tol < 0. {
-                toler = max(toler, bt::tolerance_vertex(&v));
+                toler = max(toler, tol_of(&v)?);
             }
         }
         if !m.is_small(toler) {
@@ -288,8 +288,8 @@ impl CheckSmallFace {
                 continue;
             }
             let (v1, v2) = top_exp::vertices(&e, false);
-            let (p1, p2) = (bt::pnt(&v1), bt::pnt(&v2));
-            let toler = if tol <= 0. { (bt::tolerance_vertex(&v1) + bt::tolerance_vertex(&v2)) / 2. } else { tol };
+            let (p1, p2) = (point_of(&v1)?, point_of(&v2)?);
+            let toler = if tol <= 0. { (tol_of(&v1)? + tol_of(&v2)?) / 2. } else { tol };
             let mut null_length = true;
             if let (Some(c), cf, cl) = curve3d(&e) {
                 let pp = c.value((cf + cl) / 2.)?;
@@ -334,7 +334,7 @@ impl CheckSmallFace {
             }
             let (va, vb) = top_exp::vertices(&e, false);
             if tol < 0. {
-                toler = max(max(toler, bt::tolerance_vertex(&va)), bt::tolerance_vertex(&vb));
+                toler = max(max(toler, tol_of(&va)?), tol_of(&vb)?);
             }
             if va.is_same(&vb) {
                 if bt::degenerated(&e) {
@@ -382,7 +382,7 @@ impl CheckSmallFace {
         let edges: Vec<Shape> = Explorer::find(f, ShapeEnum::Edge).collect();
         for x in Explorer::find(f, ShapeEnum::Vertex) {
             let v = as_v(&x);
-            let (p, tol) = (bt::pnt(&v), if self.precision < 0. { bt::tolerance_vertex(&v) } else { self.precision });
+            let (p, tol) = (point_of(&v)?, if self.precision < 0. { tol_of(&v)? } else { self.precision });
             let (mut on, mut params) = (Vec::new(), Vec::new());
             for y in &edges {
                 let e = as_e(y);
@@ -485,14 +485,14 @@ impl CheckSmallFace {
         for x in Explorer::find(f, ShapeEnum::Edge) {
             let e = as_e(&x);
             let (v1, v2) = (top_exp::first_vertex(&e, false), top_exp::last_vertex(&e, false));
-            let vertex_tol = max(bt::tolerance_vertex(&v1), bt::tolerance_vertex(&v2));
-            let d = bt::pnt(&v1).distance(&bt::pnt(&v2));
+            let vertex_tol = max(tol_of(&v1)?, tol_of(&v2)?);
+            let d = point_of(&v1)?.distance(&point_of(&v2)?);
             let Some((e1, coef1)) = first.clone() else {
                 let tol = if toler > 0. { toler } else { vertex_tol };
                 if d == 0. {
                     return Ok((false, map_edges));
                 }
-                if d / tol >= 1. && d / tol > 3. {
+                if d / tol > 3. {
                     first = Some((e, d / tol));
                 }
                 continue;
@@ -524,8 +524,8 @@ impl CheckSmallFace {
         let (p1, p2) = (c1.value(cf1)?, c1.value(cl1)?);
         let (pp1, pp2) = (c2.value(cf2)?, c2.value(cl2)?);
         let shared = top_exp::last_vertex(e1, false);
-        let tol = if toler == -1. { bt::tolerance_vertex(&shared) } else { toler };
-        let pv = bt::pnt(&shared);
+        let tol = if toler == -1. { tol_of(&shared)? } else { toler };
+        let pv = point_of(&shared)?;
         let end = |a: &Pnt, b: &Pnt, f: f64, l: f64| {
             if pv.distance(a) <= tol {
                 f
@@ -549,7 +549,7 @@ impl CheckSmallFace {
         }
         let (a, b) = (c1.d2(paramc1)?, c2.d2(paramc2)?);
         let (Ok(angle1), Ok(angle2)) = (a.d1.angle(&b.d1), a.d2.angle(&b.d2)) else { return Ok(false) };
-        Ok((angle1 <= 0.001 && angle2 <= 0.01) || ((PI - angle2) <= 0.001 && (PI - angle2) <= 0.01))
+        Ok((angle1 <= 0.001 && angle2 <= 0.01) || (PI - angle2) <= 0.001)
     }
 }
 

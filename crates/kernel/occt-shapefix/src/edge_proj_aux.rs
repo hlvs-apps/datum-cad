@@ -2,6 +2,7 @@
 //! ShapeFix_EdgeProjAux: the range of an edge on its pcurve, from its ends in space. Init3d, which nothing calls, is not
 //! ported.
 
+use crate::Result;
 use std::sync::Arc;
 
 use occt_brepadaptor::curve_on_surface::CurveOnSurface;
@@ -18,6 +19,7 @@ use occt_topo::top_exp;
 use occt_topo::{Edge, Face};
 use occt_shapeanalysis::prelude::surface_of;
 
+use occt_shapeanalysis::prelude::point_of;
 use crate::edge::replace_shared_pcurve;
 
 /// `ShapeFix_EdgeProjAux`.
@@ -53,12 +55,12 @@ impl ShapeFixEdgeProjAux {
     }
 
     /// `ShapeFix_EdgeProjAux::Compute`.
-    pub fn compute(&mut self, preci: f64) {
+    pub fn compute(&mut self, preci: f64) -> Result<()> {
         self.first_done = false;
         self.last_done = false;
         self.first_param = 0.0;
         self.last_param = 0.0;
-        self.init_2d(preci);
+        self.init_2d(preci)?;
         if self.is_first_done() && self.is_last_done() {
             let mut u1 = self.first_param;
             let mut u2 = self.last_param;
@@ -70,6 +72,7 @@ impl ShapeFixEdgeProjAux {
             self.last_param = u2;
             self.last_done = true;
         }
+        Ok(())
     }
 
     #[inline]
@@ -92,15 +95,15 @@ impl ShapeFixEdgeProjAux {
         self.last_param
     }
 
-    fn init_2d(&mut self, preci: f64) {
+    fn init_2d(&mut self, preci: f64) -> Result<()> {
         self.first_done = false;
         self.last_done = false;
         let Some(surface) = surface_of(&self.face) else {
-            return;
+            return Ok(());
         };
         let (Some(mut curve2d), mut cf, mut cl, _) = bt::curve_on_surface(&self.edge, &self.face)
         else {
-            return;
+            return Ok(());
         };
         self.first_param = 0.0;
         self.last_param = 0.0;
@@ -110,11 +113,11 @@ impl ShapeFixEdgeProjAux {
         let (c3d, a, b) = sae.curve3d(&self.edge, false);
         let (pt1, pt2) = if let Some(c) = c3d {
             let (Ok(p1), Ok(p2)) = (c.value(a), c.value(b)) else {
-                return;
+                return Ok(());
             };
             (p1, p2)
         } else {
-            (bt::pnt(&v1), bt::pnt(&v2))
+            (point_of(&v1)?, point_of(&v2)?)
         };
 
         if v1.as_shape().is_same(v2.as_shape()) {
@@ -127,7 +130,7 @@ impl ShapeFixEdgeProjAux {
                             self.last_param = lastpar;
                             self.first_done = true;
                             self.last_done = true;
-                            return;
+                            return Ok(());
                         }
                     }
                 }
@@ -137,7 +140,7 @@ impl ShapeFixEdgeProjAux {
         let mut par_u = false;
         let mut par_v = false;
         let Ok(sa) = GeomAdaptorSurface::new(&surface) else {
-            return;
+            return Ok(());
         };
         let _ = (cf, cl);
         cf = curve2d.first_parameter();
@@ -268,12 +271,12 @@ impl ShapeFixEdgeProjAux {
         }
 
         let Ok(mut ca) = Geom2dAdaptorCurve::new(&curve2d) else {
-            return;
+            return Ok(());
         };
         let _ = ca.load_with_bounds(&curve2d, cf, cl);
         let Ok(cons) = CurveOnSurface::new(Curve2dAdaptor::Geom(ca), SurfaceAdaptor::Geom(sa))
         else {
-            return;
+            return Ok(());
         };
         let uinf = cons.first_parameter();
         let usup = cons.last_parameter();
@@ -281,14 +284,14 @@ impl ShapeFixEdgeProjAux {
         let sac = ShapeAnalysisCurve::new();
         let (dist1, mut w1, _) = project_cos(&sac, &cons, &pt1, preci);
         if precision::is_infinite(dist1) {
-            return;
+            return Ok(());
         }
         self.first_done = true;
         self.first_param = w1;
 
         let (dist2, mut w2, _) = project_cos(&sac, &cons, &pt2, preci);
         if precision::is_infinite(dist2) {
-            return;
+            return Ok(());
         }
         self.last_done = true;
         self.last_param = w2;
@@ -297,17 +300,17 @@ impl ShapeFixEdgeProjAux {
             && !surface.is_u_periodic()
             && !surface.is_v_periodic()
         {
-            return;
+            return Ok(());
         }
 
         if self.first_param == uinf && self.last_param == usup {
-            return;
+            return Ok(());
         }
         if self.first_param == usup && self.last_param == uinf {
             self.first_param = curve2d.reversed_parameter(usup);
             self.last_param = curve2d.reversed_parameter(uinf);
             self.reverse_pcurve(&mut curve2d);
-            return;
+            return Ok(());
         }
 
         if let (Ok(pu1), Ok(pu2)) = (cons.value(uinf), cons.value(usup)) {
@@ -335,11 +338,11 @@ impl ShapeFixEdgeProjAux {
             self.last_param = w2;
             let (Some(c3d1), c3f, c3l) = sae.curve3d(&self.edge, false) else {
                 self.update_param_2d(&mut curve2d);
-                return;
+                return Ok(());
             };
             let Ok(mid) = c3d1.value((c3f + c3l) / 2.0) else {
                 self.update_param_2d(&mut curve2d);
-                return;
+                return Ok(());
             };
             let (_, mut wmid, _) = project_cos(&sac, &cons, &mid, preci);
             wmid += adjust_to_period(wmid, 0.0, period);
@@ -360,6 +363,7 @@ impl ShapeFixEdgeProjAux {
             }
         }
         self.update_param_2d(&mut curve2d);
+        Ok(())
     }
 
     fn update_param_2d(&mut self, curve2d: &mut HCurve2d) {

@@ -95,7 +95,7 @@ impl FreeBoundsProperties {
         let safb = if self.tolerance > 0. {
             FreeBounds::from_shape_toler(&self.shape, self.tolerance, self.split_closed, self.split_open)?
         } else {
-            FreeBounds::from_shape_shared(&self.shape, self.split_closed, self.split_open, false)
+            FreeBounds::from_shape_shared(&self.shape, self.split_closed, self.split_open, false)?
         };
         for w in TIter::of(safb.get_closed_wires()) {
             self.closed_free_bounds.push(FreeBoundData::new(as_w(&w)));
@@ -166,7 +166,7 @@ pub fn check_notch(wire: &Wire, num: i32, tolerance: f64) -> Result<Option<(Wire
     let mut saw = ShapeAnalysisWire::new();
     saw.load(wdt.clone());
     saw.set_precision(tolerance);
-    if saw.check_small_edge(n2, tol) {
+    if saw.check_small_edge(n2, tol)? {
         Builder.add(&notch, &wdt.edge(n2))?;
         n2 = after(n2);
     }

@@ -603,7 +603,11 @@ impl Tool2d {
                 let uf1 = bisector1.first_parameter() - du;
                 let ul1 = bisector1.last_parameter();
                 let mut bana = bana.clone();
-                bana.set_trim(uf1, ul1)?;
+                // OCCT trims a closed conic too. The curve then takes the length of the trim for its period, and the
+                // next trim moves by multiples of that.
+                if !bana.geom2d_curve().is_periodic() {
+                    bana.set_trim(uf1, ul1)?;
+                }
                 Bisec::from_trimmed_ana(bana, uf1, ul1)?
             }
             BisectorCurve::PC(_) => return Err(Error::NoSuchObject("Bisector_BisecAna")),

@@ -16,6 +16,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, WireExplorer};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomCurve};
 use occt_gp::{elclib, precision, Lin, Pnt, Pnt2d, Vec2d};
+use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::ginter::GInter;
 use occt_int2d::intres2d::{Domain, IntersectionPoint, Position};
 use occt_topo::brep::tool as bt;
@@ -629,7 +630,7 @@ impl WireCheck {
                 c1.load(tab_cur[i].as_ref().expect("pcurve"))?;
                 my_domain1 = tab_dom[i - 1];
             }
-            inter.perform_self(&c1, &my_domain1, tolint, tolint)?;
+            inter.perform_self_domain(&CurveTool(&c1), &my_domain1, tolint, tolint)?;
             let self_points: Vec<IntersectionPoint> =
                 if inter.is_done() { inter.points().to_vec() } else { Vec::new() };
             let c3_1 = curve3d(&e1);

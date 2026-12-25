@@ -4,47 +4,124 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn bench() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench")
 }
 
-/// Runs a case of the bench with a program in the place of occt-probe that prints `says`.
-fn run(case: &str, says: &str) -> Output {
-    let file = std::env::temp_dir().join(format!("probe-{}-{}.sh", std::process::id(), says.len()));
-    std::fs::write(&file, format!("#!/bin/sh\ncat <<'END'\n{says}\nEND\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = Command::new("python3").arg("-B").arg(bench().join("run.py")).arg("--probe").arg(&file).arg(case).output();
-    std::fs::remove_file(&file).unwrap();
+/// Runs a case of the bench with a program in the place of occt-probe that does what the shell lines say, against a file
+/// of expected verdicts of its own.
+fn run_against(expected: &str, case: &str, does: &str) -> Output {
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("bench-test-{}-{number}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let (program, verdicts) = (folder.join("probe.sh"), folder.join("expected.tsv"));
+    std::fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&verdicts, expected).unwrap();
+    let mut bench_run = Command::new("python3");
+    bench_run.arg("-B").arg(bench().join("run.py")).arg("--probe").arg(&program).arg("--expected").arg(&verdicts).arg(case);
+    let out = bench_run.output();
+    for file in [&program, &verdicts] {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(&folder).unwrap();
     out.unwrap()
 }
 
-/// What occt-probe says about the two rings of the case rings-000-fuse, with this volume.
+fn is_worse_than(expected: &str, case: &str, does: &str) -> bool {
+    let out = run_against(expected, case, does);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("1 cases in"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.success(), text.contains(" 0 worse than expected"), "{text}");
+    !out.status.success()
+}
+
+/// Whether the bench fails when occt-probe says `lines` in a case that is expected to be right.
+fn fails(case: &str, lines: &str) -> bool {
+    is_worse_than("", case, &says(lines))
+}
+
+fn says(lines: &str) -> String {
+    format!("cat <<'END'\n{lines}\nEND")
+}
+
+/// What occt-probe says about a body with this volume.
+fn body(prefix: &str, volume: f64) -> String {
+    let lines = format!(
+        "solids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid 1\nvolume_plain {volume}\nvolume {volume}\narea 100\n\
+         face_types 4x4\npoints_wrong 0 of 300"
+    );
+    lines.lines().map(|l| format!("{prefix}{l}\n")).collect()
+}
+
+/// The two rings of the case rings-000-fuse, with this volume.
 fn rings(volume: f64) -> String {
-    format!(
-        "faces_a 1\nsolids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid unknown: not ported\nvolume_plain {volume}\n\
-         volume {volume}\narea 1\nface_types 4x4\npoints_wrong 0 of 300\nend ok"
-    )
+    format!("faces_a 1\n{}end ok", body("", volume))
+}
+
+const RINGS: &str = "rings-000-fuse";
+const RINGS_VOLUME: f64 = 630.642065;
+
+fn without(lines: &str, name: &str) -> String {
+    assert!(lines.lines().any(|l| l.starts_with(name)));
+    lines.lines().filter(|l| !l.starts_with(name)).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
 fn a_wrong_volume_fails_the_bench() {
-    let right = run("rings-000-fuse", &rings(630.642065));
-    assert!(right.status.success(), "{}", String::from_utf8_lossy(&right.stdout));
-    let wrong = run("rings-000-fuse", &rings(640.0));
-    assert!(!wrong.status.success(), "{}", String::from_utf8_lossy(&wrong.stdout));
+    assert!(!fails(RINGS, &rings(RINGS_VOLUME)));
+    assert!(fails(RINGS, &rings(640.0)));
 }
 
-/// The volume is 0.05 % off, and the case expects `unchecked`, which counts as much as `inexact`.
+/// A volume that is 0.05 % off is worse than a body that could not be checked.
 #[test]
-#[ignore = "fault: a volume that gets up to 0.1 % wrong passes in the 306 cases that expect `unchecked`"]
 fn a_slightly_wrong_volume_fails_the_bench() {
-    let r = run("rings-000-fuse", &rings(630.957));
-    assert!(!r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    let (unchecked, off) = ("pairs\trings-000-fuse\tunchecked\tvalid unknown\t{}\n", rings(630.957));
+    assert!(is_worse_than(unchecked, RINGS, &says(&off)));
+    assert!(is_worse_than(unchecked, RINGS, &says(&off.replace("valid 1", "valid unknown: not ported"))));
+    assert!(!is_worse_than(unchecked, RINGS, &says(&rings(RINGS_VOLUME))));
+}
+
+/// Whatever occt-probe is asked for has to be said: a line that is lost would hide a fault.
+#[test]
+fn a_lost_line_fails_the_bench() {
+    let written = format!("{}written 1\n{}end ok", body("", 874.336294), body("back_", 874.336294));
+    let meshed = format!("{}mesh_volume 523\nfaces_without_mesh 0\nmesh_off_formula 0.01\nend ok", body("", 523.598776));
+    let of_every_body = ["solids", "open_shells", "loose", "valid", "points_wrong"];
+    let lines = |case: &'static str, said: &str, more: &[&'static str]| {
+        assert!(!fails(case, said), "{case}");
+        let lost: Vec<&str> = of_every_body.iter().chain(more).copied().filter(|name| !fails(case, &without(said, name))).collect();
+        assert!(lost.is_empty(), "{case}: nobody misses {lost:?}");
+    };
+    lines(RINGS, &rings(RINGS_VOLUME), &["volume"]);
+    lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_points_wrong", "back_"]);
+    lines("mesh-ball", &meshed, &["mesh_volume", "faces_without_mesh", "mesh_off_formula"]);
+}
+
+/// A program that dies after the box has not done what it was asked for.
+#[test]
+fn a_crash_after_the_box_fails_the_bench() {
+    let boxes = "box_plain -11 -11 -7 11 11 7\nbox_tight -11 -11 -7 11 11 7";
+    assert!(!fails("box-ring-tilted", &format!("{boxes}\nend ok")));
+    assert!(is_worse_than("", "box-ring-tilted", &format!("{}\nexit 101", says(boxes))));
+    assert!(fails("box-ring-tilted", boxes));
+}
+
+/// In a case that is wrong already a new fault, or one that grew, is worse.
+#[test]
+fn a_new_or_larger_fault_fails_the_bench() {
+    let wrong = "pairs\trings-000-fuse\tWRONG\tvolume 640 for 630.6421\t{\"volume\": 9.36}\n";
+    assert!(!is_worse_than(wrong, RINGS, &says(&rings(640.0))));
+    assert!(!is_worse_than(wrong, RINGS, &says(&rings(635.0))));
+    assert!(is_worse_than(wrong, RINGS, &says(&rings(645.0))));
+    assert!(is_worse_than(wrong, RINGS, &says(&rings(640.0).replace("points_wrong 0", "points_wrong 5"))));
+    assert!(is_worse_than(wrong, RINGS, &says(&rings(f64::NAN))));
 }
 
 #[test]
-#[ignore = "fault: three STEP files of the bench are not in the repository, .gitignore leaves out *.step"]
 fn the_files_of_the_cases_are_in_the_repository() {
     let mut missing = vec![];
     for kind in ["issues", "cones", "calls"] {

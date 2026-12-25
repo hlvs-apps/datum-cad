@@ -342,7 +342,7 @@ impl TrimShellCorner {
                 if p1.distance(&r1) > p1.distance(&r2) && p2.distance(&r2) > p2.distance(&r1) {
                     *e = e.reversed();
                 }
-                ShapeFixEdge::new().fix_add_pcurve_face(e, &topods::face(&face)?, false, 0.0);
+                ShapeFixEdge::new().fix_add_pcurve_face(e, &topods::face(&face)?, false, 0.0)?;
             }
 
             let mut ordered: Vec<Shape> = Vec::new();

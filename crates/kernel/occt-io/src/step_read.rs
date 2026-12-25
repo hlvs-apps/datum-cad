@@ -2639,7 +2639,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
                         );
                         let _ = Builder.range_face(&e_fwd, face_fwd, first, last);
                     } else {
-                        sfe.fix_add_pcurve_face(&e_fwd, face_fwd, false, precision::confusion());
+                        let _ = sfe.fix_add_pcurve_face(&e_fwd, face_fwd, false, precision::confusion());
                         let existing_err = {
                             let (pc_opt, pf, pl, _) = bt::curve_on_surface(&e_fwd, face_fwd);
                             pc_opt.and_then(|pc| {
@@ -2666,7 +2666,7 @@ fn build_wire_and_pcurves(face_fwd: &Face, surf: &HSurface, raw_edges: &[Edge]) 
                                     let _ = Builder.range_face(&e_fwd, face_fwd, first, last);
                                 }
                             }
-                            sfe.fix_same_parameter_face(&e_fwd, face_fwd, 0.0);
+                            let _ = sfe.fix_same_parameter_face(&e_fwd, face_fwd, 0.0);
                         }
                     }
                 }

@@ -72,7 +72,8 @@ struct SpanCache<const D: usize> {
 impl<const D: usize> SpanCache<D> {
     #[inline(always)]
     fn eval(&self, x: f64) -> Option<[f64; D]> {
-        if x >= self.lo_safe && x <= self.hi_safe {
+        // The adaptor takes the next span at the end of this one.
+        if x >= self.lo_safe && x <= self.hi_safe && self.cache.is_cache_valid(x) {
             let local = (x - self.span_start) / self.span_length;
             Some(self.cache.d0_local(local))
         } else {
