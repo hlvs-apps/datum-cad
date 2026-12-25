@@ -44,8 +44,6 @@
     clippy::neg_cmp_op_on_partial_ord,
     clippy::should_implement_trait
 )]
-// For the functions without a body yet: it goes with the last of them.
-#![allow(dead_code, unused_variables)]
 
 pub mod build;
 pub mod ds;

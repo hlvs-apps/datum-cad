@@ -97,10 +97,10 @@ pub(crate) fn epsilon(v: f64) -> f64 {
     }
 }
 
-/// The C library's `asinh`, which OCCT calls. Rust's `f64::asinh` is computed differently, and glibc has changed its own
-/// (it is correctly rounded since 2.41), so only the call itself gives the same bits.
+/// The C library's `asinh`, which OCCT calls. Rust's `f64::asinh` is a formula of its own, and the C library's
+/// changes with its version.
 pub(crate) fn asinh(x: f64) -> f64 {
-    // SAFETY: a pure function of its argument.
+    // SAFETY: a pure function of a number.
     unsafe { c_asinh(x) }
 }
 

@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
-//! `TopOpeBRepBuild_HBuilder.{hxx,cxx}`: the functions that `ChFi3d` uses.
+//! `TopOpeBRepBuild_HBuilder.{hxx,cxx}`: the functions that `ChFi3d` uses, and `MergeShapes`.
 //!
 //! The C++ holds the object behind a handle; `ChFi3d_Builder` is its only owner, so here it is a member there.
 
@@ -53,6 +53,12 @@ impl HBuilder {
     /// `MergeSolid(S, ToBuild)`: puts the parts of `S` with this state together with the new faces.
     pub fn merge_solid(&mut self, s: &Shape, to_build: State) -> Result<()> {
         self.builder.merge_solid(s, to_build)
+    }
+
+    /// `MergeShapes(S1, ToBuild1, S2, ToBuild2)`: puts the parts of both shapes with these states together. Only the
+    /// general way: `Perform(HDS, S1, S2)`, which finds the special cases of two bodies, has no port.
+    pub fn merge_shapes(&mut self, s1: &Shape, to_build1: State, s2: &Shape, to_build2: State) -> Result<()> {
+        self.builder.merge_shapes(s1, to_build1, s2, to_build2)
     }
 
     /// `IsSplit(S, ToBuild)`.

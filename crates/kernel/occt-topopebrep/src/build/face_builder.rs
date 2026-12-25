@@ -6,7 +6,7 @@
 
 //! `TopOpeBRepBuild_FaceBuilder.{hxx,cxx}`.
 
-use occt_topo::{topods, Face, IndexedDataMapOfShape, Shape};
+use occt_topo::{topods, Face, Shape};
 
 use crate::build::solid_builder::make_loops;
 use crate::build::{
@@ -22,7 +22,6 @@ pub struct FaceBuilder {
     block_iterator: BlockIterator,
     block_builder: BlockBuilder,
     face_area_builder: FaceAreaBuilder,
-    mosi: IndexedDataMapOfShape<i32>,
 }
 
 impl FaceBuilder {

@@ -105,7 +105,6 @@ impl ShapeSetClass for WireEdgeSet {
             }
             neighbours = kept;
         }
-        self.base.current_shape_neighbours = neighbours.clone();
         Ok(neighbours)
     }
 }

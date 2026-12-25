@@ -12,9 +12,10 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{GeomAdaptorSurface, GeomCurve, SurfaceType};
 use occt_gp::{elclib, precision, Pnt, Pnt2d, Vec3};
 use occt_topo::brep::tool as bt;
-use occt_topo::{top_exp, topods, Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum};
+use occt_topo::{top_exp, topods, Builder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Vertex};
 
 use crate::error::{Error, Result};
+use crate::tool::project::{ext_pc, nearest_of};
 use crate::tool::{
     basis_surface_of_face, fc2d_curve_on_surface, fun_tool_bounds, fun_tool_closed, fun_tool_ng_s,
     fun_tool_proj_pon_e, fun_tool_proj_pon_f, tggeom_e, CurveTool,
@@ -261,4 +262,107 @@ pub fn fun_ds_parameter(e: &Shape, v: &Shape, p: f64) -> Result<()> {
         }
     }
     Ok(Builder.update_vertex_on_edge(&v, p, &e, 0.0)?)
+}
+
+/// `FUN_tool_orientVinE(v, e)`: 0 when the vertex is not at an end of the edge, 1 at the first end, 2 at the last, 3 at
+/// both.
+pub fn fun_tool_orient_vin_e(v: &Vertex, e: &Edge) -> i32 {
+    let (vf, vl) = top_exp::vertices(e, false);
+    match (v.is_same(&vf), v.is_same(&vl)) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    }
+}
+
+/// `FUN_tool_nggeomF(paronE, E, F, nggeomF, tol)`: the normal of the surface at a point of an edge. False when the point
+/// is not nearer than `tol` to the surface.
+pub fn fun_tool_nggeom_f_at_edge_with_tol(
+    paron_e: f64,
+    e: &Edge,
+    f: &Face,
+    nggeom: &mut Vec3,
+    tol: f64,
+) -> Result<bool> {
+    let curve_on_f = || -> Result<Option<Pnt2d>> {
+        let (mut first, mut last, mut ttol) = (0.0, 0.0, 0.0);
+        let c2d = fc2d_curve_on_surface(e, f, &mut first, &mut last, &mut ttol, false)?;
+        c2d.map(|c| Ok(c.value(paron_e)?)).transpose()
+    };
+    let mut oef = Orientation::External;
+    let mut p2d = if fun_tool_orient_e_in_f_forward(e, f, &mut oef)? { curve_on_f()? } else { None };
+    if p2d.is_none() {
+        let p3d = BRepAdaptorCurve::new(e)?.d0(paron_e)?;
+        let (mut p, mut d) = (Pnt2d::default(), 0.0);
+        if fun_tool_proj_pon_f(&p3d, f, &mut p, &mut d, ExtFlag::MinMax, ExtAlgo::Grad)? {
+            p2d = Some(p);
+        } else {
+            // try to compute new pcurve
+            p2d = curve_on_f()?;
+        }
+        let Some(p) = p2d else {
+            return Ok(false);
+        };
+        let mut p3duv = Pnt::default();
+        fun_tool_value_on_face(&p, f, &mut p3duv)?;
+        if p3duv.distance(&p3d) > tol {
+            return Ok(false);
+        }
+    }
+    if let Some(p) = p2d {
+        *nggeom = fun_tool_nggeom_f(&p, f)?;
+    }
+    Ok(true)
+}
+
+/// `FUN_tool_nggeomF(paronE, E, F, nggeomF)`: within a hundred tolerances of the face.
+pub fn fun_tool_nggeom_f_at_edge(paron_e: f64, e: &Edge, f: &Face, nggeom: &mut Vec3) -> Result<bool> {
+    fun_tool_nggeom_f_at_edge_with_tol(paron_e, e, f, nggeom, bt::tolerance_face(f) * 1.0e2)
+}
+
+/// `FUN_tool_Eshared(v, F1, F2, Eshared)`: the edge that both faces have and that ends at the vertex.
+pub fn fun_tool_e_shared(v: &Shape, f1: &Shape, f2: &Shape, eshared: &mut Shape) -> bool {
+    let e1s: Vec<Shape> = Explorer::find(f1, ShapeEnum::Edge)
+        .filter(|e1| Explorer::find(e1, ShapeEnum::Vertex).any(|x| x.is_same(v)))
+        .collect();
+    let mut of_f2 = Explorer::find(f2, ShapeEnum::Edge).filter(|e2| e1s.iter().any(|e1| e1.is_same(e2)));
+    match of_f2.next() {
+        Some(e2) => {
+            *eshared = e2;
+            true
+        }
+        None => false,
+    }
+}
+
+/// `FUN_tool_parVonE(v, E, par)`: the parameter of a vertex on an edge. A vertex that is not of the edge may be where one
+/// of its vertices is, or on its curve.
+pub fn fun_tool_par_von_e(v: &Vertex, e: &Edge, par: &mut f64) -> Result<bool> {
+    let tol = precision::confusion();
+    let vertices = || Explorer::find(e, ShapeEnum::Vertex);
+    let pt = bt::pnt(v);
+    let mut of_e = vertices().find(|x| x.is_same(v));
+    if of_e.is_none() {
+        for vex in vertices() {
+            if bt::pnt(&topods::vertex(&vex)?).is_equal(&pt, tol) {
+                of_e = Some(vex);
+                break;
+            }
+        }
+    }
+    if let Some(vex) = of_e {
+        *par = bt::parameter(&topods::vertex(&vex)?, e)?;
+        return Ok(true);
+    }
+
+    let bac = BRepAdaptorCurve::new(e)?;
+    let ext = ext_pc(&pt, &bac, bac.first_parameter(), bac.last_parameter())?;
+    match ext.as_deref().and_then(nearest_of) {
+        Some((p, _)) => {
+            *par = p;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }

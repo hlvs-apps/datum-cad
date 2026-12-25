@@ -9,11 +9,21 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use occt_approx::app_par_curves::MultiBSpCurve;
+use occt_approx::bspl_compute_line::ParametrizationType;
 use occt_bnd::brep_bnd_lib::uv_bounds;
 use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor};
-use occt_geom::geom2d::{Circle2d, Curve2d, Ellipse2d, GeomCurve2d, HCurve2d, Hyperbola2d, Line2d, Parabola2d};
-use occt_geom::{CurveType, GeomAdaptorCurve, GeomSurface, HCurve, Surface, SurfaceType};
-use occt_gp::{precision, Ax2d, Dir2d, Pnt2d, Trsf2d, Vec2d};
+use occt_gce::gce::{MakeCirc, MakeLin, MakeLin2d};
+use occt_geom::geom2d::{
+    BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, GeomCurve2d, HCurve2d, Hyperbola2d, Line2d, Parabola2d,
+};
+use occt_bspl::epsilon;
+use occt_geom::{BSplineCurve, Curve, CurveType, GeomAdaptorCurve, GeomSurface, HCurve, Surface, SurfaceType};
+use occt_geomint::WLApprox;
+use occt_gp::{elslib, precision, Ax2d, Dir2d, Pln, Pnt, Pnt2d, Trsf2d, Vec2d, Vec3};
+use occt_intss::intpatch::line::LineTrans;
+use occt_intss::intpatch::wline::WLine;
+use occt_intss::intsurf::{LineOn2S, PntOn2S};
 use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topo::brep::tool as bt;
 use occt_topo::{topods, Face, Shape};
@@ -22,10 +32,6 @@ use crate::error::{Error, Result};
 use crate::tool::GeomTool;
 
 /// Makes the curves of an intersection line.
-///
-/// Of the file, the static functions around `BRepApprox_Approx` (`CheckApproxResults` line 142,
-/// `MakeCurve3DfromWLineApprox` line 230, `MakeCurve2DfromWLineApproxAndPlane` line 253, `MakeCurve2DfromWLineApprox`
-/// line 276) have no declaration: `MakeCurves` calls them, and `BRepApprox_Approx` has no port.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CurveTool {
     geom_tool: GeomTool,
@@ -104,8 +110,235 @@ fn check_p_curve(a_pc: &HCurve2d, a_face: &Face) -> Result<bool> {
     Ok(true)
 }
 
+/// `CheckApproxResults`: has the approximation two poles at least, and no knots on each other?
+fn check_approx_results(amc: &MultiBSpCurve) -> bool {
+    amc.nb_poles() >= 2
+        && amc.nb_curves() >= 1
+        && amc.knots().windows(2).all(|k| k[1] - k[0] > epsilon(k[0]))
+}
+
+/// `MakeCurve3DfromWLineApprox(Approx, CI)`: the first curve of the approximation.
+fn make_curve3d_from_wline_approx(amc: &MultiBSpCurve) -> Result<BSplineCurve> {
+    let poles = amc.curve.curve3(1).into_iter().map(|p| Pnt::new(p[0], p[1], p[2])).collect();
+    Ok(BSplineCurve::new(poles, amc.knots().to_vec(), amc.multiplicities().to_vec(), amc.degree(), false)?)
+}
+
+/// `MakeCurve2DfromWLineApproxAndPlane(Approx, Pl)`: the first curve of the approximation on a plane.
+fn make_curve2d_from_wline_approx_and_plane(amc: &MultiBSpCurve, pl: &Pln) -> Result<BSplineCurve2d> {
+    let on_plane = |p: [f64; 3]| {
+        let (u, v) = elslib::parameters_pln(pl, &Pnt::new(p[0], p[1], p[2]));
+        Pnt2d::new(u, v)
+    };
+    let poles = amc.curve.curve3(1).into_iter().map(on_plane).collect();
+    Ok(BSplineCurve2d::new(poles, amc.knots().to_vec(), amc.multiplicities().to_vec(), amc.degree(), false)?)
+}
+
+/// `MakeCurve2DfromWLineApprox(Approx, CI)`: the curve with this index.
+fn make_curve2d_from_wline_approx(amc: &MultiBSpCurve, ci: i32) -> Result<BSplineCurve2d> {
+    let poles = amc.curve.curve2(ci).into_iter().map(|p| Pnt2d::new(p[0], p[1])).collect();
+    Ok(BSplineCurve2d::new(poles, amc.knots().to_vec(), amc.multiplicities().to_vec(), amc.degree(), false)?)
+}
+
+/// The points of the lines on both faces: `BRepApprox_ApproxLine(C3D, PC1, PC2)`.
+struct Points {
+    p3d: Vec<Pnt>,
+    p1: Option<Vec<Pnt2d>>,
+    p2: Option<Vec<Pnt2d>>,
+}
+
+impl Points {
+    /// How many points are left when those are taken out that lie on the one before them or on the line to the one
+    /// after them: the length of the curves that the C++ puts in the place of the given ones when there are more than
+    /// a hundred points.
+    fn thinned(&self, tol3d: f64, tol2d: f64) -> Result<usize> {
+        let nbpol = self.p3d.len();
+        let mut is_valid = vec![true; nbpol + 1];
+        let tol = (100.0 * tol3d * tol3d).max(1.0e-10);
+        let tl2d = tol * (tol2d * tol2d) / (tol3d * tol3d);
+        let (def, def2d) = (tol, tol2d);
+        let square = |p: &Option<Vec<Pnt2d>>, i: usize, j: usize| {
+            p.as_ref().map_or(0.0, |p| p[i].square_distance(&p[j]))
+        };
+        let from_line = |p: &Option<Vec<Pnt2d>>, last: usize, ip: usize| -> Result<f64> {
+            let Some(p) = p else {
+                return Ok(0.0);
+            };
+            Ok(MakeLin2d::pnt_pnt(&p[last], &p[ip + 1])?.square_distance(&p[ip]))
+        };
+        let (mut last, mut nb_pol) = (0, 1);
+        for ip in 1..nbpol {
+            if !is_valid[ip] {
+                continue;
+            }
+            let d = self.p3d[last].square_distance(&self.p3d[ip]);
+            if d <= tol && square(&self.p1, last, ip) <= tl2d && square(&self.p2, last, ip) <= tl2d {
+                is_valid[ip] = false;
+                continue;
+            }
+            if ip + 1 < nbpol && self.p3d[last].distance(&self.p3d[ip + 1]) < 10.0 * tol {
+                match MakeLin::pnt_pnt(&self.p3d[last], &self.p3d[ip + 1]) {
+                    Ok(l) => {
+                        let d = l.square_distance(&self.p3d[ip]);
+                        let d1 = from_line(&self.p1, last, ip)?;
+                        let d2 = from_line(&self.p2, last, ip)?;
+                        if d <= def && d1 <= def2d && d2 <= def2d {
+                            is_valid[ip] = false;
+                            continue;
+                        }
+                    }
+                    Err(_) => is_valid[ip + 1] = false,
+                }
+            }
+            nb_pol += 1;
+            last = ip;
+        }
+        Ok(nb_pol.max(2))
+    }
+
+    /// Does the line double back, or bend from one point to the next more than a line of an intersection should?
+    fn is_bad(&self) -> Result<bool> {
+        let p = &self.p3d;
+        let npol = p.len();
+        let mut par = vec![0.0; npol];
+        for ip in 1..npol {
+            let dist = p[ip - 1].distance(&p[ip]);
+            if dist < precision::confusion() {
+                return Ok(true);
+            }
+            par[ip] = par[ip - 1] + dist;
+        }
+        let circle_curvature = |ip: usize| -> Result<f64> {
+            let v1 = Vec3::from_points(&p[ip - 1], &p[ip]);
+            let v2 = Vec3::from_points(&p[ip], &p[ip + 1]);
+            if v1.is_parallel(&v2, 1.0e-4)? {
+                return Ok(0.0);
+            }
+            Ok(1.0 / MakeCirc::pnt_pnt_pnt(&p[ip - 1], &p[ip], &p[ip + 1])?.radius())
+        };
+        let mut curvature = vec![0.0; npol];
+        if npol >= 3 {
+            curvature[0] = circle_curvature(1)?;
+            curvature[npol - 1] = if npol > 3 { circle_curvature(npol - 2)? } else { curvature[0] };
+        }
+        let slope = |ip: usize| {
+            let dt = par[ip + 1] - par[ip];
+            [(p[ip + 1].x() - p[ip].x()) / dt, (p[ip + 1].y() - p[ip].y()) / dt, (p[ip + 1].z() - p[ip].z()) / dt]
+        };
+        let mut before = slope(0);
+        for ip in 1..npol - 1 {
+            let after = slope(ip);
+            let d2t = 2.0 / (par[ip + 1] - par[ip - 1]);
+            let [x, y, z] = std::array::from_fn(|k| d2t * (after[k] - before[k]));
+            curvature[ip] = f64::sqrt(x * x + y * y + z * z);
+            before = after;
+        }
+        // The limit is from experience. The C++ compares each change of the curvature with the first one.
+        const CRIT: f64 = 1000.0;
+        let change = |ip: usize| (curvature[ip + 1] - curvature[ip]) / (par[ip + 1] - par[ip]);
+        let first = change(0);
+        let mut ksi = 0.0;
+        for ip in 1..npol - 1 {
+            ksi += (change(ip) - first).abs();
+            if ksi > CRIT {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The points as a walking line.
+    fn wline(&self) -> WLine {
+        let mut line = LineOn2S::new();
+        for (i, p) in self.p3d.iter().enumerate() {
+            let on = |p: &Option<Vec<Pnt2d>>| p.as_ref().map_or(Pnt2d::default(), |p| p[i]);
+            let (p1, p2) = (on(&self.p1), on(&self.p2));
+            let mut q = PntOn2S::new();
+            q.set_value(p, p1.x(), p1.y(), p2.x(), p2.y());
+            line.add(&q);
+        }
+        WLine::new(line, false, LineTrans::Undecided)
+    }
+}
+
+/// `GeomLib_CheckBSplineCurve(C, Tolerance, AngularTolerance)` with `FixTangent`, and `GeomLib_Check2dBSplineCurve`:
+/// where the curve starts or ends by going back, the poles there are put on the chord to the first pole that lies in
+/// front. `cross`: the length of the cross product of two unit vectors, squared in space, and its limit.
+fn fix_tangents<const N: usize>(p: &mut [[f64; N]], tolerance: f64, cross: impl Fn(&[f64; N], &[f64; N]) -> bool) {
+    let n = p.len();
+    if n < 4 {
+        return;
+    }
+    let vector = |a: &[f64; N], b: &[f64; N]| -> [f64; N] { std::array::from_fn(|k| b[k] - a[k]) };
+    let dot = |a: &[f64; N], b: &[f64; N]| (1..N).fold(a[0] * b[0], |s, k| s + a[k] * b[k]);
+    // The pole that lies in front, seen from the end where `at` counts from.
+    let in_front = |p: &[[f64; N]], at: &dyn Fn(usize) -> usize| -> Option<usize> {
+        let tangent = vector(&p[at(0)], &p[at(1)]);
+        let tangent_magnitude = dot(&tangent, &tangent).sqrt();
+        for ii in 2..n {
+            let a_vector = vector(&p[at(0)], &p[at(ii)]);
+            let vector_magnitude = dot(&a_vector, &a_vector).sqrt();
+            if tangent_magnitude > tolerance && vector_magnitude > tolerance {
+                let unit = |v: &[f64; N], m: f64| -> [f64; N] { std::array::from_fn(|k| v[k] / m) };
+                if cross(&unit(&tangent, tangent_magnitude), &unit(&a_vector, vector_magnitude)) {
+                    return None;
+                }
+                if dot(&tangent, &a_vector) < 0.0 {
+                    return Some(ii);
+                }
+            }
+        }
+        None
+    };
+    let from_start = |i: usize| i;
+    let from_end = |i: usize| n - 1 - i;
+    let ends: [&dyn Fn(usize) -> usize; 2] = [&from_start, &from_end];
+    let second = ends.map(|at| in_front(p, at));
+    for (at, ind) in ends.into_iter().zip(second) {
+        let Some(ind) = ind else {
+            continue;
+        };
+        let (p1, p2) = (p[at(0)], p[at(ind)]);
+        for i in 1..ind {
+            let t = i as f64 / ind as f64;
+            p[at(i)] = std::array::from_fn(|k| (1.0 - t) * p1[k] + t * p2[k]);
+        }
+    }
+}
+
+const TOL_CHECK: f64 = 1.0e-7;
+const TOL_ANG_CHECK: f64 = 1.0e-6;
+
+fn check_curve(c: &mut BSplineCurve) -> Result<()> {
+    let mut poles: Vec<[f64; 3]> = c.poles().iter().map(|p| [p.x(), p.y(), p.z()]).collect();
+    let old = poles.clone();
+    fix_tangents(&mut poles, TOL_CHECK, |a, b| {
+        let [x, y, z] = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        x * x + y * y + z * z > TOL_ANG_CHECK * TOL_ANG_CHECK
+    });
+    for (i, p) in poles.iter().enumerate().filter(|(i, p)| old[*i] != **p) {
+        c.set_pole(i as i32 + 1, Pnt::new(p[0], p[1], p[2]))?;
+    }
+    Ok(())
+}
+
+fn check_curve2d(c: &mut BSplineCurve2d) -> Result<()> {
+    let mut poles: Vec<[f64; 2]> = c.poles().iter().map(|p| [p.x(), p.y()]).collect();
+    let old = poles.clone();
+    fix_tangents(&mut poles, TOL_CHECK, |a, b| (a[0] * b[1] - a[1] * b[0]).abs() > TOL_ANG_CHECK);
+    for (i, p) in poles.iter().enumerate().filter(|(i, p)| old[*i] != **p) {
+        c.set_pole(i as i32 + 1, Pnt2d::new(p[0], p[1]))?;
+    }
+    Ok(())
+}
+
 impl CurveTool {
-    /// `TopOpeBRepTool_CurveTool::MakeCurves`, TopOpeBRepTool_CurveTool.cxx line 300.
+    /// `MakeCurves(parmin, parmax, C3D, PC1, PC2, S1, S2, C3Dnew, PC1new, PC2new, TolReached3d, TolReached2d)`:
+    /// approximates the curves of degree 1 of an intersection line, from one pole to another. False when that fails or
+    /// a new curve leaves its face.
+    ///
+    /// Of more than a hundred poles the C++ takes some out and puts the shorter curves in the place of the given ones,
+    /// for the next edge of the line; then it approximates the points of the old curves up to the number of poles of
+    /// the shorter ones. That is done here too, but the given curves stay.
     pub fn make_curves(
         &self,
         parmin: f64,
@@ -121,7 +354,120 @@ impl CurveTool {
         tol_reached3d: &mut f64,
         tol_reached2d: &mut f64,
     ) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepTool_CurveTool::MakeCurves"))
+        const NULL_CURVE: Error = Error::NullObject("TopOpeBRepTool_CurveTool::MakeCurves");
+        if !self.geom_tool.comp_c3d() {
+            return Ok(false);
+        }
+        let (comp_pc1, comp_pc2) = (self.geom_tool.comp_pc1(), self.geom_tool.comp_pc2());
+        let (mut tol3d, mut tol2d) = self.geom_tool.get_tolerances();
+        let mut nb_pnt_max = self.geom_tool.nb_pnt_max();
+        let iparmin = parmin as i32;
+        let mut iparmax = parmax as i32;
+
+        let Curve::BSpline(hc3d) = &**c3d else {
+            return Err(NULL_CURVE);
+        };
+        let poles_of = |pc: Option<&HCurve2d>| match pc.map(|c| &**c) {
+            Some(Curve2d::BSpline(c)) => Some(c.poles().to_vec()),
+            _ => None,
+        };
+        let points = Points { p3d: hc3d.poles().to_vec(), p1: poles_of(pc1), p2: poles_of(pc2) };
+        let npol = points.p3d.len();
+        let short = |p: &Option<Vec<Pnt2d>>| p.as_ref().is_some_and(|p| p.len() < npol);
+        if (comp_pc1 && points.p1.is_none()) || (comp_pc2 && points.p2.is_none()) {
+            return Err(NULL_CURVE);
+        }
+        if npol < 2 || short(&points.p1) || short(&points.p2) {
+            return Err(Error::OutOfRange("TopOpeBRepTool_CurveTool::MakeCurves"));
+        }
+        if npol > 100 {
+            let used = Points {
+                p3d: points.p3d.clone(),
+                p1: points.p1.clone().filter(|_| comp_pc1),
+                p2: points.p2.clone().filter(|_| comp_pc2),
+            };
+            let nb_pol = used.thinned(tol3d, tol2d)?;
+            if nb_pol < npol {
+                iparmax = nb_pol as i32;
+            }
+        }
+
+        let (deg_min, mut deg_max) = (4, 8);
+        let mut parametrization = ParametrizationType::ChordLength;
+        if points.is_bad()? {
+            let tt = (10.0 * tol3d).min(precision::approximation());
+            tol2d = tt * tol2d / tol3d;
+            tol3d = tt;
+            nb_pnt_max = 40;
+            deg_max = 4;
+            parametrization = ParametrizationType::Centripetal;
+        }
+
+        let (f1, f2) = (topods::face(s1)?, topods::face(s2)?);
+        let bas1 = BRepAdaptorSurface::new(&f1, true)?;
+        let bas2 = BRepAdaptorSurface::new(&f2, true)?;
+        let plane1 = comp_pc1 && bas1.get_type() == SurfaceType::Plane;
+        let plane2 = !plane1 && comp_pc2 && bas2.get_type() == SurfaceType::Plane;
+        let mut approx = WLApprox::new();
+        approx.set_parameters(tol3d, tol2d, deg_min, deg_max, 0, nb_pnt_max, true, parametrization);
+        approx.perform(
+            &bas1.to_surface(),
+            &bas2.to_surface(),
+            &points.wline(),
+            true,
+            comp_pc1 && !plane1,
+            comp_pc2 && !plane2,
+            iparmin,
+            iparmax,
+        )?;
+
+        let null = |c3dnew: &mut Option<HCurve>, pc1new: &mut Option<HCurve2d>, pc2new: &mut Option<HCurve2d>| {
+            *c3dnew = None;
+            if comp_pc1 {
+                *pc1new = None;
+            }
+            if comp_pc2 {
+                *pc2new = None;
+            }
+        };
+        if !approx.is_done() || !check_approx_results(approx.value(1)) {
+            null(c3dnew, pc1new, pc2new);
+            return Ok(false);
+        }
+        let amc = approx.value(1);
+        let mut c = make_curve3d_from_wline_approx(amc)?;
+        let mut c1 = match (comp_pc1, plane1) {
+            (false, _) => None,
+            (true, true) => Some(make_curve2d_from_wline_approx_and_plane(amc, &bas1.plane()?)?),
+            (true, false) => Some(make_curve2d_from_wline_approx(amc, 2)?),
+        };
+        let mut c2 = match (comp_pc2, plane2) {
+            (false, _) => None,
+            (true, true) => Some(make_curve2d_from_wline_approx_and_plane(amc, &bas2.plane()?)?),
+            (true, false) => Some(make_curve2d_from_wline_approx(amc, if comp_pc1 && !plane1 { 3 } else { 2 })?),
+        };
+        for (c, f) in [(&c1, &f1), (&c2, &f2)] {
+            if let Some(c) = c {
+                if !check_p_curve(&Arc::new(Curve2d::BSpline(c.clone())), f)? {
+                    null(c3dnew, pc1new, pc2new);
+                    return Ok(false);
+                }
+            }
+        }
+        *tol_reached3d = approx.tol_reached3d();
+        *tol_reached2d = approx.tol_reached2d();
+        check_curve(&mut c)?;
+        for c in [&mut c1, &mut c2].into_iter().flatten() {
+            check_curve2d(c)?;
+        }
+        *c3dnew = Some(Arc::new(Curve::BSpline(c)));
+        if comp_pc1 {
+            *pc1new = c1.map(|c| Arc::new(Curve2d::BSpline(c)));
+        }
+        if comp_pc2 {
+            *pc2new = c2.map(|c| Arc::new(Curve2d::BSpline(c)));
+        }
+        Ok(true)
     }
 
     /// `MakePCurveOnFace(S, C3D, TolReached2d, first = 0.0, last = 0.0)`: projects the curve, or its part between

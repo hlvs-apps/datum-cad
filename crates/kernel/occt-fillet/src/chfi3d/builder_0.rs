@@ -53,7 +53,7 @@ use occt_int2d::GInter;
 use occt_intana::{QuadQuadGeo, ResultType};
 use occt_intss::intpatch::line::LineTrans;
 use occt_intss::intpatch::wline::WLine;
-use occt_intss::intsurf::TypeTrans;
+use occt_intss::intsurf::{LineOn2S, TypeTrans};
 use occt_intss::intwalk::pwalking::PWalking;
 use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topo::brep::tool as brep_tool;
@@ -74,16 +74,24 @@ use crate::error::{Error, Result};
 use crate::geom_fill::{Boundary, HBoundary};
 
 /// A handle that the C++ uses without a look whether it is null.
-fn there<T>(h: Option<T>, what: &'static str) -> Result<T> {
+pub(crate) fn there<T>(h: Option<T>, what: &'static str) -> Result<T> {
     h.ok_or(Error::NoSuchObject(what))
 }
 
 /// `BRep_Tool::Pnt(V)`.
-fn vertex_pnt(v: &Vertex) -> Result<Pnt> {
+pub(crate) fn vertex_pnt(v: &Vertex) -> Result<Pnt> {
     if v.is_null() {
         return Err(Error::NoSuchObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
     }
     Ok(brep_tool::pnt(v))
+}
+
+/// `BRep_Tool::Parameter(V, E)`.
+fn vertex_parameter(v: &Vertex, e: &Edge) -> Result<f64> {
+    if v.is_null() || e.is_null() {
+        return Err(Error::NoSuchObject("BRep_Tool::Parameter: no vertex or no edge"));
+    }
+    Ok(brep_tool::parameter(v, e)?)
 }
 
 /// The surface of a data structure, `DStr.Surface(I).Surface()`, where it must be there.
@@ -1533,7 +1541,7 @@ pub fn fil_common_point(
                 cp.set_point(p_min);
                 maxtol = tol_min.max(maxtol);
                 maxtol = dist.max(maxtol);
-                le_param_amoi = brep_tool::parameter(&v_min, e)?;
+                le_param_amoi = vertex_parameter(&v_min, e)?;
             } else {
                 // Creation of an arc only
                 maxtol = brep_tool::tolerance_edge(e).max(maxtol);
@@ -1671,7 +1679,7 @@ pub(crate) fn cut_edge(v: &Vertex, sd: &HSurfData, dstr: &DataStructure, ons: i3
         let vv = topods::vertex(ex.current())?;
         if vv.is_same(v) {
             let or = vv.orientation().reverse();
-            let par = brep_tool::parameter(&vv, &e)?;
+            let par = vertex_parameter(&vv, &e)?;
             query_add_vertex_in_edge(&mut li, ic, iv, par, or)?;
         }
         ex.next();
@@ -1708,7 +1716,7 @@ pub(crate) fn find_index_point(dstr: &DataStructure, fd: &HSurfData, on_s: i32, 
 }
 
 /// How a vertex lies in an edge oriented forward: `Forward` when it is not in the edge.
-fn orientation_in_edge(v: &Vertex, e: &Edge) -> Orientation {
+pub(crate) fn orientation_in_edge(v: &Vertex, e: &Edge) -> Orientation {
     let mut ex = Explorer::find(&e.oriented(Orientation::Forward), ShapeEnum::Vertex);
     while ex.more() {
         if v.is_same(ex.current()) {
@@ -1796,7 +1804,7 @@ pub fn fil_ds(
 
     // Cuts an edge of the spine at a vertex where the fillet ends in a point.
     let cut_spine = |arcspine: &Edge, i_arcspine: i32, i_vtx: i32, v: &Vertex, o_vtx: Orientation| -> Result<()> {
-        let par_vtx = brep_tool::parameter(v, arcspine)?;
+        let par_vtx = vertex_parameter(v, arcspine)?;
         let interfv = fil_vertex_in_ds(o_vtx.reverse(), i_arcspine, i_vtx, par_vtx)?;
         Ok(dstr.change_shape_interferences(i_arcspine, |l| l.push(interfv))?)
     };
@@ -1993,7 +2001,9 @@ pub fn fil_ds(
                 if degene && is_vertex1 {
                     // The edge is removed from the spine starting on this vertex.
                     num_edge += 1; // The previous edge of the vertex has already been found.
-                    let arcspine = there(spine.as_ref(), NO_SPINE)?.edges(num_edge)?.clone();
+                    // Past the end of the spine the C++ gets the last edge.
+                    let spine = there(spine.as_ref(), NO_SPINE)?;
+                    let arcspine = spine.edges(num_edge.min(spine.nb_edges()))?.clone();
                     let i_arcspine = dstr.add_shape(&arcspine);
                     let i_vtx = dstr.add_shape(&boutde_vtx);
                     let o_vtx = orientation_in_edge(&boutde_vtx, &arcspine);
@@ -2226,7 +2236,7 @@ pub fn fil_ds(
 }
 
 /// `IsEqual(Value1, Value2)` of `Standard_Real.hxx`.
-fn is_equal(a: f64, b: f64) -> bool {
+pub(crate) fn is_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < precision::REAL_SMALL
 }
 
@@ -2812,15 +2822,13 @@ pub fn compute_curves(
                 indd = nbp - indd + 1;
                 indf = nbp - indf + 1;
             }
-            for _ in 1..indd {
-                l2s.remove_point(1);
-                nbp -= 1;
-                indf -= 1;
+            // The C++ takes the points before and after out one by one. There can be hundreds of thousands of them.
+            let mut kept = LineOn2S::new();
+            for i in indd.max(1)..=indf {
+                kept.add(l2s.value(i));
             }
-            for _ in indf + 1..=nbp {
-                l2s.remove_point(indf + 1);
-            }
-            nbp = indf;
+            l2s = kept;
+            nbp = l2s.nb_points();
             if nbp <= 1 {
                 return Ok(false);
             }
@@ -3755,7 +3763,7 @@ pub fn edge_common_faces(map_ef: &[Shape], f1: &mut Face, f2: &mut Face) -> Resu
 pub fn angle_edge(vtx: &Vertex, e1: &Edge, e2: &Edge) -> Result<f64> {
     let away = |e: &Edge| -> Result<Vec3> {
         let b_curv = BRepAdaptorCurve::new(e)?;
-        let par_e = brep_tool::parameter(vtx, e)?;
+        let par_e = vertex_parameter(vtx, e)?;
         let mut dir = b_curv.d1(par_e)?.d1;
         if !vtx.is_same(&top_exp::first_vertex(e, false)) {
             dir.reverse();

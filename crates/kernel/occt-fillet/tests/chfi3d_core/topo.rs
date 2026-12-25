@@ -7,13 +7,19 @@
 //! `ChFi3d.cxx` and the functions of `ChFi3d_Builder_0.cxx` that look at edges, faces and vertices, on every edge, face
 //! and vertex of many bodies (`oracle/chfi3d_topo.cpp`).
 
-use occt_blend::chfids::{AnySpine, ChFiDSFilSpine, ChFiDSMap, ChFiDSStripe, ChFiDSSurfData, HSpine, HStripe, HSurfData};
+use std::rc::Rc;
+
+use occt_blend::chfids::{
+    AnySpine, ChFiDSCommonPoint, ChFiDSFilSpine, ChFiDSMap, ChFiDSStripe, ChFiDSSurfData, HSpine, HStripe, HSurfData,
+};
 use occt_brepadaptor::BRepAdaptorSurface;
+use occt_fillet::brep_blend::{DomainArc, Extremity, HVertex, Transition, TypeTrans};
 use occt_fillet::chfi3d::{builder_0 as b0, ch_fi3d};
-use occt_geom::Shape as Cont;
-use occt_gp::XY;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{Geom2dAdaptorCurve, GeomSurface, Shape as Cont};
+use occt_gp::{Vec3, XY};
 use occt_topo::brep::tool as bt;
-use occt_topo::{top_exp, topods, Edge, Face, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{top_exp, topods, Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Vertex};
 use occt_topopebrep::ds::DataStructure;
 use serde_json::Value;
 
@@ -40,6 +46,71 @@ fn stripe_of(e: &Edge, nb_surf: Option<usize>) -> HStripe {
         l.extend((0..n).map(|_| HSurfData::new(ChFiDSSurfData::new())));
     }
     HStripe::new(st)
+}
+
+/// The ends of a walk on a face: beside an edge, in a vertex, free.
+fn ends(l: &mut L, f: &Face, ix: &Index) {
+    let s = bt::surface_transformed(f).unwrap().unwrap();
+    let mut n = 0;
+    let mut x = Explorer::find(f, ShapeEnum::Edge);
+    while x.more() && n < 3 {
+        let e = topods::edge(x.current()).unwrap();
+        x.next();
+        if bt::degenerated(&e) {
+            continue;
+        }
+        n += 1;
+        let (pc, a, b, _) = bt::curve_on_surface(&e, f);
+        let pc = pc.unwrap();
+        for k in 0..6 {
+            let w = match k {
+                0 => a + (b - a) * 0.4,
+                1 => a + (b - a) * 1e-6,
+                2 => b - (b - a) * 1e-6,
+                _ => a,
+            };
+            let q = pc.value(w).unwrap();
+            let p = s.value(q.x(), q.y()).unwrap();
+            let on_edge = Rc::new(DomainArc::from_edge(&e, f).unwrap());
+            let arc = if k == 5 {
+                let c = Geom2dAdaptorCurve::with_bounds(&pc, a, b).unwrap();
+                Rc::new(DomainArc::from_curve(c.into()).unwrap())
+            } else {
+                on_edge.clone()
+            };
+            let mut end = Extremity::on_surface(p, q.x(), q.y(), 0.37, 2e-5);
+            if k == 3 {
+                end.set_vertex(HVertex::BRep(top_exp::first_vertex(&e, false), on_edge));
+            }
+            if k != 4 {
+                let of = |t| Transition::new_type(false, t);
+                end.add_arc(arc, w, of(TypeTrans::In), of(TypeTrans::Out));
+            }
+            if k != 2 {
+                end.set_tangent(Vec3::new(1.0, -2.0, 3.0));
+            }
+            for (m, trans) in [TypeTrans::In, TypeTrans::Out, TypeTrans::Touch, TypeTrans::Undecided].into_iter().enumerate()
+            {
+                l.t(|o| {
+                    let mut c = ChFiDSCommonPoint::new();
+                    c.set_tolerance(1e-6);
+                    b0::fil_common_point(&end, trans, m % 2 != k % 2, &mut c, if m == 3 { 1e-2 } else { 1e-4 })?;
+                    o.p(c.point()).n(c.tolerance()).n(c.parameter());
+                    o.b(c.is_vertex()).b(c.is_on_arc()).b(c.has_vector());
+                    if c.is_vertex() {
+                        o.i(ix.of(c.vertex()?));
+                    }
+                    if c.is_on_arc() {
+                        o.i(ix.of(c.arc()?)).n(c.parameter_on_arc()?).i(c.transition_on_arc()? as i32);
+                    }
+                    if c.has_vector() {
+                        o.v(c.vector()?);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
 }
 
 fn body(t: &mut Tally, c: &Value) {
@@ -165,6 +236,7 @@ fn body(t: &mut Tally, c: &Value) {
             o.b(c).i(ix.of(&e));
             Ok(())
         });
+        ends(&mut l, &f, &ix);
         let (fv, fe) = (map(&f, ShapeEnum::Vertex), map(&f, ShapeEnum::Edge));
         for v in fv.iter() {
             let v = topods::vertex(v).unwrap();

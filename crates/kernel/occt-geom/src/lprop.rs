@@ -6,6 +6,38 @@ use occt_gp::{Dir, Pnt, Vec3};
 
 use crate::curve::{GeomCurve, HCurve};
 use crate::error::{Error, Result};
+use crate::types::{CurveD1, CurveD2, CurveD3};
+
+/// What `GeomLProp_CLPropsBase` asks of a curve: a Geom_Curve, or an adaptor of a crate above this one.
+pub trait LPropCurve: Clone {
+    fn first_parameter(&self) -> f64;
+    fn last_parameter(&self) -> f64;
+    fn d0(&self, u: f64) -> Result<Pnt>;
+    fn d1(&self, u: f64) -> Result<CurveD1>;
+    fn d2(&self, u: f64) -> Result<CurveD2>;
+    fn d3(&self, u: f64) -> Result<CurveD3>;
+}
+
+impl LPropCurve for HCurve {
+    fn first_parameter(&self) -> f64 {
+        GeomCurve::first_parameter(&**self)
+    }
+    fn last_parameter(&self) -> f64 {
+        GeomCurve::last_parameter(&**self)
+    }
+    fn d0(&self, u: f64) -> Result<Pnt> {
+        GeomCurve::d0(&**self, u)
+    }
+    fn d1(&self, u: f64) -> Result<CurveD1> {
+        GeomCurve::d1(&**self, u)
+    }
+    fn d2(&self, u: f64) -> Result<CurveD2> {
+        GeomCurve::d2(&**self, u)
+    }
+    fn d3(&self, u: f64) -> Result<CurveD3> {
+        GeomCurve::d3(&**self, u)
+    }
+}
 
 /// LProp_Status
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,10 +47,10 @@ enum Status {
     Defined,
 }
 
-/// GeomLProp_CLProps
+/// GeomLProp_CLProps, and BRepLProp_CLProps on a BRepAdaptor_Curve.
 #[derive(Clone, Debug)]
-pub struct CLProps {
-    curve: HCurve,
+pub struct CLProps<C = HCurve> {
+    curve: C,
     u: f64,
     der_order: i32,
     lin_tol: f64,
@@ -30,10 +62,10 @@ pub struct CLProps {
     significant: i32,
 }
 
-impl CLProps {
+impl<C: LPropCurve> CLProps<C> {
     /// GeomLProp_CLProps(C, N, Resolution): derivatives up to the order `n` are computed together, `resolution` says
     /// which vectors are null. Call [`CLProps::set_parameter`] next.
-    pub fn new(curve: &HCurve, n: i32, resolution: f64) -> Self {
+    pub fn new(curve: &C, n: i32, resolution: f64) -> Self {
         CLProps {
             curve: curve.clone(),
             u: f64::MAX,
@@ -48,7 +80,7 @@ impl CLProps {
     }
 
     /// GeomLProp_CLProps(C, U, N, Resolution)
-    pub fn at(curve: &HCurve, u: f64, n: i32, resolution: f64) -> Result<Self> {
+    pub fn at(curve: &C, u: f64, n: i32, resolution: f64) -> Result<Self> {
         let mut p = Self::new(curve, n, resolution);
         p.set_parameter(u)?;
         Ok(p)
