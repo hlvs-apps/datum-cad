@@ -9,15 +9,15 @@ use occt_brepbuilder::MakeEdge;
 use occt_brepbuilder2::brep_lib;
 use occt_bspl::bsplclib;
 use occt_convert::concat::{c0_bspline_to_c1, concat_c1};
-use occt_convert::geom2d_convert::{self, CompCurveToBSplineCurve2d};
-use occt_convert::geom_convert::{self, CompCurveToBSplineCurve};
+use occt_convert::geom2d_convert::CompCurveToBSplineCurve2d;
+use occt_convert::geom_convert::CompCurveToBSplineCurve;
 use occt_convert::ParameterisationType::TgtThetaOver2;
 use occt_geom::geom2d::{Circle2d, Line2d, TrimmedCurve2d};
 use occt_geom::{Circle, CurveType, Geom2dAdaptorCurve, Line, SurfaceType, TrimmedCurve};
 use occt_gp::{elclib, Ax2, Dir, Dir2d};
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
-use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
+use occt_shapeanalysis::shape_construct::{curve_to_bspline, curve_to_bspline_2d, ProjectCurveOnSurface};
 
 use super::tools::*;
 use super::UnifySameDomain;
@@ -182,7 +182,7 @@ fn glue_edges_with_3d_curves(chain: &[Shape], first: &Vertex, last: &Vertex) -> 
         }
         let (Some(c), a, b) = curve3d(&e) else { return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge has no curve")) };
         let c = Curve::Trimmed(TrimmedCurve::new(c, a, b, true, true)?);
-        let mut c = c0_bspline_to_c1(&geom_convert::curve_to_bspline_curve(&c, TgtThetaOver2)?, CONFUSION)?;
+        let mut c = c0_bspline_to_c1(&curve_to_bspline(&Arc::new(c), TgtThetaOver2)?, CONFUSION)?;
         if to_reverse {
             c.reverse();
         }
@@ -225,7 +225,7 @@ fn without_trim(c: &HCurve2d) -> HCurve2d {
 /// A pcurve as a spline over another range.
 fn over_range(c: &HCurve2d, a: f64, b: f64, first: f64, last: f64) -> Result<HCurve2d> {
     let c = Curve2d::Trimmed(TrimmedCurve2d::new(c.clone(), a, b, true, true)?);
-    let mut s = geom2d_convert::curve_to_bspline_curve(&c, TgtThetaOver2)?;
+    let mut s = curve_to_bspline_2d(&Arc::new(c), TgtThetaOver2)?;
     let mut knots = s.knots().to_vec();
     bsplclib::reparametrize(first, last, &mut knots);
     s.set_knots(&knots)?;
@@ -643,7 +643,7 @@ fn join_pieces(pieces: &[Piece], tol_vertices: &[f64], max_tol: &mut f64) -> Res
         if !p.forward {
             c.reverse();
         }
-        splines.push(c0_bspline_to_c1(&geom2d_convert::curve_to_bspline_curve(&c, TgtThetaOver2)?, CONFUSION)?);
+        splines.push(c0_bspline_to_c1(&curve_to_bspline_2d(&Arc::new(c), TgtThetaOver2)?, CONFUSION)?);
     }
     for t in tol_vertices {
         *max_tol = max(*max_tol, *t);

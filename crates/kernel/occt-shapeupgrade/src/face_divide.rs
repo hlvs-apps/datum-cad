@@ -52,7 +52,13 @@ pub struct FaceDivide {
     face: Face,
     result: Shape,
     status: i32,
+    /// How deep Perform for an area is in itself.
+    depth: i32,
 }
+
+/// Each step makes a face smaller by half at least, so more steps than these mean that its area does not go down.
+/// OCCT then runs out of stack.
+const MAX_DEPTH: i32 = 50;
 
 impl FaceDivide {
     pub fn new(kind: FaceDivideKind) -> Self {
@@ -71,6 +77,7 @@ impl FaceDivide {
             face: Face::default(),
             result: Shape::default(),
             status: 0,
+            depth: 0,
         }
     }
 
@@ -330,7 +337,14 @@ impl FaceDivide {
             for x in Explorer::find(&result, ShapeEnum::Face) {
                 let f = ctx.apply(&x);
                 self.init(&as_f(&f));
-                if self.perform()? {
+                self.depth += 1;
+                if self.depth > MAX_DEPTH {
+                    self.depth = 0;
+                    return Err(Error::InvalidInput("ShapeUpgrade_FaceDivideArea::Perform: the area of a face does not go down"));
+                }
+                let divided = self.perform()?;
+                self.depth -= 1;
+                if divided {
                     modified = true;
                     for y in Explorer::find(&self.result, ShapeEnum::Face) {
                         Builder.add(&copy, &y)?;

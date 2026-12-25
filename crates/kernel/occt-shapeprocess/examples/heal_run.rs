@@ -48,7 +48,7 @@ fn one(op: &str, dir: &str, file: &str, name: &str) -> String {
             let _ = tx.send(r);
         })
         .unwrap();
-    match rx.recv_timeout(Duration::from_secs(20)) {
+    match rx.recv_timeout(Duration::from_secs(std::env::var("SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(20))) {
         Err(_) => "HANGS".into(),
         Ok(Err(p)) => format!("PANIC {}", p.downcast_ref::<String>().cloned().or(p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
         Ok(Ok(Err(e))) => format!("INPUT {e}"),

@@ -3,6 +3,8 @@
 // heal_ops --json <name> <operation>:<in.brep> ...: the same as a golden, bodies included.
 #include <BRepTools_History.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <ShapeAnalysis.hxx>
 #include <ShapeAnalysis_CheckSmallFace.hxx>
 #include <ShapeAnalysis_Curve.hxx>
@@ -78,7 +80,11 @@ static TopoDS_Shape divide(const std::string &k, const TopoDS_Shape &s) {
   if (k == "edges") d.reset(new ShapeUpgrade_ShapeDivideClosedEdges(s));
   if (k == "area" || k == "parts" || k == "squares") {
     auto c = new ShapeUpgrade_ShapeDivideArea(s);
-    if (k == "area") c->MaxArea() = 40.;
+    if (k == "area") {
+      GProp_GProps g;
+      BRepGProp::SurfaceProperties(s, g);
+      c->MaxArea() = g.Mass() / 20.;
+    }
     else { c->MaxArea() = -1.; c->NbParts() = 5; }
     if (k == "squares") c->SetSplittingByNumber(true);
     d.reset(c);

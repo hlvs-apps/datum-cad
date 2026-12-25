@@ -304,7 +304,7 @@ fn divide(k: &str, s: &Shape, said: &mut String) -> R {
         "closed" => ShapeDivide::closed(s, 1),
         "closed2" => ShapeDivide::closed(s, 2),
         "edges" => ShapeDivide::closed_edges(s),
-        "area" => ShapeDivide::area(s, AreaOptions { max_area: 40., ..AreaOptions::default() }),
+        "area" => ShapeDivide::area(s, AreaOptions { max_area: occt_gprop::brep_gprop::surface_properties(s, false)?.mass() / 20., ..AreaOptions::default() }),
         "parts" => ShapeDivide::area(s, by_parts),
         "squares" => ShapeDivide::area(s, AreaOptions { by_number: true, ..by_parts }),
         "c1" => ShapeDivide::continuity(s, ContinuityOptions::default()),

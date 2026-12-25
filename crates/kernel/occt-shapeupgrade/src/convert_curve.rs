@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use occt_approx2::approx_curve::ApproxCurve3d;
-use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor};
+use occt_brepadaptor::CurveAdaptor;
 use occt_convert::conic::ParameterisationType;
 use occt_convert::{geom2d_convert, geom_convert};
 use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d};
-use occt_geom::{BSplineCurve, BezierCurve, Geom2dAdaptorCurve, GeomAdaptorCurve, Shape as Continuity};
-use occt_projapprox::geom2d_convert_approx::ApproxCurve2dConvert;
+use occt_geom::{BSplineCurve, BezierCurve, GeomAdaptorCurve, Shape as Continuity};
 use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_build::edge::conic_as_spline;
+use occt_shapeanalysis::shape_construct::{curve_to_bspline, curve_to_bspline_2d};
 use occt_shapeanalysis::shape_custom;
 
-use crate::split_curve::{insert_knots, trimmed, trimmed2d, Split2d, Split3d, SplitCurve2d, SplitCurve3d};
+use crate::split_curve::{insert_knots, trimmed, Split2d, Split3d, SplitCurve2d, SplitCurve3d};
 use crate::{Error, Result};
 
 const APPROXIMATION: f64 = precision::approximation();
@@ -50,6 +51,7 @@ impl Domain {
 }
 
 /// For the piece between two values: the segment it lies on and the range on it. `from` and `j` go along with the pieces.
+/// A value that is not before the end of the last segment belongs to that one.
 fn place(params: &[f64], values: &[f64], i: usize, j: &mut usize, from: &mut f64) -> Result<(usize, f64)> {
     let par = values[i];
     while *j < params.len() {
@@ -59,10 +61,11 @@ fn place(params: &[f64], values: &[f64], i: usize, j: &mut usize, from: &mut f64
         *from = 0.;
         *j += 1;
     }
-    let (Some(a), Some(b)) = (params.get(*j - 1), params.get(*j)) else {
-        return Err(Error::InvalidInput("ShapeUpgrade_ConvertCurveToBezier::Build behind the last segment"));
-    };
-    Ok((*j - 1, (par - values[i - 1]) / (b - a)))
+    if params.len() < 2 {
+        return Err(Error::InvalidInput("ShapeUpgrade_ConvertCurveToBezier::Build without segments"));
+    }
+    let k = (*j).min(params.len() - 1);
+    Ok((k - 1, (par - values[i - 1]) / (params[k] - params[k - 1])))
 }
 
 impl SplitCurve3d {
@@ -108,12 +111,12 @@ impl SplitCurve3d {
                 let approx = ApproxCurve3d::new(&CurveAdaptor::Geom(GeomAdaptorCurve::new(&t)?), APPROXIMATION, Continuity::C1, 100, 6)?;
                 let b = match approx.curve() {
                     Some(b) => b.clone(),
-                    None => geom_convert::curve_to_bspline_curve(&t, ParameterisationType::QuasiAngular)?,
+                    None => curve_to_bspline(&t, ParameterisationType::QuasiAngular)?,
                 };
                 d = Domain { first: b.first_parameter(), last: b.last_parameter(), shift: first - b.first_parameter() };
                 b
             }
-            _ => geom_convert::curve_to_bspline_curve(&c, ParameterisationType::QuasiAngular)?,
+            _ => curve_to_bspline(&c, ParameterisationType::QuasiAngular)?,
         };
         d.clamp(spline.first_parameter(), spline.last_parameter(), &mut self.values);
         let tool = geom_convert::BSplineCurveToBezierCurve::with_range(&spline, d.first, d.last, P_CONFUSION)?;
@@ -197,16 +200,11 @@ impl SplitCurve2d {
         let mut spline: BSplineCurve2d = match &*c {
             Curve2d::BSpline(b) => b.clone(),
             Curve2d::Circle(_) | Curve2d::Ellipse(_) | Curve2d::Hyperbola(_) | Curve2d::Parabola(_) => {
-                let t = trimmed2d(&c, first, last)?;
-                let approx = ApproxCurve2dConvert::new(&Curve2dAdaptor::Geom(Geom2dAdaptorCurve::new(&t)?), APPROXIMATION, Continuity::C1, 100, 6)?;
-                let b = match approx.curve() {
-                    Some(b) => b.clone(),
-                    None => geom2d_convert::curve_to_bspline_curve(&t, ParameterisationType::QuasiAngular)?,
-                };
+                let b = conic_as_spline(&c, first, last)?;
                 d = Domain { first: b.first_parameter(), last: b.last_parameter(), shift: first - b.first_parameter() };
                 b
             }
-            _ => geom2d_convert::curve_to_bspline_curve(&c, ParameterisationType::QuasiAngular)?,
+            _ => curve_to_bspline_2d(&c, ParameterisationType::QuasiAngular)?,
         };
         d.clamp(spline.first_parameter(), spline.last_parameter(), &mut self.values);
         shape_custom::simplify_bspline2d(&mut spline, APPROXIMATION)?;

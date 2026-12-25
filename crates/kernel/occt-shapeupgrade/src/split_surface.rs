@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_brepbuilder::MakeEdge;
 use occt_geom::{
     GeomAdaptorSurface, OffsetSurface, RectangularTrimmedSurface, Shape as Continuity, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
@@ -59,6 +60,9 @@ pub struct SplitSurface {
     u_size: f64,
     v_size: f64,
 }
+
+/// A face whose area is not to be had asks for billions of patches, for which OCCT finds no memory.
+const MAX_PATCHES: f64 = 1e6;
 
 pub(crate) fn rect(s: &HSurface, u1: f64, u2: f64, v1: f64, v2: f64) -> Result<HSurface> {
     Ok(Arc::new(Surface::RectangularTrimmed(RectangularTrimmedSurface::with_bounds(s.clone(), u1, u2, v1, v2)?)))
@@ -127,7 +131,7 @@ impl SplitSurface {
         let (mut vf, mut vl) = inside(v1, v2, v_first, v_last);
         if area != 0. {
             let t = rect(s, uf, ul, vf, vl)?;
-            let (u_iso, v_iso) = (t.u_iso((uf + ul) / 2.)?, t.v_iso((vf + vl) / 2.)?);
+            let (u_iso, v_iso) = (iso_curve(&t, true, (uf + ul) / 2.)?, iso_curve(&t, false, (vf + vl) / 2.)?);
             self.u_size = length(v_iso)?;
             self.v_size = length(u_iso)?;
         }
@@ -298,6 +302,9 @@ impl SplitSurface {
         }
         if nb_first == 0 {
             return Ok(());
+        }
+        if f64::from(nb_first) * f64::from(nb_second.max(1)) > MAX_PATCHES {
+            return Err(Error::InvalidInput("ShapeUpgrade_SplitSurfaceArea::Compute: too many patches"));
         }
         let cut = |values: &mut Vec<f64>, n: i32| {
             let step = (values[1] - values[0]) / f64::from(n);

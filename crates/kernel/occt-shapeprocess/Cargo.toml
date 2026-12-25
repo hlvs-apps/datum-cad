@@ -16,6 +16,7 @@ occt-shapefix = { path = "../occt-shapefix" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
+occt-gprop = { path = "../occt-gprop" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -786,6 +786,7 @@ dependencies = [
  "occt-brepbuilder2",
  "occt-geom",
  "occt-gp",
+ "occt-gprop",
  "occt-shapeanalysis",
  "occt-shapediff",
  "occt-shapefix",
