@@ -19,8 +19,9 @@ use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
 use crate::booleans::compound_of;
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
+use crate::integral::Integral;
 use crate::skins::{bodies_of, Why, OPEN};
-use crate::volumes::{centre_of, volume_of};
+use crate::volumes::{centre_of, measured_volume_of};
 
 /// A shape where it was made: without the place it is moved to.
 pub(crate) struct Operand {
@@ -33,7 +34,7 @@ pub(crate) struct Operand {
     pieces: OnceLock<Arc<Vec<Piece>>>,
     /// Which points lie in it, if it is a solid.
     side: Mutex<Option<SolidClassifier>>,
-    volume: OnceLock<f64>,
+    volume: OnceLock<Integral>,
     middles: OnceLock<Vec<Pnt>>,
     /// Its faces, to cross them with rays, once one was asked for.
     faces: Mutex<Vec<RayFace>>,
@@ -112,11 +113,11 @@ impl Operand {
     }
 
     /// Its volume (mm³).
-    pub fn volume(&self) -> Answer<f64> {
+    pub fn volume(&self) -> Answer<Integral> {
         if let Some(volume) = self.volume.get() {
             return Ok(*volume);
         }
-        let volume = volume_of(&self.shape)?;
+        let volume = measured_volume_of(&self.shape)?;
         Ok(*self.volume.get_or_init(|| volume))
     }
 

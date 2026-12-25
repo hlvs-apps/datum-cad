@@ -6,9 +6,9 @@ use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::SurfaceType;
 use occt_gp::{Ax1, XYZ};
 use occt_math::{Jacobi, Matrix};
-use occt_topo::brep::tool::{degenerated, tolerance_edge, tolerance_vertex};
+use occt_topo::brep::tool::degenerated;
 use occt_topo::top_exp::map_shapes;
-use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::booleans::compound_of;
 use crate::bounds::tight_box;
@@ -28,27 +28,6 @@ pub(crate) fn signed_volume(s: &Shape) -> Answer<f64> {
 /// The volume (mm³) as datum counts it, never below 0, and how far it may be off.
 pub(crate) fn measured_volume_of(s: &Shape) -> Answer<Integral> {
     counted(volume_integral(s)?)
-}
-
-/// The volume (mm³) of the tubes and balls around the edges and corners of `s` in which its faces need not meet.
-pub(crate) fn in_tolerances(s: &Shape) -> Answer<f64> {
-    use std::f64::consts::PI;
-    let (mut edges, mut corners) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
-    map_shapes(s, ShapeEnum::Edge, &mut edges);
-    map_shapes(s, ShapeEnum::Vertex, &mut corners);
-    let mut hidden = 0.0;
-    for k in 1..=edges.extent() {
-        let edge = Edge::from_shape_unchecked(edges.find_key(k).clone());
-        if !degenerated(&edge) {
-            let length = occt_gprop::linear_properties(&edge, false)?.mass();
-            hidden += PI * tolerance_edge(&edge).powi(2) * length;
-        }
-    }
-    for k in 1..=corners.extent() {
-        let corner = Vertex::from_shape_unchecked(corners.find_key(k).clone());
-        hidden += 4.0 / 3.0 * PI * tolerance_vertex(&corner).powi(3);
-    }
-    Ok(hidden)
 }
 
 pub(crate) fn volume_of(s: &Shape) -> Answer<f64> {
