@@ -1,19 +1,21 @@
 //! A pocket and the part that it is made for (`pocket_to_fit`, `insertion_bevel`): both are measured as the
-//! deliverable makes them and where it puts them. Only a part that it does not have is seated in the pocket.
+//! deliverable makes them and where it puts them. Only a part that it does not have is seated in the pocket
+//! ([`super::seat_parts`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::{
-    deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, At, Frames, Held,
-    Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
+    copies, deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, ways_in,
+    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
 };
-use crate::ir::{Design, ObligationPredicate, Shape, ShapeId, ShapeKind};
+use crate::ir::{Design, Shape, ShapeId, ShapeKind};
 
 /// Whether the shape is what became of its first input and of nothing else: that is cut, rounded or hollowed out,
-/// or put somewhere else.
+/// put somewhere else or copied.
 fn alters(kind: &ShapeKind) -> bool {
     moves(kind)
+        || copies(kind)
         || matches!(
             kind,
             ShapeKind::Cut
@@ -46,6 +48,19 @@ fn line(design: &Design, member: ShapeId, id: ShapeId) -> Option<Vec<ShapeId>> {
         line.push(at);
     }
     Some(line)
+}
+
+/// How many of the shape `id` there are in the `member`, which is what became of it.
+fn count_in(design: &Design, member: ShapeId, id: ShapeId) -> usize {
+    let line = line(design, member, id).unwrap_or_default();
+    let shapes = line.iter().filter_map(|at| design.shapes.get(at.0));
+    let counts = shapes.map(|shape| match &shape.kind {
+        ShapeKind::LinearPattern { count, .. } | ShapeKind::CircularPattern { count, .. } => {
+            count.value.max(1.0) as usize
+        }
+        _ => 1,
+    });
+    counts.fold(1, usize::saturating_mul)
 }
 
 /// Whether the `member` has material of the shape `id`, or of what is made from it.
@@ -95,7 +110,7 @@ fn group_with(design: &Design, root: ShapeId, of: &[ShapeId]) -> ShapeId {
 }
 
 /// How the `member` by itself holds what it is made from, where nothing is placed by a connector.
-fn frames_in(design: &Design, member: ShapeId) -> Frames {
+pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
     let root = Root {
         shape: member,
         connected: BTreeSet::new(),
@@ -123,44 +138,43 @@ pub(in crate::discharge) fn moved_with(
 }
 
 impl Held {
-    /// What is measured of a pocket and its part in a deliverable that has the pocket (`None`: it does not). A part
-    /// that is only the tool of a `cut` there, of a jig, it does not have.
+    /// What is measured of a pocket and its part in a deliverable that has the pocket (`None`: it does not).
     pub(super) fn fit_in(
         &self,
         design: &Design,
         root: Option<ShapeId>,
         frames: &Frames,
-        pred: &ObligationPredicate,
+        fit @ (pocket, part): (ShapeId, ShapeId),
     ) -> Option<Result<Told, NotHeld>> {
-        self.frame(frames, pred.a)?;
+        self.frame(frames, pocket)?;
         let root = self.root(root).next()?;
-        let part = self.frame(frames, pred.b);
-        let has_part = part.is_some_and(|x| !matches!(x.kept, Kept::Tool | Kept::ChangedTool));
-        if !has_part {
-            return Some(Ok(self.seated(design, root.shape, pred)));
+        let there = self.frame(frames, part);
+        if there.is_none_or(|x| x.seat.is_some() || !x.is_material()) {
+            return Some(Ok(self.seated(design, root.shape, fit)));
         }
         let group = Root {
-            shape: group_with(design, root.shape, &[pred.a, pred.b]),
+            shape: group_with(design, root.shape, &[pocket, part]),
             connected: root.connected.clone(),
         };
         let frames = &deliverable_frames(design, std::iter::once(&group), &[]);
         let told = || {
             let mut stand = Vec::new();
             let (mut sure, mut pairs) = (Sure::Exactly, 1);
-            for of in [pred.a, pred.b] {
+            for of in [pocket, part] {
                 let members = members_with(design, group.shape, &[of]);
                 for &member in &members {
                     let several = members.len() > 1;
                     let mut there =
                         self.in_member(design, (&group, frames), (member, several), of)?;
-                    if of == pred.a && there.kept != Kept::Whole {
+                    if of == pocket && there.kept != Kept::Whole {
                         there.kept = Kept::Whole;
                         sure = Sure::AsItWas(of);
                     }
                     stand.push(there);
                 }
-                pairs *= members.len();
-                if members.len() > 1 {
+                let count: usize = members.iter().map(|&x| count_in(design, x, of)).sum();
+                pairs = count.saturating_mul(pairs);
+                if count > 1 {
                     sure = Sure::ForAll(of, pairs);
                 }
             }
@@ -193,8 +207,10 @@ impl Held {
             shape: member,
             connected: group.connected.clone(),
         };
-        let inside = deliverable_frames(design, std::iter::once(&body), &[]);
-        let frame = inside.get(&of).ok_or(NotHeld::NotAsItIs(of))?;
+        // (All there are of it in the body, and not the one that its name means.)
+        let ways = ways_in(design, &body, &[]).remove(&of).unwrap_or_default();
+        let frame = Frame::all(ways.iter().filter(|way| way.is_material()));
+        let frame = frame.ok_or(NotHeld::NotAsItIs(of))?;
         let is_part = !design.shapes.get(of.0).is_some_and(|shape| {
             matches!(
                 shape.kind,
@@ -232,43 +248,46 @@ impl Held {
         &self,
         design: &Design,
         root: ShapeId,
-        pred: &ObligationPredicate,
+        (fit, part): (ShapeId, ShapeId),
     ) -> Told {
-        let is_move = |id: ShapeId| design.shapes.get(id.0).is_some_and(|s| moves(&s.kind));
+        let is_move = |id: ShapeId| {
+            let kind = design.shapes.get(id.0).map(|shape| &shape.kind);
+            kind.is_some_and(|kind| moves(kind) || copies(kind))
+        };
         // What it is where the pocket was built, and whether that is all.
-        let as_built = |member: ShapeId| match line(design, member, pred.a) {
+        let as_built = |member: ShapeId| match line(design, member, fit) {
             Some(line) => {
                 let until = line.iter().rev().take_while(|id| !is_move(**id)).count();
                 let (after, before) = line.split_at(line.len() - until);
-                let pocket = before.first().copied().unwrap_or(pred.a);
+                let pocket = before.first().copied().unwrap_or(fit);
                 (pocket, after.iter().all(|&id| is_move(id)))
             }
             None => {
-                let frame = frames_in(design, member).get(&pred.a).map(|x| x.kept);
-                (pred.a, frame == Some(Kept::Whole))
+                let frame = frames_in(design, member).get(&fit).map(|x| x.kept);
+                (fit, frame == Some(Kept::Whole))
             }
         };
-        let group = group_with(design, root, &[pred.a]);
-        let members = members_with(design, group, &[pred.a]).into_iter();
+        let group = group_with(design, root, &[fit]);
+        let members = members_with(design, group, &[fit]).into_iter();
         let mut pockets: BTreeSet<(ShapeId, bool)> = members.map(as_built).collect();
         if pockets.is_empty() {
-            pockets.insert((pred.a, true));
+            pockets.insert((fit, true));
         }
         let sure = match pockets.first() {
-            Some(_) if pockets.len() > 1 => Sure::ForAll(pred.a, pockets.len()),
-            Some((_, false)) => Sure::AsItWas(pred.a),
+            Some(_) if pockets.len() > 1 => Sure::ForAll(fit, pockets.len()),
+            Some((_, false)) => Sure::AsItWas(fit),
             _ => Sure::Exactly,
         };
-        let seated = At::Seated(pred.a);
+        let seated = At::Seated(fit);
         let shapes: BTreeSet<ShapeId> = pockets.into_iter().map(|(shape, _)| shape).collect();
         let pockets = shapes.into_iter().map(|shape| Piece {
-            of: pred.a,
+            of: fit,
             shape,
-            at: if shape == pred.a { seated } else { At::Built },
+            at: if shape == fit { seated } else { At::Built },
         });
         let part = Piece {
-            of: pred.b,
-            shape: pred.b,
+            of: part,
+            shape: part,
             at: seated,
         };
         Told {

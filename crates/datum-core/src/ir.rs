@@ -2969,17 +2969,20 @@ impl Design {
         None
     }
 
-    /// Whether `pocket` is a fit pocket (or its bevel) and `part` the foreign part that it is made for.
-    /// The lowering seats that part in it, wherever else the design has it.
-    pub fn is_fit_pair(&self, pocket: ShapeId, part: ShapeId) -> bool {
-        let shape = self.shapes.get(pocket.0);
-        shape.is_some_and(|s| {
-            let fit = matches!(
-                s.kind,
-                ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. }
-            );
-            fit && s.inputs.get(1) == Some(&part)
-        })
+    /// The fit pocket (or its bevel) and the foreign part that it is made for, if these two are that, in either
+    /// order. The lowering seats that part in it, wherever else the design has it.
+    pub fn fit_pair(&self, a: ShapeId, b: ShapeId) -> Option<(ShapeId, ShapeId)> {
+        let is_pair = |(pocket, part): &(ShapeId, ShapeId)| {
+            let shape = self.shapes.get(pocket.0);
+            shape.is_some_and(|s| {
+                let fit = matches!(
+                    s.kind,
+                    ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. }
+                );
+                fit && s.inputs.get(1) == Some(part)
+            })
+        };
+        [(a, b), (b, a)].into_iter().find(is_pair)
     }
 
     /// Whether the shape is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a

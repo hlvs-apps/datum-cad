@@ -2556,8 +2556,8 @@ Key semantics:
     `weight >= x` fail where they do not; so does an `==` that the blank misses on that side. The report says so.
     Everything else is INDETERMINATE. To decide it, name what is emitted: with `let a2 = cut(a, …)` and
     `emit assembly(a2, b)` ask for `clearance(a2, b)`.
-    A `mass` or a `weight` says nothing of a part that is of another material than the operand, or made by another
-    process or with another infill: it is INDETERMINATE, for a piece and a moved copy as well.
+    A `mass` or a `weight` is INDETERMINATE where what is emitted of the operand is of another material. A copy
+    that has none of its own is of that of the operand; the infill is that of what is emitted (§8.2).
   - **Something else that was made from it**: a copy that is moved, rounded or cut and not emitted, or a body
     that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
     report says what to name instead.
@@ -2585,17 +2585,16 @@ Key semantics:
   A body that no deliverable has anything to do with, such as a keep-out room, is measured where it was
   built if the design has neither connectors nor an `assembly`; else it is INDETERMINATE (a mechanism
   design: §9.5).
-  The part that a `pocket_to_fit` or its bevel is made for is seated in the pocket, wherever the deliverable
-  puts that, if the deliverable does not have the part itself (a jig that is cut with it does not). A
-  deliverable that has it, moved or not, is measured as it is: `emit assembly(tray, move(plug, …))` fails where
-  the plug stands in the wall. The pocket is measured as what is emitted of it, with its bevel, its rounded
-  edges and the holes that are cut into the tray. Where something else was fused to it before that, it is
-  measured as it was: what fails there FAILS, and of what holds only what is so the more the less there is of it
-  passes. (What a `fillet` or `chamfer` of that body adds in an inner edge right at the hole is not seen then:
-  name the tray, `clearance(tray, plug)`, to have it measured.) Where the deliverable has several copies of the
-  tray or the part, all of them are measured together, and only what is so for each is decided. (Where two
-  pockets are made for one part, or a connector places something, nothing says how it stands to a third body
-  that it is not emitted with.)
+  The part that a `pocket_to_fit` or its bevel is made for is where each deliverable has it: one that has the
+  pocket and not the part has the part seated in its pocket, where it puts the pocket, in every copy of it; one
+  that has the part has it where it puts it; one that has neither says nothing about it. (One that is only cut
+  with it, a jig, does not have it.) So with `emit tray; emit plug;` the plug is seated in the tray, and `emit
+  assembly(tray, move(plug, …))` fails where it stands in the wall. The pocket is measured as what is emitted of
+  it, with its bevel, its rounded edges and the holes in the tray. Where something else was fused to it before
+  that, it is measured as it was: what fails there FAILS, and of what holds only what is so the more the less
+  there is of it passes (name the tray, `clearance(tray, plug)`, to have all of it measured). Several copies of
+  the tray or the part are measured together, and only what is so for each is decided. (Where a connector
+  places something, nothing says how a seated part stands to another body.)
   A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
   `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
   obligations on the others come to.

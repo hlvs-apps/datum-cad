@@ -59,8 +59,8 @@ use crate::units::approx_eq;
 mod held;
 mod references;
 use held::{
-    copies, has_loose_members, is_union, moves, Answer, At, Frame, Frames, Held, NotHeld, Piece,
-    Sure, Told,
+    copies, has_loose_members, is_union, moves, Answer, At, Frames, Held, NotHeld, Piece, Sure,
+    Told,
 };
 pub use references::groups_as_made;
 pub(crate) use references::{not_made, references_in};
@@ -1190,16 +1190,18 @@ impl Poses {
         let mut results: Vec<ObligationResult> = Vec::with_capacity(each.len());
         let together = each.iter().all(|(_, x)| x.some && x.told.is_ok());
         if together {
-            results.push(match self.held.told_of_all(design, pred) {
-                Err(why) => self.not_held(design, obligation, pred, why),
-                Ok(told) => match self.broken(design, pred) {
-                    (Some(why), _) => unbuilt_obligation(obligation, why),
-                    _ => {
-                        let measured = self.measure(design, obligation, pred, &told, backend);
-                        self.as_sure(design, obligation, pred, told.sure, measured)
-                    }
-                },
-            });
+            for told in self.held.told_of_all(design, pred) {
+                results.push(match told {
+                    Err(why) => self.not_held(design, obligation, pred, why),
+                    Ok(told) => match self.broken(design, pred) {
+                        (Some(why), _) => unbuilt_obligation(obligation, why),
+                        _ => {
+                            let measured = self.measure(design, obligation, pred, &told, backend);
+                            self.as_sure(design, obligation, pred, told.sure, measured)
+                        }
+                    },
+                });
+            }
         }
         // One solid part by itself is the same in every deliverable that holds it as it is, unless connectors may put
         // something in it somewhere else.
@@ -1772,16 +1774,16 @@ fn worst_of(
     r
 }
 
-/// The end of a verdict on a shape of which there are copies ([`Frame::is_home`]).
+/// The end of a verdict on a shape of which there are copies ([`held::Frame`]).
 const COPIED: &str = "; the deliverable also holds a copy of an operand that it moves elsewhere, \
                       which is a part of its own and not measured here";
 
 /// Whether the deliverable moves a copy of the shape `id` elsewhere, other than as `other` or a part
 /// of it.
 fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool {
-    if !(pose.frames.get(&id)).is_some_and(Frame::is_home) {
+    let Some(frame) = pose.frames.get(&id) else {
         return false;
-    }
+    };
     let mut open: Vec<(ShapeId, bool)> = pose.root.into_iter().map(|root| (root, false)).collect();
     let mut seen = std::collections::BTreeSet::new();
     while let Some((at, moved)) = open.pop() {
@@ -1792,7 +1794,8 @@ fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool 
             continue;
         }
         if let Some(shape) = design.shapes.get(at.0) {
-            let moved = moved || moves(&shape.kind) || copies(&shape.kind);
+            let elsewhere = copies(&shape.kind) || moves(&shape.kind) && frame.is_home();
+            let moved = moved || elsewhere;
             open.extend(shape.inputs.iter().map(|&input| (input, moved)));
         }
     }
@@ -3993,7 +3996,11 @@ fn physical_of(
             ));
         };
         let solid = material.density().value;
-        let least = match sparse_infill(&pm) {
+        // (Of a part that is emitted as a copy, or cut, the infill of that one counts.)
+        let made = held::emitted_of(design, &memo.roots, leaf, resolver);
+        let made = if made.is_empty() { vec![pm] } else { made };
+        let infill = made.iter().filter_map(sparse_infill).reduce(f64::min);
+        let least = match infill {
             Some(infill) => {
                 sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
                 0.0

@@ -1047,7 +1047,7 @@ fn what_is_emitted_as_it_is_is_measured() {
 // Value: protects=only the part that a pocket is made for is seated in it: any other one is measured where it
 // is emitted, whichever of the two is named first; fails_when=a box beside the tray is taken where the plug
 // goes, and `>= 5mm` passes for one that is moved into the tray; why_new=no test held a pocket against
-// anything but its plug; seam=Design::is_fit_pair; no_claim=the seat itself (cli_build)
+// anything but its plug; seam=Design::fit_pair; no_claim=the seat itself (cli_build)
 #[test]
 fn only_its_own_part_is_seated_in_a_pocket() {
     let dir = tempfile::tempdir().unwrap();
@@ -1297,6 +1297,7 @@ fn a_piece_a_blank_and_a_hole_are_measured_in_the_part_and_not_in_its_copy() {
         "assembly(move(plate, 0mm, 0mm, 40mm), lid, plate)",
         "union(linear_pattern(plate, 2, 40mm, datum_z()), lid)",
         "assembly(plate, lid); emit move(plate, 0mm, 0mm, 40mm)",
+        "linear_pattern(move(union(lid, plate), 0mm, 0mm, 9mm), 2, 40mm, datum_z())",
     ] {
         let source = format!("fn main() {{ process fdm; {parts} {told} emit {emit}; }}");
         assert_says(&source, &claims);
@@ -1385,37 +1386,57 @@ fn what_an_open_verdict_says_to_name_instead_is_measured() {
     }
 }
 
-// Value: protects=the mass of a blank or of a piece says nothing of a part that is made of another material, by
-// another process or with another infill, its volume does; fails_when=the weight of the blank passes for a denser
-// part or fails for one, as if what is cut from it weighed less; why_new=every part above is of one material;
-// seam=is_made_otherwise; no_claim=the mass of the part itself
+// Value: protects=the mass of a blank, a piece or a copy says nothing of a part that is made of another material, its
+// volume does, and by any process and with any infill the solid part is an upper bound; fails_when=the weight of the
+// blank passes for a denser part or fails for one, a copy without a process of its own leaves it open, or a copy with
+// sparse infill weighs as much as the solid part; why_new=every part above is of one material;
+// seam=held::emitted_of; no_claim=the mass of the part itself
 #[test]
-fn a_mass_says_nothing_of_a_part_that_is_made_otherwise() {
-    let open = ["INDETERMINATE"; 2];
-    // The blank weighs 0.0102 N in ABS and 0.0122 N in PLA.
-    for (made, blank, part, [light, heavy]) in [
-        ("cut(x, tool)", "abs", "pla", open),
-        ("cut(x, tool)", "pla", "abs", open),
-        ("cut(x, tool)", "pla", "pla", ["PASS", "FAIL"]),
-        ("fuse(x, more)", "abs", "pla", open),
-        ("fuse(x, more)", "pla", "pla", ["PASS", "FAIL"]),
-        ("move(x, 5mm, 0mm, 0mm)", "abs", "pla", open),
+fn a_mass_says_nothing_of_a_part_of_another_material() {
+    let open = ["INDETERMINATE"; 4];
+    let bound = ["PASS", "FAIL", "INDETERMINATE", "INDETERMINATE"];
+    let known = ["PASS", "FAIL", "FAIL", "PASS"];
+    let moved = "move(x, 5mm, 0mm, 0mm)";
+    // The blank weighs 0.0102 N in ABS, 0.0122 N in PLA and 0.0265 N in aluminium.
+    for (made, blank, part, [light, heavy, lighter, heavier]) in [
+        ("cut(x, tool)", "abs", "y.material = pla;", open),
+        ("cut(x, tool)", "pla", "y.material = abs;", open),
+        ("cut(x, tool)", "pla", "y.material = pla;", bound),
+        ("fuse(x, more)", "abs", "y.material = pla;", open),
+        ("fuse(x, more)", "pla", "y.material = pla;", known),
+        (moved, "abs", "y.material = pla;", open),
+        (moved, "pla", "", known),
+        (moved, "pla; x.process = cnc_mill", "", known),
         (
-            "cut(x, tool)",
-            "pla",
-            "pla; y.process = fdm { infill: 0.2 }",
-            open,
+            moved,
+            "pla; x.process = cnc_mill",
+            "y.process = fdm { infill: 0.2 };",
+            bound,
+        ),
+        (
+            moved,
+            "pla; x.process = fdm { infill: 0.2 }",
+            "y.process = cnc_mill;",
+            known,
         ),
         (
             "cut(x, tool)",
             "pla",
-            "aluminium_6061; y.process = cnc_mill",
+            "y.material = pla; y.process = fdm { infill: 0.2 };",
+            bound,
+        ),
+        (
+            "cut(x, tool)",
+            "pla",
+            "y.material = aluminium_6061; y.process = cnc_mill;",
             open,
         ),
     ] {
         let claims = [
             ("weight(x) <= 0.013N", light),
             ("weight(x) >= 0.013N", heavy),
+            ("weight(x) <= 0.011N", lighter),
+            ("weight(x) >= 0.011N", heavier),
             ("volume(x) <= 1100 * 1mm * 1mm * 1mm", "PASS"),
             ("volume(x) >= 1100 * 1mm * 1mm * 1mm", "FAIL"),
         ];
@@ -1424,10 +1445,153 @@ fn a_mass_says_nothing_of_a_part_that_is_made_otherwise() {
             "fn main() {{ process fdm {{ infill: 1.0 }};
                 let x = box(10mm, 10mm, 10mm); let tool = box(1mm, 1mm, 10mm);
                 let more = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 0mm);
-                let y = {made}; x.material = {blank}; y.material = {part};
+                let y = {made}; x.material = {blank}; {part}
                 {told} emit y; }}"
         );
         assert_says(&source, &claims);
+    }
+}
+
+/// Assert what `verify` says of these claims on a pocket, the tray that is cut from it, its plug and a lid. The plug is a
+/// cylinder of 12 mm, 18 mm high; `seated` it stands at (30, 20, 7) with 0.0085 mm of clearance, 35 mm below the lid.
+fn assert_fit(fit: &str, glue: &str, emit: &str, claims: &[(&str, &str)]) {
+    let dir = tempfile::tempdir().unwrap();
+    let plug = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/vendor/plug.step"
+    );
+    std::fs::copy(plug, dir.path().join("plug.step")).unwrap();
+    let told = obligations(claims);
+    let source = format!(
+        "import_geometry plug \"plug.step\";
+        struct Seat {{ d: Length }}
+        fn main() {{
+            process fdm;
+            let pocket = pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, {fit});
+            let hole = move(cylinder(4mm, 40mm, datum_z()), 5mm, 5mm, -5mm);
+            let tray = cut(pocket, hole);
+            let rib = move(box(4mm, 40mm, 5mm), 58mm, 0mm, 0mm);
+            let ribs = cut(fuse(pocket, rib), hole);
+            let seated = move(plug, 30mm, 20mm, 7mm);
+            let pin = move(cylinder(3mm, 30mm, datum_z()), 0mm, 0mm, 9mm);
+            let slab = move(box(90mm, 90mm, 5mm), -9mm, -9mm, 15mm);
+            let far = move(box(4mm, 4mm, 90mm), 70mm, 70mm, 0mm);
+            let base = box(80mm, 80mm, 10mm);
+            let lid = move(box(60mm, 40mm, 3mm), 0mm, 0mm, 60mm);
+            {glue}
+            {told}
+            emit {emit};
+        }}"
+    );
+    std::fs::write(dir.path().join("main.datum"), &source).unwrap();
+    let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
+    let datum = datum.args(["verify", "main.datum"]).current_dir(dir.path());
+    let out = datum.env("DATUM_GATE_CACHE", "off").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+    assert_said(&source, &said, claims);
+}
+
+// Value: protects=for each deliverable by itself: one that has the pocket and not the part has the part seated in it,
+// where it puts the pocket, one that has the part has it where it puts it, and one that has neither says nothing; in
+// either order of the operands; fails_when=a plug that is emitted by itself as well is measured where it was imported,
+// one in a tray that is moved below the lid, or stands there once more, passes as if it were in the tray at home, or
+// `clearance(plug, pocket)` is open; why_new=the designs below have one deliverable, with the tray at home;
+// seam=held::seat_parts; no_claim=where a plug stands in a tray that is moved (open)
+#[test]
+fn each_deliverable_has_the_part_of_a_pocket_by_itself() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let (home, up) = ("tray", "move(tray, 0mm, 0mm, 30mm)");
+    let mut designs: Vec<(String, [[&'static str; 2]; 3])> = Vec::new();
+    for (trays, at) in [(vec![home], 0), (vec![up], 30), (vec![home, up], 0)] {
+        // Where it belongs, in the wall, only by itself, and not at all.
+        for part in ["there", "wall", "itself", "absent"] {
+            let x = if part == "wall" { 33 } else { 30 };
+            let plug = format!("move(plug, {x}mm, 20mm, {}mm)", 7 + at);
+            let has_part = matches!(part, "there" | "wall");
+            let plugs = if has_part { vec![&plug[..]] } else { vec![] };
+            let in_pocket = [if part == "wall" { no } else { yes }, no];
+            // (A plug that a `move` puts there has another name.)
+            let mut in_tray = if has_part { [open; 2] } else { [yes, no] };
+            // (One in the tray that is moved is not measured, one by itself is 42 mm away.)
+            let is_known = trays == [home] && !has_part;
+            let to_lid = if is_known { [yes, no] } else { [open; 2] };
+            let itself = if part == "itself" { "; emit plug" } else { "" };
+            let all = [&trays[..], &plugs[..], &["lid"]].concat().join(", ");
+            for form in ["assembly", "union"] {
+                let emit = format!("{form}({all}){itself}");
+                designs.push((emit, [in_pocket, in_tray, to_lid]));
+            }
+            let first = [&trays[..1], &plugs[..]].concat().join(", ");
+            let mut several = vec![format!("union({first})")];
+            several.extend(trays[1..].iter().map(|tray| tray.to_string()));
+            several.push(format!("lid{itself}"));
+            // (The other tray has its own plug.)
+            if has_part && trays.len() > 1 {
+                in_tray[1] = no;
+            }
+            designs.push((several.join("; emit "), [in_pocket, in_tray, to_lid]));
+        }
+    }
+    let seated = [yes, no];
+    for (emit, told) in [
+        // The lid with the tray that is not at home, and a machine with a spare tray.
+        ("tray; emit union(move(tray, 0mm, 0mm, 30mm), lid)", [seated, seated, [open; 2]]),
+        ("tray; emit assembly(move(tray, 0mm, 0mm, 30mm), lid)", [seated, seated, [open; 2]]),
+        ("union(tray, lid); emit linear_pattern(tray, 3, 30mm, datum_z())", [seated; 3]),
+        ("union(linear_pattern(tray, 3, 30mm, datum_z()), lid)", [seated, seated, [open; 2]]),
+        // Nothing but a jig that is cut with the plug or the tray.
+        ("assembly(tray, lid, cut(slab, plug))", [seated; 3]),
+        ("tray; emit lid; emit cut(slab, move(tray, 0mm, 0mm, 5mm))", [seated; 3]),
+        // As many plugs as trays, both in patterns.
+        (
+            "union(linear_pattern(tray, 3, 30mm, datum_z()), linear_pattern(seated, 3, 30mm, datum_z()))",
+            [seated, [open; 2], [open; 2]],
+        ),
+        (
+            // (The second one is in the wall.)
+            "union(tray, linear_pattern(move(plug, 33mm, 20mm, -21mm), 3, 27mm, datum_z()))",
+            [[no; 2], [open; 2], [open; 2]],
+        ),
+    ] {
+        designs.push((emit.to_string(), told));
+    }
+    let verify = |(emit, [in_pocket, in_tray, to_lid]): &(String, [[&'static str; 2]; 3])| {
+        let shared = ["interference(AB) <= 0.5", "clearance(AB) >= 1mm"];
+        let apart = ["clearance(AB) >= 10mm", "clearance(AB) >= 40mm"];
+        let mut claims: Vec<(String, &str)> = Vec::new();
+        for (of, what, told) in [
+            ("pocket", shared, in_pocket),
+            ("tray", shared, in_tray),
+            ("lid", apart, to_lid),
+        ] {
+            for pair in [format!("{of}, plug"), format!("plug, {of}")] {
+                let what = what.iter().map(|claim| claim.replace("AB", &pair));
+                claims.extend(what.zip(told.iter().copied()));
+            }
+        }
+        let claims: Vec<(&str, &str)> = claims.iter().map(|(c, told)| (&c[..], *told)).collect();
+        assert_fit("g6", "", emit, &claims);
+    };
+    std::thread::scope(|scope| {
+        for some in designs.chunks(designs.len().div_ceil(4)) {
+            scope.spawn(move || some.iter().for_each(verify));
+        }
+    });
+    // Two pockets for one part: each has it seated, and the second one is 0.02 mm too tight, by 4.07 mm³.
+    let tight = "let tight = pocket_to_fit(box(70mm, 40mm, 25mm), plug.mate_outer, p6);
+        let other = move(tight, 0mm, 100mm, 0mm);";
+    for (emit, to_lid) in [
+        ("assembly(tray, other, lid)", open),
+        ("other; emit union(tray, lid)", yes),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", yes),
+            ("interference(plug, tray) <= 0.5", yes),
+            ("interference(tight, plug) <= 0.5", no),
+            ("interference(plug, tight) <= 5", yes),
+            ("clearance(plug, lid) >= 10mm", to_lid),
+        ];
+        assert_fit("g6", tight, emit, &claims);
     }
 }
 
@@ -1438,13 +1602,6 @@ fn a_mass_says_nothing_of_a_part_that_is_made_otherwise() {
 // never a member of the deliverable; seam=Held::fit_in; no_claim=the seat itself (cli_build)
 #[test]
 fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
-    let dir = tempfile::tempdir().unwrap();
-    // A cylinder of 12 mm, 18 mm high; seated it stands at (30, 20, 7) with 0.0085 mm of clearance.
-    let plug = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/vendor/plug.step"
-    );
-    std::fs::copy(plug, dir.path().join("plug.step")).unwrap();
     let on = |x: i32| {
         format!(
             "glue(provide(base.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
@@ -1456,36 +1613,6 @@ fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
     let (straight, shifted) = (on(30), on(33));
     // What `interference <= 0.5` and `clearance <= 5mm` come to: seated, in the wall, and far from it.
     let (seated, wall, far) = (["PASS", "PASS"], ["FAIL", "PASS"], ["PASS", "FAIL"]);
-    let assert_fit = |fit: &str, glue: &str, emit: &str, claims: &[(&str, &str)]| {
-        let told = obligations(claims);
-        let source = format!(
-            "import_geometry plug \"plug.step\";
-            struct Seat {{ d: Length }}
-            fn main() {{
-                process fdm;
-                let pocket = pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, {fit});
-                let hole = move(cylinder(4mm, 40mm, datum_z()), 5mm, 5mm, -5mm);
-                let tray = cut(pocket, hole);
-                let rib = move(box(4mm, 40mm, 5mm), 58mm, 0mm, 0mm);
-                let ribs = cut(fuse(pocket, rib), hole);
-                let seated = move(plug, 30mm, 20mm, 7mm);
-                let pin = move(cylinder(3mm, 30mm, datum_z()), 0mm, 0mm, 9mm);
-                let slab = move(box(90mm, 90mm, 5mm), -9mm, -9mm, 15mm);
-                let far = move(box(4mm, 4mm, 90mm), 70mm, 70mm, 0mm);
-                let base = box(80mm, 80mm, 10mm);
-                let lid = move(box(60mm, 40mm, 3mm), 0mm, 0mm, 60mm);
-                {glue}
-                {told}
-                emit {emit};
-            }}"
-        );
-        std::fs::write(dir.path().join("main.datum"), &source).unwrap();
-        let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
-        let datum = datum.args(["verify", "main.datum"]).current_dir(dir.path());
-        let out = datum.env("DATUM_GATE_CACHE", "off").output().unwrap();
-        let said = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
-        assert_said(&source, &said, claims);
-    };
     for (fit, glue, emit, verdicts) in [
         // Where the deliverable puts it.
         (
@@ -1641,6 +1768,42 @@ fn a_part_of_a_machine_may_be_emitted_by_itself_as_well() {
             );
             assert_eq!(code, Some(1), "{source}\n{said}");
         }
+    }
+}
+
+// Value: protects=a part that a connector places is measured there, whatever pattern of it stands where it was built;
+// fails_when=the obligations on the machine are INDETERMINATE since the deliverable has the part in a pattern as well;
+// why_new=the patterns above are in designs without connectors; seam=Frame::of_own; no_claim=the copies of the pattern
+#[test]
+fn a_member_that_a_connector_places_goes_before_its_pattern() {
+    // The knob stands on the lid, the lid on the base: 5 mm between knob and base, 10 mm from the base to the post.
+    let parts = "let base = box(40mm, 40mm, 5mm); let lid = box(40mm, 40mm, 5mm);
+        let knob = move(box(10mm, 10mm, 10mm), 60mm, 20mm, 0mm);
+        let post = move(box(5mm, 5mm, 40mm), 50mm, 0mm, 0mm);
+        let on = cylinder(1mm, 1mm, datum_z());
+        glue(provide(base.top, Seat { d: 1mm }, move(on, 5mm, 5mm, 5mm)),
+            provide(lid.foot, Seat { d: 1mm }, move(on, 5mm, 5mm, 0mm)));
+        glue(provide(lid.top, Seat { d: 1mm }, move(on, 5mm, 5mm, 5mm)),
+            provide(knob.foot, Seat { d: 1mm }, move(on, 65mm, 25mm, 0mm)));
+        let machine = union(base, union(lid, knob));";
+    let claims = [
+        ("interference(machine) <= 0", "PASS"),
+        ("interference(machine) >= 1", "FAIL"),
+        ("clearance(base, knob) >= 4mm", "PASS"),
+        ("clearance(knob, base) >= 6mm", "FAIL"),
+        ("clearance(machine, post) >= 9mm", "PASS"),
+        ("clearance(post, machine) >= 11mm", "FAIL"),
+    ];
+    let told = obligations(&claims);
+    for emit in [
+        "assembly(base, lid, knob, post, linear_pattern(knob, 3, 15mm, datum_z()))",
+        "union(base, knob, linear_pattern(knob, 2, 100mm, datum_z()), post, lid)",
+    ] {
+        let source = format!(
+            "struct Seat {{ d: Length }}
+            fn main() {{ process fdm; {parts} {told} emit {emit}; }}"
+        );
+        assert_says(&source, &claims);
     }
 }
 
