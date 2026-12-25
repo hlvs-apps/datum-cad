@@ -10,6 +10,14 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
+    "blend_free": {},  # These three take the number of a body; the stored files are cases picked from many bodies.
+    "blend_nasty": {},
+    "blend_ops": {},
+    "blend_kpart": {"blend_kpart": ["small"], "blend_kpart_all": []},
+    "blend_spine": {"blend_spine": ["60"], "blend_spine_all": ["2000"]},
+    "blend_walk": {"blend_walk": ["small"], "blend_walk_all": []},
+    "blend_ways": {"blend_ways": ["small"], "blend_ways_all": [], "blend_sections_all": ["sections"], "blend_smooth": ["smooth"],
+                   "blend_smooth_all": ["smooth_all"]},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},

@@ -279,7 +279,10 @@ fn with_mults(k: &[f64], m: &[i32]) -> impl Iterator<Item = f64> {
 
 fn check_surface(c: &mut Cmp, s: Result<Option<Through>>, want: &Value) {
     let done = want["done"].as_bool().unwrap();
+    let not_numbers = want["poles"].as_array().is_some_and(|a| a.iter().any(|x| x == "nan"));
     let s = match s {
+        // OCCT smooths with tangents without length and hands out poles that are no numbers.
+        Err(_) if not_numbers => return,
         Ok(Some(s)) => s,
         r => {
             if done {
@@ -364,7 +367,9 @@ fn check_through(c: &mut Cmp, line: &Line, func: &mut dyn BlendAppFunction, want
         .collect();
     let mut through = || -> Result<Option<Through>> {
         let mut s = AppSurf::new(2, 8, TOL3D, TOL2D, 5, how[1] != 0);
-        if how[2] != 0 {
+        if how[2] < 0 {
+            s.perform_smoothing(line, func)?;
+        } else if how[2] != 0 {
             s.perform_with_max_p(line, func, how[2] as i32)?;
         } else {
             s.perform(line, func, how[0] != 0)?;
@@ -1870,6 +1875,19 @@ fn walkers_on_a_few_solids() {
 #[test]
 fn ways_of_a_fillet_on_a_few_solids() {
     let r = run("blend_ways");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+fn a_smoothed_surface() {
+    let r = run("blend_smooth");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_smoothed_surfaces() {
+    let r = run("blend_smooth_all");
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
 }
 

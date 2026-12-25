@@ -12,11 +12,12 @@ use occt_blend::chfids::{ChFiDSChamfSpine, ChFiDSFaceInterference, ChFiDSFilSpin
 use occt_blend::chfikpart::{
     compute, compute_corner_rotule, compute_corner_sphere, compute_corner_torus, ChFiKPartDS, ComputeSpine,
 };
+use occt_blend::chfikpart::fil_pln_con::make_fillet_pln_con;
 use occt_blend::error::Result;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d};
 use occt_geom::{CylindricalSurface, GeomAdaptorSurface, GeomCurve, GeomSurface, Plane, Surface};
-use occt_gp::{Ax3, Dir, Pnt, Pnt2d, Vec3};
+use occt_gp::{Ax3, Circ, Cone, Dir, Pln, Pnt, Pnt2d, Vec3};
 use occt_testkit::{fs, golden, Agreement};
 use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::map_shapes;
@@ -406,6 +407,35 @@ fn many_known_parts_with_chance_numbers() {
 #[test]
 fn ball_that_fits_into_a_cone() {
     run("blend_ball_in_cone");
+}
+
+/// A ball on the bottom of a conical cup, just as large as the cup lets in: its centre lies on the axis, as far from the
+/// wall as from the bottom.
+#[test]
+fn ball_on_the_bottom_of_a_cup() {
+    for i in 1..=2000 {
+        let part = |f: f64| (f64::from(i) * f).fract();
+        let (a, foot) = (2.4 * part(0.618_033_988_749_895) - 1.2, 0.3 + 40.0 * part(0.754_877_666_246_693));
+        let radius = foot * (std::f64::consts::FRAC_PI_4 + a / 2.0).tan();
+        let ax = Ax3::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ, Dir::DX).unwrap();
+        let (pln, con) = (Pln::new(ax), Cone::new(ax, a, foot).unwrap());
+        let spine = Circ::new(ax.ax2().unwrap(), foot).unwrap();
+        let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+        let (f, r) = (Orientation::Forward, Orientation::Reversed);
+        let full = 2.0 * std::f64::consts::PI;
+        let first = full * part(0.569_840_290_998_053);
+        let ok = make_fillet_pln_con(
+            &mut ds, &mut d, &pln, &con, 0.0, full, f, r, radius, &spine, first, f, i % 2 == 0,
+        );
+        assert!(ok.unwrap(), "{a} {foot}");
+        let Some(Surface::Sphere(ball)) = ds.surface(d.surf()) else {
+            panic!("no ball: {a} {foot}");
+        };
+        let c = ball.position().location();
+        let to_wall = foot * a.cos() + c.z() * a.sin();
+        assert!(c.x().hypot(c.y()) < 1.0e-14 * foot && (c.z() - radius).abs() < 1.0e-14 * foot);
+        assert!((ball.radius() - radius).abs() < 1.0e-14 * foot && (to_wall - radius).abs() < 1.0e-13 * foot);
+    }
 }
 
 /// A chamfer that goes past the tip of its cone, where the circle on the cone gets a negative radius, and a corner whose

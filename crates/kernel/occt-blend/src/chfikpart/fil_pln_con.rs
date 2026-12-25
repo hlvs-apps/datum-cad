@@ -127,7 +127,8 @@ pub fn make_fillet_pln_con(
         c_pln.z() + rad * dx.z(),
     );
     let (v_fil, nor_fil) = if c1sphere {
-        // Faithful OCCT quirk (FilPlnCon.cxx:183): uses `rad` (near zero) instead of `radius`.
+        // The C++ takes the radius of the ring, which is almost 0 here, and not that of the ball. Where it is exactly 0
+        // the normal is not a number, both comparisons with it are false, and the surface is turned forward.
         let (us, vs) = elslib::sphere_parameters(&fil_ax3, rad, &p);
         let (_, deru, derv) = elslib::sphere_d1(us, vs, &fil_ax3, rad);
         (vs, dir_unchecked(deru.crossed(&derv)))
