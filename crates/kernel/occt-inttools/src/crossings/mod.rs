@@ -156,8 +156,11 @@ impl<'a> Search<'a> {
                 continue;
             }
             let small = p.reach < least && q.reach < least;
-            if std::env::var_os("DBG").is_some() {
-                eprintln!("PAIR {:?} {:?} | {:?} {:?} | {:.2e} {:.2e} {:?}", pp.middle, pp.half, qq.middle, qq.half, p.reach, q.reach, judge((p, pp), (q, qq), self.tol));
+            if let Some(at) = std::env::var_os("DBG") {
+                let at: Vec<f64> = at.to_str().unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect();
+                if (0..2).all(|i| (at[i] - pp.middle[i]).abs() <= pp.half[i] && (at[i + 2] - qq.middle[i]).abs() <= qq.half[i]) {
+                    eprintln!("PAIR {:?} {:?} | {:?} {:?} | {:.2e} {:.2e} {:?}", pp.middle, pp.half, qq.middle, qq.half, p.reach, q.reach, judge((p, pp), (q, qq), self.tol));
+                }
             }
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
@@ -325,7 +328,7 @@ impl<'a> Search<'a> {
         }
         let x = match self.inside(&middle, &half) {
             Found::Point(x) => x,
-            Found::Beside => { if std::env::var_os("DBG").is_some() { eprintln!("BESIDE"); } return true }
+            Found::Beside => return true,
             Found::Nothing => return false,
         };
         if !self.is_known(&x) {
@@ -340,36 +343,52 @@ impl<'a> Search<'a> {
 
     /// A point of the line that crosses the two pieces, well inside both faces.
     fn inside(&self, middle: &Uv, half: &Uv) -> Found {
-        let Some(on) = self.nearest(middle, half, middle) else { return Found::Nothing };
-        let Some(way) = self.way(&on, half) else { return Found::Nothing };
-        // How far it stays in both pieces, in the units of their halves.
-        let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
-        for i in 0..4 {
-            let at = (on[i] - middle[i]) / half[i];
-            if way[i].abs() < 1e-12 {
-                if at.abs() > 1.05 {
-                    return Found::Nothing;
+        let Some(mut on) = self.nearest(middle, half, middle) else { return Found::Nothing };
+        // The stretch inside the faces may be a thousand times shorter than the pieces: then it is found step by step.
+        for round in 0..6 {
+            let (Some(way), Some(g)) = (self.way(&on, half), self.two.ders(&on)) else { return Found::Nothing };
+            // How far it stays in both pieces, in the units of their halves, and how far in both faces.
+            let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+            let (mut first, mut last) = (from, to);
+            for i in 0..4 {
+                let at = (on[i] - middle[i]) / half[i];
+                if way[i].abs() < 1e-12 {
+                    if at.abs() > 1.05 {
+                        return Found::Nothing;
+                    }
+                    continue;
                 }
-                continue;
+                let part = |x: f64| (x - at) / way[i];
+                let (x, y) = (part(-1.05), part(1.05));
+                (from, to) = (from.max(x.min(y)), to.min(x.max(y)));
+                if !self.two.closed[i] {
+                    let room = 20.0 * self.tol / length(g.d[i]).max(1e-300);
+                    let part = |x: f64| part((x - middle[i]) / half[i]);
+                    let (x, y) = (part(self.two.lo[i] + room), part(self.two.hi[i] - room));
+                    (first, last) = (first.max(x.min(y)), last.min(x.max(y)));
+                }
             }
-            let (x, y) = ((-1.05 - at) / way[i], (1.05 - at) / way[i]);
-            (from, to) = (from.max(x.min(y)), to.min(x.max(y)));
-        }
-        if from >= to {
-            return Found::Nothing;
-        }
-        let mut beside = 0;
-        for w in [0.5, 0.15, 0.85] {
-            let s = from + (to - from) * w;
-            let guess = std::array::from_fn(|i| on[i] + way[i] * half[i] * s);
-            if let Some(x) = self.nearest(&guess, half, middle) {
+            if round == 0 && from >= to {
+                return Found::Nothing;
+            }
+            let (from, to) = (from.max(first), to.min(last));
+            let mut next = None;
+            for w in [0.5, 0.15, 0.85] {
+                let s = from + (to - from) * w;
+                let guess = std::array::from_fn(|i| on[i] + way[i] * half[i] * s);
+                let Some(x) = self.nearest(&guess, half, middle) else { return Found::Nothing };
                 if self.is_well_inside(&x) {
                     return Found::Point(x);
                 }
-                beside += 1;
+                next = next.or(Some(x));
+                // (Where the two borders leave no stretch, the place between them is the nearest to one.)
+                if from >= to {
+                    break;
+                }
             }
+            on = next.unwrap_or(on);
         }
-        if beside == 3 { Found::Beside } else { Found::Nothing }
+        Found::Beside
     }
 
     /// The point on both surfaces that is nearest to `x`, measured in halves of the pieces.
