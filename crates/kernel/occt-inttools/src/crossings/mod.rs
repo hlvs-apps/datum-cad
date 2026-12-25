@@ -20,7 +20,8 @@ use occt_classify::pieces::vec3::{add as sum, along, cross, dot, length, sub, ti
 use occt_classify::pieces::{Node, Part, Piece};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_bnd::BndBox;
-use occt_geom::{GeomAdaptorSurface, GeomCurve, GeomSurface, HSurface, SurfaceType};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, GeomAdaptorSurface, GeomCurve, GeomSurface, HSurface, SurfaceType};
 use occt_gp::{Pnt, Vec3};
 use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 use occt_intss::intpatch::intersection::trace::End;
@@ -30,7 +31,7 @@ use crate::error::Result;
 use contact::{branches, sides};
 pub use contact::cross_at;
 pub(crate) use edge::places;
-pub(crate) use fit::{anew, curve_through, off};
+pub(crate) use fit::{anew, curve_through, off, ASTRAY};
 pub(crate) use nodes::to_nodes;
 use pair::{apart, judge, Verdict};
 use twins::Rect;
@@ -658,8 +659,8 @@ pub(crate) fn cut_to(h: &GeomAdaptorSurface, other: &BndBox) -> Result<Option<Cu
     if ends(0) && ends(1) {
         return Ok(Some(Cut::Whole));
     }
-    let Some(s) = h.surface().filter(|_| !other.is_open()) else { return Ok(None) };
-    let Ok((x0, y0, z0, x1, y1, z1)) = other.get() else { return Ok(None) };
+    let Some(s) = h.surface() else { return Ok(None) };
+    let Some(corners) = corners(other) else { return Ok(None) };
     // The first derivatives of a plane, and that of a straight line along `v`, are the same everywhere.
     let at = [0, 1].map(|i| if ends(i) { old[i][0] } else { 0.0 });
     let g = s.d1(at[0], at[1])?;
@@ -682,22 +683,43 @@ pub(crate) fn cut_to(h: &GeomAdaptorSurface, other: &BndBox) -> Result<Option<Cu
             }
             _ => (d.multiplied(1.0 / d.square_magnitude()), g.p),
         };
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for corner in 0..8 {
-            let pick = |bit: usize, a: f64, b: f64| if corner >> bit & 1 == 0 { a } else { b };
-            let p = Pnt::new(pick(0, x0, x1), pick(1, y0, y1), pick(2, z0, z1));
-            let t = Vec3::from_points(&from, &p).dot(&way);
-            (low, high) = (low.min(t), high.max(t));
-        }
         // (The point on an extrusion that moves the least may lie anywhere along its curve.)
-        let room = 0.01 * (high - low) + 1.0;
-        range[i] = [old[i][0].max(low - room), old[i][1].min(high + room)];
+        let [low, high] = along_line(&from, &way, &corners);
+        range[i] = [old[i][0].max(low), old[i][1].min(high)];
         if range[i][0] >= range[i][1] {
-            range[i] = [low - room, high + room];
+            range[i] = [low, high];
         }
     }
     let [[u0, u1], [v0, v1]] = range;
     Ok(Some(Cut::Part(GeomAdaptorSurface::with_bounds(s, u0, u1, v0, v1, 0.0, 0.0)?)))
+}
+
+/// The part of an edge without an end that a box reaches, by its parameters. None for one that is no straight line, or where
+/// the box has no end either.
+pub(crate) fn cut_line(c: &CurveAdaptor, range: [f64; 2], other: &BndBox) -> Result<Option<[f64; 2]>> {
+    let Some(corners) = corners(other).filter(|_| c.get_type() == CurveType::Line) else { return Ok(None) };
+    let line = c.line()?;
+    let [low, high] = along_line(line.location(), &Vec3::from_dir(line.direction()), &corners);
+    let (from, to) = (range[0].max(low), range[1].min(high));
+    Ok(Some(if from < to { [from, to] } else { [low, high] }))
+}
+
+/// The corners of a box. None if it has no end.
+fn corners(b: &BndBox) -> Option<[Pnt; 8]> {
+    let (x0, y0, z0, x1, y1, z1) = b.get().ok().filter(|_| !b.is_open())?;
+    let pick = |on: bool, a: f64, b: f64| if on { b } else { a };
+    Some(std::array::from_fn(|n| Pnt::new(pick(n & 1 > 0, x0, x1), pick(n & 2 > 0, y0, y1), pick(n & 4 > 0, z0, z1))))
+}
+
+/// From where to where `points` lie along a way, with some room.
+fn along_line(from: &Pnt, way: &Vec3, points: &[Pnt]) -> [f64; 2] {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in points {
+        let t = Vec3::from_points(from, p).dot(way);
+        (low, high) = (low.min(t), high.max(t));
+    }
+    let room = 0.01 * (high - low) + 1.0;
+    [low - room, high + room]
 }
 
 pub(crate) fn is_finite(x: f64) -> bool {

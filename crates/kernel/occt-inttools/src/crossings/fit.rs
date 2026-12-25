@@ -29,8 +29,13 @@ use super::nodes::NODE;
 const BENT: f64 = 0.98;
 const SHORT: f64 = 1e-5;
 /// Along more points than this no curve is laid, and it does not get more so many times.
-const MOST_POINTS: usize = 2000;
+const MOST_POINTS: usize = 4000;
 const ROUNDS: usize = 16;
+/// A wall of many spans (a banked rail) bends its line at every one of them, and each point more helps little. From so many
+/// points on the curve is good where it is no farther off than OCCT's own curves may be (mm).
+const MANY_POINTS: usize = 1000;
+/// A known curve that is farther than this from one of the faces is made anew.
+pub(crate) const ASTRAY: f64 = 1e-6;
 
 /// A point of a crossing line: its place, its parameters on both surfaces, the way of the line and how fast the parameters
 /// change along it.
@@ -86,8 +91,8 @@ pub(super) fn sine(d: &[V; 4]) -> f64 {
     length(cross(m, n)) / (length(m) * length(n))
 }
 
-/// The curve through the points of a traced line, nowhere farther than `tol` from either surface, with as few poles as that
-/// allows. None if it does not settle.
+/// The curve through the points of a traced line, nowhere farther than `tol` from either surface (or than [`ASTRAY`], where that
+/// takes too many points), with as few poles as that allows. None if it does not settle.
 pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option<Curve3d>> {
     let Some(mut all) = points(two, at) else { return Ok(None) };
     let surfaces = two.surfaces();
@@ -137,7 +142,7 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
                 wide.extend(near.saturating_sub(3)..(near + 3).min(all.len() - 1));
             }
         }
-        if worst <= tol {
+        if worst <= tol || worst <= ASTRAY && all.len() >= MANY_POINTS {
             curve.set_tolerance(worst);
             return Ok(Some(curve));
         }

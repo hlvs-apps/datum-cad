@@ -40,9 +40,6 @@ use crate::pnt_on_face::{PntOn2Faces, PntOnFace};
 use crate::tools::Tools;
 use crate::wline_tool::WLineTool;
 
-/// A curve that is farther than this from one of the faces is made anew.
-const ASTRAY: f64 = 1e-6;
-
 /// Intersects the underlying surfaces of two faces (`IntTools_FaceFace`).
 pub struct FaceFace {
     my_is_done: bool,
@@ -393,7 +390,7 @@ impl FaceFace {
     fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<bool> {
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
         for c in &mut self.my_seq_of_curve {
-            let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > ASTRAY) else { continue };
+            let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > crossings::ASTRAY) else { continue };
             let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
             match crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off)? {
                 Some(new) => *c = new,

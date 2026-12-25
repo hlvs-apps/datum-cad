@@ -393,7 +393,15 @@ impl EdgeFace {
             }
             None => return Err(Error::Undecided("the crossing of an edge and a face without an end".into())),
         };
-        for x in crossings::places(&*ctx.pieces_of_edge(&edge)?, &part, range, &known, self.my_criteria)? {
+        let edge_part = if range.iter().all(|t| crossings::is_finite(*t)) {
+            ctx.pieces_of_edge(&edge)?
+        } else {
+            let Some(range) = crossings::cut_line(ca, range, ctx.bnd_box(face.as_shape())?)? else {
+                return Err(Error::Undecided("the crossing of an edge and a face without an end".into()));
+            };
+            Arc::new(Part::of_curve(&edge, range)?)
+        };
+        for x in crossings::places(&edge_part, &part, range, &known, self.my_criteria)? {
             let (from, to) = (x.t - x.near, x.t + x.near);
             // (Beside its ends the edge is on the face as far as their vertices are.)
             let is_told = known.iter().any(|k| k[0] <= to && k[1] >= from) || from <= range[0] || to >= range[1];

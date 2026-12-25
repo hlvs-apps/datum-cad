@@ -226,6 +226,11 @@ impl Part {
         Part::new(edge.as_shape().clone())
     }
 
+    /// The edge for these parameters only: it may have no end.
+    pub fn of_curve(edge: &Edge, range: [f64; 2]) -> Result<Part> {
+        Ok(Part { range: Some([range, [0.0; 2]]), ..Part::of_edge(edge)? })
+    }
+
     /// The surface of a face, as far as the box of its outline goes.
     pub fn without_outline(face: &Face) -> Result<Part> {
         Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })
@@ -333,7 +338,8 @@ impl Part {
             ShapeEnum::Edge => {
                 let e = Edge::from_shape_unchecked(self.shape.clone());
                 let (curve, from, to) = bt::curve_transformed(&e)?;
-                let range = [finite([from, to])?, [0.0; 2]];
+                let range = finite(self.range.map_or([from, to], |r| r[0]))?;
+                let ([from, to], range) = (range, [range, [0.0; 2]]);
                 let geometry = match curve {
                     Some(c) => Geometry::Curve(c),
                     None => {

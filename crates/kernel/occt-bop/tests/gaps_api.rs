@@ -7,11 +7,15 @@ use occt_bop::{
     BooleanOperation, BopReport, CellsBuilder, Defeaturing, MakeConnected, MakePeriodic, Operation, PeriodicityParams, SectionApi,
 };
 use occt_bopds::GlueEnum;
-use occt_geom::{CylindricalSurface, HSurface, SphericalSurface, Surface};
-use occt_gp::{Ax3, Dir, Pln, Pnt};
+use occt_brepbuilder::MakeVertex;
+use occt_brepextrema::DistShapeShape;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_geom::{CylindricalSurface, GeomCurve, HSurface, SphericalSurface, Surface};
+use occt_gp::{Ax3, Dir, Lin, Pln, Pnt};
 use occt_shapediff::{compare, read_text, Options, Verdict};
 use occt_testkit::golden;
-use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
+use occt_topo::brep::tool as brep_tool;
+use occt_topo::{top_exp, Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 use serde_json::Value;
 
 /// What a tool says of one shape: its modified and its generated shapes, and whether it is deleted.
@@ -57,9 +61,10 @@ fn sorted(history: &str) -> Vec<Vec<(char, Vec<u32>)>> {
 
 /// How the shape, the number of warnings or the history differ from those of the case.
 fn difference(c: &Value, result: &Shape, report: &BopReport, history: &str) -> Option<String> {
-    if let d @ Some(_) = other_shape(c, result, report) {
-        return d;
-    }
+    other_shape(c, result, report).or_else(|| other_report(c, report, history))
+}
+
+fn other_report(c: &Value, report: &BopReport, history: &str) -> Option<String> {
     if report.warnings().len() as u64 != c["warnings"].as_u64().unwrap() {
         return Some(format!("{} warnings of OCCT, here {}", c["warnings"], kinds(report.warnings())));
     }
@@ -68,7 +73,7 @@ fn difference(c: &Value, result: &Shape, report: &BopReport, history: &str) -> O
 }
 
 fn kinds(l: &[occt_bop::BopAlert]) -> String {
-    l.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>().join(" ")
+    l.iter().map(|e| [e.kind.as_str(), e.why.as_deref().unwrap_or_default()].join(" ")).collect::<Vec<_>>().join(" ")
 }
 
 fn other_shape(c: &Value, result: &Shape, report: &BopReport) -> Option<String> {
@@ -128,6 +133,7 @@ fn simplified(c: &Value) -> Option<String> {
 
 fn section(c: &Value) -> Option<String> {
     let s = read_text(c["brep"].as_str().unwrap()).unwrap();
+    let body = s.clone();
     let x: Vec<f64> = c["at"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     let (o, d) = (Pnt::new(x[0], x[1], x[2]), Dir::new(x[3], x[4], x[5]).unwrap());
     let frame = Ax3::from_pnt_dir(o, d);
@@ -143,7 +149,82 @@ fn section(c: &Value) -> Option<String> {
     b.set_approximation(true);
     b.set_non_destructive(true);
     b.build();
-    other_shape(c, b.shape(), b.report())
+    let tool = |p: &Pnt| match c["kind"].as_u64().unwrap() {
+        0 => Pln::from_pnt_dir(o, d).distance(p),
+        1 => (Lin::from_pnt_dir(o, d).distance(p) - x[6]).abs(),
+        _ => (p.distance(&o) - x[6]).abs(),
+    };
+    other_shape(c, b.shape(), b.report()).and_then(|why| {
+        let Some(theirs) = c["result"].as_str().map(|t| read_text(t).unwrap()) else { return Some(why) };
+        other_lines(&theirs, b.shape(), |p| tool(p).max(distance(p, &body))).map(|w| format!("{w}\n    {why}"))
+    })
+}
+
+fn distance(p: &Pnt, s: &Shape) -> f64 {
+    let v = MakeVertex::new(p).into_shape();
+    DistShapeShape::new(&v, s, ExtFlag::MinMax, ExtAlgo::Grad, 1).unwrap().value().unwrap()
+}
+
+/// Another curve of the same line is right too, where every place of it is as near to both shapes (`off`) as OCCT's line is,
+/// or within 1e-7. Each edge and vertex of OCCT has to be there, at its place within the tolerances.
+fn other_lines(theirs: &Shape, ours: &Shape, off: impl Fn(&Pnt) -> f64) -> Option<String> {
+    let parts = |s: &Shape, kind: ShapeEnum| {
+        let mut m = IndexedMapOfShape::new();
+        top_exp::map_shapes(s, kind, &mut m);
+        m
+    };
+    for kind in [ShapeEnum::Vertex, ShapeEnum::Edge] {
+        let (a, b) = (parts(theirs, kind), parts(ours, kind));
+        if a.extent() > b.extent() {
+            return Some(format!("{} of {kind:?} for {}", b.extent(), a.extent()));
+        }
+        let is_pole = |s: &Shape| kind == ShapeEnum::Edge && brep_tool::degenerated(&Edge::from_shape_unchecked(s.clone()));
+        let places = |s: &Shape| -> (Vec<Pnt>, f64) {
+            if kind == ShapeEnum::Vertex {
+                let v = Vertex::from_shape_unchecked(s.clone());
+                return (vec![brep_tool::pnt(&v)], brep_tool::tolerance_vertex(&v));
+            }
+            let e = Edge::from_shape_unchecked(s.clone());
+            let (curve, from, to) = brep_tool::curve_transformed(&e).unwrap();
+            // (Beside an end only the tolerance of its vertex holds.)
+            let ends: Vec<Vertex> = parts(s, ShapeEnum::Vertex).iter().map(|v| Vertex::from_shape_unchecked(v.clone())).collect();
+            let tolerance = ends.iter().map(brep_tool::tolerance_vertex).fold(brep_tool::tolerance_edge(&e), f64::max);
+            // (The pole of a ball is an edge without a curve.)
+            let Some(curve) = curve else { return (vec![brep_tool::pnt(&ends[0])], tolerance) };
+            ((0..=16).map(|i| curve.d0(from + (to - from) * i as f64 / 16.0).unwrap()).collect(), tolerance)
+        };
+        let all = |m: &IndexedMapOfShape| -> Vec<(Shape, Vec<Pnt>, f64)> {
+            m.iter().map(|s| (s.clone(), places(s))).map(|(s, (at, t))| (s, at, t)).collect()
+        };
+        let (theirs, mut left) = (all(&a), all(&b));
+        let most = |l: &[Pnt]| l.iter().map(&off).fold(0.0, f64::max);
+        let distance = |p: &Pnt, s: &Shape| if is_pole(s) { p.distance(&places(s).0[0]) } else { distance(p, s) };
+        let near = |(s, at, t): &(Shape, Vec<Pnt>, f64), (q, points, u): &(Shape, Vec<Pnt>, f64), more: f64| {
+            let room = t + u + more + 1e-7;
+            points.iter().all(|p| distance(p, s) < room) && at.iter().all(|p| distance(p, q) < room)
+        };
+        let mut found: Vec<(Shape, Vec<Pnt>, f64)> = Vec::new();
+        for x in &theirs {
+            let occt = most(&x.1);
+            // (Where OCCT's own line is off, the right one lies beside it, by more the less the shapes lean there.)
+            let more = if occt > 1e-7 { 20.0 * occt } else { 0.0 };
+            let Some(n) = left.iter().position(|y| near(x, y, more)) else {
+                return Some(format!("nothing at the place of {kind:?} {:?} to {:?} of OCCT, {occt:e} off", x.1[0], x.1[x.1.len() - 1]));
+            };
+            found.push(left.swap_remove(n));
+            let mine = most(&found[found.len() - 1].1);
+            if mine > 1.001 * occt.max(1e-7) {
+                return Some(format!("a line is {mine:e} off both shapes, that of OCCT {occt:e}"));
+            }
+        }
+        // OCCT loses lines. One more is right if it lies on both shapes and is not there twice.
+        for x in &left {
+            if most(&x.1) > 1e-7 || found.iter().any(|y| near(x, y, 0.0)) {
+                return Some(format!("a line that OCCT has not, {:?} to {:?}, {:e} off", x.1[0], x.1[x.1.len() - 1], most(&x.1)));
+            }
+        }
+    }
+    None
 }
 
 fn numbers(m: &IndexedMapOfShape, l: &[Shape]) -> String {
@@ -227,7 +308,24 @@ fn cells(c: &Value) -> Option<String> {
             _ => b.make_containers(),
         }
     }
-    difference(c, b.shape(), b.report(), &history(b.shape(), &args, |s| (b.modified(s), b.generated(s), b.is_deleted(s))))
+    let said = history(b.shape(), &args, |s| (b.modified(s), b.generated(s), b.is_deleted(s)));
+    let other = other_shape(c, b.shape(), b.report()).and_then(|why| {
+        // The same cells with other curves: each line lies on two faces of the arguments, a seam and a pole on one.
+        let Some(theirs) = c["result"].as_str().map(|t| read_text(t).unwrap()) else { return Some(why) };
+        let faces: Vec<Shape> = args.iter().flat_map(|s| Explorer::find(s, ShapeEnum::Face)).collect();
+        let second = |p: &Pnt| {
+            let mut far: Vec<f64> = faces.iter().map(|f| distance(p, f)).collect();
+            far.sort_by(f64::total_cmp);
+            if far[1] < 1e-4 { far[1] } else { far[0] }
+        };
+        let all = |s: &Shape, kind: ShapeEnum| Explorer::find(s, kind).count();
+        let volume = |s: &Shape| occt_gprop::volume_properties(s, true, false).unwrap().mass();
+        let (a, b) = (&theirs, b.shape());
+        let is_same = [ShapeEnum::Solid, ShapeEnum::Face, ShapeEnum::Edge].iter().all(|k| all(a, *k) == all(b, *k));
+        let w = if is_same && (volume(a) - volume(b)).abs() < 1e-5 { other_lines(a, b, second)? } else { "other cells".into() };
+        Some(format!("{w}\n    {why}"))
+    });
+    other.or_else(|| other_report(c, b.report(), &said))
 }
 
 #[test]
@@ -291,7 +389,7 @@ fn many_shapes_are_connected_and_periodic_as_in_occt() {
 fn a_compsolid_becomes_one_solid() {
     use occt_brepbuilder::MakeSolid;
     use occt_prim::api::MakeBox;
-    use occt_topo::{Builder, CompSolid, Explorer};
+    use occt_topo::{Builder, CompSolid};
     let of = |a: [f64; 3], b: [f64; 3]| {
         MakeBox::from_corners(&Pnt::new(a[0], a[1], a[2]), &Pnt::new(b[0], b[1], b[2])).solid().unwrap().into_shape()
     };
