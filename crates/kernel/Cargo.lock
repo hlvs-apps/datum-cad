@@ -717,6 +717,7 @@ dependencies = [
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
+ "occt-check",
  "occt-classify",
  "occt-convert",
  "occt-extrema",
