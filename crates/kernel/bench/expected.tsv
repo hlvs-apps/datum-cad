@@ -1,6 +1,6 @@
 issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side	{"volume": 58.5, "points": 95.0}
 issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side	{"volume": 81.0, "points": 81.0}
-issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486	{"volume": 51.6, "points": 106.0, "mesh volume": 25.0, "mesh of a face": 1.0, "mesh off surface": 2.28, "mesh off formula": 1.53}
+issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 780.997 of 751.486	{"volume": 51.6, "points": 106.0, "mesh volume": 29.5, "mesh crossings": 7.0, "mesh of a face": 1.0, "mesh off surface": 2.17, "mesh off formula": 1.11}
 issues	132	WRONG	volume -739.8348 for 865.4985, not valid	{"volume": 1610.0, "valid": 1.0}
 issues	160	inexact	plain area 162906.8 for 162862.7	{"plain area": 44.1}
 issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side	{"volume": 176.0, "valid": 1.0, "points": 8.0}
