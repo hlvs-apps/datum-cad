@@ -8,6 +8,7 @@ use occt_bnd::BndBox2d;
 use occt_brepadaptor::{CurveAdaptor, IsoCurve};
 use occt_extrema::curve_tool::CurveTool;
 use occt_extrema::ext_pc::ExtPC;
+use occt_extrema2::int_cs::cvtt;
 use occt_extrema2::locate_ext_pc::LocateExtPC;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d};
 use occt_geom::Geom2dAdaptorCurve;
@@ -672,13 +673,14 @@ impl ShapeAnalysisCurve {
         if adelta == 0.0 {
             return Ok(false);
         }
-        let ak = ((last - first) / adelta).ceil() as i32;
-        let mut nbp = 100 * ak;
+        // A range without an end: the conversion of C gives the smallest number then, and few points are taken.
+        let ak = cvtt(((last - first) / adelta).ceil());
+        let mut nbp = ak.wrapping_mul(100);
         match curve.as_ref() {
             Curve::Line(_) => nbp = 2,
-            Curve::Circle(_) => nbp = 360 * ak,
+            Curve::Circle(_) => nbp = ak.wrapping_mul(360),
             Curve::BSpline(bs) => {
-                nbp = bs.nb_knots() * bs.degree() * ak;
+                nbp = ak.wrapping_mul(bs.nb_knots() * bs.degree());
                 if nbp < 2 {
                     nbp = 2;
                 }
@@ -691,8 +693,8 @@ impl ShapeAnalysisCurve {
             _ => {}
         }
         let gac = GeomAdaptorCurve::new(curve)?;
-        let step = (last - first) / (nbp - 1) as f64;
-        for i in 0..nbp - 1 {
+        let step = (last - first) / f64::from(nbp.wrapping_sub(1));
+        for i in 0..nbp.saturating_sub(1) {
             seq.push(gac.d0(first + step * i as f64)?);
         }
         seq.push(gac.d0(last)?);
