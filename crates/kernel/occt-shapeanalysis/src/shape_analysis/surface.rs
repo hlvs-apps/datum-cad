@@ -9,9 +9,9 @@ use occt_bnd::BndBox;
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::ExtFlag;
-use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface, SurfaceType};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface, SurfaceType};
 use occt_approx2::iso_curve::iso_curve;
-use occt_gp::{elslib, Pnt, Pnt2d, precision, Vec3};
+use occt_gp::{elclib, elslib, Lin, Pnt, Pnt2d, precision, Vec3};
 
 use crate::shape_analysis::curve::ShapeAnalysisCurve;
 use crate::shape_analysis::adjust_by_period;
@@ -277,10 +277,31 @@ impl ShapeAnalysisSurface {
                 self.preci[3] = c2.distance(&c4).max(self.p3d[3].distance(&c2).max(self.p3d[3].distance(&c4)));
 
                 self.nb_deg = 4;
+                // The generator of a surface of revolution is no point: its place is free.
+                if let Some(v) = self.touches_axis_at().filter(|&v| v > sv1 + precision::p_confusion() && v < sv2 - precision::p_confusion()) {
+                    self.p3d[0] = self.value(um, v);
+                    self.first_p2d[0] = Pnt2d::new(su1, v);
+                    self.last_p2d[0] = Pnt2d::new(su2, v);
+                    (self.first_par[0], self.last_par[0]) = (su1, su2);
+                    self.u_iso_deg[0] = false;
+                    self.preci[0] = self.value(su1, v).distance(&self.p3d[0]);
+                }
             }
             _ => {}
         }
         self.sort_singularities();
+    }
+
+    /// Where the circle that is turned touches the axis: a ring without a hole has a point there. OCCT only looks at the ends
+    /// of the generator, and at the inside of a torus.
+    fn touches_axis_at(&self) -> Option<f64> {
+        let Surface::Revolution(turned) = &*self.surf else { return None };
+        let Curve::Circle(circle) = &**turned.basis_curve() else { return None };
+        let (circle, axis) = (circle.circ(), Lin::new(turned.axis()));
+        let foot = elclib::value_lin(elclib::parameter_lin(&axis, circle.location()), &axis);
+        let v = elclib::parameter_circ(&circle, &foot);
+        let has_place = foot.distance(circle.location()) > precision::confusion();
+        (has_place && axis.distance(&elclib::value_circ(v, &circle)) <= precision::confusion()).then_some(v)
     }
 
     fn sort_singularities(&mut self) {
