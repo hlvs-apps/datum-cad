@@ -306,6 +306,23 @@ fn a_crossing_or_none() {
     }
 }
 
+/// A post in the inner corner of an angle touches it along an edge, which goes through the plane of its top at a corner of it.
+#[test]
+fn an_edge_in_a_corner_goes_through_nothing() {
+    use occt_brepbuilder::{MakeFace, MakePolygon};
+    let corners = [(0.0, 0.0), (9.0, 0.0), (9.0, 4.0), (4.0, 4.0), (4.0, 9.0), (0.0, 9.0)].map(|(x, y)| Pnt::new(x, y, 0.0));
+    let plane = std::sync::Arc::new(occt_geom::Surface::Plane(occt_geom::Plane::from_pnt_dir(corners[0], Dir::DZ)));
+    let outline = MakePolygon::from_points(&corners, true).unwrap();
+    let face = MakeFace::surface_wire(&plane, outline.wire().unwrap(), true).unwrap();
+    let angle = occt_prim::prism::MakePrism::new(face.face_result().unwrap().as_shape(), &Vec3::new(0.0, 0.0, 3.0), false, true).unwrap();
+    let angle = Body::new(&angle.shape).unwrap();
+    for (at, crosses) in [([4.0, 4.0], false), ([3.99, 4.0], true)] {
+        let post = Solid { kind: Kind::Block([3.0, 3.0, 6.0]), place: place([0.0, 0.0, 1.0], 0.0, [at[0], at[1], -1.0]) };
+        let found = crossing(&angle, &Body::new(&post.shape()).unwrap(), &Trsf::default()).unwrap();
+        assert_eq!(found.is_some(), crosses, "{at:?}: {found:?}");
+    }
+}
+
 /// How long both searches take, and how often the ported one is wrong. `cargo test --release -- --ignored --nocapture`
 #[test]
 #[ignore = "measures the time"]

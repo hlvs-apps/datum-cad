@@ -157,6 +157,10 @@ impl<'a> Search<'a> {
         let mut ways = Vec::with_capacity(4);
         for (k, ((part, sheet, _), at)) in sides.iter().zip(at).enumerate() {
             let jet = sheet.geometry.jet(at)?;
+            // (On the outline: at a corner of a pocket the face goes on every way along its edges.)
+            if !part.is_within(sheet, at)? {
+                return Ok(false);
+            }
             for i in 0..sheet.geometry.parameters() {
                 let size = length(jet.d[i]);
                 if size < 1e-12 {
@@ -166,7 +170,7 @@ impl<'a> Search<'a> {
                     let mut beside = at;
                     beside[i] += off;
                     let [from, to] = sheet.range[i];
-                    if beside[i] < from || beside[i] > to || !part.has(sheet, beside)? {
+                    if beside[i] < from || beside[i] > to || !part.is_within(sheet, beside)? {
                         return Ok(false);
                     }
                 }

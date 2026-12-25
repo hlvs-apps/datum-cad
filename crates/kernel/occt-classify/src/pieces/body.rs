@@ -51,6 +51,17 @@ pub struct Sheet {
     fixed: Option<(usize, f64)>,
 }
 
+impl Sheet {
+    /// The parameters on the surface of the face that `at` stands for.
+    fn on_surface(&self, at: At) -> At {
+        match self.fixed {
+            None => at,
+            Some((0, u)) => [u, at[0]],
+            Some((_, v)) => [at[0], v],
+        }
+    }
+}
+
 /// Something of a body: all its points are `centre + s0 axes[0] + s1 axes[1] + s2 axes[2] + r`, with the `s` from -1 to
 /// 1 and an `r` no longer than `off`.
 pub struct Node {
@@ -193,14 +204,16 @@ impl Part {
 
     /// Whether `at` on this sheet belongs to the part.
     pub fn has(&self, sheet: &Sheet, at: At) -> Result<bool> {
-        let Some(trim) = self.inside.get().and_then(|inside| inside.trim.as_ref()) else {
-            return Ok(true);
-        };
-        trim.has(match sheet.fixed {
-            None => at,
-            Some((0, u)) => [u, at[0]],
-            Some((_, v)) => [at[0], v],
-        })
+        self.trim().map_or(Ok(true), |trim| trim.has(sheet.on_surface(at)))
+    }
+
+    /// The same, and not on the outline of the face.
+    pub fn is_within(&self, sheet: &Sheet, at: At) -> Result<bool> {
+        self.trim().map_or(Ok(true), |trim| trim.is_within(sheet.on_surface(at)))
+    }
+
+    fn trim(&self) -> Option<&Trim> {
+        self.inside.get()?.trim.as_ref()
     }
 
     /// The sheet of `piece`, which is one of this part.
@@ -227,7 +240,7 @@ impl Part {
         }
         let mut halves = Vec::with_capacity(2);
         if let Some(sheet) = self.sheet(piece) {
-            let trim = self.inside.get().and_then(|inside| inside.trim.as_ref());
+            let trim = self.trim();
             for side in [-0.5, 0.5] {
                 let (mut middle, mut half) = (piece.middle, piece.half);
                 middle[across] += side * half[across];
