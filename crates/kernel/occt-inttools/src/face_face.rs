@@ -308,16 +308,37 @@ impl FaceFace {
             for i in 1..=nb_lin {
                 lines.push(self.my_intersector.line(i)?.clone());
             }
+            // The search for lost lines needs the curves on both faces, also where nobody asked for them.
+            let asked = [self.my_approx1, self.my_approx2];
+            let ends = |h: &GeomAdaptorSurface| {
+                let (a, b, c, d) = h.bounds();
+                [a, b, c, d].iter().all(|x| !precision::is_infinite(*x))
+            };
+            let search = !f1.as_shape().is_same(f2.as_shape()) && !is_conic(type1, type2) && ends(&hs1) && ends(&hs2);
+            if search {
+                [self.my_approx1, self.my_approx2] = [true; 2];
+            }
             for line in &lines {
                 self.make_curve(line, &hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx)?;
             }
             if !f1.as_shape().is_same(f2.as_shape()) {
                 let astray = self.mend_curves(&hs1, &hs2)?;
-                if !is_conic(type1, type2) {
+                if search {
                     self.find_lost(&sa1, &sa2, &astray, ctx)?;
+                    [self.my_approx1, self.my_approx2] = asked;
                 }
             }
             self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
+            if search {
+                for c in &mut self.my_seq_of_curve {
+                    if !asked[0] {
+                        c.set_first_curve2d(None);
+                    }
+                    if !asked[1] {
+                        c.set_second_curve2d(None);
+                    }
+                }
+            }
 
             if b_reverse {
                 for ic in &mut self.my_seq_of_curve {
