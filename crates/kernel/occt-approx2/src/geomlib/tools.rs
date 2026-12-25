@@ -48,6 +48,7 @@ pub fn to3d(position: &Ax2, curve2d: &Curve2d) -> Result<Curve> {
             let cc = to3d(position, co.basis_curve())?;
             Curve::Offset(OffsetCurve::new(Arc::new(cc), co.offset(), *position.direction(), false)?)
         }
+        Curve2d::Other(_) => return Err(Error::NotImplemented("GeomLib::To3d")),
         Curve2d::Bezier(b) => {
             let poles: Vec<Pnt> = b.poles().iter().map(|p| elclib::to3d_pnt(position, p)).collect();
             match b.weights_opt() {

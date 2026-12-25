@@ -417,4 +417,10 @@ impl ProjectPointOnCurve2d {
         }
         Ok(self.sq_dist[self.index as usize - 1].sqrt())
     }
+    pub fn lower_distance_parameter(&self) -> Result<f64> {
+        if self.index < 1 {
+            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistanceParameter"));
+        }
+        Ok(self.points[self.index as usize - 1].parameter())
+    }
 }

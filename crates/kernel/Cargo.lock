@@ -220,6 +220,7 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-inttools",
+ "occt-mat2d",
  "occt-math",
  "occt-prim",
  "occt-projapprox",
@@ -555,6 +556,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-mat2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-convert",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-math",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-math"
 version = "0.1.0"
 dependencies = [
@@ -599,6 +618,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-brepfill",
  "occt-bspl",
  "occt-check",
  "occt-classify",
@@ -614,6 +634,7 @@ dependencies = [
  "occt-intana",
  "occt-intss",
  "occt-inttools",
+ "occt-mat2d",
  "occt-math",
  "occt-prim",
  "occt-projapprox",

@@ -628,6 +628,8 @@ fn print_curve2d(c: &HCurve2d, o: &mut String) {
             let _ = writeln!(o, "9 {}", r17(x.offset()));
             print_curve2d(x.basis_curve(), o);
         }
+        // OCCT writes nothing either.
+        Curve2d::Other(_) => {}
     }
 }
 

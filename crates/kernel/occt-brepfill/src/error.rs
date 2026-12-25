@@ -62,6 +62,10 @@ pub enum Error {
     GProp(occt_gprop::Error),
     Bnd(occt_bnd::Error),
     Sewing(occt_sewing::Error),
+    /// `Geom2dInt` error
+    Int2d(occt_int2d::Error),
+    /// `BRepMAT2d` error
+    Mat2d(occt_mat2d::Error),
 }
 
 impl fmt::Display for Error {
@@ -95,6 +99,8 @@ impl fmt::Display for Error {
             Error::GProp(e) => write!(f, "gprop: {e}"),
             Error::Bnd(e) => write!(f, "bnd: {e}"),
             Error::Sewing(e) => write!(f, "sewing: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::Mat2d(e) => write!(f, "mat2d: {e}"),
         }
     }
 }
@@ -130,5 +136,7 @@ impl_from_err!(occt_classify::Error, Classify);
 impl_from_err!(occt_gprop::Error, GProp);
 impl_from_err!(occt_bnd::Error, Bnd);
 impl_from_err!(occt_sewing::Error, Sewing);
+impl_from_err!(occt_int2d::Error, Int2d);
+impl_from_err!(occt_mat2d::Error, Mat2d);
 
 pub type Result<T> = std::result::Result<T, Error>;
