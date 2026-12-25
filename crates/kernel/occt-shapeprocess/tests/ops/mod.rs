@@ -4,11 +4,13 @@
 use std::fmt::Write;
 
 use occt_shapeanalysis::prelude::*;
+use occt_topo::Compound;
 use occt_shapeanalysis::shape_analysis as sa;
 use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
-use occt_shapeanalysis::shape_analysis::{FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
+use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
-use occt_shapefix::{shapefix, ShapeFixFace, ShapeFixShape, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+use occt_shapefix::{
+    shapefix, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
@@ -208,11 +210,89 @@ fn fix_shells(s: &Shape, said: &mut String) -> R {
     Ok(ctx.apply(s))
 }
 
+fn two_compounds(a: &Compound, b: &Compound) -> R {
+    let c = Builder.make_compound();
+    for w in [a, b] {
+        if !w.is_null() {
+            Builder.add(&c, w)?;
+        }
+    }
+    Ok(c.into_shape())
+}
+
+fn small_check(s: &Shape, said: &mut String) -> R {
+    for x in Explorer::find(s, ShapeEnum::Face) {
+        let f = as_f(&x);
+        for tol in [-1., 1e-3, 3.] {
+            let mut q = CheckSmallFace::new();
+            q.set_tolerance(tol);
+            let (k, p, t) = q.is_spot_face(&f, tol)?;
+            write!(said, "\nspot {k} ")?;
+            if k != 0 {
+                *said += &arr(&[p.x(), p.y(), p.z(), t]);
+            }
+            write!(said, "support {} ", i32::from(q.is_strip_support(&f, tol)?))?;
+            write!(said, "strip {} ", i32::from(q.check_strip_face(&f, tol)?.is_some()))?;
+            write!(said, "strip={} ", flags(|x| q.status_strip(x)))?;
+            if let Some((row, sense)) = q.check_pin(&f)? {
+                write!(said, "pin {row}{sense} ")?;
+            }
+            write!(said, "pin={} ", flags(|x| q.status_pin(x)))?;
+            if let Some((u, v)) = q.check_twisted(&f)? {
+                write!(said, "twisted {}", arr(&[u, v]))?;
+            }
+            let r = q.check_splitting_vertices(&f)?;
+            write!(said, "splitting {} ", r.vertices.len())?;
+            for v in &r.vertices {
+                for x in r.params.seek(v).into_iter().flatten() {
+                    write!(said, "{} ", num(*x))?;
+                }
+            }
+            if first_of(&f, ShapeEnum::Wire).is_some() {
+                let (done, pins) = q.check_pin_face(&f, tol)?;
+                write!(said, "pins {}{} ", i32::from(done), pins.extent())?;
+            }
+        }
+    }
+    Ok(s.clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
         "faces" => fix_faces(s, said),
         "shell" => fix_shells(s, said),
+        "smallfaces" | "splitfaces" => {
+            let mut f = ShapeFixFixSmallFace::new();
+            f.init(s);
+            f.root.set_context(Some(HReShape::new()));
+            if op == "splitfaces" {
+                return Ok(f.fix_split_face()?);
+            }
+            f.root.set_precision(1e-3);
+            f.root.set_max_tolerance(1e-2);
+            f.perform()?;
+            Ok(f.fix_shape()?)
+        }
+        "smallsolids" => {
+            let mut f = ShapeFixFixSmallSolid::new();
+            f.set_fix_mode(0);
+            f.set_volume_threshold(100.);
+            f.set_width_factor_threshold(1.);
+            Ok(f.merge(s, &HReShape::new())?)
+        }
+        "splitvertex" => {
+            let mut f = ShapeFixSplitCommonVertex::new();
+            f.init(s);
+            f.root.set_context(Some(HReShape::new()));
+            f.perform();
+            Ok(f.shape())
+        }
+        "smallcheck" => small_check(s, said),
+        "freebounds" | "freeboundssew" => {
+            let f = if op == "freebounds" { ShapeFixFreeBounds::shared(s, 0.5, true, false)? } else { ShapeFixFreeBounds::sewn(s, 1e-4, 0.5, true, false)? };
+            two_compounds(f.closed_wires(), f.open_wires())
+        }
         "gaps" | "smalledges" | "smalledgesdrop" => {
             let mut f = ShapeFixWireframe::from_shape(s);
             f.root.set_context(Some(HReShape::new()));
@@ -239,13 +319,7 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
         "projection" => projection(s, said),
         "bounds" | "boundssew" => {
             let f = if op == "bounds" { FreeBounds::from_shape_shared(s, true, false, false) } else { FreeBounds::from_shape_toler(s, 1e-4, true, false)? };
-            let c = Builder.make_compound();
-            for w in [f.get_closed_wires(), f.get_open_wires()] {
-                if !w.is_null() {
-                    Builder.add(&c, w)?;
-                }
-            }
-            Ok(c.into_shape())
+            two_compounds(f.get_closed_wires(), f.get_open_wires())
         }
         _ => {
             write!(said, "unknown operation")?;

@@ -9,6 +9,7 @@ use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Face, Iterator as TIter, Shape, Vertex, Wire};
 use occt_topo::{Orientation, ShapeEnum};
 
+pub mod check_small_face;
 pub mod curve;
 pub mod edge;
 pub mod free_bounds;
@@ -23,6 +24,7 @@ pub mod wire;
 pub mod wire_order;
 pub mod wire_vertex;
 
+pub use check_small_face::CheckSmallFace;
 pub use curve::ShapeAnalysisCurve;
 pub use edge::ShapeAnalysisEdge;
 pub use free_bounds::FreeBounds;

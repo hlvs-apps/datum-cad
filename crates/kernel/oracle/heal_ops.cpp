@@ -17,6 +17,7 @@
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_FixSmallFace.hxx>
 #include <ShapeFix_FixSmallSolid.hxx>
+#include <ShapeFix_FreeBounds.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Shell.hxx>
 #include <ShapeFix_Solid.hxx>
@@ -102,6 +103,45 @@ static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
     f.Init(s); f.SetContext(ctx); f.SetPrecision(1e-3); f.SetMaxTolerance(1e-2);
     f.Perform();
     return f.FixShape();
+  }
+  if (op == "splitfaces") {
+    ShapeFix_FixSmallFace f;
+    f.Init(s); f.SetContext(ctx);
+    return f.FixSplitFace(s);
+  }
+  if (op == "smallcheck") {
+    // ShapeAnalysis_CheckSmallFace on every face, with the tolerances of the vertices and with a wide one.
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+      TopoDS_Face f = TopoDS::Face(e.Current());
+      for (double tol : {-1., 1e-3, 3.}) {
+        ShapeAnalysis_CheckSmallFace q;
+        q.SetTolerance(tol);
+        gp_Pnt p; double t = 0, u = 0, v = 0; int row = 0, sense = 0; TopoDS_Edge a, b;
+        int k = q.IsSpotFace(f, p, t, tol);
+        said << "\nspot " << k << " ";
+        if (k) said << oracle::arr({p.X(), p.Y(), p.Z(), t});
+        said << "support " << q.IsStripSupport(f, tol) << " strip " << q.CheckStripFace(f, a, b, tol) << " ";
+        STATUS("strip", (&q), StatusStrip);
+        if (q.CheckPin(f, row, sense)) said << "pin " << row << sense << " ";
+        STATUS("pin", (&q), StatusPin);
+        if (q.CheckTwisted(f, u, v)) said << "twisted " << oracle::arr({u, v});
+        NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> me; NCollection_DataMap<TopoDS_Shape, NCollection_List<double>, TopTools_ShapeMapHasher> mp; TopoDS_Compound all; BRep_Builder().MakeCompound(all);
+        said << "splitting " << q.CheckSplittingVertices(f, me, mp, all) << " ";
+        for (TopoDS_Iterator i(all); i.More(); i.Next()) for (double x : mp(i.Value())) said << oracle::num(x) << " ";
+        NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> pins;
+        if (TopExp_Explorer(f, TopAbs_WIRE).More()) said << "pins " << q.CheckPinFace(f, pins, tol) << pins.Extent() << " ";
+      }
+    }
+    return s;
+  }
+  if (op == "freebounds" || op == "freeboundssew") {
+    ShapeFix_FreeBounds f = op == "freebounds" ? ShapeFix_FreeBounds(s, 0.5, true, false) : ShapeFix_FreeBounds(s, 1e-4, 0.5, true, false);
+    TopoDS_Compound c;
+    BRep_Builder b;
+    b.MakeCompound(c);
+    if (!f.GetClosedWires().IsNull()) b.Add(c, f.GetClosedWires());
+    if (!f.GetOpenWires().IsNull()) b.Add(c, f.GetOpenWires());
+    return c;
   }
   if (op == "smallsolids") {
     ShapeFix_FixSmallSolid f;
