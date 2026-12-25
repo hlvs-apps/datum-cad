@@ -56,7 +56,7 @@ PARTS = {
     "gchk_chain": {"gchk_chain": "1460 1427 1225 1345 1424 1540 1409".split(), "gchk_chain_many": [str(seed) for seed in range(1001, 1201)]},
     "gchk_contacts": {},  # Takes how many places and prints a text.
     "gchk_tools": {"gchk_tools": ("volume-34-22 volume-0-24 volume-4-24 volume-13-22 wires-11-26 wires-8-24 wires-19-22 fuse-34-22 fuse-27-22 fuse-30-23 "
-                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22").split(),
+                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22 fuse-21-51").split(),
                    "gchk_tools_many": [f"{kind}-{family}-{seed}" for seed in (23, 24) for family in (*range(5), 6, *range(8, 14), 18, 19, 21, *range(24, 36))
                                        for kind in ("volume", "wires", "fuse", "inside", "ray")]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},

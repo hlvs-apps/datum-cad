@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_bnd::geom_bnd_lib2d;
 use occt_bnd::BndBox2d;
 use occt_brepbuilder2::brep_lib;
@@ -29,11 +30,8 @@ const SHAPE: ShapeEnum = ShapeEnum::Shape;
 fn is_closed_by_isos(surf: &HSurface, c2d: &HCurve2d, f2d: f64, l2d: f64, is_u_isos: bool) -> Result<bool> {
     let ps1 = if c2d.is_periodic() { c2d.value(f2d)? } else { c2d.value(f2d.max(c2d.first_parameter()))? };
     let ps2 = if c2d.is_periodic() { c2d.value(l2d)? } else { c2d.value(l2d.min(c2d.last_parameter()))? };
-    let (c1, c2) = if is_u_isos {
-        (surf.u_iso(ps1.x())?, surf.u_iso(ps2.x())?)
-    } else {
-        (surf.v_iso(ps1.y())?, surf.v_iso(ps2.y())?)
-    };
+    let iso = |p: &occt_gp::Pnt2d| iso_curve(surf, is_u_isos, if is_u_isos { p.x() } else { p.y() });
+    let (c1, c2) = (iso(&ps1)?, iso(&ps2)?);
     let (af1, al1) = (c1.first_parameter(), c1.last_parameter());
     let (af2, al2) = (c2.first_parameter(), c2.last_parameter());
     let p11 = c1.d0(af1)?;

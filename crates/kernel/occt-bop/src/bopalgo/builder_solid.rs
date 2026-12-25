@@ -14,7 +14,7 @@ use occt_topo::{Builder as BRepBuilder, Explorer, Orientation, Shape, ShapeEnum,
 
 use crate::bopalgo::builder_area::BuilderAreaState;
 use crate::bopalgo::shell_splitter::ShellSplitter;
-use crate::error::{BopAlertKind, BopReport};
+use crate::error::{BopAlertKind, BopReport, Result};
 use crate::shape_ext::{
     map_shapes_and_ancestors, map_shapes_type, IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
 };
@@ -98,7 +98,9 @@ impl BuilderSolid {
         if self.has_errors() {
             return;
         }
-        self.perform_areas();
+        if self.perform_areas().is_err() {
+            self.base.report.add_error(BopAlertKind::BuilderFailed);
+        }
         if self.has_errors() {
             return;
         }
@@ -261,7 +263,7 @@ impl BuilderSolid {
         }
     }
 
-    fn perform_areas(&mut self) {
+    fn perform_areas(&mut self) -> Result<()> {
         self.base.areas.clear();
         let bb = BRepBuilder;
         let mut new_solids: Vec<Shape> = Vec::new();
@@ -271,7 +273,7 @@ impl BuilderSolid {
         for shell in &self.base.loops {
             let mut is_growth = is_growth_shell(shell, &mhf);
             if !is_growth {
-                is_growth = !is_hole_shell(shell);
+                is_growth = !is_hole_shell(shell)?;
             }
             if is_growth {
                 let sol = bb.make_solid().into_shape();
@@ -290,7 +292,7 @@ impl BuilderSolid {
                 self.boxes.insert(ShapeKey(sol.clone()), bx);
                 self.base.areas.push(sol);
             }
-            return;
+            return Ok(());
         }
 
         let mut tree = BoxTree::with_capacity(hole_shells.len());
@@ -299,7 +301,7 @@ impl BuilderSolid {
             let mut bx = BndBox::new();
             if brep_bnd_lib::add(hs, &mut bx, false).is_err() || tree.add_bnd(i as i32, &bx).is_err() {
                 self.base.report.add_error(BopAlertKind::BuilderFailed);
-                return;
+                return Ok(());
             }
             self.boxes.insert(ShapeKey(hs.clone()), bx);
         }
@@ -313,7 +315,7 @@ impl BuilderSolid {
             let mut bx = BndBox::new();
             let Some(indices) = brep_bnd_lib::add(sol_s, &mut bx, false).ok().and_then(|()| tree.select(&bx).ok()) else {
                 self.base.report.add_error(BopAlertKind::BuilderFailed);
-                return;
+                return Ok(());
             };
             self.boxes.insert(ShapeKey(sol_s.clone()), bx);
             if indices.is_empty() {
@@ -323,12 +325,12 @@ impl BuilderSolid {
             map_shapes_type(sol_s, ShapeEnum::Edge, &mut solid_bounds);
             for &k in &indices {
                 let hole = &hole_shells.get(k as usize).0;
-                if !is_inside_solid_with_bounds(hole, sol_s, &solid_bounds, ctx) {
+                if !is_inside_solid_with_bounds(hole, sol_s, &solid_bounds, ctx)? {
                     continue;
                 }
                 let hk = ShapeKey(hole.clone());
                 if let Some(prev) = hole_solid_map.get(&hk).cloned() {
-                    if is_inside_solid(sol_s, &prev, ctx) {
+                    if is_inside_solid(sol_s, &prev, ctx)? {
                         *hole_solid_map.get_mut(&hk).unwrap() = sol_s.clone();
                     }
                 } else {
@@ -372,6 +374,7 @@ impl BuilderSolid {
             }
             self.boxes.remove(&hk);
         }
+        Ok(())
     }
 
     fn perform_internal_shapes(&mut self) {
@@ -485,17 +488,13 @@ fn make_internal_shells(mf: &IndexedSet<ShapeKey>) -> Vec<Shape> {
     shells
 }
 
-fn is_hole_shell(shell: &Shape) -> bool {
-    let Ok(mut clsf) = SolidClassifier::new(shell) else {
-        return false;
-    };
-    if clsf.perform_infinite_point().is_err() {
-        return false;
-    }
-    clsf.state() == State::In
+fn is_hole_shell(shell: &Shape) -> Result<bool> {
+    let mut clsf = SolidClassifier::new(shell)?;
+    clsf.perform_infinite_point()?;
+    Ok(clsf.state() == State::In)
 }
 
-fn is_inside_solid(s1: &Shape, s2: &Shape, ctx: &mut Context) -> bool {
+fn is_inside_solid(s1: &Shape, s2: &Shape, ctx: &mut Context) -> Result<bool> {
     let mut bounds = IndexedSet::new();
     map_shapes_type(s2, ShapeEnum::Edge, &mut bounds);
     is_inside_solid_with_bounds(s1, s2, &bounds, ctx)
@@ -506,28 +505,21 @@ fn is_inside_solid_with_bounds(
     s2: &Shape,
     bounds: &IndexedSet<ShapeKey>,
     ctx: &mut Context,
-) -> bool {
+) -> Result<bool> {
     let Some(sd2) = s2.as_solid() else {
-        return false;
+        return Ok(false);
     };
     let exp = Explorer::find(s1, ShapeEnum::Face);
     let state = if !exp.more() {
-        match ctx.solid_classifier(&sd2) {
-            Ok(clsf) => {
-                if clsf.perform_infinite_point().is_ok() {
-                    clsf.state()
-                } else {
-                    State::Unknown
-                }
-            }
-            Err(_) => State::Unknown,
-        }
+        let clsf = ctx.solid_classifier(&sd2)?;
+        clsf.perform_infinite_point()?;
+        clsf.state()
     } else if let Some(f) = exp.current().as_face() {
-        tools::compute_state_face(&f, &sd2, precision::confusion(), bounds, ctx)
+        tools::compute_state_face(&f, &sd2, precision::confusion(), bounds, ctx)?
     } else {
         State::Unknown
     };
-    state == State::In
+    Ok(state == State::In)
 }
 
 fn is_growth_shell(shell: &Shape, mhf: &IndexedSet<ShapeKey>) -> bool {

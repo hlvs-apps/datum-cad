@@ -16,7 +16,7 @@ use crate::shape_set::geom_write::{write_curve, write_curve2d, write_surface, Si
 use crate::shape_set::{Geometry, LocationSet, ShapeSet};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
-use crate::topods::{Builder, Edge, Shape};
+use crate::topods::{Builder, Edge, Face, Shape};
 use occt_gp::{Pnt2d, Trsf};
 use std::sync::Arc;
 
@@ -729,7 +729,7 @@ impl<'a> Reader<'a> {
         s.set_infinite(infinite);
         s.set_convex(convex);
         if self.version == FormatVersion::V1 && t == ShapeEnum::Face {
-            return Err(Error::NotImplemented("BRepTools::Update of a binary .brep of version 1"));
+            crate::brep::tool::update_face(&Face::from_shape_unchecked(s.clone()));
         }
         Ok(())
     }

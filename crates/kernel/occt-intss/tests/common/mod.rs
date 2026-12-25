@@ -460,3 +460,36 @@ pub fn compare_line_tol(l: &Line, occt: &Value) -> TolReport {
     }
     r
 }
+
+/// Does a ball touch the other surface, a plane, a cylinder or a ball, but for rounding? OCCT gives lines of 1e-6 mm in
+/// which they cross then, the port a point or nothing (DEPARTURES.md, `rounding` of `occt-intana`).
+pub fn ball_that_touches(s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> bool {
+    use occt_geom::SurfaceType as T;
+    let (kind1, kind2) = (s1.get_type().unwrap(), s2.get_type().unwrap());
+    let (ball, other, kind) = match (kind1, kind2) {
+        (T::Sphere, k) => (s1, s2, k),
+        (k, T::Sphere) => (s2, s1, k),
+        _ => return false,
+    };
+    let ball = ball.sphere().unwrap();
+    let (c, r) = (*ball.location(), ball.radius());
+    let size = |p: &Pnt| r.max(p.x().abs()).max(p.y().abs()).max(p.z().abs());
+    let (deep, size) = match kind {
+        T::Plane => {
+            let p = other.plane().unwrap();
+            (r - p.distance(&c), size(p.location()))
+        }
+        T::Cylinder => {
+            let d = other.cylinder().unwrap();
+            let aside = occt_gp::Lin::new(*d.axis()).distance(&c);
+            ((d.radius() + r - aside).abs().min((aside + r - d.radius()).abs()), size(d.location()).max(d.radius()))
+        }
+        T::Sphere => {
+            let b = other.sphere().unwrap();
+            let far = b.location().distance(&c);
+            ((b.radius() + r - far).abs().min((far - (b.radius() - r).abs()).abs()), size(b.location()).max(b.radius()))
+        }
+        _ => return false,
+    };
+    deep.abs() < 1e-12 * size.max(c.x().abs()).max(c.y().abs()).max(c.z().abs())
+}

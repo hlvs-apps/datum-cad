@@ -396,29 +396,25 @@ fn orientation_in(e: &Edge, f: &Shape) -> Orientation {
 // ---------------------------------------------------------------------------
 
 /// `BOPTools_AlgoTools::ComputeState(gp_Pnt, Solid, tol, ctx)`.
-pub fn compute_state_pnt(p: &Pnt, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> State {
-    let Ok(sc) = ctx.solid_classifier(ref_solid) else {
-        return State::Unknown;
-    };
-    if sc.perform(p, tol).is_err() {
-        return State::Unknown;
-    }
-    sc.state()
+pub fn compute_state_pnt(p: &Pnt, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> Result<State> {
+    let sc = ctx.solid_classifier(ref_solid)?;
+    sc.perform(p, tol)?;
+    Ok(sc.state())
 }
 
 /// `BOPTools_AlgoTools::ComputeState(Vertex, Solid, tol, ctx)`.
-pub fn compute_state_vertex(v: &Vertex, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> State {
+pub fn compute_state_vertex(v: &Vertex, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> Result<State> {
     let p = brep_tool::pnt(v);
     compute_state_pnt(&p, ref_solid, tol, ctx)
 }
 
 /// `BOPTools_AlgoTools::ComputeState(Edge, Solid, tol, ctx)`.
-pub fn compute_state_edge(e: &Edge, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> State {
+pub fn compute_state_edge(e: &Edge, ref_solid: &Solid, tol: f64, ctx: &mut Context) -> Result<State> {
     let (c3d_opt, loc, t1, t2) = brep_tool::curve(e);
     let p3d = match c3d_opt {
         None => {
             let Some(v) = first_vertex(e) else {
-                return State::Unknown;
+                return Ok(State::Unknown);
             };
             brep_tool::pnt(&v)
         }
@@ -434,9 +430,7 @@ pub fn compute_state_edge(e: &Edge, ref_solid: &Solid, tol: f64, ctx: &mut Conte
             } else {
                 IntTools::intermediate_point(t1, t2)
             };
-            let Ok(mut p) = c3d.value(t) else {
-                return State::Unknown;
-            };
+            let mut p = c3d.value(t)?;
             if !loc.is_identity() {
                 p.transform(loc.transformation());
             }
@@ -453,7 +447,7 @@ pub fn compute_state_face(
     tol: f64,
     bounds: &IndexedSet<ShapeKey>,
     ctx: &mut Context,
-) -> State {
+) -> Result<State> {
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() {
         let es = exp.current();
@@ -480,7 +474,7 @@ pub fn compute_state_face(
     }
     match found {
         Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx),
-        None => State::Unknown,
+        None => Ok(State::Unknown),
     }
 }
 
@@ -490,26 +484,26 @@ pub fn compute_state_by_one_point(
     ref_solid: &Solid,
     tol: f64,
     ctx: &mut Context,
-) -> State {
+) -> Result<State> {
     match s.shape_type() {
         ShapeEnum::Vertex => s
             .as_vertex()
             .map(|v| compute_state_vertex(&v, ref_solid, tol, ctx))
-            .unwrap_or(State::Unknown),
+            .unwrap_or(Ok(State::Unknown)),
         ShapeEnum::Edge => s
             .as_edge()
             .map(|e| compute_state_edge(&e, ref_solid, tol, ctx))
-            .unwrap_or(State::Unknown),
+            .unwrap_or(Ok(State::Unknown)),
         ShapeEnum::Face => {
             let mut bounds = IndexedSet::new();
             map_shapes_type(ref_solid.as_shape(), ShapeEnum::Edge, &mut bounds);
             s.as_face()
                 .map(|f| compute_state_face(&f, ref_solid, tol, &bounds, ctx))
-                .unwrap_or(State::Unknown)
+                .unwrap_or(Ok(State::Unknown))
         }
         _ => {
             // OCCT classifies the first sub-shape here and drops the answer.
-            State::Unknown
+            Ok(State::Unknown)
         }
     }
 }
@@ -852,7 +846,7 @@ pub fn is_internal_face(
     mef: &IndexedDataMap<ShapeKey, Vec<Shape>>,
     tol: f64,
     ctx: &mut Context,
-) -> bool {
+) -> Result<bool> {
     let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
     while exp.more() {
         let es = exp.current().clone();
@@ -882,12 +876,12 @@ pub fn is_internal_face(
             _ => None,
         };
         if let Some(inside) = answer {
-            return inside;
+            return Ok(inside);
         }
     }
     let mut bounds = IndexedSet::new();
     map_shapes_type(solid.as_shape(), ShapeEnum::Edge, &mut bounds);
-    compute_state_face(face, solid, tol, &bounds, ctx) == State::In
+    Ok(compute_state_face(face, solid, tol, &bounds, ctx)? == State::In)
 }
 
 /// `BOPAlgo_Tools::ClassifyFaces`: for every solid, the faces that lie inside it.
@@ -1017,7 +1011,7 @@ fn faces_in_solid(
             map_shapes_and_ancestors(solid.as_shape(), ShapeEnum::Edge, ShapeEnum::Face, &mut faces_of_solid);
         }
         let Some(asked) = to_classify.as_ref().unwrap_or(start).as_face() else { continue };
-        if is_internal_face(&asked, solid, &faces_of_solid, precision::confusion(), ctx) {
+        if is_internal_face(&asked, solid, &faces_of_solid, precision::confusion(), ctx)? {
             in_faces.append(&mut block);
         }
     }
@@ -1046,9 +1040,9 @@ pub fn fill_internals(
     parts: &[Shape],
     images: &HashMap<ShapeKey, Vec<Shape>>,
     ctx: &mut Context,
-) {
+) -> Result<()> {
     if solids.is_empty() || parts.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut ms_solids: IndexedSet<ShapeKey> = IndexedSet::new();
@@ -1096,7 +1090,7 @@ pub fn fill_internals(
         };
         let mut remaining = Vec::with_capacity(l_parts.len());
         for part in l_parts.drain(..) {
-            let state = compute_state_by_one_point(&part, &sd, precision::confusion(), ctx);
+            let state = compute_state_by_one_point(&part, &sd, precision::confusion(), ctx)?;
             if state == State::In {
                 if part.shape_type() == ShapeEnum::Face {
                     in_faces_map.entry_or_default(ShapeKey(s.clone())).push(part);
@@ -1127,4 +1121,5 @@ pub fn fill_internals(
             let _ = bb.add(sd, &sh);
         }
     }
+    Ok(())
 }

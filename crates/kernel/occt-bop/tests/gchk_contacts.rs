@@ -134,8 +134,16 @@ fn balls_that_touch_at_their_poles_do_not_stop_the_program() {
     assert!(bad.iter().all(|b| b.is_empty()), "{bad:?}");
 }
 
+/// Rounding lets the ball cross a wall or a drum in a line of 5e-7 mm, which is no hole. OCCT's cut and fuse are wrong.
 #[test]
-#[ignore = "takes long, and wrong in OCCT too: a ball in a corner"]
+fn a_ball_in_a_corner_and_beside_a_drum_makes_no_hole_there() {
+    let bad: Vec<_> = [("a ball in a corner", 7), ("a ball in a corner", 67), ("a ball beside a drum", 399), ("a ball beside a drum", 471)]
+        .into_iter().map(|(name, i)| (name, i, faults(name, i..i + 1, 1.))).filter(|b| !b.2.is_empty()).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+#[ignore = "takes long"]
 fn bodies_that_touch_everywhere() {
     let many = std::env::var("PLACES").ok().and_then(|x| x.parse().ok()).unwrap_or(200);
     let size = std::env::var("SIZE").ok().and_then(|x| x.parse().ok()).unwrap_or(1.);
