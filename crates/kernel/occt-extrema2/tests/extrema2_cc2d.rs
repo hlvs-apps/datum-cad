@@ -17,6 +17,7 @@ use occt_gp::{Circ2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt, Pnt2d, Vec2d, Vec3};
 use std::cell::Cell;
 
 type R<T> = occt_extrema2::Result<T>;
+type Gc<T> = occt_extrema2::gcpnts_td::Result<T>;
 
 /// The oracle's Count2d: a Geom2dAdaptor_Curve counting its evaluations.
 struct Counting<'a> {
@@ -113,56 +114,56 @@ impl GcCurve for Counting<'_> {
     fn get_type(&self) -> CurveType {
         GcCurve::get_type(self.c)
     }
-    fn nb_intervals(&self, s: Shape) -> R<i32> {
+    fn nb_intervals(&self, s: Shape) -> Gc<i32> {
         GcCurve::nb_intervals(self.c, s)
     }
-    fn intervals(&self, s: Shape) -> R<Vec<f64>> {
+    fn intervals(&self, s: Shape) -> Gc<Vec<f64>> {
         GcCurve::intervals(self.c, s)
     }
-    fn resolution(&self, r: f64) -> R<f64> {
+    fn resolution(&self, r: f64) -> Gc<f64> {
         GcCurve::resolution(self.c, r)
     }
-    fn is_periodic(&self) -> R<bool> {
+    fn is_periodic(&self) -> Gc<bool> {
         GcCurve::is_periodic(self.c)
     }
-    fn is_rational(&self) -> R<bool> {
+    fn is_rational(&self) -> Gc<bool> {
         GcCurve::is_rational(self.c)
     }
-    fn degree(&self) -> R<i32> {
+    fn degree(&self) -> Gc<i32> {
         GcCurve::degree(self.c)
     }
-    fn nb_poles(&self) -> R<i32> {
+    fn nb_poles(&self) -> Gc<i32> {
         GcCurve::nb_poles(self.c)
     }
-    fn circle_radius(&self) -> R<f64> {
+    fn circle_radius(&self) -> Gc<f64> {
         GcCurve::circle_radius(self.c)
     }
-    fn d0(&self, u: f64) -> R<Pnt> {
+    fn d0(&self, u: f64) -> Gc<Pnt> {
         self.tick(0);
         GcCurve::d0(self.c, u)
     }
-    fn d1(&self, u: f64) -> R<(Pnt, Vec3)> {
+    fn d1(&self, u: f64) -> Gc<(Pnt, Vec3)> {
         self.tick(1);
         GcCurve::d1(self.c, u)
     }
-    fn d2(&self, u: f64) -> R<(Pnt, Vec3, Vec3)> {
+    fn d2(&self, u: f64) -> Gc<(Pnt, Vec3, Vec3)> {
         self.tick(2);
         GcCurve::d2(self.c, u)
     }
-    fn dn(&self, u: f64, n: i32) -> R<Vec3> {
+    fn dn(&self, u: f64, n: i32) -> Gc<Vec3> {
         self.tick(3);
         GcCurve::dn(self.c, u, n)
     }
-    fn bezier_facts(&self) -> R<PolyFacts> {
+    fn bezier_facts(&self) -> Gc<PolyFacts> {
         GcCurve::bezier_facts(self.c)
     }
-    fn bspline_facts(&self) -> R<PolyFacts> {
+    fn bspline_facts(&self) -> Gc<PolyFacts> {
         GcCurve::bspline_facts(self.c)
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> R<Vec3> {
+    fn bezier_dn(&self, u: f64, n: i32) -> Gc<Vec3> {
         GcCurve::bezier_dn(self.c, u, n)
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> R<Vec3> {
+    fn bspline_dn(&self, u: f64, n: i32) -> Gc<Vec3> {
         GcCurve::bspline_dn(self.c, u, n)
     }
 }

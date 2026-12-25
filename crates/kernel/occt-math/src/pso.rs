@@ -115,7 +115,10 @@ pub fn pso_grid<F: MultipleVarFunction + ?Sized>(
     let mut at = min_uv.clone();
     let mut value = 0.0;
     let mut w = pool.worst();
-    while ends {
+    loop {
+        if !ends {
+            break;
+        }
         for d in 0..n {
             cur[d as i32 + 1] = at[d];
         }

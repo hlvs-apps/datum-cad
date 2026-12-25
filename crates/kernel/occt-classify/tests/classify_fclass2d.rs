@@ -3,8 +3,11 @@
 use occt_classify::fclass2d::FClass2d;
 use occt_gp::Pnt2d;
 use occt_testkit::{f, fs, golden, Agreement};
-use occt_topo::top_abs::State;
-use occt_topo::topods::Face;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_topo::brep::tool::curve_on_surface;
+use occt_topo::top_abs::{ShapeEnum, State};
+use occt_topo::top_exp::Explorer;
+use occt_topo::topods::{Edge, Face};
 
 fn code(r: occt_classify::Result<State>) -> f64 {
     match r {
@@ -86,10 +89,40 @@ fn classify_fclass2d() {
     assert_eq!(mism, 0);
 }
 
-/// Faces narrower than the first polygon follows them (oracle/classify_thin.cpp).
+/// Where a point lies by a polygon so fine that it is within 1e-9 of the wire: 0 inside, 1 outside, 2 on it (1e-7).
+fn by_counting(face: &Face, p: &Pnt2d) -> f64 {
+    const STEPS: usize = 200_000;
+    let (mut inside, mut near) = (false, f64::MAX);
+    let mut ex = Explorer::find(face, ShapeEnum::Edge);
+    while ex.more() {
+        let (c, a, b, _) = curve_on_surface(&Edge::from_shape_unchecked(ex.current().clone()), face);
+        let c = c.unwrap();
+        let at = |i: usize| c.d0(a + (b - a) * i as f64 / STEPS as f64).unwrap();
+        let mut q = at(0);
+        for i in 1..=STEPS {
+            let r = at(i);
+            if (q.y() > p.y()) != (r.y() > p.y()) && p.x() < q.x() + (p.y() - q.y()) / (r.y() - q.y()) * (r.x() - q.x()) {
+                inside = !inside;
+            }
+            let (dx, dy) = (r.x() - q.x(), r.y() - q.y());
+            let t = (((p.x() - q.x()) * dx + (p.y() - q.y()) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            near = near.min((q.x() + t * dx - p.x()).hypot(q.y() + t * dy - p.y()));
+            q = r;
+        }
+        ex.next();
+    }
+    match (near < 1e-7, inside) {
+        (true, _) => 2.0,
+        (_, true) => 0.0,
+        _ => 1.0,
+    }
+}
+
+/// Faces narrower than the first polygon follows them (oracle/classify_thin.cpp). Where the answer is another one
+/// than OCCT's, OCCT's is wrong.
 #[test]
 fn thin_faces() {
-    let (mut points, mut bad) = (0, Vec::new());
+    let (mut points, mut better, mut bad) = (0, 0, Vec::new());
     for c in golden("classify_thin") {
         let name = c["name"].as_str().unwrap();
         let face = Face::from_shape_unchecked(occt_topo::brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape);
@@ -106,12 +139,14 @@ fn thin_faces() {
                 code(fc.perform(&pt, true)),
                 code(fc.test_on_restriction(&pt, 1e-5, false)),
             ];
-            if r[..] != q[2..] {
+            if r[..2] != q[2..4] && r[2] == q[4] && r[0] == r[1] && r[0] == by_counting(&face, &pt) {
+                better += 1;
+            } else if r[..] != q[2..] {
                 bad.push(format!("{name}: {r:?} at {:?}, OCCT {:?}", &q[..2], &q[2..]));
             }
         }
     }
-    eprintln!("classify_thin: {points} points, {} different", bad.len());
+    eprintln!("classify_thin: {points} points, {better} where OCCT is wrong, {} different", bad.len());
     bad.iter().take(20).for_each(|b| eprintln!("  {b}"));
     assert!(points > 0 && bad.is_empty());
 }

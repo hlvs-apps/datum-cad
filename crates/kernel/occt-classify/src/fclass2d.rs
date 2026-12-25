@@ -289,6 +289,10 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
 /// BRepTopAdaptor_FClass2d
 pub struct FClass2d {
     tab_class: Vec<CSLibClass2d>,
+    /// For the narrow wires (by their number) a polygon with the tolerance and the bounds it needs. OCCT takes the
+    /// tolerance of the last three points of an edge, next to nothing across the end of an arc, and the bounds of the
+    /// first, coarse polygon: points inside the face but outside of these were taken for outside.
+    wide_class: Vec<(usize, CSLibClass2d)>,
     tab_orien: Vec<i32>,
     toluv: f64,
     face: Face,
@@ -317,6 +321,7 @@ impl FClass2d {
         let vperiod = if is_vper { surf.v_period()? } else { 0.0 };
         let mut me = FClass2d {
             tab_class: Vec::new(),
+            wide_class: Vec::new(),
             tab_orien: Vec::new(),
             toluv,
             face: face.oriented(Orientation::Forward),
@@ -465,6 +470,8 @@ impl FClass2d {
                     let mut exp_thick = thickness(square, per);
                     let mut defl = fu.max(fv);
                     let mut discr_defl = (defl * 0.1).min(exp_thick * 10.0);
+                    // How far the wire is from the finer polygon, over all its points.
+                    let mut sag = (0.0f64, 0.0f64);
                     // The polygon is too far from the wire for its ratio of area and length, so that it may
                     // cross itself: a finer one, until that is over.
                     while defl > exp_thick && discr_defl > 1e-7 {
@@ -472,6 +479,7 @@ impl FClass2d {
                         seq.clear();
                         fu = 0.0;
                         fv = 0.0;
+                        sag = (0.0, 0.0);
                         let mut wex = WireExplorer::with_face(&wire, &f)?;
                         while wex.more() {
                             let edge: Edge = wex.current().clone();
@@ -497,6 +505,10 @@ impl FClass2d {
                                     (1..=nbp).rev().skip(skip).try_for_each(&mut add)?;
                                 } else {
                                     (1..=nbp).skip(skip).try_for_each(&mut add)?;
+                                }
+                                for w in seq[seq.len().saturating_sub(nbp as usize)..].windows(3) {
+                                    let (du, dv) = fleche(&w[0], &w[1], &w[2]);
+                                    sag = (sag.0.max(du), sag.1.max(dv));
                                 }
                                 if let (true, [.., a, m, b]) = (nbp > 2, &seq[..]) {
                                     let (du, dv) = fleche(a, m, b);
@@ -526,6 +538,15 @@ impl FClass2d {
                     }
                     if fv < toluv {
                         fv = toluv;
+                    }
+                    if sag.0 > fu || sag.1 > fv {
+                        let (su, sv) = (sag.0.max(fu), sag.1.max(fv));
+                        let mut b = [me.umin, me.vmin, me.umax, me.vmax];
+                        for p in &pclass {
+                            b = [b[0].min(p.x()), b[1].min(p.y()), b[2].max(p.x()), b[3].max(p.y())];
+                        }
+                        let wide = CSLibClass2d::new(&pclass, su, sv, b[0], b[1], b[2], b[3]);
+                        me.wide_class.push((me.tab_class.len(), wide));
                     }
                     me.tab_class.push(CSLibClass2d::new(&pclass, fu, fv, me.umin, me.vmin, me.umax, me.vmax));
                 } else {
@@ -684,7 +705,10 @@ impl FClass2d {
             if self.tab_orien[0] != -1 {
                 for k in 0..n {
                     let cur = match on_tol {
-                        None => self.tab_class[k].si_dans(&p),
+                        None => {
+                            let wide = self.wide_class.iter().find(|(w, _)| *w == k);
+                            wide.map_or(&self.tab_class[k], |(_, c)| c).si_dans(&p)
+                        }
                         Some(t) => self.tab_class[k].si_dans_on_mode(&p, t),
                     };
                     match cur {
