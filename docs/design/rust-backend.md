@@ -86,8 +86,8 @@ State: **done**, or **-** only declared: it returns the error "not yet written f
 | `profile`, `extrude` | call | done | `find_surface::make_face_wire`, `MakePrism` |
 | `revolve_profile` | call | done | `MakeRevol`; the profile must not cross the axis. |
 | `profile_outline`, `profile_area` | call | done | `occt_gce` for arcs, `MakeWire`, `MakeFace` |
-| `profile_ellipse` | call | - | The same way: `profiles::outline_wire`, `ground`. |
-| `profile_spline` | call | - | `occt_approx::interpolate`, `occt_int2d::ginter` |
+| `profile_ellipse` | call | done | One edge, which begins at +X. |
+| `profile_spline` | call | done | `GeomApiInterpolate`: closed, C1 at the first point and C2 at the others. `InterCurveCurve` finds where it crosses itself. |
 | `offset_profile` | call | - | `occt_offset::api::MakeOffset` |
 | `fillet_profile` | call | - | `occt_fillet2d::make_fillet2d` |
 | `face_surface_types` | call | done | |
