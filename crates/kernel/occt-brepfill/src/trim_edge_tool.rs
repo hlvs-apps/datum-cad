@@ -83,6 +83,22 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
     Ok(params)
 }
 
+/// Points of two curves that are so near are one.
+const TOL: f64 = 10. * precision::confusion();
+
+/// The parameter of the point of a curve nearest to a place, if it is at the place and that of `u` is not; else `u`.
+fn settled(place: &Pnt2d, c: &Geom2dAdaptorCurve, u: f64) -> Result<f64> {
+    if c.value(u)?.is_equal(place, TOL) {
+        return Ok(u);
+    }
+    let Some(curve) = c.curve() else { return Ok(u) };
+    let projector = ProjectPointOnCurve2d::init(place, curve, c.first_parameter(), c.last_parameter())?;
+    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(place, TOL) {
+        return Ok(projector.lower_distance_parameter()?);
+    }
+    Ok(u)
+}
+
 /// The curve of a parallel edge, which is its only pcurve, with its range.
 pub(crate) fn pcurve(e: &Edge) -> Result<(HCurve2d, f64, f64)> {
     let (c, _, _, f, l) = bt::curve_on_surface_first(e);
@@ -240,9 +256,10 @@ impl TrimEdgeTool {
         }
 
         // Keep the crossings that both parallels have at the same place of the bisector.
-        const TOL: f64 = 4. * 100. * precision::p_confusion();
+        const SAME: f64 = 4. * 100. * precision::p_confusion();
         if params.len() == 1 && points2.len() == 1 {
             params[0].on_second = points2[0].on_first;
+            self.settle(&ac1, &ac2, &mut params)?;
             self.refine(&ac1, &ac2, &mut params)?;
             return Ok(params);
         }
@@ -250,7 +267,7 @@ impl TrimEdgeTool {
         while i < params.len().min(points2.len()) {
             let (x1, x2) = (params[i].on_bisector, points2[i].on_bisector);
             let d = (x1 - x2).abs();
-            if d > TOL && d <= tol_init {
+            if d > SAME && d <= tol_init {
                 if x1 < x2 {
                     params.remove(i);
                 } else {
@@ -284,8 +301,21 @@ impl TrimEdgeTool {
         for (p, q) in params.iter_mut().zip(&points2) {
             p.on_second = q.on_first;
         }
+        self.settle(&ac1, &ac2, &mut params)?;
         self.refine(&ac1, &ac2, &mut params)?;
         Ok(params)
+    }
+
+    /// Where a bisector only touches the parallels, the tolerance of the search lets the places on them be up to 0.1 beside
+    /// the place on the bisector. They become those that are nearest to it, if these are at it. OCCT leaves them.
+    fn settle(&self, ac1: &Geom2dAdaptorCurve, ac2: &Geom2dAdaptorCurve, params: &mut [Crossing]) -> Result<()> {
+        for p in params {
+            let place = self.bis.value(p.on_bisector)?;
+            for (u, ac) in [(&mut p.on_first, ac1), (&mut p.on_second, ac2)] {
+                *u = settled(&place, ac, *u)?;
+            }
+        }
+        Ok(())
     }
 
     /// The crossings lie on a bisector that is computed to about 1e-3 only, unless both elements are lines, circles or
@@ -322,22 +352,15 @@ impl TrimEdgeTool {
 
     /// AddOrConfuse: an end of the bisector that lies on the parallels joins the crossings, unless it is there already.
     pub fn add_or_confuse(&self, start: bool, edge1: &Edge, edge2: &Edge, params: &mut Vec<Crossing>) -> Result<()> {
-        const TOL: f64 = 10. * precision::confusion();
         let (c1, f, l) = pcurve(edge1)?;
         let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
         let (c2, f2, l2) = pcurve(edge2)?;
+        let ac2 = Geom2dAdaptorCurve::with_bounds(&c2, f2, l2)?;
         let u_bis = if start { self.bis.first_parameter() } else { self.bis.last_parameter() };
         let p_bis = self.bis.value(u_bis)?;
         if let Some(p) = if start { params.first_mut() } else { params.last_mut() } {
             if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
-                // A bisector that leaves the second parallel at no angle is found on it up to 1e-3 beside its end. OCCT
-                // does not look.
-                if !c2.d0(p.on_second)?.is_equal(&p_bis, TOL) {
-                    let projector = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
-                    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(&p_bis, TOL) {
-                        p.on_second = projector.lower_distance_parameter()?;
-                    }
-                }
+                p.on_second = settled(&p_bis, &ac2, p.on_second)?;
                 return Ok(());
             }
         }
