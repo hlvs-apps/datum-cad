@@ -1298,9 +1298,10 @@ impl Poses {
         let at_most = matches!(pred.op, CompareOp::Le | CompareOp::Lt);
         let further = |value: f64| (value > pred.threshold.value) == larger;
         let proven = match measured.status {
+            Status::Pass if matches!(sure, Sure::Alone(_)) => true,
             Status::Pass => at_least && larger || at_most && !larger,
             Status::Fail => match sure {
-                Sure::Exactly | Sure::AsItWas(_) => true,
+                Sure::Exactly | Sure::AsItWas(_) | Sure::Alone(_) => true,
                 Sure::ForLess(_) => measured.measured.is_some_and(further),
                 // (Some two copies are as near as the nearest, and share no less than the mean.)
                 Sure::ForAll(_, pairs) => measured.measured.is_some_and(|value| {
@@ -1784,6 +1785,8 @@ fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool 
     let Some(frame) = pose.frames.get(&id) else {
         return false;
     };
+    // (Of a piece there are as many as of the part that it is cut out of.)
+    let id = frame.from.first().copied().unwrap_or(id);
     let mut open: Vec<(ShapeId, bool)> = pose.root.into_iter().map(|root| (root, false)).collect();
     let mut seen = std::collections::BTreeSet::new();
     while let Some((at, moved)) = open.pop() {
@@ -3896,6 +3899,7 @@ fn discharge_physical(
     let all = Asked {
         leaves: told.of(pred.a).iter().map(|leaf| leaf.shape).collect(),
         apart: told.apart,
+        infill: told.infill.clone(),
     };
     let mut made = all.clone();
     made.leaves.retain(|leaf| !references.contains(leaf));
@@ -3944,6 +3948,8 @@ struct Asked {
     leaves: Vec<ShapeId>,
     /// Nothing says what they share ([`Told::apart`]).
     apart: bool,
+    /// [`Told::infill`].
+    infill: std::collections::BTreeMap<ShapeId, f64>,
 }
 
 /// [`discharge_physical`] of what is `asked` of the part.
@@ -3974,10 +3980,11 @@ fn physical_of(
              not silently passed"
         ))
     };
-    let mut solids = match PartSolids::measure(design, backend, memo, &[pred.a], asked.leaves) {
-        Ok(solids) => solids,
-        Err(message) => return unmeasured(message),
-    };
+    let mut solids =
+        match PartSolids::measure(design, backend, memo, &[pred.a], asked.leaves.clone()) {
+            Ok(solids) => solids,
+            Err(message) => return unmeasured(message),
+        };
     // Of each leaf, at least and at most: the density is 1 where only the volume is asked for, and
     // what is printed with sparse infill holds something, but nobody knows how much.
     let mut densities: std::collections::BTreeMap<ShapeId, (f64, f64)> = Default::default();
@@ -3997,11 +4004,8 @@ fn physical_of(
         };
         let solid = material.density().value;
         // (Of a part that is emitted as a copy, or cut, the infill of that one counts.)
-        let made = held::emitted_of(design, &memo.roots, leaf, resolver);
-        let made = if made.is_empty() { vec![pm] } else { made };
-        let infill = made.iter().filter_map(sparse_infill).reduce(f64::min);
-        let least = match infill {
-            Some(infill) => {
+        let least = match asked.infill.get(&leaf) {
+            Some(&infill) => {
                 sparse = Some(sparse.map_or(infill, |s: f64| s.min(infill)));
                 0.0
             }

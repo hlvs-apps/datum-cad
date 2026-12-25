@@ -7413,10 +7413,16 @@ impl MemberTransforms {
         Self(by_shape)
     }
 
-    /// The members that are put somewhere else than where they were built.
+    /// The members that are put somewhere else than where they were built (by more than rounding).
     pub(crate) fn moved(&self) -> impl Iterator<Item = ShapeId> + '_ {
-        let moved = |at: &crate::assembly::Transform| *at != crate::assembly::Transform::IDENTITY;
-        let moved = self.0.iter().filter(move |(_, at)| moved(at));
+        let home = crate::assembly::Transform::IDENTITY;
+        let is_near = |a: &f64, b: &f64| (a - b).abs() <= 1e-9;
+        let is_home = move |at: &crate::assembly::Transform| {
+            let mut turned = at.rot.iter().flatten().zip(home.rot.iter().flatten());
+            let mut shifted = at.trans.iter().zip(&home.trans);
+            turned.all(|(a, b)| is_near(a, b)) && shifted.all(|(a, b)| is_near(a, b))
+        };
+        let moved = self.0.iter().filter(move |(_, at)| !is_home(at));
         moved.map(|(id, _)| *id)
     }
 

@@ -522,7 +522,7 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         ));
         assert_eq!(verdicts(&d), want, "{rest}");
     }
-    // A blank in the machine and a boss in no deliverable: nobody emits a union of the two.
+    // A blank in the machine and a boss in no deliverable: the volume is that of the union itself.
     let d = gears(
         "let g1 = gear(17); let g2 = gear(31);
         connect(mesh(g1), mesh(g2), 60mm);
@@ -530,7 +530,7 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         obligation(volume(u) >= 20000 * mm3, fdm);
         emit assembly(g1, g2);",
     );
-    assert_eq!(verdicts(&d), [Indeterminate]);
+    assert_eq!(verdicts(&d), [Fail]);
     // The report names the overlap where it stands, not where the two were built.
     let design = gears(&format!(
         "{folded} {} obligation(volume(u) <= 6000 * mm3, fdm); emit m;",

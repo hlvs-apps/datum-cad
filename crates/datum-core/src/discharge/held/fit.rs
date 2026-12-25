@@ -3,11 +3,11 @@
 //! ([`super::seat_parts`]).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     copies, deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, ways_in,
-    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
+    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told, Wanted,
 };
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
 
@@ -115,7 +115,7 @@ pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
         shape: member,
         connected: BTreeSet::new(),
     };
-    deliverable_frames(design, std::iter::once(&root), &[])
+    deliverable_frames(design, std::iter::once(&root), &[], &Wanted::default())
 }
 
 /// The `design` with the shape `id` once more, moved as the `body` that is made with it has it, and that copy.
@@ -146,7 +146,8 @@ impl Held {
         frames: &Frames,
         fit @ (pocket, part): (ShapeId, ShapeId),
     ) -> Option<Result<Told, NotHeld>> {
-        self.frame(frames, pocket)?;
+        // (One that is only the same by construction is measured by itself.)
+        self.frame(frames, pocket).filter(|x| x.from.is_empty())?;
         let root = self.root(root).next()?;
         let there = self.frame(frames, part);
         if there.is_none_or(|x| x.seat.is_some() || !x.is_material()) {
@@ -156,7 +157,7 @@ impl Held {
             shape: group_with(design, root.shape, &[pocket, part]),
             connected: root.connected.clone(),
         };
-        let frames = &deliverable_frames(design, std::iter::once(&group), &[]);
+        let frames = &deliverable_frames(design, std::iter::once(&group), &[], &self.wanted);
         let told = || {
             let mut stand = Vec::new();
             let (mut sure, mut pairs) = (Sure::Exactly, 1);
@@ -294,6 +295,7 @@ impl Held {
             root: None,
             sure,
             apart: false,
+            infill: BTreeMap::new(),
             pieces: pockets.chain([part]).collect(),
         }
     }

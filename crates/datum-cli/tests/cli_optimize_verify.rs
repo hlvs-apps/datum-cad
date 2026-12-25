@@ -1577,6 +1577,28 @@ fn each_deliverable_has_the_part_of_a_pocket_by_itself() {
             scope.spawn(move || some.iter().for_each(verify));
         }
     });
+    // What of a bought part lies under two washers: it is moved in the same way twice, and emitted as a reference.
+    let under = "let below = intersect(move(plug, 30mm, 20mm, 7mm), move(box(40mm, 40mm, 3mm), 10mm, 0mm, 20mm));
+        let washers = union(move(pin, 30mm, 20mm, 18mm), move(pin, 40mm, 20mm, 18mm));";
+    for (emit, told) in [
+        ("assembly(reference(seated), washers)", [yes, no]),
+        (
+            "union(washers, reference(move(plug, 30mm, 20mm, 7mm)))",
+            [yes, no],
+        ),
+        (
+            "assembly(move(reference(seated), 0mm, 0mm, 50mm), washers)",
+            [open; 2],
+        ),
+    ] {
+        let claims = [
+            ("clearance(washers, below) >= 3.9mm", told[0]),
+            ("clearance(below, washers) >= 4.1mm", told[1]),
+            ("volume(below) >= 339 * 1mm * 1mm * 1mm", yes),
+            ("volume(below) >= 340 * 1mm * 1mm * 1mm", no),
+        ];
+        assert_fit("g6", under, emit, &claims);
+    }
     // Two pockets for one part: each has it seated, and the second one is 0.02 mm too tight, by 4.07 mm³.
     let tight = "let tight = pocket_to_fit(box(70mm, 40mm, 25mm), plug.mate_outer, p6);
         let other = move(tight, 0mm, 100mm, 0mm);";
@@ -1730,6 +1752,153 @@ fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
     assert_fit("g6", "", "assembly(tray)", &of_others[..2]);
 }
 
+// Value: protects=a piece that is cut out of an emitted part, or of several, to measure it is told as exactly as a piece
+// of a `fuse`: where the deliverable has the part, whoever called the function that makes it, and its volume
+// anywhere; fails_when=the slice under a leg is INDETERMINATE since nobody emits it, or passes where it was built
+// although the leg is emitted 50 mm higher or a connector puts it there; why_new=no operand above was cut out of a
+// part for nothing but to measure it; seam=held::add_pieces; no_claim=a piece of a part that is moved (open)
+#[test]
+fn a_piece_that_is_cut_out_is_measured_where_the_part_is() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let (known, unknown) = ([yes, no], [open; 2]);
+    // The leg stands on 30 x 30 mm, 3 mm above the floor and 6 mm below the plate.
+    let parts = "let left = leg(30mm); let plate = move(box(60mm, 60mm, 5mm), -10mm, -10mm, 40mm);
+        let floor = move(box(60mm, 60mm, 5mm), 0mm, 0mm, -8mm); let slice = box(99mm, 99mm, 0.1mm);
+        let half = move(box(99mm, 99mm, 99mm), 10mm, -20mm, -20mm); let on = cylinder(1mm, 1mm, datum_z());
+        let sole = intersect(leg(30mm), slice); let foot = cut(left, move(half, -30mm, 0mm, 20.1mm));
+        let rest = cut(union(left, plate), half); let longer = intersect(leg(31mm), slice);
+        let copy = intersect(move(left, 0mm, 0mm, 1mm), half); let round = intersect(fillet(left, 1mm), half);";
+    // The second one is put on the first, where the leg ends and the plate begins.
+    let glue = |a: &str, from: i32, b: &str, to: i32| {
+        format!(
+            "glue(provide({a}.on, Seat {{ d: 1mm }}, move(on, 15mm, 15mm, {from}mm)),
+                provide({b}.at, Seat {{ d: 1mm }}, move(on, 15mm, 15mm, {to}mm)));"
+        )
+    };
+    let plate_on_leg = glue("left", 34, "plate", 40);
+    let leg_on_plate = glue("plate", 40, "left", 34);
+    let pinned = "assembly(fuse(left, move(on, 15mm, 15mm, 33.5mm)), plate, floor)";
+    let all_moved = "move(union(left, plate, floor), 0mm, 0mm, 50mm)";
+    let moved = "assembly(move(left, 0mm, 0mm, 50mm), plate, floor)";
+    let again_moved = "union(move(leg(30mm), 0mm, 0mm, 50mm), plate, floor)";
+    for (glue, emit, of_leg, of_both) in [
+        ("", "assembly(left, plate, floor)", known, known),
+        ("", "union(plate, leg(30mm), floor)", known, known),
+        ("", "left; emit plate; emit floor", known, known),
+        ("", pinned, known, known),
+        ("", all_moved, known, known),
+        ("", moved, unknown, unknown),
+        ("", again_moved, unknown, unknown),
+        (
+            &plate_on_leg,
+            "assembly(left, plate, floor)",
+            known,
+            unknown,
+        ),
+        (
+            &leg_on_plate,
+            "assembly(plate, left, floor)",
+            unknown,
+            unknown,
+        ),
+    ] {
+        let mut claims = vec![
+            ("volume(sole) >= 80 * 1mm * 1mm * 1mm", yes),
+            ("volume(sole) >= 100 * 1mm * 1mm * 1mm", no),
+            ("volume(foot) >= 80 * 1mm * 1mm * 1mm", yes),
+            ("volume(rest) >= 11000 * 1mm * 1mm * 1mm", no),
+            ("volume(longer) <= 100 * 1mm * 1mm * 1mm", yes),
+            ("clearance(sole, floor) >= 2.9mm", of_leg[0]),
+            ("clearance(floor, sole) <= 2.9mm", of_leg[1]),
+            ("clearance(foot, floor) <= 3.1mm", of_leg[0]),
+            ("clearance(floor, foot) >= 3.1mm", of_leg[1]),
+            ("clearance(rest, floor) >= 2.9mm", of_both[0]),
+            ("clearance(rest, floor) >= 3.1mm", of_both[1]),
+        ];
+        // (Of `leg(30mm)` they are bodies of their own.)
+        if emit.contains("left") {
+            claims.push(("clearance(copy, floor) >= 1mm", open));
+            claims.push(("clearance(round, floor) >= 1mm", open));
+        }
+        let told = obligations(&claims);
+        let source = format!(
+            "struct Seat {{ d: Length }}
+            fn leg(h: Length) -> Solid {{
+                return fuse(box(30mm, 30mm, 4mm), move(box(20mm, 20mm, h), 5mm, 5mm, 4mm));
+            }}
+            fn main() {{ process fdm; {parts} {glue} {told} emit {emit}; }}"
+        );
+        let (_, said) = verify(&source);
+        assert_said(&source, &said, &claims);
+        let alone = said
+            .lines()
+            .filter(|l| l.contains("which no deliverable holds"));
+        let alone: Vec<&str> = alone.filter(|l| l.starts_with("PASS: ")).collect();
+        assert!(
+            matches!(alone[..], [one] if one.contains("volume(longer)")),
+            "{said}"
+        );
+    }
+}
+
+// Value: protects=in a design with a printed screw and a pivot a piece of a part that stands where it was built is
+// measured there, and one of a part that turns or is moved is not; fails_when=the head without the face that it
+// touches is INDETERMINATE since the design is a mechanism, or a slice of the screw passes at one angle;
+// why_new=the pieces above are in designs without printed screws; seam=held::turned; no_claim=the parts themselves
+// (cli_mechanism_proofs)
+#[test]
+fn a_piece_in_a_mechanism_is_measured_where_its_part_stands_still() {
+    let parts = "let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+        let block = cut(box(20mm, 20mm, 12mm), hole); let beside = move(box(20mm, 20mm, 12mm), 20mm, 0mm, 0mm);
+        let thread = printed_thread(6mm, 1mm, 5mm);
+        let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+        let head = move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -8.2mm);
+        let turns = fuse(head, shoulder, thread); screw(hole, thread);
+        let bore = cylinder(7.4mm, 4mm, datum_z());
+        let link = cut(move(box(30mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+        pivot(provide(turns.shoulder, Axle { d: 7mm }, shoulder), provide(link.bore, Axle { d: 7.4mm }, bore));
+        let floor = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -6mm);
+        let wide = move(box(99mm, 99mm, 1mm), -40mm, -40mm, 0mm);
+        let free = cut(union(block, beside), wide); let under = intersect(beside, wide);
+        let of_turning = intersect(turns, move(wide, 0mm, 0mm, -8.2mm)); let of_link = intersect(link, wide);";
+    // The blocks stand 1 mm above the floor.
+    let claims = [
+        ("clearance(free, floor) >= 1.9mm", "PASS"),
+        ("clearance(free, floor) >= 2.1mm", "FAIL"),
+        ("clearance(floor, free) <= 2.1mm", "PASS"),
+        ("interference(under, floor) <= 0.1", "PASS"),
+        ("clearance(under, floor) <= 0.9mm", "FAIL"),
+        ("volume(under) >= 399 * 1mm * 1mm * 1mm", "PASS"),
+        ("volume(under) >= 401 * 1mm * 1mm * 1mm", "FAIL"),
+        ("volume(of_turning) >= 1 * 1mm * 1mm * 1mm", "PASS"),
+        ("clearance(of_turning, floor) >= 1mm", "INDETERMINATE"),
+        ("clearance(of_link, floor) >= 1mm", "INDETERMINATE"),
+    ];
+    let told = obligations(&claims);
+    for emit in [
+        "assembly(block, beside, turns, link, floor)",
+        "union(block, turns, link, beside, floor)",
+    ] {
+        let source = format!(
+            "struct Axle {{ d: Length }}
+            fn main() {{ process fdm; {parts} {told} emit {emit}; }}"
+        );
+        assert_says(&source, &claims);
+    }
+    let moved = "assembly(block, move(beside, 0mm, 0mm, 30mm), turns, link, floor)";
+    let open = [
+        ("clearance(free, floor) >= 1.9mm", "INDETERMINATE"),
+        ("clearance(under, floor) >= 0.9mm", "INDETERMINATE"),
+        ("volume(under) >= 399 * 1mm * 1mm * 1mm", "PASS"),
+    ];
+    let told = obligations(&open);
+    let source = format!(
+        "struct Axle {{ d: Length }}
+        fn main() {{ process fdm; {parts} {told} emit {moved}; }}"
+    );
+    assert_says(&source, &open);
+}
+
 // Value: protects=a part, or some of the parts, of a machine that is emitted by itself as well says nothing of
 // what the whole machine has to keep; fails_when=`emit machine; emit lid;` leaves the obligations on the machine
 // INDETERMINATE since the second deliverable has only one member of it; why_new=the operands above are single
@@ -1805,6 +1974,18 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
+    // In a section view the connectors put nothing together, as they do with the union by itself: 20 mm between the two.
+    let claims = [
+        ("interference(machine) <= 0", "INDETERMINATE"),
+        ("clearance(base, knob) >= 19mm", "PASS"),
+    ];
+    let told = obligations(&claims);
+    let source = format!(
+        "struct Seat {{ d: Length }}
+        fn main() {{ process fdm; {parts} {told}
+            emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
+    );
+    assert_says(&source, &claims);
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
@@ -2428,18 +2609,17 @@ impl Boxes {
     }
 
     /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
-    /// them stand to each other as they were built.
+    /// them stand to each other as they were built. That of a part that nobody emits is told of itself.
     fn told_of_volume(&self, (_, of, itself): Operand) -> Says {
-        let emitted = of.iter().all(|&part| self.uses(part).next().is_some());
+        let emitted = of.iter().filter(|&&part| self.uses(part).next().is_some());
         let less = |a: Says, b: Says| if a > b { a } else { b };
-        let all: Vec<_> = of.iter().map(|&part| self.anywhere(part)).collect();
+        let all: Vec<_> = emitted.map(|&part| self.anywhere(part)).collect();
         let says = all.iter().map(|(says, _)| *says).fold(Says::All, less);
-        if !itself || !emitted || of.len() == 1 || says == Says::Nothing {
-            return if itself && emitted {
-                says
-            } else {
-                Says::Nothing
-            };
+        if !itself && !all.is_empty() {
+            return Says::Nothing;
+        }
+        if all.is_empty() || of.len() == 1 || says == Says::Nothing {
+            return says;
         }
         let there: Option<Vec<Has>> = all.iter().map(|(_, at)| *at).collect();
         let mut apart = !there.is_some_and(|there| Boxes::is_one_body(there.iter()));

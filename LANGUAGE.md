@@ -2272,8 +2272,8 @@ its solids overlap, what they share counts once, and the report names the pairs.
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
 count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
-`clearance` (§9): of a blank an upper bound can only pass and a lower one only fail, and the volume of a part
-that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
+`clearance` (§9): of a blank an upper bound can only pass and a lower one only fail, and the `mass` or
+`weight` of a part that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
 so whatever they share is told.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
@@ -2544,8 +2544,9 @@ Key semantics:
   An obligation speaks about what is emitted, and nothing else that stands in the source changes a
   verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
   what they hold of it:
-  - **All of it**: a member, a piece of a `fuse`, a `union(...)` of such that need not be emitted itself, or
-    any of them below a `move` / `rotate` / `mirror` of the deliverable. So is the tool of a `cut`:
+  - **All of it**: a member, a piece of a `fuse`, a `union(...)` of such that need not be emitted itself, a
+    piece that is cut out of one of these to measure it ("Measuring shapes" below), or any of them below a
+    `move` / `rotate` / `mirror` of the deliverable. So is the tool of a `cut`:
     `clearance(hole_1, hole_2) >= 3mm` is the distance of two holes, and `volume(hole_1)` that of the tool.
     Every verdict is decided.
   - **A part of it**: a body that a `cut` or an `intersect` takes something from on the way to the
@@ -2558,9 +2559,28 @@ Key semantics:
     `emit assembly(a2, b)` ask for `clearance(a2, b)`.
     A `mass` or a `weight` is INDETERMINATE where what is emitted of the operand is of another material. A copy
     that has none of its own is of that of the operand; the infill is that of what is emitted (§8.2).
-  - **Something else that was made from it**: a copy that is moved, rounded or cut and not emitted, or a body
-    that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
+  - **Something else that was made from it**: a copy that is moved, rounded or hollowed out and not emitted, or
+    a body that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
     report says what to name instead.
+
+  **Measuring shapes.** To ask something of one region of a part, cut the region out and name it; nobody has to
+  emit it. All that `intersect(x, …)` and `cut(x, …)` leave of a part `x` that a deliverable holds is in the
+  deliverable. So it is measured where that has `x`, and every verdict is decided:
+
+  ```datum
+  let left = leg(30mm);
+  let sole = intersect(left, box(100mm, 100mm, 0.1mm));     // the lowest 0.1 mm of it: what it stands on
+  obligation(volume(sole) >= 80 * 1mm * 1mm * 1mm, fdm);   // at least 800 mm²
+  obligation(clearance(sole, plate) >= 20mm, fdm);
+  emit assembly(left, plate);
+  ```
+
+  `x` may be a `union` or `fuse` of several parts, a piece itself, or what a second call of the same function with
+  the same numbers makes. Where the deliverable moves `x`, or a connector does, only its volume and another piece
+  of it can be measured: to decide the rest, cut the region out of what was moved. A piece of a blank says as much
+  as the blank.
+  The `volume` of a shape that no deliverable holds, and that nothing emitted is made from, is that of the shape
+  itself, and the report says so ("of `x`, which no deliverable holds").
 
   Of several deliverables each is measured by itself, never a part of one against a part of another: the
   obligation is measured in every one that holds both operands, or something made from them, and the
@@ -2573,9 +2593,8 @@ Key semantics:
   nothing, and the one that holds all of them decides. In a design without connectors every shape stays
   where it was built, so parts of different deliverables are measured there, unless they are moved
   differently. With connectors two parts that only different deliverables hold are INDETERMINATE, and so is
-  a piece of a `fuse`, a blank or a hole of a part that a connector places, except against another one of
-  the same part (in a mechanism design any of them: the parts of its screws and joints stand at several
-  angles).
+  a piece, a blank or a hole of a part that a connector puts elsewhere than it was built, or that turns in a
+  `screw`, except against another one of the same part.
   Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
   deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
   leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
