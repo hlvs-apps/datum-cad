@@ -709,6 +709,11 @@ struct OcctCtx {
   double common_volume(std::size_t a, std::size_t b) const;
   // TESTS: what `Overlap` measures of two shapes, and how far that may be off (infinite: not told).
   double overlap(std::size_t a, std::size_t b, double& error) const;
+  // TESTS: where their faces cross (`Crosser`), x, y and z one after the other.
+  rust::Vec<double> face_crossings(std::size_t a, std::size_t b) const;
+  // TESTS: how near they come (`Crosser::nearer`), where the kernel says `gap`. -1: not everything could be
+  // looked at.
+  double nearer_than(std::size_t a, std::size_t b, double gap) const;
   // ONE INDEPENDENT PAIR QUERY of a batch (`OcctBackend::pair_queries_until`): shape `a`,
   // moved like `locate` when `place[0] != 0` (`place[1..8]`: axis, angle, translation),
   // against `b` (likewise `place[8..16]`), measured by `measure` — 0 `distance`,
@@ -924,6 +929,7 @@ void set_common_reference(bool on);
 // TESTS: `false` runs this thread's booleans without the section lines `boolean_of` draws
 // into twisted walls: the kernel's own, wrong, result then meets the consistency check.
 void set_imprint_crossings(bool on);
+void set_crossing_looks(std::size_t most);
 void check_boolean_volume(std::uint8_t kind, rust::Slice<const double> values,
                           rust::Slice<const double> errors);
 // TESTS: whether `construct` passes a result by bounds of the volumes given like that.
@@ -944,6 +950,10 @@ std::uint64_t separation_pairs_measured();
 double spline_outside(rust::Slice<const double> poles, std::size_t columns,
                       rust::Slice<const double> inner_u, rust::Slice<const double> inner_v,
                       rust::Slice<const double> part, std::uint8_t form, std::int32_t most);
+// TESTS: how far (mm) the curve of such numbers, or its offset by `aside` about Z, lies beside its chord
+// from one parameter to another at most (`Chords`).
+double beside_chord(rust::Slice<const double> poles, rust::Slice<const double> inner, double from,
+                    double to, double aside);
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();
 rust::String occt_version();
