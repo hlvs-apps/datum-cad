@@ -292,7 +292,7 @@ impl Builder {
     }
 
     /// `ChFi3d_Builder::SearchFace`, ChFi3d_Builder_2.cxx line 1595.
-    pub fn search_face(&self, spine: &HSpine, pc: &ChFiDSCommonPoint, f_ref: &Face, f_voi: &mut Face) -> Result<bool> {
+    pub fn search_face(&self, spine: Option<&HSpine>, pc: &ChFiDSCommonPoint, f_ref: &Face, f_voi: &mut Face) -> Result<bool> {
         Err(Error::NotImplemented("ChFi3d_Builder::SearchFace"))
     }
 
