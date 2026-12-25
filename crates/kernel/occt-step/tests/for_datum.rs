@@ -1,5 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! What datum gets of files and writes into them: the same as from the functions of its C++ shim on OCCT 8.0.2.
+//! What datum gets of files and writes into them: the same as from the functions of its C++ shim on OCCT 8.0.2
+//! (`oracle/for_datum/build.sh`).
 
 mod common;
 
@@ -146,6 +147,77 @@ fn compare(name: &str) {
     }
     let cut = |s: &String| s.chars().take(700).collect::<String>();
     assert!(wrong.is_empty(), "{} of {nb} differ: {:#?}", wrong.len(), wrong.iter().take(14).map(cut).collect::<Vec<_>>());
+}
+
+/// A file with products and the links between them, by their numbers, and nothing else.
+fn products_and_links(nb: usize, links: &[(usize, usize)]) -> Vec<u8> {
+    let mut text = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
+    );
+    text += "#1=APPLICATION_CONTEXT('');\n#2=PRODUCT_CONTEXT('',#1,'');\n#3=PRODUCT_DEFINITION_CONTEXT('',#1,'');\n";
+    for i in 0..nb {
+        let id = 10 * (i + 1);
+        text += &format!("#{id}=PRODUCT('p{i}','p{i}','',(#2));\n");
+        text += &format!("#{}=PRODUCT_DEFINITION_FORMATION('','',#{id});\n", id + 1);
+        text += &format!("#{}=PRODUCT_DEFINITION('','',#{},#3);\n", id + 2, id + 1);
+    }
+    for (k, (parent, child)) in links.iter().enumerate() {
+        let (id, parent, child) = (10 * (nb + 1) + k, 10 * (parent + 1) + 2, 10 * (child + 1) + 2);
+        text += &format!("#{id}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{k}','','',#{parent},#{child},$);\n");
+    }
+    (text + "ENDSEC;\nEND-ISO-10303-21;\n").into()
+}
+
+/// A small file can hold a tree of products that nobody has the time for. It is refused before anything is translated.
+#[test]
+fn trees_that_explode_are_refused() {
+    let refused = |nb, links: &[(usize, usize)]| {
+        let text = products_and_links(nb, links);
+        let as_it_is = &mut |s: &Shape, _: &_| Ok(s.clone());
+        let one = import_step("main.stp", text.clone(), as_it_is).err().map(|e| e.to_string()).unwrap_or_default();
+        let tree = StepTree::new("main.stp", text).err().map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(one, tree);
+        tree
+    };
+    let twice: Vec<_> = (0..40).flat_map(|i| [(i, i + 1), (i, i + 1)]).collect();
+    assert!(refused(41, &twice).contains("more than 100000 instances"));
+    let deep: Vec<_> = (0..70).map(|i| (i, i + 1)).collect();
+    assert!(refused(71, &deep).contains("deeper than 64 levels"));
+    assert!(refused(3, &[(0, 1), (1, 2), (2, 0)]).contains("contains itself"));
+    assert!(refused(4, &[(3, 0), (0, 1), (1, 0)]).contains("contains itself"));
+}
+
+/// The shape of a product may be in another file. Nobody opens that: who asks for the shape gets an error that names it.
+#[test]
+fn shapes_in_other_files_are_an_error() {
+    let mut nb = 0;
+    for case in golden("step_caf").iter().filter(|c| c["multi"] == true) {
+        let tree = StepTree::new("main.stp", case["text"].as_str().unwrap().into()).unwrap();
+        let as_it_is = &mut |s: &Shape, _: &_| Ok(s.clone());
+        for product in tree.doc.products.iter().filter(|p| p.extern_file.is_some() && !p.is_assembly()) {
+            let file = product.extern_file.as_deref().unwrap();
+            assert!(case["files"][file].is_string(), "{file}");
+            assert!(tree.reader.files.contains_key(file));
+            let error = tree.product(&product.name, as_it_is).unwrap_err().to_string();
+            assert!(error.contains("is in another file") && error.contains(file), "{error}");
+            nb += 1;
+        }
+        assert!(tree.bodies(as_it_is).unwrap_err().to_string().contains("is in another file"));
+    }
+    assert!(nb > 1);
+}
+
+/// The same input gives the same bytes, and a file gives back the bodies that went in.
+#[test]
+fn what_is_written_is_read_again() {
+    for case in golden("step_for_datum").iter().filter(|c| !c["seed"].is_null()) {
+        let shape = occt_shapediff::read_text(case["shape"].as_str().unwrap()).unwrap();
+        let text = write_step(&shape, "part.stp").unwrap();
+        assert!(text == write_step(&shape, "part.stp").unwrap());
+        let back = import_step("part.stp", text, &mut |s, _| Ok(s.clone())).unwrap();
+        assert_eq!(step_contents(&back), step_contents(&shape), "seed {}", case["seed"]);
+    }
 }
 
 #[test]
