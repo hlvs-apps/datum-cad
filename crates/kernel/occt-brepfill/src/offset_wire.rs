@@ -465,7 +465,8 @@ impl OffsetWire {
         // What OCCT does fails here and there. The answer is held against the definition, and other ways are tried.
         let bad_edges = !self.bad_edges(Rules::Occt, offset).is_ok_and(|b| b.is_empty());
         let circles = !whole_circles(&self.work_spine)?.is_empty();
-        let mut near = None;
+        // The best of the answers that are off by no more than segments may be that stand in for a curve.
+        let mut near: Option<(f64, Result<bool>, Answer)> = None;
         let mut error = None;
         for (rules, way, is_of_use) in [
             (Rules::Occt, Way { beyond_bend: true, ..Way::NONE }, bad_edges),
@@ -477,17 +478,23 @@ impl OffsetWire {
             if !is_of_use {
                 continue;
             }
+            // The segments are off by about a hundredth of the offset themselves.
+            if way.segments && bad_edges && near.as_ref().is_some_and(|n| n.0 < 0.01) {
+                break;
+            }
             let r = self.attempt(rules, way, offset, alt);
             if self.is_right(&r, offset, TOL, true) {
                 return r;
             }
-            // Off by no more than segments may be that stand in for a curve.
-            if near.is_none() && self.is_right(&r, offset, 0.01 * offset, true) {
-                near = Some((r.clone(), self.answer()));
+            for share in [1.0e-4, 1.0e-3, 3.0e-3, 0.01] {
+                let is_better = near.as_ref().is_none_or(|n| share < n.0);
+                if is_better && self.is_right(&r, offset, share * offset, true) {
+                    near = Some((share, r.clone(), self.answer()));
+                }
             }
             error = error.or(r.err());
         }
-        if let Some((r, answer)) = near {
+        if let Some((_, r, answer)) = near {
             self.set_answer(answer);
             return r;
         }
@@ -556,7 +563,10 @@ impl OffsetWire {
         self.shape = a.shape;
         self.is_done = a.is_done;
         self.map = a.map;
-        self.map_spine = a.map_spine;
+        let of_last = std::mem::replace(&mut self.map_spine, a.map_spine);
+        if self.prepared_map_spine.is_none() {
+            self.prepared_map_spine = Some(of_last);
+        }
         self.last_spine = a.last_spine;
     }
 

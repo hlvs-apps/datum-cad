@@ -86,6 +86,10 @@ impl MakeWireOffset {
 
     /// Init(Spine, Join, IsOpenResult): the wires of a planar face.
     pub fn init_face(&mut self, spine: &Face, join: JoinType, is_open_result: bool) {
+        // The wires of a reversed face run the other way round, and OCCT then sees no hole inside another wire: the
+        // parallels of the wires cross each other.
+        let has_holes = TIterator::of(spine.as_shape()).count() > 1;
+        let spine = &if has_holes { spine.oriented(Orientation::Forward) } else { spine.clone() };
         self.face = Some(spine.clone());
         self.initialized = true;
         self.join = join;
