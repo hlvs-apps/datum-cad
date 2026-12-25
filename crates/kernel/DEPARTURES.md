@@ -2,8 +2,8 @@
 
 | where | what | why |
 |---|---|---|
-| `occt-intss`, `intersection/seams.rs`, `close_seam_gaps` | A crossing line that ends on a seam is looked at from the seam's other side and walked on. | The kernel left out the short piece between the seams of two rings. The loop stayed open, and the boolean lost the overlap without a word (#66, #225). |
-| `occt-intss`, `intersection/seams.rs`, `near_parallel_starts` | Two cylinders with axes up to 0.02 rad apart are walked along the line, from computed start points. | The method that goes round the cylinder in steps of its angle steps over such lines (#226). |
+| `occt-intss`, `intersection/seams.rs`, `close_seam_gaps` | A crossing line that ends on a seam is looked at from the seam's other side and walked on, to the next border or the end of the next line. | The kernel left out the short piece between the seams of two rings. The loop stayed open, and the boolean lost the overlap without a word (#66, #225). |
+| `occt-intss`, `intersection/seams.rs`, `near_parallel_starts` | Points where two cylinders with axes up to 0.02 rad apart cross are computed. Where OCCT's lines do not hold them all, or go on beyond the ends of the cylinders, the pair is walked along the line from these points. | The method that goes round the cylinder in steps of its angle steps over such lines (#226). |
 | `occt-intana`, `int_quad_quad.rs` | Any number of curves instead of 12; curves without length are left out. | Pairs of cones need 14 (#115); a curve without length made a boolean run for ever (#86). |
 | `occt-hlr`, `hlralgo/projector.rs`, `project_2d` | A projected point is set from every view. | From the third of the standard views (`TrsfType` 0) OCCT computes the point and forgets to give it back, so all of the drawing lies in one point: a cylinder came out hidden where it is seen. |
 | `occt-hlr`, `hlrbrep/edge_data.rs`, `FaceIterator` | A wire without edges, or with degenerated ones only, is passed over. | OCCT stops there and reads an edge that is not there. |
@@ -14,6 +14,7 @@
 | `occt-bnd`, `geom_bnd_surface.rs`, `bezier_surface_box` | The box of a part of a Bezier surface comes from the poles of that part. | OCCT looks at points on a grid and may leave a bulge out (OCCT #1799). |
 | `occt-bnd`, `geom_bnd_lib2d.rs` | The box of a periodic 2D spline holds the part beyond the end of the period. | OCCT leaves it out (OCCT #1915). |
 | `occt-gprop`, `face.rs` | A face swept from a curve with many spans gets as many points as they need, and the variant with a tolerance refines in both directions. | OCCT takes 18 points whatever the curve (OCCT #1675). |
+| `occt-extrema2`, `int_cs/apart.rs` | A piece of a curve and a patch that are proved to stay apart, by bounds of their second derivatives, get no search for a crossing. The result is the same. | OCCT searches from every start point three times. With the edges of a screw thread, which run close to its faces, that is nearly all of the time. |
 | `occt-extrema2`, `ext_elc.rs` | Circles about one axis in different planes are solved by their formula. | OCCT searches with 500,000 evaluations (OCCT #1859). |
 | `occt-approx2`, SameParameter | The tolerance is measured at both ends too, and a number that is none is an error. | OCCT #1843. |
 | `occt-geom`, trimmed curves | Bounds that are no numbers are an error. | OCCT #1872. |
@@ -27,6 +28,7 @@
 | `occt-brepalgo`, `loop_.rs`, `perform` | When no edge starts at the vertex where a wire goes on, there is an error. | OCCT starts the same wire again for ever. |
 | `occt-projapprox`, `hcomp.rs`, `has_seam`, `project` | The border of a surface that is cut to less than its period is no seam, and a curve that lies beyond it by less than the tolerance is projected onto it. | OCCT looks for crossings with that border. Of a curve that runs along it or ends at it, only a part is projected, or the search does not end. |
 | `occt-projapprox`, `hcomp.rs`, `MAX_SPLITS`, `split_index` | At most 100 crossings with a seam; a seam is searched only when some point lies off it; a crossing behind the last point is skipped when nothing is found there. | On a torus or a turned circle OCCT does not end when the curve runs along one of the two seams. |
+| `occt-brepbuilder2`, `brep_lib/valid_range.rs`, `find_nearest_valid_point` | The search for the end of a vertex on a curve goes faster after 1000 steps. | OCCT goes on in steps for a curve with the usual speed. On a hyperbola with a radius of 1e-6, where two equal cones a hair apart cross, those are 1e8 steps, and the boolean does not end. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
 | `occt-geomfill`, `sweep.rs`, `build_kpart` | A straight profile whose line begins on the axis of the turn is an error. | OCCT makes a cone whose directions are no numbers; an evolved solid became an empty compound without a word. |

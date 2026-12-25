@@ -10,9 +10,10 @@
 //! not end there.
 //!
 //! `near_parallel_starts`: two cylinders whose axes are nearly parallel. IntPatch_ImpImpIntersection's own method goes
-//! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Such a pair is
-//! walked along the line (IntPatch_PrmPrmIntersection), from start points computed here: at a height of the one
-//! cylinder the other one is a circle, but for 1 - cos(tilt), and two circles cross in no more than two points.
+//! round the first one in steps of its angle, and the line runs almost along the axis, within one step. Points of the
+//! crossing are computed here: at a height of the one cylinder the other one is a circle, but for 1 - cos(tilt), and two
+//! circles cross in no more than two points. Where OCCT's lines do not hold all of them, or go on beyond the ends of the
+//! cylinders, the pair is walked along the line from them (IntPatch_PrmPrmIntersection).
 
 use crate::adaptor::Surface;
 use crate::intpatch::line::{Line, LineTrans};
@@ -350,10 +351,53 @@ pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut 
     Ok(added)
 }
 
-/// Whether the two are cylinders that are nearly, not quite parallel; if so, start points of their crossing.
-pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts: &mut Vec<PntOn2S>) -> Result<bool> {
+/// How many of the points lie on none of the lines of two cylinders. All of them are missed when one of the lines is
+/// broken: it goes on beyond the end of a cylinder, where nothing cuts it later, its points are not where their parameters
+/// are, or they are not neighbours on the crossing, which passes beside the middle between them.
+pub(super) fn nb_missed(lines: &[Line], points: &[PntOn2S], s1: &Surface, s2: &Surface, tol: f64) -> Result<usize> {
+    if points.is_empty() {
+        return Ok(0);
+    }
+    let two = Two::new(s1, s2, tol)?;
+    // How far the crossing may be from a straight piece.
+    let bend = |a: V, b: V| (0.01 * norm(sub(b, a))).max(10.0 * tol);
+    let beyond = |v: f64, s: &Surface| v < s.first_v_parameter() - 10.0 * tol || v > s.last_v_parameter() + 10.0 * tol;
+    let mut pieces: Vec<(V, V)> = Vec::new();
+    for l in lines.iter().filter(|l| l.is_point_line()) {
+        let points_of = (1..=l.nb_pnts()?).map(|i| l.point(i)).collect::<Result<Vec<_>>>()?;
+        for p in &points_of {
+            let (u1, v1, u2, v2) = p.parameters();
+            let aside = |q: Pnt| norm(sub(xyz(&q), xyz(p.value()))) > 10.0 * tol;
+            if beyond(v1, s1) || beyond(v2, s2) || aside(s1.value(u1, v1)?) || aside(s2.value(u2, v2)?) {
+                return Ok(points.len());
+            }
+        }
+        for w in points_of.windows(2) {
+            let (a, b) = (xyz(w[0].value()), xyz(w[1].value()));
+            let (x, y) = (Uv::from(w[0].parameters()), Uv::from(w[1].parameters()));
+            let Some(ahead) = unit(sub(b, a), 10.0 * tol) else { continue };
+            let half = 0.5 * norm(sub(b, a));
+            let on = two.solve(std::array::from_fn(|c| 0.5 * (x[c] + y[c])), &Fix::Ahead(a, ahead, half));
+            let on = on.and_then(|x| two.ders(&x)).map(|g| norm(sub(g.p, along(a, ahead, half))));
+            if on.is_none_or(|off| off > bend(a, b)) {
+                return Ok(points.len());
+            }
+            pieces.push((a, b));
+        }
+    }
+    let beside = |p: V, &(a, b): &(V, V)| {
+        let ab = sub(b, a);
+        let w = if dot(ab, ab) > 0.0 { (dot(sub(p, a), ab) / dot(ab, ab)).clamp(0.0, 1.0) } else { 0.0 };
+        norm(sub(p, along(a, ab, w))) <= bend(a, b)
+    };
+    Ok(points.iter().filter(|p| !pieces.iter().any(|x| beside(xyz(p.value()), x))).count())
+}
+
+/// Points of the crossing of two cylinders that are nearly, not quite parallel. None for other surfaces.
+pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64) -> Result<Vec<PntOn2S>> {
+    let mut starts = Vec::new();
     if s1.get_type()? != SurfaceType::Cylinder || s2.get_type()? != SurfaceType::Cylinder {
-        return Ok(false);
+        return Ok(starts);
     }
     let (a, b) = (s1.cylinder()?, s2.cylinder()?);
     let dir = |c: &occt_gp::Cylinder| {
@@ -364,12 +408,12 @@ pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts:
     let long = (s1.last_v_parameter() - s1.first_v_parameter()).max(s2.last_v_parameter() - s2.first_v_parameter());
     // Exactly parallel, to what the ends are off by: straight lines, which the kernel finds.
     if tilt > 0.02 || !long.is_finite() || long >= 1e6 || tilt * long < tol {
-        return Ok(false);
+        return Ok(starts);
     }
     // Equal cylinders whose axes meet cross in two ellipses, which IntPatch_ImpImpIntersection knows.
     let known = QuadQuadGeo::cylinder_cylinder(&a, &b, tol);
     if known.is_done() && known.type_inter()? != ResultType::NoGeometricSolution {
-        return Ok(false);
+        return Ok(starts);
     }
     const HEIGHTS: usize = 9;
     for first in [true, false] {
@@ -434,7 +478,7 @@ pub(super) fn near_parallel_starts(s1: &Surface, s2: &Surface, tol: f64, starts:
             }
         }
     }
-    Ok(true)
+    Ok(starts)
 }
 
 /// The angle in the range of the surface, if it has one there.

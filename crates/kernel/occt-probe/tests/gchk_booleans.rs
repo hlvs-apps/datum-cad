@@ -196,12 +196,22 @@ fn edges_without_a_curve_in_space_do_not_stop_the_program() {
 
 /// The two ways of intersecting that are not OCCT's (DEPARTURES.md: near_parallel_starts, close_seam_gaps) must not make
 /// a result worse than OCCT's. Only what OCCT gets right is asked for here, and only the points.
-#[test]
-fn bodies_that_lean_a_little_are_no_worse_than_in_occt() {
-    let bad = differences("gchk_booleans_leaning", |ours, theirs| {
+fn no_worse_than_occt(name: &str) {
+    let bad = differences(name, |ours, theirs| {
         (ours.wrong > 0).then(|| format!("{} points wrong, valid {:?}; OCCT none, valid {:?}", ours.wrong, ours.valid, theirs.valid))
     });
     assert!(bad.is_empty(), "{} are worse:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn bodies_that_lean_a_little_are_no_worse_than_in_occt() {
+    no_worse_than_occt("gchk_booleans_leaning");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_bodies_that_lean_a_little_are_no_worse_than_in_occt() {
+    no_worse_than_occt("gchk_booleans_leaning_many");
 }
 
 #[test]
