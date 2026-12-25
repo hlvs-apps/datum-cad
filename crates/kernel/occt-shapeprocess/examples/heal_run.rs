@@ -5,7 +5,7 @@
 #[path = "../tests/ops/mod.rs"]
 mod ops;
 
-use occt_shapediff::{compare, read_text, Options, Verdict};
+use occt_shapediff::read_text;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -56,48 +56,7 @@ fn one(op: &str, dir: &str, file: &str, name: &str) -> String {
             if let (Ok(to), Ok(s)) = (std::env::var("SAVE"), &r) {
                 let _ = std::fs::write(format!("{to}/{name}.brep"), occt_shapediff::brep_write::write(s));
             }
-            verdict(&want, &says, said.trim(), r)
+            ops::judge(&want, &says, said.trim(), &r)
         }
     }
-}
-
-fn verdict(want: &str, says: &str, said: &str, got: Result<occt_topo::Shape, String>) -> String {
-    let says_differ = if says == said { String::new() } else { format!(" SAYS {}", first_difference(says, said)) };
-    match (got, want.is_empty()) {
-        (Err(_), true) => "same: both fail".into(),
-        (Ok(s), true) if s.is_null() => format!("same: null{says_differ}"),
-        (Err(e), false) => format!("ERR {e}"),
-        (Ok(_), true) => format!("OCCT fails, port does not{says_differ}"),
-        (Ok(s), false) if without_checked(&occt_shapediff::brep_write::write(&s)) == without_checked(want) => format!("same{says_differ}"),
-        (Ok(s), false) => match read_text(want) {
-            Err(e) => format!("INPUT {e}"),
-            Ok(w) => {
-                let r = compare(&w, &s, &Options::default());
-                let word = match r.verdict {
-                    Verdict::Identical => "same",
-                    Verdict::Equivalent => "close",
-                    Verdict::Different => "DIFF",
-                };
-                let first = r.first(1).first().map(|d| d.line()).unwrap_or_default();
-                if r.verdict == Verdict::Identical { format!("{word}{says_differ}") } else { format!("{word} {first}{says_differ}") }
-            }
-        },
-    }
-}
-
-/// A B-rep text without the flag Checked, which stands third in the seven flags of a shape.
-fn without_checked(t: &str) -> Vec<String> {
-    let is_flags = |l: &str| l.len() == 7 && l.bytes().all(|c| c == b'0' || c == b'1');
-    t.lines().map(|l| if is_flags(l.trim()) { format!("{}{}", &l.trim()[..2], &l.trim()[3..]) } else { l.trim_end().to_string() }).collect()
-}
-
-/// The first words that differ, with what stands before them.
-fn first_difference(want: &str, got: &str) -> String {
-    let split = |s: &str| s.replace('\n', " / ").split([' ', ',']).map(String::from).collect::<Vec<_>>();
-    let (a, b) = (split(want), split(got));
-    let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-    let from = i.saturating_sub(12);
-    let show = |v: &[String]| v[i.min(v.len())..(i + 6).min(v.len())].join(" ");
-    let n = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-    format!("({n} words) after [{}] occt[{}] port[{}]", a[from..i].join(" "), show(&a), show(&b))
 }

@@ -1,6 +1,6 @@
 // heal_ops <operation> <out folder> <in.brep> ...: runs one healing operation on each body; writes <out>/<name>.brep
 // and <out>/<name>.txt (what the operation reports). Every body in a process of its own.
-// heal_ops --json <name> <operation>:<in.brep> ...: the same as a golden, bodies included.
+// heal_ops --json <name> <operation>:<in.brep> ...: the same as a golden, each body in it once.
 #include <BRepTools_History.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
@@ -8,6 +8,9 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Message.hxx>
+#include <Message_Messenger.hxx>
+#include <Message_PrinterOStream.hxx>
 #include <ShapeAlgo.hxx>
 #include <ShapeAlgo_AlgoContainer.hxx>
 #include <ShapeAnalysis.hxx>
@@ -66,6 +69,8 @@
 #include <TopoDS_Iterator.hxx>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <set>
 
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -716,15 +721,20 @@ static std::string in_quotes(const std::string &s) {
 }
 
 int main(int argc, char **argv) {
+  Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Message_PrinterOStream));
   std::string first = argv[1];
   if (first == "--json") {
     oracle::Out out;
     out.begin(argv[2]);
+    std::set<std::string> bodies;
     for (int i = 3; i < argc; ++i) {
       std::string a = argv[i], op = a.substr(0, a.find(':')), file = a.substr(a.find(':') + 1), in = heal::slurp(file);
+      std::string name = file.substr(file.rfind('/') + 1);
+      name = in_quotes(name.substr(0, name.rfind('.')));
+      if (bodies.insert(name).second) out.case_("{\"body\":" + name + ",\"text\":" + in_quotes(in) + "}");
       said.str("");
-      std::string r = safe(op, heal::read(in)), name = file.substr(file.rfind('/') + 1);
-      out.case_("{\"op\":" + in_quotes(op) + ",\"name\":" + in_quotes(name.substr(0, name.rfind('.'))) + ",\"in\":" + in_quotes(in) + ",\"out\":" + in_quotes(r) + ",\"says\":" + in_quotes(said.str()) + "}");
+      std::string r = safe(op, heal::read(in));
+      out.case_("{\"op\":" + in_quotes(op) + ",\"on\":" + name + ",\"out\":" + in_quotes(r) + ",\"says\":" + in_quotes(said.str()) + "}");
     }
     out.end();
     return 0;
