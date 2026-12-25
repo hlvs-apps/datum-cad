@@ -9,13 +9,15 @@ use occt_bnd::BndBox2d;
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
 use occt_geom::{
-    BSplineCurve, Circle, Curve, CurveType, Ellipse, GeomAdaptorSurface, GeomCurve, GeomSurface,
+    BSplineCurve, Circle, Curve, CurveType, Ellipse, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface,
     HCurve, Hyperbola, Line, Parabola, Surface, SurfaceType, TrimmedCurve,
 };
 use occt_geomint::check_bspline::{check_and_fix_tangent_2d, check_and_fix_tangent_3d};
 use occt_geomint::knot_tools::define_par_type;
 use occt_geomint::{IntSS, LineConstructor, WLApprox};
 use occt_gp::{elclib, elslib, precision, Dir2d, Lin2d, Pnt, Pnt2d, Trsf};
+use occt_int2d::curve_tool::CurveTool;
+use occt_int2d::{Domain, GInter};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
@@ -959,13 +961,23 @@ impl FaceFace {
                                     if self.my_approx1 {
                                         let mut bs1 = BSplineCurve2d::new(p2d, knots.to_vec(), mults.to_vec(), deg, false)?;
                                         check_and_fix_tangent_2d(&mut bs1, TOLCHECK, TOLANGCHECK, true, true);
-                                        a_curve.set_first_curve2d(Some(Arc::new(Curve2d::BSpline(bs1))));
+                                        let h: HCurve2d = Arc::new(Curve2d::BSpline(bs1));
+                                        if !reject_surface && !re_approx && !is_curve_valid(&h)? {
+                                            re_approx = true;
+                                            continue 'reapprox;
+                                        }
+                                        a_curve.set_first_curve2d(Some(h));
                                     }
                                     if self.my_approx2 {
                                         let p2d2 = mbspc_curve2d(mbspc, 2, nb_poles);
                                         let mut bs2 = BSplineCurve2d::new(p2d2, knots.to_vec(), mults.to_vec(), deg, false)?;
                                         check_and_fix_tangent_2d(&mut bs2, TOLCHECK, TOLANGCHECK, true, true);
-                                        a_curve.set_second_curve2d(Some(Arc::new(Curve2d::BSpline(bs2))));
+                                        let h: HCurve2d = Arc::new(Curve2d::BSpline(bs2));
+                                        if !reject_surface && !re_approx && !is_curve_valid(&h)? {
+                                            re_approx = true;
+                                            continue 'reapprox;
+                                        }
+                                        a_curve.set_second_curve2d(Some(h));
                                     }
                                     a_curve.set_tolerance(tol_c);
                                     self.my_seq_of_curve.push(a_curve);
@@ -989,6 +1001,10 @@ impl FaceFace {
                                         let mut bs1 = BSplineCurve2d::new(p2d, knots.to_vec(), mults.to_vec(), deg, false)?;
                                         check_and_fix_tangent_2d(&mut bs1, TOLCHECK, TOLANGCHECK, true, true);
                                         let h: HCurve2d = Arc::new(Curve2d::BSpline(bs1));
+                                        if !reject_surface && !re_approx && !is_curve_valid(&h)? {
+                                            re_approx = true;
+                                            continue 'reapprox;
+                                        }
                                         b_pcurves_ok = check_pcurve(&h, &face2, ctx)?;
                                         a_curve.set_second_curve2d(Some(h));
                                     }
@@ -997,6 +1013,10 @@ impl FaceFace {
                                         let mut bs2 = BSplineCurve2d::new(p2d1, knots.to_vec(), mults.to_vec(), deg, false)?;
                                         check_and_fix_tangent_2d(&mut bs2, TOLCHECK, TOLANGCHECK, true, true);
                                         let h: HCurve2d = Arc::new(Curve2d::BSpline(bs2));
+                                        if !reject_surface && !re_approx && !is_curve_valid(&h)? {
+                                            re_approx = true;
+                                            continue 'reapprox;
+                                        }
                                         b_pcurves_ok = b_pcurves_ok && check_pcurve(&h, &face1, ctx)?;
                                         a_curve.set_first_curve2d(Some(h));
                                     }
@@ -1881,6 +1901,20 @@ fn max_distance_eval(c: &HCurve, t: f64, face: &Face, ctx: &mut Context) -> Resu
         Some((_, _, d)) => Ok(d),
         None => Ok(0.0),
     }
+}
+
+/// `IsCurveValid`: whether the approximated pcurve does not cross itself.
+fn is_curve_valid(pc: &HCurve2d) -> Result<bool> {
+    const TOL_INT: f64 = 1.0e-10;
+    if pc.is_closed() || pc.is_periodic() {
+        return Ok(true);
+    }
+    let pca = Geom2dAdaptorCurve::new(pc)?;
+    let (pf, pl) = (pc.first_parameter(), pc.last_parameter());
+    let pcd = Domain::new(&pc.value(pf)?, pf, TOL_INT, &pc.value(pl)?, pl, TOL_INT);
+    let mut pci = GInter::new();
+    pci.perform_self_domain(&CurveTool(&pca), &pcd, TOL_INT, TOL_INT)?;
+    Ok(!pci.is_done() || pci.nb_points()? == 0)
 }
 
 fn check_pcurve(pc: &HCurve2d, face: &Face, ctx: &mut Context) -> Result<bool> {
