@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
+use occt_topo::brep::tool::pnt;
 use occt_topo::brep_tools::clean;
-use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum};
+use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum, Vertex};
 
 use crate::booleans::compound_of;
 use crate::brep::pose_of;
@@ -25,12 +26,27 @@ fn require_deflection(deflection: f64) -> Answer<()> {
     Ok(())
 }
 
+/// The largest coordinate (mm) of a corner of `s`, without its sign.
+fn farthest_coordinate(s: &Shape) -> f64 {
+    let corners =
+        Explorer::find(s, ShapeEnum::Vertex).map(|v| pnt(&Vertex::from_shape_unchecked(v)));
+    corners.fold(0.0, |most, p| {
+        most.max(p.x().abs()).max(p.y().abs()).max(p.z().abs())
+    })
+}
+
 /// The triangles of `s`, within `deflection` (mm) of its surface: measured on every triangle, not taken from the mesher.
 /// What it leaves off by more is split. Where the lines of the edges are what is off, or a face got no triangles, the
 /// whole shape is meshed again, finer. A bound that is not reached is an error, and so is a hole.
 fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
     const ROUNDS: usize = 8;
     let own = private_copy(s)?;
+    // Far from the origin points are only known so well, and no splitting brings a triangle nearer than that.
+    let known = farthest_coordinate(&own) * 4.0 * f64::EPSILON;
+    if known > deflection {
+        fail!(whole "mesh: the triangulation stays {known:.4} mm from the surface, over the deflection {deflection:.4} mm: \
+             so far from the origin no point is known better");
+    }
     let mut asked = deflection;
     let mut strayed = 0.0;
     for round in 0..ROUNDS {
