@@ -82,3 +82,7 @@ mod surf_tests;
 #[cfg(test)]
 #[path = "../../tests/chfi3d_corner/unit.rs"]
 mod corner_tests;
+
+#[cfg(test)]
+#[path = "../../tests/chfi3d_chamfer/unit.rs"]
+mod chamfer_tests;

@@ -13,7 +13,7 @@ use occt_topo::{topods, Edge, Shape, ShapeEnum};
 use serde_json::{json, Value};
 
 use super::common::{map, read, Index, Tally, L};
-use crate::chfi3d::{FilBuilder, FilletShape};
+use crate::chfi3d::{Builder, FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
 /// The edges that have a length.
@@ -39,6 +39,11 @@ fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> 
         return Ok((o.list(), None));
     }
     b.compute()?;
+    made(o, &mut b, s, ix, &es)
+}
+
+/// The state of a builder after `Compute`, and the shape it made; `es` are the edges it was given.
+pub(crate) fn made(mut o: L, b: &mut Builder, s: &Shape, ix: &Index, es: &[&Edge]) -> Result<(Value, Option<Shape>)> {
     o.b(b.is_done()).b(b.has_result()).i(b.nb_faulty_contours());
     for i in 1..=b.nb_faulty_contours() {
         o.i(b.faulty_contour(i));
@@ -95,7 +100,7 @@ fn fillet(brep: &Value, es: &[usize], r: f64) -> Result<(Value, Option<Shape>)> 
 
 /// How a shape differs from OCCT's: nothing when the texts are the same, or all numbers (OCCT raises the degree of some
 /// surfaces of the body in place, which changes the text alone).
-fn differs(port: &Shape, occt: &str) -> Option<String> {
+pub(crate) fn differs(port: &Shape, occt: &str) -> Option<String> {
     let text = brep_write::write(port);
     if text == occt {
         return None;

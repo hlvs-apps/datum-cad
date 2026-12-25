@@ -9,8 +9,8 @@
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(clippy::duplicate_mod)]
-mod common;
-mod compute;
+pub(crate) mod common;
+pub(crate) mod compute;
 mod stripe;
 
 use std::sync::Arc;
