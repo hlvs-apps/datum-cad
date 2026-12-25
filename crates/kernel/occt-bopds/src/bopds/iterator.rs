@@ -6,13 +6,15 @@
 use occt_topo::nc_map::IntSet;
 use std::collections::HashSet;
 
+use occt_bnd::BndBox;
 use occt_inttools::Context;
 use occt_topo::ShapeEnum;
 
 use crate::bopds::ds::DS;
 use crate::bopds::pair::Pair;
 use crate::bopds::tools::Tools;
-use crate::boptools::box_tree::{BoxTree, BvhBox3};
+use crate::boptools::box_tree::BoxTree;
+use crate::error::Result;
 
 /// Computes bounding-box-overlapping pairs of BRep sub-shapes between different arguments
 /// (`BOPDS_Iterator`).
@@ -130,39 +132,42 @@ impl Iterator {
         ctx: Option<&mut Context>,
         check_obb: bool,
         fuzzy_value: f64,
-    ) {
+    ) -> Result<()> {
         for list in &mut self.lists {
             list.clear();
         }
         self.current_pairs.clear();
         self.cursor = 0;
         self.use_ext = false;
-        self.intersect(ds, check_obb, fuzzy_value);
+        self.intersect(ds)?;
         if let (true, Some(ctx)) = (check_obb, ctx) {
-            self.keep_meeting_obbs(ds, ctx, fuzzy_value);
+            self.keep_meeting_obbs(ds, ctx, fuzzy_value)?;
         }
+        Ok(())
     }
 
-    /// Leaves out the pairs of shapes whose turned boxes keep them apart (`theCheckOBB` of `Intersect`). A shape without
-    /// such a box meets everything.
-    pub(crate) fn keep_meeting_obbs(&mut self, ds: &DS, ctx: &mut Context, gap: f64) {
-        let mut obb = |i: i32| ctx.obb(ds.shape_info(i).shape()?, gap).copied().ok();
+    /// Leaves out the pairs of shapes whose turned boxes keep them apart (`theCheckOBB` of `Intersect`).
+    pub(crate) fn keep_meeting_obbs(&mut self, ds: &DS, ctx: &mut Context, gap: f64) -> Result<()> {
         for list in &mut self.lists {
-            list.retain(|pair| {
+            for pair in std::mem::take(list) {
                 let (i, j) = pair.indices();
-                !matches!((obb(i), obb(j)), (Some(a), Some(b)) if a.is_out(&b))
-            });
+                let first = *ctx.obb(ds.shape(i), gap)?;
+                if !first.is_out(ctx.obb(ds.shape(j), gap)?) {
+                    list.push(pair);
+                }
+            }
         }
+        Ok(())
     }
 
     /// `Intersect`: the pairs of shapes of different arguments whose boxes meet.
-    fn intersect(&mut self, ds: &DS, _check_obb: bool, _fuzzy_value: f64) {
+    fn intersect(&mut self, ds: &DS) -> Result<()> {
         let nb = ds.nb_source_shapes();
         let mut tree = BoxTree::with_capacity(nb);
         for i in 0..nb as i32 {
             let si = ds.shape_info(i);
             if si.has_brep() {
-                tree.add_bnd(i, si.bnd_box());
+                tree.add_bnd(i, si.bnd_box())?;
             }
         }
         tree.build();
@@ -188,16 +193,17 @@ impl Iterator {
                 }
             }
         }
+        Ok(())
     }
 
     /// Updates the tree with increased boxes for `indices` and intersects them against the tree.
-    pub fn intersect_ext(&mut self, ds: &DS, indices: &IntSet) {
+    pub fn intersect_ext(&mut self, ds: &DS, indices: &IntSet) -> Result<()> {
         for list in &mut self.ext_lists {
             list.clear();
         }
         let nb = ds.nb_source_shapes();
         let mut box_tree = BoxTree::with_capacity(nb);
-        let mut queries: Vec<(i32, BvhBox3)> = Vec::with_capacity(indices.len());
+        let mut queries: Vec<(i32, BndBox)> = Vec::with_capacity(indices.len());
 
         for i in 0..nb as i32 {
             let si = ds.shape_info(i);
@@ -207,22 +213,18 @@ impl Iterator {
             if indices.contains(&i) {
                 let n_vsd = ds.get_same_domain_index(i);
                 let si_sd = ds.shape_info(n_vsd);
-                if let Some(bvh) = BvhBox3::from_bnd(si_sd.bnd_box()) {
-                    box_tree.add(i, bvh);
-                    queries.push((i, bvh));
-                }
+                box_tree.add_bnd(i, si_sd.bnd_box())?;
+                queries.push((i, *si_sd.bnd_box()));
             } else {
-                box_tree.add_bnd(i, si.bnd_box());
+                box_tree.add_bnd(i, si.bnd_box())?;
             }
         }
 
         box_tree.build();
 
         let mut fence: HashSet<Pair> = HashSet::new();
-        let mut selected = Vec::new();
         for (i, qbox) in queries {
-            selected.clear();
-            box_tree.select_box(&qbox, &mut selected);
+            let selected = box_tree.select(&qbox)?;
             if selected.is_empty() {
                 continue;
             }
@@ -252,6 +254,7 @@ impl Iterator {
         }
 
         self.use_ext = true;
+        Ok(())
     }
 
     pub(crate) fn lists_mut(&mut self) -> &mut [Vec<Pair>] {

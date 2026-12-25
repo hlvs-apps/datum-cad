@@ -322,3 +322,16 @@ fn arcs_inside_of_a_torus_are_no_border() {
         assert!(off.abs() < 1e-9, "{off}");
     }
 }
+
+/// A needle of a cone, whose seam would get more than a million points: no mesh, and it says so.
+#[test]
+fn a_cone_that_needs_too_many_points_is_a_failure() {
+    let cone = occt_prim::api::MakeOneAxis::cone(1e-3, 2e-3, 1e6).unwrap().solid().unwrap().into_shape();
+    let mesh = IncrementalMesh::perform(&cone, Parameters { deflection: 1e-4, ..Parameters::default() }).unwrap();
+    assert_eq!(mesh.status_flags(), STATUS_FAILURE);
+    let triangles = |f| occt_topo::brep::tool::triangulation(&f).0.map_or(0, |t| t.read().nb_triangles());
+    let faces: Vec<usize> = occt_topo::Explorer::new(&cone, occt_topo::ShapeEnum::Face, occt_topo::ShapeEnum::Shape)
+        .map(|f| triangles(occt_topo::Face::from_shape_unchecked(f)))
+        .collect();
+    assert!(faces[0] == 0 && faces[1] > 5 && faces[2] > 5, "{faces:?}");
+}

@@ -128,6 +128,17 @@ macro_rules! dispatch {
     };
 }
 
+impl Curve2d {
+    /// Geom2d_Geometry::Copy: a curve that shares nothing with this one. (`clone` shares the basis curve.)
+    pub fn copy(&self) -> Curve2d {
+        match self {
+            Curve2d::Trimmed(c) => c.copy().into(),
+            Curve2d::Offset(c) => c.copy().into(),
+            _ => self.clone(),
+        }
+    }
+}
+
 impl GeomCurve2d for Curve2d {
     #[inline]
     fn d0(&self, u: f64) -> Result<Pnt2d> {

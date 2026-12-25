@@ -50,6 +50,14 @@ pub(crate) fn bind<V>(map: &mut IndexedDataMapOfShape<V>, key: &Shape, v: V) {
     }
 }
 
+/// The shape, or an error where OCCT follows a null pointer.
+pub(crate) fn not_null(s: &Shape) -> Result<&Shape> {
+    if s.is_null() {
+        return Err(Error::NullObject("BRepFill: a shape without geometry and without parts"));
+    }
+    Ok(s)
+}
+
 /// What the shape is made of directly.
 pub(crate) fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();

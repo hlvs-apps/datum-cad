@@ -20,6 +20,10 @@ pub struct OffsetCurve {
 }
 
 impl OffsetCurve {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetCurve { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom_OffsetCurve(C, Offset, V, isNotCheckC0 = false). Nested trimmed/offset bases are unwrapped (offsets
     /// combine into one vector); a C0 basis raises Standard_ConstructionError unless it is a G1 B-spline or
     /// `is_not_check_c0` is set.

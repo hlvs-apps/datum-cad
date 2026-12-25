@@ -1,17 +1,12 @@
-issues	119-dimples	WRONG	read back: not valid	{"read back: valid": 1.0}
-issues	119-two-cuts	WRONG	read back: volume 537.5351 for 537.9617	{"read back: volume": 0.42}
 issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side	{"volume": 58.5, "points": 95.0}
 issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side	{"volume": 81.0, "points": 81.0}
-issues	123	WRONG	box_plain 3.8006 mm too small, box_tight 3.8006 mm too small	{"box_plain small": 3.8, "box_tight small": 3.8}
-issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486	{"volume": 51.6, "points": 106.0, "mesh volume": 25.0, "mesh of a face": 1.0, "mesh off": 1.53}
-issues	131	WRONG	the mesh holds 4511.1 of 6618.21 mm3	{"mesh volume": 2110.0}
+issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486	{"volume": 51.6, "points": 106.0, "mesh volume": 25.0, "mesh of a face": 1.0, "mesh off surface": 2.28, "mesh off formula": 1.53}
 issues	132	WRONG	volume -739.8348 for 865.4985, not valid	{"volume": 1610.0, "valid": 1.0}
 issues	158	WRONG	volume 1730.978 for 1736	{"volume": 5.02}
 issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side	{"volume": 176.0, "valid": 1.0, "points": 8.0}
 issues	162	WRONG	610.46821 for 615.67773	{"area_plain": 5.21}
-issues	165	WRONG	read back: not valid, read back: open, read back: 2 of 300 points on the wrong side	{"read back: valid": 1.0, "read back: open": 1.0, "read back: points": 2.0}
-issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 232.0847 for 899.5215, read back: not valid, re	{"points": 4.0, "read back: volume": 667.0, "read back: valid": 1.0, "read back: open": 1.0, "read back: points": 53.0}
-issues	168	WRONG	mesh 0.2791 mm off	{"mesh off": 0.279}
+issues	165	WRONG	read back: volume 8254.469 for 7745.532, read back: 2 solids, read back: 3 of 300 points on the wron	{"read back: volume": 509.0, "read back: solids": 1.0, "read back: points": 3.0}
+issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 762.9363 for 899.5215, read back: area 662.0659	{"points": 4.0, "read back: volume": 137.0, "read back: area": 48.6, "read back: points": 4.0}
 issues	180	WRONG	9.0112909 for 8.925197	{"gap": 0.0861}
 issues	222-again	WRONG	volume 323744.3 for 323765.4, not valid, open	{"volume": 21.1, "valid": 1.0, "open": 1.0}
 issues	222-fused	WRONG	volume 323738.9 for 323765.4, not valid	{"volume": 26.6, "valid": 1.0}
@@ -21,12 +16,17 @@ issues	223-fuse	hang	came to: nothing	{}
 issues	225-fuse	WRONG	1 of 300 points on the wrong side	{"points": 1.0}
 issues	228-common	WRONG	no solid	{"solid": 1.0}
 issues	228-cut	WRONG	volume 199244.8 for 99623.93, open	{"volume": 99600.0, "open": 1.0}
-issues	64-ellipse	refused	unsupported STEP entity: curve type Geom_OffsetCurve not supported in STEP writer	{}
-issues	64-spline	refused	unsupported STEP entity: curve type Geom_OffsetCurve not supported in STEP writer	{}
+issues	231-pole-common	inexact	plain volume 0.3657487 for 0.3661354	{"plain volume": 0.000387}
+issues	231-pole-cut	inexact	plain volume 2762.346 for 2765.581	{"plain volume": 3.23}
+issues	231-pole-fuse	inexact	plain volume 2772.541 for 2775.634	{"plain volume": 3.09}
+issues	231-side-cut	inexact	plain volume 2759.096 for 2765.394	{"plain volume": 6.3}
+issues	231-side-fuse	inexact	plain volume 2769.229 for 2775.447	{"plain volume": 6.22}
+issues	231-slant-cut	inexact	plain volume 2755.902 for 2765.572	{"plain volume": 9.67}
+issues	231-slant-fuse	inexact	plain volume 2766.007 for 2775.625	{"plain volume": 9.62}
 issues	66-ball-post-common	WRONG	no solid	{"solid": 1.0}
-issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, 144 of 300 points on the wrong side	{"volume": 276.0, "points": 144.0}
-issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 54 of 300 points on the wrong side	{"volume": 276.0, "points": 54.0}
-issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 of 300 points on the wrong side	{"volume": 127.0, "points": 3.0}
+issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, area 0.000201223 is less than a ball of this volume has, 144 of 300	{"volume": 276.0, "area": 1.0, "points": 144.0}
+issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 3 solids, 54 of 300 points on the wrong side	{"volume": 276.0, "solids": 1.0, "points": 54.0}
+issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 solids, 3 of 300 points on the wrong side	{"volume": 127.0, "solids": 1.0, "points": 3.0}
 issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{"volume": 2.0, "points": 5.0}
 calls	chamfer-cylinder	WRONG	volume 864.9852 for 1095.369, not valid	{"volume": 230.0, "valid": 1.0}
 calls	chamfer-spline	refused	chamfer: not done	{}
@@ -40,18 +40,97 @@ calls	fillet-spline	refused	fillet: not done	{}
 calls	fillet-swept	refused	fillet: not done	{}
 calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000	{"text": 1.0}
 calls	path-in-space	refused	pipe: not done	{}
-calls	read-b16_post_in_swept_track	WRONG	not valid	{"valid": 1.0}
-calls	read-half_offset_turning	WRONG	volume 1269.553 for 3452.201, not valid, open	{"volume": 2180.0, "valid": 1.0, "open": 1.0}
-calls	read-joined_offset_turning	WRONG	volume 6618.209 for 16634.06, not valid, open	{"volume": 10000.0, "valid": 1.0, "open": 1.0}
-calls	read-offset_dome	WRONG	volume 18.99011 for 684.2945, not valid, open	{"volume": 665.0, "valid": 1.0, "open": 1.0}
-calls	read-offset_spline_wall	WRONG	volume 0 for -7107.889, not valid	{"volume": 7110.0, "valid": 1.0}
-calls	step-spline-turning	WRONG	read back: volume 140.038 for 10725.58, read back: not valid	{"read back: volume": 10600.0, "read back: valid": 1.0}
+calls	read-offset_spline_wall	inexact	plain volume -6654.217 for -6652.29	{"plain volume": 1.93}
+calls	read-periodic_bspline_cylinder	inexact	plain volume 634.068 for 628.3185	{"plain volume": 5.75}
+calls	shell-ellipse	inexact	plain volume 844.3769 for 844.4744	{"plain volume": 0.0975}
+pairs	ballring-005-common	inexact	plain volume 117.746 for 118.0945	{"plain volume": 0.349}
+pairs	ballring-005-cut	inexact	plain volume 3017.558 for 3017.695	{"plain volume": 0.137}
+pairs	ballring-005-fuse	inexact	plain volume 3414.773 for 3414.672	{"plain volume": 0.101}
+pairs	ballring-010-cut	inexact	plain volume 1018.107 for 1018.149	{"plain volume": 0.0415}
+pairs	ballring-010-fuse	inexact	plain volume 1174.575 for 1174.624	{"plain volume": 0.0491}
+pairs	ballring-017-common	inexact	plain volume 0.3842937 for 0.3767465	{"plain volume": 0.00755}
+pairs	ballring-017-cut	inexact	plain volume 1080.212 for 1080.279	{"plain volume": 0.0662}
+pairs	ballring-018-common	inexact	plain volume 2.381149 for 2.464337	{"plain volume": 0.0832}
+pairs	ballring-018-cut	inexact	plain volume 470.013 for 469.9998	{"plain volume": 0.0131}
+pairs	ballring-018-fuse	inexact	plain volume 505.0619 for 504.9572	{"plain volume": 0.105}
+pairs	ballring-028-common	inexact	plain volume 1.912686 for 2.554434	{"plain volume": 0.642}
+pairs	ballring-028-cut	inexact	plain volume 3108.829 for 3101.337	{"plain volume": 7.49}
+pairs	ballring-028-fuse	inexact	plain volume 3341.063 for 3340.407	{"plain volume": 0.656}
+pairs	ballring-034-common	inexact	plain volume 2.402324 for 2.445027	{"plain volume": 0.0427}
+pairs	ballring-034-cut	inexact	plain volume 482.3955 for 482.9587	{"plain volume": 0.563}
+pairs	ballring-034-fuse	inexact	plain volume 620.4049 for 620.4851	{"plain volume": 0.0802}
+pairs	ballring-035-fuse	inexact	plain volume 4834.767 for 4834.703	{"plain volume": 0.0638}
+pairs	ballring-036-common	inexact	plain volume 0.6218112 for 0.5929018	{"plain volume": 0.0289}
+pairs	ballring-036-cut	inexact	plain volume 1103.89 for 1103.943	{"plain volume": 0.0526}
+pairs	ballring-036-fuse	inexact	plain volume 1121.212 for 1121.233	{"plain volume": 0.0202}
+pairs	ballring-042-fuse	inexact	plain volume 1132.168 for 1132.144	{"plain volume": 0.0247}
+pairs	ballring-044-cut	inexact	plain volume 2351.227 for 2351.012	{"plain volume": 0.214}
+pairs	ballring-053-cut	inexact	plain volume 855.3219 for 856.6403	{"plain volume": 1.32}
+pairs	ballring-053-fuse	inexact	plain volume 1097.541 for 1097.526	{"plain volume": 0.0147}
+pairs	ballring-056-common	inexact	plain volume 1.477042 for 1.443542	{"plain volume": 0.0335}
+pairs	ballring-056-cut	inexact	plain volume 1591.163 for 1591.902	{"plain volume": 0.739}
+pairs	ballring-056-fuse	inexact	plain volume 1686.001 for 1686.051	{"plain volume": 0.0505}
+pairs	ballring-057-cut	inexact	plain volume 690.4948 for 690.6059	{"plain volume": 0.111}
+pairs	ballring-057-fuse	inexact	plain volume 958.7836 for 958.7937	{"plain volume": 0.0102}
+pairs	ballring-059-cut	inexact	plain volume 1371.944 for 1371.872	{"plain volume": 0.0718}
+pairs	ballring-059-fuse	inexact	plain volume 2290.801 for 2290.738	{"plain volume": 0.0631}
 pairs	cones-006-common	inexact	volume 103.9847 for 104.0206	{"volume": 0.0359}
 pairs	cones-006-cut	inexact	volume 451.6845 for 451.6486	{"volume": 0.0359}
 pairs	cones-006-fuse	inexact	volume 661.5167 for 661.4808	{"volume": 0.0359}
 pairs	cones-032-common	WRONG	no solid	{"solid": 1.0}
 pairs	cones-032-cut	WRONG	volume 536.114 for 26.22438, 125 of 300 points on the wrong side	{"volume": 510.0, "points": 125.0}
 pairs	cones-032-fuse	WRONG	volume 536.1632 for 562.3384, 11 of 300 points on the wrong side	{"volume": 26.2, "points": 11.0}
+pairs	pins-015-cut	inexact	plain volume 553.752 for 553.7227	{"plain volume": 0.0293}
+pairs	pins-015-fuse	inexact	plain volume 1349.88 for 1349.849	{"plain volume": 0.0308}
+pairs	pins-052-cut	inexact	plain volume 523.0136 for 522.6179	{"plain volume": 0.396}
+pairs	pins-052-fuse	inexact	plain volume 3408.369 for 3412.561	{"plain volume": 4.19}
 pairs	pins-056-common	WRONG	no solid	{"solid": 1.0}
 pairs	pins-056-cut	WRONG	volume 1074.021 for 1084.853, 4 of 300 points on the wrong side	{"volume": 10.8, "points": 4.0}
-pairs	pins-056-fuse	WRONG	volume 1400.179 for 1400.281, 6 of 300 points on the wrong side, 2 solids	{"volume": 0.102, "points": 6.0, "solids": 1.0}
+pairs	pins-056-fuse	WRONG	volume 1400.179 for 1400.281, 2 solids, 6 of 300 points on the wrong side	{"volume": 0.102, "solids": 1.0, "points": 6.0}
+pairs	rings-000-common	inexact	plain volume 62.84681 for 45.54958	{"plain volume": 17.3}
+pairs	rings-000-cut	inexact	plain volume 273.6263 for 292.5463	{"plain volume": 18.9}
+pairs	rings-000-fuse	inexact	plain volume 611.4065 for 630.6422	{"plain volume": 19.2}
+pairs	rings-003-common	inexact	plain volume 5.097047 for 4.886822	{"plain volume": 0.21}
+pairs	rings-003-cut	inexact	plain volume 864.367 for 865.063	{"plain volume": 0.696}
+pairs	rings-003-fuse	inexact	plain volume 1538.46 for 1538.648	{"plain volume": 0.188}
+pairs	rings-020-common	inexact	plain volume 7.413157 for 6.848501	{"plain volume": 0.565}
+pairs	rings-020-cut	inexact	plain volume 312.7136 for 312.9119	{"plain volume": 0.198}
+pairs	rings-020-fuse	inexact	plain volume 631.3584 for 632.6724	{"plain volume": 1.31}
+pairs	rings-051-cut	inexact	plain volume 311.7791 for 311.637	{"plain volume": 0.142}
+pairs	rings-051-fuse	inexact	plain volume 627.8532 for 627.677	{"plain volume": 0.176}
+pairs	rings-052-cut	inexact	plain volume 268.6655 for 269.2465	{"plain volume": 0.581}
+pairs	rings-052-fuse	inexact	plain volume 541.5225 for 542.1361	{"plain volume": 0.614}
+pairs	rings-055-common	inexact	plain volume 8.218347 for 8.306354	{"plain volume": 0.088}
+pairs	rings-055-cut	inexact	plain volume 373.6719 for 372.9498	{"plain volume": 0.722}
+pairs	rings-055-fuse	inexact	plain volume 753.7498 for 754.206	{"plain volume": 0.456}
+pairs	rings-056-common	inexact	plain volume 5.395425 for 5.086354	{"plain volume": 0.309}
+pairs	rings-056-cut	inexact	plain volume 506.9355 for 506.8261	{"plain volume": 0.109}
+pairs	rings-056-fuse	inexact	plain volume 1161.778 for 1161.795	{"plain volume": 0.0172}
+pairs	rings-057-common	inexact	plain volume 4.899957 for 4.483081	{"plain volume": 0.417}
+pairs	rings-057-cut	inexact	plain volume 529.2265 for 530.6843	{"plain volume": 1.46}
+pairs	rings-057-fuse	inexact	plain volume 1279.113 for 1279.041	{"plain volume": 0.0719}
+pairs	side-009-cut	inexact	plain volume 347.3683 for 349.8305	{"plain volume": 2.46}
+pairs	side-009-fuse	inexact	plain volume 714.9374 for 711.6275	{"plain volume": 3.31}
+pairs	side-022-cut	inexact	plain volume 3805.292 for 3808.708	{"plain volume": 3.42}
+pairs	side-022-fuse	inexact	plain volume 3901.776 for 3904.815	{"plain volume": 3.04}
+pairs	side-025-cut	inexact	plain volume 3527.185 for 3529.046	{"plain volume": 1.86}
+pairs	side-025-fuse	inexact	plain volume 5817.798 for 5819.895	{"plain volume": 2.1}
+pairs	side-026-cut	inexact	plain volume 429.1993 for 430.3493	{"plain volume": 1.15}
+pairs	side-026-fuse	inexact	plain volume 958.07 for 959.2962	{"plain volume": 1.23}
+pairs	side-029-fuse	inexact	plain volume 3019.136 for 3019.167	{"plain volume": 0.0308}
+pairs	side-030-cut	inexact	plain volume 3258.755 for 3250.308	{"plain volume": 8.45}
+pairs	side-030-fuse	inexact	plain volume 4352.761 for 4344.215	{"plain volume": 8.55}
+pairs	side-033-cut	inexact	plain volume 3334.175 for 3334.742	{"plain volume": 0.566}
+pairs	side-033-fuse	inexact	plain volume 3818.271 for 3813.022	{"plain volume": 5.25}
+pairs	side-034-cut	inexact	plain volume 128.9989 for 129.3173	{"plain volume": 0.318}
+pairs	side-034-fuse	inexact	plain volume 556.0463 for 556.3803	{"plain volume": 0.334}
+pairs	side-039-cut	inexact	plain volume 1205.829 for 1205.647	{"plain volume": 0.182}
+pairs	side-039-fuse	inexact	plain volume 5590.31 for 5591.597	{"plain volume": 1.29}
+pairs	side-045-cut	inexact	plain volume 1383.027 for 1383.107	{"plain volume": 0.08}
+pairs	side-045-fuse	inexact	plain volume 1771.365 for 1771.285	{"plain volume": 0.0803}
+pairs	side-051-cut	inexact	plain volume 582.6743 for 583.0899	{"plain volume": 0.416}
+pairs	side-051-fuse	inexact	plain volume 1931.515 for 1932.038	{"plain volume": 0.523}
+pairs	side-054-fuse	inexact	plain volume 4010.654 for 4008.905	{"plain volume": 1.75}
+pairs	side-058-fuse	inexact	plain volume 2054.066 for 2054.03	{"plain volume": 0.0365}
+pairs	side-059-cut	inexact	plain volume 3502.014 for 3501.535	{"plain volume": 0.478}
+pairs	side-059-fuse	inexact	plain volume 6723.916 for 6723.411	{"plain volume": 0.505}

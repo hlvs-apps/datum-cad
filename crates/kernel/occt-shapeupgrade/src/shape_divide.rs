@@ -49,6 +49,7 @@ pub struct ShapeDivide {
     /// Splines are cut with Segment rather than trimmed.
     pub segment_mode: bool,
     pub edge_mode: i32,
+    pub messages: Option<HMessages>,
     pub(crate) context: HReShape,
     pub(crate) shape: Shape,
     pub(crate) result: Shape,
@@ -66,6 +67,7 @@ impl ShapeDivide {
             max_tol: 1.,
             segment_mode: true,
             edge_mode: 2,
+            messages: None,
             context: HReShape::new(),
             shape: s.clone(),
             result: Shape::default(),
@@ -212,6 +214,12 @@ impl ShapeDivide {
         Ok(false)
     }
 
+    fn tell(&self, s: &Shape, divided: &'static str, converted: &'static str) {
+        if let Some(m) = &self.messages {
+            m.send(s, if matches!(self.kind, DivideKind::Bezier(_)) { converted } else { divided });
+        }
+    }
+
     fn divide_faces(&mut self, tool: &mut FaceDivide) -> Result<()> {
         tool.tool.set_precision(self.precision);
         tool.tool.set_max_tolerance(self.max_tol);
@@ -235,6 +243,7 @@ impl ShapeDivide {
                 }
                 if tool.status(Status::Done) {
                     self.context.replace(&x, tool.result());
+                    self.tell(&x, "ShapeDivide.FaceDivide.MSG0", "ShapeDivide.FaceConvertToBezier.MSG0");
                     for s in [Status::Done1, Status::Done2] {
                         if tool.status(s) {
                             self.add_status(s);
@@ -276,6 +285,11 @@ impl ShapeDivide {
                     }
                     if split.status(Status::Done) {
                         self.context.replace(&y, &split.wire);
+                        if kind == ShapeEnum::Edge {
+                            self.tell(&y, "ShapeDivide.EdgeDivide.MSG0", "ShapeDivide.EdgeConvertToBezier.MSG0");
+                        } else {
+                            self.tell(&y, "ShapeDivide.WireDivide.MSG0", "ShapeDivide.WireConvertToBezier.MSG0");
+                        }
                         self.status |= encode_status(Status::Done1);
                     }
                 }

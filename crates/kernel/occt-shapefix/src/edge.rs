@@ -247,7 +247,14 @@ impl ShapeFixEdge {
                 let _ = inner.translate(&Vec2d::new(0.0, vl - vf));
                 c2d2 = Arc::new(inner);
             } else if sas.is_u_closed(-1.0) && sas.is_v_closed(-1.0) {
-                c2d2 = translate_pcurve(sas.surface(), &c2d2, prec);
+                match translate_pcurve(sas.surface(), &c2d2, prec) {
+                    Ok(c) => c2d2 = c,
+                    // A spline that ends where it begins has no direction.
+                    Err(_) => {
+                        self.status |= encode_status(Status::Fail2) | encode_status(Status::Done1);
+                        return Ok(true);
+                    }
+                }
             }
             let _ = b.update_edge_pcurves(edge, Some(c2d), Some(c2d2), Some(&surf.clone()), loc, 0.0);
             let _ = b.range_on_surface(edge, Some(&surf.clone()), loc, a1, b1);
@@ -548,7 +555,7 @@ impl ShapeFixEdge {
 }
 
 /// `TranslatePCurve` helper from `ShapeFix_Edge.cxx`.
-fn translate_pcurve(surf: &HSurface, c2d: &HCurve2d, tol: f64) -> HCurve2d {
+fn translate_pcurve(surf: &HSurface, c2d: &HCurve2d, tol: f64) -> Result<HCurve2d> {
     let (uf, ul, vf, vl) = surf.bounds();
     if let Curve2d::Line(l2d) = c2d.as_ref() {
         let loc = l2d.location();
@@ -563,23 +570,14 @@ fn translate_pcurve(surf: &HSurface, c2d: &HCurve2d, tol: f64) -> HCurve2d {
             res = Arc::new(Curve2d::Line(Line2d::new(occt_gp::Ax2d::new(Pnt2d::new(new_x, loc.y()), *dir))));
         }
         if dir.x().abs() >= tol && dir.y().abs() <= tol {
-            let cur_loc = if let Curve2d::Line(nl) = res.as_ref() {
-                *nl.location()
-            } else {
-                *loc
-            };
-            let new_y = if (cur_loc.y() - vf).abs() < (cur_loc.y() - vl).abs() {
-                cur_loc.y() + (vl - vf)
-            } else {
-                cur_loc.y() - (vl - vf)
-            };
-            res = Arc::new(Curve2d::Line(Line2d::new(occt_gp::Ax2d::new(Pnt2d::new(cur_loc.x(), new_y), *dir))));
+            let new_y = if (loc.y() - vf).abs() < (loc.y() - vl).abs() { loc.y() + (vl - vf) } else { loc.y() - (vl - vf) };
+            res = Arc::new(Curve2d::Line(Line2d::new(occt_gp::Ax2d::new(Pnt2d::new(loc.x(), new_y), *dir))));
         }
-        return res;
+        return Ok(res);
     }
 
     let Curve2d::BSpline(bs) = c2d.as_ref() else {
-        return c2d.clone();
+        return Ok(c2d.clone());
     };
     let mut new_c = bs.clone();
     let fp = bs.start_point();
@@ -591,24 +589,24 @@ fn translate_pcurve(surf: &HSurface, c2d: &HCurve2d, tol: f64) -> HCurve2d {
     let v_uf = Vec2d::from_points(&p00, &p01);
     let v_vf = Vec2d::from_points(&p00, &p10);
     let mut tr = Trsf2d::default();
-    if v.is_parallel(&v_uf, tol).unwrap_or(false) {
+    if v.is_parallel(&v_uf, tol)? {
         if (fp.x() - uf).abs() < (fp.x() - ul).abs() {
             tr.set_translation(&Vec2d::from_points(&p00, &p10));
         } else {
             tr.set_translation(&Vec2d::from_points(&p10, &p00));
         }
-        let _ = new_c.transform(&tr);
-        Arc::new(Curve2d::BSpline(new_c))
-    } else if v.is_parallel(&v_vf, tol).unwrap_or(false) {
+        new_c.transform(&tr)?;
+        Ok(Arc::new(Curve2d::BSpline(new_c)))
+    } else if v.is_parallel(&v_vf, tol)? {
         if (fp.y() - vf).abs() < (fp.y() - vl).abs() {
             tr.set_translation(&Vec2d::from_points(&p00, &p01));
         } else {
             tr.set_translation(&Vec2d::from_points(&p01, &p00));
         }
-        let _ = new_c.transform(&tr);
-        Arc::new(Curve2d::BSpline(new_c))
+        new_c.transform(&tr)?;
+        Ok(Arc::new(Curve2d::BSpline(new_c)))
     } else {
-        c2d.clone()
+        Ok(c2d.clone())
     }
 }
 

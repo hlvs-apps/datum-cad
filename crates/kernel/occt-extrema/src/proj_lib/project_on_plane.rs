@@ -1,27 +1,29 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! ProjLib_ProjectOnPlane (ModelingData/TKGeomBase/ProjLib/ProjLib_ProjectOnPlane.cxx): the projection of a 3D curve
 //! onto a plane along a direction, as a 3D curve. Lines, conics, Bezier and B-spline curves are projected exactly
-//! (OCCT's closed forms), other curves and circles and ellipses seen from their edge are approximated. A parabola or
-//! hyperbola that is none any more returns `Err(NotImplemented)` here: BuildParabolaByApex, BuildHyperbolaByApex and
-//! BuildByApprox are in occt-projapprox.
+//! (OCCT's closed forms; BuildParabolaByApex and BuildHyperbolaByApex find the apex as the place of the greatest
+//! curvature), the others are approximated (PerformApprox).
 //!
-//! Also GeomLib_Tool::Parameter (TKGeomBase/GeomLib/GeomLib_Tool.cxx), which the circle and ellipse branches use.
+//! Also GeomLib_Tool::Parameter (TKGeomBase/GeomLib/GeomLib_Tool.cxx), which the circle and ellipse branches use, and
+//! LProp_CLProps3d.
 
 use std::sync::Arc;
 
 use occt_approx::fit_on_plane::{fit_on_plane, joined_pieces, OnPlane};
 use occt_bspl::bsplclib;
 use occt_geom::{
-    BSplineCurve, Circle, Curve, CurveType, Ellipse, GeomAdaptorCurve, GeomCurve, HCurve, Hyperbola, Line, Parabola, TrimmedCurve,
+    BSplineCurve, Circle, Curve, CurveD1, CurveD2, CurveD3, CurveType, Ellipse, GeomAdaptorCurve, GeomCurve, HCurve,
+    Hyperbola, Line, Parabola, TrimmedCurve,
 };
-use occt_gp::{
-    elclib, precision, Ax1, Ax2, Ax3, Circ, Dir, Elips, Hypr, Lin, Parab, Pnt, Trsf, Trsf2d, Vec3,
-};
-use occt_math::{Jacobi, Matrix};
+use occt_gp::{cmax, cmin, elclib, precision, Ax1, Ax2, Ax3, Circ, Dir, Elips, Hypr, Lin, Parab, Pnt, Trsf, Trsf2d, Vec3};
+use occt_math::{BrentMinimum, Function, Jacobi, Matrix};
 
 use crate::ext_pc::ExtPC;
 use crate::ext_pelc::ExtPElC;
 use crate::{Error, Result};
+
+const PARABOLA_LIMIT: f64 = 20000.;
+const HYPERBOLA_LIMIT: f64 = 10.;
 
 /// ProjectPnt (static in ProjLib_ProjectOnPlane.cxx)
 #[inline]
@@ -122,6 +124,224 @@ pub fn geomlib_tool_parameter(curve: &HCurve, point: &Pnt, max_dist: f64) -> Res
     }
 }
 
+/// OnPlane_Value
+fn on_plane_value(u: f64, c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir) -> Result<Pnt> {
+    let mut point = c.value(u)?;
+    let po = Vec3::from_points(&point, pl.location());
+    let mut alpha = po.dot(&Vec3::from_dir(pl.direction()));
+    alpha /= d.dot(pl.direction());
+    point.set_xyz(point.xyz() + alpha * d.xyz());
+    Ok(point)
+}
+
+/// The derivative part of OnPlane_D1..D3 / OnPlane_DN.
+#[inline]
+fn proj_deriv(v: &Vec3, z: &Dir, d: &Dir) -> Vec3 {
+    let mut alpha = v.dot(&Vec3::from_dir(z));
+    alpha /= d.dot(z);
+    Vec3(v.xyz() - alpha * d.xyz())
+}
+#[inline]
+fn proj_point(point: &Pnt, pl: &Ax3, z: &Dir, d: &Dir) -> Pnt {
+    let po = Vec3::from_points(point, pl.location());
+    let mut alpha = po.dot(&Vec3::from_dir(z));
+    alpha /= d.dot(z);
+    let mut p = Pnt::default();
+    p.set_xyz(point.xyz() + alpha * d.xyz());
+    p
+}
+
+/// OnPlane_D1
+fn on_plane_d1(u: f64, c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir) -> Result<CurveD1> {
+    let z = *pl.direction();
+    let r = c.d1(u)?;
+    Ok(CurveD1 { p: proj_point(&r.p, pl, &z, d), d1: proj_deriv(&r.d1, &z, d) })
+}
+/// OnPlane_D2
+fn on_plane_d2(u: f64, c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir) -> Result<CurveD2> {
+    let z = *pl.direction();
+    let r = c.d2(u)?;
+    Ok(CurveD2 { p: proj_point(&r.p, pl, &z, d), d1: proj_deriv(&r.d1, &z, d), d2: proj_deriv(&r.d2, &z, d) })
+}
+/// OnPlane_D3
+fn on_plane_d3(u: f64, c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir) -> Result<CurveD3> {
+    let z = *pl.direction();
+    let r = c.d3(u)?;
+    Ok(CurveD3 {
+        p: proj_point(&r.p, pl, &z, d),
+        d1: proj_deriv(&r.d1, &z, d),
+        d2: proj_deriv(&r.d2, &z, d),
+        d3: proj_deriv(&r.d3, &z, d),
+    })
+}
+
+/// PerformApprox(C, Pl, D, BSplineCurvePtr): None when Approx_FitAndDivide does not approximate everything.
+fn perform_approx(c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir) -> Result<Option<BSplineCurve>> {
+    let f = OnPlane { first: c.first_parameter(), last: c.last_parameter(), value: |t| Ok::<_, Error>(c.value(t)?), d1: |t| Ok::<_, Error>(c.d1(t)?.d1), plane: pl, dir: d };
+    Ok(joined_pieces(&fit_on_plane(&f, c.get_type())?)?)
+}
+
+/// LProp_CLProps3d on an Adaptor3d_Curve (the GeomLProp_CLPropsBase template with its LProp_CurveUtils), which is
+/// also GeomLProp_CLProps on a Geom_Curve. `eval` gives the point and the derivatives up to an order.
+pub struct CLProps3d<'a, E = Error> {
+    eval: &'a dyn Fn(f64, i32) -> std::result::Result<(Pnt, [Vec3; 3]), E>,
+    u: f64,
+    der_order: i32,
+    cn: i32,
+    lin_tol: f64,
+    pnt: Pnt,
+    deriv: [Vec3; 3],
+    curvature: f64,
+    /// 0 undecided, 1 undefined, 2 defined (LProp_Status order).
+    tangent_status: i32,
+    sig_order: i32,
+}
+
+impl<'a, E: From<Error>> CLProps3d<'a, E> {
+    pub fn new(eval: &'a dyn Fn(f64, i32) -> std::result::Result<(Pnt, [Vec3; 3]), E>, n: i32, resolution: f64) -> Self {
+        CLProps3d {
+            eval,
+            u: f64::MAX,
+            der_order: n,
+            cn: 4,
+            lin_tol: resolution,
+            pnt: Pnt::default(),
+            deriv: [Vec3::default(); 3],
+            curvature: 0.0,
+            tangent_status: 0,
+            sig_order: 0,
+        }
+    }
+    fn evaluate(&mut self, order: i32) -> std::result::Result<(), E> {
+        let (p, d) = (self.eval)(self.u, order)?;
+        self.pnt = p;
+        let n = order.clamp(0, 3) as usize;
+        self.deriv[..n].copy_from_slice(&d[..n]);
+        Ok(())
+    }
+    pub fn set_parameter(&mut self, u: f64) -> std::result::Result<(), E> {
+        self.u = u;
+        self.evaluate(self.der_order)?;
+        self.tangent_status = 0;
+        Ok(())
+    }
+    fn ensure(&mut self, req: i32) -> std::result::Result<Vec3, E> {
+        if self.der_order < req {
+            self.der_order = req;
+            self.evaluate(req)?;
+        }
+        Ok(self.deriv[(req - 1) as usize])
+    }
+    pub fn is_tangent_defined(&mut self) -> std::result::Result<bool, E> {
+        if self.tangent_status == 1 {
+            return Ok(false);
+        }
+        if self.tangent_status >= 2 {
+            return Ok(true);
+        }
+        let tol_sq = self.lin_tol * self.lin_tol;
+        let mut order = 0;
+        while order < 4 {
+            order += 1;
+            if self.cn >= order {
+                let v = match order {
+                    1 => self.ensure(1)?,
+                    2 => self.ensure(2)?,
+                    3 => self.ensure(3)?,
+                    _ => {
+                        self.tangent_status = 1;
+                        return Ok(false);
+                    }
+                };
+                if v.square_magnitude() > tol_sq {
+                    self.sig_order = order;
+                    self.tangent_status = 2;
+                    return Ok(true);
+                }
+            } else {
+                self.tangent_status = 1;
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+    pub fn curvature(&mut self) -> std::result::Result<f64, E> {
+        let _ = self.is_tangent_defined()?;
+        if self.sig_order > 1 {
+            return Ok(f64::MAX);
+        }
+        let tol_sq = self.lin_tol * self.lin_tol;
+        let d1 = self.deriv[0];
+        let d2 = self.deriv[1];
+        let dd1 = d1.square_magnitude();
+        let dd2 = d2.square_magnitude();
+        self.curvature = if dd2 <= tol_sq {
+            0.0
+        } else {
+            let n = d1.cross_square_magnitude(&d2);
+            let t = n / dd1 / dd2;
+            if t <= tol_sq {
+                0.0
+            } else {
+                n.sqrt() / dd1 / dd1.sqrt()
+            }
+        };
+        Ok(self.curvature)
+    }
+    /// Tangent(D) for a curve with the parameters `first` to `last`: LProp_NotDefined (thrown) when there is none.
+    pub fn tangent(&mut self, first: f64, last: f64) -> std::result::Result<Dir, E> {
+        if !self.is_tangent_defined()? {
+            return Err(Error::NotDone("CLProps::Tangent(): not defined").into());
+        }
+        let mut v = self.deriv[(self.sig_order - 1) as usize];
+        if self.sig_order > 1 {
+            // The first derivative is null: the chord to a near point gives the sense.
+            let du = if last >= f64::MAX || first <= -f64::MAX { 0.0 } else { last - first };
+            let delta = (du * 1.0e-3).max(1.0e-7);
+            let other = if self.u - first < delta { self.u + delta } else { self.u - delta };
+            let (p1, _) = (self.eval)(self.u.min(other), 0)?;
+            let (p2, _) = (self.eval)(self.u.max(other), 0)?;
+            if v.dot(&Vec3::from_points(&p1, &p2)) < 0.0 {
+                v = -v;
+            }
+        }
+        Ok(Dir::from_vec(v).map_err(Error::from)?)
+    }
+    /// Normal(N): LProp_NotDefined (thrown) when the curvature is null or infinite.
+    pub fn normal(&mut self) -> std::result::Result<Dir, E> {
+        let k = self.curvature()?;
+        if k == f64::MAX || k.abs() <= self.lin_tol {
+            return Err(Error::NotDone("CLProps::Normal(): Curvature is null or infinity").into());
+        }
+        let d1 = self.deriv[0];
+        let d2 = self.deriv[1];
+        let n = d2 * d1.dot(&d1) - d1 * d1.dot(&d2);
+        Ok(Dir::from_vec(n).map_err(Error::from)?)
+    }
+}
+
+/// ProjLib_MaxCurvature
+struct MaxCurvature<'p, 'a> {
+    props: &'p mut CLProps3d<'a>,
+    err: Option<Error>,
+}
+impl Function for MaxCurvature<'_, '_> {
+    fn value(&mut self, x: f64, f: &mut f64) -> bool {
+        let r = self.props.set_parameter(x).and_then(|_| self.props.curvature());
+        match r {
+            Ok(k) => {
+                *f = -k;
+                true
+            }
+            Err(e) => {
+                self.err = Some(e);
+                *f = 0.0;
+                true
+            }
+        }
+    }
+}
+
 /// ProjLib_ProjectOnPlane.
 #[derive(Clone, Debug)]
 pub struct ProjectOnPlane {
@@ -140,7 +360,7 @@ pub struct ProjectOnPlane {
 }
 
 impl ProjectOnPlane {
-    /// ProjLib_ProjectOnPlane(Pl, D) followed by Load(C, Tolerance, KeepParametrization).
+    /// ProjLib_ProjectOnPlane(Pl, D) + Load(C, Tolerance, KeepParametrization).
     pub fn new(plane: &Ax3, dir: &Dir, c: &GeomAdaptorCurve, tolerance: f64, keep_param: bool) -> Result<Self> {
         let mut p = ProjectOnPlane {
             curve: c.clone(),
@@ -155,11 +375,10 @@ impl ProjectOnPlane {
             result_geom: None,
             is_approx: false,
         };
-        p.load(tolerance, keep_param)?;
+        p.load(c, tolerance, keep_param)?;
         Ok(p)
     }
-
-    /// ProjLib_ProjectOnPlane(Pl): the direction is the plane's normal.
+    /// ProjLib_ProjectOnPlane(Pl): along the plane's normal.
     pub fn along_normal(plane: &Ax3, c: &GeomAdaptorCurve, tolerance: f64, keep_param: bool) -> Result<Self> {
         Self::new(plane, plane.direction(), c, tolerance, keep_param)
     }
@@ -173,6 +392,13 @@ impl ProjectOnPlane {
         self.result_geom = Some(h);
         Ok(())
     }
+    /// `GeomAdaptor_Curve(ApproxCurve)`: Standard_NullObject when the approximation failed.
+    fn set_approx_result(&mut self, bs: Option<BSplineCurve>) -> Result<()> {
+        match bs {
+            Some(b) => self.set_result(b.into(), None),
+            None => Err(Error::NoSuchObject("GeomAdaptor_Curve::Load: null curve (PerformApprox failed)")),
+        }
+    }
 
     fn pp(&self, p: &Pnt) -> Pnt {
         project_pnt(&self.plane, &self.direction, p)
@@ -181,20 +407,17 @@ impl ProjectOnPlane {
         project_vec(&self.plane, &self.direction, v)
     }
 
-    /// Load(C, Tolerance, KeepParametrization) on the curve given at construction.
-    fn load(&mut self, tolerance: f64, keep_param: bool) -> Result<()> {
+    fn load(&mut self, c: &GeomAdaptorCurve, tolerance: f64, keep_param: bool) -> Result<()> {
         self.ty = CurveType::OtherCurve;
         self.is_approx = false;
         self.tolerance = tolerance;
         self.keep_param = keep_param;
-        let c = self.curve.clone();
         let ty = c.get_type();
         match ty {
             CurveType::Line => {
                 let l = c.line()?;
                 let xc = self.pv(&Vec3::from_dir(l.direction()));
                 if xc.magnitude() < precision::confusion() {
-                    // Line orthogonal to the plane: a degenerate degree-1 B-spline.
                     self.ty = CurveType::BSplineCurve;
                     let p = self.pp(l.location());
                     let bsp = BSplineCurve::new(vec![p, p], vec![c.first_parameter(), c.last_parameter()], vec![2, 2], 1, false)?;
@@ -222,8 +445,6 @@ impl ProjectOnPlane {
                         self.set_result(Line::from_lin(&a_line).into(), Some((f, la)))?;
                     } else {
                         self.ty = CurveType::BSplineCurve;
-                        // GeomConvert::CurveToBSplineCurve(Geom_TrimmedCurve(line, First, Last)): the degree-1
-                        // B-spline between the end points, then reparametrized to the source curve's range.
                         let line: Curve = Line::from_lin(&a_line).into();
                         let tc = TrimmedCurve::with_defaults(line, self.first_par, self.last_par)?;
                         let (u1, u2) = (tc.first_parameter(), tc.last_parameter());
@@ -245,7 +466,7 @@ impl ProjectOnPlane {
                     let e = c.ellipse()?;
                     (*e.position(), e.major_radius(), e.minor_radius())
                 };
-                self.load_circle_ellipse(&c, &axis, r1, r2)?;
+                self.load_circle_ellipse(c, &axis, r1, r2)?;
             }
             CurveType::Parabola => {
                 let parab = c.parabola()?;
@@ -254,18 +475,29 @@ impl ProjectOnPlane {
                 let yc = self.pv(&Vec3::from_dir(axe_ref.y_direction()));
                 let p = self.pp(axe_ref.location());
                 self.is_approx = false;
+                let mut geom: Option<Curve> = None;
                 if (yc.magnitude() - 1.0).abs() < precision::confusion() && xc.magnitude() < precision::confusion() {
-                    // OCCT builds a line here but then trims a null parabola handle (a crash in OCCT 8.0.2).
-                    return Err(Error::NotImplemented("ProjLib_ProjectOnPlane: parabola projected to a line (OCCT dereferences a null handle)"));
+                    // OCCT gives GetTrimmedResult the null handle of the parabola instead of this line.
+                    self.ty = CurveType::Line;
+                    geom = Some(Line::from_lin(&Lin::from_pnt_dir(p, Dir::from_vec(yc)?)).into());
                 } else if xc.is_normal(&yc, precision::angular())? {
                     self.ty = CurveType::Parabola;
                     let f = parab.focal() / xc.magnitude();
-                    let n = Dir::from_vec(xc.crossed(&yc))?;
-                    let pr = Parab::new(Ax2::new(p, n, Dir::from_vec(xc)?)?, f)?;
-                    let g: Curve = Parabola::from_parab(&pr).into();
-                    self.get_trimmed_result(g)?;
+                    let pr = Parab::new(Ax2::new(p, Dir::from_vec(xc.crossed(&yc))?, Dir::from_vec(xc)?)?, f)?;
+                    geom = Some(Parabola::from_parab(&pr).into());
+                } else if yc.magnitude() < precision::confusion() || yc.is_parallel(&xc, precision::angular())? {
+                    self.is_approx = true;
+                } else if !self.keep_param {
+                    match self.build_parabola_by_apex(c)? {
+                        Some(g) => geom = Some(g),
+                        None => self.is_approx = true,
+                    }
                 } else {
-                    return Err(Error::NotImplemented("ProjLib_ProjectOnPlane: parabola by apex / approximation"));
+                    self.is_approx = true;
+                }
+                match geom {
+                    Some(g) => self.get_trimmed_result(c, g)?,
+                    None => self.build_by_approx(c, PARABOLA_LIMIT)?,
                 }
             }
             CurveType::Hyperbola => {
@@ -278,23 +510,36 @@ impl ProjectOnPlane {
                 let ar2 = hypr.minor_radius();
                 let z = *self.plane.direction();
                 self.is_approx = false;
-                let h = if xc.magnitude() < precision::confusion() {
+                let mut geom: Option<Curve> = None;
+                if xc.magnitude() < precision::confusion() {
+                    self.ty = CurveType::Hyperbola;
                     let x = Dir::from_vec(yc)?.crossed(&z)?;
-                    Hypr::new(Ax2::new(p, z, x)?, 0.0, ar2 * yc.magnitude())?
+                    geom = Some(Hyperbola::from_hypr(&Hypr::new(Ax2::new(p, z, x)?, 0.0, ar2 * yc.magnitude())?).into());
                 } else if yc.magnitude() < precision::confusion() {
-                    Hypr::new(Ax2::new(p, z, Dir::from_vec(xc)?)?, ar1 * xc.magnitude(), 0.0)?
+                    self.ty = CurveType::Hyperbola;
+                    geom = Some(Hyperbola::from_hypr(&Hypr::new(Ax2::new(p, z, Dir::from_vec(xc)?)?, ar1 * xc.magnitude(), 0.0)?).into());
                 } else if xc.is_normal(&yc, precision::angular())? {
-                    Hypr::new(
+                    self.ty = CurveType::Hyperbola;
+                    let h = Hypr::new(
                         Ax2::new(p, Dir::from_vec(xc.crossed(&yc))?, Dir::from_vec(xc)?)?,
                         ar1 * xc.magnitude(),
                         ar2 * yc.magnitude(),
-                    )?
+                    )?;
+                    geom = Some(Hyperbola::from_hypr(&h).into());
+                } else if yc.magnitude() < precision::confusion() || yc.is_parallel(&xc, precision::angular())? {
+                    self.is_approx = true;
+                } else if !self.keep_param {
+                    match self.build_hyperbola_by_apex(c)? {
+                        Some(g) => geom = Some(g),
+                        None => self.is_approx = true,
+                    }
                 } else {
-                    return Err(Error::NotImplemented("ProjLib_ProjectOnPlane: hyperbola by apex / approximation"));
-                };
-                self.ty = CurveType::Hyperbola;
-                let g: Curve = Hyperbola::from_hypr(&h).into();
-                self.get_trimmed_result(g)?;
+                    self.is_approx = true;
+                }
+                match geom {
+                    Some(g) => self.get_trimmed_result(c, g)?,
+                    None => self.build_by_approx(c, HYPERBOLA_LIMIT)?,
+                }
             }
             CurveType::BezierCurve => {
                 let bz = c.bezier()?;
@@ -321,25 +566,12 @@ impl ProjectOnPlane {
             _ => {
                 self.keep_param = true;
                 self.is_approx = true;
-                self.perform_approx(&c)?;
+                self.ty = CurveType::BSplineCurve;
+                let bs = perform_approx(c, &self.plane, &self.direction)?;
+                self.set_approx_result(bs)?;
             }
         }
         Ok(())
-    }
-
-    /// PerformApprox, and its curve as the result. OCCT raises Standard_NullObject when there is none.
-    fn perform_approx(&mut self, c: &GeomAdaptorCurve) -> Result<()> {
-        self.ty = CurveType::BSplineCurve;
-        let f = OnPlane {
-            first: c.first_parameter(),
-            last: c.last_parameter(),
-            value: |t| Ok::<_, Error>(c.value(t)?),
-            d1: |t| Ok::<_, Error>(c.d1(t)?.d1),
-            plane: &self.plane,
-            dir: &self.direction,
-        };
-        let bs = joined_pieces(&fit_on_plane(&f, c.get_type())?)?.ok_or(Error::NoSuchObject("ProjLib_ProjectOnPlane: PerformApprox"))?;
-        self.set_result(bs.into(), None)
     }
 
     fn load_circle_ellipse(&mut self, c: &GeomAdaptorCurve, axis: &Ax2, r1: f64, r2: f64) -> Result<()> {
@@ -409,33 +641,31 @@ impl ProjectOnPlane {
             }
         }
         if self.is_approx {
-            return self.perform_approx(c);
-        }
-        if is_circle || is_ellipse {
+            self.ty = CurveType::BSplineCurve;
+            let bs = perform_approx(c, &self.plane, &self.direction)?;
+            self.set_approx_result(bs)?;
+        } else if is_circle || is_ellipse {
             let g = result_curve.expect("circle or ellipse");
             self.set_result(g, None)?;
-            if !self.keep_param {
-                let h = self.result_geom.clone().expect("result");
-                let par_first = c.first_parameter();
-                let par_last = c.last_parameter();
-                let pnt_first = self.pp(&c.value(par_first)?);
-                let pnt_last = self.pp(&c.value(par_last)?);
-                self.first_par = geomlib_tool_parameter(&h, &pnt_first, precision::confusion())?.1;
-                self.last_par = geomlib_tool_parameter(&h, &pnt_last, precision::confusion())?.1;
-                let period = self.result.as_ref().expect("result").period()?;
-                while self.last_par <= self.first_par {
-                    self.last_par += period;
-                }
+            let h = self.result_geom.clone().expect("result");
+            let par_first = c.first_parameter();
+            let par_last = c.last_parameter();
+            let pnt_first = self.pp(&c.value(par_first)?);
+            let pnt_last = self.pp(&c.value(par_last)?);
+            self.first_par = geomlib_tool_parameter(&h, &pnt_first, precision::confusion())?.1;
+            self.last_par = geomlib_tool_parameter(&h, &pnt_last, precision::confusion())?.1;
+            let period = self.result.as_ref().expect("result").period()?;
+            while self.last_par <= self.first_par {
+                self.last_par += period;
             }
         }
         Ok(())
     }
 
-    /// GetTrimmedResult(theProjCurve): the parameters of the projected end points on the line/parabola/hyperbola.
-    fn get_trimmed_result(&mut self, g: Curve) -> Result<()> {
+    /// GetTrimmedResult(theProjCurve)
+    fn get_trimmed_result(&mut self, c: &GeomAdaptorCurve, g: Curve) -> Result<()> {
         self.first_par = g.first_parameter();
         self.last_par = g.last_parameter();
-        let c = &self.curve;
         if !precision::is_infinite(c.first_parameter()) {
             let p = self.pp(&c.value(c.first_parameter())?);
             self.first_par = self.param_on(&g, &p)?;
@@ -457,6 +687,116 @@ impl ProjectOnPlane {
         })
     }
 
+    /// BuildParabolaByApex: None where OCCT returns false. The LProp evaluations go through the ShallowCopy with
+    /// myType = OtherCurve, i.e. the OnPlane functions on the source curve.
+    fn build_parabola_by_apex(&mut self, c: &GeomAdaptorCurve) -> Result<Option<Curve>> {
+        let af = c.parabola()?.focal();
+        let (pl, d) = (self.plane, self.direction);
+        let ev = move |u: f64, order: i32| other_curve_eval(c, &pl, &d, u, order);
+        let mut props = CLProps3d::new(&ev, 2, precision::confusion());
+        let mut solver = BrentMinimum::new(precision::p_confusion(), 100, 1.0e-12);
+        {
+            let mut mc = MaxCurvature { props: &mut props, err: None };
+            solver.perform(&mut mc, -10. * af, 0., 10. * af);
+            if let Some(e) = mc.err {
+                return Err(e);
+            }
+        }
+        if !solver.is_done() {
+            return Ok(None);
+        }
+        let at = solver.location()?;
+        props.set_parameter(at)?;
+        let p0 = props.pnt;
+        let dy = props.ensure(1)?;
+        let y_dir = Dir::from_vec(dy)?;
+        let curv = props.curvature()?;
+        if precision::is_infinite(curv) || curv < precision::confusion() {
+            return Ok(None);
+        }
+        let x_dir = props.normal()?;
+        let x_line = Lin::from_pnt_dir(p0, x_dir);
+        // Value(aT + 10 aF): myType is still OtherCurve here.
+        let p1 = on_plane_value(at + 10. * af, c, &self.plane, &self.direction)?;
+        let an_x = elclib::line_parameter(x_line.position(), &p1);
+        let an_y = x_line.distance(&p1);
+        let new_f = an_y * an_y / 4. / an_x;
+        let an_n = x_dir.crossed(&y_dir)?;
+        let a2 = Ax2::new(p0, an_n, x_dir)?;
+        // gce_MakeParab: not done for a negative focal (also NaN passes, as in OCCT).
+        if new_f < 0.0 {
+            return Ok(None);
+        }
+        let parab = Parab::new(a2, new_f)?;
+        self.ty = CurveType::Parabola;
+        Ok(Some(Parabola::from_parab(&parab).into()))
+    }
+
+    /// BuildHyperbolaByApex: None where OCCT returns false.
+    fn build_hyperbola_by_apex(&mut self, c: &GeomAdaptorCurve) -> Result<Option<Curve>> {
+        let (pl, d) = (self.plane, self.direction);
+        let ev = move |u: f64, order: i32| other_curve_eval(c, &pl, &d, u, order);
+        let mut props = CLProps3d::new(&ev, 2, precision::confusion());
+        let mut solver = BrentMinimum::new(precision::p_confusion(), 100, 1.0e-12);
+        {
+            let mut mc = MaxCurvature { props: &mut props, err: None };
+            solver.perform(&mut mc, -5., 0., 5.);
+            if let Some(e) = mc.err {
+                return Err(e);
+            }
+        }
+        if !solver.is_done() {
+            return Ok(None);
+        }
+        let at = solver.location()?;
+        props.set_parameter(at)?;
+        let curv = props.curvature()?;
+        if precision::is_infinite(curv) || curv < precision::confusion() {
+            return Ok(None);
+        }
+        let hypr = c.hyperbola()?;
+        let axe_ref = *hypr.position();
+        let p = self.pp(axe_ref.location());
+        let z = *self.plane.direction();
+        let p0 = props.pnt;
+        // gce_MakeDir: the default gp_Dir (Z) when it fails (StdFail_NotDone is compiled out).
+        let x_dir = if p.distance(&p0) <= occt_gp::gp::resolution() {
+            Dir::DZ
+        } else {
+            Dir::from_xyz(p0.xyz() - p.xyz())?
+        };
+        let d1 = props.ensure(1)?;
+        let y_dir = if d1.magnitude() <= occt_gp::gp::resolution() { Dir::DZ } else { Dir::from_vec(d1)? };
+        let maj_rad = p.distance(&p0);
+        let p1 = on_plane_value(at + 1., c, &self.plane, &self.direction)?;
+        let v = Vec3::from_points(&p, &p1);
+        let an_x = v.dot(&Vec3::from_dir(&x_dir));
+        let an_y = v.dot(&Vec3::from_dir(&y_dir));
+        let min_rad = an_y / (an_x * an_x / maj_rad / maj_rad - 1.).sqrt();
+        let a2 = Ax2::new(p, z, x_dir)?;
+        let h = Hypr::new(a2, maj_rad, min_rad)?;
+        self.ty = CurveType::Hyperbola;
+        Ok(Some(Hyperbola::from_hypr(&h).into()))
+    }
+
+    /// BuildByApprox(theLimitParameter)
+    fn build_by_approx(&mut self, c: &GeomAdaptorCurve, limit: f64) -> Result<()> {
+        self.ty = CurveType::BSplineCurve;
+        let bs = if precision::is_infinite(c.first_parameter()) || precision::is_infinite(c.last_parameter()) {
+            let f = cmax(-limit, c.first_parameter());
+            let l = cmin(limit, c.last_parameter());
+            let t = c.trim(f, l, precision::confusion())?;
+            perform_approx(&t, &self.plane, &self.direction)?
+        } else {
+            perform_approx(c, &self.plane, &self.direction)?
+        };
+        // anApproxCurve->FirstParameter() on a null handle: a crash in OCCT.
+        let b = bs.ok_or(Error::NoSuchObject("ProjLib_ProjectOnPlane::BuildByApprox: null approximation"))?;
+        self.first_par = b.first_parameter();
+        self.last_par = b.last_parameter();
+        self.set_result(b.into(), None)
+    }
+
     pub fn get_plane(&self) -> &Ax3 {
         &self.plane
     }
@@ -466,13 +806,14 @@ impl ProjectOnPlane {
     pub fn get_curve(&self) -> &GeomAdaptorCurve {
         &self.curve
     }
-    /// GetResult: the adaptor on the projected geometry.
     pub fn get_result(&self) -> Option<&GeomAdaptorCurve> {
         self.result.as_ref()
     }
-    /// The projected geometry (the curve myResult was loaded with).
     pub fn result_curve(&self) -> Option<&HCurve> {
         self.result_geom.as_ref()
+    }
+    pub fn is_approx(&self) -> bool {
+        self.is_approx
     }
     pub fn first_parameter(&self) -> f64 {
         if self.keep_param || self.is_approx {
@@ -531,18 +872,55 @@ impl ProjectOnPlane {
         }
         Ok(self.res()?.parabola()?)
     }
-    /// Bezier(): the projected Bezier curve (the geometry of myResult).
     pub fn bezier(&self) -> Result<HCurve> {
         if self.ty != CurveType::BezierCurve {
             return Err(Error::NoSuchObject("ProjLib_ProjectOnPlane:Bezier"));
         }
-        Ok(self.result_geom.clone().expect("result"))
+        self.result_geom.clone().ok_or(Error::NoSuchObject("ProjLib_ProjectOnPlane:Bezier"))
     }
-    /// BSpline(): the projected B-spline curve (the geometry of myResult).
     pub fn bspline(&self) -> Result<HCurve> {
         if self.ty != CurveType::BSplineCurve {
             return Err(Error::NoSuchObject("ProjLib_ProjectOnPlane:BSpline"));
         }
-        Ok(self.result_geom.clone().expect("result"))
+        self.result_geom.clone().ok_or(Error::NoSuchObject("ProjLib_ProjectOnPlane:BSpline"))
+    }
+}
+
+/// The evaluator of the ShallowCopy with myType = OtherCurve (EvalD0..D3 through the OnPlane functions).
+fn other_curve_eval(c: &GeomAdaptorCurve, pl: &Ax3, d: &Dir, u: f64, order: i32) -> Result<(Pnt, [Vec3; 3])> {
+    let z = Vec3::default();
+    Ok(match order {
+        0 => (on_plane_value(u, c, pl, d)?, [z; 3]),
+        1 => {
+            let r = on_plane_d1(u, c, pl, d)?;
+            (r.p, [r.d1, z, z])
+        }
+        2 => {
+            let r = on_plane_d2(u, c, pl, d)?;
+            (r.p, [r.d1, r.d2, z])
+        }
+        _ => {
+            let r = on_plane_d3(u, c, pl, d)?;
+            (r.p, [r.d1, r.d2, r.d3])
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parabola in a plane that stands on the plane of projection, with its axis along the normal, is seen as a line.
+    #[test]
+    fn a_parabola_seen_from_its_edge_is_a_line() {
+        let at = Ax2::new(Pnt::new(1., 2., 3.), Dir::DX, Dir::DZ).unwrap();
+        let c: HCurve = Arc::new(Parabola::from_parab(&Parab::new(at, 0.5).unwrap()).into());
+        let c = GeomAdaptorCurve::with_bounds(&c, -2., 5.).unwrap();
+        let p = ProjectOnPlane::along_normal(&Ax3::default(), &c, 1e-7, true).unwrap();
+        assert_eq!((p.get_type(), p.first_parameter(), p.last_parameter()), (CurveType::Line, -2., 5.));
+        for u in [-2., 0.3, 5.] {
+            let (on, seen) = (c.value(u).unwrap(), p.get_result().unwrap().value(u).unwrap());
+            assert!(seen.distance(&Pnt::new(on.x(), on.y(), 0.)) < 1e-14);
+        }
     }
 }

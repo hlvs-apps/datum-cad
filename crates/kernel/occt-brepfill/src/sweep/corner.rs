@@ -95,7 +95,7 @@ fn build_edge(c3d: &HCurve, c2d: &HCurve2d, s: &HSurface, vf: &Vertex, vl: &Vert
     let mk = MakeEdge::curve_vertices_params(c3d, vf, vl, f, l)?;
     let e = mk.edge()?.clone();
     bb.update_edge_pcurve(&e, Some(c2d.clone()), Some(s), &Location::default(), tol3d)?;
-    if AlgoTools::is_micro_edge(&e, true) {
+    if AlgoTools::is_micro_edge(&e, true).map_err(occt_bop::Error::from)? {
         bb.update_vertex_tol(vf, p1.distance(&p2))?;
         let at = |o| topods::vertex(&vf.as_shape().oriented(o));
         return flat(tol, &at(Orientation::Forward)?, &at(Orientation::Reversed)?);
@@ -333,7 +333,8 @@ impl Sweep<'_> {
         let turn = t1.angle(&t2)?;
         let mut sortant = None;
         if turn < self.my_ang_min {
-            let (f1, f2) = (self.frame_tangent(i1, false)?, self.frame_tangent(i2, true)?);
+            // OCCT looks at the end of the second piece too, not at its start: a path of one piece has no corner here.
+            let (f1, f2) = (self.frame_tangent(i1, false)?, self.frame_tangent(i2, false)?);
             if f1.angle(&f2)? < self.my_ang_min {
                 return Ok(true);
             }

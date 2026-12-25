@@ -19,6 +19,7 @@ static void run(const string& name, const TopoDS_Wire& spine0, const TopoDS_Shap
   const TopoDS_Shape spine = reread(spine0), profile = reread(profile0);
   const bool point = profile.ShapeType() == TopAbs_VERTEX;  // OCCT crashes when it is asked for the edge or the section of a lone vertex
   string j = "{\"name\":" + oracle::str(name) + ",\"spine\":" + shape_json(spine) + ",\"profile\":" + shape_json(profile) + ",\"mode\":" + std::to_string(mode) + ",\"c1\":" + yes(c1);
+  started = j;
   try {
     BRepOffsetAPI_MakePipe mk = mode < 0 ? BRepOffsetAPI_MakePipe(TopoDS::Wire(spine), profile)
                                          : BRepOffsetAPI_MakePipe(TopoDS::Wire(spine), profile, (GeomFill_Trihedron)mode, c1);

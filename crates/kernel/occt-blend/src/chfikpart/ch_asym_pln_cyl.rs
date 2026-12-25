@@ -11,19 +11,21 @@ use std::f64::consts::PI;
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, ConicalSurface, Curve, Line, Plane, Surface};
 use occt_gp::{
-    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin,
-    Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3, XYZ,
+    elclib, elslib, precision, Ax1, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
+    XYZ,
 };
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::{in_period, ChFiKPartDS};
+use crate::chfikpart::fcts::{in_period, index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 /// Port of `ChFiKPart_MakeChAsym` (plane / cylinder, circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_cyl_circ(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -57,10 +59,10 @@ pub fn make_ch_asym_pln_cyl_circ(
 
     let (pt_sp, dsp) = elclib::circle_d1(first, spine.position(), spine.radius());
     let dx = Dir::from_vec(Vec3::from_points(&or_pt, &pt_sp))?;
-    let dy = Dir::from_vec(dsp)?;
+    let dy = dir_unchecked(dsp);
     let (u, v) = elslib::cylinder_parameters(cyl.position(), cyl.radius(), &pt_sp);
     let (_pt_cyl, vu, vv) = elslib::cylinder_d1(u, v, cyl.position(), cyl.radius());
-    let mut dcyl = Dir::from_vec(vu.crossed(&vv))?;
+    let mut dcyl = dir_unchecked(vu.crossed(&vv));
     if or2 == Orientation::Reversed {
         dcyl.reverse();
     }
@@ -83,12 +85,8 @@ pub fn make_ch_asym_pln_cyl_circ(
         or_pt.z() + dis2 * dpl.z(),
     );
 
-    let vec1 = Dir::new(
-        or_pt.x() - pt_pl.x(),
-        or_pt.y() - pt_pl.y(),
-        or_pt.z() - pt_pl.z(),
-    )?;
-    let pt = Pnt::new(
+    let vec1 = Dir::new(or_pt.x() - pt_pl.x(), or_pt.y() - pt_pl.y(), or_pt.z() - pt_pl.z())?;
+    let mut pt = Pnt::new(
         or_pt.x() + dis1 * pos_pl.x_direction().x(),
         or_pt.y() + dis1 * pos_pl.x_direction().y(),
         or_pt.z() + dis1 * pos_pl.x_direction().z(),
@@ -126,10 +124,12 @@ pub fn make_ch_asym_pln_cyl_circ(
         gcon.set_position(con_ax3);
     }
 
-    data.change_surf(dstr.add_surface(Surface::Cone(gcon)));
+    data.change_surf(index_surface_in_ds(Surface::Cone(gcon), dstr));
 
-    let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
-    let mut nor_con = Dir::from_vec(deru.crossed(&derv))?;
+    // The point on the cone takes the place of the one that gave the angle.
+    let (deru, derv);
+    (pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
+    let mut nor_con = dir_unchecked(deru.crossed(&derv));
     *data.change_orientation() = if nor_con.dot(&norf) <= 0.0 {
         Orientation::Reversed
     } else {
@@ -146,10 +146,10 @@ pub fn make_ch_asym_pln_cyl_circ(
         g_cir_pln = Some(Curve::Circle(Circle::new(cir_ax2, rad)?));
         let (u, v) = elslib::plane_parameters(pos_pl, &pt);
         let p2d_pln = Pnt2d::new(u, v);
-        let d2d = Dir2d::new(
+        let d2d = dir2d_unchecked(
             dsp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             dsp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-        )?;
+        );
         let vx = Dir2d::from_vec(&Vec2d::from_points(&pt2d_pln, &p2d_pln))?;
         let ax2d_pln = Ax22d::new(pt2d_pln, vx, d2d);
         g_cir2d_pln = Some(Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?));
@@ -172,13 +172,13 @@ pub fn make_ch_asym_pln_cyl_circ(
         Orientation::Reversed
     };
 
-    let idx_pln = dstr.add_curve(g_cir_pln);
+    let idx_pln = index_curve_in_ds(g_cir_pln, dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+            .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx_pln, trans, g_cir2d_pln, Some(g_lin2d_ch1));
+            .set_interference(idx_pln, trans, g_cir2d_pln.map(Into::into), Some(g_lin2d_ch1.into()));
     }
 
     // Cylindrical face.
@@ -189,7 +189,7 @@ pub fn make_ch_asym_pln_cyl_circ(
     let (_pt, deru, derv) = elslib::cone_d1(0.0, 0.0, &con_ax3, con_rad, semi_angl);
     let g_lin2d_ch2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(p2dch, Dir2d::DX)));
 
-    nor_con = Dir::from_vec(deru.crossed(&derv))?;
+    nor_con = dir_unchecked(deru.crossed(&derv));
 
     let pt = Pnt::new(
         or_pt.x() + con_rad * dx.x(),
@@ -206,11 +206,11 @@ pub fn make_ch_asym_pln_cyl_circ(
         u = lu;
     }
     if u < fu || u > lu {
-        u = in_period(u, fu, fu + 2.0 * PI, tol);
+        u = in_period(u, fu, fu + 2.0 * PI, tol)?;
     }
 
     let (_pt, deru, derv) = elslib::cylinder_d1(u, v, cyl.position(), cyl.radius());
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let mut d2d_cyl = Dir2d::DX;
     if deru.dot(&Vec3::from_xyz(dy.xyz())) < 0.0 {
         d2d_cyl.reverse();
@@ -229,13 +229,13 @@ pub fn make_ch_asym_pln_cyl_circ(
         Orientation::Forward
     };
 
-    let idx_cyl = dstr.add_curve(Some(g_cir_cyl));
+    let idx_cyl = index_curve_in_ds(Some(g_cir_cyl), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl), Some(g_lin2d_ch2));
+            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl.into()), Some(g_lin2d_ch2.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl), Some(g_lin2d_ch2));
+            .set_interference(idx_cyl, trans, Some(g_lin2d_cyl.into()), Some(g_lin2d_ch2.into()));
     }
 
     Ok(true)
@@ -244,7 +244,7 @@ pub fn make_ch_asym_pln_cyl_circ(
 /// Port of `ChFiKPart_MakeChAsym` (plane / cylinder, linear spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_ch_asym_pln_cyl_lin(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -275,18 +275,12 @@ pub fn make_ch_asym_pln_cyl_lin(
     // Faithful OCCT quirk (`ChAsymPlnCyl.cxx:416`): `gp_XYZ::Multiplied(const gp_XYZ&)` is
     // elementwise multiplication, NOT dot product. Preserved verbatim for 0-ULP parity.
     let d = ax_cyl.direction().xyz();
-    let elem = XYZ::new(
-        loc_sp.x() * d.x(),
-        loc_sp.y() * d.y(),
-        loc_sp.z() * d.z(),
-    );
+    let elem = XYZ::new(loc_sp.x() * d.x(), loc_sp.y() * d.y(), loc_sp.z() * d.z());
     let temp = XYZ::new(d.x() * elem.x(), d.y() * elem.y(), d.z() * elem.z());
     let or_cyl = Pnt::from_xyz(loc.xyz() + temp);
 
     let mut tmp = Vec3::from_points(&or_spine, &or_cyl);
-    if (or2 == Orientation::Forward && cyl.direct())
-        || (or2 == Orientation::Reversed && !cyl.direct())
-    {
+    if (or2 == Orientation::Forward && cyl.direct()) || (or2 == Orientation::Reversed && !cyl.direct()) {
         tmp.reverse();
     }
 
@@ -307,8 +301,7 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     if is_dis_on_p {
         dis1 = dis;
-        let sin_al = angle.sin();
-        let cos_al = angle.cos();
+        let (sin_al, cos_al) = occt_gp::elclib::sin_cos(angle);
         let h = dis1 * sin_al;
         let cos_ah_oc = cos_a1 * sin_al + sin_a1 * cos_al;
         let mut sin_ah_oc = sin_a1 * sin_al - cos_a1 * cos_al;
@@ -331,7 +324,7 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     let alpha = 2.0 * (dis2 * 0.5 / ray).asin();
     let mut vec_temp = vec_transl_cyl.reversed();
-    let d_transl_cyl = Dir::from_vec(vec_transl_cyl)?;
+    let d_transl_cyl = dir_unchecked(vec_transl_cyl);
     if xdir.crossed(&d_transl_cyl)?.dot(&nor_f) < 0.0 {
         vec_temp.rotate(&Ax1::new(or_cyl, xdir), alpha);
     } else {
@@ -340,13 +333,12 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     let p_on_cyl = Pnt::from_xyz(or_cyl.xyz() + vec_temp.xyz());
     let (u_on_cyl, v_on_cyl) = elslib::cylinder_parameters(ax_cyl, cyl.radius(), &p_on_cyl);
-    let (p_on_cyl, du_on_cyl, dv_on_cyl) =
-        elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
+    let (p_on_cyl, du_on_cyl, dv_on_cyl) = elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
 
     if !is_dis_on_p {
         let mut corde = Vec3::from_points(&p_on_cyl, &or_spine);
         let t_cyl = du_on_cyl.crossed(&dv_on_cyl);
-        let mut t_cyl = Vec3::from_xyz(xdir.xyz()).crossed(&t_cyl);
+        let mut t_cyl = Vec3::from_dir(&xdir.crossed(&Dir::from_vec(t_cyl)?)?);
         t_cyl.normalize()?;
         corde.normalize()?;
         let cos_cor_tan = t_cyl.dot(&corde);
@@ -375,11 +367,11 @@ pub fn make_ch_asym_pln_cyl_lin(
     if !plandab {
         ydir.reverse();
     }
-    let zdir = Dir::from_vec(Vec3::from_xyz(xdir.xyz()).crossed(&ydir))?;
+    let zdir = xdir.crossed(&Dir::from_vec(ydir)?)?;
     let ax_ch = Ax3::new(p_on_pln, zdir, xdir)?;
 
     let chamfer = Plane::new(ax_ch);
-    data.change_surf(dstr.add_surface(Surface::Plane(chamfer)));
+    data.change_surf(index_surface_in_ds(Surface::Plane(chamfer), dstr));
 
     // Plane-chamfer edge.
     let v_pln_2d = Dir2d::new(xdir.dot(ax_pln.x_direction()), xdir.dot(ax_pln.y_direction()))?;
@@ -391,32 +383,28 @@ pub fn make_ch_asym_pln_cyl_lin(
 
     let nor_fil = *ax_ch.direction();
     let mut toreverse = nor_fil.dot(&nor_pln) <= 0.0;
-    let dir_pln_cyl = Dir::from_vec(Vec3::from_points(&p_on_pln, &p_on_cyl))?;
-    let dir_spln = Dir::from_vec(Vec3::from_points(&or_spine, &p_on_pln))?;
+    let dir_pln_cyl = dir_unchecked(Vec3::from_points(&p_on_pln, &p_on_cyl));
+    let dir_spln = dir_unchecked(Vec3::from_points(&or_spine, &p_on_pln));
     let pos_chamf_pln = dir_pln_cyl.dot(&dir_spln) > 0.0;
     if !is_dis_on_p && pos_chamf_pln {
         toreverse = !toreverse;
     }
 
-    *data.change_orientation() = if toreverse {
-        ofpl.reverse()
-    } else {
-        ofpl
-    };
+    *data.change_orientation() = if toreverse { ofpl.reverse() } else { ofpl };
 
     let mut trans = Orientation::Forward;
     if (!plandab && toreverse) || (plandab && !toreverse) {
         trans = Orientation::Reversed;
     }
-    let idx1 = dstr.add_curve(Some(Curve::Line(Line::from_lin(&c3d))));
+    let idx1 = index_curve_in_ds(Some(Curve::Line(Line::from_lin(&c3d))), dstr);
     let l_fac = Some(Curve2d::Line(Line2d::from_lin2d(&lin2d_pln)));
     let l_fil = Some(Curve2d::Line(Line2d::from_lin2d(&l_on_chamfer)));
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans, l_fac, l_fil);
+            .set_interference(idx1, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans, l_fac, l_fil);
+            .set_interference(idx1, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     }
 
     // Cylinder-chamfer edge.
@@ -431,8 +419,8 @@ pub fn make_ch_asym_pln_cyl_lin(
     let l_on_chamfer = Lin2d::new(Pnt2d::new(u, v_on_chamfer), Dir2d::DX);
 
     let (_p_on_cyl, deru, derv) = elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
-    let nor_cyl = Dir::from_vec(deru.crossed(&derv))?;
-    let dir_scyl = Dir::from_vec(Vec3::from_points(&or_spine, &p_on_cyl))?;
+    let nor_cyl = dir_unchecked(deru.crossed(&derv));
+    let dir_scyl = dir_unchecked(Vec3::from_points(&or_spine, &p_on_cyl));
     let pos_chamf_cyl = dir_pln_cyl.dot(&dir_scyl) < 0.0;
     let mut toreverse = nor_fil.dot(&nor_cyl) <= 0.0;
     if is_dis_on_p && pos_chamf_cyl {
@@ -443,15 +431,15 @@ pub fn make_ch_asym_pln_cyl_lin(
     if (!plandab && toreverse) || (plandab && !toreverse) {
         trans = Orientation::Forward;
     }
-    let idx2 = dstr.add_curve(Some(Curve::Line(Line::from_lin(&c3d))));
+    let idx2 = index_curve_in_ds(Some(Curve::Line(Line::from_lin(&c3d))), dstr);
     let l_fac = Some(Curve2d::Line(Line2d::from_lin2d(&lin2d_cyl)));
     let l_fil = Some(Curve2d::Line(Line2d::from_lin2d(&l_on_chamfer)));
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans, l_fac, l_fil);
+            .set_interference(idx2, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans, l_fac, l_fil);
+            .set_interference(idx2, trans, l_fac.map(Into::into), l_fil.map(Into::into));
     }
 
     Ok(true)

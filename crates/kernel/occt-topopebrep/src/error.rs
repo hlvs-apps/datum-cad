@@ -76,5 +76,7 @@ from_below!(
     occt_check,
     occt_approx,
     occt_approx2,
-    occt_projapprox
+    occt_projapprox,
+    occt_gce,
+    occt_geomint
 );

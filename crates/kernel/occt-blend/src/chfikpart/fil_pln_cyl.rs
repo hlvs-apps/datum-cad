@@ -11,15 +11,16 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use occt_geom::geom2d::{Circle2d, Curve2d, Line2d};
 use occt_geom::{Circle, Curve, CylindricalSurface, Line, SphericalSurface, Surface, ToroidalSurface};
 use occt_gp::{
-    elclib, elslib, precision, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln,
-    Pnt, Pnt2d, Vec2d, Vec3,
+    elclib, elslib, precision, Ax22d, Ax3, Circ, Cylinder, Dir, Dir2d, Lin, Lin2d, Pln, Pnt, Pnt2d, Vec2d, Vec3,
 };
 use occt_intana::QuadQuadGeo;
 use occt_topo::Orientation;
 
 use crate::chfids::ChFiDSSurfData;
-use crate::chfikpart::fcts::{in_period, ChFiKPartDS};
+use crate::chfikpart::fcts::{in_period, index_curve_in_ds, index_surface_in_ds};
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::{dir2d_unchecked, dir_unchecked};
 
 fn reverse_ori(o: Orientation) -> Orientation {
     match o {
@@ -32,7 +33,7 @@ fn reverse_ori(o: Orientation) -> Orientation {
 /// Port of `ChFiKPart_MakeFillet` (plane / cylinder along a line spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_cyl_lin(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -56,9 +57,7 @@ pub fn make_fillet_pln_cyl_lin(
     let plan_offset = pln.translated(&Vec3::from_xyz(nor_f.xyz()).multiplied(radius));
 
     let mut r_off = cyl.radius();
-    if (or2 == Orientation::Forward && cyl.direct())
-        || (or2 == Orientation::Reversed && !cyl.direct())
-    {
+    if (or2 == Orientation::Forward && cyl.direct()) || (or2 == Orientation::Reversed && !cyl.direct()) {
         r_off += radius;
     } else if radius < r_off {
         r_off -= radius;
@@ -121,7 +120,7 @@ pub fn make_fillet_pln_cyl_lin(
         ax_fil.y_reverse();
     }
     let fillet = Surface::Cylinder(CylindricalSurface::new(ax_fil, radius)?);
-    data.change_surf(dstr.add_surface(fillet));
+    data.change_surf(index_surface_in_ds(fillet, dstr));
 
     // Edge plane-Fillet.
     let v_pln_2d = Dir2d::new(
@@ -140,7 +139,7 @@ pub fn make_fillet_pln_cyl_lin(
     let l_fac = Curve2d::Line(Line2d::from_lin2d(&lin2d_pln));
     let l_fil = Curve2d::Line(Line2d::from_lin2d(&l_on_fillet));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_fillet, v, &ax_fil, radius);
-    let nor_fil = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_fil = dir_unchecked(deru.crossed(&derv));
     let toreverse = nor_fil.dot(&nor_pln) <= 0.0;
     *data.change_orientation() = if toreverse { reverse_ori(ofpl) } else { ofpl };
 
@@ -149,13 +148,13 @@ pub fn make_fillet_pln_cyl_lin(
     } else {
         Orientation::Forward
     };
-    let idx1 = dstr.add_curve(Some(l3d));
+    let idx1 = index_curve_in_ds(Some(l3d), dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans1, Some(l_fac), Some(l_fil));
+            .set_interference(idx1, trans1, Some(l_fac.into()), Some(l_fil.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans1, Some(l_fac), Some(l_fil));
+            .set_interference(idx1, trans1, Some(l_fac.into()), Some(l_fil.into()));
     }
 
     // Edge cylinder-Fillet.
@@ -175,22 +174,22 @@ pub fn make_fillet_pln_cyl_lin(
     let l_fac = Curve2d::Line(Line2d::from_lin2d(&lin2d_cyl));
     let l_fil = Curve2d::Line(Line2d::from_lin2d(&l_on_fillet));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_fillet, v, &ax_fil, radius);
-    let nor_fil = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_fil = dir_unchecked(deru.crossed(&derv));
     let (_p, deru, derv) = elslib::cylinder_d1(u_on_cyl, v_on_cyl, ax_cyl, cyl.radius());
-    let nor_cyl = Dir::from_vec(deru.crossed(&derv))?;
+    let nor_cyl = dir_unchecked(deru.crossed(&derv));
     let toreverse = nor_fil.dot(&nor_cyl) <= 0.0;
     let trans2 = if (toreverse && plandab) || (!toreverse && !plandab) {
         Orientation::Forward
     } else {
         Orientation::Reversed
     };
-    let idx2 = dstr.add_curve(Some(l3d));
+    let idx2 = index_curve_in_ds(Some(l3d), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans2, Some(l_fac), Some(l_fil));
+            .set_interference(idx2, trans2, Some(l_fac.into()), Some(l_fil.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans2, Some(l_fac), Some(l_fil));
+            .set_interference(idx2, trans2, Some(l_fac.into()), Some(l_fil.into()));
     }
     Ok(true)
 }
@@ -198,7 +197,7 @@ pub fn make_fillet_pln_cyl_lin(
 /// Port of `ChFiKPart_MakeFillet` (plane / cylinder along a circular spine).
 #[allow(clippy::too_many_arguments)]
 pub fn make_fillet_pln_cyl_circ(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     pln: &Pln,
     cyl: &Cylinder,
@@ -249,9 +248,9 @@ pub fn make_fillet_pln_cyl_circ(
     }
     let dx_raw = Dir::from_vec(Vec3::from_points(&or, &pt_sp))?;
     let dx = dp.crossed(&dx_raw.crossed(&dp)?)?;
-    let dy = Dir::from_vec(d_sp)?;
+    let dy = dir_unchecked(d_sp);
     let (_pt_cyl, vu, vv) = elslib::cylinder_d1(u, v, cyl.position(), cyl.radius());
-    let mut dc = Dir::from_vec(vu.crossed(&vv))?;
+    let mut dc = dir_unchecked(vu.crossed(&vv));
     if or2 == Orientation::Reversed {
         dc.reverse();
     }
@@ -281,10 +280,10 @@ pub fn make_fillet_pln_cyl_circ(
     }
     if c1sphere {
         let gsph = Surface::Sphere(SphericalSurface::new(fil_ax3, radius)?);
-        data.change_surf(dstr.add_surface(gsph));
+        data.change_surf(index_surface_in_ds(gsph, dstr));
     } else {
         let gtor = Surface::Torus(ToroidalSurface::new(fil_ax3, rad, radius)?);
-        data.change_surf(dstr.add_surface(gtor));
+        data.change_surf(index_surface_in_ds(gtor, dstr));
     }
 
     let mut p = Pnt::new(
@@ -311,7 +310,7 @@ pub fn make_fillet_pln_cyl_circ(
         nf
     } else {
         let (_, deru, derv) = elslib::torus_d1(u_fil, v_fil, &fil_ax3, rad, radius);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     };
     let p2d_fil = Pnt2d::new(0.0, v_fil);
     *data.change_orientation() = if nor_fil.dot(&df) <= 0.0 {
@@ -325,15 +324,11 @@ pub fn make_fillet_pln_cyl_circ(
     let (g_circ_pln, g_circ2d_pln) = if !c1sphere {
         let (up, vp) = elslib::plane_parameters(pos_pl, &p);
         let p2d_pln = Pnt2d::new(up, vp);
-        let d2d = Dir2d::new(
+        let d2d = dir2d_unchecked(
             d_sp.dot(&Vec3::from_xyz(pos_pl.x_direction().xyz())),
             d_sp.dot(&Vec3::from_xyz(pos_pl.y_direction().xyz())),
-        )?;
-        let ax2d_pln = Ax22d::new(
-            c2d_pln,
-            Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?,
-            d2d,
         );
+        let ax2d_pln = Ax22d::new(c2d_pln, Dir2d::from_vec(&Vec2d::from_points(&c2d_pln, &p2d_pln))?, d2d);
         let gc2d = Curve2d::Circle(Circle2d::from_ax22d(ax2d_pln, rad)?);
         circ_ax2.set_location(c_pln);
         let gc = Curve::Circle(Circle::new(circ_ax2, rad)?);
@@ -356,13 +351,13 @@ pub fn make_fillet_pln_cyl_circ(
     } else {
         Orientation::Reversed
     };
-    let idx1 = dstr.add_curve(g_circ_pln);
+    let idx1 = index_curve_in_ds(g_circ_pln, dstr);
     if plandab {
         data.change_interference_on_s1()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     } else {
         data.change_interference_on_s2()
-            .set_interference(idx1, trans1, g_circ2d_pln, Some(g_lin2d_fil1));
+            .set_interference(idx1, trans1, g_circ2d_pln.map(Into::into), Some(g_lin2d_fil1.into()));
     }
 
     // Cylindrical face.
@@ -383,10 +378,10 @@ pub fn make_fillet_pln_cyl_circ(
     let p2d_fil2 = Pnt2d::new(0.0, v_fil2);
     nor_fil = if c1sphere {
         let (_, deru, derv) = elslib::sphere_d1(0.0, v_fil2, &fil_ax3, cylrad);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     } else {
         let (_, deru, derv) = elslib::torus_d1(0.0, v_fil2, &fil_ax3, rad, radius);
-        Dir::from_vec(deru.crossed(&derv))?
+        dir_unchecked(deru.crossed(&derv))
     };
     let g_lin2d_fil2 = Curve2d::Line(Line2d::from_lin2d(&Lin2d::new(p2d_fil2, Dir2d::DX)));
     let (mut uc, vc) = elslib::cylinder_parameters(cyl.position(), cyl.radius(), &p);
@@ -399,10 +394,10 @@ pub fn make_fillet_pln_cyl_circ(
         uc = lu;
     }
     if uc < fu || uc > lu {
-        uc = in_period(uc, fu, fu + 2.0 * PI, tol);
+        uc = in_period(uc, fu, fu + 2.0 * PI, tol)?;
     }
     let (_, deru, derv) = elslib::cylinder_d1(uc, vc, cyl.position(), cyl.radius());
-    let norcyl = Dir::from_vec(deru.crossed(&derv))?;
+    let norcyl = dir_unchecked(deru.crossed(&derv));
     let mut d2d_cyl = Dir2d::DX;
     if deru.dot(&Vec3::from_xyz(dy.xyz())) < 0.0 {
         d2d_cyl.reverse();
@@ -421,13 +416,13 @@ pub fn make_fillet_pln_cyl_circ(
     } else {
         Orientation::Forward
     };
-    let idx2 = dstr.add_curve(Some(g_circ_cyl));
+    let idx2 = index_curve_in_ds(Some(g_circ_cyl), dstr);
     if plandab {
         data.change_interference_on_s2()
-            .set_interference(idx2, trans2, Some(g_lin2d_cyl), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_cyl.into()), Some(g_lin2d_fil2.into()));
     } else {
         data.change_interference_on_s1()
-            .set_interference(idx2, trans2, Some(g_lin2d_cyl), Some(g_lin2d_fil2));
+            .set_interference(idx2, trans2, Some(g_lin2d_cyl.into()), Some(g_lin2d_fil2.into()));
     }
     Ok(true)
 }

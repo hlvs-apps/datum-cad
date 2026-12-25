@@ -279,6 +279,12 @@ impl TangentialDeflection {
     }
 
     fn perform_curve<C: GcCurve + ?Sized>(&mut self, c: &C) -> Result<()> {
+        // Other than OCCT (DEPARTURES.md), which goes on for ever on a range without an end, or until the memory is full.
+        const MAX_STEPS: usize = 4_000_000;
+        let mut steps = 0;
+        if !(self.last_u - self.first_u).is_finite() {
+            return Err(Error::Domain("GCPnts_TangentialDeflection: a range without an end"));
+        }
         let mut u1 = self.first_u;
         let ltol = precision::confusion();
         let mut atol = 1.0e-2 * self.angular_deflection;
@@ -407,6 +413,10 @@ impl TangentialDeflection {
             let mut correction = true;
             let mut too_small = false;
             loop {
+                steps += 1;
+                if steps > MAX_STEPS {
+                    return Err(Error::NotDone("GCPnts_TangentialDeflection: too many points"));
+                }
                 if need_check {
                     idx[1] = interval_idx(u2, &intervs, idx[0]);
                     if idx[1] > idx[0] {

@@ -173,10 +173,8 @@ impl GProps {
             }
         }
         let jac = Jacobi::new(&diag).map_err(|_| Error::NotDone("math_Jacobi"))?;
-        let ixx = jac.value(1).map_err(|_| Error::NotDone("math_Jacobi"))?;
-        let iyy = jac.value(2).map_err(|_| Error::NotDone("math_Jacobi"))?;
-        let izz = jac.value(3).map_err(|_| Error::NotDone("math_Jacobi"))?;
-        let v = jac.vectors().map_err(|_| Error::NotDone("math_Jacobi"))?;
+        let (moments, v) = jac.unchecked();
+        let (ixx, iyy, izz) = (moments[1], moments[2], moments[3]);
         let vxx = Vec3::new(v.value(1, 1), v.value(2, 1), v.value(3, 1));
         let vyy = Vec3::new(v.value(1, 2), v.value(2, 2), v.value(3, 2));
         let vzz = Vec3::new(v.value(1, 3), v.value(2, 3), v.value(3, 3));

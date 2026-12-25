@@ -24,6 +24,7 @@ occt-classify = { path = "../occt-classify" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
 
 [dev-dependencies]
+occt-gprop = { path = "../occt-gprop" }
 occt-prim = { path = "../occt-prim" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }

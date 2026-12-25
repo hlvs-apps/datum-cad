@@ -21,6 +21,7 @@
 )]
 
 pub mod error;
+pub mod brep_tool;
 pub use occt_approx::{app_cont, compute_cline};
 pub mod curve;
 pub mod compute_approx;

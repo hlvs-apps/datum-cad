@@ -596,6 +596,9 @@ impl<'a> GenExtCS<'a> {
             a += step_v;
         }
         self.surf_pnts = surface_grid(self.s, &us, &vs)?;
+        if self.surf_pnts.is_empty() {
+            return Err(Error::Domain("Extrema_GenExtCS: a surface without points"));
+        }
         Ok(())
     }
 

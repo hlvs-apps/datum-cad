@@ -23,6 +23,7 @@ fn wo(rat: bool, v: &mut [f64]) -> Option<&mut [f64]> {
 fn modification() {
     let mut a = Agreement::default();
     let mut counts = [0usize; 8];
+    let mut not_compared = 0;
     for case in golden("bspl_modify") {
         if case["kind"] == "bezier" {
             let poles = fs(&case["poles"]);
@@ -58,7 +59,15 @@ fn modification() {
         let amo = if flat { None } else { Some(&am[..]) };
         let prep = b::prepare_insert_knots(d, per, k, m, &ak, amo, 0.0, add);
         assert_eq!(prep.is_some(), case["ins_ok"].as_bool().unwrap());
-        if let Some((nbp, nbk)) = prep {
+        // With another number of poles than the multiplicities say, OCCT wrote past its arrays (DEPARTURES.md).
+        let occt_fits = prep.is_none() || {
+            let mults = ints(&case["ins_m"]);
+            let sum: i32 = mults.iter().sum();
+            let poles = if per { sum - mults[0] } else { sum - d - 1 };
+            poles as usize * 3 == fs(&case["ins_p"]).len()
+        };
+        not_compared += u32::from(!occt_fits);
+        if let (Some((nbp, nbk)), true) = (prep, occt_fits) {
             let mut p = vec![[0.0; 3]; nbp as usize];
             let mut nw = vec![0.0; nbp as usize];
             let mut kk = vec![0.0; nbk as usize];
@@ -173,6 +182,7 @@ fn modification() {
             }
         }
     }
+    assert!(not_compared < 5, "{not_compared} insertions that OCCT miscounted");
     eprintln!("insert {} insert1 {} raise {} remove {} degree {} unperiodize {} trim {} bezier {}", counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7]);
     a.assert_within("BSplCLib modification", 0);
 }

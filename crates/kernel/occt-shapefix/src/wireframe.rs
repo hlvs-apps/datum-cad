@@ -35,6 +35,8 @@ pub struct SmallEdges {
     pub multi: MapOfShape,
 }
 
+const SMALL_EDGE: &str = "FixWireframe.FixSmallEdges.MSG0";
+
 fn is_manifold(e: &Shape) -> bool {
     matches!(e.orientation(), Orientation::Forward | Orientation::Reversed)
 }
@@ -296,6 +298,9 @@ impl ShapeFixWireframe {
                 self.note_gaps(sfw.statuses.gaps3d, Status::Done1, Status::Fail1);
                 sfw.fix_gaps2d()?;
                 self.note_gaps(sfw.statuses.gaps2d, Status::Done2, Status::Fail2);
+                if decode_status(sfw.statuses.gaps3d | sfw.statuses.gaps2d, Status::Done) {
+                    self.root.warn(&w, "FixWireframe.FixFixWireGaps.MSG0");
+                }
             }
         }
         for w in Explorer::new(&self.shape, ShapeEnum::Wire, ShapeEnum::Face) {
@@ -304,13 +309,16 @@ impl ShapeFixWireframe {
             sfw.fix_reorder(false)?;
             sfw.fix_gaps3d()?;
             self.note_gaps(sfw.statuses.gaps3d, Status::Done1, Status::Fail1);
+            if decode_status(sfw.statuses.gaps3d, Status::Done) {
+                self.root.warn(&w, "FixWireframe.FixFixWireGaps.MSG0");
+            }
         }
         if !self.status_wire_gaps(Status::Done) {
             return Ok(false);
         }
 
         self.shape = ctx.apply(&self.shape);
-        same_parameter(&self.shape, false, 0.)?;
+        same_parameter(&self.shape, false, 0., None)?;
         let mut sfe = ShapeFixEdge::new();
         let mut finish = |sfw: &mut ShapeFixWire, wire: &Shape| -> Result<()> {
             sfw.fix_reorder(false)?;
@@ -450,6 +458,7 @@ impl ShapeFixWireframe {
             let new_shape = ctx.apply(&face);
             if !new_shape.is_null() && first_child(&new_shape).is_none() {
                 ctx.remove(&new_shape);
+                self.root.warn(&face, "FixWireframe.FixSmallEdges.MSG2");
             }
         }
         for w in Explorer::new(&self.shape, ShapeEnum::Wire, ShapeEnum::Face) {
@@ -460,7 +469,7 @@ impl ShapeFixWireframe {
             ctx.replace(v, n);
         }
         self.shape = ctx.apply(&self.shape);
-        same_parameter(&self.shape, false, 0.)?;
+        same_parameter(&self.shape, false, 0., None)?;
         Ok(self.status_small_edges(Status::Done))
     }
 
@@ -574,6 +583,7 @@ impl ShapeFixWireframe {
                 let (stays, goes) = if replace_first { (&edge1, &edge2) } else { (&edge2, &edge1) };
                 ctx.replace(stays, &edge3);
                 ctx.remove(goes);
+                self.root.warn(goes, SMALL_EDGE);
                 let place = if take_next { next } else { prev };
                 sfw.wire_data().set(&edge3, place);
                 let mut saw = match face {
@@ -633,6 +643,7 @@ impl ShapeFixWireframe {
                 sfw.fix_degenerated_edge(at)?;
                 let (new1, new2) = (ctx.apply(&tmp1), ctx.apply(&tmp2));
                 ctx.remove(&removed);
+                self.root.warn(&removed, SMALL_EDGE);
                 found.small.remove(&removed);
                 for e in [&removed, &tmp1, &tmp2] {
                     unbind(&mut found.edge_to_faces, e);
@@ -669,6 +680,7 @@ impl ShapeFixWireframe {
                 if list2.len() == 1 && sae.first_vertex(ed).is_same(&sae.last_vertex(ed)) {
                     sfw.wire_data().remove(index);
                     ctx.remove(ed);
+                    self.root.warn(ed, SMALL_EDGE);
                     found.small.remove(ed);
                     unbind(&mut found.edge_to_faces, ed);
                     self.status_small_edges |= encode_status(Status::Done2);
@@ -682,9 +694,11 @@ impl ShapeFixWireframe {
             if found.small.contains(&edge) {
                 sfw.wire_data().remove(1);
                 ctx.remove(&edge);
+                self.root.warn(&edge, SMALL_EDGE);
                 found.small.remove(&edge);
                 unbind(&mut found.edge_to_faces, &edge);
                 ctx.remove(wire);
+                self.root.warn(wire, "FixWireframe.FixSmallEdges.MSG1");
                 self.status_small_edges |= encode_status(Status::Done2);
             }
         } else {

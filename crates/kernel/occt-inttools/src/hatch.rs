@@ -104,6 +104,29 @@ impl PointOnElement {
         Ok(PointOnElement { p, kind })
     }
 
+    /// Index(): the element.
+    pub fn index(&self) -> i32 {
+        self.p.index
+    }
+
+    pub fn parameter(&self) -> f64 {
+        self.p.param
+    }
+
+    /// Position(): at the start of the element, at its end, or inside it.
+    pub fn position(&self) -> Orientation {
+        self.p.position
+    }
+
+    pub fn intersection_type(&self) -> IntersectionType {
+        self.kind
+    }
+
+    /// StateBefore() and StateAfter().
+    pub fn states(&self) -> (State, State) {
+        (self.p.before, self.p.after)
+    }
+
     fn is_different(&self, other: &Self, confusion: f64) -> bool {
         (self.p.param - other.p.param).abs() > confusion
             || self.p.index != other.p.index
@@ -134,6 +157,24 @@ impl PointOnHatching {
 
     pub fn parameter(&self) -> f64 {
         self.p.param
+    }
+
+    pub fn set_parameter(&mut self, param: f64) {
+        self.p.param = param;
+    }
+
+    pub fn position(&self) -> Orientation {
+        self.p.position
+    }
+
+    /// StateBefore() and StateAfter().
+    pub fn states(&self) -> (State, State) {
+        (self.p.before, self.p.after)
+    }
+
+    /// The elements that pass there, `Point(1)` first.
+    pub fn points(&self) -> &[PointOnElement] {
+        &self.points
     }
 
     fn add_point(&mut self, point: &PointOnElement, confusion: f64) {
@@ -502,6 +543,35 @@ impl Hatcher {
 
     pub fn domains(&self, ind_h: i32) -> &[Domain] {
         self.hatchings.get(&ind_h).map_or(&[], |h| &h.domains)
+    }
+
+    /// Domain(IndH, IDom), from 1.
+    pub fn domain(&self, ind_h: i32, i_dom: i32) -> Result<&Domain> {
+        let i = usize::try_from(i_dom).ok().and_then(|i| i.checked_sub(1));
+        i.and_then(|i| self.domains(ind_h).get(i)).ok_or(Error::OutOfRange("Geom2dHatch_Hatcher::Domain"))
+    }
+
+    /// The same domain to change. The C++ has only the constant one; who writes to it casts.
+    pub fn change_domain(&mut self, ind_h: i32, i_dom: i32) -> Result<&mut Domain> {
+        let i = usize::try_from(i_dom).ok().and_then(|i| i.checked_sub(1));
+        let domains = &mut self.change_hatching(ind_h)?.domains;
+        i.and_then(|i| domains.get_mut(i)).ok_or(Error::OutOfRange("Geom2dHatch_Hatcher::Domain"))
+    }
+
+    pub fn hatching_curve(&self, ind_h: i32) -> Result<&Geom2dAdaptorCurve> {
+        Ok(&self.hatching(ind_h)?.curve)
+    }
+
+    /// Point(IndH, IndP) for all points of a hatching.
+    pub fn points(&self, ind_h: i32) -> &[PointOnHatching] {
+        self.hatchings.get(&ind_h).map_or(&[], |h| &h.points)
+    }
+
+    /// Trim(Curve): adds a hatching and trims it.
+    pub fn trim_curve(&mut self, curve: Geom2dAdaptorCurve) -> Result<i32> {
+        let ind_h = self.add_hatching(curve);
+        self.trim(ind_h)?;
+        Ok(ind_h)
     }
 
     /// Trims a hatching by every element.
@@ -884,22 +954,4 @@ fn domains_between(
         }
     }
     (true, status)
-}
-
-impl PointOnHatching {
-    /// The points of the elements that meet the hatching here.
-    pub fn points(&self) -> &[PointOnElement] {
-        &self.points
-    }
-}
-
-impl PointOnElement {
-    /// The number of the element.
-    pub fn index(&self) -> i32 {
-        self.p.index
-    }
-    /// The parameter on the element.
-    pub fn parameter(&self) -> f64 {
-        self.p.param
-    }
 }

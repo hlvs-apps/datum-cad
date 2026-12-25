@@ -51,7 +51,7 @@ fn says(lines: &str) -> String {
 /// What occt-probe says about a body with this volume.
 fn body(prefix: &str, volume: f64) -> String {
     let lines = format!(
-        "solids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid 1\nvolume_plain {volume}\nvolume {volume}\narea 100\n\
+        "solids 1\nfaces 4\nopen_shells 0\nloose 0\nvalid 1\nvolume_plain {volume}\nvolume {volume}\narea 1000\n\
          face_types 4x4\npoints_wrong 0 of 300"
     );
     lines.lines().map(|l| format!("{prefix}{l}\n")).collect()
@@ -89,16 +89,19 @@ fn a_slightly_wrong_volume_fails_the_bench() {
 #[test]
 fn a_lost_line_fails_the_bench() {
     let written = format!("{}written 1\n{}end ok", body("", 874.336294), body("back_", 874.336294));
-    let meshed = format!("{}mesh_volume 523\nfaces_without_mesh 0\nmesh_off_formula 0.01\nend ok", body("", 523.598776));
-    let of_every_body = ["solids", "open_shells", "loose", "valid", "points_wrong"];
+    let meshed = format!(
+        "{}mesh_volume 523\nfaces_without_mesh 0\nmesh_off_surface 0.01\nmesh_off_formula 0.01\nend ok",
+        body("", 523.598776)
+    );
+    let of_every_body = ["solids", "open_shells", "loose", "valid", "volume ", "volume_plain", "area", "points_wrong"];
     let lines = |case: &'static str, said: &str, more: &[&'static str]| {
         assert!(!fails(case, said), "{case}");
         let lost: Vec<&str> = of_every_body.iter().chain(more).copied().filter(|name| !fails(case, &without(said, name))).collect();
         assert!(lost.is_empty(), "{case}: nobody misses {lost:?}");
     };
-    lines(RINGS, &rings(RINGS_VOLUME), &["volume"]);
-    lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_points_wrong", "back_"]);
-    lines("mesh-ball", &meshed, &["mesh_volume", "faces_without_mesh", "mesh_off_formula"]);
+    lines(RINGS, &rings(RINGS_VOLUME), &[]);
+    lines("step-box-with-bore", &written, &["back_solids", "back_valid", "back_area", "back_points_wrong", "back_"]);
+    lines("mesh-ball", &meshed, &["mesh_volume", "faces_without_mesh", "mesh_off_surface", "mesh_off_formula"]);
 }
 
 /// A program that dies after the box has not done what it was asked for.
@@ -139,4 +142,52 @@ fn the_files_of_the_cases_are_in_the_repository() {
     missing.sort();
     missing.dedup();
     assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// The volume without a tolerance (`BRepGProp::VolumeProperties(s, props)`) is not exact, so it cannot be held to the
+/// formula as the other one is; but it may not become anything at all without a word.
+#[test]
+fn a_lost_volume_fails_the_bench() {
+    let right = rings(RINGS_VOLUME);
+    let line = |name: &str| right.lines().find(|l| l.starts_with(name)).unwrap().to_string();
+    for (name, wrong) in [("volume_plain", "0"), ("volume_plain", "unknown: failed"), ("volume ", "0"), ("volume ", "unknown: failed")] {
+        assert!(fails(RINGS, &right.replace(&line(name), &format!("{} {wrong}", name.trim()))), "{name} {wrong}");
+    }
+}
+
+/// How far off the plain volume of a right body is, is written down: farther off is worse, or an error.
+#[test]
+fn a_plain_volume_that_is_farther_off_fails_the_bench() {
+    let known = "pairs\trings-000-fuse\tinexact\tplain volume 611 for 630.6421\t{\"plain volume\": 19.2}\n";
+    let plain = |v: &str| says(&rings(RINGS_VOLUME).replace(&format!("volume_plain {RINGS_VOLUME}"), &format!("volume_plain {v}")));
+    assert!(!is_worse_than(known, RINGS, &plain("611.4")));
+    assert!(!is_worse_than(known, RINGS, &plain("630.6")));
+    for wrong in ["600", "NaN", "unknown: failed"] {
+        assert!(is_worse_than(known, RINGS, &plain(wrong)), "{wrong}");
+    }
+}
+
+/// What has no formula is held to what every body has: an area that a ball of the volume has at least, and one solid.
+#[test]
+fn a_wrong_area_or_number_of_solids_fails_the_bench() {
+    let said = format!("{}back_{}written 1\nend ok", body("", 874.336294), body("back_", 874.336294).trim_start_matches("back_"));
+    assert!(!fails("step-box-with-bore", &said));
+    for (right, wrong) in [("\narea 1000", "\narea 0"), ("\narea 1000", "\narea 1001"), ("back_solids 1", "back_solids 2")] {
+        assert!(said.contains(right) && fails("step-box-with-bore", &said.replacen(right, wrong, 1)), "{wrong}");
+    }
+}
+
+#[test]
+fn a_box_without_numbers_fails_the_bench() {
+    let tight = "box_tight -11 -11 -7 11 11 7\nend ok";
+    assert!(!fails("box-ring-tilted", &format!("box_plain -11 -11 -7 11 11 7\n{tight}")));
+    for plain in ["NaN NaN NaN NaN NaN NaN", "-11 -11", ""] {
+        assert!(fails("box-ring-tilted", &format!("box_plain {plain}\n{tight}")), "{plain:?}");
+    }
+}
+
+/// A kind that is written wrong, in a script or by hand, is no bench that passed.
+#[test]
+fn a_bench_without_cases_fails() {
+    assert!(!run_against("", "pears", "exit 0").status.success());
 }
