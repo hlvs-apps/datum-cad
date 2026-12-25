@@ -2,7 +2,9 @@
 //! `Transfer_Binder` and the classes derived from it that STEP uses.
 
 use crate::entities::{Any, Handle, Ref};
+use crate::error::{Result, StepError};
 use crate::interface::Check;
+use occt_geom::HCurve;
 use occt_topo::Shape;
 
 /// `Transfer_StatusExec`.
@@ -23,6 +25,8 @@ pub enum BinderResult {
     Shape(Shape),
     /// `Transfer_SimpleBinderOfTransient`.
     Transient(Ref<Any>),
+    /// The same with a `Geom_Curve`: what a curve of the file became, so that all its edges share it.
+    Curve(HCurve),
     /// `Transfer_TransientListBinder`.
     TransientList(Vec<Ref<Any>>),
 }
@@ -49,8 +53,39 @@ impl Binder {
         Self { results: vec![BinderResult::Transient(entity)], exec: StatusExec::Done, ..Self::default() }
     }
 
+    pub fn curve(curve: HCurve) -> Self {
+        Self { results: vec![BinderResult::Curve(curve)], exec: StatusExec::Done, ..Self::default() }
+    }
+
     pub fn has_result(&self) -> bool {
         !self.results.is_empty()
+    }
+
+    /// `AddFail`.
+    pub fn add_fail(&mut self, text: impl Into<String>) {
+        self.exec = StatusExec::Error;
+        self.check.add_fail(text);
+    }
+
+    /// The shape, if that is the first result (`Handle(TransferBRep_ShapeBinder)::DownCast(binder)->Result()`).
+    pub fn own_shape(&self) -> Option<&Shape> {
+        match self.results.first() {
+            Some(BinderResult::Shape(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// `TransferBRep_ShapeBinder::SetResult`: puts another shape in the place of the first result.
+    pub fn set_shape(&mut self, shape: Shape) -> Result<()> {
+        if self.used {
+            return Err(StepError::raised("Binder : SetResult, Result is Already Set and Used"));
+        }
+        self.exec = StatusExec::Done;
+        match self.results.first_mut() {
+            Some(first) => *first = BinderResult::Shape(shape),
+            None => self.results.push(BinderResult::Shape(shape)),
+        }
+        Ok(())
     }
 
     /// `AddResult`: puts the results of `next` behind those that are there. A binder that had none becomes `next`.
@@ -71,6 +106,14 @@ impl Binder {
     /// `TransferBRep::ShapeResult`: the first shape.
     pub fn shape_result(&self) -> Option<&Shape> {
         self.results.iter().find_map(|r| if let BinderResult::Shape(s) = r { Some(s) } else { None })
+    }
+
+    /// The curve, if that is the first result.
+    pub fn curve_result(&self) -> Option<&HCurve> {
+        match self.results.first() {
+            Some(BinderResult::Curve(c)) => Some(c),
+            _ => None,
+        }
     }
 
     /// The entity, if that is the first result (`FindTransient`).

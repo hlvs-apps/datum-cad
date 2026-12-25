@@ -1,12 +1,17 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `XSAlgo_ShapeProcessor` and `DE_ShapeFixParameters`: the healing of shapes after reading and before writing.
-//!
-//! It is to call the crate `occt-shapeprocess`, which is ported beside this one.
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
+//! `XSAlgo_ShapeProcessor` and `DE_ShapeFixParameters`: the healing of shapes after reading and before writing, which the
+//! crate `occt-shapeprocess` does. The messages of the healing about single shapes are not kept there.
 
-use super::{FinderProcess, TransientProcess};
-use crate::error::{Result, StepError};
-use occt_topo::{Edge, Face, Shape, ShapeEnum};
+use std::sync::Arc;
+
+use super::{Binder, BinderResult, FinderProcess, TransientProcess};
+use crate::error::{OrNull, Result, StepError};
+use occt_brepbuilder::MakeEdge;
+use occt_brepbuilder2::reshape::ReShape;
+use occt_shapeanalysis::prelude::*;
+use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
+use occt_shapefix::ShapeFixEdge;
+use occt_shapeprocess::shape_process::{perform, Operation, ShapeContext};
 
 /// `DE_ShapeFixParameters`. A mode is -1 (`FixOrNot`: the tool decides), 0 (`NotFix`) or 1 (`Fix`).
 #[derive(Clone, Debug, PartialEq)]
@@ -56,30 +61,222 @@ pub struct ShapeOperations {
 }
 
 /// `XSAlgo_ShapeProcessor`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ShapeProcessor {
     pub parameters: ShapeFixParameters,
+    /// What became of the parts of the last shape that was healed (`GetContext()->Map()`).
+    modified: IndexedDataMapOfShape<Shape>,
+    /// The operators that failed on it, and with what. The others did their work.
+    pub failed: Vec<String>,
+}
+
+/// A number as `%g` writes it: the healing gets its tolerances through a text and loses all digits but six.
+fn six_digits(x: f64) -> String {
+    format!("{x:.5e}")
 }
 
 impl ShapeProcessor {
     /// Heals a shape, with the tolerance and the largest tolerance of the file in [`ShapeProcessor::parameters`]. The new
     /// shapes of old ones are kept for [`ShapeProcessor::merge_transfer_info`].
     pub fn process_shape(&mut self, shape: &Shape, operations: ShapeOperations) -> Result<Shape> {
-        Err(StepError::NotImplemented("XSAlgo_ShapeProcessor::ProcessShape"))
+        self.modified = IndexedDataMapOfShape::new();
+        self.failed.clear();
+        if shape.is_null() {
+            return Ok(shape.clone());
+        }
+        let p = &self.parameters;
+        let mut context = ShapeContext::new(shape);
+        context.until = p.detalization_level;
+        context.non_manifold = p.non_manifold;
+        context.resources.set("FixShape.Tolerance3d", six_digits(p.tolerance3d));
+        context.resources.set("FixShape.MaxTolerance3d", six_digits(p.max_tolerance3d));
+        context.resources.set("FixShape.MinTolerance3d", six_digits(p.min_tolerance3d));
+        for (name, mode) in &p.modes {
+            context.resources.set(&format!("FixShape.{name}"), mode);
+        }
+        let mut wanted = Vec::new();
+        for (on, operation) in [
+            (operations.fix_shape, Operation::FixShape),
+            (operations.split_common_vertex, Operation::SplitCommonVertex),
+            (operations.direct_faces, Operation::DirectFaces),
+        ] {
+            if on {
+                wanted.push(operation);
+            }
+        }
+        let done = perform(&mut context, &wanted);
+        for (operation, error) in &context.failed {
+            let error = StepError::from(error.clone());
+            if error.is_unported() {
+                return Err(error);
+            }
+            self.failed.push(format!("{}: {error}", operation.name()));
+        }
+        self.modified = context.map().clone();
+        Ok(if done { context.result().clone() } else { shape.clone() })
     }
 
     /// Puts the healed shapes into the results of the entities from place `first` on.
     pub fn merge_transfer_info(&self, tp: &mut TransientProcess, first: usize) -> Result<()> {
-        Err(StepError::NotImplemented("XSAlgo_ShapeProcessor::MergeTransferInfo(Transfer_TransientProcess)"))
+        if self.modified.is_empty() {
+            return Ok(());
+        }
+        for place in first.max(1)..=tp.process.nb_mapped() {
+            let Some(binder) = tp.process.map_item_mut(place) else { continue };
+            let Some(original) = binder.own_shape().filter(|s| !s.is_null()).cloned() else { continue };
+            if let Some(modified) = self.modified.seek(&original) {
+                binder.set_shape(modified.clone())?;
+            } else if !original.location().is_identity() {
+                if let Some(modified) = self.modified.seek(&original.located(Location::default())) {
+                    binder.set_shape(modified.clone())?;
+                }
+            } else {
+                // Some of its edges may have changed.
+                let mut reshape = ReShape::new();
+                let mut has_modified_edges = false;
+                for edge in Explorer::find(&original, ShapeEnum::Edge) {
+                    if let Some(modified) = self.modified.seek(&edge) {
+                        has_modified_edges = true;
+                        reshape.replace(&edge, modified);
+                    }
+                }
+                if has_modified_edges {
+                    binder.set_shape(reshape.apply(&original, ShapeEnum::Shape)?)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Gives the original shapes the entities of the healed ones.
     pub fn merge_transfer_info_written(&self, fp: &mut FinderProcess) -> Result<()> {
-        Err(StepError::NotImplemented("XSAlgo_ShapeProcessor::MergeTransferInfo(Transfer_FinderProcess)"))
+        for (original, result) in self.modified.iter() {
+            let binder = match fp.find(result) {
+                Some(binder) => binder.clone(),
+                None => {
+                    let mut binder = Binder::shape(result.clone());
+                    // A shape that was split gets the entities of its pieces.
+                    if original.shape_type() > result.shape_type() {
+                        let mut list = Vec::new();
+                        let mut last = Shape::default();
+                        for sub in TIter::of(result) {
+                            if let Some(entity) = fp.process.find_transient(&sub) {
+                                list.push(entity);
+                                last = sub;
+                            }
+                        }
+                        match list.len() {
+                            0 => {}
+                            1 => binder = Binder::shape(last),
+                            _ => binder.results.push(BinderResult::TransientList(list)),
+                        }
+                    }
+                    binder
+                }
+            };
+            match fp.process.find(original) {
+                None => fp.process.bind(original, binder)?,
+                Some(_) => fp.process.find_else_bind(original).add_result(binder),
+            }
+        }
+        Ok(())
     }
 
-    /// Whether the curve of an edge on a face fits its curve in space and its vertices.
-    pub fn check_pcurve(edge: &Edge, face: &Face, precision: f64, is_seam: bool) -> Result<bool> {
-        Err(StepError::NotImplemented("XSAlgo_ShapeProcessor::CheckPCurve"))
+    /// Whether the curve of an edge on a face fits its curve in space and its vertices. One that does not is taken away, one
+    /// that does nearly is mended. `is_never_same`: no edge counts as one whose curves have the same parameter before it was
+    /// looked at (`Interface_Static "read.stdsameparameter.mode"`).
+    pub fn check_pcurve(edge: &Edge, face: &Face, precision: f64, is_seam: bool, is_never_same: bool) -> Result<bool> {
+        let analyzer = ShapeAnalysisEdge::new();
+        let (Some(curve2d), u1, u2) = analyzer.pcurve_face(edge, face, false) else { return Ok(false) };
+        let surface = bt::surface_transformed(face)?.or_null("the surface of a face")?;
+        let (su1, su2, sv1, sv2) = surface.bounds();
+        let (p1, p2) = (curve2d.value(u1)?, curve2d.value(u2)?);
+        // One that goes further round than the surface does.
+        let (dx, dy) = ((p1.x() - p2.x()).abs(), (p1.y() - p2.y()).abs());
+        if dx / 8. > (su2 / 6. - su1 / 6.) || dy / 8. > (sv2 / 6. - sv1 / 6.) {
+            ShapeBuildEdge::new().remove_pcurve_face(edge, face);
+            return Ok(false);
+        }
+
+        let (curve3d, c1, c2) = analyzer.curve3d(edge, false);
+        let (s1, s2) = (surface.value(p1.x(), p1.y())?, surface.value(p2.x(), p2.y())?);
+        let (v1, v2) = (top_exp::first_vertex(edge, false), top_exp::last_vertex(edge, false));
+        let (e1, e2) = match &curve3d {
+            Some(c) => (c.value(c1)?, c.value(c2)?),
+            None => (point_of(&v1)?, point_of(&v2)?),
+        };
+        if e1.distance(&s1) > precision || e2.distance(&s2) > precision {
+            ShapeBuildEdge::new().remove_pcurve_face(edge, face);
+            return Ok(false);
+        }
+
+        // An edge of its own shows how far the two curves are apart.
+        if curve3d.is_none() {
+            return Ok(false);
+        }
+        let mut tmp = make_edge_on_curve(edge)?;
+        let b = Builder;
+        if is_seam {
+            let seam = match analyzer.pcurve_face(&edge.reversed(), face, false).0 {
+                Some(c) if !Arc::ptr_eq(&c, &curve2d) => c,
+                _ => Arc::new((*curve2d).clone()),
+            };
+            b.update_edge_pcurves_face(&tmp, Some(curve2d), Some(seam), face, 0.)?;
+        } else {
+            b.update_edge_pcurve_face(&tmp, Some(curve2d), face, 0.)?;
+        }
+        b.range_face(&tmp, face, u1, u2)?;
+        b.same_range(&tmp, false)?;
+        if is_never_same {
+            b.same_parameter(&tmp, false)?;
+        }
+        let mut fixer = ShapeFixEdge::new();
+        fixer.fix_same_parameter(&tmp, 0.)?;
+        let mut tolerance = bt::tolerance_edge(&tmp);
+        let mut same_range = bt::same_range(&tmp);
+        let mut same_parameter = bt::same_parameter(&tmp);
+
+        // A new curve is computed if they are too far apart. The better one is taken.
+        let limit = 2. * precision;
+        if tolerance > (if limit < 1. { limit } else { 1. }) || !same_range {
+            let projected = make_edge_on_curve(edge)?;
+            fixer.fix_add_pcurve_face(&projected, face, is_seam, precision)?;
+            fixer.fix_same_parameter(&projected, 0.)?;
+            let other = bt::tolerance_edge(&projected);
+            if other < tolerance || !same_range {
+                same_range = bt::same_range(&projected);
+                same_parameter = bt::same_parameter(&projected);
+                tolerance = other;
+                tmp = projected;
+            }
+        }
+
+        let (curve2d, u1, u2) = analyzer.pcurve_face(&tmp, face, false);
+        if is_seam {
+            let (seam, _, _) = analyzer.pcurve_face(&tmp.reversed(), face, false);
+            let (first, second) = if edge.orientation() == Orientation::Reversed { (seam, curve2d) } else { (curve2d, seam) };
+            b.update_edge_pcurves_face(edge, first, second, face, tolerance)?;
+        } else {
+            b.update_edge_pcurve_face(edge, curve2d, face, tolerance)?;
+        }
+        b.update_vertex_tol(&v1, tolerance)?;
+        b.update_vertex_tol(&v2, tolerance)?;
+        b.range_face(edge, face, u1, u2)?;
+        if bt::same_range(edge) {
+            b.same_range(edge, same_range)?;
+        }
+        if bt::same_parameter(edge) {
+            b.same_parameter(edge, same_parameter)?;
+        }
+        Ok(true)
     }
+}
+
+/// `MakeEdgeOnCurve`: an edge with the curve in space of another one, and nothing else of it. Null: it has none.
+fn make_edge_on_curve(source: &Edge) -> Result<Edge> {
+    let (Some(curve), first, last) = ShapeAnalysisEdge::new().curve3d(source, false) else { return Ok(Edge::default()) };
+    let (p1, p2) = (curve.value(first)?, curve.value(last)?);
+    let edge = MakeEdge::curve_points_params(&curve, &p1, &p2, first, last)?.edge()?.clone();
+    ShapeBuildEdge::new().set_range_3d(&edge, first, last);
+    Ok(edge)
 }

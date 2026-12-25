@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use crate::entities::step_geom::CartesianPoint;
 use crate::entities::step_shape::TopologicalRepresentationItem;
 use crate::entities::Ref;
+use crate::error::Result;
+use crate::transfer::TransientProcess;
 use occt_geom::Shape as Continuity;
 use occt_topo::{Edge, Shape, Vertex};
 
@@ -52,3 +54,19 @@ pub struct Tool {
     pub curves2d: ContinuityCounts,
     pub curves3d: ContinuityCounts,
 }
+
+impl Tool {
+    /// `Bind`: keeps a shape for an item, here and as its result in the process.
+    pub fn bind<T: Into<TopologicalRef>>(&mut self, item: T, shape: &Shape, tp: &mut TransientProcess) -> Result<()> {
+        let item = item.into();
+        self.shapes.insert(item, shape.clone());
+        tp.set_shape_result(item, shape)
+    }
+
+    /// `Find`, `IsBound`.
+    pub fn find(&self, item: impl Into<TopologicalRef>) -> Option<&Shape> {
+        self.shapes.get(&item.into())
+    }
+}
+
+pub type TopologicalRef = Ref<TopologicalRepresentationItem>;

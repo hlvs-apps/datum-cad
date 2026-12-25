@@ -25,6 +25,7 @@ pub mod gcpnts;
 pub mod history;
 pub mod make_edge;
 pub mod make_edge2d;
+pub mod make_face;
 pub mod make_shell;
 pub mod make_wire;
 pub mod modifier;

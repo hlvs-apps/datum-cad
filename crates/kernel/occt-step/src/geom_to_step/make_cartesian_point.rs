@@ -11,6 +11,7 @@ pub fn make_cartesian_point(model: &mut StepModel, p: &Pnt, factor: f64) -> Ref<
     model.make(CartesianPoint::new3d("", p.x() / factor, p.y() / factor, p.z() / factor))
 }
 
-pub fn make_cartesian_point2d(model: &mut StepModel, p: &Pnt2d, factor: f64) -> Ref<CartesianPoint> {
-    model.make(CartesianPoint::new2d("", p.x() / factor, p.y() / factor))
+/// Points in the parameters of a surface have no unit.
+pub fn make_cartesian_point2d(model: &mut StepModel, p: &Pnt2d) -> Ref<CartesianPoint> {
+    model.make(CartesianPoint::new2d("", p.x(), p.y()))
 }

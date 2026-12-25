@@ -21,6 +21,7 @@ pub mod hermit;
 pub mod geom_convert;
 pub mod geom2d_convert;
 pub mod comp_bezier_surfaces;
+pub mod units;
 mod trig;
 
 pub use conic::{ConicToBSplineCurve, ParameterisationType};
