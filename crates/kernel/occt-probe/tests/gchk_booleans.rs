@@ -194,6 +194,13 @@ fn edges_without_a_curve_in_space_do_not_stop_the_program() {
     assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_edges_without_a_curve_in_space_do_not_stop_the_program() {
+    let bad = differences("gchk_booleans_bare_many", same_body);
+    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// The two ways of intersecting that are not OCCT's (DEPARTURES.md: near_parallel_starts, close_seam_gaps) must not make
 /// a result worse than OCCT's. Only what OCCT gets right is asked for here, and only the points.
 fn no_worse_than_occt(name: &str) {

@@ -220,6 +220,9 @@ pub fn run(a: &[String]) -> R<()> {
     }
     let r = occt_bopds::Algo::options(&f).report();
     r.errors().iter().for_each(|e| println!("error {}", e.kind.as_str()));
+    if let Some(why) = f.failure() {
+        eprintln!("{why}");
+    }
     r.warnings().iter().for_each(|e| println!("warning {}", e.kind.as_str()));
     if f.has_errors() {
         return Ok(());

@@ -591,7 +591,7 @@ fn update_closed_pcurve(
     };
     let p = surf.value(us1, vs1)?;
 
-    let Some(t) = ctx.nearest_parameter_on_edge(&p, e_new)? else { return Ok(1) };
+    let Some(t) = ctx.project_point_on_edge(&p, e_new)? else { return Ok(1) };
     let d1_old = c2d_old_ct.d1(t)?;
     let (p2d, v2d) = (d1_old.p, d1_old.d1);
     let mut c2d_new = (*c2d_old_ct).clone();

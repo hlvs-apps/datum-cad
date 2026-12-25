@@ -21,7 +21,9 @@ def designs(first, part, faults, *what):
 PARTS = {
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
-                  "gchk_booleans_leaning": ["json", "18-59", "18-55"],
+                  "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
+                  "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
+                  "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
                   "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
     "gchk_measure": {"gchk_measure": ["40"]},
