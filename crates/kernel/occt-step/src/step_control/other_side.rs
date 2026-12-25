@@ -6,7 +6,7 @@
 //! body that it makes is compared with the file. If one with some of these faces on the other side fits the file better, the item is
 //! translated and healed once more, and these faces are put where the file says.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::entities::step_shape::FaceSurface;
@@ -16,7 +16,7 @@ use crate::transfer::Sides;
 use occt_check::Analyzer;
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{GeomSurface, Surface};
-use occt_gp::{Pnt, Vec3};
+use occt_gp::{Pnt, Pnt2d, Vec3};
 use occt_gprop::{surface_properties, volume_properties};
 use occt_shapeanalysis::prelude::{as_e, as_f, as_v, as_w, point_of, surface_of, tol_of, WireData};
 use occt_shapeanalysis::shape_analysis::{ShapeAnalysisEdge, ShapeAnalysisSurface};
@@ -104,23 +104,24 @@ pub(super) struct Judged {
     /// Which of `Sides::faces` are at a pole or go round it.
     at_pole: Vec<bool>,
     is_half_unknown: Vec<bool>,
-    /// Those of `Sides::faces` that are no faces any more.
-    broken: BTreeSet<usize>,
+    /// Those of `Sides::faces` that are no faces any more, with how bad that is (`Cost::faults`).
+    broken: BTreeMap<usize, usize>,
     /// There is nothing inside of what came out.
     is_empty: bool,
     /// It has more or fewer solids than the file.
     has_other_solids: bool,
 }
 
-/// Whether there is nothing inside, how many faces are broken, whether solids are lost, and how many flags of the file are wrong.
-/// The least is the best.
-pub(super) type Cost = (bool, usize, bool, usize);
-
-pub(super) const PERFECT: Cost = (false, 0, false, 0);
-
-pub(super) fn is_sound(cost: Cost) -> bool {
-    !cost.0 && cost.1 == 0
+/// How far a body is from what the file says. The least is the best.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Cost {
+    /// There is nothing inside.
+    pub is_empty: bool,
+    /// For each wrong flag 2, for each broken face 5, but only 3 if its borders cross a little, and 3 for solids that are lost.
+    faults: usize,
 }
+
+pub(super) const PERFECT: Cost = Cost { is_empty: false, faults: 0 };
 
 /// Flags of a file that are wrong all at once: that of every face, that of every bound.
 type AllTurned = (bool, bool);
@@ -155,7 +156,7 @@ impl Judged {
         let all = map_of_faces(body);
         let of_solids: Vec<_> = if has_other_solids { Vec::new() } else { solids.iter().map(map_of_faces).collect() };
 
-        let mut judged = Self { shells: Vec::new(), at_pole, is_half_unknown, broken: BTreeSet::new(), is_empty: false, has_other_solids };
+        let mut judged = Self { shells: Vec::new(), at_pole, is_half_unknown, broken: BTreeMap::new(), is_empty: false, has_other_solids };
         for shell in told {
             if !shell.faces.iter().any(|(f, _)| numbers.seek(f).is_some_and(|&i| is_asked[i])) {
                 continue;
@@ -168,7 +169,7 @@ impl Judged {
                 let made = modified.seek(before).map_or_else(|| vec![before.clone()], faces_of);
                 let after: Vec<Face> = made.iter().filter_map(|f| now.seek(f)).cloned().collect();
                 if after.is_empty() {
-                    judged.broken.extend(number);
+                    judged.broken.extend(number.map(|i| (i, BROKEN)));
                     continue;
                 }
                 let is_turned = after[0].orientation() != before.orientation();
@@ -183,10 +184,11 @@ impl Judged {
                     is_whole,
                 });
                 if let Some(i) = number.filter(|&i| judged.at_pole[i]) {
-                    let is_sound = |f: &Face| is_sound_face(f, *is_behind && !is_whole, precision);
-                    let has_lost_pole = || goes_to_pole(before, precision) && !after.iter().any(|f| goes_to_pole(f, precision));
-                    if !after.iter().all(is_sound) || has_lost_pole() {
-                        judged.broken.insert(i);
+                    let faults = after.iter().map(|f| faults_of(f, *is_behind && !is_whole, precision)).max().unwrap_or(0);
+                    let has_lost_pole = goes_to_pole(before, precision) && !after.iter().any(|f| goes_to_pole(f, precision));
+                    let faults = if has_lost_pole { BROKEN } else { faults };
+                    if faults > 0 {
+                        judged.broken.insert(i, faults);
                     }
                 }
             }
@@ -204,7 +206,8 @@ impl Judged {
     }
 
     pub fn cost(&self) -> Cost {
-        (self.is_empty, self.broken.len(), self.has_other_solids, self.nb_wrong())
+        let broken: usize = self.broken.values().sum();
+        Cost { is_empty: self.is_empty, faults: broken + 3 * usize::from(self.has_other_solids) + 2 * self.nb_wrong() }
     }
 
     /// How many flags of the file have to be wrong if this is the body.
@@ -247,14 +250,14 @@ impl Judged {
         best
     }
 
-    /// Other bodies that the file may mean, the likeliest first. The last ones count only if there is no sound body yet: `true`.
+    /// Other bodies that the file may mean, the likeliest first. The last ones count only if the others have nothing inside: `true`.
     pub fn others(&self, model: &StepModel, sides: &Sides) -> Vec<(Sides, bool)> {
         let entity = |i: usize| sides.faces[i].entity;
         let halves: Vec<usize> = (0..sides.faces.len()).filter(|&i| self.is_half_unknown[i]).collect();
         // Those that did not become what the file says. That may be the reason why others were turned.
         let looks = self.shells.iter().flat_map(|(_, faces)| faces);
         let partly_turned = looks.filter(|f| f.is_partly_turned).filter_map(|f| f.number).filter(|&i| self.at_pole[i]);
-        let bad: BTreeSet<Ref<FaceSurface>> = self.broken.iter().copied().chain(partly_turned).chain(halves.iter().copied()).map(entity).collect();
+        let bad: BTreeSet<Ref<FaceSurface>> = self.broken.keys().copied().chain(partly_turned).chain(halves.iter().copied()).map(entity).collect();
         let mut other = bad.clone();
         let mut with_turned_border = BTreeSet::new();
         for (is_cavity, faces) in &self.shells {
@@ -289,7 +292,7 @@ impl Judged {
             None => Vec::new(),
         };
         // It may also be the broken face itself about which the file is wrong.
-        let broken: BTreeSet<_> = self.broken.iter().map(|&i| entity(i)).collect();
+        let broken: BTreeSet<_> = self.broken.keys().map(|&i| entity(i)).collect();
         let last = (broken.len() == 1).then(|| sides(BTreeSet::new(), (broken.clone(), broken)));
         let first = ways.into_iter().map(|way| sides(BTreeSet::new(), way)).chain(with_halves);
         first.map(|s| (s, false)).chain(last.map(|s| (s, true))).collect()
@@ -302,14 +305,18 @@ fn price(all_turned: AllTurned, is_cavity: bool) -> usize {
     if is_cavity || all_turned == (false, false) { 0 } else { 2 }
 }
 
-/// Whether a face at a pole is one: its wires close on the surface and do not cross, and it does not go on behind the pole, unless
-/// it `may_go_behind`.
-fn is_sound_face(face: &Face, may_go_behind: bool, precision: f64) -> bool {
-    let is_degenerated = |e: Shape| bt::degenerated(&as_e(&e));
-    let has_pole = Explorer::new(face, ShapeEnum::Edge, ShapeEnum::Shape).any(is_degenerated);
+/// What a face counts that is none (`Cost::faults`).
+const BROKEN: usize = 5;
+
+/// What is wrong with a face at a pole (`Cost::faults`): its wires do not close on the surface, or it goes on behind the pole though
+/// it does not `may_go_behind`, or its borders cross.
+fn faults_of(face: &Face, may_go_behind: bool, precision: f64) -> usize {
+    if !outline_of(face).is_some_and(|o| o.is_closed && (may_go_behind || !goes_behind_pole(face, &o, precision))) {
+        return BROKEN;
+    }
+    let has_pole = Explorer::new(face, ShapeEnum::Edge, ShapeEnum::Shape).any(|e| bt::degenerated(&as_e(&e)));
     let is_valid = || Analyzer::new(face, true).and_then(|a| a.is_valid_shape()).unwrap_or(false);
-    let is_on_one_side = |outline: &Outline| may_go_behind || !goes_behind_pole(face, outline, precision);
-    outline_of(face).is_some_and(|o| o.is_closed && is_on_one_side(&o)) && (!has_pole || is_valid())
+    if has_pole && !is_valid() { 3 } else { 0 }
 }
 
 /// How the wires of a face lie on its surface.
@@ -342,9 +349,13 @@ fn outline_of(face: &Face) -> Option<Outline> {
             outline.is_closed &= !bt::degenerated(&data.edge(i)) || (end.x() - start.x()).abs() < 1.05 * (u2 - u1);
             ends.push((start, end));
         }
-        let before = ends.iter().cycle().skip(ends.len().saturating_sub(1));
-        outline.is_closed &= ends.iter().zip(before).all(|(e, b)| {
-            (e.0.x() - b.1.x()).abs() < 0.05 * (u2 - u1) && (e.0.y() - b.1.y()).abs() < 0.05 * (v2 - v1)
+        // Some wires have their edges in another order: where one ends, another one begins.
+        let is_near = |p: &Pnt2d, q: &Pnt2d| (p.x() - q.x()).abs() < 0.05 * (u2 - u1) && (p.y() - q.y()).abs() < 0.05 * (v2 - v1);
+        let nb = ends.len();
+        let mut is_taken = vec![false; nb];
+        outline.is_closed &= ends.iter().enumerate().all(|(i, (_, end))| {
+            let next = (1..=nb).map(|k| (i + k) % nb).find(|&j| !is_taken[j] && is_near(&ends[j].0, end));
+            next.inspect(|&j| is_taken[j] = true).is_some()
         });
     }
     outline.is_closed &= area > -LITTLE;
