@@ -20,10 +20,12 @@ use serde_json::{json, Value};
 const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     // OCCT's box of a part of a ring is too small, and the ring is not intersected (`add_far_torus_points`).
     ("offset3d_bodies_all", "b504", &[28, 30]),
+    // OCCT's pcurve of a section on a torus is off by more than 0.001 (`pcurve_through_points`).
+    ("offset3d_bodies_all", "b579", &[24]),
 ];
 
 /// Runs in which edges are intersected with faces for minutes or longer, in OCCT too.
-const FOR_MINUTES: &[(&str, &str, &[usize])] = &[("offset3d_bodies", "b13", &[2])];
+const FOR_MINUTES: &[(&str, &str, &[usize])] = &[("offset3d_bodies", "b13", &[2]), ("offset3d_bodies_all", "b551", &[1])];
 
 fn is_in(list: &[(&str, &str, &[usize])], golden: &str, body: &str, run: usize) -> bool {
     list.iter().any(|(g, n, runs)| *g == golden && *n == body && runs.contains(&run))
