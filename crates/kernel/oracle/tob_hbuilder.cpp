@@ -8,8 +8,9 @@
 //
 // With `approx` it does the same and approximates the curves of the section.
 //
-// With `parts` the two are shells, open shells, faces, compounds or solids, and often lie on one cylinder. Then
-// GFillPointTopologyPVS is called too for edges that are not of the section, which Perform and MergeShapes never do.
+// With `parts` the two are shells, open shells, faces, compounds or solids, and often lie on one cylinder. The faces of
+// the edges are prepared (FDSCNX_Prepare), as TopOpeBRep_DSFiller leaves them. Then GFillPointTopologyPVS is called too
+// for edges that are not of the section, which Perform and MergeShapes never do.
 //
 // With `bounded` it is a fillet or chamfer again, on a body whose faces are B-splines: ChFi3d extends the surface of a
 // face at the end of the fillet and gives it to the data structure.
@@ -61,6 +62,7 @@
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_DataStructure.hxx>
 #include <TopOpeBRepDS_EdgeVertexInterference.hxx>
+#include <TopOpeBRepDS_connex.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 #include <TopOpeBRepDS_ShapeShapeInterference.hxx>
 #include <TopOpeBRepDS_SolidSurfaceInterference.hxx>
@@ -480,6 +482,14 @@ static TopoDS_Shape spline_prism() {
   w.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 12, 0), p(1)));
   return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(w.Wire()).Face(), gp_Vec(0, 0, 7)).Shape();
 }
+// A piece of the cylinder of radius 6 whose face goes over the end of the period.
+static TopoDS_Shape sector() {
+  gp_Circ c(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 6);
+  TopoDS_Edge arc = BRepBuilderAPI_MakeEdge(c, 4.0, 8.0);
+  TopoDS_Vertex a = TopExp::FirstVertex(arc), z = TopExp::LastVertex(arc);
+  BRepBuilderAPI_MakeWire w(arc, BRepBuilderAPI_MakeEdge(z, a));
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(w.Wire()).Face(), gp_Vec(0, 0, 11)).Shape();
+}
 static std::vector<std::pair<std::string, TopoDS_Shape>> bodies() {
   std::vector<std::pair<std::string, TopoDS_Shape>> l;
   auto box = [](double x, double y, double z, double dx, double dy, double dz) { return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), dx, dy, dz).Shape(); };
@@ -594,7 +604,8 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
   // On the cylinder: the bodies of radius 6 around the axis z.
   bool round = parts && r.next() % 2;
   auto pick = [&]() -> std::pair<std::string, TopoDS_Shape> {
-    const auto& body = l[round ? 8 + 2 * size_t(r.next() % 2) + size_t(r.next() % 2) : size_t(r.next() % l.size())];
+    const size_t of_radius_6[] = {8, 10, 11, l.size() - 1, l.size() - 1};
+    const auto& body = l[round ? of_radius_6[r.next() % 5] : size_t(r.next() % l.size())];
     return parts ? part_of(body, r) : body;
   };
   auto [na, a] = pick();
@@ -620,6 +631,7 @@ static void pair(const std::string& name, const std::vector<std::pair<std::strin
     i1 = HDS->DS().Shape(a, false);
     i2 = HDS->DS().Shape(c, false);
     FC2D_Prepare(DS.Shape(i1, false), DS.Shape(i2, false));
+    if (parts) FDSCNX_Prepare(DS.Shape(i1, false), DS.Shape(i2, false), copied->HDS);
     on_copy = hb;
     record += perform_on_copy() + ",\"merged\":[";
     TopAbs_State ops[3][2] = {{TopAbs_OUT, TopAbs_OUT}, {TopAbs_IN, TopAbs_IN}, {TopAbs_OUT, TopAbs_IN}};
@@ -642,6 +654,7 @@ int main(int argc, char** argv) {
   std::vector<int> cases;
   for (int i = 0; argc > 2 && i < std::atoi(argv[2]); i++) cases.push_back(std::atoi(argv[1]) + i);
   auto l = bodies();
+  if (parts) l.push_back({"sector", sector()});
   if (bounded) for (auto& [name, body] : l) body = BRepBuilderAPI_NurbsConvert(body, true).Shape();
   std::printf("{\"oracle\":\"tob_hbuilder\",\"occt\":\"8.0.2\",\"cases\":[\n");
   bool first = true;

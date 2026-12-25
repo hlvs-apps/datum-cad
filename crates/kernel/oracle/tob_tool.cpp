@@ -738,6 +738,13 @@ static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::R
           l += (l.empty() ? "" : ",") + std::to_string(int(k.CompareShapes(wires(j), wires(m))));
           TopoDS_Shape e = TopExp_Explorer(wires(j), TopAbs_EDGE).Current();
           l += "," + std::to_string(int(k.CompareShapes(e, wires(m)))) + "," + std::to_string(int(k.CompareElementToShape(e, wires(m))));
+          if (m == j) continue;
+          // A wire with the edges of both: those of the first do not decide.
+          TopoDS_Wire both;
+          BRep_Builder B;
+          B.MakeWire(both);
+          for (int w : {j, m}) for (TopExp_Explorer x(wires(w), TopAbs_EDGE); x.More(); x.Next()) B.Add(both, x.Current());
+          l += "," + std::to_string(int(k.CompareShapes(wires(j), both))) + "," + std::to_string(int(k.CompareShapes(both, wires(j))));
         }
       return l;
     });
@@ -751,6 +758,31 @@ static void rest_on(Calls& c, const Shape& s, const std::string& text, oracle::R
       B.MakeCompound(all);
       for (const TopoDS_Shape& x : l) B.Add(all, x);
       return esc(text_of(all));
+    });
+  }
+  // Circles on the faces, turned beyond the end of the period.
+  for (int i = 0; i < 4 * n; i++) {
+    int ie = pick(ne), iff = pick(nf);
+    double turn = r.uniform(-7, 7), from = r.uniform(0, 1), to = r.uniform(0, 1);
+    if (from > to) std::swap(from, to);
+    const TopoDS_Edge& e = s.e(ie);
+    if (BRep_Tool::Degenerated(e) || BRepAdaptor_Curve(e).GetType() != GeomAbs_Circle || !lies_on(e, s.f(iff))) continue;
+    c.add("turned", std::to_string(ie) + "," + std::to_string(iff) + "," + nums(turn, from, to), [&] {
+      double a, z;
+      TopoDS_Edge x = bare(e);
+      BRep_Tool::Range(x, a, z);
+      BRep_Builder().Range(x, turn + (1 - from) * a + from * z, turn + (1 - to) * a + to * z);
+      check_projection(x, s.f(iff), false);
+      TopOpeBRepTool_CORRISO k(s.f(iff));
+      std::string l = b(k.Init(x));
+      for (bool onU : {true, false}) {
+        double per = 0, p1 = 0;
+        bool closed = k.Refclosed(onU ? 1 : 2, per);
+        double tol = k.Tol(onU ? 1 : 2, 1e-7);
+        int what = k.EdgeOUTofBoundsUV(x, onU, tol, p1);
+        l += "," + b(closed) + "," + nums(per, tol) + "," + std::to_string(what) + "," + num(p1);
+      }
+      return l;
     });
   }
   c.add("boxes", "", [&] {

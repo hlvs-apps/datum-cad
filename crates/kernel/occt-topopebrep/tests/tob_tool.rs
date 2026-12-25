@@ -70,6 +70,15 @@ fn curve(c: Option<&HCurve2d>, first: f64, last: f64) -> Result<Value> {
     Ok(Value::Array(r))
 }
 
+fn recadre(what: Recadre) -> i32 {
+    match what {
+        Recadre::SplitEdge => 0,
+        Recadre::Increase => 1,
+        Recadre::Decrease => -1,
+        Recadre::Nothing => 10,
+    }
+}
+
 /// Poles and knots.
 fn bspline(c: Option<&HCurve>) -> Value {
     match c.map(|c| &**c) {
@@ -385,13 +394,23 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
             let ok = k.init(&two)?;
             let (on_u, _) = k.refclosed(1);
             let (what, par) = k.edge_out_of_bounds_uv(&ej, on_u, k.tol(1, 1.0e-7))?;
-            let what = match what {
-                Recadre::SplitEdge => 0,
-                Recadre::Increase => 1,
-                Recadre::Decrease => -1,
-                Recadre::Nothing => 10,
-            };
-            vec![json!(ok), json!(on_u), json!(what), json!(par)]
+            vec![json!(ok), json!(on_u), json!(recadre(what)), json!(par)]
+        }
+        "turned" => {
+            let e = topods::edge(b.edges.find_key(int(0) as usize))?;
+            let (x, fa) = (bare(&e), face(1));
+            let (a1, z) = bt::range(&x);
+            let at = |t: f64| n(2) + (1.0 - t) * a1 + t * z;
+            Builder.range(&x, at(n(3)), at(n(4)), false)?;
+            let mut k = Corriso::new(&fa)?;
+            let mut r = vec![json!(k.init(&x)?)];
+            for (i, on_u) in [(1, true), (2, false)] {
+                let (closed, per) = k.refclosed(i);
+                let tol = k.tol(i, 1.0e-7);
+                let (what, par) = k.edge_out_of_bounds_uv(&x, on_u, tol)?;
+                r.extend([json!(closed), json!(per), json!(tol), json!(recadre(what)), json!(par)]);
+            }
+            r
         }
         "wire_edge_set" => {
             let fa = face(0);
@@ -621,6 +640,17 @@ fn call(b: &Body, name: &str, a: &[Value]) -> Result<Row> {
                     let e = Explorer::find(w1, ShapeEnum::Edge).current().clone();
                     r.push(json!(k.compare_shapes(&e, w2)? as i32));
                     r.push(json!(k.compare_element_to_shape(&e, w2)? as i32));
+                    if w1.is_same(w2) {
+                        continue;
+                    }
+                    let both = Builder.make_wire();
+                    for w in [w1, w2] {
+                        for e in Explorer::find(w, ShapeEnum::Edge) {
+                            Builder.add(&both, &e)?;
+                        }
+                    }
+                    r.push(json!(k.compare_shapes(w1, &both)? as i32));
+                    r.push(json!(k.compare_shapes(&both, w1)? as i32));
                 }
             }
             r

@@ -248,6 +248,9 @@ fn run(case: &Value) -> Option<String> {
     let mut bt = BuildTool::new(&GeomTool::new(curves, true, pcurves, pcurves));
     if let Some((s1, s2)) = &bodies {
         fc2d_prepare(s1, s2);
+        if case.get("paves").is_some() {
+            fdscnx_prepare(&hds);
+        }
     } else {
         bt.set_over_write(false);
         bt.set_translate(false);
