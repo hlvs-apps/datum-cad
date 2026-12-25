@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 /// Extrema / 2D intersection errors: OCCT has no throw there on these inputs except unported branches.
 /// occt-extrema2 errors: NotImplemented keeps its message, the rest become Failure.
-fn ext2_err(e: occt_extrema2::Error) -> Error {
+pub(crate) fn ext2_err(e: occt_extrema2::Error) -> Error {
     match e {
         occt_extrema2::Error::NotImplemented(w) => Error::NotImplemented(w),
         occt_extrema2::Error::NotDone(w) => Error::NotDone(w),

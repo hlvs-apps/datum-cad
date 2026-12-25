@@ -11,9 +11,9 @@
 //!
 //! Ported: GeomGridEval_Surface (dispatch, transformation), _Plane, _Cylinder, _Cone, _Sphere, _Torus,
 //! _BezierSurface, _BSplineSurface, _SurfaceOfExtrusion, _SurfaceOfRevolution, _OffsetSurface (the equivalent
-//! surface fast path), _OtherSurface; GeomGridEval_Curve, _Line, _Circle, _Ellipse, _Hyperbola, _Parabola,
-//! _BezierCurve, _BSplineCurve, _OtherCurve. Not ported: grids of offset curves and of offset surfaces without an
-//! equivalent elementary surface (they need the D1 grids): `Err(NotImplemented)`.
+//! surface; of another one from occt-extrema2), _OtherSurface; GeomGridEval_Curve, _Line, _Circle, _Ellipse, _Hyperbola, _Parabola,
+//! _BezierCurve, _BSplineCurve, _OtherCurve. Not ported: grids of offset curves
+//! (they need the D1 grids): `Err(NotImplemented)`.
 
 #![allow(dead_code)]
 
@@ -25,6 +25,7 @@ use occt_bspl::{bsplclib, bsplslib};
 use occt_geom::{BSplineCurve, BSplineSurface, Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface, SurfaceType};
 use occt_gp::{elclib, Ax1, Pnt, Trsf, TrsfForm, XYZ};
 
+use crate::intpatch::intersection::infinite::ext2_err;
 use crate::{Error, Result};
 
 /// A row-major `nu x nv` grid of points (OCCT's NCollection_Array2 indexed (1..nu, 1..nv)).
@@ -69,6 +70,8 @@ enum SurfEval<'a> {
     Revolution(HCurve, Ax1),
     Other(&'a SurfaceAdaptor),
     OtherGeom(HSurface),
+    /// GeomGridEval_OffsetSurface, of a surface that no other one is equal to.
+    Offset(&'a HSurface),
 }
 
 fn frame(loc: &Pnt, x: &occt_gp::Dir, y: &occt_gp::Dir, z: &occt_gp::Dir) -> [f64; 12] {
@@ -140,7 +143,7 @@ fn surf_eval_geom(s: &HSurface) -> Result<SurfEval<'_>> {
             // Fast path: the equivalent surface (offset of an elementary surface).
             match o.surface()? {
                 Some(eq) => SurfEval::OtherGeom(std::sync::Arc::new(eq)),
-                None => return Err(Error::NotImplemented("GeomGridEval_OffsetSurface (basis D1 grid)")),
+                None => SurfEval::Offset(b),
             }
         }
         Surface::Revolution(r) => SurfEval::Revolution(r.basis_curve().clone(), r.axis()),
@@ -344,6 +347,7 @@ fn eval_surface(ev: &SurfEval<'_>, us: &[f64], vs: &[f64]) -> Result<Grid> {
             }
         }
         SurfEval::OtherGeom(h) => return surface_grid_geom(h, us, vs),
+        SurfEval::Offset(h) => g.pts = occt_extrema2::grid_eval::surface_grid_geom(h, us, vs).map_err(ext2_err)?.pts,
     }
     Ok(g)
 }
