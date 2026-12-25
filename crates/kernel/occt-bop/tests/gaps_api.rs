@@ -339,7 +339,7 @@ fn cells(c: &Value) -> Option<String> {
     other.or_else(|| if has_lost { None } else { other_report(c, b.report(), &said) })
 }
 
-/// How much of the box around the arguments of a case its steps take, counted at points in even steps: no line is needed.
+/// The volume of what the steps of a case take, counted at points in even steps: no line is needed.
 fn counted(c: &Value) -> f64 {
     let args = arguments(c);
     let mut b = occt_bnd::BndBox::default();
@@ -347,15 +347,27 @@ fn counted(c: &Value) -> f64 {
     let (x0, y0, z0, x1, y1, z1) = b.get().unwrap();
     let mut tools: Vec<_> = args.iter().map(|s| occt_classify::brep_class3d::SolidClassifier::new(s).unwrap()).collect();
     let bits = |digits: &str| digits.chars().filter_map(|d| d.to_digit(10)).fold(0u32, |m, d| m | 1 << d);
-    let mut taken = vec![false; 1 << args.len()];
+    // How often a cell is in the result as a solid of its own and inside a merged one, and whether it has a material.
+    // Merged cells cannot be taken away any more, and a cell that has a material is not added again.
+    let mut cells = vec![(0u32, 0u32, false); 1 << args.len()];
     for step in c["steps"].as_array().unwrap() {
-        let (take, avoid, on) = match step.as_str().unwrap().split(' ').collect::<Vec<_>>()[..] {
-            ["add", take, avoid, ..] => (bits(take), bits(avoid), true),
-            ["all", ..] => (0, 0, true),
-            ["remove", take, avoid] => (bits(take), bits(avoid), false),
-            _ => continue,
+        let words: Vec<_> = step.as_str().unwrap().split(' ').collect();
+        let (take, avoid) = if let "add" | "remove" = words[0] { (bits(words[1]), bits(words[2])) } else { (0, 0) };
+        let (material, merges) = match words[..] {
+            ["add", _, _, material, update] | ["all", material, update] => (material != "0", update == "1"),
+            _ => (false, words[0] == "bounds"),
         };
-        (1..taken.len()).filter(|&i| i as u32 & take == take && i as u32 & avoid == 0).for_each(|i| taken[i] = on);
+        for (_, cell) in cells.iter_mut().enumerate().skip(1).filter(|(i, _)| *i as u32 & take == take && *i as u32 & avoid == 0) {
+            match words[0] {
+                "all" => *cell = (1, 0, material),
+                "add" if !cell.2 => *cell = (1, cell.1, material),
+                "remove" => *cell = (0, cell.1, false),
+                _ => {}
+            }
+        }
+        if merges {
+            cells.iter_mut().filter(|cell| cell.2).for_each(|cell| *cell = (0, cell.0 + cell.1, true));
+        }
     }
     const N: usize = 60;
     let at = |a: f64, b: f64, i: usize| a + (b - a) * (i as f64 + 0.5) / N as f64;
@@ -367,7 +379,7 @@ fn counted(c: &Value) -> f64 {
             s.perform(&p, 1e-7).unwrap();
             cell |= usize::from(s.state() == occt_topo::State::In) << k;
         }
-        count += u32::from(taken[cell]);
+        count += cells[cell].0 + cells[cell].1;
     }
     f64::from(count) / (N * N * N) as f64 * (x1 - x0) * (y1 - y0) * (z1 - z0)
 }
