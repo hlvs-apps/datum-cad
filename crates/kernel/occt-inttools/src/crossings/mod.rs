@@ -395,8 +395,8 @@ impl<'a> Search<'a> {
         true
     }
 
-    /// Whether the faces only touch where they seem to cross in `x`: on one side of the line they do not come farther
-    /// apart than the tolerance before they meet again, or before one of them ends.
+    /// Whether the faces only touch where they seem to cross in `x`: where they come farther apart than the tolerance the
+    /// first is above the second on both sides of the line, or nowhere on one of them.
     fn is_contact(&self, x: &Uv) -> bool {
         self.is_contact_there(x).unwrap_or(false)
     }
@@ -421,28 +421,27 @@ impl<'a> Search<'a> {
             [(dot(v, a) * bb - dot(v, b) * ab) / det, (dot(v, b) * aa - dot(v, a) * ab) / det]
         };
         let way = on(g.d[0], g.d[1], across);
-        for side in [-1.0, 1.0] {
-            let (mut far, mut first, mut below) = (1e-5, 0.0f64, [x[2], x[3]]);
-            let parts = loop {
+        let mut above = [None; 2];
+        for (above, side) in above.iter_mut().zip([-1.0, 1.0]) {
+            let (mut far, mut below) = (1e-5, [x[2], x[3]]);
+            while far < 1e4 {
                 let at = [x[0] + side * far * way[0], x[1] + side * far * way[1]];
                 let gap = self.gap_at(at, &mut below, on)?;
-                let ended = [at[0], at[1], below[0], below[1]].iter().enumerate().any(|(i, y)| !self.two.closed[i] && (*y < self.two.lo[i] || *y > self.two.hi[i]));
                 if gap.abs() > self.tol {
-                    break first == 0.0 || first * gap > 0.0;
+                    *above = Some(gap > 0.0);
+                    break;
                 }
-                if ended || far > 1e4 || first * gap < 0.0 {
-                    break false;
-                }
-                if gap.abs() > 1e-3 * self.tol {
-                    first = gap;
+                let at = [at[0], at[1], below[0], below[1]];
+                if (0..4).any(|i| !self.two.closed[i] && (at[i] < self.two.lo[i] || at[i] > self.two.hi[i])) {
+                    break;
                 }
                 far *= 1.5;
-            };
-            if !parts {
-                return Some(true);
             }
         }
-        Some(false)
+        Some(match above {
+            [Some(a), Some(b)] => a == b,
+            _ => true,
+        })
     }
 
     /// How far the first surface at `at` is above the second one, whose nearest point is sought from `below` on.
