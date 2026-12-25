@@ -465,9 +465,13 @@ fn tools_make_what_occt_makes_on_all_pairs() {
     compare("topopebrepds_tools", &[]);
 }
 
-/// Where `FUN_select3dI` of OCCT removes from a list with an iterator of another one: what is left then is chance.
-const LISTS_BROKEN: [usize; 20] =
-    [30, 193, 201, 223, 390, 571, 577, 583, 598, 600, 606, 611, 771, 799, 946, 950, 952, 963, 984, 1320];
+/// Where `FUN_select3dI` of OCCT removes from a list with an iterator of another one: what is left of the interferences
+/// of an edge then is chance.
+const LISTS_BROKEN: [usize; 44] = [
+    22, 44, 50, 200, 206, 237, 242, 386, 392, 408, 566, 744, 788, 793, 942, 948, 974, 1128, 1320, 1342, 1343, 1348,
+    1502, 1523, 1532, 1679, 1683, 1689, 1690, 1706, 1721, 1865, 1869, 1896, 2044, 2046, 2050, 2051, 2066, 2076, 2082,
+    2235, 2241, 2269,
+];
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]

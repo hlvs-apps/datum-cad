@@ -6,7 +6,7 @@
 
 //! `TopTrans_SurfaceTransition.{hxx,cxx}` of `TKGeomAlgo`, which only `TopOpeBRepDS_FaceInterferenceTool` uses here.
 
-use occt_gp::{precision, sin_cos, Dir};
+use occt_gp::{precision, sin_cos, Dir, XYZ};
 use occt_topo::{Orientation, State};
 
 use crate::error::Result;
@@ -51,10 +51,16 @@ impl At {
     }
 }
 
+/// `a ^ b`. OCCT's release build makes a direction of parallel ones too, whose coordinates are not numbers, and goes on:
+/// a curve that stands on a surface has a transition nobody asks for.
+fn cross(a: &Dir, b: &Dir) -> Dir {
+    a.crossed(b).unwrap_or(Dir::from_xyz_unchecked(XYZ::new(f64::NAN, f64::NAN, f64::NAN)))
+}
+
 /// `FUN_nCinsideS`: the normal of a curve with the tangent `tg_c`, tangent to a surface with the normal `ng_s`, into the
 /// surface.
-fn fun_nc_inside_s(tg_c: &Dir, ng_s: &Dir) -> Result<Dir> {
-    Ok(ng_s.crossed(tg_c)?)
+fn fun_nc_inside_s(tg_c: &Dir, ng_s: &Dir) -> Dir {
+    cross(ng_s, tg_c)
 }
 
 /// `FUN_OO`: the opposite place.
@@ -67,12 +73,12 @@ fn fun_oo(i: i32) -> i32 {
 }
 
 /// `FUN_Ang`.
-fn fun_ang(beafter: &Dir, tg_c: &Dir, norm: &Dir, o: Orientation) -> Result<f64> {
-    let mut diron_f = fun_nc_inside_s(tg_c, norm)?;
+fn fun_ang(beafter: &Dir, tg_c: &Dir, norm: &Dir, o: Orientation) -> f64 {
+    let mut diron_f = fun_nc_inside_s(tg_c, norm);
     if o == Orientation::Reversed {
         diron_f.reverse();
     }
-    Ok(beafter.angle_with_ref(&diron_f, tg_c))
+    beafter.angle_with_ref(&diron_f, tg_c)
 }
 
 /// `FUN_getSTA`: 0, 1, 2 for a cosine and a sine that are 0, above 0 and below 0.
@@ -232,7 +238,7 @@ impl SurfaceTransition {
 
         self.norm = *norm;
         self.tgt = *tgt;
-        self.beafter = norm.crossed(tgt)?;
+        self.beafter = cross(norm, tgt);
 
         let tola = precision::angular();
         let curismax = max_d.dot(tgt).abs() < tola;
@@ -271,7 +277,7 @@ impl SurfaceTransition {
         // beafter oriented (before, after) the intersection on the reference surface.
         self.norm = *norm;
         self.tgt = *tgt;
-        self.beafter = norm.crossed(tgt)?;
+        self.beafter = cross(norm, tgt);
         self.ang = [[NO_ANGLE; 2]; 2];
 
         self.curv_ref = 0.0;
@@ -363,13 +369,13 @@ impl SurfaceTransition {
         if self.curv_ref < tola {
             curv = 0.0;
         }
-        let diron_f = fun_nc_inside_s(&self.tgt, norm)?;
-        let prod = diron_f.crossed(norm)?.dot(&self.tgt);
+        let diron_f = fun_nc_inside_s(&self.tgt, norm);
+        let prod = cross(&diron_f, norm).dot(&self.tgt);
         if prod < 0.0 {
             curv = -curv;
         }
 
-        let ang = fun_ang(&self.beafter, &self.tgt, norm, o)?;
+        let ang = fun_ang(&self.beafter, &self.tgt, norm, o);
         self.compare_at(ang, Some(curv), tola, s, o, |t, at, a, b| {
             let (angref, oriref, curvref) = (t.ang[a][b], t.ori[a][b], t.curv[a][b]);
             fun_refnearest(at, t.curv_ref, angref, oriref, curvref, ang, s, curv, tola, &mut t.touch_flag)
@@ -384,7 +390,7 @@ impl SurfaceTransition {
         }
         // oriented Ang(beafter,dironF),
         // dironF normal to the curve, oriented INSIDE F, the added oriented support
-        let ang = fun_ang(&self.beafter, &self.tgt, norm, o)?;
+        let ang = fun_ang(&self.beafter, &self.tgt, norm, o);
         let tola = if tole > 0.0 { tole } else { precision::angular() };
         self.compare_at(ang, None, tola, s, o, |t, _, a, b| {
             fun_refnearest_flat(t.ang[a][b], t.ori[a][b], ang, s, tola)
