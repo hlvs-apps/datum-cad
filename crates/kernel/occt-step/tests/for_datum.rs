@@ -212,7 +212,7 @@ fn shapes_in_other_files_are_an_error() {
         for product in tree.doc.products.iter().filter(|p| p.extern_file.is_some() && !p.is_assembly()) {
             let file = product.extern_file.as_deref().unwrap();
             assert!(case["files"][file].is_string(), "{file}");
-            assert!(tree.reader.files.contains_key(file));
+            assert!(tree.reader.files.values().any(|f| f.name == file));
             let error = tree.product(&product.name, as_it_is).unwrap_err().to_string();
             assert!(error.contains("is in another file") && error.contains(file), "{error}");
             nb += 1;

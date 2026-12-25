@@ -4,7 +4,13 @@
 
 use datum_core::geom::{lower, BooleanOp, GeometryBackend, Handle};
 use datum_core::pipeline::compile;
-use datum_occt::{boolean_witnesses, outer_shells_known, OcctBackend};
+#[cfg(not(feature = "rust-kernel"))]
+use datum_occt::boolean_witnesses;
+use datum_occt::{outer_shells_known, OcctBackend};
+
+/// Whether somebody counts how often a boolean of a part does without the kernel's classifier. The C++ side does; with the
+/// Rust kernel a part is cut as anything else is.
+const COUNTED: bool = cfg!(not(feature = "rust-kernel"));
 
 fn backend() -> OcctBackend {
     let mut b = OcctBackend::new();
@@ -86,20 +92,20 @@ fn a_part_is_built_as_the_kernel_builds_it() {
         body = next;
         steps += known;
     }
-    assert!(steps >= 3, "{steps} without the classifier");
+    assert!(!COUNTED || steps >= 3, "{steps} without the classifier");
     let ridge = p.solid("printed_thread(8mm, 1.25mm, 9mm)");
     let ridge = p.moved(ridge, [30.0, 30.0, 11.0]);
     let ball = p.solid("sphere(9mm)");
     let ball = p.moved(ball, [5.0, 35.0, 12.0]);
     let (welded, known) = p.step(BooleanOp::Fuse, &[body, ridge, ball], "a weld");
-    assert!(known > 0, "the weld");
+    assert!(!COUNTED || known > 0, "the weld");
     let group = p.solid("union(box(3mm, 50mm, 3mm), move(box(3mm, 50mm, 3mm), 20mm, 0mm, 0mm))");
     let group = p.moved(group, [15.0, -5.0, 10.0]);
     let (grooved, _) = p.step(BooleanOp::Cut, &[welded, group], "two grooves in one cut");
     let slot = p.solid("box(4mm, 60mm, 40mm)");
     let slot = p.moved(slot, [40.0, -10.0, -10.0]);
     let (split, known) = p.step(BooleanOp::Cut, &[grooved, slot], "a cut into two pieces");
-    assert!(known > 0, "the pieces");
+    assert!(!COUNTED || known > 0, "the pieces");
     let window = p.solid("box(50mm, 60mm, 9mm)");
     let window = p.moved(window, [-3.0, -5.0, 2.0]);
     p.step(BooleanOp::Intersect, &[split, window], "a clip");
@@ -133,6 +139,8 @@ fn a_cavity_is_the_kernels_to_find() {
 }
 
 // Value: protects=the check of a boolean's faces does not ask the kernel's slow point classifier about a body with threads when the doubt is settled by a face that lies on another; fails_when=parts that touch flat on flat cost a classification of every other part; why_new=it did, a second per face in a printed machine; seam=require_faces (BooleanOperand::touches); no_claim=none
+// (It counts the questions of the C++ side's check, which the Rust kernel has not.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn parts_that_touch_do_not_ask_for_witnesses() {
     let p = &mut Pair::new();

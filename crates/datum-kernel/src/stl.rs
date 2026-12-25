@@ -217,7 +217,7 @@ mod tests {
         }
         let binary = as_binary(b"", &cube);
         for end in 1..binary.len() {
-            assert!(triangles(&binary[..end]).is_err(), "cut at {end}");
+            assert!(read(&binary[..end]).is_err(), "cut at {end}");
         }
         assert!(triangles(&[binary.clone(), b"more".to_vec()].concat()).is_err());
         let nan = text.replacen("2e0", "nan", 1);

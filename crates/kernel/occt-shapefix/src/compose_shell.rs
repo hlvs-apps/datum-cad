@@ -26,7 +26,7 @@ use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::wire::ShapeFixWire;
 use crate::wire_segment::ShapeFixWireSegment;
-use crate::wire_steps::is_turned;
+use crate::wire_steps::Turning;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
@@ -2120,7 +2120,7 @@ impl ShapeFixComposeShell {
             sfw.set_face(&self.face);
             sfw.set_precision(self.root.precision());
             sfw.is_cut = true;
-            let is_at_poles = surface_of(&self.face).is_some_and(|s| is_turned(&s));
+            let is_at_poles = surface_of(&self.face).is_some_and(|s| Turning::of(&mut ShapeAnalysisSurface::new(s), self.root.precision()).is_some());
             let mut i = 0;
             while i < wires.len() {
                 if wires[i].is_vertex() {

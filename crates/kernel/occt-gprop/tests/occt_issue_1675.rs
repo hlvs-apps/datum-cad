@@ -209,3 +209,23 @@ fn occt_issue_1675_extruded_wavy_bspline_u_direction_refinement() {
         sp_fixed.mass()
     );
 }
+
+/// The offset of a spline has the knots of the spline: between them it is smooth, at them it is not. OCCT passes over them,
+/// and the variant with a tolerance was off by 4e-4 while it said 1e-9.
+#[test]
+fn a_swept_offset_of_a_spline_is_divided_at_its_knots() {
+    let nb = 24;
+    let poles = (0..nb).map(|i| Pnt::new(4. * i as f64, if i % 2 == 0 { 0. } else { 5. + i as f64 / 7. }, 0.)).collect();
+    let knots: Vec<f64> = (0..nb - 2).map(|i| i as f64).collect();
+    let mut mults = vec![1; knots.len()];
+    (mults[0], mults[nb - 3]) = (4, 4);
+    let spline: Curve = BSplineCurve::new(poles, knots, mults, 3, false).unwrap().into();
+    let offset: Curve = occt_geom::OffsetCurve::new(Arc::new(spline), 0.7, Dir::new(0., 0., 1.).unwrap(), false).unwrap().into();
+    let last = (nb - 3) as f64;
+    let length = integrate_1d(0., last, 16 * (nb - 3), |u| offset.d1(u).unwrap().d1.magnitude());
+    let wall = Surface::LinearExtrusion(SurfaceOfLinearExtrusion::new(Arc::new(offset), Dir::new(0., 0., 1.).unwrap()));
+    let wall = occt_geom::RectangularTrimmedSurface::with_bounds(wall, 0., last, 0., 10.).unwrap();
+    let face = make_natural_face(wall.into());
+    let area = surface_properties_eps(&face, 1e-9, false).unwrap().0.mass();
+    assert!((area - 10. * length).abs() < 1e-7 * area, "{area} for {}", 10. * length);
+}

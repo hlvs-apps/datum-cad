@@ -25,7 +25,7 @@ def kind(record):
 def damage(records):
     skip = ("PRODUCT", "APPLICATION", "SHAPE_DEFINITION", "ADVANCED_BREP_SHAPE")
     names = [n for n, r in records.items() if not kind(r).startswith(skip)]
-    for _ in range(50):
+    for _ in range(50 if names else 0):
         n = rnd.choice(names)
         r = records[n]
         what = rnd.choice(["sense", "sense", "ref", "ref", "ref", "number", "number", "number", "drop", "double", "null", "swap"])
