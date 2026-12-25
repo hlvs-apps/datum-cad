@@ -17,23 +17,28 @@
 //                                              into the folder (goldens/meshcheck.json), half of them with steps that make
 //                                              other shapes. With a fourth number the shapes whose files are smaller than that,
 //                                              and one of `every` only, with their text (goldens/meshcheck_small.json)
+//   meshcheck cases <specs> <file.brep> ...    JSON: these specs for these files, with their text where EMBED is set
+//                                              (goldens/meshcheck_relative.json, meshcheck_relative_small.json)
 //
 // Here some steps give another shape: "copy", "copymesh" and "sharemesh" are BRepBuilderAPI_Copy, "turn", "turnmesh", "grow",
 // "growmesh", "mirror" and "mirrormesh" BRepBuilderAPI_Transform with a copy, "move" and "back" move the shape, "reverse" turns
 // it round, "text" writes and reads it, "last" goes on with its last face, "beside" puts it beside itself in another place,
-// "normals" makes normals.
+// "normals" makes normals, "nurbs" is BRepBuilderAPI_NurbsConvert, "stretch" BRepBuilderAPI_GTransform.
 #define main mesh_corpus_main
 #include "mesh_corpus.cpp"
 #undef main
 
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeShapeOnMesh.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <Bnd_Box.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_GTrsf.hxx>
 #include <gp_Trsf.hxx>
 
 #include <sys/wait.h>
@@ -109,6 +114,12 @@ static bool changed(TopoDS_Shape& s, const std::string& k) {
       const occ::handle<Poly_Triangulation> t = BRep_Tool::Triangulation(TopoDS::Face(f.Current()), l);
       if (!t.IsNull()) t->ComputeNormals();
     }
+  } else if (k == "nurbs") {
+    s = BRepBuilderAPI_NurbsConvert(s).Shape();
+  } else if (k == "stretch") {
+    gp_GTrsf t;
+    t.SetAffinity(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, 1, .5)), 1.7);
+    s = BRepBuilderAPI_GTransform(s, t).Shape();
   } else return false;
   return true;
 }
@@ -197,6 +208,13 @@ static std::string in_a_child(const std::function<std::string()>& make) {
   return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? out : "";
 }
 
+static std::string case_of(const std::string& file, const std::string& spec, bool is_text) {
+  TopoDS_Shape s = read(file.c_str());
+  const int status = run(s, spec);
+  return "{\"file\":" + oracle::str(stem(file.c_str())) + ",\"spec\":" + oracle::str(spec) + ",\"status\":" + std::to_string(status) + ",\"" +
+         (is_text ? "text" : "parts") + "\":" + oracle::str(is_text ? written(s) : part_hashes(s)) + "}";
+}
+
 static void golden(const std::string& folder, int n, int seed, size_t largest, int every) {
   static const char* STEPS[] = {"copy", "copymesh", "sharemesh", "turn", "turnmesh", "growmesh", "mirror", "mirrormesh", "move", "back",
                                 "reverse", "last", "beside", "text", "normals", "clean", "clean!"};
@@ -226,13 +244,24 @@ static void golden(const std::string& folder, int n, int seed, size_t largest, i
       } else if (r.uniform(0, 1) < .3) {
         spec = (r.uniform(0, 1) < .3 ? "face" : "") + random_mesh(r, size) + "+" + spec;
       }
-      const std::string answer = in_a_child([&] {
-        TopoDS_Shape s = read(file.c_str());
-        const int status = run(s, spec);
-        std::string j = "{\"file\":" + oracle::str(name) + ",\"spec\":" + oracle::str(spec) + ",\"status\":" + std::to_string(status) + ",\"" +
-                        (is_text ? "text" : "parts") + "\":" + oracle::str(is_text ? written(s) : part_hashes(s));
-        return j + "}";
-      });
+      const std::string answer = in_a_child([&] { return case_of(file, spec, is_text); });
+      if (!answer.empty()) o.case_(answer);
+    }
+  }
+  o.end();
+}
+
+static void cases(const std::string& specs, char** files, int n) {
+  oracle::Out o;
+  o.begin("meshcheck_relative");
+  for (int i = 0; i < n; ++i) {
+    if (std::getenv("EMBED")) {
+      std::ifstream in(files[i]);
+      o.case_("{\"file\":" + oracle::str(stem(files[i])) + ",\"brep\":\"" + escaped(in) + "\"}");
+    }
+    std::istringstream all(specs);
+    for (std::string k; std::getline(all, k, ',');) {
+      const std::string answer = in_a_child([&] { return case_of(files[i], k, false); });
       if (!answer.empty()) o.case_(answer);
     }
   }
@@ -241,6 +270,10 @@ static void golden(const std::string& folder, int n, int seed, size_t largest, i
 
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
+  if (std::string(argv[1]) == "cases") {
+    cases(argv[2], argv + 3, argc - 3);
+    return 0;
+  }
   if (std::string(argv[1]) == "golden") {
     golden(argv[2], std::atoi(argv[3]), argc > 4 ? std::atoi(argv[4]) : 1, argc > 5 ? std::atoi(argv[5]) : 0, argc > 6 ? std::atoi(argv[6]) : 1);
     return 0;

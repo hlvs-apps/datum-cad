@@ -56,9 +56,12 @@ fn embedded(golden: &str) {
     check(golden, |file| texts[file].clone());
 }
 
-fn in_a_folder(golden: &str) {
-    let folder = occt_testkit::golden_path(golden).with_extension("");
-    check(golden, |file| std::fs::read_to_string(folder.join(format!("{file}.brep"))).unwrap());
+fn in_folders(golden: &str, folders: &[&str]) {
+    let folders: Vec<_> = folders.iter().map(|f| occt_testkit::golden_path(f).with_extension("")).collect();
+    check(golden, |file| {
+        let text = folders.iter().find_map(|f| std::fs::read_to_string(f.join(format!("{file}.brep"))).ok());
+        text.unwrap_or_else(|| panic!("no {file}.brep"))
+    });
 }
 
 #[test]
@@ -74,11 +77,23 @@ fn odd_shapes_with_random_parameters() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_bodies_with_random_parameters() {
-    in_a_folder("meshcheck");
+    in_folders("meshcheck", &["meshcheck"]);
 }
 
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_odd_shapes_with_random_parameters() {
-    in_a_folder("meshcheck_odd");
+    in_folders("meshcheck_odd", &["meshcheck_odd"]);
+}
+
+/// Deflections relative to the size of each edge and face, which goes by their boxes.
+#[test]
+fn relative_deflections() {
+    embedded("meshcheck_relative_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn relative_deflections_on_all_shapes() {
+    in_folders("meshcheck_relative", &["meshcheck", "meshcheck_odd"]);
 }

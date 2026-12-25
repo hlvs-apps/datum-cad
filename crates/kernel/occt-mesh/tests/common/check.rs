@@ -2,8 +2,9 @@
 //! Meshing with any parameters, as oracle/meshcheck.cpp does it, and what a mesh measures.
 #![allow(dead_code)]
 
+use occt_brepbuilder2::modifier::nurbs_convert::{self, NurbsConvert};
 use occt_brepbuilder2::modifier::{Copy, Transform};
-use occt_gp::{Ax1, Ax2, Dir, Pnt, Trsf};
+use occt_gp::{Ax1, Ax2, Dir, GTrsf, Pnt, Trsf};
 use occt_mesh::{IncrementalMesh, MeshAlgoType, Parameters};
 use occt_topo::brep::tool as bt;
 use occt_topo::{brep_tools, Builder, Location, Orientation, Shape};
@@ -87,6 +88,12 @@ fn changed(s: &Shape, k: &str) -> Option<Result<Shape, String>> {
                 }
             }
             Ok(s.clone())
+        }
+        "nurbs" => NurbsConvert::new(s).map(|c| c.shape().clone()).map_err(|e| e.to_string()),
+        "stretch" => {
+            let mut t = GTrsf::default();
+            t.set_affinity_ax1(&Ax1::new(at(1.0, 2.0, 3.0), dir(1.0, 1.0, 0.5)), 1.7);
+            nurbs_convert::gtransform(s, &t).map_err(|e| e.to_string())
         }
         _ => return None,
     })

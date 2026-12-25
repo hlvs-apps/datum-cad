@@ -35,6 +35,7 @@
 | `occt-topo`, `brep_tools/read.rs`, `bin_tools.rs` | A `.brep` file, text or binary, with a node number that its triangulation does not have is refused. | OCCT keeps the number and reads outside of the array later. |
 | `occt-topo`, `brep_tools/read.rs`, `real` | A number asked for behind the end of a `.brep` text is an error. | OCCT gives 0 for ever, and takes memory for as many as the file names. |
 | `occt-bspl`, `bsplclib.rs`, `knot_sequence`, `nb_poles` | The flat knots of a periodic spline go on over several periods where the degree needs it; a spline without knots has no poles. | OCCT reads outside of its arrays. |
+| `occt-brepbuilder2`, `modifier.rs`, `rebuild` | A face whose surface stays, but whose mesh is new, keeps the surface. | OCCT makes a face with nothing but the mesh and reads its null surface: `BRepBuilderAPI_NurbsConvert` crashes on a meshed shape with a B-spline face. |
 | `occt-shapeanalysis`, `wire_order.rs`, `perform` | A row of edges whose distance to the others is no number goes to the end. | OCCT asks for row 0 and reads outside of its list. |
 | `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
 | `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |

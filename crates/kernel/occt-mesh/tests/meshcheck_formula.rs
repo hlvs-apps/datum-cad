@@ -111,3 +111,26 @@ fn one_shape_on_many_threads() {
     let m = check::measure(&last);
     assert_eq!((m.bare, m.open_sides), (0, 0));
 }
+
+/// A meshed body as B-splines takes its mesh along, also where a face is a B-spline already: the nodes stay. Where a
+/// vertex had to get a larger tolerance the new body has no mesh, as in OCCT, whose BRepTools_ReShape drops it.
+#[test]
+fn a_mesh_goes_through_the_conversion_to_splines() {
+    let (mut kept, mut dropped) = (0, 0);
+    for b in bodies() {
+        let mut s = shape(&b);
+        assert_eq!(check::run(&mut s, &format!("D{:.9}A0.5", b.size * 1e-2)), 0, "{}", b.name);
+        let before = check::measure(&s);
+        assert_eq!(check::run(&mut s, "nurbs"), 0, "{}", b.name);
+        let after = check::measure(&s);
+        if after.triangles == 0 {
+            dropped += 1;
+            continue;
+        }
+        kept += 1;
+        assert_eq!((after.bare, after.open_sides, after.triangles), (0, 0, before.triangles), "{}", b.name);
+        assert!((after.volume - before.volume).abs() < 1e-9 * b.size.powi(3), "{}", b.name);
+    }
+    println!("{kept} bodies with their mesh, {dropped} without");
+    assert!(kept > 10 * dropped);
+}
