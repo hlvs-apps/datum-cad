@@ -7,12 +7,14 @@
 use occt_brepfill::api::MakeFilling;
 use occt_brepfill::filling::FillingSettings;
 use occt_brepfill::Result;
-use occt_geom::Shape as GeomShape;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{GeomCurve, GeomSurface, Shape as GeomShape};
 use occt_gp::Pnt;
 use occt_shapediff::{brep_write, read_text};
 use occt_testkit::{fa, fs, golden, Agreement};
+use occt_topo::brep::tool;
 use occt_topo::topods::Iterator as TIter;
-use occt_topo::{top_exp, Edge, Face, IndexedMapOfShape, Shape};
+use occt_topo::{top_exp, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::Value;
 
 #[test]
@@ -24,6 +26,26 @@ fn some_fillings() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn fillings() {
     compare("brepfill_filling");
+}
+
+/// Faces of designs taken away, letters, threads, odd contours, initial surfaces of every kind, settings at their ends
+/// (oracle/check_filling.cpp).
+#[test]
+fn some_more_fillings() {
+    compare("check_filling_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn more_fillings() {
+    compare("check_filling");
+}
+
+/// Fillings whose curves on the plate have corners: BRepLib::SameParameter returns NotImplemented for them.
+#[test]
+#[ignore = "fault: BRepLib::SameParameter refuses a C0 B-spline pcurve, OCCT builds the faces"]
+fn fillings_with_corners_in_a_pcurve() {
+    compare("check_filling_c0");
 }
 
 fn order(x: f64) -> GeomShape {
@@ -99,9 +121,30 @@ fn compare_text(agr: &mut Agreement, what: &str, got: &str, want: &str) -> bool 
     g.len() == w.len()
 }
 
+/// The largest of: distance between the curve in space of an edge of the face and its curve on the surface, over the
+/// tolerance of the edge. More than 1 is a face that breaks its own promise.
+fn worst_edge(face: &Face) -> f64 {
+    let surface = tool::surface_transformed(face).unwrap().unwrap();
+    let mut worst: f64 = 0.;
+    let mut edges = IndexedMapOfShape::new();
+    top_exp::map_shapes_all(face, &mut edges, true, true);
+    for s in edges.iter().filter(|s| s.shape_type() == ShapeEnum::Edge) {
+        let e = Edge::from_shape_unchecked(s.clone());
+        let (Some(c3d), loc, first, last) = tool::curve(&e) else { continue };
+        let (Some(c2d), ..) = tool::curve_on_surface(&e, face) else { continue };
+        for i in 0..=60 {
+            let t = first + (last - first) * f64::from(i) / 60.;
+            let q = c2d.d0(t).unwrap();
+            let p = c3d.d0(t).unwrap().transformed(&loc.transformation());
+            worst = worst.max(p.distance(&surface.d0(q.x(), q.y()).unwrap()) / tool::tolerance_edge(&e));
+        }
+    }
+    worst
+}
+
 fn compare(name: &str) {
     let only: Option<i64> = std::env::var("CASE").ok().map(|c| c.parse().unwrap());
-    let (mut agr, mut fails, mut thrown, mut undone, mut crashed) = (Agreement::default(), vec![], 0, 0, 0);
+    let (mut loose, mut agr, mut fails, mut thrown, mut undone, mut crashed) = (vec![], Agreement::default(), vec![], 0, 0, 0);
     for c in golden(name) {
         let k = c["c"].as_i64().unwrap();
         if only.is_some_and(|o| o != k) {
@@ -152,6 +195,10 @@ fn compare(name: &str) {
         let errors = [f.g0_error().unwrap(), f.g1_error().unwrap(), f.g2_error().unwrap()];
         agr_c.check_all("errors", &errors, &fs(&c["err"]));
         let face = f.shape().unwrap();
+        let worst = worst_edge(face);
+        if worst > 1.01 {
+            loose.push(format!("{who}: an edge is {worst} times its tolerance off, G0 error {:e}", errors[0]));
+        }
         if !compare_text(&mut agr_c, "face", &brep_write::write(face), c["out"].as_str().unwrap()) {
             fails.push(format!("{who}: the faces are not built alike"));
             if only.is_some() {
@@ -182,6 +229,7 @@ fn compare(name: &str) {
         }
     }
     eprintln!("{thrown} exceptions and {undone} not done on both sides, {crashed} crashes of OCCT");
+    eprintln!("{} faces have an edge beyond its tolerance, in OCCT too:\n{}", loose.len(), loose.join("\n"));
     assert!(fails.is_empty(), "{} fail:\n{}", fails.len(), fails.join("\n"));
     agr.assert_within(name, 0);
 }
