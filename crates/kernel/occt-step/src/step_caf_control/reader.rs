@@ -611,9 +611,10 @@ fn set_one_style(
                 if model.is_kind(usage, SpecifiedHigherUsageOccurrence::CLASS) {
                     return Ok(());
                 }
-                let nauo = model.cast::<NextAssemblyUsageOccurrence>(usage);
-                let label = nauo.and_then(|n| Reader::find_instance(n, doc, ws, labels));
-                if let Some(there) = label.and_then(|l| doc.shape_of(l)) {
+                let Some(nauo) = model.cast::<NextAssemblyUsageOccurrence>(usage) else { continue };
+                // The style of a component that was not read is not that of its product. OCCT throws here.
+                let Some(label) = Reader::find_instance(nauo, doc, ws, labels) else { return Ok(()) };
+                if let Some(there) = doc.shape_of(label) {
                     shape = Some(there);
                     break;
                 }
