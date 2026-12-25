@@ -457,7 +457,7 @@ pub fn dist_point_face(p: P3, f: &FaceGeo, edges: &[&EdgeGeo]) -> f64 {
             let d = dist(p, sd.2);
             if d < near[2].0 {
                 near[2] = (d, i);
-                near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
         }
         for &(d, k) in &near {

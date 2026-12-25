@@ -10,9 +10,10 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
+    "appdef_variational": {"appdef_variational": [], "appdef_variational_small": ["small"]},
     "brepfill_evolved": {"brepfill_evolved": [], "brepfill_evolved_volume": ["volume"]},
-    "brepfill_pipeshell": {f"brepfill_pipeshell_{part}": [part] for part in ("datum", "modes", "corners")},
-    "brepfill_thrusections": {f"brepfill_thrusections_{part}": [part] for part in ("datum", "modes")},
+    "brepfill_pipeshell": {f"brepfill_pipeshell_{k}": [k] for k in ("datum", "modes", "corners")},
+    "brepfill_thrusections": {f"brepfill_thrusections_{k}": [k] for k in ("datum", "modes")},
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "check_mutants": {"check_mutants": ["60"], "check_mutants_exact": ["30", "exact"]},
@@ -36,6 +37,7 @@ PARTS = {
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
     "offset2d_make": {"offset2d_make": [], "offset2d_make_tangent": ["12", "tangent"]},
+    "check_sweeps": {f"check_sweeps_{k}": [k, seed, "100"] for k, seed in [("datum", "21"), ("loft", "21"), ("pipe", "21"), ("support", "1"), ("pipeshell", "27")]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 

@@ -1311,6 +1311,12 @@ impl BSplineSurface {
             nvm[0] = self.vdeg + 1;
             nvm[n - 1] = self.vdeg + 1;
         }
+        // Knots closer together than the tolerance at the start of the period: one of them is left out here, and what is
+        // left is not periodic any more. OCCT writes beyond its arrays then.
+        let torn = |periodic: bool, m: &[i32]| periodic && m[0] != m[m.len() - 1];
+        if torn(self.uperiodic, &num) || torn(self.vperiodic, &nvm) {
+            return Err(Error::Construction("Geom_BSplineSurface::Segment: knots that fall together"));
+        }
         let nbu = self.poles.len() / self.nb_v;
         let p1u = cl::pole_index(self.udeg, i1u, self.uperiodic, &self.umults) + 1;
         let p2u = (cl::pole_index(self.udeg, i2u, self.uperiodic, &self.umults) + 1).min(nbu as i32);

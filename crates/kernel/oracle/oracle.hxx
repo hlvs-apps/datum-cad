@@ -4,6 +4,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,10 +33,10 @@ inline std::string arr(const std::vector<double> &v) {
 }
 inline std::string str(const std::string &v) { return "\"" + v + "\""; }
 
-/// Deterministic inputs: splitmix64, so every run (and every machine) gets the same cases.
+/// Deterministic inputs: splitmix64, so every run (and every machine) gets the same cases. SEED=<number> gives others.
 struct Rng {
   uint64_t s;
-  explicit Rng(uint64_t seed) : s(seed) {}
+  explicit Rng(uint64_t seed) : s(seed + (std::getenv("SEED") ? std::strtoull(std::getenv("SEED"), nullptr, 10) * 1000003 : 0)) {}
   uint64_t next() { uint64_t z = (s += 0x9E3779B97F4A7C15ull); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
   double uniform(double a, double b) { return a + (b - a) * ((next() >> 11) * (1.0 / 9007199254740992.0)); }
 };

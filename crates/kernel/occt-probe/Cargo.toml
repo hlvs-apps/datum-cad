@@ -28,6 +28,7 @@ occt-fillet = { path = "../occt-fillet" }
 occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
+occt-step = { path = "../occt-step" }
 occt-mesh = { path = "../occt-mesh" }
 occt-offset = { path = "../occt-offset" }
 occt-classify = { path = "../occt-classify" }

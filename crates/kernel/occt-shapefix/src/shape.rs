@@ -80,6 +80,11 @@ impl ShapeFixShape {
         self.root.set_context(Some(c.clone()));
         c
     }
+    /// SetMsgRegistrator: what all the tools of the shape do is told there.
+    pub fn set_messages(&mut self, m: Option<HMessages>) {
+        self.root.messages = m.clone();
+        self.fix_solid.set_messages(m);
+    }
     pub fn set_context(&mut self, context: Option<HReShape>) {
         self.root.set_context(context);
     }
@@ -222,7 +227,7 @@ impl ShapeFixShape {
 
         self.result = ctx.apply(&s);
         if need(self.modes.fix_same_parameter) {
-            shapefix::same_parameter(&self.result, false, 0.)?;
+            shapefix::same_parameter(&self.result, false, 0., None)?;
         }
         if need(self.modes.fix_vertex_tol) {
             let faces: Vec<Shape> = Explorer::find(&self.result, ShapeEnum::Face).collect();

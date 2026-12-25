@@ -171,10 +171,16 @@ impl TrimSurfaceTool<'_> {
         let [f1, f2] = self.faces;
         let points1 = self.eval_parameters(edge1, f1)?;
         let points2 = self.eval_parameters(edge2, f2)?;
-        if points1.len() != points2.len() {
-            return Err(Error::NotDone("BRepFill_TrimSurfaceTool::IntersectWith: incoherent intersection"));
-        }
-        Ok(points1.iter().zip(&points2).map(|(a, b)| Crossing { on_bisector: a.0, on_edge1: a.1, on_edge2: b.1 }).collect())
+        // OCCT's release build lets other numbers of crossings pass. Those of the first edge count, and a sequence that is
+        // asked for more than it has gives its last item.
+        points1
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let b = points2.get(i).or(points2.last()).ok_or(Error::NotDone("BRepFill_TrimSurfaceTool::IntersectWith: incoherent intersection"))?;
+                Ok(Crossing { on_bisector: a.0, on_edge1: a.1, on_edge2: b.1 })
+            })
+            .collect()
     }
 
     /// IsOnFace: whether the upright line through the point meets one of the faces.

@@ -1,8 +1,10 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! ShapeFix_Root: what all tools of ShapeFix have in common. Messages about what was fixed are not kept.
+//! ShapeFix_Root: what all tools of ShapeFix have in common.
 
 use occt_gp::precision;
 use occt_shapeanalysis::shape_build::HReShape;
+use occt_shapeanalysis::shape_extend::HMessages;
+use occt_topo::Shape;
 
 #[derive(Clone)]
 pub struct ShapeFixRoot {
@@ -10,12 +12,14 @@ pub struct ShapeFixRoot {
     precision: f64,
     min_tol: f64,
     max_tol: f64,
+    /// Where the tool says what it did, when somebody wants to know.
+    pub messages: Option<HMessages>,
 }
 
 impl Default for ShapeFixRoot {
     fn default() -> Self {
         let p = precision::confusion();
-        ShapeFixRoot { context: None, precision: p, min_tol: p, max_tol: p }
+        ShapeFixRoot { context: None, precision: p, min_tol: p, max_tol: p, messages: None }
     }
 }
 
@@ -32,6 +36,12 @@ impl ShapeFixRoot {
     }
     pub fn context(&self) -> Option<&HReShape> {
         self.context.as_ref()
+    }
+    /// SendWarning, SendFail.
+    pub fn warn(&self, s: &Shape, message: &'static str) {
+        if let Some(m) = &self.messages {
+            m.send(s, message);
+        }
     }
     pub fn set_precision(&mut self, preci: f64) {
         self.precision = preci;

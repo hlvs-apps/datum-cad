@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepOffsetAPI_MakeDraft` against `oracle/brepfill_draft.cpp`.
 
-mod common;
+pub mod common;
 
 use common::{check_valid, compare_shape, count, selected, shape, sub_shape, Tally};
 use occt_brepfill::api::MakeDraft;
@@ -13,7 +13,7 @@ use occt_topo::top_abs::ShapeEnum;
 use occt_topo::topods;
 use serde_json::Value;
 
-fn run(c: &Value, t: &mut Tally) -> Result<()> {
+pub fn run(c: &Value, t: &mut Tally) -> Result<()> {
     let name = c["name"].as_str().unwrap();
     let yes = |k: &str| c[k].as_bool().unwrap();
     let s = shape(&c["shape"]);

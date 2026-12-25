@@ -14,6 +14,7 @@ occt-geom = { path = "../occt-geom" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
+occt-topo = { path = "../occt-topo" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]

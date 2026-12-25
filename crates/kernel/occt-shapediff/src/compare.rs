@@ -194,7 +194,7 @@ impl Acc {
 
 /// Greedy assignment of the cheapest pairs: `pairs` are (cost, a, b).
 fn greedy(mut pairs: Vec<(f64, usize, usize)>, ma: &mut [Option<usize>], mb: &mut [Option<usize>]) {
-    pairs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     for (_, a, b) in pairs {
         if ma[a].is_none() && mb[b].is_none() {
             ma[a] = Some(b);

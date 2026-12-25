@@ -94,6 +94,7 @@ impl ShapeFixFixSmallFace {
                     ctx.remove(&e);
                 }
                 ctx.remove(&f);
+                self.root.warn(&f, "FixAdvFace.FixSpotFace.MSG0");
                 self.status = encode_status(Status::Done1);
                 done = true;
             }
@@ -121,6 +122,7 @@ impl ShapeFixFixSmallFace {
             if let Some((e1, e2)) = self.analyzer.check_strip_face(&f, prec)? {
                 if self.replace_in_case_of_strip(&ctx, &f, &e1, &e2, prec)? {
                     ctx.remove(&f);
+                    self.root.warn(&f, "FixAdvFace.FixStripFace.MSG0");
                 }
                 self.status = encode_status(Status::Done2);
                 done = true;

@@ -1,0 +1,3447 @@
+# Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+#
+# The entity classes of a STEP file: what OCCT writes out in Step*/*.cxx and RWStep*/*.cxx. `build.rs` makes the Rust of it.
+# `StepGeom_Plane` becomes `step_geom::Plane`.
+#
+#   enum NAME            its values, each with its text in a file; the first is the default
+#   select NAME          the classes it takes, in the order in which OCCT asks; `=N`: a case number other than the place
+#                        in the list; `exactly`: no class derived from it; `member KIND`: also a value with a name
+#   name LONG SHORT      a type that is only part of records of several types
+#   class NAME : BASE
+#     field: TYPE HOW    an own field. TYPE: str int real bool logical, any (every entity), member (a measure), an enum, a
+#                        select, a class (then a handle), [T] a list, [[T]] a grid, [[T]..] rows of any length
+#     step NAME SHORT    the name in a file; `alias`: another one that is read; `complex A B C`: a record of these types
+#     check "TEXT"       what stands in the message about a wrong number of parameters, if not the name
+#     params A, B, ...   the parameters, if they are not the fields of the bases and then the own ones
+#     read next|named    how the parts of a record of several types are found; `unsorted`: look again from the start
+#     part NAME/SHORT PARAMS   a part of such a record; rpart: only read; wpart: only written
+#     share A, B         the entities this one uses, in the order in which OCCT names them, if not all in order
+#     custom read|write|share  is in special.rs
+#     unless_failed      left empty if a parameter could not be read
+#     notcomplex, write nothing    gaps of OCCT, kept: without a name, the type in the file is `?`
+#   HOW, and what follows a name in PARAMS: `?` may be undefined (`?r`: only when read, `?w`: only when written), then
+#   ="NAME"/"ITEM" the names in messages, then |FLAGS. `name!`: none of what the field says. `*name` is derived. `-name` is
+#   written but not read. The flags:
+#     read=F write=F fill=F   the function F of special.rs, with this word before its name (fill: sets several fields)
+#     as=CLASS                only this class is taken when it is read
+#     noparam                 no parameter of the file
+#     strict                  nothing more is read after a wrong value
+#     no=N                    the number of the parameter in messages, if it is another one
+#     enum2, sublist, points  other words in the messages about a wrong enumeration or list; at least one item
+#     nl, flat                a grid whose rows begin on new lines but whose lines are not torn; one without either
+#     part=NAME               the name of a row of a grid in messages, if it is another one
+#     skipnull, asint         null items are left out; a truth value is written as a number
+#
+# "Fail" and "NUL REF" messages end up in a written file, as comments, so the names in them count.
+
+# ---- StepBasic ----
+
+enum StepBasic_AheadOrBehind
+  Ahead .AHEAD.
+  Exact .EXACT.
+  Behind .BEHIND.
+
+enum StepBasic_SiPrefix
+  Exa .EXA.
+  Peta .PETA.
+  Tera .TERA.
+  Giga .GIGA.
+  Mega .MEGA.
+  Kilo .KILO.
+  Hecto .HECTO.
+  Deca .DECA.
+  Deci .DECI.
+  Centi .CENTI.
+  Milli .MILLI.
+  Micro .MICRO.
+  Nano .NANO.
+  Pico .PICO.
+  Femto .FEMTO.
+  Atto .ATTO.
+
+enum StepBasic_SiUnitName
+  Metre .METRE.
+  Gram .GRAM.
+  Second .SECOND.
+  Ampere .AMPERE.
+  Kelvin .KELVIN.
+  Mole .MOLE.
+  Candela .CANDELA.
+  Radian .RADIAN.
+  Steradian .STERADIAN.
+  Hertz .HERTZ.
+  Newton .NEWTON.
+  Pascal .PASCAL.
+  Joule .JOULE.
+  Watt .WATT.
+  Coulomb .COULOMB.
+  Volt .VOLT.
+  Farad .FARAD.
+  Ohm .OHM.
+  Siemens .SIEMENS.
+  Weber .WEBER.
+  Tesla .TESLA.
+  Henry .HENRY.
+  DegreeCelsius .DEGREE_CELSIUS.
+  Lumen .LUMEN.
+  Lux .LUX.
+  Becquerel .BECQUEREL.
+  Gray .GRAY.
+  Sievert .SIEVERT.
+
+enum StepBasic_Source
+  Made .MADE.
+  Bought .BOUGHT.
+  NotKnown .NOT_KNOWN.
+
+select StepBasic_DateTimeSelect
+  StepBasic_Date
+  StepBasic_LocalTime
+  StepBasic_DateAndTime
+
+select StepBasic_PersonOrganizationSelect
+  StepBasic_Person
+  StepBasic_Organization
+  StepBasic_PersonAndOrganization
+
+select StepBasic_ProductDefinitionOrReference
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionReference
+  StepBasic_ProductDefinitionReferenceWithLocalRepresentation
+
+select StepBasic_ProductOrFormationOrDefinition
+  StepBasic_Product
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinition
+
+select StepBasic_RoleSelect
+  StepBasic_ActionAssignment
+  StepBasic_ActionRequestAssignment
+  StepBasic_ApprovalAssignment
+  StepBasic_ApprovalDateTime
+  StepBasic_CertificationAssignment
+  StepBasic_ContractAssignment
+  StepBasic_DocumentReference
+  StepBasic_EffectivityAssignment
+  StepBasic_GroupAssignment
+  StepBasic_NameAssignment
+  StepBasic_SecurityClassificationAssignment
+
+select StepBasic_SizeSelect
+  StepBasic_SizeMember
+  member size
+
+select StepBasic_SourceItem
+  StepData_SelectNamed
+  member named
+
+select StepBasic_Unit
+  StepBasic_NamedUnit
+  StepBasic_DerivedUnit
+
+class StepBasic_Action
+  name: str
+  description: str ?
+  chosen_method: StepBasic_ActionMethod
+  step ACTION ACTION
+
+class StepBasic_ActionAssignment
+  assigned_action: StepBasic_Action
+  step ACTION_ASSIGNMENT ACTASS
+
+class StepBasic_ActionMethod
+  name: str
+  description: str ?
+  consequence: str
+  purpose: str
+  step ACTION_METHOD ACTMTH
+
+class StepBasic_ActionRequestAssignment
+  assigned_action_request: StepBasic_VersionedActionRequest
+  step ACTION_REQUEST_ASSIGNMENT ACRQAS
+
+class StepBasic_ActionRequestSolution
+  method: StepBasic_ActionMethod
+  request: StepBasic_VersionedActionRequest
+  step ACTION_REQUEST_SOLUTION ACRQSL
+
+class StepBasic_Address
+  internal_location: str ?
+  street_number: str ?
+  street: str ?
+  postal_box: str ?
+  town: str ?
+  region: str ?
+  postal_code: str ?
+  country: str ?
+  facsimile_number: str ?
+  telephone_number: str ?
+  electronic_mail_address: str ?
+  telex_number: str ?
+  step ADDRESS ADDRSS
+
+class StepBasic_ApplicationContext
+  application: str
+  step APPLICATION_CONTEXT APPCNT
+
+class StepBasic_ApplicationContextElement
+  name: str
+  frame_of_reference: StepBasic_ApplicationContext
+  step APPLICATION_CONTEXT_ELEMENT APCNEL
+
+class StepBasic_ApplicationProtocolDefinition
+  status: str
+  application_interpreted_model_schema_name: str
+  application_protocol_year: int
+  application: StepBasic_ApplicationContext
+  step APPLICATION_PROTOCOL_DEFINITION APPRDF
+
+class StepBasic_Approval
+  status: StepBasic_ApprovalStatus
+  level: str
+  step APPROVAL APPRVL
+
+class StepBasic_ApprovalAssignment
+  assigned_approval: StepBasic_Approval
+
+class StepBasic_ApprovalDateTime
+  date_time: StepBasic_DateTimeSelect
+  dated_approval: StepBasic_Approval
+  step APPROVAL_DATE_TIME APDTTM
+
+class StepBasic_ApprovalPersonOrganization
+  person_organization: StepBasic_PersonOrganizationSelect
+  authorized_approval: StepBasic_Approval
+  role: StepBasic_ApprovalRole
+  step APPROVAL_PERSON_ORGANIZATION APPROR
+
+class StepBasic_ApprovalRelationship
+  name: str
+  description: str ?r
+  relating_approval: StepBasic_Approval
+  related_approval: StepBasic_Approval
+  step APPROVAL_RELATIONSHIP APPRLT
+
+class StepBasic_ApprovalRole
+  role: str
+  step APPROVAL_ROLE APPRL
+
+class StepBasic_ApprovalStatus
+  name: str
+  step APPROVAL_STATUS APPSTT
+
+class StepBasic_AreaUnit : StepBasic_NamedUnit
+  step AREA_UNIT ARUNT
+  check "named_unit"
+
+class StepBasic_CalendarDate : StepBasic_Date
+  day_component: int
+  month_component: int
+  step CALENDAR_DATE CLNDT
+
+class StepBasic_Certification
+  name: str
+  purpose: str
+  kind: StepBasic_CertificationType
+  step CERTIFICATION CRTFCT
+
+class StepBasic_CertificationAssignment
+  assigned_certification: StepBasic_Certification
+  step CERTIFICATION_ASSIGNMENT CRTASS
+
+class StepBasic_CertificationType
+  description: str
+  step CERTIFICATION_TYPE CRTTYP
+
+class StepBasic_CharacterizedObject
+  name: str
+  description: str ?
+  step CHARACTERIZED_OBJECT CHROBJ
+
+class StepBasic_Contract
+  name: str
+  purpose: str
+  kind: StepBasic_ContractType
+  step CONTRACT CNTRCT
+
+class StepBasic_ContractAssignment
+  assigned_contract: StepBasic_Contract
+  step CONTRACT_ASSIGNMENT CNTASS
+
+class StepBasic_ContractType
+  description: str
+  step CONTRACT_TYPE CNTTYP
+
+class StepBasic_ConversionBasedUnit : StepBasic_NamedUnit
+  name: str
+  conversion_factor: any
+  step CONVERSION_BASED_UNIT CNBSUN
+
+class StepBasic_ConversionBasedUnitAndAreaUnit : StepBasic_ConversionBasedUnit
+  complex AREA_UNIT CONVERSION_BASED_UNIT NAMED_UNIT
+  read next
+  part AREA_UNIT
+  part CONVERSION_BASED_UNIT name, conversion_factor
+  part NAMED_UNIT dimensions
+  share dimensions, conversion_factor
+
+class StepBasic_ConversionBasedUnitAndLengthUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT LENGTH_UNIT NAMED_UNIT
+  read next
+  part CONVERSION_BASED_UNIT name, conversion_factor
+  part LENGTH_UNIT
+  part NAMED_UNIT dimensions
+  share dimensions, conversion_factor
+
+class StepBasic_ConversionBasedUnitAndMassUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT MASS_UNIT NAMED_UNIT
+  read next
+  part CONVERSION_BASED_UNIT name, conversion_factor
+  part Mass_UNIT  |check="Mass_unit"
+  part NAMED_UNIT dimensions
+  share dimensions, conversion_factor
+
+class StepBasic_ConversionBasedUnitAndPlaneAngleUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT NAMED_UNIT PLANE_ANGLE_UNIT
+  read named
+  part CONVERSION_BASED_UNIT/CNBSUN name, conversion_factor
+  part NAMED_UNIT/NMDUNT dimensions
+  part PLANE_ANGLE_UNIT/PLANUN
+  share dimensions, conversion_factor
+
+class StepBasic_ConversionBasedUnitAndRatioUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT NAMED_UNIT RATIO_UNIT
+  read next
+  rpart CONVERSION_BASED_UNIT name, conversion_factor
+  rpart NAMED_UNIT dimensions
+  rpart RATIO_UNIT
+  wpart CONVERSION_BASED_UNIT name, conversion_factor
+  wpart RATIO_UNIT
+  wpart NAMED_UNIT dimensions
+  share nothing
+
+class StepBasic_ConversionBasedUnitAndSolidAngleUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT NAMED_UNIT SOLID_ANGLE_UNIT
+  read next
+  part CONVERSION_BASED_UNIT name, conversion_factor
+  part NAMED_UNIT dimensions
+  part SOLID_ANGLE_UNIT
+  share dimensions, conversion_factor
+
+class StepBasic_ConversionBasedUnitAndTimeUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT NAMED_UNIT TIME_UNIT
+  read next
+  rpart CONVERSION_BASED_UNIT name, conversion_factor
+  rpart NAMED_UNIT dimensions
+  rpart TIME_UNIT
+  wpart CONVERSION_BASED_UNIT name, conversion_factor
+  wpart TIME_UNIT
+  wpart NAMED_UNIT dimensions
+  share nothing
+
+class StepBasic_ConversionBasedUnitAndVolumeUnit : StepBasic_ConversionBasedUnit
+  complex CONVERSION_BASED_UNIT NAMED_UNIT VOLUME_UNIT
+  read next
+  part CONVERSION_BASED_UNIT name, conversion_factor
+  part NAMED_UNIT dimensions
+  part VOLUME_UNIT/VLMUNT
+  share dimensions, conversion_factor
+
+class StepBasic_CoordinatedUniversalTimeOffset
+  hour_offset: int
+  minute_offset: int ?
+  sense: StepBasic_AheadOrBehind
+  step COORDINATED_UNIVERSAL_TIME_OFFSET CUTO
+
+class StepBasic_Date
+  year_component: int
+  step DATE
+
+class StepBasic_DateAndTime
+  date_component: StepBasic_Date
+  time_component: StepBasic_LocalTime
+  step DATE_AND_TIME DTANTM
+
+class StepBasic_DateAndTimeAssignment
+  assigned_date_and_time: StepBasic_DateAndTime
+  role: StepBasic_DateTimeRole
+
+class StepBasic_DateAssignment
+  assigned_date: StepBasic_Date
+  role: StepBasic_DateRole
+
+class StepBasic_DateRole
+  name: str
+  step DATE_ROLE DTRL
+
+class StepBasic_DateTimeRole
+  name: str
+  step DATE_TIME_ROLE DTTMRL
+
+class StepBasic_DerivedUnit
+  elements: [StepBasic_DerivedUnitElement] =/"element"
+  step DERIVED_UNIT DRVUNT
+
+class StepBasic_DerivedUnitElement
+  unit: StepBasic_NamedUnit
+  exponent: real
+  step DERIVED_UNIT_ELEMENT DRUNEL
+
+class StepBasic_DesignContext : StepBasic_ProductDefinitionContext
+  step DESIGN_CONTEXT DSGCNT
+  check "product_definition_context"
+
+class StepBasic_DigitalDocument : StepBasic_Document
+  step DIGITAL_DOCUMENT
+  check "document"
+
+class StepBasic_DimensionalExponents
+  length_exponent: real
+  mass_exponent: real
+  time_exponent: real
+  electric_current_exponent: real
+  thermodynamic_temperature_exponent: real
+  amount_of_substance_exponent: real
+  luminous_intensity_exponent: real
+  step DIMENSIONAL_EXPONENTS DMNEXP
+
+class StepBasic_Document
+  id: str
+  name: str
+  description: str ?
+  kind: StepBasic_DocumentType
+  step DOCUMENT DCMNT
+
+class StepBasic_DocumentFile : StepBasic_Document
+  object_name: str ="characterized_object.name"
+  object_description: str ?="characterized_object.description"
+  step DOCUMENT_FILE DCMFL
+  params id="document.id", name="document.name", description?="document.description", kind="document.kind", object_name, object_description
+
+class StepBasic_DocumentProductAssociation
+  name: str
+  description: str ?
+  relating_document: StepBasic_Document
+  related_product: StepBasic_ProductOrFormationOrDefinition
+  step DOCUMENT_PRODUCT_ASSOCIATION DCP1
+
+class StepBasic_DocumentProductEquivalence : StepBasic_DocumentProductAssociation
+  step DOCUMENT_PRODUCT_EQUIVALENCE DCPREQ
+  params name="document_product_association.name", description?="document_product_association.description", relating_document="document_product_association.relating_document", related_product="document_product_association.related_product"
+
+class StepBasic_DocumentReference
+  assigned_document: StepBasic_Document
+  source: str
+
+class StepBasic_DocumentRelationship
+  name: str
+  description: str ?r
+  relating_document: StepBasic_Document
+  related_document: StepBasic_Document
+  step DOCUMENT_RELATIONSHIP DCMRLT
+
+class StepBasic_DocumentRepresentationType
+  name: str
+  represented_document: StepBasic_Document
+  step DOCUMENT_REPRESENTATION_TYPE DCRPTY
+
+class StepBasic_DocumentType
+  product_data_type: str
+  step DOCUMENT_TYPE DCMTYP
+
+class StepBasic_DocumentUsageConstraint
+  source: StepBasic_Document
+  subject_element: str
+  subject_element_value: str
+  step DOCUMENT_USAGE_CONSTRAINT DCUSCN
+
+class StepBasic_Effectivity
+  id: str
+  step EFFECTIVITY EFFCTV
+
+class StepBasic_EffectivityAssignment
+  assigned_effectivity: StepBasic_Effectivity
+  step EFFECTIVITY_ASSIGNMENT EFFASS
+
+class StepBasic_EulerAngles
+  angles: [real] =/"real"
+  step EULER_ANGLES
+
+class StepBasic_ExternalIdentificationAssignment : StepBasic_IdentificationAssignment
+  source: StepBasic_ExternalSource
+  step EXTERNAL_IDENTIFICATION_ASSIGNMENT EXIDAS
+  params assigned_id="identification_assignment.assigned_id", role="identification_assignment.role", source
+
+class StepBasic_ExternalSource
+  source_id: StepBasic_SourceItem
+  step EXTERNAL_SOURCE EXTSRC
+  share nothing
+
+class StepBasic_ExternallyDefinedItem
+  item_id: StepBasic_SourceItem
+  source: StepBasic_ExternalSource
+  step EXTERNALLY_DEFINED_ITEM EXDFIT
+
+class StepBasic_GeneralProperty
+  id: str
+  name: str
+  description: str ?
+  step GENERAL_PROPERTY GNRPRP
+
+class StepBasic_GeneralPropertyAssociation
+  name: str
+  description: str
+  general_property: StepBasic_GeneralProperty ="base_definition"
+  property_definition: StepRepr_PropertyDefinition ="derived_definition"
+  step GENERAL_PROPERTY_ASSOCIATION
+
+class StepBasic_GeneralPropertyRelationship
+  name: str
+  description: str ?
+  relating_general_property: StepBasic_GeneralProperty ="relating_property"
+  related_general_property: StepBasic_GeneralProperty ="related_property"
+  step GENERAL_PROPERTY_RELATIONSHIP
+  check "general_property_association"
+
+class StepBasic_Group
+  name: str
+  description: str ?
+  step GROUP
+
+class StepBasic_GroupAssignment
+  assigned_group: StepBasic_Group ="group_assignment.assigned_group"
+
+class StepBasic_GroupRelationship
+  name: str
+  description: str ?
+  relating_group: StepBasic_Group
+  related_group: StepBasic_Group
+  step GROUP_RELATIONSHIP GRPRLT
+
+class StepBasic_IdentificationAssignment
+  assigned_id: str
+  role: StepBasic_IdentificationRole
+  step IDENTIFICATION_ASSIGNMENT IDNASS
+
+class StepBasic_IdentificationRole
+  name: str
+  description: str ?
+  step IDENTIFICATION_ROLE IDNRL
+
+class StepBasic_LengthMeasureWithUnit : StepBasic_MeasureWithUnit
+  step LENGTH_MEASURE_WITH_UNIT LMWU
+
+class StepBasic_LengthUnit : StepBasic_NamedUnit
+  step LENGTH_UNIT LNGUNT
+
+class StepBasic_LocalTime
+  hour_component: int
+  minute_component: int ?
+  second_component: real ?
+  zone: StepBasic_CoordinatedUniversalTimeOffset
+  step LOCAL_TIME LCLTM
+
+class StepBasic_MassMeasureWithUnit : StepBasic_MeasureWithUnit
+  step MASS_MEASURE_WITH_UNIT MMWU
+  check "Mass_measure_with_unit"
+
+class StepBasic_MassUnit : StepBasic_NamedUnit
+  step MASS_UNIT MSSUNT
+  params dimensions="named_unit.dimensions"
+
+class StepBasic_MeasureWithUnit
+  value_component: member
+  unit_component: StepBasic_Unit
+  step MEASURE_WITH_UNIT MSWTUN
+
+class StepBasic_MechanicalContext : StepBasic_ProductContext
+  step MECHANICAL_CONTEXT MCHCNT
+
+class StepBasic_NameAssignment
+  assigned_name: str
+  step NAME_ASSIGNMENT NMASS
+
+class StepBasic_NamedUnit
+  dimensions: StepBasic_DimensionalExponents
+  step NAMED_UNIT NMDUNT
+
+class StepBasic_ObjectRole
+  name: str
+  description: str ?
+  step OBJECT_ROLE OBJRL
+
+class StepBasic_OrdinalDate : StepBasic_Date
+  day_component: int
+  step ORDINAL_DATE ORDDT
+
+class StepBasic_Organization
+  id: str ?
+  name: str
+  description: str ?r
+  step ORGANIZATION ORGNZT
+
+class StepBasic_OrganizationAssignment
+  assigned_organization: StepBasic_Organization
+  role: StepBasic_OrganizationRole
+
+class StepBasic_OrganizationRole
+  name: str
+  step ORGANIZATION_ROLE ORGRL
+
+class StepBasic_OrganizationalAddress : StepBasic_Address
+  organizations: [StepBasic_Organization]
+  description: str ?r
+  step ORGANIZATIONAL_ADDRESS ORGADD
+
+class StepBasic_Person
+  id: str
+  last_name: str ?
+  first_name: str ?
+  middle_names: [str] ?
+  prefix_titles: [str] ?
+  suffix_titles: [str] ?
+  step PERSON
+
+class StepBasic_PersonAndOrganization
+  the_person: StepBasic_Person
+  the_organization: StepBasic_Organization
+  step PERSON_AND_ORGANIZATION PRANOR
+
+class StepBasic_PersonAndOrganizationAssignment
+  assigned_person_and_organization: StepBasic_PersonAndOrganization
+  role: StepBasic_PersonAndOrganizationRole
+
+class StepBasic_PersonAndOrganizationRole
+  name: str
+  step PERSON_AND_ORGANIZATION_ROLE PAOR
+
+class StepBasic_PersonalAddress : StepBasic_Address
+  people: [StepBasic_Person]
+  description: str ?r
+  step PERSONAL_ADDRESS PRSADD
+
+class StepBasic_PhysicallyModeledProductDefinition : StepBasic_ProductDefinition
+  step PHYSICALLY_MODELED_PRODUCT_DEFINITION
+  check "product_definition"
+
+class StepBasic_PlaneAngleMeasureWithUnit : StepBasic_MeasureWithUnit
+  step PLANE_ANGLE_MEASURE_WITH_UNIT PAMWU
+
+class StepBasic_PlaneAngleUnit : StepBasic_NamedUnit
+  step PLANE_ANGLE_UNIT PLANUN
+
+class StepBasic_Product
+  id: str
+  name: str
+  description: str ?
+  frame_of_reference: [StepBasic_ProductContext]
+  step PRODUCT PRDCT
+
+class StepBasic_ProductCategory
+  name: str
+  description: str ?
+  step PRODUCT_CATEGORY PRDCTG
+
+class StepBasic_ProductCategoryRelationship
+  name: str
+  description: str ?
+  category: StepBasic_ProductCategory
+  sub_category: StepBasic_ProductCategory
+  step PRODUCT_CATEGORY_RELATIONSHIP PRCTRL
+
+class StepBasic_ProductConceptContext : StepBasic_ApplicationContextElement
+  market_segment_type: str
+  step PRODUCT_CONCEPT_CONTEXT PRCNCN
+  params name="application_context_element.name", frame_of_reference="application_context_element.frame_of_reference", market_segment_type
+
+class StepBasic_ProductContext : StepBasic_ApplicationContextElement
+  discipline_type: str
+  step PRODUCT_CONTEXT PRDCNT
+
+class StepBasic_ProductDefinition
+  id: str
+  description: str ?
+  formation: StepBasic_ProductDefinitionFormation
+  frame_of_reference: StepBasic_ProductDefinitionContext
+  step PRODUCT_DEFINITION PRDDFN
+
+class StepBasic_ProductDefinitionContext : StepBasic_ApplicationContextElement
+  life_cycle_stage: str
+  step PRODUCT_DEFINITION_CONTEXT PRDFCN
+
+class StepBasic_ProductDefinitionEffectivity : StepBasic_Effectivity
+  usage: StepBasic_ProductDefinitionRelationship ="kind"
+  step PRODUCT_DEFINITION_EFFECTIVITY PRDFEF
+
+class StepBasic_ProductDefinitionFormation
+  id: str
+  description: str ?
+  of_product: StepBasic_Product
+  step PRODUCT_DEFINITION_FORMATION PRDFFR
+
+class StepBasic_ProductDefinitionFormationRelationship
+  id: str
+  name: str
+  description: str
+  relating_product_definition_formation: StepBasic_ProductDefinitionFormation
+  related_product_definition_formation: StepBasic_ProductDefinitionFormation
+  step PRODUCT_DEFINITION_FORMATION_RELATIONSHIP PDFR
+
+class StepBasic_ProductDefinitionFormationWithSpecifiedSource : StepBasic_ProductDefinitionFormation
+  make_or_buy: StepBasic_Source
+  step PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE PDFWSS
+  params id, description!, of_product, make_or_buy
+
+class StepBasic_ProductDefinitionReference
+
+class StepBasic_ProductDefinitionReferenceWithLocalRepresentation : StepBasic_ProductDefinition
+
+class StepBasic_ProductDefinitionRelationship
+  id: str
+  name: str
+  description: str ?
+  relating_product_definition: StepBasic_ProductDefinitionOrReference
+  related_product_definition: StepBasic_ProductDefinitionOrReference
+  step PRODUCT_DEFINITION_RELATIONSHIP PRDFRL
+
+class StepBasic_ProductDefinitionWithAssociatedDocuments : StepBasic_ProductDefinition
+  doc_ids: [StepBasic_Document] ="frame_of_reference"/"product_context"
+  step PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS PDWAD
+  check "product_definition"
+  params id, description!, formation, frame_of_reference, doc_ids
+
+class StepBasic_ProductRelatedProductCategory : StepBasic_ProductCategory
+  products: [StepBasic_Product]
+  step PRODUCT_RELATED_PRODUCT_CATEGORY PRPC
+
+class StepBasic_ProductType : StepBasic_ProductRelatedProductCategory
+  step PRODUCT_TYPE
+
+class StepBasic_RatioMeasureWithUnit : StepBasic_MeasureWithUnit
+  step RATIO_MEASURE_WITH_UNIT RMWU
+
+class StepBasic_RatioUnit : StepBasic_NamedUnit
+  step RATIO_UNIT RTUNT
+  check "named_unit"
+
+class StepBasic_RoleAssociation
+  role: StepBasic_ObjectRole
+  item_with_role: StepBasic_RoleSelect
+  step ROLE_ASSOCIATION RLASS
+
+class StepBasic_SecurityClassification
+  name: str
+  purpose: str
+  security_level: StepBasic_SecurityClassificationLevel
+  step SECURITY_CLASSIFICATION SCRCLS
+
+class StepBasic_SecurityClassificationAssignment
+  assigned_security_classification: StepBasic_SecurityClassification
+
+class StepBasic_SecurityClassificationLevel
+  name: str
+  step SECURITY_CLASSIFICATION_LEVEL SCCLLV
+
+class StepBasic_SiUnit : StepBasic_NamedUnit
+  prefix: StepBasic_SiPrefix ?
+  name: StepBasic_SiUnitName
+  step SI_UNIT SUNT
+  params *dimensions, prefix, name
+
+class StepBasic_SiUnitAndAreaUnit : StepBasic_SiUnit
+  complex AREA_UNIT NAMED_UNIT SI_UNIT
+  read named
+  part AREA_UNIT/ARUNT
+  part NAMED_UNIT/NMDUNT dimensions|write=null_reference
+  part SI_UNIT/SUNT prefix?|no=2|strict, name|no=3|strict
+  share nothing
+
+class StepBasic_SiUnitAndLengthUnit : StepBasic_SiUnit
+  complex LENGTH_UNIT NAMED_UNIT SI_UNIT
+  read named unsorted
+  part LENGTH_UNIT/LNGUNT
+  part NAMED_UNIT/NMDUNT *dimensions
+  part SI_UNIT/SUNT prefix?|no=2|strict, name|strict
+
+class StepBasic_SiUnitAndMassUnit : StepBasic_SiUnit
+  complex MASS_UNIT NAMED_UNIT SI_UNIT
+  read named unsorted
+  part MASS_UNIT/MSSUNT
+  part NAMED_UNIT/NMDUNT *dimensions
+  part SI_UNIT/SUNT prefix?|no=2|strict, name|strict
+
+class StepBasic_SiUnitAndPlaneAngleUnit : StepBasic_SiUnit
+  complex NAMED_UNIT PLANE_ANGLE_UNIT SI_UNIT
+  read next
+  part NAMED_UNIT *dimensions
+  part PLANE_ANGLE_UNIT
+  part SI_UNIT prefix?|no=2|strict, name|strict
+
+class StepBasic_SiUnitAndRatioUnit : StepBasic_SiUnit
+  complex NAMED_UNIT RATIO_UNIT SI_UNIT
+  read next
+  rpart NAMED_UNIT *dimensions
+  rpart RATIO_UNIT
+  rpart SI_UNIT prefix?|strict, name|strict
+  wpart RATIO_UNIT
+  wpart NAMED_UNIT *dimensions
+  wpart SI_UNIT prefix, name
+
+class StepBasic_SiUnitAndSolidAngleUnit : StepBasic_SiUnit
+  complex NAMED_UNIT SI_UNIT SOLID_ANGLE_UNIT
+  read next
+  part NAMED_UNIT *dimensions
+  part SI_UNIT prefix?|strict, name|strict
+  part SOLID_ANGLE_UNIT
+
+class StepBasic_SiUnitAndThermodynamicTemperatureUnit : StepBasic_SiUnit
+  complex NAMED_UNIT SI_UNIT THERMODYNAMIC_TEMPERATURE_UNIT
+  read next
+  part NAMED_UNIT *dimensions
+  part SI_UNIT prefix?|strict, name|strict
+  part THERMODYNAMIC_TEMPERATURE_UNIT
+
+class StepBasic_SiUnitAndTimeUnit : StepBasic_SiUnit
+  complex NAMED_UNIT SI_UNIT TIME_UNIT
+  read next
+  part NAMED_UNIT *dimensions
+  part SI_UNIT prefix?|strict, name|strict
+  part TIME_UNIT
+
+class StepBasic_SiUnitAndVolumeUnit : StepBasic_SiUnit
+  complex NAMED_UNIT SI_UNIT VOLUME_UNIT
+  read named
+  part NAMED_UNIT/NMDUNT dimensions|write=null_reference
+  part SI_UNIT/SUNT prefix?|no=2|strict, name|no=3|strict
+  part VOLUME_UNIT/VLMUNT
+  share nothing
+
+class StepBasic_SolidAngleMeasureWithUnit : StepBasic_MeasureWithUnit
+  step SOLID_ANGLE_MEASURE_WITH_UNIT SAMWU
+
+class StepBasic_SolidAngleUnit : StepBasic_NamedUnit
+  step SOLID_ANGLE_UNIT SLANUN
+
+class StepBasic_ThermodynamicTemperatureUnit : StepBasic_NamedUnit
+  step THERMODYNAMIC_TEMPERATURE_UNIT THTMUN
+  params dimensions="named_unit.dimensions"
+
+class StepBasic_TimeMeasureWithUnit : StepBasic_MeasureWithUnit
+  step TIME_MEASURE_WITH_UNIT TMWU
+  check "measure_with_unit"
+
+class StepBasic_TimeUnit : StepBasic_NamedUnit
+  step TIME_UNIT TMUNT
+  check "named_unit"
+
+class StepBasic_UncertaintyMeasureWithUnit : StepBasic_MeasureWithUnit
+  name: str
+  description: str
+  step UNCERTAINTY_MEASURE_WITH_UNIT UMWU
+  complex LENGTH_MEASURE_WITH_UNIT MEASURE_WITH_UNIT UNCERTAINTY_MEASURE_WITH_UNIT
+  custom read
+
+class StepBasic_VersionedActionRequest
+  id: str
+  version: str
+  purpose: str
+  description: str ?
+  step VERSIONED_ACTION_REQUEST VRACRQ
+
+class StepBasic_VolumeUnit : StepBasic_NamedUnit
+  step VOLUME_UNIT VLMUNT
+  check "named_unit"
+
+class StepBasic_WeekOfYearAndDayDate : StepBasic_Date
+  week_component: int
+  day_component: int ?
+  step WEEK_OF_YEAR_AND_DAY_DATE WOYADD
+
+# ---- StepGeom ----
+
+enum StepGeom_BSplineCurveForm
+  PolylineForm .POLYLINE_FORM.
+  CircularArc .CIRCULAR_ARC.
+  EllipticArc .ELLIPTIC_ARC.
+  ParabolicArc .PARABOLIC_ARC.
+  HyperbolicArc .HYPERBOLIC_ARC.
+  Unspecified .UNSPECIFIED.
+
+enum StepGeom_BSplineSurfaceForm
+  PlaneSurf .PLANE_SURF.
+  CylindricalSurf .CYLINDRICAL_SURF.
+  ConicalSurf .CONICAL_SURF.
+  SphericalSurf .SPHERICAL_SURF.
+  ToroidalSurf .TOROIDAL_SURF.
+  SurfOfRevolution .SURF_OF_REVOLUTION.
+  RuledSurf .RULED_SURF.
+  GeneralisedCone .GENERALISED_CONE.
+  QuadricSurf .QUADRIC_SURF.
+  SurfOfLinearExtrusion .SURF_OF_LINEAR_EXTRUSION.
+  Unspecified .UNSPECIFIED.
+
+enum StepGeom_KnotType
+  UniformKnots .UNIFORM_KNOTS.
+  Unspecified .UNSPECIFIED.
+  QuasiUniformKnots .QUASI_UNIFORM_KNOTS.
+  PiecewiseBezierKnots .PIECEWISE_BEZIER_KNOTS.
+
+enum StepGeom_PreferredSurfaceCurveRepresentation
+  Curve3d .CURVE_3D.
+  PcurveS1 .PCURVE_S1.
+  PcurveS2 .PCURVE_S2.
+
+enum StepGeom_TransitionCode
+  Discontinuous .DISCONTINUOUS.
+  Continuous .CONTINUOUS.
+  ContSameGradient .CONT_SAME_GRADIENT.
+  ContSameGradientSameCurvature .CONT_SAME_GRADIENT_SAME_CURVATURE.
+
+enum StepGeom_TrimmingPreference
+  Cartesian .CARTESIAN.
+  Parameter .PARAMETER.
+  Unspecified .UNSPECIFIED.
+
+select StepGeom_Axis2Placement
+  StepGeom_Axis2Placement2d
+  StepGeom_Axis2Placement3d
+
+select StepGeom_CurveOnSurface
+  StepGeom_Pcurve
+  StepGeom_SurfaceCurve
+  StepGeom_CompositeCurveOnSurface
+
+select StepGeom_PcurveOrSurface
+  StepGeom_Pcurve
+  StepGeom_Surface
+
+select StepGeom_SurfaceBoundary
+  StepGeom_BoundaryCurve
+  StepGeom_DegeneratePcurve
+
+select StepGeom_TrimmingSelect
+  StepGeom_CartesianPoint
+  member trimming
+
+select StepGeom_VectorOrDirection
+  StepGeom_Vector
+  StepGeom_Direction
+
+class StepGeom_Axis1Placement : StepGeom_Placement
+  axis: StepGeom_Direction ?
+  step AXIS1_PLACEMENT AX1PLC
+
+class StepGeom_Axis2Placement2d : StepGeom_Placement
+  ref_direction: StepGeom_Direction ?
+  step AXIS2_PLACEMENT_2D A2PL2D
+
+class StepGeom_Axis2Placement3d : StepGeom_Placement
+  axis: StepGeom_Direction ?
+  ref_direction: StepGeom_Direction ?
+  step AXIS2_PLACEMENT_3D A2PL3D
+
+class StepGeom_BSplineCurve : StepGeom_BoundedCurve
+  degree: int
+  control_points_list: [StepGeom_CartesianPoint]
+  curve_form: StepGeom_BSplineCurveForm
+  closed_curve: logical
+  self_intersect: logical
+  step B_SPLINE_CURVE BSPCR
+
+class StepGeom_BSplineCurveWithKnots : StepGeom_BSplineCurve
+  knot_multiplicities: [int]
+  knots: [real]
+  knot_spec: StepGeom_KnotType
+  step B_SPLINE_CURVE_WITH_KNOTS BSCWK
+  params name, degree, control_points_list|points, curve_form, closed_curve, self_intersect, knot_multiplicities, knots, knot_spec
+
+class StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve : StepGeom_BSplineCurve
+  knot_multiplicities: [int]
+  knots: [real]
+  knot_spec: StepGeom_KnotType
+  weights_data: [real]
+  complex BOUNDED_CURVE B_SPLINE_CURVE B_SPLINE_CURVE_WITH_KNOTS CURVE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_CURVE REPRESENTATION_ITEM
+  read named
+  part BOUNDED_CURVE/BNDCRV  |nocheck
+  part B_SPLINE_CURVE/BSPCR degree, control_points_list, curve_form, closed_curve, self_intersect
+  part B_SPLINE_CURVE_WITH_KNOTS/BSCWK knot_multiplicities, knots, knot_spec
+  part CURVE  |nocheck
+  part GEOMETRIC_REPRESENTATION_ITEM/GMRPIT  |nocheck
+  part RATIONAL_B_SPLINE_CURVE/RBSC weights_data
+  part REPRESENTATION_ITEM/RPRITM name
+
+class StepGeom_BSplineSurface : StepGeom_BoundedSurface
+  u_degree: int
+  v_degree: int
+  control_points_list: [[StepGeom_CartesianPoint]]
+  surface_form: StepGeom_BSplineSurfaceForm
+  u_closed: logical
+  v_closed: logical
+  self_intersect: logical
+  step B_SPLINE_SURFACE BSPSR
+
+class StepGeom_BSplineSurfaceWithKnots : StepGeom_BSplineSurface
+  u_multiplicities: [int]
+  v_multiplicities: [int]
+  u_knots: [real]
+  v_knots: [real]
+  knot_spec: StepGeom_KnotType
+  step B_SPLINE_SURFACE_WITH_KNOTS BSSWK
+
+class StepGeom_BSplineSurfaceWithKnotsAndRationalBSplineSurface : StepGeom_BSplineSurface
+  u_multiplicities: [int]
+  v_multiplicities: [int]
+  u_knots: [real]
+  v_knots: [real]
+  knot_spec: StepGeom_KnotType
+  weights_data: [[real]]
+  complex BOUNDED_SURFACE B_SPLINE_SURFACE B_SPLINE_SURFACE_WITH_KNOTS GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_SURFACE REPRESENTATION_ITEM SURFACE
+  read named
+  part BOUNDED_SURFACE/BNDSRF  |nocheck
+  part B_SPLINE_SURFACE/BSPSR u_degree, v_degree, control_points_list, surface_form, u_closed, v_closed, self_intersect
+  part B_SPLINE_SURFACE_WITH_KNOTS/BSSWK u_multiplicities, v_multiplicities, u_knots, v_knots, knot_spec
+  part GEOMETRIC_REPRESENTATION_ITEM/GMRPIT  |nocheck
+  part RATIONAL_B_SPLINE_SURFACE/RBSS weights_data
+  part REPRESENTATION_ITEM/RPRITM name
+  part SURFACE/SRFC  |nocheck
+
+class StepGeom_BezierCurve : StepGeom_BSplineCurve
+  step BEZIER_CURVE BZRCRV
+
+class StepGeom_BezierCurveAndRationalBSplineCurve : StepGeom_BSplineCurve
+  weights_data: [real]
+  complex BEZIER_CURVE BOUNDED_CURVE B_SPLINE_CURVE CURVE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_CURVE REPRESENTATION_ITEM
+  read next
+  part BEZIER_CURVE
+  part BOUNDED_CURVE
+  part B_SPLINE_CURVE degree, control_points_list, curve_form, closed_curve, self_intersect
+  part CURVE
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part RATIONAL_B_SPLINE_CURVE weights_data
+  part REPRESENTATION_ITEM name
+
+class StepGeom_BezierSurface : StepGeom_BSplineSurface
+  step BEZIER_SURFACE BZRSRF
+
+class StepGeom_BezierSurfaceAndRationalBSplineSurface : StepGeom_BSplineSurface
+  weights_data: [[real]] ="items"/"weights_data"|part=weights_data
+  complex BEZIER_SURFACE BOUNDED_SURFACE B_SPLINE_SURFACE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_SURFACE REPRESENTATION_ITEM SURFACE
+  read next
+  part BEZIER_SURFACE
+  part BOUNDED_SURFACE
+  part B_SPLINE_SURFACE u_degree, v_degree, control_points_list, surface_form, u_closed, v_closed, self_intersect
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part RATIONAL_B_SPLINE_SURFACE weights_data
+  part REPRESENTATION_ITEM name
+  part SURFACE
+
+class StepGeom_BoundaryCurve : StepGeom_CompositeCurveOnSurface
+  step BOUNDARY_CURVE BNDCR
+
+class StepGeom_BoundedCurve : StepGeom_Curve
+  step BOUNDED_CURVE BNDCRV
+
+class StepGeom_BoundedSurface : StepGeom_Surface
+  step BOUNDED_SURFACE BNDSRF
+
+class StepGeom_CartesianPoint : StepGeom_Point
+  coordinates: coords
+  step CARTESIAN_POINT CRTPNT
+  custom read
+
+class StepGeom_CartesianTransformationOperator : StepGeom_GeometricRepresentationItem
+  axis1: StepGeom_Direction ?
+  axis2: StepGeom_Direction ?
+  local_origin: StepGeom_CartesianPoint
+  scale: real ?
+  step CARTESIAN_TRANSFORMATION_OPERATOR CRTROP
+  params -name, -name, name, axis1, axis2, local_origin, scale
+
+class StepGeom_CartesianTransformationOperator2d : StepGeom_CartesianTransformationOperator
+  step CARTESIAN_TRANSFORMATION_OPERATOR_2D CTO2
+  check "cartesian_transformation_operator"
+  params -name, -name, name, axis1, axis2, local_origin, scale
+
+class StepGeom_CartesianTransformationOperator3d : StepGeom_CartesianTransformationOperator
+  axis3: StepGeom_Direction ?
+  step CARTESIAN_TRANSFORMATION_OPERATOR_3D CTO3
+  params -name, -name, name, axis1, axis2, local_origin, scale, axis3
+
+class StepGeom_Circle : StepGeom_Conic
+  radius: real
+  step CIRCLE
+
+class StepGeom_CompositeCurve : StepGeom_BoundedCurve
+  segments: [StepGeom_CompositeCurveSegment]
+  self_intersect: logical
+  step COMPOSITE_CURVE CMPCRV
+
+class StepGeom_CompositeCurveOnSurface : StepGeom_CompositeCurve
+  step COMPOSITE_CURVE_ON_SURFACE CCOS
+
+class StepGeom_CompositeCurveSegment
+  transition: StepGeom_TransitionCode
+  same_sense: bool
+  parent_curve: StepGeom_Curve
+  step COMPOSITE_CURVE_SEGMENT CMCRSG
+
+class StepGeom_Conic : StepGeom_Curve
+  position: StepGeom_Axis2Placement
+  step CONIC
+
+class StepGeom_ConicalSurface : StepGeom_ElementarySurface
+  radius: real
+  semi_angle: real
+  step CONICAL_SURFACE CNCSRF
+
+class StepGeom_Curve : StepGeom_GeometricRepresentationItem
+  step CURVE
+
+class StepGeom_CurveBoundedSurface : StepGeom_BoundedSurface
+  basis_surface: StepGeom_Surface
+  boundaries: [StepGeom_SurfaceBoundary]
+  implicit_outer: bool
+  step CURVE_BOUNDED_SURFACE CRBNSR
+  params name="representation_item.name", basis_surface, boundaries, implicit_outer
+
+class StepGeom_CurveReplica : StepGeom_Curve
+  parent_curve: StepGeom_Curve
+  transformation: StepGeom_CartesianTransformationOperator
+  step CURVE_REPLICA CRVRPL
+
+class StepGeom_CylindricalSurface : StepGeom_ElementarySurface
+  radius: real
+  step CYLINDRICAL_SURFACE CYLSRF
+
+class StepGeom_DegeneratePcurve : StepGeom_Point
+  basis_surface: StepGeom_Surface
+  reference_to_curve: StepRepr_DefinitionalRepresentation
+  step DEGENERATE_PCURVE DGNPCR
+
+class StepGeom_DegenerateToroidalSurface : StepGeom_ToroidalSurface
+  select_outer: bool
+  step DEGENERATE_TOROIDAL_SURFACE DGTRSR
+
+class StepGeom_Direction : StepGeom_GeometricRepresentationItem
+  direction_ratios: coords
+  step DIRECTION DRCTN
+  custom read
+
+class StepGeom_ElementarySurface : StepGeom_Surface
+  position: StepGeom_Axis2Placement3d
+  step ELEMENTARY_SURFACE ELMSRF
+
+class StepGeom_Ellipse : StepGeom_Conic
+  semi_axis1: real ="semi_axis_1"
+  semi_axis2: real ="semi_axis_2"
+  step ELLIPSE ELLPS
+
+class StepGeom_EvaluatedDegeneratePcurve : StepGeom_DegeneratePcurve
+  equivalent_point: StepGeom_CartesianPoint
+  step EVALUATED_DEGENERATE_PCURVE EVDGPC
+
+class StepGeom_GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx : StepRepr_RepresentationContext
+  coordinate_space_dimension: int
+  uncertainty: [StepBasic_UncertaintyMeasureWithUnit]
+  units: [StepBasic_NamedUnit] =/"unit"
+  complex GEOMETRIC_REPRESENTATION_CONTEXT GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT GLOBAL_UNIT_ASSIGNED_CONTEXT REPRESENTATION_CONTEXT
+  read next
+  part GEOMETRIC_REPRESENTATION_CONTEXT coordinate_space_dimension
+  part GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT uncertainty
+  part GLOBAL_UNIT_ASSIGNED_CONTEXT units
+  part REPRESENTATION_CONTEXT context_identifier, context_type
+  share units, uncertainty
+
+class StepGeom_GeometricRepresentationContext : StepRepr_RepresentationContext
+  coordinate_space_dimension: int
+  step GEOMETRIC_REPRESENTATION_CONTEXT GMRPCN
+
+class StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext : StepRepr_RepresentationContext
+  coordinate_space_dimension: int
+  units: [StepBasic_NamedUnit] =/"unit"
+  complex GEOMETRIC_REPRESENTATION_CONTEXT GLOBAL_UNIT_ASSIGNED_CONTEXT REPRESENTATION_CONTEXT
+  read next
+  part GEOMETRIC_REPRESENTATION_CONTEXT coordinate_space_dimension
+  part GLOBAL_UNIT_ASSIGNED_CONTEXT units
+  part REPRESENTATION_CONTEXT context_identifier, context_type
+
+class StepGeom_GeometricRepresentationContextAndParametricRepresentationContext : StepRepr_RepresentationContext
+  coordinate_space_dimension: int
+  complex GEOMETRIC_REPRESENTATION_CONTEXT PARAMETRIC_REPRESENTATION_CONTEXT REPRESENTATION_CONTEXT
+  read next
+  part GEOMETRIC_REPRESENTATION_CONTEXT coordinate_space_dimension
+  part PARAMETRIC_REPRESENTATION_CONTEXT
+  part REPRESENTATION_CONTEXT context_identifier, context_type
+
+class StepGeom_GeometricRepresentationItem : StepRepr_RepresentationItem
+  step GEOMETRIC_REPRESENTATION_ITEM GMRPIT
+
+class StepGeom_Hyperbola : StepGeom_Conic
+  semi_axis: real
+  semi_imag_axis: real
+  step HYPERBOLA HYPRBL
+
+class StepGeom_IntersectionCurve : StepGeom_SurfaceCurve
+  step INTERSECTION_CURVE INTCRV
+  params name, curve3d, associated_geometry!, master_representation
+
+class StepGeom_Line : StepGeom_Curve
+  pnt: StepGeom_CartesianPoint
+  dir: StepGeom_Vector
+  step LINE
+
+class StepGeom_OffsetCurve3d : StepGeom_Curve
+  basis_curve: StepGeom_Curve
+  distance: real
+  self_intersect: logical
+  ref_direction: StepGeom_Direction
+  step OFFSET_CURVE_3D OFCR3D
+
+class StepGeom_OffsetSurface : StepGeom_Surface
+  basis_surface: StepGeom_Surface
+  distance: real
+  self_intersect: logical
+  step OFFSET_SURFACE OFFSRF
+
+class StepGeom_OrientedSurface : StepGeom_Surface
+  orientation: bool
+  step ORIENTED_SURFACE ORNSRF
+  params name="representation_item.name", orientation
+
+class StepGeom_OuterBoundaryCurve : StepGeom_BoundaryCurve
+  step OUTER_BOUNDARY_CURVE OTBNCR
+
+class StepGeom_Parabola : StepGeom_Conic
+  focal_dist: real
+  step PARABOLA PRBL
+
+class StepGeom_Pcurve : StepGeom_Curve
+  basis_surface: StepGeom_Surface
+  reference_to_curve: StepRepr_DefinitionalRepresentation
+  step PCURVE
+
+class StepGeom_Placement : StepGeom_GeometricRepresentationItem
+  location: StepGeom_CartesianPoint
+  step PLACEMENT PLCMNT
+
+class StepGeom_Plane : StepGeom_ElementarySurface
+  step PLANE
+
+class StepGeom_Point : StepGeom_GeometricRepresentationItem
+  step POINT
+
+class StepGeom_PointOnCurve : StepGeom_Point
+  basis_curve: StepGeom_Curve
+  point_parameter: real
+  step POINT_ON_CURVE PNONCR
+
+class StepGeom_PointOnSurface : StepGeom_Point
+  basis_surface: StepGeom_Surface
+  point_parameter_u: real
+  point_parameter_v: real
+  step POINT_ON_SURFACE PNONSR
+
+class StepGeom_PointReplica : StepGeom_Point
+  parent_pt: StepGeom_Point
+  transformation: StepGeom_CartesianTransformationOperator
+  step POINT_REPLICA PNTRPL
+
+class StepGeom_Polyline : StepGeom_BoundedCurve
+  points: [StepGeom_CartesianPoint]
+  step POLYLINE PLYLN
+
+class StepGeom_QuasiUniformCurve : StepGeom_BSplineCurve
+  step QUASI_UNIFORM_CURVE QSUNCR
+
+class StepGeom_QuasiUniformCurveAndRationalBSplineCurve : StepGeom_BSplineCurve
+  weights_data: [real]
+  complex BOUNDED_CURVE B_SPLINE_CURVE CURVE GEOMETRIC_REPRESENTATION_ITEM QUASI_UNIFORM_CURVE RATIONAL_B_SPLINE_CURVE REPRESENTATION_ITEM
+  read next
+  part BOUNDED_CURVE
+  part B_SPLINE_CURVE degree, control_points_list, curve_form, closed_curve, self_intersect
+  part CURVE
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part QUASI_UNIFORM_CURVE
+  part RATIONAL_B_SPLINE_CURVE weights_data
+  part REPRESENTATION_ITEM name
+
+class StepGeom_QuasiUniformSurface : StepGeom_BSplineSurface
+  step QUASI_UNIFORM_SURFACE QSUNSR
+
+class StepGeom_QuasiUniformSurfaceAndRationalBSplineSurface : StepGeom_BSplineSurface
+  weights_data: [[real]]
+  complex BOUNDED_SURFACE B_SPLINE_SURFACE GEOMETRIC_REPRESENTATION_ITEM QUASI_UNIFORM_SURFACE RATIONAL_B_SPLINE_SURFACE REPRESENTATION_ITEM SURFACE
+  read next
+  part BOUNDED_SURFACE
+  part B_SPLINE_SURFACE u_degree, v_degree, control_points_list, surface_form, u_closed, v_closed, self_intersect
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part QUASI_UNIFORM_SURFACE
+  part RATIONAL_B_SPLINE_SURFACE weights_data
+  part REPRESENTATION_ITEM name
+  part SURFACE
+
+class StepGeom_RationalBSplineCurve : StepGeom_BSplineCurve
+  weights_data: [real]
+  step RATIONAL_B_SPLINE_CURVE RBSC
+
+class StepGeom_RationalBSplineSurface : StepGeom_BSplineSurface
+  weights_data: [[real]]
+  step RATIONAL_B_SPLINE_SURFACE RBSS
+
+class StepGeom_RectangularCompositeSurface : StepGeom_BoundedSurface
+  segments: [[StepGeom_SurfacePatch]]
+  step RECTANGULAR_COMPOSITE_SURFACE RCCMSR
+
+class StepGeom_RectangularTrimmedSurface : StepGeom_BoundedSurface
+  basis_surface: StepGeom_Surface
+  u1: real
+  u2: real
+  v1: real
+  v2: real
+  usense: bool
+  vsense: bool
+  step RECTANGULAR_TRIMMED_SURFACE RCTRSR
+
+class StepGeom_ReparametrisedCompositeCurveSegment : StepGeom_CompositeCurveSegment
+  param_length: real
+  step REPARAMETRISED_COMPOSITE_CURVE_SEGMENT RCCS
+
+class StepGeom_SeamCurve : StepGeom_SurfaceCurve
+  step SEAM_CURVE SMCRV
+  params name, curve3d, associated_geometry|read=seam_geometry, master_representation
+
+class StepGeom_SphericalSurface : StepGeom_ElementarySurface
+  radius: real
+  step SPHERICAL_SURFACE SPHSRF
+
+class StepGeom_SuParameters : StepGeom_GeometricRepresentationItem
+  a: real
+  alpha: real
+  b: real
+  beta: real
+  c: real
+  gamma: real
+  step SU_PARAMETERS
+  params name="representation_item.name", a, alpha, b, beta, c, gamma
+
+class StepGeom_Surface : StepGeom_GeometricRepresentationItem
+  step SURFACE SRFC
+
+class StepGeom_SurfaceCurve : StepGeom_Curve
+  curve3d: StepGeom_Curve ="curve_3d"
+  associated_geometry: [StepGeom_PcurveOrSurface] |skipnull
+  master_representation: StepGeom_PreferredSurfaceCurveRepresentation
+  step SURFACE_CURVE SRFCRV
+
+class StepGeom_SurfaceCurveAndBoundedCurve : StepGeom_SurfaceCurve
+  complex BOUNDED_CURVE CURVE GEOMETRIC_REPRESENTATION_ITEM REPRESENTATION_ITEM SURFACE_CURVE
+  read next
+  wpart BOUNDED_CURVE
+  wpart CURVE
+  wpart GEOMETRIC_REPRESENTATION_ITEM
+  rpart BOUNDED_CURVE  |nocheck
+  rpart CURVE  |nocheck
+  rpart GEOMETRIC_REPRESENTATION_ITEM  |nocheck
+  part REPRESENTATION_ITEM name
+  part SURFACE_CURVE curve3d, associated_geometry, master_representation
+
+class StepGeom_SurfaceOfLinearExtrusion : StepGeom_SweptSurface
+  extrusion_axis: StepGeom_Vector
+  step SURFACE_OF_LINEAR_EXTRUSION SL
+
+class StepGeom_SurfaceOfRevolution : StepGeom_SweptSurface
+  axis_position: StepGeom_Axis1Placement
+  step SURFACE_OF_REVOLUTION SROFRV
+
+class StepGeom_SurfacePatch
+  parent_surface: StepGeom_BoundedSurface
+  u_transition: StepGeom_TransitionCode
+  v_transition: StepGeom_TransitionCode
+  u_sense: bool
+  v_sense: bool
+  step SURFACE_PATCH SRFPTC
+
+class StepGeom_SurfaceReplica : StepGeom_Surface
+  parent_surface: StepGeom_Surface
+  transformation: StepGeom_CartesianTransformationOperator3d
+  step SURFACE_REPLICA SRFRPL
+
+class StepGeom_SweptSurface : StepGeom_Surface
+  swept_curve: StepGeom_Curve
+  step SWEPT_SURFACE SWPSRF
+
+class StepGeom_ToroidalSurface : StepGeom_ElementarySurface
+  major_radius: real
+  minor_radius: real
+  step TOROIDAL_SURFACE TRDSRF
+
+class StepGeom_TrimmedCurve : StepGeom_BoundedCurve
+  basis_curve: StepGeom_Curve
+  trim1: [StepGeom_TrimmingSelect] ="trim_1"
+  trim2: [StepGeom_TrimmingSelect] ="trim_2"
+  sense_agreement: bool
+  master_representation: StepGeom_TrimmingPreference
+  step TRIMMED_CURVE TRMCRV
+
+class StepGeom_UniformCurve : StepGeom_BSplineCurve
+  step UNIFORM_CURVE UNFCRV
+
+class StepGeom_UniformCurveAndRationalBSplineCurve : StepGeom_BSplineCurve
+  weights_data: [real]
+  complex BOUNDED_CURVE B_SPLINE_CURVE CURVE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_CURVE REPRESENTATION_ITEM UNIFORM_CURVE
+  read next
+  part BOUNDED_CURVE
+  part B_SPLINE_CURVE degree, control_points_list, curve_form, closed_curve, self_intersect
+  part CURVE
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part RATIONAL_B_SPLINE_CURVE weights_data
+  part REPRESENTATION_ITEM name
+  part UNIFORM_CURVE
+
+class StepGeom_UniformSurface : StepGeom_BSplineSurface
+  step UNIFORM_SURFACE UNFSRF
+
+class StepGeom_UniformSurfaceAndRationalBSplineSurface : StepGeom_BSplineSurface
+  weights_data: [[real]]
+  complex BOUNDED_SURFACE B_SPLINE_SURFACE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_SURFACE REPRESENTATION_ITEM SURFACE UNIFORM_SURFACE
+  read next
+  part BOUNDED_SURFACE
+  part B_SPLINE_SURFACE u_degree, v_degree, control_points_list, surface_form, u_closed, v_closed, self_intersect
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part RATIONAL_B_SPLINE_SURFACE weights_data
+  part REPRESENTATION_ITEM name
+  part SURFACE
+  part UNIFORM_SURFACE
+
+class StepGeom_Vector : StepGeom_GeometricRepresentationItem
+  orientation: StepGeom_Direction
+  magnitude: real
+  step VECTOR
+
+# ---- StepShape ----
+
+enum StepShape_AngleRelator
+  Equal .EQUAL.
+  Large .LARGE.
+  Small .SMALL.
+
+enum StepShape_BooleanOperator
+  Difference .DIFFERENCE.
+  Intersection .INTERSECTION.
+  Union .UNION.
+
+select StepShape_BooleanOperand
+  StepShape_SolidModel
+  StepShape_HalfSpaceSolid
+  StepShape_Sphere
+  StepShape_Block=3
+  StepShape_RightAngularWedge=3
+  StepShape_Torus=3
+  StepShape_RightCircularCone=3
+  StepShape_RightCircularCylinder=3
+  StepShape_BooleanResult=4
+
+select StepShape_CsgPrimitive
+  StepShape_Sphere
+  StepShape_Block
+  StepShape_RightAngularWedge
+  StepShape_Torus
+  StepShape_RightCircularCone
+  StepShape_RightCircularCylinder
+
+select StepShape_CsgSelect
+  StepShape_BooleanResult
+  StepShape_Sphere
+  StepShape_Block=2
+  StepShape_RightAngularWedge=2
+  StepShape_Torus=2
+  StepShape_RightCircularCone=2
+  StepShape_RightCircularCylinder=2
+
+select StepShape_DimensionalCharacteristic
+  StepShape_DimensionalLocation
+  StepShape_DimensionalSize
+
+select StepShape_GeometricSetSelect
+  StepGeom_Point
+  StepGeom_Curve
+  StepGeom_Surface
+  StepGeom_GeometricRepresentationItem
+
+select StepShape_ReversibleTopologyItem
+  StepShape_Edge
+  StepShape_Path
+  StepShape_Face
+  StepShape_FaceBound
+  StepShape_ClosedShell
+  StepShape_OpenShell
+
+select StepShape_ShapeDimensionRepresentationItem
+  StepRepr_CompoundRepresentationItem
+  StepRepr_DescriptiveRepresentationItem
+  StepRepr_MeasureRepresentationItem
+  StepGeom_Placement
+
+select StepShape_Shell
+  StepShape_OpenShell
+  StepShape_ClosedShell
+
+select StepShape_SurfaceModel
+  StepShape_ShellBasedSurfaceModel
+
+select StepShape_ToleranceMethodDefinition
+  StepShape_ToleranceValue
+  StepShape_LimitsAndFits
+
+select StepShape_ValueQualifier
+  StepShape_PrecisionQualifier
+  StepShape_TypeQualifier
+  StepShape_ValueFormatTypeQualifier=4
+
+class StepShape_AdvancedBrepShapeRepresentation : StepShape_ShapeRepresentation
+  step ADVANCED_BREP_SHAPE_REPRESENTATION ABSR
+
+class StepShape_AdvancedFace : StepShape_FaceSurface
+  step ADVANCED_FACE ADVFC
+
+class StepShape_AngularLocation : StepShape_DimensionalLocation
+  angle_selection: StepShape_AngleRelator |enum2
+  step ANGULAR_LOCATION ANGLCT
+  params name="shape_aspect_relationship.name", description?="shape_aspect_relationship.description", relating_shape_aspect="shape_aspect_relationship.relating_shape_aspect", related_shape_aspect="shape_aspect_relationship.related_shape_aspect", angle_selection
+
+class StepShape_AngularSize : StepShape_DimensionalSize
+  angle_selection: StepShape_AngleRelator |enum2
+  step ANGULAR_SIZE ANGSZ
+  params applies_to="dimensional_size.applies_to", name="dimensional_size.name", angle_selection
+
+class StepShape_Block : StepGeom_GeometricRepresentationItem
+  position: StepGeom_Axis2Placement3d
+  x: real
+  y: real
+  z: real
+  step BLOCK
+
+class StepShape_BooleanResult : StepGeom_GeometricRepresentationItem
+  operator: StepShape_BooleanOperator
+  first_operand: StepShape_BooleanOperand |as=StepShape_SolidModel
+  second_operand: StepShape_BooleanOperand |as=StepShape_SolidModel
+  step BOOLEAN_RESULT BLNRSL
+  share first_operand, second_operand
+
+class StepShape_BoxDomain
+  corner: StepGeom_CartesianPoint
+  xlength: real
+  ylength: real
+  zlength: real
+  step BOX_DOMAIN BXDMN
+
+class StepShape_BoxedHalfSpace : StepShape_HalfSpaceSolid
+  enclosure: StepShape_BoxDomain
+  step BOXED_HALF_SPACE BXHLSP
+
+class StepShape_BrepWithVoids : StepShape_ManifoldSolidBrep
+  voids: [StepShape_OrientedClosedShell]
+  step BREP_WITH_VOIDS BRWTVD
+  params name, outer |as=StepShape_ClosedShell, voids
+
+class StepShape_ClosedShell : StepShape_ConnectedFaceSet
+  step CLOSED_SHELL CLSSHL
+
+class StepShape_CompoundShapeRepresentation : StepShape_ShapeRepresentation
+  step COMPOUND_SHAPE_REPRESENTATION CMS0
+  params name="representation.name", items="representation.items"/"representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_ConnectedEdgeSet : StepShape_TopologicalRepresentationItem
+  ces_edges: [StepShape_Edge] =/"ces_edges"
+  step CONNECTED_EDGE_SET CNEDST
+  params name="representation_item.name", ces_edges
+
+class StepShape_ConnectedFaceSet : StepShape_TopologicalRepresentationItem
+  cfs_faces: [StepShape_Face]
+  step CONNECTED_FACE_SET CNFCST
+
+class StepShape_ConnectedFaceShapeRepresentation : StepRepr_Representation
+  step CONNECTED_FACE_SHAPE_REPRESENTATION
+  params name="representation.name", items="representation.items"/"representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_ConnectedFaceSubSet : StepShape_ConnectedFaceSet
+  parent_face_set: StepShape_ConnectedFaceSet
+  step CONNECTED_FACE_SUB_SET CFSS
+  params name="representation_item.name", cfs_faces="connected_face_set.cfs_faces"/"connected_face_set.cfs_faces", parent_face_set
+
+class StepShape_ContextDependentShapeRepresentation
+  representation_relation: StepRepr_ShapeRepresentationRelationship
+  represented_product_relation: StepRepr_ProductDefinitionShape
+  step CONTEXT_DEPENDENT_SHAPE_REPRESENTATION CDSR
+
+class StepShape_CsgShapeRepresentation : StepShape_ShapeRepresentation
+  step CSG_SHAPE_REPRESENTATION CSSHRP
+
+class StepShape_CsgSolid : StepShape_SolidModel
+  tree_root_expression: StepShape_CsgSelect |as=StepShape_BooleanResult
+  step CSG_SOLID CSGSLD
+  share tree_root_expression
+
+class StepShape_DefinitionalRepresentationAndShapeRepresentation : StepRepr_DefinitionalRepresentation
+  complex DEFINITIONAL_REPRESENTATION REPRESENTATION SHAPE_REPRESENTATION
+  read next
+  part DEFINITIONAL_REPRESENTATION  |nocheck
+  part REPRESENTATION name, items, context_of_items
+  part SHAPE_REPRESENTATION  |nocheck
+
+class StepShape_DimensionalCharacteristicRepresentation
+  dimension: StepShape_DimensionalCharacteristic
+  representation: StepShape_ShapeDimensionRepresentation
+  step DIMENSIONAL_CHARACTERISTIC_REPRESENTATION DMCHRP
+
+class StepShape_DimensionalLocation : StepRepr_ShapeAspectRelationship
+  step DIMENSIONAL_LOCATION DMNLCT
+  params name="shape_aspect_relationship.name", description?="shape_aspect_relationship.description", relating_shape_aspect="shape_aspect_relationship.relating_shape_aspect", related_shape_aspect="shape_aspect_relationship.related_shape_aspect"
+
+class StepShape_DimensionalLocationWithPath : StepShape_DimensionalLocation
+  path: StepRepr_ShapeAspect
+  step DIMENSIONAL_LOCATION_WITH_PATH DLWP
+  params name="shape_aspect_relationship.name", description?="shape_aspect_relationship.description", relating_shape_aspect="shape_aspect_relationship.relating_shape_aspect", related_shape_aspect="shape_aspect_relationship.related_shape_aspect", path
+
+class StepShape_DimensionalSize
+  applies_to: StepRepr_ShapeAspect
+  name: str
+  step DIMENSIONAL_SIZE DMNSZ
+
+class StepShape_DimensionalSizeWithPath : StepShape_DimensionalSize
+  path: StepRepr_ShapeAspect
+  step DIMENSIONAL_SIZE_WITH_PATH DSWP
+  params applies_to="dimensional_size.applies_to", name="dimensional_size.name", path
+
+class StepShape_DirectedDimensionalLocation : StepShape_DimensionalLocation
+  step DIRECTED_DIMENSIONAL_LOCATION DRDMLC
+  check "dimensional_location"
+  params name="shape_aspect_relationship.name", description?="shape_aspect_relationship.description", relating_shape_aspect="shape_aspect_relationship.relating_shape_aspect", related_shape_aspect="shape_aspect_relationship.related_shape_aspect"
+
+class StepShape_Edge : StepShape_TopologicalRepresentationItem
+  edge_start: StepShape_Vertex
+  edge_end: StepShape_Vertex
+  step EDGE
+  share nothing
+
+class StepShape_EdgeBasedWireframeModel : StepGeom_GeometricRepresentationItem
+  ebwm_boundary: [StepShape_ConnectedEdgeSet] =/"ebwm_boundary"
+  step EDGE_BASED_WIREFRAME_MODEL EBWM
+  params name="representation_item.name", ebwm_boundary
+
+class StepShape_EdgeBasedWireframeShapeRepresentation : StepShape_ShapeRepresentation
+  step EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION EBWSR
+  params name="representation.name", items="representation.items"/"representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_EdgeCurve : StepShape_Edge
+  edge_geometry: StepGeom_Curve
+  same_sense: bool
+  step EDGE_CURVE EDGCRV
+
+class StepShape_EdgeLoop : StepShape_Loop
+  edge_list: [StepShape_OrientedEdge]
+  step EDGE_LOOP EDGLP
+
+class StepShape_ExtrudedAreaSolid : StepShape_SweptAreaSolid
+  extruded_direction: StepGeom_Direction
+  depth: real
+  step EXTRUDED_AREA_SOLID EXARSL
+
+class StepShape_ExtrudedFaceSolid : StepShape_SweptFaceSolid
+  extruded_direction: StepGeom_Direction
+  depth: real
+  step EXTRUDED_FACE_SOLID EXFCSL
+
+class StepShape_Face : StepShape_TopologicalRepresentationItem
+  bounds: [StepShape_FaceBound]
+  step FACE
+
+class StepShape_FaceBasedSurfaceModel : StepGeom_GeometricRepresentationItem
+  fbsm_faces: [StepShape_ConnectedFaceSet] =/"fbsm_faces"
+  step FACE_BASED_SURFACE_MODEL
+  params name="representation_item.name", fbsm_faces
+
+class StepShape_FaceBound : StepShape_TopologicalRepresentationItem
+  bound: StepShape_Loop
+  orientation: bool
+  step FACE_BOUND FCBND
+
+class StepShape_FaceOuterBound : StepShape_FaceBound
+  step FACE_OUTER_BOUND FCOTBN
+
+class StepShape_FaceSurface : StepShape_Face
+  face_geometry: StepGeom_Surface
+  same_sense: bool
+  step FACE_SURFACE FCSRF
+
+class StepShape_FacetedBrep : StepShape_ManifoldSolidBrep
+  step FACETED_BREP FCTBR
+  params name, outer |as=StepShape_ClosedShell
+
+class StepShape_FacetedBrepAndBrepWithVoids : StepShape_ManifoldSolidBrep
+  voids: [StepShape_OrientedClosedShell]
+  complex BREP_WITH_VOIDS FACETED_BREP GEOMETRIC_REPRESENTATION_ITEM MANIFOLD_SOLID_BREP REPRESENTATION_ITEM SOLID_MODEL
+  read next
+  part BREP_WITH_VOIDS voids
+  part FACETED_BREP
+  part GEOMETRIC_REPRESENTATION_ITEM
+  part MANIFOLD_SOLID_BREP outer |as=StepShape_ClosedShell
+  part REPRESENTATION_ITEM name
+  part SOLID_MODEL
+  share outer, voids
+
+class StepShape_FacetedBrepShapeRepresentation : StepShape_ShapeRepresentation
+  step FACETED_BREP_SHAPE_REPRESENTATION FBSR
+
+class StepShape_GeometricCurveSet : StepShape_GeometricSet
+  step GEOMETRIC_CURVE_SET GMCRST
+
+class StepShape_GeometricSet : StepGeom_GeometricRepresentationItem
+  elements: [StepShape_GeometricSetSelect]
+  step GEOMETRIC_SET GMTST
+
+class StepShape_GeometricallyBoundedSurfaceShapeRepresentation : StepShape_ShapeRepresentation
+  step GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION GBSSR
+
+class StepShape_GeometricallyBoundedWireframeShapeRepresentation : StepShape_ShapeRepresentation
+  step GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION GBWSR
+
+class StepShape_HalfSpaceSolid : StepGeom_GeometricRepresentationItem
+  base_surface: StepGeom_Surface
+  agreement_flag: bool
+  step HALF_SPACE_SOLID HLSPSL
+
+class StepShape_LimitsAndFits
+  form_variance: str
+  zone_variance: str
+  grade: str
+  source: str
+  step LIMITS_AND_FITS LMANFT
+
+class StepShape_Loop : StepShape_TopologicalRepresentationItem
+  step LOOP
+
+class StepShape_LoopAndPath : StepShape_TopologicalRepresentationItem
+  edge_list: [StepShape_OrientedEdge]
+  complex LOOP PATH REPRESENTATION_ITEM TOPOLOGICAL_REPRESENTATION_ITEM
+  read next
+  part LOOP
+  part PATH edge_list
+  part REPRESENTATION_ITEM name
+  part TOPOLOGICAL_REPRESENTATION_ITEM
+
+class StepShape_ManifoldSolidBrep : StepShape_SolidModel
+  outer: StepShape_ConnectedFaceSet
+  step MANIFOLD_SOLID_BREP MNSLBR
+
+class StepShape_ManifoldSurfaceShapeRepresentation : StepShape_ShapeRepresentation
+  step MANIFOLD_SURFACE_SHAPE_REPRESENTATION MSSR
+
+class StepShape_MeasureQualification
+  name: str
+  description: str
+  qualified_measure: any
+  qualifiers: [StepShape_ValueQualifier] =/"qualifier"
+  step MEASURE_QUALIFICATION MSRQLF
+
+class StepShape_MeasureRepresentationItemAndQualifiedRepresentationItem : StepRepr_RepresentationItem
+  value_component: member
+  unit_component: StepBasic_Unit
+  qualifiers: [StepShape_ValueQualifier] =/"qualifier"
+  complex MEASURE_REPRESENTATION_ITEM QUALIFIED_REPRESENTATION_ITEM REPRESENTATION_ITEM
+  read named
+  part MEASURE_REPRESENTATION_ITEM/MSRPIT value_component, unit_component
+  part QUALIFIED_REPRESENTATION_ITEM/QLRPIT qualifiers
+  part REPRESENTATION_ITEM/RPRITM name
+
+class StepShape_NonManifoldSurfaceShapeRepresentation : StepShape_ShapeRepresentation
+  step NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION NMSSR
+  params name="representation.name", items="representation.items"/"representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_OpenShell : StepShape_ConnectedFaceSet
+  step OPEN_SHELL OPNSHL
+
+class StepShape_OrientedClosedShell : StepShape_ClosedShell
+  closed_shell_element: StepShape_ClosedShell
+  orientation: bool
+  step ORIENTED_CLOSED_SHELL ORCLSH
+  params name, *cfs_faces, closed_shell_element, orientation
+
+class StepShape_OrientedEdge : StepShape_Edge
+  edge_element: StepShape_Edge
+  orientation: bool
+  step ORIENTED_EDGE ORNEDG
+  params name, *edge_start, *edge_end, edge_element, orientation
+
+class StepShape_OrientedFace : StepShape_Face
+  face_element: StepShape_Face
+  orientation: bool
+  step ORIENTED_FACE ORNFC
+  params name, *bounds, face_element, orientation
+
+class StepShape_OrientedOpenShell : StepShape_OpenShell
+  open_shell_element: StepShape_OpenShell
+  orientation: bool
+  step ORIENTED_OPEN_SHELL OROPSH
+  params name, *cfs_faces, open_shell_element, orientation
+
+class StepShape_OrientedPath : StepShape_Path
+  path_element: StepShape_EdgeLoop
+  orientation: bool
+  step ORIENTED_PATH ORNPTH
+  params name, *edge_list, path_element, orientation
+
+class StepShape_Path : StepShape_TopologicalRepresentationItem
+  edge_list: [StepShape_OrientedEdge]
+  step PATH
+
+class StepShape_PlusMinusTolerance
+  range: StepShape_ToleranceMethodDefinition
+  toleranced_dimension: StepShape_DimensionalCharacteristic ="2dtolerance_dimensionrange"
+  step PLUS_MINUS_TOLERANCE PLMNTL
+
+class StepShape_PointRepresentation : StepShape_ShapeRepresentation
+  step POINT_REPRESENTATION
+  params name="representation.name", items="representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_PolyLoop : StepShape_Loop
+  polygon: [StepGeom_CartesianPoint]
+  step POLY_LOOP PLYLP
+
+class StepShape_PrecisionQualifier
+  precision_value: int
+  step PRECISION_QUALIFIER PRCQLF
+
+class StepShape_QualifiedRepresentationItem : StepRepr_RepresentationItem
+  qualifiers: [StepShape_ValueQualifier] =/"qualifier"
+  step QUALIFIED_REPRESENTATION_ITEM QLRPIT
+
+class StepShape_RevolvedAreaSolid : StepShape_SweptAreaSolid
+  axis: StepGeom_Axis1Placement
+  angle: real
+  step REVOLVED_AREA_SOLID RVARSL
+
+class StepShape_RevolvedFaceSolid : StepShape_SweptFaceSolid
+  axis: StepGeom_Axis1Placement
+  angle: real
+  step REVOLVED_FACE_SOLID RVFCSL
+
+class StepShape_RightAngularWedge : StepGeom_GeometricRepresentationItem
+  position: StepGeom_Axis2Placement3d
+  x: real
+  y: real
+  z: real
+  ltx: real
+  step RIGHT_ANGULAR_WEDGE RGANWD
+
+class StepShape_RightCircularCone : StepGeom_GeometricRepresentationItem
+  position: StepGeom_Axis1Placement
+  height: real
+  radius: real
+  semi_angle: real
+  step RIGHT_CIRCULAR_CONE RGCRCN
+
+class StepShape_RightCircularCylinder : StepGeom_GeometricRepresentationItem
+  position: StepGeom_Axis1Placement
+  height: real
+  radius: real
+  step RIGHT_CIRCULAR_CYLINDER RGCRCY
+
+class StepShape_SeamEdge : StepShape_OrientedEdge
+  pcurve_reference: StepGeom_Pcurve
+  step SEAM_EDGE
+  params name="representation_item.name", edge_start="edge.edge_start"|read=derived, edge_end="edge.edge_end"|read=derived, edge_element="oriented_edge.edge_element", orientation="oriented_edge.orientation", pcurve_reference
+  share edge_start, edge_end, edge_element, pcurve_reference
+
+class StepShape_ShapeDefinitionRepresentation : StepRepr_PropertyDefinitionRepresentation
+  step SHAPE_DEFINITION_REPRESENTATION SHDFRP
+  params definition="property_definition_representation.definition", used_representation="property_definition_representation.used_representation"
+
+class StepShape_ShapeDimensionRepresentation : StepShape_ShapeRepresentation
+  items_ap242: [StepShape_ShapeDimensionRepresentationItem]
+  step SHAPE_DIMENSION_REPRESENTATION SHDMRP
+  custom read
+  custom write
+  custom share
+
+class StepShape_ShapeRepresentation : StepRepr_Representation
+  step SHAPE_REPRESENTATION SHPRPR
+
+class StepShape_ShapeRepresentationWithParameters : StepShape_ShapeRepresentation
+  step SHAPE_REPRESENTATION_WITH_PARAMETERS SRWP
+  params name="representation.name", items="representation.items", context_of_items="representation.context_of_items"
+
+class StepShape_ShellBasedSurfaceModel : StepGeom_GeometricRepresentationItem
+  sbsm_boundary: [StepShape_Shell]
+  step SHELL_BASED_SURFACE_MODEL SBSM
+
+class StepShape_SolidModel : StepGeom_GeometricRepresentationItem
+  step SOLID_MODEL SLDMDL
+
+class StepShape_SolidReplica : StepShape_SolidModel
+  parent_solid: StepShape_SolidModel
+  transformation: StepGeom_CartesianTransformationOperator3d
+  step SOLID_REPLICA SLDRPL
+
+class StepShape_Sphere : StepGeom_GeometricRepresentationItem
+  radius: real
+  centre: StepGeom_Point
+  step SPHERE
+
+class StepShape_Subedge : StepShape_Edge
+  parent_edge: StepShape_Edge
+  step SUBEDGE SBDG
+  params name="representation_item.name", edge_start="edge.edge_start", edge_end="edge.edge_end", parent_edge
+
+class StepShape_Subface : StepShape_Face
+  parent_face: StepShape_Face
+  step SUBFACE SBFC
+  params name="representation_item.name", bounds="face.bounds"/"face.bounds", parent_face
+
+class StepShape_SweptAreaSolid : StepShape_SolidModel
+  swept_area: StepGeom_CurveBoundedSurface
+  step SWEPT_AREA_SOLID SWARSL
+
+class StepShape_SweptFaceSolid : StepShape_SolidModel
+  swept_face: StepShape_FaceSurface
+  step SWEPT_FACE_SOLID SWFCSL
+
+class StepShape_ToleranceValue
+  lower_bound: any
+  upper_bound: any
+  step TOLERANCE_VALUE TLRVL
+  custom read
+
+class StepShape_TopologicalRepresentationItem : StepRepr_RepresentationItem
+  step TOPOLOGICAL_REPRESENTATION_ITEM TPRPIT
+
+class StepShape_Torus : StepGeom_GeometricRepresentationItem
+  position: StepGeom_Axis1Placement
+  major_radius: real
+  minor_radius: real
+  step TORUS
+
+class StepShape_TransitionalShapeRepresentation : StepShape_ShapeRepresentation
+  step TRANSITIONAL_SHAPE_REPRESENTATION
+
+class StepShape_TypeQualifier
+  name: str
+  step TYPE_QUALIFIER TYPQLF
+
+class StepShape_ValueFormatTypeQualifier
+  format_type: str
+  step VALUE_FORMAT_TYPE_QUALIFIER
+
+class StepShape_Vertex : StepShape_TopologicalRepresentationItem
+  step VERTEX
+
+class StepShape_VertexLoop : StepShape_Loop
+  loop_vertex: StepShape_Vertex
+  step VERTEX_LOOP VRTLP
+
+class StepShape_VertexPoint : StepShape_Vertex
+  vertex_geometry: StepGeom_Point
+  step VERTEX_POINT VRTPNT
+
+# ---- StepRepr ----
+
+select StepRepr_CharacterizedDefinition
+  StepBasic_CharacterizedObject
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_ProductDefinitionShape
+  StepRepr_ShapeAspect
+  StepRepr_ShapeAspectRelationship
+  StepBasic_DocumentFile
+
+select StepRepr_ConfigurationDesignItem
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+
+select StepRepr_RepresentationOrRepresentationReference
+  StepRepr_Representation
+  StepRepr_RepresentationReference
+
+select StepRepr_RepresentedDefinition
+  StepBasic_GeneralProperty
+  StepRepr_PropertyDefinition
+  StepRepr_PropertyDefinitionRelationship
+  StepRepr_ShapeAspect
+  StepRepr_ShapeAspectRelationship
+
+select StepRepr_ShapeDefinition
+  StepRepr_ProductDefinitionShape
+  StepRepr_ShapeAspect
+  StepRepr_ShapeAspectRelationship
+
+select StepRepr_Transformation
+  StepRepr_ItemDefinedTransformation
+  StepRepr_FunctionallyDefinedTransformation
+  StepGeom_GeometricRepresentationItem=1
+
+class StepRepr_AllAroundShapeAspect : StepRepr_ContinuosShapeAspect
+  step ALL_AROUND_SHAPE_ASPECT
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_Apex : StepRepr_DerivedShapeAspect
+  step APEX
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_AssemblyComponentUsage : StepRepr_ProductDefinitionUsage
+  reference_designator: str ?
+  step ASSEMBLY_COMPONENT_USAGE ASCMUS
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition"|read=relating_product_definition, related_product_definition="product_definition_relationship.related_product_definition"|read=relating_product_definition, reference_designator
+
+class StepRepr_AssemblyComponentUsageSubstitute
+  name: str
+  definition: str ?r
+  base: StepRepr_AssemblyComponentUsage
+  substitute: StepRepr_AssemblyComponentUsage
+  step ASSEMBLY_COMPONENT_USAGE_SUBSTITUTE ACUS
+
+class StepRepr_BetweenShapeAspect : StepRepr_ContinuosShapeAspect
+  step BETWEEN_SHAPE_ASPECT
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_BooleanRepresentationItem : StepRepr_RepresentationItem
+  value: bool |asint
+  step BOOLEAN_REPRESENTATION_ITEM
+
+class StepRepr_CentreOfSymmetry : StepRepr_DerivedShapeAspect
+  step CENTRE_OF_SYMMETRY CNOFSY
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_CharacterizedRepresentation : StepRepr_Representation
+  description: str ?w
+  step CHARACTERIZED_REPRESENTATION
+  params name, description, items, context_of_items
+
+class StepRepr_CompGroupShAspAndCompShAspAndDatumFeatAndShAsp : StepRepr_CompShAspAndDatumFeatAndShAsp
+  complex COMPOSITE_GROUP_SHAPE_ASPECT COMPOSITE_SHAPE_ASPECT DATUM_FEATURE SHAPE_ASPECT
+  read named
+  wpart COMPOSITE_GROUP_SHAPE_ASPECT
+  wpart COMPOSITE_SHAPE_ASPECT
+  wpart DATUM_FEATURE
+  part SHAPE_ASPECT/SHPASP name, description, of_shape, product_definitional
+
+class StepRepr_CompShAspAndDatumFeatAndShAsp : StepRepr_ShapeAspect
+  complex COMPOSITE_SHAPE_ASPECT DATUM_FEATURE SHAPE_ASPECT
+  read named
+  wpart COMPOSITE_SHAPE_ASPECT
+  wpart DATUM_FEATURE
+  part SHAPE_ASPECT/SHPASP name, description, of_shape, product_definitional
+
+class StepRepr_CompositeGroupShapeAspect : StepRepr_CompositeShapeAspect
+  step COMPOSITE_GROUP_SHAPE_ASPECT
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_CompositeShapeAspect : StepRepr_ShapeAspect
+  step COMPOSITE_SHAPE_ASPECT CMSHAS
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_CompoundRepresentationItem : StepRepr_RepresentationItem
+  item_element: [StepRepr_RepresentationItem]
+  step COMPOUND_REPRESENTATION_ITEM
+
+class StepRepr_ConfigurationDesign
+  configuration: StepRepr_ConfigurationItem
+  design: StepRepr_ConfigurationDesignItem
+  step CONFIGURATION_DESIGN CNFDSG
+
+class StepRepr_ConfigurationEffectivity : StepBasic_ProductDefinitionEffectivity
+  configuration: StepRepr_ConfigurationDesign
+  step CONFIGURATION_EFFECTIVITY CNFEFF
+  params id="effectivity.id", usage="product_definition_effectivity.usage", configuration
+
+class StepRepr_ConfigurationItem
+
+class StepRepr_ConstructiveGeometryRepresentation : StepRepr_Representation
+  step CONSTRUCTIVE_GEOMETRY_REPRESENTATION CNGMRP
+
+class StepRepr_ConstructiveGeometryRepresentationRelationship : StepRepr_RepresentationRelationship
+  step CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP CGRR
+
+class StepRepr_ContinuosShapeAspect : StepRepr_CompositeShapeAspect
+  step CONTINUOUS_SHAPE_ASPECT
+  check "continuos_shape_aspect"
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_DataEnvironment
+  name: str
+  description: str
+  elements: [StepRepr_PropertyDefinitionRepresentation]
+  step DATA_ENVIRONMENT DTENV
+
+class StepRepr_DefinitionalRepresentation : StepRepr_Representation
+  step DEFINITIONAL_REPRESENTATION DFNRPR
+
+class StepRepr_DerivedShapeAspect : StepRepr_ShapeAspect
+  step DERIVED_SHAPE_ASPECT DRSHAS
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_DescriptiveRepresentationItem : StepRepr_RepresentationItem
+  description: str
+  step DESCRIPTIVE_REPRESENTATION_ITEM DSRPIT
+  custom read
+
+class StepRepr_Extension : StepRepr_DerivedShapeAspect
+  step EXTENSION EXTNSN
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_ExternallyDefinedRepresentation : StepRepr_Representation
+  step EXTERNALLY_DEFINED_REPRESENTATION
+  check "representation"
+
+class StepRepr_FeatureForDatumTargetRelationship : StepRepr_ShapeAspectRelationship
+  step FEATURE_FOR_DATUM_TARGET_RELATIONSHIP
+  check "feature_for_datum_target-relationship"
+
+class StepRepr_FunctionallyDefinedTransformation
+  name: str
+  description: str ?r
+  step FUNCTIONALLY_DEFINED_TRANSFORMATION FNDFTR
+
+class StepRepr_GeometricAlignment : StepRepr_DerivedShapeAspect
+  step GEOMETRIC_ALIGNMENT GMTALG
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_GlobalUncertaintyAssignedContext : StepRepr_RepresentationContext
+  uncertainty: [StepBasic_UncertaintyMeasureWithUnit]
+  step GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT GC
+
+class StepRepr_GlobalUnitAssignedContext : StepRepr_RepresentationContext
+  units: [StepBasic_NamedUnit] =/"unit"
+  step GLOBAL_UNIT_ASSIGNED_CONTEXT GUAC
+
+class StepRepr_IntegerRepresentationItem : StepRepr_RepresentationItem
+  value: int
+  step INTEGER_REPRESENTATION_ITEM INRPIT
+
+class StepRepr_ItemDefinedTransformation
+  name: str
+  description: str ?r
+  transform_item1: StepRepr_RepresentationItem ="transform_item_1"
+  transform_item2: StepRepr_RepresentationItem ="transform_item_2"
+  step ITEM_DEFINED_TRANSFORMATION ITDFTR
+
+class StepRepr_MakeFromUsageOption : StepRepr_ProductDefinitionUsage
+  ranking: int
+  ranking_rationale: str
+  quantity: any
+  step MAKE_FROM_USAGE_OPTION MFUO
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition", related_product_definition="product_definition_relationship.related_product_definition", ranking, ranking_rationale, quantity
+
+class StepRepr_MappedItem : StepRepr_RepresentationItem
+  mapping_source: StepRepr_RepresentationMap
+  mapping_target: StepRepr_RepresentationItem
+  step MAPPED_ITEM MPPITM
+
+class StepRepr_MaterialDesignation
+  name: str
+  of_definition: StepRepr_CharacterizedDefinition
+  step MATERIAL_DESIGNATION MTRDSG
+
+class StepRepr_MaterialProperty : StepRepr_PropertyDefinition
+  step MATERIAL_PROPERTY MTRPRP
+  params name="property_definition.name", description?="property_definition.description", definition="property_definition.definition"
+
+class StepRepr_MaterialPropertyRepresentation : StepRepr_PropertyDefinitionRepresentation
+  dependent_environment: StepRepr_DataEnvironment
+  step MATERIAL_PROPERTY_REPRESENTATION MTPRRP
+  params definition="property_definition_representation.definition", used_representation="property_definition_representation.used_representation", dependent_environment
+
+class StepRepr_MeasureRepresentationItem : StepRepr_RepresentationItem
+  value_component: member
+  unit_component: StepBasic_Unit
+  step MEASURE_REPRESENTATION_ITEM MSRPIT
+
+class StepRepr_MechanicalDesignAndDraughtingRelationship : StepRepr_RepresentationRelationship
+  step MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP
+
+class StepRepr_NextAssemblyUsageOccurrence : StepRepr_AssemblyComponentUsage
+  step NEXT_ASSEMBLY_USAGE_OCCURRENCE NAUO
+  check "assembly_component_usage"
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition"|read=relating_product_definition, related_product_definition="product_definition_relationship.related_product_definition"|read=relating_product_definition, reference_designator
+
+class StepRepr_ParallelOffset : StepRepr_DerivedShapeAspect
+  offset: any
+  step PARALLEL_OFFSET PRLOFF
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional", offset
+  share of_shape
+
+class StepRepr_ParametricRepresentationContext : StepRepr_RepresentationContext
+  step PARAMETRIC_REPRESENTATION_CONTEXT PRRPCN
+
+class StepRepr_PerpendicularTo : StepRepr_DerivedShapeAspect
+  step PERPENDICULAR_TO PRPT
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_ProductConcept
+  id: str
+  name: str
+  description: str ?
+  market_context: StepBasic_ProductConceptContext
+  step PRODUCT_CONCEPT PRDCNC
+
+class StepRepr_ProductDefinitionShape : StepRepr_PropertyDefinition
+  step PRODUCT_DEFINITION_SHAPE PRDFSH
+  params name="property_definition.name", description?="property_definition.description", definition="property_definition.definition"
+
+class StepRepr_ProductDefinitionUsage : StepBasic_ProductDefinitionRelationship
+  step PRODUCT_DEFINITION_USAGE PRDFUS
+  check "product_definition_relationship"
+
+class StepRepr_PromissoryUsageOccurrence : StepRepr_AssemblyComponentUsage
+  step PROMISSORY_USAGE_OCCURRENCE PRUSOC
+  check "assembly_component_usage"
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition"|read=relating_product_definition, related_product_definition="product_definition_relationship.related_product_definition"|read=relating_product_definition, reference_designator
+
+class StepRepr_PropertyDefinition
+  name: str
+  description: str ?
+  definition: StepRepr_CharacterizedDefinition
+  step PROPERTY_DEFINITION PRPDFN
+
+class StepRepr_PropertyDefinitionRelationship
+  name: str
+  description: str
+  relating_property_definition: StepRepr_PropertyDefinition
+  related_property_definition: StepRepr_PropertyDefinition
+  step PROPERTY_DEFINITION_RELATIONSHIP PRDFR
+
+class StepRepr_PropertyDefinitionRepresentation
+  definition: StepRepr_RepresentedDefinition
+  used_representation: StepRepr_Representation
+  step PROPERTY_DEFINITION_REPRESENTATION PRDFRP
+
+class StepRepr_QuantifiedAssemblyComponentUsage : StepRepr_AssemblyComponentUsage
+  quantity: any
+  step QUANTIFIED_ASSEMBLY_COMPONENT_USAGE QACU
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition", related_product_definition="product_definition_relationship.related_product_definition", reference_designator?="assembly_component_usage.reference_designator", quantity
+
+class StepRepr_RealRepresentationItem : StepRepr_RepresentationItem
+  value: real
+  step REAL_REPRESENTATION_ITEM
+
+class StepRepr_ReprItemAndLengthMeasureWithUnit : StepRepr_ReprItemAndMeasureWithUnit
+  complex LENGTH_MEASURE_WITH_UNIT MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT REPRESENTATION_ITEM
+  read named
+  wpart LENGTH_MEASURE_WITH_UNIT
+  wpart MEASURE_REPRESENTATION_ITEM
+  part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
+  part REPRESENTATION_ITEM/RPRITM name
+  share nothing
+
+class StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeasureWithUnitAndQRI
+  complex LENGTH_MEASURE_WITH_UNIT MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT QUALIFIED_REPRESENTATION_ITEM REPRESENTATION_ITEM
+  read named
+  wpart LENGTH_MEASURE_WITH_UNIT
+  wpart MEASURE_REPRESENTATION_ITEM
+  part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
+  part QUALIFIED_REPRESENTATION_ITEM/QLRPIT qualifiers
+  part REPRESENTATION_ITEM/RPRITM name
+  share nothing
+
+class StepRepr_ReprItemAndMeasureWithUnit : StepRepr_RepresentationItem
+  value_component: member
+  unit_component: StepBasic_Unit
+
+class StepRepr_ReprItemAndMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeasureWithUnit
+  qualifiers: [StepShape_ValueQualifier] ="qualifiers"/"qualifier"
+
+class StepRepr_ReprItemAndPlaneAngleMeasureWithUnit : StepRepr_ReprItemAndMeasureWithUnit
+  complex MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT PLANE_ANGLE_MEASURE_WITH_UNIT REPRESENTATION_ITEM
+  read named
+  wpart MEASURE_REPRESENTATION_ITEM
+  part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
+  wpart PLANE_ANGLE_MEASURE_WITH_UNIT
+  part REPRESENTATION_ITEM/RPRITM name
+  share nothing
+
+class StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeasureWithUnitAndQRI
+  complex MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT PLANE_ANGLE_MEASURE_WITH_UNIT QUALIFIED_REPRESENTATION_ITEM REPRESENTATION_ITEM
+  read named
+  wpart MEASURE_REPRESENTATION_ITEM
+  part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
+  wpart PLANE_ANGLE_MEASURE_WITH_UNIT
+  part QUALIFIED_REPRESENTATION_ITEM/QLRPIT qualifiers
+  part REPRESENTATION_ITEM/RPRITM name
+  share nothing
+
+class StepRepr_Representation
+  name: str
+  items: [StepRepr_RepresentationItem]
+  context_of_items: StepRepr_RepresentationContext
+  step REPRESENTATION RPRSNT
+
+class StepRepr_RepresentationContext
+  context_identifier: str
+  context_type: str
+  step REPRESENTATION_CONTEXT RPRCNT
+
+class StepRepr_RepresentationContextReference
+  context_identifier: str
+  step REPRESENTATION_CONTEXT_REFERENCE
+
+class StepRepr_RepresentationItem
+  name: str
+  step REPRESENTATION_ITEM RPRITM
+
+class StepRepr_RepresentationMap
+  mapping_origin: StepRepr_RepresentationItem
+  mapped_representation: StepRepr_Representation
+  step REPRESENTATION_MAP RPRMP
+
+class StepRepr_RepresentationReference
+  id: str
+  context_of_items: StepRepr_RepresentationContextReference
+  step REPRESENTATION_REFERENCE
+
+class StepRepr_RepresentationRelationship
+  name: str
+  description: str ?r
+  rep1: StepRepr_Representation ="rep_1"
+  rep2: StepRepr_Representation ="rep_2"
+  step REPRESENTATION_RELATIONSHIP RPRRLT
+
+class StepRepr_RepresentationRelationshipWithTransformation : StepRepr_ShapeRepresentationRelationship
+  transformation_operator: StepRepr_Transformation
+  step REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION RRWT
+  params name, description!, rep1, rep2, transformation_operator
+
+class StepRepr_ShapeAspect
+  name: str
+  description: str ?r
+  of_shape: StepRepr_ProductDefinitionShape
+  product_definitional: logical
+  step SHAPE_ASPECT SHPASP
+
+class StepRepr_ShapeAspectDerivingRelationship : StepRepr_ShapeAspectRelationship
+  step SHAPE_ASPECT_DERIVING_RELATIONSHIP
+  check "shape_aspect_relationship"
+
+class StepRepr_ShapeAspectRelationship
+  name: str
+  description: str ?
+  relating_shape_aspect: StepRepr_ShapeAspect
+  related_shape_aspect: StepRepr_ShapeAspect
+  step SHAPE_ASPECT_RELATIONSHIP SHASRL
+
+class StepRepr_ShapeAspectTransition : StepRepr_ShapeAspectRelationship
+  step SHAPE_ASPECT_TRANSITION
+  params name="shape_aspect_relationship.name", description?="shape_aspect_relationship.description", relating_shape_aspect="shape_aspect_relationship.relating_shape_aspect", related_shape_aspect="shape_aspect_relationship.related_shape_aspect"
+
+class StepRepr_ShapeRepresentationRelationship : StepRepr_RepresentationRelationship
+  step SHAPE_REPRESENTATION_RELATIONSHIP SHRPRL
+  check "representation_relationship"
+
+class StepRepr_ShapeRepresentationRelationshipWithTransformation : StepRepr_RepresentationRelationshipWithTransformation
+  complex REPRESENTATION_RELATIONSHIP REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION SHAPE_REPRESENTATION_RELATIONSHIP
+  read named
+  part REPRESENTATION_RELATIONSHIP/RPRRLT name, description, rep1, rep2
+  part REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION/RRWT transformation_operator
+  part SHAPE_REPRESENTATION_RELATIONSHIP/SHRPRL
+
+class StepRepr_SpecifiedHigherUsageOccurrence : StepRepr_AssemblyComponentUsage
+  upper_usage: StepRepr_AssemblyComponentUsage
+  next_usage: StepRepr_NextAssemblyUsageOccurrence
+  step SPECIFIED_HIGHER_USAGE_OCCURRENCE SHUO
+  params id="product_definition_relationship.id", name="product_definition_relationship.name", description?="product_definition_relationship.description", relating_product_definition="product_definition_relationship.relating_product_definition", related_product_definition="product_definition_relationship.related_product_definition", reference_designator?="assembly_component_usage.reference_designator", upper_usage, next_usage
+
+class StepRepr_StructuralResponseProperty : StepRepr_PropertyDefinition
+  step STRUCTURAL_RESPONSE_PROPERTY
+  params name="property_definition.name", description="property_definition.description", definition="property_definition.definition"
+
+class StepRepr_StructuralResponsePropertyDefinitionRepresentation : StepRepr_PropertyDefinitionRepresentation
+  step STRUCTURAL_RESPONSE_PROPERTY_DEFINITION_REPRESENTATION
+  params definition="property_definition_representation.definition"|as=StepRepr_PropertyDefinition, used_representation="property_definition_representation.used_representation"
+
+class StepRepr_SuppliedPartRelationship : StepBasic_ProductDefinitionRelationship
+  step SUPPLIED_PART_RELATIONSHIP SPPRRL
+  check "product_definition_relationship"
+
+class StepRepr_Tangent : StepRepr_DerivedShapeAspect
+  step TANGENT TNGNT
+  params name="shape_aspect.name", description?r="shape_aspect.description", of_shape="shape_aspect.of_shape", product_definitional="shape_aspect.product_definitional"
+
+class StepRepr_ValueRange : StepRepr_CompoundRepresentationItem
+  step VALUE_RANGE CMRPIT
+  check "compound_representation_item"
+
+class StepRepr_ValueRepresentationItem : StepRepr_RepresentationItem
+  value_component: member
+  step VALUE_REPRESENTATION_ITEM VLRPIT
+
+# ---- StepVisual ----
+
+enum StepVisual_CentralOrParallel
+  Central .CENTRAL.
+  Parallel .PARALLEL.
+
+enum StepVisual_MarkerType
+  Dot .DOT.
+  X .X.
+  Plus .PLUS.
+  Asterisk .ASTERISK.
+  Ring .RING.
+  Square .SQUARE.
+  Triangle .TRIANGLE.
+
+enum StepVisual_NullStyle
+  Null .NULL.
+
+enum StepVisual_ShadingSurfaceMethod
+  ConstantShading .CONSTANT_SHADING.
+  ColourShading .COLOUR_SHADING.
+  DotShading .DOT_SHADING.
+  NormalShading .NORMAL_SHADING.
+
+enum StepVisual_SurfaceSide
+  Negative .NEGATIVE.
+  Positive .POSITIVE.
+  Both .BOTH.
+
+enum StepVisual_TextPath
+  Up .UP.
+  Right .RIGHT.
+  Down .DOWN.
+  Left .LEFT.
+
+select StepVisual_AnnotationPlaneElement
+  StepVisual_DraughtingCallout
+  StepVisual_StyledItem
+
+select StepVisual_AreaOrView
+  StepVisual_PresentationArea
+  StepVisual_PresentationView
+
+select StepVisual_CameraModelD3MultiClippingInterectionSelect
+  StepGeom_Plane
+  StepVisual_CameraModelD3MultiClippingUnion exactly
+
+select StepVisual_CameraModelD3MultiClippingUnionSelect
+  StepGeom_Plane
+  StepVisual_CameraModelD3MultiClippingIntersection exactly
+
+select StepVisual_CurveStyleFontSelect
+  StepVisual_CurveStyleFont
+  StepVisual_PreDefinedCurveFont
+  StepVisual_ExternallyDefinedCurveFont
+
+select StepVisual_DraughtingCalloutElement
+  StepVisual_AnnotationCurveOccurrence
+  StepVisual_AnnotationTextOccurrence
+  StepVisual_TessellatedAnnotationOccurrence
+  StepVisual_AnnotationFillAreaOccurrence
+
+select StepVisual_EdgeOrCurve
+  StepGeom_Curve
+  StepShape_Edge
+
+select StepVisual_FaceOrSurface
+  StepShape_Face
+  StepGeom_Surface
+
+select StepVisual_FillStyleSelect
+  StepVisual_FillAreaStyleColour
+
+select StepVisual_FontSelect
+  StepVisual_PreDefinedTextFont
+  StepVisual_ExternallyDefinedTextFont
+
+select StepVisual_InvisibilityContext
+  StepVisual_PresentationRepresentation
+  StepVisual_PresentationSet
+  StepVisual_DraughtingModel
+
+select StepVisual_InvisibleItem
+  StepVisual_StyledItem
+  StepVisual_PresentationLayerAssignment
+  StepVisual_PresentationRepresentation
+
+select StepVisual_LayeredItem
+  StepVisual_PresentationRepresentation
+  StepRepr_RepresentationItem
+
+select StepVisual_MarkerSelect
+  member marker
+
+select StepVisual_PathOrCompositeCurve
+  StepGeom_CompositeCurve
+  StepShape_Path
+
+select StepVisual_PresentationRepresentationSelect
+  StepVisual_PresentationRepresentation
+  StepVisual_PresentationSet
+
+select StepVisual_PresentationSizeAssignmentSelect
+  StepVisual_PresentationView
+  StepVisual_PresentationArea
+  StepVisual_AreaInSet
+
+select StepVisual_PresentationStyleSelect
+  StepVisual_PointStyle
+  StepVisual_CurveStyle
+  StepVisual_SurfaceStyleUsage
+  StepVisual_NullStyleMember=7
+
+select StepVisual_RenderingPropertiesSelect
+  StepVisual_SurfaceStyleReflectanceAmbient
+  StepVisual_SurfaceStyleTransparent
+
+select StepVisual_StyleContextSelect
+  StepRepr_Representation
+  StepRepr_RepresentationItem
+  StepVisual_PresentationSet
+
+select StepVisual_StyledItemTarget
+  StepGeom_GeometricRepresentationItem
+  StepRepr_MappedItem
+  StepRepr_Representation
+  StepShape_TopologicalRepresentationItem
+
+select StepVisual_SurfaceStyleElementSelect
+  StepVisual_SurfaceStyleFillArea
+  StepVisual_SurfaceStyleBoundary
+  StepVisual_SurfaceStyleParameterLine
+  StepVisual_SurfaceStyleRendering=7
+
+select StepVisual_TessellatedEdgeOrVertex
+  StepVisual_TessellatedEdge
+  StepVisual_TessellatedVertex
+
+select StepVisual_TextOrCharacter
+  StepVisual_AnnotationText
+  StepVisual_CompositeText
+  StepVisual_TextLiteral
+
+class StepVisual_AnnotationCurveOccurrence : StepVisual_AnnotationOccurrence
+  step ANNOTATION_CURVE_OCCURRENCE ANCROC
+  check "styled_item"
+
+class StepVisual_AnnotationCurveOccurrenceAndGeomReprItem : StepVisual_AnnotationCurveOccurrence
+  complex ANNOTATION_CURVE_OCCURRENCE ANNOTATION_OCCURRENCE GEOMETRIC_REPRESENTATION_ITEM REPRESENTATION_ITEM STYLED_ITEM
+  read named
+  wpart ANNOTATION_CURVE_OCCURRENCE
+  wpart ANNOTATION_OCCURRENCE
+  wpart GEOMETRIC_REPRESENTATION_ITEM
+  part REPRESENTATION_ITEM/RPRITM name |nocheck
+  part STYLED_ITEM/STYITM styles, item |nocheck
+
+class StepVisual_AnnotationFillArea : StepShape_GeometricCurveSet
+  step ANNOTATION_FILL_AREA ANFLAR
+  params name, elements="boundaries"
+
+class StepVisual_AnnotationFillAreaOccurrence : StepVisual_AnnotationOccurrence
+  fill_style_target: StepGeom_GeometricRepresentationItem ="item"
+  step ANNOTATION_FILL_AREA_OCCURRENCE AFAO
+
+class StepVisual_AnnotationOccurrence : StepVisual_StyledItem
+  step ANNOTATION_OCCURRENCE ANNOCC
+  alias DRAUGHTING_ANNOTATION_OCCURRENCE DRANOC
+
+class StepVisual_AnnotationPlane : StepVisual_AnnotationOccurrence
+  elements: [StepVisual_AnnotationPlaneElement] =/"content"
+  step ANNOTATION_PLANE ANNPLN
+
+class StepVisual_AnnotationText : StepRepr_MappedItem
+  step ANNOTATION_TEXT ANNTXT
+  check "mapped_item"
+
+class StepVisual_AnnotationTextOccurrence : StepVisual_AnnotationOccurrence
+  step ANNOTATION_TEXT_OCCURRENCE ANTXOC
+  check "styled_item"
+
+class StepVisual_AreaInSet
+  area: StepVisual_PresentationArea
+  in_set: StepVisual_PresentationSet
+  step AREA_IN_SET ARINST
+
+class StepVisual_BackgroundColour : StepVisual_Colour
+  presentation: StepVisual_AreaOrView
+  step BACKGROUND_COLOUR
+
+class StepVisual_CameraImage : StepRepr_MappedItem
+  step CAMERA_IMAGE CMRIMG
+
+class StepVisual_CameraImage2dWithScale : StepVisual_CameraImage
+  step CAMERA_IMAGE_2D_WITH_SCALE
+  check "camera_image"
+
+class StepVisual_CameraImage3dWithScale : StepVisual_CameraImage
+  step CAMERA_IMAGE_3D_WITH_SCALE CI3WS
+  check "camera_image"
+
+class StepVisual_CameraModel : StepGeom_GeometricRepresentationItem
+  step CAMERA_MODEL CMRMDL
+  check "camera_model has not 1 parameter(s)"
+
+class StepVisual_CameraModelD2 : StepVisual_CameraModel
+  view_window: StepVisual_PlanarBox
+  view_window_clipping: bool
+  step CAMERA_MODEL_D2
+
+class StepVisual_CameraModelD3 : StepVisual_CameraModel
+  view_reference_system: StepGeom_Axis2Placement3d
+  perspective_of_volume: StepVisual_ViewVolume
+  step CAMERA_MODEL_D3 CMMDD3
+
+class StepVisual_CameraModelD3MultiClipping : StepVisual_CameraModelD3
+  shape_clipping: [StepVisual_CameraModelD3MultiClippingInterectionSelect]
+  step CAMERA_MODEL_D3_MULTI_CLIPPING
+
+class StepVisual_CameraModelD3MultiClippingIntersection : StepGeom_GeometricRepresentationItem
+  shape_clipping: [StepVisual_CameraModelD3MultiClippingInterectionSelect]
+  step CAMERA_MODEL_D3_MULTI_CLIPPING_INTERSECTION
+
+class StepVisual_CameraModelD3MultiClippingUnion : StepGeom_GeometricRepresentationItem
+  shape_clipping: [StepVisual_CameraModelD3MultiClippingUnionSelect]
+  step CAMERA_MODEL_D3_MULTI_CLIPPING_UNION
+
+class StepVisual_CameraUsage : StepRepr_RepresentationMap
+  step CAMERA_USAGE CMRUSG
+
+class StepVisual_CharacterizedObjAndRepresentationAndDraughtingModel : StepVisual_DraughtingModel
+  complex CHARACTERIZED_OBJECT CHARACTERIZED_REPRESENTATION DRAUGHTING_MODEL REPRESENTATION
+  read named
+  wpart CHARACTERIZED_OBJECT *name, *description
+  wpart CHARACTERIZED_REPRESENTATION
+  wpart DRAUGHTING_MODEL
+  part REPRESENTATION/RPRSNT name, items, context_of_items |check="shape_aspect"
+
+class StepVisual_Colour
+  step COLOUR
+
+class StepVisual_ColourRgb : StepVisual_ColourSpecification
+  red: real
+  green: real
+  blue: real
+  step COLOUR_RGB CLRRGB
+
+class StepVisual_ColourSpecification : StepVisual_Colour
+  name: str
+  step COLOUR_SPECIFICATION CLRSPC
+
+class StepVisual_ComplexTriangulatedFace : StepVisual_TessellatedFace
+  pnindex: [int] ="pnindex"/"integer"
+  triangle_strips: [[int]..] ="triangle_strips"/"integer"
+  triangle_fans: [[int]..] ="triangle_fans"/"integer"
+  step COMPLEX_TRIANGULATED_FACE
+  params name="representation_item.name", coordinates, pnmax, normals, geometric_link, pnindex, triangle_strips, triangle_fans
+
+class StepVisual_ComplexTriangulatedSurfaceSet : StepVisual_TessellatedSurfaceSet
+  pnindex: [int] ="pnindex"/"integer"
+  triangle_strips: [[int]..] ="triangle_strips"/"integer"
+  triangle_fans: [[int]..] ="triangle_fans"/"integer"
+  step COMPLEX_TRIANGULATED_SURFACE_SET
+  params name="representation_item.name", coordinates, pnmax, normals, pnindex, triangle_strips, triangle_fans
+
+class StepVisual_CompositeText : StepGeom_GeometricRepresentationItem
+  collected_text: [StepVisual_TextOrCharacter] |sublist
+  step COMPOSITE_TEXT CMPTXT
+  check "composite_text has not 2 parameter(s)"
+
+class StepVisual_CompositeTextWithExtent : StepVisual_CompositeText
+  extent: StepVisual_PlanarExtent
+  step COMPOSITE_TEXT_WITH_EXTENT CTWE
+  check "composite_text_with_extent has not 3 parameter(s)"
+
+class StepVisual_ContextDependentInvisibility : StepVisual_Invisibility
+  presentation_context: StepVisual_InvisibilityContext
+  step CONTEXT_DEPENDENT_INVISIBILITY CNDPIN
+
+class StepVisual_ContextDependentOverRidingStyledItem : StepVisual_OverRidingStyledItem
+  style_context: [StepVisual_StyleContextSelect]
+  step CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM CDORSI
+
+class StepVisual_CoordinatesList : StepVisual_TessellatedItem
+  points: [xyz]
+  step COORDINATES_LIST
+  custom read
+  custom write
+
+class StepVisual_CubicBezierTessellatedEdge : StepVisual_TessellatedEdge
+  step CUBIC_BEZIER_TESSELLATED_EDGE
+  params name="representation_item.name", coordinates="tessellated_edge.coordinates", geometric_link?="tessellated_edge.geometric_link", line_strip="tessellated_edge.line_strip"/"integer"
+
+class StepVisual_CubicBezierTriangulatedFace : StepVisual_TessellatedFace
+  ctriangles: [[int]] =/"integer"|nl
+  step CUBIC_BEZIER_TRIANGULATED_FACE
+  params name="representation_item.name", coordinates, pnmax, normals, geometric_link, ctriangles
+
+class StepVisual_CurveStyle
+  name: str
+  curve_font: StepVisual_CurveStyleFontSelect
+  curve_width: StepBasic_SizeSelect
+  curve_colour: StepVisual_Colour
+  step CURVE_STYLE CRVSTY
+  share curve_font, curve_colour
+
+class StepVisual_CurveStyleFont
+  name: str
+  pattern_list: [StepVisual_CurveStyleFontPattern]
+  step CURVE_STYLE_FONT CRSTFN
+
+class StepVisual_CurveStyleFontPattern
+  visible_segment_length: real
+  invisible_segment_length: real
+  step CURVE_STYLE_FONT_PATTERN CSFP
+
+class StepVisual_DraughtingAnnotationOccurrence : StepVisual_AnnotationOccurrence
+
+class StepVisual_DraughtingCallout : StepGeom_GeometricRepresentationItem
+  contents: [StepVisual_DraughtingCalloutElement] =/"content"
+  step DRAUGHTING_CALLOUT DRGCLL
+
+class StepVisual_DraughtingModel : StepRepr_Representation
+  step DRAUGHTING_MODEL DRGMDL
+  params name="representation.name", items="representation.items"/"representation.items", context_of_items="representation.context_of_items"
+
+class StepVisual_DraughtingPreDefinedColour : StepVisual_PreDefinedColour
+  step DRAUGHTING_PRE_DEFINED_COLOUR DPDC
+  check "draughting_pre_defined_colour has not 1 parameter(s)"
+
+class StepVisual_DraughtingPreDefinedCurveFont : StepVisual_PreDefinedCurveFont
+  step DRAUGHTING_PRE_DEFINED_CURVE_FONT DPDCF
+  check "draughting_pre_defined_curve_font has not 1 parameter(s)"
+
+class StepVisual_ExternallyDefinedCurveFont : StepBasic_ExternallyDefinedItem
+  step EXTERNALLY_DEFINED_CURVE_FONT EDCF
+  params item_id="externally_defined_item.item_id", source="externally_defined_item.source"
+
+class StepVisual_ExternallyDefinedTextFont : StepBasic_ExternallyDefinedItem
+  step EXTERNALLY_DEFINED_TEXT_FONT EDTF
+  check "externally_defined_item"
+
+class StepVisual_FillAreaStyle
+  name: str
+  fill_styles: [StepVisual_FillStyleSelect]
+  step FILL_AREA_STYLE FLARST
+
+class StepVisual_FillAreaStyleColour
+  name: str
+  fill_colour: StepVisual_Colour
+  step FILL_AREA_STYLE_COLOUR FASC
+
+class StepVisual_Invisibility
+  invisible_items: [StepVisual_InvisibleItem]
+  step INVISIBILITY INVSBL
+
+class StepVisual_MechanicalDesignGeometricPresentationArea : StepVisual_PresentationArea
+  step MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_AREA MDGPA
+
+class StepVisual_MechanicalDesignGeometricPresentationRepresentation : StepVisual_PresentationRepresentation
+  step MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION MDGPR
+
+class StepVisual_OverRidingStyledItem : StepVisual_StyledItem
+  over_ridden_style: StepVisual_StyledItem
+  step OVER_RIDING_STYLED_ITEM ORSI
+
+class StepVisual_PlanarBox : StepVisual_PlanarExtent
+  placement: StepGeom_Axis2Placement
+  step PLANAR_BOX PLNBX
+
+class StepVisual_PlanarExtent : StepGeom_GeometricRepresentationItem
+  size_in_x: real
+  size_in_y: real
+  step PLANAR_EXTENT PLNEXT
+
+class StepVisual_PointStyle
+  name: str
+  marker: StepVisual_MarkerSelect
+  marker_size: StepBasic_SizeSelect
+  marker_colour: StepVisual_Colour
+  step POINT_STYLE PNTSTY
+  share marker, marker_colour
+
+class StepVisual_PreDefinedColour : StepVisual_Colour
+  name: str
+  step PRE_DEFINED_COLOUR PRDFCL
+
+class StepVisual_PreDefinedCurveFont : StepVisual_PreDefinedItem
+  step PRE_DEFINED_CURVE_FONT PDCF
+
+class StepVisual_PreDefinedItem
+  name: str
+  step PRE_DEFINED_ITEM PRDFIT
+
+class StepVisual_PreDefinedTextFont : StepVisual_PreDefinedItem
+  step PRE_DEFINED_TEXT_FONT PDTF
+  check "pre_defined_item"
+
+class StepVisual_PresentationArea : StepVisual_PresentationRepresentation
+  step PRESENTATION_AREA PRSAR
+
+class StepVisual_PresentationLayerAssignment
+  name: str
+  description: str
+  assigned_items: [StepVisual_LayeredItem]
+  step PRESENTATION_LAYER_ASSIGNMENT PRLYAS
+
+class StepVisual_PresentationLayerUsage
+  assignment: StepVisual_PresentationLayerAssignment
+  presentation: StepVisual_PresentationRepresentation
+  step PRESENTATION_LAYER_USAGE
+
+class StepVisual_PresentationRepresentation : StepRepr_Representation
+  step PRESENTATION_REPRESENTATION PRSRPR
+
+class StepVisual_PresentationSet
+  step PRESENTATION_SET PRSST
+
+class StepVisual_PresentationSize
+  unit: StepVisual_PresentationSizeAssignmentSelect
+  size: StepVisual_PlanarBox
+  step PRESENTATION_SIZE PRSSZ
+
+class StepVisual_PresentationStyleAssignment
+  styles: [StepVisual_PresentationStyleSelect] |read=presentation_styles|write=presentation_styles
+  step PRESENTATION_STYLE_ASSIGNMENT PRSTAS
+
+class StepVisual_PresentationStyleByContext : StepVisual_PresentationStyleAssignment
+  style_context: StepVisual_StyleContextSelect
+  step PRESENTATION_STYLE_BY_CONTEXT PSBC
+
+class StepVisual_PresentationView : StepVisual_PresentationRepresentation
+  step PRESENTATION_VIEW PRSVW
+  check "presentation_view has not 3 parameter(s)"
+
+class StepVisual_PresentedItem
+
+class StepVisual_PresentedItemRepresentation
+  presentation: StepVisual_PresentationRepresentationSelect ="date_time"
+  item: StepVisual_PresentedItem ="dated_approval"
+  step PRESENTED_ITEM_REPRESENTATION PRITRP
+
+class StepVisual_RepositionedTessellatedGeometricSet : StepVisual_TessellatedGeometricSet
+  location: StepGeom_Axis2Placement3d
+  complex GEOMETRIC_REPRESENTATION_ITEM REPOSITIONED_TESSELLATED_ITEM REPRESENTATION_ITEM TESSELLATED_GEOMETRIC_SET TESSELLATED_ITEM
+  notcomplex
+  read named
+  wpart GEOMETRIC_REPRESENTATION_ITEM
+  part REPOSITIONED_TESSELLATED_ITEM location |check="location"
+  part REPRESENTATION_ITEM name |check="name"
+  part TESSELLATED_GEOMETRIC_SET items="items"/"item" |nocheck
+  wpart TESSELLATED_ITEM
+  share items, location
+
+class StepVisual_RepositionedTessellatedItem : StepVisual_TessellatedItem
+  location: StepGeom_Axis2Placement3d
+  step REPOSITIONED_TESSELLATED_ITEM
+  check "tessellated_item"
+  share nothing
+
+class StepVisual_StyledItem : StepRepr_RepresentationItem
+  styles: [StepVisual_PresentationStyleAssignment]
+  item: StepRepr_RepresentationItem |fill=styled_item
+  item_ap242: any |noparam
+  step STYLED_ITEM STYITM
+
+class StepVisual_SurfaceSideStyle
+  name: str
+  styles: [StepVisual_SurfaceStyleElementSelect]
+  step SURFACE_SIDE_STYLE SRSDST
+
+class StepVisual_SurfaceStyleBoundary
+  style_of_boundary: StepVisual_CurveStyle
+  step SURFACE_STYLE_BOUNDARY SRSTBN
+
+class StepVisual_SurfaceStyleControlGrid
+  style_of_control_grid: StepVisual_CurveStyle
+  step SURFACE_STYLE_CONTROL_GRID SSCG
+
+class StepVisual_SurfaceStyleFillArea
+  fill_area: StepVisual_FillAreaStyle
+  step SURFACE_STYLE_FILL_AREA SSFA
+
+class StepVisual_SurfaceStyleParameterLine
+  style_of_parameter_lines: StepVisual_CurveStyle
+  direction_counts: [direction_count] |read=direction_counts|write=unknown_reference
+  step SURFACE_STYLE_PARAMETER_LINE SSPL
+
+class StepVisual_SurfaceStyleReflectanceAmbient
+  ambient_reflectance: real
+  step SURFACE_STYLE_REFLECTANCE_AMBIENT
+
+class StepVisual_SurfaceStyleReflectanceAmbientDiffuse : StepVisual_SurfaceStyleReflectanceAmbient
+  diffuse_reflectance: real
+  check "surface_style_reflectance_ambient_diffuse"
+  write nothing
+
+class StepVisual_SurfaceStyleReflectanceAmbientDiffuseSpecular : StepVisual_SurfaceStyleReflectanceAmbientDiffuse
+  specular_reflectance: real
+  specular_exponent: real
+  specular_colour: StepVisual_Colour
+  check "surface_style_reflectance_ambient_diffuse_specular"
+  write nothing
+
+class StepVisual_SurfaceStyleRendering
+  rendering_method: StepVisual_ShadingSurfaceMethod |read=shading_method
+  surface_colour: StepVisual_Colour
+  step SURFACE_STYLE_RENDERING
+
+class StepVisual_SurfaceStyleRenderingWithProperties : StepVisual_SurfaceStyleRendering
+  properties: [StepVisual_RenderingPropertiesSelect] ="properties"/"rendering_properties_select"
+  step SURFACE_STYLE_RENDERING_WITH_PROPERTIES
+  params rendering_method="surface_style_rendering.rendering_method"|read=shading_method, surface_colour="surface_style_rendering.surface_colour", properties
+
+class StepVisual_SurfaceStyleSegmentationCurve
+  style_of_segmentation_curve: StepVisual_CurveStyle
+  step SURFACE_STYLE_SEGMENTATION_CURVE SSSC
+
+class StepVisual_SurfaceStyleSilhouette
+  style_of_silhouette: StepVisual_CurveStyle
+  step SURFACE_STYLE_SILHOUETTE SRSTSL
+
+class StepVisual_SurfaceStyleTransparent
+  transparency: real
+  step SURFACE_STYLE_TRANSPARENT
+
+class StepVisual_SurfaceStyleUsage
+  side: StepVisual_SurfaceSide
+  style: StepVisual_SurfaceSideStyle
+  step SURFACE_STYLE_USAGE SRSTUS
+
+class StepVisual_Template : StepRepr_Representation
+  step TEMPLATE
+
+class StepVisual_TemplateInstance : StepRepr_MappedItem
+  step TEMPLATE_INSTANCE
+
+class StepVisual_TessellatedAnnotationOccurrence : StepVisual_StyledItem
+  step TESSELLATED_ANNOTATION_OCCURRENCE
+  check "styled_item"
+
+class StepVisual_TessellatedConnectingEdge : StepVisual_TessellatedEdge
+  smooth: logical
+  face1: StepVisual_TessellatedFace
+  face2: StepVisual_TessellatedFace
+  line_strip_face1: [int] =/"integer"
+  line_strip_face2: [int] =/"integer"
+  step TESSELLATED_CONNECTING_EDGE
+  params name="representation_item.name", coordinates="tessellated_edge.coordinates", geometric_link?="tessellated_edge.geometric_link", line_strip="tessellated_edge.line_strip"/"integer", smooth, face1, face2, line_strip_face1, line_strip_face2
+
+class StepVisual_TessellatedCurveSet : StepVisual_TessellatedItem
+  coord_list: StepVisual_CoordinatesList
+  curves: [[int]..] |read=curves|flat
+  step TESSELLATED_CURVE_SET
+
+class StepVisual_TessellatedEdge : StepVisual_TessellatedStructuredItem
+  coordinates: StepVisual_CoordinatesList
+  geometric_link: StepVisual_EdgeOrCurve ?
+  line_strip: [int] =/"integer"
+  step TESSELLATED_EDGE
+  params name="representation_item.name", coordinates, geometric_link, line_strip
+
+class StepVisual_TessellatedFace : StepVisual_TessellatedStructuredItem
+  coordinates: StepVisual_CoordinatesList ="tessellated_face.coordinates"
+  pnmax: int ="tessellated_face.pnmax"
+  normals: [[real]] ="tessellated_face.normals"/"real"|nl
+  geometric_link: StepVisual_FaceOrSurface ?="tessellated_face.geometric_link"
+
+class StepVisual_TessellatedGeometricSet : StepVisual_TessellatedItem
+  items: [StepVisual_TessellatedItem] =/"item"
+  step TESSELLATED_GEOMETRIC_SET
+
+class StepVisual_TessellatedItem : StepGeom_GeometricRepresentationItem
+  check "tessellated_item"
+
+class StepVisual_TessellatedPointSet : StepVisual_TessellatedItem
+  coordinates: StepVisual_CoordinatesList
+  point_list: [int] =/"integer"
+  step TESSELLATED_POINT_SET
+  params name="representation_item.name", coordinates, point_list
+
+class StepVisual_TessellatedShapeRepresentation : StepShape_ShapeRepresentation
+  step TESSELLATED_SHAPE_REPRESENTATION
+  params name="representation.name", items="representation.items", context_of_items="representation.context_of_items"
+
+class StepVisual_TessellatedShapeRepresentationWithAccuracyParameters : StepVisual_TessellatedShapeRepresentation
+  tessellation_accuracy_parameters: [real] =/"tessellation_accuracy_parameter_item"
+  step TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS
+  params name="representation.name", items="representation.items", context_of_items="representation.context_of_items", tessellation_accuracy_parameters
+
+class StepVisual_TessellatedShell : StepVisual_TessellatedItem
+  items: [StepVisual_TessellatedStructuredItem]
+  topological_link: StepShape_ConnectedFaceSet ?
+  step TESSELLATED_SHELL
+  params name="representation_item.name", items, topological_link
+
+class StepVisual_TessellatedSolid : StepVisual_TessellatedItem
+  items: [StepVisual_TessellatedStructuredItem]
+  geometric_link: StepShape_ManifoldSolidBrep ?
+  step TESSELLATED_SOLID
+  params name="representation_item.name", items, geometric_link
+
+class StepVisual_TessellatedStructuredItem : StepVisual_TessellatedItem
+  step TESSELLATED_STRUCTURED_ITEM
+  params name="representation_item.name"
+
+class StepVisual_TessellatedSurfaceSet : StepVisual_TessellatedItem
+  coordinates: StepVisual_CoordinatesList ="tessellated_surface_set.coordinates"
+  pnmax: int ="tessellated_surface_set.pnmax"
+  normals: [[real]] ="tessellated_surface_set.normals"/"real"|nl
+
+class StepVisual_TessellatedVertex : StepVisual_TessellatedStructuredItem
+  coordinates: StepVisual_CoordinatesList
+  topological_link: StepShape_VertexPoint ?
+  point_index: int
+  step TESSELLATED_VERTEX
+  params name="representation_item.name", coordinates, topological_link, point_index
+
+class StepVisual_TessellatedWire : StepVisual_TessellatedItem
+  items: [StepVisual_TessellatedEdgeOrVertex] =/"tessellated_edge_or_vertex"
+  geometric_model_link: StepVisual_PathOrCompositeCurve ?
+  step TESSELLATED_WIRE
+  params name="representation_item.name", items, geometric_model_link
+
+class StepVisual_TextLiteral : StepGeom_GeometricRepresentationItem
+  literal: str
+  placement: StepGeom_Axis2Placement
+  alignment: str
+  path: StepVisual_TextPath
+  font: StepVisual_FontSelect
+  step TEXT_LITERAL TXTLTR
+  check "text_literal has not 6 parameter(s)"
+
+class StepVisual_TextStyle
+  name: str
+  character_appearance: StepVisual_TextStyleForDefinedFont
+  step TEXT_STYLE TXTSTY
+  check "text_style has not 2 parameter(s)"
+
+class StepVisual_TextStyleForDefinedFont
+  text_colour: StepVisual_Colour
+  step TEXT_STYLE_FOR_DEFINED_FONT TSFDF
+  check "text_style_for_defined_font has not 1 parameter(s)"
+
+class StepVisual_TextStyleWithBoxCharacteristics : StepVisual_TextStyle
+  characteristics: [box_characteristic] |read=box_characteristics|write=unknown_reference
+  step TEXT_STYLE_WITH_BOX_CHARACTERISTICS TSWBC
+  check "text_style_with_box_characteristics has not 3 parameter(s)"
+
+class StepVisual_TriangulatedFace : StepVisual_TessellatedFace
+  pnindex: [int] ="pnindex"/"integer"
+  triangles: [[int]] ="triangles"/"integer"|nl
+  step TRIANGULATED_FACE
+  params name="representation_item.name", coordinates, pnmax, normals, geometric_link, pnindex, triangles
+
+class StepVisual_TriangulatedSurfaceSet : StepVisual_TessellatedSurfaceSet
+  pnindex: [int] ="pnindex"/"integer"
+  triangles: [[int]] ="triangles"/"integer"|nl
+  step TRIANGULATED_SURFACE_SET
+  params name="representation_item.name", coordinates, pnmax, normals, pnindex, triangles
+
+class StepVisual_ViewVolume
+  projection_type: StepVisual_CentralOrParallel
+  projection_point: StepGeom_CartesianPoint
+  view_plane_distance: real
+  front_plane_distance: real
+  front_plane_clipping: bool
+  back_plane_distance: real
+  back_plane_clipping: bool
+  view_volume_sides_clipping: bool
+  view_window: StepVisual_PlanarBox
+  step VIEW_VOLUME VWVLM
+
+# ---- StepAP214 ----
+
+select StepAP214_ApprovalItem
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepBasic_DocumentFile
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepBasic_SecurityClassification
+  StepRepr_ConfigurationItem
+  StepBasic_Date
+  StepBasic_Document
+  StepBasic_Effectivity
+  StepBasic_Group
+  StepBasic_GroupRelationship
+  StepBasic_ProductDefinitionFormationRelationship
+  StepRepr_Representation
+  StepRepr_ShapeAspectRelationship
+
+select StepAP214_AutoDesignDateAndPersonItem
+  StepAP214_AutoDesignOrganizationAssignment
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepRepr_Representation
+  StepAP214_AutoDesignDocumentReference
+  StepRepr_ExternallyDefinedRepresentation
+  StepBasic_ProductDefinitionRelationship
+  StepBasic_ProductDefinitionWithAssociatedDocuments
+
+select StepAP214_AutoDesignDateAndTimeItem
+  StepBasic_ApprovalPersonOrganization
+  StepAP214_AutoDesignDateAndPersonAssignment
+  StepBasic_ProductDefinitionEffectivity
+
+select StepAP214_AutoDesignDatedItem
+  StepBasic_ApprovalPersonOrganization
+  StepAP214_AutoDesignDateAndPersonAssignment
+  StepBasic_ProductDefinitionEffectivity
+
+select StepAP214_AutoDesignGeneralOrgItem
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepBasic_ProductDefinitionWithAssociatedDocuments
+  StepRepr_Representation
+  StepRepr_ExternallyDefinedRepresentation
+  StepAP214_AutoDesignDocumentReference
+
+select StepAP214_AutoDesignGroupedItem
+  StepShape_AdvancedBrepShapeRepresentation
+  StepShape_CsgShapeRepresentation
+  StepShape_FacetedBrepShapeRepresentation
+  StepShape_GeometricallyBoundedSurfaceShapeRepresentation
+  StepShape_GeometricallyBoundedWireframeShapeRepresentation
+  StepShape_ManifoldSurfaceShapeRepresentation
+  StepRepr_Representation
+  StepRepr_RepresentationItem
+  StepShape_ShapeRepresentation
+  StepRepr_ShapeAspect
+  StepVisual_TemplateInstance
+
+select StepAP214_AutoDesignOrganizationItem
+  StepBasic_Product=1
+  StepBasic_ProductDefinition=2
+  StepBasic_ProductDefinitionFormation=3
+  StepBasic_ProductDefinitionRelationship=4
+  StepBasic_ProductDefinitionWithAssociatedDocuments=5
+  StepRepr_Representation=6
+  StepRepr_ExternallyDefinedRepresentation=7
+  StepAP214_AutoDesignDocumentReference=8
+  StepBasic_Document=9
+  StepBasic_PhysicallyModeledProductDefinition=10
+
+select StepAP214_AutoDesignPresentedItemSelect
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_ProductDefinitionShape
+  StepRepr_RepresentationRelationship
+  StepRepr_ShapeAspect
+  StepBasic_DocumentRelationship
+
+select StepAP214_AutoDesignReferencingItem
+  StepBasic_Approval
+  StepBasic_DocumentRelationship
+  StepRepr_ExternallyDefinedRepresentation
+  StepRepr_MappedItem
+  StepRepr_MaterialDesignation
+  StepVisual_PresentationArea
+  StepVisual_PresentationView
+  StepBasic_ProductCategory
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepRepr_Representation
+  StepRepr_RepresentationRelationship
+  StepRepr_ShapeAspect
+
+select StepAP214_DateAndTimeItem
+  StepBasic_ApprovalPersonOrganization
+  StepAP214_AppliedPersonAndOrganizationAssignment
+  StepAP214_AppliedOrganizationAssignment
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepBasic_DocumentFile
+  StepBasic_Effectivity
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepBasic_SecurityClassification
+
+select StepAP214_DateItem
+  StepBasic_ApprovalPersonOrganization
+  StepAP214_AppliedPersonAndOrganizationAssignment
+  StepAP214_AppliedOrganizationAssignment
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepBasic_DocumentFile
+  StepBasic_Effectivity
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepAP214_AppliedSecurityClassificationAssignment
+  StepBasic_Document
+
+select StepAP214_DocumentReferenceItem
+  StepBasic_Approval
+  StepRepr_DescriptiveRepresentationItem
+  StepRepr_MaterialDesignation
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepRepr_Representation
+  StepRepr_ShapeAspect
+  StepRepr_ShapeAspectRelationship
+  StepAP214_AppliedExternalIdentificationAssignment
+  StepRepr_AssemblyComponentUsage
+  StepBasic_CharacterizedObject
+  StepShape_DimensionalSize
+  StepBasic_ExternallyDefinedItem
+  StepBasic_Group
+  StepBasic_GroupRelationship
+  StepRepr_MeasureRepresentationItem
+  StepBasic_ProductCategory
+  StepBasic_ProductDefinitionContext
+  StepRepr_RepresentationItem
+
+select StepAP214_ExternalIdentificationItem
+  StepBasic_DocumentFile
+  StepAP214_ExternallyDefinedClass
+  StepAP214_ExternallyDefinedGeneralProperty
+  StepBasic_ProductDefinition
+  StepAP214_AppliedOrganizationAssignment
+  StepAP214_AppliedPersonAndOrganizationAssignment
+  StepBasic_Approval
+  StepBasic_ApprovalStatus
+  StepBasic_ExternalSource
+  StepBasic_OrganizationalAddress
+  StepBasic_SecurityClassification
+  StepGeom_TrimmedCurve
+  StepBasic_VersionedActionRequest
+  StepBasic_DateAndTimeAssignment
+  StepBasic_DateAssignment
+
+select StepAP214_GroupItem
+  StepGeom_GeometricRepresentationItem
+  StepBasic_GroupRelationship
+  StepRepr_MappedItem
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepRepr_PropertyDefinitionRepresentation
+  StepRepr_Representation
+  StepRepr_RepresentationItem
+  StepRepr_RepresentationRelationshipWithTransformation
+  StepRepr_ShapeAspect
+  StepRepr_ShapeAspectRelationship
+  StepRepr_ShapeRepresentationRelationship
+  StepVisual_StyledItem
+  StepShape_TopologicalRepresentationItem
+
+select StepAP214_OrganizationItem
+  StepAP214_AppliedOrganizationAssignment
+  StepBasic_Approval
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepBasic_DocumentFile
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepBasic_SecurityClassification
+  StepAP214_AppliedSecurityClassificationAssignment
+
+select StepAP214_PersonAndOrganizationItem
+  StepAP214_AppliedOrganizationAssignment
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepBasic_DocumentFile
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepBasic_SecurityClassification
+  StepAP214_AppliedSecurityClassificationAssignment
+  StepBasic_Approval
+
+select StepAP214_PresentedItemSelect
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionRelationship
+
+select StepAP214_SecurityClassificationItem
+  StepBasic_Action
+  StepRepr_AssemblyComponentUsage
+  StepRepr_AssemblyComponentUsageSubstitute
+  StepRepr_ConfigurationDesign
+  StepRepr_ConfigurationEffectivity
+  StepBasic_Document
+  StepBasic_DocumentFile
+  StepVisual_DraughtingModel
+  StepBasic_GeneralProperty
+  StepRepr_MakeFromUsageOption
+  StepRepr_MaterialDesignation
+  StepVisual_MechanicalDesignGeometricPresentationRepresentation
+  StepVisual_PresentationArea
+  StepBasic_Product
+  StepRepr_ProductConcept
+  StepBasic_ProductDefinition
+  StepBasic_ProductDefinitionFormation
+  StepBasic_ProductDefinitionRelationship
+  StepRepr_ProductDefinitionUsage
+  StepRepr_PropertyDefinition
+  StepShape_ShapeRepresentation
+  StepBasic_VersionedActionRequest
+
+class StepAP214_AppliedApprovalAssignment : StepBasic_ApprovalAssignment
+  items: [StepAP214_ApprovalItem]
+  step APPLIED_APPROVAL_ASSIGNMENT
+
+class StepAP214_AppliedDateAndTimeAssignment : StepBasic_DateAndTimeAssignment
+  items: [StepAP214_DateAndTimeItem] =/"items"
+  step APPLIED_DATE_AND_TIME_ASSIGNMENT ADATA
+
+class StepAP214_AppliedDateAssignment : StepBasic_DateAssignment
+  items: [StepAP214_DateItem] =/"items"
+  step APPLIED_DATE_ASSIGNMENT APDTAS
+
+class StepAP214_AppliedDocumentReference : StepBasic_DocumentReference
+  items: [StepAP214_DocumentReferenceItem] =/"item"
+  step APPLIED_DOCUMENT_REFERENCE APDCRF
+
+class StepAP214_AppliedExternalIdentificationAssignment : StepBasic_ExternalIdentificationAssignment
+  items: [StepAP214_ExternalIdentificationItem]
+  step APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT AEIA
+  params assigned_id="identification_assignment.assigned_id", role="identification_assignment.role", source="external_identification_assignment.source", items
+
+class StepAP214_AppliedGroupAssignment : StepBasic_GroupAssignment
+  items: [StepAP214_GroupItem]
+  step APPLIED_GROUP_ASSIGNMENT APGRAS
+
+class StepAP214_AppliedOrganizationAssignment : StepBasic_OrganizationAssignment
+  items: [StepAP214_OrganizationItem] =/"items"
+  step APPLIED_ORGANIZATION_ASSIGNMENT APORAS
+
+class StepAP214_AppliedPersonAndOrganizationAssignment : StepBasic_PersonAndOrganizationAssignment
+  items: [StepAP214_PersonAndOrganizationItem] =/"items"
+  step APPLIED_PERSON_AND_ORGANIZATION_ASSIGNMENT APAOA
+
+class StepAP214_AppliedPresentedItem : StepVisual_PresentedItem
+  items: [StepAP214_PresentedItemSelect]
+  step APPLIED_PRESENTED_ITEM APPRIT
+
+class StepAP214_AppliedSecurityClassificationAssignment : StepBasic_SecurityClassificationAssignment
+  items: [StepAP214_SecurityClassificationItem] =/"items"
+  step APPLIED_SECURITY_CLASSIFICATION_ASSIGNMENT ASCA
+
+class StepAP214_AutoDesignActualDateAndTimeAssignment : StepBasic_DateAndTimeAssignment
+  items: [StepAP214_AutoDesignDateAndTimeItem]
+  step AUTO_DESIGN_ACTUAL_DATE_AND_TIME_ASSIGNMENT
+
+class StepAP214_AutoDesignActualDateAssignment : StepBasic_DateAssignment
+  items: [StepAP214_AutoDesignDatedItem]
+  step AUTO_DESIGN_ACTUAL_DATE_ASSIGNMENT
+
+class StepAP214_AutoDesignApprovalAssignment : StepBasic_ApprovalAssignment
+  items: [StepAP214_AutoDesignGeneralOrgItem]
+  step AUTO_DESIGN_APPROVAL_ASSIGNMENT
+
+class StepAP214_AutoDesignDateAndPersonAssignment : StepBasic_PersonAndOrganizationAssignment
+  items: [StepAP214_AutoDesignDateAndPersonItem]
+  step AUTO_DESIGN_DATE_AND_PERSON_ASSIGNMENT
+
+class StepAP214_AutoDesignDocumentReference : StepBasic_DocumentReference
+  items: [StepAP214_AutoDesignReferencingItem] =/"item"
+  step AUTO_DESIGN_DOCUMENT_REFERENCE
+  check "auto_deesign_document_reference"
+
+class StepAP214_AutoDesignGroupAssignment : StepBasic_GroupAssignment
+  items: [StepAP214_AutoDesignGroupedItem]
+  step AUTO_DESIGN_GROUP_ASSIGNMENT
+  params assigned_group!, items
+
+class StepAP214_AutoDesignNominalDateAndTimeAssignment : StepBasic_DateAndTimeAssignment
+  items: [StepAP214_AutoDesignDateAndTimeItem]
+  step AUTO_DESIGN_NOMINAL_DATE_AND_TIME_ASSIGNMENT
+
+class StepAP214_AutoDesignNominalDateAssignment : StepBasic_DateAssignment
+  items: [StepAP214_AutoDesignDatedItem]
+  step AUTO_DESIGN_NOMINAL_DATE_ASSIGNMENT
+
+class StepAP214_AutoDesignOrganizationAssignment : StepBasic_OrganizationAssignment
+  items: [StepAP214_AutoDesignGeneralOrgItem]
+  step AUTO_DESIGN_ORGANIZATION_ASSIGNMENT
+
+class StepAP214_AutoDesignPersonAndOrganizationAssignment : StepBasic_PersonAndOrganizationAssignment
+  items: [StepAP214_AutoDesignGeneralOrgItem]
+  step AUTO_DESIGN_PERSON_AND_ORGANIZATION_ASSIGNMENT
+
+class StepAP214_AutoDesignPresentedItem : StepVisual_PresentedItem
+  items: [StepAP214_AutoDesignPresentedItemSelect] =/"auto_design_displayed_item"
+  step AUTO_DESIGN_PRESENTED_ITEM
+
+class StepAP214_AutoDesignSecurityClassificationAssignment : StepBasic_SecurityClassificationAssignment
+  items: [StepBasic_Approval] =/"auto_design_security_classified_item"
+  step AUTO_DESIGN_SECURITY_CLASSIFICATION_ASSIGNMENT
+
+class StepAP214_Class : StepBasic_Group
+  step CLASS
+  params name="group.name", description?="group.description"
+
+class StepAP214_ExternallyDefinedClass : StepAP214_Class
+  item_id: StepBasic_SourceItem ="externally_defined_item.item_id"
+  source: StepBasic_ExternalSource ="externally_defined_item.source"
+  step EXTERNALLY_DEFINED_Class
+  params name="group.name", description?="group.description", item_id, source
+
+class StepAP214_ExternallyDefinedGeneralProperty : StepBasic_GeneralProperty
+  item_id: StepBasic_SourceItem ="externally_defined_item.item_id"
+  source: StepBasic_ExternalSource ="externally_defined_item.source"
+  step EXTERNALLY_DEFINED_GENERAL_PROPERTY EDGP
+  params id="general_property.id", name="general_property.name", description?="general_property.description", item_id, source
+
+class StepAP214_RepItemGroup : StepBasic_Group
+  item_name: str ="representation_item.name"
+  step REP_ITEM_GROUP RPITGR
+  params name="group.name", description?="group.description", item_name
+
+# ---- HeaderSection ----
+
+class HeaderSection_FileDescription
+  description: [str] |sublist
+  implementation_level: str
+  step FILE_DESCRIPTION
+  check "file_description has not 2 parameter(s)"
+  unless_failed
+
+class HeaderSection_FileName
+  name: str
+  time_stamp: str
+  author: [str] |sublist
+  organization: [str] |sublist
+  preprocessor_version: str
+  originating_system: str
+  authorisation: str
+  step FILE_NAME
+  check "file_name has not 7 parameter(s)"
+  unless_failed
+
+class HeaderSection_FileSchema
+  schema_identifiers: [str] |sublist
+  step FILE_SCHEMA
+  check "file_schema has not 1 parameter(s)"
+  unless_failed
+
+# ---- Types that are only parts of others ----
+
+name DATUM_FEATURE DTMFTR

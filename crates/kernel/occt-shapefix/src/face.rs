@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_bnd::{geom_bnd_lib2d, BndBox2d};
 use occt_brepbuilder::tools::compare_vertices;
-use occt_brepbuilder::MakeFace;
+use occt_brepbuilder2::brep_lib::make_face;
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::Line2d;
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorSurface, RectangularTrimmedSurface, SurfaceType};
@@ -67,6 +67,8 @@ pub struct ShapeFixFace {
     surf: Option<HSurfaceAnalysis>,
     face: Face,
     result: Shape,
+    /// The face that was given, for the messages.
+    shape: Shape,
     fix_wire: ShapeFixWire,
     fwd: bool,
     status: i32,
@@ -367,6 +369,7 @@ impl ShapeFixFace {
         }
         self.fwd = face.orientation() != Orientation::Reversed;
         self.face = face.clone();
+        self.shape = face.as_shape().clone();
     }
 
     /// Init(surface, preci, fwd): a face without wires.
@@ -379,6 +382,7 @@ impl ShapeFixFace {
         if !fwd {
             self.face = self.face.oriented(Orientation::Reversed);
         }
+        self.shape = self.face.as_shape().clone();
     }
 
     pub fn clear_modes(&mut self) {
@@ -391,6 +395,11 @@ impl ShapeFixFace {
 
     fn context(&self) -> Option<HReShape> {
         self.root.context().cloned()
+    }
+
+    pub fn set_messages(&mut self, m: Option<HMessages>) {
+        self.root.messages = m.clone();
+        self.fix_wire.root.messages = m;
     }
 
     pub fn set_precision(&mut self, preci: f64) {
@@ -518,6 +527,9 @@ impl ShapeFixFace {
             need_check_split_wire |= self.fix_wire.status_removed_segment();
             let mut loops = Vec::new();
             if Self::need_fix(self.modes.fix_loop_wires, true) && self.fix_loop_wire(&mut loops)? {
+                if loops.len() > 1 {
+                    self.root.warn(&wire, "FixAdvFace.FixLoopWire.MSG0");
+                }
                 self.status |= enc(Status::Done7);
                 fixed = true;
                 for l in &loops {
@@ -724,7 +736,7 @@ impl ShapeFixFace {
         let (mut ws, vs): (Vec<Shape>, Vec<Shape>) = TIter::new(&self.face, false, true).partition(is_bound);
         let gs = handle.borrow().surface().clone();
         if ws.is_empty() && !uv_infinite(&gs) {
-            let new_face = MakeFace::surface(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
+            let new_face = make_face(&gs, CONFUSION)?.face_result()?.oriented(self.face.orientation());
             if let Some(c) = &ctx {
                 c.replace(&self.face, &new_face);
             }
@@ -732,6 +744,7 @@ impl ShapeFixFace {
             for e in Explorer::find(&self.face, ShapeEnum::Edge) {
                 self.fix_wire.fix_edge.fix_vertex_tolerance_face(&as_e(&e), &self.face)?;
             }
+            self.root.warn(&self.face, "FixAdvFace.FixOrientation.MSG0");
             self.result = self.face.as_shape().clone();
             return Ok(true);
         }
@@ -768,7 +781,7 @@ impl ShapeFixFace {
             shift_2d_wire(w, &self.face, Vec2d::new(du, dv), &handle, false, self.root.context())?;
         }
         let (Some(surf), l) = bt::surface(&self.face) else { return Ok(false) };
-        let ftmp = MakeFace::surface(&surf, CONFUSION)?.face_result()?.located(l);
+        let ftmp = make_face(&surf, CONFUSION)?.face_result()?.located(l);
         for w in TIter::new(&ftmp, false, true) {
             if w.shape_type() != ShapeEnum::Wire {
                 continue;
@@ -830,6 +843,7 @@ impl ShapeFixFace {
             c.replace(&self.face, &s);
         }
         self.face = s;
+        self.root.warn(&self.face, "FixAdvFace.FixOrientation.MSG0");
         Ok(true)
     }
 
@@ -885,9 +899,14 @@ impl ShapeFixFace {
         }
         let is_add_natural_bounds = self.is_need_add_natural_bound(&ws)?;
         let mut nb_reversed = 0;
+        let messages = self.root.messages.clone();
         let reversed = |w: &Shape, face: &Face| {
             let mut wd = WireData::from_wire(&as_w(w), true, true).0;
             wd.reverse_on_face(face);
+            // OCCT makes the wire once more for the message.
+            if let Some(m) = &messages {
+                m.send(&wd.wire(), "FixAdvFace.FixOrientation.MSG5");
+            }
             wd.wire().into_shape()
         };
         if nb == 1 {
@@ -1006,6 +1025,7 @@ impl ShapeFixFace {
                     }
                 }
                 if sta == State::Unknown {
+                    self.root.warn(&aw, "FixAdvFace.FixOrientation.MSG11");
                     continue;
                 }
                 bind(&mut mw, &aw, int_wires.clone());
@@ -1423,6 +1443,7 @@ impl ShapeFixFace {
             }
         }
         self.result = ctx.apply(&self.result);
+        self.root.warn(&self.shape, "FixAdvFace.FixMissingSeam.MSG0");
         Ok(true)
     }
 
@@ -1440,6 +1461,7 @@ impl ShapeFixFace {
             let wire = as_w(&s);
             let mut saw = ShapeAnalysisWire::from_wire_face(&wire, &self.face, self.root.precision());
             if saw.check_small_area(&wire) {
+                self.root.warn(&wire, "FixAdvFace.FixSmallAreaWire.MSG0");
                 nb_removed += 1;
             } else {
                 Builder.add(&face, &wire)?;

@@ -36,7 +36,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
                 say_box(&s);
             }
             if what == "step" {
-                std::fs::write(text(2)?, occt_io::write_step(&s, "part")?)?;
+                std::fs::write(text(2)?, occt_step::for_datum::write_step(&s, "part.step")?)?;
                 say!("written 1");
                 measure(&read_step(text(2)?)?, "back_", points.as_deref());
             }
@@ -143,11 +143,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
 }
 
 fn read_step(file: &str) -> Outcome<Shape> {
-    let read = occt_io::read_step(&std::fs::read(file)?)?;
-    for w in &read.warnings {
-        say!("read_warning {w}");
-    }
-    Ok(read.shape)
+    Ok(occt_step::for_datum::import_step(file, std::fs::read(file)?, &mut |s, _| Ok(s.clone()))?)
 }
 
 /// The lines in which a shape crosses the plane at `x`.

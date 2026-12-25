@@ -1,0 +1,39 @@
+[package]
+name = "occt-step"
+description = "Reads and writes STEP files (ISO 10303-21, AP203/AP214/AP242): a port of OCCT's TKDESTEP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-bspl = { path = "../occt-bspl" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-convert = { path = "../occt-convert" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
+occt-check = { path = "../occt-check" }
+occt-shapeanalysis = { path = "../occt-shapeanalysis" }
+occt-shapefix = { path = "../occt-shapefix" }
+occt-shapeprocess = { path = "../occt-shapeprocess" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
+occt-approx = { path = "../occt-approx" }
+occt-approx2 = { path = "../occt-approx2" }
+occt-bnd = { path = "../occt-bnd" }
+occt-brepadaptor = { path = "../occt-brepadaptor" }
+occt-classify = { path = "../occt-classify" }
+occt-geomfill = { path = "../occt-geomfill" }
+occt-gprop = { path = "../occt-gprop" }
+
+[dev-dependencies]
+occt-bop = { path = "../occt-bop" }
+occt-prim = { path = "../occt-prim" }
+occt-shapediff = { path = "../occt-shapediff" }
+occt-testkit = { path = "../occt-testkit" }
+serde_json = "1"
+
+[lints]
+workspace = true
