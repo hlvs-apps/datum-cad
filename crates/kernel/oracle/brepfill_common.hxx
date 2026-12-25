@@ -58,11 +58,19 @@ inline string text(const TopoDS_Shape& s) {
   return o.str();
 }
 
+// Reading makes directions unit vectors again, which changes their last digits: read until the text stays the same.
 inline TopoDS_Shape reread(const TopoDS_Shape& s) {
-  std::istringstream in(text(s));
-  TopoDS_Shape r;
-  BRep_Builder b;
-  BRepTools::Read(r, in, b);
+  TopoDS_Shape r = s;
+  string t = text(s);
+  for (int i = 0; i < 20; ++i) {
+    std::istringstream in(t);
+    r = TopoDS_Shape();
+    BRep_Builder b;
+    BRepTools::Read(r, in, b);
+    const string u = text(r);
+    if (u == t) break;
+    t = u;
+  }
   return r;
 }
 
