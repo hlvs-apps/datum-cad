@@ -844,13 +844,18 @@ name = "occt-step"
 version = "0.1.0"
 dependencies = [
  "occt-approx",
+ "occt-approx2",
+ "occt-bnd",
+ "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
  "occt-check",
  "occt-convert",
  "occt-geom",
+ "occt-geomfill",
  "occt-gp",
+ "occt-gprop",
  "occt-mesh",
  "occt-shapeanalysis",
  "occt-shapediff",

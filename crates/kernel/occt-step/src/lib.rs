@@ -47,6 +47,7 @@ pub mod api_header_section;
 pub mod destep;
 pub mod entities;
 pub mod error;
+pub mod for_datum;
 pub mod geom_to_step;
 pub mod interface;
 pub mod step_caf_control;
