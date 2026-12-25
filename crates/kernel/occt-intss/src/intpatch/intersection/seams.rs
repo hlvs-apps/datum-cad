@@ -153,22 +153,24 @@ impl<'a> Two<'a> {
         Some((g.p, if dot(t, like) < 0.0 { [-t[0], -t[1], -t[2]] } else { t }))
     }
 
-    /// The end `x` of a line from the other side of the seams it lies on. None where it lies on none, or where the line,
-    /// which has the point `next` before, runs along the seam.
-    fn over_seam(&self, x: &Uv, next: &Uv) -> Option<Uv> {
-        let (mut o, mut any) = (*x, false);
+    /// The end `x` of a line from the other side of the seams it lies on, and which these are. None where it lies on none,
+    /// or where the line, which has the point `next` before, runs along the seam.
+    fn over_seam(&self, x: &Uv, next: &Uv) -> Option<(Uv, [bool; 4])> {
+        let (mut o, mut any, mut over) = (*x, false, [false; 4]);
         for i in (0..4).filter(|&i| self.closed[i]) {
             let e = 1e-7 * self.width(i);
             let along = (next[i] - x[i]).abs() < e;
-            if (x[i] - self.lo[i]).abs() < e {
-                o[i] = self.hi[i];
-                any |= !along;
+            let other = if (x[i] - self.lo[i]).abs() < e {
+                self.hi[i]
             } else if (x[i] - self.hi[i]).abs() < e {
-                o[i] = self.lo[i];
-                any |= !along;
-            }
+                self.lo[i]
+            } else {
+                continue;
+            };
+            (o[i], over[i]) = (other, true);
+            any |= !along;
         }
-        any.then_some(o)
+        any.then_some((o, over))
     }
 
     /// How far a parameter of a point of a line may be off. Where the surfaces nearly touch, a point that is off both by
@@ -181,11 +183,12 @@ impl<'a> Two<'a> {
         std::array::from_fn(|i| least[i].max(off / norm(g.d[i]).max(1e-30)))
     }
 
-    /// Whether one of the lines goes through `x`, or through the same place beyond another seam that is as near.
-    fn passes(&self, lines: &[Vec<(Uv, V)>], x: &Uv) -> bool {
+    /// Whether one of the lines goes through `x`, which lies beyond the seams `over`, or through the same place beyond
+    /// another seam that is as near.
+    fn passes(&self, lines: &[Vec<(Uv, V)>], x: &Uv, over: [bool; 4]) -> bool {
         let slack = self.slack(x);
         let mut images = vec![*x];
-        for i in (0..4).filter(|&i| self.closed[i]) {
+        for i in (0..4).filter(|&i| self.closed[i] && !over[i]) {
             for k in 0..images.len() {
                 let mut o = images[k];
                 if (o[i] - self.lo[i]).abs() <= slack[i] {
@@ -198,18 +201,27 @@ impl<'a> Two<'a> {
                 images.push(o);
             }
         }
-        // The point of the piece from `a` to `b` that is nearest to `x`, measured in slacks.
-        let near = |a: &Uv, b: &Uv, x: &Uv| {
-            let (mut ab, mut ax) = (0.0, 0.0);
-            for i in 0..4 {
-                let d = (b[i] - a[i]) / slack[i];
-                ab += d * d;
-                ax += d * (x[i] - a[i]) / slack[i];
+        let off = |y: &Uv, x: &Uv, more: &Uv| (0..4).all(|i| (y[i] - x[i]).abs() <= slack[i] + 0.05 * more[i].abs());
+        for x in &images {
+            // The way the line has to go there, where a piece is so long that the line bends away from it.
+            let across = self.tangent(x, [1.0, 0.0, 0.0]).map(|(p, t)| Fix::Ahead(p, t, 0.0));
+            for w in lines.iter().flat_map(|l| l.windows(2)) {
+                let (a, ab) = (w[0].0, std::array::from_fn(|i| w[1].0[i] - w[0].0[i]));
+                // The point of the piece that is nearest to `x`, measured in slacks.
+                let (mut long, mut far) = (0.0, 0.0);
+                for i in 0..4 {
+                    long += (ab[i] / slack[i]).powi(2);
+                    far += ab[i] / slack[i] * ((x[i] - a[i]) / slack[i]);
+                }
+                let w = if long > 0.0 { (far / long).clamp(0.0, 1.0) } else { 0.0 };
+                let y: Uv = std::array::from_fn(|i| a[i] + ab[i] * w);
+                let exact = || across.as_ref().and_then(|fix| self.solve(y, fix)).is_some_and(|y| off(&y, x, &[0.0; 4]));
+                if off(&y, x, &ab) && (off(&y, x, &[0.0; 4]) || exact()) {
+                    return true;
+                }
             }
-            let w = if ab > 0.0 { (ax / ab).clamp(0.0, 1.0) } else { 0.0 };
-            (0..4).all(|i| (a[i] + (b[i] - a[i]) * w - x[i]).abs() <= slack[i])
-        };
-        lines.iter().any(|l| l.windows(2).any(|w| images.iter().any(|x| near(&w[0].0, &w[1].0, x))))
+        }
+        false
     }
 
     /// Where a line with these points, from its end on, leaves the range of the parameters, and the next point. The walk
@@ -245,7 +257,8 @@ impl<'a> Two<'a> {
             for (last, next) in [self.end_of(l.iter()), self.end_of(l.iter().rev())].into_iter().flatten() {
                 let e = End { at: last.0, p: last.1, out: sub(last.1, next.1) };
                 all.push(e);
-                open.extend(self.over_seam(&last.0, &next.0).filter(|at| !self.passes(lines, at)).map(|at| End { at, ..e }));
+                let beyond = self.over_seam(&last.0, &next.0).filter(|(at, over)| !self.passes(lines, at, *over));
+                open.extend(beyond.map(|(at, _)| End { at, ..e }));
             }
         }
         (all, open)
@@ -404,7 +417,7 @@ pub(super) fn close_seam_gaps(s1: &Surface, s2: &Surface, tol: f64, lines: &mut 
         let (mut ends, open) = two.ends(&points);
         ends.extend_from_slice(&open);
         // A piece that runs along a line that is there is not missing.
-        let missing = |at: &Vec<Uv>| !two.passes(&points, &at[at.len() / 2]);
+        let missing = |at: &Vec<Uv>| !two.passes(&points, &at[at.len() / 2], [false; 4]);
         let Some(w) = open.iter().find_map(|e| two.walk(e, &ends).filter(missing).and_then(|at| two.line(&at))) else { break };
         lines.push(Line::W(w));
         added += 1;
