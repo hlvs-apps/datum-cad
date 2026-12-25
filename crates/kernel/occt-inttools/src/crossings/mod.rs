@@ -76,12 +76,16 @@ impl<'a> Search<'a> {
         Search { two, period: [a0, a1, b0, b1], tol, tracks: Vec::new(), lost: Lost::default() }
     }
 
-    /// A curve that is known already.
-    pub fn know(&mut self, c: &Curve3d) -> Result<()> {
-        let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(()) };
+    /// A curve that is known already. No if it is too short to say that the line is known where it is.
+    pub fn know(&mut self, c: &Curve3d) -> Result<bool> {
+        let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(true) };
         let (from, to) = (c3.first_parameter(), c3.last_parameter());
         if !is_finite(from) || !is_finite(to) {
-            return Ok(());
+            return Ok(true);
+        }
+        let (start, short) = (c3.d0(from)?, 100.0 * self.tol);
+        if start.distance(&c3.d0(to)?) < short && start.distance(&c3.d0(0.5 * (from + to))?) < short {
+            return Ok(false);
         }
         let knots = match &**c3 {
             occt_geom::Curve::BSpline(b) => 2 * b.nb_knots() as usize,
@@ -103,7 +107,7 @@ impl<'a> Search<'a> {
             }
         }
         self.tracks.push(Track(at));
-        Ok(())
+        Ok(true)
     }
 
     /// The same point with its angles as near as can be to the ranges of the surfaces.
@@ -174,6 +178,13 @@ impl<'a> Search<'a> {
         }
         self.go_on();
         self.over_seams();
+        // (Where a line touches a seam it goes on over it by nothing.)
+        let short = 10.0 * self.tol;
+        let two = self.two;
+        self.lost.lines.retain(|at| at.windows(2).any(|w| match (two.ders(&w[0]), two.ders(&w[1])) {
+            (Some(a), Some(b)) => length(sub(a.p, b.p)) > short,
+            _ => true,
+        }));
         Ok(self.lost)
     }
 
@@ -258,7 +269,8 @@ impl<'a> Search<'a> {
             for (x, beside) in [(at[0], at[1]), (at[count - 1], at[count - 2])] {
                 let Some(over) = self.two.over_seam(&x, &beside) else { continue };
                 let ends = self.tracks.iter().flat_map(|t| t.0.first().into_iter().chain(t.0.last()));
-                if ends.into_iter().any(|e| self.two.same(e, &over)) {
+                // (A curve on a surface may be off by as much as mend_curves lets pass.)
+                if ends.into_iter().any(|e| (0..4).all(|i| (e[i] - over[i]).abs() <= 1e-4 * self.two.width(i))) {
                     continue;
                 }
                 let Some(i) = (0..4).find(|&i| over[i] != x[i]) else { continue };

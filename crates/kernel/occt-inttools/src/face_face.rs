@@ -41,7 +41,7 @@ use crate::tools::Tools;
 use crate::wline_tool::WLineTool;
 
 /// A curve on a surface that is farther than this from the crossing line is made anew.
-const ASTRAY: f64 = 1e-5;
+const ASTRAY: f64 = 1e-6;
 
 /// Intersects the underlying surfaces of two faces (`IntTools_FaceFace`).
 pub struct FaceFace {
@@ -438,9 +438,10 @@ impl FaceFace {
         let (sa1, sa2) = (SurfaceAdaptor::Geom(h1), SurfaceAdaptor::Geom(h2));
         let two = Two::new(&sa1, &sa2, self.my_tol)?;
         let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
+        let mut long = Vec::new();
         if known {
             for c in &self.my_seq_of_curve {
-                search.know(c)?;
+                long.push(search.know(c)?);
             }
         }
         let lost = search.run(&parts[0], &parts[1])?;
@@ -479,6 +480,10 @@ impl FaceFace {
         }
         if !known {
             self.my_seq_of_curve.clear();
+        } else if !lost.lines.is_empty() {
+            // (A curve that is hardly longer than a point is all that OCCT found of a line that is there now.)
+            let mut long = long.into_iter();
+            self.my_seq_of_curve.retain(|_| long.next() != Some(false));
         }
         // (Faces that are said to lie in one place and cross do not.)
         self.my_tangent_faces &= lost.lines.is_empty();
