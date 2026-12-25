@@ -6,13 +6,24 @@
 // Gone with the last function that is only declared.
 #![allow(unused_variables, clippy::ptr_arg)]
 
-use occt_topo::Shape;
+use occt_bndbase::BndBox;
+use occt_bop::Operation;
+use occt_brepextrema::DistShapeShape;
+use occt_classify::brep_class3d::SolidClassifier;
+use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
+use occt_gp::Pnt;
+use occt_topo::brep::tool::pnt;
+use occt_topo::topods::Iterator as Children;
+use occt_topo::{Explorer, Shape, ShapeEnum, State, Vertex};
 
 use crate::batch::side_by_side;
+use crate::booleans::{boolean_of_groups, compound_of};
+use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, not_yet, Answer, Result};
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
+use crate::volumes::volume_of;
 
 /// What the queries of one batch learn about the operands they share, for as long as nobody changes them.
 /// (Nothing yet: the volume of a shape of the arena is kept with the shape. What is worth keeping here is
@@ -24,14 +35,31 @@ pub fn new_solid_facts() -> UniquePtr<SolidFacts> {
     UniquePtr::new(SolidFacts::default())
 }
 
+/// Below this (mm) two boundaries touch.
+const TOUCHING: f64 = 1e-7;
+
+/// Two solids that share no more than this (mm³) only touch.
+const NOTHING_SHARED: f64 = 1e-6;
+
 /// How far (mm) `a` and `b` are apart. 0 when their surfaces touch or cross.
-fn distance_of(_a: &Shape, _b: &Shape) -> Answer<f64> {
-    fail!("not yet written for the Rust kernel")
+fn distance_of(a: &Shape, b: &Shape) -> Answer<f64> {
+    let found = DistShapeShape::new(a, b, ExtFlag::MinMax, ExtAlgo::Grad, 1)?;
+    Ok(found.value()?)
+}
+
+/// How far (mm) the boundaries of `a` and `b` are apart, one inside the other or not. (The kernel looks
+/// for each corner of the one in the other if that is a solid itself, but not if a compound holds it.)
+fn gap_of(a: &Shape, b: &Shape) -> Answer<f64> {
+    distance_of(&compound_of([a.clone()])?, &compound_of([b.clone()])?)
 }
 
 /// [`distance_of`], and 0 also when one lies inside a solid of the other.
-fn separation_of(_a: &Shape, _b: &Shape) -> Answer<f64> {
-    fail!("not yet written for the Rust kernel")
+fn separation_of(a: &Shape, b: &Shape) -> Answer<f64> {
+    let gap = gap_of(a, b)?;
+    if gap > TOUCHING && (holds(a, b)? || holds(b, a)?) {
+        return Ok(0.0);
+    }
+    Ok(gap)
 }
 
 /// Whether [`separation_of`] is more than `eps`. That can be told from the parts alone whose boxes come
@@ -40,9 +68,173 @@ fn separation_exceeds_of(a: &Shape, b: &Shape, eps: f64) -> Answer<bool> {
     Ok(separation_of(a, b)? > eps)
 }
 
+/// Whether a solid of `outer` holds a piece of `inner`. Their boundaries are apart, so that one corner of
+/// each piece tells.
+fn holds(outer: &Shape, inner: &Shape) -> Answer<bool> {
+    let mut corners = Vec::new();
+    a_corner_of_each_piece(inner, &mut corners);
+    let around = wide_box(outer)?;
+    corners.retain(|p| !around.is_out_pnt(p));
+    if corners.is_empty() {
+        return Ok(false);
+    }
+    for solid in Explorer::find(outer, ShapeEnum::Solid) {
+        let mut side = SolidClassifier::new(&solid)?;
+        for p in &corners {
+            side.perform(p, TOUCHING)?;
+            if side.state() != State::Out {
+                return Ok(true);
+            }
+        }
+    }
+    if Explorer::new(outer, ShapeEnum::Face, ShapeEnum::Solid).more() {
+        fail!("not yet written for the Rust kernel, for a shape with faces outside its solids");
+    }
+    Ok(false)
+}
+
+/// A corner of every solid of `s`, and of every shell, face, wire or edge that no solid holds.
+fn a_corner_of_each_piece(s: &Shape, corners: &mut Vec<Pnt>) {
+    match s.shape_type() {
+        ShapeEnum::Compound | ShapeEnum::CompSolid => {
+            for part in Children::of(s) {
+                a_corner_of_each_piece(&part, corners);
+            }
+        }
+        _ => {
+            let vertices = Explorer::find(s, ShapeEnum::Vertex);
+            corners.extend(
+                vertices
+                    .take(1)
+                    .map(|v| pnt(&Vertex::from_shape_unchecked(v))),
+            );
+        }
+    }
+}
+
+/// One of the solids that a shape is made of.
+struct Piece {
+    /// Where it lies in the shape: the numbers of the children on the way to it.
+    path: Vec<usize>,
+    solid: Shape,
+    around: BndBox,
+}
+
+/// The solids of `s`, in order.
+fn pieces_of(s: &Shape) -> Answer<Vec<Piece>> {
+    let mut pieces = Vec::new();
+    add_pieces(s, &mut Vec::new(), &mut pieces)?;
+    Ok(pieces)
+}
+
+fn add_pieces(s: &Shape, path: &mut Vec<usize>, pieces: &mut Vec<Piece>) -> Answer<()> {
+    match s.shape_type() {
+        ShapeEnum::Solid => pieces.push(Piece {
+            path: path.clone(),
+            solid: s.clone(),
+            around: wide_box(s)?,
+        }),
+        ShapeEnum::Compound | ShapeEnum::CompSolid => {
+            for (k, part) in Children::of(s).enumerate() {
+                path.push(k);
+                add_pieces(&part, path, pieces)?;
+                path.pop();
+            }
+        }
+        ShapeEnum::Shell | ShapeEnum::Face => {
+            fail!("not yet written for the Rust kernel, for a shape with faces outside its solids")
+        }
+        // (Wires, edges and corners hold no volume.)
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The volume (mm³) in one of `xs` and one of `ys`. All go into one boolean, which crosses those of one
+/// side with each other too, so that a place in two of `xs` counts once.
+fn volume_in_both(xs: &[&Piece], ys: &[&Piece]) -> Answer<f64> {
+    let solids = |of: &[&Piece]| of.iter().map(|p| p.solid.clone()).collect();
+    let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
+    volume_of(made.shape())
+}
+
 /// The volume (mm³) that `a` and `b` share. Two solids of one operand that overlap count once.
-fn common_volume_of(_a: &Shape, _b: &Shape, _facts: &SolidFacts) -> Answer<f64> {
-    fail!("not yet written for the Rust kernel")
+fn common_volume_of(a: &Shape, b: &Shape, _facts: &SolidFacts) -> Answer<f64> {
+    let (xs, ys) = (pieces_of(a)?, pieces_of(b)?);
+    // Solid by solid: one boolean of two compounds of many solids takes far more memory.
+    let mut total = 0.0;
+    let (mut of_x, mut of_y) = (vec![Vec::new(); xs.len()], vec![Vec::new(); ys.len()]);
+    for (i, x) in xs.iter().enumerate() {
+        for (j, y) in ys.iter().enumerate() {
+            if x.around.is_out(&y.around) {
+                continue;
+            }
+            let shared = volume_in_both(&[x], &[y])?;
+            total += shared;
+            if shared > NOTHING_SHARED {
+                of_x[i].push(j);
+                of_y[j].push(i);
+            }
+        }
+    }
+    // That counts a place twice that lies in two solids of one operand. Those both meet the same solid of
+    // the other one.
+    let (groups_x, some_x) = overlapping(&xs, &of_y)?;
+    let (groups_y, some_y) = overlapping(&ys, &of_x)?;
+    if !some_x && !some_y {
+        return Ok(total);
+    }
+    total = 0.0;
+    for x in &groups_x {
+        for y in &groups_y {
+            let meet = |p: &&Piece| y.iter().any(|q| !p.around.is_out(&q.around));
+            if x.iter().any(meet) {
+                total += volume_in_both(x, y)?;
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// `pieces` in groups, so that no two groups share volume where the other operand is; and whether any
+/// group has more than one. `partners`: for each solid of the other operand, those it shares volume with.
+fn overlapping<'a>(
+    pieces: &'a [Piece],
+    partners: &[Vec<usize>],
+) -> Answer<(Vec<Vec<&'a Piece>>, bool)> {
+    // By piece the first one of its group.
+    let mut first: Vec<usize> = (0..pieces.len()).collect();
+    let mut some = false;
+    for (n, of_one) in partners.iter().enumerate() {
+        for (at, &i) in of_one.iter().enumerate() {
+            for &j in &of_one[..at] {
+                let together = |of: &[usize]| of.contains(&i) && of.contains(&j);
+                if first[i] == first[j]
+                    || pieces[i].around.is_out(&pieces[j].around)
+                    || partners[..n].iter().any(|of| together(of))
+                    || volume_in_both(&[&pieces[i]], &[&pieces[j]])? <= NOTHING_SHARED
+                {
+                    continue;
+                }
+                let (from, to) = (first[i].max(first[j]), first[i].min(first[j]));
+                first
+                    .iter_mut()
+                    .filter(|f| **f == from)
+                    .for_each(|f| *f = to);
+                some = true;
+            }
+        }
+    }
+    let group = |k| {
+        (0..pieces.len())
+            .filter(|&i| first[i] == k)
+            .map(|i| &pieces[i])
+            .collect()
+    };
+    let groups = (0..pieces.len())
+        .map(group)
+        .filter(|g: &Vec<_>| !g.is_empty());
+    Ok((groups.collect(), some))
 }
 
 impl OcctCtx {
