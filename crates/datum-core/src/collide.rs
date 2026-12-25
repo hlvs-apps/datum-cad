@@ -315,6 +315,20 @@ struct Bvh {
 const LEAF: usize = 4;
 
 impl Bvh {
+    fn of(triangles: impl Iterator<Item = [V; 3]>) -> Bvh {
+        let boxes = triangles.map(|t| {
+            let mut bb = Aabb::EMPTY;
+            t.into_iter().for_each(|p| bb.grow(p));
+            bb
+        });
+        let boxes: Vec<Aabb> = boxes.collect();
+        let cent = boxes
+            .iter()
+            .map(|b| std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k])));
+        let cent: Vec<V> = cent.collect();
+        Bvh::build(&boxes, &cent)
+    }
+
     fn build(boxes: &[Aabb], cent: &[V]) -> Bvh {
         let n = boxes.len();
         let mut idx: Vec<u32> = (0..n as u32).collect();
@@ -369,6 +383,56 @@ impl Bvh {
             stack.push((left + 1, mid, e));
         }
         Bvh { nodes, idx }
+    }
+}
+
+/// Triangles in a tree of their boxes, for a search that can say of a box how near what it looks for may be
+/// in there.
+pub(crate) struct BoxTree(Bvh);
+
+impl BoxTree {
+    pub(crate) fn of(triangles: &[[V; 3]]) -> BoxTree {
+        BoxTree(match triangles.is_empty() {
+            true => Bvh::default(),
+            false => Bvh::of(triangles.iter().copied()),
+        })
+    }
+
+    /// Calls `each` with the number of every triangle in a box whose `key` (of its lowest and its highest
+    /// corner) is not over `most`, which `each` may lower on the way; the box with the lower key first. How many
+    /// boxes and triangles it looked at.
+    pub(crate) fn search(
+        &self,
+        key: impl Fn(V, V) -> f64,
+        most: &std::cell::Cell<f64>,
+        mut each: impl FnMut(u32),
+    ) -> usize {
+        let of = |k: u32| {
+            let node = self.0.nodes.get(k as usize)?;
+            Some((key(node.bb.min, node.bb.max), node))
+        };
+        let mut looked = 0;
+        let mut stack: Vec<(f64, &Node)> = of(0).into_iter().collect();
+        while let Some((key, node)) = stack.pop() {
+            looked += 1;
+            if key > most.get() {
+                continue;
+            }
+            let own = node.start as usize..(node.start + node.count) as usize;
+            if node.count > 0 {
+                looked += own.len();
+                self.0.idx[own].iter().for_each(|&t| each(t));
+                continue;
+            }
+            let mut both = [of(node.start), of(node.start + 1)];
+            if let [Some(a), Some(b)] = both {
+                if a.0 < b.0 {
+                    both.swap(0, 1);
+                }
+            }
+            stack.extend(both.into_iter().flatten().filter(|c| c.0 <= most.get()));
+        }
+        looked
     }
 }
 
@@ -767,21 +831,7 @@ impl CollisionMesh {
             reps.dedup();
             comps[c].reps = reps;
         }
-        let boxes: Vec<Aabb> = out_tris
-            .iter()
-            .map(|t| {
-                let mut bb = Aabb::EMPTY;
-                for &v in t {
-                    bb.grow(verts[v as usize]);
-                }
-                bb
-            })
-            .collect();
-        let cent: Vec<V> = boxes
-            .iter()
-            .map(|b| std::array::from_fn(|k| 0.5 * (b.min[k] + b.max[k])))
-            .collect();
-        let bvh = Bvh::build(&boxes, &cent);
+        let bvh = Bvh::of(out_tris.iter().map(|t| t.map(|v| verts[v as usize])));
         let bb = bvh.nodes[0].bb;
         let mut mesh = CollisionMesh {
             verts,
@@ -1036,7 +1086,7 @@ fn ray_tri(o: V, d: V, a: V, b: V, c: V) -> RayHit {
 }
 
 /// The closest point of triangle `abc` to `p` (Ericson, Real-Time Collision Detection 5.1.5).
-fn closest_pt_tri(p: V, a: V, b: V, c: V) -> V {
+pub(crate) fn closest_pt_tri(p: V, a: V, b: V, c: V) -> V {
     let ab = sub(b, a);
     let ac = sub(c, a);
     let ap = sub(p, a);

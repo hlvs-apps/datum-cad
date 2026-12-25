@@ -5,19 +5,20 @@
 //! of them ([`middle`]), one of a square hole, a line of them along a slot. Where such a middle is too far
 //! from its walls for the bolt's head to bear on both, the opening is a wide one, and nothing in it holds a bolt.
 //! So a bolt can stand at the middles of the openings of the upper part, and at those of the lower one that the
-//! upper one leaves open. Which of them are places, and how many of those are alike, is read off the triangles of
-//! the two parts here ([`Two::look`]); one of each kind is then measured as a round hole is.
+//! upper one leaves open ([`lanes`]). Which of them are places, and which of those are of one kind, is read off the
+//! triangles of the two parts ([`Two::look`]); of each kind a few are then measured as a round hole is.
+//!
+//! An opening costs as much as it has different places, not as much as its walls have facets: a wall whose
+//! middle is known is passed over, and along a slot it is looked again where something round it changes.
 
-use super::{beside, hole_from, Shank};
-use crate::bearing::{
-    highest_of_mesh, in_triangles, of_triangles, round, seen_between, Footprint, Lies, Stretch,
+use super::look::{Look, Two, NEAR_MM};
+use super::seen::{
+    cross, dot, less, middle, on, outwards, Middle, Seen, Triangle, Work, BOTH_SIDES,
 };
+use super::{beside, Shank};
+use crate::bearing::in_triangles;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
-use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
-
-type Triangle = [[f64; 3]; 3];
 
 /// A point on a wall every so many widths of the bolt: as close are the places along a slot.
 const STEP: f64 = 0.15;
@@ -25,489 +26,112 @@ const STEP: f64 = 0.15;
 /// Places nearer to each other than this (mm) are one.
 const SAME_MM: f64 = 0.02;
 
-/// What two places have is alike when it differs by less than this (mm).
-const ALIKE_MM: f64 = 0.02;
-
-/// Walls that look at each other within this (the cosine of half the angle between them) are on both sides of
-/// what is between them.
-const BOTH_SIDES: f64 = 0.45;
-
-/// So many distances from walls to points are measured at most; beyond that some openings stay unknown.
-const MAX_WORK: usize = 40_000_000;
-
-/// So many points are looked at at most.
-const MAX_POINTS: usize = 20_000;
-
 /// Places where a bolt has the same.
 pub(super) type Alike = Vec<[f64; 2]>;
 
-/// The places in openings that are not round, by what a bolt has there.
+/// Places where every comparison that decides on a bolt goes the same way.
+pub(super) struct Kind {
+    /// Those to measure: the one where the tip is the nearest to where the thread begins, and where a comparison is
+    /// too near to call, the ones at both ends of that. What holds for them holds for those between.
+    pub ends: Alike,
+    pub all: Alike,
+    /// Whether they are in the opening of the upper part that the stack's axis is in.
+    pub on_the_axis: bool,
+}
+
+/// What places are looked for. (Most parts that are bolted have many openings, and a few holes with a thread:
+/// those are all that counts then.)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Sought {
+    /// Where the lower part has a hole of the thread's width, or may have: a few are for the kernel to say.
+    Threads,
+    /// Wherever it is open.
+    Any,
+}
+
+/// A bolt that stands on the stack's axis: is any other place as good?
+#[derive(Clone, Copy)]
+pub(super) struct OnTheAxis {
+    /// How high its head sits.
+    pub seat: f64,
+    /// Whether the search ends at the first place that seems to be as good: in another opening, or with the head
+    /// at another height.
+    pub first: bool,
+}
+
+/// Where the search for [`OnTheAxis`] ended.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum End {
+    /// There is no other place.
+    #[default]
+    All,
+    /// At one that the kernel has to look at: there may be more.
+    First,
+    /// At one that is another place for sure.
+    Other,
+}
+
+/// The places in openings.
+#[derive(Default)]
 pub(super) struct Openings {
-    /// Where the lower part has a hole of the thread's width.
-    pub threaded: Vec<Alike>,
-    /// Where it is merely open.
-    pub open: Vec<Alike>,
-    /// Whether all openings were looked at.
+    pub kinds: Vec<Kind>,
+    /// Whether the search came to its end ([`super::seen::MAX_WORK`]).
     pub all: bool,
     /// Whether there is one that may be a hole for this bolt or none: of a mesh, and a little narrower than the
     /// core of the thread.
     pub unsure: bool,
-}
-
-/// A part of the two, seen along `+Z`.
-struct Seen {
-    triangles: Vec<Triangle>,
-    /// Those that are not level, and which of them may be near a cell of a net.
-    walls: Vec<Triangle>,
-    net: BTreeMap<[i64; 2], Vec<u32>>,
-    cell: f64,
-    /// All that is within `reach` of a line on such a tile, for those that were asked for.
-    tiles: BTreeMap<[i64; 2], Vec<Triangle>>,
-    reach: f64,
-    top: f64,
-}
-
-/// A wall's nearest point: how far it is, and the direction from there.
-type Near = (f64, [f64; 2]);
-
-fn cell_of(at: [f64; 2], cell: f64) -> [i64; 2] {
-    at.map(|x| (x / cell).floor() as i64)
-}
-
-fn less(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn on(p: [f64; 2], v: [f64; 2], by: f64) -> [f64; 2] {
-    [p[0] + by * v[0], p[1] + by * v[1]]
-}
-
-/// The outwards direction of `t` as far as it is level (its length: 1 for an upright one). `None`: `t` is
-/// level, or no triangle.
-fn outwards(t: &Triangle) -> Option<[f64; 2]> {
-    let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
-    let out = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let long = out.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let level = [out[0] / long, out[1] / long];
-    (long > 0.0 && level[0].hypot(level[1]) > 1e-6).then_some(level)
-}
-
-/// Where the part of `t` over the height `above` is nearest to `p`, seen along the axis. `None`: it has none.
-fn nearest(t: &Triangle, above: f64, p: [f64; 2]) -> Option<Near> {
-    let mut corners = [[0.0; 2]; 4];
-    let mut n = 0;
-    for k in 0..3 {
-        let (a, b) = (t[k], t[(k + 1) % 3]);
-        if a[2] >= above {
-            corners[n] = [a[0], a[1]];
-            n += 1;
-        }
-        if (a[2] >= above) != (b[2] >= above) {
-            let s = (above - a[2]) / (b[2] - a[2]);
-            corners[n] = [a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1])];
-            n += 1;
-        }
-    }
-    let mut best: Option<Near> = None;
-    let mut sides = [0; 2];
-    for k in 0..n {
-        let (a, b) = (corners[k], corners[(k + 1) % n]);
-        let d = less(b, a);
-        let from = less(p, a);
-        let long = d[0] * d[0] + d[1] * d[1];
-        let s = match long > 0.0 {
-            true => ((from[0] * d[0] + from[1] * d[1]) / long).clamp(0.0, 1.0),
-            false => 0.0,
-        };
-        let turn = d[0] * from[1] - d[1] * from[0];
-        sides[usize::from(turn > 0.0)] += usize::from(turn.abs() > 1e-9 * long.sqrt());
-        let off = less(p, on(a, d, s));
-        let far = off[0].hypot(off[1]);
-        if best.is_none_or(|b| far < b.0) {
-            best = Some((far, off.map(|x| x / far)));
-        }
-    }
-    // (Under it, or over it.)
-    match n > 2 && sides.contains(&n) {
-        true => Some((0.0, [0.0; 2])),
-        false => best,
-    }
-}
-
-/// Which way leads away from walls that lie in these directions, and how fast (0: they are all round).
-fn away(walls: impl Iterator<Item = [f64; 2]>) -> (f64, [f64; 2]) {
-    let mut turns: Vec<f64> = walls.map(|d| d[1].atan2(d[0])).collect();
-    turns.sort_by(f64::total_cmp);
-    let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
-        return (0.0, [0.0; 2]);
-    };
-    // The widest gap between two of them: from which one on, and how wide.
-    let mut widest = (*last, first + TAU - last);
-    for w in turns.windows(2) {
-        if w[1] - w[0] > widest.1 {
-            widest = (w[0], w[1] - w[0]);
-        }
-    }
-    let half = 0.5 * (TAU - widest.1);
-    let middle = widest.0 + widest.1 + half;
-    let speed = if half < 0.5 * PI { half.cos() } else { 0.0 };
-    (speed, [middle.cos(), middle.sin()])
-}
-
-/// The middle of an opening.
-#[derive(Clone, Copy)]
-struct Middle {
-    at: [f64; 2],
-    /// How far its walls are.
-    far: f64,
-    /// The way along the opening, where it goes on as wide.
-    along: Option<[f64; 2]>,
-}
-
-impl Seen {
-    /// `cell`: how far from a wall is looked at; `reach`: how far from a line.
-    fn new(triangles: Vec<Triangle>, there: &BBox, [cell, reach]: [f64; 2]) -> Seen {
-        let top = triangles.iter().flatten().map(|p| p[2]);
-        let mut seen = Seen {
-            top: top.fold(f64::NEG_INFINITY, f64::max),
-            walls: Vec::new(),
-            net: BTreeMap::new(),
-            cell,
-            tiles: BTreeMap::new(),
-            reach,
-            triangles,
-        };
-        for t in &seen.triangles {
-            let ends = [0, 1].map(|k| {
-                let x = t.map(|p| p[k]);
-                [
-                    x[0].min(x[1]).min(x[2]).max(there.min[k] - cell),
-                    x[0].max(x[1]).max(x[2]).min(there.max[k] + cell),
-                ]
-            });
-            if ends.iter().any(|e| e[0] > e[1]) || outwards(t).is_none() {
-                continue;
-            }
-            let k = seen.walls.len() as u32;
-            seen.walls.push(*t);
-            let [low, high] = [0, 1].map(|i| cell_of(ends.map(|e| e[i]), cell));
-            for x in low[0]..=high[0] {
-                for y in low[1]..=high[1] {
-                    let middle = [x, y].map(|i| (i as f64 + 0.5) * cell);
-                    let near = (low == high)
-                        || nearest(t, f64::NEG_INFINITY, middle).is_some_and(|n| n.0 < 0.71 * cell);
-                    if near {
-                        seen.net.entry([x, y]).or_default().push(k);
-                    }
-                }
-            }
-        }
-        seen
-    }
-
-    /// The walls within `far` of `p`.
-    fn near(&self, p: [f64; 2], far: f64) -> Vec<u32> {
-        let [low, high] = [-far, far].map(|by| cell_of(p.map(|x| x + by), self.cell));
-        let mut found = Vec::new();
-        for x in low[0]..=high[0] {
-            for y in low[1]..=high[1] {
-                found.extend(self.net.get(&[x, y]).into_iter().flatten().copied());
-            }
-        }
-        found.sort_unstable();
-        found.dedup();
-        found
-    }
-
-    /// How far what these walls have over the height `above` is from `p`.
-    fn far(&self, walls: &[u32], above: f64, p: [f64; 2], work: &Cell<usize>) -> f64 {
-        work.set(work.get() + walls.len());
-        let each = walls.iter().filter_map(|&k| {
-            let wall = self.walls.get(k as usize)?;
-            nearest(wall, above, p).map(|n| n.0)
-        });
-        each.fold(f64::INFINITY, f64::min)
-    }
-
-    /// The triangles within `reach` of `at`, and more.
-    fn tile(&mut self, at: [f64; 2]) -> &[Triangle] {
-        let (far, wide) = (self.reach, 4.0 * self.reach);
-        let key = cell_of(at, wide);
-        let triangles = &self.triangles;
-        self.tiles.entry(key).or_insert_with(|| {
-            let low = key.map(|i| i as f64 * wide - far);
-            let high = low.map(|x| x + wide + 2.0 * far);
-            let near = triangles.iter().filter(|t| meets(t, low, high));
-            near.copied().collect()
-        })
-    }
-
-    /// The triangles within `reach` of `at`, seen from there.
-    fn round(&mut self, at: [f64; 2]) -> Vec<Triangle> {
-        let far = self.reach;
-        let [low, high] = [-far, far].map(|by| at.map(|x| x + by));
-        let near = self.tile(at).iter().filter(|t| meets(t, low, high));
-        near.map(|t| moved(t, at)).collect()
-    }
-
-    /// Whether the part is on every side of `at` between two heights. `near`: what is right round that.
-    fn is_round(&self, at: [f64; 2], near: &[Triangle], heights: [f64; 2]) -> bool {
-        if heights[1] - heights[0] <= 1e-6 {
-            return false;
-        }
-        let near = seen_between(near, heights);
-        if round(&near) == Some(Lies::Round) {
-            return true;
-        }
-        // (With some of it in each eighth of the turn there is no need to look at the rest.)
-        let mut eighths = 0_u8;
-        let mut all = near;
-        for t in &self.triangles {
-            for p in seen_between(&[moved(t, at)], heights) {
-                let steep = p[0].abs() < p[1].abs();
-                eighths |=
-                    1 << (u8::from(p[0] > 0.0) + 2 * u8::from(p[1] > 0.0) + 4 * u8::from(steep));
-                all.push(p);
-            }
-            if eighths == u8::MAX {
-                return true;
-            }
-        }
-        round(&all) == Some(Lies::Round)
-    }
-}
-
-/// The middle of the opening `from` is in, as each of the `parts` is over a height: from there away from the
-/// nearest walls, until some are on both sides ([`BOTH_SIDES`]; `sides`: how nearly). `None`: none of them are
-/// within `most` (mm).
-fn middle(
-    parts: &[(&Seen, f64)],
-    from: [f64; 2],
-    (sides, most): (f64, f64),
-    work: &Cell<usize>,
-) -> Option<Middle> {
-    // How near a wall is: of which part, and which of its own.
-    let nearest = |(part, k): (usize, u32), p: [f64; 2]| -> Option<Near> {
-        let (part, above) = parts.get(part)?;
-        nearest(part.walls.get(k as usize)?, *above, p)
-    };
-    let mut p = from;
-    let mut walls: Vec<(usize, u32)> = Vec::new();
-    let mut gathered: Option<[f64; 2]> = None;
-    const TURNS: usize = 60;
-    for turn in 0..=TURNS {
-        if gathered.is_none_or(|g| !beside(&g, &p, most)) {
-            let of = |(i, (part, _)): (usize, &(&Seen, f64))| {
-                let near = part.near(p, 2.5 * most).into_iter();
-                near.map(|k| (i, k)).collect::<Vec<_>>()
-            };
-            walls = parts.iter().enumerate().flat_map(of).collect();
-            walls.retain(|&k| nearest(k, p).is_some());
-            gathered = Some(p);
-        }
-        work.set(work.get() + walls.len());
-        let near = walls.iter().filter_map(|&k| Some((k, nearest(k, p)?)));
-        let mut near: Vec<((usize, u32), Near)> = near.collect();
-        near.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
-        let far = near.first()?.1 .0;
-        if far >= most || far <= 1e-9 {
-            return None;
-        }
-        let others = near.split_off(near.partition_point(|n| n.1 .0 <= far + 1e-4));
-        let (speed, to) = away(near.iter().map(|n| n.1 .1));
-        if speed < sides || turn == TURNS {
-            let first = near.first()?.1 .1;
-            let slot = near.iter().all(|n| {
-                let across = n.1 .1[0] * first[1] - n.1 .1[1] * first[0];
-                across.abs() < 0.05
-            });
-            let along = (slot && speed < sides).then_some([-first[1], first[0]]);
-            return Some(Middle { at: p, far, along });
-        }
-        // As far as no other wall is nearer than these: but not past one.
-        let own: Vec<(usize, u32)> = near.iter().map(|n| n.0).collect();
-        let most_by = (most - far) / speed + 1e-3;
-        let mut by = most_by.min(1.8 * far / (1.0 - speed).max(1e-9));
-        let is_far = |k: (usize, u32), by: f64| {
-            work.set(work.get() + 1);
-            nearest(k, on(p, to, by)).map_or(f64::INFINITY, |n| n.0)
-        };
-        let from_own = |by: f64| {
-            own.iter()
-                .map(|&k| is_far(k, by))
-                .fold(f64::INFINITY, f64::min)
-        };
-        loop {
-            let here = from_own(by);
-            let nearer = |n: &&((usize, u32), Near)| n.1 .0 - by < here && is_far(n.0, by) < here;
-            let Some((k, _)) = others.iter().find(nearer) else {
-                break;
-            };
-            let (mut low, mut high) = (0.0, by);
-            while high - low > 1e-7 {
-                let middle = 0.5 * (low + high);
-                match is_far(*k, middle) < from_own(middle) {
-                    true => high = middle,
-                    false => low = middle,
-                }
-            }
-            by = low;
-        }
-        p = on(p, to, by.max(1e-6));
-    }
-    None
-}
-
-/// Whether the box of `t` meets this one, seen along the axis.
-fn meets(t: &Triangle, low: [f64; 2], high: [f64; 2]) -> bool {
-    (0..2).all(|k| t.iter().any(|p| p[k] >= low[k]) && t.iter().any(|p| p[k] <= high[k]))
-}
-
-fn moved(t: &Triangle, at: [f64; 2]) -> Triangle {
-    t.map(|p| [p[0] - at[0], p[1] - at[1], p[2]])
-}
-
-/// A place, as far as triangles tell it.
-struct Look {
-    /// Whether the lower part has a hole of the thread's width there.
-    threaded: bool,
-    /// How high the hole's floor is.
-    floor: f64,
-    /// What decides how far the bolt gets there.
-    kind: Vec<i64>,
+    pub end: End,
 }
 
 /// A hole of a mesh that is narrower than the core of the thread, but no less than this share of it, may be a
 /// round one of few facets.
 const FEW_FACETS: f64 = 0.9;
 
-/// The upper and the lower part.
-struct Two {
-    upper: Seen,
-    lower: Seen,
-    bolt: Shank,
-}
-
-impl Two {
-    fn within(&self, outer: f64) -> Footprint {
-        Footprint {
-            inner: self.bolt.core(),
-            outer,
-        }
-    }
-
-    /// How high its head sits on what the upper part has round it. `None`: that does not let it through, or
-    /// does not hold its head.
-    fn seat(&self, upper: &[Triangle]) -> Option<f64> {
-        let bolt = self.bolt;
-        let over = of_triangles(upper, &[], self.within(bolt.bears), ends(upper)?);
-        if over.is_empty() || over.iter().any(|s| !s.free) {
-            return None;
-        }
-        let ring = Footprint {
-            inner: bolt.nominal,
-            outer: bolt.bears,
-        };
-        highest_of_mesh(upper, ring, f64::INFINITY)
-    }
-
-    /// What a bolt has at `at`. `None`: it cannot stand there. (As [`super::place_on`] has it.)
-    fn look(&mut self, at: [f64; 2]) -> Option<Look> {
-        let bolt = self.bolt;
-        let (upper, lower) = (self.upper.round(at), self.lower.round(at));
-        let seat = self.seat(&upper)?;
-        let under = seat + bolt.washer;
-        let has = |outer: f64| -> Vec<Stretch> {
-            let ends = ends(&lower).map(|[low, high]| [low, high.min(under)]);
-            let ends = ends.filter(|[low, high]| high - low > 1e-5);
-            ends.map_or(Vec::new(), |ends| {
-                of_triangles(&lower, &[], self.within(outer), ends)
-            })
-        };
-        let thread = has(bolt.thread());
-        let threaded = hole_from(&thread, bolt, under).is_some();
-        let floor = thread.iter().find(|s| s.floor()).map(|s| s.high);
-        let floor = floor.unwrap_or(f64::NEG_INFINITY);
-        let hole = floor + bolt.least_hole();
-        if !threaded && (self.lower.top <= hole || !self.lower.is_round(at, &lower, [hole, under]))
-        {
-            return None;
-        }
-        let tip = under - bolt.length;
-        let inside = highest_of_mesh(
-            &upper,
-            Footprint {
-                inner: 0.0,
-                outer: bolt.head,
-            },
-            tip,
-        );
-        let mut kind = vec![
-            measure(seat),
-            i64::from(self.lower.is_round(at, &lower, [tip, under])),
-            i64::from(inside.is_some_and(|z| z > tip - 0.5 * ALIKE_MM)),
-        ];
-        for stretches in [thread, has(bolt.head)] {
-            kind.push(-1);
-            for s in stretches {
-                let is = [s.round, s.facing, s.free].map(i64::from);
-                kind.push(is[0] + 2 * is[1] + 4 * is[2]);
-                kind.extend([s.low, s.high].map(measure));
-            }
-        }
-        Some(Look {
-            threaded,
-            floor,
-            kind,
-        })
-    }
-}
-
-fn measure(z: f64) -> i64 {
-    (z / ALIKE_MM).round() as i64
-}
-
-/// From a little below to a little over these triangles. `None`: there are none.
-fn ends(triangles: &[Triangle]) -> Option<[f64; 2]> {
-    let z = || triangles.iter().flatten().map(|p| p[2]);
-    Some([z().reduce(f64::min)? - 1.0, z().reduce(f64::max)? + 1.0])
-}
-
-/// The triangles of `part`: its own where it is a mesh.
-fn triangles(backend: &mut impl GeometryBackend, part: Handle) -> GeometryResult<Vec<Triangle>> {
+/// The triangles of `part`, and whether it is nothing but a mesh: then its own.
+fn triangles(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+) -> GeometryResult<(Vec<Triangle>, bool)> {
     let mesh = backend.mesh_triangles(part)?;
     if !mesh.is_empty() && backend.face_count(part)? == mesh.len() {
-        return Ok(mesh);
+        return Ok((mesh, true));
     }
-    in_triangles(backend, part)
+    Ok((in_triangles(backend, part)?, false))
 }
 
-/// Points no two of which are nearer to each other than `apart` (mm).
-struct Points {
+fn cell_of(at: [f64; 2], cell: f64) -> [i64; 2] {
+    at.map(|x| (x / cell).floor() as i64)
+}
+
+/// The cell `at` is in, and those round it.
+fn cells_round(at: [f64; 2], cell: f64) -> impl Iterator<Item = [i64; 2]> {
+    let [x, y] = cell_of(at, cell);
+    (-1..=1).flat_map(move |i| (-1..=1).map(move |j| [x + i, y + j]))
+}
+
+/// Points, to be asked for one that is nearer than `apart` (mm).
+pub(crate) struct Points {
     apart: f64,
-    all: Vec<[f64; 2]>,
-    of: BTreeMap<[i64; 2], Vec<usize>>,
+    of: BTreeMap<[i64; 2], Vec<[f64; 2]>>,
 }
 
 impl Points {
-    fn new(apart: f64) -> Points {
+    pub(crate) fn new(apart: f64) -> Points {
         Points {
             apart,
-            all: Vec::new(),
             of: BTreeMap::new(),
         }
     }
 
-    /// Whether one of them is nearer to `at` than `apart`.
-    fn has(&self, at: [f64; 2]) -> bool {
-        let [x, y] = cell_of(at, self.apart);
-        let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| [x + i, y + j]));
-        let mut near = near.filter_map(|c| self.of.get(&c)).flatten();
-        near.any(|&k| beside(&self.all[k], &at, self.apart))
+    pub(crate) fn has(&self, at: [f64; 2]) -> bool {
+        let mut near = cells_round(at, self.apart)
+            .filter_map(|c| self.of.get(&c))
+            .flatten();
+        near.any(|p| beside(p, &at, self.apart))
+    }
+
+    pub(crate) fn put(&mut self, at: [f64; 2]) {
+        self.of.entry(cell_of(at, self.apart)).or_default().push(at);
     }
 
     /// Whether it is a new one.
@@ -518,11 +142,66 @@ impl Points {
         }
         new
     }
+}
 
-    fn put(&mut self, at: [f64; 2]) {
-        let cell = cell_of(at, self.apart);
-        self.of.entry(cell).or_default().push(self.all.len());
-        self.all.push(at);
+/// A piece of the middle of an opening of a part, in which that stays as it is.
+#[derive(Clone, Copy)]
+struct Lane {
+    at: [f64; 2],
+    /// Which way it goes (its length: 1; none: an opening that goes nowhere), and from where to where (mm, from
+    /// `at` on). Many are but a point.
+    along: [f64; 2],
+    ends: [f64; 2],
+    /// How far the walls are.
+    far: f64,
+    /// Over which height the part is looked at.
+    above: f64,
+}
+
+impl Lane {
+    fn point(&self, s: f64) -> [f64; 2] {
+        on(self.at, self.along, s)
+    }
+
+    /// Where on it is nearest to `p`.
+    fn nearest(&self, p: [f64; 2]) -> f64 {
+        dot(less(p, self.at), self.along).clamp(self.ends[0], self.ends[1])
+    }
+
+    /// Every `step` from one end to the other one.
+    fn points(self, step: f64) -> impl Iterator<Item = [f64; 2]> {
+        let [low, high] = self.ends;
+        let steps = ((high - low) / step).ceil().max(1.0);
+        let all = if high > low { steps as usize + 1 } else { 1 };
+        (0..all).map(move |i| self.point(low + (high - low) * i as f64 / steps))
+    }
+}
+
+/// The [`Lane`]s of a part by where they are.
+struct Known {
+    cell: f64,
+    of: BTreeMap<(i64, [i64; 2]), Vec<Lane>>,
+}
+
+impl Known {
+    fn put(&mut self, level: i64, lane: Lane) {
+        for p in lane.points(0.8 * self.cell) {
+            let of = self.of.entry((level, cell_of(p, self.cell))).or_default();
+            of.push(lane);
+        }
+    }
+
+    /// Whether the wall with a foot at `p` and the outwards direction `out` is one of those round such a middle:
+    /// that is as far away as it is from them, but for as much as `off` along the wall and beside it.
+    fn has(&self, level: i64, (p, out): ([f64; 2], [f64; 2]), off: [f64; 2]) -> bool {
+        let mut near = cells_round(p, self.cell)
+            .filter_map(|c| self.of.get(&(level, c)))
+            .flatten();
+        near.any(|lane| {
+            let middle = on(p, out, lane.far);
+            let by = less(middle, lane.point(lane.nearest(middle)));
+            cross(out, by).abs() < off[0] && dot(out, by).abs() < off[1]
+        })
     }
 }
 
@@ -534,7 +213,7 @@ fn foot(t: &Triangle, out: [f64; 2], shadow: bool) -> Option<([[f64; 2]; 2], f64
     let height = 0.5 * (low + high);
     let mut points: Vec<[f64; 2]> = Vec::new();
     if shadow {
-        let far = t.map(|p| (p[0] * out[0] + p[1] * out[1]) / out[0].hypot(out[1]));
+        let far = t.map(|p| dot([p[0], p[1]], out));
         let most = far.into_iter().fold(f64::NEG_INFINITY, f64::max);
         let outermost = t.iter().zip(far).filter(|(_, far)| *far > most - 1e-3);
         points.extend(outermost.map(|(p, _)| [p[0], p[1]]));
@@ -547,18 +226,32 @@ fn foot(t: &Triangle, out: [f64; 2], shadow: bool) -> Option<([[f64; 2]; 2], f64
             }
         }
     }
-    let along = |p: &[f64; 2]| p[1] * out[0] - p[0] * out[1];
+    let along = |p: &[f64; 2]| -cross(out, *p);
     let first = points.iter().min_by(|a, b| along(a).total_cmp(&along(b)))?;
     let last = points.iter().max_by(|a, b| along(a).total_cmp(&along(b)))?;
     Some(([*first, *last], height))
 }
 
-/// How the openings of a part are looked for ([`middles`]).
-struct Search<'a> {
+/// From where to where (mm) the line from `p` along `d` is in the box between two corners. `None`: nowhere.
+fn in_the_box(p: [f64; 2], d: [f64; 2], [min, max]: [[f64; 2]; 2]) -> Option<[f64; 2]> {
+    let [mut from, mut to] = [f64::NEG_INFINITY, f64::INFINITY];
+    for k in 0..2 {
+        if d[k].abs() < 1e-12 {
+            if p[k] < min[k] || p[k] > max[k] {
+                return None;
+            }
+            continue;
+        }
+        let [a, b] = [min[k], max[k]].map(|x| (x - p[k]) / d[k]);
+        (from, to) = (from.max(a.min(b)), to.min(a.max(b)));
+    }
+    (from <= to).then_some([from, to])
+}
+
+/// How the openings of a part are looked for ([`lanes`]).
+struct Search {
     /// In the part as a whole, or over the wall beside each.
     shadow: bool,
-    /// The axes of its round holes, which are left out.
-    round: &'a [[f64; 2]],
     /// Only within its `apart` of these. `None`: everywhere.
     near: Option<Points>,
     /// A wall is looked at once in so many mm, along and up.
@@ -566,137 +259,207 @@ struct Search<'a> {
     storey: f64,
     /// Walls farther apart than twice this (mm) are of no opening.
     most: f64,
+    /// How far (mm) round a line a bolt meets anything.
+    reach: f64,
 }
 
-/// The middles of the openings of `part` within the box `there`, each with the height over which the part is
-/// looked at. `None`: there is too much to look at.
-fn middles(
-    part: &Seen,
-    there: &BBox,
-    search: &Search<'_>,
-    work: &Cell<usize>,
-) -> Option<Vec<(Middle, f64)>> {
+/// The middles of the openings of `part` within the box `there`. `None`: there is too much to look at.
+fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<Lane>> {
     let Search {
         shadow,
-        round,
         ref near,
         step,
         storey,
         most,
+        reach,
     } = *search;
-    let mut found: Vec<(Middle, f64)> = Vec::new();
-    let mut known: BTreeMap<i64, Points> = BTreeMap::new();
+    let [min, max] = [there.min, there.max].map(|p| [p[0], p[1]]);
+    let around = [min.map(|x| x - most), max.map(|x| x + most)];
+    // (A hole is deeper than all there is of these.)
+    let shallow = part.top - 2.0 * storey + NEAR_MM;
+    // (One whose slope is so little is a face to stand on, but where it ends may be the wall of an opening.)
+    let least_slope = if shadow { 0.02 } else { 0.3 };
+    let mut found: Vec<Lane> = Vec::new();
+    let mut known = Known {
+        cell: 1.25 * most,
+        of: BTreeMap::new(),
+    };
     // (Two triangles make a wall, there may be several over each other, and thousands in a round one.)
     let mut feet: BTreeMap<(i64, bool, bool), Points> = BTreeMap::new();
-    let mut wide: BTreeMap<(usize, i64), f64> = BTreeMap::new();
-    let mut closed: Vec<([f64; 2], f64)> = Vec::new();
-    let close = |closed: &mut Vec<([f64; 2], f64)>, hole: ([f64; 2], f64)| {
-        let same = |c: &([f64; 2], f64)| {
-            beside(&c.0, &hole.0, SAME_MM) && (c.1 - hole.1).abs() < 0.1 * most
-        };
-        if !closed.iter().any(same) {
-            closed.push(hole);
-        }
-    };
-    for t in &part.walls {
-        let Some(out) = outwards(t).filter(|out| out[0].hypot(out[1]) > 0.3) else {
+    for t in &part.triangles {
+        let Some(out) = outwards(t) else { continue };
+        let slope = out[0].hypot(out[1]);
+        let out = out.map(|x| x / slope);
+        if slope <= least_slope || (!shadow && t.iter().all(|p| p[2] > shallow)) {
             continue;
-        };
+        }
         let Some((ends, height)) = foot(t, out, shadow) else {
             continue;
         };
         let above = if shadow { f64::NEG_INFINITY } else { height };
-        let level = if shadow { 0 } else { measure(height) };
+        let level = if shadow {
+            0
+        } else {
+            (height / SAME_MM).round() as i64
+        };
         let line = less(ends[1], ends[0]);
         let long = line[0].hypot(line[1]);
-        let points = (long / step).ceil().clamp(1.0, 1e5);
-        for i in 0..points as usize {
-            let foot = on(ends[0], line, (i as f64 + 0.5) / points);
-            if (0..2).any(|k| foot[k] < there.min[k] - most || foot[k] > there.max[k] + most)
-                || near.as_ref().is_some_and(|near| !near.has(foot))
-            {
+        let line = if long > 0.0 {
+            line.map(|x| x / long)
+        } else {
+            [1.0, 0.0]
+        };
+        let Some([from, to]) = in_the_box(ends[0], line, around) else {
+            continue;
+        };
+        let every = long / (long / step).ceil().max(1.0);
+        let mut s = 0.5 * every;
+        if from > s {
+            s += ((from - s) / every).ceil() * every;
+        }
+        // (Of a facet of a round wall half is seen here, and the point is in the middle of that.)
+        let off = match long < step {
+            true => [SAME_MM + 0.5 * long, SAME_MM],
+            false => [1e-3; 2],
+        };
+        while s <= to.min(long) {
+            let along_the_wall = s;
+            s += every.max(1e-3);
+            work.add(1);
+            let foot = on(ends[0], line, along_the_wall);
+            if near.as_ref().is_some_and(|near| !near.has(foot)) {
                 continue;
             }
             let up = if shadow { 0.0 } else { height / storey };
             let side = (up.floor() as i64, out[0] > 0.0, out[1] > 0.0);
             let feet = feet.entry(side).or_insert_with(|| Points::new(0.25 * step));
-            if !feet.add(foot) {
+            if !feet.add(foot) || known.has(level, (foot, out), off) {
                 continue;
             }
-            // (One of many small ones round a middle that is known.)
-            let of_closed = |(at, far): &([f64; 2], f64)| {
-                let off = less(foot, *at);
-                (off[0].hypot(off[1]) - far).abs() < 0.25 * most
-            };
-            if long < step && closed.iter().any(of_closed) {
-                continue;
-            }
-            // (The wall of a round hole.)
-            let of_round = round.iter().enumerate().find_map(|(k, axis)| {
-                if !beside(axis, &foot, 2.0 * most) {
-                    return None;
-                }
-                let wide = *wide.entry((k, level)).or_insert_with(|| {
-                    let walls = part.near(*axis, 2.0 * most);
-                    part.far(&walls, above, *axis, work)
-                });
-                beside(axis, &foot, wide + 0.5 * step).then_some((*axis, wide))
-            });
-            if let Some(hole) = of_round {
-                close(&mut closed, hole);
-                continue;
-            }
-            if work.get() > MAX_WORK || found.len() > MAX_POINTS {
+            if work.is_too_much() {
                 return None;
             }
-            let from = on(foot, out, 1e-3 / out[0].hypot(out[1]));
-            let Some(middle) = middle(&[(part, above)], from, (BOTH_SIDES, most), work) else {
+            let from = on(foot, out, 1e-3);
+            // (Most of a curved face is over another piece of that.)
+            if part.far(above, from, 1e-9, work) < 1e-9 {
+                continue;
+            }
+            let Some(Middle { at, far, along }) =
+                middle(&[(part, above)], from, (BOTH_SIDES, most), work)
+            else {
                 continue;
             };
-            if middle.along.is_none() {
-                close(&mut closed, (middle.at, middle.far));
+            let mut lane = Lane {
+                at,
+                along: along.unwrap_or([0.0; 2]),
+                ends: along.map_or([0.0; 2], |d| part.alike((at, d), reach, work)),
+                far,
+                above,
+            };
+            known.put(level, lane);
+            // (All along this wall that is as far as this lane goes.)
+            if beside(&on(foot, out, far), &at, 1e-3) {
+                let goes = lane.ends.map(|s| s * dot(lane.along, line));
+                s = s.max(along_the_wall + goes[0].max(goes[1]));
             }
-            let inside = (0..2).all(|k| (there.min[k]..=there.max[k]).contains(&middle.at[k]));
-            let known = known.entry(level).or_insert_with(|| Points::new(SAME_MM));
-            if inside && known.add(middle.at) {
-                found.push((middle, above));
+            let Some([from, to]) = in_the_box(at, lane.along, [min, max]) else {
+                continue;
+            };
+            lane.ends = [lane.ends[0].max(from), lane.ends[1].min(to)];
+            if lane.ends[0] <= lane.ends[1] {
+                found.push(lane);
             }
         }
     }
     Some(found)
 }
 
+/// Whether a bolt gets from `a` straight to `b` in an opening of `part`: it needs so much `room` round its line.
+fn gets_across(part: &Seen, [a, b]: [[f64; 2]; 2], room: f64, work: &Work) -> bool {
+    let way = less(b, a);
+    let long = way[0].hypot(way[1]);
+    let mut s = 0.0;
+    loop {
+        let at = if long > 0.0 { on(a, way, s / long) } else { a };
+        let far = part.far(f64::NEG_INFINITY, at, 4.0 * room, work);
+        if far < room {
+            return false;
+        }
+        if s >= long {
+            return true;
+        }
+        s = (s + (far - room).max(0.1)).min(long);
+    }
+}
+
+/// Those of the `lanes` of the upper part that are in one opening with the stack's axis: one is within `most` of
+/// it, and each of the others `near` one of them.
+fn one_opening(
+    part: &Seen,
+    lanes: &[Lane],
+    [room, most, near]: [f64; 3],
+    work: &Work,
+) -> Vec<Lane> {
+    let mut found: Vec<Lane> = Vec::new();
+    let mut others: Vec<Lane> = lanes.to_vec();
+    let axis = Lane {
+        at: [0.0; 2],
+        along: [0.0; 2],
+        ends: [0.0; 2],
+        far: 0.0,
+        above: f64::NEG_INFINITY,
+    };
+    let (mut from, mut within) = (vec![axis], most);
+    if part.far(f64::NEG_INFINITY, axis.at, room, work) < room {
+        return found;
+    }
+    while let Some(one) = from.pop() {
+        others.retain(|other| {
+            // (Where they are the nearest to each other: at an end of one of them, or where they cross.)
+            let ends = |a: &Lane, b: &Lane| {
+                [a.ends[0], a.ends[1], a.nearest(b.at)].map(|s| {
+                    let p = a.point(s);
+                    [p, b.point(b.nearest(p))]
+                })
+            };
+            let far = |[p, q]: &[[f64; 2]; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+            let ways = ends(&one, other).into_iter().chain(ends(other, &one));
+            let way = ways.min_by(|a, b| far(a).total_cmp(&far(b)));
+            work.add(1);
+            let reached =
+                way.is_some_and(|way| far(&way) <= within && gets_across(part, way, room, work));
+            if reached {
+                from.push(*other);
+                found.push(*other);
+            }
+            !reached
+        });
+        within = near;
+    }
+    found
+}
+
 impl Two {
-    /// The middle of an opening of the lower part, moved along that to the middle of the one over it: a bolt is
-    /// put in there where the two cross. `None`: the upper part covers it.
-    fn under_the_upper(
-        &mut self,
-        (middle, above): (Middle, f64),
-        most: f64,
-        work: &Cell<usize>,
-    ) -> Option<[f64; 2]> {
-        let mut p = middle.at;
-        let tile = self.upper.tile(p);
-        if tile.iter().any(|t| crate::bearing::over(t, p).is_some()) {
+    /// A place in an opening of the lower part that is in its middle at `s` on the `lane`, moved along that to
+    /// the middle of the opening over it: a bolt is put in there where the two cross. `None`: the upper part
+    /// covers it.
+    fn under_the_upper(&self, lane: &Lane, s: f64, most: f64) -> Option<[f64; 2]> {
+        let (everywhere, work) = (f64::NEG_INFINITY, &self.work);
+        let mut p = lane.point(s);
+        let mut far = self.upper.far(everywhere, p, most, work);
+        if far < 1e-9 {
             return None;
         }
-        let Some(along) = middle.along else {
-            return Some(p);
-        };
-        let clear = |part: &Seen, above: f64, q: [f64; 2]| {
-            part.far(&part.near(q, most), above, q, work).min(most)
-        };
-        let mut far = clear(&self.upper, f64::NEG_INFINITY, p);
         let mut by = 0.5 * most;
         for _ in 0..200 {
-            if by < 1e-5 || far >= most {
+            if lane.along == [0.0; 2] || by < 1e-5 || far >= most {
                 break;
             }
             let step = by.min(0.9 * far);
             let better = [step, -step].into_iter().find_map(|by| {
-                let q = on(p, along, by);
-                let there = clear(&self.upper, f64::NEG_INFINITY, q);
-                let as_wide = || clear(&self.lower, above, q) > middle.far - 1e-3;
+                let q = on(p, lane.along, by);
+                let there = self.upper.far(everywhere, q, most, work);
+                let as_wide = || self.lower.far(lane.above, q, most, work) > lane.far - 1e-3;
                 (there > far + 1e-6 && as_wide()).then_some((q, there))
             });
             match better {
@@ -706,112 +469,381 @@ impl Two {
         }
         Some(p)
     }
+
+    /// What a bolt has at `at`, in the middle of an opening of the upper part. Over an opening that a nut or an
+    /// insert may fill, it is in the middle of that, or of what both openings have in common.
+    fn in_the_upper(&self, at: [f64; 2], most: f64) -> Option<([f64; 2], Look)> {
+        let look = self.look(at)?;
+        if look.threaded {
+            return Some((at, look));
+        }
+        let work = &self.work;
+        let over = look.floor + self.bolt.least_hole();
+        let of_lower = middle(&[(&self.lower, over)], at, (BOTH_SIDES, most), work);
+        let Some(m) = of_lower.filter(|m| beside(&m.at, &at, most)) else {
+            return Some((at, look));
+        };
+        let lane = Lane {
+            at: m.at,
+            along: m.along.unwrap_or([0.0; 2]),
+            ends: [0.0; 2],
+            far: m.far,
+            above: over,
+        };
+        let there = self.under_the_upper(&lane, 0.0, most);
+        let there = there.and_then(|at| Some((at, self.look(at)?)));
+        let there = there.or_else(|| {
+            let both = [(&self.lower, over), (&self.upper, f64::NEG_INFINITY)];
+            let at = middle(&both, at, (0.02, most), work)?.at;
+            Some((at, self.look(at)?))
+        });
+        Some(there.unwrap_or((at, look)))
+    }
 }
 
-/// The [`Openings`] of two parts, the `upper` one first, that are no round holes: neither of `round`, the axes of
-/// those that each part has, nor beside `taken`.
+/// The places of a kind, as they are found.
+#[derive(Default)]
+struct Found {
+    looked: Vec<([f64; 2], Look)>,
+    all: Alike,
+}
+
+impl Found {
+    /// `axis`: whether it is asked for that: then the ones where the head sits the highest and the lowest are
+    /// measured, too.
+    fn kind(self, on_the_axis: bool, axis: bool) -> Kind {
+        // Where the least and the most of it is.
+        let ends = |of: &dyn Fn(&Look) -> f64| {
+            let each = || self.looked.iter().map(|(at, look)| (of(look), *at));
+            let least = each().min_by(|a, b| a.0.total_cmp(&b.0));
+            let most = each().max_by(|a, b| a.0.total_cmp(&b.0));
+            least.zip(most)
+        };
+        let mut found: Alike = ends(&|l| l.far_in)
+            .map(|(least, _)| least.1)
+            .into_iter()
+            .collect();
+        let near = self.looked.first().map_or(0, |l| l.1.near.len());
+        let near = (0..near).filter_map(|k| ends(&|l| l.near.get(k).copied().unwrap_or(0.0)));
+        for (least, most) in near.chain(ends(&|l| l.seat).filter(|_| axis)) {
+            if most.0 - least.0 > 1e-5 {
+                found.extend([least.1, most.1]);
+            }
+        }
+        let mut once = Points::new(1e-6);
+        found.retain(|at| once.add(*at));
+        Kind {
+            ends: found,
+            all: self.all,
+            on_the_axis,
+        }
+    }
+}
+
+/// The [`Openings`] of two parts, the `upper` one first, but for the places `taken`. `apart`: whether the lower
+/// one ends before the upper one begins; `axis`: a bolt on that, where [`Kind::on_the_axis`] is asked for.
 pub(super) fn openings(
     backend: &mut impl GeometryBackend,
-    (parts, there): ([Handle; 2], BBox),
+    (parts, there, apart): ([Handle; 2], BBox, bool),
     bolt: Shank,
-    round: [&[[f64; 2]]; 2],
+    (sought, axis): (Sought, Option<OnTheAxis>),
     taken: &[[f64; 2]],
 ) -> GeometryResult<Openings> {
-    let most = 0.5 * bolt.bears;
-    let nothing = |all: bool| Openings {
-        threaded: Vec::new(),
-        open: Vec::new(),
-        all,
-        unsure: false,
-    };
     if (0..2).any(|k| there.min[k] >= there.max[k]) {
-        return Ok(nothing(true));
+        return Ok(Openings {
+            all: true,
+            ..Default::default()
+        });
     }
-    let is_mesh = !backend.mesh_triangles(parts[1])?.is_empty();
+    let has_a_mesh = !backend.mesh_triangles(parts[1])?.is_empty();
     let [upper, lower] = parts.map(|p| triangles(backend, p));
-    let reach = 0.5 * bolt.bears.max(bolt.head) + 0.1;
-    let [upper, lower] = [upper?, lower?].map(|t| Seen::new(t, &there, [most, reach]));
-    let work = Cell::new(0);
-    let mut search = Search {
-        shadow: true,
-        round: round[0],
-        near: None,
-        step: STEP * bolt.nominal,
+    let [(upper, upper_is_mesh), (lower, lower_is_mesh)] = [upper?, lower?];
+    let two = Two {
+        upper: Seen::new(upper),
+        lower: Seen::new(lower),
+        bolt,
+        is_mesh: [upper_is_mesh, lower_is_mesh],
+        apart,
+        threads_only: sought == Sought::Threads,
+        work: Work::default(),
+    };
+    let taken_too_long = Openings::default();
+    let most = 0.5 * bolt.bears;
+    let step = STEP * bolt.nominal;
+    let room = two.least_room(0);
+    let search = |shadow: bool, near: Option<Points>, most: f64| Search {
+        shadow,
+        near,
+        step,
         storey: 0.5 * bolt.least_hole(),
         most,
+        reach: two.reach(),
     };
-    let Some(of_upper) = middles(&upper, &there, &search, &work) else {
-        return Ok(nothing(false));
+    let in_the_upper = || {
+        let mut found = lanes(&two.upper, &there, &search(true, None, most), &two.work)?;
+        found.retain(|lane| lane.far >= room);
+        Some(found)
     };
-    // (No bolt is in an opening of the lower part that is under none of the upper one.)
-    let mut under = Points::new(2.0 * most + search.step);
-    let of_upper_at = of_upper.iter().map(|(m, _)| m.at);
-    of_upper_at
-        .chain(round[0].iter().copied())
-        .for_each(|at| under.put(at));
-    (search.shadow, search.round, search.near) = (false, round[1], Some(under));
-    let of_lower = middles(&lower, &there, &search, &work);
-    let Some(of_lower) = of_lower else {
-        return Ok(nothing(false));
+    // (A hole of the thread's width is one of the lower part.)
+    let (of_upper, of_lower) = match sought {
+        Sought::Threads => (Vec::new(), search(false, None, two.of_a_thread())),
+        Sought::Any => {
+            let Some(of_upper) = in_the_upper() else {
+                return Ok(taken_too_long);
+            };
+            // (No bolt is in an opening of the lower part that is under none of the upper one.)
+            let mut under = Points::new(2.0 * most + step);
+            let each = of_upper.iter().flat_map(|lane| lane.points(most));
+            each.for_each(|at| under.put(at));
+            (of_upper, search(false, Some(under), most))
+        }
     };
-    let mut two = Two { upper, lower, bolt };
-    let mut points = Points::new(SAME_MM);
-    let mut narrow: Vec<[f64; 2]> = Vec::new();
+    let Some(mut of_lower) = lanes(&two.lower, &there, &of_lower, &two.work) else {
+        return Ok(taken_too_long);
+    };
+    // Nobody knows whether a hole of few facets is one for this bolt.
     let core = 0.5 * bolt.core();
-    for of_lower in of_lower {
-        if let Some(at) = two.under_the_upper(of_lower, most, &work) {
-            points.add(at);
-            let free = core - crate::bearing::CHORD_MM;
-            if is_mesh && (FEW_FACETS * core..free).contains(&of_lower.0.far) {
-                narrow.push(at);
-            }
-        }
-    }
-    // (Nobody knows whether such a hole is one for this bolt.)
-    let unsure = narrow.into_iter().any(|at| {
-        let upper = two.upper.round(at);
-        two.seat(&upper).is_some() && !two.look(at).is_some_and(|l| l.threaded)
+    let few = |lane: &&Lane| (FEW_FACETS * core..two.least_room(1)).contains(&lane.far);
+    let narrow = of_lower.iter().filter(few).filter(|_| has_a_mesh);
+    let mut narrow = narrow.flat_map(|lane| {
+        let each = lane.points(step).map(|p| lane.nearest(p));
+        each.filter_map(|s| two.under_the_upper(lane, s, most))
     });
-    let first_of_upper = points.all.len();
-    for (middle, _) in of_upper {
-        points.add(middle.at);
-    }
-    let mut kinds: [BTreeMap<Vec<i64>, Alike>; 2] = Default::default();
-    for (k, mut at) in points.all.iter().copied().enumerate() {
-        if taken.iter().any(|t| beside(t, &at, SAME_MM)) {
-            continue;
+    let unsure = narrow.any(|at| two.holds(at) && !two.look(at).is_some_and(|l| l.threaded));
+    of_lower.retain(|lane| lane.far >= two.least_room(1));
+
+    // (Most openings are straight. Round a bend it is gone from one piece of the middle to the next.)
+    let mut round_the_bend: Option<Vec<Lane>> = None;
+    let mut on_the_axis = |at: [f64; 2]| -> Option<bool> {
+        let straight = |to: [f64; 2]| gets_across(&two.upper, [at, to], room, &two.work);
+        if axis.is_none() || straight([0.0; 2]) {
+            return Some(axis.is_some());
         }
-        let Some(mut look) = two.look(at) else {
-            continue;
+        if round_the_bend.is_none() {
+            let all = match sought {
+                Sought::Threads => in_the_upper()?,
+                Sought::Any => of_upper.clone(),
+            };
+            let limits = [room, most, 2.0 * step];
+            round_the_bend = Some(one_opening(&two.upper, &all, limits, &two.work));
+        }
+        let mut own = round_the_bend.iter().flatten();
+        Some(own.any(|lane| {
+            let near = lane.point(lane.nearest(at));
+            beside(&near, &at, most) && straight(near)
+        }))
+    };
+    let mut kinds: BTreeMap<(bool, Vec<i64>), Found> = BTreeMap::new();
+    let mut known = Points::new(SAME_MM);
+    let of_lower = of_lower.iter().map(|lane| (lane, false));
+    for (lane, of_upper) in of_lower.chain(of_upper.iter().map(|lane| (lane, true))) {
+        let look = |s: f64| match of_upper {
+            true => two.in_the_upper(lane.point(s), most),
+            false => {
+                let at = two.under_the_upper(lane, s, most)?;
+                Some((at, two.look(at)?))
+            }
         };
-        // Over an opening that a nut or an insert may fill, the bolt is in the middle of that, or of what both
-        // openings have in common.
-        if k >= first_of_upper && !look.threaded {
-            let over = look.floor + bolt.least_hole();
-            let sizes = (BOTH_SIDES, most);
-            let of_lower = middle(&[(&two.lower, over)], at, sizes, &work);
-            if let Some(of_lower) = of_lower.filter(|m| beside(&m.at, &at, most)) {
-                let there = two.under_the_upper((of_lower, over), most, &work);
-                let there = there.and_then(|at| Some((at, two.look(at)?)));
-                let there = there.or_else(|| {
-                    let both = [(&two.lower, over), (&two.upper, f64::NEG_INFINITY)];
-                    let at = middle(&both, at, (0.02, most), &work)?.at;
-                    Some((at, two.look(at)?))
-                });
-                if let Some(there) = there {
-                    (at, look) = there;
+        let other = if of_upper { &two.lower } else { &two.upper };
+        let [mut s, end] = lane.ends;
+        let mut here = look(s);
+        loop {
+            if two.work.is_too_much() {
+                return Ok(taken_too_long);
+            }
+            let mut next = ((s + step).min(end), None);
+            if let Some((at, look_here)) = &here {
+                let mut alike = vec![*at];
+                // As far as nothing changes round it, it is all the same.
+                let p = lane.point(s);
+                if s < end && look_here.inside {
+                    let [_, on_to] = other.alike((p, lane.along), two.reach() + most, &two.work);
+                    let to = (s + on_to).min(end);
+                    let moved = less(*at, p);
+                    let there = (to > s + step).then(|| look(to)).flatten();
+                    let same = there.as_ref().is_some_and(|(at, look)| {
+                        beside(&less(*at, lane.point(to)), &moved, 1e-4) && look.is_like(look_here)
+                    });
+                    if same {
+                        let steps = ((to - s) / step).ceil();
+                        let each = (1..steps as usize).map(|i| s + (to - s) * i as f64 / steps);
+                        alike.extend(each.map(|s| on(lane.point(s), moved, 1.0)));
+                        next = (to, there);
+                    }
+                }
+                let is_new = known.add(*at) && !taken.iter().any(|t| beside(t, at, SAME_MM));
+                if is_new || alike.len() > 1 {
+                    let Some(on_the_axis) = on_the_axis(*at) else {
+                        return Ok(taken_too_long);
+                    };
+                    let better = |axis: OnTheAxis| {
+                        let as_high = (look_here.seat - axis.seat).abs() < 2.0 * NEAR_MM;
+                        axis.first
+                            && !(on_the_axis && as_high)
+                            && !beside(at, &[0.0; 2], 0.5 * bolt.nominal)
+                    };
+                    if axis.is_some_and(better) {
+                        let kind = Kind {
+                            ends: vec![*at],
+                            all: vec![*at],
+                            on_the_axis,
+                        };
+                        return Ok(Openings {
+                            kinds: vec![kind],
+                            all: true,
+                            unsure,
+                            end: match look_here.sure && apart {
+                                true => End::Other,
+                                false => End::First,
+                            },
+                        });
+                    }
+                    let kind = kinds.entry((on_the_axis, look_here.kind.clone()));
+                    let kind = kind.or_default();
+                    kind.looked.push((*at, look_here.clone()));
+                    kind.all.extend(alike);
                 }
             }
+            if s >= end {
+                break;
+            }
+            s = next.0;
+            here = next.1.or_else(|| look(s));
         }
-        let kind = &mut kinds[usize::from(look.threaded)];
-        kind.entry(look.kind).or_default().push(at);
     }
-    let [open, threaded] = kinds.map(|kinds| -> Vec<Alike> { kinds.into_values().collect() });
-    let few = |places: &Vec<Alike>| places.len() <= super::MAX_PLACES;
+    let kinds = kinds.into_iter();
     Ok(Openings {
-        all: few(&open) && few(&threaded) && work.get() <= MAX_WORK,
+        kinds: kinds
+            .map(|((on_the_axis, _), found)| found.kind(on_the_axis, axis.is_some()))
+            .collect(),
+        all: true,
         unsure,
-        threaded: threaded.into_iter().take(super::MAX_PLACES).collect(),
-        open: open.into_iter().take(super::MAX_PLACES).collect(),
+        end: End::All,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wall of a hole whose corners are `points` (seen from above, against the clock) at one height and
+    /// `out` times as far from the middle `at` at the other one.
+    fn wall(at: [f64; 2], points: &[[f64; 2]], [low, high]: [f64; 2], out: f64) -> Vec<Triangle> {
+        let corner = |k: usize, up: bool| {
+            let p = points[k % points.len()];
+            let far = if up { out } else { 1.0 };
+            [
+                at[0] + far * p[0],
+                at[1] + far * p[1],
+                if up { high } else { low },
+            ]
+        };
+        let of = |k: usize| {
+            let [a, b] = [k, k + 1].map(|k| corner(k, false));
+            let [c, d] = [k + 1, k].map(|k| corner(k, true));
+            [[a, c, b], [a, d, c]]
+        };
+        (0..points.len()).flat_map(of).collect()
+    }
+
+    fn circle(r: f64, facets: usize) -> Vec<[f64; 2]> {
+        let turn = |k: usize| std::f64::consts::TAU * k as f64 / facets as f64;
+        (0..facets)
+            .map(|k| [r * turn(k).cos(), r * turn(k).sin()])
+            .collect()
+    }
+
+    /// What is found in a part of these triangles for an M3, seen as the upper one (`shadow`) or the lower one, and
+    /// the work of it. `done`: how much of that there was before.
+    fn found_after(
+        done: usize,
+        shadow: bool,
+        triangles: Vec<Triangle>,
+        half: f64,
+    ) -> (Option<Vec<Lane>>, usize) {
+        let part = Seen::new(triangles);
+        let there = BBox {
+            min: [-half, -half, 0.0],
+            max: [half, half, 4.0],
+        };
+        let search = Search {
+            shadow,
+            near: None,
+            step: 0.45,
+            storey: 0.375,
+            most: 2.75,
+            reach: 2.85,
+        };
+        let work = Work::default();
+        work.add(done);
+        (lanes(&part, &there, &search, &work), work.done())
+    }
+
+    fn found(triangles: Vec<Triangle>, half: f64) -> (Vec<Lane>, usize) {
+        let (lanes, work) = found_after(0, true, triangles, half);
+        (lanes.expect("the end of the search"), work)
+    }
+
+    // Value: protects=an opening costs as much as it has different places: a wide one with a rounded edge of many
+    // strips a little for each facet of its rim, a round one little more than one search, a long slot no more than a
+    // short one, and a leaning face ten metres wide next to nothing; fails_when=every strip of an edge, every facet of
+    // a hole, every point along a slot or every cell under a wide face starts a search of its own (right designs run
+    // into the limit, or take minutes and gigabytes); why_new=a time says nothing on a busy machine, the work counted
+    // here does; seam=none; no_claim=what the kernel takes for the places it measures
+    #[test]
+    fn an_opening_costs_what_it_has_of_places() {
+        let vent = |at: [f64; 2]| {
+            let mut all = wall(at, &circle(4.0, 60), [0.5, 3.5], 1.0);
+            for strip in 0..8 {
+                let turn = |k: i32| f64::from(k) * std::f64::consts::PI / 16.0;
+                let [a, b] = [strip, strip + 1].map(|k| 4.5 - 0.5 * turn(k).cos());
+                let [low, high] = [strip, strip + 1].map(|k| 3.5 + 0.5 * turn(k).sin());
+                all.extend(wall(at, &circle(a, 60), [low, high], b / a));
+            }
+            all
+        };
+        let at = |k: i32| {
+            [
+                f64::from(k % 10) * 12.0 - 54.0,
+                f64::from(k / 10) * 12.0 - 54.0,
+            ]
+        };
+        let (lanes, work) = found((0..100).flat_map(|k| vent(at(k))).collect(), 60.0);
+        assert!(lanes.is_empty() && work < 100 * 100_000, "{work}");
+        let hole = |k: i32| wall(at(k), &circle(1.7, 60), [0.0, 4.0], 1.0);
+        for shadow in [true, false] {
+            let holes = (0..100).flat_map(hole).collect();
+            let (lanes, work) = found_after(0, shadow, holes, 60.0);
+            let lanes = lanes.expect("the end of the search").len();
+            assert!(
+                lanes == 100 && work < 100 * 5_000,
+                "{shadow}: {lanes} {work}"
+            );
+        }
+        // (Where there is too much, nothing is told rather than a part of it.)
+        let (lanes, _) = found_after(super::super::seen::MAX_WORK, true, hole(0), 60.0);
+        assert!(lanes.is_none());
+
+        let slot = |long: f64| {
+            let [x, y] = [0.5 * long, 1.7];
+            let corners = [[-x, -y], [x, -y], [x, y], [-x, y]];
+            found(wall([0.0; 2], &corners, [0.0, 4.0], 1.0), 500.0)
+        };
+        let [(short, few), (long, many)] = [20.0, 100.0].map(slot);
+        assert!(many < 2 * few, "{few}, {many}");
+        let reaches = |lanes: &[Lane], x: f64| {
+            let mut ends = lanes.iter().flat_map(|l| l.ends.map(|s| l.point(s)));
+            ends.any(|p| beside(&p, &[x, 0.0], 1e-3))
+        };
+        for (lanes, x) in [(&short, 8.3), (&long, 48.3)] {
+            assert!(reaches(lanes, x) && reaches(lanes, -x), "{x}");
+            assert!(lanes.len() < 60, "{}", lanes.len());
+        }
+
+        let corner = |x: f64, y: f64| [5000.0 * x, 5000.0 * y, 300.0 + 175.0 * x];
+        let [a, b, c, d] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let [a, b, c, d] = [a, b, c, d].map(|p| corner(p[0], p[1]));
+        let (lanes, work) = found(vec![[a, b, c], [a, c, d]], 5000.0);
+        assert!(lanes.is_empty() && work < 1_000_000, "{work}");
+    }
 }

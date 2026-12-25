@@ -8,7 +8,7 @@
 
 mod along;
 
-pub(crate) use along::{along, of_triangles, Stretch};
+pub(crate) use along::{along, any_of_triangles, of_triangles, Stretch, ON_THE_LINE};
 
 use crate::assembly::Transform;
 use crate::geom::{lower_envelope, GeometryBackend, GeometryError, GeometryResult, Handle};
@@ -229,14 +229,28 @@ pub(crate) fn round(points: &[[f64; 2]]) -> Option<Lies> {
     })
 }
 
-/// The widest angle (radians) about the axis with none of these `points` in it.
-pub(crate) fn widest_gap(points: &[[f64; 2]]) -> Option<f64> {
+/// The widest angle about the axis with none of these `points` in it: from where on and how wide (radians).
+fn widest(points: &[[f64; 2]]) -> Option<[f64; 2]> {
     let off = points.iter().filter(|p| p[0].hypot(p[1]) > 1e-9);
     let mut turns: Vec<f64> = off.map(|p| p[1].atan2(p[0])).collect();
     turns.sort_by(f64::total_cmp);
     let (first, last) = (*turns.first()?, *turns.last()?);
-    let gaps = turns.windows(2).map(|w| w[1] - w[0]);
-    Some(gaps.fold(first + std::f64::consts::TAU - last, f64::max))
+    let gaps = turns.windows(2).map(|w| [w[0], w[1] - w[0]]);
+    let over_the_end = [last, first + std::f64::consts::TAU - last];
+    gaps.chain([over_the_end])
+        .max_by(|a, b| a[1].total_cmp(&b[1]))
+}
+
+/// How wide [`widest`] is.
+pub(crate) fn widest_gap(points: &[[f64; 2]]) -> Option<f64> {
+    widest(points).map(|gap| gap[1])
+}
+
+/// Where the middle of [`widest`] is, seen from the axis (its length: 1).
+pub(crate) fn widest_open(points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let [from, wide] = widest(points)?;
+    let (sin, cos) = (from + 0.5 * wide).sin_cos();
+    Some([cos, sin])
 }
 
 /// The corners, seen along the axis, of what these triangles have between the two heights.
@@ -297,19 +311,27 @@ pub(crate) fn highest_of_mesh(
     footprint: Footprint,
     below: f64,
 ) -> Option<f64> {
-    let over = |f: Footprint| {
-        let each = mesh.iter().filter_map(|t| highest_of_triangle(t, f, below));
-        each.map(|p| p[2]).reduce(f64::max)
-    };
-    let full = over(footprint)?;
-    let within = over(Footprint {
+    let full = highest_of_all(mesh, footprint, below)?;
+    let within = Footprint {
         outer: footprint.outer - 2.0 * CHORD_MM,
         ..footprint
-    });
-    match within {
+    };
+    match highest_of_all(mesh, within, below) {
         Some(z) if full - z <= WALL_MM => Some(full),
         within => within,
     }
+}
+
+/// [`highest_of_mesh`] with every wall that is in the footprint or touches it.
+pub(crate) fn highest_of_all(
+    mesh: &[[[f64; 3]; 3]],
+    footprint: Footprint,
+    below: f64,
+) -> Option<f64> {
+    let each = mesh
+        .iter()
+        .filter_map(|t| highest_of_triangle(t, footprint, below));
+    each.map(|p| p[2]).reduce(f64::max)
 }
 
 /// The highest point (mm) of triangle `t` over the footprint and not over `below`.
@@ -438,9 +460,19 @@ pub(crate) fn bearing_face(
     let (into, clamped) = (into.map(&mut placed).transpose()?, placed(clamped)?);
     let top = backend.measure_bbox(clamped).map_err(of)?.max[2];
     let seat = match ring.filter(|_| conn.washer().is_some()) {
-        Some(ring) => washer_seat((design, conn), (into, clamped), ring, backend)
-            .map_err(of)?
-            .ok_or("no clamped material under the washer's bearing annulus")?,
+        Some(ring) => washer_seat(&Washer::of(design, conn, ring), |part, within, below| {
+            let part = match part {
+                Of::Clamped => return highest(backend, clamped, within, below),
+                Of::Into => into,
+            };
+            let Some(into) = part else { return Ok(None) };
+            Ok(Some(match highest(backend, into, within, below)? {
+                Some(z) => z,
+                None => backend.measure_bbox(into)?.max[2],
+            }))
+        })
+        .map_err(of)?
+        .ok_or("no clamped material under the washer's bearing annulus")?,
         None => {
             let under = ring.map(|f| highest(backend, clamped, f, f64::INFINITY));
             // (The two measures of a plain outer face agree to the kernel's tolerance.)
@@ -455,42 +487,67 @@ pub(crate) fn bearing_face(
     }
 }
 
-/// [`bearing_face`] of a washer (its `ring`), the two solids in the bolt's frame. `None`: there is
-/// nothing under it.
-fn washer_seat(
-    (design, conn): (&Design, &Connector),
-    (into, clamped): (Option<Handle>, Handle),
-    ring: Footprint,
-    backend: &mut impl GeometryBackend,
+/// One of the two parts a bolt holds: the one under its head, or the one it is screwed into.
+pub(crate) enum Of {
+    Clamped,
+    Into,
+}
+
+/// A washer and the bolt in it, as far as that says where the washer lies.
+#[derive(Clone, Copy)]
+pub(crate) struct Washer {
+    pub ring: Footprint,
+    pub thick: f64,
+    /// The ring under the bolt's head, its height and the bolt's length. `None`: it has no such.
+    pub head: Option<Footprint>,
+    pub head_height: f64,
+    pub length: Option<f64>,
+}
+
+impl Washer {
+    pub(crate) fn of(design: &Design, conn: &Connector, ring: Footprint) -> Washer {
+        let screw = conn.fastener().and_then(|i| design.standard_parts.get(i));
+        let dimension = |k: &str| screw?.dimensions.get(k).map(|q| q.value);
+        Washer {
+            ring,
+            thick: conn.washer_thickness(design),
+            head: under_head(design, conn),
+            head_height: dimension("head_height").unwrap_or(0.0),
+            length: dimension("length"),
+        }
+    }
+}
+
+/// [`bearing_face`] of a washer, the two parts in the bolt's frame. `None`: there is nothing under it.
+/// `highest`: [`highest`] of one of them, and the top of the one it is screwed into where that has nothing
+/// there (`None`: nobody knows that one).
+pub(crate) fn washer_seat(
+    washer: &Washer,
+    mut highest: impl FnMut(Of, Footprint, f64) -> GeometryResult<Option<f64>>,
 ) -> GeometryResult<Option<f64>> {
-    let Some(on_top) = highest(backend, clamped, ring, f64::INFINITY)? else {
+    let ring = washer.ring;
+    let Some(on_top) = highest(Of::Clamped, ring, f64::INFINITY)? else {
         return Ok(None);
     };
-    let Some(head) = under_head(design, conn) else {
+    let Some(head) = washer.head else {
         return Ok(Some(on_top));
     };
-    let under = highest(backend, clamped, head, f64::INFINITY)?;
+    let under = highest(Of::Clamped, head, f64::INFINITY)?;
     let Some(under) = under.filter(|&z| z < on_top - SAME_FACE_MM) else {
         return Ok(Some(on_top));
     };
     // Where the other part begins there: on the plane of the frame, where nobody knows it.
     let disc = Footprint { inner: 0.0, ..head };
-    let begins = match into {
-        Some(into) => match highest(backend, into, disc, under)? {
-            Some(z) => z,
-            None => backend.measure_bbox(into)?.max[2],
-        },
-        None => 0.0,
+    let begins = highest(Of::Into, disc, under)?.unwrap_or(0.0);
+    let reaches = |seat: f64| {
+        let tip = |length: f64| seat + washer.thick - length;
+        washer.length.is_none_or(|l| tip(l) < begins)
     };
-    let screw = conn.fastener().and_then(|i| design.standard_parts.get(i));
-    let dimension = |k: &str| screw?.dimensions.get(k).map(|q| q.value);
-    let washer = conn.washer_thickness(design);
-    let reaches = |seat: f64| dimension("length").is_none_or(|l| seat + washer - l < begins);
     if reaches(on_top) || !reaches(under) {
         return Ok(Some(on_top));
     }
-    let room = washer + dimension("head_height").unwrap_or(0.0);
-    let over = highest(backend, clamped, ring, under + room)?;
+    let room = washer.thick + washer.head_height;
+    let over = highest(Of::Clamped, ring, under + room)?;
     let fits = over.is_none_or(|z| z <= under + SAME_FACE_MM);
     Ok(Some(if fits { under } else { on_top }))
 }

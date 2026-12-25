@@ -13,11 +13,11 @@ use std::f64::consts::{PI, TAU};
 /// Heights nearer to each other than this (mm) are one: the kernel's noise on a flat face.
 const SAME_MM: f64 = 2e-6;
 
-/// Between two corners a section is looked at once in so many mm at least.
+/// Between two corners a section with a face that leans is looked at once in so many mm at least.
 const STEP_MM: f64 = 0.25;
 
 /// A line right beside the axis, seen along it (mm): on that itself the triangles have their corners.
-const ON_THE_LINE: [f64; 2] = [1.1e-6, 0.7e-6];
+pub(crate) const ON_THE_LINE: [f64; 2] = [1.1e-6, 0.7e-6];
 
 /// From where to where (mm) a part has the same round the line. (None: nothing within the footprint, or
 /// only material on one side.)
@@ -67,21 +67,25 @@ pub(crate) fn of_triangles(
     within: Footprint,
     heights: [f64; 2],
 ) -> Vec<Stretch> {
-    let radius = 0.5 * within.outer;
-    // (A round wall of a mesh stands a little inside its circle.)
-    let each = (mesh.iter().map(|t| (t, radius - CHORD_MM)))
-        .chain(solids.iter().map(|t| (t, radius)))
-        .filter_map(|(t, radius)| Piece::of(t, radius));
-    let section = Section {
-        pieces: each.collect(),
-        core: 0.5 * within.inner - CHORD_MM,
-    };
-    section.stretches(heights)
+    Section::of(mesh, solids, within).stretches(heights)
+}
+
+/// Whether [`of_triangles`] finds any stretch: most often one look at a part tells.
+pub(crate) fn any_of_triangles(
+    mesh: &[[[f64; 3]; 3]],
+    solids: &[[[f64; 3]; 3]],
+    within: Footprint,
+    heights: [f64; 2],
+) -> bool {
+    let section = Section::of(mesh, solids, within);
+    section.is_there(heights) || !section.stretches(heights).is_empty()
 }
 
 /// A triangle near the line, and how far from that it counts.
 struct Piece {
     t: [[f64; 3]; 3],
+    /// It has the same section at every height, as far as it goes.
+    upright: bool,
     radius: f64,
     low: f64,
     high: f64,
@@ -92,8 +96,10 @@ impl Piece {
         let z = t.map(|p| p[2]);
         let near = over(t, [0.0; 2]).is_some()
             || (0..3).any(|k| from_axis(t[k], t[(k + 1) % 3]) <= radius);
+        let long = |k: usize| (0..3).map(|i| (t[k][i] - t[0][i]).powi(2)).sum::<f64>();
         near.then(|| Piece {
             t: *t,
+            upright: area(t).abs() <= 1e-9 * long(1).max(long(2)),
             radius,
             low: z.into_iter().fold(f64::INFINITY, f64::min),
             high: z.into_iter().fold(f64::NEG_INFINITY, f64::max),
@@ -144,8 +150,22 @@ struct Section {
 }
 
 impl Section {
-    fn stretches(mut self, [low, high]: [f64; 2]) -> Vec<Stretch> {
-        self.pieces.sort_by(|a, b| a.low.total_cmp(&b.low));
+    fn of(mesh: &[[[f64; 3]; 3]], solids: &[[[f64; 3]; 3]], within: Footprint) -> Section {
+        let radius = 0.5 * within.outer;
+        // (A round wall of a mesh stands a little inside its circle.)
+        let each = (mesh.iter().map(|t| (t, radius - CHORD_MM)))
+            .chain(solids.iter().map(|t| (t, radius)))
+            .filter_map(|(t, radius)| Piece::of(t, radius));
+        let mut pieces: Vec<Piece> = each.collect();
+        pieces.sort_by(|a, b| a.low.total_cmp(&b.low));
+        Section {
+            pieces,
+            core: 0.5 * within.inner - CHORD_MM,
+        }
+    }
+
+    /// The heights between which its kind stays, but for faces that lean.
+    fn heights(&self, [low, high]: [f64; 2]) -> Vec<f64> {
         let mut heights = vec![low, high];
         for p in &self.pieces {
             heights.extend(p.t.map(|c| c[2]));
@@ -155,12 +175,41 @@ impl Section {
         heights.retain(|z| (low..=high).contains(z));
         heights.sort_by(f64::total_cmp);
         heights.dedup_by(|b, a| *b - *a < SAME_MM);
-        // Where the line goes into the material, and out of it.
+        heights
+    }
+
+    /// Where the line goes into the material, and out of it.
+    fn crossed(&self) -> Vec<(f64, f64)> {
         let crossed = self.pieces.iter().filter_map(|p| {
             let z = over(&p.t, ON_THE_LINE)?;
             Some((z, area(&p.t).signum()))
         });
-        let crossed: Vec<(f64, f64)> = crossed.collect();
+        crossed.collect()
+    }
+
+    /// Whether there is anything on two sides of the line right in the middle between the heights `low` and `high`,
+    /// or of two between which the kind stays.
+    fn is_there(&self, ends: [f64; 2]) -> bool {
+        let crossed = self.crossed();
+        let at = |z: f64| {
+            let there = (self.pieces.iter().enumerate())
+                .take_while(|(_, p)| p.low <= z)
+                .filter(|(_, p)| p.high > z);
+            let there: Vec<usize> = there.map(|(k, _)| k).collect();
+            self.at(z, &there, &crossed) != (Sides::One, true)
+        };
+        // (Its middle first: a plate.)
+        let lowest = self.pieces.iter().map(|p| p.low).fold(ends[1], f64::min);
+        let highest = self.pieces.iter().map(|p| p.high).fold(ends[0], f64::max);
+        at(0.5 * (lowest.max(ends[0]) + highest.min(ends[1]))) || {
+            let heights = self.heights(ends);
+            let between = heights.windows(2).filter(|w| w[1] - w[0] > 5.0 * SAME_MM);
+            between.map(|w| 0.5 * (w[0] + w[1])).any(at)
+        }
+    }
+
+    fn stretches(&self, ends: [f64; 2]) -> Vec<Stretch> {
+        let (heights, crossed) = (self.heights(ends), self.crossed());
         let mut found: Vec<Stretch> = Vec::new();
         let mut add = |(sides, free): Kind, low: f64, high: f64| {
             let next = Stretch {
@@ -192,7 +241,10 @@ impl Section {
             }
             let at = |z: f64| self.at(z, &there, &crossed);
             let inset = (0.25 * (to - from)).min(1e-5);
-            let steps = ((to - from) / STEP_MM).ceil().clamp(2.0, 1e4);
+            let steps = match there.iter().all(|&k| self.pieces[k].upright) {
+                true => 2.0,
+                false => ((to - from) / STEP_MM).ceil().clamp(2.0, 1e4),
+            };
             let looked = (0..=steps as usize)
                 .map(|k| from + inset + (to - from - 2.0 * inset) * k as f64 / steps);
             let looked: Vec<(f64, Kind)> = looked.map(|z| (z, at(z))).collect();
