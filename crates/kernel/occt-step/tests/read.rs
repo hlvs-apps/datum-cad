@@ -2,8 +2,11 @@
 //! What the reader makes of whole files: the same roots, shapes and messages as OCCT (`oracle/step_read.cpp`).
 
 use occt_shapediff::{compare, read_text, Options, Verdict};
-use occt_step::destep::{AssemblyLevel, Parameters, ShapeRepr, SurfaceCurveMode, Tessellated};
+use occt_step::destep::{AngleUnit, AssemblyLevel, Parameters, ProductContext, ShapeRepr, SurfaceCurveMode, Tessellated};
+use occt_step::entities::step_basic::ProductDefinition;
+use occt_step::entities::{step_geom as sg, step_repr as sr, step_shape as ss, step_visual as sv, Any, ClassId, EntityClass, Ref};
 use occt_step::interface::Check;
+use occt_step::step_data::StepModel;
 use occt_step::step_control::Reader;
 use occt_step::transfer::ShapeOperations;
 use occt_topo::Shape;
@@ -51,35 +54,85 @@ fn set(p: &mut Parameters, option: &str) {
         "max_forced" => p.read_max_precision_forced = on,
         "max_precision" => p.read_max_precision_val = v,
         "precision" => (p.read_precision_user, p.read_precision_val) = (true, v),
-        "raw" => {}
+        "angle" => p.angle_unit = [AngleUnit::File, AngleUnit::Rad, AngleUnit::Deg][v as usize],
+        "context" => p.read_product_context = [ProductContext::All, ProductContext::Design, ProductContext::Analysis][v as usize - 1],
+        "raw" | "each" | "unit" => {}
         _ => panic!("{option}?"),
     }
 }
 
-/// The roots, the messages and the shapes of a file.
-fn read(text: Vec<u8>, options: &str) -> (Vec<String>, Vec<Shape>) {
+/// Whether an entity is of the kind that `each=which` stands for.
+fn belongs(model: &StepModel, entity: Ref<Any>, which: i32) -> bool {
+    let of = |classes: &[ClassId]| classes.iter().any(|&c| model.is_kind(entity, c));
+    match which {
+        1 => of(&[ss::ShapeDefinitionRepresentation::CLASS]),
+        2 => of(&[ss::ContextDependentShapeRepresentation::CLASS]),
+        3 => of(&[sr::ShapeRepresentationRelationship::CLASS]),
+        4 => of(&[sr::NextAssemblyUsageOccurrence::CLASS]),
+        5 => of(&[
+            ss::SolidModel::CLASS,
+            sr::MappedItem::CLASS,
+            ss::ShellBasedSurfaceModel::CLASS,
+            ss::GeometricSet::CLASS,
+            sv::TessellatedItem::CLASS,
+        ]),
+        6 => of(&[ss::FaceSurface::CLASS]),
+        7 => of(&[ProductDefinition::CLASS]),
+        8 => of(&[sg::BoundedCurve::CLASS, sg::BoundedSurface::CLASS]),
+        _ => of(&[sr::Representation::CLASS]),
+    }
+}
+
+/// The value of an option that is no parameter.
+fn option(options: &str, name: &str) -> Option<f64> {
+    options.split_whitespace().find_map(|o| o.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
+}
+
+/// What came of a file: the units, the entities that were transferred and the messages; the shapes, and their texts as they
+/// were before the next entity was transferred, which may share faces with them.
+#[derive(Default)]
+struct Outcome {
+    log: Vec<String>,
+    shapes: Vec<Shape>,
+    texts: Vec<String>,
+}
+
+fn read(text: Vec<u8>, options: &str) -> Outcome {
     let mut p = Parameters::from_static();
     options.split_whitespace().for_each(|o| set(&mut p, o));
     let mut reader = Reader::default();
     let mut log = Vec::new();
     if reader.read("in", text, p).is_err() {
-        return (vec!["not read".into()], Vec::new());
+        return Outcome { log: vec!["not read".into()], ..Outcome::default() };
     }
-    if options.contains("raw=1") {
+    if option(options, "raw") == Some(1.) {
         reader.actor.operations = ShapeOperations::default();
     }
-    let nb = reader.roots_for_transfer().unwrap().len();
-    let mut shapes = Vec::new();
-    for i in 1..=nb {
+    if let Some(unit) = option(options, "unit") {
+        reader.set_system_length_unit(unit);
+    }
+    let what = match option(options, "each") {
+        Some(which) => {
+            let model = &reader.ws.model;
+            (1..=model.nb_entities()).filter_map(|i| model.value(i)).filter(|&e| belongs(model, e, which as i32)).collect()
+        }
+        None => {
+            let roots = reader.roots_for_transfer().unwrap().to_vec();
+            log.push(std::iter::once("units".into()).chain(reader.file_units().unwrap().concat()).collect::<Vec<_>>().join(" "));
+            roots
+        }
+    };
+    let (mut shapes, mut texts) = (Vec::new(), Vec::new());
+    for start in what {
         let before = reader.shapes().len();
-        let what = match reader.transfer_one_root(i) {
+        let done = match reader.transfer_entity(Some(start)) {
             Ok(true) => "done".into(),
             Ok(false) => "none".into(),
             Err(e) => format!("raised ({e})"),
         };
         let shape = reader.shapes().get(before).cloned().unwrap_or_default();
-        let root = reader.roots_for_transfer().unwrap()[i - 1];
-        log.push(format!("root {} {what}{}", reader.ws.model.number(root), if shape.is_null() { " null" } else { "" }));
+        log.push(format!("root {} {done}{}", reader.ws.model.number(start), if shape.is_null() { " null" } else { "" }));
+        texts.push(if shape.is_null() { String::new() } else { occt_topo::brep_tools::write(&shape) });
         shapes.push(shape);
     }
     let process = &reader.ws.tp.process;
@@ -90,7 +143,7 @@ fn read(text: Vec<u8>, options: &str) -> (Vec<String>, Vec<Shape>) {
         log.extend(fails.iter().map(|f| format!("{number} F {f}")));
         log.extend(warnings.iter().map(|w| format!("{number} W {w}")));
     }
-    (log, shapes)
+    Outcome { log, shapes, texts }
 }
 
 /// The text of a shape without the flag `Checked`, which `ShapeFix_Face` sets on faces and the port does not.
@@ -121,39 +174,9 @@ fn difference(rust: &str, occt: &str) -> Option<String> {
     Some(format!("{first}\n{verdict}"))
 }
 
-/// What OCCT writes down about the healing of single shapes (`resources/SHMessage/SHAPE.us`), which is not kept here.
-const HEALING: &[&str] = &[
-    "Cannot orient wire",
-    "Degenerated edge",
-    "Edges were intersecting, corrected",
-    "Edge was self-intersecting, corrected",
-    "Face created with natural bounds",
-    "Faces were incorrectly oriented in the shell",
-    "Gaps in a wire fixed",
-    "Impossible to orient faces in shell",
-    "Improperly connected s",
-    "Incomplete edge (with no pcurves or 3d curve) removed",
-    "Lacking edge",
-    "Missing seam-edge added",
-    "Not same parameter edge fixed",
-    "Null area wire detected, wire skipped",
-    "Orientation of shell(s) in solid was corrected",
-    "Self-intersection corrected",
-    "Shell has incorrect flag isClosed",
-    "Small ",
-    "Edge ",
-    "Solid cannot be created from an open shell",
-    "Spot face removed",
-    "Strip face removed",
-    "Wire on face was reversed",
-    "Wires with common vertex fixed",
-    "Wire was split on several wires",
-];
-
 /// The messages that count. A fail names its reason here.
 fn plain(log: &[String]) -> Vec<String> {
-    let of_healing = |l: &str| l.split_once(" W ").is_some_and(|(_, m)| HEALING.iter().any(|h| m.starts_with(h)));
-    let keep = |l: &&String| !l.contains(" W The healing stopped") && !of_healing(l);
+    let keep = |l: &&String| !l.contains(" W The healing stopped");
     let mut out: Vec<String> = log.iter().filter(keep).map(|l| l.split(" (").next().unwrap_or(l).to_owned()).collect();
     out.sort();
     // OCCT writes some messages down twice when it binds the result of an entity.
@@ -169,7 +192,7 @@ fn read_golden(name: &str, allowed: usize) {
     } else {
         occt_testkit::golden(name)
     };
-    let mut wrong = Vec::new();
+    let (mut wrong, mut skipped) = (Vec::new(), 0);
     for (i, case) in cases.iter().enumerate() {
         let input = case["input"].as_str().unwrap();
         let (text, title) = if input.starts_with('/') {
@@ -180,7 +203,7 @@ fn read_golden(name: &str, allowed: usize) {
         };
         let options = case["options"].as_str().unwrap();
         let start = std::time::Instant::now();
-        let Ok((log, shapes)) = std::panic::catch_unwind(|| read(text, options)) else {
+        let Ok(Outcome { log, texts, .. }) = std::panic::catch_unwind(|| read(text, options)) else {
             wrong.push(format!("{title} {options}\npanic\n"));
             continue;
         };
@@ -189,27 +212,24 @@ fn read_golden(name: &str, allowed: usize) {
         }
         let occt: Vec<String> = case["log"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().into()).collect();
         let (mut a, mut b) = (plain(&log), plain(&occt));
-        // Messages about a null entity are about the one that holds it here. A face of triangles that cannot be read is told,
-        // where OCCT adds the one before it once more.
-        b.retain(|null| {
-            let Some(text) = null.strip_prefix("0 ") else { return true };
-            let before = a.len();
-            a.retain(|l| l.split_once(' ').is_none_or(|(_, t)| t != text));
-            a.len() == before
-        });
+        // Messages about a null entity are about the one that holds it here.
+        (a, b) = (a.iter().filter(|l| !b.contains(l)).cloned().collect(), b.iter().filter(|l| !a.contains(l)).cloned().collect());
+        let null: Vec<String> = b.iter().filter_map(|l| l.strip_prefix("0 ").map(str::to_owned)).collect();
+        let text_of = |l: &str| l.split_once(' ').map(|(_, t)| t.to_owned()).unwrap_or_default();
+        b.retain(|l| !(l.starts_with("0 ") && log.iter().any(|m| text_of(m) == l[2..])));
+        a.retain(|l| !null.contains(&text_of(l)));
+        // A face of triangles that cannot be read is told, where OCCT adds the one before it once more.
         let twice = a.iter().any(|l| l.ends_with("face if not mapped to TopoDS")) && !b.iter().any(|l| l.ends_with("face if not mapped to TopoDS"));
         if twice {
+            skipped += 1;
             continue;
         }
         let mut text = String::new();
         if a != b {
-            let only = |x: &[String], y: &[String]| x.iter().filter(|l| !y.contains(l)).take(6).cloned().collect::<Vec<_>>();
-            text += &format!("messages: only here {:#?}, only OCCT {:#?}\n", only(&a, &b), only(&b, &a));
+            text += &format!("messages: only here {:#?}, only OCCT {:#?}\n", &a[..a.len().min(6)], &b[..b.len().min(6)]);
         }
         for (k, brep) in case["brep"].as_array().unwrap().iter().enumerate() {
-            let shape = shapes.get(k).cloned().unwrap_or_default();
-            let here = if shape.is_null() { String::new() } else { occt_topo::brep_tools::write(&shape) };
-            if let Some(d) = difference(&here, brep.as_str().unwrap()) {
+            if let Some(d) = difference(texts.get(k).map_or("", |t| t), brep.as_str().unwrap()) {
                 text += &format!("shape {k}: {d}\n");
             }
         }
@@ -217,7 +237,7 @@ fn read_golden(name: &str, allowed: usize) {
             wrong.push(format!("{title} {options}\n{text}"));
         }
     }
-    eprintln!("{name}: {} files, {} differ", cases.len(), wrong.len());
+    eprintln!("{name}: {} files, {} differ, {skipped} not compared", cases.len(), wrong.len());
     for w in wrong.iter().take(400) {
         eprintln!("---- {w}");
     }
@@ -259,7 +279,7 @@ fn a_faceted_body_keeps_its_voids() {
     let text = format!("{BEGIN}{data}#90=ORIENTED_CLOSED_SHELL('',*,#{inner},.F.);\
         #91=(BREP_WITH_VOIDS((#90)) FACETED_BREP() GEOMETRIC_REPRESENTATION_ITEM() MANIFOLD_SOLID_BREP(#{outer}) REPRESENTATION_ITEM('') SOLID_MODEL());\
         #92=FACETED_BREP_SHAPE_REPRESENTATION('',(#7,#91),#3);{}{END}", product(92));
-    let (log, shapes) = read(text.into_bytes(), "");
+    let Outcome { log, shapes, .. } = read(text.into_bytes(), "");
     let volume = occt_gprop::volume_properties(&shapes[0], false, false).unwrap().mass();
     assert!((volume - (12f64.powi(3) - 4f64.powi(3))).abs() < 1e-9, "{volume} {log:?}");
 }
@@ -323,6 +343,13 @@ fn rings_and_chains_come_to_an_end() {
             assert!(start.elapsed().as_secs() < 20, "kind {kind}, {n} steps, ring {ring}: {:?}", start.elapsed());
         }
     }
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn same_shapes_as_occt_for_many_files() {
+    // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`).
+    read_golden("step_read_files", 1);
 }
 
 /// The files that the names in a golden lead to, for a look at a folder of files:

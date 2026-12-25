@@ -1,6 +1,7 @@
 // What STEPControl_Reader makes of files: step_read [NAME=VALUE ...] FILE...
 // {"input":TEXT,"options":"NAME=VALUE ...","log":[...],"brep":[TEXT,...]}: the roots, whether each gave a shape, the messages
-// of the transfer ("12 W text", 0 for a null entity), and the shapes with their triangulations. With files=1 the name stands for the input.
+// of the transfer ("12 W text", 0 for a null entity), and the shapes with their triangulations. With files=1 the name stands
+// for the input. each=N transfers all entities of a kind instead of the roots.
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -18,6 +19,21 @@
 #include <OSD.hxx>
 #include <STEPControl_Reader.hxx>
 #include <StepData_StepModel.hxx>
+#include <NCollection_Sequence.hxx>
+#include <StepBasic_ProductDefinition.hxx>
+#include <StepGeom_BoundedCurve.hxx>
+#include <StepGeom_BoundedSurface.hxx>
+#include <StepRepr_MappedItem.hxx>
+#include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <StepRepr_Representation.hxx>
+#include <StepRepr_ShapeRepresentationRelationship.hxx>
+#include <StepShape_ContextDependentShapeRepresentation.hxx>
+#include <StepShape_FaceSurface.hxx>
+#include <StepShape_GeometricSet.hxx>
+#include <StepShape_ShapeDefinitionRepresentation.hxx>
+#include <StepShape_ShellBasedSurfaceModel.hxx>
+#include <StepShape_SolidModel.hxx>
+#include <StepVisual_TessellatedItem.hxx>
 #include <Transfer_Binder.hxx>
 #include <Transfer_TransientProcess.hxx>
 #include <XSControl_TransferReader.hxx>
@@ -42,9 +58,28 @@ static bool set(DESTEP_Parameters& p, const std::string& name, const double v) {
   else if (name == "surfacecurve") p.ReadSurfaceCurveMode = static_cast<DESTEP_Parameters::ReadMode_SurfaceCurve>(i);
   else if (name == "max_forced") p.ReadMaxPrecisionMode = static_cast<DESTEP_Parameters::ReadMode_MaxPrecision>(i);
   else if (name == "max_precision") p.ReadMaxPrecisionVal = v;
+  else if (name == "angle") p.AngleUnit = static_cast<DESTEP_Parameters::AngleUnitMode>(i);
+  else if (name == "context") p.ReadProductContext = static_cast<DESTEP_Parameters::ReadMode_ProductContext>(i);
   else if (name == "precision") { p.ReadPrecisionMode = DESTEP_Parameters::ReadMode_Precision_User; p.ReadPrecisionVal = v; }
   else return false;
   return true;
+}
+
+// The entities that each=N stands for.
+static bool belongs(const Handle(Standard_Transient)& e, const int which) {
+  switch (which) {
+    case 1: return e->IsKind(STANDARD_TYPE(StepShape_ShapeDefinitionRepresentation));
+    case 2: return e->IsKind(STANDARD_TYPE(StepShape_ContextDependentShapeRepresentation));
+    case 3: return e->IsKind(STANDARD_TYPE(StepRepr_ShapeRepresentationRelationship));
+    case 4: return e->IsKind(STANDARD_TYPE(StepRepr_NextAssemblyUsageOccurrence));
+    case 5: return e->IsKind(STANDARD_TYPE(StepShape_SolidModel)) || e->IsKind(STANDARD_TYPE(StepRepr_MappedItem))
+                   || e->IsKind(STANDARD_TYPE(StepShape_ShellBasedSurfaceModel)) || e->IsKind(STANDARD_TYPE(StepShape_GeometricSet))
+                   || e->IsKind(STANDARD_TYPE(StepVisual_TessellatedItem));
+    case 6: return e->IsKind(STANDARD_TYPE(StepShape_FaceSurface));
+    case 7: return e->IsKind(STANDARD_TYPE(StepBasic_ProductDefinition));
+    case 8: return e->IsKind(STANDARD_TYPE(StepGeom_BoundedCurve)) || e->IsKind(STANDARD_TYPE(StepGeom_BoundedSurface));
+    default: return e->IsKind(STANDARD_TYPE(StepRepr_Representation));
+  }
 }
 
 int main(int argc, char** argv) {
@@ -55,12 +90,16 @@ int main(int argc, char** argv) {
   params.InitFromStatic();
   std::string options;
   bool only_names = false, raw = false;
+  int each = 0;
+  double unit = 0.;
   const char* sep = "";
   for (int n = 1; n < argc; ++n) {
     if (const char* eq = std::strchr(argv[n], '=')) {
       const std::string name(argv[n], static_cast<size_t>(eq - argv[n]));
       if (name == "files") only_names = std::atoi(eq + 1) != 0;
       else if (name == "raw") raw = std::atoi(eq + 1) != 0;
+      else if (name == "each") each = std::atoi(eq + 1);
+      else if (name == "unit") unit = std::atof(eq + 1);
       else if (!set(params, name, std::atof(eq + 1))) { std::fprintf(stderr, "%s?\n", argv[n]); return 2; }
       if (name != "files") options += (options.empty() ? "" : " ") + std::string(argv[n]);
       continue;
@@ -77,18 +116,30 @@ int main(int argc, char** argv) {
       say("not read");
     } else {
       if (raw) reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags());
+      if (unit != 0.) reader.SetSystemLengthUnit(unit);
       const occ::handle<Interface_InterfaceModel> model = reader.WS()->Model();
-      const int nb = reader.NbRootsForTransfer();
-      for (int i = 1; i <= nb; ++i) {
+      std::vector<Handle(Standard_Transient)> what_to_transfer;
+      if (each == 0) {
+        for (int i = 1; i <= reader.NbRootsForTransfer(); ++i) what_to_transfer.push_back(reader.RootForTransfer(i));
+        NCollection_Sequence<TCollection_AsciiString> names[3];
+        reader.FileUnits(names[0], names[1], names[2]);
+        std::string units = "units";
+        for (const auto& list : names) for (const auto& n : list) units += std::string(" ") + n.ToCString();
+        say(units);
+      } else {
+        for (int i = 1; i <= model->NbEntities(); ++i)
+          if (belongs(model->Value(i), each)) what_to_transfer.push_back(model->Value(i));
+      }
+      for (const Handle(Standard_Transient)& start : what_to_transfer) {
         const int before = reader.NbShapes();
         std::string what = "none";
         try {
-          if (reader.TransferOneRoot(i)) what = "done";
+          if (reader.TransferEntity(start)) what = "done";
         } catch (const Standard_Failure&) {
           what = "raised";
         }
         const TopoDS_Shape s = reader.NbShapes() > before ? reader.Shape(reader.NbShapes()) : TopoDS_Shape();
-        say("root " + std::to_string(model->Number(reader.RootForTransfer(i))) + " " + what + (s.IsNull() ? " null" : ""));
+        say("root " + std::to_string(model->Number(start)) + " " + what + (s.IsNull() ? " null" : ""));
         std::ostringstream brep;
         if (!s.IsNull()) BRepTools::Write(s, brep, true, true, TopTools_FormatVersion_CURRENT);
         breps.push_back(brep.str());

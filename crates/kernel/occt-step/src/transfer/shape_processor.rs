@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `XSAlgo_ShapeProcessor` and `DE_ShapeFixParameters`: the healing of shapes after reading and before writing, which the
-//! crate `occt-shapeprocess` does. The messages of the healing about single shapes are not kept there.
+//! crate `occt-shapeprocess` does.
 
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use occt_brepbuilder::MakeEdge;
 use occt_brepbuilder2::reshape::ReShape;
 use occt_shapeanalysis::prelude::*;
 use occt_shapeanalysis::shape_analysis::ShapeAnalysisEdge;
+use occt_shapeanalysis::shape_extend::HMessages;
 use occt_shapefix::ShapeFixEdge;
 use occt_shapeprocess::shape_process::{perform, Operation, ShapeContext};
 
@@ -66,6 +67,8 @@ pub struct ShapeProcessor {
     pub parameters: ShapeFixParameters,
     /// What became of the parts of the last shape that was healed (`GetContext()->Map()`).
     modified: IndexedDataMapOfShape<Shape>,
+    /// What was done with them (`GetContext()->Messages()`).
+    messages: HMessages,
     /// The operators that failed on it, and with what. The others did their work.
     pub failed: Vec<String>,
 }
@@ -73,6 +76,38 @@ pub struct ShapeProcessor {
 /// A number as `%g` writes it: the healing gets its tolerances through a text and loses all digits but six.
 fn six_digits(x: f64) -> String {
     format!("{x:.5e}")
+}
+
+/// The text of a message of the healing, by its key (`resources/SHMessage/SHAPE.us`).
+fn text_of(key: &'static str) -> &'static str {
+    match key {
+        "Fix.SplitCommonVertex.MSG0" => "Wires with common vertex fixed",
+        "FixAdvFace.FixLoopWire.MSG0" => "Wire was split on several wires",
+        "FixAdvFace.FixMissingSeam.MSG0" => "Missing seam-edge added",
+        "FixAdvFace.FixOrientation.MSG0" => "Face created with natural bounds",
+        "FixAdvFace.FixOrientation.MSG11" => "Cannot orient wire",
+        "FixAdvFace.FixOrientation.MSG5" => "Wire on face was reversed",
+        "FixAdvFace.FixSmallAreaWire.MSG0" => "Null area wire detected, wire skipped",
+        "FixAdvFace.FixSpotFace.MSG0" => "Spot face removed",
+        "FixAdvFace.FixStripFace.MSG0" => "Strip face removed",
+        "FixAdvShell.FixClosedFlag.MSG0" => "Shell has incorrect flag isClosed",
+        "FixAdvShell.FixOrientation.MSG0" => "Faces were incorrectly oriented in the shell, corrected",
+        "FixAdvShell.FixOrientation.MSG20" => "Impossible to orient faces in shell, several shells created",
+        "FixAdvShell.FixOrientation.MSG30" => "Improperly connected shell split into parts",
+        "FixAdvSolid.FixOrientation.MSG20" => "Orientation of shell(s) in solid was corrected",
+        "FixAdvSolid.FixOrientation.MSG30" => "Improperly connected solid split into several parts",
+        "FixAdvSolid.FixShell.MSG10" => "Solid cannot be created from an open shell",
+        "FixAdvWire.FixIntersection.MSG10" => "Edges were intersecting, corrected",
+        "FixAdvWire.FixIntersection.MSG5" => "Edge was self-intersecting, corrected",
+        "FixAdvWire.FixSmall.MSG0" => "Small edge(s) removed",
+        "FixEdge.SameParameter.MSG0" => "Not same parameter edge fixed",
+        "FixWire.FixCurve3d.Removed" => "Incomplete edge (with no pcurves or 3d curve) removed",
+        "FixWireframe.FixFixWireGaps.MSG0" => "Gaps in a wire fixed",
+        "FixWireframe.FixSmallEdges.MSG0" => "Small edge removed",
+        "FixWireframe.FixSmallEdges.MSG1" => "Small wire removed",
+        "FixWireframe.FixSmallEdges.MSG2" => "Small face removed",
+        _ => key,
+    }
 }
 
 impl ShapeProcessor {
@@ -85,6 +120,7 @@ impl ShapeProcessor {
     /// shapes of old ones are kept for [`ShapeProcessor::merge_transfer_info`].
     pub fn process_shape(&mut self, shape: &Shape, operations: ShapeOperations) -> Result<Shape> {
         self.modified = IndexedDataMapOfShape::new();
+        self.messages = HMessages::new();
         self.failed.clear();
         if shape.is_null() {
             return Ok(shape.clone());
@@ -118,10 +154,18 @@ impl ShapeProcessor {
             self.failed.push(format!("{}: {error}", operation.name()));
         }
         self.modified = context.map().clone();
+        self.messages = context.messages.clone();
         Ok(if done { context.result().clone() } else { shape.clone() })
     }
 
-    /// Puts the healed shapes into the results of the entities from place `first` on.
+    /// `addMessages`: what was said about a shape becomes warnings.
+    fn add_messages(messages: &HMessages, shape: &Shape, binder: &mut Binder) {
+        for key in messages.of(shape).unwrap_or_default() {
+            binder.check.add_warning(text_of(key));
+        }
+    }
+
+    /// Puts the healed shapes into the results of the entities from place `first` on, and the messages about them.
     pub fn merge_transfer_info(&self, tp: &mut TransientProcess, first: usize) -> Result<()> {
         if self.modified.is_empty() {
             return Ok(());
@@ -149,18 +193,26 @@ impl ShapeProcessor {
                     binder.set_shape(reshape.apply(&original, ShapeEnum::Shape)?)?;
                 }
             }
+            Self::add_messages(&self.messages, &original, binder);
         }
         Ok(())
     }
 
     /// Gives the original shapes the entities of the healed ones.
     pub fn merge_transfer_info_written(&self, fp: &mut FinderProcess) -> Result<()> {
-        Self::merge_shape_transfer_info(fp, &self.modified)
+        Self::merge_shape_transfer_info(fp, &self.modified, &self.messages)
     }
 
     /// `MergeShapeTransferInfo`: gives the original shapes the entities of those that were made of them.
-    pub fn merge_shape_transfer_info(fp: &mut FinderProcess, modified: &IndexedDataMapOfShape<Shape>) -> Result<()> {
+    pub fn merge_shape_transfer_info(
+        fp: &mut FinderProcess,
+        modified: &IndexedDataMapOfShape<Shape>,
+        messages: &HMessages,
+    ) -> Result<()> {
         for (original, result) in modified.iter() {
+            if fp.find(result).is_some() {
+                Self::add_messages(messages, original, fp.process.find_else_bind(result));
+            }
             let binder = match fp.find(result) {
                 Some(binder) => binder.clone(),
                 None => {
@@ -181,6 +233,7 @@ impl ShapeProcessor {
                             _ => binder.results.push(BinderResult::TransientList(list)),
                         }
                     }
+                    Self::add_messages(messages, original, &mut binder);
                     binder
                 }
             };

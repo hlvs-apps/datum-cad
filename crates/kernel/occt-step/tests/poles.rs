@@ -154,9 +154,13 @@ fn read_again(kind: Turned, nb: usize) {
         o.set_arguments(vec![kind.shape(size)]);
         o.set_tools(vec![tool.shape()]);
         o.build();
+        // One body stays whole.
+        let whole = kind.shape(size);
+        let body = if case == 0 { &whole } else { o.shape() };
         let depth = |p: [f64; 3]| {
             let (a, b) = (kind.depth(size, p), tool.depth(p));
             match operation {
+                _ if case == 0 => a,
                 Operation::Cut => a.min(-b),
                 Operation::Common => a.min(b),
                 _ => a.max(b),
@@ -168,11 +172,11 @@ fn read_again(kind: Turned, nb: usize) {
             .map(|p| (p, depth(p) > 0.))
             .collect();
         // What the boolean operation has wrong says nothing about reading.
-        if o.has_errors() || solids(o.shape()).is_empty() || wrong(o.shape(), &points) > 0 {
+        if o.has_errors() || solids(body).is_empty() || wrong(body, &points) > 0 {
             continue;
         }
         bodies += 1;
-        let text = write_step(o.shape(), "body.stp").unwrap();
+        let text = write_step(body, "body.stp").unwrap();
         let back = import_step("body.stp", text, &mut |s, _| Ok(s.clone())).unwrap();
         assert_eq!(wrong(&back, &points), 0, "{kind:?} {case}");
     }
@@ -194,4 +198,5 @@ fn cones() {
 fn lenses() {
     read_again(Turned::Lens { away: 0.4 }, 12);
     read_again(Turned::Lens { away: -0.4 }, 12);
+    read_again(Turned::Lens { away: 0. }, 3);
 }

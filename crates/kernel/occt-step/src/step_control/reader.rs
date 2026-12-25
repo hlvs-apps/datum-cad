@@ -1,13 +1,14 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `STEPControl_Reader` with `XSControl_Reader`: reads a file and translates its roots into shapes.
 
+use super::actor_read::shape_of_aspect;
 use super::{ActorRead, WorkSession};
 use crate::api_header_section::make_header;
 use crate::destep::{Parameters, ProductContext};
 use crate::entities::step_basic::*;
 use crate::entities::step_repr::*;
 use crate::entities::step_shape::{ManifoldSolidBrep, ShapeDefinitionRepresentation, ShapeRepresentation, ShellBasedSurfaceModel};
-use crate::entities::{Any, EntityClass, Handle, Ref};
+use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
 use crate::step_construct::UnitContext;
@@ -285,7 +286,7 @@ fn is_in_context(model: &StepModel, graph: &Graph, pd: Ref<ProductDefinition>) -
 fn is_root_sdr(model: &StepModel, sdr: Ref<ShapeDefinitionRepresentation>) -> bool {
     let Some(property) = model.get::<PropertyDefinition>(model[sdr].definition) else { return true };
     let is_product = |definition: CharacterizedDefinition| model.is_kind(definition, ProductDefinition::CLASS);
-    let of_aspect = model.get::<ShapeAspect>(property.definition).and_then(|a| a.of_shape);
+    let of_aspect = property.definition.to_any().and_then(|a| shape_of_aspect(model, a));
     !is_product(property.definition)
         && !of_aspect.is_some_and(|pds| is_product(model[pds].definition))
         && !model.is_kind(property.definition, NextAssemblyUsageOccurrence::CLASS)

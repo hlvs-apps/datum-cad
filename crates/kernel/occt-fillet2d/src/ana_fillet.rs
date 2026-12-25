@@ -136,8 +136,7 @@ impl AnaFilletAlgo {
             if wire.is_done() && face.is_done() {
                 let mut analyzer = ShapeAnalysisWire::new();
                 analyzer.init_wire(wire.wire()?, face.face_result()?, precision::confusion());
-                let crosses = analyzer.check_self_intersection();
-                if crosses.map_err(|_| Error::Failure("ShapeAnalysis_Wire::CheckSelfIntersection"))? {
+                if analyzer.check_self_intersection()? {
                     is_cut = true;
                     if !self.cut()? {
                         return Ok(false);
