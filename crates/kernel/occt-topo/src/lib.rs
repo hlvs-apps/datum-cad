@@ -7,6 +7,7 @@
 pub mod brep;
 pub mod brep_tools;
 pub mod error;
+pub mod nc_map;
 pub mod top_abs;
 pub mod top_exp;
 pub mod top_loc;
@@ -14,6 +15,7 @@ pub mod top_tools;
 pub mod topods;
 
 pub use error::{Error, Result};
+pub use nc_map::{IntMap, IntSet, NcKey, NcMap, NcSet};
 pub use top_abs::{Orientation, ShapeEnum, State};
 pub use top_exp::Explorer;
 pub use top_loc::{Datum3D, Location};
