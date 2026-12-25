@@ -8,7 +8,8 @@
 //! `oracle/chfi3d_corner.cpp`: fillets along one, two and three edges of every body, and what their corners leave in the
 //! stripes and in the data structure.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails.
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails; `DUMP=<file>` writes what the
+//! port makes of the last one.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
@@ -318,6 +319,9 @@ fn run(name: &str) {
                     json!(["throw"])
                 }
             };
+            if let Some(file) = std::env::var_os("DUMP") {
+                std::fs::write(file, port.to_string()).unwrap();
+            }
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
             if !equal(&head(&port), &head(&r[3])) {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
