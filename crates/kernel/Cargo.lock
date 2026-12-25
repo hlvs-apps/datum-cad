@@ -844,10 +844,12 @@ name = "occt-step"
 version = "0.1.0"
 dependencies = [
  "occt-approx",
+ "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
  "occt-check",
+ "occt-classify",
  "occt-convert",
  "occt-geom",
  "occt-gp",
@@ -856,6 +858,7 @@ dependencies = [
  "occt-shapediff",
  "occt-shapefix",
  "occt-shapeprocess",
+ "occt-shapeupgrade",
  "occt-testkit",
  "occt-topo",
  "serde_json",

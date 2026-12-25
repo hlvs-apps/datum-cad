@@ -1,7 +1,11 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `TopoDSToStep`: shapes as the topology of a file.
 //!
-//! A class with `Init` or constructors, `IsDone`, `Value` and `Error` is one function for each kind of shape it takes.
+//! A class with `Init` or constructors, `IsDone`, `Value` and `Error` is one function for each kind of shape it takes. The
+//! triangulations are those on the faces.
+//!
+//! What C++ writes as `FP->AddWarning(new TransferBRep_ShapeMapper(shape), ..)` goes into `fp`, too. A shape that has a
+//! message before its first result counts as one without a result, which decides what happens if it is written twice.
 
 pub mod builder;
 pub mod faceted_tool;
@@ -19,7 +23,13 @@ pub mod make_tessellated_item;
 mod tool;
 pub mod wireframe_builder;
 
-use crate::entities::{Any, Ref};
+use crate::entities::step_repr::RepresentationItem;
+use crate::entities::step_shape::{ClosedShell, ConnectedFaceSet, ManifoldSolidBrep, OpenShell, TopologicalRepresentationItem};
+use crate::entities::step_visual::{TessellatedItem, TessellatedShell, TessellatedSolid};
+use crate::entities::{text, Any, Handle, Ref};
+use crate::error::Result;
+use crate::geom_to_step::item;
+use crate::step_data::StepModel;
 use crate::transfer::{Binder, FinderProcess};
 use occt_topo::Shape;
 
@@ -55,12 +65,6 @@ pub enum MakeEdgeError {
     Other,
 }
 
-/// `TopoDSToStep_MakeVertexError`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MakeVertexError {
-    Other,
-}
-
 /// `TopoDSToStep_FacetedError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FacetedError {
@@ -68,14 +72,59 @@ pub enum FacetedError {
     PCurveNotLinear,
 }
 
+macro_rules! decoded {
+    ($(#[$doc:meta])* $error:ident $($value:ident $text:literal)*) => {
+        $(#[$doc])*
+        impl std::fmt::Display for $error {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(match self { $(Self::$value => $text,)* })
+            }
+        }
+    };
+}
+decoded!(/// `TopoDSToStep::DecodeBuilderError`.
+    BuilderError NoFaceMapped "None of the Shell Faces has been mapped" Other "Other Error in Builder");
+decoded!(/// `TopoDSToStep::DecodeFaceError`.
+    MakeFaceError
+    InfiniteFace "The Face has no Outer Wire"
+    NonManifoldFace "The Face is Internal or External"
+    NoWireMapped "None of the Face Wires has been mapped"
+    Other "Other Error in Make STEP face");
+decoded!(/// `TopoDSToStep::DecodeWireError`.
+    MakeWireError NonManifoldWire "The Wire is Internal or External" Other "Other Error in Make STEP wire");
+decoded!(/// `TopoDSToStep::DecodeEdgeError`.
+    MakeEdgeError NonManifoldEdge "The Edge is Internal or External" Other "Other Error in Make STEP Edge");
+
 /// `TopoDSToStep::AddResult`: notes an entity that a shape became, beside those that are there.
-pub fn add_result(fp: &mut FinderProcess, shape: &Shape, entity: Ref<Any>) {
-    fp.process.find_else_bind(shape).add_result(Binder::transient(entity));
+pub fn add_result(fp: &mut FinderProcess, shape: &Shape, entity: impl Into<Ref<Any>>) -> Result<()> {
+    let result = Binder::transient(entity.into());
+    if fp.find(shape).is_none() {
+        return fp.process.bind(shape, result);
+    }
+    fp.process.find_else_bind(shape).add_result(result);
+    Ok(())
 }
 
 /// `AddResult` for all shapes of a tool.
-pub fn add_results(fp: &mut FinderProcess, tool: &Tool) {
-    for (shape, entity) in tool.shapes() {
-        add_result(fp, shape, entity.any());
+pub fn add_results(fp: &mut FinderProcess, tool: &Tool) -> Result<()> {
+    tool.shapes().try_for_each(|(shape, entity)| add_result(fp, shape, entity))
+}
+
+fn topological_item() -> TopologicalRepresentationItem {
+    TopologicalRepresentationItem { base: RepresentationItem::new(text("")) }
+}
+
+/// The shell that a solid is made of. An open one is taken for closed, since the flag is often wrong.
+fn closed_shell(model: &mut StepModel, shell: Handle<TopologicalRepresentationItem>) -> Handle<ClosedShell> {
+    if let Some(open) = model.cast::<OpenShell>(shell) {
+        let base: ConnectedFaceSet = model[open].base.clone();
+        return Some(model.make(ClosedShell { base }));
     }
+    model.cast(shell)
+}
+
+/// The faces of tessellated shells as one solid.
+fn tessellated_solid(model: &mut StepModel, shells: &[Ref<TessellatedItem>], brep: Handle<ManifoldSolidBrep>) -> Ref<TessellatedItem> {
+    let items = shells.iter().filter_map(|&s| model.get::<TessellatedShell>(s)).flat_map(|s| s.items.iter().copied()).collect();
+    model.make(TessellatedSolid { base: TessellatedItem { base: item() }, items, geometric_link: brep }).into()
 }

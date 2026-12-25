@@ -1,10 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `TopoDSToStep_Tool`: which entities were made of the shapes, and where in the shape the writer is.
+//! `TopoDSToStep_Tool`: which entities were made of the shapes, and in which face the writer is.
+//!
+//! Left out is what nobody asks for: the shell, wire, edge and vertex the writer is in, the largest tolerance, and whether
+//! the surface was turned over.
 
 use crate::entities::step_shape::TopologicalRepresentationItem;
 use crate::entities::{Any, EntityClass, Handle, Ref};
 use crate::step_data::StepModel;
-use occt_topo::{Edge, Face, IndexedDataMapOfShape, Shape, Shell, Vertex, Wire};
+use occt_topo::{Face, IndexedDataMapOfShape, Shape};
 
 #[derive(Default)]
 pub struct Tool {
@@ -13,13 +16,7 @@ pub struct Tool {
     pub faceted: bool,
     /// Whether curves on surfaces are written.
     pub pcurve_mode: bool,
-    /// The surface of the face is turned over in the file.
-    pub surface_reversed: bool,
-    pub current_shell: Option<Shell>,
-    pub current_face: Option<Face>,
-    pub current_wire: Option<Wire>,
-    pub current_edge: Option<Edge>,
-    pub current_vertex: Option<Vertex>,
+    pub current_face: Face,
 }
 
 impl Tool {
