@@ -967,12 +967,13 @@ ordered where it is long enough at every place that was found, but not shown to 
 may be: right beside a wall it can be too close to call, and very many walls end the proof at its limit. And
 where not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the
 other part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is
-too short at those that were, more than 64 places that differ or so many walls that the search for openings
-ended at its limit. Give both its interfaces a locator. Bolt and washer are tried as one piece. Where only
-the one after the other gets in (the washer from the side under a roof, then the bolt through a hole in
-that) the report says so, and the result is INDETERMINATE. One that stands beside the part it is screwed
-into is `OBSTRUCTED`: move the interface to where the hole is. So is one that points away from that part:
-name the part with the thread first in `bolt`, and let the `+Z` of both markers point to the head.
+too short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
+which only one was measured, or so many walls that the search for openings ended at its limit. Give both its
+interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets in
+(the washer from the side under a roof, then the bolt through a hole in that) the report says so, and the
+result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
+interface to where the hole is. So is one that points away from that part: name the part with the thread
+first in `bolt`, and let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
