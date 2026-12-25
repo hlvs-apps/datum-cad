@@ -9,6 +9,7 @@ use occt_testkit::{f, fs, golden, Agreement};
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn knot_utilities() {
+    let mut miscounted = 0;
     let mut a = Agreement::default();
     let mut nint = 0usize;
     for case in golden("bspl_knots") {
@@ -128,14 +129,24 @@ fn knot_utilities() {
         let expect = ints_of(&case["pik"]);
         // When PrepareInsertKnots fails OCCT leaves the outputs partly written; compare only the flag then.
         for i in 0..4 {
-            assert_eq!(pik[3 * i], expect[3 * i], "PrepareInsertKnots ok");
-            if pik[3 * i] == 1 {
-                assert_eq!(&pik[3 * i..3 * i + 3], &expect[3 * i..3 * i + 3], "PrepareInsertKnots");
+            let (got, occt) = (&pik[3 * i..3 * i + 3], &expect[3 * i..3 * i + 3]);
+            assert_eq!(got[0], occt[0], "PrepareInsertKnots ok");
+            if got[0] == 1 && got != occt {
+                // OCCT counts otherwise than its InsertKnots writes (DEPARTURES.md): the right number is that of the new
+                // multiplicities.
+                let (am, add) = (if i % 2 == 1 { None } else { Some(&am[..]) }, i > 1);
+                let (mut kk, mut mm) = (vec![0.0; got[2] as usize], vec![0; got[2] as usize]);
+                let (old, mut new) = (vec![0.0; c.p3.len()], vec![0.0; got[1] as usize]);
+                b::insert_knots(d, per, 1, &old, k, m, &ak, am, &mut new, &mut kk, &mut mm, 1e-9, add);
+                let all: i32 = mm.iter().sum();
+                assert_eq!(got[1], if per { all - mm[0] } else { all - d - 1 }, "{k:?} {m:?} {ak:?} {am:?}");
+                assert!(per || ak.windows(2).any(|w| w[0] == w[1]), "{k:?} {m:?} {ak:?} {am:?}");
+                miscounted += 1;
             }
         }
         assert_eq!(&pik[12..], &expect[12..], "PrepareTrimming");
     }
-    eprintln!("integer results compared: {nint}");
+    eprintln!("integer results compared: {nint}, miscounted by OCCT: {miscounted}");
     a.assert_within("BSplCLib knot utilities", 0);
 }
 

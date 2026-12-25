@@ -74,12 +74,6 @@ fn part(r: &mut Random, a: f64, b: f64, periodic: bool) -> (f64, f64) {
     (from, from + long)
 }
 
-/// Once round, but for the last digits, and not from the first knot: see the test at the end.
-fn is_a_whole_round(range: (f64, f64), knots: &[f64]) -> bool {
-    let period = knots[knots.len() - 1] - knots[0];
-    (range.1 - range.0 - period).abs() < 1e-9 && range.0 != knots[0]
-}
-
 fn point(r: &mut Random, size: f64) -> Pnt {
     Pnt::new(r.within(-size, size), r.within(-size, size), r.within(-size, size))
 }
@@ -152,9 +146,6 @@ fn a_part_of_what_is_made_from_a_closed_spline_is_in_its_box() {
         let poles: Vec<Pnt> = (0..n).map(|_| point(&mut r, 20.0)).collect();
         let Ok(c) = BSplineCurve::new(poles, k.clone(), m, degree, true) else { continue };
         let range = part(&mut r, k[0], k[k.len() - 1], true);
-        if is_a_whole_round(range, &k) {
-            continue;
-        }
         let c = Arc::new(Curve::BSpline(c));
         let across = Dir::new(r.within(-1.0, 1.0), r.within(-1.0, 1.0), 1.0).unwrap();
         let (s, u, v, kind) = match r.below(4) {
@@ -240,39 +231,55 @@ fn a_part_of_the_offset_of_a_closed_spline_surface_is_in_its_box() {
     assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
 }
 
-/// A range that is one round of the curve, a period or two beside its knots, is all of the curve. Where the last digits
-/// put its two ends on the first and on the last knot, BSplineCurve::segment makes both of full multiplicity.
+/// A closed spline curve, and a range once round it that begins at a knot, now and then some periods away. The ends of
+/// the range are off by their last digits, or by about the distance at which two knots are one.
+fn once_round(r: &mut Random) -> (Arc<Curve>, (f64, f64), (f64, f64)) {
+    let degree = 1 + r.below(6) as i32;
+    let (k, m, n) = knots(r, degree, true);
+    let poles = (0..n).map(|_| point(r, 20.0)).collect();
+    let c = BSplineCurve::new(poles, k.clone(), m, degree, true).unwrap();
+    let (first, last) = (k[0], k[k.len() - 1]);
+    let from = k[r.below(4) % k.len()] + (last - first) * f64::from(r.below(5) as i32 - 2);
+    let mut off = || match r.below(4) {
+        0 | 1 => 0.0,
+        2 => r.within(-9e-15, 9e-15),
+        _ => r.within(-5e-9, 5e-9),
+    };
+    (Arc::new(Curve::BSpline(c)), (first, last), (from + off(), from + (last - first) + off()))
+}
+
+/// OCCT writes past its arrays here, or boxes a part of the curve only.
 #[test]
-#[ignore = "fault: BSplineCurve::set_origin panics, or the box holds a part of the curve only; OCCT writes past its array"]
 fn a_whole_round_beside_the_knots_is_all_of_the_curve() {
     let mut r = Random(991);
-    let (mut bad, mut panics) = (vec![], 0);
-    for case in 0..6000 {
-        let degree = 2 + r.below(4);
-        let mut k = vec![r.within(-5.0, 5.0)];
-        for i in 0..=degree + r.below(4) {
-            k.push(k[i] + r.within(0.05, 2.0));
-        }
-        let poles: Vec<Pnt> = (1..k.len()).map(|_| point(&mut r, 20.0)).collect();
-        let c = BSplineCurve::new(poles, k.clone(), vec![1; k.len()], degree as i32, true).unwrap();
-        let period = k[k.len() - 1] - k[0];
-        let from = k[0] + period * f64::from(r.below(5) as i32 - 2);
-        let c = Arc::new(Curve::BSpline(c));
-        let a = GeomAdaptorCurve::new(&c).unwrap();
-        let boxed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut b = BndBox::new();
-            add_curve_range(&a, from, from + period, 1e-7, &mut b).map(|()| b)
-        }));
-        match boxed {
-            Ok(b) => {
-                let b = b.unwrap();
-                let far = steps((k[0], k[k.len() - 1]), 500).map(|t| outside(&b, &c.d0(t).unwrap())).fold(f64::MIN, f64::max);
-                if far > 1e-6 {
-                    bad.push(format!("case {case}: from {from} of {:?}: {far:.3} outside", (k[0], k.last())));
-                }
-            }
-            Err(_) => panics += 1,
+    let mut bad = vec![];
+    for case in 0..20000 {
+        let (c, knots, range) = once_round(&mut r);
+        let mut b = BndBox::new();
+        add_curve_range(&GeomAdaptorCurve::new(&c).unwrap(), range.0, range.1, [0.0, 1e-7][case % 2], &mut b).unwrap();
+        let far = steps(knots, 200).map(|t| outside(&b, &c.d0(t).unwrap())).fold(f64::MIN, f64::max);
+        if far > 1e-6 {
+            bad.push(format!("case {case}: {range:?} of {knots:?}: {far:.3} outside"));
         }
     }
-    assert!(bad.is_empty() && panics == 0, "{panics} panics, {} boxes too small\n{}", bad.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "{} boxes too small\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The curve that BSplineCurve::segment makes of a whole round is the same curve, but for the tolerance along it.
+#[test]
+fn a_whole_round_cut_out_is_the_same_curve() {
+    let mut r = Random(77);
+    let mut bad = vec![];
+    for case in 0..20000 {
+        let (c, knots, range) = once_round(&mut r);
+        let Curve::BSpline(spline) = &*c else { unreachable!() };
+        let mut cut = spline.clone();
+        let range = (range.0, range.1.min(range.0 + knots.1 - knots.0));
+        cut.segment(range.0, range.1, 1e-9).unwrap();
+        let far = steps(range, 60).map(|t| t.min(range.1)).map(|t| cut.d0(t).unwrap().distance(&c.d0(t).unwrap())).fold(0.0, f64::max);
+        if far > 1e-5 {
+            bad.push(format!("case {case}: {range:?} of {knots:?}: {far:.3e} apart"));
+        }
+    }
+    assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
 }
