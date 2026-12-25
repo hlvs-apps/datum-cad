@@ -77,9 +77,10 @@ fn bodies_that_lean_a_little_are_no_worse_than_in_occt() {
     no_worse_than_occt("gchk_booleans_leaning");
 }
 
-/// Two equal rings about nearly one centre (4e-5 mm), 14 degrees apart. OCCT's fuse is valid and right.
+/// Two equal rings about nearly one centre (4e-5 mm and 2e-6 mm off), about 15 degrees apart. OCCT's fuse is valid and
+/// right.
 #[test]
-#[ignore = "fault: the lines that close_seam_gaps adds make the fuse invalid, 95 of 400 points are on the wrong side"]
+#[ignore = "fault: one fuse is not valid (the lines that close_seam_gaps adds), the other is empty"]
 fn two_equal_rings_about_one_centre_are_no_worse_than_in_occt() {
     no_worse_than_occt("gchk_booleans_rings");
 }

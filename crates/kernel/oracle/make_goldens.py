@@ -21,12 +21,13 @@ def designs(first, part, faults, *what):
 PARTS = {
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
     "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
-                  "gchk_booleans_rings": ["json", "25-5027"],
+                  "gchk_booleans_rings": ["json", "25-5027", "39-75"],
                   "gchk_booleans_leaning": ["json", "18-59", "18-55", "23-126"],
                   "gchk_booleans_leaning_many": ["json", *(f"23-{seed}" for seed in range(100, 171)), *(f"18-{seed}" for seed in range(100, 191))],
                   "gchk_booleans_bare_many": ["json", *(f"22-{seed}" for seed in range(1, 61))],
                   "gchk_booleans_placed_many": ["json", *(f"{family}-{seed}" for seed in range(1, 4) for family in
-                                                          (*range(26, 39), *range(100, 105), *range(108, 114), 121, 123, *range(126, 132), *range(134, 139)))],
+                                                          (*range(26, 39), *range(100, 105), *range(108, 114), 121, 123, *range(126, 132), *range(134, 139))
+                                                          if (family % 100, seed) != (37, 2))],  # OCCT's fuse keeps both bodies.
                   "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
     "gchk_chain": {"gchk_chain": "1460 1427 1225 1345 1424 1540 1409".split(), "gchk_chain_many": [str(seed) for seed in range(1001, 1201)]},
     "gchk_contacts": {},  # Takes how many places and prints a text.
