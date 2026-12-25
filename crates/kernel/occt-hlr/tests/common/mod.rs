@@ -4,7 +4,6 @@
 
 use occt_gp::{Ax2, Dir, Pnt, Vec3};
 use occt_hlr::hlralgo::Projector;
-use occt_testkit::fa;
 use occt_topo::Shape;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,11 +24,26 @@ pub fn bodies_and_cases(name: &str) -> (BTreeMap<String, Shape>, Vec<Value>) {
     (bodies, cases)
 }
 
-/// HLRAlgo_Projector from `ax` (the normal and the X direction) and `focus`.
+/// The projector of the view of that name in oracle/hlr_common.hxx, from the same numbers.
 pub fn projector(c: &Value) -> Projector {
-    let a: [f64; 6] = fa(&c["ax"]);
-    let dir = |x: f64, y: f64, z: f64| Dir::from_vec(Vec3::new(x, y, z)).expect("a direction");
-    let ax = Ax2::new(Pnt::new(0.0, 0.0, 0.0), dir(a[0], a[1], a[2]), dir(a[3], a[4], a[5])).expect("a frame");
+    let dir = |v: [f64; 3]| Dir::from_vec(Vec3::new(v[0], v[1], v[2])).expect("a direction");
+    let o = Pnt::new(0.0, 0.0, 0.0);
+    let (n, x) = match c["view"].as_str().expect("a view") {
+        "top" => ([0.0, 0.0, 1.0], None),
+        "bottom" => ([0.0, 0.0, -1.0], None),
+        "front" => ([0.0, -1.0, 0.0], Some([1.0, 0.0, 0.0])),
+        "right" => ([1.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])),
+        "corner" => ([1.0, 1.0, 1.0], None),
+        "iso" => ([1.0, -1.0, 2f64.sqrt()], Some([1.0, 1.0, 0.0])),
+        "skew" | "eye" => ([1.0, 2.0, 3.0], None),
+        "low" => ([0.9, -0.4, 0.1], None),
+        "under" => ([-0.3, 0.7, -0.6], None),
+        v => panic!("no view {v}"),
+    };
+    let ax = match x {
+        Some(x) => Ax2::new(o, dir(n), dir(x)).expect("a frame"),
+        None => Ax2::from_pnt_dir(o, dir(n)),
+    };
     match c["persp"].as_bool() {
         Some(true) => Projector::from_ax2_perspective(&ax, occt_testkit::f(&c["focus"])),
         _ => Projector::from_ax2(&ax),

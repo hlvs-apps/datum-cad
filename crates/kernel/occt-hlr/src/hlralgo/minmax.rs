@@ -36,6 +36,16 @@ impl MinMaxIndices {
     }
 }
 
+impl MinMaxIndices {
+    /// Do the encoded boxes `self` and `o` overlap in every direction? The last of `max` is the depth: only what lies
+    /// behind `o` is ruled out there, not what lies before it.
+    pub fn meets(&self, o: &MinMaxIndices) -> bool {
+        const SIGNS: i32 = 0x80008000_u32 as i32;
+        (0..8).all(|i| self.max[i].wrapping_sub(o.min[i]) & SIGNS == 0)
+            && (0..7).all(|i| o.max[i].wrapping_sub(self.min[i]) & SIGNS == 0)
+    }
+}
+
 /// `HLRAlgo::UpdateMinMax`.
 pub fn update_min_max(x: f64, y: f64, z: f64, min: &mut [f64; 16], max: &mut [f64; 16]) {
     let cosu0 = (0.0 * PI / 14.0).cos();

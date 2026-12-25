@@ -4,7 +4,6 @@
 use crate::{Error, Result};
 use occt_gp::precision::angular;
 use occt_gp::{Ax2, Dir, Lin, Pnt, Pnt2d, Trsf, Vec2d, Vec3};
-use std::f64::consts::PI;
 
 #[inline]
 fn trsf_type(trsf: &Trsf) -> i32 {
@@ -336,30 +335,19 @@ impl Projector {
         }
     }
 
-    pub fn shoot(&self, x: f64, y: f64) -> Lin {
+    /// Shoot(X, Y): the line of sight through a point of the drawing.
+    pub fn shoot(&self, x: f64, y: f64) -> Result<Lin> {
         let mut l = if self.my_persp {
-            Lin::new(occt_gp::Ax1::new(
-                Pnt::new(0.0, 0.0, self.my_focus),
-                Dir::new(x, y, -self.my_focus).unwrap(),
-            ))
+            Lin::new(occt_gp::Ax1::new(Pnt::new(0.0, 0.0, self.my_focus), Dir::new(x, y, -self.my_focus)?))
         } else {
-            Lin::new(occt_gp::Ax1::new(
-                Pnt::new(x, y, 0.0),
-                Dir::from_xyz_unchecked(occt_gp::XYZ::new(0.0, 0.0, -1.0)),
-            ))
+            Lin::new(occt_gp::Ax1::new(Pnt::new(x, y, 0.0), Dir::DZ.reversed()))
         };
         l.transform(&self.my_inv_trsf);
-        l
+        Ok(l)
     }
 
     #[inline]
     pub fn trsf_type(&self) -> i32 {
         self.my_type
-    }
-
-    /// Helper for computing the standard 2D projection direction (`PI/14` grid unused here; kept for convenience).
-    #[allow(dead_code)]
-    pub(crate) fn _pi(&self) -> f64 {
-        PI
     }
 }

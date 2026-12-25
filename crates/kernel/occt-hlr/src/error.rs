@@ -15,7 +15,7 @@ pub enum Error {
     DomainError(&'static str),
     /// `Standard_ConstructionError` / degenerate construction.
     ConstructionError(&'static str),
-    /// `Standard_NotImplemented` / deferred branch (documented in `docs/occt-hlr.md`).
+    /// `Standard_NotImplemented` / deferred branch.
     NotImplemented(&'static str),
     /// `StdFail_NotDone` / algorithm did not complete.
     NotDone(&'static str),
@@ -41,6 +41,10 @@ pub enum Error {
     Extrema2(occt_extrema2::Error),
     /// Propagated error from `occt-brepbuilder`.
     BRepBuilder(occt_brepbuilder::Error),
+    /// Propagated error from `occt-brepbuilder2`.
+    BRepBuilder2(occt_brepbuilder2::Error),
+    /// Propagated error from `occt-gprop`.
+    GProp(occt_gprop::Error),
     /// Propagated error from `occt-geomint`.
     GeomInt(occt_geomint::Error),
     /// Propagated error from `occt-projapprox`.
@@ -70,6 +74,8 @@ impl fmt::Display for Error {
             Error::Extrema(e) => write!(f, "Extrema: {e}"),
             Error::Extrema2(e) => write!(f, "Extrema2: {e}"),
             Error::BRepBuilder(e) => write!(f, "BRepBuilder: {e}"),
+            Error::BRepBuilder2(e) => write!(f, "BRepBuilder2: {e:?}"),
+            Error::GProp(e) => write!(f, "GProp: {e:?}"),
             Error::GeomInt(e) => write!(f, "GeomInt: {e:?}"),
             Error::ProjApprox(e) => write!(f, "ProjApprox: {e:?}"),
             Error::Classify(e) => write!(f, "Classify: {e}"),
@@ -79,6 +85,13 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// True for code that is not ported, here or in a crate below; false for what OCCT throws.
+    pub fn is_not_implemented(&self) -> bool {
+        format!("{self:?}").contains("NotImplemented")
+    }
+}
 
 impl From<occt_gp::Error> for Error {
     fn from(e: occt_gp::Error) -> Self {
@@ -148,5 +161,15 @@ impl From<occt_classify::Error> for Error {
 impl From<occt_brepadaptor::Error> for Error {
     fn from(e: occt_brepadaptor::Error) -> Self {
         Error::BRepAdaptor(e)
+    }
+}
+impl From<occt_brepbuilder2::Error> for Error {
+    fn from(e: occt_brepbuilder2::Error) -> Self {
+        Error::BRepBuilder2(e)
+    }
+}
+impl From<occt_gprop::Error> for Error {
+    fn from(e: occt_gprop::Error) -> Self {
+        Error::GProp(e)
     }
 }

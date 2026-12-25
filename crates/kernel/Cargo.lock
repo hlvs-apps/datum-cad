@@ -445,6 +445,7 @@ dependencies = [
  "occt-geom",
  "occt-geomint",
  "occt-gp",
+ "occt-gprop",
  "occt-int2d",
  "occt-intana",
  "occt-intss",

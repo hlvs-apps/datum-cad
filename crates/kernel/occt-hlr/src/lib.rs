@@ -12,8 +12,6 @@
 //!   polygonal hiding algorithm).
 //! - [`contap`]: `Contap` (analytic and parametric contour/silhouette/outline finder).
 //! - [`hlrbrep`]: `HLRBRep` (exact and polygonal B-Rep hidden-line removal pipeline and shape builders).
-//!
-//! See `docs/occt-hlr.md` for the ported file map, bit-identity notes, quirks, and benchmarks.
 
 #![allow(
     clippy::neg_cmp_op_on_partial_ord,
@@ -29,7 +27,7 @@ pub mod brep_top_adaptor;
 pub mod contap;
 pub mod error;
 pub mod hlralgo;
+pub mod hlrbrep;
 pub mod hlrtopobrep;
-// pub mod hlrbrep;
 
 pub use error::{Error, Result};
