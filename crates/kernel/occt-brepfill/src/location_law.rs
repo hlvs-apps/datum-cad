@@ -185,7 +185,7 @@ impl LocationLaw {
                 n2.rotate(&axe, alpha);
                 let angle = n2.angle_with_ref(&n1, &t1)?;
                 let mut r = Mat::default();
-                let _ = r.set_rotation(oz, angle);
+                r.set_rotation(oz, angle)?;
                 r
             };
             self.my_laws[ipath].set_trsf(&trsf);
@@ -446,9 +446,7 @@ impl LocationLaw {
         let (m1, v1, dm1, dv1, m2, v2, dm2, dv2, ok_d1, e) = if index > 0 && index < n {
             let (_, last) = self.my_laws[index - 1].get_domain();
             let d1_a = self.my_laws[index - 1]
-                .d1(last, &mut bid1, &mut bid2)
-                .ok()
-                .flatten();
+                .d1(last, &mut bid1, &mut bid2)?;
             let (m1, v1, mut dm1, mut dv1, mut ok) = if let Some((m, v, dm, dv)) = d1_a {
                 (m, v, dm, dv, true)
             } else {
@@ -460,9 +458,7 @@ impl LocationLaw {
             let (first, _) = self.my_laws[index].get_domain();
             let (m2, v2, dm2, dv2) = if ok {
                 if let Some((m, v, dm, dv)) = self.my_laws[index]
-                    .d1(first, &mut bid1, &mut bid2)
-                    .ok()
-                    .flatten()
+                    .d1(first, &mut bid1, &mut bid2)?
                 {
                     (m, v, dm, dv)
                 } else {
@@ -487,9 +483,7 @@ impl LocationLaw {
             }
             let (_, last) = self.my_laws[n - 1].get_domain();
             let d1_a = self.my_laws[n - 1]
-                .d1(last, &mut bid1, &mut bid2)
-                .ok()
-                .flatten();
+                .d1(last, &mut bid1, &mut bid2)?;
             let (m1, v1, dm1, dv1, ok) = if let Some((m, v, dm, dv)) = d1_a {
                 (m, v, dm, dv, true)
             } else {
@@ -501,9 +495,7 @@ impl LocationLaw {
             let (first, _) = self.my_laws[0].get_domain();
             let (m2, v2, dm2, dv2) = if ok {
                 if let Some((m, v, dm, dv)) = self.my_laws[0]
-                    .d1(first, &mut bid1, &mut bid2)
-                    .ok()
-                    .flatten()
+                    .d1(first, &mut bid1, &mut bid2)?
                 {
                     (m, v, dm, dv)
                 } else {
