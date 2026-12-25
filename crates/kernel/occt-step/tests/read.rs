@@ -216,7 +216,8 @@ fn read_golden(name: &str, allowed: usize) {
         (a, b) = (a.iter().filter(|l| !b.contains(l)).cloned().collect(), b.iter().filter(|l| !a.contains(l)).cloned().collect());
         let null: Vec<String> = b.iter().filter_map(|l| l.strip_prefix("0 ").map(str::to_owned)).collect();
         let text_of = |l: &str| l.split_once(' ').map(|(_, t)| t.to_owned()).unwrap_or_default();
-        b.retain(|l| !(l.starts_with("0 ") && log.iter().any(|m| text_of(m) == l[2..])));
+        let here = plain(&log);
+        b.retain(|l| !(l.starts_with("0 ") && here.iter().any(|m| text_of(m) == l[2..])));
         a.retain(|l| !null.contains(&text_of(l)));
         // A face of triangles that cannot be read is told, where OCCT adds the one before it once more.
         let twice = a.iter().any(|l| l.ends_with("face if not mapped to TopoDS")) && !b.iter().any(|l| l.ends_with("face if not mapped to TopoDS"));
@@ -384,7 +385,7 @@ fn same_shapes_as_occt_for_many_files() {
     read_golden("step_read_files", 1);
 }
 
-/// The files that the names in a golden lead to, for a look at a folder of files:
+/// The files that the names in a golden lead to, for a look at a folder of files (`oracle/step_corpus.py`):
 /// `STEP_READ_GOLDEN=file.json cargo test ... --ignored files_of_a_folder`.
 #[test]
 #[ignore = "needs STEP_READ_GOLDEN"]

@@ -2,7 +2,7 @@
 //   step_write             some of the shapes made here, each with settings of its own
 //   step_write all         all of them
 //   step_write FILE...     the shapes of .brep files, each with a few settings that depend on its place in the list
-// {"name":N,"input":[BREP,..],"modes":[M,..],"set":{NAME:VALUE,..},"status":[S,..],"output":TEXT,"parts":[TEXT,..]}: the
+// {"name":N,"input":[BREP,..],"modes":[M,..],"set":{NAME:VALUE,..},"status":[S,..],"output":TEXT,"parts":[TEXT,..],"messages":[TEXT,..]}: the
 // shapes are transferred one after the other into one file. PARTS: for each part of the first shape, in the order of
 // TopExp::MapShapes, its results: `v` if there was a message before the first one, then CLASS#NUMBER for an entity, `S` for
 // a shape, `L` for a list.
@@ -179,6 +179,10 @@ static std::string run(const Case &c) {
     TopExp::MapShapes(shapes[0], map);
     const occ::handle<Transfer_FinderProcess> fp = writer.WS()->TransferWriter()->FinderProcess();
     for (int i = 1; i <= map.Extent(); ++i) answer += (i > 1 ? "," : "") + step::json(results(fp, model, map(i)));
+    answer += "],\"messages\":[";
+    const char *comma = "";
+    for (int i = 1; i <= fp->NbMapped(); ++i)
+      for (int k = 1; k <= fp->MapItem(i)->Check()->NbFails(); ++k) answer += comma + step::json(fp->MapItem(i)->Check()->CFail(k)), comma = ",";
     answer += "]";
     for (size_t at = 0; at < answer.size();) {
       const ssize_t n = write(ends[1], answer.data() + at, answer.size() - at);
