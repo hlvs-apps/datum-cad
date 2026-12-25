@@ -7,7 +7,7 @@ use occt_bspl::plib;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_convert::ParameterisationType;
 use occt_geom::{BSplineCurve, Curve, GeomCurve, HCurve};
-use occt_gp::{precision, Pnt, Vec3, XYZ};
+use occt_gp::{Pnt, Vec3, XYZ};
 
 use crate::error::{Error, Result};
 use crate::plib_hermit_jacobi::hermite_coefficients;
