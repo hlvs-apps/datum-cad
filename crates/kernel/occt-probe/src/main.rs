@@ -408,7 +408,16 @@ fn build(n: &Node) -> R<Shape> {
                 t(b.shape())?.clone()
             }
         }
-        "fillet2d" => return Err("not ported: BRepFilletAPI_MakeFillet2d".into()),
+        "fillet2d" => {
+            let f = t(Face::try_from(kid(0)?))?;
+            let mut m = t(occt_fillet2d::MakeFillet2d::new(&f))?;
+            let mut corners = IndexedMapOfShape::new();
+            top_exp::map_shapes(&f, ShapeEnum::Vertex, &mut corners);
+            for v in corners.iter() {
+                t(m.add_fillet(&t(occt_topo::topods::vertex(v))?, x(0)))?;
+            }
+            t(m.shape())?.as_shape().clone()
+        }
         "shell" => {
             let s = kid(0)?;
             let mut top = (f64::MIN, None);
