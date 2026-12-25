@@ -236,6 +236,19 @@ fn many_flat_faces_with_parallels_for_borders() {
     golden("hlr_check_parallels");
 }
 
+/// Bolts with threads, brackets, text, gears, springs, steps along a helix; bodies that touch each other; loose lines
+/// beside bodies.
+#[test]
+fn designs_bodies_that_touch_and_loose_lines() {
+    golden("hlr_check_designs_few");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_designs_bodies_that_touch_and_loose_lines() {
+    golden("hlr_check_designs");
+}
+
 /// Here OCCT leaves out a piece of an outline, because it reads past the end of its list of lines (DEPARTURES.md,
 /// `fill_pnts_in_holes`). An outline runs where the normal of the face turns away from the view, and there it does so
 /// between the parameters 0.0905 and 0.0925. (Of this wild face OCCT and the port both miss other, small outlines.)

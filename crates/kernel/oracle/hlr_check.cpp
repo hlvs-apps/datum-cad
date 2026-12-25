@@ -2,11 +2,15 @@
 // seed: the bodies as text, the view, and for every kind of line the number of edges and a sum over the text of the
 // compound; with `full` the texts themselves, with `bodies` no drawing. OCCT crashes or does not end on some seeds, so run
 // a few at a time. Families: plate housing solids splines sheets moved prims sweeps odd offsets parallels known groups, mesh
-// and meshes for HLRBRep_PolyAlgo, file:<path> for a .brep file and parts:<path> for its solids as bodies of their own.
+// and meshes for HLRBRep_PolyAlgo, design ramp sized touching lines seams (hlr_designs.hxx), file:<path> for a .brep file and
+// parts:<path> for its solids as bodies of their own. at:<path> draws given bodies from given views, line <seed> (from 0)
+// of a file with a name, the number of iso lines, the focus (0: none), the direction, the X axis, the origin, the scale
+// and .brep files.
 // The goldens hlr_check, hlr_check_few, hlr_check_faults and hlr_check_faulty hold cases of all of them, hlr_known the
 // seeds 1 to 320 of known and hlr_known_few 39 91 134 156 190 193 277 of them, hlr_check_parallels those of the seeds 1 to
 // 400 of parallels that have a parallel on a flat face, hlr_check_parallels_few some of these, and hlr_check_lost_outline
-// seed 330.
+// seed 330. hlr_check_designs and hlr_check_designs_few hold cases of the families of hlr_designs.hxx, hlr_mesh_truth
+// some of its seams with `full`.
 #include "hlr_common.hxx"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
@@ -49,7 +53,9 @@
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <optional>
 using namespace oracle;
 
 namespace {
@@ -568,6 +574,9 @@ std::vector<hlr::Body> group(Rnd& r) {
   return v;
 }
 
+}  // namespace
+#include "hlr_designs.hxx"
+namespace {
 struct Look { gp_Dir n, x; bool persp; double focus; gp_Pnt at; double scale; };
 Look look(Rnd& r, const std::vector<hlr::Body>& on) {
   Look l{Z, gp_Dir(1, 0, 0), r.one_in(8), 0};
@@ -629,6 +638,7 @@ int main(int argc, char** argv) {
   const std::vector<std::pair<std::string, std::function<TopoDS_Shape(Rnd&)>>> families = {
     {"plate", plate}, {"housing", housing}, {"solids", solids}, {"splines", splines}, {"sheets", sheets},
     {"moved", moved}, {"prims", prims}, {"sweeps", sweeps}, {"odd", odd}, {"offsets", offsets}, {"parallels", parallels},
+    {"design", design}, {"ramp", ramp}, {"sized", sized},
     {"mesh", [](Rnd& r) { return r.one_in(4) ? offsets(r) : r.one_in(6) ? odd(r) : any(r); }}};
   uint64_t base = sum(family);
   Out out;
@@ -637,9 +647,37 @@ int main(int argc, char** argv) {
     Rnd r(base * 31 + uint64_t(seed) * 7919);
     std::cerr << family << " " << seed << std::endl;
     std::vector<hlr::Body> on;
-    std::string recipes;
+    std::string recipes, name;
+    std::optional<Look> given;
+    int given_iso = 0;
     try {
       if (family == "groups" || family == "meshes") on = group(r);
+      else if (family == "touching") on = touching(r);
+      else if (family == "lines") on = with_lines(r);
+      else if (family == "seams") {
+        gp_Dir n, x;
+        on = seams(r, n, x);
+        given = Look{n, x, false, 0, gp_Pnt(0, 0, 0), 1};
+        name = "seams-" + std::to_string(seed);
+      }
+      else if (family.rfind("at:", 0) == 0) {
+        std::ifstream l(family.substr(3));
+        std::string t;
+        for (long k = 0; k <= seed; k++) std::getline(l, t);
+        if (t.empty()) break;
+        std::istringstream i(t);
+        double n[12];
+        i >> name;
+        for (double& x : n) i >> x;
+        given = Look{gp_Dir(n[2], n[3], n[4]), gp_Dir(n[5], n[6], n[7]), n[1] > 0, n[1] > 0 ? n[1] : 0, gp_Pnt(n[8], n[9], n[10]), n[11]};
+        given_iso = int(n[0]);
+        for (std::string f; i >> f;) {
+          TopoDS_Shape s;
+          BRep_Builder bb;
+          BRepTools::Read(s, f.c_str(), bb);
+          on.push_back(hlr::body("b", s));
+        }
+      }
       else if (family.rfind("file:", 0) == 0 || family.rfind("parts:", 0) == 0) {
         const bool parts = family[0] == 'p';
         TopoDS_Shape f;
@@ -671,10 +709,10 @@ int main(int argc, char** argv) {
         b.shape.Nullify();
         BRepTools::Read(b.shape, i, bb);
       }
-    Look w = look(r, on);
+    Look w = given ? *given : look(r, on);
     if (family == "odd" && r.one_in(2)) { w.at = gp_Pnt(r.u(-9, 9), r.u(-9, 9), r.u(-9, 9)); w.scale = r.u(0.1, 5); }
-    const int iso = r.one_in(6) ? r.i(1, 4) : 0;
-    std::string s = "{\"id\":" + str(family + "-" + std::to_string(seed)) + ",\"bodies\":[";
+    const int iso = given ? given_iso : r.one_in(6) ? r.i(1, 4) : 0;
+    std::string s = "{\"id\":" + str(given ? name : family + "-" + std::to_string(seed)) + ",\"bodies\":[";
     for (size_t k = 0; k < on.size(); k++) s += (k ? "," : "") + hlr::quoted(on[k].text);
     s += "],\"n\":" + arr({w.n.X(), w.n.Y(), w.n.Z()}) + ",\"x\":" + arr({w.x.X(), w.x.Y(), w.x.Z()}) + ",\"persp\":" + (w.persp ? "true" : "false")
       + ",\"focus\":" + num(w.focus) + ",\"iso\":" + num(iso)
@@ -712,7 +750,7 @@ int main(int argc, char** argv) {
         for (const TopoDS_Shape& o : of)
           for (int k = 1; k <= 5; k++)
             for (int m = 0; m < 4; m++) put(t.CompoundOfEdges(o, HLRBRep_TypeOfResultingEdge(k), m < 2, m % 2 == 1));
-        if (r.one_in(5) && !w.persp) {
+        if (r.one_in(5) && !w.persp && !given) {
           HLRAppli_ReflectLines rl(on[0].shape);
           rl.SetAxes(w.n.X(), w.n.Y(), w.n.Z(), 0, 0, 0, w.x.X(), w.x.Y(), w.x.Z());
           rl.Perform();

@@ -14,6 +14,9 @@ PARTS = {
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
+    # These take a family or seeds, and OCCT crashes on some of them: see the top of each file.
+    "hlr_check": {},
+    "hlr_calls": {},
     "geom_grid": {"geom_grid": ["2"], "geom_grid_many": ["400"]},
     "intss_impimp": {"intss_impimp": ["0"], "intss_impimp_ct": ["1"], "intss_impimp_cycy": ["2"], "intss_impimp_cycy2": ["3"]},
     "intss_inter": {"intss_inter_gg": ["0"], "intss_inter_inf": ["1"], "intss_inter_gp": ["2"], "intss_inter_pp": ["3"],
