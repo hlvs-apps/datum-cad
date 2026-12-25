@@ -270,6 +270,32 @@ fn within_reach_or_not() {
     }
 }
 
+/// Whether a point is in a solid, also one near its wall or in a corner of its box.
+#[test]
+fn a_point_in_a_solid() {
+    let mut r = Random(41);
+    let (mut inside, mut told) = (0, 0);
+    for k in 0..300 {
+        let a = r.solid(4.0);
+        let body = Body::new(&a.shape()).unwrap();
+        let on = a.points(12);
+        for i in 0..40 {
+            let p = on[(r.next() * on.len() as f64) as usize];
+            let off = if i % 2 == 0 { 3.0 } else { 1e-3 };
+            let p = [0, 1, 2].map(|j| p[j] + r.within(-off, off));
+            let (near, right) = a.from(p);
+            if near < 1e-6 {
+                continue;
+            }
+            let Some(said) = body.holds(p).unwrap() else { continue };
+            assert_eq!(said, right, "{k}: {p:?}, {near} from\n{a:?}");
+            inside += usize::from(right);
+            told += 1;
+        }
+    }
+    assert!(told > 11_900 && inside > 2000, "{told} told, {inside} inside");
+}
+
 /// Two that nearly touch, anywhere on them, are told from two that do. (Of long pieces that lie nearly in one plane the
 /// search once never saw the end.)
 #[test]

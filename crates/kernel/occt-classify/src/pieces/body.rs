@@ -10,7 +10,7 @@ use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
 use super::geometry::{is_plane, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
-use super::vec3::{add, dot, length, times, V};
+use super::vec3::{add, dot, length, sub, times, V};
 use crate::{Error, Result};
 
 /// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
@@ -210,6 +210,31 @@ impl Part {
     /// The same, and not on the outline of the face.
     pub fn is_within(&self, sheet: &Sheet, at: At) -> Result<bool> {
         self.trim().map_or(Ok(true), |trim| trim.is_within(sheet.on_surface(at)))
+    }
+
+    /// Whether the face goes on around `at`, or not. Nothing where its outline is nearer than `room` (mm).
+    pub fn is_clear(&self, sheet: &Sheet, at: At, room: f64) -> Result<Option<bool>> {
+        let jet = sheet.geometry.jet(at)?;
+        let within = self.is_within(sheet, at)?;
+        for i in 0..2 {
+            for side in [-room, room] {
+                let mut beside = at;
+                beside[i] += side / length(jet.d[i]).max(1e-12);
+                let [from, to] = sheet.range[i];
+                if beside[i] < from || beside[i] > to {
+                    // Past the seam of a surface that closes on itself it goes on; else here is its edge.
+                    let mut other = at;
+                    (beside[i], other[i]) = (from, to);
+                    let step = sub(sheet.geometry.jet(beside)?.p, sheet.geometry.jet(other)?.p);
+                    if within && length(step) > 1e-6 {
+                        return Ok(None);
+                    }
+                } else if self.is_within(sheet, beside)? != within {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(within))
     }
 
     fn trim(&self) -> Option<&Trim> {

@@ -6,9 +6,9 @@ use occt_bnd::{brep_bnd_lib, BndBox};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_gp::Lin;
 use occt_topo::brep::tool as bt;
-use occt_topo::{Edge, Explorer, Face, ShapeEnum, Vertex};
+use occt_topo::{Edge, Explorer, Face, Orientation, ShapeEnum, Vertex};
 
-use super::body::{Node, Part, Piece, Sheet};
+use super::body::{Body, Node, Part, Piece, Sheet};
 use super::geometry::At;
 use super::vec3::{cross, dot, length, sub, times, V};
 use crate::Result;
@@ -64,14 +64,19 @@ impl Line {
     /// `l` between two of its parameters.
     pub fn new(l: &Lin, reach: [f64; 2]) -> Line {
         let (p, d) = (l.location(), l.direction());
-        let way = [d.x(), d.y(), d.z()];
+        Line { reach, ..Line::from([p.x(), p.y(), p.z()], [d.x(), d.y(), d.z()]) }
+    }
+
+    /// All that lies ahead of `from`.
+    fn from(from: V, way: V) -> Line {
         // Square to the axis that it is farthest from.
         let k = (0..3).min_by(|&i, &j| way[i].abs().total_cmp(&way[j].abs())).unwrap_or(0);
+        let way = times(way, 1.0 / length(way));
         let mut other = [0.0; 3];
         other[k] = 1.0;
         let a = cross(way, other);
         let a = times(a, 1.0 / length(a));
-        Line { from: [p.x(), p.y(), p.z()], way, aside: [a, cross(way, a)], reach }
+        Line { from, way, aside: [a, cross(way, a)], reach: [0.0, f64::INFINITY] }
     }
 
     /// How far a way leads aside.
@@ -166,6 +171,80 @@ impl Crosser {
         Ok(Met::Crosses(found))
     }
 }
+
+impl Body {
+    /// Whether `p`, which is on none of its faces, lies in the solid that this is. Nothing where no line from there tells: all
+    /// pass too near an edge, or the faces that a line meets do not turn in and out one after the other.
+    pub fn holds(&self, p: V) -> Result<Option<bool>> {
+        // (None of them stands square on what is usual in a part.)
+        const WAYS: [V; 6] = [
+            [0.5377, 0.6213, 0.5701],
+            [-0.7071, 0.3391, 0.6205],
+            [0.2113, -0.8931, 0.3971],
+            [-0.4423, -0.5219, -0.7294],
+            [0.8327, -0.2741, -0.4811],
+            [-0.1409, 0.7703, -0.6219],
+        ];
+        for way in WAYS {
+            let line = Line::from(p, way);
+            let Some(mut met) = self.met(&line)? else { continue };
+            met.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // From inside the line goes out first, then in and out again.
+            let inside = met.len() % 2 == 1;
+            let turns = met.iter().rev().enumerate().all(|(k, (_, out))| *out == (k % 2 == 0));
+            if turns {
+                return Ok(Some(inside));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Where the line goes through its faces, and whether it goes out there. Nothing where that is not certain.
+    fn met(&self, line: &Line) -> Result<Option<Vec<(f64, bool)>>> {
+        let mut met = Vec::new();
+        let mut open: Vec<&Node> = self.root().into_iter().collect();
+        let mut looks = 0;
+        while let Some(node) = open.pop() {
+            if self.part_of(node).is_some_and(|part| part.parameters < 2) || misses(node, line) {
+                continue;
+            }
+            let (Some(piece), Some(part)) = (node.piece(), self.part_of(node)) else {
+                open.extend(self.below(node, 0)?);
+                continue;
+            };
+            let Some(sheet) = part.sheet(piece).filter(|sheet| sheet.geometry.parameters() == 2) else { continue };
+            if once_at_most(node, piece, line) {
+                match settle(sheet, piece, line)? {
+                    Settled::At(crossing) => {
+                        let Some(on_face) = part.is_clear(sheet, crossing.parameters, CLEAR)? else { return Ok(None) };
+                        // (On the border of two pieces it is found from both.)
+                        let again = |(at, _): &(f64, bool)| (at - crossing.at).abs() < SAME;
+                        if !on_face || crossing.at < 0.0 || met.iter().any(again) {
+                            continue;
+                        }
+                        let jet = sheet.geometry.jet(crossing.parameters)?;
+                        let turned = part.shape.orientation() == Orientation::Reversed;
+                        let out = dot(cross(jet.d[0], jet.d[1]), line.way) > 0.0;
+                        met.push((crossing.at, out != turned));
+                        continue;
+                    }
+                    Settled::Beside => continue,
+                    Settled::Unknown => {}
+                }
+            }
+            looks += 1;
+            if node.reach < POINT || looks > MOST {
+                return Ok(None);
+            }
+            let across = piece.across(node, false);
+            open.extend(self.below(node, across)?);
+        }
+        Ok(Some(met))
+    }
+}
+
+/// A crossing nearer to an edge than this (mm) may belong to the face behind it.
+const CLEAR: f64 = 1e-5;
 
 /// Whether the line passes a piece for certain.
 fn misses(node: &Node, line: &Line) -> bool {

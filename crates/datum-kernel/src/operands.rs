@@ -224,6 +224,11 @@ impl Operand {
 
     /// Whether `p` lies in this solid, and not on its surface.
     fn has(&self, p: &Pnt) -> Answer<bool> {
+        if self.shape.shape_type() == ShapeEnum::Solid {
+            if let Some(inside) = self.body.holds([p.x(), p.y(), p.z()])? {
+                return Ok(inside);
+            }
+        }
         let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
         let side = match &mut *side {
             Some(side) => side,
