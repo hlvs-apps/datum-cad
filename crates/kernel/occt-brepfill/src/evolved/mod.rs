@@ -25,7 +25,7 @@ use occt_brepbuilder2::find_surface::{make_face_wire, FindSurface};
 use occt_brepbuilder2::modifier::{Modifier, TrsfModification};
 use occt_extrema2::ext_cc2d::ExtremaCurveCurve2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, Line2d, TrimmedCurve2d};
-use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HCurve, HSurface, Plane, Surface, TrimmedCurve};
+use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HSurface, Plane, Surface};
 use occt_gp::{gp, precision, Ax1, Ax3, Dir, Dir2d, Pln, Pnt, Pnt2d, Trsf, Vec3};
 use occt_int2d::GInter;
 use occt_mat2d::brep_mat2d::{BisectingLocus, Explorer as MatExplorer, LinkTopoBilo};
@@ -48,7 +48,7 @@ use crate::pipe::Pipe;
 use crate::trim_edge_tool::simple_expression;
 use crate::{Error, Result};
 
-use multi_line::on_plane;
+use multi_line::{on_plane, placed_curve};
 use trim_surface_tool::{Crossing, TrimSurfaceTool};
 
 /// BRepFill_Confusion()
@@ -247,10 +247,7 @@ fn cut_edge_prof(e: &Edge, plane: &HSurface, axis: &HCurve2d, moved: &mut Origin
     let Surface::Plane(pl) = &**plane else {
         return Err(Error::NullObject("BRepFill_Evolved: not a plane"));
     };
-    let (c, loc, f, l) = tool::curve(e);
-    let ct = Curve::Trimmed(TrimmedCurve::with_defaults(c.ok_or(Error::NullObject("BRep_Tool::Curve"))?, f, l)?);
-    let ct: HCurve = Arc::new(ct.transformed(loc.transformation())?);
-    let c = project_on_plane(&ct, pl.position(), pl.position().direction(), false)?.ok_or(Error::NullObject("GeomProjLib::ProjectOnPlane"))?;
+    let c = project_on_plane(&placed_curve(e)?, pl.position(), pl.position().direction(), false)?.ok_or(Error::NullObject("GeomProjLib::ProjectOnPlane"))?;
     let c2d = on_plane(&c, plane)?;
     let (f, l) = (c2d.first_parameter(), c2d.last_parameter());
 

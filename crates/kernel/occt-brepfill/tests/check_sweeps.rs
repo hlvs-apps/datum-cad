@@ -182,7 +182,7 @@ fn outlines_and_paths_of_parts() {
     of_parts("pipe", "pipe", &[]);
     of_parts("loft", "loft", &[]);
     of_parts("ruled", "ruled", &[]);
-    of_parts("draft", "draft", &["draft-1-17-shape", "draft-1-42-shape", "draft-1-51-shape"]); // the faults of check_solids.rs
+    of_parts("draft", "draft", &[]);
 }
 
 /// Along the edges of bodies, the section kept to a face.
@@ -207,11 +207,10 @@ fn sharp_corners() {
 fn walls_that_have_a_name() {
     // A line begins on the axis: DEPARTURES.md, `build_kpart`.
     of_parts("turned_pipeshell", "pipeshell", &["pipeshell-1-12-part", "pipeshell-1-19-part", "pipeshell-1-95-whole", "pipeshell-1-156-part"]);
-    // The same; and lines that lie on the axis, of whose faces OCCT gives an edge; 62 changes from run to run.
-    let on_axis = ["pipe-1-30-part", "pipe-1-33-part", "pipe-1-38-part", "pipe-1-45-part", "pipe-1-52-whole", "pipe-1-62-part", "pipe-1-75-whole", "pipe-1-78-part", "pipe-1-94-part", "pipe-1-100-part", "pipe-1-136-part", "pipe-1-158-whole", "pipe-1-174-whole", "pipe-1-186-part"];
+    // The same; 62 changes from run to run.
+    let on_axis = ["pipe-1-30-part", "pipe-1-33-part", "pipe-1-62-part", "pipe-1-75-whole", "pipe-1-94-part", "pipe-1-158-whole", "pipe-1-174-whole"];
     of_parts("turned_pipe", "pipe", &on_axis);
-    // Two sections at one place, a fault of check_solids.rs.
-    of_parts("turned_loft", "loft", &["loft-1-54-1-3", "loft-1-163-3-2"]);
+    of_parts("turned_loft", "loft", &[]);
 }
 
 // ---- what was wrong once, one test for each kind ---------------------------------------------------------------------

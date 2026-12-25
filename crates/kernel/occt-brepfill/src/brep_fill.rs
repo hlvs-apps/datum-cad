@@ -145,7 +145,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
     };
 
     let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1_par)?;
-    if !same_loc && !l1.is_identity() {
+    if !same_loc {
         curve_transform_inplace(&mut c1, l1.transformation())?;
     }
     let (v1f, v1l) = if edge1.orientation() == Orientation::Reversed {
@@ -157,7 +157,7 @@ pub fn face(edge1: &Edge, edge2: &Edge) -> Result<Face> {
     };
 
     let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2_par)?;
-    if !same_loc && !l2.is_identity() {
+    if !same_loc {
         curve_transform_inplace(&mut c2, l2.transformation())?;
     }
     let (v2f, v2l) = if edge2.orientation() == Orientation::Reversed {
@@ -312,7 +312,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
         };
 
         let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1_par)?;
-        if !same_loc && !l1.is_identity() {
+        if !same_loc {
             curve_transform_inplace(&mut c1, l1.transformation())?;
         }
         let (v1f, v1l) = if edge1.orientation() == Orientation::Reversed {
@@ -324,7 +324,7 @@ pub fn shell(wire1: &Wire, wire2: &Wire) -> Result<Shell> {
         };
 
         let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2_par)?;
-        if !same_loc && !l2.is_identity() {
+        if !same_loc {
             curve_transform_inplace(&mut c2, l2.transformation())?;
         }
         let (v2f, v2l) = if edge2.orientation() == Orientation::Reversed {

@@ -10,14 +10,14 @@ use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, SurfaceOfRevolutionAdap
 use occt_classify::curves_face::TopolTool;
 use occt_extrema2::int_cs::HInter;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HCurve, Line, Shape as Continuity, Surface, SurfaceType, TrimmedCurve};
+use occt_geom::{Curve, CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, HCurve, Line, Shape as Continuity, Surface, SurfaceType};
 use occt_gp::{precision, Ax1, Ax3, Dir, Lin, Pnt, Pnt2d, Vec3};
 use occt_int2d::GInter;
 use occt_topo::brep::tool;
 use occt_topo::top_exp;
 use occt_topo::{Edge, Explorer, Face, ShapeEnum, State};
 
-use super::multi_line::{on_plane, plane_xoy, surface_of, Common, MultiLine};
+use super::multi_line::{on_plane, placed_curve, plane_xoy, surface_of, Common, MultiLine};
 use crate::helpers::point;
 use crate::{Error, Result};
 
@@ -64,10 +64,7 @@ impl TrimSurfaceTool<'_> {
         if tool::degenerated(edge) {
             return self.eval_degenerated(edge, face);
         }
-        let (c, f, l) = tool::curve_transformed(edge)?;
-        let c = c.ok_or(Error::NullObject("BRep_Tool::Curve"))?;
-        let c: HCurve = Arc::new(Curve::Trimmed(TrimmedCurve::with_defaults(c, f, l)?));
-        let mut flat = on_plane(&c, &plane_xoy()?)?;
+        let mut flat = on_plane(&placed_curve(edge)?, &plane_xoy()?)?;
         let mut ac = Geom2dAdaptorCurve::new(&flat)?;
         let mut on_bis = Geom2dAdaptorCurve::new(&handle(self.bis))?;
         let mut inter = GInter::new();

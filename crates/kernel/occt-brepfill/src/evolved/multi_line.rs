@@ -40,6 +40,14 @@ pub(super) fn on_plane(c: &HCurve, plane: &HSurface) -> Result<HCurve2d> {
     curve2d(c, plane)?.ok_or(Error::NullObject("GeomProjLib::Curve2d"))
 }
 
+/// The curve of an edge in its range, where the edge lies. It is moved also without a location, as in OCCT: this makes
+/// the axes of a conic anew, to the last digit.
+pub(super) fn placed_curve(e: &Edge) -> Result<HCurve> {
+    let (c, loc, f, l) = tool::curve(e);
+    let c = Curve::Trimmed(TrimmedCurve::with_defaults(c.ok_or(Error::NullObject("BRep_Tool::Curve"))?, f, l)?);
+    Ok(Arc::new(c.transformed(loc.transformation())?))
+}
+
 /// `BRep_Tool::Surface(F)`: the surface where the face lies.
 pub(super) fn surface_of(f: &Face) -> Result<HSurface> {
     tool::surface_transformed(f)?.ok_or(Error::NullObject("BRep_Tool::Surface"))

@@ -619,17 +619,14 @@ impl Generator {
                     };
 
                     let mut c1 = curve_copy_trimmed(&c1_raw, f1, l1)?;
-                    if !loc1.is_identity() {
-                        curve_transform_inplace(&mut c1, loc1.transformation())?;
-                    }
+                    // Also without a location, as in OCCT: this makes the axes of a conic anew, to the last digit.
+                    curve_transform_inplace(&mut c1, loc1.transformation())?;
                     if edge1.orientation() == Orientation::Reversed {
                         curve_reverse_inplace(&mut c1);
                     }
 
                     let mut c2 = curve_copy_trimmed(&c2_raw, f2, l2)?;
-                    if !loc2.is_identity() {
-                        curve_transform_inplace(&mut c2, loc2.transformation())?;
-                    }
+                    curve_transform_inplace(&mut c2, loc2.transformation())?;
                     if edge2.orientation() == Orientation::Reversed {
                         curve_reverse_inplace(&mut c2);
                     }
