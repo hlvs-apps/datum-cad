@@ -259,6 +259,8 @@ pub(crate) type Unseen = &'static str;
 const TWO_MESHES: Unseen = "a mesh lists none of its holes, and both parts are one";
 /// Of more than [`MAX_PLACES`] places that differ.
 const TOO_MANY: Unseen = "there are more than 64 that differ, and only so many are measured";
+/// Of those that [`only_the_least`] left out, when one that stood for them is none.
+const LEFT_OUT: Unseen = "some seem to hold it, and only one of those was measured";
 /// Of more openings than [`seen::MAX_WORK`] is enough for.
 const TOO_MUCH: Unseen =
     "the search for openings that are not round stopped at its limit, the parts have too many \
@@ -335,6 +337,9 @@ pub(crate) fn places(
             let new = of_kind.filter(|at| !known.iter().any(|l| beside(&l.at, at, 1e-6)));
             others.extend(new.map(|at| Line { at: *at, ..*line }));
         }
+        if found.left_out && !refused.is_empty() {
+            found.unseen = found.unseen.or(Some(LEFT_OUT));
+        }
         if others.len() > MAX_PLACES {
             found.unseen = found.unseen.or(Some(TOO_MANY));
             others.truncate(MAX_PLACES);
@@ -354,7 +359,7 @@ pub(crate) fn places(
     Ok(Places {
         all,
         kinds: found.kinds,
-        limited: unseen.is_some_and(|why| [TOO_MANY, TOO_MUCH].contains(&why)),
+        limited: unseen.is_some_and(|why| [TOO_MANY, LEFT_OUT, TOO_MUCH].contains(&why)),
         unseen,
     })
 }
@@ -431,6 +436,8 @@ struct Lines {
     unseen: Option<Unseen>,
     /// [`openings::Openings::unsure`].
     unsure: bool,
+    /// Whether [`only_the_least`] left some out.
+    left_out: bool,
 }
 
 impl Lines {
@@ -462,9 +469,7 @@ impl Lines {
                 found.end
             };
             let mut kinds = found.kinds;
-            if apart && sought.1.is_none() {
-                only_the_least(&mut kinds);
-            }
+            self.left_out |= apart && sought.1.is_none() && only_the_least(&mut kinds);
             for kind in kinds {
                 let orders = orders(backend, parts, bolt, &kind.ends, order)?;
                 let here = kind.ends.into_iter().zip(orders);
@@ -486,20 +491,31 @@ impl Lines {
     }
 }
 
-/// Of the places where a bolt holds for sure the ones where it gets in the least say all, once for those with a thread
-/// and once for the others: only those are measured, and that it holds at the others, too, is for the [`Proof`].
-fn only_the_least(kinds: &mut Vec<openings::Kind>) {
-    for threaded in [true, false] {
-        let of = |kind: &openings::Kind| kind.holds.1.filter(|_| kind.holds.0 == threaded);
-        let Some(least) = kinds.iter().filter_map(of).reduce(f64::min) else {
-            continue;
+/// Of the places where a bolt holds the ones where it gets in the least say all, once for those with a thread and once
+/// for the others: only those are measured (and the least of those that are places for sure), and that it holds at the
+/// others, too, is for the [`Proof`]. Whether there are others.
+fn only_the_least(kinds: &mut Vec<openings::Kind>) -> bool {
+    let all = kinds.len();
+    let least = [true, false].map(|threaded| {
+        let of = |kind: &&openings::Kind| kind.threaded == threaded;
+        let least = |sure: bool| {
+            let those = kinds.iter().filter(of).filter(|kind| kind.sure || !sure);
+            those.filter_map(|kind| kind.holds).reduce(f64::min)
         };
-        let mut first = true;
-        kinds.retain(|kind| match of(kind) {
-            Some(gets) => gets <= least && std::mem::take(&mut first),
-            None => true,
-        });
-    }
+        (threaded, least(true), least(false))
+    });
+    let mut met: Vec<(bool, bool, f64)> = Vec::new();
+    kinds.retain(|kind| {
+        let Some(gets) = kind.holds else { return true };
+        let is = |(threaded, sure, any): &(bool, Option<f64>, Option<f64>)| {
+            *threaded == kind.threaded && (*any == Some(gets) || kind.sure && *sure == Some(gets))
+        };
+        let own = (kind.threaded, kind.sure, gets);
+        let first = least.iter().any(is) && !met.contains(&own);
+        met.push(own);
+        first
+    });
+    kinds.len() < all
 }
 
 /// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, and that the upper
@@ -553,6 +569,7 @@ fn round_lines(
         lines,
         unseen,
         unsure: false,
+        left_out: false,
     })
 }
 

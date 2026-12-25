@@ -18,6 +18,7 @@ use super::seen::{
 use super::{beside, Shank};
 use crate::bearing::in_triangles;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A point on a wall every so many widths of the bolt.
@@ -37,9 +38,11 @@ pub(super) struct Kind {
     /// Those to measure: one, and the ones at both ends of what is not the same at all of them ([`Look::numbers`]).
     pub ends: Alike,
     pub all: Alike,
-    /// Whether the lower part may have a hole of the thread's width there, and how far (mm) the bolt gets in at least,
-    /// where the triangles say for sure that it holds at all of them.
-    pub holds: (bool, Option<f64>),
+    /// How far (mm) the bolt gets in at least, where it holds at all of them whatever is too near to call.
+    pub holds: Option<f64>,
+    /// Whether the lower part may have a hole of the thread's width there, and whether it is sure that they are places.
+    pub threaded: bool,
+    pub sure: bool,
     /// Whether they are in the opening of the upper part that the stack's axis is in.
     pub on_the_axis: bool,
 }
@@ -209,15 +212,29 @@ impl Known {
     }
 
     /// Whether the wall with a foot at `p` and the outwards direction `out` is one of those round such a middle:
-    /// that is as far away as it is from them, but for as much as `off` along the wall and beside it.
-    fn has(&self, level: i64, (p, out): ([f64; 2], [f64; 2]), off: [f64; 2]) -> bool {
+    /// that is as far away as it is from them, but for as much as `off` along the wall and beside it. How far (mm)
+    /// along `line` that goes on.
+    fn has(
+        &self,
+        level: i64,
+        (p, out, line): ([f64; 2], [f64; 2], [f64; 2]),
+        off: [f64; 2],
+    ) -> Option<f64> {
         let mut near = cells_round(p, self.cell)
             .filter_map(|c| self.of.get(&(level, c)))
             .flatten();
-        near.any(|lane| {
+        near.find_map(|lane| {
             let middle = on(p, out, lane.far);
-            let by = less(middle, lane.point(lane.nearest(middle)));
-            cross(out, by).abs() < off[0] && dot(out, by).abs() < off[1]
+            let here = lane.nearest(middle);
+            let by = less(middle, lane.point(here));
+            let is = cross(out, by).abs() < off[0] && dot(out, by).abs() < off[1];
+            let way = dot(lane.along, line);
+            let goes = lane.ends.map(|end| (end - here) * way);
+            is.then_some(if way.abs() > 1.0 - 1e-9 {
+                goes[0].max(goes[1])
+            } else {
+                0.0
+            })
         })
     }
 }
@@ -302,7 +319,9 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
         of: BTreeMap::new(),
     };
     // (Two triangles make a wall, there may be several over each other, and thousands in a round one.)
+    // Those that are over another piece of the part are kept by their height: what is under them may be a foot.
     let mut feet: BTreeMap<(i64, bool, bool), Points> = BTreeMap::new();
+    let mut covered: BTreeMap<i64, Points> = BTreeMap::new();
     for t in &part.triangles {
         let Some(out) = outwards(t) else { continue };
         let slope = out[0].hypot(out[1]);
@@ -351,7 +370,13 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
             let up = if shadow { 0.0 } else { height / storey };
             let side = (up.floor() as i64, out[0] > 0.0, out[1] > 0.0);
             let feet = feet.entry(side).or_insert_with(|| Points::new(0.25 * step));
-            if feet.has(foot) || known.has(level, (foot, out), off) {
+            let covered = covered.entry((height / SAME_MM).round() as i64);
+            let covered = covered.or_insert_with(|| Points::new(0.25 * step));
+            if feet.has(foot) || covered.has(foot) {
+                continue;
+            }
+            if let Some(on_to) = known.has(level, (foot, out, line), off) {
+                s = s.max(along_the_wall + on_to);
                 continue;
             }
             if work.is_too_much() {
@@ -360,6 +385,7 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
             let from = on(foot, out, 1e-3);
             // (Most of a curved face is over another piece of that, and so is a wall over a step in it.)
             if part.far(above, from, 1e-9, work) < 1e-9 {
+                covered.put(foot);
                 continue;
             }
             feet.put(foot);
@@ -561,14 +587,17 @@ impl Found {
         }
         let mut once = Points::new(1e-6);
         found.retain(|at| once.add(*at));
-        let threaded = self.looked.iter().any(|(_, look)| look.threaded);
-        let gets = |look: &Look| look.numbers.first().copied().filter(|_| look.sure);
-        let gets: Option<Vec<f64>> = self.looked.iter().map(|(_, look)| gets(look)).collect();
-        let least = gets.and_then(|all| all.into_iter().reduce(f64::min));
+        let least = self
+            .looked
+            .iter()
+            .map(|(_, look)| look.gets)
+            .reduce(f64::min);
         Kind {
             ends: found,
             all: self.all,
-            holds: (threaded, least.filter(|least| *least > NEAR_MM)),
+            holds: least.filter(|least| *least > NEAR_MM),
+            threaded: self.looked.iter().any(|(_, look)| look.threaded),
+            sure: self.looked.iter().all(|(_, look)| look.sure),
             on_the_axis,
         }
     }
@@ -672,14 +701,16 @@ pub(super) fn openings(
         }))
     };
     let mut kinds: BTreeMap<(bool, Vec<i64>), Found> = BTreeMap::new();
-    let mut known = Points::new(SAME_MM);
+    let known = RefCell::new(Points::new(SAME_MM));
     let of_lower = of_lower.iter().map(|lane| (lane, false));
     for (lane, of_upper) in of_lower.chain(of_upper.iter().map(|lane| (lane, true))) {
         let look = |s: f64| match of_upper {
             true => two.in_the_upper(lane.point(s), most),
             false => {
                 let at = two.under_the_upper(lane, s, most)?;
-                Some((at, two.look(at)?))
+                // (All that are under the same opening of the upper part come to the same place.)
+                let is_known = known.borrow().has(at);
+                (!is_known).then(|| Some((at, two.look(at)?))).flatten()
             }
         };
         let other = if of_upper { &two.lower } else { &two.upper };
@@ -709,7 +740,8 @@ pub(super) fn openings(
                         next = (to, there);
                     }
                 }
-                let is_new = known.add(*at) && !taken.iter().any(|t| beside(t, at, SAME_MM));
+                let is_new =
+                    known.borrow_mut().add(*at) && !taken.iter().any(|t| beside(t, at, SAME_MM));
                 if is_new || alike.len() > 1 {
                     let Some(on_the_axis) = on_the_axis(*at) else {
                         return Ok(taken_too_long);
@@ -724,7 +756,9 @@ pub(super) fn openings(
                         let kind = Kind {
                             ends: vec![*at],
                             all: vec![*at],
-                            holds: (false, None),
+                            holds: None,
+                            threaded: look_here.threaded,
+                            sure: look_here.sure,
                             on_the_axis,
                         };
                         return Ok(Openings {
@@ -848,7 +882,8 @@ mod tests {
             ]
         };
         let (lanes, work) = found((0..100).flat_map(|k| vent(at(k))).collect(), 60.0);
-        assert!(lanes.is_empty() && work < 100 * 100_000, "{work}");
+        // (Each facet of the wall under the rounded edge is asked once, too.)
+        assert!(lanes.is_empty() && work < 100 * 120_000, "{work}");
         let hole = |k: i32| wall(at(k), &circle(1.7, 60), [0.0, 4.0], 1.0);
         for shadow in [true, false] {
             let holes = (0..100).flat_map(hole).collect();

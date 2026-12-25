@@ -101,11 +101,6 @@ impl Part {
             is_mesh,
         }
     }
-
-    /// The radius within which a wall of it counts that stands within this width of the bolt for sure.
-    fn sure(&self, width: f64) -> f64 {
-        0.5 * width - if self.is_mesh { CHORD_MM } else { 0.0 }
-    }
 }
 
 /// A wall seen from a point.
@@ -330,6 +325,11 @@ enum Thread {
 }
 
 impl Around {
+    /// The radius within which a wall of it counts as one within this width of the bolt.
+    fn within(&self, width: f64) -> f64 {
+        0.5 * width - if self.is_mesh { CHORD_MM } else { 0.0 }
+    }
+
     fn nearest(&self, h: f64) -> f64 {
         let each = self.near.iter().map(|w| w.far + w.off);
         each.fold(f64::INFINITY, f64::min) + h
@@ -711,26 +711,39 @@ impl Proof {
     fn look(&mut self, k: usize, square: &mut Square) -> Is {
         let h = square.half * std::f64::consts::SQRT_2;
         let [upper, lower] = self.reaches();
-        let l = self.around(k, 1, &square.near[1].clone(), square.at, h + lower);
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let corners = corners.map(|c| c.map(|x| x * square.half));
+        let covers = |w: &&Near| w.far == 0.0 && corners.iter().all(|c| over(&w.t, *c).is_some());
+        let core = self.core();
+        let covered = |u: &Around| u.nearest(h) < core || u.near.iter().any(|w| covers(&w));
+        // (The part that tells more is looked at first: most small squares are under the upper one.)
+        let of_upper = |proof: &mut Proof| {
+            let u = proof.around(k, 0, &square.near[0], square.at, h + upper);
+            (!covered(&u)).then_some(u)
+        };
+        let mut u = None;
+        if !self.threaded || h <= core {
+            u = of_upper(self);
+            if u.is_none() {
+                return Is::Done;
+            }
+        }
+        let l = self.around(k, 1, &square.near[1], square.at, h + lower);
         let thread = 0.5 * self.bolt.thread();
         // (Far from every wall of the lower part there is no hole in it.)
         let near = |w: &Near| !w.level && w.far - w.off <= thread + h;
         if self.threaded && !l.near.iter().any(near) {
             return Is::Done;
         }
-        let u = self.around(k, 0, &square.near[0].clone(), square.at, h + upper);
-        square.near = [&u, &l].map(|a| Rc::new(a.near.iter().map(|w| w.id).collect()));
-        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
-        let corners = corners.map(|c| c.map(|x| x * square.half));
-        let covers = |w: &&Near| w.far == 0.0 && corners.iter().all(|c| over(&w.t, *c).is_some());
-        if u.nearest(h) < self.core() || u.near.iter().any(|w| covers(&w)) {
+        let Some(u) = u.or_else(|| of_upper(self)) else {
             return Is::Done;
-        }
+        };
+        square.near = [&u, &l].map(|a| Rc::new(a.near.iter().map(|w| w.id).collect()));
         let least = self.planes[k].parts[1].top - self.bolt.least_hole() + 0.02;
         if !self.threaded && l.near.iter().filter(covers).any(|w| w.low > least) {
             return Is::Done;
         }
-        if h > self.core() {
+        if h > core {
             return Is::Open(None);
         }
         let half = 0.5 * self.bolt.nominal;
@@ -855,7 +868,7 @@ impl Proof {
 
     /// Whether the upper part may have something under the head on both sides of a point.
     fn may_bear(&self, u: &Around, h: f64) -> bool {
-        let r = 0.5 * self.bolt.bears;
+        let r = u.within(self.bolt.bears);
         let near = u.near.iter().filter(|w| !w.level);
         let all = near.filter_map(|w| may_see(&w.t.map(flat), h + w.off, r));
         both_sides(gaps(all.collect())) && {
@@ -960,7 +973,7 @@ impl Proof {
     /// Whether the lower part may have a thread at a point within `h` that begins below the bolt's tip: gone over from
     /// the head down. `but`: not in the hole that goes straight down at this height.
     fn thread(&self, l: &Around, seat: &Seat, h: f64, but: Option<f64>) -> Thread {
-        let r = 0.5 * self.bolt.thread();
+        let r = l.within(self.bolt.thread());
         let in_thread = seat.tip + HOLDS_MM;
         let heights = l.heights(r + h, seat.under[1]);
         let may = |ends: [f64; 2]| l.may(ends, (h, r, self.core()), all_round);
@@ -1023,7 +1036,7 @@ impl Proof {
         (h, width): (f64, f64),
         is: fn([f64; 2]) -> bool,
     ) -> impl Iterator<Item = f64> + 'a {
-        let r = 0.5 * width - if l.is_mesh { CHORD_MM } else { 0.0 };
+        let r = l.within(width);
         let [low, high] = [seat.tip + HOLDS_MM, seat.under[0]];
         let heights = l.heights(r + h, high);
         let ends = heights.into_iter().scan(f64::INFINITY, |over, z| {
@@ -1106,7 +1119,7 @@ impl Proof {
         let u = self.around(k, 0, &near[0], at, upper);
         let l = self.around(k, 1, &near[1], at, lower);
         self.looked += 50 * (u.near.len() + l.near.len());
-        let r = self.planes[k].parts[0].sure(self.bolt.bears);
+        let r = u.within(self.bolt.bears);
         let clear = |a: &Around, ends: [f64; 2], r: f64| {
             a.far_between(ends).all(|(far, off)| far - off > r)
         };

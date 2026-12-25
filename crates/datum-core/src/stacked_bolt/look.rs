@@ -9,8 +9,8 @@
 use super::seen::{outwards, Seen, Triangle, Work};
 use super::{hole, under_the_head, Shank};
 use crate::bearing::{
-    any_of_triangles, highest_of_all, highest_of_mesh, of_triangles, washer_seat, Footprint, Of,
-    Stretch, CHORD_MM,
+    any_of_triangles, highest_of_all, highest_of_mesh, of_triangles, round, seen_between,
+    washer_seat, Footprint, Lies, Of, Stretch, CHORD_MM,
 };
 use crate::collide::closest_pt_tri;
 
@@ -39,8 +39,10 @@ pub(super) struct Look {
     pub inside: bool,
     /// Which way each comparison goes.
     pub kind: Vec<i64>,
-    /// How far the bolt gets into the thread (or the hole; less than 0: how far it is from there), and how near
-    /// those are that are too near to call: as many as any other of its kind has.
+    /// How far (mm) the bolt gets into the thread, or the hole (less than 0: how far it is from there): the less of
+    /// two, where it depends on walls that are too near to call.
+    pub gets: f64,
+    /// The same, and how near those are that are too near to call: as many as any other of its kind has.
     pub numbers: Vec<f64>,
 }
 
@@ -59,6 +61,7 @@ impl Look {
             floor: f64::NEG_INFINITY,
             inside: true,
             kind: Vec::new(),
+            gets: 0.0,
             numbers: Vec::new(),
         }
     }
@@ -240,6 +243,9 @@ impl Two {
                 return None;
             }
         }
+        if !self.threads_only && self.apart && self.keeps_it_out(&here) {
+            return None;
+        }
         let found = self.read(at, &here);
         // Walls that are in one of the widths that count by their triangles, and by the kernel maybe not.
         let core = 0.5 * bolt.core() - CHORD_MM;
@@ -267,6 +273,7 @@ impl Two {
         let mut both = of_both.reduce(|mut a, b| {
             a.threaded |= b.threaded;
             a.inside &= b.inside;
+            a.gets = a.gets.min(b.gets);
             a.kind.extend(b.kind);
             a.numbers.extend(b.numbers);
             a
@@ -275,6 +282,27 @@ impl Two {
         each.into_iter().for_each(|there| both.is(there));
         edges.into_iter().for_each(|off| both.compare_any(off));
         Some(both)
+    }
+
+    /// Whether the core of a bolt would cut into the lower part before its tip is in place, and there is no thread over
+    /// that: then it does not stand there. (Most of what is under a slot is a floor or a wall.)
+    fn keeps_it_out(&self, here: &Around) -> bool {
+        let Some(seat) = self.seat(here, &mut Look::new()) else {
+            return false;
+        };
+        let under = seat + self.bolt.washer;
+        let core = Footprint {
+            inner: 0.0,
+            outer: 2.0 * self.least_room(1),
+        };
+        let floor = highest_of_all(&here.parts[1], core, under);
+        let Some(floor) = floor.filter(|z| *z > under - self.bolt.length + NEAR_MM) else {
+            return false;
+        };
+        let walls = here.parts[1].iter().zip(&here.far[1]);
+        let near = walls.filter(|(_, far)| **far <= self.of_a_thread());
+        let near: Vec<Triangle> = near.map(|(t, _)| *t).collect();
+        round(&seen_between(&near, [floor - NEAR_MM, under])) != Some(Lies::Round)
     }
 
     /// How high the head of a bolt on the line sits, or its washer ([`crate::bearing::bearing_face`]).
@@ -360,9 +388,8 @@ impl Two {
                 round().next()?.high - tip
             })
         });
-        found
-            .numbers
-            .push(gets.into_iter().flatten().next().unwrap_or(0.0));
+        found.gets = gets.into_iter().flatten().next().unwrap_or(0.0);
+        found.numbers.push(found.gets);
         for stretches in [thread, wide] {
             found.kind.push(stretches.len() as i64);
             for s in stretches {
