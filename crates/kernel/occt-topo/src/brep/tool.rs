@@ -1,13 +1,14 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRep_Tool (ModelingData/TKBRep/BRep/BRep_Tool.cxx): geometric queries on vertices, edges and faces.
 //!
-//! Not ported: the polygon and triangulation queries. `CurveOnPlane` (the pcurve OCCT computes on the fly for an
+//! `CurveOnPlane` (the pcurve OCCT computes on the fly for an
 //! edge without a stored pcurve on a plane) runs on occt-extrema's GeomProjLib/ProjLib; where OCCT would need an
 //! approximation that occt-extrema does not have (the projection of an offset curve, of a conic seen at an angle
 //! with KeepParametrization), [`curve_on_plane`] returns `Err` and `curve_on_surface` returns `None`.
 
 use super::{CurveRepresentation, Continuity};
 use crate::error::{Error, Result};
+use crate::poly::{mesh_purpose, HTriangulation, Polygon2D, Polygon3D, PolygonOnTriangulation};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_exp::{self, Explorer};
 use crate::top_loc::Location;
@@ -64,7 +65,80 @@ pub fn is_geometric_face(f: &Face) -> bool {
     f.tshape().expect("null face").face_data().expect("BRep_TFace").surface.is_some()
 }
 
+/// BRep_Tool::Triangulation(F, L): the active triangulation, whose nodes are to be moved by L = F.Location().
+pub fn triangulation(f: &Face) -> (Option<HTriangulation>, Location) {
+    triangulation_for(f, mesh_purpose::NONE)
+}
+
+/// BRep_Tool::Triangulation(F, L, MeshPurpose)
+pub fn triangulation_for(f: &Face, purpose: u32) -> (Option<HTriangulation>, Location) {
+    let t = f.tshape().and_then(|t| t.face_data().and_then(|tf| tf.triangulation(purpose).cloned()));
+    (t, f.location().clone())
+}
+
+/// BRep_Tool::Triangulations(F, L)
+pub fn triangulations(f: &Face) -> (Vec<HTriangulation>, Location) {
+    let t = f.tshape().and_then(|t| t.face_data().map(|tf| tf.triangulations().to_vec()));
+    (t.unwrap_or_default(), f.location().clone())
+}
+
 // ---- edges
+
+/// BRep_Tool::Polygon3D(E, L)
+pub fn polygon3d(e: &Edge) -> (Option<Arc<Polygon3D>>, Location) {
+    tedge(e, |te| match te.curves.iter().find(|cr| cr.is_polygon3d()) {
+        Some(cr) => (cr.polygon3d().cloned(), e.location().multiplied(cr.location())),
+        None => (None, Location::default()),
+    })
+}
+
+/// BRep_Tool::PolygonOnTriangulation(E, T, L): the nodes of `t` on the edge (for a seam, those of the side that the
+/// edge's orientation tells). `l` is the location that came with `t`.
+pub fn polygon_on_triangulation(
+    e: &Edge,
+    t: Option<&HTriangulation>,
+    l: &Location,
+) -> Option<Arc<PolygonOnTriangulation>> {
+    let l = l.predivided(e.location());
+    let reversed = e.orientation() == Orientation::Reversed;
+    tedge(e, |te| {
+        let cr = te.curves.iter().find(|cr| cr.is_polygon_on_triangulation_tl(t, &l))?;
+        let second = cr.is_polygon_on_closed_triangulation() && reversed;
+        if second { cr.polygon_on_triangulation2() } else { cr.polygon_on_triangulation() }.cloned()
+    })
+}
+
+/// BRep_Tool::PolygonOnTriangulation(E, P, T, L, Index): the Index-th one (from 1), with its triangulation and
+/// location. None past the last one.
+pub fn polygon_on_triangulation_index(
+    e: &Edge,
+    index: usize,
+) -> Option<(Option<Arc<PolygonOnTriangulation>>, Option<HTriangulation>, Location)> {
+    tedge(e, |te| {
+        let cr = te.curves.iter().filter(|cr| cr.is_polygon_on_triangulation()).nth(index.checked_sub(1)?)?;
+        let l = e.location().multiplied(cr.location());
+        Some((cr.polygon_on_triangulation().cloned(), cr.triangulation().cloned(), l))
+    })
+}
+
+/// BRep_Tool::PolygonOnSurface(E, F)
+pub fn polygon_on_face(e: &Edge, f: &Face) -> Option<Arc<Polygon2D>> {
+    let (s, l) = surface(f);
+    if f.orientation() == Orientation::Reversed {
+        return polygon_on_surface(&e.reversed(), s.as_ref(), &l);
+    }
+    polygon_on_surface(e, s.as_ref(), &l)
+}
+
+/// BRep_Tool::PolygonOnSurface(E, S, L)
+pub fn polygon_on_surface(e: &Edge, s: Option<&HSurface>, l: &Location) -> Option<Arc<Polygon2D>> {
+    let l = l.predivided(e.location());
+    let reversed = e.orientation() == Orientation::Reversed;
+    tedge(e, |te| {
+        let cr = te.curves.iter().find(|cr| cr.is_polygon_on_surface_sl(s, &l))?;
+        if cr.is_polygon_on_closed_surface() && reversed { cr.polygon2() } else { cr.polygon() }.cloned()
+    })
+}
 
 /// BRep_Tool::Curve(E, L, First, Last): the first 3D curve representation (L = E.Location() * its location), or
 /// (None, identity, 0, 0).
@@ -319,11 +393,26 @@ pub fn is_plane(s: Option<&HSurface>) -> bool {
     }
 }
 
-/// BRep_Tool::IsClosed(E, F): the edge is a seam of the face (two pcurves on its surface). The triangulation test
-/// that follows in OCCT is not ported (no triangulations).
+/// BRep_Tool::IsClosed(E, F): the edge is a seam of the face: it has two pcurves on its surface, or two polygons on
+/// its triangulation.
 pub fn is_closed_on_face(e: &Edge, f: &Face) -> bool {
     let (s, l) = surface(f);
-    is_closed_on_surface(e, s.as_ref(), &l)
+    if is_closed_on_surface(e, s.as_ref(), &l) {
+        return true;
+    }
+    let (t, l) = triangulation(f);
+    is_closed_on_triangulation(e, t.as_ref(), &l)
+}
+
+/// BRep_Tool::IsClosed(E, T, L)
+pub fn is_closed_on_triangulation(e: &Edge, t: Option<&HTriangulation>, l: &Location) -> bool {
+    if t.is_none() {
+        return false;
+    }
+    let l = l.predivided(e.location());
+    tedge(e, |te| {
+        te.curves.iter().any(|cr| cr.is_polygon_on_closed_triangulation() && cr.is_polygon_on_triangulation_tl(t, &l))
+    })
 }
 
 /// BRep_Tool::IsClosed(E, S, L)

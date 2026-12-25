@@ -14,6 +14,8 @@
 //! Not supported: polygons and triangulations (a file with any is refused), the V1 `Check` pass on faces
 //! (BRepTools::Update).
 
+pub use crate::brep_tools_mesh::{clean, triangulation};
+
 use crate::brep::Continuity;
 use crate::error::{Error, Result};
 use crate::top_abs::{Orientation, ShapeEnum};
