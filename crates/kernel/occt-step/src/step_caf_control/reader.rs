@@ -282,7 +282,7 @@ impl Reader {
         reader.reading = std::mem::take(&mut self.reading);
         reader.reading.push(path.into());
         let parameters = self.reader.ws.model.parameters.clone();
-        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc, false));
+        let read = reader.read(path, text, parameters).and_then(|()| reader.transfer_root(None, doc));
         reader.reading.pop();
         self.files = std::mem::take(&mut reader.files);
         self.reading = std::mem::take(&mut reader.reading);

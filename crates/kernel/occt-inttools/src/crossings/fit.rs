@@ -10,7 +10,7 @@ use occt_classify::pieces::vec3::{cross, dot, length, sub, times, V};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{BSplineCurve, Curve, GeomCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface};
 use occt_gp::{Pnt, Pnt2d};
-use occt_intss::intpatch::intersection::seams::{Fix, Two, Uv};
+use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 
 use crate::curve::Curve3d;
 use crate::error::Result;

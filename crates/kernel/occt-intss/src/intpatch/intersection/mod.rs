@@ -10,8 +10,8 @@
 
 mod engines;
 pub(crate) mod infinite;
-pub mod seams;
 pub mod trace;
+pub mod two;
 
 pub use infinite::{check_singular_points, define_uv_max_step, prepare_surfaces};
 
@@ -457,18 +457,6 @@ impl Intersection {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 == 1 {
             self.geom_geom_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2, is_req_to_keep_rline)?;
-            // Not in OCCT: see `seams`.
-            let starts = seams::near_parallel_starts(s1, s2, tol_tang)?;
-            let missed = seams::nb_missed(&self.slin, &starts, s1, s2, tol_tang)?;
-            if missed > 0 {
-                let mut along = Intersection { my_fleche: self.my_fleche, my_uv_max_step: self.my_uv_max_step, ..Default::default() };
-                along.start_perform(tol_arc, tol_tang);
-                let mut list: Vec<PntOn2S> = list.iter().chain(&starts).copied().collect();
-                along.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, &mut list, typs1, typs2)?;
-                if seams::nb_missed(&along.slin, &starts, s1, s2, tol_tang)? < missed {
-                    *self = along;
-                }
-            }
         }
         if !is_req_to_post_wl_proc {
             return Ok(());
@@ -611,10 +599,6 @@ impl Intersection {
             self.tgte = false;
             self.empt = r.empty;
             self.append_sorted(r.lines);
-            // Not in OCCT: see `seams`.
-            if seams::close_seam_gaps(s1, s2, tol_tang, &mut self.slin)? > 0 {
-                self.empt = false;
-            }
         }
         Ok(())
     }

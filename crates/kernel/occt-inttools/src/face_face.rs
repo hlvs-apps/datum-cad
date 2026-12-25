@@ -21,7 +21,7 @@ use occt_int2d::{Domain, GInter};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
 use occt_classify::pieces::Part;
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
-use occt_intss::intpatch::intersection::seams::Two;
+use occt_intss::intpatch::intersection::two::Two;
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
 use occt_intss::intpatch::line::Line as PatchLine;
 use occt_intss::intsurf::pnt_on_2s::PntOn2S;

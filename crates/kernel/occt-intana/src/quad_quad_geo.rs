@@ -361,6 +361,13 @@ macro_rules! qqg_ctor {
     };
 }
 
+/// How deep two surfaces that touch may lie in each other once they were turned and moved. Not in OCCT, which takes the
+/// tiny circle in which they cross then for a crossing: a hole that small in a wall joins what is on both of its sides.
+fn rounding(places: &[Pnt], radius: f64) -> f64 {
+    let size = places.iter().flat_map(|p| [p.x().abs(), p.y().abs(), p.z().abs()]).fold(radius, f64::max);
+    1.0e-13 * size
+}
+
 impl QuadQuadGeo {
     qqg_ctor!(
         /// IntAna_QuadQuadGeo(gp_Pln, gp_Pln, TolAng, Tol)
@@ -737,7 +744,8 @@ impl QuadQuadGeo {
         let (x, y, z) = s.location().coord();
         let radius = s.radius();
         let dist = a * x + b * y + c * z + d;
-        if (dist.abs() - radius).abs() < epsilon(radius) {
+        let sunk = radius - dist.abs();
+        if sunk.abs() < epsilon(radius) || (0.0..rounding(&[*s.location(), *p.location()], radius)).contains(&sunk) {
             self.nbint = 1;
             self.typeres = ResultType::Point;
             self.pt1 = Pnt::new(x - dist * a, y - dist * b, z - dist * c);
@@ -1321,7 +1329,8 @@ impl QuadQuadGeo {
             }
             let d = dir_v(Vec3::from_points(&o1, &o2));
             let t = rmax - d_o1o2 - rmin;
-            if (0.0..=tol).contains(&t) {
+            let least = rounding(&[o1, o2], rmax);
+            if (-least..=tol).contains(&t) {
                 self.typeres = ResultType::Point;
                 self.nbint = 1;
                 let t2 = if r1 == rmax { (r1 + (r2 + d_o1o2)) * 0.5 } else { (-r1 + (d_o1o2 - r2)) * 0.5 };
@@ -1332,7 +1341,8 @@ impl QuadQuadGeo {
                 let mut alpha = 0.5 * (r1 * r1 - r2 * r2 + d_o1o2 * d_o1o2) / d_o1o2;
                 let mut beta = r1 * r1 - alpha * alpha;
                 beta = if beta > 0.0 { beta.sqrt() } else { 0.0 };
-                if beta <= self.eps_mini_circle_radius {
+                let sunk = r1 + r2 - d_o1o2;
+                if beta <= self.eps_mini_circle_radius || sunk < least {
                     self.typeres = ResultType::Point;
                     alpha = (r1 + (d_o1o2 - r2)) * 0.5;
                 } else {

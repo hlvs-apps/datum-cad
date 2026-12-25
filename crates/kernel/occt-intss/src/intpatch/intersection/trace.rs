@@ -3,8 +3,8 @@
 //! (IntWalk_PWalking, IntWalk_IWalking) are for the lines whose start points it finds itself. This one takes any two
 //! surfaces, goes in steps as short as the line is bent, and says how the line ends.
 
-use super::seams::{Ders, Fix, Two, Uv, V};
-use super::seams::{along, cross, dot, norm, sub, unit};
+use super::two::{Ders, Fix, Two, Uv, V};
+use super::two::{along, cross, dot, norm, sub, unit};
 
 /// Where a line ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,7 +271,7 @@ impl<'a> Two<'a> {
             for k in 0..4 {
                 m[k][4] = -f[k];
             }
-            let s = super::seams::gauss(m)?;
+            let s = super::two::gauss(m)?;
             let mut most = 0.0f64;
             for c in 0..4 {
                 if !s[c].is_finite() || s[c].abs() > 0.2 * self.width(c) {

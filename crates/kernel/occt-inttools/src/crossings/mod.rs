@@ -19,7 +19,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_bnd::BndBox;
 use occt_geom::{GeomAdaptorSurface, GeomCurve, GeomSurface, HSurface, SurfaceType};
 use occt_gp::{Pnt, Vec3};
-use occt_intss::intpatch::intersection::seams::{Fix, Two, Uv};
+use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 use occt_intss::intpatch::intersection::trace::End;
 
 use crate::curve::Curve3d;

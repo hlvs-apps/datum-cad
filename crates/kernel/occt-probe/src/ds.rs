@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What the pave filler and the boolean after it know, step by step, in the same lines as `oracle/gaps_ds.cpp`:
 //! `occt-probe ds <common|fuse|cut|tuc|section|filler> <a.brep> <b.brep> [steps|last] [fuzzy value]`.
+//! A file `.bin` is a binary one: the text has 15 digits of a point, and some faults need all of them.
 use occt_bop::{BooleanOperation, Operation};
 use occt_bopds::{PaveBlock, PaveBlockHandle, PaveFiller, SectionAttribute, DS};
 use occt_inttools::CommonPrt;
@@ -192,9 +193,10 @@ fn shape(s: &Shape) -> R<()> {
 pub fn run(a: &[String]) -> R<()> {
     let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
     // A file, or a shape as `pair` takes it.
-    let operand = |a: &String| match a.starts_with('(') {
-        true => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
-        false => Ok(occt_shapediff::read_file(a.as_ref())?),
+    let operand = |a: &String| match a {
+        a if a.starts_with('(') => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
+        a if a.ends_with(".bin") => t(std::fs::read(a)).and_then(|bytes| t(occt_topo::bin_tools::read(&bytes))),
+        a => Ok(occt_shapediff::read_file(a.as_ref())?),
     };
     let (s, q) = (operand(a)?, operand(b)?);
     // "+": every sub-shape of the second file is a tool.
