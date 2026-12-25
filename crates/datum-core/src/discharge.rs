@@ -59,7 +59,8 @@ use crate::units::approx_eq;
 mod held;
 mod references;
 use held::{
-    copies, has_loose_members, is_union, moves, At, Frame, Frames, Held, NotHeld, Piece, Sure, Told,
+    copies, has_loose_members, is_union, moves, Answer, At, Frame, Frames, Held, NotHeld, Piece,
+    Sure, Told,
 };
 pub use references::groups_as_made;
 pub(crate) use references::{not_made, references_in};
@@ -1179,21 +1180,15 @@ impl Poses {
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
         // What the deliverables say of the obligation that say something of it.
-        let mut each: Vec<(usize, Result<Told, NotHeld>)> = Vec::new();
+        let mut each: Vec<(usize, Answer)> = Vec::new();
         for (i, pose) in self.poses.iter().enumerate() {
-            let told = (self.held).told_in(design, pose.root, &pose.frames, pred);
-            each.extend(told.map(|told| (i, told)));
+            let answer = (self.held).told_in(design, pose.root, &pose.frames, pred);
+            each.extend(answer.map(|answer| (i, answer)));
         }
-        // One that has only some members of an operand says nothing beside one that has them all, nor where
-        // connectors place the others somewhere.
-        let is_some = |told: &Result<Told, NotHeld>| told.as_ref().is_ok_and(|told| told.some);
-        let is_all = |told: &Result<Told, NotHeld>| told.as_ref().is_ok_and(|told| !told.some);
-        if !self.held.built || each.iter().any(|(_, told)| is_all(told)) {
-            each.retain(|(_, told)| !is_some(told));
-        }
-        // Where none has them all, what they say together.
+        let is_whole = each.iter().any(|(_, answer)| !answer.some);
+        // Where none has all members of the operands, what they say together.
         let mut results: Vec<ObligationResult> = Vec::with_capacity(each.len());
-        let together = each.iter().all(|(_, told)| is_some(told));
+        let together = each.iter().all(|(_, x)| x.some && x.told.is_ok());
         if together {
             results.push(match self.held.told_of_all(design, pred) {
                 Err(why) => self.not_held(design, obligation, pred, why),
@@ -1212,16 +1207,17 @@ impl Poses {
             let known = |sure: fn(&Sure) -> bool| {
                 let mut each = each.iter();
                 let built = |i: usize| self.poses[i].error.is_none();
-                each.find(|(i, told)| built(*i) && told.as_ref().is_ok_and(|told| sure(&told.sure)))
+                each.find(|(i, x)| built(*i) && x.told.as_ref().is_ok_and(|told| sure(&told.sure)))
             };
             let whole = known(|sure| matches!(sure, Sure::Exactly));
             if let Some(&(one, _)) = whole.or_else(|| known(|_| true)) {
                 let loose = !self.held.built && has_loose_members(design, pred.a);
-                let is_whole = |told: &Result<Told, NotHeld>| {
-                    loose && told.as_ref().is_ok_and(|told| told.sure == Sure::Exactly)
+                let is_all = |answer: &Answer| {
+                    let told = answer.told.as_ref();
+                    loose && told.is_ok_and(|told| told.sure == Sure::Exactly)
                 };
                 let broken = |i: usize| self.poses[i].error.is_some();
-                each.retain(|(i, told)| *i == one || broken(*i) || is_whole(told));
+                each.retain(|(i, answer)| *i == one || broken(*i) || is_all(answer));
             }
         }
         let n = match together {
@@ -1230,36 +1226,37 @@ impl Poses {
         };
         // (Where every shape stays as built, one deliverable measures what the others would.)
         let mut last: Option<(Told, ObligationResult)> = None;
-        for (i, told) in each {
+        for (i, Answer { some, told }) in each {
             let pose = &self.poses[i];
-            if let Some(e) = &pose.error {
-                results.push(unbuilt_obligation(obligation, e));
-                continue;
-            }
-            let told = match told {
-                Ok(told) => told,
-                Err(why) => {
-                    results.push(self.not_held(design, obligation, pred, why));
-                    continue;
+            let mut result = match (&pose.error, pose.untraced(design, pred), told) {
+                (Some(e), ..) => unbuilt_obligation(obligation, e),
+                (_, _, Err(why)) => self.not_held(design, obligation, pred, why),
+                (_, Some(u), _) => {
+                    let detail = format!(
+                        "{}: not measured at every angle; left indeterminate",
+                        u.note()
+                    );
+                    indeterminate_obligation(obligation, &detail)
+                }
+                (_, _, Ok(told)) => {
+                    let measured = match last.take() {
+                        Some((same, measured)) if same.is_measured_like(&told) => measured,
+                        _ => self.measure(design, obligation, pred, &told, backend),
+                    };
+                    let result =
+                        self.as_sure(design, obligation, pred, told.sure, measured.clone());
+                    last = Some((told, measured));
+                    result
                 }
             };
-            if let Some(u) = pose.untraced(design, pred) {
-                let detail = format!(
-                    "{}: not measured at every angle; left indeterminate",
-                    u.note()
-                );
-                results.push(indeterminate_obligation(obligation, &detail));
-                continue;
+            if some {
+                if !counts_of_some(&result, pred, is_whole) {
+                    continue;
+                }
+                let pose = &self.poses[i];
+                result.detail += &(self.held).some_in(design, pose.root, &pose.frames, pred);
             }
-            let measured = match last.take() {
-                Some((same, measured)) if same.is_measured_like(&told) => measured,
-                _ => self.measure(design, obligation, pred, &told, backend),
-            };
-            let result = self.as_sure(design, obligation, pred, told.sure, measured.clone());
-            // (Of some members alone nothing is decided, but they may leave it open.)
-            let tells = !told.some || result.status == Status::Indeterminate;
-            last = Some((told, measured));
-            if tells && !results.contains(&result) {
+            if !results.contains(&result) {
                 results.push(result);
             }
         }
@@ -1674,6 +1671,27 @@ impl Poses {
                 ),
             ),
         })
+    }
+}
+
+/// Whether this `result` of a deliverable that has only some members of the operands ([`Answer::some`]) counts. With
+/// the others two operands are no further away from each other, and they share no less. So a violation counts that is
+/// one of too much, and nothing passes. What is open counts where it could be such a violation, and where no
+/// deliverable has all of them (`is_whole`).
+fn counts_of_some(result: &ObligationResult, pred: &ObligationPredicate, is_whole: bool) -> bool {
+    let nearer = pred.metric == Metric::Clearance;
+    let threshold = pred.threshold.value;
+    match result.status {
+        Status::Pass => false,
+        Status::Fail => (result.measured).is_some_and(|value| (value < threshold) == nearer),
+        Status::Indeterminate => {
+            let only_too_little = match pred.op {
+                CompareOp::Ge | CompareOp::Gt => !nearer,
+                CompareOp::Le | CompareOp::Lt => nearer,
+                CompareOp::Eq => false,
+            };
+            !is_whole || !only_too_little
+        }
     }
 }
 

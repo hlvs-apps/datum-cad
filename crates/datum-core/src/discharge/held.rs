@@ -365,9 +365,6 @@ pub(super) struct Told {
     /// The deliverables have the members of an operand elsewhere to each other than they are measured, so only what
     /// they hold whatever they share is known (of a volume).
     pub apart: bool,
-    /// The deliverable has only some of the members of an operand, so it says nothing of that where another one has
-    /// all of them.
-    pub some: bool,
     pieces: Vec<Piece>,
 }
 
@@ -383,6 +380,13 @@ impl Told {
         pieces.retain(|piece| piece.of == id);
         pieces
     }
+}
+
+/// What one deliverable says of an obligation.
+pub(super) struct Answer {
+    /// It has only some of the members of an operand. What these violate is violated; else it decides nothing.
+    pub some: bool,
+    pub told: Result<Told, NotHeld>,
 }
 
 /// Why an obligation is not measured on a deliverable.
@@ -673,7 +677,6 @@ impl Held {
             root: root.filter(|_| !self.built),
             sure: sure(stand),
             apart: false,
-            some: false,
             pieces: stand.iter().map(|s| s.piece).collect(),
         })
     }
@@ -716,17 +719,17 @@ impl Held {
 
     /// What is measured of an obligation in one deliverable, `root` with these `frames`; `None` where it says
     /// nothing of it: it has nothing of one of the operands, or one solid of the two alone (`emit machine; emit
-    /// lid;`), or some members of a union ([`Told::some`]) where every shape stays as built, so that they are where
-    /// the others are measured with them.
+    /// lid;`), or some members of a union as they were built, where another deliverable measures them with the rest.
     pub fn told_in(
         &self,
         design: &Design,
         root: Option<ShapeId>,
         frames: &Frames,
         pred: &ObligationPredicate,
-    ) -> Option<Result<Told, NotHeld>> {
+    ) -> Option<Answer> {
         if design.is_fit_pair(pred.a, pred.b) {
-            return self.fit_in(design, root, frames, pred);
+            let told = self.fit_in(design, root, frames, pred)?;
+            return Some(Answer { some: false, told });
         }
         let frames = &*self.beside(design, self.root(root), frames, pred);
         let mut there: Vec<(ShapeId, Result<Stand<'_>, NotHeld>)> = Vec::new();
@@ -759,17 +762,19 @@ impl Held {
         }
         let stand: Result<Vec<_>, NotHeld> = there.into_iter().map(|(_, stand)| stand).collect();
         let told = stand.and_then(|stand| self.together(design, root, &stand));
-        match told {
-            Ok(told) if partly && self.built && told.sure == Sure::Exactly => None,
-            told => Some(told.map(|told| Told {
-                some: partly,
+        if partly && self.built && matches!(&told, Ok(told) if told.sure == Sure::Exactly) {
+            return None;
+        }
+        Some(Answer {
+            some: partly,
+            told: told.map(|told| Told {
                 pieces: match self.built {
                     true => self.joined(&all),
                     false => self.joined(&told.pieces),
                 },
                 ..told
-            })),
-        }
+            }),
+        })
     }
 
     /// [`Self::told_in`] where no one deliverable holds both operands: in all of them together.
@@ -837,7 +842,6 @@ impl Held {
                 root: None,
                 sure,
                 apart,
-                some: false,
                 pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
             }
         };
@@ -962,6 +966,31 @@ impl Held {
         }
     }
 
+    /// Which deliverable it is, in words, that has only some members of the operands ([`Answer::some`]), and which.
+    pub fn some_in(
+        &self,
+        design: &Design,
+        root: Option<ShapeId>,
+        frames: &Frames,
+        pred: &ObligationPredicate,
+    ) -> String {
+        let number = self.roots.iter().position(|x| Some(x.shape) == root);
+        let number = number.map_or(String::new(), |at| format!(" #{}", at + 1));
+        let leaves = operands(pred)
+            .into_iter()
+            .flat_map(|id| leaf_members(design, id));
+        let there = leaves.filter(|&leaf| self.frame(frames, leaf).is_some());
+        let names: BTreeSet<String> = there.filter_map(|leaf| name_of(design, leaf)).collect();
+        let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+        let has = match &names[..] {
+            [] => "some members".to_string(),
+            names => names.join(", "),
+        };
+        format!(
+            "; that is in emitted deliverable{number}, which has only {has} of what is asked for"
+        )
+    }
+
     /// What to say of an obligation that was measured on something else than the operand as the deliverable has it
     /// ([`Sure`]): that this proves the verdict (`proven`), or that it does not.
     pub fn how_sure(
@@ -1030,26 +1059,7 @@ impl Held {
     fn emitted_instead(&self, design: &Design, id: ShapeId) -> String {
         let mut own = BTreeSet::new();
         any_below(design, id, |shape| !own.insert(shape));
-        // (A member that is written as a call has the name of the function, one of a list its number, and one of a
-        // group the names above it.)
-        let is_name = |name: &String| {
-            let letters = name.chars().all(|c| c.is_alphanumeric() || c == '_');
-            letters && !crate::eval::is_builtin(name)
-        };
-        let name = |shape: ShapeId| {
-            let names = design.member_names.iter().filter(|(id, _)| *id == shape);
-            let in_assembly = names.map(|(_, name)| name.clone()).find(is_name);
-            let in_union = || {
-                let unions = design.shapes.iter().filter(|s| s.inputs.contains(&shape));
-                let mut names = unions.filter_map(|s| {
-                    let at = s.inputs.iter().position(|input| *input == shape)?;
-                    design.union_member_names(s.id)?.get(at)?.clone()
-                });
-                names.find(is_name)
-            };
-            let of_part = || design.part_name(shape).map(str::to_string);
-            in_assembly.or_else(in_union).or_else(of_part)
-        };
+        let name = |shape| name_of(design, shape);
         let (mut made_from_it, mut related) = (BTreeSet::new(), BTreeSet::new());
         for (&shape, frame) in &self.all {
             let kind = design.shapes.get(shape.0).map(|s| &s.kind);
@@ -1074,6 +1084,28 @@ impl Held {
             names => format!("one of {}, which are emitted,", names.join(", ")),
         }
     }
+}
+
+/// The name that a design can use for the shape: the one it has as a member, else that of the part.
+fn name_of(design: &Design, shape: ShapeId) -> Option<String> {
+    // (A member that is written as a call has the name of the function, one of a list its number, and one of a
+    // group the names above it.)
+    let is_name = |name: &String| {
+        let letters = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        letters && !crate::eval::is_builtin(name)
+    };
+    let names = design.member_names.iter().filter(|(id, _)| *id == shape);
+    let in_assembly = names.map(|(_, name)| name.clone()).find(is_name);
+    let in_union = || {
+        let unions = design.shapes.iter().filter(|s| s.inputs.contains(&shape));
+        let mut names = unions.filter_map(|s| {
+            let at = s.inputs.iter().position(|input| *input == shape)?;
+            design.union_member_names(s.id)?.get(at)?.clone()
+        });
+        names.find(is_name)
+    };
+    let of_part = || design.part_name(shape).map(str::to_string);
+    in_assembly.or_else(in_union).or_else(of_part)
 }
 
 /// Whether the mass of what is `told` is none of what the deliverables `roots` make of it: a piece is no member of any

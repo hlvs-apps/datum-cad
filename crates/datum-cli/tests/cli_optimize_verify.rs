@@ -1151,13 +1151,14 @@ fn obligations(claims: &[(&str, &str)]) -> String {
         .collect()
 }
 
-// Value: protects=a deliverable that has some members of a union decides nothing of it: that is what one with all of
-// them says, and where there is none the members have to stand to each other as they are measured; fails_when=a
+// Value: protects=of a deliverable that has some members of a union only what these violate counts: else one with all of
+// them decides, and where there is none the members have to stand to each other as they are measured; fails_when=two
+// members that lie in one another in a deliverable of their own pass as the machine has them, a
 // clearance of 10 mm passes for a part that is emitted where the other one stands (one of the members is cut, moved
 // and without the third), or a machine is INDETERMINATE since a subassembly of it is emitted as well; why_new=the
-// designs above hold a union as a whole or one member of it; seam=Told::some; no_claim=-
+// designs above hold a union as a whole or one member of it; seam=counts_of_some; no_claim=-
 #[test]
-fn some_members_of_a_union_decide_nothing_of_it() {
+fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
     let boxes = "let a = box(10mm, 10mm, 10mm);
         let c = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
         let b = move(box(10mm, 10mm, 10mm), 120mm, 0mm, 0mm);
@@ -1206,6 +1207,14 @@ fn some_members_of_a_union_decide_nothing_of_it() {
         ("unit; emit machine", sure),
         ("assembly(base, lid, knob); emit unit; emit lid", sure),
         ("unit; emit base", open),
+        // Without the lid nothing sets the knob on it: it stands in the base.
+        ("machine; emit assembly(base, knob)", ["FAIL", "FAIL"]),
+        ("assembly(base, knob); emit machine", ["FAIL", "FAIL"]),
+        (
+            "machine; emit assembly(base, move(knob, 0mm, 0mm, 5mm))",
+            ["INDETERMINATE", "FAIL"],
+        ),
+        ("machine; emit base; emit move(knob, 0mm, 0mm, 3mm)", sure),
     ] {
         let claims = [
             ("interference(machine) <= 0", passes),
@@ -1217,6 +1226,13 @@ fn some_members_of_a_union_decide_nothing_of_it() {
             "struct Seat {{ d: Length }} fn main() {{ process fdm; {machine} {told} emit {emit}; }}"
         );
         assert_says(&source, &claims);
+        let (_, said) = verify(&source);
+        let named = said.contains("in emitted deliverable #2, which has only `base`, `knob`");
+        assert_eq!(
+            named,
+            emit.starts_with("machine; emit assembly(base,"),
+            "{said}"
+        );
     }
 }
 
@@ -1997,8 +2013,13 @@ enum Says {
     /// What holds the more the less there is of it.
     Less,
     Nothing,
-    /// The same of some members of an operand alone: it may leave the obligation open, and decides nothing.
+    /// Of some members of an operand alone: what `Less` would leave open is open, and nothing is decided.
+    Open,
+    /// The same as they are: what these violate is violated, a distance that is too small or a volume that is too large.
     Some,
+    /// The same of a part of them, or of members whose places nothing tells: such a violation is open.
+    SomeLess,
+    SomeNothing,
 }
 
 /// One box in one deliverable, moved by the `move` of this number or where it was built.
@@ -2195,19 +2216,20 @@ impl Boxes {
                 Some(has.place(How::Itself.emitted(part)))
             };
             if there.len() == of.len() {
-                whole |= says != Says::Nothing;
+                whole = true;
                 told.push((says, measure(&at)));
             } else if there.iter().any(|(part, _)| *part != there[0].0) {
-                // Some of the members of a union: they say nothing where another deliverable has all of them, and as
-                // they were built nothing else than the rest.
+                // Some of the members of a union. As they were built they say nothing else than the rest.
                 match says {
-                    Says::Nothing => told.push((says, as_built)),
-                    Says::Less if !self.glued => some_told.push((Says::Some, as_built)),
-                    _ => {}
+                    Says::All if !self.glued => {}
+                    Says::All | Says::Less if self.glued => some_told.push((says, measure(&at))),
+                    _ => some_told.push((says, as_built)),
                 }
             }
         }
-        if told.is_empty() {
+        // (Where none has all of them, and what each has is known, all together are asked.)
+        let known = some_told.iter().all(|(says, _)| *says != Says::Nothing);
+        if !whole && known {
             // Parts of different deliverables. (Where a connector places a part, two deliverables say nothing of
             // where one stands to the other.)
             let says = match self.glued {
@@ -2216,9 +2238,16 @@ impl Boxes {
             };
             told.push((says, as_built));
         }
-        if !whole {
-            told.extend(some_told);
-        }
+        told.extend(some_told.into_iter().map(|(says, value)| {
+            let says = match says {
+                Says::All => Says::Some,
+                Says::Less if whole || self.glued => Says::SomeLess,
+                Says::Less => Says::Open,
+                _ if whole => Says::SomeNothing,
+                _ => Says::Nothing,
+            };
+            (says, value)
+        }));
         told
     }
 
@@ -2608,8 +2637,12 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                         (Says::All, false) => 1,
                         (Says::Less, true) if at_least == lower => 0,
                         (Says::Less, false) if at_least != lower => 1,
-                        // (These two decide nothing.)
-                        (Says::Some, holds) if holds == (at_least == lower) => 0,
+                        // (What decides nothing changes nothing: the others are asked, too.)
+                        (Says::Open, holds) if holds == (at_least == lower) => 0,
+                        (Says::Some, false) if at_least == lower => 1,
+                        (Says::SomeLess, holds) if holds || at_least != lower => 0,
+                        (Says::Some, _) => 0,
+                        (Says::SomeNothing, _) if at_least != lower => 0,
                         _ => 2,
                     };
                 let verdicts: Vec<usize> = says.iter().map(verdict).collect();
@@ -2636,11 +2669,7 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                         let has = boxes.has(d, part)?;
                         Some(has.place(has.how.emitted(part)))
                     };
-                    let there = |of: &[usize]| match at_once {
-                        // (Some members of a union say nothing then.)
-                        true => of.iter().all(|&part| at(part).is_some()),
-                        false => of.iter().any(|&part| at(part).is_some()),
-                    };
+                    let there = |of: &[usize]| of.iter().any(|&part| at(part).is_some());
                     let there = there(a.1) && (of_volume || there(b.1));
                     there.then(|| (measure(&at) >= bound) == at_least)
                 };

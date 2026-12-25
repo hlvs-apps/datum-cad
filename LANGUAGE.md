@@ -2566,13 +2566,16 @@ Key semantics:
   obligation is measured in every one that holds both operands, or something made from them, and the
   worst verdict is reported. So it FAILS where one deliverable violates it, whatever another one
   leaves open. With `emit assembly(plate, bolt)` and `emit assembly(plate, move(bolt, …))` the second one
-  leaves `clearance(plate, bolt)` open. A deliverable that holds only some members of a union (`emit
-  machine; emit lid;`, or a subassembly of the machine) decides nothing of an obligation on the union: that
-  does the one that holds all of them. In a design without connectors every shape stays where it was built,
-  so parts of different deliverables are measured there, unless they are moved differently. With connectors
-  two parts that only different deliverables hold are INDETERMINATE, and so is a piece of a `fuse`, a blank
-  or a hole of a part that a connector places, except against another one of the same part (in a mechanism
-  design any of them: the parts of its screws and joints stand at several angles).
+  leaves `clearance(plate, bolt)` open. Of a deliverable that holds only some members of a union (`emit
+  machine; emit unit;` with a subassembly of the machine) only what these violate counts: `clearance >= x`
+  or `interference <= x` FAILS where two of them are too near or share too much there, and is INDETERMINATE
+  where their places are not known. Else such a deliverable, or one with a single member of the union, says
+  nothing, and the one that holds all of them decides. In a design without connectors every shape stays
+  where it was built, so parts of different deliverables are measured there, unless they are moved
+  differently. With connectors two parts that only different deliverables hold are INDETERMINATE, and so is
+  a piece of a `fuse`, a blank or a hole of a part that a connector places, except against another one of
+  the same part (in a mechanism design any of them: the parts of its screws and joints stand at several
+  angles).
   Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
   deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
   leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
@@ -2582,15 +2585,17 @@ Key semantics:
   A body that no deliverable has anything to do with, such as a keep-out room, is measured where it was
   built if the design has neither connectors nor an `assembly`; else it is INDETERMINATE (a mechanism
   design: §9.5).
-  The part that a `pocket_to_fit` or its bevel is made for is seated in the pocket, wherever the deliverable puts
-  that, if the deliverable does not have the part itself (a jig that is cut with it does not). A deliverable that has
-  it, moved or not, is measured as it is: `emit assembly(tray, move(plug, …))` fails where the plug stands in
-  the wall. The pocket is measured as what is emitted of it, with its bevel, its rounded edges and the holes that are
-  cut into the tray. Where something else was fused to it before that, it is measured as it was: what fails there
-  FAILS, and of what holds only what is so the more the less there is of it passes. Where the deliverable has
-  several copies of the tray or the part, all of them are measured together, and only what is so for each is
-  decided. (Where two pockets are made for one part, or a connector places something, nothing says how it stands
-  to a third body that it is not emitted with.)
+  The part that a `pocket_to_fit` or its bevel is made for is seated in the pocket, wherever the deliverable
+  puts that, if the deliverable does not have the part itself (a jig that is cut with it does not). A
+  deliverable that has it, moved or not, is measured as it is: `emit assembly(tray, move(plug, …))` fails where
+  the plug stands in the wall. The pocket is measured as what is emitted of it, with its bevel, its rounded
+  edges and the holes that are cut into the tray. Where something else was fused to it before that, it is
+  measured as it was: what fails there FAILS, and of what holds only what is so the more the less there is of it
+  passes. (What a `fillet` or `chamfer` of that body adds in an inner edge right at the hole is not seen then:
+  name the tray, `clearance(tray, plug)`, to have it measured.) Where the deliverable has several copies of the
+  tray or the part, all of them are measured together, and only what is so for each is decided. (Where two
+  pockets are made for one part, or a connector places something, nothing says how it stands to a third body
+  that it is not emitted with.)
   A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
   `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
   obligations on the others come to.

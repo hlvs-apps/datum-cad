@@ -275,7 +275,6 @@ impl Held {
             root: None,
             sure,
             apart: false,
-            some: false,
             pieces: pockets.chain([part]).collect(),
         }
     }
