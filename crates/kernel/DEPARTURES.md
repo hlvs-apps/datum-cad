@@ -16,5 +16,4 @@
 | `occt-brepalgo`, `loop_.rs`, `perform` | When no edge starts at the vertex where a wire goes on, there is an error. | OCCT starts the same wire again for ever. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
-| `occt-approx2`, `extend.rs`, `extend_surf_by_length`; `occt-offset`, `tool.rs`, `enlarge_face` | A larger surface is made from a copy. | OCCT raises the degree of a B-spline surface of degree 1 in place, and changes the face the surface was taken from. |
-| `occt-offset`, `tool.rs`, `edges_in_order` | When no edge of a closed wire of section edges goes on from the last one, there is an error. | OCCT looks for one for ever. |
+| `occt-approx2`, `extend.rs`, `extend_surf_by_length`; `occt-offset`, `tool.rs`, `enlarge_face` | A larger surface is made from a copy. | OCCT raises the degree of some B-spline surfaces in place (degree 1, or rational ones), and changes the face the surface was taken from. |
