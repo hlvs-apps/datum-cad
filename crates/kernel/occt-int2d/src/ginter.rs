@@ -158,6 +158,8 @@ fn line_rejects_poles_xy(
     false
 }
 
+/// Does a line pass by a spline, seen from the poles? Only for a domain between the first and the last knot: beyond
+/// them the curve leaves the hull of its poles.
 #[inline]
 fn line_rejects_curve(
     lin: &Lin2d,
@@ -167,9 +169,15 @@ fn line_rejects_curve(
     tol_conf: f64,
     tol: f64,
 ) -> bool {
+    let within = |first: f64, last: f64| {
+        d2.first_parameter().is_ok_and(|p| p >= first) && d2.last_parameter().is_ok_and(|p| p <= last)
+    };
     let poles = match c2.get_type() {
-        CurveType::BSplineCurve => c2.bspline().map(|bs| bs.poles_xy()),
-        CurveType::BezierCurve => c2.bezier().map(|bz| bz.poles_xy()),
+        CurveType::BSplineCurve => c2
+            .bspline()
+            .filter(|bs| bs.is_periodic() || within(bs.first_parameter(), bs.last_parameter()))
+            .map(|bs| bs.poles_xy()),
+        CurveType::BezierCurve => c2.bezier().filter(|_| within(0.0, 1.0)).map(|bz| bz.poles_xy()),
         _ => None,
     };
     match poles {

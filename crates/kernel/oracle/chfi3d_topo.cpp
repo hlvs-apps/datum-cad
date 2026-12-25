@@ -2,6 +2,12 @@
 // vertex of every body. `chfi3d_topo small` writes the golden of the repository.
 #include "chfi3d_common.hxx"
 
+#include <BRepAdaptor_Curve2d.hxx>
+#include <BRepBlend_Extremity.hxx>
+#include <BRepTopAdaptor_HVertex.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <IntSurf_Transition.hxx>
+
 using namespace cf;
 
 static ChFiDS_Map mapOf(const TopoDS_Shape &s, TopAbs_ShapeEnum a, TopAbs_ShapeEnum b) {
@@ -25,6 +31,43 @@ static occ::handle<ChFiDS_Stripe> stripeOf(const TopoDS_Edge &e, int nbSurf) {
     for (int i = 0; i < nbSurf; ++i) st->ChangeSetOfSurfData()->Append(new ChFiDS_SurfData());
   }
   return st;
+}
+
+/// The ends of a walk on a face: beside an edge, in a vertex, free.
+static void ends(L &l, const TopoDS_Face &F, const Index &ix) {
+  Surf S = BRep_Tool::Surface(F);
+  int n = 0;
+  for (TopExp_Explorer x(F, TopAbs_EDGE); x.More() && n < 3; x.Next()) {
+    TopoDS_Edge E = TopoDS::Edge(x.Current());
+    if (BRep_Tool::Degenerated(E)) continue;
+    ++n;
+    double f, t;
+    Curve2 pc = BRep_Tool::CurveOnSurface(E, F, f, t);
+    for (int k = 0; k < 6; ++k) {
+      double w = k == 0 ? f + (t - f) * .4 : k == 1 ? f + (t - f) * 1e-6 : k == 2 ? t - (t - f) * 1e-6 : f;
+      gp_Pnt2d q = pc->Value(w);
+      gp_Pnt p = S->Value(q.X(), q.Y());
+      occ::handle<Adaptor2d_Curve2d> arc = new BRepAdaptor_Curve2d(E, F);
+      if (k == 5) arc = new Geom2dAdaptor_Curve(pc, f, t);
+      BRepBlend_Extremity e(p, q.X(), q.Y(), 0.37, 2e-5);
+      if (k == 3) e.SetVertex(new BRepTopAdaptor_HVertex(TopExp::FirstVertex(E), occ::handle<BRepAdaptor_Curve2d>(new BRepAdaptor_Curve2d(E, F))));
+      if (k != 4) {
+        IntSurf_Transition tl(false, IntSurf_In), ta(false, IntSurf_Out);
+        e.AddArc(arc, w, tl, ta);
+      }
+      if (k != 2) e.SetTangent(gp_Vec(1, -2, 3));
+      for (int m = 0; m < 4; ++m)
+        l.t([&](L &o) {
+          ChFiDS_CommonPoint c;
+          c.SetTolerance(1e-6);
+          ChFi3d_FilCommonPoint(e, IntSurf_TypeTrans(m), m % 2 != k % 2, c, m == 3 ? 1e-2 : 1e-4);
+          o.p(c.Point()).n(c.Tolerance()).n(c.Parameter()).i(c.IsVertex()).i(c.IsOnArc()).i(c.HasVector());
+          if (c.IsVertex()) o.i(ix.of(c.Vertex()));
+          if (c.IsOnArc()) o.i(ix.of(c.Arc())).n(c.ParameterOnArc()).i(c.TransitionOnArc());
+          if (c.HasVector()) o.v(c.Vector());
+        });
+    }
+  }
 }
 
 int main(int argc, char **argv) {
@@ -104,6 +147,7 @@ int main(int argc, char **argv) {
       TopoDS_Face F = TopoDS::Face(fs(i));
       L l;
       l.t([&](L &o) { bool c; TopoDS_Edge e; ChFi3d_Couture(F, c, e); o.i(c).i(ix.of(e)); });
+      ends(l, F, ix);
       IMap fv = sub(F, TopAbs_VERTEX), fe = sub(F, TopAbs_EDGE);
       for (int k = 1; k <= fv.Extent(); ++k) {
         TopoDS_Vertex v = TopoDS::Vertex(fv(k));
