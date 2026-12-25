@@ -186,6 +186,7 @@ dependencies = [
  "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
+ "occt-brepbuilder2",
  "occt-classify",
  "occt-extrema",
  "occt-geom",

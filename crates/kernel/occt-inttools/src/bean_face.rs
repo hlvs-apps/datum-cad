@@ -595,10 +595,7 @@ impl BeanFaceIntersector {
                 continue;
             }
 
-            let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-                occt_geom::TrimmedCurve::new(a_curve.clone(), arg1, arg2, true, true)?,
-            ));
-            let gac = GeomAdaptorCurve::new(&c_tr)?;
+            let gac = GeomAdaptorCurve::with_bounds(&a_curve, arg1, arg2)?;
             let mut ext_cs = ExtCS::initialize(
                 &sa,
                 self.my_u_min,

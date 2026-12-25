@@ -1917,7 +1917,8 @@ fn make_shape_blocks(dmsls: &IndexedDataMap<ShapeKey, Vec<Shape>>) -> Vec<Vec<Sh
 fn has_multi_connected(edge: &Shape, map: &mut HashMap<ShapeKey, Vec<Shape>>) -> bool {
     for v in edge.children(true, true) {
         let list = map.entry(ShapeKey(v)).or_default();
-        if !list.iter().any(|e| e.is_same(edge)) {
+        // The two sides of a seam are two edges here.
+        if !list.iter().any(|e| e.is_equal(edge)) {
             list.push(edge.clone());
         }
         if list.len() > 2 {
