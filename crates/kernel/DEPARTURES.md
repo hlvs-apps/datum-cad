@@ -11,6 +11,7 @@
 | `occt-brepalgo`, `image.rs`, `image` | A shape without an image gives a list with that shape alone. | OCCT keeps one list for all such questions of the process and appends to it. |
 | `occt-offset`, `make_offset_1.rs`, `update_intersected_edges` | Does nothing when the map of unbounded edges is missing, as it is when faces with known bounds are cut. | OCCT reads the map through a null pointer and the program ends (thick solids of plane faces with the join by intersection). |
 | `occt-offset`, `tool.rs`, `put_in_bounds` | On a face without edges a pcurve stays in the period in which it was made. | OCCT takes the bounds of such a face from memory that was never written (thick solids and offsets with the join by arcs and all faces intersected). |
+| `occt-gp`, `Dir` | A direction from a vector without length is an error. | OCCT's release build divides by zero and goes on with numbers that are none: the pipe between a face without an offset and its neighbour becomes a cylinder of NaN. |
 | `occt-offset`, `make_offset.rs`, `fill_contours` | When no edge goes on from the end of a free border, there is an error. | OCCT looks for one for ever. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
