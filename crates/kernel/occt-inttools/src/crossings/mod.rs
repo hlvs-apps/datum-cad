@@ -29,7 +29,7 @@ use crate::error::Result;
 use contact::sides;
 pub use contact::cross_at;
 pub(crate) use edge::places;
-pub(crate) use fit::{curve_on, curve_through, off};
+pub(crate) use fit::{anew, curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
 use twins::Rect;
 pub(crate) use twins::Twins;

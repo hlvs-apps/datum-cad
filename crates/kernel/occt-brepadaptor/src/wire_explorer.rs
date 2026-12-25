@@ -6,7 +6,7 @@
 use crate::brep::BRepAdaptorSurface;
 use crate::error::{Error, Result};
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomAdaptorSurface, SurfaceType};
+use occt_geom::{GeomAdaptorSurface, SurfaceType, GeomSurface};
 use occt_gp::{gp, precision, Pnt2d, Vec2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
@@ -27,6 +27,8 @@ pub struct WireExplorer {
     reverse: bool,
     tol_u: f64,
     tol_v: f64,
+    /// The largest tolerance of the vertices.
+    room: f64,
 }
 
 impl std::fmt::Debug for WireExplorer {
@@ -101,6 +103,7 @@ impl WireExplorer {
                     return Ok(());
                 }
             }
+            self.room = df_vert_toler;
             self.tol_u = 2. * gas.u_resolution(df_vert_toler);
             self.tol_v = 2. * gas.v_resolution(df_vert_toler);
             if gas.get_type() == SurfaceType::Cone {
@@ -334,7 +337,14 @@ impl WireExplorer {
         let mut dmin = f64::MAX;
         let mut df_min_angle = 3.0 * PI;
         let mut df_cur_angle = 3.0 * PI;
-        for _ in 0..2 {
+        // (Not in OCCT, which ends here: toward the pole of a sphere a parameter says less than at its equator. There the
+        // edges are looked at once more with the tolerance that the vertex has in this place.)
+        let (mut tol_u, mut tol_v) = (self.tol_u, self.tol_v);
+        for round in 0..4 {
+            if round == 2 {
+                let Some([u, v]) = self.tolerance_at(&pref)? else { break };
+                (tol_u, tol_v, is_degenerated) = (tol_u.max(u), tol_v.max(v), true);
+            }
             for (k0, s) in l.iter().enumerate() {
                 let k = k0 + 1;
                 let e = Edge::from_shape_unchecked(s.clone());
@@ -372,8 +382,8 @@ impl WireExplorer {
                         if d <= precision::p_confusion() {
                             d = 0.;
                         }
-                        if (peb.x() - pref.x()).abs() < self.tol_u
-                            && (peb.y() - pref.y()).abs() < self.tol_v
+                        if (peb.x() - pref.x()).abs() < tol_u
+                            && (peb.y() - pref.y()).abs() < tol_v
                             && d <= dmin
                         {
                             df_min_angle = df_cur_angle;
@@ -397,6 +407,15 @@ impl WireExplorer {
         let l = self.map.change_from_index(idx);
         self.edge = Edge::from_shape_unchecked(l.remove(k_min - 1));
         Ok(())
+    }
+
+    /// Twice the tolerance of the vertices by the parameters of the surface at `p`.
+    fn tolerance_at(&self, p: &Pnt2d) -> Result<Option<[f64; 2]>> {
+        let Some(s) = bt::surface(&self.face).0 else { return Ok(None) };
+        let g = s.d1(p.x(), p.y())?;
+        // (At the pole itself every angle is the same place, and none says which edge comes next.)
+        let of = |d: f64| (2.0 * self.room / d.max(gp::resolution())).min(1e-3);
+        Ok(Some([of(g.d1u.magnitude()), of(g.d1v.magnitude())]))
     }
 
     /// Current().
