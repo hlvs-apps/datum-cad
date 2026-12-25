@@ -909,8 +909,8 @@ where
         || feasibility(config, at, all, make_backend) != Feasibility::Infeasible
 }
 
-/// Whether all can be built at this value, and what leaves the obligations INDETERMINATE there, if they are,
-/// is only that something measured is as good as its threshold.
+/// Whether what leaves the obligations INDETERMINATE at this value, if they are, is only that something
+/// measured is as good as its threshold.
 fn is_at_a_threshold<B, F>(config: &OptimizeConfig, at: f64, make_backend: &mut F) -> bool
 where
     B: GeometryBackend,
@@ -920,11 +920,10 @@ where
     let Some(emitted) = Emitted::of(&result) else {
         return false;
     };
-    let mut backend = make_backend();
-    let report = emitted.discharge(&mut backend);
+    let report = emitted.discharge(&mut make_backend());
     let results = report.results.iter();
     let mut open = results.filter(|r| r.status == Status::Indeterminate);
-    open.all(|r| r.is_at_threshold()) && emitted.build(&mut backend).is_ok()
+    report.unbuilt.is_empty() && open.all(|r| r.is_at_threshold())
 }
 
 /// The value a little further than the feasible one `from`, on the way to the end `to` of the range, if

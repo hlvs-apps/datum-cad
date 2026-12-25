@@ -220,14 +220,22 @@ pub(super) struct Held {
     /// mechanism design, and where nothing is put together. (In any other design with an `assembly` or a
     /// connector nothing says where such a one stands.)
     free: bool,
+    /// Whether every shape stays where it was built, so that all deliverables have it at one place, but for
+    /// their `move`s: no connector places anything.
+    pub built: bool,
 }
 
 impl Held {
     pub fn new(design: &Design, roots: Vec<ShapeId>, mechanism: bool) -> Held {
+        let connected = !design.connectors.is_empty()
+            || !design.connections.is_empty()
+            || !design.joints.is_empty()
+            || !design.rides.is_empty();
         Held {
             all: deliverable_frames(design, &roots, &[]),
             roots,
             free: mechanism || crate::geom::design_is_unplaced(design),
+            built: !mechanism && !connected,
         }
     }
 
@@ -263,7 +271,7 @@ impl Held {
 
     /// Whether the two operands stand to each other as they are measured, in the deliverable that holds
     /// each of them with its `frames` ([`beside`]).
-    pub fn standing(
+    fn standing(
         &self,
         design: &Design,
         frames: [&Frames; 2],
@@ -282,6 +290,51 @@ impl Held {
         match stands_alike(&stand) {
             true => Ok(()),
             false => Err(NotHeld::Apart),
+        }
+    }
+
+    /// [`Self::standing`] in one deliverable; `None` where it says nothing of the obligation: it has nothing of
+    /// one of the operands, or one solid of the two alone (`emit machine; emit lid;`). Of a union it may have
+    /// some members. They have to stand to each other as they are measured with the rest of them, which nothing
+    /// says where connectors place them.
+    pub fn standing_in(
+        &self,
+        design: &Design,
+        frames: [&Frames; 2],
+        pred: &ObligationPredicate,
+    ) -> Option<Result<(), NotHeld>> {
+        let mut there: Vec<(ShapeId, Result<Place<'_>, NotHeld>)> = Vec::new();
+        let mut partly = None;
+        for (id, frames) in [pred.a, pred.b].into_iter().zip(frames) {
+            let before = there.len();
+            for piece in pieces(design, frames, id) {
+                match frames.get(&piece) {
+                    None if self.free && self.is_unrelated(design, piece) => {
+                        there.push((piece, Ok(Some(&[]))));
+                    }
+                    None | Some(Frame::Cutter) => partly = Some(id),
+                    Some(_) => there.push((piece, self.place(design, frames, piece, id))),
+                }
+            }
+            if there.len() == before {
+                return None;
+            }
+        }
+        let Some(partly) = partly else {
+            return Some(self.standing(design, frames, pred));
+        };
+        if there.iter().all(|(piece, _)| *piece == there[0].0) {
+            return None;
+        }
+        let stand: Result<Vec<_>, NotHeld> = there
+            .into_iter()
+            .map(|(piece, place)| Ok((piece, place?)))
+            .collect();
+        match stand {
+            Err(why) => Some(Err(why)),
+            Ok(stand) if !stands_alike(&stand) => Some(Err(NotHeld::Apart)),
+            Ok(_) if self.built => None,
+            Ok(_) => Some(Err(NotHeld::NotAsItIs(partly))),
         }
     }
 

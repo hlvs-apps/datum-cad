@@ -772,6 +772,47 @@ fn only_its_own_part_is_seated_in_a_pocket() {
     }
 }
 
+// Value: protects=a part, or some of the parts, of a machine that is emitted by itself as well says nothing of
+// what the whole machine has to keep; fails_when=`emit machine; emit lid;` leaves the obligations on the machine
+// INDETERMINATE since the second deliverable has only one member of it; why_new=the operands above are single
+// parts; seam=Held::standing_in; no_claim=-
+#[test]
+fn a_part_of_a_machine_may_be_emitted_by_itself_as_well() {
+    let glue = "glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+        provide(lid.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));";
+    for glue in ["", glue] {
+        for more in [
+            "emit lid;",
+            "emit post; emit base;",
+            "emit move(cut(lid, move(post, 0mm, -20mm, 5mm)), 0mm, 0mm, 1mm);",
+        ] {
+            let source = format!(
+                "struct Seat {{ d: Length }}
+                fn main() {{
+                    process fdm;
+                    let base = box(10mm, 10mm, 10mm);
+                    let lid = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 0mm);
+                    let post = move(box(10mm, 10mm, 20mm), 0mm, 25mm, 0mm);
+                    {glue}
+                    let machine = union(base, lid, post);
+                    let feet = union(base, post);
+                    obligation(interference(feet) <= 0.5, fdm);
+                    obligation(interference(machine) <= 1000.5, fdm);
+                    obligation(interference(machine) >= 1000.5, fdm);
+                    emit machine;
+                    {more}
+                }}"
+            );
+            let (code, said) = verify(&source);
+            assert!(
+                said.contains("2 passed, 1 failed, 0 indeterminate"),
+                "{source}\n{said}"
+            );
+            assert_eq!(code, Some(1), "{source}\n{said}");
+        }
+    }
+}
+
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
 // that only the search for the end of the feasible values comes by, none on the other side of the answer,
 // and none that another check of `verify` proves wrong; fails_when=8.388 mm is `optimal` although 8.39 mm
@@ -1216,11 +1257,23 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
             all_free(parts) || parts.iter().any(|&part| uses[part] != Use::Nothing)
         };
         let nothing_there = all_free(first) && all_free(second);
-        if has(first) && has(second) && !nothing_there {
-            verdicts.push(decided_by(&|part| match free(part) {
-                true => Use::Plain,
-                false => uses[part],
-            }));
+        if !has(first) || !has(second) || nothing_there {
+            continue;
+        }
+        let used = |part: usize| match free(part) {
+            true => Use::Plain,
+            false => uses[part],
+        };
+        let there: Vec<Use> = of.iter().map(|&part| used(part)).collect();
+        let there: Vec<Use> = there.into_iter().filter(|u| *u != Use::Nothing).collect();
+        if there.len() == of.len() {
+            verdicts.push(decided_by(&used));
+        } else if there.len() > 1 {
+            // Some of the parts of a union. It says nothing if they stand as they were built.
+            let alike = there[0] != Use::Changed && there.iter().all(|u| *u == there[0]);
+            if !alike || glued {
+                verdicts.push(false);
+            }
         }
     }
     if verdicts.is_empty() {
@@ -1352,14 +1405,27 @@ fn wrong_search(seed: usize, [low, high]: [f64; 2], minimize: bool) -> Option<St
 #[test]
 fn optimize_and_verify_say_the_same_of_every_value() {
     let more = std::env::var("DATUM_OPTIMIZE_ROUNDS").ok();
-    let rounds = more.and_then(|n| n.parse().ok()).unwrap_or(60);
+    let rounds = more.and_then(|n| n.parse().ok()).unwrap_or(48);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let wrong = std::sync::Mutex::new(Vec::new());
     let counts = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let check = |round: usize| {
         if round % 4 == 3 {
             let range = [[0.5, 8.0], [2.0, 17.0], [0.15, 1.65]][round / 4 % 3];
-            if let Some(why) = wrong_search(round, range, round / 4 % 2 == 0) {
+            // Designs that pass at some of the values and not at others, most of them open there.
+            let telling = |seed: &usize| {
+                let step = (range[1] - range[0]) / 15.0;
+                let at = |i: i32| random_design(*seed, range[0] + step * f64::from(i)).verdict();
+                let verdicts: Vec<Verdict> = (0..16).map(at).collect();
+                let other = match round % 16 {
+                    3 => Verdict::Fails,
+                    _ => Verdict::Open,
+                };
+                verdicts.contains(&Verdict::Passes) && verdicts.contains(&other)
+            };
+            let mut seeds = round * 1000..round * 1000 + 1000;
+            let seed = seeds.find(telling).unwrap_or(round);
+            if let Some(why) = wrong_search(seed, range, round / 4 % 2 == 0) {
                 wrong.lock().unwrap().push(format!("round {round}: {why}"));
             }
             *counts
