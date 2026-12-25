@@ -143,7 +143,7 @@ fn one_wrong_flag_of_many_is_found() {
         assert!((volume(&body) - truth).abs() < 1e-3, "{} {truth}", volume(&body));
         let text = without_pcurves(&text_of(&body));
         let all = records(&text);
-        let flags: Vec<String> = all.iter().cloned().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).collect();
+        let flags: Vec<String> = all.iter().filter(|r| r.contains("= ADVANCED_FACE") || r.contains("= FACE_BOUND")).cloned().collect();
         assert_eq!(flags.len(), 8);
         for flag in flags {
             let turned = if flag.ends_with(".T.);") { flag.replace(".T.);", ".F.);") } else { flag.replace(".F.);", ".T.);") };
@@ -214,24 +214,50 @@ fn a_circle_round_a_pole_is_a_border() {
     let mut wrong = Vec::new();
     for (what, body, truth) in bodies {
         assert!((volume(&body) - truth).abs() < 1e-3, "{what}: {} {truth}", volume(&body));
-        let mut text = without_pcurves(&text_of(&body));
-        let all = records(&text);
-        let edge_of = |oriented: &str| {
-            let r = all.iter().find(|r| r.starts_with(&format!("{oriented} = "))).unwrap();
-            r.split(',').nth(3).unwrap().to_owned()
-        };
-        let mut nb_seams = 0;
-        for l in all.iter().filter(|r| r.contains("= EDGE_LOOP(")) {
-            let list = l.split_once(",(").unwrap().1.trim_end_matches("));");
-            let edges: Vec<&str> = list.split(',').collect();
-            let once: Vec<&str> = edges.iter().copied().filter(|e| edges.iter().filter(|f| edge_of(f) == edge_of(e)).count() == 1).collect();
-            nb_seams += usize::from(once.len() < edges.len());
-            text = text.replace(&format!(",({list}));"), &format!(",({}));", once.join(",")));
-        }
+        let (text, nb_seams) = without_seams(&without_pcurves(&text_of(&body)));
         assert_eq!(nb_seams, 1, "{what}");
         let back = read(&text).unwrap();
         if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
             wrong.push(format!("{what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The records of a file whose loops leave out the edges that they go to and back, as programs write it that know no seams.
+/// None of the loops falls into several, and as many as were changed are counted.
+fn without_seams(text: &str) -> (String, usize) {
+    let all = records(text);
+    let edge_of = |oriented: &str| {
+        let r = all.iter().find(|r| r.starts_with(&format!("{oriented} = "))).unwrap();
+        r.split(',').nth(3).unwrap().to_owned()
+    };
+    let (mut text, mut nb_seams) = (text.to_owned(), 0);
+    for l in all.iter().filter(|r| r.contains("= EDGE_LOOP(")) {
+        let list = l.split_once(",(").unwrap().1.trim_end_matches("));");
+        let edges: Vec<&str> = list.split(',').collect();
+        let once: Vec<&str> = edges.iter().copied().filter(|e| edges.iter().filter(|f| edge_of(f) == edge_of(e)).count() == 1).collect();
+        nb_seams += usize::from(once.len() < edges.len());
+        text = text.replace(&format!(",({list}));"), &format!(",({}));", once.join(",")));
+    }
+    (text, nb_seams)
+}
+
+/// An egg that is a spline, of which a plane through its pole cuts off a cap, in a file that knows no seams: the border goes once
+/// round the egg and through its pole. (It is a spline that keeps to the plane only roughly.) OCCT makes a sliver of the egg.
+#[test]
+fn an_egg_cut_at_its_pole_needs_no_seam() {
+    let mut wide = GTrsf::new();
+    wide.set_value(1, 1, 1.5).unwrap();
+    let mut wrong = Vec::new();
+    for lean in [0.2, 0.5, 0.9, 1.3] {
+        let (ball, volume_of_ball) = ball_cut_at_its_pole(lean);
+        let (body, truth) = (gtransform(&ball, &wide).unwrap(), 1.5 * volume_of_ball);
+        let (text, nb_seams) = without_seams(&without_pcurves(&text_of(&body)));
+        assert_eq!(nb_seams, 1);
+        let back = read(&text).unwrap();
+        if (volume(&back) - truth).abs() > 1e-2 * truth || !is_valid(&back) {
+            wrong.push(format!("lean {lean}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -464,7 +490,6 @@ fn wrong_with_six_decimals(bodies: impl Iterator<Item = (String, Shape, f64)>) -
 /// Pins with two round ends, whose balls lie with their axes in the six directions. The files have six decimals. OCCT reads all
 /// of them right.
 #[test]
-#[ignore = "fault: curves on the surface that the reader computed again count as those of the file, and the face goes to the other side of the ball"]
 fn pins_with_round_ends_and_six_decimals() {
     let turns = [([1., 0., 0.], 0.), ([1., 0., 0.], PI), ([1., 0., 0.], PI / 2.), ([1., 0., 0.], -PI / 2.), ([0., 1., 0.], PI / 2.), ([0., 1., 0.], -PI / 2.)];
     let bodies = (0..72_u32).map(|i| {
@@ -482,7 +507,6 @@ fn pins_with_round_ends_and_six_decimals() {
 
 /// Blocks with the hole of a pointed tool, which lie any way. The files have six decimals. OCCT reads all of them right.
 #[test]
-#[ignore = "fault: fix_missing_seam gives a cone that has its seam a second one, if the tip is a hair above the end of the wire"]
 fn pointed_holes_and_six_decimals() {
     let bodies = (0..300_u32).map(|i| {
         let (r, h) = (1. + f64::from(i % 7) * 0.5, 2. + f64::from(i % 5));
@@ -499,7 +523,6 @@ fn pointed_holes_and_six_decimals() {
 
 /// Files whose points lie a little beside the edges (`oracle/step_check2.cpp`, `oracle/step_check_mutate.py`). OCCT reads them right.
 #[test]
-#[ignore = "fault: turn_at_poles turns wires that pass a pole at a small distance to the wrong side"]
 fn points_a_little_beside_a_pole() {
     let wrong = wrong_files(|case| case["is_inside_out"].is_null());
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -507,7 +530,6 @@ fn points_a_little_beside_a_pole() {
 
 /// As above, but every face of the file looks inward. OCCT turns the solids round.
 #[test]
-#[ignore = "fault: turn_at_poles takes a face of a solid that is inside out for one on the other side of its pole"]
 fn rounded_solids_that_are_inside_out() {
     let wrong = wrong_files(|case| case["is_inside_out"] == true);
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -529,7 +551,6 @@ fn wrong_files(is_asked: impl Fn(&serde_json::Value) -> bool) -> Vec<String> {
 /// A plate with a hundred pointed holes, without curves on the surfaces. That two faces, which are no cones, say the wrong side
 /// is no reason to heal all of it again for each cone.
 #[test]
-#[ignore = "fault: other_side translates and heals the whole body up to 24 times more, whatever flags are wrong"]
 fn two_wrong_flags_do_not_make_reading_slow() {
     let hole = |i: u32| {
         let at = [2. + 4. * f64::from(i % 10), 2. + 4. * f64::from(i / 10), 5.];

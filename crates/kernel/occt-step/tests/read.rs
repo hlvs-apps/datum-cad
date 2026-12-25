@@ -331,6 +331,38 @@ fn a_ring_that_touches_its_axis_is_read_whole() {
     assert!((volume - 2. * std::f64::consts::PI.powi(2) * 2. * 4.).abs() < 1e-6, "{volume} {log:?}");
 }
 
+/// A circle of radius 5 whose middle is 3 beside the axis, turned about it: a vertex stands for the border of the only face, and
+/// its flag says whether the face is the apple outside or the lemon in the middle. OCCT makes a surface of both.
+#[test]
+fn a_whole_apple_or_lemon() {
+    // Rings of an apple with its two dents, and of a lemon.
+    let (n, radius, away) = (200_000, 5_f64, 3_f64);
+    let half = (radius * radius - away * away).sqrt();
+    let (mut apple, mut lemon) = (0., 0.);
+    for i in 0..n {
+        let z = radius * (f64::from(i) + 0.5) / f64::from(n);
+        let s = (radius * radius - z * z).sqrt();
+        let ring = 2. * std::f64::consts::PI * radius / f64::from(n);
+        apple += ring * if z < half { (away + s).powi(2) } else { 4. * away * s };
+        lemon += ring * if z < half { (s - away).powi(2) } else { 0. };
+    }
+    for (flag, truth) in [(".T.", apple), (".F.", lemon)] {
+        // The normal looks away from the middle of the circle where the circle goes up outside of it.
+        let text = format!(
+            "{BEGIN}#100=CARTESIAN_POINT('',(3.,0.,0.));#101=DIRECTION('',(0.,-1.,0.));#102=AXIS2_PLACEMENT_3D('',#100,#101,#6);\
+            #103=CIRCLE('',#102,5.);#104=AXIS1_PLACEMENT('',#4,#5);#110=SURFACE_OF_REVOLUTION('',#103,#104);\
+            #105=CARTESIAN_POINT('',(0.,0.,4.));#106=VERTEX_POINT('',#105);#107=VERTEX_LOOP('',#106);#108=FACE_BOUND('',#107,.T.);\
+            #109=ADVANCED_FACE('',(#108),#110,{flag});#190=CLOSED_SHELL('',(#109));#191=MANIFOLD_SOLID_BREP('',#190);\
+            #192=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#7,#191),#3);{}{END}",
+            product(192)
+        );
+        let Outcome { log, shapes, .. } = read(text.into_bytes(), "");
+        let volume = occt_gprop::volume_properties(&shapes[0], false, false).unwrap().mass();
+        assert!((volume - truth).abs() < 1e-4 * truth, "{flag}: {volume} for {truth} {log:?}");
+        assert!(occt_check::Analyzer::new(&shapes[0], true).unwrap().is_valid_shape().unwrap(), "{flag}");
+    }
+}
+
 /// The product whose shape is the representation `rep`.
 fn product(rep: usize) -> String {
     format!("#30=PRODUCT_DEFINITION_SHAPE('','',#31);#31=PRODUCT_DEFINITION('','',#19,#20);#32=SHAPE_DEFINITION_REPRESENTATION(#30,#{rep});")
@@ -395,11 +427,10 @@ fn rings_and_chains_come_to_an_end() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_shapes_as_occt_for_many_files() {
-    // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`). In another
-    // the outline of a cone goes to its turn in one step less, which changes a last digit. In the third a shell touches itself
-    // and OCCT turns it inside out (`tests/again/touching.rs`). In three a half of a ball has a wrong flag: OCCT makes both halves
-    // the same one, with nothing in between, or a ball that is inside out (`step_control/other_side.rs`).
-    read_golden("step_read_files", 6);
+    // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`). In one a shell
+    // touches itself and OCCT turns it inside out (`tests/again/touching.rs`). In one a half of a ball has a wrong flag: OCCT makes
+    // both halves the same one, with nothing in between (`step_control/other_side.rs`).
+    read_golden("step_read_files", 3);
 }
 
 /// The files that the names in a golden lead to, for a look at a folder of files (`oracle/step_corpus.py`):

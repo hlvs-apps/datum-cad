@@ -82,7 +82,7 @@ struct Look {
     is_turned: bool,
     /// Its border goes the other way through space than in the file.
     is_border_turned: bool,
-    /// It is a whole surface, and has no border but seams.
+    /// The file has a vertex for its border, whose flag means nothing.
     is_whole: bool,
 }
 
@@ -141,7 +141,7 @@ impl Judged {
             let mut looks = Vec::new();
             for (before, is_behind) in &shell.faces {
                 let number = numbers.seek(before).copied();
-                let may_go_behind = *is_behind && !number.is_some_and(|i| sides.faces[i].is_whole);
+                let is_whole = number.is_some_and(|i| sides.faces[i].is_whole);
                 let made = modified.seek(before).map_or_else(|| vec![before.clone()], faces_of);
                 let after: Vec<Face> = made.iter().filter_map(|f| now.seek(f)).cloned().collect();
                 if after.is_empty() {
@@ -151,16 +151,15 @@ impl Judged {
                 let is_turned = after[0].orientation() != before.orientation();
                 let (was, is) = (along_curves([before]), along_curves(&after));
                 let same: f64 = was.iter().filter_map(|(curve, by)| Some(by * is.get(curve)?)).sum();
-                if std::env::var("DBGS").is_ok() && number.is_some() { for f in [&before.clone(), &after[0]] { eprint!("     {:?}:", f.orientation()); for w in Explorer::new(&f.oriented(Orientation::Forward), ShapeEnum::Wire, ShapeEnum::Shape) { eprint!(" [{:?}", w.orientation()); let data = WireData::from_wire(&as_w(&w), true, true).0; for i in 1..=data.nb_edges() { let e = data.edge(i); if let (Some(c), a, b) = ShapeAnalysisEdge::new().pcurve_face(&e, f, true) { let (p, m, q) = (c.value(a).unwrap(), c.value(0.5*(a+b)).unwrap(), c.value(b).unwrap()); eprint!(" {}{:?}({:.4},{:.4} {:.4},{:.4} {:.4},{:.4})", if bt::degenerated(&e) {"deg "} else {""}, e.orientation(), p.x(), p.y(), m.x(), m.y(), q.x(), q.y()); } } eprint!("]"); } eprintln!(); } eprintln!("  {number:?} {} was {was:?} is {is:?}", surface_of(before).map(|s| format!("{:?}", *s).chars().take(30).collect::<String>()).unwrap_or_default()); }
                 // Beside what the file says, not what was made of it.
                 let is_one_of = |all: &BTreeSet<Ref<FaceSurface>>| number.is_some_and(|i| all.contains(&sides.faces[i].entity));
                 looks.push(Look {
                     number,
                     is_turned: is_turned != is_one_of(&sides.turned),
                     is_border_turned: (is_turned != (same < 0.)) != is_one_of(&sides.with_turned_border),
-                    is_whole: was.values().all(|by| by.abs() < LITTLE),
+                    is_whole,
                 });
-                if let Some(i) = number.filter(|&i| judged.at_pole[i] && !after.iter().all(|f| is_sound(f, may_go_behind, precision))) {
+                if let Some(i) = number.filter(|&i| judged.at_pole[i] && !after.iter().all(|f| is_sound(f, *is_behind && !is_whole, precision))) {
                     judged.broken.insert(i);
                 }
             }
@@ -170,13 +169,6 @@ impl Judged {
         let is_alone = judged.shells.iter().any(|(_, faces)| faces.len() == 1);
         let is_doubtful = is_alone || !judged.is_as_told() || !sides.by_sectors.is_empty();
         judged.is_none |= is_doubtful && nb_solids > 0 && !has_inside(body);
-        if std::env::var("DBGS").is_ok() {
-            eprintln!("judged none {} broken {:?} poles {:?} halves {:?} cost {:?} v {}", judged.is_none, judged.broken, judged.at_pole, judged.is_half_unknown, judged.cost(), volume_properties(body, false, false).map(|v| v.mass()).unwrap_or(-0.123));
-            for (c, l) in &judged.shells {
-                eprintln!("   cavity {c} {:?}", l.iter().map(|l| (l.number, l.is_turned, l.is_border_turned)).collect::<Vec<_>>());
-            }
-            eprintln!("   sectors {:?} turned {:?}", sides.by_sectors, (&sides.turned, &sides.with_turned_border));
-        }
         Some(judged)
     }
 
@@ -277,7 +269,6 @@ fn is_sound(face: &Face, may_go_behind: bool, precision: f64) -> bool {
     let goes_to_pole = Explorer::new(face, ShapeEnum::Edge, ShapeEnum::Shape).any(is_degenerated);
     let is_valid = || Analyzer::new(face, true).and_then(|a| a.is_valid_shape()).unwrap_or(false);
     let is_on_one_side = |outline: &Outline| may_go_behind || !goes_behind_pole(face, outline, precision);
-    if std::env::var("DBGS").is_ok() { eprintln!("closed {:?} behind {:?} valid {}", outline_of(face).map(|o| o.is_closed), outline_of(face).map(|o| goes_behind_pole(face, &o, precision)), is_valid()); }
     outline_of(face).is_some_and(|o| o.is_closed && is_on_one_side(&o)) && (!goes_to_pole || is_valid())
 }
 
