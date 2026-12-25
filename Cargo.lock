@@ -3461,6 +3461,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3475,6 +3476,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3491,6 +3493,7 @@ dependencies = [
  "occt-gp",
  "occt-intana",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
  "occt-topopebrep",
@@ -3505,6 +3508,7 @@ dependencies = [
  "occt-bspl",
  "occt-geom",
  "occt-gp",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3516,6 +3520,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3582,6 +3587,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3599,6 +3605,7 @@ dependencies = [
  "occt-geom",
  "occt-geomfill",
  "occt-gp",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
  "occt-topopebrep",
@@ -3614,6 +3621,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-gprop",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3629,6 +3637,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3649,6 +3658,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]
@@ -3665,6 +3675,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-gp",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3698,6 +3709,7 @@ dependencies = [
  "occt-inttools",
  "occt-mat2d",
  "occt-math",
+ "occt-parallel",
  "occt-prim",
  "occt-projapprox",
  "occt-sewing",
@@ -3711,6 +3723,7 @@ name = "occt-bspl"
 version = "0.1.0"
 dependencies = [
  "occt-gp",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3727,6 +3740,7 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3744,6 +3758,7 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3755,6 +3770,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3766,6 +3782,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3793,6 +3810,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3829,6 +3847,7 @@ dependencies = [
  "occt-intss",
  "occt-inttools",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-sewing",
  "occt-shapefix",
@@ -3851,6 +3870,7 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-intana",
+ "occt-parallel",
  "occt-projapprox",
  "occt-shapeanalysis",
  "occt-topo",
@@ -3866,6 +3886,7 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3886,6 +3907,7 @@ dependencies = [
  "occt-bspl",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -3904,6 +3926,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
 ]
 
@@ -3923,6 +3946,7 @@ dependencies = [
  "occt-int2d",
  "occt-intss",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]
@@ -3942,6 +3966,7 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
 ]
 
@@ -3959,6 +3984,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -3986,6 +4012,7 @@ dependencies = [
  "occt-inttools",
  "occt-math",
  "occt-mesh",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]
@@ -3999,6 +4026,7 @@ dependencies = [
  "occt-gp",
  "occt-intana",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -4007,6 +4035,7 @@ version = "0.1.0"
 dependencies = [
  "occt-gp",
  "occt-math",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -4054,6 +4083,7 @@ dependencies = [
  "occt-intana",
  "occt-intss",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]
@@ -4071,6 +4101,7 @@ dependencies = [
  "occt-gp",
  "occt-int2d",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]
@@ -4078,6 +4109,9 @@ dependencies = [
 [[package]]
 name = "occt-math"
 version = "0.1.0"
+dependencies = [
+ "occt-parallel",
+]
 
 [[package]]
 name = "occt-mesh"
@@ -4130,6 +4164,7 @@ dependencies = [
  "occt-inttools",
  "occt-mat2d",
  "occt-math",
+ "occt-parallel",
  "occt-prim",
  "occt-projapprox",
  "occt-sewing",
@@ -4155,6 +4190,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-gp",
+ "occt-parallel",
  "occt-sewing",
  "occt-topo",
 ]
@@ -4173,6 +4209,7 @@ dependencies = [
  "occt-geom",
  "occt-gp",
  "occt-math",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -4188,6 +4225,7 @@ dependencies = [
  "occt-extrema2",
  "occt-geom",
  "occt-gp",
+ "occt-parallel",
  "occt-topo",
 ]
 
@@ -4216,6 +4254,7 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-sewing",
  "occt-topo",
@@ -4242,6 +4281,7 @@ dependencies = [
  "occt-gprop",
  "occt-int2d",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-sewing",
  "occt-shapeanalysis",
@@ -4263,6 +4303,7 @@ dependencies = [
  "occt-geomint",
  "occt-gp",
  "occt-intss",
+ "occt-parallel",
  "occt-projapprox",
  "occt-shapeanalysis",
  "occt-shapefix",
@@ -4289,6 +4330,7 @@ dependencies = [
  "occt-gp",
  "occt-gprop",
  "occt-intss",
+ "occt-parallel",
  "occt-projapprox",
  "occt-sewing",
  "occt-shapeanalysis",
@@ -4313,6 +4355,7 @@ dependencies = [
  "occt-geomfill",
  "occt-gp",
  "occt-gprop",
+ "occt-parallel",
  "occt-projapprox",
  "occt-shapeanalysis",
  "occt-shapefix",
@@ -4328,6 +4371,7 @@ dependencies = [
  "occt-extrema",
  "occt-geom",
  "occt-gp",
+ "occt-parallel",
 ]
 
 [[package]]
@@ -4352,6 +4396,7 @@ dependencies = [
  "occt-gp",
  "occt-intss",
  "occt-math",
+ "occt-parallel",
  "occt-projapprox",
  "occt-topo",
 ]

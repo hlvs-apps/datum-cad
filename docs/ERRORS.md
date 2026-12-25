@@ -4418,6 +4418,18 @@ Each UV interval of `trim_surface` needs increasing dimensionless bounds between
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
 
+### E0519 — the geometry kernel was stopped
+
+One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
+finished after many times the work that a shape of its size takes. The limit counts steps, not time:
+the same source gives the same answer on every computer and with any number of threads. It grows
+with the faces and edges of the operands and with the bytes of a file. Only the Rust kernel
+(`--features rust-kernel`) has it; OpenCASCADE may run for ever at such a place.
+
+**Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
+turn one of the bodies a little (0.01 mm), change the radius a little, or let the bodies overlap
+clearly. For an imported file: repair it in the program it comes from, or export it again.
+
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
 All of these fire in plain `datum check` (the frames are computed without the kernel), with the
