@@ -102,8 +102,9 @@ fn sector_widths(mut borders: Vec<(f64, bool)>, seams: &[f64], turn: f64) -> Vec
             (borders[i].0, if width == 0. && swaps > 0 && nb == 2 { turn } else { width })
         }).collect();
         let is_inside = |&s: &f64| sectors.iter().any(|&(begin, width)| from(begin, s) < width + near || from(s, begin) < near);
-        if seams.iter().all(is_inside) {
-            all.push(sectors.iter().map(|s| s.1).sum());
+        let sum = sectors.iter().map(|s| s.1).sum();
+        if seams.iter().all(is_inside) && !all.contains(&sum) {
+            all.push(sum);
         }
     }
     all
@@ -347,4 +348,29 @@ pub(crate) fn given_jumps(edges: &[Edge], face: &Face, turning: Turning, is_give
     }
     let before = ends.iter().cycle().skip(edges.len().saturating_sub(1));
     Ok(ends.iter().zip(before).map(|(e, b)| Some(e.as_ref()?.0 - b.as_ref()?.1)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sector_widths;
+
+    #[test]
+    fn sectors_of_faces_at_a_pole() {
+        let turn = 8.;
+        let widths = |borders: &[(f64, bool)], seams: &[f64]| sector_widths(borders.to_vec(), seams, turn);
+        // All round, with or without a seam. From 1 to 4, and what is left of that, over the place where the turn ends.
+        assert_eq!(widths(&[], &[3.]), [8.]);
+        assert_eq!(widths(&[(1., true), (4., false)], &[]), [3.]);
+        assert_eq!(widths(&[(4., true), (1., false)], &[]), [5.]);
+        // Whole turns make no difference.
+        assert_eq!(widths(&[(4. - 16., true), (1. + 8., false)], &[]), [5.]);
+        // A seam has the face on both sides.
+        assert_eq!(widths(&[(4., true), (1., false)], &[0.]), [5.]);
+        assert!(widths(&[(1., true), (4., false)], &[6.]).is_empty());
+        // Two sectors. No face begins twice and does not end between.
+        assert_eq!(widths(&[(1., true), (5., true), (2., false), (7., false)], &[]), [3.]);
+        assert!(widths(&[(1., true), (2., true), (5., false), (7., false)], &[]).is_empty());
+        // Where two borders touch there is nothing between them, or all the rest.
+        assert_eq!(widths(&[(3., true), (3., false)], &[]), [0., 8.]);
+    }
 }

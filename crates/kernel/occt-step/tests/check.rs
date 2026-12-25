@@ -76,6 +76,23 @@ fn is_valid(s: &Shape) -> bool {
     Analyzer::new(s, true).unwrap().is_valid_shape().unwrap()
 }
 
+/// Balls cut by a plane through their pole, which leans by 5 to 85 degrees.
+#[test]
+fn a_ball_cut_at_its_pole_is_valid() {
+    let mut wrong = Vec::new();
+    for degrees in (5..90).step_by(5) {
+        let (body, truth) = ball_cut_at_its_pole(f64::from(degrees).to_radians());
+        let text = text_of(&body);
+        for (what, file) in [("", text.clone()), (", without curves on the surfaces", without_pcurves(&text))] {
+            let back = read(&file).unwrap();
+            if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+                wrong.push(format!("{degrees}{what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The face of the ball says that it is on the other side of its surface. The cap and the rest are both bodies with these borders,
 /// if the file has no curves on the surface. (OCCT makes the cap of all of these, the port sees by the seam that it is the rest.)
 #[test]
