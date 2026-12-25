@@ -31,18 +31,12 @@ pub(super) enum Token {
     Slash = 26,
 }
 
-#[derive(PartialEq)]
-enum State {
-    Initial,
-    Text,
-    End,
-}
-
 pub(super) struct Scanner<'a> {
     text: &'a [u8],
     at: usize,
     line: usize,
-    state: State,
+    /// Behind `END-ISO-10303-21;`.
+    ended: bool,
 }
 
 fn is_word(b: u8) -> bool {
@@ -56,7 +50,7 @@ fn run(text: &[u8], from: usize, is: impl Fn(u8) -> bool) -> usize {
 
 impl<'a> Scanner<'a> {
     pub fn new(text: &'a [u8]) -> Self {
-        Self { text, at: 0, line: 0, state: State::Initial }
+        Self { text, at: 0, line: 0, ended: false }
     }
 
     /// The number of line breaks so far (`lineno`).
@@ -66,7 +60,7 @@ impl<'a> Scanner<'a> {
 
     /// The next word. Its text goes to `data`, where the parser finds it.
     pub fn lex(&mut self, data: &mut ReadData) -> Token {
-        if self.state == State::End {
+        if self.ended {
             // <End>[^\n] and <*>[\n]: everything behind END-ISO is passed over.
             self.line += self.text[self.at..].iter().filter(|&&b| b == b'\n').count();
             self.at = self.text.len();
@@ -235,7 +229,7 @@ impl<'a> Scanner<'a> {
                 }
             }
             // ENDSTEP;.*  and END-ISO...; with everything behind it
-            Token::Endstep if rest.len() > 4 && rest[3] == b'-' => self.state = State::End,
+            Token::Endstep if rest.len() > 4 && rest[3] == b'-' => self.ended = true,
             _ => {}
         }
         token

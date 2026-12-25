@@ -124,13 +124,13 @@ impl<'a> StepWriter<'a> {
             }
         };
         if complex {
-            self.add_string(b"( ", 2);
+            self.add_string(b"( ", 0);
         } else if class != ClassId::UNDEFINED_ENTITY {
             self.start_entity(class.step_type())?;
         }
         entity.write_step(self)?;
         if complex {
-            self.add_string(b") ", 2);
+            self.add_string(b") ", 0);
         }
         self.end_entity()
     }
@@ -157,11 +157,11 @@ impl<'a> StepWriter<'a> {
             Some(u) => {
                 check.add_warning("Erroneous Entity, equivalent content");
                 if u.is_complex() {
-                    self.add_string(b" (", 2);
+                    self.add_string(b" (", 0);
                 }
                 u.write_params(self)?;
                 if u.is_complex() {
-                    self.add_string(b") ", 2);
+                    self.add_string(b") ", 0);
                 }
             }
         }
@@ -261,7 +261,7 @@ impl<'a> StepWriter<'a> {
                 return Err(StepError::raised("StepWriter : StartEntity"));
             }
             self.add_string(b")", 0);
-            self.add_string(b" ", 1);
+            self.add_string(b" ", 0);
         }
         self.mult = true;
         self.add_string(step_type.as_bytes(), 0);

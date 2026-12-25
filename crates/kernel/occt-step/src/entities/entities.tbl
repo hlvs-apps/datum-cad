@@ -1158,7 +1158,6 @@ class StepGeom_GeometricRepresentationContextAndGlobalUnitAssignedContext : Step
 class StepGeom_GeometricRepresentationContextAndParametricRepresentationContext : StepRepr_RepresentationContext
   coordinate_space_dimension: int
   complex GEOMETRIC_REPRESENTATION_CONTEXT PARAMETRIC_REPRESENTATION_CONTEXT REPRESENTATION_CONTEXT
-  unwritten
   read next
   part GEOMETRIC_REPRESENTATION_CONTEXT coordinate_space_dimension
   part PARAMETRIC_REPRESENTATION_CONTEXT

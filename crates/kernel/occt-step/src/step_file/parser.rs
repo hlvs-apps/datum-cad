@@ -175,7 +175,7 @@ pub(super) fn parse(scanner: &mut Scanner, data: &mut ReadData) -> Result<(), St
             return Ok(());
         }
         let pact = i32::from(PACT[state]);
-        let mut action = 0;
+        let mut action = -i32::from(DEFACT[state]);
         if pact != PACT_NINF {
             let token = *next.get_or_insert_with(|| scanner.lex(data));
             let i = pact + token as i32;
@@ -190,11 +190,7 @@ pub(super) fn parse(scanner: &mut Scanner, data: &mut ReadData) -> Result<(), St
                 if action == TABLE_NINF {
                     action = 0;
                 }
-            } else {
-                action = -i32::from(DEFACT[state]);
             }
-        } else {
-            action = -i32::from(DEFACT[state]);
         }
         if action < 0 {
             let rule = -action as usize;

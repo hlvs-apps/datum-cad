@@ -10,11 +10,9 @@ use crate::step_data::{StepModel, StepReaderTool};
 /// Reads the text of a STEP file into `model`. What is wrong with single entities or with the file stands in the model
 /// afterwards; it is only an error if nothing could be read.
 pub fn step_file_read(text: Vec<u8>, model: &mut StepModel) -> Result<()> {
-    let mut data = ReadData::new(text)?;
-    let text = data.take_text();
-    data.put_text_back(text.clone());
+    let mut data = ReadData::new(&text)?;
     parse(&mut Scanner::new(&text), &mut data)?;
-    drop(text);
-    let mut data = data.into_reader_data(model.parameters.read_code_page);
+    let records = data.finish();
+    let mut data = records.into_reader_data(text, model.parameters.read_code_page);
     StepReaderTool { data: &mut data, model }.load()
 }

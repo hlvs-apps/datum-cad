@@ -4,7 +4,6 @@
 //! The pages of memory of the C++ are lists here, and its pointers are places in them.
 
 use crate::error::{Result, StepError};
-use crate::interface::Check;
 use crate::step_data::{CodePage, ParamType, Slice, StepReaderData};
 
 /// No record, no argument.
@@ -36,10 +35,10 @@ struct Record {
     step_type: Slice,
 }
 
-pub(super) struct ReadData {
-    /// The file, and behind it the texts that the reader makes.
-    text: Vec<u8>,
-    file_len: usize,
+pub(super) struct ReadData<'a> {
+    file: &'a [u8],
+    /// The texts that the reader makes. Their places count on from the end of the file.
+    made: Vec<u8>,
     has_nul: bool,
     fixed: Fixed,
     /// `$1`, `$2`, ...
@@ -70,25 +69,26 @@ fn is_none(i: u32) -> bool {
     i == NONE
 }
 
-impl ReadData {
-    pub fn new(mut text: Vec<u8>) -> Result<Self> {
+impl<'a> ReadData<'a> {
+    pub fn new(file: &'a [u8]) -> Result<Self> {
         // Places are kept in 32 bits, and there has to be room for what comes behind the file.
         const LONGEST: usize = u32::MAX as usize / 2;
-        let file_len = text.len();
+        let file_len = file.len();
         if file_len > LONGEST {
             return Err(StepError::Limit(format!("the file is longer than {LONGEST} bytes")));
         }
-        let has_nul = text.contains(&0);
+        let has_nul = file.contains(&0);
+        let mut made = Vec::new();
         let mut put = |s: &str| {
-            let start = text.len() as u32;
-            text.extend_from_slice(s.as_bytes());
+            let start = (file_len + made.len()) as u32;
+            made.extend_from_slice(s.as_bytes());
             Slice { start, len: s.len() as u32 }
         };
         let fixed = Fixed { sub_list: put("/* (SUB) */"), scope: put("SCOPE"), nil: put(" "), id_zero: put("#0") };
         Ok(Self {
             curr_type: fixed.sub_list,
-            text,
-            file_len,
+            file,
+            made,
             has_nul,
             fixed,
             subs: Vec::new(),
@@ -111,20 +111,17 @@ impl ReadData {
         })
     }
 
-    /// The text of the file.
-    pub fn take_text(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.text)
-    }
-
-    /// Gives back what [`ReadData::take_text`] took, before anything else is asked.
-    pub fn put_text_back(&mut self, text: Vec<u8>) {
-        let made = std::mem::replace(&mut self.text, text);
-        self.text.truncate(self.file_len);
-        self.text.extend_from_slice(&made);
-    }
-
     fn slice(&self, s: Slice) -> &[u8] {
-        self.text.get(s.start as usize..(s.start + s.len) as usize).unwrap_or(&[])
+        let (start, len) = (s.start as usize, s.len as usize);
+        let (text, start) = start.checked_sub(self.file.len()).map_or((self.file, start), |at| (&self.made[..], at));
+        text.get(start..start + len).unwrap_or(&[])
+    }
+
+    /// Puts a text behind the others.
+    fn make(&mut self, text: &[u8]) -> Slice {
+        let start = (self.file.len() + self.made.len()) as u32;
+        self.made.extend_from_slice(text);
+        Slice { start, len: text.len() as u32 }
     }
 
     // ---- called by the scanner ----
@@ -140,13 +137,11 @@ impl ReadData {
         if self.error_arg {
             let both = [self.slice(self.result), self.slice(new)].concat();
             // A wrong argument that goes on and on would be copied again with each word.
-            if self.text.len() + both.len() > self.file_len + self.file_len.max(1 << 20) * 8 {
+            if self.made.len() + both.len() > self.file.len().max(1 << 20).min(u32::MAX as usize / 8) * 4 {
                 self.stop.get_or_insert(StepError::Limit("a parameter goes on without end".into()));
                 return;
             }
-            let start = self.text.len() as u32;
-            self.text.extend_from_slice(&both);
-            new = Slice { start, len: both.len() as u32 };
+            new = self.make(&both);
         }
         self.result = new;
     }
@@ -220,10 +215,8 @@ impl ReadData {
                 return;
             }
             while self.subs.len() < self.num_sub {
-                let start = self.text.len() as u32;
-                let text = format!("${}", self.subs.len() + 1);
-                self.text.extend_from_slice(text.as_bytes());
-                self.subs.push(Slice { start, len: text.len() as u32 });
+                let sub = self.make(format!("${}", self.subs.len() + 1).as_bytes());
+                self.subs.push(sub);
             }
             let around = self.curr_rec;
             let sub = self.create_new_record(self.subs[self.num_sub - 1], self.curr_type);
@@ -299,10 +292,29 @@ impl ReadData {
 
     // ---- the result ----
 
+    /// What was read, apart from the text of the file.
+    pub fn finish(self) -> Records {
+        let Self { made, records, arguments, nb_rec, nb_head, first_rec, errors, .. } = self;
+        Records { made, records, arguments, nb_rec, nb_head, first_rec, errors }
+    }
+}
+
+/// The records of a file whose text is somewhere else.
+pub(super) struct Records {
+    made: Vec<u8>,
+    records: Vec<Record>,
+    arguments: Vec<Argument>,
+    nb_rec: usize,
+    nb_head: usize,
+    first_rec: u32,
+    errors: Vec<String>,
+}
+
+impl Records {
     /// The records in order, with the messages of the parser in their check.
-    pub fn into_reader_data(mut self, code_page: CodePage) -> StepReaderData {
-        let text = std::mem::take(&mut self.text);
-        let mut data = StepReaderData::new(text, self.nb_head as i32, self.nb_rec, self.arguments.len(), code_page);
+    pub fn into_reader_data(self, mut file: Vec<u8>, code_page: CodePage) -> StepReaderData {
+        file.extend_from_slice(&self.made);
+        let mut data = StepReaderData::new(file, self.nb_head as i32, self.nb_rec, self.arguments.len(), code_page);
         let mut at = self.first_rec;
         while let Some(r) = self.records.get(at as usize) {
             data.add_record(r.ident, r.step_type);
@@ -314,12 +326,10 @@ impl ReadData {
             data.end_record();
             at = r.next;
         }
-        let mut check = Check::default();
-        check.fails = std::mem::take(&mut self.errors);
-        data.check.get_messages(&check);
+        data.check.fails.extend(self.errors);
         data
     }
 }
 
 /// How many lists one record may have.
-const MAX_SUBS: usize = i32::MAX as usize - 1;
+const MAX_SUBS: usize = 100_000_000;
