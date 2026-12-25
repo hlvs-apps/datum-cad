@@ -44,11 +44,9 @@ fn run(s: &Shape, c: &Value) -> Value {
     o
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn simple_offset_as_occt() {
+fn compare(golden_name: &str) {
     let mut t = Tally::default();
-    for c in golden("offset3d_simple") {
+    for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
         for r in c["runs"].as_array().unwrap() {
             let what = format!("{name} {} {}", r["off"], r["solid"]);
@@ -71,4 +69,22 @@ fn simple_offset_as_occt() {
         }
     }
     t.finish("simple offset");
+}
+
+#[test]
+fn some_simple_offsets() {
+    compare("offset3d_simple_small");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn simple_offset_as_occt() {
+    compare("offset3d_simple");
+}
+
+/// Random sheets: nets of poles as datum makes them, sewn pairs, sheets with holes, bodies without a face.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sheets_as_occt() {
+    compare("offset3d_sheets");
 }

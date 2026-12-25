@@ -320,7 +320,8 @@ impl PaveFiller {
                 Ok(())
             }),
             ("split_edges", |f| {
-                f.then_update_sd(PaveFiller::make_split_edges);
+                f.make_split_edges()?;
+                f.update_pave_blocks_with_sd_vertices();
                 Ok(())
             }),
             ("blocks", |f| f.make_blocks()),

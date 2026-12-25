@@ -83,9 +83,10 @@ pub(crate) fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
 /// BRep_Tool::CurveOnSurface(E, F, First, Last). `occt-topo` gives none where the projection onto a plane fails; here
 /// that is an error.
 pub(crate) fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f64)> {
-    let (c, first, last, _) = bt::curve_on_surface(e, f);
-    if c.is_some() {
-        return Ok((c, first, last));
+    let (c, first, last, stored) = bt::curve_on_surface(e, f);
+    if let Some(c) = c {
+        // A projection onto a plane is a new curve every time.
+        return Ok((Some(if stored { c } else { Arc::new(Arc::unwrap_or_clone(c)) }), first, last));
     }
     let (s, l) = bt::surface(f);
     Ok(bt::curve_on_plane(e, s.as_ref(), &l)?)
@@ -172,6 +173,10 @@ pub fn put_in_bounds(f: &Face, e: &Edge, c2d: &mut HCurve2d) -> Result<()> {
     let s = untrimmed(&surface_and_location(f)?.0);
     let periodic = [s.is_u_periodic(), s.is_v_periodic()];
     if periodic == [false, false] {
+        return Ok(());
+    }
+    // A face without edges has no bounds.
+    if !Explorer::find(f, ShapeEnum::Edge).more() {
         return Ok(());
     }
     let (umin, umax, vmin, vmax) = find_period(f)?;
@@ -1923,8 +1928,17 @@ pub fn check_bounds(f: &Face, analyse: &Analyse) -> Result<(bool, bool, bool)> {
 
 /// C++ changes the basis of an offset surface in place: the face and its edges have the larger surface from then on.
 fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
+    replace_surface_of_edges(f, old, new)?;
+    let ts = f.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
+    let mut tf = ts.face_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
+    tf.surface = Some(new.clone());
+    Ok(())
+}
+
+/// The part of `replace_surface` for the edges and vertices of a shape.
+fn replace_surface_of_edges(s: &Shape, old: &HSurface, new: &HSurface) -> Result<()> {
     let is_old = |s: &Option<HSurface>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, old));
-    for e in Explorer::find(f, ShapeEnum::Edge) {
+    for e in Explorer::find(s, ShapeEnum::Edge) {
         let ts = e.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         let mut te = ts.edge_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         for rep in te.curves.iter_mut() {
@@ -1951,7 +1965,7 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
             }
         }
     }
-    for v in Explorer::find(f, ShapeEnum::Vertex) {
+    for v in Explorer::find(s, ShapeEnum::Vertex) {
         let ts = v.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         let mut tv = ts.vertex_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
         for rep in tv.points.iter_mut() {
@@ -1962,9 +1976,6 @@ fn replace_surface(f: &Face, old: &HSurface, new: &HSurface) -> Result<()> {
             }
         }
     }
-    let ts = f.tshape().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
-    let mut tf = ts.face_data_mut().ok_or(NullObject("BRepOffset_Tool::EnLargeFace"))?;
-    tf.surface = Some(new.clone());
     Ok(())
 }
 
@@ -2171,7 +2182,16 @@ pub fn extent_face(
 ) -> Result<Face> {
     let b = Builder;
     let mut build = DataMapOfShapeShape::new();
+    let old = bt::surface(f).0;
     let (surface_change, ef) = enlarge_face(f, true, false, true, true, true, 1, -1., -1., -1., -1.)?;
+    if let (Some(old), Some(new)) = (old, bt::surface(f).0) {
+        // Edges made with a face beside this one have pcurves on its surface, too.
+        if !Arc::ptr_eq(&old, &new) {
+            for (_, x) in const_shapes.iter() {
+                replace_surface_of_edges(x, &old, &new)?;
+            }
+        }
+    }
     let mut nf = ef.empty_copied();
     nf.set_orientation(Orientation::Forward);
 

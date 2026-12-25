@@ -585,6 +585,12 @@ pub fn eval(u: f64, degree: i32, knots: &[f64], dim: usize, poles: &mut [f64]) {
     }
 }
 
+/// The sums of the whole scheme can turn -0 into 0.
+#[inline(always)]
+fn has_negative_zero(poles: &[f64]) -> bool {
+    poles.iter().any(|x| x.to_bits() == (-0.0f64).to_bits())
+}
+
 #[inline(always)]
 fn eval_const<const D: usize>(u: f64, degree: i32, knots: &[f64], poles: &mut [f64]) {
     let deg = degree as usize;
@@ -594,10 +600,10 @@ fn eval_const<const D: usize>(u: f64, degree: i32, knots: &[f64], poles: &mut [f
     let knots = &knots[..2 * deg];
     let poles = &mut poles[..(deg + 1) * D];
     // Clamped endpoint fast paths (0-ULP identical: x = 1, y = 0 or x = 0, y = 1).
-    if knots[0] == u && knots[deg - 1] == u {
+    if knots[0] == u && knots[deg - 1] == u && !has_negative_zero(&poles[..D]) {
         return;
     }
-    if knots[deg] == u && knots[2 * deg - 1] == u {
+    if knots[deg] == u && knots[2 * deg - 1] == u && !has_negative_zero(&poles[deg * D..]) {
         let src = deg * D;
         for k in 0..D {
             poles[k] = poles[src + k];
@@ -630,10 +636,10 @@ fn eval_rows(u: f64, degree: i32, knots: &[f64], dim: usize, poles: &mut [f64]) 
     }
     let knots = &knots[..2 * deg];
     let poles = &mut poles[..(deg + 1) * dim];
-    if knots[0] == u && knots[deg - 1] == u {
+    if knots[0] == u && knots[deg - 1] == u && !has_negative_zero(&poles[..dim]) {
         return;
     }
-    if knots[deg] == u && knots[2 * deg - 1] == u {
+    if knots[deg] == u && knots[2 * deg - 1] == u && !has_negative_zero(&poles[deg * dim..]) {
         poles.copy_within(deg * dim..(deg + 1) * dim, 0);
         return;
     }
