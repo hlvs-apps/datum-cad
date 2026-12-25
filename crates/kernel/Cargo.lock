@@ -817,6 +817,7 @@ dependencies = [
  "occt-math",
  "occt-prim",
  "occt-projapprox",
+ "occt-sewing",
  "occt-shapeanalysis",
  "occt-shapediff",
  "occt-shapefix",

@@ -11,7 +11,8 @@ use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalys
 
 use occt_shapefix::{
     shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
-use occt_shapeupgrade::UnifySameDomain;
+use occt_shapeupgrade::shell_sewing::apply_sewing;
+use occt_shapeupgrade::{AreaOptions, BezierModes, ContinuityOptions, RemoveInternalWires, RemoveLocations, ShapeDivide, UnifySameDomain};
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
@@ -292,6 +293,32 @@ fn unify(op: &str, s: &Shape, said: &mut String) -> R {
     Ok(u.shape().clone())
 }
 
+/// divide-<...>, as in the oracle.
+fn divide(k: &str, s: &Shape, said: &mut String) -> R {
+    use occt_geom::Shape::C2;
+    let by_parts = AreaOptions { max_area: -1., nb_parts: 5, ..AreaOptions::default() };
+    let bezier = BezierModes { mode_2d: true, mode_3d: true, mode_surface: true, ..BezierModes::default() };
+    let mut d = match k {
+        "angle" => ShapeDivide::angle(s, std::f64::consts::PI / 2.),
+        "angle1" => ShapeDivide::angle(s, 1.),
+        "closed" => ShapeDivide::closed(s, 1),
+        "closed2" => ShapeDivide::closed(s, 2),
+        "edges" => ShapeDivide::closed_edges(s),
+        "area" => ShapeDivide::area(s, AreaOptions { max_area: 40., ..AreaOptions::default() }),
+        "parts" => ShapeDivide::area(s, by_parts),
+        "squares" => ShapeDivide::area(s, AreaOptions { by_number: true, ..by_parts }),
+        "c1" => ShapeDivide::continuity(s, ContinuityOptions::default()),
+        "c2" => ShapeDivide::continuity(s, ContinuityOptions { curve3d: C2, curve2d: C2, surface: C2, tolerance3d: 1e-3, tolerance2d: 1e-4 }),
+        "bezier" => ShapeDivide::to_bezier(s, bezier),
+        "beziercurves" => ShapeDivide::to_bezier(s, BezierModes { mode_surface: false, ..bezier }),
+        "beziersurfaces" => ShapeDivide::to_bezier(s, BezierModes { mode_2d: false, mode_3d: false, ..bezier }),
+        "bezierconics" => ShapeDivide::to_bezier(s, BezierModes { circle_3d: false, plane: false, revolution: false, extrusion: false, ..bezier }),
+        _ => return Err("unknown operation".into()),
+    };
+    write!(said, "{} divide={} ", i32::from(d.perform(true)?), flags(|x| d.status(x)))?;
+    Ok(d.result().clone())
+}
+
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
@@ -348,6 +375,21 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
         _ if op.starts_with("unify") => unify(op, s, said),
+        _ if op.starts_with("divide-") => divide(&op[7..], s, said),
+        "internalwires" => {
+            let mut r = RemoveInternalWires::new(s);
+            r.min_area = 8.;
+            let done = r.perform()?;
+            write!(said, "{} {} {} removed={} ", i32::from(done), r.removed_wires().len(), r.removed_faces().len(), flags(|x| r.status(x)))?;
+            Ok(r.result().clone())
+        }
+        "locations" | "locationsface" => {
+            let mut r = RemoveLocations::new();
+            r.set_remove_level(if op == "locations" { ShapeEnum::Shape } else { ShapeEnum::Face });
+            write!(said, "{} ", i32::from(r.remove(s)?))?;
+            Ok(r.result().clone())
+        }
+        "shellsewing" => Ok(apply_sewing(s, 1e-4)?.unwrap_or_default()),
         "smallcheck" => small_check(s, said),
         "freebounds" | "freeboundssew" => {
             let f = if op == "freebounds" { ShapeFixFreeBounds::shared(s, 0.5, true, false)? } else { ShapeFixFreeBounds::sewn(s, 1e-4, 0.5, true, false)? };

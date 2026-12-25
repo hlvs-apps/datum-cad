@@ -27,6 +27,16 @@
 #include <ShapeFix_SplitCommonVertex.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <ShapeFix_Wireframe.hxx>
+#include <ShapeUpgrade_FaceDivideArea.hxx>
+#include <ShapeUpgrade_RemoveInternalWires.hxx>
+#include <ShapeUpgrade_RemoveLocations.hxx>
+#include <ShapeUpgrade_ShapeConvertToBezier.hxx>
+#include <ShapeUpgrade_ShapeDivideAngle.hxx>
+#include <ShapeUpgrade_ShapeDivideArea.hxx>
+#include <ShapeUpgrade_ShapeDivideClosed.hxx>
+#include <ShapeUpgrade_ShapeDivideClosedEdges.hxx>
+#include <ShapeUpgrade_ShapeDivideContinuity.hxx>
+#include <ShapeUpgrade_ShellSewing.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -55,7 +65,60 @@ static void wire_status(const occ::handle<ShapeFix_Wire> &w) {
   STATUS("gaps2d", w, StatusGaps2d); STATUS("notches", w, StatusNotches); STATUS("tails", w, StatusFixTails);
 }
 
+// divide-<angle, angle1, closed, closed2, edges, area, parts, squares, c1, c2, bezier, beziercurves, beziersurfaces, bezierconics>
+static TopoDS_Shape divide(const std::string &k, const TopoDS_Shape &s) {
+  std::unique_ptr<ShapeUpgrade_ShapeDivide> d;
+  if (k == "angle") d.reset(new ShapeUpgrade_ShapeDivideAngle(M_PI / 2., s));
+  if (k == "angle1") d.reset(new ShapeUpgrade_ShapeDivideAngle(1., s));
+  if (k == "closed" || k == "closed2") {
+    auto c = new ShapeUpgrade_ShapeDivideClosed(s);
+    if (k == "closed2") c->SetNbSplitPoints(2);
+    d.reset(c);
+  }
+  if (k == "edges") d.reset(new ShapeUpgrade_ShapeDivideClosedEdges(s));
+  if (k == "area" || k == "parts" || k == "squares") {
+    auto c = new ShapeUpgrade_ShapeDivideArea(s);
+    if (k == "area") c->MaxArea() = 40.;
+    else { c->MaxArea() = -1.; c->NbParts() = 5; }
+    if (k == "squares") c->SetSplittingByNumber(true);
+    d.reset(c);
+  }
+  if (k == "c1" || k == "c2") {
+    auto c = new ShapeUpgrade_ShapeDivideContinuity(s);
+    if (k == "c2") {
+      c->SetBoundaryCriterion(GeomAbs_C2); c->SetPCurveCriterion(GeomAbs_C2); c->SetSurfaceCriterion(GeomAbs_C2);
+      c->SetTolerance(1e-3); c->SetTolerance2d(1e-4);
+    }
+    d.reset(c);
+  }
+  if (k.rfind("bezier", 0) == 0) {
+    auto c = new ShapeUpgrade_ShapeConvertToBezier(s);
+    if (k != "beziersurfaces") { c->Set2dConversion(true); c->Set3dConversion(true); }
+    if (k != "beziercurves") c->SetSurfaceConversion(true);
+    if (k == "bezierconics") { c->Set3dCircleConversion(false); c->SetPlaneMode(false); c->SetRevolutionMode(false); c->SetExtrusionMode(false); }
+    d.reset(c);
+  }
+  said << d->Perform() << " ";
+  STATUS("divide", d, Status);
+  return d->Result();
+}
+
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("divide-", 0) == 0) return divide(op.substr(7), s);
+  if (op == "internalwires") {
+    ShapeUpgrade_RemoveInternalWires r(s);
+    r.MinArea() = 8.;
+    said << r.Perform() << " " << r.RemovedWires().Length() << " " << r.RemovedFaces().Length() << " ";
+    STATUS("removed", (&r), Status);
+    return r.GetResult();
+  }
+  if (op == "locations" || op == "locationsface") {
+    ShapeUpgrade_RemoveLocations r;
+    r.SetRemoveLevel(op == "locations" ? TopAbs_SHAPE : TopAbs_FACE);
+    said << r.Remove(s) << " ";
+    return r.GetResult();
+  }
+  if (op == "shellsewing") return ShapeUpgrade_ShellSewing().ApplySewing(s, 1e-4);
   occ::handle<ShapeBuild_ReShape> ctx = new ShapeBuild_ReShape;
   if (op == "shape" || op == "shape_all" || op == "shape_step") {
     occ::handle<ShapeFix_Shape> f = new ShapeFix_Shape(s);

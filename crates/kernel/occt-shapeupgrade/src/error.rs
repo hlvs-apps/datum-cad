@@ -21,6 +21,7 @@ pub enum Error {
     GeomFill(occt_geomfill::Error),
     IntSS(occt_intss::Error),
     ProjApprox(occt_projapprox::Error),
+    Sewing(occt_sewing::Error),
     NotImplemented(&'static str),
     InvalidInput(&'static str),
     Construction(&'static str),
@@ -44,6 +45,7 @@ impl fmt::Display for Error {
             Error::GeomFill(e) => write!(f, "geomfill: {e}"),
             Error::IntSS(e) => write!(f, "intersection: {e}"),
             Error::ProjApprox(e) => write!(f, "projection: {e}"),
+            Error::Sewing(e) => write!(f, "sewing: {e}"),
             Error::NotImplemented(what) => write!(f, "not ported: {what}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Error::Construction(msg) => write!(f, "construction error: {msg}"),
@@ -78,5 +80,6 @@ impl_from!(occt_classify::Error, Classify);
 impl_from!(occt_geomfill::Error, GeomFill);
 impl_from!(occt_intss::Error, IntSS);
 impl_from!(occt_projapprox::Error, ProjApprox);
+impl_from!(occt_sewing::Error, Sewing);
 
 pub type Result<T> = std::result::Result<T, Error>;
