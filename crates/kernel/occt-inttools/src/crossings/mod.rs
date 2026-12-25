@@ -10,6 +10,7 @@
 mod edge;
 mod fit;
 mod pair;
+mod twins;
 
 use std::collections::VecDeque;
 
@@ -27,6 +28,8 @@ use crate::error::Result;
 pub(crate) use edge::places;
 pub(crate) use fit::{curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
+use twins::Rect;
+pub(crate) use twins::Twins;
 
 /// So many pairs of pieces are looked at. Faces that nearly touch along all of a face have no end of them.
 const MOST_PAIRS: usize = 200_000;
@@ -93,14 +96,18 @@ impl<'a> Search<'a> {
         if start.distance(&c3.d0(to)?) < short && start.distance(&c3.d0(0.5 * (from + to))?) < short {
             return Ok(false);
         }
-        let knots = match &**c3 {
-            occt_geom::Curve::BSpline(b) => 2 * b.nb_knots() as usize,
-            _ => 0,
-        };
-        let count = POINTS.max(knots);
+        // (Where a line turns sharply its curve has many knots.)
+        let mut ts: Vec<f64> = (0..=POINTS).map(|i| from + (to - from) * i as f64 / POINTS as f64).collect();
+        if let occt_geom::Curve::BSpline(b) = &**c3 {
+            let knots = b.knots();
+            ts.extend(knots.iter().chain(knots.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect::<Vec<_>>().iter()));
+            ts.retain(|t| *t >= from && *t <= to);
+            ts.sort_by(f64::total_cmp);
+            ts.dedup();
+        }
+        let count = ts.len() - 1;
         let mut at = Vec::with_capacity(count + 1);
-        for i in 0..=count {
-            let t = from + (to - from) * i as f64 / count as f64;
+        for t in ts {
             let (a, b) = (p1.d0(t)?, p2.d0(t)?);
             at.push(self.home([a.x(), a.y(), b.x(), b.y()]));
         }
@@ -128,12 +135,72 @@ impl<'a> Search<'a> {
         x
     }
 
-    pub fn run(mut self, a: &Part, b: &Part) -> Result<Lost> {
+    /// The largest halves of a piece that is not cut any more.
+    fn least(&self) -> f64 {
+        (20.0 * self.tol).max(1e-5)
+    }
+
+    /// Two surfaces that lie in one place but for a hair.
+    fn look_at_twins(&mut self, twins: &Twins) {
+        let mut queue: VecDeque<Rect> = twins.rects(self.two, self.tol).into();
+        while let Some(r) = queue.pop_front() {
+            if self.lost.pairs >= MOST_PAIRS {
+                self.lost.left = queue.len() + 1;
+                return;
+            }
+            self.lost.pairs += 1;
+            let small = twins.size(&r) < self.least();
+            if std::env::var_os("SAYT").is_some() { eprintln!("T {:?} {:?} {:?} {:.1e}", r.middle, r.half, twins.judge(&r, self.tol), twins.size(&r)); }
+            let across = match twins.judge(&r, self.tol) {
+                Verdict::Apart | Verdict::Contact => continue,
+                Verdict::Single(_) => {
+                    let (middle, half) = twins.place(&r, self.two);
+                    if self.look(&middle, &half) || small {
+                        continue;
+                    }
+                    usize::from(r.half[1] > r.half[0])
+                }
+                Verdict::Open(_) if small => {
+                    self.lost.specks += 1;
+                    continue;
+                }
+                Verdict::Open(cut) => cut.map_or(0, |(_, across)| across),
+            };
+            for side in [-0.5, 0.5] {
+                let mut part = r;
+                part.half[across] *= 0.5;
+                part.middle[across] += side * r.half[across];
+                queue.push_back(part);
+            }
+        }
+    }
+
+    /// `parts`: the pieces of both. None if all of the first surface has its twin.
+    pub fn run(mut self, parts: Option<[&Part; 2]>, twins: Option<&Twins>) -> Result<Lost> {
+        if let Some(twins) = twins {
+            self.look_at_twins(twins);
+        }
+        if let Some([a, b]) = parts.filter(|_| self.lost.left == 0) {
+            self.look_at_pieces(a, b)?;
+        }
+        self.go_on();
+        self.over_seams();
+        // (Where a line touches a seam it goes on over it by nothing.)
+        let short = 10.0 * self.tol;
+        let two = self.two;
+        self.lost.lines.retain(|at| at.windows(2).any(|w| match (two.ders(&w[0]), two.ders(&w[1])) {
+            (Some(a), Some(b)) => length(sub(a.p, b.p)) > short,
+            _ => true,
+        }));
+        Ok(self.lost)
+    }
+
+    fn look_at_pieces(&mut self, a: &Part, b: &Part) -> Result<()> {
         let mut queue: VecDeque<(&Node, &Node)> = VecDeque::new();
         for p in a.pieces(0)? {
             queue.extend(b.pieces(0)?.iter().map(|q| (p, q)));
         }
-        let least = (20.0 * self.tol).max(1e-5);
+        let least = self.least();
         while let Some((p, q)) = queue.pop_front() {
             if self.lost.pairs >= MOST_PAIRS {
                 self.lost.left = queue.len() + 1;
@@ -158,7 +225,7 @@ impl<'a> Search<'a> {
             let small = p.reach < least && q.reach < least;
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
-                Verdict::Single(_) if self.look((p, pp), (q, qq)) || small => {}
+                Verdict::Single(_) if self.look_at(pp, qq) || small => {}
                 Verdict::Open(_) if small => self.lost.specks += 1,
                 verdict => {
                     let (first, across) = match verdict {
@@ -183,16 +250,7 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        self.go_on();
-        self.over_seams();
-        // (Where a line touches a seam it goes on over it by nothing.)
-        let short = 10.0 * self.tol;
-        let two = self.two;
-        self.lost.lines.retain(|at| at.windows(2).any(|w| match (two.ders(&w[0]), two.ders(&w[1])) {
-            (Some(a), Some(b)) => length(sub(a.p, b.p)) > short,
-            _ => true,
-        }));
-        Ok(self.lost)
+        Ok(())
     }
 
     /// Known lines that end inside both faces, where no other line begins and the surfaces do not touch, are followed on.
@@ -313,14 +371,17 @@ impl<'a> Search<'a> {
     }
 
     /// Two pieces that cross in one stretch at most. Whether that is known now.
-    fn look(&mut self, a: (&Node, &Piece), b: (&Node, &Piece)) -> bool {
-        let middle: Uv = [a.1.middle[0], a.1.middle[1], b.1.middle[0], b.1.middle[1]];
-        let half: Uv = [a.1.half[0], a.1.half[1], b.1.half[0], b.1.half[1]];
+    fn look_at(&mut self, a: &Piece, b: &Piece) -> bool {
+        self.look(&[a.middle[0], a.middle[1], b.middle[0], b.middle[1]], &[a.half[0], a.half[1], b.half[0], b.half[1]])
+    }
+
+    /// The same for the pieces with these middles and halves.
+    fn look(&mut self, middle: &Uv, half: &Uv) -> bool {
         let within = |x: &Uv| (0..4).all(|i| (x[i] - middle[i]).abs() <= half[i] * 1.000001);
         if self.tracks.iter().any(|t| t.0.iter().any(within)) {
             return true;
         }
-        let x = match self.inside(&middle, &half) {
+        let x = match self.inside(middle, half) {
             Found::Point(x) => x,
             Found::Beside => return true,
             Found::Nothing => return false,
@@ -388,7 +449,7 @@ impl<'a> Search<'a> {
 
     /// The point on both surfaces that is nearest to `x`, measured in halves of the pieces.
     fn nearest(&self, x: &Uv, half: &Uv, middle: &Uv) -> Option<Uv> {
-        let mut x = *x;
+        let mut x = self.two.guide.and_then(|g| g.near(x, None)).unwrap_or(*x);
         for _ in 0..15 {
             let g = self.two.ders(&x)?;
             let d = [times(g.d[0], half[0]), times(g.d[1], half[1]), times(g.d[2], -half[2]), times(g.d[3], -half[3])];

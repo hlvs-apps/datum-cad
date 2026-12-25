@@ -43,6 +43,15 @@ pub struct Two<'a> {
     /// No step of a walk changes a parameter by more.
     pub(super) step: Uv,
     pub(super) tol: f64,
+    /// Who knows better where to begin the search for a point.
+    pub guide: Option<&'a dyn Guide>,
+}
+
+/// Two surfaces that lie in one place but for a hair cross each other at angles so small that Newton's method finds a point
+/// of both only from next to it.
+pub trait Guide {
+    /// A place beside the point on both surfaces that is near `x` and fulfils `fix`.
+    fn near(&self, x: &Uv, fix: Option<&Fix>) -> Option<Uv>;
 }
 
 /// Point on either surface and the four derivatives.
@@ -66,7 +75,7 @@ impl<'a> Two<'a> {
         let hi = [s1.last_u_parameter(), s1.last_v_parameter(), s2.last_u_parameter(), s2.last_v_parameter()];
         let closed = [s1.is_u_closed()?, s1.is_v_closed()?, s2.is_u_closed()?, s2.is_v_closed()?];
         let step = std::array::from_fn(|i| (hi[i] - lo[i]) / 200.0);
-        Ok(Two { s1, s2, lo, hi, closed, step, tol })
+        Ok(Two { s1, s2, lo, hi, closed, step, tol, guide: None })
     }
 
     /// The longest step of a walk, for each parameter.
@@ -85,7 +94,8 @@ impl<'a> Two<'a> {
     }
 
     /// Moves `x` to a point of both surfaces that fulfils `fix` (Newton). None where it does not get there.
-    pub fn solve(&self, mut x: Uv, fix: &Fix) -> Option<Uv> {
+    pub fn solve(&self, x: Uv, fix: &Fix) -> Option<Uv> {
+        let mut x = self.guide.and_then(|g| g.near(&x, Some(fix))).unwrap_or(x);
         for _ in 0..30 {
             let g = self.ders(&x)?;
             let mut m = [[0.0; 5]; 4];

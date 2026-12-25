@@ -172,6 +172,36 @@ fn falls_one_way(g: [f64; 2], h: [f64; 3], wrong: [f64; 2]) -> bool {
     g[0] * g[0] + g[1] * g[1] > falls + g[0].abs() * wrong[0] + g[1].abs() * wrong[1]
 }
 
+/// How far a point is from a surface, over a rectangle of its two parameters, which run from -1 to 1.
+pub(super) struct Gap {
+    /// Value, slopes and second derivatives in the middle.
+    pub q: f64,
+    pub g: [f64; 2],
+    pub h: [f64; 3],
+    /// How far the value and the slopes may be off anywhere. No slopes: they say nothing.
+    pub error: f64,
+    pub wrong: Option<[f64; 2]>,
+}
+
+impl Gap {
+    fn range(&self) -> (f64, f64) {
+        let (low, high) = range_of(self.q, self.g, self.h);
+        (low - self.error, high + self.error)
+    }
+
+    /// What the gap says, if it says enough.
+    pub fn told(&self, tol: f64) -> Option<Verdict> {
+        let (low, high) = self.range();
+        if low > 0.0 || high < 0.0 {
+            return Some(Verdict::Apart);
+        }
+        if self.wrong.is_some_and(|wrong| falls_one_way(self.g, self.h, wrong)) {
+            return Some(Verdict::Single(None));
+        }
+        (low > -tol || high < tol).then_some(Verdict::Contact)
+    }
+}
+
 /// Two pieces that run nearly side by side: how far the points of `a` are from `b`, along the normal of the middle of `b`,
 /// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest.
 fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
@@ -207,8 +237,9 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let h = [ka[0] - back(0, 0), ka[1] - back(0, 1), ka[2] - back(1, 1)];
     let steep = [kb[0].abs() + kb[1].abs(), kb[1].abs() + kb[2].abs()];
     let error = rest_a.all + rest_b.all + (0..2).map(|k| steep[k] * (1.0 + shift[k]) * shift[k]).sum::<f64>();
-    let (low, high) = range_of(q, g, h);
-    if low - error > 0.0 || high + error < 0.0 {
+    let mut gap = Gap { q, g, h, error, wrong: None };
+    let (low, high) = gap.range();
+    if low > 0.0 || high < 0.0 {
         return Verdict::Apart;
     }
     // How far the way of `t` with `s` is from straight.
@@ -218,7 +249,7 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
         sizes[k] * (own + turns[0] * turn[0][i].abs() + turns[1] * turn[1][i].abs())
     };
     let swing = sizes[0] * turns[0] + sizes[1] * turns[1];
-    let wrong = (swing < 0.5).then(|| {
+    gap.wrong = (swing < 0.5).then(|| {
         [0, 1].map(|i| {
             let mut e = rest_a.slope[i];
             for k in 0..2 {
@@ -236,15 +267,14 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
         [0, 1].map(|i| 4.0 * (rest[i] + bent * off[i]))
     };
     let (mut own, others) = (unknown(a.1.bend.change, off_a), unknown(b.1.bend.change, off_b));
-    if wrong.is_some_and(|wrong| falls_one_way(g, h, wrong)) {
-        return Verdict::Single(largest(own, others));
-    }
-    if low - error > -tol || high + error < tol {
-        return Verdict::Contact;
+    match gap.told(tol) {
+        Some(Verdict::Single(_)) => return Verdict::Single(largest(own, others)),
+        Some(verdict) => return verdict,
+        None => {}
     }
     // If each way to cut `a` settles one half, it is cut across its longer side. Else a line that runs along one parameter
     // from a place where the surfaces touch stays in strips that get thinner and thinner, until they are nothing but tolerance.
-    if let Some(wrong) = wrong {
+    if let Some(wrong) = gap.wrong {
         let settled = |i: usize| {
             [-1.0, 1.0].into_iter().any(|s: f64| {
                 let mut half = g;

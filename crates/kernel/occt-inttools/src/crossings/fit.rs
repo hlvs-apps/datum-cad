@@ -15,6 +15,8 @@ use occt_intss::intpatch::intersection::two::{Fix, Two, Uv};
 use crate::curve::Curve3d;
 use crate::error::Result;
 
+/// So far a line may be off its curve where the surfaces are together but for rounding.
+const NOWHERE: f64 = 1e-4;
 const MOST_PIECES: usize = 5_000;
 
 /// `N` numbers and how fast they change.
@@ -107,10 +109,12 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
             open.pop();
             continue;
         };
-        let off = |real: V| length(sub(on.p, p)).max(length(sub(on.q, p))).max(length(sub(real, p)));
+        let off = length(sub(on.p, p)).max(length(sub(on.q, p)));
         let Some(mut k) = knot(&real, dir) else { return Ok(None) };
-        let miss = off(place(&k));
-        if miss > tol && b.t - a.t > 1e-9 * (1.0 + b.t.abs()) && done.len() + open.len() < MOST_PIECES {
+        // (Where the surfaces hardly cross, the line lies nowhere in particular: what is on both is on it.)
+        let aside = length(sub(place(&k), p));
+        let miss = if off < 0.1 * tol && aside < NOWHERE { off } else { off.max(aside) };
+        if miss > tol && b.t - a.t > 1e-7 * (1.0 + b.t.abs()) && done.len() + open.len() < MOST_PIECES {
             k.t = 0.5 * (a.t + b.t);
             open.push(k);
         } else {

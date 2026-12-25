@@ -156,6 +156,13 @@ impl<'a> Two<'a> {
                 continue;
             }
             if next.sign != now.sign {
+                // The step went to the other side of a place where the surfaces touch. If they do so but for a hair, two lines
+                // pass each other there, a thousand hairs apart: this one turns off, which shorter steps see.
+                let touches = self.touch(now.x).is_some_and(|(_, _, gap)| gap < 0.01 * self.tol);
+                if !touches && h > 2.0 * short {
+                    wish = 0.5 * h;
+                    continue;
+                }
                 return self.end_at_touch(out, &now, 2.0 * h);
             }
             wish = if dot(now.t, next.t) > (0.4 * TURN).cos() { 1.7 * h } else { h };

@@ -21,7 +21,7 @@ use occt_int2d::{Domain, GInter};
 use occt_intana::{QuadQuadGeo, ResultType as AnaResultType};
 use occt_classify::pieces::Part;
 use occt_intss::adaptor::topol_tool::TopolTool as BaseTopolTool;
-use occt_intss::intpatch::intersection::two::Two;
+use occt_intss::intpatch::intersection::two::{Guide, Two};
 use occt_intss::intpatch::intersection::{define_uv_max_step, Intersection};
 use occt_intss::intpatch::line::Line as PatchLine;
 use occt_intss::intsurf::pnt_on_2s::PntOn2S;
@@ -30,7 +30,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Explorer, Face, Orientation, ShapeEnum, State};
 
 use crate::context::Context;
-use crate::crossings::{self, Search};
+use crate::crossings::{self, Search, Twins};
 use crate::curve::Curve3d;
 use occt_extrema::proj_lib::{project_plane, Elementary};
 
@@ -44,6 +44,17 @@ use crate::wline_tool::WLineTool;
 const ASTRAY: f64 = 1e-6;
 /// Where that cannot be done, this much is let pass.
 const FAR_ASTRAY: f64 = 1e-5;
+
+/// What is known of the crossing of two faces before lost lines are searched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// The curves follow the lines.
+    Good,
+    /// They leave them by a little that cannot be mended.
+    Rough,
+    /// They are no lines, or OCCT's intersector failed.
+    Bad,
+}
 
 /// Intersects the underlying surfaces of two faces (`IntTools_FaceFace`).
 pub struct FaceFace {
@@ -305,7 +316,7 @@ impl FaceFace {
             self.my_list_of_pnts = points;
             self.my_tangent_faces = done.is_ok() && self.my_intersector.is_done() && self.my_intersector.tangent_faces()?;
             let lines = match done {
-                Ok(()) if self.my_tangent_faces => Ok(true),
+                Ok(()) if self.my_tangent_faces => Ok(Known::Good),
                 Ok(()) if self.my_intersector.is_done() => {
                     let made = self.make_curves(&hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx);
                     made.and_then(|()| self.mend_curves(&hs1, &hs2))
@@ -314,11 +325,14 @@ impl FaceFace {
                 Err(e) => Err(e.into()),
             };
             // What OCCT cannot do, or did wrongly, is done from nothing.
-            let known = matches!(lines, Ok(true));
+            let (known, why) = match lines {
+                Ok(known) => (known, None),
+                Err(e) => (Known::Bad, Some(e)),
+            };
             // (That two quadrics lie in one place is read off their numbers.)
             let one_place = self.my_tangent_faces && is_quadric(type1) && is_quadric(type2);
-            if !known || !is_conic(type1, type2) && !one_place {
-                self.find_lost(known, lines.err(), [hs1.clone(), hs2.clone()], ctx)?;
+            if known == Known::Bad || !is_conic(type1, type2) && !one_place {
+                self.find_lost(known, why, [hs1.clone(), hs2.clone()], ctx)?;
             }
             self.my_is_done = true;
             if self.my_tangent_faces {
@@ -388,10 +402,10 @@ impl FaceFace {
         Ok(())
     }
 
-    /// Not in OCCT: a curve on a surface that leaves the line is made anew. Whether all of them are good now.
-    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<bool> {
-        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
-        let mut good = true;
+    /// Not in OCCT: a curve on a surface that leaves the line is made anew.
+    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<Known> {
+        let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(Known::Good) };
+        let mut known = Known::Good;
         for c in &mut self.my_seq_of_curve {
             let Some(off) = crossings::off(c, [s1, s2])? else { continue };
             let limit = ASTRAY.max(c.tolerance());
@@ -407,16 +421,17 @@ impl FaceFace {
                 match new {
                     Some(new) if k == 0 => c.set_first_curve2d(Some(new)),
                     Some(new) => c.set_second_curve2d(Some(new)),
-                    None => good &= off[k] <= FAR_ASTRAY.max(c.tolerance()),
+                    None if off[k] > FAR_ASTRAY.max(c.tolerance()) => return Ok(Known::Bad),
+                    None => known = Known::Rough,
                 }
             }
         }
-        Ok(good)
+        Ok(known)
     }
 
     /// Not in OCCT: the lines that were not found (see [`crate::crossings`]). Without `known` ones all are made anew, so
     /// that their ends meet; `why` there are none, if that was an error.
-    fn find_lost(&mut self, known: bool, why: Option<Error>, hs: [GeomAdaptorSurface; 2], ctx: &mut Context) -> Result<()> {
+    fn find_lost(&mut self, known: Known, why: Option<Error>, hs: [GeomAdaptorSurface; 2], ctx: &mut Context) -> Result<()> {
         let (Some(face1), Some(face2)) = (self.my_face1.clone(), self.my_face2.clone()) else { return Ok(()) };
         // A face without an end is taken as far as the other one may reach.
         let boxes = [*ctx.bnd_box(face1.as_shape())?, *ctx.bnd_box(face2.as_shape())?];
@@ -431,22 +446,38 @@ impl FaceFace {
                 Ok(Arc::new(Part::of_surface(face, [[u0, u1], [v0, v1]])?))
             }
         };
-        let parts = [pieces(ctx, &face1, &cut1)?, pieces(ctx, &face2, &cut2)?];
-        let [h1, h2] = [(cut1, &hs[0]), (cut2, &hs[1])].map(|(cut, whole)| match cut {
+        let [h1, h2] = [(&cut1, &hs[0]), (&cut2, &hs[1])].map(|(cut, whole)| match cut {
             crossings::Cut::Whole => whole.clone(),
-            crossings::Cut::Part(h) => h,
+            crossings::Cut::Part(h) => h.clone(),
         });
         let (Some(s1), Some(s2)) = (h1.surface().cloned(), h2.surface().cloned()) else { return Ok(()) };
-        let (sa1, sa2) = (SurfaceAdaptor::Geom(h1), SurfaceAdaptor::Geom(h2));
-        let two = Two::new(&sa1, &sa2, self.my_tol)?;
-        let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
+        let (sa1, sa2) = (SurfaceAdaptor::Geom(h1.clone()), SurfaceAdaptor::Geom(h2.clone()));
+        let mut two = Two::new(&sa1, &sa2, self.my_tol)?;
+        let twins = Twins::new([&h1, &h2], &two);
+        two.guide = twins.as_ref().map(|t| t as &dyn Guide);
+        // What the twins leave of the first face.
+        let parts = match twins.as_ref().map(|t| t.rest(&two)) {
+            None => Some([pieces(ctx, &face1, &cut1)?, pieces(ctx, &face2, &cut2)?]),
+            Some(None) => None,
+            Some(Some(rest)) => {
+                let (u0, u1, ..) = h1.bounds();
+                Some([Arc::new(Part::of_surface(&face1, [[u0, u1], rest])?), pieces(ctx, &face2, &cut2)?])
+            }
+        };
+        let parts = parts.as_ref().map(|[a, b]| [&**a, &**b]);
         let mut long = Vec::new();
-        if known {
+        let mut search = Search::new(&two, [&s1, &s2], self.my_tol);
+        if known != Known::Bad {
             for (i, c) in self.my_seq_of_curve.iter().enumerate() {
                 long.push(search.know(i, c)?);
             }
         }
-        let lost = search.run(&parts[0], &parts[1])?;
+        let mut lost = search.run(parts, twins.as_ref())?;
+        // Two lines that pass each other by a hair: a rough curve goes over from the one to the other, beside what was found now.
+        let known = known == Known::Good || known == Known::Rough && lost.lines.is_empty();
+        if !known && !long.is_empty() {
+            lost = Search::new(&two, [&s1, &s2], self.my_tol).run(parts, twins.as_ref())?;
+        }
         if std::env::var_os("SAY").is_some() {
             eprintln!(
                 "{:?} {:?}: {} curves, {} astray, {} lost, {} stuck, {} pairs, {} left, {} specks",
