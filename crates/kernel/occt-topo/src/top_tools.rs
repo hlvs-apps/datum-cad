@@ -28,8 +28,8 @@ impl Table {
             return None;
         }
         let mut i = (h as usize) & self.mask;
+        // (No tick: how many steps it takes depends on addresses. It ends at a free place, and there always is one.)
         loop {
-            occt_parallel::tick();
             let s = self.slots[i];
             if s == 0 {
                 return None;
@@ -45,7 +45,6 @@ impl Table {
     fn slot_for_insert(&self, h: u64) -> usize {
         let mut i = (h as usize) & self.mask;
         while self.slots[i] != 0 {
-            occt_parallel::tick();
             i = (i + 1) & self.mask;
         }
         i

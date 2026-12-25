@@ -240,8 +240,8 @@ impl Location {
     #[inline]
     pub fn is_equal(&self, other: &Location) -> bool {
         let (mut a, mut b) = (&self.items, &other.items);
+        // (No tick: maps ask this as often as the addresses of the shapes have it. A chain has an end.)
         loop {
-            occt_parallel::tick();
             match (a, b) {
                 (None, None) => return true,
                 (Some(x), Some(y)) => {

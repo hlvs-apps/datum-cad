@@ -323,6 +323,7 @@ name = "occt-bspl"
 version = "0.1.0"
 dependencies = [
  "occt-gp",
+ "occt-parallel",
  "occt-testkit",
  "serde_json",
 ]

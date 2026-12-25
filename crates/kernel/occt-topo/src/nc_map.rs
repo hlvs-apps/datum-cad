@@ -99,7 +99,6 @@ impl<K: NcKey, V> NcMap<K, V> {
         let old = std::mem::replace(&mut self.heads, vec![END; nb]);
         for mut at in old {
             while at != END {
-                occt_parallel::tick();
                 let Some(node) = self.nodes[at as usize].as_mut() else { break };
                 let next = node.next;
                 let head = &mut self.heads[Self::bucket(&node.key, nb)];
@@ -117,7 +116,6 @@ impl<K: NcKey, V> NcMap<K, V> {
         }
         let mut at = self.heads[Self::bucket(key, self.nb_buckets)];
         while at != END {
-            occt_parallel::tick();
             let node = self.nodes[at as usize].as_ref()?;
             if node.key == *key {
                 return Some(at);
@@ -200,7 +198,6 @@ impl<K: NcKey, V> NcMap<K, V> {
         } else {
             let mut before = self.heads[bucket];
             while let Some(n) = self.nodes.get_mut(before as usize).and_then(Option::as_mut) {
-                occt_parallel::tick();
                 if n.next == at {
                     n.next = node.next;
                     break;
@@ -224,7 +221,6 @@ impl<K: NcKey, V> NcMap<K, V> {
         let mut heads = self.heads.iter();
         let mut at = END;
         std::iter::from_fn(move || loop {
-            occt_parallel::tick();
             if at != END {
                 let node = self.nodes[at as usize].as_ref()?;
                 at = node.next;
