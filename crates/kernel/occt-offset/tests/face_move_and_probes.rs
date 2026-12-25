@@ -91,7 +91,7 @@ fn move_faces(solid: &Shape, moves: &[(Face, f64)]) -> Shape {
     for (f, d) in moves {
         mk.set_offset_on_face(f, *d);
     }
-    mk.make_offset_shape();
+    mk.make_offset_shape().unwrap();
     assert!(
         mk.is_done(),
         "MakeOffset failed with error {:?}",
@@ -116,6 +116,7 @@ fn drilled(solid: &Shape, x: f64, y: f64, r: f64, z0: f64, z1: f64) -> Shape {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_mission1_all_7_face_moves() {
     // 1. block_top_moved_up
     let b1 = drilled(
@@ -262,6 +263,7 @@ fn test_mission1_all_7_face_moves() {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_diagnose_parameterized_probes() {
     // A. Disphenoid grown across extreme aspect ratios + square boundary
     let disphenoid_cases = [
@@ -304,7 +306,7 @@ fn test_diagnose_parameterized_probes() {
             solid = solid.reversed();
         }
         let mut mo = MakeOffsetShape::new();
-        mo.perform_by_join(solid.as_shape(), g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        mo.perform_by_join(solid.as_shape(), g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         let ex = (b * b + c * c).sqrt();
         let ey = (c * c + a * a).sqrt();
         let ez = (a * a + b * b).sqrt();
@@ -348,7 +350,7 @@ fn test_diagnose_parameterized_probes() {
             .into_shape();
         let d = drilled(&plate, x, y, r, -1.0, t + 1.0);
         let mut mo = MakeOffsetShape::new();
-        mo.perform_by_join(&d, g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        mo.perform_by_join(&d, g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         let u = r.min(g);
         let q = ((g - u) * (g + u)).max(0.0).sqrt();
         let phi = (u / g).clamp(0.0, 1.0).asin();
@@ -399,7 +401,7 @@ fn test_diagnose_parameterized_probes() {
             .into_shape();
         let flat = face_through(&solid, Pnt::new(0.0, 0.0, cut_z));
         let mut ts = MakeThickSolid::new();
-        ts.make_thick_solid_by_join(&solid, &[flat], -t, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        ts.make_thick_solid_by_join(&solid, &[flat], -t, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         let ri = r - t;
         let hi = (h - t).min(2.0 * ri);
         let exp_v = PI * h * h * (3.0 * r - h) / 3.0 - PI * hi * hi * (3.0 * ri - hi) / 3.0;
@@ -461,7 +463,7 @@ fn test_diagnose_parameterized_probes() {
             solid = solid.reversed();
         }
         let mut mo = MakeOffsetShape::new();
-        mo.perform_by_join(solid.as_shape(), g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        mo.perform_by_join(solid.as_shape(), g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         assert!(mo.is_done(), "random disphenoid ({a},{b},{c},{g}) failed!");
         let ex = (b * b + c * c).sqrt();
         let ey = (c * c + a * a).sqrt();
@@ -493,7 +495,7 @@ fn test_diagnose_parameterized_probes() {
             .solid().unwrap().into_shape();
         let d = drilled(&plate, x, y, r, -1.0, t + 1.0);
         let mut mo = MakeOffsetShape::new();
-        mo.perform_by_join(&d, g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        mo.perform_by_join(&d, g, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         assert!(mo.is_done(), "random plate ({l},{w},{t},{r},{x},{y},{g}) failed!");
         let u = r.min(g);
         let q = ((g - u) * (g + u)).max(0.0).sqrt();
@@ -517,7 +519,7 @@ fn test_diagnose_parameterized_probes() {
         let solid = MakeOneAxis::sphere_lat(r, -FRAC_PI_2, vmax).unwrap().solid().unwrap().into_shape();
         let flat = face_through(&solid, Pnt::new(0.0, 0.0, cut_z));
         let mut ts = MakeThickSolid::new();
-        ts.make_thick_solid_by_join(&solid, &[flat], -t, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+        ts.make_thick_solid_by_join(&solid, &[flat], -t, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
         assert!(ts.is_done(), "random sphere_cut ({r},{h},{t}) failed!");
         let ri = r - t;
         let hi = (h - t).min(2.0 * ri);

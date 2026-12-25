@@ -421,7 +421,7 @@ fn build(n: &Node) -> R<Shape> {
                 }
             }
             let mut m = occt_offset::MakeThickSolid::new();
-            m.make_thick_solid_by_join(
+            t(m.make_thick_solid_by_join(
                 &s,
                 &[d(Face::try_from(top.1.unwrap()))?],
                 -x(0),
@@ -431,7 +431,7 @@ fn build(n: &Node) -> R<Shape> {
                 false,
                 occt_offset::JoinType::Arc,
                 false,
-            );
+            ))?;
             if !m.is_done() {
                 return Err("shell: not done".into());
             }
@@ -439,7 +439,7 @@ fn build(n: &Node) -> R<Shape> {
         }
         "skin" => {
             let mut m = occt_offset::MakeOffsetShape::new();
-            m.perform_by_join(
+            t(m.perform_by_join(
                 &kid(0)?,
                 x(0),
                 1e-3,
@@ -448,7 +448,7 @@ fn build(n: &Node) -> R<Shape> {
                 false,
                 occt_offset::JoinType::Arc,
                 false,
-            );
+            ))?;
             if !m.is_done() {
                 return Err("offset shape: not done".into());
             }

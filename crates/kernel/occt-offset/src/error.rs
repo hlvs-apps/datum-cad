@@ -78,7 +78,14 @@ pub enum Error {
     Simple(SimpleOffsetStatus),
     NotDone(&'static str),
     Construction(&'static str),
+    /// The named C++ function is not ported.
     NotImplemented(&'static str),
+    /// Standard_NullObject
+    NullObject(&'static str),
+    /// Standard_NoSuchObject
+    NoSuchObject(&'static str),
+    /// Standard_DomainError
+    Domain(&'static str),
     Geom(occt_geom::Error),
     Gp(occt_gp::Error),
     Topo(occt_topo::Error),
@@ -87,6 +94,19 @@ pub enum Error {
     BRepBuilder2(occt_brepbuilder2::Error),
     Bop(occt_bop::Error),
     Prim(occt_prim::Error),
+    BRepAlgo(occt_brepalgo::Error),
+    Bopds(occt_bopds::Error),
+    IntTools(occt_inttools::Error),
+    Classify(occt_classify::Error),
+    Extrema(occt_extrema::Error),
+    Sewing(occt_sewing::Error),
+    Check(occt_check::Error),
+    BRepFill(occt_brepfill::Error),
+    Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
+    Extrema2(occt_extrema2::Error),
 }
 
 impl fmt::Display for Error {
@@ -97,6 +117,9 @@ impl fmt::Display for Error {
             Error::NotDone(m) => write!(f, "not done: {m}"),
             Error::Construction(m) => write!(f, "construction error: {m}"),
             Error::NotImplemented(m) => write!(f, "not implemented: {m}"),
+            Error::NullObject(m) => write!(f, "null object: {m}"),
+            Error::NoSuchObject(m) => write!(f, "no such object: {m}"),
+            Error::Domain(m) => write!(f, "domain error: {m}"),
             Error::Geom(e) => write!(f, "geom: {e}"),
             Error::Gp(e) => write!(f, "gp: {e}"),
             Error::Topo(e) => write!(f, "topo: {e}"),
@@ -105,51 +128,56 @@ impl fmt::Display for Error {
             Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
             Error::Bop(e) => write!(f, "bop: {e}"),
             Error::Prim(e) => write!(f, "prim: {e}"),
+            Error::BRepAlgo(e) => write!(f, "brepalgo: {e}"),
+            Error::Bopds(e) => write!(f, "bopds: {e}"),
+            Error::IntTools(e) => write!(f, "inttools: {e}"),
+            Error::Classify(e) => write!(f, "classify: {e}"),
+            Error::Extrema(e) => write!(f, "extrema: {e}"),
+            Error::Check(e) => write!(f, "check: {e}"),
+            Error::Sewing(e) => write!(f, "sewing: {e}"),
+            Error::Bnd(e) => write!(f, "bnd: {e}"),
+            Error::BRepFill(e) => write!(f, "brepfill: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::Approx2(e) => write!(f, "approx2: {e}"),
+            Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
+            Error::Extrema2(e) => write!(f, "extrema2: {e}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-impl From<occt_geom::Error> for Error {
-    fn from(e: occt_geom::Error) -> Self {
-        Error::Geom(e)
-    }
+macro_rules! from {
+    ($($variant:ident($error:ty)),* $(,)?) => {
+        $(impl From<$error> for Error {
+            fn from(e: $error) -> Self {
+                Error::$variant(e)
+            }
+        })*
+    };
 }
-impl From<occt_gp::Error> for Error {
-    fn from(e: occt_gp::Error) -> Self {
-        Error::Gp(e)
-    }
-}
-impl From<occt_topo::Error> for Error {
-    fn from(e: occt_topo::Error) -> Self {
-        Error::Topo(e)
-    }
-}
-impl From<occt_brepadaptor::Error> for Error {
-    fn from(e: occt_brepadaptor::Error) -> Self {
-        Error::BRepAdaptor(e)
-    }
-}
-impl From<occt_brepbuilder::Error> for Error {
-    fn from(e: occt_brepbuilder::Error) -> Self {
-        Error::BRepBuilder(e)
-    }
-}
-impl From<occt_brepbuilder2::Error> for Error {
-    fn from(e: occt_brepbuilder2::Error) -> Self {
-        Error::BRepBuilder2(e)
-    }
-}
-impl From<occt_bop::Error> for Error {
-    fn from(e: occt_bop::Error) -> Self {
-        Error::Bop(e)
-    }
-}
-impl From<occt_prim::Error> for Error {
-    fn from(e: occt_prim::Error) -> Self {
-        Error::Prim(e)
-    }
-}
+from!(
+    Geom(occt_geom::Error),
+    Gp(occt_gp::Error),
+    Topo(occt_topo::Error),
+    BRepAdaptor(occt_brepadaptor::Error),
+    BRepBuilder(occt_brepbuilder::Error),
+    BRepBuilder2(occt_brepbuilder2::Error),
+    Bop(occt_bop::Error),
+    Prim(occt_prim::Error),
+    BRepAlgo(occt_brepalgo::Error),
+    Bopds(occt_bopds::Error),
+    IntTools(occt_inttools::Error),
+    Classify(occt_classify::Error),
+    Extrema(occt_extrema::Error),
+    Sewing(occt_sewing::Error),
+    Check(occt_check::Error),
+    BRepFill(occt_brepfill::Error),
+    Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
+    Extrema2(occt_extrema2::Error),
+);
 
 pub type Result<T> = std::result::Result<T, Error>;

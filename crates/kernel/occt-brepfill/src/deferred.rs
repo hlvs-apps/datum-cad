@@ -51,21 +51,6 @@ impl Draft {
     }
 }
 
-/// Deferred port of `BRepFill_TrimShellCorner` (depends on BOP).
-#[derive(Debug, Default)]
-pub struct TrimShellCorner;
-
-impl TrimShellCorner {
-    pub fn new() -> Self {
-        Self
-    }
-    pub fn perform(&mut self) -> Result<()> {
-        Err(Error::NotImplemented(
-            "BRepFill_TrimShellCorner (deferred: depends on BOP)",
-        ))
-    }
-}
-
 /// Deferred port of `BRepFill_Filling` (depends on `GeomPlate`).
 #[derive(Debug, Default)]
 pub struct Filling;

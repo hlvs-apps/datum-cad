@@ -20,6 +20,7 @@ occt-approx2 = { path = "../occt-approx2" }
 occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 occt-topo = { path = "../occt-topo" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
