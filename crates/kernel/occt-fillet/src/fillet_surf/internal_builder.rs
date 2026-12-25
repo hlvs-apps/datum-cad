@@ -220,7 +220,7 @@ impl InternalBuilder {
             els.set_last_point_and_tgt(p_last, t_last);
         }
         let mut hels = HElSpine::new(els);
-        perform_el_spine(&mut hels, &mut sp, self.my_conti, self.tolesp, false)?;
+        perform_el_spine(&mut hels, &mut sp, self.my_conti, self.tolesp, false, None)?;
         sp.change(|s| s.append_el_spine(&hels))?;
         sp.change(|s| s.set_split_done(true));
         Ok(0)

@@ -86,6 +86,7 @@ impl Builder {
             my_generated: Vec::new(),
             my_shape_result: Shape::default(),
             bad_shape: Shape::default(),
+            repaired: false,
         };
         b.set_params(ta, 1.0e-4, 1.0e-5, 1.0e-4, 1.0e-5, 1.0e-3);
         b.set_continuity(GeomAbsShape::C1, ta);

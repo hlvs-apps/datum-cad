@@ -17,6 +17,7 @@ use super::ext;
 /// Port of `BRepBlend_AppSurface`.
 pub struct AppSurface<'a> {
     approx: SweepApproximation<'a>,
+    given_up: bool,
 }
 
 impl<'a> AppSurface<'a> {
@@ -73,11 +74,16 @@ impl<'a> AppSurface<'a> {
                 segmax,
             )
             .map_err(ext)?;
-        Ok(Self { approx })
+        Ok(Self { approx, given_up: false })
     }
 
     pub fn is_done(&self) -> bool {
-        self.approx.is_done()
+        self.approx.is_done() && !self.given_up
+    }
+
+    /// The surface is not to be used.
+    pub fn give_up(&mut self) {
+        self.given_up = true;
     }
 
     fn done(&self) -> Result<&SweepApproximation<'a>> {
