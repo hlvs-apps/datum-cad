@@ -103,6 +103,11 @@ fn delabella_algo(surface_type: SurfaceType, params: &Parameters) -> MeshAlgo {
         SurfaceType::Cone => nodes(SplitterKind::Cone),
         SurfaceType::Torus => nodes(SplitterKind::Torus),
         SurfaceType::SurfaceOfRevolution => MeshAlgo { is_deflection_control: true, ..nodes(SplitterKind::BoundaryParams) },
+        // Other than OCCT (DEPARTURES.md): what a surface without poles needs, as watson_algo has it. OCCT asks such a
+        // surface for the number of its poles, that raises, and the face stays without triangles.
+        SurfaceType::SurfaceOfExtrusion | SurfaceType::OffsetSurface | SurfaceType::OtherSurface if !crate::as_occt() => {
+            MeshAlgo { splitter: watson_algo(surface_type, params).splitter, is_deflection_control: true, ..nodes(SplitterKind::Nurbs) }
+        }
         _ => MeshAlgo { is_deflection_control: true, ..nodes(SplitterKind::Nurbs) },
     }
 }
@@ -117,8 +122,7 @@ impl MeshAlgo {
     }
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
-    /// As in OCCT a face whose meshing failed halfway has no triangulation, and its status says nothing about that, unless
-    /// something is not ported.
+    /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
     pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
         let mut m = Mesher {
             algo: *self,
@@ -132,8 +136,10 @@ impl MeshAlgo {
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
         };
-        if let Err(Error::NotImplemented(_)) = m.perform(face) {
-            face.set_status(STATUS_FAILURE);
+        match m.perform(face) {
+            Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
+            Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
+            _ => {}
         }
         m.pcurve_nodes
     }

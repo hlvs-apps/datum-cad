@@ -91,6 +91,8 @@ impl Polygon {
 /// The links that killTrianglesAroundVertex works on.
 struct Kill<'a> {
     polygon: &'a Polygon,
+    /// The links of the polygon.
+    ignored: Marks,
     vertices: Vec<usize>,
     is_vertex: Marks,
     survived: Marks,
@@ -224,6 +226,10 @@ impl Delaun {
     }
     /// deleteTriangle: its links go into `loop_edges`. One that comes there a second time is deleted.
     fn delete_triangle(&mut self, index: usize, loop_edges: &mut IntBoolMap) {
+        self.delete_triangle_but(index, loop_edges, None);
+    }
+    /// deleteTriangle, where the links in `kept` are not deleted.
+    fn delete_triangle_but(&mut self, index: usize, loop_edges: &mut IntBoolMap, kept: Option<&Marks>) {
         if self.init_circles {
             self.circles.delete(index);
         }
@@ -232,7 +238,9 @@ impl Delaun {
         for (e, o) in element.edges().into_iter().zip(element.orientations) {
             if !loop_edges.bind(e, o) {
                 loop_edges.unbind(e);
-                self.mesh_data.remove_link(e, false);
+                if !kept.is_some_and(|kept| kept.contains(e)) {
+                    self.mesh_data.remove_link(e, false);
+                }
             }
         }
     }
@@ -510,21 +518,33 @@ impl Delaun {
                 self.mesh_left_polygon_of(link, true, Some(&mut int_frontier_edges))?;
             }
         }
-        Ok(())
+        if crate::as_occt() {
+            return Ok(());
+        }
+        self.fill_holes()
     }
     /// meshLeftPolygonOf: collects the polygon on the left of the link, where the material is, and fills it.
     fn mesh_left_polygon_of(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&mut Marks>) -> Result<bool> {
-        if skipped.as_ref().is_some_and(|s| s.contains(start_edge)) {
+        if skipped.as_ref().is_some_and(|s| s.contains(start_edge)) || self.is_point(start_edge) {
             return Ok(true);
         }
+        let Some(mut polygon) = self.left_polygon(start_edge, is_forward, skipped.as_deref())? else { return Ok(false) };
+        self.cleanup_polygon(&polygon)?;
+        self.mesh_polygon(&mut polygon, skipped)?;
+        Ok(true)
+    }
+    /// Whether the ends of a link lie together.
+    fn is_point(&self, link: usize) -> bool {
+        let [a, b] = self.oriented_nodes(link as i32).map(|n| self.coord(n));
+        Vec2d::from_xy(b.subtracted(a)).square_magnitude() < PRECISION2
+    }
+    /// The first half of meshLeftPolygonOf: the polygon on the left of the link, None where the links do not close one.
+    fn left_polygon(&mut self, start_edge: usize, is_forward: bool, skipped: Option<&Marks>) -> Result<Option<Polygon>> {
         let mut polygon = Polygon::default();
         let [first_node, mut pivot_node] = self.oriented_nodes(oriented(start_edge, is_forward));
         let mut pivot = self.coord(pivot_node);
         let start = self.coord(first_node);
         let mut ref_link_dir = Vec2d::from_xy(pivot.subtracted(start));
-        if ref_link_dir.square_magnitude() < PRECISION2 {
-            return Ok(true);
-        }
         polygon.push(oriented(start_edge, is_forward), box_of(&start, &pivot));
         self.dead_links.clear();
         self.leprous_links.clear();
@@ -532,7 +552,7 @@ impl Delaun {
         let mut is_skip_leprous = true;
         while pivot_node != first_node {
             let next =
-                self.find_next_polygon_link(first_node, pivot_node, &pivot, &ref_link_dir, &polygon, skipped.as_deref(), is_skip_leprous)?;
+                self.find_next_polygon_link(first_node, pivot_node, &pivot, &ref_link_dir, &polygon, skipped, is_skip_leprous)?;
             if let Some((link, node, dir, b)) = next {
                 ref_link_dir = dir;
                 pivot_node = node;
@@ -541,7 +561,7 @@ impl Delaun {
                 is_skip_leprous = true;
             } else {
                 if polygon.len() == 1 {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 // Back to the point before.
                 let dead = id(polygon.links.pop().unwrap_or(0));
@@ -555,12 +575,26 @@ impl Delaun {
                 is_skip_leprous = false;
             }
         }
-        if polygon.len() < 3 {
-            return Ok(false);
+        Ok((polygon.len() >= 3).then_some(polygon))
+    }
+    /// Other than OCCT (DEPARTURES.md): the room that triangles across the frontier leave can lie among free links only.
+    /// No frontier link fills it then.
+    fn fill_holes(&mut self) -> Result<()> {
+        for link in self.get_edges_by_type(DegreeOfFreedom::Free).iter() {
+            let l = self.mesh_data.get_link(link);
+            let pair = self.mesh_data.elements_connected_to(link);
+            if l.movability() != DegreeOfFreedom::Free || pair.extent() != 1 || self.is_point(link) {
+                continue;
+            }
+            let element = self.mesh_data.get_element(pair.first_index() as usize);
+            let Some(at) = element.edges().iter().position(|&e| e == link) else { continue };
+            let is_forward = !element.orientations[at];
+            let Some(mut polygon) = self.left_polygon(link, is_forward, None)? else { continue };
+            if self.poly_area(&polygon, 0, polygon.len() - 1) > 0.0 {
+                self.mesh_polygon(&mut polygon, None)?;
+            }
         }
-        self.cleanup_polygon(&polygon)?;
-        self.mesh_polygon(&mut polygon, skipped)?;
-        Ok(true)
+        Ok(())
     }
     /// findNextPolygonLink: the link at the pivot node with the greatest angle to the one before. All others there are
     /// marked as leprous and left out until a hanging end comes up. Gives the link, its other node, direction and box.
@@ -664,19 +698,19 @@ impl Delaun {
         if polygon.len() < 3 {
             return Ok(());
         }
-        let mut ignored = Marks::default();
-        ignored.clear();
         let mut kill = Kill {
             polygon,
+            ignored: Marks::default(),
             vertices: Vec::with_capacity(polygon.len() + 2),
             is_vertex: Marks::default(),
             survived: Marks::default(),
             loop_edges: IntBoolMap::new(),
         };
         kill.is_vertex.clear();
+        kill.ignored.clear();
         for (i, &info) in polygon.links.iter().enumerate() {
             let link = id(info);
-            ignored.add(link);
+            kill.ignored.add(link);
             let inner = self.mesh_data.elements_connected_to(link).iter().find(|&t| {
                 let element = self.mesh_data.get_element(t);
                 element.edges().into_iter().zip(element.orientations).any(|(e, o)| e == link && o == (info > 0))
@@ -696,7 +730,7 @@ impl Delaun {
         if kill.vertices.first() != kill.vertices.last() {
             kill.vertices.push(kill.vertices[0]);
         }
-        kill.survived = ignored.clone();
+        kill.survived = kill.ignored.clone();
         let mut frames: Vec<(usize, usize)> = Vec::new();
         for i in 0..kill.vertices.len() - 1 {
             // Frames of nodes: the last frame goes first, but within a frame the first node.
@@ -718,7 +752,7 @@ impl Delaun {
             }
         }
         for e in kill.loop_edges.keys() {
-            if !ignored.contains(e) && self.mesh_data.elements_connected_to(e).is_empty() {
+            if !kill.ignored.contains(e) && self.mesh_data.elements_connected_to(e).is_empty() {
                 self.mesh_data.remove_link(e, false);
             }
         }
@@ -732,7 +766,31 @@ impl Delaun {
             self.kill_link_at_vertex(link_id, zombie, kill, victims)?;
             at = self.mesh_data.link_after(at);
         }
+        if !crate::as_occt() {
+            self.kill_triangles_across(zombie, kill);
+        }
         Ok(())
+    }
+    /// Other than OCCT (DEPARTURES.md): a corner of the polygon can lie at a corner of a triangle, and run out through the
+    /// side across from it. No link at the corner crosses the polygon then, but that side does.
+    fn kill_triangles_across(&mut self, node: usize, kill: &mut Kill) {
+        let mut across = Vec::new();
+        for link in self.mesh_data.links_connected_to(node) {
+            for t in self.mesh_data.elements_connected_to(link).iter() {
+                let sides = self.mesh_data.get_element(t).edges();
+                across.extend(sides.into_iter().filter(|&e| {
+                    let e = self.mesh_data.get_link(e);
+                    e.first_node() != node && e.last_node() != node
+                }));
+            }
+        }
+        for link in across {
+            let l = self.mesh_data.get_link(link);
+            let ends = [l.first_node(), l.last_node()];
+            if l.movability() != DegreeOfFreedom::Deleted && self.kill_if_intersecting(link, kill) {
+                self.kill_triangles_from(&ends, kill);
+            }
+        }
     }
     fn kill_link_at_vertex(&mut self, link_id: usize, zombie: usize, kill: &mut Kill, victims: &mut Vec<usize>) -> Result<()> {
         if kill.survived.contains(link_id) {
@@ -758,7 +816,7 @@ impl Delaun {
             }
         }
         kill.survived.add(link_id);
-        self.kill_link_triangles(link_id, &mut kill.loop_edges);
+        self.kill_link_triangles(link_id, kill);
         Ok(())
     }
     /// isVertexInsidePolygon: by the sum of the angles.
@@ -786,10 +844,13 @@ impl Delaun {
     /// killTrianglesOnIntersectingLinks: if the link crosses the polygon its triangles go, and the links at its end are
     /// looked at in the same way.
     fn kill_triangles_on_intersecting_links(&mut self, link: usize, end_point: usize, kill: &mut Kill) {
-        if !self.kill_if_intersecting(link, kill) {
-            return;
+        if self.kill_if_intersecting(link, kill) {
+            self.kill_triangles_from(&[end_point], kill);
         }
-        let mut stack: Vec<(usize, Cursor, bool)> = vec![(end_point, self.mesh_data.links_from(end_point), true)];
+    }
+    /// The links at some nodes that cross the polygon, and those at their other ends, and so on: their triangles go.
+    fn kill_triangles_from(&mut self, nodes: &[usize], kill: &mut Kill) {
+        let mut stack: Vec<(usize, Cursor, bool)> = nodes.iter().map(|&n| (n, self.mesh_data.links_from(n), true)).collect();
         while let Some((node, at, is_first)) = stack.last_mut() {
             if !std::mem::take(is_first) {
                 *at = self.mesh_data.link_after(*at);
@@ -813,16 +874,19 @@ impl Delaun {
         let is_not_intersect = self.check_intersection(self.mesh_data.get_link(link), kill.polygon, false, false, false).0;
         kill.survived.add(link);
         if !is_not_intersect {
-            self.kill_link_triangles(link, &mut kill.loop_edges);
+            self.kill_link_triangles(link, kill);
         }
         !is_not_intersect
     }
     /// killLinkTriangles
-    fn kill_link_triangles(&mut self, link: usize, loop_edges: &mut IntBoolMap) {
+    fn kill_link_triangles(&mut self, link: usize, kill: &mut Kill) {
+        // Other than OCCT (DEPARTURES.md): a link of the polygon stays, also when the triangles on both its sides go. OCCT
+        // deletes it, and then uses it in a new triangle.
+        let kept = (!crate::as_occt()).then_some(&kill.ignored);
         for _ in 0..self.mesh_data.elements_connected_to(link).extent() {
             let first = self.mesh_data.elements_connected_to(link).first_index();
             if first >= 0 {
-                self.delete_triangle(first as usize, loop_edges);
+                self.delete_triangle_but(first as usize, &mut kill.loop_edges, kept);
             }
         }
     }

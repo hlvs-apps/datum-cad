@@ -12,24 +12,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// Shapes that the port does not mesh as OCCT does. Tests of their own are in tests/meshcheck_faults.rs.
-fn is_known_fault(file: &str) -> bool {
-    // An ellipse or a spline on a plane without a curve in space: BRepBndLib gives up.
-    let bare = ["bare-edge-1-", "bare-edge-2-"].iter().any(|kind| file.strip_prefix(kind).is_some_and(|s| ["plane", "part-of-plane"].contains(&s)));
-    // An offset curve on a plane without a curve in its parameters.
-    bare || file == "bare-edge-beside-a-box-0" || (file.starts_with("tilted-") && file.ends_with("-3"))
-}
-
-/// Texts that differ from OCCT's although no mesh does.
-const OTHER_TEXTS: [&str; 5] = [
-    // OCCT writes equal pcurves more than once, which the port shares between copies of a copy, or keeps with the edge.
-    "rounded-box-4",
-    "cylinder-5",
-    "text-prism-11",
-    // An offset surface that was moved in memory gives points that differ in the last digit.
-    "trimmed-1-offset-cylinder",
-    "trimmed-2-offset-left-torus",
-];
+/// The outline of these is the offset of an ellipse in the plane of the face. Its pcurve is exact here, and approximated in
+/// OCCT (DEPARTURES.md, `trimmed_on_plane`): points differ by 1e-6. tests/meshcheck_faults.rs has their area.
+const EXACT_PCURVE: [&str; 2] = ["tilted-0-3", "tilted-1-3"];
 
 fn check(golden: &str, text_of: impl Fn(&str) -> String + Sync) {
     occt_mesh::AS_OCCT.store(true, Ordering::Relaxed);
@@ -42,7 +27,7 @@ fn check(golden: &str, text_of: impl Fn(&str) -> String + Sync) {
             scope.spawn(|| loop {
                 let Some(c) = cases.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
                 let (file, Some(spec)) = (c["file"].as_str().unwrap(), c["spec"].as_str()) else { continue };
-                if is_known_fault(file) || (c["text"].is_string() && OTHER_TEXTS.contains(&file)) {
+                if EXACT_PCURVE.contains(&file) {
                     continue;
                 }
                 let mut s = brep_tools::read(&text_of(file)).unwrap().shape;
