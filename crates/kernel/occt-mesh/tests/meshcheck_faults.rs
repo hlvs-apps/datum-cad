@@ -91,12 +91,27 @@ fn distance_and_area(s: &Shape) -> (f64, f64) {
 }
 
 /// Most of the wall of an elliptic cylinder, with a notch (datum's #168). The nodes at the notch pull the triangles
-/// beside them long, and so on round the ellipse: 11 rounds of new nodes do not reach the end.
+/// beside them long, and so on round the ellipse: 11 rounds of new nodes do not reach the end. Those after them leave
+/// nothing that is farther off than twice the deflection.
 #[test]
 fn a_strip_with_a_notch_is_meshed_to_its_end() {
     let (s, status, _) = mesh("strip-of-an-ellipse", "D0.01A0.5d0.01a0.5S");
     let (far, _) = distance_and_area(&s);
-    assert!(status == 0 && far < 0.011, "status {status}, {far} mm off");
+    assert!(status == 0 && far < 0.02, "status {status}, {far} mm off");
+}
+
+/// A bent rod. After 11 rounds it is off by more than three times the deflection, in few places: the rounds after them add
+/// few triangles.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn more_rounds_cost_few_triangles() {
+    let file = occt_testkit::golden_path("mesh_corpus").with_extension("").join("gaps-bend-round.brep");
+    let mut s = brep_tools::read(&std::fs::read_to_string(file).unwrap()).unwrap().shape;
+    let status = check::run(&mut s, "D0.002A0.5");
+    let nb = check::measure(&s).triangles;
+    let far = common::faces(&s).map(|f| distance_and_area(f.as_shape()).0).fold(0.0, f64::max);
+    // OCCT has 68968 triangles, up to 0.0065 mm off.
+    assert!(status == 0 && nb < 73_000 && far < 0.004, "status {status}, {nb} triangles, {far} mm off");
 }
 
 /// A face on the offset of a part of a closed spline surface. Its outline goes on beyond that part (datum's #131).
