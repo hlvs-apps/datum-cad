@@ -167,15 +167,23 @@ fn line_rejects_curve(
     tol_conf: f64,
     tol: f64,
 ) -> bool {
-    let poles = match c2.get_type() {
-        CurveType::BSplineCurve => c2.bspline().map(|bs| bs.poles_xy()),
-        CurveType::BezierCurve => c2.bezier().map(|bz| bz.poles_xy()),
-        _ => None,
+    let (poles, first, last) = match c2.get_type() {
+        CurveType::BSplineCurve => match c2.bspline() {
+            Some(bs) if bs.is_periodic() => (bs.poles_xy(), f64::NEG_INFINITY, f64::INFINITY),
+            Some(bs) => (bs.poles_xy(), bs.first_parameter(), bs.last_parameter()),
+            None => return false,
+        },
+        CurveType::BezierCurve => match c2.bezier() {
+            Some(bz) => (bz.poles_xy(), 0.0, 1.0),
+            None => return false,
+        },
+        _ => return false,
     };
-    match poles {
-        Some(p) => line_rejects_poles_xy(lin, d1, p, d2, tol_conf, tol),
-        None => false,
-    }
+    // Beyond its ends the curve leaves the hull of its poles.
+    let eps = precision::p_confusion();
+    let from = if d2.has_first_point() { d2.fp() } else { c2.first_parameter() };
+    let to = if d2.has_last_point() { d2.lp() } else { c2.last_parameter() };
+    from >= first - eps && to <= last + eps && line_rejects_poles_xy(lin, d1, poles, d2, tol_conf, tol)
 }
 
 /// Geom2dInt_TheIntConicCurveOfGInter::Perform(conic, D1, PCurve, D2, TolConf, Tol): a circle or ellipse gets an
