@@ -90,6 +90,46 @@ fn allowed(kind: Operation, volumes: &[f64]) -> (f64, f64) {
     }
 }
 
+/// An error when a `result` of this volume is none that operands of these `volumes` allow. `unsure` is how far
+/// all the volumes may be off together.
+fn require_within(kind: Operation, volumes: &[f64], unsure: f64, result: f64) -> Answer<()> {
+    let sum: f64 = volumes.iter().sum();
+    let (low, high) = allowed(kind, volumes);
+    let outside = f64::max(low - result, result - high);
+    // (An error nobody knows is infinite, and allows everything.)
+    if outside > VOLUME_OFF * sum + unsure {
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: its volume is {result:.3} mm^3, and the operands allow \
+             only {low:.3} to {high:.3} mm^3"
+        );
+    }
+    Ok(())
+}
+
+/// [`require_within`] for a boolean of shapes that are in no slot of the arena. An operand whose volume is none of
+/// its material allows everything.
+pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Shape) -> Answer<()> {
+    let Ok(result) = measured_volume_of(result) else {
+        return Ok(());
+    };
+    let mut volumes = Vec::with_capacity(operands.len());
+    let mut unsure = result.error;
+    for s in operands {
+        if has_open_surface(s) || may_overlap_itself(s)? {
+            return Ok(());
+        }
+        match measured_volume_of(s) {
+            Ok(volume) if volume.value > 0.0 => {
+                volumes.push(volume.value);
+                unsure += volume.error;
+            }
+            _ => return Ok(()),
+        }
+    }
+    require_within(kind, &volumes, unsure, result.value)
+}
+
 /// The result of a boolean on its way into the arena.
 struct Boolean {
     shape: Shape,
@@ -159,19 +199,7 @@ impl OcctCtx {
                 _ => return Ok(()),
             }
         }
-        let sum: f64 = volumes.iter().sum();
-        let (low, high) = allowed(kind, &volumes);
-        let outside = f64::max(low - result.value, result.value - high);
-        // (An error nobody knows is infinite, and allows everything.)
-        if outside > VOLUME_OFF * sum + unsure {
-            fail!(
-                code "E0417",
-                "the geometry kernel returned a wrong solid: its volume is {:.3} mm^3, and the operands allow \
-                 only {low:.3} to {high:.3} mm^3",
-                result.value
-            );
-        }
-        Ok(())
+        require_within(kind, &volumes, unsure, result.value)
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {

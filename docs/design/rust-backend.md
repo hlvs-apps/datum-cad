@@ -213,8 +213,8 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 
 | function | kind | state | |
 |---|---|---|---|
-| `project_hlr`, `project_hlr_bodies` | call | - | `occt_hlr`, being repaired on `kernel/hlr` |
-| `swept_outline` | own | - | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel, a prism. |
+| `project_hlr`, `project_hlr_bodies` | call | done | `occt_hlr`: the edges of the seen and hidden outlines |
+| `swept_outline` | own | done | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel (`OffsetWire`), a prism. |
 | `section` | own | done | A common with a half space, and the outlines of the new faces. |
 | `section_plane_on_face` | call | done | `add_optimal` |
 | `section_curves` | call | done | `SectionApi` |
