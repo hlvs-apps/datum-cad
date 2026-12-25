@@ -6,6 +6,7 @@
 //! the wire (Geom2dInt_GInter, tolerance 1e-10) and accepts crossings near a common vertex; `Orientation` walks the
 //! wire from vertex to vertex, choosing in 2D (ChoixUV) where more than one edge leaves a vertex.
 
+use crate::tool;
 use crate::error::{Error, Result};
 use crate::result::ResultBase;
 use crate::status::{add, Status};
@@ -339,9 +340,9 @@ impl WireCheck {
             return Ok(closed_stat);
         }
         let cur_vertex = wexp.current_vertex().clone();
-        let tol3d = bt::tolerance_vertex(&first_vertex).max(bt::tolerance_vertex(&cur_vertex));
-        let pnt_ref = bt::pnt(&first_vertex);
-        let pnt = bt::pnt(&cur_vertex);
+        let tol3d = tool::tolerance_vertex(&first_vertex)?.max(tool::tolerance_vertex(&cur_vertex)?);
+        let pnt_ref = tool::pnt(&first_vertex)?;
+        let pnt = tool::pnt(&cur_vertex)?;
         if !is_distance_in_2d_tolerance(&face_surface, &p_first, &p_last, tol3d)? {
             closed_stat = Status::NotClosed;
         }
@@ -630,20 +631,9 @@ impl WireCheck {
                 c1.load(tab_cur[i].as_ref().expect("pcurve"))?;
                 my_domain1 = tab_dom[i - 1];
             }
-            // Inter.Perform(C1, myDomain1, tolint, tolint): the self-intersection of one curve.
-            let self_points: Vec<IntersectionPoint> = match c1.get_type() {
-                CurveType::Line
-                | CurveType::Circle
-                | CurveType::Ellipse
-                | CurveType::Parabola
-                | CurveType::Hyperbola => Vec::new(),
-                _ if !auto_intersection_is_possible(&c1, &my_domain1)? => Vec::new(),
-                _ => {
-                    return Err(Error::NotImplemented(
-                        "Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pcurve",
-                    ))
-                }
-            };
+            inter.perform_self_domain(&c1, &my_domain1, tolint, tolint)?;
+            let self_points: Vec<IntersectionPoint> =
+                if inter.is_done() { inter.points().to_vec() } else { Vec::new() };
             let c3_1 = curve3d(&e1);
             for ip in &self_points {
                 if ip.transition_of_first().position_on_curve() == Position::Middle
@@ -654,9 +644,9 @@ impl WireCheck {
                     let mut ev = Explorer::find(&e1, ShapeEnum::Vertex);
                     while !localok && ev.more() {
                         let vtt = Vertex::from_shape_unchecked(ev.current().clone());
-                        let mut tolvtt = bt::tolerance_vertex(&vtt);
+                        let mut tolvtt = tool::tolerance_vertex(&vtt)?;
                         tolvtt *= tolvtt;
-                        if bt::pnt(&vtt).square_distance(&p3d) <= tolvtt {
+                        if tool::pnt(&vtt)?.square_distance(&p3d) <= tolvtt {
                             localok = true;
                         }
                         ev.next();
@@ -744,10 +734,10 @@ impl WireCheck {
                     let p3d = p3d_of(&c3_1, &c1, ip1)?;
                     let p3d2 = p3d_of(&c3_2, &c2, ip2)?;
                     for vtt in &common {
-                        let mut tolvtt = bt::tolerance_vertex(vtt);
+                        let mut tolvtt = tool::tolerance_vertex(vtt)?;
                         tolvtt *= 1.1;
                         tolvtt *= tolvtt;
-                        let pv = bt::pnt(vtt);
+                        let pv = tool::pnt(vtt)?;
                         if pv.square_distance(&p3d) <= tolvtt && pv.square_distance(&p3d2) <= tolvtt {
                             localok = true;
                             break;
@@ -759,7 +749,7 @@ impl WireCheck {
                         let mut dist_min = precision::REAL_LAST;
                         let mut v_closest = Pnt::default();
                         for vtt in &common {
-                            let pv = bt::pnt(vtt);
+                            let pv = tool::pnt(vtt)?;
                             let d = p3d.distance(&pv);
                             if d < dist_min {
                                 v_closest = pv;
@@ -856,10 +846,10 @@ impl WireCheck {
                         let p3d = p3d_of(&c3_1, &c1, ip1)?;
                         let p3d2 = p3d_of(&c3_2, &c2, ip2)?;
                         for vtt in &common {
-                            let mut tolvtt = bt::tolerance_vertex(vtt);
+                            let mut tolvtt = tool::tolerance_vertex(vtt)?;
                             tolvtt *= 1.1;
                             tolvtt *= tolvtt;
-                            let pv = bt::pnt(vtt);
+                            let pv = tool::pnt(vtt)?;
                             if pv.square_distance(&p3d) <= tolvtt && pv.square_distance(&p3d2) <= tolvtt {
                                 localok = true;
                                 break;
@@ -958,7 +948,7 @@ fn choix_uv(vertex: &Shape, edge: &Shape, face: &Face, lst: &mut Vec<Shape>) -> 
     lst.retain(|e| !edge.is_same(e));
     let vertex = Vertex::from_shape_unchecked(vertex.clone());
     let edge = Edge::from_shape_unchecked(edge.clone());
-    let tol3d = bt::tolerance_vertex(&vertex);
+    let tol3d = tool::tolerance_vertex(&vertex)?;
     let mut index = 0;
     let mut ind_min = 0;
     let face_surface = BRepAdaptorSurface::new(face, false)?;
@@ -1074,7 +1064,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
         return Ok(true);
     }
     let fs = BRepAdaptorSurface::new(face, false)?;
-    let tol = bt::tolerance_vertex(vertex);
+    let tol = tool::tolerance_vertex(vertex)?;
     let ures = fs.u_resolution(tol);
     let vres = fs.v_resolution(tol);
     let vicinity = (ures * ures + vres * vres).sqrt();
@@ -1097,29 +1087,4 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
         }
     }
     Ok(true)
-}
-
-/// The first steps of IntCurve_IntPolyPolyGen::Perform(C, D, TolConf, Tol) (the self-intersection of a free-form
-/// curve, NbIter 0): the IntCurve_ThePolygon2d of twice NbSamples(C, D) points and its AutoIntersectionIsPossible
-/// (some polygon segment points against the first one). When it is false OCCT finds no point and is done. The polygon
-/// lives in occt-int2d, which keeps it private: this is a copy of the part that decides.
-fn auto_intersection_is_possible(c: &Geom2dAdaptorCurve, d: &Domain) -> Result<bool> {
-    let tool = occt_int2d::curve_tool::CurveTool(c);
-    let nbsamples = 2 * tool.nb_samples_range(d.first_parameter()?, d.last_parameter()?)?;
-    let nb_pts = if nbsamples < 3 { 3 } else { nbsamples };
-    let mut u = d.first_parameter()?;
-    let u1 = d.last_parameter()?;
-    let du = (u1 - u) / (nb_pts - 1) as f64;
-    let mut pnts = Vec::with_capacity(nb_pts as usize);
-    for _ in 0..nb_pts {
-        pnts.push(c.value(u)?);
-        u += du;
-    }
-    let vref = Vec2d::from_points(&pnts[0], &pnts[1]);
-    for i in 2..pnts.len() {
-        if Vec2d::from_points(&pnts[i - 1], &pnts[i]).dot(&vref) < 0.0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

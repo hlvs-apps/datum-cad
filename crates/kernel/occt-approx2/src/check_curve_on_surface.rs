@@ -667,6 +667,11 @@ impl CheckCurveOnSurface {
         self.tol_range = tol_range;
     }
 
+    /// Perform() with a null curve on surface.
+    pub fn fail_without_curve(&mut self) {
+        self.error_status = 1;
+    }
+
     pub fn perform(&mut self, cos: &CurveOnSurface) {
         let Some(ref curve) = self.curve else {
             self.error_status = 1;

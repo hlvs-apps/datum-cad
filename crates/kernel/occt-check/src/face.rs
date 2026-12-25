@@ -10,6 +10,7 @@
 //! follows TShape addresses. Every use of that order here gives the same answer in any order (see
 //! docs/occt-check.md), so the port keeps insertion order.
 
+use crate::tool;
 use crate::error::{Error, Result};
 use crate::result::ResultBase;
 use crate::status::{add, Status};
@@ -509,7 +510,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
                     let fp = surf.d0(fp2.x(), fp2.y())?;
                     let lp = surf.d0(lp2.x(), lp2.y())?;
                     for (j, p) in pnt_seq.iter().enumerate() {
-                        let tolv = bt::tolerance_vertex(&common[j]);
+                        let tolv = tool::tolerance_vertex(&common[j])?;
                         if fp.distance(p) <= tolv || lp.distance(p) <= tolv {
                             nb_coinc += 1;
                             break;
@@ -528,7 +529,7 @@ fn intersect(wir1: &Shape, wir2: &Shape, f: &Face, map_box: &BoxMap) -> Result<b
                     let p2d = *inter.point(i)?.value();
                     let p = surf.d0(p2d.x(), p2d.y())?;
                     for (j, q) in pnt_seq.iter().enumerate() {
-                        let mut tolv = bt::tolerance_vertex(&common[j]);
+                        let mut tolv = tool::tolerance_vertex(&common[j])?;
                         tolv += 1.0e-8;
                         if p.square_distance(q) <= tolv * tolv {
                             nb_coinc += 1;

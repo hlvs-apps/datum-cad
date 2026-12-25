@@ -239,6 +239,7 @@ dependencies = [
 name = "occt-check"
 version = "0.1.0"
 dependencies = [
+ "occt-approx2",
  "occt-bnd",
  "occt-brepadaptor",
  "occt-bspl",
