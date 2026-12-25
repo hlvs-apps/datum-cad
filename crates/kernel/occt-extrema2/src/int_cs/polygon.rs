@@ -4,9 +4,10 @@
 
 use occt_bnd::BndBox;
 use occt_extrema::curve_tool::CurveTool;
-use occt_gp::{Dir, Lin, Pnt, Vec3};
+use occt_gp::{Lin, Pnt, Vec3};
 
-use crate::{Error, Result};
+use crate::util::dir_nc;
+use crate::Result;
 
 /// IntCurveSurface_ThePolygonOfHInter
 #[derive(Clone, Debug)]
@@ -20,10 +21,10 @@ pub struct Polygon {
     params: Option<Vec<f64>>,
 }
 
-/// gp_Lin(P1, gp_Dir(gp_Vec(P1, P2))).Distance(Pm)
-fn seg_dist(p1: &Pnt, p2: &Pnt, pm: &Pnt) -> Result<f64> {
-    let d = Dir::from_vec(Vec3::from_points(p1, p2)).map_err(|_| Error::Construction("gp_Dir"))?;
-    Ok(Lin::from_pnt_dir(*p1, d).distance(pm))
+/// gp_Lin(P1, gp_Dir(gp_Vec(P1, P2))).Distance(Pm): NaN when the segment has no length.
+fn seg_dist(p1: &Pnt, p2: &Pnt, pm: &Pnt) -> f64 {
+    let v = Vec3::from_points(p1, p2);
+    Lin::from_pnt_dir(*p1, dir_nc(v.x(), v.y(), v.z())).distance(pm)
 }
 
 impl Polygon {
@@ -56,7 +57,7 @@ impl Polygon {
             u = u1 + du * 0.5;
             for i in 1..n as usize {
                 let pm = c.value(u)?;
-                let t = seg_dist(&me.pnts[i - 1], &me.pnts[i], &pm)?;
+                let t = seg_dist(&me.pnts[i - 1], &me.pnts[i], &pm);
                 if t > me.deflection {
                     me.deflection = t;
                 }
@@ -90,7 +91,7 @@ impl Polygon {
             for i in 1..n as usize {
                 let u = 0.5 * (upars[i - 1] + upars[i]);
                 let pm = c.value(u)?;
-                let t = seg_dist(&me.pnts[i - 1], &me.pnts[i], &pm)?;
+                let t = seg_dist(&me.pnts[i - 1], &me.pnts[i], &pm);
                 if t > me.deflection {
                     me.deflection = t;
                 }
