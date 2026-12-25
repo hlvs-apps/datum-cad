@@ -21,4 +21,6 @@
 | `occt-mesh`, `model_healer.rs`, `edges_to_amplify` | A closed edge that is a whole wire and has only one point between its ends, or none, is made finer, as OCCT does it with a wire of two edges. | With a deflection larger than a round hole in a spline face the face got no triangles (OCCT issue 1906). |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-topo`, `brep_tools.rs`, `read` | A `.brep` text with a node number that its triangulation does not have is refused. | OCCT keeps the number and reads outside of the array later. |
+| `occt-fillet2d`, `builder.rs`, `build_chamfer_edge` | A chamfer whose two ends are the same point is an error. | OCCT makes an edge whose direction is not a number and says that it is done. |
+| `occt-gce` | Points that are the same, a point on the centre of a circle or an ellipse with a negative radius are errors. | OCCT leaves out gp's checks inside its library and answers with numbers that are none, or with a status it never wrote. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |

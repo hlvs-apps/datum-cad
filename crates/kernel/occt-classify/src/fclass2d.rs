@@ -269,7 +269,7 @@ fn discretize_curve2d_deflection(c2: &BRepAdaptorCurve2d, pf: f64, pl: f64, defl
         return Ok(vec![(pf, p_start), (pl, p_end)]);
     }
 
-    let n_init = (CurveTool(c2).nb_samples_all()? as usize).clamp(4, 32);
+    let n_init = (CurveTool(&**c2).nb_samples_all()? as usize).clamp(4, 32);
     let mut out: Vec<(f64, Pnt2d)> = Vec::with_capacity(n_init * 2 + 1);
     out.push((pf, p_start));
 
@@ -456,7 +456,7 @@ impl FClass2d {
                     if !degenerated {
                         degenerated = is_degenerated(&c3, pf, pl)?;
                     }
-                    let mut nbs = CurveTool(&c2).nb_samples_all()?;
+                    let mut nbs = CurveTool(&*c2).nb_samples_all()?;
                     if nbs > 2 {
                         nbs *= 4;
                     }

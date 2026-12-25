@@ -21,6 +21,7 @@ occt-bnd = { path = "../occt-bnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-fillet = { path = "../occt-fillet" }
+occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
 occt-mesh = { path = "../occt-mesh" }

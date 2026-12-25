@@ -355,6 +355,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-fillet2d"
+version = "0.1.0"
+dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
+ "occt-check",
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-gcc",
+ "occt-gce",
+ "occt-geom",
+ "occt-gp",
+ "occt-gprop",
+ "occt-int2d",
+ "occt-intana",
+ "occt-projapprox",
+ "occt-shapeanalysis",
+ "occt-shapediff",
+ "occt-testkit",
+ "occt-topo",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-gcc"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-int2d",
+ "occt-intana",
+ "occt-math",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-gce"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-geom"
 version = "0.1.0"
 dependencies = [
@@ -657,6 +709,7 @@ dependencies = [
  "occt-classify",
  "occt-extrema2",
  "occt-fillet",
+ "occt-fillet2d",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
