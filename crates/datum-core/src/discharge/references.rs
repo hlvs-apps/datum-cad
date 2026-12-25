@@ -41,7 +41,7 @@ fn is_group(kind: &ShapeKind) -> bool {
 
 /// The design in which every group that the `parts` move, mirror or copy as a whole (`move(union(part,
 /// field), …)`) is without its geometry that is not made, and the names of that. (Such a group is one member,
-/// so [`not_made`] cannot name what is in it.) `None` where there is none.
+/// so `not_made` cannot name what is in it.) `None` where there is none.
 pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTreeSet<String>)> {
     if design.references.is_empty() && design.imported_assets.is_empty() {
         return None;

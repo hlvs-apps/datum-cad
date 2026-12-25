@@ -2552,9 +2552,11 @@ Key semantics:
   Of several deliverables each is measured by itself, never a part of one against a part of another: the
   obligation is measured in every one that holds both operands, or something made from them, and the
   worst verdict is reported. So it FAILS where one deliverable violates it, whatever another one
-  leaves open. In a design without connectors every shape stays where it was built, so there parts of
-  different deliverables are measured there. With connectors two parts that only different deliverables
-  hold are INDETERMINATE.
+  leaves open. With `emit assembly(plate, bolt)` and `emit assembly(plate, move(bolt, …))` the second one
+  leaves `clearance(plate, bolt)` open. A deliverable that holds one member of a union alone
+  (`emit machine; emit lid;`) says nothing of an obligation on the union. In a design without connectors
+  every shape stays where it was built, so parts of different deliverables are measured there. With
+  connectors two parts that only different deliverables hold are INDETERMINATE.
   Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
   deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
   leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
