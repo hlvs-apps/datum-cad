@@ -103,7 +103,7 @@ impl PaveFiller {
         let mut box_es = BndBox::new();
         brep_bnd::add(es.as_shape(), &mut box_es)?;
         let tol_es = bt::tolerance_edge(es);
-        for at in pb_tree.select(&box_es) {
+        for at in pb_tree.select(&box_es)? {
             let pbf = mpb_on_in.get(at as usize);
             if mpb.contains(&pbf.id()) {
                 continue;
@@ -161,7 +161,7 @@ impl PaveFiller {
                     continue;
                 }
                 let bx = *self.ds().shape_info(nv).bnd_box();
-                for at in pb_tree.select(&bx) {
+                for at in pb_tree.select(&bx)? {
                     let pb = mpb_on_in.get(at as usize);
                     let (nv1, nv2) = pb.borrow().indices();
                     if nv1 == nv || nv2 == nv || mpb.contains(&pb.id()) {
@@ -187,10 +187,12 @@ impl PaveFiller {
     pub(crate) fn remove_micro_section_edges(&mut self, s: &mut Section, micro_pb: &mut IndexedPbSet) -> Result<()> {
         let mut kept = IndexedDataMapOfShape::new();
         for (shape, cpb) in s.shapes.iter() {
-            let micro = match (shape.as_edge(), cpb.pave_block1()) {
-                (Some(e), Some(pb)) if !pb.borrow().has_edge() && AlgoTools::is_micro_edge(&e, false) => Some(pb),
-                _ => None,
-            };
+            let mut micro = None;
+            if let (Some(e), Some(pb)) = (shape.as_edge(), cpb.pave_block1()) {
+                if !pb.borrow().has_edge() && AlgoTools::is_micro_edge(&e, false)? {
+                    micro = Some(pb);
+                }
+            }
             match micro {
                 None => {
                     kept.add(shape, cpb.clone());
@@ -437,7 +439,7 @@ impl PaveFiller {
                     Some(tol) => *tol,
                     None => {
                         let ds = pf.ds.as_ref().ok_or(Error::NotDone("BOPAlgo_PaveFiller"))?;
-                        let tol = AlgoToolsBOP::compute_tolerance_of_cb(&cb, ds, &mut pf.context);
+                        let tol = AlgoToolsBOP::compute_tolerance_of_cb(&cb, ds, &mut pf.context)?;
                         mcb_tol.insert(cb.id(), tol);
                         tol
                     }
@@ -599,7 +601,7 @@ impl PaveFiller {
         let lpb1 = cb1.as_ref().map_or_else(|| vec![pbf.clone()], |cb| cb.borrow().pave_blocks().to_vec());
         for pb1 in &lpb1 {
             let ne = pb1.borrow().original_edge();
-            let list = self.ds_mut().change_pave_blocks(ne);
+            let list = self.ds_mut().change_pave_blocks(ne)?;
             if let Some(at) = list.iter().position(|p| p == pb1) {
                 list.remove(at);
             }
@@ -643,7 +645,7 @@ impl PaveFiller {
                     }
                     cb.borrow_mut().add_pave_block(pb2n.clone());
                     self.ds_mut().set_common_block(&pb2n, cb.clone());
-                    self.ds_mut().change_pave_blocks(ne).push(pb2n);
+                    self.ds_mut().change_pave_blocks(ne)?.push(pb2n);
                 }
                 cb.borrow_mut().set_faces(faces.clone());
                 lpb_new.extend(cb.borrow().pave_blocks().first().cloned());
@@ -651,7 +653,7 @@ impl PaveFiller {
             *lpb = lpb_new;
         } else {
             let ne = pbf.borrow().original_edge();
-            self.ds_mut().change_pave_blocks(ne).extend(lpb.iter().cloned());
+            self.ds_mut().change_pave_blocks(ne)?.extend(lpb.iter().cloned());
         }
         // 3. The faces that the edge was found to lie in.
         for &nf in s.pb_faces.get(&pbf.id()).map_or(&[][..], Vec::as_slice) {
@@ -737,7 +739,7 @@ impl PaveFiller {
             };
             if nv1 != nv2 && nv[0] == nv[1] && !self.ds().shape_info(ne).has_flag() {
                 // Closed now: too short unless a part of it lies outside of the vertex.
-                self.fill_shrunk_data(&pb);
+                self.fill_shrunk_data(&pb)?;
                 if !pb.borrow().has_shrunk_data() {
                     micro_edges.insert(ne);
                     continue;
@@ -880,12 +882,11 @@ impl PaveFiller {
         for pb in self.ds().interf_ff().iter().flat_map(|ff| ff.curves()).flat_map(|nc| nc.pave_blocks()) {
             all.add(pb.clone());
         }
-        self.force_interf_ef_pbs(all.as_slice(), false);
-        Ok(())
+        self.force_interf_ef_pbs(all.as_slice(), false)
     }
 
     /// `BOPAlgo_PaveFiller::RemoveMicroEdges`.
-    pub(crate) fn remove_micro_edges(&mut self) {
+    pub(crate) fn remove_micro_edges(&mut self) -> Result<()> {
         let mut fence = HashSet::new();
         let mut micro_edges = IntSet::new();
         for i in 0..self.ds().pave_blocks_pool().len() {
@@ -897,7 +898,7 @@ impl PaveFiller {
                 let pbr = self.ds().real_pave_block(pb);
                 let (nv1, nv2) = pbr.borrow().indices();
                 if fence.insert(pbr.id()) && nv1 == nv2 {
-                    self.fill_shrunk_data(&pbr);
+                    self.fill_shrunk_data(&pbr)?;
                     if !pbr.borrow().has_shrunk_data() {
                         micro_edges.insert(pbr.borrow().edge());
                     }
@@ -905,5 +906,6 @@ impl PaveFiller {
             }
         }
         self.remove_pave_blocks(&micro_edges);
+        Ok(())
     }
 }

@@ -2,7 +2,8 @@
 //! BRepTools_History (TKBRep/BRepTools/BRepTools_History.cxx): which vertices, edges, faces and solids of a body
 //! were modified, removed, or generated something. Keyed by IsSame; iterates in the order of insertion.
 
-use occt_topo::{IndexedDataMapOfShape, MapOfShape, Shape, ShapeEnum};
+use occt_topo::top_exp::map_shapes_all;
+use occt_topo::{IndexedDataMapOfShape, IndexedMapOfShape, MapOfShape, Shape, ShapeEnum};
 
 /// BRepTools_History::TRelationType.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +53,23 @@ fn unbind(m: &mut Lists, k: &Shape) {
 impl History {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// BRepTools_History(theArguments, theAlgo): what an algorithm says of every shape of its arguments: the modified ones,
+    /// the generated ones and whether it is deleted.
+    pub fn from_algorithm<'a>(arguments: &[Shape], said: impl Fn(&Shape) -> (&'a [Shape], &'a [Shape], bool)) -> Self {
+        let mut all = IndexedMapOfShape::new();
+        arguments.iter().filter(|s| !s.is_null()).for_each(|s| map_shapes_all(s, &mut all, true, true));
+        let mut h = Self::new();
+        for s in all.iter().filter(|s| Self::is_supported_type(s)) {
+            let (modified, generated, deleted) = said(s);
+            if deleted {
+                h.remove(s);
+            }
+            modified.iter().for_each(|m| h.add_modified(s, m));
+            generated.iter().for_each(|g| h.add_generated(s, g));
+        }
+        h
     }
 
     /// IsSupportedType: a vertex, an edge, a face or a solid.

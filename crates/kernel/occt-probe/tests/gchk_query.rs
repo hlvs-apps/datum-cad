@@ -247,8 +247,8 @@ fn answer(k: &str, x: &[f64], b: &[Body; 2]) -> R<Vec<f64>> {
         }
         "o" => for s in map_all(&b[0].s, ShapeEnum::Solid) {
             o.push(f64::NAN); // BRepClass3d::OuterShell is not in the port.
-            o.push(AlgoTools::is_inverted_solid(&Solid::try_from(s.clone())?) as i32 as f64);
-            o.push(AlgoTools::is_inverted_solid(&Solid::try_from(s.reversed())?) as i32 as f64);
+            o.push(AlgoTools::is_inverted_solid(&Solid::try_from(s.clone())?)? as i32 as f64);
+            o.push(AlgoTools::is_inverted_solid(&Solid::try_from(s.reversed())?)? as i32 as f64);
         },
         _ => return Err("no such question".into()),
     }

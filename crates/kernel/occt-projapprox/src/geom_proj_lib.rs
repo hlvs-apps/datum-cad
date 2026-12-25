@@ -8,40 +8,19 @@ use std::sync::Arc;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{
-    Circle, Curve, CurveType, Ellipse, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface,
-    Hyperbola, Line, Parabola, Plane, Surface, TrimmedCurve,
+    Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Plane, Surface, TrimmedCurve,
 };
 use occt_gp::{precision, Ax3, Dir};
 
 use crate::app_cont::{cmax, cmin};
-use crate::project_on_plane::ProjectOnPlane;
+use occt_extrema::geom_proj_lib::geom_of;
+use occt_extrema::proj_lib::project_on_plane::ProjectOnPlane;
 use crate::projected_curve::ProjectedCurve;
 use crate::Result;
 
-/// The Geom_Curve of a ProjectOnPlane result (the switch of ProjectOnPlane / Project). None for OCCT's null.
-fn geom_of(proj: &ProjectOnPlane) -> Result<Option<HCurve>> {
-    Ok(Some(match proj.get_type() {
-        CurveType::Line => Arc::new(Line::from_lin(&proj.line()?).into()),
-        CurveType::Circle => Arc::new(Circle::from_circ(&proj.circle()?).into()),
-        CurveType::Ellipse => Arc::new(Ellipse::from_elips(&proj.ellipse()?).into()),
-        CurveType::Parabola => Arc::new(Parabola::from_parab(&proj.parabola()?).into()),
-        CurveType::Hyperbola => Arc::new(Hyperbola::from_hypr(&proj.hyperbola()?).into()),
-        CurveType::BezierCurve => proj.bezier()?,
-        CurveType::BSplineCurve => proj.bspline()?,
-        _ => return Ok(None),
-    }))
-}
-
 /// GeomProjLib::ProjectOnPlane(Curve, Plane, Dir, KeepParametrization), the plane given by its position.
 pub fn project_on_plane(curve: &HCurve, plane: &Ax3, dir: &Dir, keep_param: bool) -> Result<Option<HCurve>> {
-    let hc = CurveAdaptor::Geom(GeomAdaptorCurve::new(curve)?);
-    let proj = ProjectOnPlane::new(plane, dir, &hc, precision::approximation(), keep_param)?;
-    let Some(gc) = geom_of(&proj)? else { return Ok(None) };
-    if matches!(**curve, Curve::Trimmed(_)) {
-        let t = TrimmedCurve::new(gc, proj.first_parameter(), proj.last_parameter(), true, true)?;
-        return Ok(Some(Arc::new(t.into())));
-    }
-    Ok(Some(gc))
+    Ok(occt_extrema::geom_proj_lib::project_on_plane(curve, plane, dir, keep_param)?)
 }
 
 /// GeomProjLib::Curve2d(C, First, Last, S, UDeb, UFin, VDeb, VFin, Tolerance): the 2D curve and the tolerance.
@@ -105,7 +84,7 @@ pub fn curve2d(c: &HCurve, s: &HSurface) -> Result<Option<HCurve2d>> {
 /// GeomProjLib::Project(C, S): on a plane through ProjLib_ProjectOnPlane (along the normal, parametrization not
 /// kept); on other surfaces through ProjLib_CompProjectedCurve + Approx_CurveOnSurface (3D result).
 pub fn project(c: &HCurve, s: &HSurface) -> Result<Option<HCurve>> {
-    let ac = CurveAdaptor::Geom(GeomAdaptorCurve::new(c)?);
+    let ac = GeomAdaptorCurve::new(c)?;
     let as_ = SurfaceAdaptor::Geom(GeomAdaptorSurface::new(s)?);
     if as_.get_type()? == occt_geom::SurfaceType::Plane {
         let pos = *as_.plane()?.position();
@@ -117,7 +96,7 @@ pub fn project(c: &HCurve, s: &HSurface) -> Result<Option<HCurve>> {
         }
         return Ok(Some(gc));
     }
-    crate::hcomp::project_3d(&ac, &as_)
+    crate::hcomp::project_3d(&CurveAdaptor::Geom(ac), &as_)
 }
 
 /// isValidTrimRange (BRep_Tool.cxx)

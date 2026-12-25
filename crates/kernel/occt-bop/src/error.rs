@@ -16,6 +16,8 @@ pub enum Error {
     Geom(occt_geom::Error),
     BRepAdaptor(occt_brepadaptor::Error),
     BRepBuilder(occt_brepbuilder::Error),
+    BRepBuilder2(occt_brepbuilder2::Error),
+    ShapeUpgrade(occt_shapeupgrade::Error),
     Extrema(occt_extrema::Error),
     Extrema2(occt_extrema2::Error),
     Check(occt_check::Error),
@@ -36,6 +38,8 @@ impl std::fmt::Display for Error {
             Error::Geom(e) => write!(f, "geom: {e}"),
             Error::BRepAdaptor(e) => write!(f, "brepadaptor: {e}"),
             Error::BRepBuilder(e) => write!(f, "brepbuilder: {e}"),
+            Error::BRepBuilder2(e) => write!(f, "brepbuilder2: {e}"),
+            Error::ShapeUpgrade(e) => write!(f, "shapeupgrade: {e}"),
             Error::Extrema(e) => write!(f, "extrema: {e}"),
             Error::Extrema2(e) => write!(f, "extrema: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
@@ -57,6 +61,16 @@ impl From<occt_topo::Error> for Error {
 impl From<occt_bopds::Error> for Error {
     fn from(e: occt_bopds::Error) -> Self {
         Error::Bopds(e)
+    }
+}
+impl From<occt_bnd::Error> for Error {
+    fn from(e: occt_bnd::Error) -> Self {
+        Error::Bopds(e.into())
+    }
+}
+impl From<occt_int2d::Error> for Error {
+    fn from(e: occt_int2d::Error) -> Self {
+        Error::Bopds(e.into())
     }
 }
 impl From<occt_inttools::Error> for Error {
@@ -82,6 +96,16 @@ impl From<occt_brepadaptor::Error> for Error {
 impl From<occt_brepbuilder::Error> for Error {
     fn from(e: occt_brepbuilder::Error) -> Self {
         Error::BRepBuilder(e)
+    }
+}
+impl From<occt_brepbuilder2::Error> for Error {
+    fn from(e: occt_brepbuilder2::Error) -> Self {
+        Error::BRepBuilder2(e)
+    }
+}
+impl From<occt_shapeupgrade::Error> for Error {
+    fn from(e: occt_shapeupgrade::Error) -> Self {
+        Error::ShapeUpgrade(e)
     }
 }
 impl From<occt_gp::Error> for Error {

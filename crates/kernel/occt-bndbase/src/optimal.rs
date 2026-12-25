@@ -356,82 +356,140 @@ pub fn surface_box_optimal<F: Fn(f64, f64) -> Result<[f64; 3]>>(
     Ok((lo, hi, eps))
 }
 
-/// The places on a part of a surface where a coordinate is greatest, or least, among the points around, found from
-/// points on a grid. OCCT has no such class.
-pub struct SurfacePeaks<F> {
-    source: SurfaceSource<F>,
+/// How far a part of a surface reaches in one direction where only some places of it count, looked for from points on a
+/// grid. OCCT has no such class.
+pub struct SurfacePeaks {
     us: Vec<f64>,
     vs: Vec<f64>,
     points: Vec<[f64; 3]>,
+    /// Which of the points count, as far as they have been asked for.
+    counts: Vec<Option<bool>>,
 }
 
-impl<F: Fn(f64, f64) -> Result<[f64; 3]>> SurfacePeaks<F> {
+impl SurfacePeaks {
+    /// `grid` gives the points on the parameters, all V of the first U first; there are `nu` times `nv`.
     pub fn new(
-        source: SurfaceSource<F>,
+        (nu, nv): (i32, i32),
         grid: impl FnOnce(&[f64], &[f64]) -> Result<Vec<[f64; 3]>>,
         [umin, umax, vmin, vmax]: [f64; 4],
     ) -> Result<Self> {
         let along = |a: f64, b: f64, n: i32| -> Vec<f64> { (0..n).map(|i| a + (b - a) * f64::from(i) / f64::from(n - 1)).collect() };
-        let (us, vs) = (along(umin, umax, source.nb_u), along(vmin, vmax, source.nb_v));
+        let (us, vs) = (along(umin, umax, nu), along(vmin, vmax, nv));
         let points = grid(&us, &vs)?;
-        Ok(SurfacePeaks { source, us, vs, points })
+        let counts = vec![None; points.len()];
+        Ok(SurfacePeaks { us, vs, points, counts })
     }
 
-    /// The parameters and the value for each place of a coordinate (0, 1, 2) on the side `is_min`. Along a ridge one place
-    /// may stand for all. Places that cannot reach as far as `beyond` are left out.
-    pub fn of(&self, coordinate: usize, is_min: bool, beyond: f64) -> Result<Vec<([f64; 2], f64)>> {
-        let side = Side { coordinate, is_min };
+    /// The largest value of a coordinate (0, 1, 2) times `sign` at the places where it is larger than at those around
+    /// them and that `is_inside` accepts; `value` gives a point of the surface. `None` where none is above `least`. What
+    /// is larger at the border of the places that count is not looked for. Without `asks_points` only the ends of the
+    /// ways up are asked for, for an `is_inside` that takes long.
+    pub fn farthest<E>(
+        &mut self,
+        value: impl Fn(f64, f64) -> std::result::Result<[f64; 3], E>,
+        coordinate: usize,
+        sign: f64,
+        least: f64,
+        asks_points: bool,
+        mut is_inside: impl FnMut(f64, f64) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<Option<f64>, E> {
         let (nu, nv) = (self.us.len(), self.vs.len());
-        let height = |i: usize, j: usize| -side.sign() * self.points[i * nv + j][coordinate];
-        let least = -side.sign() * beyond;
-        let mut found = Vec::new();
-        for i in 0..nu {
-            for j in 0..nv {
-                let h = height(i, j);
-                let (mut is_top, mut steepest) = (true, 0.0f64);
-                for x in i.saturating_sub(1)..(i + 2).min(nu) {
-                    for y in j.saturating_sub(1)..(j + 2).min(nv) {
-                        let drop = h - height(x, y);
-                        // Of points as high as each other the first counts.
-                        is_top &= if (x, y) < (i, j) { drop > 0. } else { drop >= 0. };
-                        steepest = mx(steepest, drop);
-                    }
-                }
-                // A peak between two points is above the higher one by less than that one is above the next.
-                if is_top && h + steepest > least {
-                    found.push(self.climb(i, j, side, steepest)?);
-                }
+        let height = |i: usize, j: usize| sign * self.points[i * nv + j][coordinate];
+        let around = |i: usize, n: usize, steps: usize| i.saturating_sub(steps)..(i + steps + 1).min(n);
+        // A place between the points is higher than the points around it by less than these differ from each other.
+        let reach = |i: usize, j: usize| {
+            let h = height(i, j);
+            let beside = around(i, nu, 2).flat_map(|x| around(j, nv, 2).map(move |y| (x, y)));
+            h + beside.fold(0.0f64, |most, (x, y)| mx(most, (h - height(x, y)).abs()))
+        };
+        let all = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j)));
+        let mut starts: Vec<(usize, usize, f64)> = all.map(|(i, j)| (i, j, reach(i, j))).filter(|n| n.2 > least).collect();
+        for &(i, j, _) in &starts {
+            if asks_points && self.counts[i * nv + j].is_none() {
+                self.counts[i * nv + j] = Some(is_inside(self.us[i], self.vs[j])?);
             }
         }
-        Ok(found)
+        let counts = |i: usize, j: usize| self.counts[i * nv + j] == Some(true);
+        // The highest among all points around, or among those that count: beside the border the way up may lead out.
+        // Of points as high as each other every one is a start, for a ridge may go in and out.
+        let is_top = |i: usize, j: usize, only: bool| {
+            let mut beside = around(i, nu, 1).flat_map(|x| around(j, nv, 1).map(move |y| (x, y)));
+            let flat = 1e-12 * height(i, j).abs();
+            beside.all(|(x, y)| height(x, y) <= height(i, j) + flat || (only && !counts(x, y)))
+        };
+        starts.retain(|&(i, j, _)| is_top(i, j, false) || (counts(i, j) && is_top(i, j, true)));
+        starts.sort_by(|a, b| height(b.0, b.1).total_cmp(&height(a.0, a.1)));
+        let mut highest = least;
+        let mut outside: Vec<[f64; 2]> = Vec::new();
+        for (i, j, reach) in starts {
+            if counts(i, j) {
+                highest = mx(highest, height(i, j));
+            }
+            if reach <= highest {
+                continue;
+            }
+            let (at, top) = self.climb([self.us[i], self.vs[j]], |[u, v]| value(u, v).map(|p| sign * p[coordinate]))?;
+            let is_known = |q: &[f64; 2]| (0..2).all(|k| (q[k] - at[k]).abs() <= 1e-9 * (1. + at[k].abs()));
+            if top <= highest || outside.iter().any(is_known) {
+                continue;
+            }
+            if is_inside(at[0], at[1])? {
+                highest = top;
+            } else {
+                outside.push(at);
+            }
+        }
+        Ok((highest > least).then_some(highest))
     }
 
-    /// From a point of the grid to the peak beside it. `steepest` is how far the points around are below the point.
-    fn climb(&self, i: usize, j: usize, side: Side, steepest: f64) -> Result<([f64; 2], f64)> {
-        let near = |list: &[f64], i: usize| (list[i.saturating_sub(1)], list[(i + 1).min(list.len() - 1)]);
-        let ((u1, u2), (v1, v2)) = (near(&self.us, i), near(&self.vs, j));
-        let sign = side.sign();
-        let mut best = ([self.us[i], self.vs[j]], sign * self.points[i * self.vs.len() + j][side.coordinate]);
-        if !(u1 < u2 && v1 < v2) {
-            return Ok((best.0, sign * best.1));
+    /// From a place to the top of the hill it lies on: the parameters and the height there. The way leads through
+    /// windows of two cells of the grid each way.
+    fn climb<E>(
+        &self,
+        start: [f64; 2],
+        height: impl Fn([f64; 2]) -> std::result::Result<f64, E>,
+    ) -> std::result::Result<([f64; 2], f64), E> {
+        const WINDOWS: usize = 200;
+        let (first, last) = ([self.us[0], self.vs[0]], [self.us[self.us.len() - 1], self.vs[self.vs.len() - 1]]);
+        let cell = [(last[0] - first[0]) / (self.us.len() - 1) as f64, (last[1] - first[1]) / (self.vs.len() - 1) as f64];
+        let mut at = start;
+        let mut best = height(at)?;
+        if !(cell[0] > 0. && cell[1] > 0.) {
+            return Ok((at, best));
         }
-        // Steps along the parameters, in shares of the cells around the point, and how far they lead out of them.
-        let at = |x: &[f64; 2]| {
-            let (u, v) = (self.us[i] + x[0] * (u2 - u1), self.vs[j] + x[1] * (v2 - v1));
-            let inside = [mn(mx(u, u1), u2), mn(mx(v, v1), v2)];
-            (inside, (u - inside[0]).abs() / (u2 - u1) + (v - inside[1]).abs() / (v2 - v1))
-        };
-        let penalty = 10. * steepest + 1.;
-        let f = |x: &[f64; 2]| -> Result<Option<f64>> {
-            let ([u, v], out) = at(x);
-            Ok(Some(sign * (self.source.value)(u, v)?[side.coordinate] + penalty * out))
-        };
-        if let Some((x, value)) = powell_with_directions(f, &[0., 0.], &[[0.1, 0.], [0., 0.1]], 1e-7, 1e-15, 50)?.1 {
-            if value < best.1 {
-                best = (at(&x).0, value);
+        for _ in 0..WINDOWS {
+            // The nearest place in the window, and how far outside of it, in cells.
+            let within = |x: &[f64; 2]| {
+                let mut out = 0.;
+                let place = std::array::from_fn(|k| {
+                    let step = mn(mx(x[k], -1.), 1.);
+                    let p = at[k] + step * cell[k];
+                    let q = mn(mx(p, first[k]), last[k]);
+                    out += (x[k] - step).abs() + (p - q).abs() / cell[k];
+                    q
+                });
+                (place, out)
+            };
+            let mut steepest = 0.0f64;
+            for x in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.]] {
+                steepest = mx(steepest, (height(within(&x).0)? - best).abs());
+            }
+            let depth = |x: &[f64; 2]| -> std::result::Result<Option<f64>, E> {
+                let (place, out) = within(x);
+                Ok(Some(10. * steepest * out - height(place)?))
+            };
+            let Some((x, _)) = powell_with_directions(depth, &[0., 0.], &[[0.2, 0.], [0., 0.2]], 1e-8, 1e-16, 50)?.1 else { break };
+            let place = within(&x).0;
+            let top = height(place)?;
+            let gain = top - best;
+            if gain > 0. {
+                (at, best) = (place, top);
+            }
+            if gain <= 1e-13 * best.abs() {
+                break;
             }
         }
-        Ok((best.0, sign * best.1))
+        Ok((at, best))
     }
 }
 

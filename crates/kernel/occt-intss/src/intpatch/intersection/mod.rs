@@ -63,11 +63,8 @@ fn outline_crosses_itself(s: &Surface) -> Result<bool> {
     let seen = seen.get_result().ok_or(Error::Failure("ProjLib_ProjectOnPlane: no result"))?;
     let flat: HSurface = Arc::new(occt_geom::Plane::new(plane).into());
     let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen)?;
-    // ProjLib::MakePCurveOfType
-    if !matches!(
-        flat.get_type(),
-        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Parabola | CurveType::Hyperbola | CurveType::BSplineCurve
-    ) {
+    // ProjLib::MakePCurveOfType, which throws for a Bezier curve too, though it has one.
+    if matches!(flat.get_type(), CurveType::OffsetCurve | CurveType::OtherCurve) {
         return Err(Error::Failure("Standard_NotImplemented: ProjLib::MakePCurveOfType"));
     }
     let pcurve = match &*flat.make_curve()? {
@@ -451,9 +448,7 @@ impl Intersection {
     ) -> Result<()> {
         self.start_perform(tol_arc, tol_tang);
         let (typs1, typs2, ts1, ts2) = Self::classify(s1, d1, s2, d2, tol_tang, Overload::WithPoints)?;
-        // Not in OCCT: see `seams`.
-        let near_parallel = seams::near_parallel_starts(s1, s2, tol_tang, list)?;
-        if !is_geom_int || near_parallel {
+        if !is_geom_int {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 != ts2 {
             self.geom_param_perform(s1, d1, s2, d2, ts1 == 0, typs1, typs2)?;
@@ -461,6 +456,18 @@ impl Intersection {
             self.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2)?;
         } else if ts1 == 1 {
             self.geom_geom_perform(s1, d1, s2, d2, tol_arc, tol_tang, list, typs1, typs2, is_req_to_keep_rline)?;
+            // Not in OCCT: see `seams`.
+            let starts = seams::near_parallel_starts(s1, s2, tol_tang)?;
+            let missed = seams::nb_missed(&self.slin, &starts, s1, s2, tol_tang)?;
+            if missed > 0 {
+                let mut along = Intersection { my_fleche: self.my_fleche, my_uv_max_step: self.my_uv_max_step, ..Default::default() };
+                along.start_perform(tol_arc, tol_tang);
+                let mut list: Vec<PntOn2S> = list.iter().chain(&starts).copied().collect();
+                along.param_param_perform(s1, d1, s2, d2, tol_arc, tol_tang, &mut list, typs1, typs2)?;
+                if seams::nb_missed(&along.slin, &starts, s1, s2, tol_tang)? < missed {
+                    *self = along;
+                }
+            }
         }
         if !is_req_to_post_wl_proc {
             return Ok(());

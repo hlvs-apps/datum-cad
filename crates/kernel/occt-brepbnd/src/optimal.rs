@@ -7,12 +7,13 @@ use crate::error::Result;
 use occt_bnd::brep_bnd_lib::{min_max, polygon_of_edge};
 use occt_bnd::geom_bnd_lib::add_curve_optimal;
 use occt_bnd::geom_bnd_lib2d::add_curve2d_optimal_range;
-use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, peaks, surface_behind, Part};
+use occt_bnd::geom_bnd_surface::{add_surface_optimal, add_surface_optimal_range, coordinates, peaks, surface_behind, Part};
+use occt_bnd::optimal::SurfacePeaks;
 use occt_bnd::{BndBox, BndBox2d};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomSurface, SurfaceType};
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, GeomSurface, SurfaceType};
 use occt_gp::{elclib, gp, precision, Pnt2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, State, Vertex};
@@ -109,13 +110,12 @@ fn add_face(f: &Face, tolerance: f64, given: &impl Fn(f64) -> f64, own: &mut Bnd
         }
         return Ok(());
     }
-    let (part, is_natural_restriction) = find_exact_uv_bounds(f, tolerance)?;
-    let [u1, u2, v1, v2] = part;
+    let UvBounds { part: [u1, u2, v1, v2], outline } = find_exact_uv_bounds(f, tolerance)?;
     add_surface_optimal_range(&bs, u1, u2, v1, v2, tolerance, own)?;
-    if !is_natural_restriction {
+    if let Some(outline) = outline {
         let mut edges = BndBox::new();
         add_edges(f, given, &mut edges)?;
-        adjust_face_box(f, &bs, part, own, &edges, tolerance)?;
+        adjust_face_box(f, &bs, outline, own, &edges, tolerance)?;
     }
     Ok(())
 }
@@ -162,8 +162,23 @@ fn has_straight_offsets(s: &SurfaceAdaptor) -> Result<bool> {
     })
 }
 
-/// FindExactUVBounds: the range of the parameters of a face, and whether it is the whole surface.
-fn find_exact_uv_bounds(f: &Face, tol: f64) -> Result<(Part, bool)> {
+/// What FindExactUVBounds says about a face.
+struct UvBounds {
+    /// The range of the parameters, inside the bounds of the surface.
+    part: Part,
+    /// None when the face is the whole surface.
+    outline: Option<Outline>,
+}
+
+/// Where the outline of a face lies.
+struct Outline {
+    range: Part,
+    /// Whether it goes farther than the bounds of the surface.
+    goes_beyond: bool,
+}
+
+/// FindExactUVBounds.
+fn find_exact_uv_bounds(f: &Face, tol: f64) -> Result<UvBounds> {
     let mut forward = f.clone();
     forward.set_orientation(Orientation::Forward);
     let s = BRepAdaptorSurface::new(&forward, false)?.to_surface();
@@ -171,38 +186,55 @@ fn find_exact_uv_bounds(f: &Face, tol: f64) -> Result<(Part, bool)> {
     let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
     let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
     if bt::natural_restriction(&forward) || is_bounded_by_isolines(&forward, &s, whole, tol_u, tol_v)? {
-        return Ok((whole, true));
+        return Ok(UvBounds { part: whole, outline: None });
     }
 
+    let widened = max(tol_u, tol_v);
     let mut b = BndBox2d::new();
     for e in each(forward.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape) {
         let (Some(c), t1, t2, _) = bt::curve_on_surface(&Edge::from_shape_unchecked(e), &forward) else { continue };
-        add_curve2d_optimal_range(&Geom2dAdaptorCurve::new(&c)?, t1, t2, max(tol_u, tol_v), &mut b)?;
+        add_curve2d_optimal_range(&Geom2dAdaptorCurve::new(&c)?, t1, t2, widened, &mut b)?;
     }
     let [mut u1, mut u2, mut v1, mut v2] = whole;
     if !b.is_void() {
         (u1, v1, u2, v2) = b.get()?;
     }
+    let mut goes_beyond = false;
+    let mut range = whole;
     if let (Some(s), _) = bt::surface(f) {
         let (umin, umax, vmin, vmax) = s.bounds();
-        let widened = 2. * max(tol_u, tol_v);
-        (u1, u2) = within(u1, u2, umin, umax, widened, s.is_u_periodic().then(|| s.u_period()).transpose()?);
-        (v1, v2) = within(v1, v2, vmin, vmax, widened, s.is_v_periodic().then(|| s.v_period()).transpose()?);
+        let (u, v) = ([umin, umax], [vmin, vmax]);
+        for (first, [a, b], bounds, period) in [
+            (0, [u1, u2], u, s.is_u_periodic().then(|| s.u_period()).transpose()?),
+            (2, [v1, v2], v, s.is_v_periodic().then(|| s.v_period()).transpose()?),
+        ] {
+            let inside = within([a, b], bounds, period);
+            // The outline itself, without its tolerance.
+            let own = [a + widened, b - widened];
+            let far = 1e-4 * (bounds[1] - bounds[0]);
+            let is_far = period.is_none() && (own[0] < bounds[0] - far || own[1] > bounds[1] + far);
+            goes_beyond |= is_far;
+            let [a, b] = if is_far { [min(own[0], inside[0]), max(own[1], inside[1])] } else { inside };
+            (range[first], range[first + 1]) = (a, b);
+            if first == 0 {
+                (u1, u2) = (inside[0], inside[1]);
+            } else {
+                (v1, v2) = (inside[0], inside[1]);
+            }
+        }
     }
-    Ok(([u1, u2, v1, v2], false))
+    Ok(UvBounds { part: [u1, u2, v1, v2], outline: Some(Outline { range, goes_beyond }) })
 }
 
-/// A range inside the bounds of the surface, or no longer than its period. The ranges of the edges have been widened a
-/// little; an outline that goes farther beyond the bounds than that says where the face is, and its surface goes on
-/// there. OCCT cuts every range off.
-fn within(a: f64, b: f64, lower: f64, upper: f64, widened: f64, period: Option<f64>) -> (f64, f64) {
+/// A range inside the bounds of the surface, or no longer than its period.
+fn within([a, b]: [f64; 2], [lower, upper]: [f64; 2], period: Option<f64>) -> [f64; 2] {
     match period {
-        None => (if a < lower - widened { a } else { max(lower, a) }, if b > upper + widened { b } else { min(upper, b) }),
+        None => [max(lower, a), min(upper, b)],
         Some(p) if b - a > p => {
             let delta = b - a - p;
-            (a + delta / 2., b - delta / 2.)
+            [a + delta / 2., b - delta / 2.]
         }
-        Some(_) => (a, b),
+        Some(_) => [a, b],
     }
 }
 
@@ -253,7 +285,10 @@ fn is_bounded_by_isolines(f: &Face, s: &SurfaceAdaptor, [umin, umax, vmin, vmax]
 /// OCCT looks for the point of the surface nearest to the side (Extrema_ExtSS) and asks where that one lies. Where there
 /// is none near the side it gets the one at the other end and leaves the side where it is; and where the nearest one is
 /// outside, it goes back to the edges though another may be inside.
-fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndBox, edge_box: &BndBox, tol: f64) -> Result<()> {
+///
+/// An outline that goes farther than the bounds of its surface says where the face is, and the surface goes on there. The
+/// box of the surface ends at the bounds; then every side is looked at.
+fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, outline: Outline, face_box: &mut BndBox, edge_box: &BndBox, tol: f64) -> Result<()> {
     if edge_box.is_void() {
         return Ok(());
     }
@@ -264,30 +299,23 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndB
     let corners = |b: &BndBox| b.get().map(|(x0, y0, z0, x1, y1, z1)| [[x0, y0, z0], [x1, y1, z1]]);
     let (mut sides, edges) = (corners(face_box)?, corners(edge_box)?);
     let gap = max(tol, precision::confusion());
-    let is_beyond = |end: usize, k: usize| if end == 0 { sides[end][k] < edges[end][k] } else { sides[end][k] > edges[end][k] };
-    let beyond: Vec<(usize, usize)> = (0..3).flat_map(|k| [(0, k), (1, k)]).filter(|(end, k)| is_beyond(*end, *k)).collect();
-    if beyond.is_empty() {
-        return Ok(());
-    }
-    let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
-    let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
-    let classifier = FClass2d::new(f, max(tol_u, tol_v))?;
-    let surface = surface_behind(s)?;
-    let peaks = peaks(&surface, part)?;
+    let mut inside: Option<Inside> = None;
     let mut is_modified = false;
-    for (end, k) in beyond {
-        // Heights over the middle: the side is at the top.
+    for (end, k) in (0..3).flat_map(|k| [(0, k), (1, k)]) {
+        // How far out the sides are: the least coordinates with the other sign.
         let sign = if end == 0 { -1. } else { 1. };
         let (top, edge) = (sign * sides[end][k], sign * edges[end][k]);
-        let mut reached = edge;
-        for ([u, v], value) in peaks.of(k, end == 0, edges[end][k])? {
-            let height = sign * value + gap;
-            if height > reached && classifier.perform(&Pnt2d::new(u, v), true)? == State::In {
-                reached = height;
-            }
+        if !outline.goes_beyond && top <= edge {
+            continue;
         }
+        let inside = match &mut inside {
+            Some(i) => i,
+            None => inside.insert(Inside::new(f, s, outline.range, tol)?),
+        };
+        let found = inside.farthest(k, sign, edge - gap)?;
+        let reached = found.map_or(edge, |place| max(edge, place + gap));
         // The place that made the side, found a second time, gives other last digits.
-        if reached == edge || top - reached > gap {
+        if found.is_none() || (top - reached).abs() > gap {
             sides[end][k] = sign * reached;
             is_modified = true;
         }
@@ -298,4 +326,40 @@ fn adjust_face_box(f: &Face, s: &SurfaceAdaptor, part: Part, face_box: &mut BndB
         face_box.update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     }
     Ok(())
+}
+
+/// The surface of a face inside its outline.
+struct Inside {
+    outline: FClass2d,
+    surface: GeomAdaptorSurface,
+    peaks: SurfacePeaks,
+    /// An outline that goes round a closed surface many times is looked at once for each turn: that takes long.
+    is_quick: bool,
+}
+
+impl Inside {
+    fn new(f: &Face, s: &SurfaceAdaptor, range: Part, tol: f64) -> Result<Self> {
+        let tol_u = max(s.u_resolution(tol)?, precision::p_confusion());
+        let tol_v = max(s.v_resolution(tol)?, precision::p_confusion());
+        let outline = FClass2d::new(f, max(tol_u, tol_v))?;
+        let surface = surface_behind(s)?;
+        let peaks = peaks(&surface, range)?;
+        let (u1, u2, v1, v2) = outline.bounds();
+        let mut turns = 0.;
+        if s.is_u_periodic()? {
+            turns += (u2 - u1) / s.u_period()?;
+        }
+        if s.is_v_periodic()? {
+            turns += (v2 - v1) / s.v_period()?;
+        }
+        Ok(Inside { outline, surface, peaks, is_quick: turns < 100. })
+    }
+
+    /// How far out the places inside the outline are that are farther out than those around them, along a coordinate
+    /// with a sign. None where none is farther out than `beyond`.
+    fn farthest(&mut self, coordinate: usize, sign: f64, beyond: f64) -> Result<Option<f64>> {
+        let value = |u: f64, v: f64| Ok(coordinates(&self.surface.d0(u, v)?));
+        let is_inside = |u: f64, v: f64| -> Result<bool> { Ok(self.outline.perform(&Pnt2d::new(u, v), true)? == State::In) };
+        self.peaks.farthest(value, coordinate, sign, beyond, self.is_quick, is_inside)
+    }
 }

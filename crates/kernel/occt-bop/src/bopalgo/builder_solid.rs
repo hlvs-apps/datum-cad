@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use occt_bnd::{brep_bnd_lib, BndBox};
-use occt_bopds::boptools::box_tree::{BoxTree, BvhBox3};
+use occt_bopds::boptools::box_tree::BoxTree;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_gp::precision;
 use occt_inttools::Context;
@@ -297,9 +297,9 @@ impl BuilderSolid {
         for i in 0..hole_shells.len() {
             let hs = &hole_shells.get(i).0;
             let mut bx = BndBox::new();
-            let _ = brep_bnd_lib::add(hs, &mut bx, false);
-            if let Some(bvh) = BvhBox3::from_bnd(&bx) {
-                tree.add(i as i32, bvh);
+            if brep_bnd_lib::add(hs, &mut bx, false).is_err() || tree.add_bnd(i as i32, &bx).is_err() {
+                self.base.report.add_error(BopAlertKind::BuilderFailed);
+                return;
             }
             self.boxes.insert(ShapeKey(hs.clone()), bx);
         }
@@ -307,18 +307,15 @@ impl BuilderSolid {
 
         let ctx = self.base.context.as_mut().unwrap();
         let mut hole_solid_map: IndexedDataMap<ShapeKey, Shape> = IndexedDataMap::new();
-        let mut indices = Vec::new();
         let mut solid_bounds: IndexedSet<ShapeKey> = IndexedSet::new();
 
         for sol_s in &new_solids {
             let mut bx = BndBox::new();
-            let _ = brep_bnd_lib::add(sol_s, &mut bx, false);
+            let Some(indices) = brep_bnd_lib::add(sol_s, &mut bx, false).ok().and_then(|()| tree.select(&bx).ok()) else {
+                self.base.report.add_error(BopAlertKind::BuilderFailed);
+                return;
+            };
             self.boxes.insert(ShapeKey(sol_s.clone()), bx);
-
-            indices.clear();
-            if let Some(bvh) = BvhBox3::from_bnd(&bx) {
-                tree.select_box(&bvh, &mut indices);
-            }
             if indices.is_empty() {
                 continue;
             }
@@ -400,7 +397,11 @@ impl BuilderSolid {
 
         let faces: Vec<Shape> = mfs.iter().map(|k| k.0.clone()).collect();
         let ctx = self.base.context.as_mut().unwrap();
-        let mslf = tools::classify_faces(&faces, &self.base.areas, self.base.run_parallel, ctx, &self.boxes, &HashMap::new());
+        let sorted = tools::classify_faces(&faces, &self.base.areas, self.base.run_parallel, ctx, &self.boxes, &HashMap::new());
+        let Ok(mslf) = sorted else {
+            self.base.report.add_error(BopAlertKind::BuilderFailed);
+            return;
+        };
 
         let mut mf_done: HashSet<ShapeKey> = HashSet::new();
         for i in 0..mslf.len() {

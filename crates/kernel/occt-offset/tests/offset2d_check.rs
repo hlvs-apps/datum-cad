@@ -16,7 +16,7 @@ use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_check::analyzer::Analyzer;
 use occt_offset::api::MakeWireOffset;
 use occt_offset::JoinType;
-use occt_shapediff::{brep_write, compare_texts, Options, Verdict};
+use occt_shapediff::{compare_texts, Options, Verdict};
 use occt_testkit::golden;
 use occt_topo::brep::tool as bt;
 use occt_topo::topods::Iterator as TIterator;
@@ -234,19 +234,19 @@ fn check(c: &Value) -> Tally {
         // DUMP names a folder for the results: oracle/offset2d_verify.cpp asks OCCT about them.
         if let (Some(dir), Answer::Done(s)) = (std::env::var_os("DUMP"), &got) {
             let file = format!("{}.brep", label.replace([' ', '='], "_"));
-            std::fs::write(std::path::Path::new(&dir).join(file), brep_write::write(s)).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join(file), brep_tools::write(s)).unwrap();
         }
         if only.is_some() {
             let dir = std::env::temp_dir();
             if let Answer::Done(s) = &got {
-                std::fs::write(dir.join("port.brep"), brep_write::write(s)).unwrap();
+                std::fs::write(dir.join("port.brep"), brep_tools::write(s)).unwrap();
             }
             std::fs::write(dir.join("occt.brep"), occt).unwrap();
             std::fs::write(dir.join("input.brep"), c["face"].as_str().unwrap()).unwrap();
         }
         let theirs = if occt.len() > 30 { Answer::Done(brep_tools::read(occt).unwrap().shape) } else { Answer::Not(occt.into()) };
         let is_equal = match (&got, &theirs) {
-            (Answer::Done(s), Answer::Done(_)) => brep_write::write(s) == occt,
+            (Answer::Done(s), Answer::Done(_)) => brep_tools::write(s) == occt,
             (Answer::Not(_), Answer::Not(_)) => true,
             _ => false,
         };
@@ -282,7 +282,7 @@ fn check(c: &Value) -> Tally {
                 continue;
             }
             if let (Answer::Done(s), Answer::Done(_)) = (&got, &theirs) {
-                let r = compare_texts(occt, &brep_write::write(s), &Options::default()).unwrap();
+                let r = compare_texts(occt, &brep_tools::write(s), &Options::default()).unwrap();
                 if r.verdict != Verdict::Different {
                     t.close += 1;
                     continue;
@@ -466,7 +466,7 @@ fn one_object_for_all_distances() {
                     .flat_map(|k| Explorer::find(f, k))
                     .map(|s| m.generated(&s).len())
                     .collect();
-                m.is_done().then(|| (brep_write::write(m.shape()), origin))
+                m.is_done().then(|| (brep_tools::write(m.shape()), origin))
             };
             let f = read();
             let mut one = MakeWireOffset::from_face(&f, JoinType::Arc, false);

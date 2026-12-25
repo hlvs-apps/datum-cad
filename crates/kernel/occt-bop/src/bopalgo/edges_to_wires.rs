@@ -331,7 +331,7 @@ pub fn wires_to_faces(wires: &Shape, ang_tol: f64) -> Result<Shape> {
             let mut b = BuilderFace::new();
             b.set_shapes(edges.clone());
             b.set_face(&face);
-            b.perform();
+            b.perform()?;
             Ok((!b.has_errors()).then(|| b.areas().to_vec()))
         };
         if let Ok(Some(areas)) = split() {

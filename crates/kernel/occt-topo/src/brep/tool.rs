@@ -250,7 +250,8 @@ fn is_valid_trim_range(c: &HCurve, first: f64, last: f64) -> bool {
 /// The part of BRep_Tool::CurveOnPlane that projects: a 3D curve in a range as a 2D curve of a plane.
 ///
 /// OCCT approximates an offset curve. Here the parallel in a plane that is parallel to it stays a parallel, which is
-/// exact.
+/// exact. As OCCT's approximation it is a curve in the range only: Extrema_ExtPC2d finds nothing in a part of a periodic
+/// curve that begins inside one of its intervals.
 pub fn trimmed_on_plane(
     c: HCurve,
     f: f64,
@@ -266,8 +267,9 @@ pub fn trimmed_on_plane(
         let normal = pos.direction();
         if o.direction().is_parallel(normal, precision::angular()) {
             let of_basis = trimmed_on_plane(o.basis_curve().clone(), f, l, plane)?;
+            let of_basis = occt_geom::geom2d::TrimmedCurve2d::new(of_basis, f, l, true, false)?;
             let offset = if o.direction().dot(normal) > 0. { o.offset() } else { -o.offset() };
-            return Ok(Arc::new(occt_geom::geom2d::OffsetCurve2d::new(of_basis, offset, true)?.into()));
+            return Ok(Arc::new(occt_geom::geom2d::OffsetCurve2d::new(Arc::new(of_basis.into()), offset, true)?.into()));
         }
     }
     let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c, f, l, true, false)?.into());

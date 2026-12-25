@@ -88,10 +88,10 @@ fn check_surface_data(
             return Err(Error::Construction("Geom_BSplineSurface: VKnots interval values too close"));
         }
     }
-    if nb_u as i32 != cl::nb_poles(udeg, uper, umults) {
+    if nb_u as i32 != cl::nb_poles(udeg, uper, umults) || !cl::can_be_continued(udeg, uper, umults) {
         return Err(Error::Construction("Geom_BSplineSurface: # U Poles and degree mismatch"));
     }
-    if nb_v as i32 != cl::nb_poles(vdeg, vper, vmults) {
+    if nb_v as i32 != cl::nb_poles(vdeg, vper, vmults) || !cl::can_be_continued(vdeg, vper, vmults) {
         return Err(Error::Construction("Geom_BSplineSurface: # V Poles and degree mismatch"));
     }
     Ok(())
