@@ -162,6 +162,9 @@ pub fn contour_area(wire: &Wire) -> f64 {
 
 /// `ShapeAnalysis::IsOuterBound`: true when the material lies inside the wires.
 pub fn is_outer_bound(face: &Face) -> Result<bool> {
+    if face.is_null() {
+        return Err(crate::Error::NullObject("ShapeAnalysis::IsOuterBound: a null face"));
+    }
     let f = face.oriented(Orientation::Forward);
     let wires: Vec<Shape> = Explorer::find(&f, ShapeEnum::Wire).collect();
     if let [w] = &wires[..] {
