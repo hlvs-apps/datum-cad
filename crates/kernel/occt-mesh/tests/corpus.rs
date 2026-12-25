@@ -4,7 +4,8 @@
 
 mod common;
 
-use occt_topo::brep_tools;
+use occt_brepbuilder::brep_write;
+use occt_topo::{brep::tool, brep_tools};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -47,4 +48,42 @@ fn all_shapes() {
         Some(std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())))
     };
     check(&occt_testkit::golden("mesh_corpus"), read);
+}
+
+/// BRepTools::Write of a meshed shape and BRepTools::Read of the text. Answers from `mesh_corpus write`.
+#[test]
+fn meshes_in_brep_text() {
+    occt_mesh::AS_OCCT.store(true, Ordering::Relaxed);
+    let shapes = occt_testkit::golden("mesh_small");
+    for c in occt_testkit::golden("mesh_write") {
+        let (file, text) = (c["file"].as_str().unwrap(), c["text"].as_str().unwrap());
+        let brep = shapes.iter().find(|s| s["file"] == file && s["brep"].is_string()).unwrap()["brep"].as_str().unwrap();
+        let s = brep_tools::read(brep).unwrap().shape;
+        common::mesh(&s, c["preset"].as_str().unwrap());
+        assert!(brep_write::write(&s) == text, "{file}: written");
+        for f in common::faces(&s) {
+            if let Some(t) = tool::triangulation(&f).0 {
+                t.write().compute_normals().unwrap();
+            }
+        }
+        let is = |text: &str, what: &str| assert_eq!(common::hash(&format!("{text}\n")), c[what], "{file}: {what}");
+        let normals = brep_write::write_with(&s, true, true);
+        is(&normals, "normals");
+        is(&brep_write::write_with(&s, false, false), "plain");
+        let again = brep_tools::read(&normals).unwrap().shape;
+        is(&brep_write::write_with(&again, true, true), "again");
+    }
+}
+
+#[test]
+fn a_node_outside_of_the_triangulation_is_an_error() {
+    let text = occt_testkit::golden("mesh_write")[0]["text"].as_str().unwrap().to_string();
+    let at = text.find("PolygonOnTriangulations").unwrap();
+    let line = at + text[at..].find('\n').unwrap() + 1;
+    let first_node = line + text[line..].find(' ').unwrap() + 1;
+    for bad in ["99999 ", "0 ", "-1 "] {
+        let end = first_node + text[first_node..].find(' ').unwrap() + 1;
+        let changed = format!("{}{bad}{}", &text[..first_node], &text[end..]);
+        assert!(brep_tools::read(&changed).is_err(), "{bad}");
+    }
 }

@@ -4,6 +4,10 @@
 //   mesh_corpus embed <presets> <file.brep> ...   the same with the text of the files (goldens/mesh_small.json)
 //   mesh_corpus dump <preset> <file.brep>         everything, one thing a line, numbers by their bits
 //   mesh_corpus time <preset> <file.brep> ...     seconds for each, best of 3
+//   mesh_corpus write <preset> <file.brep> ...    JSON: what BRepTools::Write makes of the meshed shape, with
+//                                                 triangles, and hashed: with normals too, without triangles,
+//                                                 and what it makes of the text read again with normals
+//                                                 (goldens/mesh_write.json)
 //
 // Presets are parted by commas. One of several letters meshes the same shape once for each, one after the other: what
 // the first one left on the shape is kept or replaced.
@@ -131,8 +135,7 @@ int mesh(const TopoDS_Shape& s, const std::string& presets) {
   return status;
 }
 
-std::string text_of(const char* file) {
-  std::ifstream in(file);
+std::string escaped(std::istream& in) {
   std::string out;
   for (char c; in.get(c);) {
     if (c == '\n') out += "\\n";
@@ -217,14 +220,47 @@ int main(int argc, char** argv) {
           part(hashed([&](const Line& out) { free_edge(TopoDS::Edge(e.Current()), out); }), 0);
         }
         j += "]";
-        if (what == "embed" && is_first) j += ",\"brep\":\"" + text_of(argv[i]) + "\"";
+        if (what == "embed" && is_first) {
+          std::ifstream in(argv[i]);
+          j += ",\"brep\":\"" + escaped(in) + "\"";
+        }
         is_first = false;
         o.case_(j + "}");
       }
     }
     o.end();
+  } else if (what == "write") {
+    oracle::Out o;
+    o.begin("mesh_write");
+    for (int i = 3; i < argc; ++i) {
+      const TopoDS_Shape s = read(argv[i]);
+      mesh(s, argv[2]);
+      std::stringstream text;
+      BRepTools::Write(s, text);
+      for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next()) {
+        TopLoc_Location l;
+        const occ::handle<Poly_Triangulation> t = BRep_Tool::Triangulation(TopoDS::Face(f.Current()), l);
+        if (!t.IsNull()) t->ComputeNormals();
+      }
+      std::stringstream with_normals;
+      BRepTools::Write(s, with_normals, true, true, TopTools_FormatVersion_CURRENT);
+      TopoDS_Shape again;
+      BRepTools::Read(again, with_normals, BRep_Builder());
+      const auto hash = [&](const TopoDS_Shape& shape, bool triangles) {
+        std::ostringstream w;
+        BRepTools::Write(shape, w, triangles, triangles, TopTools_FormatVersion_CURRENT);
+        char b[20];
+        const uint64_t h = hashed([&](const Line& out) { out(w.str()); });
+        std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(h));
+        return oracle::str(b);
+      };
+      o.case_("{\"file\":" + oracle::str(stem(argv[i])) + ",\"preset\":\"" + argv[2] + "\",\"normals\":" +
+              hash(s, true) + ",\"plain\":" + hash(s, false) + ",\"again\":" + hash(again, true) +
+              ",\"text\":\"" + escaped(text) + "\"}");
+    }
+    o.end();
   } else {
-    std::fprintf(stderr, "usage: mesh_corpus list|dump|time <preset> <file.brep> ...\n");
+    std::fprintf(stderr, "usage: mesh_corpus list|dump|write|time <preset> <file.brep> ...\n");
     return 2;
   }
   return 0;

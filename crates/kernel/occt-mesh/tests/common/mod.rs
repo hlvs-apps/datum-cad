@@ -87,12 +87,13 @@ pub fn mesh(s: &Shape, presets: &str) -> i32 {
     presets.chars().fold(0, |_, k| IncrementalMesh::perform(s, preset(k)).map_or(-1, |m| m.status_flags()))
 }
 
+pub fn hash(t: &str) -> String {
+    let h = t.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    format!("{h:016x}")
+}
+
 /// The parts of the mesh: a hash and the number of triangles for each face and then for each free edge.
 pub fn parts(s: &Shape) -> Vec<(String, usize)> {
-    let hash = |t: &str| {
-        let h = t.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        format!("{h:016x}")
-    };
     let mut v: Vec<_> = faces(s).map(|f| face(&f)).map(|(t, n)| (hash(&t), n)).collect();
     v.extend(free_edges(s).map(|e| (hash(&free_edge(&e)), 0)));
     v

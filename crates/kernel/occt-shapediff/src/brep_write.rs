@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `BRepTools::Write(Shape, Stream)`: the `.brep` text format, written byte for byte as OCCT 8.0.2 writes it
-//! (format version 3, no triangulations or polygons since the port has none).
+//! (format version 3, with triangulations and without their normals; `write_with` chooses).
 //!
 //! Port of TopTools_ShapeSet::Add/Write, TopTools_LocationSet::Add/Write (WriteTrsf), BRepTools_ShapeSet::
 //! AddGeometry/WriteGeometry, GeomTools_CurveSet/Curve2dSet/SurfaceSet::Write (PrintCurve, PrintCurve2d,
@@ -15,6 +15,7 @@ use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::{Dir, Pnt, Trsf};
 use occt_topo::brep::{CurveRepresentation, PointRepresentation};
+use occt_topo::poly::{mesh_purpose, HTriangulation, Polygon3D, PolygonOnTriangulation};
 use occt_topo::{Location, Orientation, Shape, ShapeEnum};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -93,13 +94,36 @@ impl LocSet {
     }
 }
 
+/// myTriangulations: an indexed map by handle; the value says if the normals are written, and the first one stays.
+struct Triangulations {
+    index: HashMap<usize, usize>,
+    items: Vec<(HTriangulation, bool)>,
+}
+
+impl Triangulations {
+    fn add(&mut self, t: &HTriangulation, normals: bool) {
+        if !self.index.contains_key(&t.addr()) {
+            self.items.push((t.clone(), normals));
+            self.index.insert(t.addr(), self.items.len());
+        }
+    }
+    fn find(&self, t: Option<&HTriangulation>) -> usize {
+        t.and_then(|t| self.index.get(&t.addr()).copied()).unwrap_or(0)
+    }
+}
+
 struct ShapeSet {
+    with_triangles: bool,
+    with_normals: bool,
     shapes: Vec<Shape>,
     shape_index: HashMap<usize, usize>,
     locs: LocSet,
     curves: PtrMap<Curve>,
     curves2d: PtrMap<Curve2d>,
     surfaces: PtrMap<Surface>,
+    polygons3d: PtrMap<Polygon3D>,
+    nodes: PtrMap<PolygonOnTriangulation>,
+    triangulations: Triangulations,
 }
 
 impl ShapeSet {
@@ -189,8 +213,29 @@ impl ShapeSet {
                             }
                             self.locs.add(location2);
                         }
-                        // Written without triangles: no polygons either.
-                        _ => {}
+                        _ if !self.with_triangles => {}
+                        CurveRepresentation::Polygon3D { location, polygon } => {
+                            if let Some(p) = polygon {
+                                self.polygons3d.add(p);
+                                self.locs.add(location);
+                            }
+                        }
+                        CurveRepresentation::PolygonOnTriangulation { location, triangulation, polygon } => {
+                            self.add_nodes(triangulation.as_ref(), polygon.as_ref(), location);
+                        }
+                        CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, polygon, polygon2 } => {
+                            self.add_nodes(triangulation.as_ref(), polygon.as_ref(), location);
+                            if let Some(p) = polygon2 {
+                                self.nodes.add(p);
+                            }
+                        }
+                        CurveRepresentation::PolygonOnSurface { location, surface, .. }
+                        | CurveRepresentation::PolygonOnClosedSurface { location, surface, .. } => {
+                            if let Some(c) = surface {
+                                self.surfaces.add(c);
+                            }
+                            self.locs.add(location);
+                        }
                     }
                 }
             }
@@ -199,22 +244,45 @@ impl ShapeSet {
                 if let Some(sf) = &tf.surface {
                     self.surfaces.add(sf);
                 }
+                if let Some(tr) = tf.triangulation(mesh_purpose::NONE).filter(|_| self.with_triangles || tf.surface.is_none()) {
+                    self.triangulations.add(tr, self.with_normals || tf.surface.is_none());
+                }
                 self.locs.add(&tf.location);
             }
             _ => {}
         }
     }
+
+    fn add_nodes(&mut self, t: Option<&HTriangulation>, p: Option<&Arc<PolygonOnTriangulation>>, l: &Location) {
+        if let Some(t) = t {
+            self.triangulations.add(t, false);
+        }
+        if let Some(p) = p {
+            self.nodes.add(p);
+        }
+        self.locs.add(l);
+    }
 }
 
 /// `BRepTools::Write(S, stream)` (format version 3): the text OCCT writes for `s`.
 pub fn write(s: &Shape) -> String {
+    write_with(s, true, false)
+}
+
+/// `BRepTools::Write(S, stream, theWithTriangles, theWithNormals, version 3)`
+pub fn write_with(s: &Shape, with_triangles: bool, with_normals: bool) -> String {
     let mut set = ShapeSet {
+        with_triangles,
+        with_normals,
         shapes: Vec::new(),
         shape_index: HashMap::new(),
         locs: LocSet { index: HashMap::new(), items: Vec::new() },
         curves: PtrMap::new(),
         curves2d: PtrMap::new(),
         surfaces: PtrMap::new(),
+        polygons3d: PtrMap::new(),
+        nodes: PtrMap::new(),
+        triangulations: Triangulations { index: HashMap::new(), items: Vec::new() },
     };
     set.add(s);
     let mut o = String::with_capacity(4096);
@@ -228,12 +296,13 @@ pub fn write(s: &Shape) -> String {
     for c in &set.curves.items {
         print_curve(c, &mut o);
     }
-    o.push_str("Polygon3D 0\nPolygonOnTriangulations 0\n");
+    write_polygons3d(&set.polygons3d.items, &mut o);
+    write_polygons_on_triangulation(&set.nodes.items, &mut o);
     let _ = writeln!(o, "Surfaces {}", set.surfaces.items.len());
     for c in &set.surfaces.items {
         print_surface(c, &mut o);
     }
-    o.push_str("Triangulations 0\n");
+    write_triangulations(&set.triangulations.items, &mut o);
     let n = set.shapes.len();
     let _ = write!(o, "\nTShapes {n}\n");
     for sh in &set.shapes {
@@ -308,6 +377,62 @@ fn write_locations(locs: &LocSet, o: &mut String) {
             }
             o.push_str(" 0\n");
         }
+    }
+}
+
+/// The numbers, each with a space behind it.
+fn reals(o: &mut String, x: impl IntoIterator<Item = f64>) {
+    for x in x {
+        o.push_str(&g(x, 15));
+        o.push(' ');
+    }
+}
+
+/// BRepTools_ShapeSet::WritePolygon3D, compact.
+fn write_polygons3d(items: &[Arc<Polygon3D>], o: &mut String) {
+    let _ = writeln!(o, "Polygon3D {}", items.len());
+    for p in items {
+        let _ = writeln!(o, "{} {}\n{}", p.nodes.len(), p.has_parameters() as i32, g(p.deflection, 15));
+        reals(o, p.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]));
+        o.push('\n');
+        if p.has_parameters() {
+            reals(o, p.parameters.iter().copied());
+            o.push('\n');
+        }
+    }
+}
+
+/// BRepTools_ShapeSet::WritePolygonOnTriangulation, compact.
+fn write_polygons_on_triangulation(items: &[Arc<PolygonOnTriangulation>], o: &mut String) {
+    let _ = writeln!(o, "PolygonOnTriangulations {}", items.len());
+    for p in items {
+        let _ = write!(o, "{} ", p.nodes.len());
+        for n in &p.nodes {
+            let _ = write!(o, "{n} ");
+        }
+        let _ = write!(o, "\np {} {} ", g(p.deflection, 15), p.has_parameters() as i32);
+        reals(o, p.parameters.iter().copied());
+        o.push('\n');
+    }
+}
+
+/// BRepTools_ShapeSet::WriteTriangulation, compact, version 3.
+fn write_triangulations(items: &[(HTriangulation, bool)], o: &mut String) {
+    let _ = writeln!(o, "Triangulations {}", items.len());
+    for (t, normals) in items {
+        let t = t.read();
+        let normals = *normals && t.has_normals();
+        let _ = write!(o, "{} {} {} {} ", t.nb_nodes(), t.nb_triangles(), t.has_uv_nodes() as i32, normals as i32);
+        let _ = writeln!(o, "{}", g(t.deflection, 15));
+        reals(o, t.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]));
+        reals(o, t.uv_nodes.iter().flat_map(|n| [n.x(), n.y()]));
+        for [a, b, c] in &t.triangles {
+            let _ = write!(o, "{a} {b} {c} ");
+        }
+        if normals {
+            reals(o, t.normals.iter().flatten().map(|&x| x as f64));
+        }
+        o.push('\n');
     }
 }
 
@@ -432,6 +557,31 @@ fn write_shape_geometry(set: &ShapeSet, s: &Shape, o: &mut String) {
                             set.locs.index_of(location2)
                         );
                     }
+                    CurveRepresentation::Polygon3D { location, polygon: Some(p) } if set.with_triangles => {
+                        let _ = writeln!(o, "5  {} {}", set.polygons3d.find(Some(p)), set.locs.index_of(location));
+                    }
+                    CurveRepresentation::PolygonOnTriangulation { location, triangulation, polygon } if set.with_triangles => {
+                        let _ = writeln!(
+                            o,
+                            "6  {} {} {}",
+                            set.nodes.find(polygon.as_ref()),
+                            set.triangulations.find(triangulation.as_ref()),
+                            set.locs.index_of(location)
+                        );
+                    }
+                    CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, polygon, polygon2 }
+                        if set.with_triangles =>
+                    {
+                        let _ = writeln!(
+                            o,
+                            "7  {} {} {} {}",
+                            set.nodes.find(polygon.as_ref()),
+                            set.nodes.find(polygon2.as_ref()),
+                            set.triangulations.find(triangulation.as_ref()),
+                            set.locs.index_of(location)
+                        );
+                    }
+                    // A polygon in the parameters of a surface has no place in the format.
                     _ => {}
                 }
             }
@@ -450,6 +600,9 @@ fn write_shape_geometry(set: &ShapeSet, s: &Shape, o: &mut String) {
                 );
             } else {
                 let _ = writeln!(o, "0  {} 0 0", r(tf.tolerance));
+            }
+            if let Some(tr) = tf.triangulation(mesh_purpose::NONE).filter(|_| set.with_triangles || tf.surface.is_none()) {
+                let _ = write!(o, "2  {}", set.triangulations.find(Some(tr)));
             }
         }
         _ => {}
