@@ -1,0 +1,258 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! Files that say something wrong or absurd. What is right comes from formulas; the bodies are made by the kernel, their files
+//! are changed as text. (`oracle/step_check.cpp`, `oracle/step_check_mutate.py` and `examples/step_check.rs` hold many more
+//! bodies and files made by chance against OCCT.)
+
+use std::f64::consts::PI;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use occt_bop::{BooleanOperation, Operation};
+use occt_brepbuilder2::modifier::nurbs_convert::gtransform;
+use occt_check::Analyzer;
+use occt_gp::{Ax1, Dir, GTrsf, Pnt, Trsf, Vec3};
+use occt_gprop::volume_properties;
+use occt_prim::api::{MakeBox, MakeOneAxis};
+use occt_step::for_datum::{import_step, write_step};
+use occt_testkit::golden;
+use occt_topo::{Location, Shape};
+
+fn boxed(size: [f64; 3], at: [f64; 3]) -> Shape {
+    let body = MakeBox::new(size[0], size[1], size[2]).solid().unwrap().into_shape();
+    body.moved(&Location::new(&Trsf::translation(&Vec3::new(at[0], at[1], at[2]))))
+}
+
+fn cut(a: Shape, b: Shape) -> Shape {
+    let mut m = BooleanOperation::with_shapes(a, b, Operation::Cut);
+    m.build();
+    m.shape().clone()
+}
+
+fn text_of(shape: &Shape) -> String {
+    String::from_utf8(write_step(shape, "part.stp").unwrap()).unwrap()
+}
+
+/// The records of a file, each on one line.
+fn records(text: &str) -> Vec<String> {
+    text.split_inclusive(';').map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+fn read(text: &str) -> Option<Shape> {
+    import_step("part.stp", text.as_bytes().to_vec(), &mut |s, _| Ok(s.clone())).ok()
+}
+
+/// The edges know their curve in space only, as in the files of many programs.
+fn without_pcurves(text: &str) -> String {
+    let all = records(text);
+    let mut out = all.join("\n");
+    for r in &all {
+        let Some((number, rest)) = r.split_once(" = ") else { continue };
+        if rest.starts_with("SURFACE_CURVE(") || rest.starts_with("SEAM_CURVE(") {
+            let basis = rest.split(',').nth(1).unwrap();
+            for (from, to) in [(format!(",{number},.T.)"), format!(",{basis},.T.)")), (format!(",{number},.F.)"), format!(",{basis},.F.)"))] {
+                out = out.replace(&from, &to);
+            }
+        }
+    }
+    out
+}
+
+/// A ball of radius 4 of which a plane through its pole cuts off a cap, and the volume of what is left. The plane leans by
+/// `lean` against the plane that touches the ball there.
+fn ball_cut_at_its_pole(lean: f64) -> (Shape, f64) {
+    let ball = MakeOneAxis::sphere(4.).solid().unwrap().as_shape().clone();
+    let turn = Trsf::rotation(&Ax1::new(Pnt::new(0., 0., 4.), Dir::new(0., 1., 0.).unwrap()), lean);
+    let half = boxed([60., 60., 40.], [-30., -30., 4.]).moved(&Location::new(&turn));
+    let h = 4. - 4. * lean.cos();
+    (cut(ball, half), 4. / 3. * PI * 64. - PI * h * h * (12. - h) / 3.)
+}
+
+fn volume(s: &Shape) -> f64 {
+    volume_properties(s, false, false).unwrap().mass()
+}
+
+fn is_valid(s: &Shape) -> bool {
+    Analyzer::new(s, true).unwrap().is_valid_shape().unwrap()
+}
+
+/// The face of the ball says that it is on the other side of its surface. Of a file without curves on the surface OCCT makes the
+/// cap or the rest, both bodies with these borders. The port makes a solid that is larger than the ball.
+#[test]
+#[ignore = "fault: a wrong flag on a ball's face gives a solid larger than the ball"]
+fn a_wrong_flag_at_a_pole_gives_one_of_the_two_sides() {
+    let mut wrong = Vec::new();
+    for lean in [0.3, 0.6, 0.9, 1.2] {
+        let (body, truth) = ball_cut_at_its_pole(lean);
+        assert!((volume(&body) - truth).abs() < 1e-3, "{} {truth}", volume(&body));
+        let text = without_pcurves(&text_of(&body));
+        if let Ok(folder) = std::env::var("STEP_CHECK_OUT") {
+            std::fs::write(format!("{folder}/lean{lean}.stp"), &text).unwrap();
+        }
+        let ball = records(&text).into_iter().find(|r| r.contains("= ADVANCED_FACE")).unwrap();
+        let turned = if ball.ends_with(".T.);") { ball.replace(".T.);", ".F.);") } else { ball.replace(".F.);", ".T.);") };
+        for (what, file) in [("right", text.clone()), ("wrong", text.replace(&ball, &turned))] {
+            if let Ok(folder) = std::env::var("STEP_CHECK_OUT") {
+                std::fs::write(format!("{folder}/lean{lean}{what}.stp"), &file).unwrap();
+            }
+            let back = read(&file).unwrap();
+            let cap = 4. / 3. * PI * 64. - truth;
+            let is_right = |v: f64| (v - truth).abs() < 1e-2 || (what == "wrong" && (v - cap).abs() < 1e-2);
+            if !is_right(volume(&back)) || !is_valid(&back) {
+                wrong.push(format!("lean {lean}, flag {what}: {} for {truth}, valid {}", volume(&back), is_valid(&back)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether reading comes to an end within 20 seconds, with whatever result, and without a panic.
+fn ends(text: String) -> Result<(), &'static str> {
+    let (done, wait) = channel();
+    std::thread::spawn(move || {
+        read(&text);
+        let _ = done.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(20)).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => "no end within 20 seconds",
+        std::sync::mpsc::RecvTimeoutError::Disconnected => "a panic",
+    })
+}
+
+/// Blocks whose corner a large cone cuts out.
+fn blocks_beside_a_cone() -> impl Iterator<Item = Shape> {
+    (0..36).map(|i| {
+        let at = [f64::from(i % 6) - 5., f64::from(i / 6) - 5., 1.];
+        cut(boxed([7., 5., 5.], at), MakeOneAxis::cone(5., 6., 11.).unwrap().solid().unwrap().as_shape().clone())
+    })
+}
+
+/// One millimetre of the file is nothing: every length becomes 0.
+#[test]
+#[ignore = "fault: panic in bsplclib::build_knots"]
+fn a_unit_without_length_is_no_panic() {
+    let mut wrong = Vec::new();
+    for (i, body) in blocks_beside_a_cone().enumerate() {
+        let all = records(&text_of(&body));
+        let Some(unit) = all.iter().find(|r| r.contains("LENGTH_UNIT()")) else { continue };
+        let number = unit.split_once(" = ").unwrap().0;
+        let zero = format!(
+            "{number} = ( CONVERSION_BASED_UNIT('INCH',#90002) LENGTH_UNIT() NAMED_UNIT(#90003) );\n\
+             #90001 = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+             #90002 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.),#90001);\n\
+             #90003 = DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);"
+        );
+        if let Err(e) = ends(all.join("\n").replace(unit, &zero)) {
+            wrong.push((i, e));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A number that is too large for a double. OCCT reads infinity and walks along the line for ever.
+#[test]
+#[ignore = "fault: reading does not end"]
+fn an_endless_number_comes_to_an_end() {
+    let text = text_of(MakeOneAxis::cone(3., 0., 2.).unwrap().solid().unwrap().as_shape());
+    let vectors: Vec<String> = records(&text).into_iter().filter(|r| r.contains("= VECTOR(")).collect();
+    assert!(!vectors.is_empty());
+    let mut wrong = Vec::new();
+    for vector in vectors {
+        let far = format!("{},1.E400);", vector.rsplit_once(',').unwrap().0);
+        if let Err(e) = ends(records(&text).join("\n").replace(&vector, &far)) {
+            wrong.push((far, e));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Representations that hold the next one twice, `n` deep, are 2^n bodies in a file of a few lines. Products that do this by
+/// usage are refused before anything is translated; those that do it by mapped items are not, and all bodies are healed.
+#[test]
+#[ignore = "fault: 2^40 bodies are healed one by one"]
+fn mapped_items_that_explode_are_refused() {
+    let text = text_of(&boxed([1., 2., 3.], [0.; 3]));
+    let all = records(&text);
+    let number = |what: &str| all.iter().find(|r| r.contains(what)).unwrap().split_once(" = ").unwrap().0.to_owned();
+    let representation = all.iter().find(|r| r.contains("= ADVANCED_BREP_SHAPE_REPRESENTATION(")).unwrap();
+    let context = representation.trim_end_matches(");").rsplit_once(',').unwrap().1;
+    let (own, axes) = (number("= ADVANCED_BREP_SHAPE_REPRESENTATION("), number("= AXIS2_PLACEMENT_3D("));
+    let mut chain = String::new();
+    let mut last = own.clone();
+    for i in 0..40 {
+        let n = 90000 + 10 * i;
+        chain += &format!(
+            "#{} = REPRESENTATION_MAP({axes},{last});\n#{} = MAPPED_ITEM('',#{},{axes});\n#{} = MAPPED_ITEM('',#{},{axes});\n\
+             #{n} = SHAPE_REPRESENTATION('',({axes},#{},#{}),{context});\n",
+            n + 1, n + 2, n + 1, n + 3, n + 1, n + 2, n + 3
+        );
+        last = format!("#{n}");
+    }
+    let defined = all.iter().find(|r| r.contains("SHAPE_DEFINITION_REPRESENTATION(")).unwrap();
+    let text = all.join("\n").replace(defined, &format!("{chain}{}", defined.replace(&format!(",{own})"), &format!(",{last})"))));
+    assert_eq!(ends(text), Ok(()));
+}
+
+/// A patch between two by two points whose file says degree 4 or 8: its knots look like those of a periodic surface
+/// (`should_be_periodic`), but do not go round far enough. OCCT reads the file (`oracle/step_check read`).
+#[test]
+#[ignore = "fault: panic in bsplclib::knot_sequence, OCCT reads the file"]
+fn a_spline_of_another_degree_is_no_panic() {
+    let mut wide = GTrsf::new();
+    wide.set_value(1, 1, 1.5).unwrap();
+    let text = records(&text_of(&gtransform(&boxed([1., 2., 3.], [0.; 3]), &wide).unwrap())).join("\n");
+    assert!(text.contains("B_SPLINE_SURFACE_WITH_KNOTS('',1,1,"));
+    let mut wrong = Vec::new();
+    for degree in 2..=26 {
+        for degrees in [format!("{degree},1"), format!("1,{degree}")] {
+            let other = text.replace("B_SPLINE_SURFACE_WITH_KNOTS('',1,1,", &format!("B_SPLINE_SURFACE_WITH_KNOTS('',{degrees},"));
+            if let Ok(folder) = std::env::var("STEP_CHECK_OUT") {
+                std::fs::write(format!("{folder}/degree{degrees}.stp"), &other).unwrap();
+            }
+            if let Err(e) = ends(other) {
+                wrong.push((degrees, e));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Files in which a number or two are absurd (`oracle/step_check_mutate.py --far`). OCCT reads the first two and crashes on the
+/// others.
+#[test]
+#[ignore = "fault: panics in a sort of HInter, in wire_order.rs and in bsplclib::increase_degree"]
+fn absurd_numbers_are_no_panic() {
+    let mut wrong = Vec::new();
+    for case in golden("step_check").iter().filter(|c| c["text"].is_string()) {
+        if let Err(e) = ends(case["text"].as_str().unwrap().into()) {
+            wrong.push(format!("{}: {e}, OCCT: {}", case["what"], case["occt"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Half of an ellipse, 8 long and 5 wide, turned about its long axis, with a bore of radius 1 beside the axis whose wall goes
+/// through both poles. The bodies differ only in which way the ellipse was drawn and where its parameters begin. After
+/// writing and reading some are a sliver, inside out or larger than the whole ball.
+#[test]
+#[ignore = "fault: turned ellipses that are cut at a pole come back wrong"]
+fn a_turned_ellipse_with_a_bore_stays_what_it_is() {
+    let n = 2000;
+    let mut bore = 0.;
+    for i in 0..n {
+        // Rings about the axis: the part of each that lies in the circle about (1, 0) is 2 acos(r / 2).
+        let r = 2. * (f64::from(i) + 0.5) / f64::from(n);
+        bore += 2. * (r / 2.).acos() * r * 16. * (1. - r * r / 25.).sqrt() * 2. / f64::from(n);
+    }
+    let truth = 4. / 3. * PI * 200. - bore;
+    let mut wrong = Vec::new();
+    for case in golden("step_check").iter().filter(|c| c["brep"].is_string()) {
+        let body = occt_topo::brep_tools::read(case["brep"].as_str().unwrap()).unwrap().shape;
+        assert!((volume(&body) - truth).abs() < 1e-2, "{} {truth}", volume(&body));
+        let back = read(&text_of(&body)).unwrap();
+        if (volume(&back) - truth).abs() > 1e-2 || !is_valid(&back) {
+            let occt = case["volume_of_occt"].as_f64().unwrap();
+            wrong.push(format!("{}: {:.3} for {truth:.3}, valid {}, OCCT {occt:.3}", case["what"], volume(&back), is_valid(&back)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
