@@ -359,6 +359,51 @@ fn a_print_differs_from_its_step_by_the_reference_geometry_alone() {
     }
 }
 
+// Value: protects=two parts of a mechanism that are alike but for what of them is reference geometry are two prints;
+// fails_when=they are one file with two copies, both with the marked body or both without it; why_new=no two parts of
+// one geometry differed in that; seam=PrintKeys; no_claim=parts of other designs, of which each is a file of its own
+#[test]
+fn parts_that_differ_in_their_reference_geometry_are_two_prints() {
+    let dir = scratch("reference_twins");
+    for (i, order) in ["made, shown, made2", "shown, made, made2"]
+        .into_iter()
+        .enumerate()
+    {
+        let src = dir.join(format!("twins{i}.datum"));
+        let source = format!(
+            "struct S {{ d: Length }}
+            fn arm() -> Solid {{ return box(10mm, 10mm, 10mm); }}
+            fn cap() -> Solid {{ return move(box(5mm, 10mm, 10mm), 20mm, 0mm, 0mm); }}
+            fn main() {{
+                process fdm;
+                let z: Axis = datum_z();
+                let table = box(100mm, 100mm, 5mm);
+                let plate = box(30mm, 30mm, 3mm);
+                rest(provide(table.top, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, z), 10mm, 30mm, 5mm)),
+                    provide(plate.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, z)));
+                let made = move(union(arm(), cap()), 0mm, 0mm, 50mm);
+                let made2 = move(union(arm(), cap()), 0mm, 0mm, 50mm);
+                let shown = move(union(arm(), reference(cap())), 0mm, 0mm, 50mm);
+                emit assembly(table, plate, {order});
+            }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        let bytes = std::fs::read(out.join("assembly.3mf")).expect("assembly.3mf");
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let (objects, items) = read_model(&model);
+        let copies = |at: usize| items.iter().filter(|item| **item == at + 1).count();
+        let prints = objects.iter().enumerate().skip(2);
+        let mut prints: Vec<(f64, usize)> = prints
+            .map(|(at, object)| (object.volume().round(), copies(at)))
+            .collect();
+        prints.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(prints, [(1000.0, 1), (1500.0, 2)], "{order}\n{stdout}");
+    }
+}
+
 // Value: protects=reference geometry that cannot be built, or that is built with a warning, is told also where it is
 // moved with a part in one group; fails_when=the export ends with exit 0 and a STEP without it; why_new=no
 // reference geometry failed to build; seam=export_parts; no_claim=-
