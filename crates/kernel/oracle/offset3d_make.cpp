@@ -4,7 +4,9 @@
 // "s": the text of the result, "m": what does not depend on the order of the faces (numbers of solids, shells, faces,
 // edges, vertices, closed shells; whether it is valid; volume, area; for each face type, area, centre, sorted), "g",
 // "h": for each subshape of the body the shapes by Generated and Modified, as places in the result, sorted, "d":
-// IsDeleted. With an argument only the bodies that have it in their name.
+// IsDeleted; "x" for an exception. "other": the same for
+// runs with other addresses in memory, when something comes out different. With an argument only the bodies that have it
+// in their name.
 #include "offset3d_common.hxx"
 
 #include <BRepAdaptor_Surface.hxx>
@@ -64,12 +66,23 @@ static std::string history(const Index &from, const Index &to, std::function<con
   return o + "]";
 }
 
-static std::string run(const TopoDS_Shape &s, const Run &r) {
+/// Maps of OCCT are walked in the order of the addresses of the shapes: other blocks taken before give other addresses.
+static void otherAddresses(int variant) {
+  oracle::Rng g(variant);
+  std::vector<void *> p;
+  for (int i = 0; i < 3000 * variant; ++i) p.push_back(std::malloc(16 + g.next() % 700));
+  for (size_t i = 0; i < p.size(); ++i)
+    if (g.next() % 3) std::free(p[i]);
+}
+
+static std::string run(const std::string &t, const Run &r, int variant) {
   std::string o = "\"o\":" + num(r.o) + ",\"j\":" + std::to_string(r.j) + ",\"i\":" + std::to_string(r.i) + ",\"t\":" + std::to_string(r.t) + ",\"r\":" + std::to_string(r.r) + ",\"c\":" + iarr(r.c) + ",\"f\":[";
   for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
   o += "]";
   std::string body = apart([&]() -> std::string {
     alarm(20);
+    otherAddresses(variant);
+    TopoDS_Shape s = fromText(t);
     try {
       IMap fs;
       TopExp::MapShapes(s, TopAbs_FACE, fs);
@@ -80,13 +93,25 @@ static std::string run(const TopoDS_Shape &s, const Run &r) {
       if (r.c.empty()) m.MakeOffsetShape(); else m.MakeThickSolid();
       std::string o = "\"e\":" + std::to_string(int(m.Error())) + ",\"n\":" + std::to_string(int(m.IsDone()));
       if (!m.IsDone()) return o;
-      o += ",\"s\":" + jstr(text(m.Shape())) + ",\"m\":" + measure(m.Shape());
+      auto add = [&](const char *key, std::function<std::string()> f) {
+        o += std::string(",\"") + key + "\":";
+        try {
+          o += f();
+        } catch (const Standard_Failure &) {
+          o += "\"x\"";
+        }
+      };
       Index from(s), to(m.Shape());
-      o += ",\"g\":" + history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Generated(x); });
-      o += ",\"h\":" + history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Modified(x); });
-      std::vector<int> d;
-      for (int i = 1; i <= from.m.Extent(); ++i) d.push_back(m.IsDeleted(from.m(i)));
-      return o + ",\"d\":" + iarr(d);
+      add("s", [&] { return jstr(text(m.Shape())); });
+      add("m", [&] { return measure(m.Shape()); });
+      add("g", [&] { return history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Generated(x); }); });
+      add("h", [&] { return history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Modified(x); }); });
+      add("d", [&] {
+        std::vector<int> d;
+        for (int i = 1; i <= from.m.Extent(); ++i) d.push_back(m.IsDeleted(from.m(i)));
+        return iarr(d);
+      });
+      return o;
     } catch (const Standard_Failure &) {
       return "\"e\":\"x\"";
     }
@@ -118,8 +143,15 @@ int main(int argc, char **argv) {
       if (nf > 2) rs.push_back({o, 0, 0, 0, 0, {}, {{2, 2 * o}}});
     }
     std::string runs;
-    // Each time from the text: a run changes the body.
-    for (auto &r : rs) runs += (runs.empty() ? "" : ",\n") + run(fromText(b.text), r);
+    for (auto &r : rs) {
+      std::string first = run(b.text, r, 0), others;
+      for (int variant = 1; variant < 4; ++variant) {
+        std::string v = run(b.text, r, variant);
+        if (v != first && others.find(v) == std::string::npos) others += (others.empty() ? "" : ",") + v;
+      }
+      first.pop_back();
+      runs += (runs.empty() ? "" : ",\n") + first + ",\"other\":[" + others + "]}";
+    }
     out.case_("{\"name\":" + oracle::str(b.name) + ",\"in\":" + jstr(b.text) + ",\"runs\":[" + runs + "]}");
   }
   out.end();
