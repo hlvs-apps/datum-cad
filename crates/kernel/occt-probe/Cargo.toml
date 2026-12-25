@@ -39,6 +39,9 @@ occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }
+occt-convert = { path = "../occt-convert" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+occt-extrema = { path = "../occt-extrema" }
 
 [lints]
 workspace = true

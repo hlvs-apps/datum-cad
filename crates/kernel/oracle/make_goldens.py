@@ -11,6 +11,13 @@ LIMIT = 3 * 3600  # seconds; the slowest take about an hour
 # Programs that write more than one file: the arguments for each. All others take none and write <program>.json.
 PARTS = {
     "bop_pairs": {"bop_pairs": ["2", "1", "0"], "bop_pairs_many": ["150", "60", "96"]},
+    "gchk_bool": {"gchk_booleans": ["json", "13-19", "13-33"], "gchk_booleans_bare": ["json", "22-2", "22-13"],
+                  "gchk_booleans_leaning": ["json", "18-59", "18-55"],
+                  "gchk_booleans_many": ["json", *(f"{family}-{seed}" for seed in range(300, 305) for family in range(20) if family not in (5, 7))]},
+    "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
+    "gchk_measure": {"gchk_measure": ["40"]},
+    "gchk_query": {"gchk_query": ["json", "cflidDvn2pgsxkjaAPm", "1-3", "4-2"],
+                   "gchk_query_many": ["json", "cflidDvn2pgsxkjaA", *(f"{family}-{seed}" for seed in range(300, 304) for family in range(14) if family != 5)]},
     "gaps_ds": {},  # Takes two bodies: see occt-probe ds.
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},

@@ -555,7 +555,6 @@ fn min_step_3d(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], p: &Pnt, ctx: &mut Co
         let bas = ctx.surface_adaptor(f)?;
         let mut r = 0.0;
         match bas.get_type() {
-            SurfaceType::Plane => {}
             SurfaceType::Cylinder => r = bas.cylinder()?.radius(),
             SurfaceType::Cone => r = Lin::new(*bas.cone()?.axis()).distance(p),
             SurfaceType::Sphere => {
@@ -563,6 +562,7 @@ fn min_step_3d(e1: &Edge, f1: &Face, lcs: &[(Edge, Face)], p: &Pnt, ctx: &mut Co
                 r = bas.sphere()?.radius();
             }
             SurfaceType::Torus => r = bas.torus()?.major_radius(),
+            // Planes too.
             _ => dt_min = dt_min.max(5.0e-4),
         }
         if r > 100.0 {

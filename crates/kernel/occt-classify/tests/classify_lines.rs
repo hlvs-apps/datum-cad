@@ -78,7 +78,7 @@ fn classify_lines() {
             let face = Face::from_shape_unchecked(faces.find_key(fi + 1).clone());
             let qs = qs.as_array().unwrap();
             st.face_q += qs.len();
-            let mut it = match CurvesFaceIntersector::new(&face, true) {
+            let mut it = match CurvesFaceIntersector::with_options(&face, 1e-7, true, false) {
                 Ok(it) => it,
                 Err(e) => {
                     st.bad(format!("case {ci} {name} face {fi}: build {e}"));
