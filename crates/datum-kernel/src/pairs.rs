@@ -3,24 +3,22 @@
 //! The three measurements are [`distance_of`], [`separation_of`] and [`common_volume_of`]. The functions of
 //! the bridge ask for one pair, a batch of pairs or all pairs within a shape, with the same answers.
 
-// Gone with the last function that is only declared.
-#![allow(unused_variables, clippy::ptr_arg)]
-
 use std::slice::from_ref;
 
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{nearest, within};
-use occt_topo::topods::Iterator as Children;
-use occt_topo::{Shape, ShapeEnum};
+use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::batch::side_by_side;
 use crate::booleans::boolean_of_groups;
+use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
-use crate::error::{called, fail, message, not_yet, Answer, Result};
-use crate::operands::{Operands, Placed};
+use crate::error::{called, fail, message, Answer, Failure, Result};
+use crate::operands::{Operands, Piece, Placed};
+use crate::skins::OPEN;
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
-use crate::volumes::volume_of;
+use crate::volumes::{area_of, centre_of, volume_of};
 
 /// What the queries of one batch learn about the operands they share. (Nothing: the context keeps that in its
 /// [`Operands`], for all queries.)
@@ -51,112 +49,107 @@ fn apart(a: &Placed, b: &Placed, reach: f64) -> Answer<bool> {
     Ok(within(&a.known.body, &b.known.body, &a.towards(b), reach)?.is_none())
 }
 
-fn one_in_the_other(a: &Placed, b: &Placed) -> Answer<bool> {
-    Ok(a.holds(b)? || b.holds(a)?)
+/// Whether a solid of one holds a piece of the other. Their surfaces must be apart.
+fn one_in_the_other(kept: &Operands, a: &Placed, b: &Placed) -> Answer<bool> {
+    Ok(kept.holds(a, b)? || kept.holds(b, a)?)
 }
 
 /// How far (mm) `a` and `b` are apart. 0 when their surfaces touch or cross, and when one is a solid with the
 /// other inside. (Inside of a solid in a compound it is the distance to the wall.)
 fn distance_of(a: &Placed, b: &Placed) -> Answer<f64> {
     let gap = gap_of(a, b)?;
-    let solid = |s: &Placed| {
-        s.shape.shape_type() <= ShapeEnum::Solid && s.shape.shape_type() > ShapeEnum::Compound
-    };
-    if gap > TOUCHING && ((solid(a) && a.holds(b)?) || (solid(b) && b.holds(a)?)) {
+    let is_solid = |s: &Placed| s.shape.shape_type() == ShapeEnum::Solid;
+    if gap > TOUCHING && ((is_solid(a) && a.holds(b)?) || (is_solid(b) && b.holds(a)?)) {
         return Ok(0.0);
     }
     Ok(gap)
 }
 
 /// How far (mm) `a` and `b` are apart, and 0 also when one lies inside a solid of the other.
-fn separation_of(a: &Placed, b: &Placed) -> Answer<f64> {
+fn separation_of(kept: &Operands, a: &Placed, b: &Placed) -> Answer<f64> {
     let gap = gap_of(a, b)?;
-    if gap > TOUCHING && one_in_the_other(a, b)? {
+    if gap > TOUCHING && one_in_the_other(kept, a, b)? {
         return Ok(0.0);
     }
     Ok(gap)
 }
 
 /// Whether [`separation_of`] is more than `eps` (mm). That is known from the parts alone that come so near.
-fn separation_exceeds_of(a: &Placed, b: &Placed, eps: f64) -> Answer<bool> {
+fn separation_exceeds_of(kept: &Operands, a: &Placed, b: &Placed, eps: f64) -> Answer<bool> {
     if eps < TOUCHING {
-        return Ok(separation_of(a, b)? > eps);
+        return Ok(separation_of(kept, a, b)? > eps);
     }
-    Ok(apart(a, b, eps)? && !one_in_the_other(a, b)?)
+    Ok(apart(a, b, eps)? && !one_in_the_other(kept, a, b)?)
 }
 
-/// One of the solids that a shape is made of.
-struct Piece {
-    /// Where it lies in the shape: the numbers of the children on the way to it.
-    path: Vec<usize>,
-    solid: Placed,
+/// What two bodies share: its volume (mm³), and itself if there is anything.
+struct Shared {
+    volume: f64,
+    body: Option<Shape>,
 }
 
-fn add_pieces(
-    kept: &Operands,
-    s: &Shape,
-    path: &mut Vec<usize>,
-    pieces: &mut Vec<Piece>,
-) -> Answer<()> {
-    match s.shape_type() {
-        ShapeEnum::Solid => pieces.push(Piece {
-            path: path.clone(),
-            solid: kept.of(s)?,
-        }),
-        ShapeEnum::Compound | ShapeEnum::CompSolid => {
-            for (k, part) in Children::of(s).enumerate() {
-                path.push(k);
-                add_pieces(kept, &part, path, pieces)?;
-                path.pop();
-            }
-        }
-        ShapeEnum::Shell | ShapeEnum::Face => {
-            fail!("not yet written for the Rust kernel, for a shape with faces outside its solids")
-        }
-        // (Wires, edges and corners hold no volume.)
-        _ => {}
-    }
-    Ok(())
-}
-
-/// The volume (mm³) in one of `xs` and one of `ys`. All go into one boolean, which crosses those of one
-/// side with each other too, so that a place in two of `xs` counts once.
-fn volume_in_both(xs: &[Placed], ys: &[Placed]) -> Answer<f64> {
+/// What lies in one of `xs` and in one of `ys`. All go into one boolean, which crosses those of one side with
+/// each other too, so that a place in two of `xs` counts once.
+fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
     let solids = |of: &[Placed]| of.iter().map(|p| p.shape.clone()).collect();
     let made = boolean_of_groups(Operation::Common, solids(xs), solids(ys))?;
-    volume_of(made.shape())
+    Ok(Shared {
+        volume: volume_of(made.shape())?,
+        body: Some(made.shape().clone()),
+    })
 }
 
-/// The volume (mm³) that two solids share.
-fn volume_shared(x: &Piece, y: &Piece) -> Answer<f64> {
-    let (a, b) = (&x.solid, &y.solid);
+/// What two solids share.
+fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     if apart(a, b, TOUCHING)? {
         // One of them is wholly in the other or has all of the other around it. (Where each holds a part of
         // the surface of the other, one lies around a hollow of the other.)
+        let whole = |s: &Placed| -> Answer<Shared> {
+            let body = Some(s.shape.clone());
+            Ok(Shared {
+                volume: s.known.volume()?,
+                body,
+            })
+        };
         match (a.holds(b)?, b.holds(a)?) {
-            (false, false) => return Ok(0.0),
-            (true, false) => return b.known.volume(),
-            (false, true) => return a.known.volume(),
+            (false, false) => {
+                return Ok(Shared {
+                    volume: 0.0,
+                    body: None,
+                })
+            }
+            (true, false) => return whole(b),
+            (false, true) => return whole(a),
             (true, true) => {}
         }
     }
-    volume_in_both(from_ref(a), from_ref(b))
+    in_both(from_ref(a), from_ref(b))
+}
+
+/// What two bodies share. An error of `what` where one is no body and may meet the other.
+fn share(x: &Piece, y: &Piece, what: &str) -> Answer<Shared> {
+    if x.body.is_err() || y.body.is_err() {
+        let around = |p: &Piece| wide_box(&p.shape().shape);
+        if around(x)?.is_out(&around(y)?) {
+            return Ok(Shared {
+                volume: 0.0,
+                body: None,
+            });
+        }
+    }
+    shared_by(x.solid(what)?, y.solid(what)?)
 }
 
 /// The volume (mm³) that `a` and `b` share. Two solids of one operand that overlap count once.
 fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
-    let pieces = |s: &Shape| -> Answer<Vec<Piece>> {
-        let mut pieces = Vec::new();
-        add_pieces(kept, s, &mut Vec::new(), &mut pieces)?;
-        Ok(pieces)
-    };
+    let pieces = |s: &Shape| kept.pieces(&kept.of(s)?);
     let (xs, ys) = (pieces(a)?, pieces(b)?);
     // Solid by solid: one boolean of two compounds of many solids takes far more memory.
     let mut total = 0.0;
     let (mut of_x, mut of_y) = (vec![Vec::new(); xs.len()], vec![Vec::new(); ys.len()]);
     for (i, x) in xs.iter().enumerate() {
         for (j, y) in ys.iter().enumerate() {
-            let shared = volume_shared(x, y)?;
+            let shared = share(x, y, "common_volume")?.volume;
             total += shared;
             if shared > NOTHING_SHARED {
                 of_x[i].push(j);
@@ -186,10 +179,11 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
         met.sort_unstable();
         met.dedup();
         for y in met {
-            let of = |pieces: &'_ [Piece], group: &[usize]| -> Vec<Placed> {
-                group.iter().map(|&k| pieces[k].solid.clone()).collect()
+            let of = |pieces: &[Piece], group: &[usize]| -> Answer<Vec<Placed>> {
+                let solid = |&k: &usize| Ok(pieces[k].solid("common_volume")?.clone());
+                group.iter().map(solid).collect()
             };
-            total += volume_in_both(&of(&xs, x), &of(&ys, &groups_y[y]))?;
+            total += in_both(&of(&xs, x)?, &of(&ys, &groups_y[y])?)?.volume;
         }
     }
     Ok(total)
@@ -208,7 +202,7 @@ fn overlapping(pieces: &[Piece], partners: &[Vec<usize>]) -> Answer<(Vec<Vec<usi
                 let together = |of: &Vec<usize>| of.contains(&i) && of.contains(&j);
                 if first[i] == first[j]
                     || partners[..n].iter().any(together)
-                    || volume_shared(&pieces[i], &pieces[j])? <= NOTHING_SHARED
+                    || share(&pieces[i], &pieces[j], "common_volume")?.volume <= NOTHING_SHARED
                 {
                     continue;
                 }
@@ -243,14 +237,14 @@ impl OcctCtx {
     /// The same, and also 0 when one lies inside of the other. So above 0 they share nothing.
     pub fn separation(&mut self, a: usize, b: usize) -> Result<f64> {
         called("separation", || {
-            separation_of(&self.operand(a)?, &self.operand(b)?)
+            separation_of(&self.operands, &self.operand(a)?, &self.operand(b)?)
         })
     }
 
     /// Whether `separation` is more than `eps` (mm, at least 1e-7).
     pub fn separation_exceeds(&mut self, a: usize, b: usize, eps: f64) -> Result<bool> {
         called("separation", || {
-            separation_exceeds_of(&self.operand(a)?, &self.operand(b)?, eps)
+            separation_exceeds_of(&self.operands, &self.operand(a)?, &self.operand(b)?, eps)
         })
     }
 
@@ -303,7 +297,9 @@ impl OcctCtx {
         let common = || message("common_volume", || common_volume_of(kept, &a, &b));
         let first = match measure {
             0 => message("distance", || distance_of(&kept.of(&a)?, &kept.of(&b)?)),
-            1 | 3 => message("separation", || separation_of(&kept.of(&a)?, &kept.of(&b)?)),
+            1 | 3 => message("separation", || {
+                separation_of(kept, &kept.of(&a)?, &kept.of(&b)?)
+            }),
             2 => common(),
             _ => Err("pair_query: a malformed query".to_string()),
         };
@@ -343,7 +339,12 @@ impl OcctCtx {
             let measured = side_by_side(&costs, threads, |k| {
                 let apart = (apart_first[k] != 0).then(|| {
                     message("separation", || {
-                        separation_exceeds_of(&this.operand(a[k])?, &this.operand(b[k])?, eps)
+                        separation_exceeds_of(
+                            &this.operands,
+                            &this.operand(a[k])?,
+                            &this.operand(b[k])?,
+                            eps,
+                        )
                     })
                 });
                 let common = (apart != Some(Ok(true))).then(|| {
@@ -375,17 +376,131 @@ impl OcctCtx {
 
     /// Every two solids of `h` that share volume. (`lib.rs`, `decode_overlaps` reads the numbers.)
     pub fn interference_within(&mut self, h: usize) -> Result<Vec<f64>> {
-        not_yet("interference_within")
+        called("interference", || {
+            let pieces = self.operands.pieces(&self.operand(h)?)?;
+            let mut told = Vec::new();
+            for (x, y) in pairs_of(&pieces).filter(|(x, y)| x.path != y.path) {
+                let shared = share(x, y, "interference")?;
+                if shared.volume > NOTHING_SHARED {
+                    let overlap = Overlap {
+                        error: 0.0,
+                        ..Overlap::of(&shared)?
+                    };
+                    overlap.tell([&x.path, &y.path], [0.0; 2], &mut told);
+                }
+            }
+            Ok(told)
+        })
     }
 
     /// The same for all that `volume` of `h` adds up, the bodies of a mesh as well, however little
     /// they share. `unknown`: why a pair could not be measured, else empty.
     pub fn volume_overlaps(&self, h: usize, unknown: &mut Vec<String>) -> Result<Vec<f64>> {
-        not_yet("volume_overlaps")
+        called("volume_overlaps", || {
+            let whole = self.shape(h)?;
+            let loose = Explorer::new(whole, ShapeEnum::Face, ShapeEnum::Solid).more();
+            if !loose && Explorer::find(whole, ShapeEnum::Solid).take(2).count() < 2 {
+                return Ok(Vec::new());
+            }
+            let pieces = self.operands.pieces_of(whole, true)?;
+            if let Some((_, why)) = pieces.iter().find_map(|p| p.body.as_ref().err()) {
+                // (An open surface has no volume, and so counts nothing twice.)
+                if !why.starts_with(OPEN) {
+                    fail!(whole "a mesh in it is {why}");
+                }
+            }
+            let mut told = Vec::new();
+            for (x, y) in pairs_of(&pieces) {
+                let (Ok(a), Ok(b)) = (&x.body, &y.body) else {
+                    continue;
+                };
+                let measured = message("volume", || {
+                    let shared = shared_by(a, b)?;
+                    Ok(if shared.volume > 0.0 {
+                        Some(Overlap::of(&shared)?)
+                    } else {
+                        None
+                    })
+                });
+                let volumes = || Ok::<_, Failure>([a.known.volume()?, b.known.volume()?]);
+                let (overlap, why) = match measured {
+                    Ok(None) => continue,
+                    Ok(Some(overlap)) => (overlap, String::new()),
+                    // Anything from nothing to all of the smaller one.
+                    Err(why) => {
+                        let [a, b] = volumes()?;
+                        (Overlap::unknown(0.5 * a.min(b)), why)
+                    }
+                };
+                unknown.push(why);
+                overlap.tell([&x.own_path, &y.own_path], volumes()?, &mut told);
+            }
+            Ok(told)
+        })
+    }
+}
+
+/// Every two of `pieces`.
+fn pairs_of(pieces: &[Piece]) -> impl Iterator<Item = (&Piece, &Piece)> {
+    let after = |(k, x)| pieces[k + 1..].iter().map(move |y| (x, y));
+    pieces.iter().enumerate().flat_map(after)
+}
+
+/// What two bodies share, as it is told.
+struct Overlap {
+    volume: f64,
+    /// How far (mm³) that may be off.
+    error: f64,
+    centre: [f64; 3],
+    /// From where to where (mm).
+    around: [f64; 6],
+}
+
+/// A body that is thinner than this (mm) may be what is left between two faces in one place, and nothing at all.
+const SLIVER: f64 = 1e-3;
+
+impl Overlap {
+    fn of(shared: &Shared) -> Answer<Overlap> {
+        let Some(body) = &shared.body else {
+            return Ok(Overlap::unknown(shared.volume));
+        };
+        let centre = centre_of(body)?;
+        let (x0, y0, z0, x1, y1, z1) = wide_box(body)?.get()?;
+        let thin = shared.volume <= 0.5 * SLIVER * area_of(body)?;
+        Ok(Overlap {
+            volume: shared.volume,
+            error: if thin { shared.volume } else { 0.0 },
+            centre: [centre.x(), centre.y(), centre.z()],
+            around: [x0, y0, z0, x1, y1, z1],
+        })
+    }
+
+    /// `half`, give or take as much, anywhere.
+    fn unknown(half: f64) -> Overlap {
+        let far = f64::INFINITY;
+        Overlap {
+            volume: half,
+            error: half,
+            centre: [0.0; 3],
+            around: [-far, -far, -far, far, far, far],
+        }
+    }
+
+    /// Its numbers, those of the two bodies (their volumes), and their paths, each with its length before it.
+    fn tell(&self, paths: [&[usize]; 2], volumes: [f64; 2], told: &mut Vec<f64>) {
+        told.extend([self.volume, self.error]);
+        told.extend(self.centre);
+        told.extend(self.around);
+        told.extend(volumes);
+        for path in paths {
+            told.push(path.len() as f64);
+            told.extend(path.iter().map(|&k| k as f64));
+        }
     }
 }
 
 /// Between which volumes (mm³) lies what two solids share for certain: the least, and `most`.
 pub fn least_shared(ctx: &OcctCtx, a: usize, b: usize, most: &mut f64) -> Result<f64> {
-    not_yet("least_shared")
+    *most = ctx.common_volume(a, b)?;
+    Ok(*most)
 }
