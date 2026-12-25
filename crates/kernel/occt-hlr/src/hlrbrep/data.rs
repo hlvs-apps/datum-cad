@@ -1094,11 +1094,13 @@ impl HlrData {
         true
     }
 
-    /// IsBadFace(): a periodic surface used over more than two periods is garbage.
+    /// IsBadFace(): a periodic surface used over more than two periods is garbage. The outline of a whole ball may lie one
+    /// period beside the face, which makes two periods and in the last digit more: with OCCT such a ball hides nothing.
     pub fn is_bad_face(&self) -> Result<bool> {
         let s = self.face(self.i_face)?.geometry.surface();
-        Ok((s.is_u_periodic()? && s.u_period()? * 2.0 < s.last_u_parameter() - s.first_u_parameter())
-            || (s.is_v_periodic()? && s.v_period()? * 2.0 < s.last_v_parameter() - s.first_v_parameter()))
+        let more = |period: f64, first: f64, last: f64| period * 2.0 + precision::p_confusion() < last - first;
+        Ok((s.is_u_periodic()? && more(s.u_period()?, s.first_u_parameter(), s.last_u_parameter()))
+            || (s.is_v_periodic()? && more(s.v_period()?, s.first_v_parameter(), s.last_v_parameter())))
     }
 }
 
