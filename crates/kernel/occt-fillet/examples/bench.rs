@@ -8,7 +8,7 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_gp::Pnt;
 use occt_gprop::brep_gprop;
 use occt_prim::api::{MakeBox, MakeOneAxis};
@@ -100,9 +100,9 @@ fn main() {
         let mut sum = 0.0;
         for i in 0..200 {
             let r = 1.0 + 0.005 * i as f64;
-            let mut mk = MakeFillet::new(box_shape.clone());
-            mk.add_radius(r, &box_e);
-            mk.build();
+            let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
+            mk.add_radius(r, &box_e).unwrap();
+            mk.build().unwrap();
             assert!(mk.is_done());
             sum += 6000.0 - 10.0 * (1.0 - PI / 4.0) * r * r;
         }
@@ -113,13 +113,13 @@ fn main() {
         let mut sum = 0.0;
         for i in 0..50 {
             let r = 1.0 + 0.01 * i as f64;
-            let mut mk = MakeFillet::new(box_shape.clone());
+            let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
             for e in &box_edges {
-                mk.add_radius(r, e);
+                mk.add_radius(r, e).unwrap();
             }
-            mk.build();
+            mk.build().unwrap();
             assert!(mk.is_done());
-            sum += brep_gprop::volume_properties(mk.shape().unwrap(), false, false)
+            sum += brep_gprop::volume_properties(&mk.shape().unwrap(), false, false)
                 .unwrap()
                 .mass();
         }
@@ -130,13 +130,13 @@ fn main() {
         let mut sum = 0.0;
         for i in 0..100 {
             let d = 1.0 + 0.01 * i as f64;
-            let mut mk = MakeChamfer::new(box_shape.clone());
+            let mut mk = MakeChamfer::new(&box_shape);
             for e in &box_edges {
-                mk.add_sym(d, e);
+                mk.add_dist(d, e).unwrap();
             }
-            mk.build();
+            mk.build().unwrap();
             assert!(mk.is_done());
-            sum += brep_gprop::volume_properties(mk.shape().unwrap(), false, false)
+            sum += brep_gprop::volume_properties(&mk.shape().unwrap(), false, false)
                 .unwrap()
                 .mass();
         }
@@ -147,11 +147,11 @@ fn main() {
         let mut sum = 0.0;
         for i in 0..200 {
             let r = 1.0 + 0.005 * i as f64;
-            let mut mk = MakeFillet::new(cyl_shape.clone());
-            mk.add_radius(r, &cyl_e);
-            mk.build();
+            let mut mk = MakeFillet::new(&cyl_shape, FilletShape::Rational);
+            mk.add_radius(r, &cyl_e).unwrap();
+            mk.build().unwrap();
             assert!(mk.is_done());
-            sum += brep_gprop::volume_properties(mk.shape().unwrap(), false, false)
+            sum += brep_gprop::volume_properties(&mk.shape().unwrap(), false, false)
                 .unwrap()
                 .mass();
         }

@@ -93,10 +93,18 @@ fn fillet(brep: &Value, r: &Value, simul: bool) -> Result<Value> {
     b.perform()?;
     o.i(b.is_done() as i32).i(b.status_error() as i32);
     o.t(|o| surfaces(o, ix, &b));
-    o.t(|o| b.first_parameter().map(|p| drop(o.n(p))));
-    o.t(|o| b.last_parameter().map(|p| drop(o.n(p))));
-    o.t(|o| b.start_section_status().map(|s| drop(o.i(s as i32))));
-    o.t(|o| b.end_section_status().map(|s| drop(o.i(s as i32))));
+    for p in [b.first_parameter(), b.last_parameter()] {
+        o.t(|o| {
+            o.n(p?);
+            Ok(())
+        });
+    }
+    for s in [b.start_section_status(), b.end_section_status()] {
+        o.t(|o| {
+            o.i(s? as i32);
+            Ok(())
+        });
+    }
     Ok(o.list())
 }
 

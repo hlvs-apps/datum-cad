@@ -4,6 +4,7 @@
 
 #include <GeomAPI_Interpolate.hxx>
 #include <csignal>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -125,14 +126,19 @@ inline std::vector<Body> walkBodies() {
   return r;
 }
 
-/// What `f` writes, from a process of its own: OCCT reads through null handles on some of the contours.
-template <class F> std::string apart(F &&f) {
+/// What `f` writes, from a process of its own: OCCT reads through null handles on some of the contours. It gets a minute, or
+/// `cpu` seconds of processor time.
+template <class F> std::string apart(F &&f, int cpu = 0) {
   int fd[2];
   if (pipe(fd) != 0) std::abort();
   pid_t pid = fork();
   if (pid == 0) {
     close(fd[0]);
-    alarm(60);
+    alarm(cpu ? 600 : 60);
+    if (cpu) {
+      rlimit l{(rlim_t)cpu, (rlim_t)cpu + 5};
+      setrlimit(RLIMIT_CPU, &l);
+    }
     L o;
     o.t(f);
     for (size_t i = 0; i < o.s.size();) {
@@ -149,6 +155,6 @@ template <class F> std::string apart(F &&f) {
   close(fd[0]);
   int status;
   waitpid(pid, &status, 0);
-  return status == 0 ? r : WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM ? "[\"hangs\"]" : "[\"crash\"]";
+  return status == 0 ? r : WIFSIGNALED(status) && (WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGXCPU) ? "[\"hangs\"]" : "[\"crash\"]";
 }
 }  // namespace cf

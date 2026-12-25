@@ -8,7 +8,7 @@ use occt_brepbuilder::{MakeEdge, MakeFace, MakeSolid, MakeWire};
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
 use occt_brepbuilder2::modifier::Transform;
 use occt_check::Analyzer;
-use occt_fillet::MakeFillet;
+use occt_fillet::{FilletShape, LocalOperation, MakeFillet};
 use occt_geom::{BezierSurface, Circle, Curve, GeomCurve, GeomSurface, Plane, Surface};
 use occt_gp::{gp, Ax2, Dir, Pnt, Trsf, Vec3};
 use occt_gprop::brep_gprop;
@@ -168,11 +168,11 @@ fn case3_bezier_dome_one_edge() {
             p1.y().abs() < 1e-9 && p1.z() > 1.0 && p2.y().abs() < 1e-9 && p2.z() > 1.0
         })
         .collect();
-    let mut mk = MakeFillet::new(block);
-    for e in &edges { mk.add_radius(1.0, e); }
-    mk.build();
-    assert!(mk.is_done(), "bezier-dome-one-edge failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&block, FilletShape::Rational);
+    for e in &edges { mk.add_radius(1.0, e).unwrap(); }
+    mk.build().unwrap();
+    assert!(mk.is_done(), "bezier-dome-one-edge failed");
+    let res = &mk.shape().unwrap();
     let (v, a) = vol_and_area(res);
     let mut fmap = IndexedMapOfShape::new();
     top_exp::map_shapes(res, ShapeEnum::Face, &mut fmap);
@@ -234,7 +234,7 @@ fn case1_pocket_floor_eased() {
             c.value(t).is_ok_and(|p| (p.z() - floor).abs() < 1e-7)
         })
     }).collect();
-    let mut mk = MakeFillet::new(part);
+    let mut mk = MakeFillet::new(&part, FilletShape::Rational);
     for edge in &rim {
         let is_line = matches!(BRepAdaptorCurve::new(edge).map(|c| c.get_type()), Ok(occt_geom::CurveType::Line));
         if is_line {
@@ -242,17 +242,17 @@ fn case1_pocket_floor_eased() {
             let first = bt::pnt(&v1);
             let at_middle = first.x().abs() < 1e-7 || first.y().abs() < 1e-7;
             if at_middle {
-                mk.add_variable(round, r, edge);
+                mk.add_radii(round, r, edge).unwrap();
             } else {
-                mk.add_variable(r, round, edge);
+                mk.add_radii(r, round, edge).unwrap();
             }
         } else {
-            mk.add_radius(r, edge);
+            mk.add_radius(r, edge).unwrap();
         }
     }
-    mk.build();
-    assert!(mk.is_done(), "pocket-floor-eased failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "pocket-floor-eased failed");
+    let res = &mk.shape().unwrap();
     let (v, ar) = vol_and_area(res);
     println!("pocket-floor-eased: vol={v:.9} (exp 78517.711235283), area={ar:.9} (exp 19441.070085774)");
     check_valid("pocket-floor-eased", res);
@@ -316,11 +316,11 @@ fn case4_vane_on_spherical_crown() {
             p0.x(), p0.y(), p0.z(), p1.x(), p1.y(), p1.z(),
             BRepAdaptorCurve::new(e).unwrap().get_type());
     }
-    let mut mk = MakeFillet::new(body);
-    for e in &picked { mk.add_radius(round, e); }
-    mk.build();
-    assert!(mk.is_done(), "vane-on-a-spherical-crown failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&body, FilletShape::Rational);
+    for e in &picked { mk.add_radius(round, e).unwrap(); }
+    mk.build().unwrap();
+    assert!(mk.is_done(), "vane-on-a-spherical-crown failed");
+    let res = &mk.shape().unwrap();
     let (v, a) = vol_and_area(res);
     println!("vane-on-a-spherical-crown: vol={v:.9} (exp 199664.875954), area={a:.9} (exp 68173.01773885)");
     check_valid("vane-on-a-spherical-crown", res);
@@ -331,10 +331,10 @@ fn case2_drafted_cross() {
     let (height, draft, round, bar_a, bar_b): (f64, f64, f64, f64, f64) = (40.0, 2.0, 8.0, 60.0, 20.0);
     let bar = |a: f64, b: f64| -> Shape {
         let sharp = drafted_polygon(&[[-a, -b], [a, -b], [a, b], [-a, b]], 0.0, 0.0, height, -draft);
-        let mut mk = MakeFillet::new(sharp.clone());
-        for e in all_edges(&sharp) { mk.add_radius(round, &e); }
-        mk.build();
-        assert!(mk.is_done(), "bar fillet failed: {:?}", mk.last_error());
+        let mut mk = MakeFillet::new(&sharp, FilletShape::Rational);
+        for e in all_edges(&sharp) { mk.add_radius(round, &e).unwrap(); }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "bar fillet failed");
         mk.shape().unwrap().clone()
     };
     let b1 = bar(bar_a, bar_b);
@@ -348,11 +348,11 @@ fn case2_drafted_cross() {
         })
     }).collect();
     assert_eq!(creases.len(), 4);
-    let mut mk = MakeFillet::new(cross);
-    for e in &creases { mk.add_radius(round, e); }
-    mk.build();
-    assert!(mk.is_done(), "drafted-cross failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    let mut mk = MakeFillet::new(&cross, FilletShape::Rational);
+    for e in &creases { mk.add_radius(round, e).unwrap(); }
+    mk.build().unwrap();
+    assert!(mk.is_done(), "drafted-cross failed");
+    let res = &mk.shape().unwrap();
     let (v, a) = vol_and_area(res);
     let exp_v = 292043.602;
     let exp_a = 29498.9483;
@@ -391,12 +391,12 @@ fn case5_nist_ctc_02_all_fillet_stages() {
         Transform::new(s, &t, true).unwrap().shape().unwrap().clone()
     };
     let fillet_all = |s: &Shape, edges: &[Edge], r: f64, label: &str| -> Shape {
-        let mut mk = MakeFillet::new(s.clone());
+        let mut mk = MakeFillet::new(&s, FilletShape::Rational);
         for e in edges {
-            mk.add_radius(r, e);
+            mk.add_radius(r, e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "nist-ctc-02 {label} failed: {:?}", mk.last_error());
+        mk.build().unwrap();
+        assert!(mk.is_done(), "nist-ctc-02 {label} failed");
         let out = mk.shape().unwrap().clone();
         check_valid(label, &out);
         out
@@ -707,12 +707,12 @@ fn case2b_drafted_cross_bspline_ruled_walls() {
         let mut solid = MakeSolid::from_shells(&[shell]).unwrap().solid().clone();
         orient_closed_solid(&mut solid).unwrap();
         let sharp = solid.into_shape();
-        let mut mk = MakeFillet::new(sharp.clone());
+        let mut mk = MakeFillet::new(&sharp, FilletShape::Rational);
         for e in all_edges(&sharp) {
-            mk.add_radius(round, &e);
+            mk.add_radius(round, &e).unwrap();
         }
-        mk.build();
-        assert!(mk.is_done(), "ruled bar fillet failed: {:?}", mk.last_error());
+        mk.build().unwrap();
+        assert!(mk.is_done(), "ruled bar fillet failed");
         mk.shape().unwrap().clone()
     };
     let b1 = ruled_bar(bar_a, bar_b);
@@ -729,13 +729,13 @@ fn case2b_drafted_cross_bspline_ruled_walls() {
         })
         .collect();
     assert_eq!(creases.len(), 4);
-    let mut mk = MakeFillet::new(cross);
+    let mut mk = MakeFillet::new(&cross, FilletShape::Rational);
     for e in &creases {
-        mk.add_radius(round, e);
+        mk.add_radius(round, e).unwrap();
     }
-    mk.build();
-    assert!(mk.is_done(), "drafted-cross ruled walls failed: {:?}", mk.last_error());
-    let res = mk.shape().unwrap();
+    mk.build().unwrap();
+    assert!(mk.is_done(), "drafted-cross ruled walls failed");
+    let res = &mk.shape().unwrap();
     let (v, a) = vol_and_area(res);
     let exp_v = 292043.60181046;
     let exp_a = 29498.94801679;

@@ -2,7 +2,8 @@
 // contours say, the sections of a simulation, and the shape that Compute makes. Fillets at vertices with many edges for
 // ChFi3d_Builder_CnCrn.cxx are here too.
 // Modes: none (the bodies of the walk), `more` (bodies with corners of many kinds), `random`, `small` (the golden of the
-// repository). A second argument takes one body. `more` and `random` write a hash of each shape unless they get one body.
+// repository). A second argument takes one body. All but `small` write a hash of each
+// shape unless they get one body.
 // Case: a body with its "runs". A run has a kind "k", the indices of its edges "e", its sizes "a" and the number "f" of the
 // face of each edge that they belong to: 0 one distance, 1 two distances, 2 distance and angle, 3 a throat, 4 a throat
 // that goes into a face, 5 a contour whose distances are set afterwards, 6 one distance on the first edge and two on the
@@ -99,7 +100,7 @@ int main(int argc, char **argv) {
   std::string mode = argc > 1 ? argv[1] : "";
   std::string only = argc > 2 ? argv[2] : "";
   bool small = mode == "small", random = mode == "random", more = mode == "more";
-  hashes = (random || more) && only.empty();
+  hashes = !small && only.empty();
   static const std::set<std::string> FEW = {"box", "pyramid4"};
   oracle::Out out;
   out.begin("chfi3d_chamfer");
@@ -159,8 +160,8 @@ int main(int argc, char **argv) {
       if (!rs.empty()) rs += ",\n";
       std::vector<double> e(r.e.begin(), r.e.end());
       rs += "{\"k\":" + std::to_string(r.k) + ",\"e\":" + oracle::arr(e) + ",\"a\":" + oracle::arr(r.a) + ",\"f\":" + std::to_string(r.f);
-      if (r.e.size() == 1 && r.k < 5) rs += ",\"s\":" + cf::apart([&](L &o) { ::chamfer(o, b, ix, es, r, true); });
-      rs += ",\"r\":" + cf::apart([&](L &o) { ::chamfer(o, b, ix, es, r, false); }) + "}";
+      if (r.e.size() == 1 && r.k < 5) rs += ",\"s\":" + cf::apart([&](L &o) { ::chamfer(o, b, ix, es, r, true); }, 6);
+      rs += ",\"r\":" + cf::apart([&](L &o) { ::chamfer(o, b, ix, es, r, false); }, 6) + "}";
     }
     out.case_("{\"name\":\"" + b.name + "\",\"brep\":" + jstr(b.text) + ",\"runs\":[" + rs + "]}");
     std::fflush(stdout);

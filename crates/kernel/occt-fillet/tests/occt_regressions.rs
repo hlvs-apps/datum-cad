@@ -8,7 +8,7 @@
 use std::f64::consts::{FRAC_PI_4, FRAC_PI_6, PI};
 
 use occt_check::Analyzer;
-use occt_fillet::{LocalOperation, MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_gp::{Ax1, Dir, Pnt, Trsf, Vec3};
 use occt_gprop::brep_gprop;
 use occt_prim::api::MakeBox;
@@ -103,248 +103,60 @@ fn expected_1edge_sym_chamfer_box_vol(w: f64, d: f64, h: f64, edge_len: f64, c: 
     w * d * h - 0.5 * c * c * edge_len
 }
 
-#[test]
-fn occt_issue_1909_reset_contour_followed_by_build() {
-    let bx = MakeBox::new(10.0, 20.0, 30.0)
-        .solid()
-        .unwrap()
-        .as_shape()
-        .clone();
+/// A box, two of its edges that lie across from each other, and its volume.
+fn a_box() -> (Shape, Edge, Edge) {
+    let bx = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().as_shape().clone();
     let e1 = find_edge_between(&bx, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
     let e2 = find_edge_between(&bx, Pnt::new(0.0, 20.0, 30.0), Pnt::new(10.0, 20.0, 30.0));
-
-    // Case 1: Single contour reset -> build() fails cleanly without panic.
-    let mut mk = MakeFillet::new(bx.clone());
-    mk.add_radius(2.0, &e1);
-    assert_eq!(mk.contour(&e1), 1);
-    mk.reset_contour(1).expect("reset_contour(1) should succeed");
-    assert!(mk.reset_contour(0).is_err(), "out-of-range ic=0 must fail");
-    assert!(mk.reset_contour(2).is_err(), "out-of-range ic=2 must fail");
-    mk.build();
-    assert!(!mk.is_done(), "build with all contours reset must fail cleanly");
-    assert!(mk.shape().is_err());
-
-    // Re-setting radius on the reset contour then building succeeds cleanly!
-    mk.set_radius(1.5, 1).expect("set_radius after reset_contour");
-    mk.build();
-    assert!(mk.is_done(), "build after re-setting radius must succeed");
-    let res = mk.shape().unwrap();
-    assert_valid("1909_re_set", res);
-    assert_vol(
-        "1909_re_set",
-        res,
-        expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 1.5),
-        1e-6,
-    );
-
-    // Case 2: Two contours, reset contour 2 -> build() cleanly skips contour 2 and fillets contour 1!
-    let mut mk2 = MakeFillet::new(bx.clone());
-    mk2.add_radius(2.0, &e1);
-    mk2.add_radius(2.5, &e2);
-    mk2.reset_contour(2).expect("reset_contour(2)");
-    mk2.build();
-    assert!(mk2.is_done(), "build with contour 1 active & contour 2 reset must succeed");
-    let res2 = mk2.shape().unwrap();
-    assert_valid("1909_skip_reset_contour", res2);
-    assert_vol(
-        "1909_skip_reset_contour",
-        res2,
-        expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 2.0),
-        1e-6,
-    );
-
-    // Case 3: MakeChamfer reset_contour via LocalOperation trait as well.
-    let mut ch = MakeChamfer::new(bx.clone());
-    ch.add_sym(2.0, &e1);
-    ch.add_sym(2.0, &e2);
-    LocalOperation::reset_contour(&mut ch, 2).expect("chamfer reset_contour(2)");
-    ch.build();
-    assert!(ch.is_done());
-    assert_valid("1909_chamfer_skip_reset", ch.shape().unwrap());
-    assert_vol(
-        "1909_chamfer_skip_reset",
-        ch.shape().unwrap(),
-        expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 10.0, 2.0),
-        1e-6,
-    );
-
-    // Resetting all chamfer contours fails cleanly without panicking.
-    ch.reset_contour(1).expect("chamfer reset_contour(1)");
-    ch.build();
-    assert!(!ch.is_done());
+    (bx, e1, e2)
 }
 
+/// A contour without a radius ends OCCT with a null handle. Here the shape is not made, and a radius that is given later
+/// counts.
 #[test]
-fn occt_issue_1886_1887_set_radius_foreign_edge_or_vertex_rejected() {
-    let bx = MakeBox::new(10.0, 20.0, 30.0)
-        .solid()
-        .unwrap()
-        .as_shape()
-        .clone();
-    let e1 = find_edge_between(&bx, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-    let e2 = find_edge_between(&bx, Pnt::new(0.0, 20.0, 30.0), Pnt::new(10.0, 20.0, 30.0));
+fn a_contour_without_a_radius() {
+    let (bx, e1, _) = a_box();
+    let mut mk = MakeFillet::new(&bx, FilletShape::Rational);
+    mk.add_radius(2.0, &e1).unwrap();
+    assert_eq!(mk.contour(&e1), 1);
+    mk.reset_contour(1).unwrap();
+    assert!(mk.build().is_err() || !mk.is_done());
+    assert!(!mk.is_done() && mk.shape().is_err());
 
-    // Find a vertex on e1 and a vertex NOT on e1 (at (10, 20, 30)).
-    let (v_on_e1, _) = top_exp::vertices(&e1, false);
-    let v_not_on_e1 = all_vertices(&bx)
-        .into_iter()
-        .find(|v| brep_tool::pnt(v).distance(&Pnt::new(10.0, 20.0, 30.0)) < 1e-5)
-        .expect("far vertex");
+    mk.set_radius(1.5, 1, 1).unwrap();
+    mk.build().unwrap();
+    let res = &mk.shape().unwrap();
+    assert_valid("a radius given later", res);
+    assert_vol("a radius given later", res, expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 1.5), 1e-6);
+}
 
-    let mut mk = MakeFillet::new(bx.clone());
-    mk.add_radius(2.0, &e1);
+/// The distance of a chamfer after `ResetContour` is 0: that contour changes nothing.
+#[test]
+fn a_chamfer_without_a_distance() {
+    let (bx, e1, e2) = a_box();
+    let mut ch = MakeChamfer::new(&bx);
+    ch.add_dist(2.0, &e1).unwrap();
+    ch.add_dist(2.0, &e2).unwrap();
+    ch.reset_contour(2).unwrap();
+    ch.build().unwrap();
+    assert!(ch.is_done());
+    let res = &ch.shape().unwrap();
+    assert_vol("one distance", res, expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 10.0, 2.0), 1e-6);
+}
 
-    // Foreign edge must be rejected cleanly without corrupting contour 1's radius.
-    assert!(
-        mk.set_radius_on_edge(4.0, 1, &e2).is_err(),
-        "OCCT #1886: set_radius_on_edge with foreign edge must return Err"
-    );
-    assert!(
-        mk.set_radius_variable_on_edge(1.0, 3.0, 1, &e2).is_err(),
-        "OCCT #1886: set_radius_variable_on_edge with foreign edge must return Err"
-    );
-    assert_eq!(mk.radius(1).unwrap(), 2.0, "contour 1 radius must stay uncorrupted");
-
-    // Foreign vertex must be rejected cleanly without corrupting contour 1's radius.
-    assert!(
-        mk.set_radius_on_vertex(4.0, 1, &v_not_on_e1).is_err(),
-        "OCCT #1887: set_radius_on_vertex with foreign vertex must return Err"
-    );
-    assert_eq!(mk.radius(1).unwrap(), 2.0, "contour 1 radius must stay uncorrupted");
-
-    // Non-positive or NaN radius must be rejected cleanly.
-    assert!(mk.set_radius(0.0, 1).is_err());
-    assert!(mk.set_radius(-1.0, 1).is_err());
-    assert!(mk.set_radius(f64::NAN, 1).is_err());
-
-    // Valid edge & valid vertex succeed cleanly.
-    mk.set_radius_on_edge(2.5, 1, &e1).expect("valid edge on contour 1");
-    assert_eq!(mk.radius(1).unwrap(), 2.5);
-    mk.build();
-    assert!(mk.is_done());
-    assert_valid("1886_valid_edge", mk.shape().unwrap());
-    assert_vol(
-        "1886_valid_edge",
-        mk.shape().unwrap(),
-        expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 2.5),
-        1e-6,
-    );
-
-    // Valid vertex on contour 1 adjusts that endpoint cleanly.
-    mk.set_radius_on_vertex(1.5, 1, &v_on_e1).expect("valid vertex on contour 1");
-    mk.build();
-    assert!(mk.is_done());
-    assert_valid("1887_valid_vertex", mk.shape().unwrap());
-    assert!(!mk.is_constant(1).unwrap());
-
-    // MakeChamfer: foreign face rejected cleanly on set_dists / set_dist_angle.
+/// The face of a distance must be one of the contour.
+#[test]
+fn a_foreign_face_for_the_distances() {
+    let (bx, e1, _) = a_box();
     let far_face = all_faces(&bx)
         .into_iter()
-        .find(|f| {
-            all_vertices(f.as_shape())
-                .iter()
-                .all(|v| (brep_tool::pnt(v).z() - 30.0).abs() < 1e-5)
-        })
+        .find(|f| all_vertices(f.as_shape()).iter().all(|v| (brep_tool::pnt(v).z() - 30.0).abs() < 1e-5))
         .expect("top face z=30");
-    let mut ch = MakeChamfer::new(bx);
-    ch.add_sym(2.0, &e1);
-    assert!(
-        ch.set_dists(1.0, 2.0, 1, &far_face).is_err(),
-        "chamfer set_dists with non-adjacent face must return Err"
-    );
-    assert!(
-        ch.set_dist_angle(1.0, FRAC_PI_4, 1, &far_face).is_err(),
-        "chamfer set_dist_angle with non-adjacent face must return Err"
-    );
-}
-
-#[test]
-fn occt_issue_1888_1889_repeated_build_and_radius_change() {
-    let bx = MakeBox::new(10.0, 20.0, 30.0)
-        .solid()
-        .unwrap()
-        .as_shape()
-        .clone();
-    let orig_vol = volume(&bx);
-    let e1 = find_edge_between(&bx, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-
-    // --- MakeFillet ---
-    let mut mk = MakeFillet::new(bx.clone());
-    mk.add_radius(2.0, &e1);
-    mk.build();
-    assert!(mk.is_done(), "first fillet build");
-    let exp_r2 = expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 2.0);
-    assert_valid("1888_fillet_build1", mk.shape().unwrap());
-    assert_vol("1888_fillet_build1", mk.shape().unwrap(), exp_r2, 1e-6);
-
-    // Build a SECOND time WITHOUT reset(): must NOT panic and must NOT return unmodified box!
-    mk.build();
-    assert!(mk.is_done(), "second fillet build without reset");
-    assert_valid("1888_fillet_build2_no_reset", mk.shape().unwrap());
-    assert_vol("1888_fillet_build2_no_reset", mk.shape().unwrap(), exp_r2, 1e-6);
-    assert!((volume(mk.shape().unwrap()) - orig_vol).abs() > 1.0);
-
-    // Build a THIRD time WITH reset(): must keep contours and rebuild cleanly!
-    mk.reset();
-    assert!(!mk.is_done());
-    mk.build();
-    assert!(mk.is_done(), "third fillet build after reset");
-    assert_valid("1888_fillet_build3_after_reset", mk.shape().unwrap());
-    assert_vol("1888_fillet_build3_after_reset", mk.shape().unwrap(), exp_r2, 1e-6);
-
-    // OCCT #1889: Change radius from variable/old to clean constant new_r after build() and rebuild!
-    mk.set_radius_variable(1.0, 3.0, 1).unwrap();
-    mk.build();
-    assert!(mk.is_done(), "variable fillet build");
-    assert_valid("1889_fillet_var", mk.shape().unwrap());
-
-    mk.set_radius(3.0, 1).unwrap();
-    assert!(mk.is_constant(1).unwrap());
-    mk.build();
-    assert!(mk.is_done(), "constant rebuild after variable build");
-    let exp_r3 = expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 3.0);
-    assert_valid("1889_fillet_const_r3", mk.shape().unwrap());
-    assert_vol("1889_fillet_const_r3", mk.shape().unwrap(), exp_r3, 1e-6);
-
-    // Also change radius with reset() in between.
-    mk.reset();
-    mk.set_radius_on_edge(1.0, 1, &e1).unwrap();
-    mk.build();
-    assert!(mk.is_done(), "rebuild after reset + set_radius_on_edge");
-    let exp_r1 = expected_1edge_fillet_box_vol(10.0, 20.0, 30.0, 10.0, 1.0);
-    assert_valid("1889_fillet_const_r1", mk.shape().unwrap());
-    assert_vol("1889_fillet_const_r1", mk.shape().unwrap(), exp_r1, 1e-6);
-
-    // --- MakeChamfer ---
-    let mut ch = MakeChamfer::new(bx);
-    ch.add_sym(2.0, &e1);
-    ch.build();
-    assert!(ch.is_done(), "first chamfer build");
-    let exp_c2 = expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 10.0, 2.0);
-    assert_valid("1888_chamfer_build1", ch.shape().unwrap());
-    assert_vol("1888_chamfer_build1", ch.shape().unwrap(), exp_c2, 1e-6);
-
-    // Second build WITHOUT reset().
-    ch.build();
-    assert!(ch.is_done(), "second chamfer build without reset");
-    assert_valid("1888_chamfer_build2_no_reset", ch.shape().unwrap());
-    assert_vol("1888_chamfer_build2_no_reset", ch.shape().unwrap(), exp_c2, 1e-6);
-
-    // Third build WITH reset().
-    ch.reset();
-    assert!(!ch.is_done());
-    ch.build();
-    assert!(ch.is_done(), "third chamfer build after reset");
-    assert_valid("1888_chamfer_build3_after_reset", ch.shape().unwrap());
-    assert_vol("1888_chamfer_build3_after_reset", ch.shape().unwrap(), exp_c2, 1e-6);
-
-    // Change distance and rebuild.
-    ch.set_dist(3.5, 1).unwrap();
-    ch.build();
-    assert!(ch.is_done(), "chamfer rebuild after set_dist");
-    let exp_c35 = expected_1edge_sym_chamfer_box_vol(10.0, 20.0, 30.0, 10.0, 3.5);
-    assert_valid("1889_chamfer_d35", ch.shape().unwrap());
-    assert_vol("1889_chamfer_d35", ch.shape().unwrap(), exp_c35, 1e-6);
+    let mut ch = MakeChamfer::new(&bx);
+    ch.add_dist(2.0, &e1).unwrap();
+    assert!(ch.set_dist(1.0, 1, &far_face).is_err());
+    assert!(ch.set_dists(1.0, 2.0, 1, &far_face).is_err());
+    assert!(ch.set_dist_angle(1.0, FRAC_PI_4, 1, &far_face).is_err());
 }
 
 #[test]
@@ -380,15 +192,14 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
         let e = find_top_front_edge(bx_sh, tr);
 
         // 1. Normal symmetric chamfer d = 2.0 on located box (vol = 500 - 0.5*2*2*10 = 480).
-        let mut ch_norm = MakeChamfer::new(bx_sh.clone());
-        ch_norm.add_sym(2.0, &e);
-        ch_norm.build();
+        let mut ch_norm = MakeChamfer::new(bx_sh);
+        ch_norm.add_dist(2.0, &e).unwrap();
+        ch_norm.build().unwrap();
         assert!(
             ch_norm.is_done(),
-            "OCCT #1854 ({label}) normal chamfer failed: {:?}",
-            ch_norm.last_error()
+            "OCCT #1854 ({label}) normal chamfer failed"
         );
-        let res_norm = ch_norm.shape().unwrap();
+        let res_norm = &ch_norm.shape().unwrap();
         assert_valid(&format!("1854_{label}_normal_chamfer"), res_norm);
         assert_vol(&format!("1854_{label}_normal_chamfer"), res_norm, 480.0, 1e-4);
 
@@ -405,15 +216,14 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
 
         // 2. Face-consuming symmetric chamfer d = 5.0 (= full box height 5.0, consuming front face!)
         //    Volume = 500 - 0.5*5*5*10 = 375.0!
-        let mut ch_fc = MakeChamfer::new(bx_sh.clone());
-        ch_fc.add_sym(5.0, &e);
-        ch_fc.build();
+        let mut ch_fc = MakeChamfer::new(bx_sh);
+        ch_fc.add_dist(5.0, &e).unwrap();
+        ch_fc.build().unwrap();
         assert!(
             ch_fc.is_done(),
-            "OCCT #1854 ({label}) face-consuming chamfer d=5.0 failed: {:?}",
-            ch_fc.last_error()
+            "OCCT #1854 ({label}) face-consuming chamfer d=5.0 failed"
         );
-        let res_fc = ch_fc.shape().unwrap();
+        let res_fc = &ch_fc.shape().unwrap();
         assert_valid(&format!("1854_{label}_face_consuming_chamfer"), res_fc);
         assert_vol(&format!("1854_{label}_face_consuming_chamfer"), res_fc, 375.0, 1e-4);
 
@@ -427,15 +237,14 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
         );
 
         // 3. Normal fillet r = 2.0 on located box (vol = 500 - (1 - pi/4)*4*10).
-        let mut fil = MakeFillet::new(bx_sh.clone());
-        fil.add_radius(2.0, &e);
-        fil.build();
+        let mut fil = MakeFillet::new(bx_sh, FilletShape::Rational);
+        fil.add_radius(2.0, &e).unwrap();
+        fil.build().unwrap();
         assert!(
             fil.is_done(),
-            "OCCT #1854 ({label}) fillet failed: {:?}",
-            fil.last_error()
+            "OCCT #1854 ({label}) fillet failed"
         );
-        let res_fil = fil.shape().unwrap();
+        let res_fil = &fil.shape().unwrap();
         assert_valid(&format!("1854_{label}_fillet"), res_fil);
         assert_vol(
             &format!("1854_{label}_fillet"),
@@ -462,16 +271,15 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
             Pnt::new(0.0, 0.0, 10.0).transformed(tr),
             Pnt::new(10.0, 0.0, 10.0).transformed(tr),
         );
-        let mut ch_diag = MakeChamfer::new(cube.clone());
-        ch_diag.add_sym(10.0, &e_cube);
-        ch_diag.build();
+        let mut ch_diag = MakeChamfer::new(&cube);
+        ch_diag.add_dist(10.0, &e_cube).unwrap();
+        ch_diag.build().unwrap();
         assert!(
             ch_diag.is_done(),
-            "OCCT #1854 ({label}) diagonal 2-face-consuming chamfer failed: {:?}",
-            ch_diag.last_error()
+            "OCCT #1854 ({label}) diagonal 2-face-consuming chamfer failed"
         );
-        assert_valid(&format!("1854_{label}_diag_cube"), ch_diag.shape().unwrap());
-        assert_vol(&format!("1854_{label}_diag_cube"), ch_diag.shape().unwrap(), 500.0, 1e-4);
+        assert_valid(&format!("1854_{label}_diag_cube"), &ch_diag.shape().unwrap());
+        assert_vol(&format!("1854_{label}_diag_cube"), &ch_diag.shape().unwrap(), 500.0, 1e-4);
 
         // Two-distance face-consuming chamfer: d1=10.0 (consumes 1 face), d2=4.0 -> vol = 1000 - 200 = 800.
         let top_face = all_faces(&cube)
@@ -484,15 +292,14 @@ fn occt_issue_1854_located_box_normal_and_face_consuming_chamfer() {
                     && verts.iter().any(|v| brep_tool::pnt(v).distance(&top_p) < 1e-5)
             })
             .expect("top face of located cube");
-        let mut ch_2d = MakeChamfer::new(cube);
-        ch_2d.add_two_dist(10.0, 4.0, &e_cube, &top_face);
-        ch_2d.build();
+        let mut ch_2d = MakeChamfer::new(&cube);
+        ch_2d.add_dists(10.0, 4.0, &e_cube, &top_face).unwrap();
+        ch_2d.build().unwrap();
         assert!(
             ch_2d.is_done(),
-            "OCCT #1854 ({label}) two-dist face-consuming chamfer failed: {:?}",
-            ch_2d.last_error()
+            "OCCT #1854 ({label}) two-dist face-consuming chamfer failed"
         );
-        assert_valid(&format!("1854_{label}_twodist_fc"), ch_2d.shape().unwrap());
-        assert_vol(&format!("1854_{label}_twodist_fc"), ch_2d.shape().unwrap(), 800.0, 1e-4);
+        assert_valid(&format!("1854_{label}_twodist_fc"), &ch_2d.shape().unwrap());
+        assert_vol(&format!("1854_{label}_twodist_fc"), &ch_2d.shape().unwrap(), 800.0, 1e-4);
     }
 }

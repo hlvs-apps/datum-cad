@@ -21,7 +21,7 @@ use occt_check::Analyzer;
 use occt_fillet::brep_blend::{
     CurvPointRadInv, Domain, Extremity, Line, SurfPointConstRadInv, Walking,
 };
-use occt_fillet::{MakeChamfer, MakeFillet};
+use occt_fillet::{FilletShape, LocalOperation, MakeChamfer, MakeFillet};
 use occt_geom::{Curve, GeomAdaptorCurve, Line as GeomLine, Plane, Surface};
 use occt_gp::{Ax1, Ax2, Ax3, Dir, Lin, Pln, Pnt, Vec3};
 use occt_gprop::brep_gprop;
@@ -300,6 +300,11 @@ fn brep_blend_differential() {
     agr.assert_within("fillet_blend", 0);
 }
 
+/// The new shape, when there is one.
+fn result(mk: &mut impl LocalOperation) -> Option<Shape> {
+    mk.is_done().then(|| mk.shape().unwrap())
+}
+
 #[test]
 fn fillet_and_chamfer_differential() {
     let box_shape = MakeBox::new(10.0, 20.0, 30.0).solid().unwrap().as_shape().clone();
@@ -309,89 +314,88 @@ fn fillet_and_chamfer_differential() {
     let mut errors_agreed = 0usize;
 
     for c in golden("fillet") {
-        let op = c["op"].as_str().unwrap();
         let name = c["name"].as_str().unwrap();
         let expect_ok = c["ok"].as_bool().unwrap();
 
-        let (res_ok, res_shape, input_shape, gen_count, err_msg) = match name {
+        let (res_shape, gen_count) = match name {
             "box_1edge" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-                mk.add_radius(2.0, &e);
-                mk.build();
-                let g = mk.generated(e.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_radius(2.0, &e).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "box_2edge_chain" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let e1 = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
                 let e2 = find_edge_between(&box_shape, Pnt::new(10.0, 0.0, 0.0), Pnt::new(10.0, 20.0, 0.0));
-                mk.add_radius(2.0, &e1);
-                mk.add_radius(2.0, &e2);
-                mk.build();
-                let g = mk.generated(e1.as_shape()).len() + mk.generated(e2.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_radius(2.0, &e1).unwrap();
+                mk.add_radius(2.0, &e2).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e1.as_shape()).unwrap().len() + mk.generated(e2.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "box_3edge_corner" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let es = find_edges_at(&box_shape, Pnt::new(0.0, 0.0, 0.0));
                 for e in &es {
-                    mk.add_radius(2.0, e);
+                    mk.add_radius(2.0, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "box_top_face" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let top = find_face_z(&box_shape, 30.0);
                 let es = all_edges(top.as_shape());
                 for e in &es {
-                    mk.add_radius(2.0, e);
+                    mk.add_radius(2.0, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "box_all_12" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let es = all_edges(&box_shape);
                 for e in &es {
-                    mk.add_radius(1.5, e);
+                    mk.add_radius(1.5, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "cyl_top_rim" => {
-                let mut mk = MakeFillet::new(cyl_shape.clone());
+                let mut mk = MakeFillet::new(&cyl_shape, FilletShape::Rational);
                 let top = find_face_z(&cyl_shape, 30.0);
                 let es: Vec<_> = all_edges(top.as_shape())
                     .into_iter()
                     .filter(|e| !brep_tool::degenerated(e))
                     .collect();
                 for e in &es {
-                    mk.add_radius(2.0, e);
+                    mk.add_radius(2.0, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), cyl_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "cyl_both_rims" => {
-                let mut mk = MakeFillet::new(cyl_shape.clone());
+                let mut mk = MakeFillet::new(&cyl_shape, FilletShape::Rational);
                 let mut es = Vec::new();
                 for zv in [0.0, 30.0] {
                     let fc = find_face_z(&cyl_shape, zv);
                     for e in all_edges(fc.as_shape()) {
                         if !brep_tool::degenerated(&e) {
-                            mk.add_radius(2.0, &e);
+                            mk.add_radius(2.0, &e).unwrap();
                             es.push(e);
                         }
                     }
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), cyl_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "box_cyl_fused" => {
                 let base = MakeBox::from_corners(&Pnt::new(-10.0, -10.0, 0.0), &Pnt::new(10.0, 10.0, 10.0))
@@ -417,7 +421,7 @@ fn fillet_and_chamfer_differential() {
                 fuse.build();
                 assert!(fuse.is_done(), "fuse failed for box_cyl_fused");
                 let fused = fuse.shape().clone();
-                let mut mk = MakeFillet::new(fused.clone());
+                let mut mk = MakeFillet::new(&fused, FilletShape::Rational);
                 let mut g_edges = Vec::new();
                 for e in all_edges(&fused) {
                     if brep_tool::degenerated(&e) {
@@ -429,139 +433,135 @@ fn fillet_and_chamfer_differential() {
                         if let Ok(p) = cv.d0(0.5 * (f0 + l0)) {
                             let rad = p.x().hypot(p.y());
                             if (p.z() - 10.0).abs() < 1e-4 && (rad - 5.0).abs() < 1e-4 {
-                                mk.add_radius(1.5, &e);
+                                mk.add_radius(1.5, &e).unwrap();
                                 g_edges.push(e);
                             }
                         }
                     }
                 }
-                mk.build();
-                let g: usize = g_edges.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), fused, g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = g_edges.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "box_var_rad" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-                mk.add_variable(1.0, 3.0, &e);
-                mk.build();
-                let g = mk.generated(e.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_radii(1.0, 3.0, &e).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "box_r_too_big" => {
-                let mut mk = MakeFillet::new(box_shape.clone());
+                let mut mk = MakeFillet::new(&box_shape, FilletShape::Rational);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-                mk.add_radius(100.0, &e);
-                mk.build();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), 0, mk.last_error().map(|e| e.to_string()))
+                mk.add_radius(100.0, &e).unwrap();
+                mk.build().unwrap();
+                (result(&mut mk), 0)
             }
             "ch_box_1edge_sym" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-                mk.add_sym(2.0, &e);
-                mk.build();
-                let g = mk.generated(e.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_dist(2.0, &e).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "ch_box_1edge_twodist" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
                 let fc = first_adj_face(&box_shape, &e);
-                mk.add_two_dist(1.5, 3.0, &e, &fc);
-                mk.build();
-                let g = mk.generated(e.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_dists(1.5, 3.0, &e, &fc).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "ch_box_1edge_distang" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
                 let fc = first_adj_face(&box_shape, &e);
-                mk.add_da(2.0, PI / 6.0, &e, &fc);
-                mk.build();
-                let g = mk.generated(e.as_shape()).len();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.add_da(2.0, PI / 6.0, &e, &fc).unwrap();
+                mk.build().unwrap();
+                let g = mk.generated(e.as_shape()).unwrap().len();
+                (result(&mut mk), g)
             }
             "ch_box_3edge_corner" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let es = find_edges_at(&box_shape, Pnt::new(0.0, 0.0, 0.0));
                 for e in &es {
-                    mk.add_sym(2.0, e);
+                    mk.add_dist(2.0, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "ch_box_all_12" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let es = all_edges(&box_shape);
                 for e in &es {
-                    mk.add_sym(1.5, e);
+                    mk.add_dist(1.5, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "ch_cyl_top_rim_sym" => {
-                let mut mk = MakeChamfer::new(cyl_shape.clone());
+                let mut mk = MakeChamfer::new(&cyl_shape);
                 let top = find_face_z(&cyl_shape, 30.0);
                 let es: Vec<_> = all_edges(top.as_shape())
                     .into_iter()
                     .filter(|e| !brep_tool::degenerated(e))
                     .collect();
                 for e in &es {
-                    mk.add_sym(2.0, e);
+                    mk.add_dist(2.0, e).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), cyl_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "ch_cyl_top_rim_twodist" => {
-                let mut mk = MakeChamfer::new(cyl_shape.clone());
+                let mut mk = MakeChamfer::new(&cyl_shape);
                 let top = find_face_z(&cyl_shape, 30.0);
                 let es: Vec<_> = all_edges(top.as_shape())
                     .into_iter()
                     .filter(|e| !brep_tool::degenerated(e))
                     .collect();
                 for e in &es {
-                    mk.add_two_dist(1.5, 2.5, e, &top);
+                    mk.add_dists(1.5, 2.5, e, &top).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), cyl_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "ch_cyl_top_rim_distang" => {
-                let mut mk = MakeChamfer::new(cyl_shape.clone());
+                let mut mk = MakeChamfer::new(&cyl_shape);
                 let top = find_face_z(&cyl_shape, 30.0);
                 let es: Vec<_> = all_edges(top.as_shape())
                     .into_iter()
                     .filter(|e| !brep_tool::degenerated(e))
                     .collect();
                 for e in &es {
-                    mk.add_da(2.0, PI / 6.0, e, &top);
+                    mk.add_da(2.0, PI / 6.0, e, &top).unwrap();
                 }
-                mk.build();
-                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).len()).sum();
-                (mk.is_done(), mk.shape().ok().cloned(), cyl_shape.clone(), g, mk.last_error().map(|e| e.to_string()))
+                mk.build().unwrap();
+                let g: usize = es.iter().map(|e| mk.generated(e.as_shape()).unwrap().len()).sum();
+                (result(&mut mk), g)
             }
             "ch_box_d_too_big" => {
-                let mut mk = MakeChamfer::new(box_shape.clone());
+                let mut mk = MakeChamfer::new(&box_shape);
                 let e = find_edge_between(&box_shape, Pnt::new(0.0, 0.0, 0.0), Pnt::new(10.0, 0.0, 0.0));
-                mk.add_sym(100.0, &e);
-                mk.build();
-                (mk.is_done(), mk.shape().ok().cloned(), box_shape.clone(), 0, mk.last_error().map(|e| e.to_string()))
+                mk.add_dist(100.0, &e).unwrap();
+                mk.build().unwrap();
+                (result(&mut mk), 0)
             }
             _ => panic!("unknown case {name}"),
         };
 
-        let _ = (op, input_shape);
         if !expect_ok {
-            assert!(!res_ok, "{name}: expected error matching OCCT");
+            assert!(res_shape.is_none(), "{name}: OCCT makes no shape");
             errors_agreed += 1;
-            println!("{name:24} ERR agreed ({err_msg:?})");
             continue;
         }
-
-        assert!(res_ok, "{name}: expected Ok matching OCCT, got {err_msg:?}");
-        let port = res_shape.unwrap();
+        let port = res_shape.unwrap_or_else(|| panic!("{name}: no shape"));
 
         let exp_counts: [i64; 6] = [
             c["counts"][0].as_i64().unwrap(),
@@ -627,18 +627,7 @@ fn fillet_and_chamfer_differential() {
         }
 
         assert!(valid, "{name}: BRepCheck failed: {bad_statuses:?}");
-        // Exact solid, shell, face, wire, vertex counts (edge counts omit OCCT's degenerate sphere pole edges).
-        assert_eq!(got_counts[0], exp_counts[0], "{name}: solid count");
-        assert_eq!(got_counts[1], exp_counts[1], "{name}: shell count");
-        assert_eq!(got_counts[2], exp_counts[2], "{name}: face count");
-        assert_eq!(got_counts[3], exp_counts[3], "{name}: wire count");
-        assert_eq!(got_counts[5], exp_counts[5], "{name}: vertex count");
-        let exp_degen = match name {
-            "box_3edge_corner" => 1,
-            "box_all_12" => 8,
-            _ => 0,
-        };
-        assert_eq!(got_counts[4] + exp_degen, exp_counts[4], "{name}: edge count");
+        assert_eq!(got_counts.map(|n| n as i64), exp_counts, "{name}: the numbers of subshapes");
         assert!(vol_err < 1e-5, "{name}: dvol={vol_err}");
         assert!(area_err < 1e-5, "{name}: darea={area_err}");
         assert!(hausdorff < 1e-6, "{name}: hausdorff={hausdorff}");
