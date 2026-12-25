@@ -129,6 +129,7 @@ impl Operand {
     fn crossings(&self, line: &Lin) -> Answer<Vec<f64>> {
         let mut faces = self.faces.lock().unwrap_or_else(PoisonError::into_inner);
         if faces.is_empty() {
+            let _aside = occt_parallel::work::Aside::begin();
             for face in Explorer::find(&self.shape, ShapeEnum::Face) {
                 let mut around = BndBox::default();
                 occt_bnd::brep_bnd_lib::add(&face, &mut around, false)?;
@@ -226,7 +227,10 @@ impl Operand {
         let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
         let side = match &mut *side {
             Some(side) => side,
-            none => none.insert(SolidClassifier::new(&self.shape)?),
+            none => {
+                let _aside = occt_parallel::work::Aside::begin();
+                none.insert(SolidClassifier::new(&self.shape)?)
+            }
         };
         side.perform(p, ON_A_FACE)?;
         Ok(side.state() == State::In)
@@ -459,7 +463,10 @@ impl Operands {
         let still = s.located(Location::default());
         let known = match self.known(&still) {
             Some(known) => known,
-            None => self.keep(Arc::new(Operand::new(still)?)),
+            None => {
+                let _aside = occt_parallel::work::Aside::begin();
+                self.keep(Arc::new(Operand::new(still)?))
+            }
         };
         Ok(Placed {
             shape: s.clone(),
