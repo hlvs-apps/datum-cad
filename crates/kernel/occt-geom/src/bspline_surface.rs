@@ -19,6 +19,7 @@ use occt_bspl::scache::SurfaceCache;
 use occt_bspl::{epsilon, MAX_DEGREE};
 use occt_gp::{gp, precision, Pnt, Trsf, Vec3};
 
+use crate::bspline_curve::{are_knots_apart, is_range, knot_at};
 use crate::util::SpanCacheTable;
 use crate::{BSplineCurve, Curve, Error, GeomSurface, Result, Shape, SurfD1, SurfD2, SurfD3};
 
@@ -78,15 +79,11 @@ fn check_surface_data(
     if uknots.len() != umults.len() || vknots.len() != vmults.len() {
         return Err(Error::Construction("Geom_BSplineSurface: Knot and Mult array size mismatch"));
     }
-    for k in uknots.windows(2) {
-        if k[1] - k[0] <= epsilon(k[0].abs()) {
-            return Err(Error::Construction("Geom_BSplineSurface: UKnots interval values too close"));
-        }
+    if !are_knots_apart(uknots) {
+        return Err(Error::Construction("Geom_BSplineSurface: UKnots interval values too close"));
     }
-    for k in vknots.windows(2) {
-        if k[1] - k[0] <= epsilon(k[0].abs()) {
-            return Err(Error::Construction("Geom_BSplineSurface: VKnots interval values too close"));
-        }
+    if !are_knots_apart(vknots) {
+        return Err(Error::Construction("Geom_BSplineSurface: VKnots interval values too close"));
     }
     if nb_u as i32 != cl::nb_poles(udeg, uper, umults) {
         return Err(Error::Construction("Geom_BSplineSurface: # U Poles and degree mismatch"));
@@ -1209,7 +1206,7 @@ impl BSplineSurface {
     /// Geom_BSplineSurface::Segment(U1, U2, V1, V2, theUTolerance, theVTolerance) (OCCT's defaults for the
     /// tolerances are Precision::PConfusion()).
     pub fn segment(&mut self, u1: f64, u2: f64, v1: f64, v2: f64, utol: f64, vtol: f64) -> Result<()> {
-        if u2 < u1 || v2 < v1 {
+        if !is_range(u1, u2) || !is_range(v1, v2) {
             return Err(Error::Domain("Geom_BSplineSurface::Segment"));
         }
         let eps_u = epsilon(u2.abs().max(u1.abs())).max(utol);
@@ -1218,7 +1215,7 @@ impl BSplineSurface {
     }
     /// Geom_BSplineSurface::CheckAndSegment.
     pub fn check_and_segment(&mut self, u1: f64, u2: f64, v1: f64, v2: f64, utol: f64, vtol: f64) -> Result<()> {
-        if u2 < u1 || v2 < v1 {
+        if !is_range(u1, u2) || !is_range(v1, v2) {
             return Err(Error::Domain("Geom_BSplineSurface::CheckAndSegment"));
         }
         let eps_u = epsilon(u2.abs().max(u1.abs())).max(utol);
@@ -1265,21 +1262,12 @@ impl BSplineSurface {
             self.insert_v_knots(&k, &[self.vdeg, self.vdeg], eps_v, true)?;
         }
         if self.uperiodic && seg_u {
-            let (mut index, u) = loc_u(self, u1);
-            if (self.uknots[index as usize] - u).abs() <= eps_u {
-                index += 1;
-            }
+            let index = knot_at(&self.uknots, u1, self.uperiodic, eps_u, 0)?;
             self.set_u_origin(index)?;
             self.set_u_not_periodic();
         }
-        let (mut i1u, u) = loc_u(self, new_u1);
-        if (self.uknots[i1u as usize] - u).abs() <= eps_u {
-            i1u += 1;
-        }
-        let (mut i2u, u) = loc_u(self, new_u1 + delta_u);
-        if (self.uknots[i2u as usize] - u).abs() <= eps_u || i2u == i1u {
-            i2u += 1;
-        }
+        let i1u = knot_at(&self.uknots, new_u1, self.uperiodic, eps_u, 0)?;
+        let i2u = knot_at(&self.uknots, new_u1 + delta_u, self.uperiodic, eps_u, i1u)?;
         let mut nuk = self.uknots[(i1u - 1) as usize..i2u as usize].to_vec();
         let mut num = self.umults[(i1u - 1) as usize..i2u as usize].to_vec();
         let _ = &mut nuk;
@@ -1289,21 +1277,12 @@ impl BSplineSurface {
             num[n - 1] = self.udeg + 1;
         }
         if self.vperiodic && seg_v {
-            let (mut index, v) = loc_v(self, v1);
-            if (self.vknots[index as usize] - v).abs() <= eps_v {
-                index += 1;
-            }
+            let index = knot_at(&self.vknots, v1, self.vperiodic, eps_v, 0)?;
             self.set_v_origin(index)?;
             self.set_v_not_periodic();
         }
-        let (mut i1v, v) = loc_v(self, new_v1);
-        if (self.vknots[i1v as usize] - v).abs() <= eps_v {
-            i1v += 1;
-        }
-        let (mut i2v, v) = loc_v(self, new_v1 + delta_v);
-        if (self.vknots[i2v as usize] - v).abs() <= eps_v || i2v == i1v {
-            i2v += 1;
-        }
+        let i1v = knot_at(&self.vknots, new_v1, self.vperiodic, eps_v, 0)?;
+        let i2v = knot_at(&self.vknots, new_v1 + delta_v, self.vperiodic, eps_v, i1v)?;
         let nvk = self.vknots[(i1v - 1) as usize..i2v as usize].to_vec();
         let mut nvm = self.vmults[(i1v - 1) as usize..i2v as usize].to_vec();
         if seg_v {

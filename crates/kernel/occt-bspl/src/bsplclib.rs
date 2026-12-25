@@ -1773,7 +1773,8 @@ pub fn prepare_insert_knots(
     let (first, last) = if periodic { (1, kupper) } else { (first_u_knot_index(degree, mults), last_u_knot_index(degree, mults)) };
     let adelta_k1 = kn(first) - ak_(1);
     let adelta_k2 = ak_(akupper) - kn(last);
-    if adelta_k1 > tolerance || adelta_k2 > tolerance {
+    // (A knot that is no number would pass the comparisons, and OCCT then reads past the ends of the arrays.)
+    if adelta_k1 > tolerance || adelta_k2 > tolerance || add_knots.iter().any(|k| !k.is_finite()) {
         return None;
     }
     let mut sigma = 0;

@@ -69,7 +69,7 @@ pub(crate) fn xy(p: &Pnt2d) -> [f64; 2] {
     [p.x(), p.y()]
 }
 
-use crate::bspline_curve::{check_curve_data, weights_rational};
+use crate::bspline_curve::{check_curve_data, is_range, knot_at, weights_rational};
 
 impl BSplineCurve2d {
     /// Geom2d_BSplineCurve(Poles, Knots, Mults, Degree, Periodic): a non-rational curve.
@@ -719,7 +719,7 @@ impl BSplineCurve2d {
 
     /// Geom2d_BSplineCurve::Segment(U1, U2, theTolerance = Precision::PConfusion()).
     pub fn segment(&mut self, u1: f64, u2: f64, tolerance: f64) -> Result<()> {
-        if u2 < u1 {
+        if !is_range(u1, u2) {
             return Err(Error::Domain("Geom2d_BSplineCurve::Segment"));
         }
         let mut du = 0.0;
@@ -747,24 +747,13 @@ impl BSplineCurve2d {
         let eps = epsilon(abs_umax).max(tolerance);
         self.insert_knots(&knots, &mults, eps, false)?;
         if self.periodic {
-            let nk = self.knots.len() as i32;
-            let (mut index, u) = bsc::locate_parameter_knots(&self.knots, u1, self.periodic, 1, nk);
-            if (self.knots[index as usize] - u).abs() <= eps {
-                index += 1;
-            }
+            let index = knot_at(&self.knots, u1, self.periodic, eps, 0)?;
             self.set_origin(index)?;
             self.set_not_periodic();
             newu2 = newu1 + du;
         }
-        let nk = self.knots.len() as i32;
-        let (mut index1, u) = bsc::locate_parameter_knots(&self.knots, newu1, self.periodic, 1, nk);
-        if (self.knots[index1 as usize] - u).abs() <= eps {
-            index1 += 1;
-        }
-        let (mut index2, u) = bsc::locate_parameter_knots(&self.knots, newu2, self.periodic, 1, nk);
-        if (self.knots[index2 as usize] - u).abs() <= eps || index2 == index1 {
-            index2 += 1;
-        }
+        let index1 = knot_at(&self.knots, newu1, self.periodic, eps, 0)?;
+        let index2 = knot_at(&self.knots, newu2, self.periodic, eps, index1)?;
         let nbknots = (index2 - index1 + 1) as usize;
         if du > 0.0 {
             du = newu1 - u1;
