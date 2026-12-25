@@ -1,5 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! `BOPAlgo_MakerVolume` against OCCT (`oracle/bop_maker_volume.cpp`).
+//! `BOPAlgo_MakerVolume` against OCCT (`oracle/bop_maker_volume.cpp`). `CASE` picks one case; with `OCCT_DUMP` set to a
+//! folder both texts of a result that differs are written there.
 
 use occt_bop::MakerVolume;
 use occt_testkit::{f, golden};
@@ -68,6 +69,12 @@ fn volumes_as_occt() {
                 None => {
                     let keys: Vec<&str> =
                         ["e", "w", "s", "f", "h", "g", "d"].into_iter().filter(|k| port[*k] != r["r"][*k]).collect();
+                    if let Some(d) = std::env::var_os("OCCT_DUMP") {
+                        let d = std::path::PathBuf::from(d);
+                        for (side, v) in [("port", &port), ("occt", &r["r"])] {
+                            std::fs::write(d.join(format!("mv_{n}.{side}.brep")), v["s"].as_str().unwrap_or("")).unwrap();
+                        }
+                    }
                     other.push(format!("{n} {}: {keys:?}", r["o"]));
                 }
             }
