@@ -217,6 +217,11 @@ impl Mesher<'_> {
             points.iter().for_each(|p| splitter.add_point(p));
             wires.push(points);
         }
+        // Other than OCCT (DEPARTURES.md): an outline that goes beyond the bounds of the surface says where the face is, and the
+        // surface goes on there. OCCT cuts the range off at the bounds, and the rest of the face gets no nodes.
+        if !crate::as_occt() && splitter.is_beyond_bounds() {
+            splitter.is_extended = is_on_continuation(splitter, face, self.face_idx, self.edges);
+        }
         splitter.adjust_range()?;
         if !splitter.is_valid {
             face.set_status(STATUS_FAILURE);
@@ -595,6 +600,25 @@ impl Mesher<'_> {
         // (BRepLib::UpdateDeflection measures it once the polygons are there.)
         add_in_face(&face.face, t)
     }
+}
+
+/// Whether the points of the edges of a face lie on its surface where that is asked for them, beyond its bounds too. They do
+/// not where a curve in the parameters is damaged. A ball ends at its poles.
+fn is_on_continuation(splitter: &RangeSplitter, face: &FaceData, face_idx: usize, edges: &[EdgeData]) -> bool {
+    if splitter.kind == SplitterKind::Sphere {
+        return false;
+    }
+    for &(e, _) in face.wires.iter().flat_map(|w| &w.edges) {
+        let edge = &edges[e];
+        let tolerance = 2.0 * splitter.face_tolerance.max(splitter.face_deflection).max(bt::tolerance_edge(&edge.edge));
+        for side in edge.pcurves_on(face_idx) {
+            let mut points = edge.curve.points.iter().zip(&edge.pcurves[side].points);
+            if !points.all(|(p, uv)| splitter.point(uv).is_ok_and(|q| q.distance(p) <= tolerance)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// What BRepMesh_DelaunayDeflectionControlMeshAlgo remembers.

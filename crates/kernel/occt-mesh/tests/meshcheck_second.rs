@@ -122,7 +122,6 @@ fn outlines_with_small_loops() {
 /// The outline of a face on a ball that goes to 10000 rad in one corner (a damaged pcurve). OCCT keeps the nodes on the
 /// ball. With 2147483647 there, one number of a .brep file, the nodes fill the memory and the program ends.
 #[test]
-#[ignore = "fault: nodes all the way to the end of the outline, without a limit"]
 fn an_outline_far_beyond_a_ball() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ball = make_face::sphere(&Sphere::new(Ax3::default(), 10.0).unwrap());
@@ -143,14 +142,21 @@ fn an_outline_far_beyond_a_ball() {
     assert!(ours < 100 * occt, "{ours} nodes, {occt} by OCCT's rules");
 }
 
-/// An edge on a closed spline whose range has no end, one number of a .brep file. OCCT crashes too.
+/// Edges on splines whose range has no end, or one very far away: one number of a .brep file. OCCT crashes, never ends or
+/// fills the memory.
 #[test]
-#[ignore = "fault: index out of bounds in BSplineCurve::segment, from the box of the edge"]
 fn an_edge_without_an_end_is_an_error() {
-    let poles = (0..8).map(|i| Pnt::new((i as f64 * 0.8).cos(), (i as f64 * 0.8).sin(), 0.0)).collect();
-    let knots = (0..9).map(f64::from).collect();
-    let curve = BSplineCurve::new(poles, knots, vec![1; 9], 3, true).unwrap();
-    let edge = MakeEdge::curve(&Arc::new(curve.into())).unwrap().edge().unwrap().clone();
-    Builder.range(&edge, 2.0, f64::INFINITY, false).unwrap();
-    assert!(IncrementalMesh::perform(&edge, Parameters { in_parallel: false, ..Parameters::default() }).is_err());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for is_closed in [false, true] {
+        let poles = (0..8).map(|i| Pnt::new((i as f64 * 0.8).cos(), (i as f64 * 0.8).sin(), 0.0)).collect();
+        let (nb, mults) = if is_closed { (9, vec![1; 9]) } else { (6, vec![4, 1, 1, 1, 1, 4]) };
+        let knots = (0..nb).map(f64::from).collect();
+        let curve = Arc::new(BSplineCurve::new(poles, knots, mults, 3, is_closed).unwrap().into());
+        for end in [1e100, f64::INFINITY, f64::NAN] {
+            let edge = MakeEdge::curve(&curve).unwrap().edge().unwrap().clone();
+            Builder.range(&edge, 2.0, end, false).unwrap();
+            let mesh = IncrementalMesh::perform(&edge, Parameters { in_parallel: false, ..Parameters::default() });
+            assert!(mesh.is_err() || mesh.is_ok_and(|m| m.status_flags() != 0), "closed {is_closed}, to {end}");
+        }
+    }
 }
