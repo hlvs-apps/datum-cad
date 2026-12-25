@@ -156,8 +156,12 @@ impl OcctCtx {
         let (at, generation) = (h & SLOT_MASK, h >> SLOT_BITS);
         match self.slots.get(at) {
             Some(slot) if slot.generation as usize == generation => Ok(slot),
-            None if generation >= self.epoch as usize => fail!("geometry handle out of range"),
-            _ => fail!("geometry handle is stale: its shape was released by an arena truncate"),
+            None if generation >= self.epoch as usize => {
+                fail!(whole "geometry handle out of range")
+            }
+            _ => {
+                fail!(whole "geometry handle is stale: its shape was released by an arena truncate")
+            }
         }
     }
 

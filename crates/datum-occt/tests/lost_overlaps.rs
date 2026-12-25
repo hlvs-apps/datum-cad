@@ -1008,6 +1008,9 @@ fn a_search_that_gave_up_is_no_proof() {
 // Value: protects=a plane that cuts a twisted wall in two separate lines is seen to cut both; fails_when=the
 // normals of a patch are taken from neighbouring poles alone: one flat-looking patch then counts as crossed
 // once; why_new=the pairs above are round; seam=Sheet::cone_about, cross; no_claim=what a boolean makes of it
+// (It asks the search that the C++ side has beside its kernel, for every line. What the Rust kernel makes of twisted walls
+// is in `boolean_operands.rs`.)
+#[cfg(not(feature = "rust-kernel"))]
 #[test]
 fn a_twisted_wall_is_crossed_twice() {
     let mut b = backend();

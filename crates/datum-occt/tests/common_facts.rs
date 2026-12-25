@@ -190,8 +190,9 @@ fn a_common_measured_with_the_facts_is_the_common_measured_without() {
         }
     }
     // The facts were used, and the measurements cover real overlaps (the B16 path).
+    // (The Rust kernel checks no boolean against its operands, so there is none to skip.)
     assert!(
-        skipped > 100,
+        cfg!(feature = "rust-kernel") || skipped > 100,
         "{skipped} of {measured} booleans skipped the check"
     );
     assert!(overlaps > 40, "{overlaps} overlaps of {measured}");
@@ -436,7 +437,10 @@ fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
         }
     }
     // The batch's facts hold the box's and the rod's solids, whatever the number of queries.
-    assert_eq!(held, [2, 2], "shapes the batch's facts held");
+    // (The Rust kernel has no facts of a batch.)
+    if !cfg!(feature = "rust-kernel") {
+        assert_eq!(held, [2, 2], "shapes the batch's facts held");
+    }
     // An exact-pairs batch over the mesh likewise: the box's solid only.
     let pairs: Vec<(Handle, Handle, bool)> = (0..6).map(|_| (mesh, cube, false)).collect();
     datum_occt::measure_commons_by_reference(true);
@@ -447,9 +451,9 @@ fn a_batch_over_a_mesh_keeps_only_the_shapes_its_queries_share() {
         for p in b.exact_pairs_on(&pairs, 1e-6, threads) {
             assert_eq!(p.common.as_ref().map(bits).expect("measured"), one);
         }
-        assert_eq!(
-            datum_occt::last_operand_facts_shapes(),
-            1,
+        // (The Rust kernel has no facts of a batch: the context keeps what it knows of a shape.)
+        assert!(
+            cfg!(feature = "rust-kernel") || datum_occt::last_operand_facts_shapes() == 1,
             "{threads} threads"
         );
     }

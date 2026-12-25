@@ -17,7 +17,7 @@ use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::operands::{Operands, Piece, Placed};
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
-use crate::volumes::{area_of, centre_of, volume_of};
+use crate::volumes::{area_of, centre_of, in_tolerances, volume_of};
 
 /// What the queries of one batch learn about the operands they share. (Nothing: the context keeps that in its
 /// [`Operands`], for all queries.)
@@ -123,22 +123,49 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
         }
     }
     let shared = in_both(from_ref(a), from_ref(b))?;
-    let most = a.known.volume()?.min(b.known.volume()?);
-    if shared.volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
-        fail!(
-            "the boolean says that they share {} mm3, and one has only {most}",
-            shared.volume
-        );
+    let [least, most] = shared_bounds(a, b, shared.volume)?;
+    let volume = shared.volume;
+    if volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
+        fail!("the boolean says that they share {volume} mm3, and one of them has only {most}");
     }
-    if shared.volume <= NOTHING_SHARED {
+    if volume < 0.99 * least {
+        fail!("the boolean says that they share {volume} mm3, and it is more than {least:.3}");
+    }
+    if volume <= NOTHING_SHARED {
         // (Then a collision would pass for none.)
         if let Some(place) = crossing(&a.known.body, &b.known.body, &a.towards(b))? {
             let p = place.points[0].transformed(a.place().transformation());
             let (x, y, z) = (p.x(), p.y(), p.z());
-            fail!("the boolean says that they share nothing, but their faces cross at ({x:.4}, {y:.4}, {z:.4})");
+            fail!(
+                "the boolean says that they share nothing, but their faces cross at \
+                 ({x:.4}, {y:.4}, {z:.4})"
+            );
         }
     }
     Ok(shared)
+}
+
+/// Bounds (mm³) of what two solids share that are cheap to see. The least is the largest ball that lies in both around
+/// the middle of one of them, or around the middle of the part that `volume`, what a boolean says, leaves out: a
+/// boolean that takes one for apart from the other is far below. The most is all of the smaller one.
+fn shared_bounds(a: &Placed, b: &Placed, volume: f64) -> Answer<[f64; 2]> {
+    let most = a.known.volume()?.min(b.known.volume()?);
+    let mut least = 0.0f64;
+    // (Nobody asks further if the boolean says that they share most of one.)
+    if volume < 0.5 * most {
+        let there = b.towards(a);
+        for (solid, other, to) in [(a, b, there), (b, a, a.towards(b))] {
+            for p in solid.known.middles()? {
+                let q = p.transformed(&to);
+                let room = other
+                    .known
+                    .room_around(&q)?
+                    .min(solid.known.room_around(&p)?);
+                least = least.max(4.0 / 3.0 * std::f64::consts::PI * room.powi(3));
+            }
+        }
+    }
+    Ok([least, most])
 }
 
 /// What two bodies share. An error of `what` where one is no body and may meet the other.
@@ -238,7 +265,7 @@ fn overlapping(pieces: &[Piece], partners: &[Vec<usize>]) -> Answer<(Vec<Vec<usi
 }
 
 impl OcctCtx {
-    fn operand(&self, h: usize) -> Answer<Placed> {
+    pub(crate) fn operand(&self, h: usize) -> Answer<Placed> {
         self.operands.of(self.shape(h)?)
     }
 
@@ -469,6 +496,8 @@ struct Overlap {
 const SLIVER: f64 = 1e-3;
 
 impl Overlap {
+    /// (The faces of a body that comes from a boolean meet its edges to their tolerances. What that hides is told as the
+    /// error.)
     fn of(shared: &Shared) -> Answer<Overlap> {
         let Some(body) = &shared.body else {
             return Ok(Overlap::unknown(shared.volume));
@@ -478,7 +507,11 @@ impl Overlap {
         let thin = shared.volume <= 0.5 * SLIVER * area_of(body)?;
         Ok(Overlap {
             volume: shared.volume,
-            error: if thin { shared.volume } else { 0.0 },
+            error: if thin {
+                shared.volume
+            } else {
+                in_tolerances(body)?
+            },
             centre: [centre.x(), centre.y(), centre.z()],
             around: [x0, y0, z0, x1, y1, z1],
         })
