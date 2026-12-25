@@ -144,7 +144,7 @@ fn a_ball_through_the_pole_of_another_one() {
     let (mut wrong, mut nb) = (Vec::new(), 0);
     for i in 0..16 {
         // From the pole of the big one to the middle of the small one.
-        let (round, up) = (f64::from(i) * 0.7854, 0.3 * f64::from(i % 5));
+        let (round, up) = (f64::from(i) * PI / 4., 0.3 * f64::from(i % 5));
         let at = [small * round.cos() * up.cos(), small * round.sin() * up.cos(), -big - small * up.sin()];
         let d = at.iter().map(|x| x * x).sum::<f64>().sqrt();
         let both = PI * (big + small - d).powi(2) * (d * d + 2. * d * (big + small) - 3. * (big - small).powi(2)) / (12. * d);

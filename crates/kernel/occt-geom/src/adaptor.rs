@@ -856,9 +856,10 @@ fn offset_dn3_aliased(o: &OffsetData, u: f64) -> Result<Vec3> {
 
 // ---------------------------------------------------------------------------------------------- BSplCLib::Intervals
 
-/// How far from the first period of a curve a range may go. OCCT counts the periods one by one and takes the memory for all of
-/// them, or adds a period to a number that is so large that it stays the same.
+/// How many periods a range may hold, and how many may lie between it and the first one. OCCT takes the memory for all of
+/// them, and counts them one by one, or for ever if a number is so large that a period does not change it.
 const MAX_PERIODS: f64 = 10_000.;
+const FARTHEST_PERIOD: f64 = 1e7;
 
 /// BSplCLib::Intervals: the number of intervals of continuity `continuity` of a B-spline on [first, last], and
 /// (when `fill`) their `n + 1` bounds. The fill loops keep OCCT's running index.
@@ -895,7 +896,8 @@ pub(crate) fn bspl_intervals(
         let lower = knots[0];
         let upper = knots[knots.len() - 1];
         period = upper - lower;
-        if first < lower - MAX_PERIODS * period || last > upper + MAX_PERIODS * period {
+        let is_far = |u: f64| u < lower - FARTHEST_PERIOD * period || u > upper + FARTHEST_PERIOD * period;
+        if last - first > MAX_PERIODS * period || is_far(first) || is_far(last) {
             return Err(Error::Range("BSplCLib::Intervals: a range of too many periods"));
         }
         while cur_first < lower {
