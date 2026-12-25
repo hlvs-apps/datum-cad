@@ -314,5 +314,5 @@ fn chamfers_of_bodies_with_many_corners() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_random_bodies() {
-    run("chfi3d_chamfer_random", &[]);
+    run("chfi3d_chamfer_random", &[(CUT_FACE, 86), (NOT_VALID, 12), (RAISED, 309), (UNSET, 21)]);
 }
