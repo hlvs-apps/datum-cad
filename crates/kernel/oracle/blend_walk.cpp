@@ -118,6 +118,36 @@ static double nearest(const occ::handle<BRepAdaptor_Surface>& s, const occ::hand
   return w;
 }
 
+/// The arcs of every face and their vertices: ends, points and tangents, parameter and resolution of the vertices.
+static std::string domains(const TopTools_IndexedMapOfShape& faces) {
+  std::string s = "[";
+  for (int i = 1; i <= faces.Extent(); i++) {
+    occ::handle<BRepAdaptor_Surface> hs = new BRepAdaptor_Surface(TopoDS::Face(faces(i).Oriented(TopAbs_FORWARD)));
+    occ::handle<BRepTopAdaptor_TopolTool> d = new BRepTopAdaptor_TopolTool(hs);
+    std::vector<double> v;
+    for (d->Init(); d->More(); d->Next()) {
+      occ::handle<Adaptor2d_Curve2d> c = d->Value();
+      double a = c->FirstParameter(), b = c->LastParameter();
+      v.push_back(a);
+      v.push_back(b);
+      for (double w : {a, 0.3 * a + 0.7 * b, b}) {
+        gp_Pnt2d p;
+        gp_Vec2d t;
+        c->D1(w, p, t);
+        for (double x : {p.X(), p.Y(), t.X(), t.Y()}) v.push_back(x);
+      }
+      d->Initialize(c);
+      for (d->InitVertexIterator(); d->MoreVertex(); d->NextVertex()) {
+        v.push_back(d->Vertex()->Parameter(c));
+        v.push_back(d->Vertex()->Resolution(c));
+      }
+    }
+    if (i > 1) s += ",";
+    s += arr(v);
+  }
+  return s + "]";
+}
+
 struct Beside {
   TopoDS_Edge e;
   int ie, f1, f2;
@@ -134,12 +164,14 @@ int main(int argc, char** argv) {
 
   int ncase = 0;
   auto want = [&](int every) { return !small || ncase % every == 0; };
-  for (auto& [name, solid] : solids()) {
+  for (auto& [name, built] : solids()) {
+    Written written = asWritten(built);
+    const TopoDS_Shape& solid = written.shape;
     if (small && name != "box" && name != "plate" && name != "ridge" && name != "boss" && name != "cone") continue;
-    out.case_("{\"kind\":\"solid\",\"name\":" + str(name) + ",\"brep\":" + brep(solid) + "}");
     TopTools_IndexedMapOfShape faces, edges;
     TopExp::MapShapes(solid, TopAbs_FACE, faces);
     TopExp::MapShapes(solid, TopAbs_EDGE, edges);
+    out.case_("{\"kind\":\"solid\",\"name\":" + str(name) + ",\"brep\":" + brep(written) + ",\"domains\":" + domains(faces) + "}");
     TopTools_IndexedDataMapOfShapeListOfShape ef;
     TopExp::MapShapesAndAncestors(solid, TopAbs_EDGE, TopAbs_FACE, ef);
     std::vector<Beside> all;
@@ -174,17 +206,17 @@ int main(int argc, char** argv) {
         gp_Pnt p;
         gp_Vec t;
         sp.el->D1(pdep, p, t);
-        for (int what = 0; what < 9; what++) {
-          double r = what == 1 ? 1.3 : 0.6;
+        for (int what = 0; what < 12; what++) {
+          double r = what == 1 ? 1.3 : what == 9 ? 2.1 : what == 10 ? 2.9 : what == 11 ? 0.05 : 0.6;
           ncase++;
-          if (!want(11)) continue;
+          if (!want(23)) continue;
           math_Vector sol(1, 4), start(1, 4);
           if (!beside(b.F1, b.s1, p, t, r, sol(1), sol(2)) || !beside(b.F2, b.s2, p, t, r, sol(3), sol(4))) continue;
           start = sol;
           std::unique_ptr<Blend_Function> f;
           std::unique_ptr<Blend_FuncInv> fi;
-          const char* names[] = {"const_rad", "const_rad", "const_rad_quasi", "const_rad_poly", "evol_rad", "evol_rad_s", "chamfer", "ch_asym", "const_throat"};
-          if (what <= 3) {
+          const char* names[] = {"const_rad", "const_rad", "const_rad_quasi", "const_rad_poly", "evol_rad", "evol_rad_s", "chamfer", "ch_asym", "const_throat", "const_rad", "const_rad", "const_rad"};
+          if (what <= 3 || what >= 9) {
             auto q = std::make_unique<BlendFunc_ConstRad>(b.s1, b.s2, sp.el);
             auto qi = std::make_unique<BlendFunc_ConstRadInv>(b.s1, b.s2, sp.el);
             q->Set(r, b.choix);
@@ -242,7 +274,7 @@ int main(int argc, char** argv) {
             s += ",\"first\":[" + std::to_string(ok) + "," + std::to_string((int)p1) + "," + std::to_string((int)p2) + "],\"sol\":" + arr({sol(1), sol(2), sol(3), sol(4)});
             if (ok) {
               BRepBlend_Walking w2(b.s1, b.s2, d1, d2, sp.el);
-              w2.Perform(*f, *fi, pdep, sp.last, (sp.last - sp.first) / 8., TOL3D, tolguide, sol, 0.02 * r, false);
+              w2.Perform(*f, *fi, pdep, sp.last, (sp.last - sp.first) / (what == 9 ? 20. : 8.), TOL3D, tolguide, sol, 0.02 * r, false);
               s += std::string(",\"done\":") + (w2.IsDone() ? "true" : "false");
               if (w2.IsDone()) {
                 w2.Complete(*f, *fi, sp.first);
@@ -302,7 +334,7 @@ int main(int argc, char** argv) {
           law->Set(sp.first, r, sp.last, 1.1 * r);
           for (auto& [k2, e2] : arcs(b.F2, b.e)) {
             ncase++;
-            if (!want(5)) continue;
+            if (!want(9)) continue;
             occ::handle<BRepTopAdaptor_TopolTool> d1 = new BRepTopAdaptor_TopolTool(b.s1), d2 = new BRepTopAdaptor_TopolTool(b.s2);
             occ::handle<Adaptor2d_Curve2d> pc2 = arcOf(d2, k2);
             TopoDS_Face Fr = other(e2, b.F2);

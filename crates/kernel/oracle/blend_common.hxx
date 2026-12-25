@@ -18,6 +18,7 @@
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <ChFi3d.hxx>
 #include <ChFiDS_ElSpine.hxx>
@@ -159,11 +160,26 @@ inline bool beside(const TopoDS_Face& f, const occ::handle<BRepAdaptor_Surface>&
   return false;
 }
 
-inline std::string brep(const TopoDS_Shape& s) {
-  std::ostringstream os;
-  BRepTools::Write(s, os);
-  std::string t = os.str(), r = "\"";
-  for (char c : t) {
+/// The text of a shape, which has 15 digits, and the shape that comes out when the text is read: the Rust test reads the
+/// same text.
+struct Written {
+  std::string text;
+  TopoDS_Shape shape;
+};
+inline Written asWritten(const TopoDS_Shape& s) {
+  std::stringstream io;
+  BRepTools::Write(s, io);
+  Written w;
+  w.text = io.str();
+  BRep_Builder b;
+  BRepTools::Read(w.shape, io, b);
+  return w;
+}
+
+/// The text as a JSON string.
+inline std::string brep(const Written& w) {
+  std::string r = "\"";
+  for (char c : w.text) {
     if (c == '\n') r += "\\n";
     else if (c == '"' || c == '\\') { r += '\\'; r += c; }
     else r += c;

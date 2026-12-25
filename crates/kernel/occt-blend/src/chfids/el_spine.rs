@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use occt_brepadaptor::curve::SpineCurve;
+use occt_brepadaptor::CurveAdaptor;
 use occt_extrema::CurveTool;
 use occt_geom::{
     BSplineCurve, BezierCurve, Curve, CurveD1, CurveD2, CurveD3, CurveType, GeomAdaptorCurve, Shape as GeomAbsShape,
@@ -163,6 +165,12 @@ impl ChFiDSElSpine {
 
     pub fn curve(&self) -> &GeomAdaptorCurve {
         &self.curve
+    }
+
+    /// The spine as an `Adaptor3d_Curve` with its bounds and its period, which the blend functions take as their guide.
+    pub fn adaptor(&self) -> CurveAdaptor {
+        let period = self.periodic.then_some(self.period);
+        SpineCurve::new(self.curve.clone(), self.pfirst, self.plast, period).into()
     }
 
     pub fn previous(&self) -> Option<&Arc<ChFiDSSurfData>> {

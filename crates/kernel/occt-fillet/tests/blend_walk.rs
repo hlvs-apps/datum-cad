@@ -68,7 +68,7 @@ fn surface(f: &Face) -> SurfaceAdaptor {
 fn setup(solid: &Solid, c: &Value) -> Setup {
     let (f1, f2) = (solid.face(&c["faces"][0]), solid.face(&c["faces"][1]));
     let e = solid.edge(&c["edge"]);
-    let curve = occt_topo::brep::tool::curve(&e).0;
+    let curve = occt_topo::brep::tool::curve_transformed(&e).unwrap().0;
     let range = fs(&c["range"]);
     let mut el = ChFiDSElSpine::new();
     el.set_curve((*curve.unwrap()).clone()).unwrap();
@@ -77,7 +77,7 @@ fn setup(solid: &Solid, c: &Value) -> Setup {
     if c["periodic"].as_bool().unwrap() {
         el.set_periodic(true);
     }
-    let guide = CurveAdaptor::Geom(el.curve().clone());
+    let guide = el.adaptor();
     let tolguide = el.resolution(TOL3D);
     Setup {
         s1: surface(&f1),
@@ -139,6 +139,9 @@ impl Cmp<'_> {
     }
     fn nums(&mut self, what: &str, rust: &[f64], occt: &Value) {
         let occt = fs(occt);
+        if std::env::var_os("BLEND_TRACE").is_some() && rust != occt {
+            eprintln!("{} {what}:\n  rust {rust:?}\n  occt {occt:?}", self.name);
+        }
         if rust.len() != occt.len() {
             return self.say(format!("{what}: {} numbers, OCCT {}", rust.len(), occt.len()));
         }
@@ -306,7 +309,7 @@ fn between_surfaces(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         return Ok(());
     }
     let mut w = walker();
-    let step = (s.last - s.first) / 8.0;
+    let step = (s.last - s.first) / if r == 2.1 { 20.0 } else { 8.0 };
     w.perform(&mut *func, &mut *inv, s.pdep, s.last, step, TOL3D, s.tolguide, &sol, 0.02 * r, false)?;
     if !c.same("done", w.is_done(), v["done"].as_bool().unwrap()) || !w.is_done() {
         return Ok(());
@@ -493,6 +496,27 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
     Ok(())
 }
 
+fn domain_numbers(f: &Face) -> Vec<f64> {
+    let d = Domain::from_face(f).unwrap();
+    let mut v = Vec::new();
+    for a in d.arcs() {
+        let c = a.curve();
+        let (first, last) = (c.first_parameter(), c.last_parameter());
+        v.extend([first, last]);
+        for w in [first, 0.3 * first + 0.7 * last, last] {
+            let r = c.d1(w).unwrap();
+            v.extend([r.p.x(), r.p.y(), r.d1.x(), r.d1.y()]);
+        }
+        d.init_vertex_iterator(a).unwrap();
+        while d.more_vertex() {
+            let x = d.vertex().unwrap();
+            v.extend([x.parameter(a).unwrap(), x.resolution(a).unwrap()]);
+            d.next_vertex();
+        }
+    }
+    v
+}
+
 fn run(file: &str) -> Report {
     let mut rep = Report { ag: Agreement::default(), wrong: Vec::new(), cases: 0, good: 0 };
     let mut solids: BTreeMap<String, Solid> = BTreeMap::new();
@@ -503,6 +527,17 @@ fn run(file: &str) -> Report {
             let (mut faces, mut edges) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
             map_shapes(&shape, ShapeEnum::Face, &mut faces);
             map_shapes(&shape, ShapeEnum::Edge, &mut edges);
+            let name = format!("#{n} domains of {}", v["name"].as_str().unwrap());
+            let mut c = Cmp { name, ag: &mut rep.ag, bad: None };
+            for (i, want) in v["domains"].as_array().unwrap().iter().enumerate() {
+                let f = Face::try_from(faces.find_key(i + 1).oriented(Orientation::Forward)).unwrap();
+                c.nums(&format!("face {}", i + 1), &domain_numbers(&f), want);
+            }
+            rep.cases += 1;
+            match c.bad {
+                Some(b) => rep.wrong.push(format!("{}: {b}", c.name)),
+                None => rep.good += 1,
+            }
             solids.insert(v["name"].as_str().unwrap().to_string(), Solid { faces, edges });
             continue;
         }
@@ -538,6 +573,12 @@ fn run(file: &str) -> Report {
     let show = std::env::var("BLEND_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(25);
     rep.wrong.iter().take(show).for_each(|w| eprintln!("  {w}"));
     rep
+}
+
+#[test]
+fn walkers_on_a_few_solids() {
+    let r = run("blend_walk");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
 }
 
 #[test]
