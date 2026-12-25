@@ -29,6 +29,7 @@
 #     no=N                    the number of the parameter in messages, if it is another one
 #     enum2, sublist, points  other words in the messages about a wrong enumeration or list; at least one item
 #     nl, flat                a grid whose rows begin on new lines but whose lines are not torn; one without either
+#     part=NAME               the name of a row of a grid in messages, if it is another one
 #     skipnull, asint         null items are left out; a truth value is written as a number
 #
 # "Fail" and "NUL REF" messages end up in a written file, as comments, so the names in them count.

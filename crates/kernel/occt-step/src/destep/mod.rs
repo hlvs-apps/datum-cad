@@ -270,10 +270,11 @@ impl Parameters {
     /// `InitFromStatic` with the values that `Interface_Static` has when nobody sets any: what `STEPControl_Reader`,
     /// `STEPControl_Writer` and the `STEPCAFControl` classes work with.
     ///
-    /// The four flags `write.color`, `write.name`, `write.layer` and `write.props` do not exist there and read as 0.
-    /// `STEPCAFControl_Writer` does not ask them.
+    /// `read.iges.bspline.continuity` only exists once the IGES reader was used, and the four flags `write.color`,
+    /// `write.name`, `write.layer` and `write.props` never do: they read as 0. `STEPCAFControl_Writer` does not ask them.
     pub fn from_static() -> Self {
         Self {
+            read_bspline_continuity: 0,
             read_precision_val: 1e-3,
             encode_reg_angle: 0.01 * 180.0 / std::f64::consts::PI,
             write_precision_val: 1e-3,

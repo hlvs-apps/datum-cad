@@ -6,5 +6,6 @@ pub mod error;
 pub mod interface;
 pub mod step_data;
 pub mod step_file;
+pub mod step_tidy;
 
 pub use error::{OrNull, Result, StepError};

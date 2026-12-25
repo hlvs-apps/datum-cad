@@ -3,6 +3,7 @@
 //
 //   step_rewrite OUT_FOLDER FILE...   writes OUT_FOLDER/<n>.stp for each file and prints a line for each:
 //                                     n, status, entities, fails of the file, seconds to read, seconds to write
+//   step_rewrite --tidy OUT_FOLDER FILE...   the same, with the duplicates taken out between reading and writing
 //   step_rewrite --json FILE...       prints the inputs and the results as a golden, every byte as a character
 // Each file is read by a process of its own, since OCCT crashes on some that are wrong: then there is no line for it.
 #include <chrono>
@@ -17,11 +18,14 @@
 
 #include <Interface_Check.hxx>
 #include <STEPControl_Controller.hxx>
+#include <STEPControl_Reader.hxx>
 #include <STEPEdit.hxx>
 #include <StepData_Protocol.hxx>
 #include <StepData_StepModel.hxx>
 #include <StepData_StepWriter.hxx>
 #include <StepFile_Read.hxx>
+#include <StepTidy_DuplicateCleaner.hxx>
+#include <XSControl_WorkSession.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Standard_Failure.hxx>
@@ -50,6 +54,11 @@ static std::string contents(const char* path) {
 }
 
 int main(int argc, char** argv) {
+  const bool tidy = argc > 1 && std::string(argv[1]) == "--tidy";
+  if (tidy) {
+    ++argv;
+    --argc;
+  }
   const bool as_json = argc > 1 && std::string(argv[1]) == "--json";
   if (as_json) {
     std::printf("{\"oracle\":\"step_rewrite\",\"occt\":\"8.0.2\",\"cases\":[\nnull");
@@ -76,6 +85,14 @@ int main(int argc, char** argv) {
       status = StepFile_Read(argv[i], nullptr, model, protocol);
     } catch (const Standard_Failure&) {
       status = 2;
+    }
+    // Clears the model at its end.
+    const Handle(XSControl_WorkSession) session = STEPControl_Reader().WS();
+    if (tidy && status == 0) {
+      session->SetModel(model);
+      session->ComputeGraph();
+      StepTidy_DuplicateCleaner(session).Perform();
+      model = Handle(StepData_StepModel)::DownCast(session->Model());
     }
     const auto t1 = clock::now();
     if (as_json) {
