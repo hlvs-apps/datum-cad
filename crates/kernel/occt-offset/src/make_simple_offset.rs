@@ -231,7 +231,10 @@ impl MakeSimpleOffset {
         let mut exp_ce = Explorer::find(new_faces.as_shape(), ShapeEnum::Edge);
         while exp_ce.more() {
             if let Ok(curr_edge) = Edge::try_from(exp_ce.current().clone()) {
-                sfe.fix_same_parameter(&curr_edge, precision::confusion());
+                if sfe.fix_same_parameter(&curr_edge, precision::confusion()).is_err() {
+                    self.error = SimpleOffsetStatus::ErrorWallFaceComputation;
+                    return false;
+                }
             }
             exp_ce.next();
         }
