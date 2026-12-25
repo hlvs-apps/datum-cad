@@ -7,7 +7,8 @@
 //! `TopOpeBRepTool_HBoxTool.{hxx,cxx}`.
 
 use occt_bnd::BndBox;
-use occt_topo::Shape;
+use occt_extrema2::brep_bnd;
+use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::error::{Error, Result};
 use crate::maps::IndexedMapOfOrientedShape;
@@ -38,12 +39,31 @@ impl HBoxTool {
 
     /// `AddBox(S)`.
     pub fn add_box(&mut self, s: &Shape) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepTool_HBoxTool::AddBox"))
+        if !self.has_box(s) {
+            let b = Self::compute_box(s)?;
+            self.keys.add(s);
+            self.boxes.push(b);
+        }
+        Ok(())
     }
 
-    /// `ComputeBox(S, B)`.
+    /// `AddBoxes(S, TS, TA = TopAbs_SHAPE)`: the boxes of the subshapes of type `ts` that are not in one of type `ta`.
+    pub fn add_boxes(&mut self, s: &Shape, ts: ShapeEnum, ta: ShapeEnum) -> Result<()> {
+        for ss in Explorer::new(s, ts, ta) {
+            self.add_box(&ss)?;
+        }
+        Ok(())
+    }
+
+    /// `ComputeBox(S, B)`: of a vertex, an edge, a face, a solid or a compound.
     pub fn compute_box(s: &Shape) -> Result<BndBox> {
-        Err(Error::NotImplemented("TopOpeBRepTool_HBoxTool::ComputeBox"))
+        use ShapeEnum::{Compound, Edge, Face, Solid, Vertex};
+        if s.is_null() || !matches!(s.shape_type(), Vertex | Edge | Face | Solid | Compound) {
+            return Err(Error::Program("HBT::ComputeBox : invalid type"));
+        }
+        let mut b = BndBox::default();
+        brep_bnd::add(s, &mut b)?;
+        Ok(b)
     }
 
     /// `Box(S)`: computes the box when it is not there.

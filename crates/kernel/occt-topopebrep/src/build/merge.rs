@@ -7,11 +7,15 @@
 //! `TopOpeBRepBuild_Merge.cxx`.
 
 use occt_check::{Analyzer, Status};
-use occt_topo::{Shape, State};
+use occt_topo::topods::Iterator;
+use occt_topo::{
+    top_exp, topods, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum, State,
+};
 
-use crate::build::{Builder, EdgeBuilder, FaceBuilder, SolidBuilder};
+use crate::build::{reverse, top_type, Builder, EdgeBuilder, FaceBuilder, ShellFaceSet, SolidBuilder};
 use crate::ds::ListOfShapeOn1State;
 use crate::error::{Error, Result};
+use crate::tool::ShapeExplorer;
 
 impl Builder {
     /// `Merged(S, ToBuild)`: the shapes that `S` became.
@@ -42,30 +46,182 @@ impl Builder {
     }
 }
 
-/// `CorrectEdgeOrientation`, TopOpeBRepBuild_Merge.cxx line 48.
-pub(crate) fn correct_edge_orientation(a_wire: &mut Shape) -> Result<()> {
-    Err(Error::NotImplemented("CorrectEdgeOrientation"))
+/// The children of a shape, without its location and orientation.
+fn children(s: &Shape) -> Vec<Shape> {
+    let mut l = Vec::new();
+    let mut it = Iterator::new(s, false, false);
+    while it.more() {
+        l.push(it.value().clone());
+        it.next();
+    }
+    l
 }
 
-/// `CorrectUnclosedWire`, TopOpeBRepBuild_Merge.cxx line 138.
-pub(crate) fn correct_unclosed_wire(a_wire: &mut Shape) -> Result<()> {
-    Err(Error::NotImplemented("CorrectUnclosedWire"))
+/// `CorrectEdgeOrientation`: puts the edges of a wire in a row from the first one on, forwards and backwards, and
+/// reverses those that lie the other way round. Edges that touch nothing come last.
+fn correct_edge_orientation(a_wire: &mut Shape) -> Result<()> {
+    let mut edge_list = children(a_wire);
+    if edge_list.len() <= 1 {
+        return Ok(());
+    }
+    let first = edge_list.remove(0);
+    let (mut vf, mut vl) = top_exp::vertices(&topods::edge(&first)?, true);
+    let mut true_edge_list = vec![first];
+    let mut append = true;
+    while !edge_list.is_empty() && append {
+        let mut aux_list = Vec::new();
+        for cur_edge in edge_list {
+            append = true;
+            let (v1f, v1l) = top_exp::vertices(&topods::edge(&cur_edge)?, true);
+            if v1f.is_same(&vl) {
+                true_edge_list.push(cur_edge);
+                vl = v1l;
+            } else if v1l.is_same(&vf) {
+                true_edge_list.push(cur_edge);
+                vf = v1f;
+            } else if v1l.is_same(&vl) {
+                true_edge_list.push(cur_edge.reversed());
+                vl = v1f;
+            } else if v1f.is_same(&vf) {
+                true_edge_list.push(cur_edge.reversed());
+                vf = v1l;
+            } else {
+                // Whether the C++ goes round again depends on the last edge alone.
+                append = false;
+                aux_list.push(cur_edge);
+            }
+        }
+        edge_list = aux_list;
+    }
+    true_edge_list.append(&mut edge_list);
+
+    let w = occt_topo::Builder.make_wire();
+    for e in &true_edge_list {
+        occt_topo::Builder.add(&w, e)?;
+    }
+    *a_wire = w.into_shape();
+    Ok(())
+}
+
+/// `CorrectUnclosedWire`: takes the edges with less than two vertices out of a wire, and then those with a vertex that
+/// no other edge has.
+fn correct_unclosed_wire(a_wire: &Shape) -> Result<()> {
+    for e in children(a_wire) {
+        if e.nb_children() <= 1 {
+            occt_topo::Builder.remove(a_wire, &e)?;
+        }
+    }
+    let mut v_elists = IndexedDataMapOfShapeListOfShape::new();
+    top_exp::map_shapes_and_ancestors(a_wire, ShapeEnum::Vertex, ShapeEnum::Edge, &mut v_elists);
+    for elist in v_elists.values() {
+        if let [e] = elist.as_slice() {
+            occt_topo::Builder.remove(a_wire, e)?;
+        }
+    }
+    Ok(())
+}
+
+/// The type of the subshapes of `s` that are split: for a compound, the first of solid, shell, face and edge that is
+/// there. With the explorer that goes through them.
+fn shapes_to_split(s: &Shape) -> (ShapeEnum, ShapeEnum, ShapeExplorer) {
+    let t = top_type(s);
+    let explore = |tex: ShapeEnum| ShapeExplorer::new(s, tex, ShapeEnum::Shape);
+    match t {
+        ShapeEnum::Compound => {
+            for tex in [ShapeEnum::Solid, ShapeEnum::Shell, ShapeEnum::Face] {
+                let ex = explore(tex);
+                if ex.more() {
+                    return (t, tex, ex);
+                }
+            }
+            (t, ShapeEnum::Edge, explore(ShapeEnum::Edge))
+        }
+        ShapeEnum::Wire => (t, ShapeEnum::Edge, explore(ShapeEnum::Edge)),
+        _ => (t, t, explore(t)),
+    }
 }
 
 impl Builder {
-    /// `TopOpeBRepBuild_Builder::MergeShapes`, TopOpeBRepBuild_Merge.cxx line 173.
+    /// `MergeShapes(S1, ToBuild1, S2, ToBuild2)`: splits both shapes and puts their parts with the asked states
+    /// together. One of them may be null.
     pub fn merge_shapes(&mut self, s1: &Shape, to_build1: State, s2: &Shape, to_build2: State) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MergeShapes"))
+        if s1.is_equal(s2) {
+            return Ok(());
+        }
+        self.state1 = to_build1;
+        self.state2 = to_build2;
+        self.shape1 = s1.clone();
+        self.shape2 = s2.clone();
+        self.map_shapes(s1, s2);
+        self.split_section_edges()?;
+        if self.is_k_part() != 0 {
+            return Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MergeKPart"));
+        }
+
+        let mut sfs = ShellFaceSet::new()?;
+        let mut compounds = Vec::new();
+        for (s, to_build, other) in [(s1, to_build1, to_build2), (s2, to_build2, to_build1)] {
+            if s.is_null() {
+                continue;
+            }
+            let (t, tex, mut ex) = shapes_to_split(s);
+            self.split_shapes(&mut ex, to_build, other, &mut sfs, reverse(to_build, other))?;
+            if t == ShapeEnum::Compound {
+                compounds.push((s, to_build, tex));
+            }
+        }
+        // A compound gets what its first subshape became.
+        for (s, to_build, tex) in compounds {
+            let ex = ShapeExplorer::new(s, tex, ShapeEnum::Shape);
+            let l = if ex.more() { self.change_merged(&ex.current().clone(), to_build).clone() } else { continue };
+            *self.change_merged(s, to_build) = l;
+        }
+        self.clear_maps();
+        Ok(())
     }
 
-    /// `TopOpeBRepBuild_Builder::MakeSolids`, TopOpeBRepBuild_Merge.cxx line 373.
+    /// The current shell of the builder.
+    fn shell_of(&self, sobu: &mut SolidBuilder) -> Result<Shape> {
+        if sobu.is_old_shell()? {
+            return sobu.old_shell();
+        }
+        let mut new_shell = Shape::default();
+        self.build_tool.make_shell(&mut new_shell)?;
+        sobu.init_face()?;
+        while sobu.more_face() {
+            self.build_tool.add_shell_face(&mut new_shell, &sobu.face()?)?;
+            sobu.next_face();
+        }
+        Ok(new_shell)
+    }
+
+    /// `MakeSolids(SOBU, L)`: appends the solids of the builder.
     pub fn make_solids(&mut self, sobu: &mut SolidBuilder, l: &mut Vec<Shape>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MakeSolids"))
+        sobu.init_solid();
+        while sobu.more_solid() {
+            let mut new_solid = Shape::default();
+            self.build_tool.make_solid(&mut new_solid)?;
+            sobu.init_shell();
+            while sobu.more_shell() {
+                let mut new_shell = self.shell_of(sobu)?;
+                self.build_tool.closed(&mut new_shell, true)?;
+                self.build_tool.add_solid_shell(&mut new_solid, &new_shell)?;
+                sobu.next_shell();
+            }
+            l.push(new_solid);
+            sobu.next_solid();
+        }
+        Ok(())
     }
 
-    /// `TopOpeBRepBuild_Builder::MakeShells`, TopOpeBRepBuild_Merge.cxx line 408.
+    /// `MakeShells(SOBU, L)`: appends the shells of the first solid of the builder.
     pub fn make_shells(&mut self, sobu: &mut SolidBuilder, l: &mut Vec<Shape>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MakeShells"))
+        sobu.init_shell();
+        while sobu.more_shell() {
+            l.push(self.shell_of(sobu)?);
+            sobu.next_shell();
+        }
+        Ok(())
     }
 
     /// `MakeFaces`: appends the faces of `fabu`, copies of `a_face` with its wires.
@@ -97,7 +253,7 @@ impl Builder {
                     let bca = Analyzer::new(&new_wire, false)?;
                     if !bca.is_valid_shape()? {
                         new_wire.set_free(true);
-                        correct_unclosed_wire(&mut new_wire)?;
+                        correct_unclosed_wire(&new_wire)?;
                         // C++ asks the check made before the correction.
                         let bad = Status::BadOrientationOfSubshape;
                         if bca.result(&new_wire).is_some_and(|r| r.status().contains(&bad)) {
@@ -115,8 +271,17 @@ impl Builder {
         Ok(())
     }
 
-    /// `TopOpeBRepBuild_Builder::MakeEdges`, TopOpeBRepBuild_Merge.cxx line 515.
+    /// `MakeEdges(anEdge, EDBU, L)`: appends the edges of the builder that got a vertex.
     pub fn make_edges(&mut self, an_edge: &Shape, edbu: &mut EdgeBuilder, l: &mut Vec<Shape>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::MakeEdges"))
+        edbu.init_edge();
+        while edbu.more_edge() {
+            if let Some(new) = self.new_edge(an_edge, edbu)? {
+                if !new.added.is_empty() {
+                    l.push(new.edge);
+                }
+            }
+            edbu.next_edge();
+        }
+        Ok(())
     }
 }

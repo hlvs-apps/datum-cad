@@ -8,8 +8,9 @@
 
 use occt_topo::{topods, Face, IndexedDataMapOfShape, Shape};
 
+use crate::build::solid_builder::make_loops;
 use crate::build::{
-    BlockBuilder, BlockIterator, FaceAreaBuilder, Loop, LoopSet, ShapeSetClass, WireEdgeClassifier, WireEdgeSet,
+    BlockBuilder, BlockIterator, FaceAreaBuilder, LoopSet, ShapeSetClass, WireEdgeClassifier, WireEdgeSet,
 };
 use crate::error::{Error, Result};
 
@@ -130,19 +131,6 @@ impl FaceBuilder {
 
     /// `MakeLoops`: one loop for each shape of the set, then one for each block of connected elements.
     pub fn make_loops(&mut self, ss: &mut dyn ShapeSetClass) -> Result<()> {
-        self.block_builder.make_block(ss)?;
-        let ll = self.loop_set.change_list_of_loop();
-        ll.clear();
-        ss.base_mut().init_shapes();
-        while ss.base().more_shapes() {
-            ll.push(Loop::new(ss.base().shape()?));
-            ss.base_mut().next_shape();
-        }
-        self.block_builder.init_block();
-        while self.block_builder.more_block() {
-            ll.push(Loop::from_block(self.block_builder.block_iterator()?));
-            self.block_builder.next_block();
-        }
-        Ok(())
+        make_loops(&mut self.block_builder, &mut self.loop_set, ss)
     }
 }

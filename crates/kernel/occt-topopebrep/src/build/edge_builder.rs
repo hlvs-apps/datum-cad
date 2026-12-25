@@ -37,60 +37,59 @@ impl EdgeBuilder {
 }
 
 impl EdgeBuilder {
-    /// `TopOpeBRepBuild_EdgeBuilder::TopOpeBRepBuild_EdgeBuilder`, TopOpeBRepBuild_EdgeBuilder.cxx line 27.
-    /// C++ defaults: `force_class = false`.
+    /// `TopOpeBRepBuild_EdgeBuilder(LS, LC, ForceClass = false)`.
     pub fn from_pave_set(ls: &mut PaveSet, lc: &mut PaveClassifier, force_class: bool) -> Result<Self> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::TopOpeBRepBuild_EdgeBuilder"))
+        let mut b = Self::new();
+        b.init_edge_builder(ls, lc, force_class)?;
+        Ok(b)
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::InitEdgeBuilder`, TopOpeBRepBuild_EdgeBuilder.cxx line 36.
-    /// C++ defaults: `force_class = false`.
+    /// `InitEdgeBuilder`. C++ default: `force_class` = false.
     pub fn init_edge_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::InitEdgeBuilder"))
+        self.base.init_area_builder(ls, lc, force_class)
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::InitEdge`, TopOpeBRepBuild_EdgeBuilder.cxx line 45.
-    pub fn init_edge(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::InitEdge"))
+    pub fn init_edge(&mut self) {
+        self.init_area();
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::MoreEdge`, TopOpeBRepBuild_EdgeBuilder.cxx line 52.
-    pub fn more_edge(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::MoreEdge"))
+    pub fn more_edge(&self) -> bool {
+        self.more_area()
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::NextEdge`, TopOpeBRepBuild_EdgeBuilder.cxx line 60.
-    pub fn next_edge(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::NextEdge"))
+    pub fn next_edge(&mut self) {
+        self.next_area();
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::InitVertex`, TopOpeBRepBuild_EdgeBuilder.cxx line 67.
-    pub fn init_vertex(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::InitVertex"))
+    /// `InitVertex`: starts to go through the vertices of the current edge.
+    pub fn init_vertex(&mut self) {
+        self.init_loop();
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::MoreVertex`, TopOpeBRepBuild_EdgeBuilder.cxx line 74.
-    pub fn more_vertex(&self) -> Result<bool> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::MoreVertex"))
+    pub fn more_vertex(&self) -> bool {
+        self.more_loop()
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::NextVertex`, TopOpeBRepBuild_EdgeBuilder.cxx line 82.
-    pub fn next_vertex(&mut self) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::NextVertex"))
+    pub fn next_vertex(&mut self) {
+        self.next_loop();
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::Vertex`, TopOpeBRepBuild_EdgeBuilder.cxx line 89.
+    /// `Vertex()`.
     pub fn vertex(&self) -> Result<Shape> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::Vertex"))
+        let l = self.current_loop()?.get();
+        let pave = l.as_pave().ok_or(Error::NullObject("TopOpeBRepBuild_EdgeBuilder::Vertex"))?;
+        Ok(pave.vertex().clone())
     }
 
-    /// `TopOpeBRepBuild_EdgeBuilder::Parameter`, TopOpeBRepBuild_EdgeBuilder.cxx line 99.
+    /// `Parameter()`: that of the current vertex.
     pub fn parameter(&self) -> Result<f64> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_EdgeBuilder::Parameter"))
+        let l = self.current_loop()?.get();
+        let pave = l.as_pave().ok_or(Error::NullObject("TopOpeBRepBuild_EdgeBuilder::Parameter"))?;
+        Ok(pave.parameter())
     }
 }

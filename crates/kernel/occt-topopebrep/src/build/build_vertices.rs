@@ -8,13 +8,21 @@
 
 use std::rc::Rc;
 
+use occt_topo::Shape;
+
 use crate::build::Builder;
 use crate::ds::HDataStructure;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 impl Builder {
-    /// `TopOpeBRepBuild_Builder::BuildVertices`, TopOpeBRepBuild_BuildVertices.cxx line 25.
+    /// `BuildVertices(HDS)`: a vertex for each point.
     pub fn build_vertices(&mut self, hds: &Rc<HDataStructure>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Builder::BuildVertices"))
+        self.new_vertices.clear();
+        for i_p in 1..=hds.nb_points() {
+            let mut v = Shape::default();
+            self.build_tool.make_vertex(&mut v, &hds.point(i_p)?)?;
+            self.new_vertices.push(v);
+        }
+        Ok(())
     }
 }
