@@ -9,7 +9,8 @@
 //! tolerance with BRepTools::EvalAndUpdateTol (GeomLib_CheckCurveOnSurface); none of the three is ported in any
 //! crate. Those branches return `Err(NotImplemented)`, so a shape with a non-degenerated edge on a face is a gap;
 //! wires and edges convert fully. The `false` answers of those branches (a B-spline pcurve that needs no
-//! conversion) are kept.
+//! conversion) are kept. The mesh of a shape is not converted either: NewTriangulation and NewPolygon answer
+//! `Err(NotImplemented)` for a shape that has one.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use occt_geom::{
 use occt_gp::{precision as prec, GTrsf, Pnt};
 use occt_topo::brep::tool as bt;
 use occt_topo::brep::{Continuity, CurveRepresentation};
+use occt_topo::poly::{HTriangulation, Polygon3D};
 use occt_topo::{Edge, Face, Location, Shape, Vertex};
 
 use super::gtrsf::GTrsfModification;
@@ -269,6 +271,21 @@ impl Modification for NurbsConvertModification {
 
     fn continuity(&self, e: &Edge, f1: &Face, f2: &Face, _: &Edge, _: &Face, _: &Face) -> Result<Continuity> {
         Ok(bt::continuity_faces(e, f1, f2))
+    }
+
+    /// OCCT copies the mesh and finds the new parameters of its nodes and polygons.
+    fn new_triangulation(&self, f: &Face) -> Result<Option<HTriangulation>> {
+        match bt::triangulation(f).0 {
+            None => Ok(None),
+            Some(_) => Err(Error::NotImplemented("BRepTools_NurbsConvertModification::NewTriangulation")),
+        }
+    }
+
+    fn new_polygon(&self, e: &Edge) -> Result<Option<Arc<Polygon3D>>> {
+        match bt::polygon3d(e).0 {
+            None => Ok(None),
+            Some(_) => Err(Error::NotImplemented("BRepTools_NurbsConvertModification::NewPolygon")),
+        }
     }
 }
 
