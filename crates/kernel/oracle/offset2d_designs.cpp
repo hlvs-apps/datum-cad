@@ -449,6 +449,40 @@ static void again(Rng &g, int count, std::vector<Job> &r) {
   }
 }
 
+/// What datum does with a curved outline: its parallel becomes a face of its own (BRepBuilderAPI_MakeFace with OnlyPlane),
+/// gets a bore, and is offset again.
+static void profiles(Rng &g, int count, std::vector<Job> &r) {
+  std::vector<Job> a;
+  curves(g, count, a);
+  int i = 0;
+  for (auto &j : a) {
+    ++i;
+    double d = pick(g, {j.d[0], j.d[0], -j.d[0] / 2, j.d[2]});
+    double rad = g.uniform(1, 3), x = g.uniform(-3, 3), y = g.uniform(-3, 3);
+    std::string t = isolated([&]() -> std::string {
+      try {
+        BRepOffsetAPI_MakeOffset m(TopoDS::Face(j.shape), GeomAbs_Arc);
+        m.Perform(d);
+        if (!m.IsDone() || m.Shape().IsNull()) return "";
+        TopExp_Explorer e(m.Shape(), TopAbs_WIRE);
+        BRepBuilderAPI_MakeFace f(TopoDS::Wire(e.Current()), true);
+        if (!f.IsDone()) return "";
+        TopoDS_Shape s = f.Face();
+        if (i % 2) {
+          s = BRepAlgoAPI_Cut(s, disc(rad, x, y)).Shape();
+          TopExp_Explorer q(s, TopAbs_FACE);
+          if (!q.More()) return "";
+          s = q.Current();
+        }
+        return BRepCheck_Analyzer(s).IsValid() ? text(s) : "";
+      } catch (Standard_Failure const &) { return ""; }
+    }, 20);
+    if (t.size() < 100) continue;
+    double p = cents(g.uniform(0.1, 1.5)), q = cents(g.uniform(1.5, 6));
+    r.push_back({j.name + "-profile" + std::to_string(i), parse(t), false, {p, -p, -d, q, -q, -q / 2}});
+  }
+}
+
 /// Rectangles and discs on whole numbers joined and cut: tangent, concentric, coincident.
 static void grid(Rng &g, int count, std::vector<Job> &r) {
   for (int i = 0; i < count; ++i) {
@@ -469,6 +503,7 @@ static void grid(Rng &g, int count, std::vector<Job> &r) {
   }
 }
 
+#ifndef DESIGNS_ONLY
 int main(int argc, char **argv) {
   std::string family = argc > 1 ? argv[1] : "ribs";
   int count = argc > 2 ? atoi(argv[2]) : 20;
@@ -484,6 +519,10 @@ int main(int argc, char **argv) {
   if (family == "odd") odd(g, count, jobs);
   if (family == "sizes") sizes(g, count, jobs);
   if (family == "again") again(g, count, jobs);
+  if (family == "profiles") profiles(g, count, jobs);
   if (family == "grid") grid(g, count, jobs);
+  // Some random designs cross themselves.
+  jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [](const Job &j) { return !BRepCheck_Analyzer(j.shape).IsValid(); }), jobs.end());
   answer(jobs, argc > 4);
 }
+#endif

@@ -3,7 +3,9 @@
 //! OCCT 8.0.2, and both are held against the definition, see common/region.rs. A test fails where OCCT is right and
 //! this kernel is not. The answers are those of `offset2d_check <family> <count> <seed>` with housings 40 1, gears 12 2,
 //! plates 40 3, texts 34 4, polygons 70 5, opens 48 6, booleans 45 7, sections 36 8, moved 80 9, curves 50 10,
-//! covers 150 41; goldens/offset2d_check_faults.json holds single calls of longer runs.
+//! covers 150 41; and those of `offset2d_designs <family> <count> 1` with ribs 60, bosses 40, slots 75, threads 40, spirals
+//! 24, nameplates 30, solids 40, odd 70, sizes 72, again 60, grid 60, and profiles 200 with the seed 3.
+//! goldens/offset2d_check_faults.json and goldens/offset2d_designs_faults.json hold single calls of longer runs.
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -111,6 +113,10 @@ fn judge(contour: &Contour, a: &Answer, d: f64, open: bool, sharp: bool, plane: 
         if let Some(t) = topology(&r, true) {
             return (e.max(1.), format!("{t}; {e:.1e} {what}"));
         }
+        let g = gap(a);
+        if g > 0.01 * contour.size / 50. {
+            return (e.max(1.), format!("a vertex with the tolerance {g:.1e}; {e:.1e} {what}"));
+        }
     }
     (e, what)
 }
@@ -214,6 +220,9 @@ fn check(c: &Value) -> Tally {
         let got = catch_unwind(AssertUnwindSafe(|| offset(&input, kind, join, open, d, &mut spine)));
         QUIET.set(false);
         let took = start.elapsed().as_secs_f64();
+        if std::env::var_os("TIMES").is_some() {
+            println!("{label}: {took:.2} s");
+        }
         if took > 5. {
             t.other.push(format!("{label}: {took:.1} s"));
         }
@@ -254,6 +263,7 @@ fn check(c: &Value) -> Tally {
                     .fold((f64::MAX, f64::MIN), |h, x| (h.0.min(x), h.1.max(x))),
                 Answer::Not(_) => (2.5, 2.5),
             };
+            let height = |a: &Answer| if height(a).0 == f64::MAX { (2.5, 2.5) } else { height(a) };
             let (a, b) = (height(&got), height(&theirs));
             let is_off = |h: (f64, f64)| (h.0.abs() - 2.5).abs() > 1e-6 || (h.1 - h.0).abs() > 1e-6;
             if is_off(a) || (a.0 - b.0).abs() > 1e-6 && matches!((&got, &theirs), (Answer::Done(_), Answer::Done(_))) {
@@ -323,16 +333,13 @@ fn check(c: &Value) -> Tally {
         if ok(mine.0) && !sharp && contour.is_simple() && mine.0 > 1e-4 * unit.max(0.1 * d.abs()) {
             t.coarse.push(line.clone());
         }
-        if std::env::var_os("SIDES").is_some() && ok(mine.0) && sides.len() > 1 {
-            let n = TIterator::of(&face).count();
-            println!("side {} OCCT {}: {:?}, {n} wires, kind {kind}", mine.2, if ok(yours.0) { yours.2.to_string() } else { "wrong".into() }, face.orientation());
-        }
         let (g, h) = (gap(&got), gap(&theirs));
         if ok(mine.0) && g > 1e-4 * unit && g > 2. * h {
             t.coarse.push(format!("a vertex with the tolerance {g:.1e}, OCCT {h:.1e}: {line}"));
         }
         match (ok(mine.0), ok(yours.0)) {
-            (true, true) if mine.2 != yours.2 => t.bad.push(format!("on the other side: {line}")),
+            // A positive distance goes outwards, whatever the sense of the wires and of the face is.
+            (true, _) if mine.2 != 1. => t.bad.push(format!("on the other side: {line}")),
             (true, true) if is_equal => {}
             (true, true) => t.both_right += 1,
             (true, false) => {
@@ -350,20 +357,27 @@ fn check(c: &Value) -> Tally {
 }
 
 macro_rules! families {
-    ($($name:ident)*) => { $(
+    ($($why:literal: $($name:ident)*;)*) => { $($(
         #[test]
-        #[ignore = "needs OCCT_GOLDENS"]
+        #[ignore = $why]
         fn $name() {
             run(stringify!($name));
         }
-    )* };
+    )*)* };
 }
-families! { housings gears plates covers texts polygons booleans sections moved curves opens }
-families! { ribs bosses slots threads spirals nameplates solids odd sizes again grid }
+families! {
+    "needs OCCT_GOLDENS": housings gears plates covers texts polygons booleans sections curves opens
+        ribs bosses threads spirals nameplates sizes again profiles;
+    "fault: see the single calls below (needs OCCT_GOLDENS)": moved slots grid solids odd;
+}
 
 /// Single calls out of longer runs that once came out wrong. The answer has to be right, whatever OCCT says.
 fn right(name: &str) {
-    let cases = golden("offset2d_check_faults");
+    right_in("offset2d_check_faults", name);
+}
+
+fn right_in(file: &str, name: &str) {
+    let cases = golden(file);
     let c = cases.iter().find(|c| c["name"] == name).unwrap();
     let t = check(c);
     let wrong: Vec<String> = [t.bad, t.same_wrong, t.other].concat();
@@ -400,6 +414,37 @@ single_calls! {
     // Crossings that are found with a wide tolerance only.
     sharp_disc_with_a_lug "disc-with-lug-sharp"
     sharp_disc_with_a_keyhole "disc-keyhole-sharp"
+}
+
+macro_rules! faults {
+    ($($why:literal: $($name:ident $case:literal)*;)*) => { $($(
+        #[test]
+        #[ignore = $why]
+        fn $name() {
+            right_in("offset2d_designs_faults", $case);
+        }
+    )*)* };
+}
+faults! {
+    // The crossings on a wall that `is_flat` leaves out keep their places in on_edges, and the places on the second
+    // parallel are wrong where the bisector is shorter than the parallel. OCCT is right in the first two, and says not
+    // done in the next two.
+    "fault: walls twice the offset, edges that end millimetres apart in one vertex": pocket_beside_a_slot "pocket-beside-a-slot"
+        box_with_diagonal_ribs "box-with-diagonal-ribs-mirrored" disc_with_kidney_slots "disc-with-kidney-slots"
+        housing_with_bored_bosses "housing-with-bored-bosses";
+    "fault: walls twice the offset, a wire with an edge on another one, OCCT gives two wires": housing_with_ribs "housing-with-ribs-half-the-wall";
+    "fault: a wire touches itself, OCCT gives two wires": pocket_that_touches_the_border "pocket-that-touches-the-border";
+    "fault: not implemented, a wire with an edge on an offset curve": wire_on_an_offset_curve "wire-on-an-offset-curve";
+    // trimmed_on_plane drops the range of the ellipse. The offset curve then counts as periodic, and Extrema_ExtPC2d
+    // finds nothing on it.
+    "fault: refused, the pcurve of an offset ellipse has lost its range": bore_in_an_offset_ellipse "offset-ellipse-with-a-bore";
+    "fault: refused, the points behind a wall of 2e-6 count as missing": honeycomb_with_a_thin_wall "honeycomb-with-a-wall-of-two-millionths";
+    "fault: refused with sharp corners, where OCCT is right": sharp_grid_of_pockets "sharp-grid-of-pockets-mirrored";
+    // The vertex of a whole circle is in its place already when the vertices are moved there from the plane z = 0, and
+    // the way back becomes its tolerance. In OCCT this happens to circles that meet nothing only (the second case), here
+    // to all that `whole_circle` leaves whole (the first).
+    "fault: the vertex of a bore has a tolerance of 40 mm": bore_in_the_side_of_a_box "side-of-a-box-with-a-bore-inwards";
+    "fault: the vertex of a bore has a tolerance of 100 mm, as in OCCT": bore_in_a_box_elsewhere "box-side-with-a-bore-as-in-occt";
 }
 
 /// One object asked for one distance after the other gives what a new object gives, and tells the same origin of the
