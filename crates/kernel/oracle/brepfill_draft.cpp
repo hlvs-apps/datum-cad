@@ -26,6 +26,7 @@ static void run(const string& name, const TopoDS_Shape& from, double angle, int 
   const TopoDS_Shape end = stop.IsNull() ? stop : reread(stop);
   string j = "{\"name\":" + oracle::str(name) + ",\"shape\":" + shape_json(s) + ",\"angle\":" + oracle::num(angle) + ",\"style\":" + std::to_string(style) + ",\"internal\":" + yes(internal);
   j += ",\"length\":" + oracle::num(length) + ",\"surface\":" + shape_json(carrier) + ",\"stop\":" + shape_json(end) + ",\"keep\":" + yes(keep);
+  started = j;
   try {
     BRepOffsetAPI_MakeDraft mk(s, gp_Dir(0, 0, 1), angle);
     mk.SetOptions(style ? BRepBuilderAPI_RoundCorner : BRepBuilderAPI_RightCorner, 0.01, 3.0);
