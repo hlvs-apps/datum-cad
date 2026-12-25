@@ -1,0 +1,126 @@
+// BRepOffset_MakeOffset on the bodies of offset3d_common.hxx. A run: offset "o", join "j" (0 arc, 1 tangent, 2
+// intersection), "i": all faces with each other, "t": thickening, "r": edges inside faces are removed, "c": the closing
+// faces, "f": [face, offset] of a face with an offset of its own. "e": the error, "x" for an exception. When it is done:
+// "s": the text of the result, "m": what does not depend on the order of the faces (numbers of solids, shells, faces,
+// edges, vertices, closed shells; whether it is valid; volume, area; for each face type, area, centre, sorted), "g",
+// "h": for each subshape of the body the shapes by Generated and Modified, as places in the result, sorted, "d":
+// IsDeleted. With an argument only the bodies that have it in their name.
+#include "offset3d_common.hxx"
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepOffset_MakeOffset.hxx>
+#include <GProp_GProps.hxx>
+#include <algorithm>
+#include <cstring>
+
+using namespace o3;
+using oracle::num;
+
+struct Run {
+  double o;
+  int j, i, t, r;
+  std::vector<int> c;
+  std::vector<std::pair<int, double>> f;
+};
+
+static int count(const TopoDS_Shape &s, TopAbs_ShapeEnum t) {
+  IMap m;
+  TopExp::MapShapes(s, t, m);
+  return m.Extent();
+}
+
+static std::string measure(const TopoDS_Shape &s) {
+  std::string o = "[";
+  for (auto t : {TopAbs_SOLID, TopAbs_SHELL, TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) o += std::to_string(count(s, t)) + ",";
+  int closed = 0;
+  for (TopExp_Explorer x(s, TopAbs_SHELL); x.More(); x.Next()) closed += x.Current().Closed();
+  o += std::to_string(closed) + "," + std::to_string(int(BRepCheck_Analyzer(s).IsValid()));
+  GProp_GProps v, a;
+  BRepGProp::VolumeProperties(s, v);
+  BRepGProp::SurfaceProperties(s, a);
+  o += "," + num(v.Mass()) + "," + num(a.Mass());
+  std::vector<std::vector<double>> fs;
+  for (TopExp_Explorer x(s, TopAbs_FACE); x.More(); x.Next()) {
+    GProp_GProps p;
+    BRepGProp::SurfaceProperties(x.Current(), p);
+    gp_Pnt c = p.CentreOfMass();
+    fs.push_back({double(BRepAdaptor_Surface(TopoDS::Face(x.Current()), false).GetType()), p.Mass(), c.X(), c.Y(), c.Z()});
+  }
+  std::sort(fs.begin(), fs.end());
+  for (auto &f : fs) o += "," + oracle::arr(f);
+  return o + "]";
+}
+
+static std::string history(const Index &from, const Index &to, std::function<const List &(const TopoDS_Shape &)> f) {
+  std::string o = "[";
+  for (int i = 1; i <= from.m.Extent(); ++i) {
+    std::vector<int> v;
+    for (List::Iterator it(f(from.m(i))); it.More(); it.Next()) v.push_back(to.of(it.Value()));
+    std::sort(v.begin(), v.end());
+    o += (i > 1 ? "," : "") + iarr(v);
+  }
+  return o + "]";
+}
+
+static std::string run(const TopoDS_Shape &s, const Run &r) {
+  std::string o = "\"o\":" + num(r.o) + ",\"j\":" + std::to_string(r.j) + ",\"i\":" + std::to_string(r.i) + ",\"t\":" + std::to_string(r.t) + ",\"r\":" + std::to_string(r.r) + ",\"c\":" + iarr(r.c) + ",\"f\":[";
+  for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
+  o += "]";
+  std::string body = apart([&]() -> std::string {
+    alarm(20);
+    try {
+      IMap fs;
+      TopExp::MapShapes(s, TopAbs_FACE, fs);
+      BRepOffset_MakeOffset m;
+      m.Initialize(s, r.o, 1e-3, BRepOffset_Skin, r.i, false, GeomAbs_JoinType(r.j), r.t, r.r);
+      for (int c : r.c) m.AddFace(TopoDS::Face(fs(c)));
+      for (auto &f : r.f) m.SetOffsetOnFace(TopoDS::Face(fs(f.first)), f.second);
+      if (r.c.empty()) m.MakeOffsetShape(); else m.MakeThickSolid();
+      std::string o = "\"e\":" + std::to_string(int(m.Error())) + ",\"n\":" + std::to_string(int(m.IsDone()));
+      if (!m.IsDone()) return o;
+      o += ",\"s\":" + jstr(text(m.Shape())) + ",\"m\":" + measure(m.Shape());
+      Index from(s), to(m.Shape());
+      o += ",\"g\":" + history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Generated(x); });
+      o += ",\"h\":" + history(from, to, [&](const TopoDS_Shape &x) -> const List & { return m.Modified(x); });
+      std::vector<int> d;
+      for (int i = 1; i <= from.m.Extent(); ++i) d.push_back(m.IsDeleted(from.m(i)));
+      return o + ",\"d\":" + iarr(d);
+    } catch (const Standard_Failure &) {
+      return "\"e\":\"x\"";
+    }
+  });
+  return "{" + o + "," + (body == "\"crash\"" ? "\"e\":\"crash\"" : body) + "}";
+}
+
+int main(int argc, char **argv) {
+  oracle::Out out;
+  out.begin("offset3d_make");
+  for (auto &b : bodies()) {
+    if (argc > 1 && !std::strstr(b.name.c_str(), argv[1])) continue;
+    int nf = count(b.s, TopAbs_FACE);
+    bool open = count(b.s, TopAbs_SOLID) == 0;
+    std::vector<Run> rs;
+    for (double o : {1.0, -1.0}) {
+      for (int j : {0, 2}) {
+        rs.push_back({o, j, 0, 0, 0, {}, {}});
+        rs.push_back({o, j, 0, 0, 0, {nf}, {}});
+        rs.push_back({o, j, 0, 0, 0, {1}, {}});
+        if (open) rs.push_back({o, j, 0, 1, 0, {}, {}});
+      }
+      rs.push_back({o, 2, 1, 0, 0, {}, {}});
+      rs.push_back({o, 2, 1, 0, 0, {nf}, {}});
+      rs.push_back({o, 0, 1, 0, 0, {}, {}});
+      rs.push_back({o, 2, 0, 0, 1, {}, {}});
+      rs.push_back({o, 1, 0, 0, 0, {}, {}});
+      if (nf > 2) rs.push_back({o, 2, 0, 0, 0, {nf}, {{1, 2 * o}}});
+      if (nf > 2) rs.push_back({o, 0, 0, 0, 0, {}, {{2, 2 * o}}});
+    }
+    std::string runs;
+    // Each time from the text: a run changes the body.
+    for (auto &r : rs) runs += (runs.empty() ? "" : ",\n") + run(fromText(b.text), r);
+    out.case_("{\"name\":" + oracle::str(b.name) + ",\"in\":" + jstr(b.text) + ",\"runs\":[" + runs + "]}");
+  }
+  out.end();
+}
