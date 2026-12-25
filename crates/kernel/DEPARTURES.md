@@ -9,3 +9,8 @@
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
+| `occt-step`, `step_file` | Strings longer than 16 kB and with a character 0 are read. | OCCT refuses the whole file at the first and gives up the entity at the second. |
+| `occt-step`, `step_file`, `step_data` | A file larger than 2 GB, lists more than 200 deep in each other, and thousands of records with the same number are an error. | OCCT uses up the stack or runs for hours. |
+| `occt-step`, `step_data`, grids | The normals of a tessellated face are read and written row by row, whatever the shape of the grid. | OCCT swaps rows and columns of some and reads beyond the end. |
+| `occt-step`, `step_tidy` | Two points or directions are compared only if what their hashes are made of is the same. | OCCT also compares those whose hashes happen to fall into the same bucket, so it depends on the size of the table whether some that are nearly equal become one. |
+| `occt-step`, `step_construct/assembly.rs` | The links of an assembly are counted from 1 on in each file. | OCCT counts on for as long as the program runs: the same input gives another file the second time. |

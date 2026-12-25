@@ -6,7 +6,7 @@ use super::step_geom::{CartesianPoint, Direction, PcurveOrSurface};
 use super::step_repr::{CharacterizedDefinition, DescriptiveRepresentationItem, ProductDefinitionShape, RepresentationItem};
 use super::step_shape::{ShapeDimensionRepresentation, ToleranceValue};
 use super::step_visual::{CoordinatesList, NullStyle, PresentationStyleSelect, ShadingSurfaceMethod, StyledItem};
-use super::{Any, BoxCharacteristic, Coords, DirectionCount, EnumText, Handle, Ref, SelectType, Shared, Text, ToAny};
+use super::{Any, BoxCharacteristic, Coords, DirectionCount, EnumText, Handle, Ref, SelectType, Shared, ToAny};
 use crate::error::Result;
 use crate::step_data::{MemberClass, ParamType, ReadCx, SelectMember, StepWriter};
 
@@ -327,11 +327,6 @@ pub(super) fn read_curves(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> V
         }
     }
     out
-}
-
-/// A name that is there, for the messages of those who look for one.
-pub fn text_or_empty(text: &Text) -> &str {
-    text.as_deref().unwrap_or("")
 }
 
 /// The dimensions of a unit of the SI: `StepBasic_SiUnit::Dimensions()` gives back a null handle, whatever was set.

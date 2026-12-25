@@ -20,7 +20,7 @@ mod extra;
 pub(crate) mod special;
 mod value;
 
-pub use value::{BoxCharacteristic, Coords, DirectionCount, EnumText, Grid, Logical, Text};
+pub use value::{BoxCharacteristic, Coords, DirectionCount, EnumText, Grid, Logical, Text, text};
 
 /// The classes of one package, made by `build.rs`.
 macro_rules! package {
@@ -320,7 +320,7 @@ impl<T: Shared> Shared for Grid<T> {
 /// `StepData_SelectType`: a handle to one of several classes, or to a value ([`SelectMember`](crate::step_data::SelectMember)).
 ///
 /// In C++ `SetValue` throws if the class does not fit. Here nothing stops `StyledItemTarget(Some(x))`; ask
-/// [`SelectType::matches`] where it matters. `select.StepShape_Face()` is `model.cast::<step_shape::Face>(select)`.
+/// [`StepModel::matches`](crate::step_data::StepModel::matches) where it matters. `select.StepShape_Face()` is `model.cast::<step_shape::Face>(select)`.
 pub trait SelectType: Copy + Default + ToAny {
     /// The classes, their case numbers, and whether classes derived from them are left out.
     const CASES: &'static [(ClassId, i32, bool)];

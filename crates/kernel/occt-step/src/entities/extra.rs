@@ -3,7 +3,7 @@
 
 use super::step_geom::{CartesianPoint, Direction};
 use super::step_repr::RepresentationItem;
-use super::{Coords, Handle, Text};
+use super::{Coords, Text};
 
 impl RepresentationItem {
     pub fn new(name: Text) -> Self {
@@ -41,9 +41,4 @@ impl Direction {
         d.name = Some(name.into());
         d
     }
-}
-
-/// Whether two handles lead to the same entity, or both are null.
-pub fn same<T>(a: Handle<T>, b: Handle<T>) -> bool {
-    a == b
 }

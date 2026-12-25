@@ -1024,7 +1024,7 @@ class StepGeom_BezierSurface : StepGeom_BSplineSurface
   step BEZIER_SURFACE BZRSRF
 
 class StepGeom_BezierSurfaceAndRationalBSplineSurface : StepGeom_BSplineSurface
-  weights_data: [[real]] ="items"/"weights_data"
+  weights_data: [[real]] ="items"/"weights_data"|part=weights_data
   complex BEZIER_SURFACE BOUNDED_SURFACE B_SPLINE_SURFACE GEOMETRIC_REPRESENTATION_ITEM RATIONAL_B_SPLINE_SURFACE REPRESENTATION_ITEM SURFACE
   read next
   part BEZIER_SURFACE

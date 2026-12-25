@@ -555,9 +555,11 @@ impl<'a> Writer<'a> {
                 line!(self, "        if cx.check.has_failed() {{\n            *self = Self::default();\n        }}");
             }
         } else {
-            line!(self, "        let num0 = num;");
-            line!(self, "        let mut num = {};", if c.by_name { "0" } else { "num0" });
             let reads: Vec<&Part> = c.parts.iter().filter(|p| p.reads).collect();
+            if c.by_name || reads.iter().any(|p| !p.short.is_empty()) {
+                line!(self, "        let num0 = num;");
+            }
+            line!(self, "        let mut num = {};", if c.by_name { "0" } else { "num" });
             for (i, p) in reads.iter().enumerate() {
                 if c.by_name || !p.short.is_empty() {
                     let found = if c.unsorted && i == 0 { "let mut sorted = " } else if c.unsorted && i + 1 < reads.len() { "sorted &= " } else { "" };

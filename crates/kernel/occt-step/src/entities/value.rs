@@ -4,6 +4,11 @@
 /// A string of a file, or `None` where the handle to it is null in C++. The empty string is not null.
 pub type Text = Option<Box<str>>;
 
+/// `new TCollection_HAsciiString`.
+pub fn text(s: impl Into<Box<str>>) -> Text {
+    Some(s.into())
+}
+
 /// `StepData_Logical`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Logical {

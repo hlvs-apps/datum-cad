@@ -54,7 +54,7 @@ fn same_text_as_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn same_text_as_occt_for_many_files() {
     let wrong = compare("step_rewrite_all");
-    assert!(wrong.len() <= 2, "{} differ: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+    assert!(wrong.len() <= 1, "{} differ: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
 }
 
 /// A file may say anything. Each of these once was a way to use up the stack, the memory or the day.
@@ -78,5 +78,5 @@ fn hostile_files() {
     assert!(rewrite(file(&wide)).is_ok());
     assert!(rewrite(file(&format!("#1=A({});\n", "?".repeat(n)))).is_err());
     assert!(rewrite(Vec::new()).is_err());
-    assert!(rewrite(file("#1='open")).is_err() || rewrite(file("#1='open")).is_ok());
+    assert!(rewrite(file("#1='open")).is_err());
 }

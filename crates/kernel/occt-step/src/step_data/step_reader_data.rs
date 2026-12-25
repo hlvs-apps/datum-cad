@@ -571,7 +571,13 @@ impl StepReaderData {
                     step(nr as u64)?;
                     let mut ident = self.record_ident(num);
                     if ident < 0 {
-                        ident = (num + 1..=nb).map(|n| self.record_ident(n)).find(|&i| i > 0).unwrap_or(ident);
+                        // If no record behind it has a number, the last one it is.
+                        for n in num + 1..=nb {
+                            ident = self.record_ident(n);
+                            if ident > 0 {
+                                break;
+                            }
+                        }
                     }
                     let text = format!("Unresolved Reference, Ent.n0 {nth} (Id.#{ident}) Param.n0 {nump} (Id.#{id})");
                     self.check.add_fail(text);
