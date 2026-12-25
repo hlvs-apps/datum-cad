@@ -303,7 +303,7 @@ impl FaceFace {
                 Ok(()) if self.my_tangent_faces => Ok(true),
                 Ok(()) if self.my_intersector.is_done() => {
                     let made = self.make_curves(&hs1, &hs2, &mut dom1, &mut dom2, tol_arc, ctx);
-                    made.and_then(|()| self.mend_curves(&hs1, &hs2))
+                    made.and_then(|()| self.mend_curves(&hs1, &hs2, asked))
                 }
                 Ok(()) => Err(Error::NotDone("IntTools_FaceFace")),
                 Err(e) => Err(e.into()),
@@ -387,10 +387,13 @@ impl FaceFace {
     }
 
     /// Not in OCCT: a curve that leaves its line is made anew. False if one is on no line.
-    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface) -> Result<bool> {
+    /// `asked`: whether OCCT makes the curves on both faces. Its curve in space alone is nearer to the line than one that is
+    /// laid along the points of the line in space and on both faces at once, as the search needs it.
+    fn mend_curves(&mut self, hs1: &GeomAdaptorSurface, hs2: &GeomAdaptorSurface, asked: [bool; 2]) -> Result<bool> {
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
+        let astray = if asked == [true; 2] { crossings::ASTRAY } else { precision::confusion() };
         for c in &mut self.my_seq_of_curve {
-            let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > crossings::ASTRAY) else { continue };
+            let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > astray) else { continue };
             let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
             match crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off)? {
                 Some(new) => *c = new,

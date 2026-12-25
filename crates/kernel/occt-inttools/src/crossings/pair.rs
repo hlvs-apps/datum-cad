@@ -315,15 +315,28 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
         [0, 1].map(|i| 4.0 * (rest[i] + steep[0] * bent[0][i] + steep[1] * bent[1][i]))
     };
     let (mut own, others) = (unknown(a.1.bend.change, 0), unknown(b.1.bend.change, 1));
-    match gap.told(tol) {
-        Some(Verdict::Single(_)) => return Verdict::Single(largest(own, others)),
-        Some(verdict) => return verdict,
-        None => {}
+    let told = gap.told(tol);
+    if let Some(verdict @ (Verdict::Apart | Verdict::Contact)) = told {
+        return verdict;
+    }
+    let on_b = [0, 1].map(|k| part(tangent[k], sizes[k], at[k], turn[k]).range());
+    if let Some(Verdict::Single(_)) = told {
+        // It may cross what `b` would be beyond its border. A piece that is flat but unevenly drawn (a trapezoid) says that
+        // only when it is cut itself.
+        let [mut mine, mut its] = [[0.0f64; 2]; 2];
+        for k in (0..2).filter(|k| on_b[*k].0 < -1.0 || on_b[*k].1 > 1.0) {
+            if on_b[k].0.max(-on_b[k].1) > 1.0 {
+                return Verdict::Apart;
+            }
+            let bent = [0, 1].map(|which| by(tangent[k][which]));
+            (0..2).for_each(|i| (mine[i], its[i]) = (mine[i].max(bent[0][i]), its[i].max(bent[1][i])));
+        }
+        let is_uneven = its[0].max(its[1]) > mine[0].max(mine[1]) && a.0.reach < 0.25 * b.0.reach;
+        return Verdict::Single(if is_uneven { largest(mine, its) } else { largest(own, others) });
     }
     // Two neighbours that go over into each other touch along their common border, and their angle there is nothing or
     // nearly so. What tells them is on which side of the border each lies.
-    for k in 0..2 {
-        let (low, high) = part(tangent[k], sizes[k], at[k], turn[k]).range();
+    for (k, (low, high)) in on_b.into_iter().enumerate() {
         let beyond = low.max(-high) - 1.0;
         if beyond > -tol * sizes[k] {
             return if beyond > 0.0 { Verdict::Apart } else { Verdict::Contact };
