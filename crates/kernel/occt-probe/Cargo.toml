@@ -19,6 +19,7 @@ occt-brepfill = { path = "../occt-brepfill" }
 occt-prim = { path = "../occt-prim" }
 occt-bop = { path = "../occt-bop" }
 occt-bnd = { path = "../occt-bnd" }
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
 occt-fillet = { path = "../occt-fillet" }

@@ -672,21 +672,17 @@ fn kind(f: &Face) -> Option<i32> {
     adaptor(f).map(|a| a.get_type().as_i32())
 }
 fn boxes(s: &Shape) {
+    say_box("box_plain", |b| Ok(occt_bnd::brep_bnd_lib::add(s, b, false)?));
+    say_box("box_tight", |b| occt_brepbnd::add_optimal(s, b, false, false));
+}
+fn say_box(name: &str, add: impl FnOnce(&mut occt_bnd::BndBox) -> occt_brepbnd::Result<()>) {
     let mut b = occt_bnd::BndBox::new();
-    match occt_bnd::brep_bnd_lib::add(s, &mut b, false) {
+    match add(&mut b) {
         Ok(()) => match b.get() {
-            Ok(v) => say!(
-                "box_plain {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                v.0,
-                v.1,
-                v.2,
-                v.3,
-                v.4,
-                v.5
-            ),
-            Err(_) => say!("box_plain void"),
+            Ok(v) => say!("{name} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}", v.0, v.1, v.2, v.3, v.4, v.5),
+            Err(_) => say!("{name} void"),
         },
-        Err(e) => say!("box_plain unknown: {e}"),
+        Err(e) => say!("{name} unknown: {e}"),
     }
 }
 fn read(f: &str) -> R<Shape> {
@@ -922,7 +918,6 @@ fn run(a: &[String]) -> R<()> {
         }
         "tightbox" => {
             boxes(&build(&node(&a[2]))?);
-            return Err("not ported: BRepBndLib::AddOptimal".into());
         }
         "hlr" => {
             let s = build(&node(&a[2]))?;
