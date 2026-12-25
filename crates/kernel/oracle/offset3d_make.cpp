@@ -4,9 +4,9 @@
 // "x" for an exception. When it is done: "s": the text of the result, "m": what does not depend on the order of the
 // faces (numbers of solids, shells, faces, edges, vertices, closed shells; whether it is valid; volume, area; for each
 // face type, area, centre, sorted), "g", "h": for each subshape of the body the shapes by Generated and Modified, as
-// places in the result, sorted, "d": IsDeleted; "x" for an exception. "other": the same for runs with other addresses
-// in memory, when something comes out different. With an argument only the bodies that have it in their name, "^name$"
-// for one body.
+// places in the result, sorted, "d": IsDeleted; "x" for an exception. With an argument only the bodies that have it in
+// their name, "^name$" for one body. BRepOffset is compiled again with maps in the order of the port
+// (ordered_offset.py), so that each run has one result.
 #include "offset3d_common.hxx"
 
 #include <BOPAlgo_Builder.hxx>
@@ -23,7 +23,6 @@
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <GProp_GProps.hxx>
 #include <algorithm>
-#include <chrono>
 #include <set>
 
 using namespace o3;
@@ -76,22 +75,12 @@ static std::string history(const Index &from, const Index &to, std::function<con
   return o + "]";
 }
 
-/// Maps of OCCT are walked in the order of the addresses of the shapes: other blocks taken before give other addresses.
-static void otherAddresses(int variant) {
-  oracle::Rng g(variant);
-  std::vector<void *> p;
-  for (int i = 0; i < 3000 * variant; ++i) p.push_back(std::malloc(16 + g.next() % 700));
-  for (size_t i = 0; i < p.size(); ++i)
-    if (g.next() % 3) std::free(p[i]);
-}
-
-static std::string run(const std::string &t, const Run &r, int variant) {
+static std::string run(const std::string &t, const Run &r) {
   std::string o = "\"o\":" + num(r.o) + ",\"j\":" + std::to_string(r.j) + ",\"i\":" + std::to_string(r.i) + ",\"t\":" + std::to_string(r.t) + ",\"r\":" + std::to_string(r.r) + ",\"c\":" + iarr(r.c) + ",\"f\":[";
   for (auto &f : r.f) o += (&f == &r.f[0] ? "[" : ",[") + std::to_string(f.first) + "," + num(f.second) + "]";
   o += r.kept ? "],\"k\":1" : "]";
   std::string body = apart([&]() -> std::string {
     alarm(200);
-    otherAddresses(variant);
     TopoDS_Shape s = fromText(t);
     try {
       IMap fs;
@@ -279,39 +268,9 @@ static std::vector<Body> special() {
   return r;
 }
 
-/// What tells results apart that only differ in the order of their faces: the error, or the counts, volume and area.
-static std::string kind(const std::string &r) {
-  size_t m = r.find(",\"m\":[");
-  if (m == std::string::npos) return r.substr(0, r.find(",\"s\":"));
-  const char *p = r.c_str() + m + 6;
-  char *end;
-  std::string k;
-  for (int i = 0; i < 9; ++i, p = end + 1) {
-    char b[32];
-    std::snprintf(b, sizeof b, "%.5g ", std::strtod(p, &end));
-    k += b;
-  }
-  return k;
-}
-
-/// All runs of a body. "other": what OCCT gives with other addresses, of which `variants` are tried.
-static int variants = 40;
 static std::string caseOf(const std::string &name, const std::string &t, const std::vector<Run> &rs) {
   std::string runs;
-  for (auto &r : rs) {
-    std::string first = run(t, r, 0), others;
-    std::set<std::string> kinds{kind(first)};
-    for (int variant = 1; variant < variants; ++variant) {
-      auto start = std::chrono::steady_clock::now();
-      std::string v = run(t, r, variant);
-      bool slow = std::chrono::steady_clock::now() - start > std::chrono::seconds(1);
-      bool other = kinds.insert(kind(v)).second;
-      if (other || (variant < 4 && v != first && others.find(v) == std::string::npos)) others += (others.empty() ? "" : ",") + v;
-      if (variant > 3 && (slow || v.find("\"crash\"") != std::string::npos)) break;
-    }
-    first.pop_back();
-    runs += (runs.empty() ? "" : ",\n") + first + ",\"other\":[" + others + "]}";
-  }
+  for (auto &r : rs) runs += (runs.empty() ? "" : ",\n") + run(t, r);
   return "{\"name\":" + oracle::str(name) + ",\"in\":" + jstr(t) + ",\"runs\":[" + runs + "]}";
 }
 

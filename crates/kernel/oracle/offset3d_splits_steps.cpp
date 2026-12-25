@@ -182,6 +182,15 @@ static void record(const List &faces, const BRepOffset_Analyse *a, const occ::ha
   calls.push_back(k);
 }
 
+/// Maps of OCCT are walked in the order of the addresses of the shapes: other blocks taken before give other addresses.
+static void otherAddresses(int variant) {
+  oracle::Rng g(variant);
+  std::vector<void *> p;
+  for (int i = 0; i < 3000 * variant; ++i) p.push_back(std::malloc(16 + g.next() % 700));
+  for (size_t i = 0; i < p.size(); ++i)
+    if (g.next() % 3) std::free(p[i]);
+}
+
 /// All steps on the arguments, read back from their text.
 static std::string steps(const Call &k, int variant) {
   std::string r = apart([&]() -> std::string {

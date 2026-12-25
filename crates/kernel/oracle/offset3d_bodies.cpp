@@ -1,8 +1,7 @@
 // BRepOffset_MakeOffset on random bodies of the kinds that a design has: outlines with arcs, splines and holes drawn out
 // or turned, bodies that are fused and cut, rounded and chamfered edges, lofts, pipes, and the same ones moved. Written
 // like offset3d_make. Arguments: the first and the last number of the bodies; or a folder with .brep files, of which
-// each is a body. BRepOffset is compiled again with maps in the order of the port (ordered_offset.py), so that each
-// result has one text. The runs are those of datum (hollow with some faces open, larger by a distance, join by arcs), and one
+// each is a body. The runs are those of datum (hollow with some faces open, larger by a distance, join by arcs), and one
 // of the others; with a third argument those of offset3d_make, with all joins and options.
 #include "offset3d_planar.hxx"
 
@@ -187,7 +186,6 @@ static std::vector<Run> datumRuns(const TopoDS_Shape &s, Rng &r) {
 }
 
 int main(int argc, char **argv) {
-  variants = 1;
   oracle::Out out;
   std::vector<std::pair<std::string, TopoDS_Shape>> l;
   if (argc == 2) {

@@ -22,6 +22,13 @@ PARTS = {
     "intss_prmprm": {"intss_prmprm": ["0"], "intss_prmprm_q": ["1"], "intss_prmprm_lst": ["2"], "intss_prmprm_grid": ["3"],
                      "intss_prmprm_b": ["4"], "intss_prmprm_q2": ["5"], "intss_prmprm_wlt": ["6"], "intss_prmprm_tz": ["7"]},
     "intss_walk": {"intss_walk": ["16"], "intss_walk_hard": ["12", "hard"]},
+    # Ten kinds of bodies in turn; "all": with all joins and options.
+    "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
+    "offset3d_make": {"offset3d_make_ordered": []},
+    "offset3d_random": {f"offset3d_{x}": [x if "sides" in x else x[7:]] for x in
+                        ("random_tool", "random_pairs", "random_offset", "sides_tool", "sides_offset")},
+    "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
+    "offset3d_splits": {"offset3d_splits_ordered": []},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 
