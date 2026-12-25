@@ -761,3 +761,180 @@ fn many_openings_beside_the_bolts_leave_it_decided() {
         assert!((found - deep).abs() < 1e-4, "{why}: {found}, not {deep}");
     }
 }
+
+// Value: protects=a bolt that falls short at a place that is hard to see is never ordered: an opening with a small step
+// in its wall, a hole that narrows to the thread's width, two holes out of line, bars and grooves that cross, a thread
+// in a thin lip, one beside a hole a hair too narrow for the core, two leaning ones on both sides of the tip; and of two
+// threads that are cut away in between the one with the least in it is told; fails_when=what the search for openings
+// passed over is taken for no place (ORDERED); why_new=each of these was ordered once; seam=none; no_claim=which of
+// them the search finds and which the proof
+#[test]
+fn a_place_that_is_hard_to_see_is_judged_too() {
+    let [a, b] = [12.0, -12.0].map(|x| move |made: String| at(x, 0.0, &made));
+    let bars = |wide: f64, from: f64, to: f64| {
+        let high = to - from;
+        let half = 0.5 * wide;
+        format!(
+            "fuse(move(box({wide}mm, 9mm, {high}mm), -{half}mm, -4.5mm, {from}mm), \
+             move(box(9mm, {wide}mm, {high}mm), -4.5mm, -{half}mm, {from}mm))"
+        )
+    };
+    // As wide as `low` at its bottom, and as `high` at the top.
+    let draft = |[low, high]: [f64; 2], from: f64, to: f64| {
+        let [l, h, up] = [0.5 * low, 0.5 * high, to - from];
+        let wedge = format!(
+            "move(rotate(extrude(polygon_profile([(-{l}mm, 0mm), ({l}mm, 0mm), ({h}mm, {up}mm), \
+             (-{h}mm, {up}mm)]), 40mm, datum_z()), 1, 0, 0, 90deg), 0mm, 20mm, {from}mm)"
+        );
+        format!("intersect({wedge}, rotate({wedge}, 0, 0, 1, 90deg))")
+    };
+    let through = || square(3.4, -1.0, 12.0);
+    let pit = |deep: f64| square(9.0, -deep, 1.0);
+    let thread = || a(square(2.6, -18.0, 1.0));
+    let clear = || a(round(3.4, -26.0, 1.0));
+    let two = || vec![a(through()), b(through())];
+    let with = |mut all: Vec<String>, more: String| {
+        all.push(more);
+        all
+    };
+    let open = |deep: f64| vec![clear(), b(square(3.4, -26.0, 1.0)), b(pit(deep))];
+    let leaning = |x: f64, begins: f64| {
+        // (As wide as the thread where it begins.)
+        let wide = |z: f64| 2.0 * (1.53 - 0.04 * (begins - z));
+        at(x, 0.0, &draft([wide(-20.0), wide(0.0)], -20.0, 0.0))
+    };
+    let cases = [
+        (
+            "a step",
+            with(two(), b(square(3.5, 3.0, 5.0))),
+            open(10.0),
+            4.0,
+        ),
+        (
+            "bars that cross",
+            vec![a(through()), b(bars(2.2, -1.0, 5.0))],
+            open(10.0),
+            4.0,
+        ),
+        (
+            "a hole that narrows",
+            two(),
+            vec![thread(), b(pit(7.0)), b(draft([1.8, 5.4], -19.0, -7.0))],
+            4.0,
+        ),
+        (
+            "with a draft",
+            two(),
+            vec![thread(), b(pit(7.0)), b(draft([2.5, 3.8], -17.0, -7.0))],
+            4.0,
+        ),
+        (
+            "out of line",
+            two(),
+            vec![
+                thread(),
+                b(pit(10.0)),
+                at(-12.7, 0.0, &square(3.0, -18.0, 1.0)),
+            ],
+            4.0,
+        ),
+        (
+            "grooves that cross",
+            two(),
+            vec![thread(), b(pit(7.0)), b(bars(2.0, -18.0, 1.0))],
+            4.0,
+        ),
+        (
+            "a lip",
+            with(two(), a(round(6.2, 4.0, 12.0))),
+            vec![
+                a(round(2.5, -18.0, 1.0)),
+                b(square(2.5, -1.0, 1.0)),
+                b(round(8.0, -26.0, -0.6)),
+            ],
+            9.0,
+        ),
+        (
+            "beside a narrow one",
+            with(two(), at(0.0, 0.0, &through())),
+            vec![
+                a(round(2.5, -18.0, 1.0)),
+                b(square(2.35, -22.0, 1.0)),
+                b(pit(8.0)),
+                square(2.5, -22.0, 1.0),
+                square(8.0, -6.0, 1.0),
+            ],
+            4.0,
+        ),
+        (
+            "leaning ones",
+            with(two(), at(0.0, 0.0, &through())),
+            vec![
+                a(round(2.5, -18.0, 1.0)),
+                leaning(-12.0, -3.3),
+                leaning(0.0, -4.7),
+            ],
+            4.0,
+        ),
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((why, lid, base, thick)) = cases.get(i) else {
+                    return;
+                };
+                let base = cut("plate(50mm, -25mm, 0mm)", base);
+                let lid = cut(&format!("plate(50mm, 0mm, {thick}mm)"), lid);
+                is(
+                    &ordered(&held(&base, &lid, 8.0)),
+                    OrderOutcome::Indeterminate,
+                    why,
+                );
+            });
+        }
+    });
+    // The tip is 4 mm deep. Of the first thread 1.5 mm are over it, of the other one 2.5.
+    let relief = |from: f64, to: f64| square(8.0, from, to);
+    let base = [
+        a(square(2.5, -15.0, 1.0)),
+        a(relief(-3.5, -1.0)),
+        b(square(2.5, -15.0, 1.0)),
+        b(relief(-1.0, 1.0)),
+        b(relief(-2.5, -2.0)),
+    ];
+    let base = cut("plate(50mm, -25mm, 0mm)", &base);
+    let order = ordered(&held(&base, &cut("plate(50mm, 0mm, 4mm)", &two()), 8.0));
+    is(
+        &order,
+        OrderOutcome::Ordered,
+        "two that are cut away in between",
+    );
+    let found = order.hardware[0].engaged;
+    assert!((found - 1.5).abs() < 1e-4, "{found}, not 1.5");
+}
+
+// Value: protects=a groove whose thread is cut away over a piece shorter than the bolt is wide holds it all along,
+// wherever that piece is; one whose gap is wider does not; fails_when=the stack's axis in the gap is a place of its own
+// though the bolt holds right beside it, or a wide gap is passed over; why_new=the same gap beside the axis was ordered;
+// seam=none; no_claim=gaps in a round hole
+#[test]
+fn a_short_gap_in_a_groove_leaves_it_one_place() {
+    let slab = |x: f64, y: f64, from: f64| {
+        let [left, front, high] = [-0.5 * x, -0.5 * y, 1.0 - from];
+        format!("move(box({x}mm, {y}mm, {high}mm), {left}mm, {front}mm, {from}mm)")
+    };
+    let lid = cut("plate(60mm, 0mm, 4mm)", &[slot(40.0, 3.4, -1.0, 5.0)]);
+    for (wide, x, outcome) in [
+        (2.0, 0.0, OrderOutcome::Ordered),
+        (2.0, 7.13, OrderOutcome::Ordered),
+        (6.0, 0.0, OrderOutcome::Indeterminate),
+        (6.0, 7.13, OrderOutcome::Indeterminate),
+    ] {
+        let gap = at(x, 0.0, &slab(wide, 12.0, -10.0));
+        let base = cut("plate(60mm, -20mm, 0mm)", &[slab(50.0, 2.6, -16.0), gap]);
+        let order = ordered(&held(&base, &lid, 8.0));
+        is(&order, outcome, &format!("{wide} at {x}"));
+    }
+}
