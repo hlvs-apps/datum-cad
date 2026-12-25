@@ -358,6 +358,7 @@ impl<'a> PolarFunction<'a> {
 }
 
 impl AppContFunction for PolarFunction<'_> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         0
     }

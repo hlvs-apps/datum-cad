@@ -21,8 +21,7 @@
 )]
 
 pub mod error;
-pub mod app_cont;
-pub mod compute_cline;
+pub use occt_approx::{app_cont, compute_cline};
 pub mod curve;
 pub mod compute_approx;
 pub mod projected_curve;
@@ -35,6 +34,6 @@ pub mod project_on_surface;
 pub mod hcomp;
 pub mod check_curve_on_surface;
 pub mod geom2d_convert_approx;
-pub mod curvlin;
 
 pub use error::{Error, Result};
+pub use occt_brepbuilder2::curvlin;
