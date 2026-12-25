@@ -133,11 +133,11 @@ fn unwrap_basis_curve(mut c: &Curve) -> &Curve {
     c
 }
 
+/// Along the curve of a swept face. OCCT takes 9 whatever the curve; one with more spans needs more (OCCT #1675).
 fn basis_curve_int_order(c: &Curve) -> i32 {
     match unwrap_basis_curve(c) {
-        Curve::Line(_) => 4,
-        Curve::Bezier(b) => 4.max(b.degree() + 1),
-        Curve::BSpline(b) => 4.max((b.degree() + 1) * (b.nb_knots() - 1)),
+        Curve::Bezier(b) => 9.max(b.degree() + 1),
+        Curve::BSpline(b) => 9.max((b.degree() + 1) * (b.nb_knots() - 1)),
         _ => 9,
     }
 }
