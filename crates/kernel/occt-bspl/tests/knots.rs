@@ -167,3 +167,14 @@ fn a_periodic_sequence_goes_on_over_several_periods() {
 fn no_knots_give_no_poles() {
     assert_eq!([&[][..], &[4]].map(|mults| b::nb_poles(3, false, mults)), [0, 0]);
 }
+
+/// Too few knots, as a damaged file may have them, make no curve.
+#[test]
+fn no_poles_without_two_knots() {
+    for mults in [&[][..], &[2], &[4]] {
+        for periodic in [false, true] {
+            assert_eq!(b::nb_poles(1, periodic, mults), 0);
+        }
+    }
+    assert_eq!(b::nb_poles(1, false, &[2, 2]), 2);
+}

@@ -216,12 +216,12 @@ beside the parametric one (the latter is looked at in smaller pieces instead), s
 
 | function | kind | state | |
 |---|---|---|---|
-| `project_hlr`, `project_hlr_bodies` | call | - | `occt_hlr`, being repaired on `kernel/hlr` |
-| `swept_outline` | own | - | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel, a prism. |
-| `section` | own | - | A common with a half space, and the outlines of the new faces. |
-| `section_plane_on_face` | call | - | `add_optimal` |
-| `section_curves` | call | - | `SectionApi` |
-| `laser_profile` | own | - | `UnifySameDomain`, and that the part is a plate. |
+| `project_hlr`, `project_hlr_bodies` | call | done | `occt_hlr`: the edges of the seen and hidden outlines |
+| `swept_outline` | own | done | The outline of the hidden lines, `ConnectEdgesToWires`, a parallel (`OffsetWire`), a prism. |
+| `section` | own | done | A common with a half space, and the outlines of the new faces. |
+| `section_plane_on_face` | call | done | `add_optimal` |
+| `section_curves` | call | done | `SectionApi` |
+| `laser_profile` | own | done | `UnifySameDomain`, and that the part is a plate. |
 
 ### The viewer: `viewer/`
 
@@ -229,8 +229,8 @@ beside the parametric one (the latter is looked at in smaller pieces instead), s
 |---|---|---|---|
 | `own_frame`, `turned_face_boxes` | call | done | |
 | `new_display_model`, `face_keys`, `face_part`, `display_body` | own | done | The steps of the mesher one by one: `discretize_edges`, `heal_model`, `pre_process_model`, then `MeshAlgo` for each face by itself. |
-| `closest_points` | own | - | First the kernel's distance between two sub-shapes. `viewer_closest.cpp` (1360 lines) only if the kernel cannot be made to find the nearest place. |
-| `point_on` | own | - | |
+| `closest_points` | own | done | `occt_brepextrema::nearest`; `viewer_closest.cpp` is not translated. |
+| `point_on` | own | done | |
 
 ### Hooks for tests: `test_hooks.rs`
 
