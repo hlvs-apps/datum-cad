@@ -521,7 +521,7 @@ fn get_edge_tol(e: &Edge, f: &Face) -> Result<Option<f64>> {
         gp = transformed_surface(&gp, &lc)?;
     }
     let gas = GeomAdaptorSurface::new(&gp)?;
-    let proj = occt_extrema::proj_lib::projected_curve::ProjectedCurve::with_default_tolerance(&gas, &hc)?;
+    let proj = occt_projapprox::projected_curve::ProjectedCurve::with_default_tolerance(&SurfaceAdaptor::Geom(gas.clone()), &CurveAdaptor::Geom(hc.clone()))?;
     let pc = proj.make_curve()?;
     let pln = gas.plane()?;
     let mut d2: f64 = 0.;
