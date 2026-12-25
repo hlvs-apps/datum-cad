@@ -8,10 +8,13 @@
 use std::collections::BTreeSet;
 
 use crate::entities::step_basic::ProductDefinition;
-use crate::entities::step_repr::{ProductDefinitionShape, RepresentationRelationship, RepresentationRelationshipWithTransformation};
+use crate::entities::step_repr::{
+    MappedItem, NextAssemblyUsageOccurrence, ProductDefinitionShape, RepresentationRelationship,
+    RepresentationRelationshipWithTransformation, ShapeRepresentationRelationship,
+};
 use crate::entities::step_shape as ss;
-use crate::entities::step_visual::{TessellatedFace, TessellatedStructuredItem};
-use crate::entities::{Any, EntityClass, Ref, Text, ToAny};
+use crate::entities::step_visual::{TessellatedFace, TessellatedSolid, TessellatedStructuredItem};
+use crate::entities::{Any, ClassId, EntityClass, Ref, Text, ToAny};
 use crate::step_control::WorkSession;
 
 /// Something in a file that belongs to a body and could not be read.
@@ -27,6 +30,21 @@ pub struct Unread {
 /// spline.
 const HARMLESS: [&str; 6] = ["quoted String", "numeration", "allowed value", "Logical", "was rounded", "SELF-REFERENCE"];
 
+/// The shapes of products with their units, and where they lie in one another: all that these use counts.
+const SHAPES: [ClassId; 3] = [ss::ShapeRepresentation::CLASS, ShapeRepresentationRelationship::CLASS, MappedItem::CLASS];
+
+/// What says which shape a product has, and what it is a part of. What else these use are names, dates and people.
+const LINKS: [ClassId; 5] = [
+    ss::ShapeDefinitionRepresentation::CLASS,
+    ss::ContextDependentShapeRepresentation::CLASS,
+    ProductDefinitionShape::CLASS,
+    ProductDefinition::CLASS,
+    NextAssemblyUsageOccurrence::CLASS,
+];
+
+const BODIES: [ClassId; 4] =
+    [ss::SolidModel::CLASS, ss::ShellBasedSurfaceModel::CLASS, ss::FaceBasedSurfaceModel::CLASS, TessellatedSolid::CLASS];
+
 /// So many are told one by one.
 const MOST: usize = 100;
 
@@ -38,24 +56,30 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
     let (model, tp, graph) = (&ws.model, &ws.tp, &ws.tp.graph);
     let mut out = Vec::new();
     // Where the text does not follow the rules, the reader goes on with what comes next, and nobody knows what was lost.
+    // (The other messages are about the header, and about references of which it is asked below whether they count.)
     for fail in &model.global_check.fails {
-        if !fail.starts_with("Unresolved Reference") {
+        if fail.starts_with("Undefined Parsing") || fail.starts_with("Ident defined") {
             out.push(Unread { what: fail.trim().into(), products: BTreeSet::new() });
         }
     }
-    // The items of the representations that were translated, and all that these use.
-    let mut todo: Vec<Ref<Any>> = Vec::new();
-    for rep in model.entities_of::<ss::ShapeRepresentation>().filter(|&r| tp.is_bound(r)) {
-        for item in model[rep].items.iter().copied().flatten() {
+    let (mut todo, mut used): (Vec<Ref<Any>>, Vec<Ref<Any>>) = (Vec::new(), Vec::new());
+    for r in model.entities() {
+        let is_one_of = |classes: &[ClassId]| classes.iter().any(|&class| model.is_kind(r, class));
+        if is_one_of(&SHAPES) {
+            todo.push(r);
+        } else if is_one_of(&LINKS) {
+            used.push(r);
+        }
+        let Some(rep) = model.get::<ss::ShapeRepresentation>(r) else { continue };
+        for item in rep.items.iter().copied().flatten() {
             // Of the bodies that OCCT cannot translate, as a cone given by its measures, nobody hears either.
-            if model.is_kind(item, ss::SolidModel::CLASS) && !tp.is_bound(item) {
-                out.push(unread(ws, item.into(), "a body of a kind that is not read"));
+            let is_body = BODIES.iter().any(|&class| model.is_kind(item, class));
+            if is_body && !tp.is_bound(item) && out.len() < MOST && !products_above(ws, r).is_empty() {
+                out.push(unread(ws, item.into(), "a body that is not read"));
             }
-            todo.push(item.into());
         }
     }
     let mut seen = vec![false; model.nb_places()];
-    let mut used = Vec::new();
     while let Some(r) = todo.pop() {
         if !std::mem::replace(&mut seen[r.index()], true) {
             used.push(r);

@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_bnd::{geom_bnd_lib2d, BndBox2d};
-use occt_brepbuilder::tools::compare_vertices;
+use occt_brepbuilder::tools::{compare_vertices, update};
 use occt_brepbuilder2::brep_lib::make_face;
 use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::Line2d;
@@ -654,6 +654,7 @@ impl ShapeFixFace {
             if Self::need_fix(self.modes.fix_orientation, true) && self.fix_orientation_map(&mut map_wires)? {
                 self.status |= enc(Status::Done2);
             }
+            update(&self.face);
             let mut need_split = true;
             if self.fix_add_natural_bound()? {
                 need_split = false;
@@ -745,6 +746,7 @@ impl ShapeFixFace {
                 self.fix_wire.fix_edge.fix_vertex_tolerance_face(&as_e(&e), &self.face)?;
             }
             self.root.warn(&self.face, "FixAdvFace.FixOrientation.MSG0");
+            update(&self.face);
             self.result = self.face.as_shape().clone();
             return Ok(true);
         }
@@ -843,6 +845,7 @@ impl ShapeFixFace {
             c.replace(&self.face, &s);
         }
         self.face = s;
+        update(&self.face);
         self.root.warn(&self.face, "FixAdvFace.FixOrientation.MSG0");
         Ok(true)
     }
@@ -1084,6 +1087,7 @@ impl ShapeFixFace {
                 c.replace(&self.face, &s);
             }
             self.face = s;
+            update(&self.face);
         }
         Ok(done)
     }
@@ -1200,24 +1204,17 @@ impl ShapeFixFace {
                 d = (-f64::from(ismodeu), 0.);
                 range = 2. * PI;
             } else if ismodev != 0 && is_spline {
-                let u = if same((suf, svf), (suf, (svf + svl) / 2.)) {
-                    suf
-                } else if same((sul, svf), (sul, (svf + svl) / 2.)) {
-                    sul
-                } else {
-                    return Ok(false);
-                };
+                let is_pole = |&u: &f64| same((u, svf), (u, (svf + svl) / 2.));
+                // If the surface has two poles, the wire says which of them is on its left.
+                let sides = if ismodev > 0 { [suf, sul] } else { [sul, suf] };
+                let Some(u) = sides.into_iter().find(is_pole) else { return Ok(false) };
                 p = Pnt2d::new(u, if ismodev < 0 { 0. } else { v_range });
                 d = (0., -f64::from(ismodev));
                 range = v_range;
             } else if ismodeu != 0 && is_spline {
-                let v = if same((suf, svf), ((suf + sul) / 2., svf)) {
-                    svf
-                } else if same((sul, svl), ((suf + sul) / 2., svl)) {
-                    svl
-                } else {
-                    return Ok(false);
-                };
+                let is_pole = |&v: &f64| same((suf, v), ((suf + sul) / 2., v));
+                let sides = if ismodeu > 0 { [svl, svf] } else { [svf, svl] };
+                let Some(v) = sides.into_iter().find(is_pole) else { return Ok(false) };
                 p = Pnt2d::new(if ismodeu < 0 { 0. } else { u_range }, v);
                 d = (-f64::from(ismodeu), 0.);
                 range = u_range;
@@ -1441,6 +1438,7 @@ impl ShapeFixFace {
                 }
                 self.face = as_f(&s);
             }
+            update(&self.face);
         }
         self.result = ctx.apply(&self.result);
         self.root.warn(&self.shape, "FixAdvFace.FixMissingSeam.MSG0");
@@ -1659,8 +1657,9 @@ impl ShapeFixFace {
         if let Some(c) = &ctx {
             c.replace(&self.face, &self.result);
         }
-        if let Some(f) = faces.last() {
-            self.face = f.clone();
+        for f in Explorer::find(&self.result, ShapeEnum::Face) {
+            self.face = as_f(&f);
+            update(&self.face);
         }
         Ok(true)
     }
