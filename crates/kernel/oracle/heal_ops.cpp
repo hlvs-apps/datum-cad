@@ -367,7 +367,9 @@ static TopoDS_Shape canonical(const TopoDS_Shape &s) {
   return s;
 }
 
+// in-<operation>: what the operation leaves of the body it was given
 static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
+  if (op.rfind("in-", 0) == 0) { run(op.substr(3), s); return s; }
   if (op == "canonical") return canonical(s);
   if (op == "faceconnect" || op == "faceconnect2") {
     // the first faces, each copied so that nothing is shared, joined with the next ones

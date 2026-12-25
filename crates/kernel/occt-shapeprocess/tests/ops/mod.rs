@@ -558,6 +558,10 @@ fn canonical(s: &Shape, said: &mut String) -> R {
 }
 
 pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
+    if let Some(op) = op.strip_prefix("in-") {
+        run(op, s, said)?;
+        return Ok(s.clone());
+    }
     match op {
         "shape" | "shape_all" | "shape_step" => fix_shape(op, s, said),
         "faces" => fix_faces(s, said),
