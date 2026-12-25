@@ -358,8 +358,7 @@ impl Builder {
             }
             let ae = si.shape_unwrap().clone();
             let pbs = ds.pave_blocks(i as i32);
-            // Work around upstream `occt-bopds` leaving `has_reference() == true` with empty
-            // pave_blocks on unsplit degenerated edges (OCCT `ProcessDE` clears `myReference = -1`).
+            // A small edge without pave blocks gets an empty list, and so is not in the result.
             let mut list = Vec::new();
             for pb in pbs {
                 let pbr = ds.real_pave_block(pb);

@@ -30,7 +30,8 @@ pub struct MakeConnected {
     glue_history: History,
     history: History,
     glued: Shape,
-    shape: Shape,
+    /// The same after it was made periodic and repeated.
+    periodic: Shape,
 }
 
 impl MakeConnected {
@@ -79,7 +80,7 @@ impl MakeConnected {
 
     /// The glued shape after `make_periodic` and `repeat_shape`.
     pub fn periodic_shape(&self) -> &Shape {
-        &self.shape
+        &self.periodic
     }
 
     pub fn periodicity_tool(&self) -> &MakePeriodic {
@@ -136,7 +137,7 @@ impl MakeConnected {
 
     fn make_connected(&mut self) {
         if let [s] = &self.arguments[..] {
-            self.shape = s.clone();
+            self.periodic = s.clone();
         } else {
             let mut gluer = Builder::new();
             gluer.set_arguments(self.arguments.clone());
@@ -152,12 +153,12 @@ impl MakeConnected {
                 self.report.add_error_with_shape(BopAlertKind::UnableToGlue, all);
                 return;
             }
-            self.shape = gluer.shape().clone();
+            self.periodic = gluer.shape().clone();
             let said = |s: &Shape| (gluer.modified(s), gluer.generated(s), gluer.is_deleted(s));
             self.glue_history.merge(&History::from_algorithm(gluer.arguments(), said));
             self.history.merge(&self.glue_history);
         }
-        self.glued = self.shape.clone();
+        self.glued = self.periodic.clone();
         self.fill_origins();
     }
 
@@ -181,7 +182,7 @@ impl MakeConnected {
     fn associate_materials(&mut self) {
         self.materials.clear();
         let mut shapes = Vec::new();
-        tools::treat_compound(&self.shape, &mut shapes, Some(&mut Default::default()));
+        tools::treat_compound(&self.periodic, &mut shapes, Some(&mut Default::default()));
         let element = match shapes.first().map(Shape::shape_type) {
             Some(ShapeEnum::Solid | ShapeEnum::CompSolid) => ShapeEnum::Face,
             Some(ShapeEnum::Face | ShapeEnum::Shell) => ShapeEnum::Edge,
@@ -215,10 +216,10 @@ impl MakeConnected {
         self.periodicity.set_run_parallel(self.run_parallel);
         self.periodicity.perform();
         if self.periodicity.has_errors() {
-            self.report.add_warning_with_shape(BopAlertKind::UnableToMakePeriodic, self.shape.clone());
+            self.report.add_warning_with_shape(BopAlertKind::UnableToMakePeriodic, self.periodic.clone());
             return;
         }
-        self.shape = self.periodicity.shape().clone();
+        self.periodic = self.periodicity.shape().clone();
         self.update();
     }
 
@@ -229,7 +230,7 @@ impl MakeConnected {
         }
         let is = !self.periodicity.shape().is_null() && !self.periodicity.has_errors();
         if !is {
-            self.report.add_warning_with_shape(BopAlertKind::ShapeIsNotPeriodic, self.shape.clone());
+            self.report.add_warning_with_shape(BopAlertKind::ShapeIsNotPeriodic, self.periodic.clone());
         }
         is
     }
@@ -237,7 +238,7 @@ impl MakeConnected {
     /// Adds copies of the periodic shape in one direction (0 x, 1 y, 2 z).
     pub fn repeat_shape(&mut self, direction_id: i32, times: i32) {
         if self.is_periodic() {
-            self.shape = self.periodicity.repeat_shape(direction_id, times).clone();
+            self.periodic = self.periodicity.repeat_shape(direction_id, times).clone();
             self.update();
         }
     }
@@ -245,7 +246,7 @@ impl MakeConnected {
     pub fn clear_repetitions(&mut self) {
         if self.is_periodic() {
             self.periodicity.clear_repetitions();
-            self.shape = self.periodicity.shape().clone();
+            self.periodic = self.periodicity.shape().clone();
             self.update();
         }
     }
