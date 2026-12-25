@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use occt_bnd::BndBox;
-use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Shape as Cont};
+use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, HSurface, Shape as Cont, Surface};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 
@@ -168,6 +168,19 @@ fn tree(mut nodes: Vec<Node>) -> Option<Node> {
 
 fn surface(f: &Face) -> Result<HSurface> {
     bt::surface_transformed(f)?.ok_or(Error::NotImplemented("the distance from a face without a surface"))
+}
+
+/// Where a surface ends in each parameter, if it does. (A trim within an offset surface is no end of it: a face may go on
+/// past it, and OCCT leaves such ones when it joins faces.)
+fn ends_of(s: &Surface) -> [Option<[f64; 2]>; 2] {
+    match s {
+        Surface::RectangularTrimmed(t) => ends_of(t.basis_surface()),
+        Surface::Offset(o) => ends_of(o.basis_surface()),
+        s => {
+            let (u0, u1, v0, v1) = s.bounds();
+            [(!s.is_u_periodic()).then_some([u0, u1]), (!s.is_v_periodic()).then_some([v0, v1])]
+        }
+    }
 }
 
 /// The bounds of the pieces of a curve or surface on which it is smooth.
@@ -342,12 +355,9 @@ impl Part {
                 let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
                 let mut range = [finite([u0, u1])?, finite([v0, v1])?];
                 // (The box of the outline may be a little larger than a surface that ends.)
-                let (a0, a1, b0, b1) = s.bounds();
-                for (range, (whole, periodic)) in
-                    range.iter_mut().zip([([a0, a1], s.is_u_periodic()), ([b0, b1], s.is_v_periodic())])
-                {
-                    if !periodic {
-                        *range = [range[0].max(whole[0]), range[1].min(whole[1])];
+                for (range, end) in range.iter_mut().zip(ends_of(&s)) {
+                    if let Some([from, to]) = end {
+                        *range = [range[0].max(from), range[1].min(to)];
                     }
                 }
                 let a = GeomAdaptorSurface::with_bounds(&s, range[0][0], range[0][1], range[1][0], range[1][1], 0.0, 0.0)?;
