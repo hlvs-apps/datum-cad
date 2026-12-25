@@ -111,6 +111,11 @@ impl Walking {
         self.done
     }
 
+    /// The guide after a change: the C++ shares it, this walker has a snapshot.
+    pub fn set_guide(&mut self, h_guide: Rc<ChFiDSElSpine>) {
+        self.hguide = h_guide;
+    }
+
     /// `Line`: the sections found so far.
     pub fn line(&self) -> Result<&Line> {
         if !self.done {
