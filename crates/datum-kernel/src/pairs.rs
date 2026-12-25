@@ -8,7 +8,7 @@ use std::slice::from_ref;
 
 use occt_bndbase::BndBox;
 use occt_bop::Operation;
-use occt_brepextrema::nearest::{crossing, nearest, within};
+use occt_brepextrema::nearest::{crossing, nearest, within, Crossing};
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
 use occt_topo::{Edge, Explorer, IndexedMapOfShape, Shape, ShapeEnum};
@@ -185,10 +185,9 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     }
     // (Else a collision would pass for none.)
     if volume <= NOTHING_SHARED {
-        if let Some([x, y, z]) = where_they_cross(a, b)? {
+        if let Some(doubt) = doubt_of_nothing(a, b)? {
             fail!(
-                "the boolean says that they share nothing, but their faces cross at \
-                 ({x:.4}, {y:.4}, {z:.4}){}",
+                "the boolean says that they share nothing, but their faces {doubt}{}",
                 remedy()
             );
         }
@@ -217,21 +216,45 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
     Ok(least)
 }
 
-/// A place where a face of the one goes through the other.
-fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
-    let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
-    let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
-    Ok(point.map(|p| [p.x(), p.y(), p.z()]))
+/// Where two solids seem to cross though a boolean says that they share nothing.
+pub(crate) enum Doubt {
+    /// There a face of the one goes through the other.
+    Crossing([f64; 3]),
+    /// Their faces lie side by side so long that nobody can tell.
+    Unknown,
 }
 
-/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and where
-/// their faces cross if it says that they share nothing. (Nothing is said of other shapes than solids.)
+impl std::fmt::Display for Doubt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Doubt::Crossing([x, y, z]) => write!(f, "cross at ({x:.4}, {y:.4}, {z:.4})"),
+            Doubt::Unknown => write!(f, "lie along each other so far that they may cross"),
+        }
+    }
+}
+
+/// Whether a face of the one goes through the other.
+fn doubt_of_nothing(a: &Placed, b: &Placed) -> Answer<Option<Doubt>> {
+    Ok(
+        match crossing(&a.known.body, &b.known.body, &a.towards(b))? {
+            Crossing::At(place) => {
+                let p = place.points[0].transformed(a.place().transformation());
+                Some(Doubt::Crossing([p.x(), p.y(), p.z()]))
+            }
+            Crossing::Nowhere => None,
+            Crossing::Unknown => Some(Doubt::Unknown),
+        },
+    )
+}
+
+/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and what
+/// speaks against it if it says that they share nothing. (Nothing is said of other shapes than solids.)
 pub(crate) fn seen_shared(
     kept: &Operands,
     a: &Shape,
     b: &Shape,
     volume: f64,
-) -> Answer<(f64, Option<[f64; 3]>)> {
+) -> Answer<(f64, Option<Doubt>)> {
     if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
         return Ok((0.0, None));
     }
@@ -240,7 +263,7 @@ pub(crate) fn seen_shared(
     let cross = if volume > NOTHING_SHARED {
         None
     } else {
-        where_they_cross(&a, &b)?
+        doubt_of_nothing(&a, &b)?
     };
     Ok((least, cross))
 }

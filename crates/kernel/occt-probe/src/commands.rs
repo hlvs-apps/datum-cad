@@ -73,6 +73,30 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             check.perform();
             say!("crosses {} {}", check.has_faulty(), check.failure().map(|e| e.to_string()).unwrap_or_default());
         }
+        "crossing" => {
+            let (x, y) = (nearest::Body::new(&shape(1)?)?, nearest::Body::new(&shape(2)?)?);
+            let start = Instant::now();
+            match nearest::crossing(&x, &y, &Trsf::default())? {
+                nearest::Crossing::At(place) => say!("crossing {:.6} {:.6} {:.6}", place.points[0].x(), place.points[0].y(), place.points[0].z()),
+                nearest::Crossing::Nowhere => say!("crossing nowhere"),
+                nearest::Crossing::Unknown => say!("crossing unknown"),
+            }
+            say!("crossing_ms {:.2}", start.elapsed().as_secs_f64() * 1e3);
+        }
+        "itself" => {
+            // Whether a face goes through itself.
+            let s = shape(1)?;
+            for (k, face) in occt_topo::Explorer::find(&s, ShapeEnum::Face).enumerate() {
+                let start = Instant::now();
+                let found = nearest::crossing_itself(&occt_topo::Face::from_shape_unchecked(face))?;
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                match found {
+                    nearest::Crossing::At(p) => say!("itself {k} at {:.4} {:.4} {:.4} {:?} {ms:.2}", p.points[0].x(), p.points[0].y(), p.points[0].z(), p.parameters),
+                    nearest::Crossing::Nowhere => say!("itself {k} nowhere {ms:.2}"),
+                    nearest::Crossing::Unknown => say!("itself {k} unknown {ms:.2}"),
+                }
+            }
+        }
         "gap" => {
             let (a, b) = (shape(1)?, shape(2)?);
             let (x, y) = (nearest::Body::new(&a)?, nearest::Body::new(&b)?);

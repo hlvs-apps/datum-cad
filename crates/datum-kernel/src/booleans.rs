@@ -249,16 +249,16 @@ impl OcctCtx {
                 Operation::Fuse => sum - result.value,
                 _ => result.value,
             };
-            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
+            let (least, doubt) = seen_shared(&self.operands, a, b, said)?;
             match kind {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+            if let (Operation::Common, Some(doubt)) = (kind, doubt) {
                 fail!(
                     code "E0417",
                     "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
-                     cross at ({x:.4}, {y:.4}, {z:.4}){}",
+                     {doubt}{}",
                     remedy_for(&[a, b])
                 );
             }

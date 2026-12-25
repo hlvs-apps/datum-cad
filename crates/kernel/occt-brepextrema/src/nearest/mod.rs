@@ -11,7 +11,9 @@
 //! smallest value within both: there the nearest place lies on an edge or a corner, which are parts of their own. From
 //! what remains, Newton's method finds the place itself.
 
+mod itself;
 mod search;
 
 pub use occt_classify::pieces::Body;
-pub use search::{crossing, nearest, within, Place};
+pub use itself::crossing_itself;
+pub use search::{crossing, Crossing, nearest, within, Place};

@@ -136,7 +136,7 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. |
+| `gear_prism`, `loft` | call | done | `ThruSections`; `primitives::sound_solid` for placed sections. An error where a wall goes through itself (`crossing_itself`); the C++ side takes it. |
 | `sweep`, `analytic_sweep_sections` | own | done | `around.rs`: a circle or a helix in pieces, `MakePipeShell`, sewn. The arc of `sweep` is one pipe. |
 | `sweep_point_path` | own | done | `along.rs`; stations, upward direction and profile in `spine.rs`, walls and sewing in `stretch.rs`. |
 | `sweep_segment_path` | own | done | `segments.rs`: prisms, solids of revolution and pipes, sewn. |
@@ -165,7 +165,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | function | kind | state | |
 |---|---|---|---|
 | `distance`, `separation`, `separation_exceeds` | call | done | `occt_brepextrema::nearest`: `nearest`, `within`. Not `DistShapeShape`, which starts from a coarse grid (#180). One in the other: a corner of each piece, `Body::holds`. |
-| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though the faces cross (`crossing`). |
+| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though the faces cross or lie along each other so long that this cannot be told (`crossing`). |
 | `pair_query`, `exact_pairs` | own | done | On top of these. |
 | `interference_within`, `volume_overlaps` | own | done | Every pair within a shape, with its centre and box. The bodies of a mesh come from `skins.rs`, as solids with their cavities: the C++ side refuses a mesh with a cavity. |
 | `least_shared` | bound | done | The common itself. |

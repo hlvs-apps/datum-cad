@@ -1188,3 +1188,34 @@ fn sector_profile_can_fillet_its_sharp_corners() {
     let sharp = 75. * PI / 4.;
     assert!(v < sharp && v > sharp - 1., "filleted volume {v}");
 }
+
+/// Ellipses turned to and fro: the smooth wall through all four swings out between the last two, and goes through itself
+/// within one of its faces. It is closed and valid, and its volume counts the loops with signs.
+#[test]
+#[cfg(feature = "rust-kernel")] // (The C++ side only looks for faces that cross each other, and takes it.)
+fn a_loft_that_goes_through_itself_is_refused() {
+    let sections = [
+        (0.0, 8.5081, 1.2248, 0.939),
+        (1.6441, -4.2869, 1.6338, 1.1352),
+        (6.4377, 12.7986, 1.2315, 0.6232),
+        (14.4896, -15.2145, 1.3458, 0.8976),
+    ];
+    let loft = |count: usize| {
+        let mut b = OcctBackend::new();
+        let sections: Vec<_> = sections[..count]
+            .iter()
+            .map(|&(z, turn, long, short): &(f64, f64, f64, f64)| {
+                let face = b.profile_ellipse(long, short).expect("ellipse");
+                let face = b.rotate_z(face, turn.to_radians()).expect("turned");
+                b.translate(face, 0.0, 0.0, z).expect("moved")
+            })
+            .collect();
+        b.loft(&sections)
+    };
+    loft(3).expect("the first three make a sound body");
+    let error = loft(4).expect_err("it goes through itself");
+    assert!(
+        format!("{error:?}").contains("intersects itself"),
+        "{error:?}"
+    );
+}

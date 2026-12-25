@@ -23,6 +23,10 @@ pub struct Body {
     made: AtomicUsize,
 }
 
+/// An edge no farther than this (mm) from a surface lies on it, if that holds in so many places of each of its curves.
+const ON_IT: f64 = 1e-6;
+const PLACES: usize = 20;
+
 /// A corner, an edge or a face.
 pub struct Part {
     pub shape: Shape,
@@ -222,8 +226,28 @@ impl Part {
         Ok(Part { shape, parameters, flat, square, carrier, outlined: true, range: None, inside: OnceLock::new() })
     }
 
+    /// Whether all of this edge lies on the surface `carrier`, which is seen from the edge by `point`. (The square of the
+    /// distance of a line, a circle or an ellipse from a surface with a formula goes up and down only so often: it is known by
+    /// a few places.)
+    pub fn lies_on(&self, number: usize, carrier: &Carrier, point: impl Fn(V) -> V) -> Result<bool> {
+        for sheet in self.sheets(number)?.iter().filter(|sheet| sheet.geometry.parameters() == 1) {
+            let [from, to] = sheet.range[0];
+            for k in 0..=PLACES {
+                let at = [from + (to - from) * k as f64 / PLACES as f64, 0.0];
+                if carrier.distance(point(sheet.geometry.jet(at)?.p)) > ON_IT {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn of_edge(edge: &Edge) -> Result<Part> {
         Part::new(edge.as_shape().clone())
+    }
+
+    pub fn of_face(face: &Face) -> Result<Part> {
+        Part::new(face.as_shape().clone())
     }
 
     /// The surface of a face, as far as the box of its outline goes.
@@ -531,6 +555,18 @@ impl Piece {
         let [uu, _, vv] = self.bend.most;
         let long = |k: usize| dot(node.axes[k], node.axes[k]);
         usize::from(if bent { vv > uu } else { long(1) > long(0) })
+    }
+}
+
+impl Piece {
+    /// Across which parameter to cut it so that the ways along both turn less.
+    pub fn across_the_turn(&self, node: &Node) -> usize {
+        if node.count < 2 {
+            return 0;
+        }
+        let [uu, uv, vv] = self.bend.most;
+        let [u, v] = [0, 1].map(|k| length(node.axes[k]).max(1e-300));
+        usize::from(uv / u + vv / v > uu / u + uv / v)
     }
 }
 
