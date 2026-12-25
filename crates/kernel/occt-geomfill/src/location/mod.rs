@@ -4,22 +4,72 @@
 //! and `GeomFill_LocFunction`.
 
 pub mod draft;
+pub mod function_guide;
 pub mod guide;
 pub use draft::{FunctionDraft, LocationDraft, Tensor};
+pub use function_guide::FunctionGuide;
 pub use guide::{GuideTrihedron, LocationGuide};
 
 use occt_approx2::geomlib::tools::fuse_intervals;
-use occt_geom::{CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Shape};
 use occt_gp::precision::p_confusion;
 use occt_gp::{Mat, Pnt, Pnt2d, Vec2d, Vec3};
 
 use crate::trihedron::{PipeError, TrihedronLaw};
 use crate::{Error, Result};
 
+/// Does `SetTrsf` have to keep the matrix, or is it the identity?
+pub(crate) fn is_not_identity(transfo: &Mat) -> bool {
+    let mut aux = Mat::IDENTITY;
+    aux.subtract(transfo);
+    aux.m.iter().flatten().any(|x| x.abs() > 1.0e-14)
+}
+
+/// `NbIntervals` of a path and its trihedron law together.
+pub(crate) fn fuse_law_intervals(path: &CurveAdaptor, law: &dyn TrihedronLaw, s: Shape) -> Result<i32> {
+    let nb_sec = path.nb_intervals(s)?;
+    let nb_law = law.nb_intervals(s)?;
+    if nb_sec == 1 {
+        return Ok(nb_law);
+    }
+    if nb_law == 1 {
+        return Ok(nb_sec);
+    }
+    let mut int_l = vec![0.0; (nb_law + 1) as usize];
+    law.intervals(&mut int_l, s)?;
+    Ok(fuse_intervals(&path.intervals(s)?, &int_l, p_confusion() * 0.99, false).len() as i32 - 1)
+}
+
+/// `Intervals` of a path and its trihedron law together.
+pub(crate) fn fused_intervals(path: &CurveAdaptor, law: &dyn TrihedronLaw, t: &mut [f64], s: Shape) -> Result<()> {
+    let nb_sec = path.nb_intervals(s)?;
+    let nb_law = law.nb_intervals(s)?;
+    if nb_sec == 1 {
+        return law.intervals(t, s);
+    }
+    let int_c = path.intervals(s)?;
+    let inter = if nb_law == 1 {
+        int_c
+    } else {
+        let mut int_l = vec![0.0; (nb_law + 1) as usize];
+        law.intervals(&mut int_l, s)?;
+        fuse_intervals(&int_c, &int_l, p_confusion() * 0.99, false)
+    };
+    t[..inter.len()].copy_from_slice(&inter);
+    Ok(())
+}
+
 /// Port of `GeomFill_LocationLaw`.
 pub trait LocationLaw {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool>;
-    fn get_curve(&self) -> Option<&GeomAdaptorCurve>;
+    /// `Copy()`: a law of its own on the same path.
+    fn copy_box(&self) -> Result<Box<dyn LocationLaw>>;
+    /// `down_cast<GeomFill_LocationGuide>`.
+    fn as_guide_mut(&mut self) -> Option<&mut LocationGuide> {
+        None
+    }
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool>;
+    fn get_curve(&self) -> Option<&CurveAdaptor>;
     fn set_trsf(&mut self, transfo: &Mat);
 
     fn d0(&mut self, param: f64) -> Result<Option<(Mat, Vec3)>>;
@@ -91,8 +141,8 @@ pub trait LocationLaw {
 /// Port of `GeomFill_CurveAndTrihedron`.
 pub struct CurveAndTrihedron {
     my_law: Box<dyn TrihedronLaw>,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     trans: Mat,
     with_trans: bool,
 }
@@ -118,29 +168,28 @@ impl CurveAndTrihedron {
 }
 
 impl LocationLaw for CurveAndTrihedron {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn copy_box(&self) -> Result<Box<dyn LocationLaw>> {
+        let mut copy = CurveAndTrihedron::new(self.my_law.copy_box()?);
+        if let Some(c) = &self.my_curve {
+            copy.set_curve(c)?;
+        }
+        copy.set_trsf(&self.trans);
+        Ok(Box::new(copy))
+    }
+
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         self.my_law.set_curve(c)
     }
 
-    fn get_curve(&self) -> Option<&GeomAdaptorCurve> {
+    fn get_curve(&self) -> Option<&CurveAdaptor> {
         self.my_curve.as_ref()
     }
 
     fn set_trsf(&mut self, transfo: &Mat) {
         self.trans = *transfo;
-        let mut aux = Mat::new(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-        aux.subtract(transfo);
-        self.with_trans = false;
-        for ii in 1..=3 {
-            for jj in 1..=3 {
-                if aux.value(ii, jj).unwrap_or(0.0).abs() > 1.0e-14 {
-                    self.with_trans = true;
-                    return;
-                }
-            }
-        }
+        self.with_trans = is_not_identity(transfo);
     }
 
     fn d0(&mut self, param: f64) -> Result<Option<(Mat, Vec3)>> {
@@ -215,47 +264,13 @@ impl LocationLaw for CurveAndTrihedron {
     }
 
     fn nb_intervals(&self, s: Shape) -> Result<i32> {
-        let trimmed = self
-            .my_trimmed
-            .as_ref()
-            .ok_or(Error::NullObject("GeomFill_CurveAndTrihedron"))?;
-        let nb_sec = trimmed.nb_intervals(s)?;
-        let nb_law = self.my_law.nb_intervals(s)?;
-        if nb_sec == 1 {
-            return Ok(nb_law);
-        }
-        if nb_law == 1 {
-            return Ok(nb_sec);
-        }
-        let int_c = trimmed.intervals(s)?;
-        let mut int_l = vec![0.0; (nb_law + 1) as usize];
-        self.my_law.intervals(&mut int_l, s)?;
-        let inter = fuse_intervals(&int_c, &int_l, p_confusion() * 0.99, false);
-        Ok(inter.len() as i32 - 1)
+        let trimmed = self.my_trimmed.as_ref().ok_or(Error::NullObject("GeomFill_CurveAndTrihedron"))?;
+        fuse_law_intervals(trimmed, self.my_law.as_ref(), s)
     }
 
     fn intervals(&self, t: &mut [f64], s: Shape) -> Result<()> {
-        let trimmed = self
-            .my_trimmed
-            .as_ref()
-            .ok_or(Error::NullObject("GeomFill_CurveAndTrihedron"))?;
-        let nb_sec = trimmed.nb_intervals(s)?;
-        let nb_law = self.my_law.nb_intervals(s)?;
-        if nb_sec == 1 {
-            self.my_law.intervals(t, s)?;
-            return Ok(());
-        }
-        if nb_law == 1 {
-            let int_c = trimmed.intervals(s)?;
-            t[..int_c.len()].copy_from_slice(&int_c);
-            return Ok(());
-        }
-        let int_c = trimmed.intervals(s)?;
-        let mut int_l = vec![0.0; (nb_law + 1) as usize];
-        self.my_law.intervals(&mut int_l, s)?;
-        let inter = fuse_intervals(&int_c, &int_l, p_confusion() * 0.99, false);
-        t[..inter.len()].copy_from_slice(&inter);
-        Ok(())
+        let trimmed = self.my_trimmed.as_ref().ok_or(Error::NullObject("GeomFill_CurveAndTrihedron"))?;
+        fused_intervals(trimmed, self.my_law.as_ref(), t, s)
     }
 
     fn set_interval(&mut self, first: f64, last: f64) -> Result<()> {

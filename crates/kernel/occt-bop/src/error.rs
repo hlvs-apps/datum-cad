@@ -19,8 +19,11 @@ pub enum Error {
     Extrema(occt_extrema::Error),
     Extrema2(occt_extrema2::Error),
     Check(occt_check::Error),
+    Gp(occt_gp::Error),
     InvalidInput(&'static str),
     Failed(&'static str),
+    /// The named C++ function is not ported.
+    NotImplemented(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -36,8 +39,10 @@ impl std::fmt::Display for Error {
             Error::Extrema(e) => write!(f, "extrema: {e}"),
             Error::Extrema2(e) => write!(f, "extrema: {e}"),
             Error::Check(e) => write!(f, "check: {e}"),
+            Error::Gp(e) => write!(f, "gp: {e}"),
             Error::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Error::Failed(msg) => write!(f, "failed: {msg}"),
+            Error::NotImplemented(msg) => write!(f, "not implemented: {msg}"),
         }
     }
 }
@@ -77,6 +82,11 @@ impl From<occt_brepadaptor::Error> for Error {
 impl From<occt_brepbuilder::Error> for Error {
     fn from(e: occt_brepbuilder::Error) -> Self {
         Error::BRepBuilder(e)
+    }
+}
+impl From<occt_gp::Error> for Error {
+    fn from(e: occt_gp::Error) -> Self {
+        Error::Gp(e)
     }
 }
 impl From<occt_extrema::Error> for Error {

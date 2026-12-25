@@ -1300,3 +1300,10 @@ impl SurfaceAdaptor {
     }
 }
 
+
+occt_convert::approximated_surface!(SurfaceAdaptor, |e| match e {
+    Error::Geom(e) => e,
+    Error::Gp(e) => e.into(),
+    Error::NotImplemented(what) => occt_geom::Error::NotImplemented(what),
+    _ => occt_geom::Error::Failure("Adaptor3d_Surface"),
+});

@@ -259,7 +259,7 @@ impl AlgoTools3D {
         let (p_mid, v_tgt) = (mid.p, mid.d1);
         let near = |c: &HCurve2d| -> Result<Option<(f64, f64)>> {
             let proj = ProjectPointOnCurve2d::init(&p_mid, c, t1, t2)?;
-            Ok(match proj.lower_distance_parameter() {
+            Ok(match proj.lower_distance_parameter().ok() {
                 Some(t) => Some((proj.lower_distance()?, t)),
                 None => None,
             })

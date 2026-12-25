@@ -18,17 +18,16 @@
 )]
 
 pub mod error;
-pub(crate) mod plib_jacobi_data;
 
 pub use error::{Error, Result};
-pub mod adv_approx;
-pub mod plib_jacobi;
+pub use occt_convert::{adv_approx, advapp2var, approx_surface, plib_jacobi};
 pub mod geomlib;
 pub mod extrema_pc;
 pub mod approx_same_parameter;
 pub mod approx_curve_on_surface;
 pub mod approx_curve;
 pub mod check_curve_on_surface;
+pub mod iso_curve;
 pub mod plib_hermit_jacobi;
 pub mod math_uzawa;
 pub mod resol_constraint;

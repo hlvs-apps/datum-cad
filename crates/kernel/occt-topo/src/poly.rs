@@ -202,7 +202,9 @@ impl Triangulation {
         }
         for n in &mut self.normals {
             let size = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            *n = if size == 0.0 { [0.0, 0.0, 1.0] } else { [n[0] / size, n[1] / size, n[2] / size] };
+            // NCollection_Vec3<float> divides by multiplying with the reciprocal.
+            let inverse = 1.0 / size;
+            *n = if size == 0.0 { [0.0, 0.0, 1.0] } else { n.map(|x| x * inverse) };
         }
         Ok(())
     }

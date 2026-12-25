@@ -18,6 +18,8 @@ use crate::{Error, Result};
 
 /// Port of `GeomFill_SectionLaw`.
 pub trait SectionLaw {
+    /// Another owner of the law: OCCT hands the handle on.
+    fn copy_box(&self) -> Box<dyn SectionLaw>;
     fn d0(&mut self, param: f64, poles: &mut [Pnt], weights: &mut [f64]) -> Result<bool>;
 
     fn d1(
@@ -121,6 +123,10 @@ impl UniformSection {
 }
 
 impl SectionLaw for UniformSection {
+    fn copy_box(&self) -> Box<dyn SectionLaw> {
+        Box::new(self.clone())
+    }
+
     fn d0(&mut self, _param: f64, poles: &mut [Pnt], weights: &mut [f64]) -> Result<bool> {
         let p = self.my_curve.poles();
         poles[..p.len()].copy_from_slice(p);
@@ -315,6 +321,10 @@ impl EvolvedSection {
 }
 
 impl SectionLaw for EvolvedSection {
+    fn copy_box(&self) -> Box<dyn SectionLaw> {
+        Box::new(self.clone())
+    }
+
     fn d0(&mut self, u: f64, poles: &mut [Pnt], weights: &mut [f64]) -> Result<bool> {
         let val = self.t_law.value(u)?;
         let p = self.my_curve.poles();

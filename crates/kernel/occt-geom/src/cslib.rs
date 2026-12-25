@@ -304,13 +304,14 @@ pub(crate) fn normal_singular(
     }
 }
 
-/// CSLib::DNNUV(Nu, Nv, DerSurf): the (Nu, Nv) derivative of D1U ^ D1V.
-pub(crate) fn dnnuv(nu: usize, nv: usize, der_surf: &VecArray2) -> Vec3 {
+/// CSLib::DNNUV(Nu, Nv, DerSurf1, DerSurf2): the (Nu, Nv) derivative of D1U ^ D1V, D1U from the first surface and D1V
+/// from the second; both are the same but for osculating surfaces.
+pub(crate) fn dnnuv(nu: usize, nv: usize, der_surf1: &VecArray2, der_surf2: &VecArray2) -> Vec3 {
     let mut r = Vec3::new(0.0, 0.0, 0.0);
     for i in 0..=nu {
         for j in 0..=nv {
-            let vg = der_surf.get(i + 1, j);
-            let vd = der_surf.get(nu - i, nv + 1 - j);
+            let vg = der_surf1.get(i + 1, j);
+            let vd = der_surf2.get(nu - i, nv + 1 - j);
             let c = vg.crossed(&vd);
             let b = bin(nu as i32, i as i32) * bin(nv as i32, j as i32);
             r += b * c;

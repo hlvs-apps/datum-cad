@@ -629,7 +629,7 @@ impl WireCheck {
                 c1.load(tab_cur[i].as_ref().expect("pcurve"))?;
                 my_domain1 = tab_dom[i - 1];
             }
-            inter.perform_self_domain(&c1, &my_domain1, tolint, tolint)?;
+            inter.perform_self(&c1, &my_domain1, tolint, tolint)?;
             let self_points: Vec<IntersectionPoint> =
                 if inter.is_done() { inter.points().to_vec() } else { Vec::new() };
             let c3_1 = curve3d(&e1);

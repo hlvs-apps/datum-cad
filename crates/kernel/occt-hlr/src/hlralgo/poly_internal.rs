@@ -1,57 +1,87 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `HLRAlgo_PolyInternalNode.{hxx,cxx}`, `HLRAlgo_PolyInternalSegment.hxx`,
-//! `HLRAlgo_PolyInternalData.{hxx,lxx,cxx}`.
+//! Port of `HLRAlgo_PolyInternalNode`, `HLRAlgo_PolyInternalSegment` and `HLRAlgo_PolyInternalData`: the triangles of a
+//! face, the segments between them, and how to put a node on a segment.
 
-use crate::hlralgo::poly_data::TriangleData;
+use super::poly_data::TriangleData;
 use occt_gp::{XY, XYZ};
 
-/// `HLRAlgo_PolyInternalNode::NodeIndices`.
+/// HLRAlgo_PolyInternalNode::NodeIndices
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeIndices {
+    /// The first segment at the node.
     pub nd_sg: i32,
     pub flag: i32,
+    /// The edges the node lies on; 0 for none.
     pub edg1: i32,
     pub edg2: i32,
 }
 
-/// `HLRAlgo_PolyInternalNode::NodeData`.
+/// HLRAlgo_PolyInternalNode::NodeData
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NodeData {
     pub point: XYZ,
     pub normal: XYZ,
     pub uv: XY,
+    /// The parameters on the edges.
     pub pcu1: f64,
     pub pcu2: f64,
+    /// The normal along the line of sight: 0 on the outline.
     pub scal: f64,
 }
 
-/// `HLRAlgo_PolyInternalNode`.
+impl NodeData {
+    /// Everything but the point from two nodes, `coef1` of the way from the first to the second.
+    pub fn between(&mut self, nod1: &NodeData, nod2: &NodeData, coef1: f64) {
+        let coef2 = 1.0 - coef1;
+        self.uv = nod1.uv * coef2 + nod2.uv * coef1;
+        self.scal = nod1.scal * coef2 + nod2.scal * coef1;
+        let xyz = nod1.normal * coef2 + nod2.normal * coef1;
+        let norm = xyz.modulus();
+        self.normal = if norm > 0.0 { xyz * (1.0 / norm) } else { XYZ::new(1.0, 0.0, 0.0) };
+    }
+}
+
+/// HLRAlgo_PolyInternalNode
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PolyInternalNode {
     pub indices: NodeIndices,
     pub data: NodeData,
 }
 
-/// `HLRAlgo_PolyInternalSegment`.
+/// HLRAlgo_PolyInternalSegment
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PolyInternalSegment {
+    /// Its two nodes.
     pub lst_sg1: i32,
     pub lst_sg2: i32,
+    /// The next segment at each of them.
     pub nxt_sg1: i32,
     pub nxt_sg2: i32,
+    /// The triangles on both sides.
     pub conex1: i32,
     pub conex2: i32,
 }
 
-/// `HLRAlgo_PolyInternalData`.
-/// Stored with index 0 as a dummy slot so indices match OCCT's 1-based numbering directly.
+impl PolyInternalSegment {
+    /// The next segment around the node.
+    pub fn next_around(&self, node: i32) -> i32 {
+        if self.lst_sg1 == node {
+            self.nxt_sg1
+        } else {
+            self.nxt_sg2
+        }
+    }
+}
+
+/// HLRAlgo_PolyInternalData. Everything is numbered from 1; entry 0 of the lists is not used, and what lies behind the
+/// numbers in use is room.
 #[derive(Clone, Debug)]
 pub struct PolyInternalData {
     pub nb_tdata: usize,
     pub nb_piseg: usize,
     pub nb_pinod: usize,
+    /// There is an outline inside the face.
     pub int_out_l: bool,
-    pub planar: bool,
     pub tdata: Vec<TriangleData>,
     pub piseg: Vec<PolyInternalSegment>,
     pub pinod: Vec<PolyInternalNode>,
@@ -65,37 +95,30 @@ impl PolyInternalData {
             nb_piseg: 0,
             nb_pinod: nb_nod,
             int_out_l: false,
-            planar: false,
             tdata: vec![TriangleData::default(); nb_tri + 1],
             piseg: vec![PolyInternalSegment::default(); mx_piseg + 1],
             pinod: vec![PolyInternalNode::default(); nb_nod + 1],
         }
     }
 
-    pub fn inc_tdata(&mut self) {
-        self.nb_tdata += 1;
-        if self.nb_tdata >= self.tdata.len() {
-            let new_len = (self.tdata.len() - 1) * 2 + 1;
-            self.tdata.resize(new_len.max(self.nb_tdata + 1), TriangleData::default());
+    /// IncTData, IncPISeg, IncPINod: one more of a kind, with the room doubled when there is none left.
+    fn inc<T: Clone + Default>(nb: &mut usize, all: &mut Vec<T>) {
+        *nb += 1;
+        if *nb >= all.len() {
+            all.resize((2 * (all.len() - 1) + 1).max(*nb + 1), T::default());
         }
     }
-
-    pub fn inc_piseg(&mut self) {
-        self.nb_piseg += 1;
-        if self.nb_piseg >= self.piseg.len() {
-            let new_len = (self.piseg.len() - 1) * 2 + 1;
-            self.piseg.resize(new_len.max(self.nb_piseg + 1), PolyInternalSegment::default());
-        }
+    fn inc_tdata(&mut self) {
+        Self::inc(&mut self.nb_tdata, &mut self.tdata);
+    }
+    fn inc_piseg(&mut self) {
+        Self::inc(&mut self.nb_piseg, &mut self.piseg);
+    }
+    fn inc_pinod(&mut self) {
+        Self::inc(&mut self.nb_pinod, &mut self.pinod);
     }
 
-    pub fn inc_pinod(&mut self) {
-        self.nb_pinod += 1;
-        if self.nb_pinod >= self.pinod.len() {
-            let new_len = (self.pinod.len() - 1) * 2 + 1;
-            self.pinod.resize(new_len.max(self.nb_pinod + 1), PolyInternalNode::default());
-        }
-    }
-
+    /// Finds the segment between two nodes of a triangle, or makes it.
     fn link_edge(&mut self, tri_idx: i32, n1: i32, n2: i32) {
         let mut new_seg = false;
         let a1_nd_sg = self.pinod[n1 as usize].indices.nd_sg;
@@ -190,54 +213,28 @@ impl PolyInternalData {
         }
     }
 
-    /// `HLRAlgo_PolyInternalData::UpdateLinks(TData, PISeg, PINod)`.
+    /// UpdateLinks(TData, PISeg, PINod): the segments of all triangles.
     pub fn update_links(&mut self) {
         let nb = self.nb_tdata;
         for i in 1..=nb {
-            let td = self.tdata[i];
-            self.link_edge(i as i32, td.node1, td.node2);
-            self.link_edge(i as i32, td.node2, td.node3);
-            self.link_edge(i as i32, td.node3, td.node1);
+            let [n1, n2, n3] = self.tdata[i].nodes;
+            self.link_edge(i as i32, n1, n2);
+            self.link_edge(i as i32, n2, n3);
+            self.link_edge(i as i32, n3, n1);
         }
     }
 
-    /// `HLRAlgo_PolyInternalData::AddNode`.
-    pub fn add_node(
-        &mut self,
-        nod1: NodeData,
-        nod2: NodeData,
-        coef1: f64,
-        x3: f64,
-        y3: f64,
-        z3: f64,
-    ) -> i32 {
-        let coef2 = 1.0 - coef1;
+    /// AddNode(Nod1RValues, Nod2RValues, ..., X3, Y3, Z3): a node between two others.
+    pub fn add_node(&mut self, ip1: i32, ip2: i32, coef1: f64, point: XYZ) -> i32 {
+        let (nod1, nod2) = (self.pinod[ip1 as usize].data, self.pinod[ip2 as usize].data);
         self.inc_pinod();
-        let ip3 = self.nb_pinod;
-        let uv = nod1.uv.multiplied(coef2).added(nod2.uv.multiplied(coef1));
-        let scal = nod1.scal * coef2 + nod2.scal * coef1;
-        let xyz = nod1.normal.multiplied(coef2).added(nod2.normal.multiplied(coef1));
-        let norm = xyz.modulus();
-        let normal = if norm > 0.0 {
-            xyz.multiplied(1.0 / norm)
-        } else {
-            XYZ::new(1.0, 0.0, 0.0)
-        };
-        self.pinod[ip3] = PolyInternalNode {
-            indices: NodeIndices::default(),
-            data: NodeData {
-                point: XYZ::new(x3, y3, z3),
-                normal,
-                uv,
-                pcu1: 0.0,
-                pcu2: 0.0,
-                scal,
-            },
-        };
-        ip3 as i32
+        let mut data = NodeData { point, ..NodeData::default() };
+        data.between(&nod1, &nod2, coef1);
+        self.pinod[self.nb_pinod] = PolyInternalNode { indices: NodeIndices::default(), data };
+        self.nb_pinod as i32
     }
 
-    /// `HLRAlgo_PolyInternalData::UpdateLinks(ip1, ip2, ip3, ...)`.
+    /// UpdateLinks(ip1, ip2, ip3, ...): node ip3 divides the segment between ip1 and ip2, and the triangles beside it.
     pub fn split_edge(&mut self, ip1: i32, ip2: i32, ip3: i32) {
         // Reserve room for up to 3 segments and 2 triangles.
         self.inc_piseg();
@@ -330,7 +327,7 @@ impl PolyInternalData {
             let i_new = new_arr[skip + 2];
             if i_old != 0 {
                 let tri = self.tdata[i_old as usize];
-                let (n1, n2, n3) = (tri.node1, tri.node2, tri.node3);
+                let [n1, n2, n3] = tri.nodes;
                 let mut n_old = [n1, n2, n3];
                 let mut n_new = [n1, n2, n3];
                 let found = if n1 == ip1 && n2 == ip2 {
@@ -351,15 +348,8 @@ impl PolyInternalData {
                 if found {
                     self.nb_tdata += 1;
                     let ip4 = itpk[skip];
-                    self.tdata[i_old as usize].node1 = n_old[0];
-                    self.tdata[i_old as usize].node2 = n_old[1];
-                    self.tdata[i_old as usize].node3 = n_old[2];
-                    self.tdata[i_new as usize] = TriangleData {
-                        node1: n_new[0],
-                        node2: n_new[1],
-                        node3: n_new[2],
-                        flags: tri.flags,
-                    };
+                    self.tdata[i_old as usize].nodes = n_old;
+                    self.tdata[i_new as usize] = TriangleData { nodes: n_new, flags: tri.flags };
                     self.nb_piseg += 1;
                     let sidx = self.nb_piseg;
                     self.piseg[sidx] = PolyInternalSegment {
@@ -382,12 +372,8 @@ impl PolyInternalData {
             let i_old = new_arr[skip];
             let ip4 = itpk[skip];
             if i_new != 0 {
-                let tri = self.tdata[i_new as usize];
-                for &(a, b) in &[
-                    (tri.node1, tri.node2),
-                    (tri.node2, tri.node3),
-                    (tri.node3, tri.node1),
-                ] {
+                let [n1, n2, n3] = self.tdata[i_new as usize].nodes;
+                for (a, b) in [(n1, n2), (n2, n3), (n3, n1)] {
                     if (a != ip3 || b != ip4) && (b != ip3 || a != ip4) {
                         let mut found = false;
                         let mut seg = self.pinod[a as usize].indices.nd_sg;

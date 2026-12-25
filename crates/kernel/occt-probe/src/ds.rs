@@ -7,6 +7,7 @@ use occt_inttools::CommonPrt;
 use occt_topo::{brep::tool as bt, top_exp, Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 use std::fmt::Write;
 
+/// Errors as text: these are for reading.
 type R<T> = Result<T, String>;
 fn t<T, E: std::fmt::Display>(r: Result<T, E>) -> R<T> {
     r.map_err(|e| e.to_string())

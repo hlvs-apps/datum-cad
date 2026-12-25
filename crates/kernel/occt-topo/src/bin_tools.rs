@@ -2,14 +2,15 @@
 //! BinTools (TKBRep/BinTools): the binary `.brep` format. BinTools::Write and Read, BinTools_ShapeSet with
 //! BinTools_LocationSet, BinTools_CurveSet, BinTools_Curve2dSet and BinTools_SurfaceSet.
 //!
-//! The shapes of this port carry no polygons and no triangulations: their tables are written empty (as OCCT writes
-//! them for `SetWithTriangles(false)`), and a file with one is refused. The bytes are those of a little endian machine.
+//! The bytes are those of a little endian machine. A node number that is outside of its triangulation is an error here,
+//! OCCT keeps it.
 //!
 //! [`Reader`] reads a file in the steps of BinTools_ShapeSet::Read, so that a caller can change the locations before
 //! the geometry is read (what a class derived from BinTools_ShapeSet does in ReadGeometry).
 
 use crate::brep::{Continuity, CurveRepresentation, PointRepresentation};
 use crate::error::{Error, Result};
+use crate::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation, Triangulation};
 use crate::shape_set::geom_read::{read_curve, read_curve2d, read_surface, Source};
 use crate::shape_set::geom_write::{write_curve, write_curve2d, write_surface, Sink};
 use crate::shape_set::{Geometry, LocationSet, ShapeSet};
@@ -17,6 +18,7 @@ use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
 use crate::topods::{Builder, Edge, Shape};
 use occt_gp::{Pnt2d, Trsf};
+use std::sync::Arc;
 
 /// BinTools_FormatVersion
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,9 +82,9 @@ impl Sink for Out {
     fn gap(&mut self, _: &str) {}
 }
 
-/// BinTools::Write(S, stream, false, false, version)
-pub fn write(s: &Shape, version: FormatVersion) -> Vec<u8> {
-    let mut set = ShapeSet::default();
+/// BinTools::Write(S, stream, theWithTriangles, theWithNormals, version)
+pub fn write(s: &Shape, with_triangles: bool, with_normals: bool, version: FormatVersion) -> Vec<u8> {
+    let mut set = ShapeSet::new(with_triangles, with_normals);
     set.add(s);
     write_set(&set, s, version)
 }
@@ -100,12 +102,13 @@ pub fn write_set(set: &ShapeSet, s: &Shape, version: FormatVersion) -> Vec<u8> {
     for c in &set.curves.items {
         write_curve(c, &mut o);
     }
-    o.text("Polygon3D 0\nPolygonOnTriangulations 0\n");
+    write_polygons3d(&set.polygons3d.items, &mut o);
+    write_polygons_on_triangulation(&set.nodes.items, &mut o);
     o.text(&format!("Surfaces {}\n", set.surfaces.items.len()));
     for c in &set.surfaces.items {
         write_surface(c, &mut o);
     }
-    o.text("Triangulations 0\n");
+    write_triangulations(&set.triangulations.items, version, &mut o);
     o.text(&format!("\nTShapes {}\n", set.nb_shapes()));
     for sh in &set.shapes {
         o.byte(sh.shape_type() as u8);
@@ -122,6 +125,52 @@ pub fn write_set(set: &ShapeSet, s: &Shape, version: FormatVersion) -> Vec<u8> {
     }
     write_reference(set, s, &mut o);
     o.0
+}
+
+/// BinTools_ShapeSet::WritePolygon3D
+fn write_polygons3d(items: &[Arc<Polygon3D>], o: &mut Out) {
+    o.text(&format!("Polygon3D {}\n", items.len()));
+    for p in items {
+        o.index(p.nodes.len());
+        o.boolean(p.has_parameters());
+        o.real(p.deflection);
+        p.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]).for_each(|x| o.real(x));
+        p.parameters.iter().for_each(|x| o.real(*x));
+    }
+}
+
+/// BinTools_ShapeSet::WritePolygonOnTriangulation
+fn write_polygons_on_triangulation(items: &[Arc<PolygonOnTriangulation>], o: &mut Out) {
+    o.text(&format!("PolygonOnTriangulations {}\n", items.len()));
+    for p in items {
+        o.index(p.nodes.len());
+        p.nodes.iter().for_each(|n| o.index(*n));
+        o.real(p.deflection);
+        o.boolean(p.has_parameters());
+        p.parameters.iter().for_each(|x| o.real(*x));
+    }
+}
+
+/// BinTools_ShapeSet::WriteTriangulation. The normals are only in the fourth version.
+fn write_triangulations(items: &[(HTriangulation, bool)], version: FormatVersion, o: &mut Out) {
+    o.text(&format!("Triangulations {}\n", items.len()));
+    for (t, normals) in items {
+        let t = t.read();
+        let normals = *normals && t.has_normals();
+        o.index(t.nb_nodes());
+        o.index(t.nb_triangles());
+        o.boolean(t.has_uv_nodes());
+        if version >= FormatVersion::V4 {
+            o.boolean(normals);
+        }
+        o.real(t.deflection);
+        t.nodes.iter().flat_map(|n| [n.x(), n.y(), n.z()]).for_each(|x| o.real(x));
+        t.uv_nodes.iter().flat_map(|n| [n.x(), n.y()]).for_each(|x| o.real(x));
+        t.triangles.iter().flatten().for_each(|n| o.index(*n));
+        if version >= FormatVersion::V4 && normals {
+            t.normals.iter().flatten().for_each(|x| o.0.extend_from_slice(&x.to_le_bytes()));
+        }
+    }
 }
 
 /// BinTools_ShapeSet::Write(S, OS): the number of a shape, counted from the end.
@@ -251,8 +300,29 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
                     o.index(set.surfaces.find(surface2.as_ref()));
                     o.index(set.locations.index(location2));
                 }
-                // Written without triangles: no polygons either.
-                _ => {}
+                _ if !set.is_with_triangles() => {}
+                CurveRepresentation::Polygon3D { location, polygon } => {
+                    if polygon.is_some() {
+                        o.byte(5);
+                        o.index(set.polygons3d.find(polygon.as_ref()));
+                        o.index(set.locations.index(location));
+                    }
+                }
+                CurveRepresentation::PolygonOnTriangulation { location, triangulation, polygon } => {
+                    o.byte(6);
+                    o.index(set.nodes.find(polygon.as_ref()));
+                    o.index(set.triangulations.find(triangulation.as_ref()));
+                    o.index(set.locations.index(location));
+                }
+                CurveRepresentation::PolygonOnClosedTriangulation { location, triangulation, polygon, polygon2 } => {
+                    o.byte(7);
+                    o.index(set.nodes.find(polygon.as_ref()));
+                    o.index(set.nodes.find(polygon2.as_ref()));
+                    o.index(set.triangulations.find(triangulation.as_ref()));
+                    o.index(set.locations.index(location));
+                }
+                // A polygon in the parameters of a surface has no place in the format.
+                CurveRepresentation::PolygonOnSurface { .. } | CurveRepresentation::PolygonOnClosedSurface { .. } => {}
             }
         }
         o.byte(0);
@@ -262,8 +332,14 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
         o.real(tf.tolerance);
         o.index(set.surfaces.find(tf.surface.as_ref()));
         o.index(set.locations.index(&tf.location));
-        // 0: without triangulation; 1: a face without a surface, which has none either.
-        o.byte(tf.surface.is_none().into());
+        // 0: meshes are not asked for; 1: there is none.
+        match set.mesh_of(&tf) {
+            Some(t) => {
+                o.byte(2);
+                o.index(set.triangulations.find(Some(t)));
+            }
+            None => o.byte((set.is_with_triangles() || tf.surface.is_none()).into()),
+        }
     }
 }
 
@@ -426,15 +502,11 @@ impl<'a> Reader<'a> {
         let i = &mut self.i;
         self.sets.curves2d = read_table(i, "Curve2ds", read_curve2d)?;
         self.sets.curves = read_table(i, "Curves", read_curve)?;
-        for title in ["Polygon3D", "PolygonOnTriangulations"] {
-            if i.table(title)? != 0 {
-                return Err(Error::NotImplemented("a binary .brep with polygons"));
-            }
-        }
+        self.sets.polygons3d = read_table(i, "Polygon3D", read_polygon3d)?;
+        self.sets.nodes = read_table(i, "PolygonOnTriangulations", read_polygon_on_triangulation)?;
         self.sets.surfaces = read_table(i, "Surfaces", read_surface)?;
-        if i.table("Triangulations")? != 0 {
-            return Err(Error::NotImplemented("a binary .brep with triangulations"));
-        }
+        let version = self.version;
+        self.sets.triangulations = read_table(i, "Triangulations", |i| read_triangulation(i, version))?;
         Ok(())
     }
 
@@ -468,7 +540,9 @@ impl<'a> Reader<'a> {
                 b.update_face(&f, s, &l, tol)?;
                 b.natural_restriction(&f, natural)?;
                 if self.i.byte() == 2 {
-                    return Err(Error::NotImplemented("a binary .brep with triangulations"));
+                    let t = self.i.int();
+                    let t = Self::at(&self.sets.triangulations, t)?;
+                    b.update_face_triangulation(&f, t, true)?;
                 }
                 f.into()
             }
@@ -618,7 +692,18 @@ impl<'a> Reader<'a> {
                         b.continuity(&e, s.as_ref(), s2.as_ref(), &l, &l2, reg)?;
                     }
                 }
-                5..=7 => return Err(Error::NotImplemented("a binary .brep with polygons")),
+                5 => {
+                    let c = self.i.int();
+                    let l = self.location()?;
+                    self.sets.add_polygon3d(&e, c, &l)?;
+                }
+                6 | 7 => {
+                    let pt = self.i.int();
+                    let pt2 = (val == 7).then(|| self.i.int());
+                    let t = self.i.int();
+                    let l = self.location()?;
+                    self.sets.add_polygons_on_triangulation(&e, pt, pt2, t, &l)?;
+                }
                 _ => return Err(Error::Format("Unexpected Curve Representation")),
             }
         }
@@ -690,6 +775,61 @@ fn read_table<'a, T>(
             x.map(Some).ok_or(Error::Format(title))
         })
         .collect()
+}
+
+/// `n` things of `f`, none when the file ends too early.
+fn read_n<'a, T>(i: &mut In<'a>, n: i32, mut f: impl FnMut(&mut In<'a>) -> T) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push(f(i));
+        if i.failed {
+            return None;
+        }
+    }
+    Some(v)
+}
+
+/// The number of a node.
+fn read_node(i: &mut In) -> usize {
+    let n = i.int();
+    i.failed |= n < 1;
+    n.max(0) as usize
+}
+
+/// BinTools_ShapeSet::ReadPolygon3D
+fn read_polygon3d(i: &mut In) -> Option<Arc<Polygon3D>> {
+    let (nb, has_parameters, deflection) = (i.int(), i.boolean(), i.real());
+    let nodes = read_n(i, nb, |i| i.pnt())?;
+    let parameters = if has_parameters { read_n(i, nb, |i| i.real())? } else { Vec::new() };
+    Some(Arc::new(Polygon3D { nodes, parameters, deflection }))
+}
+
+/// BinTools_ShapeSet::ReadPolygonOnTriangulation
+fn read_polygon_on_triangulation(i: &mut In) -> Option<Arc<PolygonOnTriangulation>> {
+    let nb = i.int();
+    let nodes = read_n(i, nb, read_node)?;
+    let deflection = i.real();
+    let parameters = if i.boolean() { read_n(i, nb, |i| i.real())? } else { Vec::new() };
+    Some(Arc::new(PolygonOnTriangulation { nodes, parameters, deflection }))
+}
+
+/// BinTools_ShapeSet::ReadTriangulation
+fn read_triangulation(i: &mut In, version: FormatVersion) -> Option<HTriangulation> {
+    let (nb_nodes, nb_triangles, has_uv) = (i.int(), i.int(), i.boolean());
+    let has_normals = version >= FormatVersion::V4 && i.boolean();
+    let mut t = Triangulation { deflection: i.real(), ..Default::default() };
+    t.nodes = read_n(i, nb_nodes, |i| i.pnt())?;
+    if has_uv {
+        t.uv_nodes = read_n(i, nb_nodes, |i| i.pnt2d())?;
+    }
+    t.triangles = read_n(i, nb_triangles, |i| [read_node(i), read_node(i), read_node(i)])?;
+    if t.triangles.iter().flatten().any(|&n| n > t.nodes.len()) {
+        return None;
+    }
+    if has_normals {
+        t.normals = read_n(i, nb_nodes, |i| std::array::from_fn(|_| f32::from_le_bytes(i.take())))?;
+    }
+    Some(HTriangulation::new(t))
 }
 
 /// BinTools_LocationSet::Read

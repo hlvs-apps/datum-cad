@@ -7,11 +7,13 @@ use crate::shape_ext::ShapeExt;
 use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
+use occt_approx::interpolate::Geom2dApiInterpolate;
 use occt_approx2::geomlib::tools::same_range;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_brepbuilder2::brep_lib::curves::same_range as brep_same_range;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge;
 use occt_classify::brep_class::FaceClassifier;
+use occt_extrema2::{ext_ps::ExtPS, gen_ext_ps::ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, SurfaceType};
 use occt_geomint::geom_int::adjust_periodic;
@@ -409,6 +411,7 @@ impl AlgoTools2D {
         let Some(mut c2d) = c2d_opt else {
             return Err(Error::Construction("BOPTools_AlgoTools2D::MakePCurveOnFace : PCurve is Null"));
         };
+        let tol_given = *tol_reached_2d;
         *tol_reached_2d = tol_r;
         c2d = Self::adjust_pcurve_on_surf(&bas, t1, t2, &c2d)?;
 
@@ -426,7 +429,21 @@ impl AlgoTools2D {
         }
 
         if let Some(surf) = bas.geom_surface_transformed()? {
-            if let Some((tol, _)) = IntTools::compute_tolerance(c3d, &c2d, surf, t1, t2, precision::p_confusion())? {
+            if let Some((mut tol, _)) = IntTools::compute_tolerance(c3d, &c2d, surf, t1, t2, precision::p_confusion())? {
+                // Repaired against OCCT: its walk along the curve stops where the surface folds (an extrusion nearly
+                // along its own basis curve), and the short curve that it gives is stretched, millimetres off.
+                if tol > 1e-3 && tol > 10. * tol_given {
+                    let sought = pcurve_through_points(&sa_base, c3d, t1, t2);
+                    let near = match &sought {
+                        Some(c) => IntTools::compute_tolerance(c3d, c, surf, t1, t2, precision::p_confusion())?,
+                        None => None,
+                    };
+                    if let (Some(c), Some((near, _))) = (sought, near) {
+                        if near < tol {
+                            (c2d, tol, *tol_reached_2d) = (c, near, near);
+                        }
+                    }
+                }
                 if tol > *tol_reached_2d {
                     *tol_reached_2d = tol;
                 }
@@ -635,6 +652,48 @@ fn max_tolerance_edge(f: &Face) -> f64 {
         exp.next();
     }
     tol_max
+}
+
+/// Not in OCCT: a curve through the nearest points on the surface, each found on its own. The points lie closer
+/// together at both ends, where the curve may start like a root. None where a point has no nearest one.
+fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> Option<HCurve2d> {
+    const LAST: usize = 64;
+    let mut nearest = ExtPS::empty(s);
+    let tol = precision::p_confusion();
+    let (u1, u2, v1, v2) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
+    nearest.set_flag(ExtFlag::Min);
+    nearest.initialize(s, u1, u2, v1, v2, tol, tol).ok()?;
+    let mut parameters = Vec::with_capacity(LAST + 1);
+    let mut points: Vec<Pnt2d> = Vec::with_capacity(LAST + 1);
+    for i in 0..=LAST {
+        let t = match i {
+            0 => t1,
+            LAST => t2,
+            _ => t1 + (t2 - t1) * (0.5 - 0.5 * (std::f64::consts::PI * i as f64 / LAST as f64).cos()),
+        };
+        nearest.perform(&c3d.d0(t).ok()?).ok()?;
+        if !nearest.is_done() {
+            return None;
+        }
+        // Among points that are equally near, the one beside the point before.
+        let mut best: Option<(f64, f64, Pnt2d)> = None;
+        for n in 1..=nearest.nb_ext().ok()? {
+            let (d, on) = (nearest.square_distance(n).ok()?.sqrt(), nearest.point(n).ok()?);
+            let q = Pnt2d::new(on.u, on.v);
+            let step = points.last().map_or(0., |p| p.distance(&q));
+            if best.is_none_or(|(e, was, _)| d < e - precision::confusion() || (d < e + precision::confusion() && step < was)) {
+                best = Some((d, step, q));
+            }
+        }
+        points.push(best?.2);
+        parameters.push(t);
+    }
+    let mut through = Geom2dApiInterpolate::with_parameters(&points, &parameters, false, precision::confusion()).ok()?;
+    through.perform().ok()?;
+    if !through.is_done() {
+        return None;
+    }
+    Some(Arc::new(Curve2d::BSpline(through.curve().ok()?)))
 }
 
 /// `ProjLib::MakePCurveOfType`: none for a projection without a curve.

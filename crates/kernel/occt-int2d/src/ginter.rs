@@ -1,19 +1,19 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Geom2dInt_GInter (IntCurve_IntCurveCurveGen.gxx/.lxx instantiated on Adaptor2d_Curve2d), its conic/curve
+//! IntCurve_IntCurveCurveGen.gxx/.lxx (Geom2dInt_GInter on Adaptor2d_Curve2d, HLRBRep_CInter on HLRBRep_Curve), its conic/curve
 //! part Geom2dInt_IntConicCurveOfGInter (IntCurve_UserIntConicCurveGen.gxx) and Geom2dInt_TheIntConicCurveOfGInter
 //! (IntCurve_IntConicCurveGen.gxx/.lxx), and Geom2dAPI_InterCurveCurve.
 //!
 //! The curve/curve case is Geom2dInt_TheIntPCurvePCurveOfGInter (IntCurve_IntPolyPolyGen, in `poly_poly`).
 
 use crate::conic_conic::{closed_copy, IntConicConic};
-use crate::curve_tool::CurveTool;
+use crate::curve_tool::{CurveTool, InterCurve};
 use crate::error::{Error, Result};
 use crate::imp_par::ImpParIntersector;
 use crate::intres2d::{Domain, Intersection};
 use crate::pconic::IConicTool;
 use crate::poly_poly::IntPolyPoly;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
-use occt_geom::{CurveType, Geom2dAdaptorCurve};
+use occt_geom::{Adaptor2dCurve, CurveType, Geom2dAdaptorCurve};
 use occt_gp::{precision, Circ2d, Elips2d, Hypr2d, Lin2d, Parab2d};
 use std::sync::Arc;
 
@@ -40,16 +40,6 @@ impl Conic2d {
             Conic2d::Hypr(_) => 4,
         }
     }
-    fn of(c: &CurveTool) -> Result<Option<Conic2d>> {
-        Ok(match c.get_type() {
-            CurveType::Line => Some(Conic2d::Lin(c.0.line()?)),
-            CurveType::Circle => Some(Conic2d::Circ(c.0.circle()?)),
-            CurveType::Ellipse => Some(Conic2d::Elips(c.0.ellipse()?)),
-            CurveType::Parabola => Some(Conic2d::Parab(c.0.parabola()?)),
-            CurveType::Hyperbola => Some(Conic2d::Hypr(c.0.hyperbola()?)),
-            _ => None,
-        })
-    }
     fn itool(&self) -> IConicTool {
         match self {
             Conic2d::Lin(l) => IConicTool::from_lin(l),
@@ -59,6 +49,11 @@ impl Conic2d {
             Conic2d::Hypr(h) => IConicTool::from_hypr(h),
         }
     }
+}
+
+fn is_conic(t: CurveType) -> bool {
+    use CurveType::*;
+    matches!(t, Line | Circle | Ellipse | Parabola | Hyperbola)
 }
 
 /// `intconiconi.SetReversedParameters(..); intconiconi.Perform(..)` for any pair, as dispatched by
@@ -157,39 +152,30 @@ fn line_rejects_poles_xy(
     false
 }
 
-#[inline]
-fn line_rejects_curve(
+fn line_rejects_curve<C: InterCurve + ?Sized>(
     lin: &Lin2d,
     d1: &Domain,
-    c2: &Geom2dAdaptorCurve,
+    c2: &C,
     d2: &Domain,
     tol_conf: f64,
     tol: f64,
 ) -> bool {
-    let poles = match c2.get_type() {
-        CurveType::BSplineCurve => c2.bspline().map(|bs| bs.poles_xy()),
-        CurveType::BezierCurve => c2.bezier().map(|bz| bz.poles_xy()),
-        _ => None,
-    };
-    match poles {
-        Some(p) => line_rejects_poles_xy(lin, d1, p, d2, tol_conf, tol),
-        None => false,
-    }
+    c2.poles_xy().is_some_and(|p| line_rejects_poles_xy(lin, d1, p, d2, tol_conf, tol))
 }
 
 /// Geom2dInt_TheIntConicCurveOfGInter::Perform(conic, D1, PCurve, D2, TolConf, Tol): a circle or ellipse gets an
 /// equivalent-parameter period on a non-closed domain, then IntImpParGen_Intersector runs with the conic implicit.
-pub fn conic_curve_gen(
+pub fn conic_curve_gen<C: InterCurve + ?Sized>(
     conic: &Conic2d,
     d1: &Domain,
-    pcurve: &CurveTool,
+    pcurve: &C,
     d2: &Domain,
     tol_conf: f64,
     tol: f64,
     reversed: bool,
 ) -> Result<Intersection> {
     if let Conic2d::Lin(lin) = conic {
-        if line_rejects_curve(lin, d1, pcurve.0, d2, tol_conf, tol) {
+        if line_rejects_curve(lin, d1, pcurve, d2, tol_conf, tol) {
             let mut inter = Intersection::default();
             inter.set_reversed_parameters(reversed);
             inter.done = true;
@@ -225,11 +211,11 @@ impl IntConicCurve {
     }
 
     /// Perform(Conic, D1, C2, D2, TolConf, Tol)
-    pub fn perform(
+    pub fn perform<C: InterCurve + ?Sized>(
         &mut self,
         conic: &Conic2d,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -260,10 +246,10 @@ impl IntConicCurve {
                     if psup - pinf > precision::REAL_EPSILON {
                         let mut dn = Domain::default();
                         dn.set_values(
-                            &c2.0.value(pinf)?,
+                            &c2.value(pinf)?,
                             pinf,
                             d2.first_tolerance()?,
-                            &c2.0.value(psup)?,
+                            &c2.value(psup)?,
                             psup,
                             d2.last_tolerance()?,
                         );
@@ -279,17 +265,17 @@ impl IntConicCurve {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn internal_perform(
+    fn internal_perform<C: InterCurve + ?Sized>(
         &mut self,
         conic: &Conic2d,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
         composite: bool,
     ) -> Result<()> {
-        let r = match Conic2d::of(c2)? {
+        let r = match c2.conic()? {
             Some(k2) => conic_conic(conic, d1, &k2, d2, tol_conf, tol)?.base,
             // UserIntConicCurveGen sets its member's flag to false.
             None => conic_curve_gen(conic, d1, c2, d2, tol_conf, tol, false)?,
@@ -311,6 +297,7 @@ pub struct GInter {
     param1sup: f64,
     param2inf: f64,
     param2sup: f64,
+    min_nb_samples: i32,
 }
 
 impl Default for GInter {
@@ -321,6 +308,7 @@ impl Default for GInter {
             param1sup: precision::infinite(),
             param2inf: -precision::infinite(),
             param2sup: precision::infinite(),
+            min_nb_samples: 20,
         }
     }
 }
@@ -338,7 +326,7 @@ impl GInter {
     }
 
     /// ComputeDomain(C, TolDomain)
-    pub fn compute_domain(c: &Geom2dAdaptorCurve, tol_domain: f64) -> Result<Domain> {
+    pub fn compute_domain(c: &dyn Adaptor2dCurve, tol_domain: f64) -> Result<Domain> {
         let mut d1 = Domain::default();
         match c.get_type() {
             CurveType::Ellipse | CurveType::Circle => {
@@ -366,9 +354,9 @@ impl GInter {
         Ok(d1)
     }
 
-    /// Perform(C, TolConf, Tol): the curve with itself, over all of it. A conic does not cross itself.
-    pub fn perform_self(&mut self, c: &Geom2dAdaptorCurve, tol_conf: f64, tol: f64) -> Result<()> {
-        if Conic2d::of(&CurveTool(c))?.is_none()
+    /// Perform(C, TolConf, Tol): where a curve crosses or touches itself, over all of it. Lines and conics do not.
+    pub fn perform_self_whole(&mut self, c: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
+        if !is_conic(CurveTool(c).get_type())
             && precision::is_infinite(c.first_parameter())
             && precision::is_infinite(c.last_parameter())
         {
@@ -377,24 +365,11 @@ impl GInter {
         }
         let tol_domain = if tol < tol_conf { tol_conf } else { tol };
         let d1 = Self::compute_domain(c, tol_domain)?;
-        self.perform_self_domain(c, &d1, tol_conf, tol)
-    }
-
-    /// Perform(C, D, TolConf, Tol): the curve with itself inside a domain.
-    pub fn perform_self_domain(&mut self, c: &Geom2dAdaptorCurve, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
-        self.base.reset_fields();
-        if Conic2d::of(&CurveTool(c))?.is_none() {
-            let mut pp = IntPolyPoly::new();
-            pp.base.set_reversed_parameters(false);
-            pp.perform_self(&CurveTool(c), d, tol_conf, tol)?;
-            self.base.set_values(&pp.base);
-        }
-        self.base.done = true;
-        Ok(())
+        self.perform_self(c, &d1, tol_conf, tol)
     }
 
     /// Perform(C1, C2, TolConf, Tol): both domains from the curves' bounds.
-    pub fn perform(&mut self, c1: &Geom2dAdaptorCurve, c2: &Geom2dAdaptorCurve, tol_conf: f64, tol: f64) -> Result<()> {
+    pub fn perform(&mut self, c1: &dyn Adaptor2dCurve, c2: &dyn Adaptor2dCurve, tol_conf: f64, tol: f64) -> Result<()> {
         let tol_domain = if tol_conf > tol { tol_conf } else { tol };
         let d1 = Self::compute_domain(c1, tol_domain)?;
         let d2 = Self::compute_domain(c2, tol_domain)?;
@@ -407,7 +382,7 @@ impl GInter {
         &mut self,
         lin: &Lin2d,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -415,11 +390,11 @@ impl GInter {
         self.base.reset_fields();
         self.param1inf = if d1.has_first_point() { d1.first_parameter()? } else { -precision::infinite() };
         self.param1sup = if d1.has_last_point() { d1.last_parameter()? } else { precision::infinite() };
-        if line_rejects_curve(lin, d1, c2, d2, tol_conf, tol) {
+        let t2 = CurveTool(c2);
+        if line_rejects_curve(lin, d1, &t2, d2, tol_conf, tol) {
             self.base.done = true;
             return Ok(());
         }
-        let t2 = CurveTool(c2);
         let nbi2 = t2.nb_intervals()?;
         let k1 = Conic2d::Lin(*lin);
         if nbi2 > 1 {
@@ -442,7 +417,7 @@ impl GInter {
                 if psup - pinf > 1e-10 {
                     let mut dc2 = Domain::default();
                     dc2.set_values(&c2.value(pinf)?, pinf, ft, &c2.value(psup)?, psup, lt);
-                    let r = match Conic2d::of(&t2)? {
+                    let r = match t2.conic()? {
                         Some(b) => conic_conic(&k1, d1, &b, &dc2, tol_conf, tol)?.base,
                         None => conic_curve_gen(&k1, d1, &t2, &dc2, tol_conf, tol, false)?,
                     };
@@ -453,7 +428,7 @@ impl GInter {
         } else {
             self.param2inf = if d2.has_first_point() { d2.first_parameter()? } else { -precision::infinite() };
             self.param2sup = if d2.has_last_point() { d2.last_parameter()? } else { precision::infinite() };
-            let r = match Conic2d::of(&t2)? {
+            let r = match t2.conic()? {
                 Some(b) => conic_conic(&k1, d1, &b, d2, tol_conf, tol)?.base,
                 None => conic_curve_gen(&k1, d1, &t2, d2, tol_conf, tol, false)?,
             };
@@ -462,18 +437,54 @@ impl GInter {
         }
     }
 
+    /// Perform(C, D, TolConf, Tol): where a curve crosses or touches itself. Lines and conics do not.
+    pub fn perform_self(&mut self, c: &dyn Adaptor2dCurve, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+        self.perform_self_curve(&CurveTool(c), d, tol_conf, tol)
+    }
+
     /// Perform(C1, D1, C2, D2, TolConf, Tol)
     pub fn perform_domains(
         &mut self,
-        c1: &Geom2dAdaptorCurve,
+        c1: &dyn Adaptor2dCurve,
         d1: &Domain,
-        c2: &Geom2dAdaptorCurve,
+        c2: &dyn Adaptor2dCurve,
+        d2: &Domain,
+        tol_conf: f64,
+        tol: f64,
+    ) -> Result<()> {
+        self.perform_curves(&CurveTool(c1), d1, &CurveTool(c2), d2, tol_conf, tol)
+    }
+
+    /// SetMinNbSamples(theMinNbSamples): the least number of points of a curve's polygon.
+    pub fn set_min_nb_samples(&mut self, n: i32) {
+        self.min_nb_samples = n;
+    }
+
+    /// Perform(C, D, TolConf, Tol) for every kind of curve.
+    pub fn perform_self_curve<C: InterCurve + ?Sized>(&mut self, c: &C, d: &Domain, tol_conf: f64, tol: f64) -> Result<()> {
+        self.base.reset_fields();
+        if !is_conic(c.get_type()) {
+            let mut pp = IntPolyPoly::new();
+            pp.set_min_nb_samples(self.min_nb_samples);
+            pp.base.set_reversed_parameters(false);
+            pp.perform_self(c, d, tol_conf, tol)?;
+            self.base.set_values(&pp.base);
+        }
+        self.base.done = true;
+        Ok(())
+    }
+
+    /// Perform(C1, D1, C2, D2, TolConf, Tol)
+    pub fn perform_curves<C: InterCurve + ?Sized>(
+        &mut self,
+        t1: &C,
+        d1: &Domain,
+        t2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
     ) -> Result<()> {
         self.base.reset_fields();
-        let (t1, t2) = (CurveTool(c1), CurveTool(c2));
         let nbi1 = t1.nb_intervals()?;
         if nbi1 > 1 {
             self.param1inf = t1.first_parameter();
@@ -493,25 +504,25 @@ impl GInter {
         if nbi1 > 1 || nbi2 > 1 {
             let tab1 = t1.intervals()?;
             let tab2 = t2.intervals()?;
-            self.internal_composite_perform(&t1, d1, 1, nbi1, &tab1, &t2, d2, 1, nbi2, &tab2, tol_conf, tol, true)
+            self.internal_composite_perform(t1, d1, 1, nbi1, &tab1, t2, d2, 1, nbi2, &tab2, tol_conf, tol, true)
         } else {
-            self.internal_perform(&t1, d1, &t2, d2, tol_conf, tol, false)
+            self.internal_perform(t1, d1, t2, d2, tol_conf, tol, false)
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn internal_perform(
+    fn internal_perform<C: InterCurve + ?Sized>(
         &mut self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
         composite: bool,
     ) -> Result<()> {
-        let k1 = Conic2d::of(c1)?;
-        let k2 = Conic2d::of(c2)?;
+        let k1 = c1.conic()?;
+        let k2 = c2.conic()?;
         let r: Intersection = match (k1, k2) {
             (Some(a), Some(b)) => conic_conic(&a, d1, &b, d2, tol_conf, tol)?.base,
             // GInter's `intconicurv` is Geom2dInt_TheIntConicCurveOfGInter (IntConicCurveGen, no split on the
@@ -520,6 +531,7 @@ impl GInter {
             (None, Some(b)) => conic_curve_gen(&b, d2, c1, d1, tol_conf, tol, true)?,
             (None, None) => {
                 let mut pp = IntPolyPoly::new();
+                pp.set_min_nb_samples(self.min_nb_samples);
                 pp.base.set_reversed_parameters(false);
                 pp.perform(c1, d1, c2, d2, tol_conf, tol)?;
                 pp.base
@@ -534,15 +546,15 @@ impl GInter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn internal_composite_perform_no_recurs(
+    fn internal_composite_perform_no_recurs<C: InterCurve + ?Sized>(
         &mut self,
         nb_inter_c1: i32,
-        c1: &CurveTool,
+        c1: &C,
         num_inter_c1: i32,
         tab1: &[f64],
         d1: &Domain,
         nb_inter_c2: i32,
-        c2: &CurveTool,
+        c2: &C,
         num_inter_c2: i32,
         tab2: &[f64],
         d2: &Domain,
@@ -568,10 +580,10 @@ impl GInter {
             }
             if psup - pinf > 1e-10 {
                 dc1.set_values(
-                    &c1.0.value(pinf)?,
+                    &c1.value(pinf)?,
                     pinf,
                     d1.first_tolerance()?,
-                    &c1.0.value(psup)?,
+                    &c1.value(psup)?,
                     psup,
                     d1.last_tolerance()?,
                 );
@@ -594,10 +606,10 @@ impl GInter {
             }
             if psup - pinf > 1e-10 {
                 dc2.set_values(
-                    &c2.0.value(pinf)?,
+                    &c2.value(pinf)?,
                     pinf,
                     d2.first_tolerance()?,
-                    &c2.0.value(psup)?,
+                    &c2.value(psup)?,
                     psup,
                     d2.last_tolerance()?,
                 );
@@ -615,14 +627,14 @@ impl GInter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn internal_composite_perform(
+    fn internal_composite_perform<C: InterCurve + ?Sized>(
         &mut self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
         xnum_c1: i32,
         nb_inter_c1: i32,
         tab1: &[f64],
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         xnum_c2: i32,
         nb_inter_c2: i32,
@@ -698,7 +710,7 @@ impl InterCurveCurve {
         self.curve1 = Some(c1.clone());
         self.curve2 = None;
         let mut g = GInter::new();
-        g.perform_self(&Geom2dAdaptorCurve::new(c1)?, tol, tol)?;
+        g.perform_self_whole(&Geom2dAdaptorCurve::new(c1)?, tol, tol)?;
         self.done = g.is_done();
         self.intersector = g;
         Ok(())

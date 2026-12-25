@@ -108,7 +108,7 @@ fn topo_face_wire_edge() {
             let tag = format!("{}_{}", c["name"].as_str().unwrap(), c["fi"].as_i64().unwrap());
             let f_sh = brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
             let face = Face::try_from(f_sh).unwrap();
-            let (umin, umax, vmin, vmax) = get_face_uv_bounds(&face);
+            let (umin, umax, vmin, vmax) = get_face_uv_bounds(&face).unwrap();
             agr.check_all(&format!("uvb_{tag}"), &[umin, umax, vmin, vmax], &fv(&c["uvb"]));
             let is_out = is_outer_bound(&face).unwrap();
             assert_eq!(i64::from(is_out), c["is_out"].as_i64().unwrap(), "is_out {tag}");
@@ -211,8 +211,6 @@ fn topo_face_wire_edge() {
             assert_eq!(i64::from(sae.is_closed3d(&e_empty)), c["empty_closed3"].as_i64().unwrap());
         }
     }
-    // Dependency-gated paths explicitly return Err(Error::NotImplemented).
-    assert!(FreeBounds::from_shape_toler(&occt_topo::Shape::default(), 1e-6, false, false).is_err());
     assert!(is_outer_bound(&occt_topo::Face::default()).is_err());
     assert_eq!(seen, 11);
     agr.assert_within("topo_face_wire_edge", 0);

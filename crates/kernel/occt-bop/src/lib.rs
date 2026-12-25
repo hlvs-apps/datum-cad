@@ -28,8 +28,8 @@ pub mod tools;
 pub use bopalgo::{
     ArgumentAnalyzer, CheckResult, CheckStatus, CheckerSI,
     Bop, Builder, BuilderAreaState, BuilderFace, BuilderShapeState, BuilderSolid, CellsBuilder,
-    EdgeInfo, Operation, RemoveFeatures, Section, ShellSplitter, Splitter, ToolsProvider,
-    WireEdgeSet, WireSplitter,
+    EdgeInfo, MakerVolume, Operation, RemoveFeatures, Section, ShellSplitter, Splitter,
+    ToolsProvider, WireEdgeSet, WireSplitter,
 };
 pub use brepalgoapi::{
     BooleanOperation, BuilderAlgo, Check, Common, Cut, Defeaturing, Fuse, SectionApi,

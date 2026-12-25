@@ -27,6 +27,8 @@ use occt_topo::{Explorer, Face, Orientation, ShapeEnum, State};
 
 use crate::context::Context;
 use crate::curve::Curve3d;
+use occt_extrema::proj_lib::{project_plane, Elementary};
+
 use crate::error::{Error, Result};
 use occt_gp::{cmax, cmin};
 use crate::pnt_on_face::{PntOn2Faces, PntOnFace};
@@ -1394,16 +1396,9 @@ fn perform_planes(
     Ok(())
 }
 
-/// Port of `ProjLib_Plane::Project(gp_Lin)`.
+/// `ProjLib_Plane::Project(gp_Lin)`
 fn project_line_on_plane(pln: &occt_gp::Pln, l: &occt_gp::Lin) -> Result<Lin2d> {
-    let pos = pln.position();
-    let (u, v) = elslib::plane_parameters(pos, l.location());
-    let p2d = Pnt2d::new(u, v);
-    let dir = l.direction();
-    let du = dir.dot(pos.x_direction());
-    let dv = dir.dot(pos.y_direction());
-    let d2d = Dir2d::new(du, dv)?;
-    Ok(Lin2d::new(p2d, d2d))
+    Ok(project_plane(pln, &Elementary::Line(*l))?.line()?)
 }
 
 #[inline]

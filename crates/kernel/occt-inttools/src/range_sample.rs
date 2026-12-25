@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_gp::{precision, Pnt};
+use occt_topo::nc_map::{murmur_hash64a, NcKey, NcSet};
 
 use crate::range::Range;
 
@@ -19,6 +20,13 @@ use crate::range::Range;
 pub struct CurveRangeSample {
     my_depth: i32,
     my_index: i32,
+}
+
+/// `std::hash<IntTools_CurveRangeSample>`: the bytes of the depth and the index.
+impl NcKey for CurveRangeSample {
+    fn nc_hash(&self) -> u64 {
+        murmur_hash64a(&[u64::from(self.my_depth as u32) | u64::from(self.my_index as u32) << 32])
+    }
 }
 
 impl CurveRangeSample {
@@ -219,7 +227,8 @@ impl SurfaceRangeSample {
 pub struct CurveRangeLocalizeData {
     my_nb_sample_c: i32,
     my_min_range_c: f64,
-    my_map_range_out: HashSet<CurveRangeSample>,
+    /// Its order is that in which the ranges come out, so that it is OCCT's map.
+    my_map_range_out: NcSet<CurveRangeSample>,
     my_map_box: HashMap<CurveRangeSample, BndBox>,
 }
 
@@ -228,7 +237,7 @@ impl CurveRangeLocalizeData {
         Self {
             my_nb_sample_c: nb_sample,
             my_min_range_c: min_range,
-            my_map_range_out: HashSet::new(),
+            my_map_range_out: NcSet::new(),
             my_map_box: HashMap::new(),
         }
     }
@@ -355,10 +364,6 @@ impl SurfaceRangeLocalizeData {
 
     pub fn is_range_out(&self, range: &SurfaceRangeSample) -> bool {
         self.my_map_range_out.contains(range)
-    }
-
-    pub fn list_range_out(&self) -> Vec<SurfaceRangeSample> {
-        self.my_map_range_out.iter().copied().collect()
     }
 
     pub fn remove_range_out_all(&mut self) {

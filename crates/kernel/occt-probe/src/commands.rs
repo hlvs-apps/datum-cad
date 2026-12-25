@@ -56,6 +56,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let formula = parse(&format!("({} {} {})", text(1)?, text(2)?, text(3)?)).and_then(|n| Body::new(&n));
             measure(&boolean(operation, vec![a, b])?, "", formula.ok().as_ref());
         }
+        "ds" => crate::ds::run(arguments)?,
         "gap" => {
             let gap = DistShapeShape::new(&shape(1)?, &shape(2)?, ExtFlag::MinMax, ExtAlgo::Grad, 1)?.value()?;
             say!("gap {gap:.9}");

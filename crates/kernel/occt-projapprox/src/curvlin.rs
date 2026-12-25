@@ -17,7 +17,7 @@ use crate::app_cont::cmax;
 use crate::{Error, Result};
 
 /// Newtype implementing `GcCurve` for `occt_brepadaptor::CurveOnSurface` (kept private here because
-/// `occt-brepbuilder2` does not implement `GcCurve` for `CurveOnSurface`).
+/// `gcpnts` does not implement `GcCurve` for `CurveOnSurface`).
 struct CosGc<'a>(&'a CurveOnSurface);
 
 impl GcCurve for CosGc<'_> {
@@ -668,6 +668,7 @@ struct EvalCurv {
 }
 
 impl EvaluatorFunction for EvalCurv {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,
@@ -707,6 +708,7 @@ struct EvalCurvOnSurf {
 }
 
 impl EvaluatorFunction for EvalCurvOnSurf {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,
@@ -745,6 +747,7 @@ struct EvalCurvOn2Surf {
 }
 
 impl EvaluatorFunction for EvalCurvOn2Surf {
+    type Error = occt_approx2::Error;
     fn evaluate(
         &mut self,
         dimension: i32,

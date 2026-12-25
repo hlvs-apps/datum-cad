@@ -9,17 +9,19 @@
 //! same BRep_Builder calls in the same order, so a file read by both gives bit-identical shapes.
 //!
 //! Format versions 1 to 3. A curve or a surface that cannot be built becomes a null handle, as in OCCT.
-//! Not supported: polygons and triangulations (a file with any is refused), the V1 `Check` pass on faces
-//! (BRepTools::Update).
+//! A node number that is outside of its triangulation is an error here, OCCT keeps it.
+//! Not supported: the V1 `Check` pass on faces (BRepTools::Update).
 
 use crate::brep::{Continuity, PointRepresentation};
 use crate::error::{Error, Result};
+use crate::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation, Triangulation};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
 use crate::topods::{Builder, Edge, Face, Shape};
 use crate::shape_set::geom_read::{read_curve, read_curve2d, read_surface, Source};
 use crate::shape_set::{get, Geometry, LocationSet};
 use occt_gp::{Pnt2d, Trsf};
+use std::sync::Arc;
 
 /// A C++ istream over the text, with OCCT's failbit semantics reduced to `fail`.
 struct In<'a> {
@@ -135,6 +137,64 @@ fn read_table<'a, T>(i: &mut In<'a>, title: &'static str, mut f: impl FnMut(&mut
         v.push(x);
     }
     Ok(v)
+}
+
+/// `n` numbers of `f`.
+fn read_n<T>(i: &mut In, n: i32, mut f: impl FnMut(&mut In) -> T) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push(f(i));
+        if i.fail {
+            return None;
+        }
+    }
+    Some(v)
+}
+
+/// The number of a node; one that cannot be a number of a node fails.
+fn read_node(i: &mut In) -> usize {
+    let n = i.int();
+    i.fail |= n < 1;
+    n.max(0) as usize
+}
+
+/// BRepTools_ShapeSet::ReadPolygon3D
+fn read_polygon3d(i: &mut In) -> Option<Arc<Polygon3D>> {
+    let (nb, has_parameters) = (i.int(), i.int());
+    let deflection = i.real();
+    let nodes = read_n(i, nb, |i| i.pnt())?;
+    let parameters = if has_parameters != 0 { read_n(i, nb, |i| i.real())? } else { Vec::new() };
+    Some(Arc::new(Polygon3D { nodes, parameters, deflection }))
+}
+
+/// BRepTools_ShapeSet::ReadPolygonOnTriangulation
+fn read_polygon_on_triangulation(i: &mut In) -> Option<Arc<PolygonOnTriangulation>> {
+    let nb = i.int();
+    let nodes = read_n(i, nb, read_node)?;
+    i.word();
+    let deflection = i.real();
+    let parameters = if i.int() != 0 { read_n(i, nb, |i| i.real())? } else { Vec::new() };
+    Some(Arc::new(PolygonOnTriangulation { nodes, parameters, deflection }))
+}
+
+/// BRepTools_ShapeSet::ReadTriangulation
+fn read_triangulation(i: &mut In, format: i32) -> Option<HTriangulation> {
+    let (nb_nodes, nb_triangles, has_uv) = (i.int(), i.int(), i.boolean());
+    let has_normals = format >= 3 && i.boolean();
+    let mut t = Triangulation { deflection: i.real(), ..Default::default() };
+    t.nodes = read_n(i, nb_nodes, |i| i.pnt())?;
+    if has_uv {
+        t.uv_nodes = read_n(i, nb_nodes, |i| Pnt2d::new(i.real(), i.real()))?;
+    }
+    t.triangles = read_n(i, nb_triangles, |i| [read_node(i), read_node(i), read_node(i)])?;
+    if t.triangles.iter().flatten().any(|&n| n > t.nodes.len()) {
+        i.fail = true;
+        return None;
+    }
+    if has_normals {
+        t.normals = read_n(i, nb_nodes, |i| [i.real() as f32, i.real() as f32, i.real() as f32])?;
+    }
+    Some(HTriangulation::new(t))
 }
 
 /// TopTools_LocationSet::Read
@@ -353,7 +413,16 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Geometry, f
                         }
                         b.continuity(&e, s.as_ref(), s2.as_ref(), &sets.loc(l), &sets.loc(l2), reg)?;
                     }
-                    5..=7 => return Err(Error::NotImplemented("a .brep with polygons")),
+                    5 => {
+                        let (c, l) = (i.int(), i.int());
+                        sets.add_polygon3d(&e, c, &sets.loc(l))?;
+                    }
+                    6 | 7 => {
+                        let pt = i.int();
+                        let pt2 = (val == 7).then(|| i.int());
+                        let (t, l) = (i.int(), i.int());
+                        sets.add_polygons_on_triangulation(&e, pt, pt2, t, &sets.loc(l))?;
+                    }
                     _ => {}
                 }
                 if val <= 0 || i.fail {
@@ -377,12 +446,19 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Geometry, f
                     b.natural_restriction(&f, val == 1)?;
                 }
             } else if val == 2 {
-                return Err(Error::NotImplemented("a .brep with triangulations"));
+                // Only a triangulation.
+                let t = get(&sets.triangulations, i.int()).ok_or(Error::Format("triangulation index"))?;
+                b.update_face_triangulation(&f, Some(t), true)?;
+                return Ok(f.into());
             }
             i.getline();
             let line = i.getline();
             if line.starts_with('2') {
-                return Err(Error::NotImplemented("a .brep with triangulations"));
+                // atoi(&string[2])
+                let mut number = In { s: line.get(2..).unwrap_or("").as_bytes(), pos: 0, fail: false };
+                if let Some(t) = get(&sets.triangulations, number.int()) {
+                    b.update_face_triangulation(&f, Some(t), true)?;
+                }
             }
             f.into()
         }
@@ -455,20 +531,11 @@ pub fn read(text: &str) -> Result<ReadResult> {
     let locations = read_locations(&mut i)?;
     let curves2d = read_table(&mut i, "Curve2ds", read_curve2d)?;
     let curves = read_table(&mut i, "Curves", read_curve)?;
-    for title in ["Polygon3D", "PolygonOnTriangulations"] {
-        let w = i.word();
-        if !w.contains(title) {
-            return Err(Error::Format(title));
-        }
-        if i.int() != 0 {
-            return Err(Error::NotImplemented("a .brep with polygons"));
-        }
-    }
+    let polygons3d = read_table(&mut i, "Polygon3D", read_polygon3d)?;
+    let nodes = read_table(&mut i, "PolygonOnTriangulations", read_polygon_on_triangulation)?;
     let surfaces = read_table(&mut i, "Surfaces", read_surface)?;
-    if !i.word().contains("Triangulations") || i.int() != 0 {
-        return Err(Error::NotImplemented("a .brep with triangulations"));
-    }
-    let sets = Geometry { locations, curves2d, curves, surfaces };
+    let triangulations = read_table(&mut i, "Triangulations", |i| read_triangulation(i, format))?;
+    let sets = Geometry { locations, curves2d, curves, surfaces, polygons3d, nodes, triangulations };
     if i.word() != "TShapes" {
         return Err(Error::Format("Not a TShape table"));
     }
@@ -499,4 +566,3 @@ pub fn read(text: &str) -> Result<ReadResult> {
     let shape = read_ref(&mut i, &shapes, shapes.len(), &sets)?.unwrap_or_default();
     Ok(ReadResult { shape, shapes, locations: sets.locations.into_items() })
 }
-

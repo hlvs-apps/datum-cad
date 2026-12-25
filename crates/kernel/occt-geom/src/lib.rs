@@ -36,8 +36,10 @@ pub mod revolution;
 pub mod geom2d;
 pub mod adaptor;
 pub mod adaptor2d;
+pub mod adaptor2d_curve;
 pub mod adaptor_surface;
 pub mod grid_eval;
+pub mod grid_polynomial;
 
 pub use conic::{Circle, Ellipse, Hyperbola, Parabola};
 pub use curve::{Curve, GeomCurve, HCurve};
@@ -48,6 +50,7 @@ pub use lprop::{PropsSurface, SLProps};
 pub use adaptor::{CurveType, GeomAdaptorCurve};
 pub use adaptor_surface::{GeomAdaptorSurface, SurfaceType};
 pub use adaptor2d::Geom2dAdaptorCurve;
+pub use adaptor2d_curve::{Adaptor2dCurve, OffsetAdaptorCurve2d};
 pub use bezier_curve::BezierCurve;
 pub use bezier_surface::BezierSurface;
 pub use bspline_curve::BSplineCurve;

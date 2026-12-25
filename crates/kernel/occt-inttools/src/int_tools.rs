@@ -11,7 +11,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, State};
 
 use crate::error::Result;
-use occt_extrema2::gc::make_circ;
+use occt_gce::gce::MakeCirc;
 use crate::root::Root;
 
 /// Returns the length of the edge (`IntTools::Length`).
@@ -130,7 +130,7 @@ pub fn get_radius(c: &BRepAdaptorCurve, t1: f64, t3: f64) -> Result<(i32, f64)> 
     let p1 = ca.value(t1)?;
     let p2 = ca.value(t2)?;
     let p3 = ca.value(t3)?;
-    Ok(match make_circ(&p1, &p2, &p3)? {
+    Ok(match MakeCirc::pnt_pnt_pnt(&p1, &p2, &p3) {
         Ok(circ) => (0, circ.radius()),
         Err(_) => (2, 0.0),
     })

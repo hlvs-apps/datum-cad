@@ -33,7 +33,7 @@ pub fn hollow_open_at_the_top(s: &Shape, wall: f64) -> Outcome<Shape> {
     }
     let top = Face::try_from(top.ok_or("shell: no faces")?.1)?;
     let mut m = MakeThickSolid::new();
-    m.make_thick_solid_by_join(s, &[top], -wall, TOLERANCE, OffsetMode::Skin, false, false, JoinType::Arc, false);
+    m.make_thick_solid_by_join(s, &[top], -wall, TOLERANCE, OffsetMode::Skin, false, false, JoinType::Arc, false)?;
     if !m.is_done() {
         return Err("shell: not done".into());
     }
@@ -42,7 +42,7 @@ pub fn hollow_open_at_the_top(s: &Shape, wall: f64) -> Outcome<Shape> {
 
 pub fn grown(s: &Shape, by: f64) -> Outcome<Shape> {
     let mut m = MakeOffsetShape::new();
-    m.perform_by_join(s, by, TOLERANCE, OffsetMode::Skin, false, false, JoinType::Arc, false);
+    m.perform_by_join(s, by, TOLERANCE, OffsetMode::Skin, false, false, JoinType::Arc, false)?;
     if !m.is_done() {
         return Err("offset shape: not done".into());
     }
@@ -51,7 +51,7 @@ pub fn grown(s: &Shape, by: f64) -> Outcome<Shape> {
 
 pub fn thickened(s: &Shape, by: f64) -> Outcome<Shape> {
     let mut m = MakeThickSolid::new();
-    m.make_thick_solid_by_simple(s, by);
+    m.make_thick_solid_by_simple(s, by)?;
     if !m.is_done() {
         return Err("thicken: not done".into());
     }

@@ -5,7 +5,7 @@ use super::distinct;
 use crate::Outcome;
 use occt_fillet::{MakeChamfer, MakeFillet};
 use occt_topo::brep::tool;
-use occt_topo::{top_exp, Edge, Shape, ShapeEnum};
+use occt_topo::{top_exp, Edge, Face, Shape, ShapeEnum};
 
 fn edges(s: &Shape, chosen: impl Fn(&Edge) -> bool) -> Outcome<Vec<Edge>> {
     let all = distinct(s, ShapeEnum::Edge);
@@ -48,4 +48,15 @@ pub fn chamfer(s: &Shape, size: f64, chosen: impl Fn(&Edge) -> bool) -> Outcome<
         return Err("chamfer: not done".into());
     }
     Ok(m.shape()?.clone())
+}
+
+/// The face with every corner rounded.
+pub fn rounded_outline(face: &Shape, radius: f64) -> Outcome<Shape> {
+    let face = Face::try_from(face.clone())?;
+    let mut rounded = occt_fillet2d::MakeFillet2d::new(&face)?;
+    let corners = distinct(face.as_shape(), ShapeEnum::Vertex);
+    for corner in corners.iter() {
+        rounded.add_fillet(&occt_topo::topods::vertex(corner)?, radius)?;
+    }
+    Ok(rounded.shape()?.as_shape().clone())
 }

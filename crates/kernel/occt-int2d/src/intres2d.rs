@@ -584,9 +584,15 @@ impl Intersection {
     pub(crate) fn append_segment(&mut self, s: IntersectionSegment) {
         self.lseg.push(s);
     }
+    /// Append(Pnt)
     #[inline]
-    pub(crate) fn append_point(&mut self, p: IntersectionPoint) {
+    pub fn append_point(&mut self, p: IntersectionPoint) {
         self.lpnt.push(p);
+    }
+    /// The `done` field, for intersectors of other packages.
+    #[inline]
+    pub fn set_done(&mut self, done: bool) {
+        self.done = done;
     }
 
     /// Insert: keeps the points sorted on the first parameter and drops exact duplicates.

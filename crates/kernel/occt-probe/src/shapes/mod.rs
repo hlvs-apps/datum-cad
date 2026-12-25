@@ -80,7 +80,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
         }
         "unify" => {
             let mut u = occt_shapeupgrade::UnifySameDomain::from_shape(kid()?, true, true, false);
-            u.build();
+            u.build()?;
             u.shape().clone()
         }
         "sewn" => sewn(&kid()?)?,
@@ -90,7 +90,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
         "chamfer" => blends::chamfer(&kid()?, x(0)?, |_| true)?,
         "vfillet" => blends::fillet(&kid()?, x(0)?, blends::is_upright)?,
         "vchamfer" => blends::chamfer(&kid()?, x(0)?, blends::is_upright)?,
-        "fillet2d" => return Err("not ported: BRepFilletAPI_MakeFillet2d".into()),
+        "fillet2d" => blends::rounded_outline(&kid()?, x(0)?)?,
 
         "offset" => offsets::outline(kid()?, x(0)?)?,
         "shell" => offsets::hollow_open_at_the_top(&kid()?, x(0)?)?,

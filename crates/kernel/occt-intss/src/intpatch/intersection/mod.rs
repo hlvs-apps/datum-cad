@@ -25,7 +25,6 @@ use crate::intpatch::wline_tool;
 use crate::intsurf::PntOn2S;
 use crate::{Error, Result};
 use engines::EngineOut;
-use infinite::ext_err;
 use occt_bnd::BndBox2d;
 use occt_brepadaptor::CurveAdaptor;
 use occt_extrema::proj_lib::{project_on_plane::ProjectOnPlane, projected_curve::ProjectedCurve};
@@ -60,10 +59,10 @@ fn outline_crosses_itself(s: &Surface) -> Result<bool> {
     let CurveAdaptor::Geom(basis) = s.basis_curve()? else {
         return Err(Error::NotImplemented("IntPatch_Intersection::Perform: an extrusion of no Geom curve"));
     };
-    let seen = ProjectOnPlane::along_normal(&plane, &basis, precision::confusion(), true).map_err(ext_err)?;
+    let seen = ProjectOnPlane::along_normal(&plane, &basis, precision::confusion(), true)?;
     let seen = seen.get_result().ok_or(Error::Failure("ProjLib_ProjectOnPlane: no result"))?;
     let flat: HSurface = Arc::new(occt_geom::Plane::new(plane).into());
-    let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen).map_err(ext_err)?;
+    let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen)?;
     // ProjLib::MakePCurveOfType
     if !matches!(
         flat.get_type(),
@@ -71,15 +70,13 @@ fn outline_crosses_itself(s: &Surface) -> Result<bool> {
     ) {
         return Err(Error::Failure("Standard_NotImplemented: ProjLib::MakePCurveOfType"));
     }
-    let pcurve = match &*flat.make_curve().map_err(ext_err)? {
+    let pcurve = match &*flat.make_curve()? {
         Curve2d::Trimmed(t) => t.basis_curve().clone(),
         c => Arc::new(c.clone()),
     };
     let ac = Geom2dAdaptorCurve::with_bounds(&pcurve, flat.first_parameter(), flat.last_parameter())?;
     let mut inter = GInter::new();
-    inter
-        .perform_self(&ac, precision::confusion(), precision::confusion())
-        .map_err(|_| Error::Failure("Geom2dInt_GInter::Perform"))?;
+    inter.perform_self_whole(&ac, precision::confusion(), precision::confusion())?;
     let none = inter.points().is_empty() && inter.segments().is_empty();
     Ok(!(inter.is_done() && (none || (ac.is_closed()? && inter.points().len() == 1))))
 }

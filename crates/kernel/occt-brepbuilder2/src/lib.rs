@@ -21,6 +21,8 @@ pub mod brep_lib;
 pub mod error;
 pub mod find_surface;
 pub use occt_extrema::gcpnts;
+pub mod history;
+pub mod local_analysis;
 pub mod make_edge;
 pub mod make_edge2d;
 pub mod make_shell;

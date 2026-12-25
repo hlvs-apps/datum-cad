@@ -16,6 +16,8 @@ pub enum Error {
     /// Standard_NotImplemented, or a branch whose dependency is not ported yet.
     NotImplemented(&'static str),
     Failure(&'static str),
+    /// What a modification of a crate above this one failed with.
+    Modification(String),
     Geom(occt_geom::Error),
     Gp(occt_gp::Error),
     Math(occt_math::Error),

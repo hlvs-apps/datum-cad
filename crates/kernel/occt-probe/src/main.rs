@@ -6,7 +6,7 @@
 //! gap <shape> <shape>      section <shape> <x>      ray <shape> <point> <dir>    classify <shape> <point> ...
 //! read <step file>         readmesh <file> <defl>   stl <shape> <file>           breptext <shape> <file>
 //! hlr <shape> <dir>        tightbox <shape>         strip
-//! ds <operation> <file> <file> [steps|last] [fuzzy]    what the pave filler knows, as oracle/gaps_ds.cpp
+//! ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]      what the pave filler knows, see `ds.rs`
 //! truth <shape> [lines]    truth <shape> <shape>    points <shape>      the right answers, without the kernel
 //! ```
 //!

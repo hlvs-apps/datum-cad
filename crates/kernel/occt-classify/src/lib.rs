@@ -13,6 +13,7 @@ pub mod brep_class3d;
 pub mod curves_face;
 pub mod error;
 pub mod fclass2d;
+pub mod inter;
 pub mod lprop;
 pub mod top_trans;
 mod util;

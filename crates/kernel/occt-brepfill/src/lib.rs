@@ -19,22 +19,31 @@
     clippy::neg_cmp_op_on_partial_ord
 )]
 
+pub mod advanced_evolved;
 pub mod api;
+pub mod arcs_segments;
 pub mod brep_fill;
 pub mod compatible_wires;
-pub(crate) mod corner;
+pub mod convert_wire;
 pub mod deferred;
+pub mod draft;
 pub mod enums;
 pub mod error;
+pub mod evolved;
 pub mod generator;
 pub(crate) mod helpers;
 pub mod location_law;
+pub mod offset_ancestors;
+pub mod offset_wire;
 pub mod pipe;
 pub mod pipe_shell;
 pub mod section;
 pub mod section_law;
 pub mod section_placement;
 pub mod sweep;
+pub mod trim_shell_corner;
+pub mod trim_edge_tool;
+pub mod wire_to_face;
 
 pub use enums::{BRepPipeError, PipeError, ThruSectionErrorStatus, TransitionMode, TransitionStyle, TrihedronKind, TypeOfContact};
 pub use error::{Error, Result};
