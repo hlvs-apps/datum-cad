@@ -18,6 +18,10 @@ pub enum Error {
     Geom(occt_geom::Error),
     /// An error from gp.
     Gp(occt_gp::Error),
+    /// StdFail_NotDone
+    NotDone(&'static str),
+    /// An error from another crate that the sweeps call.
+    Below(String),
 }
 
 impl std::fmt::Display for Error {
@@ -30,6 +34,8 @@ impl std::fmt::Display for Error {
             Error::Topo(e) => write!(f, "{e}"),
             Error::Geom(e) => write!(f, "{e}"),
             Error::Gp(e) => write!(f, "{e}"),
+            Error::NotDone(m) => write!(f, "StdFail_NotDone: {m}"),
+            Error::Below(m) => write!(f, "{m}"),
         }
     }
 }
@@ -51,5 +57,16 @@ impl From<occt_gp::Error> for Error {
         Error::Gp(e)
     }
 }
+
+macro_rules! below {
+    ($($t:ty),*) => {
+        $(impl From<$t> for Error {
+            fn from(e: $t) -> Self {
+                Error::Below(e.to_string())
+            }
+        })*
+    };
+}
+below!(occt_brepadaptor::Error, occt_brepbuilder::Error, occt_brepbuilder2::Error, occt_extrema2::Error, occt_sewing::Error);
 
 pub type Result<T> = std::result::Result<T, Error>;

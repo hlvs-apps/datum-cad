@@ -227,6 +227,7 @@ dependencies = [
  "occt-bop",
  "occt-bopds",
  "occt-brepadaptor",
+ "occt-brepalgo",
  "occt-brepbuilder",
  "occt-brepbuilder2",
  "occt-bspl",
@@ -681,11 +682,17 @@ version = "0.1.0"
 name = "occt-prim"
 version = "0.1.0"
 dependencies = [
+ "occt-brepadaptor",
+ "occt-brepbuilder",
+ "occt-brepbuilder2",
  "occt-check",
  "occt-extrema",
+ "occt-extrema2",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
+ "occt-sewing",
+ "occt-shapediff",
  "occt-testkit",
  "occt-topo",
  "serde_json",
