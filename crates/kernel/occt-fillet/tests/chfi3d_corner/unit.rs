@@ -8,7 +8,8 @@
 //! `oracle/chfi3d_corner.cpp`: fillets along one, two and three edges of every body, and what their corners leave in the
 //! stripes and in the data structure.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails.
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells why a corner fails; `DUMP=<file>` writes what the
+//! port makes of the last one.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
@@ -22,7 +23,7 @@ use occt_topo::{topods, ShapeEnum, State};
 use occt_topopebrep::ds::{HDataStructure, HInterference};
 use serde_json::{json, Value};
 
-use self::common::{equal, map, read, Index, Tally, L};
+use self::common::{difference, map, read, Index, Tally, L};
 use super::{FilBuilder, FilletShape};
 use crate::error::{Error, Result};
 
@@ -233,8 +234,16 @@ fn failed(what: &str, e: Error) -> Result<()> {
     }
 }
 
-/// Fillets along some edges, up to their corners.
-fn corners(o: &mut L, ix: &Index, s: &occt_topo::Shape, shapes: &[occt_topo::Shape], run: &Value) -> Result<()> {
+/// Fillets along some edges, up to their corners; with `prepare` only what a corner of more than three edges has made at
+/// the end of a fillet before.
+fn corners(
+    o: &mut L,
+    ix: &Index,
+    s: &occt_topo::Shape,
+    shapes: &[occt_topo::Shape],
+    run: &Value,
+    prepare: bool,
+) -> Result<()> {
     let es = map(s, ShapeEnum::Edge);
     let mut b = FilBuilder::new(s, FilletShape::Rational, 1.0e-2);
     for (e, r) in run[1].as_array().unwrap().iter().zip(run[2].as_array().unwrap()) {
@@ -268,7 +277,7 @@ fn corners(o: &mut L, ix: &Index, s: &occt_topo::Shape, shapes: &[occt_topo::Sha
     stripes(o, ix, &b)?;
     for j in 1..=b.my_v_data_map.extent() {
         o.i(ix.of(b.my_v_data_map.find_key(j)?.as_shape()));
-        match b.perform_fillet_on_vertex(j) {
+        match if prepare { b.perform_one_corner(j, true) } else { b.perform_fillet_on_vertex(j) } {
             Ok(()) => o.b(b.done),
             Err(e) => {
                 failed(&format!("vertex {j}"), e)?;
@@ -292,6 +301,7 @@ fn run(name: &str) {
         if !only.is_empty() && body != only {
             continue;
         }
+        let prepare = c["prepare"] == true;
         for r in c["runs"].as_array().unwrap() {
             if number.is_some_and(|n| r[0] != n) {
                 continue;
@@ -307,7 +317,7 @@ fn run(name: &str) {
             let mut shapes = occt_topo::IndexedMapOfShape::new();
             occt_topo::top_exp::map_shapes_all(&s, &mut shapes, true, true);
             let mut o = L::new();
-            let port = match corners(&mut o, &ix, &s, shapes.keys(), r) {
+            let port = match corners(&mut o, &ix, &s, shapes.keys(), r, prepare) {
                 Ok(()) => o.list(),
                 Err(Error::NotImplemented(f)) => {
                     not_ported.entry(f.to_string()).or_default().push(what);
@@ -318,8 +328,11 @@ fn run(name: &str) {
                     json!(["throw"])
                 }
             };
+            if let Some(file) = std::env::var_os("DUMP") {
+                std::fs::write(file, port.to_string()).unwrap();
+            }
             let head = |v: &Value| Value::Array(v.as_array().unwrap().iter().take(3).cloned().collect());
-            if !equal(&head(&port), &head(&r[3])) {
+            if difference(&head(&port), &head(&r[3]), "").is_some() {
                 before.check(|| what.clone(), &head(&port), &head(&r[3]));
             } else {
                 t.check(|| what.clone(), &port, &r[3]);
@@ -352,4 +365,16 @@ fn the_corners_of_all_bodies() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_bodies_with_many_kinds() {
     run("chfi3d_corner_more");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn the_corners_of_random_bodies() {
+    run("chfi3d_corner_random");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn a_face_extended_for_a_fillet() {
+    run("chfi3d_corner_prepare");
 }

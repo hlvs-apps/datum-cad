@@ -194,7 +194,7 @@ fn number(v: &Value) -> Option<f64> {
 }
 
 /// The first place where two values differ, with the distance of two numbers in the last place.
-fn difference(port: &Value, occt: &Value, at: &str) -> Option<String> {
+pub fn difference(port: &Value, occt: &Value, at: &str) -> Option<String> {
     match (port, occt) {
         (Value::Array(x), Value::Array(y)) => {
             if let Some(d) =

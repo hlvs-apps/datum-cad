@@ -1,12 +1,11 @@
 // The corners of fillets: what ChFi3d_Builder::PerformFilletOnVertex makes of the stripes that end at a vertex
 // (ChFi3d_Builder_C1.cxx, _C2.cxx, ChFi3d_FilBuilder_C2.cxx, _C3.cxx). On every body the fillets of single edges, of two
 // and of three edges at a vertex, and of all edges at a vertex with more. After all vertices everything that the stripes
-// and the data structure hold is printed. `chfi3d_corner small` writes the golden of the repository, `chfi3d_corner more`
-// takes bodies that are made for corners, and a name after that takes one body.
-#include "chfi3d_common.hxx"
+// and the data structure hold is printed. `chfi3d_corner small` writes the golden of the repository, `more` takes
+// bodies that are made for corners, `random` bodies of random steps, and `prepare` calls PerformOneCorner as
+// PerformMoreThreeCorner does it, to extend a face for a fillet. A name after that takes one body.
+#include "chfi3d_corner_bodies.hxx"
 
-#include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepOffsetAPI_ThruSections.hxx>
 #include <ChFi3d_FilBuilder.hxx>
 #include <GeomAdaptor_Curve.hxx>
 #include <GeomAdaptor_Surface.hxx>
@@ -146,7 +145,8 @@ static void state(L &r, const Index &ix, ChFi3d_FilBuilder &B) {
 }
 
 /// Fillets along some edges, up to their corners.
-static void corners(L &o, const Body &b, const Index &ix, const std::vector<int> &edges, const std::vector<double> &radii) {
+static void corners(L &o, const Body &b, const Index &ix, const std::vector<int> &edges, const std::vector<double> &radii,
+                    bool prepare) {
   IMap es;
   TopExp::MapShapes(b.s, TopAbs_EDGE, es);
   ChFi3d_FilBuilder B(b.s, ChFi3d_Rational, 1.e-2);
@@ -186,7 +186,8 @@ static void corners(L &o, const Body &b, const Index &ix, const std::vector<int>
   for (int j = 1; j <= B.myVDataMap.Extent(); ++j) {
     o.i(ix.of(B.myVDataMap.FindKey(j)));
     try {
-      B.PerformFilletOnVertex(j);
+      if (prepare) B.PerformOneCorner(j, true);
+      else B.PerformFilletOnVertex(j);
       o.i(B.done);
     } catch (const Standard_Failure &e) {
       if (getenv("SHOW_ERRORS")) std::fprintf(stderr, "vertex %d: %s\n", j, e.what());
@@ -198,82 +199,9 @@ static void corners(L &o, const Body &b, const Index &ix, const std::vector<int>
   state(o, ix, B);
 }
 
-// --------------------------------------------------------------------------------------------------------- the bodies
-
-static TopoDS_Shape pyramid(double w, double h, int n, double x = 0, double y = 0) {
-  BRepBuilderAPI_MakePolygon p;
-  for (int i = 0; i < n; ++i) p.Add(gp_Pnt(w * std::cos(2 * M_PI * i / n), w * std::sin(2 * M_PI * i / n), 0));
-  p.Close();
-  BRepOffsetAPI_ThruSections t(true, true);
-  t.AddWire(p.Wire());
-  t.AddVertex(BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, h)));
-  t.Build();
-  return t.Shape();
-}
-static TopoDS_Shape fused(const TopoDS_Shape &a, const TopoDS_Shape &b) { return BRepAlgoAPI_Fuse(a, b).Shape(); }
-
-static std::vector<Body> cornerBodies() {
-  std::vector<std::pair<std::string, std::function<TopoDS_Shape()>>> ms;
-  auto add = [&](const std::string &n, std::function<TopoDS_Shape()> f) { ms.push_back({n, f}); };
-  gp_Dir X(1, 0, 0), Y(0, 1, 0);
-  add("step", [] { return fused(box(0, 0, 0, 20, 20, 10), box(0, 0, 10, 10, 20, 8)); });
-  add("boss", [] { return fused(box(0, 0, 0, 20, 20, 10), box(5, 6, 10, 8, 9, 7)); });
-  add("boss_edge", [] { return fused(box(0, 0, 0, 20, 20, 10), box(0, 6, 10, 8, 9, 7)); });
-  add("boss_corner", [] { return fused(box(0, 0, 0, 20, 20, 10), box(0, 0, 10, 8, 9, 7)); });
-  add("pocket", [] { return cut(box(0, 0, 0, 20, 20, 14), box(5, 6, 5, 8, 9, 20)); });
-  add("pocket_edge", [] { return cut(box(0, 0, 0, 20, 20, 14), box(-5, 6, 5, 13, 9, 20)); });
-  add("corner_out", [] { return cut(box(0, 0, 0, 20, 20, 20), box(10, 11, 12, 20, 20, 20)); });
-  add("pyramid3", [] { return pyramid(12, 14, 3); });
-  add("pyramid4", [] { return pyramid(12, 14, 4); });
-  add("pyramid5", [] { return pyramid(12, 14, 5, 1, 2); });
-  add("slant", [] { return cut(box(0, 0, 0, 20, 20, 20), moved(box(-20, -20, 0, 60, 60, 30), 0, 0, 14, 0.3)); });
-  add("skew_prism", [] { return prism({{0, 0, 0}, {18, 2, 0}, {22, 14, 0}, {9, 19, 0}, {-3, 12, 0}}, gp_Vec(3, -2, 13)); });
-  for (double off : {0., 0.3, 0.9, -0.4})
-    add("seam_" + std::to_string(off), [off] { return cut(cyl(0, 0, 0, 10, 20), box(-20, -20, 12, 40, 20 + off, 20)); });
-  add("seam_boss", [] { return fused(cyl(0, 0, 0, 10, 20), box(6, -0.3, 5, 12, 5, 6)); });
-  add("seam_wall", [] { return cut(cyl(0, 0, 0, 10, 20), box(4, -20, 6, 20, 19.6, 5)); });
-  add("small_chamfer", [] { return chamfer(box(0, 0, 0, 20, 16, 12), 0.6, {1, 3}); });
-  add("small_chamfers", [] { return chamfer(box(0, 0, 0, 20, 16, 12), 0.5, {1, 3, 5, 7}); });
-  add("small_fillet", [] { return fillet(box(0, 0, 0, 20, 16, 12), 0.6, {1, 3}); });
-  add("small_fillets", [] { return fillet(box(0, 0, 0, 20, 16, 12), 1.2, {1, 3, 5, 7}); });
-  add("rounded_step", [] { return fillet(fused(box(0, 0, 0, 20, 20, 10), box(0, 0, 10, 10, 20, 8)), 0.8, {4}); });
-  add("cone_foot", [] { return fused(box(-14, -14, -6, 28, 28, 6), pyramid(9, 11, 4)); });
-  add("cylinder_foot", [] { return fused(box(-12, -12, -6, 24, 24, 6), cut(cyl(0, 0, 0, 7, 12), box(-20, -20, -1, 40, 17, 30))); });
-  add("half_cylinder", [] { return cut(cyl(0, 0, 0, 9, 14), box(-20, -20, -1, 40, 20, 30)); });
-  add("quarter", [] { return cut(cut(cyl(0, 0, 0, 9, 14), box(-20, -20, -1, 40, 20, 30)), box(-20, -20, -1, 20, 40, 30)); });
-  add("ball_cut", [] { return cut(BRepPrimAPI_MakeSphere(10).Shape(), box(1, 2, 3, 20, 20, 20)); });
-  add("cylinder_side", [=] { return cut(box(0, 0, 0, 20, 20, 20), cyl(-1, 20, 20, 9, 30, X)); });
-  add("cylinder_both", [=] { return cut(cut(box(0, 0, 0, 20, 20, 20), cyl(-1, 20, 20, 9, 30, X)), cyl(20, -1, 20, 7, 30, Y)); });
-  add("groove", [=] { return cut(box(0, 0, 0, 20, 20, 12), cyl(-1, 10, 12, 4, 30, X)); });
-  add("nurbs_step", [] { return nurbs(fused(box(0, 0, 0, 20, 20, 10), box(0, 0, 10, 10, 20, 8))); });
-  add("nurbs_wedge", [] { return nurbs(prism({{0, 0, 0}, {20, 0, 0}, {3, 12, 0}}, gp_Vec(1, 2, 15))); });
-  add("curved_loft", [] { return loft({square(0, 8), square(7, 10, 0.2), square(14, 7)}, true, false); });
-  for (int k = 0; k < 24; ++k)
-    add("grid_" + std::to_string(k), [k] {
-      // Boxes on a grid, put together and cut out of each other: corners of all kinds.
-      oracle::Rng g(900 + k);
-      auto u = [&](int n) { return double(g.next() % n); };
-      TopoDS_Shape s = box(0, 0, 0, 18, 18, 18);
-      for (int i = 0; i < 2 + k % 3; ++i) {
-        double x = 3 * u(6) - 3, y = 3 * u(6) - 3, z = 3 * u(6), dx = 6 + 3 * u(4), dy = 6 + 3 * u(4), dz = 6 + 3 * u(4);
-        TopoDS_Shape t = box(x, y, z, dx, dy, dz);
-        if (k % 4 == 3) t = moved(t, 0, 0, 0, 0.1 * (1 + u(3)));
-        s = u(2) == 0 && i ? fused(s, t) : cut(s, t);
-      }
-      return s;
-    });
-  std::vector<Body> r;
-  for (auto &m : ms) {
-    Body b;
-    b.name = m.first;
-    b.s = roundTrip(m.second(), b.text);
-    r.push_back(b);
-  }
-  return r;
-}
-
 int main(int argc, char **argv) {
-  bool small = argc > 1 && std::string(argv[1]) == "small", more = argc > 1 && std::string(argv[1]) == "more";
+  std::string mode = argc > 1 ? argv[1] : "";
+  bool small = mode == "small", random = mode == "random", prepare = mode == "prepare";
   std::string only = argc > 2 ? argv[2] : "";
   int single = argc > 3 ? atoi(argv[3]) : -1;
   oracle::Out out;
@@ -281,9 +209,10 @@ int main(int argc, char **argv) {
   std::fflush(stdout);
   static const std::set<std::string> FEW = {"box", "slot", "boss", "pyramid4"};
   std::vector<Body> bs;
-  if (!more) bs = allBodies(false);
-  if (more || small)
-    for (auto &b : cornerBodies()) bs.push_back(b);
+  auto more = [&](std::vector<Body> x) { bs.insert(bs.end(), x.begin(), x.end()); };
+  if (mode.empty() || small) more(allBodies(false));
+  if (mode == "more" || small || prepare) more(cornerBodies());
+  if (random || prepare) more(randomBodies(prepare ? 60 : 240));
   int nb[4] = {0, 0, 0, 0};
   for (auto &b : bs) {
     if (small && !FEW.count(b.name)) continue;
@@ -296,10 +225,13 @@ int main(int argc, char **argv) {
     VE.Fill(b.s, TopAbs_VERTEX, TopAbs_EDGE);
     struct Run { std::vector<int> e; std::vector<double> r; };
     std::vector<Run> runs;
+    static const double R[7] = {0.5, 1, 2, 3, 0.8, 1.6, 4.5};
     for (int i = 1; i <= es.Extent(); ++i)
-      if (!BRep_Tool::Degenerated(TopoDS::Edge(es(i))))
-        for (double r : {0.7, 2.2}) runs.push_back({{i}, {r}});
-    for (int v = 1; v <= vs.Extent(); ++v) {
+      if (!BRep_Tool::Degenerated(TopoDS::Edge(es(i)))) {
+        if (random) for (int k = 0; k < 3; ++k) runs.push_back({{i}, {R[(i + 3 * k) % 7]}});
+        else for (double r : {0.7, 2.2}) runs.push_back({{i}, {r}});
+      }
+    for (int v = 1; v <= vs.Extent() && !prepare; ++v) {
       std::vector<int> at;
       for (List::Iterator it(VE(vs(v))); it.More(); it.Next()) {
         int i = es.FindIndex(it.Value());
@@ -308,11 +240,19 @@ int main(int argc, char **argv) {
       int n = (int)at.size();
       for (int i = 0; i < n; ++i)
         for (int j = i + 1; j < n && j < i + 3; ++j) {
+          if (random) {
+            runs.push_back({{at[i], at[j]}, {R[(v + i) % 7], R[(v + i) % 7]}});
+            continue;
+          }
           runs.push_back({{at[i], at[j]}, {0.8, 0.8}});
           if ((v + i) % 2) runs.push_back({{at[i], at[j]}, {1.4, 0.6}});
           else runs.push_back({{at[i], at[j]}, {0.7, 1.9}});
         }
       if (n >= 3) {
+        if (random) {
+          runs.push_back({{at[0], at[1], at[2]}, {R[v % 7], R[v % 7], R[v % 2 ? v % 7 : 4]}});
+          continue;
+        }
         runs.push_back({{at[0], at[1], at[2]}, {0.9, 0.9, 0.9}});
         runs.push_back({{at[0], at[1], at[2]}, {0.6, 1.3, 0.9}});
         runs.push_back({{at[2], at[0], at[1]}, {1.8, 0.7, 0.7}});
@@ -327,7 +267,7 @@ int main(int argc, char **argv) {
       auto f = [&] {
         alarm(30);
         L o;
-        o.t([&](L &q) { corners(q, b, ix, runs[k].e, runs[k].r); });
+        o.t([&](L &q) { corners(q, b, ix, runs[k].e, runs[k].r, prepare); });
         return o.s;
       };
       L x, e, r;
@@ -336,7 +276,7 @@ int main(int argc, char **argv) {
       x.i((int)k).raw(e.str()).raw(r.str()).raw(getenv("NOFORK") ? f() : o3::apart(f));
       all.raw(x.str());
     }
-    out.case_("{\"name\":\"" + b.name + "\",\"brep\":" + jstr(b.text) + ",\"runs\":" + all.str() + "}");
+    out.case_("{\"name\":\"" + b.name + "\"" + (prepare ? ",\"prepare\":true" : "") + ",\"brep\":" + jstr(b.text) + ",\"runs\":" + all.str() + "}");
     std::fflush(stdout);
   }
   out.end();
