@@ -109,6 +109,8 @@ fn sort_bounds(bound: &mut [Boundary], rev: &mut [bool], stat: &mut [CornerState
     let end = if rev[nb - 1] { pf } else { pl };
     stat[0].gap = end.distance(&bound[0].points()?.0);
 
+    // `gp_Vec::Angle` of the C++, which does not look for null vectors: the angle to one of them is NaN.
+    let angle = |a: &Vec3, b: &Vec3| a.angle(b).unwrap_or(f64::NAN);
     for i in 0..nb {
         let next = (i + 1) % nb;
         let (_, li) = swapped(bound[i].bounds()?, rev[i]);
@@ -121,10 +123,10 @@ fn sort_bounds(bound: &mut [Boundary], rev: &mut [bool], stat: &mut [CornerState
         if rev[next] {
             tgn = tgn.reversed();
         }
-        stat[next].tgt_ang = PI - tgi.angle(&tgn)?;
+        stat[next].tgt_ang = PI - angle(&tgi, &tgn);
         if bound[i].has_normals() && bound[next].has_normals() {
             stat[next].has_constraint = true;
-            stat[next].nor_ang = bound[i].norm(li)?.angle(&bound[next].norm(fnext)?)?;
+            stat[next].nor_ang = angle(&bound[i].norm(li)?, &bound[next].norm(fnext)?);
         }
     }
     Ok(())
