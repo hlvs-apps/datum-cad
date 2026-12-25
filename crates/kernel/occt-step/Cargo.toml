@@ -1,0 +1,24 @@
+[package]
+name = "occt-step"
+description = "Reads and writes STEP files (ISO 10303-21, AP203/AP214/AP242): a port of OCCT's TKDESTEP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-bspl = { path = "../occt-bspl" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-convert = { path = "../occt-convert" }
+occt-brepbuilder = { path = "../occt-brepbuilder" }
+occt-shapeanalysis = { path = "../occt-shapeanalysis" }
+occt-shapefix = { path = "../occt-shapefix" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
+occt-projapprox = { path = "../occt-projapprox" }
+occt-approx = { path = "../occt-approx" }
+
+[lints]
+workspace = true

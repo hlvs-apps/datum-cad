@@ -799,6 +799,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "occt-step"
+version = "0.1.0"
+dependencies = [
+ "occt-approx",
+ "occt-brepbuilder",
+ "occt-bspl",
+ "occt-convert",
+ "occt-geom",
+ "occt-gp",
+ "occt-projapprox",
+ "occt-shapeanalysis",
+ "occt-shapefix",
+ "occt-shapeupgrade",
+ "occt-topo",
+]
+
+[[package]]
 name = "occt-testkit"
 version = "0.1.0"
 dependencies = [
