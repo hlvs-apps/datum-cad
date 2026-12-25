@@ -13,6 +13,7 @@ use occt_topo::top_abs::ShapeEnum;
 use occt_topo::top_exp::{self, Explorer};
 use occt_topo::topods::{Edge, Face, Shape, Vertex};
 use occt_topo::Location;
+use std::sync::Arc;
 
 /// BRepMesh_ShapeTool::MaxFaceTolerance
 pub fn max_face_tolerance(face: &Face) -> f64 {
@@ -28,10 +29,18 @@ pub fn box_max_dimension(b: &BndBox) -> Option<f64> {
     Some((x2 - x1).max((y2 - y1).max(z2 - z1)))
 }
 
-/// BRepMesh_ShapeTool::Range(Edge, Curve, First, Last): ShapeAnalysis_Edge::Curve3d, without the orientation.
+/// BRepMesh_ShapeTool::Range(Edge, Curve, First, Last): ShapeAnalysis_Edge::Curve3d, without the orientation. The scale
+/// of the location, which may be off 1 in the last digits, goes into the parameters.
 pub fn edge_range_3d(edge: &Edge) -> Result<Option<(HCurve, f64, f64)>> {
-    let (curve, first, last) = bt::curve_transformed(edge)?;
-    Ok(curve.map(|c| (c, first, last)))
+    let (curve, location, first, last) = bt::curve(edge);
+    let Some(curve) = curve else { return Ok(None) };
+    if location.is_identity() {
+        return Ok(Some((curve, first, last)));
+    }
+    let trsf = location.transformation();
+    let curve = curve.transformed(trsf)?;
+    let (first, last) = (curve.transformed_parameter(first, trsf), curve.transformed_parameter(last, trsf));
+    Ok(Some((Arc::new(curve), first, last)))
 }
 
 /// BRepMesh_ShapeTool::UseLocation
