@@ -676,9 +676,9 @@ fn descend(sides: &Sides, place: &Move, at: [At; 2]) -> Result<([At; 2], [V; 2])
                 m += 1;
             }
         }
-        // How far the first order says it can go down still: nothing worth a step?
+        // The way stands square on both: how far it leans enters the distance by the square only.
         let steep = free[..m].iter().map(|&i| slope[i].abs() / size[i]).fold(0.0, f64::max);
-        if m == 0 || steep <= 1e-14 * value.sqrt().max(1e-3) || value < 1e-26 {
+        if m == 0 || steep <= 1e-8 * value.sqrt() || value < 1e-26 {
             break;
         }
         let mut matrix = [[0.0; 7]; 6];
