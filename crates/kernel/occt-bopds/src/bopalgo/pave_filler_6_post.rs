@@ -61,6 +61,50 @@ pub(crate) fn append_vertex(pf: &mut PaveFiller, v: &Shape) -> Result<i32> {
     Ok(pf.ds_mut().append_shape_info(si))
 }
 
+/// Two vertices that are to become one are widened until they meet.
+fn widen(verts: &[Vertex; 2]) -> Result<()> {
+    let [a, b] = verts;
+    let (tol1, tol2) = (bt::tolerance_vertex(a), bt::tolerance_vertex(b));
+    let dist = bt::pnt(a).distance(&bt::pnt(b)) - (tol1 + tol2);
+    if dist > 0.0 {
+        Builder.update_vertex_tol(a, tol1 + dist / 2.0)?;
+        Builder.update_vertex_tol(b, tol2 + dist / 2.0)?;
+    }
+    Ok(())
+}
+
+/// The vertices of each pair that lies in one argument go before all arguments, each as one of its own.
+fn in_front(ls: &mut Vec<Shape>, pairs: &[[Vertex; 2]]) {
+    let mut first: Vec<Shape> = Vec::new();
+    for pair in pairs.iter().filter(|[a, b]| !a.as_shape().is_same(b.as_shape())) {
+        if ls.iter().any(|x| pair.iter().all(|v| has_vertex(x, v))) {
+            first.extend(pair.iter().map(|v| v.as_shape().clone()).filter(|v| !first.iter().any(|x| x.is_same(v))).collect::<Vec<_>>());
+        }
+    }
+    if !first.is_empty() {
+        ls.retain(|x| !first.iter().any(|v| v.is_same(x)));
+        ls.splice(0..0, first);
+    }
+}
+
+/// The ends of an edge that `pf` has not divided, if they cover all of it and are still two.
+fn covered(pf: &PaveFiller, e: &Edge) -> Option<[Vertex; 2]> {
+    let ds = pf.ds();
+    let n = ds.index(e.as_shape());
+    let [pb] = ds.has_pave_blocks(n).then(|| ds.pave_blocks(n))? else { return None };
+    let pb = pb.borrow();
+    if pb.has_shrunk_data() || pb.indices().0 == pb.indices().1 {
+        return None;
+    }
+    let ends: Vec<Vertex> = e.as_shape().children(true, true).iter().filter_map(|v| v.as_vertex()).collect();
+    <[Vertex; 2]>::try_from(ends).ok()
+}
+
+/// Whether `v` is a vertex of `s`, or of a shape inside it.
+fn has_vertex(s: &Shape, v: &Vertex) -> bool {
+    s.is_same(v.as_shape()) || s.children(true, true).iter().any(|x| has_vertex(x, v))
+}
+
 /// Appends a shape as it is; like OCCT, without a box.
 fn append_shape(pf: &mut PaveFiller, s: &Shape) -> i32 {
     let mut si = ShapeInfo::new();
@@ -286,25 +330,19 @@ impl PaveFiller {
             ls.push(existing_edges.as_shape().clone());
         }
         // The ends of edges that were too short are widened until they meet.
+        let mut one_place: Vec<[Vertex; 2]> = Vec::new();
         for pb in micro_pb.iter() {
             let (n1, n2) = pb.borrow().indices();
-            let mut verts: Vec<Vertex> = Vec::with_capacity(2);
-            for n in [n1, n2] {
-                let v = self.vertex(dm_new_sd.get(&n).copied().unwrap_or(n))?;
+            let ends = [n1, n2].map(|n| self.vertex(dm_new_sd.get(&n).copied().unwrap_or(n)));
+            let [v1, v2] = ends;
+            let verts = [v1?, v2?];
+            for v in &verts {
                 if added_sd.add(v.as_shape()) {
                     ls.push(v.as_shape().clone());
                 }
-                verts.push(v);
             }
-            if verts[0].as_shape().is_same(verts[1].as_shape()) {
-                continue;
-            }
-            let (tol1, tol2) = (bt::tolerance_vertex(&verts[0]), bt::tolerance_vertex(&verts[1]));
-            let dist = bt::pnt(&verts[0]).distance(&bt::pnt(&verts[1])) - (tol1 + tol2);
-            if dist > 0.0 {
-                Builder.update_vertex_tol(&verts[0], tol1 + dist / 2.0)?;
-                Builder.update_vertex_tol(&verts[1], tol2 + dist / 2.0)?;
-            }
+            widen(&verts)?;
+            one_place.push(verts);
         }
         for v in verts_on_rejected_pb.iter().chain(verts_unused.iter()) {
             let v = dm_new_sd.get(&self.ds().index(v)).map_or(v, |sd| self.ds().shape(*sd));
@@ -313,16 +351,35 @@ impl PaveFiller {
             }
         }
 
-        // 2. Intersection.
-        let mut pf = PaveFiller::new();
-        pf.set_is_primary(false);
-        pf.set_non_destructive(self.non_destructive);
-        pf.set_run_parallel(self.options.run_parallel());
-        pf.set_arguments(ls.clone());
-        pf.perform();
-        if pf.has_errors() {
-            self.options.add_error(AlertKind::PostTreatFF);
-            return Ok(dm_ex_edges);
+        // 2. Intersection. Not in OCCT: it does not hold two vertices of one argument against each other, and where the
+        // ends of an edge have grown over it, it drops the edge and leaves its ends two. So a line in several pieces that
+        // are too short came apart.
+        let mut pf;
+        loop {
+            in_front(&mut ls, &one_place);
+            pf = PaveFiller::new();
+            pf.set_is_primary(false);
+            pf.set_non_destructive(self.non_destructive);
+            pf.set_run_parallel(self.options.run_parallel());
+            pf.set_arguments(ls.clone());
+            pf.perform();
+            if pf.has_errors() {
+                self.options.add_error(AlertKind::PostTreatFF);
+                return Ok(dm_ex_edges);
+            }
+            let known = one_place.len();
+            for (shape, _) in s.shapes.iter() {
+                let Some([v1, v2]) = shape.as_edge().and_then(|e| covered(&pf, &e)) else { continue };
+                let is_same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
+                if !one_place.iter().any(|[a, b]| is_same(a, &v1) && is_same(b, &v2) || is_same(a, &v2) && is_same(b, &v1)) {
+                    let ends = [v1, v2];
+                    widen(&ends)?;
+                    one_place.push(ends);
+                }
+            }
+            if one_place.len() == known {
+                break;
+            }
         }
 
         // 3. The results. The list grows while it is gone through.
