@@ -65,9 +65,9 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
     while exp.more() {
         if let Ok(f) = Face::try_from(exp.current().clone()) {
             if let Ok(Some(surf)) = bt::surface_transformed(&f) {
-                let mut sas = ShapeAnalysisSurface::new(surf);
-                let uv = sas.value_of_uv(pt, 1e-6);
-                if sas.value(uv.x(), uv.y()).distance(&pt) < 1e-4 {
+                let mut sas = ShapeAnalysisSurface::new(surf).unwrap();
+                let uv = sas.value_of_uv(pt, 1e-6).unwrap();
+                if sas.value(uv.x(), uv.y()).unwrap().distance(&pt) < 1e-4 {
                     let mut fc = FaceClassifier::new();
                     if fc.perform(&f, &uv, 1e-4, false, 0.1).is_ok()
                         && matches!(fc.state(), State::In | State::On)

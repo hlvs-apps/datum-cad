@@ -110,8 +110,8 @@ fn main() {
     .unwrap();
     let cyl: HSurface = Arc::new(Surface::Cylinder(CylindricalSurface::new(ax3, 2.5).unwrap()));
     let tor: HSurface = Arc::new(Surface::Torus(ToroidalSurface::new(ax3, 4.0, 1.0).unwrap()));
-    let mut sas_cyl = ShapeAnalysisSurface::new(cyl);
-    let mut sas_tor = ShapeAnalysisSurface::new(tor);
+    let mut sas_cyl = ShapeAnalysisSurface::new(cyl).unwrap();
+    let mut sas_tor = ShapeAnalysisSurface::new(tor).unwrap();
 
     bench("adjust_by_period", 500, |i| adjust_by_period(v0[i], v1[i], v2[i]));
     bench("combine_vertex", 50, |i| {
@@ -148,15 +148,15 @@ fn main() {
         s
     });
     bench("curve_project_bezier", 5, |i| {
-        let (d, proj, par) = sac.project_range(&bez, &q[i], 1e-6, 0.0, 1.0, true);
+        let (d, proj, par) = sac.project_range(&bez, &q[i], 1e-6, 0.0, 1.0, true).unwrap();
         d + par + proj.x()
     });
     bench("surf_uv_cylinder", 20, |i| {
-        let uv = sas_cyl.value_of_uv(q[i], 1e-6);
+        let uv = sas_cyl.value_of_uv(q[i], 1e-6).unwrap();
         uv.x() + uv.y()
     });
     bench("surf_uv_torus", 2, |i| {
-        let uv = sas_tor.value_of_uv(q[i], 1e-6);
+        let uv = sas_tor.value_of_uv(q[i], 1e-6).unwrap();
         uv.x() + uv.y()
     });
 }
