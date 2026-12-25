@@ -86,10 +86,10 @@ pub fn enlarge_box_by_edge(e: &Edge, lf: &[Shape], w: f64, box_: &mut BndBox) ->
     Err(Error::NotImplemented("ChFi3d_EnlargeBox"))
 }
 
-/// `ChFi3d_EnlargeBox`, ChFi3d_Builder_0.cxx line 387.
+/// `ChFi3d_EnlargeBox`, ChFi3d_Builder_0.cxx line 387. The stripe may be null.
 pub fn enlarge_box_by_surf_data(
     dstr: &DataStructure,
-    st: &HStripe,
+    st: Option<&HStripe>,
     sd: &HSurfData,
     b1: &mut BndBox,
     b2: &mut BndBox,
