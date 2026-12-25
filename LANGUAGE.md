@@ -2271,7 +2271,10 @@ assembly names twice is one part and counts once. To these metrics a `union(...)
 its solids overlap, what they share counts once, and the report names the pairs. Members that
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
-count.
+count. The part, or each member of a `union(...)` that nobody emits, has to be emitted as it is, as for a
+`clearance` (§9): the volume of the blank of an emitted part is INDETERMINATE. So is that of such a
+union if a `move` of the deliverable sets its members apart. Only a part that no deliverable has anything
+to do with is measured by itself.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
@@ -2318,8 +2321,8 @@ hold and that. So an upper bound (`<=` / `<`) passes where the solid part meets 
 infill decide it alone. All else is INDETERMINATE (named in the report), never a pass on an overstated
 value. Masses report in grams, weights in N.
 
-`reference(…)` geometry (§9.5) in the measured part is not made, and in a design with printed screws or
-mechanism joints an import is not either. Whether the obligation means it (a carriage has to carry its
+`reference(…)` geometry (§9.5) in the measured part is not made, also where it is moved, mirrored or copied
+after it was marked, and in a design with printed screws or mechanism joints an import is not either. Whether the obligation means it (a carriage has to carry its
 workpiece) or not (the field a machine stands on), datum does not know. So `volume`, `mass` and `weight`
 are measured without it and with it, the report gives both and names it, and the obligation passes or
 fails only where both do; else it is INDETERMINATE. To decide it, ask for the part without its
@@ -2350,8 +2353,10 @@ by up to one part in ten thousand.
 
 A value is feasible if `datum verify` passes the design with that value written in: every obligation, joint,
 spring and laser-cut plate. Besides, all that it emits can be built. `best known` instead of `optimal`, and
-a line `not known: …`, say that a better value is INDETERMINATE. Where the compiler rejects every value,
-`optimize` shows the errors at the lower end of the range.
+a line `not known: …`, say that a value is INDETERMINATE that would be better, or could be: a mass there may
+be known only between two bounds. (Within 0.01 mm of the answer this is not said of an obligation that is
+only too near to its threshold.) Where the compiler rejects each of the 16 values that are tried, `optimize`
+shows the errors at the lower end of the range; a value between two of them may still compile.
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
@@ -2536,20 +2541,28 @@ Key semantics:
   `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
-  An operand is measured where the emitted deliverables place it, and nothing else that stands in
-  the source changes a verdict. Of several deliverables each is measured by itself, never a part of
-  one against a part of another: the obligation is measured in every one that holds both operands,
-  and the worst verdict is reported; two parts that only different ones hold are INDETERMINATE. In a
-  design without connectors every shape stays where it was built. So there an operand that is no
-  member of a deliverable (the layout inside `emit move(layout, …)`, a sub-group of a member) is
-  measured on its own geometry, and so are parts of different deliverables. With connectors it must be
-  a member of a deliverable or a `union` of members, else the obligation is INDETERMINATE (a mechanism
-  design: §9.5).
+  An obligation speaks about what is emitted, and nothing else that stands in the source changes a
+  verdict. So an operand is measured where the emitted deliverables place it, and only if they hold it
+  **as it is**: a member, a `union(...)` of members that need not be emitted itself, or either of them
+  below a `move` / `rotate` / `mirror` of the deliverable. A shape that has only something in common with
+  a deliverable is not measured: a copy that is cut, rounded, fused with something or moved and not
+  emitted, the blank from which the deliverable was cut, a piece of a `fuse`, a body that it was cut with.
+  The obligation is INDETERMINATE then, and the report says what to name instead: with
+  `let a2 = cut(a, …)` and `emit assembly(a2, b)` ask for `clearance(a2, b)`, not `clearance(a, b)`.
+  Of several deliverables each is measured by itself, never a part of one against a part of another: the
+  obligation is measured in every one that holds both operands, or something made from them, and the
+  worst verdict is reported. So it FAILS where one deliverable violates it, whatever another one
+  leaves open. In a design without connectors every shape stays where it was built, so there parts of
+  different deliverables are measured there. With connectors two parts that only different deliverables
+  hold are INDETERMINATE.
   Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
   deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
-  leaves the obligation INDETERMINATE. A part and its copy are two parts: with `let b = move(a, …)`
-  and `emit union(a, b)`, `a` is the one that was not moved. (A pass says so where there is one more
-  copy that no operand names.)
+  leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
+  its copy are two parts: with `let b = move(a, …)` and `emit union(a, b)`, `a` is the one that was not
+  moved. (A pass says so where there is one more copy that no operand names.)
+  A body that no deliverable has anything to do with, such as a keep-out room, is measured where it was
+  built if the design has neither connectors nor an `assembly`; else it is INDETERMINATE (a mechanism
+  design: §9.5). The part that a `pocket_to_fit` or its bevel is made for is seated in it.
   A deliverable that cannot be built leaves the obligations on it INDETERMINATE and the design not
   verified (exit `3`), whatever the obligations on the others come to.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
@@ -3955,9 +3968,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   always use the real geometry.
 - **Obligations** of a mechanism design are measured as in every design (§9) within ONE emitted
   pose, never a member of one pose against a member of another. An operand stands in every pose
-  that holds it (a
-  member, a part of one, a `union(...)` of members — measured as the compound of their solved
-  geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
+  that holds it as it is (a member or a `union(...)` of members, measured as the compound of their
+  solved geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
   obligation is measured in each pose that holds its operands and the worst verdict is
   reported; two operands that only different poses hold are INDETERMINATE.
 

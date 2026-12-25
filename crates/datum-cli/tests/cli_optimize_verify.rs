@@ -1,5 +1,6 @@
 //! `datum optimize` calls a value feasible when `datum verify` passes the design with that value written
-//! in, and both measure what is emitted. Requires the default `occt` feature.
+//! in, and both measure what is emitted.
+#![cfg(feature = "occt")]
 
 use std::process::Command;
 
@@ -22,6 +23,15 @@ fn datum(source: &str, args: &[&str]) -> (Option<i32>, String) {
 
 fn verify(source: &str) -> (Option<i32>, String) {
     datum(source, &["verify"])
+}
+
+/// `datum optimize` on the range of a parameter, `best` being `--minimize` or `--maximize`.
+fn optimize(source: &str, var: &str, range: &str, best: [&str; 2]) -> (Option<i32>, String) {
+    let args = ["optimize", "--var", var, "--range", range, best[0], best[1]];
+    match best[1] {
+        "mass" => datum(source, &[&args[..], &["--material-name", "PLA"]].concat()),
+        _ => datum(source, &args),
+    }
 }
 
 /// The number after `before` in what was said.
@@ -317,6 +327,57 @@ fn a_weight_with_reference_geometry_is_told_without_and_with_it() {
     assert!(line.contains("`field`"), "{line}");
 }
 
+// Value: protects=reference geometry stays that when it is moved, mirrored or copied after it was marked,
+// alone or with the part in one group; fails_when=the field counts as made without a word, and `>=` passes
+// on it, or `optimize` weighs it; why_new=the field above is moved before it is marked, or not at all;
+// seam=Design::is_environment, groups_as_made; no_claim=how the group is exported
+#[test]
+fn reference_geometry_that_is_moved_is_not_made() {
+    let mm3 = "1mm * 1mm * 1mm";
+    let field = "let field = reference(move(box(10mm, 10mm, 10mm), 50mm, 0mm, 0mm));";
+    let source = |all: &str| {
+        format!(
+            "fn part(w: Length) -> Part {{
+                let a = box(w, 10mm, 10mm); {field} let all = {all};
+                obligation(volume(all) >= 1500.0 * {mm3}, fdm);
+                obligation(volume(all) >= 900.0 * {mm3}, fdm);
+                return all;
+            }}
+            fn main() {{ process fdm {{ infill: 1.0 }}; emit part(w: 10mm); }}"
+        )
+    };
+    for all in [
+        "assembly(a, field)",
+        "assembly(a, move(field, 60mm, 0mm, 5mm))",
+        "assembly(a, mirror(field, 1, 0, 0))",
+        "assembly(a, linear_pattern(field, 1, 5mm, datum_z()))",
+        "move(union(a, field), 0mm, 0mm, 5mm)",
+        "assembly(move(union(a, move(field, 60mm, 0mm, 5mm)), 0mm, 0mm, 40mm), box(1mm, 1mm, 1mm))",
+    ] {
+        let (code, said) = verify(&source(all));
+        assert!(
+            said.contains("1 passed, 0 failed, 1 indeterminate")
+                && said.contains("without its reference geometry (`"),
+            "{all}\n{said}"
+        );
+        assert_eq!(code, Some(3), "{all}\n{said}");
+    }
+    let light = source("move(union(a, field), 0mm, 0mm, 5mm)");
+    let light = light.replace(
+        "obligation(volume(all) >= 1500.0",
+        "obligation(volume(a) <= 2500.0",
+    );
+    let light = light.replace("volume(a)", "volume(all)");
+    let (code, said) = optimize(&light, "w", "9.5..20", ["--minimize", "mass"]);
+    assert_eq!(code, Some(0), "{said}");
+    // 950 mm³ of PLA, without the field.
+    assert!((number(&said, "mass = ") - 1.178).abs() < 1e-3, "{said}");
+    assert!(
+        said.contains("not weighed: `field` (reference geometry)"),
+        "{said}"
+    );
+}
+
 // Value: protects=a search that the compiler stops says so, with the error and its place, and one whose
 // better values are only not known does not call its answer the best; fails_when=the reader looks for a
 // tight obligation while a semicolon is missing (issue #99), or takes 8.39 mm for the largest width
@@ -344,7 +405,7 @@ fn what_the_answer_does_not_cover_is_said() {
         "{said}"
     );
     assert!(
-        said.contains("does not compile") && !said.contains("obligation"),
+        said.contains("does not compile at any of the 16") && !said.contains("obligation"),
         "{said}"
     );
 
@@ -461,6 +522,382 @@ fn a_part_and_its_moved_copy_are_measured() {
     }
 }
 
+// Value: protects=what one deliverable violates FAILS whatever another one leaves open, and what one
+// leaves open is no pass; fails_when=the first deliverable that moves the two operands apart ends the
+// measuring (exit 3 for two boxes that enter each other), or is left out; why_new=no design had both kinds
+// of deliverables; seam=Poses::pose_by_pose; no_claim=-
+#[test]
+fn a_violation_in_one_deliverable_is_told_whatever_is_open_in_another() {
+    for swapped in [false, true] {
+        let mut emits = [
+            "emit assembly(a, b);",
+            "emit assembly(move(union(a, c), 45mm, 0mm, 0mm), b);",
+        ];
+        if swapped {
+            emits.reverse();
+        }
+        let (code, said) = verify(&format!(
+            "fn main() {{
+                process fdm;
+                let a = box(10mm, 10mm, 10mm);
+                let b = move(box(10mm, 10mm, 10mm), 12mm, 0mm, 0mm);
+                let c = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 60mm);
+                obligation(clearance(a, b) >= 5mm, fdm);
+                obligation(clearance(a, b) >= 1mm, fdm);
+                {}
+            }}",
+            emits.concat()
+        ));
+        for told in [
+            "FAIL: clearance(a, b) >= 5mm",
+            "INDETERMINATE: clearance(a, b) >= 1mm",
+        ] {
+            assert!(said.contains(told), "{told}\n{said}");
+        }
+        assert_eq!(code, Some(1), "{said}");
+    }
+}
+
+/// Boxes of 10 mm: `q` at 0 to 10, `c` at 15 to 25, `far` well away from both.
+const BOXES: &str = "let q = box(10mm, 10mm, 10mm);
+    let c = move(box(10mm, 10mm, 10mm), 15mm, 0mm, 0mm);
+    let far = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 70mm);";
+
+// Value: protects=an obligation is measured only on what is emitted as it is: no pass on a copy that nobody
+// emits, on a blank from which the deliverable was cut, or on a union whose parts the deliverable moves
+// apart, and the report says which operand it is and what to name; fails_when=such an operand is measured
+// where it was built: 5 mm for two boxes that lie in one another; why_new=every operand of the tests above
+// was a member of a deliverable; seam=deliverable_frames, Poses::standing; no_claim=measuring the emitted
+// shape instead
+#[test]
+fn a_shape_that_is_not_emitted_as_it_is_is_not_measured() {
+    let moved = [
+        "assembly(move(q, 10mm, 0mm, 0mm), c)",
+        "union(move(q, 10mm, 0mm, 0mm), c)",
+    ];
+    let mut designs: Vec<(String, &str, &str)> = Vec::new();
+    for copy in [
+        "cut(q, move(box(2mm, 2mm, 2mm), 4mm, 4mm, 8mm))",
+        "intersect(q, box(10mm, 10mm, 9mm))",
+        "fuse(q, move(box(2mm, 2mm, 2mm), 4mm, 4mm, 9mm))",
+        "fillet(q, 1mm)",
+        "chamfer(q, 1mm)",
+        "move(q, 0mm, 0mm, 1mm)",
+        "rotate(q, 0, 0, 1, 90deg)",
+        "union(q, far)",
+        "union(far, fillet(q, 1mm))",
+    ] {
+        for emit in moved {
+            designs.push((format!("let x = {copy};"), "clearance(x, c) >= 1mm", emit));
+        }
+    }
+    for blank in [
+        "cut(q, move(box(9mm, 20mm, 20mm), 5mm, -5mm, -5mm))",
+        "intersect(q, box(5mm, 50mm, 50mm))",
+    ] {
+        for emit in ["assembly(finished, c)", "union(finished, c)"] {
+            let made = format!("let finished = {blank};");
+            designs.push((made.clone(), "clearance(q, c) <= 6mm", emit));
+            designs.push((made, "volume(q) >= 900.0 * 1mm * 1mm * 1mm", emit));
+        }
+    }
+    for emit in [
+        "assembly(q, move(c, -10mm, 0mm, 0mm))",
+        "union(q, move(c, -10mm, 0mm, 0mm))",
+    ] {
+        designs.push((
+            "let x = union(q, c);".into(),
+            "interference(x) <= 0.0",
+            emit,
+        ));
+        designs.push((
+            "let x = union(c, fillet(q, 1mm));".into(),
+            "interference(x) <= 0.0",
+            emit,
+        ));
+        designs.push((
+            "let x = union(q, c);".into(),
+            "volume(x) >= 1900.0 * 1mm * 1mm * 1mm",
+            emit,
+        ));
+    }
+    for (made, claim, emit) in designs {
+        let source = format!(
+            "fn main() {{ process fdm; {BOXES} {made} obligation({claim}, fdm); emit {emit}; }}"
+        );
+        let (code, said) = verify(&source);
+        let open = format!("INDETERMINATE: {})", claim.split(')').next().unwrap());
+        assert!(said.contains(&open), "{source}\n{said}");
+        assert_eq!(code, Some(3), "{source}\n{said}");
+    }
+    // A piece of a part that a connector moves: built at 15 mm, emitted on top of `q`.
+    let seated = "let nub = move(box(2mm, 2mm, 2mm), 24mm, 4mm, 4mm); let lid = fuse(c, nub);
+        glue(provide(q.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+            provide(lid.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 20mm, 5mm, 0mm)));
+        let both = union(c, far);";
+    for claim in [
+        "clearance(c, q) >= 4mm",
+        "clearance(nub, q) >= 9mm",
+        "clearance(both, q) >= 4mm",
+    ] {
+        let (code, said) = verify(&format!(
+            "struct Seat {{ d: Length }}
+            fn main() {{ process fdm; {BOXES} {seated} obligation({claim}, fdm); emit assembly(q, lid, far); }}"
+        ));
+        assert!(
+            said.contains("0 passed, 0 failed, 1 indeterminate"),
+            "{claim}\n{said}"
+        );
+        assert_eq!(code, Some(3), "{claim}\n{said}");
+    }
+    let (_, said) = verify(&format!(
+        "fn main() {{ process fdm; {BOXES}
+            let finished = cut(q, move(box(2mm, 2mm, 2mm), 4mm, 4mm, 8mm));
+            obligation(clearance(q, c) >= 1mm, fdm);
+            emit assembly(finished, c); }}"
+    ));
+    assert!(
+        said.contains("`q` is not in the emitted deliverable as it is")
+            && said.contains("name `finished`, which is emitted, instead"),
+        "{said}"
+    );
+}
+
+// Value: protects=what is emitted as it is stays measured: below a `move`, as a union of members that
+// nobody emits, a body of its own beside the deliverable, and a part and its copy, which may be emitted by
+// itself as well; fails_when=the rule above takes them for something else, as a pair whose copy is also
+// emitted alone; why_new=as above; seam=beside, Poses::is_free;
+// no_claim=-
+#[test]
+fn what_is_emitted_as_it_is_is_measured() {
+    for (made, claim, emit) in [
+        (
+            "let x = union(q, far);",
+            "clearance(x, c)",
+            "assembly(q, c, far)",
+        ),
+        (
+            "let x = union(q, far);",
+            "clearance(x, c)",
+            "union(move(union(c, x), 0mm, 9mm, 0mm), box(1mm, 1mm, 1mm))",
+        ),
+        (
+            "let x = union(q, c);",
+            "clearance(q, c)",
+            "union(far, move(x, 0mm, 9mm, 0mm))",
+        ),
+        // A keep-out body, in a design in which nothing is put together.
+        ("let room = c;", "clearance(q, room)", "q"),
+        (
+            "let x = move(q, -15mm, 0mm, 0mm);",
+            "clearance(q, x)",
+            "assembly(q, x); emit x",
+        ),
+        (
+            "let x = move(q, -15mm, 0mm, 0mm);",
+            "clearance(q, x)",
+            "assembly(q, x); emit q; emit x",
+        ),
+        (
+            "let x = move(q, -15mm, 0mm, 0mm);",
+            "clearance(q, x)",
+            "q; emit x",
+        ),
+        // Made with an impression of both.
+        (
+            "let jig = cut(cut(box(60mm, 30mm, 5mm), q), c);",
+            "clearance(q, c)",
+            "assembly(q, c); emit jig",
+        ),
+    ] {
+        let source = format!(
+            "fn main() {{ process fdm; {BOXES} {made}
+                obligation({claim} >= 4mm, fdm); obligation({claim} >= 6mm, fdm);
+                emit {emit}; }}"
+        );
+        let (code, said) = verify(&source);
+        assert!(
+            said.contains("1 passed, 1 failed, 0 indeterminate")
+                && said.contains("measured clearance 5mm"),
+            "{source}\n{said}"
+        );
+        assert_eq!(code, Some(1), "{source}\n{said}");
+    }
+}
+
+// Value: protects=only the part that a pocket is made for is seated in it: any other one is measured where it
+// is emitted, whichever of the two is named first; fails_when=a box beside the tray is taken where the plug
+// goes, and `>= 5mm` passes for one that is moved into the tray; why_new=no test held a pocket against
+// anything but its plug; seam=Design::is_fit_pair; no_claim=the seat itself (cli_build)
+#[test]
+fn only_its_own_part_is_seated_in_a_pocket() {
+    let dir = tempfile::tempdir().unwrap();
+    let plug = "fn main() { emit cylinder(20mm, 15mm, datum_z()); }";
+    std::fs::write(dir.path().join("plug.datum"), plug).unwrap();
+    let run = |args: &[&str]| {
+        let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
+        let datum = datum.args(args).current_dir(dir.path());
+        let out = datum.env("DATUM_GATE_CACHE", "off").output().unwrap();
+        String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap()
+    };
+    let said = run(&["build", "plug.datum", "-o", "plug.step"]);
+    assert!(dir.path().join("plug.step").exists(), "{said}");
+    for (emit, told) in [
+        // 20 mm beside the tray. (Two of the obligations are the pocket's own.)
+        ("assembly(pocket, c)", "6 passed, 2 failed, 0 indeterminate"),
+        ("pocket; emit c", "6 passed, 2 failed, 0 indeterminate"),
+        (
+            "assembly(pocket, move(c, -25mm, 0mm, 0mm))",
+            "4 passed, 0 failed, 4 indeterminate",
+        ),
+    ] {
+        let source = format!(
+            "import_geometry plug \"plug.step\";
+            fn main() {{
+                process fdm;
+                let pocket = pocket_to_fit(box(60mm, 40mm, 25mm), plug.mate_outer, g6);
+                let c = move(box(10mm, 10mm, 10mm), 80mm, 0mm, 0mm);
+                obligation(clearance(pocket, c) >= 5mm, fdm);
+                obligation(clearance(c, pocket) >= 5mm, fdm);
+                obligation(clearance(pocket, c) >= 30mm, fdm);
+                obligation(clearance(c, pocket) >= 30mm, fdm);
+                obligation(clearance(pocket, plug) >= 0mm, fdm);
+                obligation(clearance(pocket, plug) <= 5mm, fdm);
+                emit {emit};
+            }}"
+        );
+        std::fs::write(dir.path().join("main.datum"), source).unwrap();
+        let said = run(&["verify", "main.datum"]);
+        assert!(said.contains(told), "{emit}\n{said}");
+    }
+}
+
+// Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
+// that only the search for the end of the feasible values comes by, none on the other side of the answer,
+// and none that another check of `verify` proves wrong; fails_when=8.388 mm is `optimal` although 8.39 mm
+// is open, 7 mm is not the best since 14 mm is open, or a slot is open that the kerf closes; why_new=the
+// open values of the other tests are many, and larger; seam=optimize::is_open; no_claim=an open value that
+// no search comes by
+#[test]
+fn a_better_value_is_open_only_where_it_is() {
+    let narrow = "fn part(w: Length) -> Solid {
+            require(w < 8.394mm);
+            let p = box(w, 10mm, 10mm);
+            p.material = pla;
+            obligation(weight(p) <= 0.0102N, fdm);
+            return p;
+        }
+        fn main() { process fdm { infill: 0.2 }; emit part(w: 8mm); }";
+    for what in ["param", "mass"] {
+        let (code, said) = optimize(narrow, "w", "5..20", ["--maximize", what]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(
+            (number(&said, "best known w = ") - 8.388).abs() < 1e-3,
+            "{said}"
+        );
+        let open = number(&said, "not known: w = ");
+        assert!(
+            8.388 < open && open < 8.394 && said.contains("would be better"),
+            "{said}"
+        );
+    }
+
+    // Open at 14 mm alone, where the gap is as large as the bound.
+    let gap = "fn rig(w: Length) -> Part {
+            let a = box(10mm, 10mm, 10mm);
+            let b = move(box(10mm, 10mm, 10mm), 10mm + max(w - 9mm, 1mm), 0mm, 0mm);
+            obligation(clearance(a, b) <= 5mm, fdm);
+            return assembly(a, b);
+        }
+        fn main() { process fdm; emit rig(w: 8mm); }";
+    let (code, said) = optimize(gap, "w", "7..22", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("optimal w = 7mm") && !said.contains("not known"),
+        "{said}"
+    );
+    let (code, said) = optimize(gap, "w", "7..22", ["--maximize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        (number(&said, "optimal w = ") - 14.0).abs() < 1e-3,
+        "{said}"
+    );
+
+    // The kerf closes the slot below w = 1 mm, whatever the obligation says there.
+    let slot = "fn plate(w: Length) -> Part {
+            let p = cut(box(40mm, 20mm, 3mm), move(box(w * 0.2, 10mm, 9mm), 10mm, 5mm, -3mm));
+            let all = assembly(p, reference(move(box(5mm, 2mm, 3mm), 100mm, 0mm, 0mm)));
+            obligation(volume(all) <= 2424.0 * 1mm * 1mm * 1mm, laser_cut);
+            return all;
+        }
+        fn main() { process laser_cut { kerf: 0.2mm }; emit plate(w: 1.5mm); }";
+    let (code, said) = optimize(slot, "w", "0.1..4", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!((number(&said, "optimal w = ") - 1.0).abs() < 1e-3, "{said}");
+    assert!(!said.contains("not known"), "{said}");
+    // One of the 16 values is the bound itself.
+    for (op, range, best) in [(">=", "0..15", "--minimize"), ("<=", "1..16", "--maximize")] {
+        let rig = format!(
+            "fn rig(gap: Length) -> Part {{
+                let a = box(10mm, 10mm, 10mm);
+                let b = move(box(10mm, 10mm, 10mm), 10mm + gap, 0mm, 0mm);
+                obligation(clearance(a, b) {op} 5mm, fdm);
+                return assembly(a, b);
+            }}
+            fn main() {{ process fdm; emit rig(gap: 6mm); }}"
+        );
+        let (code, said) = optimize(&rig, "gap", range, [best, "param"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(
+            (number(&said, "optimal gap = ") - 5.0).abs() < 1e-3,
+            "{said}"
+        );
+        assert!(!said.contains("not known"), "{said}");
+    }
+    // At none of these values does `verify` leave it open.
+    let (code, said) = optimize(slot, "w", "0.1..0.9", ["--minimize", "param"]);
+    assert_eq!(code, Some(1), "{said}");
+}
+
+// Value: protects=what is said of values that were not tried, or of a mass that is known only between two
+// bounds, is no more than is known; fails_when=`no value of the range compiles` of a range in which 5.5 mm
+// does, or `would be better` of a mass that may be larger; why_new=no other design has either; seam=
+// NoFeasibleReason::describe, OpenValue::better; no_claim=-
+#[test]
+fn no_more_is_said_than_is_known() {
+    let between = "fn part(w: Length) -> Solid {
+            require(w > 5.2mm);
+            require(w < 5.8mm);
+            return box(w, 10mm, 10mm);
+        }
+        fn main() { process fdm; emit part(w: 5.5mm); }";
+    let (code, said) = optimize(between, "w", "5..20", ["--maximize", "param"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("E0402")
+            && said.contains("does not compile at any of the 16 evenly spaced values of the range"),
+        "{said}"
+    );
+    // Three boxes in one place: 2000 to 3000 mm³. Above 10 mm the beam `long` is open, too: it is as long as
+    // it may be.
+    let bounds = "fn part(w: Length) -> Part {
+            let long = box(20mm, 10mm, 10mm);
+            let a = union(long, move(box(20mm, 10mm, 10mm), 5mm, 0mm, 0mm),
+                move(box(20mm, 10mm, 10mm), 10mm, 0mm, 0mm),
+                move(box(30mm - w, 30mm, 30mm), 50mm, 0mm, 0mm));
+            let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm + max(12mm - w, 2mm));
+            obligation(clearance(long, b) >= 2mm, fdm);
+            return assembly(a, b);
+        }
+        fn main() { process fdm; emit part(w: 5mm); }";
+    let (code, said) = optimize(bounds, "w", "5..20", ["--minimize", "mass"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("best known w = ") && said.contains("could be better"),
+        "{said}"
+    );
+}
+
 /// Numbers that are the same in every run.
 struct Random(u64);
 
@@ -511,7 +948,7 @@ fn random_design(seed: usize, gap: f64) -> Made {
     let mut main = format!("process fdm {{ infill: {infill:.1} }};\n");
     let mut functions = String::from("struct Seat { d: Length }\n");
     let mut tally = Tally::default();
-    let (mut accepted, mut glued) = (true, false);
+    let mut accepted = true;
     let unused = [
         "",
         "let _ = box(3mm, 3mm, 3mm);",
@@ -526,6 +963,7 @@ fn random_design(seed: usize, gap: f64) -> Made {
     }
     for i in 0..1 + r.below(3) {
         let s = r.below(4) as f64;
+        let mut limits = String::new();
         let apart = gap + s;
         // Mostly bounds that hold; none is met within less than 0.2 mm.
         let (at_least, at_most) = match r.below(6) {
@@ -547,8 +985,14 @@ fn random_design(seed: usize, gap: f64) -> Made {
                 let (field, solid) = (r.below(3) == 0, r.below(3) == 0);
                 let (a, b) = (1000.0, 100.0 * (2.0 + apart));
                 let made = |v: f64, solid: bool| if solid || infill == 1.0 { v } else { 0.0 };
-                let weight = r.of(&[0.0052, 0.0092, 0.0189, 0.0301, 0.4]);
+                let weight = r.of(&[0.0132, 0.0165, 0.0189, 0.0301, 0.4]);
                 let at_most = r.below(3) > 0;
+                // Sometimes the compiler rejects what is a little more than so heavy.
+                let limit = (weight / PLA - a) / 100.0 - 2.0 + r.of(&[0.003, 0.02, 0.7]);
+                if r.below(2) == 0 && limit > 1.0 {
+                    limits += &format!("require(gap + s < {limit:.4}mm);\n");
+                    accepted &= apart < (limit * 1e4).round() / 1e4;
+                }
                 let low = made(a, solid) + made(b, false);
                 let with = |more: f64| {
                     let (low, high) = (low + made(more, false), a + b + more);
@@ -580,9 +1024,10 @@ fn random_design(seed: usize, gap: f64) -> Made {
                 let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 20mm + gap + s);
                 let top = move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm);
                 let foot = move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm);
-                glue(provide(base.top, Seat { d: 1mm }, top), provide(a.foot, Seat { d: 1mm }, foot));"
+                glue(provide(base.top, Seat { d: 1mm }, top), provide(a.foot, Seat { d: 1mm }, foot));
+                let both = union(base, a);"
                     .to_string(),
-                clearance("a", "b", &mut tally),
+                clearance(r.of(&["a", "both"]), "b", &mut tally),
                 "assembly(base, a, b)".to_string(),
             ),
             // Two parts that are moved together, and one that is not.
@@ -623,10 +1068,9 @@ fn random_design(seed: usize, gap: f64) -> Made {
                 )
             }
         };
-        glued |= shapes.contains("glue(");
         functions += &format!(
             "fn rig{i}(gap: Length, s: Length) -> Part {{
-                {shapes}\n{obligations}\n{}\nlet made = {result};\n{}\nreturn made;\n}}\n",
+                {limits}{shapes}\n{obligations}\n{}\nlet made = {result};\n{}\nreturn made;\n}}\n",
             r.of(&unused),
             r.of(&unused)
         );
@@ -635,36 +1079,20 @@ fn random_design(seed: usize, gap: f64) -> Made {
             r.of(&unused)
         );
     }
-    // Two parts that several deliverables share, 4 mm from each other where they were built.
+    main += r.of(&unused);
+    let glued = functions.contains("glue(");
+    // Sometimes nothing in the design is put together, only grouped.
+    let grouped = !glued && r.below(3) == 0;
+    if grouped {
+        functions = functions.replace("assembly(", "union(");
+        main = main.replace("assembly(", "union(");
+    }
     if r.below(2) == 0 {
-        main += "let p = box(10mm, 10mm, 10mm);
-            let q = move(box(10mm, 10mm, 10mm), 0mm, 14mm, 0mm);
-            obligation(clearance(p, q) >= 3mm, fdm);\n";
-        // (Whether they stand together as they were built. Where a connector places a part of the design,
-        // two deliverables say nothing of where one stands to the other.)
-        let (emits, known) = r.of(&[
-            ("emit assembly(p, q);", true),
-            ("emit p; emit q;", !glued),
-            ("emit q; emit union(p, q); emit p;", true),
-            ("emit p; emit move(q, 0mm, 0mm, 9mm);", false),
-            ("emit assembly(q, move(p, 0mm, 0mm, 50mm));", false),
-            (
-                "emit assembly(p, q); emit assembly(q, move(p, 0mm, 0mm, 50mm));",
-                false,
-            ),
-            (
-                "emit assembly(p, q); emit move(union(q, p), 0mm, 0mm, 50mm);",
-                true,
-            ),
-            ("emit assembly(p, q, move(p, 0mm, 0mm, 50mm));", true),
-        ]);
-        main += emits;
-        tally[if known { 0 } else { 2 }] += 1;
+        main += &random_parts(r, glued, grouped, &mut tally);
     }
     if hollow_last {
         main += hollow;
     }
-    main += r.of(&unused);
     Made {
         source: format!("{functions}fn main() {{\n{main}\n}}\n"),
         tally: accepted.then_some(tally),
@@ -672,20 +1100,275 @@ fn random_design(seed: usize, gap: f64) -> Made {
     }
 }
 
+/// What a deliverable does with one of the parts `p`, `q`, `r`.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// It has nothing of it.
+    Nothing,
+    /// It has it where it was built.
+    Plain,
+    /// It has it, moved: with all others of the same number.
+    Moved(usize),
+    /// It has something made from it.
+    Changed,
+}
+
+/// Three boxes 4 mm apart, one to three deliverables that hold them as they are, moved, cut or not at all,
+/// and obligations on two of them, on one alone, on a union or a copy that nobody emits. `glued`: a connector
+/// places something in the design; `grouped`: neither that nor an `assembly`.
+fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -> String {
+    const PARTS: [&str; 3] = ["p", "q", "r"];
+    let mut deliverables: Vec<[Use; 3]> = Vec::new();
+    let mut emits = String::new();
+    // (A solid that touches none of the others, so that there are two of them.)
+    let nub = "move(box(1mm, 1mm, 1mm), 0mm, 0mm, 90mm)";
+    for _ in 0..1 + r.below(3) {
+        let mut uses = [Use::Nothing; 3];
+        for part in &mut uses {
+            *part = match r.below(8) {
+                0..=3 => Use::Plain,
+                4 => Use::Moved(0),
+                5 => Use::Moved(1),
+                6 => Use::Changed,
+                _ => Use::Nothing,
+            };
+        }
+        let mut members = vec![nub.to_string()];
+        for (part, name) in uses.iter().zip(PARTS) {
+            match part {
+                Use::Plain => members.push(name.to_string()),
+                Use::Changed => members.push(match r.below(3) {
+                    0 => format!("cut({name}, drill)"),
+                    1 => format!("fillet({name}, 1mm)"),
+                    _ => format!("move(intersect({name}, room), 0mm, 0mm, 1mm)"),
+                }),
+                _ => {}
+            }
+        }
+        for group in 0..2 {
+            let moved = uses.iter().zip(PARTS);
+            let moved = moved.filter(|(part, _)| **part == Use::Moved(group));
+            let moved: Vec<&str> = moved.map(|(_, name)| name).collect();
+            match moved[..] {
+                [] => {}
+                [one] => members.push(format!("move({one}, 0mm, 0mm, {}mm)", 20 + 15 * group)),
+                _ => members.push(format!(
+                    "move(union({}), 0mm, 0mm, {}mm)",
+                    moved.join(", "),
+                    20 + 15 * group
+                )),
+            }
+        }
+        // A copy beside the part is one more part.
+        if uses[0] == Use::Plain && r.below(4) == 0 {
+            members.push("move(p, 0mm, 0mm, 60mm)".to_string());
+        }
+        let join = match grouped {
+            true => "union",
+            false => r.of(&["assembly", "union"]),
+        };
+        emits += &format!("emit {join}({});\n", members.join(", "));
+        deliverables.push(uses);
+    }
+    let mut told = "let p = box(10mm, 10mm, 10mm);
+        let q = move(box(10mm, 10mm, 10mm), 0mm, 14mm, 0mm);
+        let r = move(box(10mm, 10mm, 10mm), 0mm, 28mm, 0mm);
+        let drill = move(box(2mm, 40mm, 2mm), 4mm, -1mm, 8mm);
+        let room = box(9mm, 60mm, 60mm);
+        let group = union(p, q);
+        let copy = move(p, 0mm, 0mm, 1mm);\n"
+        .to_string();
+    // The operands, the parts each is of, whether it is emitted as it is where these are, and the distance.
+    let (a, b, of, whole, apart): (_, _, &[usize], _, f64) = r.of(&[
+        ("p", "q", &[0, 1][..], true, 4.0),
+        ("q", "r", &[1, 2], true, 4.0),
+        ("p", "r", &[0, 2], true, 18.0),
+        ("group", "r", &[0, 1, 2], true, 4.0),
+        ("copy", "q", &[0, 1], false, 4.0),
+        ("p", "p", &[0], true, 0.0),
+        ("group", "group", &[0, 1], true, 0.0),
+    ]);
+    // (An operand is of the parts that come before the other one's.)
+    let first: &[usize] = match a {
+        "group" => &[0, 1],
+        "q" => &[1],
+        _ => &[0],
+    };
+    let second: &[usize] = match b {
+        "group" => &[0, 1],
+        "p" => &[0],
+        "q" => &[1],
+        _ => &[2],
+    };
+    let used = |part: usize| deliverables.iter().any(|d| d[part] != Use::Nothing);
+    // One that no deliverable has anything to do with stands where it was built, if all of them do.
+    let free = |part: usize| grouped && !used(part);
+    let all_free = |parts: &[usize]| parts.iter().all(|&part| free(part));
+    // Whether the parts stand to each other as they were built, where each of them stands like this.
+    let decided_by = |uses: &dyn Fn(usize) -> Use| {
+        let stand: Vec<Use> = of.iter().map(|&part| uses(part)).collect();
+        let kept = |u: &Use| matches!(u, Use::Plain | Use::Moved(_));
+        (whole || all_free(first)) && stand.iter().all(kept) && stand.iter().all(|u| *u == stand[0])
+    };
+    let mut verdicts: Vec<bool> = Vec::new();
+    for uses in &deliverables {
+        let has = |parts: &[usize]| {
+            all_free(parts) || parts.iter().any(|&part| uses[part] != Use::Nothing)
+        };
+        let nothing_there = all_free(first) && all_free(second);
+        if has(first) && has(second) && !nothing_there {
+            verdicts.push(decided_by(&|part| match free(part) {
+                true => Use::Plain,
+                false => uses[part],
+            }));
+        }
+    }
+    if verdicts.is_empty() {
+        // Parts of different deliverables, or of none. (Where a connector places a part, two deliverables say
+        // nothing of where one stands to the other.)
+        let plain = |part: usize| free(part) || deliverables.iter().any(|d| d[part] == Use::Plain);
+        verdicts.push(!glued && (whole || all_free(first)) && of.iter().all(|&part| plain(part)));
+    }
+    if (a, b) == ("p", "p") && used(0) {
+        // One solid is the same wherever it is emitted as it is. (With connectors nothing says where one is that
+        // is moved by itself.)
+        let told = deliverables.iter().any(|d| match d[0] {
+            Use::Plain => true,
+            Use::Moved(_) => !glued || d[0] == d[1] || d[0] == d[2],
+            _ => false,
+        });
+        verdicts = vec![told];
+    }
+    let open = usize::from(verdicts.contains(&false));
+    let decided = verdicts.contains(&true);
+    let (holds, fails) = match a == b {
+        true => (
+            format!("interference({a}) <= 0.5"),
+            format!("interference({a}) >= 0.5"),
+        ),
+        false => (
+            format!("clearance({a}, {b}) >= {:.1}mm", apart - 1.0),
+            format!("clearance({a}, {b}) <= {:.1}mm", apart - 1.0),
+        ),
+    };
+    told += &format!("obligation({holds}, fdm);\n");
+    tally[2 * open] += 1;
+    if r.below(3) == 0 {
+        told += &format!("obligation({fails}, fdm);\n");
+        tally[if decided { 1 } else { 2 }] += 1;
+    }
+    told + &emits
+}
+
+/// What `verify` has to say of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    Passes,
+    Fails,
+    Rejected,
+    Open,
+}
+
+impl Made {
+    fn verdict(&self) -> Verdict {
+        match self.tally {
+            None => Verdict::Rejected,
+            Some([_, 0, 0]) if self.built => Verdict::Passes,
+            Some([_, 0, _]) => Verdict::Open,
+            Some(_) => Verdict::Fails,
+        }
+    }
+}
+
+/// What `optimize` says wrongly of the best value of `gap` in this range, if it does.
+fn wrong_search(seed: usize, [low, high]: [f64; 2], minimize: bool) -> Option<String> {
+    let at = |gap: f64| random_design(seed, gap).verdict();
+    let source = random_design(seed, 4.0).source;
+    let best = if minimize { "--minimize" } else { "--maximize" };
+    let (code, said) = optimize(&source, "gap", &format!("{low}..{high}"), [best, "param"]);
+    let wrong = |why: String| Some(format!("{best} {low}..{high}: {why}\n{source}\n{said}"));
+    let step = (high - low) / 15.0;
+    let samples: Vec<f64> = (0..16).map(|i| low + step * f64::from(i)).collect();
+    let verdicts: Vec<Verdict> = samples.iter().map(|&gap| at(gap)).collect();
+    let towards = if minimize { -1.0 } else { 1.0 };
+    let better = |a: f64, b: f64| (a - b) * towards > 1e-9;
+    let passes = (0..16).filter(|&i| verdicts[i] == Verdict::Passes);
+    let Some(sample) = passes.reduce(|a, b| if better(samples[b], samples[a]) { b } else { a })
+    else {
+        let want = 1 + 2 * i32::from(verdicts.contains(&Verdict::Open));
+        if code == Some(want) {
+            return None;
+        }
+        return wrong(format!("not exit {want}"));
+    };
+    if code != Some(0) {
+        return wrong("not exit 0".to_string());
+    }
+    let open = said.contains("OK: best known");
+    let told = number(
+        &said,
+        if open {
+            "best known gap = "
+        } else {
+            "optimal gap = "
+        },
+    );
+    // (Within 0.0001 mm of a bound nothing is decided, and to as much the search is exact.)
+    let near = 4e-4;
+    if at(told) != Verdict::Passes || better(samples[sample], told) {
+        return wrong("this value is not the best".to_string());
+    }
+    let range = low..=high;
+    if range.contains(&(told + near * towards)) && at(told + near * towards) == Verdict::Passes {
+        return wrong("a little further is better".to_string());
+    }
+    if open {
+        let named = number(&said, "not known: gap = ");
+        if at(named) != Verdict::Open || !better(named, told) {
+            return wrong(format!("{named} is not open, or no better"));
+        }
+        return None;
+    }
+    let beside = [near, 2.0 * near].map(|d| told + d * towards);
+    let hidden = beside
+        .iter()
+        .all(|gap| range.contains(gap) && at(*gap) == Verdict::Open);
+    let sampled =
+        (0..16).any(|i| verdicts[i] == Verdict::Open && better(samples[i], told + near * towards));
+    if hidden || sampled {
+        return wrong("a better value is open".to_string());
+    }
+    None
+}
+
 // Value: protects=for every value of a parameter `optimize` says what `verify` says of the design with that
-// value written in, and both say what is so: over one to three deliverables, unused shapes, connectors,
-// parts moved together, reference geometry and sparse infill; fails_when=one of the two measures other
-// shapes, in other places or by another rule than the other (issues #144, #145, #146, #177); why_new=each
-// had its own tests; seam=discharge_with_check_view, verify_design; no_claim=printed screws and joints
-// (above), what the kernel measures (boxes)
+// value written in, and both say what is so: over one to six deliverables, unused shapes, connectors,
+// parts moved together or apart, blanks, copies and unions that nobody emits, reference geometry and sparse
+// infill; and over a range it gives the best value, and says whether a better one is open; fails_when=one of
+// the two measures other shapes, in other places or by another rule than the other (issues #144, #145, #146,
+// #177), or the search loses a value that it could not decide; why_new=each had its own tests; seam=
+// discharge_with_check_view, verify_design, optimize::search; no_claim=printed screws and joints (above), what
+// the kernel measures (boxes)
 #[test]
 fn optimize_and_verify_say_the_same_of_every_value() {
     let more = std::env::var("DATUM_OPTIMIZE_ROUNDS").ok();
-    let rounds = more.and_then(|n| n.parse().ok()).unwrap_or(40);
+    let rounds = more.and_then(|n| n.parse().ok()).unwrap_or(60);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let wrong = std::sync::Mutex::new(Vec::new());
     let counts = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let check = |round: usize| {
+        if round % 4 == 3 {
+            let range = [[0.5, 8.0], [2.0, 17.0], [0.15, 1.65]][round / 4 % 3];
+            if let Some(why) = wrong_search(round, range, round / 4 % 2 == 0) {
+                wrong.lock().unwrap().push(format!("round {round}: {why}"));
+            }
+            *counts
+                .lock()
+                .unwrap()
+                .entry("search".to_string())
+                .or_insert(0) += 1;
+            return;
+        }
         let gap = [0.5, 1.0, 2.0, 3.0, 5.0, 8.0][round % 6];
         let made = random_design(round / 6 * 7 + round % 6, gap);
         let (want, obligations) = match made.tally {

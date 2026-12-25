@@ -5218,10 +5218,11 @@ fn report_optimize_outcome(
             }
             if let Some(open) = p.open {
                 println!(
-                    "not known: {} = {}{unit} would be better, and whether it is feasible is \
+                    "not known: {} = {}{unit} {} be better, and whether it is feasible is \
                      INDETERMINATE (set it and run `datum verify` to see why)",
                     config.variable,
-                    fmt(open),
+                    fmt(open.value),
+                    if open.better { "would" } else { "could" },
                 );
             }
             if let Some(weighed) = &p.weighed {
@@ -5236,7 +5237,7 @@ fn report_optimize_outcome(
             ExitCode::SUCCESS
         }
         OptimizeOutcome::NoFeasible(reason) => {
-            if let NoFeasibleReason::NoneCompiles(_) = reason {
+            if let NoFeasibleReason::NoneCompiles { .. } = reason {
                 let rejected = config.compile_at(config.lo);
                 let source = rejected.source_map(filename);
                 eprint!("{}", render_all_mapped(&rejected.diagnostics, &source));
@@ -5254,7 +5255,7 @@ fn report_optimize_outcome(
                 NoFeasibleReason::NoneInRange {
                     any_indeterminate: false,
                 }
-                | NoFeasibleReason::NoneCompiles(_)
+                | NoFeasibleReason::NoneCompiles { .. }
                 | NoFeasibleReason::InvalidConfig(_) => ExitCode::FAILURE,
             }
         }

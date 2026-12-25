@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 
 use super::{
-    also, feasibility, mass_at, optimum, refine_lower_boundary, refine_upper_boundary,
-    unknown_beside, Asked, Direction, Feasibility, Figure, NoFeasibleReason, NoVolume,
-    OptimizeConfig, OptimizeOutcome, OptimumPoint, Score, Searched, DEFAULT_TOLERANCE,
-    MAX_BISECTION_STEPS,
+    also, far_ones_first, feasibility, is_open, mass_at, optimum, refine_lower_boundary,
+    refine_upper_boundary, unknown_beside, Asked, Direction, Feasibility, Figure, NoFeasibleReason,
+    NoVolume, OpenValue, OptimizeConfig, OptimizeOutcome, OptimumPoint, Score, Searched,
+    DEFAULT_TOLERANCE, MAX_BISECTION_STEPS,
 };
 use crate::discharge::is_alike;
 use crate::geom::GeometryBackend;
@@ -152,7 +152,8 @@ fn closer(
             return Ok((best_one.at, weighed));
         }
         if !beside.beats(&best_one) {
-            return Err(Open::Between(at.min(best_one.at), at.max(best_one.at)));
+            let (a, b) = (beside.at, best_one.at);
+            return Err(Open::Between(a.min(b), a.max(b)));
         }
         sides[usize::from(best != 0)] = best_one;
         best_one = beside;
@@ -196,8 +197,9 @@ fn towards(a: f64, b: f64, share: f64) -> Option<f64> {
 pub(super) struct MassSearch<'a, 'c, F> {
     pub config: &'a OptimizeConfig<'c>,
     pub material: &'a Material,
-    /// What a value has to pass.
+    /// What a value has to pass for the search, and what for `datum verify`.
     pub asked: Asked<'a>,
+    pub all: Asked<'a>,
     pub masses: &'a mut Masses,
     pub make_backend: &'a mut F,
 }
@@ -234,8 +236,9 @@ where
             });
         };
         let (config, asked) = (self.config, self.asked);
-        let low = refine_lower_boundary(config, asked, samples, first, self.make_backend);
-        let high = refine_upper_boundary(config, asked, samples, last, self.make_backend);
+        let open = &mut unknown;
+        let low = refine_lower_boundary(config, asked, samples, first, open, self.make_backend);
+        let high = refine_upper_boundary(config, asked, samples, last, open, self.make_backend);
         let inside = feasible.iter().map(|&i| samples[i]);
         let mut values = vec![low];
         values.extend(inside.filter(|v| low < *v && *v < high));
@@ -250,9 +253,13 @@ where
         let found = points.collect::<Result<Vec<Point>, Open>>();
         let found = found.and_then(|points| {
             let best = best_of(&points)?;
-            closer(&points, best, |at| match self.is_feasible(at) {
-                true => self.weigh(at).map(Some),
-                false => Ok(None),
+            closer(&points, best, |at| {
+                match feasibility(config, at, asked, self.make_backend) {
+                    Feasibility::Feasible => return self.weigh(at).map(Some),
+                    Feasibility::Indeterminate => unknown.push(at),
+                    Feasibility::Infeasible => {}
+                }
+                Ok(None)
             })
         });
         let (value, beside) = found.map_err(|open| self.why(open))?;
@@ -260,12 +267,24 @@ where
             let beside = unknown_beside(config, asked, end, of_range, self.make_backend);
             unknown.extend(beside);
         }
-        let known = self.weigh(value).ok();
-        let open = unknown.into_iter().find(|&at| {
-            let there = self.weigh(at).map(|mass| Point { at, mass });
-            let told = known.map(|mass| Point { at: value, mass });
-            !matches!((told, there), (Some(told), Ok(there)) if told.beats(&there))
-        });
+        let told = self.weigh(value).ok().map(|mass| Point { at: value, mass });
+        let ends = [low, high, value];
+        far_ones_first(&mut unknown, &ends);
+        let mut open = None;
+        for at in unknown {
+            let there = self.weigh(at).ok().map(|mass| Point { at, mass });
+            let known = told.zip(there);
+            if known.is_some_and(|(told, there)| told.beats(&there))
+                || !is_open(config, asked, self.all, at, &ends, self.make_backend)
+            {
+                continue;
+            }
+            open = Some(OpenValue {
+                value: at,
+                better: known.is_some_and(|(told, there)| there.beats(&told)),
+            });
+            break;
+        }
         let mass = self.score(value).ok();
         Ok(OptimumPoint {
             searched: Some(Searched {
@@ -276,10 +295,6 @@ where
             // (No value is weighed here that did not come out feasible.)
             ..optimum(value, mass, Feasibility::Feasible)
         })
-    }
-
-    fn is_feasible(&mut self, at: f64) -> bool {
-        feasibility(self.config, at, self.asked, self.make_backend).is_feasible_for_search()
     }
 
     /// What the design weighs at this value.
@@ -472,6 +487,21 @@ mod tests {
                 mass: Figure::one(3.0),
             },
         ];
+        // The feasible values end between the two, and the last one is lighter or heavier: named are the two
+        // that cannot be told apart, not one that is no answer.
+        let gap = |w: f64| match w {
+            w if w < 5.03 => between(1.9 - (w - 5.0), 2.1 + (w - 5.0)),
+            _ => None,
+        };
+        let points = [5.0, 6.0].map(|at| Point {
+            at,
+            mass: Figure::one(at - 3.0),
+        });
+        let open = closer(&points, 0, |w| Ok(gap(w)));
+        assert!(
+            matches!(open, Err(Open::Between(a, b)) if a == 5.0 && (5.029..5.03).contains(&b)),
+            "{open:?}"
+        );
         let why = NoVolume::Unmeasured("why".to_string());
         let open = closer(&samples, 0, |_| Err(why.clone()));
         assert_eq!(open, Err(Open::NoMass(5.0625, why)));
