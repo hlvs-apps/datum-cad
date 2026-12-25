@@ -8,8 +8,8 @@
 //! `oracle/chfi3d_corner.cpp`: fillets along one, two and three edges of every body, and what their corners leave in the
 //! stripes and in the data structure.
 //!
-//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>` writes what the
-//! port makes of the last one.
+//! `ONLY=<body>` and `RUN=<number>` pick cases; `SHOW_ERRORS=1` tells each run and why a corner fails; `DUMP=<file>`
+//! writes what the port makes of the last one.
 
 #[path = "../chfi3d_core/common.rs"]
 #[allow(dead_code)]
