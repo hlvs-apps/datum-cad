@@ -60,6 +60,15 @@ static double radius(Rng &r) {
     default: return r.uniform(0.1, 100);
   }
 }
+/// Whether the evaluators take this curve. Unclamped ends can give First >= Last (OCCT accepts it). Where the domain ends
+/// inside a run of equal flat knots, BSplCLib::LocateParameter walks past the last span and OCCT reads beyond the array.
+static bool usable(const Handle(Geom_BSplineCurve) & c) {
+  if (c->FirstParameter() >= c->LastParameter()) return false;
+  if (c->IsPeriodic()) return true;
+  const NCollection_Array1<double> &k = c->KnotSequence();
+  const int first = k.Lower() + c->Degree(), last = k.Upper() - c->Degree();
+  return k(first) != k(first + 1) && k(last) != k(last - 1);
+}
 static Handle(Geom_BSplineCurve) genBS(Rng &r) {
   for (;;) {
     int deg;
@@ -99,12 +108,11 @@ static Handle(Geom_BSplineCurve) genBS(Rng &r) {
         NCollection_Array1<double> w(1, np);
         for (int i = 1; i <= np; ++i) w(i) = r.uniform(0.3, 3);
         Handle(Geom_BSplineCurve) c = new Geom_BSplineCurve(poles, w, knots, mults, deg, periodic);
-        if (c->FirstParameter() < c->LastParameter()) return c;
+        if (usable(c)) return c;
         continue;
       }
       Handle(Geom_BSplineCurve) c = new Geom_BSplineCurve(poles, knots, mults, deg, periodic);
-      // Unclamped ends can give First >= Last (OCCT accepts it); such curves are left out.
-      if (c->FirstParameter() < c->LastParameter()) return c;
+      if (usable(c)) return c;
     } catch (const Standard_Failure &) {
       continue;
     }
