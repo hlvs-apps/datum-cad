@@ -521,15 +521,13 @@ impl Analyse {
     }
 
     /// `BRepOffset_Analyse::AddFaces`: adds to the compound the faces that can be reached from the face across edges of
-    /// the
-    /// type. `the_map`: the faces that have been met.
+    /// the type. `the_map`: the faces that have been met.
     pub fn add_faces(&self, face: &Face, co: &Compound, the_map: &mut MapOfShape, t: TypeOfConcavity) -> Result<()> {
         self.add_faces_two(face, co, the_map, t, t)
     }
 
     /// `BRepOffset_Analyse::AddFaces` with two types. C++ calls itself for each face; here a list of open faces does
-    /// the
-    /// same in the same order.
+    /// the same in the same order.
     pub fn add_faces_two(
         &self,
         face: &Face,

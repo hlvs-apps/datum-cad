@@ -357,8 +357,7 @@ impl MakeOffset {
     }
 
     /// `BRepOffset_MakeOffset::MakeThickSolid`: computes the solid between the shell and its parallel shell. Ask
-    /// `is_done`
-    /// and `error` afterwards.
+    /// `is_done` and `error` afterwards.
     pub fn make_thick_solid(&mut self) -> Result<()> {
         self.make_offset_shape()?;
         if !self.done {
@@ -731,8 +730,7 @@ impl MakeOffset {
     }
 
     /// `BRepOffset_MakeOffset::BuildFaceComp`: puts the faces to work on into one compound, plane faces in place of
-    /// those
-    /// they stand for.
+    /// those they stand for.
     fn build_face_comp(&mut self) -> Result<()> {
         let bb = Builder;
         self.face_comp = bb.make_compound();
@@ -2336,8 +2334,7 @@ pub fn eval_max(s: &Shape, tol: &mut f64) -> Result<()> {
 }
 
 /// `UpdateInitOffset`: links the shapes in `init_offset` to what `image_offset` made of their images, as far as it is
-/// in
-/// `offset_shape`.
+/// in `offset_shape`.
 pub fn update_init_offset(
     init_offset: &mut Image,
     image_offset: &Image,

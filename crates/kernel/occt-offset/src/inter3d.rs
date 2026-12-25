@@ -236,8 +236,7 @@ impl Inter3d {
 
     /// Intersects the enlarged offset faces that meet at an edge, and with `b_is_planar` those that meet at a vertex
     /// only. `mes`: offset faces and what they were enlarged to; `build`: edges and vertices, and the new edges at
-    /// their
-    /// place; `failed`: those without a new edge. C++ default: `b_is_planar` = false.
+    /// their place; `failed`: those without a new edge. C++ default: `b_is_planar` = false.
     pub fn connex_int_by_int(
         &mut self,
         si: &Shape,
@@ -522,9 +521,8 @@ impl Inter3d {
     }
 
     /// Puts the caps `context_faces` and the offset faces, pipes and spheres that meet them together. `in_side`: the
-    /// caps
-    /// keep their edges, else those are made longer. `init_offset_edge`: edges and vertices, and the edges made from
-    /// them.
+    /// caps keep their edges, else those are made longer. `init_offset_edge`: edges and vertices, and the edges made
+    /// from them.
     pub fn context_int_by_arc(
         &mut self,
         context_faces: &IndexedMapOfShape,
@@ -744,8 +742,7 @@ fn compound_of_built(build: &DataMapOfShapeShape, a_s: &Shape) -> Result<Shape> 
 }
 
 /// Groups the edges and vertices `a_ls`, at which the faces `a_f1` and `a_f2` met, by what is connected. Edges of the
-/// two
-/// faces that lead from one of them to another connect too; these are the map.
+/// two faces that lead from one of them to another connect too; these are the map.
 fn connected_places(a_ls: &[Shape], a_f1: &Shape, a_f2: &Shape) -> Result<(Vec<Shape>, MapOfShape)> {
     let mut a_lv = Vec::new();
     let a_ce = Builder.make_compound();

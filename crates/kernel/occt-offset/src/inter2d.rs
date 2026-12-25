@@ -256,8 +256,7 @@ pub fn store(
 }
 
 /// Two edges in a face, their ranges, and the vertices found on them. The parts that `EdgeInter` and `RefEdgeInter`
-/// have
-/// in common.
+/// have in common.
 struct EdgePair<'a> {
     f: &'a Face,
     b_asurf: &'a BRepAdaptorSurface,
@@ -293,8 +292,7 @@ impl EdgePair<'_> {
     }
 
     /// Makes a vertex of each crossing point of the pcurves. `or1`, `or2`: the orientations to give them; EXTERNAL: as
-    /// the
-    /// other edge crosses.
+    /// the other edge crosses.
     fn add_crossings(
         &mut self,
         points: &[IntersectionPoint],
@@ -540,8 +538,7 @@ fn is_bounded_2d(c: &Curve2d) -> bool {
 }
 
 /// `ExtendPCurve`: a pcurve longer by `a2_offset` at both ends than the range from `an_ef` to `an_el`, or nothing when
-/// it
-/// cannot be made longer. The curve must be a bounded one that is not long enough.
+/// it cannot be made longer. The curve must be a bounded one that is not long enough.
 pub fn extend_pcurve(a_pcurve: &HCurve2d, an_ef: f64, an_el: f64, a2_offset: f64) -> Result<Option<HCurve2d>> {
     let basis = match a_pcurve.as_ref() {
         Curve2d::Trimmed(t) => t.basis_curve(),
@@ -822,8 +819,7 @@ pub fn extent_edge(e: &Edge, the_offset: f64) -> Result<(bool, Edge)> {
     Builder.update_edge_curve(&ne, c3d.clone(), &Location::default(), max_deviation)?;
 
     // Pcurves with another range are made anew from the 3D curve. C++ leaves out the pcurve that ends first, but
-    // compares
-    // its surface with a copy, so it never does; its range is the right one in general.
+    // compares its surface with a copy, so it never does; its range is the right one in general.
     let mut projection_success = true;
     if nb_pcurves > 1 {
         for (i, mut cr) in curves_of(&ne).into_iter().enumerate() {
@@ -1029,11 +1025,9 @@ fn for_each_corner(w: &Shape, fi: &Face, mut visit: impl FnMut(&Edge, &Edge) -> 
 }
 
 /// `BRepOffset_Inter2d::ConnexIntByInt`: at each corner of the face `fi`, intersects the edges that take the place of
-/// the
-/// two edges there in the offset face `ofi`. An edge whose offset is not cut by another face is made longer first
-/// (`mes`).
-/// `build`: edges and vertices, and the edges at their place. The vertices go into `as_des2d`. False when an edge could
-/// not be made longer.
+/// the two edges there in the offset face `ofi`. An edge whose offset is not cut by another face is made longer first
+/// (`mes`). `build`: edges and vertices, and the edges at their place. The vertices go into `as_des2d`. False when an
+/// edge could not be made longer.
 pub fn connex_int_by_int(
     fi: &Face,
     ofi: &mut Offset,
@@ -1239,8 +1233,7 @@ pub fn connex_int_by_int_in_vert(
 }
 
 /// `MakeChain`: the vertices that hang together with `the_v`, those that are not in `the_m_done` yet. C++ calls itself
-/// for
-/// each vertex; here a list of open vertices gives the same order.
+/// for each vertex; here a list of open vertices gives the same order.
 pub fn make_chain(
     the_v: &Shape,
     the_dmvv: &IndexedDataMapOfShapeListOfShape,
