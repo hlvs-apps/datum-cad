@@ -231,106 +231,48 @@ pub fn sphere_box(s: &Sphere, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f
 
 // ------------------------------------------------------------------------------------------- bezier surface
 
-/// Exact homogeneous de Casteljau trimming of a 1D Bezier curve `[wx, wy, wz, w]`
-/// from `[0, 1]` to `[t1, t2]` (`0 <= t1 <= t2 <= 1`).
-fn trim_bezier_1d(pts: &mut [[f64; 4]], t1: f64, t2: f64) {
-    let n = pts.len();
-    if n <= 1 {
-        return;
-    }
-    if t2 < 1.0 {
-        let s = 1.0 - t2;
-        let mut left = vec![[0.0; 4]; n];
-        left[0] = pts[0];
-        for r in 1..n {
-            for i in 0..(n - r) {
-                for c in 0..4 {
-                    pts[i][c] = s * pts[i][c] + t2 * pts[i + 1][c];
+/// The poles `[wx, wy, wz, w]` of a Bezier curve on `[0, 1]`, for the same curve on `[a, b]`: the i-th is the polar form
+/// (blossom) with b taken i times and a for the rest.
+fn poles_of_part(poles: &[[f64; 4]], a: f64, b: f64) -> Vec<[f64; 4]> {
+    let degree = poles.len() - 1;
+    (0..=degree)
+        .map(|i| {
+            let mut p = poles.to_vec();
+            for step in 0..degree {
+                let t = if step < i { b } else { a };
+                for k in 0..degree - step {
+                    p[k] = std::array::from_fn(|c| (1. - t) * p[k][c] + t * p[k + 1][c]);
                 }
             }
-            left[r] = pts[0];
-        }
-        pts.copy_from_slice(&left);
-    }
-    if t1 > 0.0 && t2 > 0.0 {
-        let alpha = (t1 / t2).clamp(0.0, 1.0);
-        let s = 1.0 - alpha;
-        let mut right = vec![[0.0; 4]; n];
-        right[n - 1] = pts[n - 1];
-        for r in 1..n {
-            for i in 0..(n - r) {
-                for c in 0..4 {
-                    pts[i][c] = s * pts[i][c] + alpha * pts[i + 1][c];
-                }
-            }
-            right[n - 1 - r] = pts[n - 1 - r];
-        }
-        pts.copy_from_slice(&right);
-    }
+            p[0]
+        })
+        .collect()
 }
 
-/// GeomBndLib_BezierSurface::Box(U1, U2, V1, V2, Tol): strictly conservative bounding box computed from the
-/// exact control net convex hull of the de Casteljau-trimmed sub-patch on `[umin, umax] x [vmin, vmax]`.
+/// GeomBndLib_BezierSurface::Box(U1, U2, V1, V2, Tol): the box of the poles, which hold the surface. A part has poles of
+/// its own. OCCT boxes a part by points on it, which leaves out what lies between them (DEPARTURES.md); so does the port
+/// where the part goes on beyond the bounds to where a weight is not positive.
 pub fn bezier_surface_box(bz: &BezierSurface, umin: f64, umax: f64, vmin: f64, vmax: f64, tol: f64) -> Result<BndBox> {
-    let (u0, u1) = if umin <= umax { (umin, umax) } else { (umax, umin) };
-    let (v0, v1) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
-    let t_u1 = u0.clamp(0.0, 1.0);
-    let t_u2 = u1.clamp(0.0, 1.0);
-    let t_v1 = v0.clamp(0.0, 1.0);
-    let t_v2 = v1.clamp(0.0, 1.0);
-
-    let mut b = BndBox::new();
-    let full_u = t_u1 <= p_confusion() && (1.0 - t_u2) <= p_confusion();
-    let full_v = t_v1 <= p_confusion() && (1.0 - t_v2) <= p_confusion();
-    if full_u && full_v {
-        for p in bz.poles() {
-            b.add_pnt(p);
-        }
-        b.enlarge(tol);
-        return Ok(b);
+    let (u1, u2) = if umin <= umax { (umin, umax) } else { (umax, umin) };
+    let (v1, v2) = if vmin <= vmax { (vmin, vmax) } else { (vmax, vmin) };
+    let is_whole = |a: f64, b: f64| a.abs() <= p_confusion() && (1. - b).abs() <= p_confusion();
+    if is_whole(u1, u2) && is_whole(v1, v2) {
+        return Ok(grid_box(bz.poles(), tol));
     }
-
-    let nb_u = bz.nb_u_poles() as usize;
-    let nb_v = bz.nb_v_poles() as usize;
-    let rational = bz.is_u_rational() || bz.is_v_rational();
-    let poles = bz.poles();
-    let weights = bz.weights();
-    let mut grid = Vec::with_capacity(nb_u * nb_v);
-    for idx in 0..(nb_u * nb_v) {
-        let p = poles[idx];
-        let w = if rational { weights[idx] } else { 1.0 };
-        grid.push([p.x() * w, p.y() * w, p.z() * w, w]);
+    let (nu, nv) = (bz.nb_u_poles() as usize, bz.nb_v_poles() as usize);
+    let weights = (bz.is_u_rational() || bz.is_v_rational()).then(|| bz.weights());
+    let pole = |i: usize, j: usize| {
+        let (p, w) = (&bz.poles()[i * nv + j], weights.map_or(1., |w| w[i * nv + j]));
+        [p.x() * w, p.y() * w, p.z() * w, w]
+    };
+    let rows: Vec<_> = (0..nu).map(|i| poles_of_part(&(0..nv).map(|j| pole(i, j)).collect::<Vec<_>>(), v1, v2)).collect();
+    let part: Vec<_> = (0..nv).flat_map(|j| poles_of_part(&rows.iter().map(|r| r[j]).collect::<Vec<_>>(), u1, u2)).collect();
+    if part.iter().any(|p| p[3] <= occt_gp::gp::resolution()) {
+        let h = Arc::new(Surface::Bezier(bz.clone()));
+        return sampled_box(&h, (2 * bz.nb_u_poles()).min(50), (2 * bz.nb_v_poles()).min(50), u1, u2, v1, v2, tol);
     }
-
-    if !full_v {
-        for i in 0..nb_u {
-            let row = &mut grid[i * nb_v..(i + 1) * nb_v];
-            trim_bezier_1d(row, t_v1, t_v2);
-        }
-    }
-    if !full_u {
-        let mut col = vec![[0.0; 4]; nb_u];
-        for j in 0..nb_v {
-            for i in 0..nb_u {
-                col[i] = grid[i * nb_v + j];
-            }
-            trim_bezier_1d(&mut col, t_u1, t_u2);
-            for i in 0..nb_u {
-                grid[i * nb_v + j] = col[i];
-            }
-        }
-    }
-
-    for hp in &grid {
-        let w = hp[3];
-        if w.abs() <= occt_gp::gp::resolution() {
-            return Err(Error::Failure("GeomBndLib_BezierSurface::Box - degenerate rational weight"));
-        }
-        let inv_w = 1.0 / w;
-        b.add_pnt(&Pnt::new(hp[0] * inv_w, hp[1] * inv_w, hp[2] * inv_w));
-    }
-    b.enlarge(tol);
-    Ok(b)
+    let poles: Vec<Pnt> = part.iter().map(|p| Pnt::new(p[0] / p[3], p[1] / p[3], p[2] / p[3])).collect();
+    Ok(grid_box(&poles, tol))
 }
 
 // ------------------------------------------------------------------------------------------- the surface behind an adaptor

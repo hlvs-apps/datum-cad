@@ -1,5 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Tight boxes whose sides are known by formula, on two bodies whose boxes OCCT gets wrong (oracle/brepbnd.cpp).
+//! Tight boxes whose sides are known by formula, on bodies whose boxes OCCT gets wrong (oracle/brepbnd.cpp).
 use occt_bnd::BndBox;
 use occt_brepbnd::add_optimal;
 use occt_testkit::golden;
@@ -28,19 +28,32 @@ fn a_ball_that_a_cylinder_cuts_off() {
 }
 
 /// Straight lines between the circles of radius 10 at z = -1 and z = 1, turned by 1.2 against each other, make a
-/// hyperboloid; its offset by 3 bulges out farthest in the middle, between its edges.
-#[test]
-fn the_offset_of_straight_lines_is_not_straight() {
+/// hyperboloid. Its offset by 3 at the height `z` of the line: the distance from the axis, the height, and how far round
+/// the axis it is from the middle of the line.
+fn sleeve(z: f64) -> [f64; 3] {
     let waist = 10. * 0.6f64.cos();
     let slope = (10. * 0.6f64.sin()).powi(2);
-    let (mut radius, mut height) = (0.0f64, 0.0f64);
-    for i in 0..=20000 {
-        let z = f64::from(i) / 20000.;
-        let r = (waist * waist + slope * z * z).sqrt();
-        let normal = (r * r + slope * slope * z * z).sqrt();
-        radius = radius.max(r + 3. * r / normal);
-        height = height.max((z - 3. * slope * z / normal).abs());
-    }
-    assert!((radius - (waist + 3.)).abs() < 1e-12);
+    let r = (waist * waist + slope * z * z).sqrt();
+    let normal = (r * r + slope * slope * z * z).sqrt();
+    [r + 3. * r / normal, z - 3. * slope * z / normal, (z * 0.6f64.tan()).atan()]
+}
+/// The largest of a number along the line.
+fn largest(of: impl Fn([f64; 3]) -> f64) -> f64 {
+    (-20000..=20000).map(|i| of(sleeve(f64::from(i) / 20000.))).fold(f64::MIN, f64::max)
+}
+
+/// The offset bulges out farthest in the middle, between its edges.
+#[test]
+fn the_offset_of_straight_lines_is_not_straight() {
+    let (radius, height) = (largest(|p| p[0]), largest(|p| p[1]));
+    assert!((radius - (10. * 0.6f64.cos() + 3.)).abs() < 1e-12);
     assert_box("offset of a twisted sleeve", [-radius, -radius, -height, radius, radius, height]);
+}
+
+/// Half of that sleeve, round the positive x axis, on a surface that ends after a quarter: the outline goes on.
+#[test]
+fn an_outline_that_goes_beyond_its_surface() {
+    let (radius, height) = (largest(|p| p[0]), largest(|p| p[1]));
+    let back = largest(|p| p[0] * p[2].abs().sin());
+    assert_box("half a sleeve on a quarter of one", [-back, -radius, -height, radius, radius, height]);
 }

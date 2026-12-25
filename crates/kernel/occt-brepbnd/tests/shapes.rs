@@ -103,7 +103,7 @@ impl Expected {
         if part_of_bezier && what == "add0" {
             return Expected::Holds;
         }
-        let inertia = part_of_bezier || starts(&["turned spline", "piece of a turned", "piece of a drawn", "offset sheet", "offset of a twisted"]);
+        let inertia = part_of_bezier || starts(&["turned spline", "piece of a turned", "piece of a drawn", "offset sheet", "offset of a twisted", "half a sleeve"]);
         if inertia && what.starts_with("obb") {
             return if part_of_bezier { Expected::NotSmaller } else { Expected::AsLarge };
         }

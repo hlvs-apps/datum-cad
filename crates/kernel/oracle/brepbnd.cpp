@@ -38,6 +38,7 @@
 #include <Bnd_OBB.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Circle.hxx>
+#include <Geom2d_Line.hxx>
 #include <Geom2dAPI_Interpolate.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSplineSurface.hxx>
@@ -152,6 +153,16 @@ static std::vector<Body> bodies(bool few) {
     for (int i = 1; i <= n; ++i) { p(i, 1) = low->Pole(i); p(i, 2) = high->Pole(i); w(i, 1) = low->Weight(i); w(i, 2) = high->Weight(i); }
     NCollection_Array1<double> vk(1, 2); vk(1) = 0; vk(2) = 1; NCollection_Array1<int> vm(1, 2); vm(1) = vm(2) = 2;
     return whole(new Geom_OffsetSurface(new Geom_BSplineSurface(p, w, low->Knots(), vk, low->Multiplicities(), vm, low->Degree(), 1), 3)); });
+  add("half a sleeve on a quarter of one", [](R) {
+    // The outline goes on beyond the end of its surface, where the arc of the spline goes on round the circle.
+    Points p(1, 3, 1, 2); NCollection_Array2<double> w(1, 3, 1, 2); double q = std::sqrt(0.5), u = 2 + std::sqrt(2.0);
+    for (int j = 1; j <= 2; ++j) { gp_Dir2d x(std::cos(0.6), (2 * j - 3) * std::sin(0.6)), y(-x.Y(), x.X()); double z = 2 * j - 3;
+      auto at = [&](double a, double b) { return gp_Pnt(10 * (a * x.X() + b * y.X()), 10 * (a * x.Y() + b * y.Y()), z); };
+      p(1, j) = at(0, -1); p(2, j) = at(1, -1); p(3, j) = at(1, 0); w(1, j) = w(3, j) = 1; w(2, j) = q; }
+    occ::handle<Geom_Surface> s = new Geom_OffsetSurface(new Geom_BezierSurface(p, w), 3);
+    auto line = [&](double a, double b, double c, double d) { TopoDS_Edge e = BRepBuilderAPI_MakeEdge(new Geom2d_Line(gp_Pnt2d(a, b), gp_Dir2d(c - a, d - b)), s, 0, std::hypot(c - a, d - b)).Edge(); BRepLib::BuildCurves3d(e); return e; };
+    TopoDS_Wire o; B.MakeWire(o); B.Add(o, line(0, 0, u, 0)); B.Add(o, line(u, 0, u, 1)); B.Add(o, line(u, 1, 0, 1)); B.Add(o, line(0, 1, 0, 0));
+    TopoDS_Face f; B.MakeFace(f, s, 1e-7); B.Add(f, o); return TopoDS_Shape(f); });
   add("nothing", [](R) { TopoDS_Compound c; B.MakeCompound(c); return TopoDS_Shape(c); });
   add("vertex", [](R) { return BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape(); });
   add("two vertices", [](R) { return all({BRepBuilderAPI_MakeVertex(gp_Pnt(1, 2, 3)).Shape(), BRepBuilderAPI_MakeVertex(gp_Pnt(4, 2, 1)).Shape()}); });
@@ -208,7 +219,7 @@ static std::vector<Body> bodies(bool few) {
     return r.next() % 2 ? put(s, anywhere(r), true) : s; }, k % 7 == 3 ? 0.2 : 0);
   add("compound of many", [](R r) { return all({primitive(r), put(primitive(r), anywhere(r), false), edge(new Geom_Circle(gp_Ax2(gp_Pnt(1, 9, 1), gp_Dir(1, 2, 3)), 4), 0.4, 2.5), BRepBuilderAPI_MakeVertex(gp_Pnt(30, 2, 3)).Shape()}); }, 0.3);
   // The small golden leaves out what is long.
-  if (few) v.erase(std::remove_if(v.begin(), v.end(), [](auto &x) { return x.name.rfind("offset sheet", 0) == 0 || x.name.rfind("pipe", 0) == 0 || x.name == "filleted box" || x.name == "torus, turned" || x.name == "smooth loft 0" || x.name == "boolean 2" || x.name == "cone, turned" || x.name == "ruled loft 0" || x.name == "boolean 1" || x.name == "primitive 3" || x.name == "compound of many"; }), v.end());
+  if (few) v.erase(std::remove_if(v.begin(), v.end(), [](auto &x) { return x.name.rfind("offset sheet", 0) == 0 || x.name.rfind("pipe", 0) == 0 || x.name == "filleted box" || x.name == "torus, turned" || x.name == "piece of a spline sheet 0" || x.name == "smooth loft 0" || x.name == "boolean 2" || x.name == "cone, turned" || x.name == "ruled loft 0" || x.name == "boolean 1" || x.name == "primitive 3" || x.name == "compound of many"; }), v.end());
   return v;
 }
 

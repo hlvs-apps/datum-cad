@@ -185,16 +185,19 @@ fn find_exact_uv_bounds(f: &Face, tol: f64) -> Result<(Part, bool)> {
     }
     if let (Some(s), _) = bt::surface(f) {
         let (umin, umax, vmin, vmax) = s.bounds();
-        (u1, u2) = within(u1, u2, umin, umax, s.is_u_periodic().then(|| s.u_period()).transpose()?);
-        (v1, v2) = within(v1, v2, vmin, vmax, s.is_v_periodic().then(|| s.v_period()).transpose()?);
+        let widened = 2. * max(tol_u, tol_v);
+        (u1, u2) = within(u1, u2, umin, umax, widened, s.is_u_periodic().then(|| s.u_period()).transpose()?);
+        (v1, v2) = within(v1, v2, vmin, vmax, widened, s.is_v_periodic().then(|| s.v_period()).transpose()?);
     }
     Ok(([u1, u2, v1, v2], false))
 }
 
-/// A range inside the bounds of the surface, or no longer than its period.
-fn within(a: f64, b: f64, lower: f64, upper: f64, period: Option<f64>) -> (f64, f64) {
+/// A range inside the bounds of the surface, or no longer than its period. The ranges of the edges have been widened a
+/// little; an outline that goes farther beyond the bounds than that says where the face is, and its surface goes on
+/// there. OCCT cuts every range off.
+fn within(a: f64, b: f64, lower: f64, upper: f64, widened: f64, period: Option<f64>) -> (f64, f64) {
     match period {
-        None => (max(lower, a), min(upper, b)),
+        None => (if a < lower - widened { a } else { max(lower, a) }, if b > upper + widened { b } else { min(upper, b) }),
         Some(p) if b - a > p => {
             let delta = b - a - p;
             (a + delta / 2., b - delta / 2.)
