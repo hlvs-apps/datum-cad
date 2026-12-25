@@ -1168,7 +1168,8 @@ impl ShapeFixWire {
             }
             self.wire_data().add_edge(&edge, n2);
             self.statuses.last_fix |= enc(Status::Done2);
-            if do_add_degen && nb > 2 {
+            // Only on the surfaces that are turned at their poles.
+            if do_add_degen && nb > 2 && Turning::of(&mut surf.borrow_mut(), self.root.precision())?.is_some() {
                 // The edges before and after the new one were neighbours, and they may cross beside the pole. OCCT does not look
                 // at them again.
                 let after = n2 % (nb + 1) + 1;
