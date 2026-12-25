@@ -34,7 +34,7 @@ pub use curve_tool::{make_pcurve, CurveTool};
 pub use curves_2d::{
     fc2d_add_new_curve_on_surface, fc2d_curve_on_surface, fc2d_curve_on_surface_beside, fc2d_editable_curve_on_surface,
     fc2d_has_c3d, fc2d_has_curve_on_surface, fc2d_has_new_curve_on_surface, fc2d_has_new_curve_on_surface_of,
-    fc2d_has_old_curve_on_surface, fc2d_has_old_curve_on_surface_of, fc2d_make_curve_on_surface,
+    fc2d_has_old_curve_on_surface, fc2d_has_old_curve_on_surface_of, fc2d_make_curve_on_surface, fc2d_prepare,
 };
 pub use geom_tool::GeomTool;
 pub use geometry::{basis_curve2d, fun_tool_closed, fun_tool_ng_s};
