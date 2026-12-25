@@ -69,13 +69,21 @@ impl Default for ActorWrite {
 }
 
 impl ActorWrite {
+    /// `Mode`: a hybrid is not known, and taken as it is.
+    fn effective_mode(&self) -> StepModelType {
+        match self.mode {
+            StepModelType::Hybrid => StepModelType::AsIs,
+            mode => mode,
+        }
+    }
+
     fn is_grouped(&self) -> bool {
         self.group_mode != WriteAssembly::Off
     }
 
     /// `STEPControl_ActorWrite::Recognize`: whether the kind of a shape can be written in this mode.
     pub fn recognize(&self, start: &Shape) -> Result<bool> {
-        let mode = self.mode;
+        let mode = self.effective_mode();
         if mode == StepModelType::AsIs {
             return Ok(true);
         }
@@ -164,7 +172,7 @@ impl ActorWrite {
         shape_group: Option<&[Shape]>,
         is_manifold: bool,
     ) -> Result<Option<Binder>> {
-        let mode = self.mode;
+        let mode = self.effective_mode();
         let mut shape = start.clone();
         if shape.is_null() {
             return Ok(None);
@@ -286,7 +294,7 @@ impl ActorWrite {
     /// The shapes of which each becomes an item of the representation. Single vertices are taken out of `shape` and come
     /// together in one compound.
     fn items_of(&self, model: &StepModel, shape: &mut Shape) -> Result<Items> {
-        let mode = self.mode;
+        let mode = self.effective_mode();
         let explore = |s: &Shape, find, avoid| Explorer::new(s, find, avoid).collect::<Vec<_>>();
         let mut list = Vec::new();
         let mut only_vertices = false;
@@ -422,7 +430,7 @@ impl ActorWrite {
         is_manifold: bool,
         fp: &FinderProcess,
     ) -> Option<(Ref<ShapeRepresentation>, bool)> {
-        let kind = match self.mode {
+        let kind = match self.effective_mode() {
             StepModelType::AsIs if nb_shapes != 1 => return Some((model.make(ShapeRepresentation::default()), false)),
             StepModelType::AsIs => as_what,
             mode => mode,

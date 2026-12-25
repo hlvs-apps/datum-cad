@@ -159,6 +159,8 @@ static std::string run(const Case &c) {
     close(ends[0]);
     const rlimit none = {0, 0};
     setrlimit(RLIMIT_CORE, &none);
+    // The messages of the transfer go to stdout.
+    if (std::freopen("/dev/null", "w", stdout) == nullptr) _exit(5);
     STEPControl_Writer writer;
     const DESTEP_Parameters p = parameters(c.set);
     std::string answer = ",\"status\":[";
@@ -311,6 +313,50 @@ static std::vector<Case> own() {
     for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next()) B.UpdateEdge(TopoDS::Edge(e.Current()), occ::handle<Geom_Curve>(), 1e-7);
     return s;
   }, 6);
+
+  add("box without curves", [&] {
+    const TopoDS_Shape s = heal::read(heal::text(box));
+    for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next()) B.UpdateEdge(TopoDS::Edge(e.Current()), occ::handle<Geom_Curve>(), 1e-7);
+    return s;
+  });
+  add("box without curves, as curves", [&] {
+    const TopoDS_Shape s = heal::read(heal::text(box));
+    for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next()) B.UpdateEdge(TopoDS::Edge(e.Current()), occ::handle<Geom_Curve>(), 1e-7);
+    return s;
+  }, 6);
+
+  // Two arcs that make up a closed curve. The vertices of short ones may lie on one another, and may be mixed up.
+  const occ::handle<Geom_Curve> loops[] = {ring(4), new Geom_Circle(ax(1, 2, 0, 0, 0, 1), 4), new Geom_Ellipse(ax(1, 2, 0, 0, 0, 1), 4, 3)};
+  for (int i = 0; i < 3; ++i)
+    for (const double part : {0.3, 0.08, 0.001, 1e-9})
+      for (const double tol : {1e-7, 0.1})
+        for (const bool mixed : {false, true}) {
+          const occ::handle<Geom_Curve> c = loops[i];
+          const double period = c->LastParameter() - c->FirstParameter(), a = c->FirstParameter() + 0.4 * period, b = a + part * period;
+          add("arcs " + std::to_string(i) + " " + oracle::num(part) + " " + oracle::num(tol) + (mixed ? " mixed" : ""), [&] {
+            TopoDS_Vertex v, w;
+            B.MakeVertex(v, c->Value(mixed ? b : a), tol);
+            B.MakeVertex(w, c->Value(mixed ? a : b), tol);
+            TopoDS_Edge e, f;
+            B.MakeEdge(e, c, 1e-7);
+            B.Add(e, v.Oriented(TopAbs_FORWARD));
+            B.Add(e, w.Oriented(TopAbs_REVERSED));
+            B.Range(e, a, b);
+            B.MakeEdge(f, c, 1e-7);
+            B.Add(f, w.Oriented(TopAbs_FORWARD));
+            B.Add(f, v.Oriented(TopAbs_REVERSED));
+            B.Range(f, b, a + period);
+            TopoDS_Wire wire;
+            B.MakeWire(wire);
+            B.Add(wire, e);
+            B.Add(wire, f);
+            wire.Closed(true);
+            TopoDS_Face face;
+            B.MakeFace(face, occ::handle<Geom_Surface>(new Geom_Plane(gp_Ax3(gp_Pnt(1, 0, 0), gp_Dir(0, 0, 1), gp_Dir(3, 4, 0)))), 1e-7);
+            B.Add(face, wire);
+            return face;
+          });
+        }
 
   // Surfaces that are written as something else.
   const occ::handle<Geom_Surface> spindle = new Geom_ToroidalSurface(gp_Ax3(gp_Pnt(1, 2, 3), gp_Dir(1, 2, 2)), 3, 5);
