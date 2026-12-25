@@ -221,12 +221,20 @@ pub(crate) fn off(c: &Curve3d, surfaces: [&HSurface; 2]) -> Result<Option<[f64; 
         return Ok(None);
     }
     let mut most = [0.0f64; 2];
-    let count = match &**c3 {
-        Curve::BSpline(b) => 4 * b.nb_knots() as usize + 3,
-        _ => 101,
-    };
-    for i in 0..=count {
-        let t = from + (to - from) * i as f64 / count as f64;
+    // (Between two knots that are close together an approximation may leave the line by metres.)
+    let mut knots: Vec<f64> = (0..=25).map(|i| from + (to - from) * i as f64 / 25.0).collect();
+    if let Curve::BSpline(b) = &**c3 {
+        knots.extend(b.knots());
+    }
+    for c in [p1, p2] {
+        if let Curve2d::BSpline(b) = &**c {
+            knots.extend(b.knots());
+        }
+    }
+    knots.retain(|t| *t >= from && *t <= to);
+    knots.sort_by(f64::total_cmp);
+    let inner = knots.windows(2).filter(|w| w[1] > w[0]).flat_map(|w| [0.2, 0.5, 0.8].map(|x| w[0] + (w[1] - w[0]) * x));
+    for t in [from, to].into_iter().chain(inner) {
         let p = c3.d0(t)?;
         for (k, (pc, s)) in [p1, p2].into_iter().zip(surfaces).enumerate() {
             let x = pc.d0(t)?;

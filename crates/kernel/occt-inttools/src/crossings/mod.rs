@@ -154,6 +154,9 @@ impl<'a> Search<'a> {
                 continue;
             }
             let small = p.reach < least && q.reach < least;
+            if std::env::var_os("DBG").is_some() {
+                eprintln!("PAIR {:?} {:?} | {:?} {:?} | {:.2e} {:.2e} {:?}", pp.middle, pp.half, qq.middle, qq.half, p.reach, q.reach, judge((p, pp), (q, qq), self.tol));
+            }
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
                 Verdict::Single if self.look((p, pp), (q, qq)) || small => {}
@@ -320,7 +323,7 @@ impl<'a> Search<'a> {
         }
         let x = match self.inside(&middle, &half) {
             Found::Point(x) => x,
-            Found::Beside => return true,
+            Found::Beside => { if std::env::var_os("DBG").is_some() { eprintln!("BESIDE"); } return true }
             Found::Nothing => return false,
         };
         if !self.is_known(&x) {

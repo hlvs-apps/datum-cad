@@ -191,7 +191,12 @@ fn shape(s: &Shape) -> R<()> {
 }
 pub fn run(a: &[String]) -> R<()> {
     let [_, op, a, b, rest @ ..] = a else { return Err("ds <operation> <a.brep> <b.brep> [steps|last] [fuzzy value]".into()) };
-    let (s, q) = (occt_shapediff::read_file(a.as_ref())?, occt_shapediff::read_file(b.as_ref())?);
+    // A file, or a shape as `pair` takes it.
+    let operand = |a: &String| match a.starts_with('(') {
+        true => t(crate::shape_text::parse(a).map_err(Into::into).and_then(|n| crate::shapes::build(&n))),
+        false => Ok(occt_shapediff::read_file(a.as_ref())?),
+    };
+    let (s, q) = (operand(a)?, operand(b)?);
     // "+": every sub-shape of the second file is a tool.
     let (op, tools) = match op.strip_suffix('+') {
         Some(op) => (op, occt_topo::topods::Iterator::new(&q, true, true).collect()),

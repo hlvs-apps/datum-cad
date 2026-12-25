@@ -130,6 +130,13 @@ fn largest(a: [f64; 2], b: [f64; 2]) -> Verdict {
     Verdict::Open(all.into_iter().filter(|x| x.0 > 0.0).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1))
 }
 
+/// Whether a distance with the slope `g` in the middle, `h` as its second derivatives and `wrong` as the error of its slope
+/// goes one way everywhere along `g`.
+fn falls_one_way(g: [f64; 2], h: [f64; 3], wrong: [f64; 2]) -> bool {
+    let falls = (h[0] * g[0] + h[1] * g[1]).abs() + (h[1] * g[0] + h[2] * g[1]).abs();
+    g[0] * g[0] + g[1] * g[1] > falls + g[0].abs() * wrong[0] + g[1].abs() * wrong[1]
+}
+
 /// Two pieces that run nearly side by side: how far the points of `a` are from `b`, along the normal of the middle of `b`,
 /// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest.
 fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
@@ -176,8 +183,8 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
         sizes[k] * (own + turns[0] * turn[0][i].abs() + turns[1] * turn[1][i].abs())
     };
     let swing = sizes[0] * turns[0] + sizes[1] * turns[1];
-    if swing < 0.5 {
-        let wrong = [0, 1].map(|i| {
+    let wrong = (swing < 0.5).then(|| {
+        [0, 1].map(|i| {
             let mut e = rest_a.slope[i];
             for k in 0..2 {
                 let astray = reach(k, i) / (1.0 - swing);
@@ -185,15 +192,31 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
                 e += rest_b.slope[k] * (turn[k][i].abs() + astray) + steep[k] * astray + drift * turn[k][i].abs();
             }
             e
-        });
-        // Along the slope of the middle it goes one way everywhere.
-        let falls = (h[0] * g[0] + h[1] * g[1]).abs() + (h[1] * g[0] + h[2] * g[1]).abs();
-        if g[0] * g[0] + g[1] * g[1] > falls + g[0].abs() * wrong[0] + g[1].abs() * wrong[1] {
-            return Verdict::Single;
-        }
+        })
+    });
+    if wrong.is_some_and(|wrong| falls_one_way(g, h, wrong)) {
+        return Verdict::Single;
     }
     if low - error > -tol || high + error < tol {
         return Verdict::Contact;
+    }
+    // If each way to cut `a` settles one half, it is cut across its longer side. Else a line that runs along one parameter
+    // from a place where the surfaces touch stays in strips that get thinner and thinner, until they are nothing but tolerance.
+    if let Some(wrong) = wrong {
+        let settled = |i: usize| {
+            [-1.0, 1.0].into_iter().any(|s: f64| {
+                let mut half = g;
+                half[i] = 0.5 * g[i] + 0.25 * s * h[2 * i];
+                half[1 - i] += 0.5 * s * h[1];
+                let mut bend = [h[0], 0.5 * h[1], h[2]];
+                bend[2 * i] *= 0.25;
+                let (low, high) = range_of(q + 0.5 * s * g[i] + 0.125 * h[2 * i], half, bend);
+                low - error > 0.0 || high + error < 0.0 || falls_one_way(half, bend, wrong)
+            })
+        };
+        if settled(0) && settled(1) {
+            return Verdict::Open(Some((true, usize::from(length(a1) > length(a0)))));
+        }
     }
     // Either what is not known of the distance is the largest, or how it changes along `a`.
     let bent = steep[0].max(steep[1]) * sizes[0].max(sizes[1]) * (1.0 + shift[0].max(shift[1]));
