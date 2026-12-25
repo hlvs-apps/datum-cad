@@ -1,0 +1,17 @@
+[package]
+name = "occt-bndbase"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Port of OCCT 8.0.2 Bnd, BndLib, GeomBndLib of 2D curves and BRepTools::UVBounds: what the adaptors need of bounding boxes"
+
+[dependencies]
+occt-gp = { path = "../occt-gp" }
+occt-bspl = { path = "../occt-bspl" }
+occt-math = { path = "../occt-math" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+
+[lints]
+workspace = true

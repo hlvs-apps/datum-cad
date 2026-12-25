@@ -3,7 +3,7 @@
 //! (or a direction, infinite or semi-infinite).
 
 use crate::error::{Error, Result};
-use crate::sweep::{as_edge, as_face, as_vertex, build_curves_3d, is_really_closed, NumShape, Sweep, SweepCore, SweepKind};
+use crate::sweep::{as_edge, as_face, as_vertex, build_curves_3d, curve_on_face, is_really_closed, NumShape, Sweep, SweepCore, SweepKind};
 use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{
     CurveType, CylindricalSurface, GeomAdaptorCurve, GeomAdaptorSurface, Line, Plane, Surface, SurfaceOfLinearExtrusion,
@@ -76,50 +76,6 @@ fn canonical_extrusion(hc: &GeomAdaptorCurve, d: &Dir) -> Result<Option<Surface>
         CurveType::Ellipse => d.is_normal(hc.ellipse()?.axis().direction(), ang).then_some(SurfaceType::Plane),
         CurveType::Parabola => d.is_normal(hc.parabola()?.axis().direction(), ang).then_some(SurfaceType::Plane),
         CurveType::Hyperbola => d.is_normal(hc.hyperbola()?.axis().direction(), ang).then_some(SurfaceType::Plane),
-        CurveType::BezierCurve | CurveType::BSplineCurve => {
-            let poles = if hc.get_type() == CurveType::BezierCurve {
-                hc.bezier()?.poles()
-            } else {
-                hc.bspline()?.poles()
-            };
-            if poles.len() >= 2 {
-                let d_vec = Vec3::from_dir(d);
-                let p0 = poles[0];
-                let mut best_n = Vec3::default();
-                let mut best_mag = 0.0;
-                for &p in &poles[1..] {
-                    let n = Vec3::from_points(&p0, &p).crossed(&d_vec);
-                    let m = n.magnitude();
-                    if m > best_mag {
-                        best_mag = m;
-                        best_n = n;
-                    }
-                }
-                if best_mag > CONFUSION {
-                    let n_unit = best_n.multiplied(1.0 / best_mag);
-                    let coplanar = poles.iter().all(|&p| {
-                        Vec3::from_points(&p0, &p).dot(&n_unit).abs() <= CONFUSION
-                    });
-                    // Only canonize when the curve progresses monotonically across the
-                    // extrusion direction so the face normal never flips sign.
-                    let monotonic = coplanar
-                        && poles.windows(2).all(|w| {
-                            let seg = Vec3::from_points(&w[0], &w[1]);
-                            let c = seg.crossed(&d_vec);
-                            c.dot(&n_unit) >= -CONFUSION
-                        });
-                    if monotonic {
-                        Some(SurfaceType::Plane)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        }
         _ => None,
     };
     match kind {
@@ -274,7 +230,7 @@ impl SweepKind for Translation {
             let c2 = tool::curve_on_surface(&an_e, &gf).0;
             b.update_edge_pcurves_face(&as_edge(new_e), c1, c2, &as_face(new_f), PCONFUSION)?;
         } else {
-            let c = tool::curve_on_surface(&ge, &gf).0;
+            let c = curve_on_face(&ge, &gf);
             b.update_edge_pcurve_face(&as_edge(new_e), c, &as_face(new_f), PCONFUSION)?;
         }
         Ok(())
@@ -305,7 +261,7 @@ impl SweepKind for Translation {
     fn direct_solid(&self, _c: &SweepCore, gen_s: &Shape, _d: &NumShape) -> Result<Orientation> {
         let f = as_face(gen_s);
         let (umin, umax, vmin, vmax) =
-            occt_gprop::bnd2d::uv_bounds(&f).map_err(|_| Error::NotImplemented("BRepTools::UVBounds"))?;
+            occt_bnd::brep_bnd_lib::uv_bounds(&f).map_err(|_| Error::NotImplemented("BRepTools::UVBounds"))?;
         let (s, l) = tool::surface(&f);
         let s = s.ok_or(Error::NotImplemented("BRepAdaptor_Surface: face without a surface"))?;
         let a = GeomAdaptorSurface::with_bounds(&s, umin, umax, vmin, vmax, 0., 0.)?;

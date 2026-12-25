@@ -6,21 +6,16 @@
 //!   TopClass_Classifier2d.pxx), TopTrans_CurveTransition.
 //! - BRepTopAdaptor_FClass2d (polygon classifier, CSLib_Class2d).
 //! - 3D point in solid: BRepClass3d_SolidClassifier, SClassifier, SolidExplorer, Intersector3d,
-//!   SolidPassiveClassifier, IntCurvesFace_Intersector, IntCurveSurface_HInter (analytic surfaces).
-//!
-//! See docs/occt-classify.md.
+//!   SolidPassiveClassifier, IntCurvesFace_Intersector.
 
 pub mod brep_class;
 pub mod brep_class3d;
+pub mod curves_face;
 pub mod error;
-pub mod ext_cc;
-pub mod ext_pc2d;
-pub mod extrema2d;
 pub mod fclass2d;
-pub mod int_curve_surface;
+pub mod inter;
 pub mod lprop;
 pub mod top_trans;
-pub mod ubtree;
-pub mod util;
+mod util;
 
 pub use error::{Error, Result};

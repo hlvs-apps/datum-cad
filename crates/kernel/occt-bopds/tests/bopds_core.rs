@@ -330,7 +330,7 @@ fn bopds_core_matches_occt() {
         b1.update(1e6, 0.0, 0.0, 1e6 + 1.0, 1.0, 1.0);
         let mut b2 = BndBox::new();
         b2.update(1e6 + 0.5, 0.0, 0.0, 1e6 + 1.5, 1.0, 1.0);
-        let trsf = AlgoToolsBOP::trsf_to_point(&b1, &b2, &Pnt::new(0.0, 0.0, 0.0), 1.0e5);
+        let trsf = AlgoToolsBOP::trsf_to_point(&b1, &b2);
         assert_eq!(trsf.is_some(), c["trsf_moved"].as_bool().unwrap());
         let trsf = trsf.unwrap();
         let t = trsf.translation_part();

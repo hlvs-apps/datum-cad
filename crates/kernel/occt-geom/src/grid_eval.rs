@@ -6,19 +6,22 @@
 //! basis curve once per U), so the port reproduces each evaluator's D0 exactly.
 //!
 //! Ported: GeomGridEval_Surface (dispatch, transformation), _Plane, _Cylinder, _Cone, _Sphere, _Torus,
-//! _BezierSurface (incl. V-isoline), _BSplineSurface (D0 and D1), _SurfaceOfExtrusion, _SurfaceOfRevolution,
-//! _OffsetSurface (equivalent surface fast path and non-singular B-spline basis D1 grid, falling back to point
-//! evaluation when singular), _OtherSurface; GeomGridEval_Curve, _Line, _Circle, _Ellipse, _Hyperbola, _Parabola,
-//! _BezierCurve, _BSplineCurve, _OtherCurve. Not ported: grids of offset curves (`Err(NotImplemented)`).
+//! _BezierSurface (incl. V-isoline), _BSplineSurface, _SurfaceOfExtrusion, _SurfaceOfRevolution, _OffsetSurface (a
+//! point where the normal has to be found first is evaluated alone), _OtherSurface; GeomGridEval_Curve, _Line, _Circle,
+//! _Ellipse, _Hyperbola, _Parabola, _BezierCurve, _BSplineCurve, _OffsetCurve, _OtherCurve. Of the grids of derivatives
+//! only those are here that a grid of points needs.
 //! The grids of adaptors that hold no Geom surface are in occt-extrema2, which knows the adaptors.
 
 use occt_bspl::bsplslib::Surface as SlSurface;
 use occt_bspl::cache::CurveCache;
 use occt_bspl::scache::SurfaceCache;
 use occt_bspl::{bsplclib, bsplslib};
-use occt_gp::{elclib, Ax1, Pnt, Trsf, XYZ};
+use occt_gp::{elclib, Ax1, Pnt, Trsf, Vec3, XYZ};
 
-use crate::{BSplineCurve, BSplineSurface, Curve, Error, GeomCurve, GeomSurface, HCurve, HSurface, Result, Surface};
+use crate::offset_curve::{calculate_d0, calculate_d1};
+use crate::{
+    BSplineCurve, BSplineSurface, Curve, CurveD1, Error, GeomCurve, GeomSurface, HCurve, HSurface, Result, Surface,
+};
 
 /// A row-major `nu x nv` grid of points (OCCT's NCollection_Array2 indexed (1..nu, 1..nv)).
 #[derive(Clone, Debug, Default)]
@@ -238,11 +241,7 @@ fn eval_surface(ev: &SurfEval<'_>, us: &[f64], vs: &[f64]) -> Result<Grid> {
                     return Ok(g);
                 }
             }
-            let (fu, fv) = (bz.u_knot_sequence(), bz.v_knot_sequence());
-            let rational = bz.is_u_rational() || bz.is_v_rational();
-            let w = if rational { Some(bz.weights()) } else { None };
-            let mut c = SurfaceCache::new(bz.u_degree(), false, fu, bz.v_degree(), false, fv, rational);
-            c.build_cache(0.5, 0.5, fu, fv, bz.poles(), bz.nb_v_poles() as usize, w)?;
+            let c = bezier_cache(bz)?;
             for &u in us {
                 for &v in vs {
                     let p = c.d0(u, v);
@@ -281,6 +280,16 @@ fn eval_surface(ev: &SurfEval<'_>, us: &[f64], vs: &[f64]) -> Result<Grid> {
         SurfEval::Equivalent(h) => return surface_grid_geom(h, us, vs),
     }
     Ok(g)
+}
+
+/// buildBezierCache.
+fn bezier_cache(bz: &crate::BezierSurface) -> Result<SurfaceCache> {
+    let (fu, fv) = (bz.u_knot_sequence(), bz.v_knot_sequence());
+    let rational = bz.is_u_rational() || bz.is_v_rational();
+    let w = if rational { Some(bz.weights()) } else { None };
+    let mut c = SurfaceCache::new(bz.u_degree(), false, fu, bz.v_degree(), false, fv, rational);
+    c.build_cache(0.5, 0.5, fu, fv, bz.poles(), bz.nb_v_poles() as usize, w)?;
+    Ok(c)
 }
 
 /// computeUContext: (dirU x, y, z).
@@ -422,7 +431,7 @@ fn bspline_surface_grid(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<G
 }
 
 /// Geom_OffsetSurfaceUtils::ComputeNormal + CalculateD0 (non-singular).
-fn offset_d0_nonsingular(p: Pnt, d1u: occt_gp::Vec3, d1v: occt_gp::Vec3, offset: f64) -> Option<Pnt> {
+fn offset_d0_nonsingular(p: Pnt, d1u: Vec3, d1v: Vec3, offset: f64) -> Option<Pnt> {
     use occt_gp::precision;
     if precision::is_infinite(d1u.x())
         || precision::is_infinite(d1u.y())
@@ -455,7 +464,7 @@ fn offset_d0_nonsingular(p: Pnt, d1u: occt_gp::Vec3, d1v: occt_gp::Vec3, offset:
 }
 
 /// GeomGridEval_BSplineSurface::EvaluateGridD1.
-fn bspline_surface_grid_d1(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<Vec<[occt_gp::XYZ; 3]>> {
+fn bspline_surface_grid_d1(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<Vec<[XYZ; 3]>> {
     const THE_CACHE_THRESHOLD: usize = 2;
     let (nu, nv) = (us.len(), vs.len());
     let mut out = Vec::with_capacity(nu * nv);
@@ -534,41 +543,79 @@ fn bspline_surface_grid_d1(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Resul
     Ok(out)
 }
 
-/// GeomGridEval_OffsetSurface::EvaluateGrid (non-equivalent basis path).
+/// GeomGridEval_Surface::EvaluateGridD1: a row of [P, D1U, D1V] for every U. None for the surfaces that are the basis of
+/// no offset surface, or only of one that is known as another surface.
+fn surface_grid_d1(b: &Surface, us: &[f64], vs: &[f64]) -> Result<Option<Vec<[XYZ; 3]>>> {
+    Ok(Some(match b {
+        Surface::BSpline(bs) => bspline_surface_grid_d1(bs, us, vs)?,
+        Surface::Bezier(bz) => {
+            let c = bezier_cache(bz)?;
+            let at = |u, v| c.d1(u, v).map(|p| XYZ::new(p[0], p[1], p[2]));
+            us.iter().flat_map(|&u| vs.iter().map(move |&v| (u, v))).map(|(u, v)| at(u, v)).collect()
+        }
+        Surface::LinearExtrusion(e) => {
+            let dir = e.direction().xyz();
+            let curve = curve_grid(e.basis_curve(), us, 1)?;
+            curve.iter().flat_map(|c| vs.iter().map(|&v| [c[0].added(dir.multiplied(v)), c[1], dir])).collect()
+        }
+        Surface::Revolution(r) => {
+            let curve = curve_grid(r.basis_curve(), vs, 1)?;
+            let mut out = Vec::with_capacity(us.len() * vs.len());
+            for &u in us {
+                out.extend(curve.iter().map(|c| {
+                    let d = r.d1_of(&CurveD1 { p: Pnt(c[0]), d1: Vec3(c[1]) }, u);
+                    [d.p.xyz(), d.d1u.xyz(), d.d1v.xyz()]
+                }));
+            }
+            out
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// GeomGridEval_OffsetSurface::EvaluateGrid, of a surface without another one that is equal to it.
 fn offset_surface_grid(o: &crate::OffsetSurface, us: &[f64], vs: &[f64]) -> Result<Grid> {
-    let (nu, nv) = (us.len(), vs.len());
-    let mut g = Grid::new(nu, nv);
+    let mut g = Grid::new(us.len(), vs.len());
     let mut b = o.basis_surface();
     while let Surface::RectangularTrimmed(t) = &**b {
         b = t.basis_surface();
     }
-    let off = o.offset();
-    if let Surface::BSpline(bs) = &**b {
-        let d1s = bspline_surface_grid_d1(bs, us, vs)?;
-        let mut idx = 0;
-        for &u in us {
-            for &v in vs {
-                let d = d1s[idx];
-                idx += 1;
-                let p = match offset_d0_nonsingular(Pnt(d[0]), occt_gp::Vec3(d[1]), occt_gp::Vec3(d[2]), off) {
-                    Some(pt) => pt,
-                    None => o.d0(u, v)?,
-                };
-                g.pts.push(p);
-            }
-        }
-    } else {
-        for &u in us {
-            for &v in vs {
-                g.pts.push(o.d0(u, v)?);
-            }
-        }
+    let basis = surface_grid_d1(b, us, vs)?;
+    if basis.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Grid::default());
+    }
+    for (i, (&u, &v)) in us.iter().flat_map(|u| vs.iter().map(move |v| (u, v))).enumerate() {
+        let near = basis.as_ref().and_then(|b| offset_d0_nonsingular(Pnt(b[i][0]), Vec3(b[i][1]), Vec3(b[i][2]), o.offset()));
+        g.pts.push(match near {
+            Some(p) => p,
+            None => o.d0(u, v)?,
+        });
     }
     Ok(g)
 }
 
-/// GeomGridEval_Curve(Handle(Geom_Curve)).EvaluateGrid.
+/// GeomGridEval_Curve(Handle(Geom_Curve)).EvaluateGrid. Empty where a point of an offset curve has no direction.
 pub fn curve_grid_geom(c: &HCurve, ps: &[f64]) -> Result<Vec<Pnt>> {
+    Ok(curve_grid(c, ps, 0)?.iter().map(|jet| Pnt(jet[0])).collect())
+}
+
+/// A point of a curve and its first and second derivative.
+type Jet = [XYZ; 3];
+
+/// a * x + b * y.
+#[inline(always)]
+fn sum(a: f64, x: XYZ, b: f64, y: XYZ) -> XYZ {
+    XYZ::new(a * x.x + b * y.x, a * x.y + b * y.y, a * x.z + b * y.z)
+}
+/// o + a * x + b * y.
+#[inline(always)]
+fn place(o: XYZ, a: f64, x: XYZ, b: f64, y: XYZ) -> XYZ {
+    XYZ::new(o.x + a * x.x + b * y.x, o.y + a * x.y + b * y.y, o.z + a * x.z + b * y.z)
+}
+
+/// GeomGridEval_Curve(Handle(Geom_Curve)).EvaluateGrid, EvaluateGridD1 and EvaluateGridD2 for order 0, 1 and 2. What
+/// lies above the order is of no use to the caller.
+fn curve_grid(c: &HCurve, ps: &[f64], order: usize) -> Result<Vec<Jet>> {
     let mut b: &HCurve = c;
     while let Curve::Trimmed(t) = &**b {
         b = t.basis_curve();
@@ -576,81 +623,94 @@ pub fn curve_grid_geom(c: &HCurve, ps: &[f64]) -> Result<Vec<Pnt>> {
     if ps.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out = Vec::with_capacity(ps.len());
+    let mut out: Vec<Jet> = Vec::with_capacity(ps.len());
     match &**b {
         Curve::Line(l) => {
             let lin = l.lin();
-            let (o, d) = (lin.location(), lin.direction());
-            for &t in ps {
-                out.push(Pnt::new(o.x() + t * d.x(), o.y() + t * d.y(), o.z() + t * d.z()));
-            }
+            let (o, d) = (lin.location().xyz(), lin.direction().xyz());
+            out.extend(ps.iter().map(|&t| [XYZ::new(o.x + t * d.x, o.y + t * d.y, o.z + t * d.z), d, XYZ::default()]));
         }
         Curve::Circle(ci) => {
             let circ = ci.circ();
             let a = circ.position();
-            let (o, x, y, r) = (a.location(), a.x_direction(), a.y_direction(), circ.radius());
+            let (o, x, y, r) = (a.location().xyz(), a.x_direction().xyz(), a.y_direction().xyz(), circ.radius());
             for &u in ps {
                 let (s, c) = sc(u);
-                out.push(Pnt::new(
-                    o.x() + r * (c * x.x() + s * y.x()),
-                    o.y() + r * (c * x.y() + s * y.y()),
-                    o.z() + r * (c * x.z() + s * y.z()),
-                ));
+                let p = sum(c, x, s, y);
+                let p = XYZ::new(o.x + r * p.x, o.y + r * p.y, o.z + r * p.z);
+                out.push([p, sum(-s, x, c, y).multiplied(r), sum(-c, x, -s, y).multiplied(r)]);
             }
         }
         Curve::Ellipse(e) => {
             let el = e.elips()?;
-            let (o, x, y) = (*el.location(), el.x_axis().direction().xyz(), el.y_axis().direction().xyz());
+            let (o, x, y) = (el.location().xyz(), el.x_axis().direction().xyz(), el.y_axis().direction().xyz());
             let (ma, mi) = (el.major_radius(), el.minor_radius());
             for &u in ps {
                 let (s, c) = sc(u);
-                out.push(Pnt::new(
-                    o.x() + ma * c * x.x + mi * s * y.x,
-                    o.y() + ma * c * x.y + mi * s * y.y,
-                    o.z() + ma * c * x.z + mi * s * y.z,
-                ));
+                out.push([place(o, ma * c, x, mi * s, y), sum(-ma * s, x, mi * c, y), sum(-ma * c, x, -(mi * s), y)]);
             }
         }
         Curve::Hyperbola(h) => {
             let hy = h.hypr()?;
-            let (o, x, y) = (*hy.location(), hy.x_axis().direction().xyz(), hy.y_axis().direction().xyz());
+            let (o, x, y) = (hy.location().xyz(), hy.x_axis().direction().xyz(), hy.y_axis().direction().xyz());
             let (ma, mi) = (hy.major_radius(), hy.minor_radius());
             for &u in ps {
                 let (ch, sh) = (u.cosh(), u.sinh());
-                out.push(Pnt::new(
-                    o.x() + ma * ch * x.x + mi * sh * y.x,
-                    o.y() + ma * ch * x.y + mi * sh * y.y,
-                    o.z() + ma * ch * x.z + mi * sh * y.z,
-                ));
+                let d2 = sum(ma * ch, x, mi * sh, y);
+                out.push([place(o, ma * ch, x, mi * sh, y), sum(ma * sh, x, mi * ch, y), d2]);
             }
         }
         Curve::Parabola(p) => {
             let pa = p.parab();
-            let (o, x, y) = (*pa.location(), pa.x_axis().direction().xyz(), pa.y_axis().direction().xyz());
-            let coeff = 1.0 / (4.0 * pa.focal());
+            let (o, x, y) = (pa.location().xyz(), pa.x_axis().direction().xyz(), pa.y_axis().direction().xyz());
+            let (coeff, coeff2) = (1.0 / (4.0 * pa.focal()), 1.0 / (2.0 * pa.focal()));
             for &u in ps {
-                let u2 = u * u * coeff;
-                out.push(Pnt::new(o.x() + u2 * x.x + u * y.x, o.y() + u2 * x.y + u * y.y, o.z() + u2 * x.z + u * y.z));
+                out.push([place(o, u * u * coeff, x, u, y), sum(u * coeff2, x, 1., y), x.multiplied(coeff2)]);
             }
         }
         Curve::Bezier(bz) => {
             let flat = bz.knot_sequence();
             let mut cache = CurveCache::<3>::new(bz.degree(), false, flat, bz.weights_opt().is_some());
             cache.build_cache(0.5, flat, bz.poles(), bz.weights_opt())?;
-            for &u in ps {
-                let p = cache.d0(u);
-                out.push(Pnt::new(p[0], p[1], p[2]));
+            out.extend(ps.iter().map(|&u| match order {
+                0 => jet((cache.d0(u), [0.; 3], [0.; 3])),
+                1 => jet(two(cache.d1(u))),
+                _ => jet(cache.d2(u)),
+            }));
+        }
+        Curve::BSpline(bs) => bspline_curve_grid(bs, ps, order, &mut out)?,
+        Curve::Offset(o) => {
+            let basis = curve_grid(o.basis_curve(), ps, order + 1)?;
+            let direction = o.direction().xyz();
+            for [p, d1, d2] in basis {
+                let (mut p, mut d1) = (Pnt(p), Vec3(d1));
+                let found = match order {
+                    0 => calculate_d0(&mut p, &d1, direction, o.offset()),
+                    1 => calculate_d1(&mut p, &mut d1, &Vec3(d2), direction, o.offset()),
+                    _ => return Err(Error::NotImplemented("GeomGridEval_OffsetCurve::EvaluateGridD2")),
+                };
+                if !found {
+                    return Ok(Vec::new());
+                }
+                out.push([p.xyz(), d1.xyz(), XYZ::default()]);
             }
         }
-        Curve::BSpline(bs) => bspline_curve_grid(bs, ps, &mut out)?,
-        Curve::Offset(_) => return Err(Error::NotImplemented("GeomGridEval_OffsetCurve (basis D1 grid)")),
         Curve::Trimmed(_) => unreachable!(),
     }
     Ok(out)
 }
 
-/// GeomGridEval_BSplineCurve::EvaluateGrid.
-fn bspline_curve_grid(bs: &BSplineCurve, ps: &[f64], out: &mut Vec<Pnt>) -> Result<()> {
+#[inline(always)]
+fn jet((p, d1, d2): ([f64; 3], [f64; 3], [f64; 3])) -> Jet {
+    [p, d1, d2].map(|v| XYZ::new(v[0], v[1], v[2]))
+}
+#[inline(always)]
+fn two((p, d1): ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    (p, d1, [0.; 3])
+}
+
+/// GeomGridEval_BSplineCurve::EvaluateGrid, EvaluateGridD1 and EvaluateGridD2.
+fn bspline_curve_grid(bs: &BSplineCurve, ps: &[f64], order: usize, out: &mut Vec<Jet>) -> Result<()> {
     const THE_CACHE_THRESHOLD: usize = 2;
     let flat = bs.knot_sequence();
     let deg = bs.degree();
@@ -682,17 +742,16 @@ fn bspline_curve_grid(bs: &BSplineCurve, ps: &[f64], out: &mut Vec<Pnt>) -> Resu
                 }
             }
         }
-        let q = if use_cache {
-            let local = if len > 0.0 { (adj - start) / len } else { 0.0 };
-            if let Some(sc) = shared_cache {
-                sc.d0_local(local)
-            } else {
-                fallback_cache.as_ref().unwrap().d0_local(local)
-            }
-        } else {
-            bsplclib::d0::<Pnt, 3>(adj, span, deg, per, bs.poles(), w, flat, None)?
-        };
-        out.push(Pnt::new(q[0], q[1], q[2]));
+        let local = if len > 0.0 { (adj - start) / len } else { 0.0 };
+        let poles = bs.poles();
+        out.push(jet(match (use_cache.then(|| shared_cache.or(fallback_cache.as_ref()).unwrap()), order) {
+            (Some(c), 0) => (c.d0_local(local), [0.; 3], [0.; 3]),
+            (Some(c), 1) => two(c.d1_local(local)),
+            (Some(c), _) => c.d2_local(local),
+            (None, 0) => (bsplclib::d0::<Pnt, 3>(adj, span, deg, per, poles, w, flat, None)?, [0.; 3], [0.; 3]),
+            (None, 1) => two(bsplclib::d1::<Pnt, 3>(adj, span, deg, per, poles, w, flat, None)?),
+            (None, _) => bsplclib::d2::<Pnt, 3>(adj, span, deg, per, poles, w, flat, None)?,
+        }));
     }
     Ok(())
 }

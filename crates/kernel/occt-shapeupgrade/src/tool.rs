@@ -1,125 +1,72 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Port of `ShapeUpgrade_Tool.{hxx,lxx,cxx}`.
-//!
-//! Root tool providing `ShapeBuild_ReShape` context, basic precision, and
-//! minimal/maximal tolerance bounds.
+//! ShapeUpgrade_Tool: what all tools of ShapeUpgrade have in common.
 
-use occt_gp::precision;
-use occt_shapeanalysis::shape_build::ShapeBuildReShape;
+use occt_shapeanalysis::prelude::*;
 
-/// Mirrors `ShapeUpgrade_Tool`.
 #[derive(Clone)]
 pub struct ShapeUpgradeTool {
-    context: Option<ShapeBuildReShape>,
+    context: Option<HReShape>,
     precision: f64,
     min_tol: f64,
     max_tol: f64,
 }
 
-impl std::fmt::Debug for ShapeUpgradeTool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShapeUpgradeTool")
-            .field("has_context", &self.context.is_some())
-            .field("precision", &self.precision)
-            .field("min_tol", &self.min_tol)
-            .field("max_tol", &self.max_tol)
-            .finish()
-    }
-}
-
 impl Default for ShapeUpgradeTool {
     fn default() -> Self {
-        Self::new()
+        ShapeUpgradeTool { context: None, precision: CONFUSION, min_tol: CONFUSION, max_tol: 1. }
     }
 }
 
 impl ShapeUpgradeTool {
-    /// Empty constructor (`ShapeUpgrade_Tool()`).
-    pub fn new() -> Self {
-        let p = precision::confusion();
-        Self {
-            context: None,
-            precision: p,
-            min_tol: p,
-            max_tol: 1.0,
-        }
+    pub fn set_context(&mut self, context: HReShape) {
+        self.context = Some(context);
     }
 
-    /// Copy all fields from another tool (`ShapeUpgrade_Tool::Set`).
-    pub fn set(&mut self, tool: &ShapeUpgradeTool) {
-        self.context = tool.context.clone();
-        self.precision = tool.precision;
-        self.min_tol = tool.min_tol;
-        self.max_tol = tool.max_tol;
+    pub fn has_context(&self) -> bool {
+        self.context.is_some()
     }
 
-    /// Sets the `ShapeBuild_ReShape` context.
-    pub fn set_context(&mut self, context: Option<ShapeBuildReShape>) {
-        self.context = context;
+    /// The context; a new one when none was set.
+    pub fn context(&mut self) -> HReShape {
+        self.context.get_or_insert_with(HReShape::new).clone()
     }
 
-    /// Returns a reference to the context, if set.
-    pub fn context(&self) -> Option<&ShapeBuildReShape> {
-        self.context.as_ref()
-    }
-
-    /// Returns a mutable reference to the context, if set.
-    pub fn context_mut(&mut self) -> Option<&mut ShapeBuildReShape> {
-        self.context.as_mut()
-    }
-
-    /// Ensures a context exists and returns a mutable reference to it.
-    pub fn ensure_context(&mut self) -> &mut ShapeBuildReShape {
-        self.context.get_or_insert_with(ShapeBuildReShape::new)
-    }
-
-    /// Takes the context out of the tool.
-    pub fn take_context(&mut self) -> Option<ShapeBuildReShape> {
-        self.context.take()
-    }
-
-    /// Sets basic precision value, widening `[min_tol, max_tol]` if needed.
     pub fn set_precision(&mut self, preci: f64) {
         self.precision = preci;
-        if self.max_tol < self.precision {
-            self.max_tol = self.precision;
+        if self.max_tol < preci {
+            self.max_tol = preci;
         }
-        if self.min_tol > self.precision {
-            self.min_tol = self.precision;
+        if self.min_tol > preci {
+            self.min_tol = preci;
         }
     }
 
-    /// Returns basic precision value.
     pub fn precision(&self) -> f64 {
         self.precision
     }
 
-    /// Sets minimal allowed tolerance.
-    pub fn set_min_tolerance(&mut self, mintol: f64) {
-        self.min_tol = mintol;
+    pub fn set_min_tolerance(&mut self, tol: f64) {
+        self.min_tol = tol;
     }
 
-    /// Returns minimal allowed tolerance.
     pub fn min_tolerance(&self) -> f64 {
         self.min_tol
     }
 
-    /// Sets maximal allowed tolerance.
-    pub fn set_max_tolerance(&mut self, maxtol: f64) {
-        self.max_tol = maxtol;
+    pub fn set_max_tolerance(&mut self, tol: f64) {
+        self.max_tol = tol;
     }
 
-    /// Returns maximal allowed tolerance.
     pub fn max_tolerance(&self) -> f64 {
         self.max_tol
     }
 
-    /// Returns tolerance limited by `max_tol` (`ShapeUpgrade_Tool::LimitTolerance`).
-    ///
-    /// Faithful quirk: OCCT comments "only maximal restriction implemented." and
-    /// returns `std::min(myMaxTol, toler)` without clamping below by `myMinTol`.
-    #[inline]
-    pub fn limit_tolerance(&self, toler: f64) -> f64 {
-        self.max_tol.min(toler)
+    /// LimitTolerance: no more than the largest tolerance.
+    pub fn limit_tolerance(&self, tol: f64) -> f64 {
+        if tol < self.max_tol {
+            tol
+        } else {
+            self.max_tol
+        }
     }
 }

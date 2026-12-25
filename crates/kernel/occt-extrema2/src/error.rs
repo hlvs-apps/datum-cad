@@ -31,7 +31,6 @@ pub enum Error {
     Topo(occt_topo::Error),
     Intana(occt_intana::Error),
     Bnd(occt_bnd::Error),
-    Classify(occt_classify::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -58,7 +57,6 @@ from!(occt_brepadaptor::Error, Adaptor);
 from!(occt_topo::Error, Topo);
 from!(occt_intana::Error, Intana);
 from!(occt_bnd::Error, Bnd);
-from!(occt_classify::Error, Classify);
 
 impl From<occt_extrema::Error> for Error {
     fn from(e: occt_extrema::Error) -> Self {

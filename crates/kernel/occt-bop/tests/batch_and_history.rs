@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Integration tests for batched multi-tool booleans (`Cut::new_multi`, `Fuse::new_multi`,
-//! `Fuse::batch`, `Common::new_multi`) and exact persistent topological history
+//! `Common::new_multi`) and exact persistent topological history
 //! (`modified`, `generated`, `is_deleted`).
 
 #![allow(clippy::mutable_key_type)]
@@ -120,10 +120,7 @@ fn cut_multi_16_through_holes_on_plate() {
     let seq_vol = volume_properties(&acc, false, false).unwrap().mass();
     assert!((seq_vol - expected_vol).abs() < 1e-4);
 
-    let speedup = seq_ms / batch_ms.max(1e-6);
-    println!(
-        "16-hole plate Cut: batch={batch_ms:.2}ms seq={seq_ms:.2}ms speedup={speedup:.2}x"
-    );
+    println!("batch {batch_ms:.2} ms, one after the other {seq_ms:.2} ms");
 }
 
 #[test]
@@ -169,11 +166,8 @@ fn fuse_multi_12_bosses_on_disc() {
         .unwrap();
     assert!(valid, "Fuse::new_multi produced invalid solid");
 
-    // Also verify Fuse::batch produces the same volume.
-    let mut all_shapes = Vec::with_capacity(1 + bosses.len());
-    all_shapes.push(disc.clone());
-    all_shapes.extend(bosses.iter().cloned());
-    let batched = Fuse::batch(all_shapes);
+    // Also verify that a fuse of groups produces the same volume.
+    let batched = Fuse::new_multi(vec![disc.clone()], bosses.clone());
     assert!(batched.is_done() && !batched.has_errors());
     let batched_vol = volume_properties(batched.shape(), false, false)
         .unwrap()
@@ -192,10 +186,7 @@ fn fuse_multi_12_bosses_on_disc() {
     let seq_vol = volume_properties(&acc, false, false).unwrap().mass();
     assert!((seq_vol - expected_vol).abs() < 1e-4);
 
-    let speedup = seq_ms / batch_ms.max(1e-6);
-    println!(
-        "12-boss disc Fuse: batch={batch_ms:.2}ms seq={seq_ms:.2}ms speedup={speedup:.2}x"
-    );
+    println!("batch {batch_ms:.2} ms, one after the other {seq_ms:.2} ms");
 }
 
 #[test]
@@ -217,7 +208,7 @@ fn overlapping_multi_tools_cut_fuse_common() {
         "overlapping cut batch={vol_batch} seq={vol_seq}"
     );
 
-    // 2. Fuse 8 overlapping ribs onto a block via Fuse::batch.
+    // 2. Fuse 8 overlapping ribs onto a block in one fuse.
     let base = mk_box(-30.0, -30.0, 0.0, 30.0, 30.0, 5.0);
     let mut shapes = vec![base];
     for i in 0..4 {
@@ -228,7 +219,8 @@ fn overlapping_multi_tools_cut_fuse_common() {
         let y = -18.0 + (j as f64) * 12.0;
         shapes.push(mk_box(-25.0, y - 1.5, 3.0, 25.0, y + 1.5, 15.0));
     }
-    let fused = Fuse::batch(shapes);
+    let first = shapes.remove(0);
+    let fused = Fuse::new_multi(vec![first], shapes);
     assert!(fused.is_done() && !fused.has_errors());
     assert_eq!(count_shapes(fused.shape(), ShapeEnum::Solid), 1);
     assert!(Analyzer::new(fused.shape(), true).unwrap().is_valid_shape().unwrap());
@@ -252,16 +244,6 @@ fn overlapping_multi_tools_cut_fuse_common() {
         "cut+common={} plate={plate_vol}",
         vol_batch + cm_vol
     );
-
-    // 4. Fuse::batch with single shape passthrough.
-    let solo = mk_box(0.0, 0.0, 0.0, 5.0, 5.0, 5.0);
-    let solo_faces = collect_faces(&solo);
-    let fb1 = Fuse::batch(vec![solo]);
-    assert!(fb1.is_done() && !fb1.has_errors());
-    for f in &solo_faces {
-        assert!(!fb1.is_deleted(f));
-        assert!(fb1.modified(f).is_empty());
-    }
 }
 
 #[test]

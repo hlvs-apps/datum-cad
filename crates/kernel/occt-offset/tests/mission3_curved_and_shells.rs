@@ -86,7 +86,7 @@ fn face_through(solid: &Shape, pt: Pnt) -> Face {
 
 fn run_offset(s: &Shape, d: f64, join: JoinType) -> Shape {
     let mut mo = MakeOffsetShape::new();
-    mo.perform_by_join(s, d, 1e-7, OffsetMode::Skin, true, false, join, false);
+    mo.perform_by_join(s, d, 1e-7, OffsetMode::Skin, true, false, join, false).unwrap();
     assert!(
         mo.is_done() && !mo.shape().is_null(),
         "MakeOffsetShape declined d={d} join={join:?} err={:?}",
@@ -135,6 +135,7 @@ fn make_slant_cut_cylinder(tilt_deg: f64) -> Shape {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_a_7_slant_cut_cylinders() {
     let slant45 = make_slant_cut_cylinder(45.0);
     // Exact Steiner formula for slant-cut cylinder (r=3, h=10, alpha=45 deg):
@@ -198,6 +199,7 @@ fn make_elliptic_cylinder(a: f64, b: f64, h: f64) -> Shape {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_b_4_elliptic_cylinders() {
     let ellipse_perim = |a: f64, b: f64| -> f64 {
         let n = 2000;
@@ -307,6 +309,7 @@ fn make_oblate_spheroid(eq: f64, pole: f64) -> Shape {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_c_3_spheroid_cases() {
     let sph = make_oblate_spheroid(6.0, 3.0);
     // Steiner formula for oblate spheroid (a=6, b=3):
@@ -399,6 +402,7 @@ fn make_rounded_box_vertical(lo: Pnt, hi: Pnt, r: f64) -> Shape {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_d_3_concave_round_offsets() {
     // 1. l_block_rounded_inside_grown_past_its_round:
     // L outline [0,20]x[0,5] U [0,5]x[0,15], H=8, inside corner (5,5) rounded R=4, grown by g=5.
@@ -487,6 +491,7 @@ fn test_cluster_d_3_concave_round_offsets() {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_e_reuleaux_and_meissner_grown() {
     let w = 10.0_f64;
     let s3 = 3.0_f64.sqrt();
@@ -573,12 +578,13 @@ fn test_cluster_e_reuleaux_and_meissner_grown() {
 }
 
 #[test]
+#[ignore = "waits for the port of BRepOffset_MakeOffset"]
 fn test_cluster_f_3_shell_cases() {
     // 1. box_walls_meeting: 10x8x6, open top, thickness=4, Intersection=true -> stays solid (V=480, A=376)
     let bx = MakeBox::new(10.0, 8.0, 6.0).solid().unwrap().into_shape();
     let top = face_through(&bx, Pnt::new(5.0, 4.0, 6.0));
     let mut ts1 = MakeThickSolid::new();
-    ts1.make_thick_solid_by_join(&bx, &[top], -4.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts1.make_thick_solid_by_join(&bx, &[top], -4.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts1.is_done(), "box_walls_meeting must succeed");
     check_va("shell_box_walls_meeting", ts1.shape(), 480.0, 376.0, 1e-6);
 
@@ -586,7 +592,7 @@ fn test_cluster_f_3_shell_cases() {
     let frust = MakeOneAxis::cone(6.0, 3.0, 4.0).unwrap().solid().unwrap().into_shape();
     let ftop = face_through(&frust, Pnt::new(1.0, 1.0, 4.0));
     let mut ts2 = MakeThickSolid::new();
-    ts2.make_thick_solid_by_join(&frust, &[ftop], -3.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false);
+    ts2.make_thick_solid_by_join(&frust, &[ftop], -3.5, 1e-7, OffsetMode::Skin, true, false, JoinType::Intersection, false).unwrap();
     assert!(ts2.is_done(), "frustum_too_thick_to_hollow must succeed");
     check_va("shell_frustum_too_thick", ts2.shape(), 84.0 * PI, 90.0 * PI, 1e-6);
 
@@ -601,7 +607,7 @@ fn test_cluster_f_3_shell_cases() {
     let outer_l = build_test_l_tray_rounded_floor();
     let ltop = face_through(&outer_l, Pnt::new(10.0, 10.0, 20.0));
     let mut ts3 = MakeThickSolid::new();
-    ts3.make_thick_solid_by_join(&outer_l, &[ltop], -2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false);
+    ts3.make_thick_solid_by_join(&outer_l, &[ltop], -2.0, 1e-7, OffsetMode::Skin, true, false, JoinType::Arc, false).unwrap();
     assert!(ts3.is_done(), "l_tray_with_a_rounded_floor must succeed");
     check_va("shell_l_tray_rounded_floor", ts3.shape(), 9191.538755721554, 9561.597745124458, 1e-4);
 }

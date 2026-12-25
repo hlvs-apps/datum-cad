@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_brepadaptor::{BRepAdaptorCurve, CurveOnSurface};
 use occt_brepbuilder2::gcpnts::abscissa::AbscissaPoint;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
@@ -156,55 +156,67 @@ impl ShapeAnalysisEdge {
         at_end: bool,
         dparam: f64,
     ) -> Option<(Pnt2d, Vec2d)> {
+        let (mut pnt, mut v) = (Pnt2d::new(0.0, 0.0), Vec2d::new(0.0, 0.0));
+        self.end_tangent2d(edge, s, l, at_end, &mut pnt, &mut v, dparam).then_some((pnt, v))
+    }
+
+    /// `ShapeAnalysis_Edge::GetEndTangent2d` with the results where the caller has them: without a tangent the point
+    /// is still set, without a pcurve it is left as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_tangent2d(&self, edge: &Edge, s: &HSurface, l: &Location, at_end: bool, pnt: &mut Pnt2d, v: &mut Vec2d, dparam: f64) -> bool {
         let (c2d, cf, cl) = self.pcurve(edge, s, l, true);
-        let c2d = c2d?;
-        let mut pnt = Pnt2d::new(0.0, 0.0);
-        let mut v = Vec2d::new(0.0, 0.0);
+        let Some(c2d) = c2d else {
+            *v = Vec2d::new(0.0, 0.0);
+            return false;
+        };
+        self.curve_end_tangent2d(edge, &c2d, (cf, cl), at_end, pnt, v, dparam).unwrap_or(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn curve_end_tangent2d(
+        &self,
+        edge: &Edge,
+        c2d: &HCurve2d,
+        (cf, cl): (f64, f64),
+        at_end: bool,
+        pnt: &mut Pnt2d,
+        v: &mut Vec2d,
+        dparam: f64,
+    ) -> occt_geom::Result<bool> {
         let mut dpnew = dparam;
         let pc2 = precision::p_confusion() * precision::p_confusion();
-
         if dpnew > precision::confusion() {
             let delta = (cl - cf) * dpnew;
             if delta.abs() < precision::p_confusion() {
                 dpnew = 0.0;
             } else {
                 if at_end {
-                    let par1 = cl;
-                    let par2 = cl - delta;
-                    pnt = c2d.d0(par1).ok()?;
-                    let ptmp = c2d.d0(par2).ok()?;
-                    v = Vec2d::from_xy(pnt.xy().sub(ptmp.xy()));
+                    *pnt = c2d.d0(cl)?;
+                    *v = Vec2d::from_xy(pnt.xy().sub(c2d.d0(cl - delta)?.xy()));
                 } else {
-                    let par1 = cf;
-                    let par2 = cf + delta;
-                    pnt = c2d.d0(par1).ok()?;
-                    let ptmp = c2d.d0(par2).ok()?;
-                    v = Vec2d::from_xy(ptmp.xy().sub(pnt.xy()));
+                    *pnt = c2d.d0(cf)?;
+                    *v = Vec2d::from_xy(c2d.d0(cf + delta)?.xy().sub(pnt.xy()));
                 }
                 if v.square_magnitude() < pc2 {
                     dpnew = 0.0;
                 }
             }
         }
-
         if dpnew <= precision::confusion() {
             let par = if at_end { cl } else { cf };
-            let d1 = c2d.d1(par).ok()?;
-            pnt = d1.p;
-            v = d1.d1;
+            let d1 = c2d.d1(par)?;
+            (*pnt, *v) = (d1.p, d1.d1);
             if v.square_magnitude() < pc2 {
-                let d2 = c2d.d2(par).ok()?;
-                pnt = d2.p;
-                v = d2.d2;
+                let d2 = c2d.d2(par)?;
+                (*pnt, *v) = (d2.p, d2.d2);
                 if v.square_magnitude() < pc2 {
-                    let d3 = c2d.d3(par).ok()?;
-                    pnt = d3.p;
-                    v = d3.d3;
+                    let d3 = c2d.d3(par)?;
+                    (*pnt, *v) = (d3.p, d3.d3);
                     if v.square_magnitude() < pc2 {
-                        let p2 = c2d.d0(if at_end { cf } else { cl }).ok()?;
-                        v = Vec2d::from_xy(p2.xy().sub(pnt.xy()));
+                        let p2 = c2d.d0(if at_end { cf } else { cl })?;
+                        *v = Vec2d::from_xy(p2.xy().sub(pnt.xy()));
                         if v.square_magnitude() < pc2 {
-                            return None;
+                            return Ok(false);
                         }
                     }
                 }
@@ -213,7 +225,7 @@ impl ShapeAnalysisEdge {
                 v.reverse();
             }
         }
-        Some((pnt, v))
+        Ok(true)
     }
 
     pub fn check_curve3d_with_pcurve_face(&mut self, edge: &Edge, face: &Face) -> bool {
@@ -596,7 +608,7 @@ impl ShapeAnalysisEdge {
             while i <= nb_sol && !is_overlap {
                 let st1 = min_dist.support_type_shape1(i).ok();
                 let length_p = match st1 {
-                    Some(occt_extrema2::brep_extrema::SupportType::IsVertex) => {
+                    Some(occt_brepextrema::SupportType::IsVertex) => {
                         let sup = min_dist.support_on_shape1(i).ok();
                         let (v1, _) = top_exp::vertices(first_edge, true);
                         if sup.as_ref().is_some_and(|s| s.is_same(v1.as_shape())) {
@@ -605,7 +617,7 @@ impl ShapeAnalysisEdge {
                             length
                         }
                     }
-                    Some(occt_extrema2::brep_extrema::SupportType::IsOnEdge) => {
+                    Some(occt_brepextrema::SupportType::IsOnEdge) => {
                         let param1 = min_dist.par_on_edge_s1(i).unwrap_or(0.0);
                         let (a_first, _) = bt::range(first_edge);
                         if let Ok(an_ad) = BRepAdaptorCurve::new(first_edge) {

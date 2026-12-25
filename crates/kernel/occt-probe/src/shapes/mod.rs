@@ -58,7 +58,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
             let plane = Ax2::new(origin(), Dir::new(1.0, 0.0, 0.0)?, Dir::new(0.0, 1.0, 0.0)?)?;
             placed(&kid()?, &Trsf::mirror_ax2(&plane))?
         }
-        "nurbs" => occt_brepbuilder2::modifier::nurbs_convert::nurbs_convert(&kid()?)?.1,
+        "nurbs" => occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert::new(&kid()?)?.shape().clone(),
 
         "union" => {
             let all = Builder.make_compound();
@@ -80,7 +80,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
         }
         "unify" => {
             let mut u = occt_shapeupgrade::UnifySameDomain::from_shape(kid()?, true, true, false);
-            u.build();
+            u.build()?;
             u.shape().clone()
         }
         "sewn" => sewn(&kid()?)?,
@@ -90,7 +90,7 @@ pub fn build(n: &Node) -> Outcome<Shape> {
         "chamfer" => blends::chamfer(&kid()?, x(0)?, |_| true)?,
         "vfillet" => blends::fillet(&kid()?, x(0)?, blends::is_upright)?,
         "vchamfer" => blends::chamfer(&kid()?, x(0)?, blends::is_upright)?,
-        "fillet2d" => return Err("not ported: BRepFilletAPI_MakeFillet2d".into()),
+        "fillet2d" => blends::rounded_outline(&kid()?, x(0)?)?,
 
         "offset" => offsets::outline(kid()?, x(0)?)?,
         "shell" => offsets::hollow_open_at_the_top(&kid()?, x(0)?)?,

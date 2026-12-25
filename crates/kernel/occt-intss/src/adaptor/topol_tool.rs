@@ -12,7 +12,7 @@ use super::{HCurve2d, HVertex, HVertexHandle, Surface};
 use crate::{Error, Result};
 use occt_brepadaptor::{Curve2dAdaptor, Line2dAdaptor};
 use occt_geom::SurfaceType;
-use occt_gp::{precision, sin_cos, Cone, Dir2d, Pnt, Pnt2d, Trsf, Vec3, D2d, Lin};
+use occt_gp::{elslib, precision, sin_cos, Cone, Dir2d, Pnt, Pnt2d, Trsf, Vec3, D2d, Lin};
 use occt_topo::top_abs::{Orientation, State};
 use std::sync::Arc;
 
@@ -22,7 +22,16 @@ const REAL_LAST: f64 = f64::MAX;
 /// myMinPnts: the absolute minimum of sample points per direction in BSplSamplePnts.
 const MY_MIN_PNTS: i32 = 4;
 
-/// Adaptor3d_TopolTool. Clone gives an independent cursor over the same restrictions (IntPatch_Intersection hands
+/// The sample points of IntTools_TopolTool: a regular grid from (u0 + du, v0 + dv) on.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    u0: f64,
+    v0: f64,
+    du: f64,
+    dv: f64,
+}
+
+/// Adaptor3d_TopolTool, and IntTools_TopolTool if `adaptive` is set. Clone gives an independent cursor over the same restrictions (IntPatch_Intersection hands
 /// the tools of infinite surfaces to the engines together with trimmed copies of the surfaces).
 #[derive(Clone)]
 pub struct TopolTool<'a> {
@@ -40,6 +49,8 @@ pub struct TopolTool<'a> {
     id_vtx: usize,
     vtx: Vec<HVertexHandle>,
     samples_undefined: bool,
+    /// Set for an IntTools_TopolTool, whose grid it is.
+    adaptive: Option<Grid>,
 }
 
 /// The parameter range of a restriction: [pinf, psup] clipped to +-Precision::Infinite().
@@ -94,7 +105,7 @@ pub(crate) fn clamped_bounds(s: &Surface) -> (f64, f64, f64, f64) {
 
 /// The file-local Analyse of Adaptor3d_TopolTool.cxx: counts the sign changes of the second differences of the
 /// pole rows and columns. `poles` is row-major (nbup rows of nbvp), indices 1-based as in OCCT.
-fn analyse(poles: &[Pnt], nbup: i32, nbvp: i32) -> (i32, i32) {
+pub fn analyse(poles: &[Pnt], nbup: i32, nbvp: i32) -> (i32, i32) {
     let at = |i: i32, j: i32| poles[((i - 1) * nbvp + (j - 1)) as usize];
     let d2 = |a: Pnt, b: Pnt, c: Pnt| {
         Vec3::new(c.x() - b.x() - b.x() + a.x(), c.y() - b.y() - b.y() + a.y(), c.z() - b.z() - b.z() + a.z())
@@ -296,8 +307,16 @@ impl<'a> TopolTool<'a> {
             id_vtx: 0,
             vtx: Vec::new(),
             samples_undefined: false,
+            adaptive: None,
         };
         t.initialize(s)?;
+        Ok(t)
+    }
+
+    /// IntTools_TopolTool(S)
+    pub fn adaptive(s: &'a Surface) -> Result<TopolTool<'a>> {
+        let mut t = Self::new(s)?;
+        t.adaptive = Some(Grid { u0: 0.0, v0: 0.0, du: 1.0, dv: 1.0 });
         Ok(t)
     }
 
@@ -565,6 +584,9 @@ impl<'a> TopolTool<'a> {
     /// doubled in the longer direction when anisotropic).
     pub fn compute_sample_points(&mut self) -> Result<()> {
         const MAX_NB_SAMPLE: i32 = 50;
+        if self.adaptive.is_some() {
+            return self.compute_adaptive_sample_points();
+        }
         let s = self.s;
         let (uinf, usup, vinf, vsup) = clamped_bounds(s);
         let typ = s.get_type()?;
@@ -622,6 +644,223 @@ impl<'a> TopolTool<'a> {
         Ok(())
     }
 
+    /// IntTools_TopolTool::ComputeSamplePoints: how many points, by the size of the surface and how much it bends.
+    fn compute_adaptive_sample_points(&mut self) -> Result<()> {
+        let s = self.s;
+        let mut uinf = s.first_u_parameter();
+        let mut usup = s.last_u_parameter();
+        let mut vinf = s.first_v_parameter();
+        let mut vsup = s.last_v_parameter();
+        const MAX_NB_SAMPLE: i32 = 50;
+
+        if usup < uinf {
+            std::mem::swap(&mut uinf, &mut usup);
+        }
+        if vsup < vinf {
+            std::mem::swap(&mut vinf, &mut vsup);
+        }
+
+        let isbiguinf = precision::is_negative_infinite(uinf);
+        let isbigusup = precision::is_positive_infinite(usup);
+        let isbigvinf = precision::is_negative_infinite(vinf);
+        let isbigvsup = precision::is_positive_infinite(vsup);
+
+        if isbiguinf && isbigusup {
+            uinf = -1.0e5;
+            usup = 1.0e5;
+        } else if isbiguinf {
+            uinf = usup - 2.0e5;
+        } else if isbigusup {
+            usup = uinf + 2.0e5;
+        }
+
+        if isbigvinf && isbigvsup {
+            vinf = -1.0e5;
+            vsup = 1.0e5;
+        } else if isbigvinf {
+            vinf = vsup - 2.0e5;
+        } else if isbigvsup {
+            vsup = vinf + 2.0e5;
+        }
+
+        let mut nbsu: i32 = 0;
+        let mut nbsv: i32 = 0;
+        let typ_s = s.get_type()?;
+        let defl = 1.0e-2_f64;
+
+        match typ_s {
+            SurfaceType::Plane => {
+                nbsu = 10;
+                nbsv = 10;
+            }
+            SurfaceType::Cylinder => {
+                let radius = s.cylinder()?.radius();
+                let mut max_angle = std::f64::consts::FRAC_PI_2;
+                if radius > defl {
+                    max_angle = (1.0 - defl / radius).acos() * 2.0;
+                }
+                if max_angle > precision::angular() {
+                    nbsu = ((usup - uinf) / max_angle) as i32;
+                }
+                nbsv = (vsup - vinf) as i32;
+                nbsv /= 10;
+                nbsu = nbsu.clamp(2, MAX_NB_SAMPLE);
+                nbsv = nbsv.clamp(2, MAX_NB_SAMPLE);
+            }
+            SurfaceType::Cone => {
+                let cone = s.cone()?;
+                let c1 = elslib::cone_v_iso(
+                    cone.position(),
+                    cone.ref_radius(),
+                    cone.semi_angle(),
+                    vinf,
+                );
+                let mut radius = c1.radius();
+                let c2 = elslib::cone_v_iso(
+                    cone.position(),
+                    cone.ref_radius(),
+                    cone.semi_angle(),
+                    vsup,
+                );
+                if radius < c2.radius() {
+                    radius = c2.radius();
+                }
+                let mut max_angle = std::f64::consts::FRAC_PI_2;
+                if radius > defl {
+                    max_angle = (1.0 - defl / radius).acos() * 2.0;
+                }
+                if max_angle > precision::angular() {
+                    nbsu = ((usup - uinf) / max_angle) as i32;
+                }
+                nbsv = (vsup - vinf) as i32;
+                nbsv /= 10;
+                nbsu = nbsu.clamp(10, MAX_NB_SAMPLE);
+                nbsv = nbsv.clamp(10, MAX_NB_SAMPLE);
+            }
+            SurfaceType::Sphere | SurfaceType::Torus => {
+                let (radius1, radius2) = if typ_s == SurfaceType::Torus {
+                    let t = s.torus()?;
+                    let cu1 = elslib::torus_u_iso(
+                        t.position(),
+                        t.major_radius(),
+                        t.minor_radius(),
+                        uinf,
+                    );
+                    let cu2 = elslib::torus_u_iso(
+                        t.position(),
+                        t.major_radius(),
+                        t.minor_radius(),
+                        usup,
+                    );
+                    let r2 = if cu1.radius() < cu2.radius() {
+                        cu2.radius()
+                    } else {
+                        cu1.radius()
+                    };
+                    let cv1 = elslib::torus_v_iso(
+                        t.position(),
+                        t.major_radius(),
+                        t.minor_radius(),
+                        vinf,
+                    );
+                    let cv2 = elslib::torus_v_iso(
+                        t.position(),
+                        t.major_radius(),
+                        t.minor_radius(),
+                        vsup,
+                    );
+                    let r1 = if cv1.radius() < cv2.radius() {
+                        cv2.radius()
+                    } else {
+                        cv1.radius()
+                    };
+                    (r1, r2)
+                } else {
+                    let r = s.sphere()?.radius();
+                    (r, r)
+                };
+                let mut max_angle = std::f64::consts::FRAC_PI_2;
+                if radius1 > defl {
+                    max_angle = (1.0 - defl / radius1).acos() * 2.0;
+                }
+                if max_angle > precision::angular() {
+                    nbsu = ((usup - uinf) / max_angle) as i32;
+                }
+                max_angle = std::f64::consts::FRAC_PI_2;
+                if radius2 > defl {
+                    max_angle = (1.0 - defl / radius2).acos() * 2.0;
+                }
+                if max_angle > precision::angular() {
+                    nbsv = ((vsup - vinf) / max_angle) as i32;
+                }
+                nbsu = nbsu.clamp(10, MAX_NB_SAMPLE);
+                nbsv = nbsv.clamp(10, MAX_NB_SAMPLE);
+            }
+            SurfaceType::BezierSurface => {
+                let bz = s.bezier()?;
+                nbsv = 3 + bz.nb_v_poles();
+                nbsu = 3 + bz.nb_u_poles();
+                if nbsu > 10 || nbsv > 10 {
+                    let (nu, nv) = analyse_adaptive(bz.poles(), bz.nb_u_poles() as usize, bz.nb_v_poles() as usize);
+                    nbsu = nu;
+                    nbsv = nv;
+                }
+                nbsu = nbsu.max(10);
+                nbsv = nbsv.max(10);
+            }
+            SurfaceType::BSplineSurface => {
+                let bs = s.bspline()?;
+                nbsv = bs.nb_v_knots() * bs.v_degree();
+                if nbsv < 4 {
+                    nbsv = 4;
+                }
+                nbsu = bs.nb_u_knots() * bs.u_degree();
+                if nbsu < 4 {
+                    nbsu = 4;
+                }
+                if nbsu > 10 || nbsv > 10 {
+                    let (nu, nv) = analyse_adaptive(bs.poles(), bs.nb_u_poles() as usize, bs.nb_v_poles() as usize);
+                    nbsu = nu;
+                    nbsv = nv;
+                }
+                nbsu = nbsu.max(10);
+                nbsv = nbsv.max(10);
+                let u_len = (usup - uinf) / s.u_resolution(1.0)?;
+                let v_len = (vsup - vinf) / s.v_resolution(1.0)?;
+                let ratio = u_len / v_len;
+                if ratio >= 10.0 {
+                    nbsu = (nbsu * 2).min(MAX_NB_SAMPLE);
+                } else if ratio <= 0.1 {
+                    nbsv = (nbsv * 2).min(MAX_NB_SAMPLE);
+                }
+            }
+            SurfaceType::SurfaceOfExtrusion => {
+                nbsu = 15;
+                nbsv = (vsup - vinf) as i32;
+                nbsv /= 10;
+                nbsv = nbsv.clamp(15, MAX_NB_SAMPLE);
+            }
+            SurfaceType::SurfaceOfRevolution => {
+                nbsv = 15;
+                nbsu = 15;
+            }
+            _ => {
+                nbsu = 10;
+                nbsv = 10;
+            }
+        }
+
+        self.nb_samples_u = nbsu;
+        self.nb_samples_v = nbsv;
+        self.adaptive = Some(Grid {
+            u0: uinf,
+            v0: vinf,
+            du: (usup - uinf) / (nbsu + 1) as f64,
+            dv: (vsup - vinf) / (nbsv + 1) as f64,
+        });
+        Ok(())
+    }
+
     pub fn nb_samples_u(&mut self) -> Result<i32> {
         if self.nb_samples_u < 0 {
             self.compute_sample_points()?;
@@ -658,7 +897,10 @@ impl<'a> TopolTool<'a> {
     /// SamplePoint(Index) -> (P2d, P3d). Without SamplePnts, the points of a regular grid strictly inside the
     /// box with OCCT's index arithmetic (Index from 0, but iu from 2 at Index 1... faithful); with it, the
     /// 1-based grid of UParameters x VParameters.
-    pub fn sample_point(&self, i: i32) -> Result<(Pnt2d, Pnt)> {
+    pub fn sample_point(&mut self, i: i32) -> Result<(Pnt2d, Pnt)> {
+        if self.adaptive.is_some() && self.nb_samples_u <= 0 {
+            self.compute_sample_points()?;
+        }
         let (u, v);
         match (&self.u_pars, &self.v_pars) {
             (Some(up), Some(vp)) => {
@@ -666,6 +908,12 @@ impl<'a> TopolTool<'a> {
                 let iu = (i - 1) % self.nb_samples_u + 1;
                 u = *up.get((iu - 1) as usize).ok_or(Error::OutOfRange("Adaptor3d_TopolTool::SamplePoint"))?;
                 v = *vp.get((iv - 1) as usize).ok_or(Error::OutOfRange("Adaptor3d_TopolTool::SamplePoint"))?;
+            }
+            _ if let Some(g) = &self.adaptive => {
+                let iv = 1 + i / self.nb_samples_u;
+                let iu = 1 + i - (iv - 1) * self.nb_samples_u;
+                u = g.u0 + iu as f64 * g.du;
+                v = g.v0 + iv as f64 * g.dv;
             }
             _ => {
                 let my_du = (self.usup - self.uinf) / (self.nb_samples_u + 1) as f64;
@@ -859,4 +1107,94 @@ impl<'a> TopolTool<'a> {
     pub fn is_uniform_sampling(&self) -> Result<bool> {
         Ok(self.s.get_type()? != SurfaceType::BSplineSurface)
     }
+}
+
+/// `Analyse` of IntTools_TopolTool.cxx: it looks at every row and column, the one above leaves out the outer ones.
+fn analyse_adaptive(poles: &[Pnt], nbup: usize, nbvp: usize) -> (i32, i32) {
+    let at = |i: usize, j: usize| -> &Pnt { &poles[i * nbvp + j] };
+    let mut sh = 1i32;
+    let mut nbch = 0i32;
+    if nbvp > 2 {
+        for i in 0..nbup {
+            let a = at(i, 0);
+            let b = at(i, 1);
+            let c = at(i, 2);
+            let mut vi = Vec3::new(
+                c.x() - b.x() - b.x() + a.x(),
+                c.y() - b.y() - b.y() + a.y(),
+                c.z() - b.z() - b.z() + a.z(),
+            );
+            let mut loc_nbch = 0i32;
+            for j in 2..(nbvp - 1) {
+                let ax = at(i, j - 1);
+                let bx = at(i, j);
+                let cx = at(i, j + 1);
+                let vip1 = Vec3::new(
+                    cx.x() - bx.x() - bx.x() + ax.x(),
+                    cx.y() - bx.y() - bx.y() + ax.y(),
+                    cx.z() - bx.z() - bx.z() + ax.z(),
+                );
+                let pd = vi.dot(&vip1);
+                vi = vip1;
+                if pd > 1.0e-7 || pd < -1.0e-7 {
+                    if pd > 0.0 {
+                        if sh == -1 {
+                            sh = 1;
+                            loc_nbch += 1;
+                        }
+                    } else if sh == 1 {
+                        sh = -1;
+                        loc_nbch += 1;
+                    }
+                }
+            }
+            if loc_nbch > nbch {
+                nbch = loc_nbch;
+            }
+        }
+    }
+    let nbsv = nbch + 5;
+
+    nbch = 0;
+    if nbup > 2 {
+        for j in 0..nbvp {
+            let a = at(0, j);
+            let b = at(1, j);
+            let c = at(2, j);
+            let mut vi = Vec3::new(
+                c.x() - b.x() - b.x() + a.x(),
+                c.y() - b.y() - b.y() + a.y(),
+                c.z() - b.z() - b.z() + a.z(),
+            );
+            let mut loc_nbch = 0i32;
+            for i in 2..(nbup - 1) {
+                let ax = at(i - 1, j);
+                let bx = at(i, j);
+                let cx = at(i + 1, j);
+                let vip1 = Vec3::new(
+                    cx.x() - bx.x() - bx.x() + ax.x(),
+                    cx.y() - bx.y() - bx.y() + ax.y(),
+                    cx.z() - bx.z() - bx.z() + ax.z(),
+                );
+                let pd = vi.dot(&vip1);
+                vi = vip1;
+                if pd > 1.0e-7 || pd < -1.0e-7 {
+                    if pd > 0.0 {
+                        if sh == -1 {
+                            sh = 1;
+                            loc_nbch += 1;
+                        }
+                    } else if sh == 1 {
+                        sh = -1;
+                        loc_nbch += 1;
+                    }
+                }
+            }
+            if loc_nbch > nbch {
+                nbch = loc_nbch;
+            }
+        }
+    }
+    let nbsu = nbch + 5;
+    (nbsu, nbsv)
 }

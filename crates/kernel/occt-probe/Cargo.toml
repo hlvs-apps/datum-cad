@@ -17,10 +17,15 @@ occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-brepfill = { path = "../occt-brepfill" }
 occt-prim = { path = "../occt-prim" }
 occt-bop = { path = "../occt-bop" }
+occt-bopds = { path = "../occt-bopds" }
+occt-inttools = { path = "../occt-inttools" }
 occt-bnd = { path = "../occt-bnd" }
+occt-brepbnd = { path = "../occt-brepbnd" }
 occt-check = { path = "../occt-check" }
 occt-extrema2 = { path = "../occt-extrema2" }
+occt-brepextrema = { path = "../occt-brepextrema" }
 occt-fillet = { path = "../occt-fillet" }
+occt-fillet2d = { path = "../occt-fillet2d" }
 occt-gprop = { path = "../occt-gprop" }
 occt-io = { path = "../occt-io" }
 occt-mesh = { path = "../occt-mesh" }

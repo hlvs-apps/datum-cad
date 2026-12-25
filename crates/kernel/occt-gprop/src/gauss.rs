@@ -387,7 +387,7 @@ impl Gauss {
         gauss_weights(nbg, &mut swv);
         let mut inertia = Inertia::default();
         while d.more() {
-            if !s.load_edge(&d.value()) {
+            if !s.load_edge(&d.value())? {
                 // OCCT returns without converting: the outputs keep their previous values.
                 return Ok(GaussResult {
                     mass: f64::NAN,
@@ -444,7 +444,7 @@ impl Gauss {
         let u2max = u2b;
         let mut inertia = Inertia::default();
         while d.more() {
-            if !s.load_edge(&d.value()) {
+            if !s.load_edge(&d.value())? {
                 return Ok(GaussResult {
                     mass: f64::NAN,
                     ..Default::default()
@@ -561,7 +561,7 @@ impl Gauss {
             if is_natural {
                 nb_lgp[0] = (2 * nb_ugp[0]).min(gpm());
             } else {
-                if !surf.load_edge(&dom.value()) {
+                if !surf.load_edge(&dom.value())? {
                     return Ok((
                         GaussResult {
                             mass: f64::NAN,

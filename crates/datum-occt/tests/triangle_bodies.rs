@@ -9,8 +9,8 @@ use std::f64::consts::PI;
 use common::tessellated::{read, step, stl, Triangles};
 use common::{seconds, Numbers};
 use datum_core::geom::{
-    circle_outline, BooleanOp, GeometryBackend, GeometryResult, Handle, PairMeasure, PairQuery,
-    ProfileAxis,
+    circle_outline, BooleanOp, GeometryBackend, GeometryError, GeometryResult, Handle, PairMeasure,
+    PairQuery, ProfileAxis,
 };
 use datum_occt::OcctBackend;
 
@@ -117,6 +117,14 @@ fn what_two_balls_of_triangles_share_is_never_lost() {
         for (who, volume) in said {
             match volume {
                 Ok(v) => assert!(least <= v && v <= most, "{who}: {v}, not {least} to {most}"),
+                // (No boolean is right, and what they share is known without one.)
+                Err(GeometryError {
+                    between: Some([low, high]),
+                    ..
+                }) => assert!(
+                    least <= low && low <= high && high <= most,
+                    "{who}: {low} to {high}, not within {least} to {most}"
+                ),
                 Err(e) => {
                     let boolean = ["cut", "fuse", "intersect"].contains(&who);
                     assert_eq!(e.code.as_deref() == Some("E0417"), boolean, "{who}: {e:?}");

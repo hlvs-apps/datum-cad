@@ -1,16 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepLib::OrientClosedSolid, ContinuityOfFaces (with its SurfaceProperties helper) and the three
-//! EncodeRegularity forms (TKTopAlgo/BRepLib/BRepLib.cxx), with the part of GeomLProp_SLProps /
-//! LProp_SurfaceUtils (GeomLProp_SurfaceUtils.hxx) and CSLib::Normal (CSLib.cxx) they use.
+//! EncodeRegularity forms (TKTopAlgo/BRepLib/BRepLib.cxx), with CSLib::Normal and LProp_SurfaceUtils for
+//! LocalAnalysis_SurfaceContinuity.
 
 use crate::error::{Error, Result};
-use crate::gcpnts::tangential::cmax;
 use occt_approx2::extrema_pc::LocateExtPC;
 use occt_brepadaptor::{BRepAdaptorCurve, CurveAdaptor};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
-use occt_geom::{GeomSurface, HSurface, Shape as Cont, Surface};
-use occt_gp::{precision as prec, Dir, Pnt, Trsf, Vec2d, Vec3, XYZ};
+use occt_geom::{HSurface, SLProps, Shape as Cont, Surface};
+use occt_gp::{cmax, precision as prec, Dir, Pnt, Trsf, Vec2d, Vec3, XYZ};
 use occt_math::poly::DirectPolynomialRoots;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::State;
@@ -36,15 +35,12 @@ pub fn orient_closed_solid(solid: &mut Solid) -> Result<bool> {
     Ok(true)
 }
 
-/// LProp_NotDefined / gp_Dir construction failures inside ContinuityOfFaces: caught by EncodeRegularity.
-const NOT_DEFINED: Error = Error::Failure("LProp_NotDefined");
-
 fn dir(v: XYZ) -> Result<Dir> {
     Ok(Dir::from_xyz(v)?)
 }
 
 /// CSLib::Normal(D1U, D1V, SinTol): the normal when both derivatives are non-null and not parallel.
-fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>> {
+pub fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>> {
     let d1u_mag = d1u.square_magnitude();
     let d1v_mag = d1v.square_magnitude();
     let x = d1u.crossed(d1v);
@@ -60,15 +56,15 @@ fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>> {
 }
 
 /// The curvature results of LProp_SurfaceUtils::ComputeSurfCurvatures.
-struct Curvatures {
-    min: f64,
-    max: f64,
-    dir_min: Dir,
-    dir_max: Dir,
+pub(crate) struct Curvatures {
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) dir_min: Dir,
+    pub(crate) dir_max: Dir,
 }
 
 /// LProp_SurfaceUtils::ComputeSurfCurvatures (the mean and Gaussian curvatures are not needed here).
-fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
+pub(crate) fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
     let norm = Vec3(normal.xyz());
     let e = d1u.square_magnitude();
     let f = d1u.dot(d1v);
@@ -126,100 +122,68 @@ fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3
     }))
 }
 
-/// SurfaceProperties of BRepLib.cxx over GeomLProp_SLProps(S, 2, Precision::Confusion()).
+/// SurfaceProperties of BRepLib.cxx.
 struct SurfaceProperties {
-    surf: HSurface,
+    props: SLProps<HSurface>,
     trsf: Trsf,
     curve2d: HCurve2d,
     reversed: bool,
-    lin_tol: f64,
-    pnt: Pnt,
-    d1u: Vec3,
-    d1v: Vec3,
-    d2u: Vec3,
-    d2v: Vec3,
-    duv: Vec3,
     tangent: Vec2d,
 }
 
 impl SurfaceProperties {
-    fn new(surf: HSurface, trsf: Trsf, curve2d: HCurve2d, reversed: bool) -> Self {
-        let z = Vec3(XYZ::new(0., 0., 0.));
-        SurfaceProperties {
-            surf,
-            trsf,
-            curve2d,
-            reversed,
-            lin_tol: prec::confusion(),
-            pnt: Pnt::new(0., 0., 0.),
-            d1u: z,
-            d1v: z,
-            d2u: z,
-            d2v: z,
-            duv: z,
-            tangent: Vec2d::new(0., 0.),
-        }
+    fn new(surf: HSurface, trsf: Trsf, curve2d: HCurve2d, reversed: bool) -> Result<Self> {
+        let props = SLProps::new(surf, 2, prec::confusion())?;
+        Ok(SurfaceProperties { props, trsf, curve2d, reversed, tangent: Vec2d::new(0., 0.) })
     }
     fn calculate(&mut self, t: f64) -> Result<()> {
         let r = self.curve2d.d1(t)?;
         self.tangent = r.d1;
-        let s = self.surf.d2(r.p.x(), r.p.y())?;
-        self.pnt = s.p;
-        self.d1u = s.d1u;
-        self.d1v = s.d1v;
-        self.d2u = s.d2u;
-        self.d2v = s.d2v;
-        self.duv = s.d2uv;
-        Ok(())
+        Ok(self.props.set_parameters(r.p.x(), r.p.y())?)
     }
     fn value(&self) -> Pnt {
-        self.pnt.transformed(&self.trsf)
+        self.props.value().transformed(&self.trsf)
     }
-    fn derivative(&self) -> Vec3 {
+    fn derivative(&mut self) -> Result<Vec3> {
         let mut ortho = Vec2d::new(-self.tangent.y(), self.tangent.x());
         let len = ortho.magnitude();
         if len < prec::confusion() {
-            return Vec3(XYZ::new(0., 0., 0.));
+            return Ok(Vec3::default());
         }
         ortho = ortho.divided(len);
         if self.reversed {
             ortho = ortho.reversed();
         }
-        let mut d = Vec3(XYZ::new(0., 0., 0.));
-        d.set_linear_form_a2(ortho.x(), &self.d1u, ortho.y(), &self.d1v);
-        d.transformed(&self.trsf)
+        let mut d = Vec3::default();
+        d.set_linear_form_a2(ortho.x(), &self.props.d1u()?, ortho.y(), &self.props.d1v()?);
+        Ok(d.transformed(&self.trsf))
     }
-    fn second_derivative(&self) -> Vec3 {
+    fn second_derivative(&mut self) -> Result<Vec3> {
         let mut ortho = Vec2d::new(-self.tangent.y(), self.tangent.x());
         // gp_Vec2d::Normalize's check is compiled out of OCCT's release build.
         let d = ortho.magnitude();
         ortho = Vec2d::new(ortho.x() / d, ortho.y() / d);
-        let mut v = Vec3(XYZ::new(0., 0., 0.));
-        v.set_linear_form_a3(ortho.x() * ortho.x(), &self.d2u, 2.0 * ortho.x() * ortho.y(), &self.duv, ortho.y() * ortho.y(), &self.d2v);
-        v.transformed(&self.trsf)
+        let p = &mut self.props;
+        let mut v = Vec3::default();
+        v.set_linear_form_a3(
+            ortho.x() * ortho.x(),
+            &p.d2u()?,
+            2.0 * ortho.x() * ortho.y(),
+            &p.duv()?,
+            ortho.y() * ortho.y(),
+            &p.d2v()?,
+        );
+        Ok(v.transformed(&self.trsf))
     }
-    fn normal_raw(&self) -> Result<Dir> {
-        cslib_normal(&self.d1u, &self.d1v, self.lin_tol)?.ok_or(NOT_DEFINED)
-    }
-    fn normal(&self) -> Result<Dir> {
-        Ok(self.normal_raw()?.transformed(&self.trsf))
+    fn normal(&mut self) -> Result<Dir> {
+        Ok(self.props.normal()?.transformed(&self.trsf))
     }
     /// Curvature(): principal directions and curvatures (max first), signs flipped for a reversed face and a
     /// negative transformation.
-    fn curvature(&self) -> Result<(Dir, f64, Dir, f64)> {
-        let normal = self.normal_raw()?;
-        let tol2 = self.lin_tol * self.lin_tol;
-        // IsTangentUDefined / IsTangentVDefined: the first or second derivative must not vanish (CN = 4).
-        let tan_u = self.d1u.square_magnitude() > tol2 || self.d2u.square_magnitude() > tol2;
-        let tan_v = self.d1v.square_magnitude() > tol2 || self.d2v.square_magnitude() > tol2;
-        if !tan_u || !tan_v {
-            return Err(NOT_DEFINED);
-        }
-        let c = compute_curvatures(&self.d1u, &self.d1v, &self.d2u, &self.d2v, &self.duv, &normal)?.ok_or(NOT_DEFINED)?;
-        let mut d1 = c.dir_max;
-        let mut d2 = c.dir_min;
-        let mut k1 = c.max;
-        let mut k2 = c.min;
+    fn curvature(&mut self) -> Result<(Dir, f64, Dir, f64)> {
+        let c = self.props.curvatures()?;
+        let (mut d1, mut d2) = (c.dir_max, c.dir_min);
+        let (mut k1, mut k2) = (c.max, c.min);
         if self.reversed {
             k1 = -k1;
             k2 = -k2;
@@ -285,8 +249,8 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
     if is_seam && elementary {
         return Ok(Cont::CN);
     }
-    let mut sp1 = SurfaceProperties::new(s1, *l1.transformation(), c1, f1.as_shape().orientation() == Orientation::Reversed);
-    let mut sp2 = SurfaceProperties::new(s2, *l2.transformation(), c2, f2.as_shape().orientation() == Orientation::Reversed);
+    let mut sp1 = SurfaceProperties::new(s1, *l1.transformation(), c1, f1.as_shape().orientation() == Orientation::Reversed)?;
+    let mut sp2 = SurfaceProperties::new(s2, *l2.transformation(), c2, f2.as_shape().orientation() == Orientation::Reversed)?;
     let (mut f, mut l) = bt::range(e);
     let eps = (l - f) / 100.;
     f += eps;
@@ -304,9 +268,9 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
         i += 1;
         sp1.calculate(u)?;
         sp2.calculate(u)?;
-        let der1 = sp1.derivative();
+        let der1 = sp1.derivative()?;
         let sq1 = der1.square_magnitude();
-        let mut der2 = sp2.derivative();
+        let mut der2 = sp2.derivative()?;
         let mut sq2 = der2.square_magnitude();
         let mut smooth = der1.cross_square_magnitude(&der2) <= angle_tol2 * sq1 * sq2;
         if smooth {
@@ -332,7 +296,7 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
             if ext.is_done() && ext.is_min()? {
                 let poc = ext.point()?;
                 sp2.calculate(poc.parameter())?;
-                der2 = sp2.derivative();
+                der2 = sp2.derivative()?;
                 sq2 = der2.square_magnitude();
             }
             smooth = der1.cross_square_magnitude(&der2) <= angle_tol2 * sq1 * sq2;
@@ -359,7 +323,7 @@ pub fn continuity_of_faces(e: &Edge, f1: &Face, f2: &Face, angle_tol: f64) -> Re
                 && cd11.xyz().cross_square_magnitude(d2[1 - step].xyz()) <= prec::square_confusion()
                 && (ck11 - k2[1 - step]).abs() < prec::confusion()
             {
-                if cur == Cont::C1 && sp1.second_derivative().subtracted(&sp2.second_derivative()).square_magnitude() <= prec::square_confusion() {
+                if cur == Cont::C1 && sp1.second_derivative()?.subtracted(&sp2.second_derivative()?).square_magnitude() <= prec::square_confusion() {
                     cur = Cont::C2;
                 } else {
                     cur = Cont::G2;

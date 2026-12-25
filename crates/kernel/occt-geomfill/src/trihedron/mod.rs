@@ -10,7 +10,6 @@ pub(crate) mod cslib;
 pub mod darboux;
 pub mod frenet;
 pub mod guide;
-pub(crate) mod inertia;
 pub mod simple;
 
 pub use corrected_frenet::CorrectedFrenet;
@@ -20,7 +19,8 @@ pub use guide::{GuideTrihedronAC, GuideTrihedronPlan};
 pub use simple::{ConstantBiNormal, DiscreteTrihedron, DraftTrihedron, Fixed};
 
 use occt_extrema::curve_tool::CurveTool;
-use occt_geom::{BSplineCurve, BezierCurve, CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{BSplineCurve, BezierCurve, CurveType, Shape};
 use occt_gp::precision::{parametric, REAL_SMALL};
 use occt_gp::{Circ, Elips, Hypr, Lin, Parab, Pnt, Vec3, XYZ};
 use occt_math::function::{Function, FunctionWithDerivative};
@@ -116,7 +116,7 @@ pub struct TrihedronD2 {
 
 /// Trait mirroring `GeomFill_TrihedronLaw`.
 pub trait TrihedronLaw {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool>;
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool>;
     fn copy_box(&self) -> Result<Box<dyn TrihedronLaw>>;
     fn error_status(&self) -> PipeError {
         PipeError::PipeOk
@@ -148,12 +148,12 @@ pub trait TrihedronLaw {
 /// Port of `GeomFill_SnglrFunc`: `C'(u) x C''(u)` scaled by `ratio`.
 #[derive(Clone)]
 pub struct SnglrFunc {
-    curve: GeomAdaptorCurve,
+    curve: CurveAdaptor,
     ratio: f64,
 }
 
 impl SnglrFunc {
-    pub fn new(curve: GeomAdaptorCurve) -> Self {
+    pub fn new(curve: CurveAdaptor) -> Self {
         Self { curve, ratio: 1.0 }
     }
 
@@ -161,7 +161,7 @@ impl SnglrFunc {
         self.ratio = ratio;
     }
 
-    pub fn curve(&self) -> &GeomAdaptorCurve {
+    pub fn curve(&self) -> &CurveAdaptor {
         &self.curve
     }
 
@@ -207,6 +207,10 @@ impl SnglrFunc {
     }
 }
 
+fn no_curve(_: occt_brepadaptor::Error) -> occt_extrema::Error {
+    occt_extrema::Error::Domain("GeomFill_SnglrFunc")
+}
+
 impl CurveTool for SnglrFunc {
     fn first_parameter(&self) -> f64 {
         self.curve.first_parameter()
@@ -218,16 +222,16 @@ impl CurveTool for SnglrFunc {
         CurveType::OtherCurve
     }
     fn nb_intervals(&self, s: Shape) -> occt_extrema::Result<i32> {
-        Ok(self.curve.nb_intervals(Self::mapped_shape(s))?)
+        Ok(self.curve.nb_intervals(Self::mapped_shape(s)).map_err(no_curve)?)
     }
     fn intervals(&self, s: Shape) -> occt_extrema::Result<Vec<f64>> {
-        Ok(self.curve.intervals(Self::mapped_shape(s))?)
+        Ok(self.curve.intervals(Self::mapped_shape(s)).map_err(no_curve)?)
     }
     fn is_periodic(&self) -> occt_extrema::Result<bool> {
-        Ok(self.curve.is_periodic()?)
+        Ok(self.curve.is_periodic().map_err(no_curve)?)
     }
     fn period(&self) -> occt_extrema::Result<f64> {
-        Ok(self.curve.period()?)
+        Ok(self.curve.period().map_err(no_curve)?)
     }
     fn resolution(&self, r3d: f64) -> f64 {
         parametric(r3d)
@@ -280,11 +284,11 @@ impl CurveTool for SnglrFunc {
 pub struct PlanFunc<'a> {
     my_pnt: XYZ,
     my_vec: XYZ,
-    my_curve: &'a GeomAdaptorCurve,
+    my_curve: &'a CurveAdaptor,
 }
 
 impl<'a> PlanFunc<'a> {
-    pub fn new(p: &Pnt, v: &Vec3, c: &'a GeomAdaptorCurve) -> Self {
+    pub fn new(p: &Pnt, v: &Vec3, c: &'a CurveAdaptor) -> Self {
         Self {
             my_pnt: p.xyz(),
             my_vec: v.xyz(),

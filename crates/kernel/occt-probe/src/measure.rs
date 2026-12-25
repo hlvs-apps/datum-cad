@@ -33,7 +33,7 @@ pub fn measure(s: &Shape, prefix: &str, formula: Option<&truth::Body>) {
     // With BREPS=<folder> and CASE=<name> set, the shape is kept, for another kernel to measure.
     if let (Ok(folder), Ok(case)) = (std::env::var("BREPS"), std::env::var("CASE")) {
         let end = if prefix.is_empty() { "brep" } else { "back.brep" };
-        let _ = std::fs::write(format!("{folder}/{case}.{end}"), occt_brepbuilder::brep_write::write(s));
+        let _ = std::fs::write(format!("{folder}/{case}.{end}"), occt_topo::brep_tools::write(s));
     }
     let open = each(s, ShapeEnum::Shell).iter().filter(|q| !tool::is_closed(q)).count();
     let solids = distinct(s, ShapeEnum::Solid).extent();
@@ -91,13 +91,17 @@ fn surface(f: &Face) -> Option<GeomAdaptorSurface> {
 }
 
 pub fn say_box(s: &Shape) {
-    let mut b = occt_bnd::BndBox::new();
-    if let Err(e) = occt_bnd::brep_bnd_lib::add(s, &mut b, false) {
-        say!("box_plain unknown: {e}");
-        return;
+    let mut plain = occt_bnd::BndBox::new();
+    let mut tight = plain;
+    let sides = |b: &occt_bnd::BndBox| b.get().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f].map(|x| format!("{x:.6}")).join(" "));
+    match occt_bnd::brep_bnd_lib::add(s, &mut plain, false) {
+        Ok(()) => say_or_why("", "box_plain", sides(&plain)),
+        Err(e) => say!("box_plain unknown: {e}"),
     }
-    let sides = b.get().map(|(a, b, c, d, e, f)| [a, b, c, d, e, f].map(|x| format!("{x:.6}")).join(" "));
-    say_or_why("", "box_plain", sides);
+    match occt_brepbnd::add_optimal(s, &mut tight, false, false) {
+        Ok(()) => say_or_why("", "box_tight", sides(&tight)),
+        Err(e) => say!("box_tight unknown: {e}"),
+    }
 }
 
 pub fn measure_mesh(s: &Shape, deflection: f64, formula: Option<&truth::Body>) -> Outcome<()> {

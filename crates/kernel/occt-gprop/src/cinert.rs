@@ -3,26 +3,27 @@
 //! BRepGProp_EdgeTool.cxx): the linear properties of an edge by Gauss integration over each CN interval of its
 //! curve.
 
+use occt_brepadaptor::BRepAdaptorCurve;
+use occt_geom::{CurveType, Shape};
 use occt_gp::{gp, Mat, Pnt, XYZ};
 use occt_math::integration::{gauss_points, gauss_points_max, gauss_weights};
 use occt_math::vector::Vector;
 
-use crate::curve_adaptor::{EdgeCurve, Kind};
 use crate::gprops::GProps;
 use crate::Result;
 
 /// BRepGProp_EdgeTool::IntegrationOrder
-pub fn integration_order(c: &EdgeCurve) -> Result<i32> {
+pub fn integration_order(c: &BRepAdaptorCurve) -> Result<i32> {
     Ok(match c.get_type() {
-        Kind::Line => 2,
-        Kind::Parabola => 5,
-        Kind::BezierCurve | Kind::BSplineCurve => 2 * c.nb_poles()? - 1,
+        CurveType::Line => 2,
+        CurveType::Parabola => 5,
+        CurveType::BezierCurve | CurveType::BSplineCurve => 2 * c.nb_poles()? - 1,
         _ => 10,
     })
 }
 
 /// BRepGProp_Cinert(C, CLocation)
-pub fn cinert(c: &EdgeCurve, loc: Pnt) -> Result<GProps> {
+pub fn cinert(c: &BRepAdaptorCurve, loc: Pnt) -> Result<GProps> {
     let (mut dim, mut ix, mut iy, mut iz, mut ixx, mut iyy, mut izz, mut ixy, mut ixz, mut iyz) = (
         0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64,
     );
@@ -34,10 +35,10 @@ pub fn cinert(c: &EdgeCurve, loc: Pnt) -> Result<GProps> {
     let mut gw = Vector::new(1, order);
     gauss_points(order, &mut gp_);
     gauss_weights(order, &mut gw);
-    let mut nb_intervals = c.nb_intervals_cn()?;
+    let mut nb_intervals = c.nb_intervals(Shape::CN)?;
     let has_intervals = nb_intervals > 1;
     let ti = if has_intervals {
-        c.intervals_cn()?
+        c.intervals(Shape::CN)?
     } else {
         Vec::new()
     };
@@ -73,8 +74,9 @@ pub fn cinert(c: &EdgeCurve, loc: Pnt) -> Result<GProps> {
         let ur = 0.5 * (upper - lower);
         for i in 1..=order {
             let u = um + ur * gp_[i];
-            let (pp, v1) = c.d1(u)?;
-            p = pp;
+            let d = c.d1(u)?;
+            let v1 = d.d1;
+            p = d.p;
             let mut ds = v1.magnitude();
             let (mut x, mut y, mut z) = (p.x(), p.y(), p.z());
             x -= xloc;

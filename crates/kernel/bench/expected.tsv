@@ -5,42 +5,39 @@ issues	117	refused	offset: not done
 issues	119-dimples	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	119-moved	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	119-two-cuts	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	121-common	WRONG	no solid
-issues	121-cut	WRONG	volume 604.292 for 473.2359, 118 of 300 points on the wrong side
+issues	121-common	WRONG	volume 74.2759 for 132.761, 95 of 300 points on the wrong side
+issues	121-cut	WRONG	volume 554.231 for 473.2359, 81 of 300 points on the wrong side
 issues	122	refused	offset: not done
 issues	123	WRONG	box_plain 3.8006 mm too small
 issues	124	missing	box_tight
 issues	125-no-fillet	refused	offset: not done
-issues	130	WRONG	volume 851.8931 for 803.1031, 150 of 300 points on the wrong side, the mesh holds 1048.49 of 851.893
+issues	130	WRONG	volume 751.4864 for 803.1031, 106 of 300 points on the wrong side, the mesh holds 776.514 of 751.486
 issues	131	WRONG	the mesh holds 4511.1 of 6618.21 mm3
 issues	132	WRONG	volume -739.8348 for 865.4985, not valid
 issues	158	WRONG	volume 1730.978 for 1736
-issues	159	WRONG	the mesh holds 1393.53 of 1036.87 mm3, a mesh of kind 4 area 89.8899 for 118.4353, 229 triangles, me
 issues	160	missing	box_tight
 issues	161	WRONG	volume 2184.035 for 2359.959, not valid, 8 of 300 points on the wrong side
 issues	162	WRONG	610.46821 for 615.67773
 issues	163	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	165	WRONG	read back: not valid, read back: open, read back: 2 of 300 points on the wrong side
 issues	167	WRONG	4 of 300 points on the wrong side, read back: volume 232.0847 for 899.5215, read back: not valid, re
-issues	168	WRONG	the mesh holds 1913.15 of 1522.09 mm3, a mesh of kind 1 area 900.9284 for 280.7676, 32761 triangles,
+issues	168	WRONG	mesh 0.2791 mm off
 issues	180	WRONG	9.0112909 for 8.925197
-issues	222-again	WRONG	volume 323882.8 for 323765.4, open, 1 of 300 points on the wrong side
+issues	222-again	WRONG	volume 323744.3 for 323765.4, open
 issues	222-each	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-issues	222-fused	WRONG	volume 323874.1 for 323765.4, open, 1 of 300 points on the wrong side
+issues	222-fused	WRONG	volume 323738.9 for 323765.4
 issues	223-common	hang	came to: nothing
 issues	223-cut	hang	came to: nothing
 issues	223-fuse	hang	came to: nothing
+issues	225-fuse	WRONG	1 of 300 points on the wrong side
 issues	228-common	WRONG	no solid
 issues	228-cut	WRONG	volume 199244.8 for 99623.93, open
-issues	231-pole-common	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-pole-cut	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-pole-fuse	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-side-common	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-side-cut	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-side-fuse	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-slant-common	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-slant-cut	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
-issues	231-slant-fuse	missing	NotImplemented("BRepTools_NurbsConvertModification::NewCurve2d: ProjLib_ComputeApprox(OnPolarSurface
+issues	231-side-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	231-side-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	231-side-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	231-slant-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	231-slant-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+issues	231-slant-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 issues	64-ellipse	refused	offset: not done
 issues	64-spline	refused	offset: not done
 issues	66-ball-post-common	WRONG	no solid
@@ -127,25 +124,18 @@ calls	fillet-boss-on-plate	refused	fillet: not done
 calls	fillet-cone	refused	fillet: not done
 calls	fillet-crossed-pipes	refused	fillet: not done
 calls	fillet-ellipse	refused	fillet: not done
-calls	fillet-of-an-outline	missing	not ported: BRepFilletAPI_MakeFillet2d
 calls	fillet-plate-with-bore	refused	fillet: not done
 calls	fillet-spline	refused	fillet: not done
 calls	fillet-swept	refused	fillet: not done
 calls	grow-L	WRONG	not valid
 calls	grow-box	WRONG	not valid
 calls	grow-spline	refused	offset shape: not done
-calls	hidden-lines-ball	WRONG	43.9773/-0.0000 for 31.4159/0.0000
-calls	hidden-lines-bored-box	WRONG	103.5522/39.1012 for 83.5742/50.9143
-calls	hidden-lines-cylinder-corner	WRONG	74.9423/-0.0000 for 54.1655/12.6119
-calls	hidden-lines-ring	WRONG	151.9569/-0.0000 for 80.8491/0.4844
-calls	hidden-lines-rounded-box	WRONG	192.6036/67.0013 for 49.6046/0.0000
-calls	hidden-lines-spline	WRONG	162.6806/37.7409 for 148.0464/52.4200
+calls	hidden-lines-rounded-box	WRONG	153.5443/103.9397 for 49.6046/0.0000
 calls	loft-hexagon-smooth	WRONG	not valid
 calls	loft-smooth	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 calls	mesh-coil	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	mesh-crossed-pipes	WRONG	a mesh of kind 1 area 338.1105 for 152.4956, 4391 triangles, mesh 10.0000 mm off
+calls	mesh-crossed-pipes	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 calls	mesh-loft	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-calls	mesh-spline	WRONG	the mesh holds 2966.31 of 7892.29 mm3, a mesh of kind 8 area 214.4866 for 110.8400, 1428 triangles
 calls	outline-ellipse	refused	offset: not done
 calls	outline-spline	refused	offset: not done
 calls	path-frenet	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
@@ -320,7 +310,7 @@ pairs	cones-030-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Pe
 pairs	cones-030-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	cones-030-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	cones-032-common	WRONG	no solid
-pairs	cones-032-cut	WRONG	volume 536.114 for 26.22438, open, 127 of 300 points on the wrong side
+pairs	cones-032-cut	WRONG	volume 536.114 for 26.22438, 125 of 300 points on the wrong side
 pairs	cones-032-fuse	WRONG	volume 536.1632 for 562.3384, 11 of 300 points on the wrong side
 pairs	cones-033-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	cones-033-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
@@ -523,9 +513,9 @@ pairs	pins-054-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perfo
 pairs	pins-055-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-055-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-055-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-056-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-056-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
-pairs	pins-056-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
+pairs	pins-056-common	WRONG	no solid
+pairs	pins-056-cut	WRONG	volume 1074.021 for 1084.853, 4 of 300 points on the wrong side
+pairs	pins-056-fuse	WRONG	volume 1400.179 for 1400.281, 6 of 300 points on the wrong side, 2 solids
 pairs	pins-057-common	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-057-cut	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc
 pairs	pins-057-fuse	unchecked	valid unknown: not ported: Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pc

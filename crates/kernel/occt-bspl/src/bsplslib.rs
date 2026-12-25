@@ -1296,3 +1296,65 @@ pub fn resolution<P: Coords<3>>(s: &Surface<P>, umults: &[i32], vmults: &[i32], 
         (0.0, 0.0)
     }
 }
+
+/// BSplSLib::Interpolate for points and weights: `points` is row-major with one row per U parameter, each entry
+/// the numerator and the weight to reach at (U, V). On exit the poles, in the same homogeneous form.
+pub fn interpolate_homogeneous(
+    udegree: i32,
+    vdegree: i32,
+    uflat_knots: &[f64],
+    vflat_knots: &[f64],
+    uparameters: &[f64],
+    vparameters: &[f64],
+    points: &mut [[f64; 4]],
+) -> Result<(), Error> {
+    let (nu, nv) = (uparameters.len(), vparameters.len());
+    if points.len() != nu * nv {
+        return Err(Error::OutOfRange("BSplSLib::Interpolate"));
+    }
+    let mut columns = Vec::with_capacity(4 * nu * nv);
+    for v in 0..nv {
+        for u in 0..nu {
+            columns.extend_from_slice(&points[u * nv + v]);
+        }
+    }
+    cl::interpolate(vdegree, vflat_knots, vparameters, &vec![0; nv], 4 * nu, &mut columns)?;
+    let mut rows = Vec::with_capacity(4 * nu * nv);
+    for u in 0..nu {
+        for v in 0..nv {
+            let at = 4 * (v * nu + u);
+            rows.extend_from_slice(&columns[at..at + 4]);
+        }
+    }
+    cl::interpolate(udegree, uflat_knots, uparameters, &vec![0; nu], 4 * nv, &mut rows)?;
+    points.copy_from_slice(rows.as_chunks::<4>().0);
+    Ok(())
+}
+
+/// BSplSLib::FunctionMultiply: numerator and denominator of the surface times a function of (u, v), as poles on
+/// the new flat knots, row-major along U. None from `function` is OCCT's error code of the evaluator.
+pub fn function_multiply<P: Coords<3>>(
+    function: &mut dyn FnMut(f64, f64) -> Option<f64>,
+    s: &Surface<P>,
+    uflat_knots: &[f64],
+    vflat_knots: &[f64],
+    unew_degree: i32,
+    vnew_degree: i32,
+) -> Result<Vec<[f64; 4]>, Error> {
+    validate(unew_degree, vnew_degree)?;
+    let count = |knots: &[f64], degree: i32| knots.len().checked_sub(degree as usize + 1).filter(|&n| n > 0).ok_or(Error::OutOfRange("BSplSLib::FunctionMultiply"));
+    let mut us = vec![0.0; count(uflat_knots, unew_degree)?];
+    let mut vs = vec![0.0; count(vflat_knots, vnew_degree)?];
+    cl::build_schoenberg_points(unew_degree, uflat_knots, &mut us);
+    cl::build_schoenberg_points(vnew_degree, vflat_knots, &mut vs);
+    let mut grid = Vec::with_capacity(us.len() * vs.len());
+    for &u in &us {
+        for &v in &vs {
+            let (n, w) = homogeneous_d0(u, v, 0, 0, s)?;
+            let factor = function(u, v).ok_or(Error::OutOfRange("BSplSLib::FunctionMultiply"))?;
+            grid.push([n[0] * factor, n[1] * factor, n[2] * factor, w * factor]);
+        }
+    }
+    interpolate_homogeneous(unew_degree, vnew_degree, uflat_knots, vflat_knots, &us, &vs, &mut grid)?;
+    Ok(grid)
+}

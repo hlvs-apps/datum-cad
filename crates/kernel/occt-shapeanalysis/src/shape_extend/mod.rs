@@ -6,6 +6,7 @@ use occt_topo::Shape;
 
 pub mod complex_curve;
 pub mod composite_surface;
+pub mod explorer;
 pub mod wire_data;
 
 pub use complex_curve::ComplexCurve;

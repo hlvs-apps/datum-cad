@@ -1,0 +1,59 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! `BRepAlgo_NormalProjection` against OCCT (`oracle/offset3d_normproj.cpp`).
+
+mod offset3d;
+
+use occt_brepalgo::NormalProjection;
+use occt_testkit::{f, golden};
+use occt_topo::{topods, Explorer, ShapeEnum};
+use offset3d::{dump, map, read, text, Tally};
+use serde_json::{json, Value};
+
+fn case(t: &mut Tally, name: &str, c: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let body = read(&c["body"]);
+    let es = map(&read(&c["in"]), ShapeEnum::Edge);
+    let fs = map(&body, ShapeEnum::Face);
+    let mut p = NormalProjection::from_shape(&body);
+    for e in es.iter() {
+        p.add(e)?;
+    }
+    p.set_max_distance(f(&c["max"]));
+    p.compute3d(c["with3d"] != 0);
+    p.set_limit(c["limit"] != 0);
+    p.build()?;
+    t.check(format!("{name} done"), &json!(i32::from(p.is_done())), &c["done"]);
+    if c["done"] == "x" {
+        return Ok(());
+    }
+    let r = text(p.projection());
+    if json!(r) != c["r"] {
+        dump(&name.replace(' ', "_"), &r, c["r"].as_str().unwrap());
+    }
+    t.check(format!("{name} projection"), &json!(r), &c["r"]);
+    let mut of = Vec::new();
+    for e in Explorer::find(p.projection(), ShapeEnum::Edge) {
+        let e = topods::edge(&e)?;
+        of.push(json!([es.find_index(p.ancestor(&e)?), fs.find_index(p.couple(&e)?)]));
+    }
+    t.check(format!("{name} ancestors"), &Value::Array(of), &c["of"]);
+    let gen = es.iter().map(|e| json!(p.generated(e).unwrap().len())).collect();
+    t.check(format!("{name} generated"), &Value::Array(gen), &c["gen"]);
+    let mut l = Vec::new();
+    let wire = p.build_wire(&mut l).map_or(json!("x"), |b| json!(i32::from(b)));
+    t.check(format!("{name} is a wire"), &wire, &c["wire"]);
+    t.check(format!("{name} wire"), &json!(l.first().map(text).unwrap_or_default()), &c["w"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn normal_projection() {
+    let mut t = Tally::default();
+    for c in golden("offset3d_normproj") {
+        let name = format!("{} {}", c["name"].as_str().unwrap(), c["n"]);
+        if let Err(e) = case(&mut t, &name, &c) {
+            t.check(format!("{name}: {e}"), &json!("x"), &c["done"]);
+        }
+    }
+    t.finish("normal projection");
+}

@@ -13,9 +13,9 @@ occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
 occt-extrema = { path = "../occt-extrema" }
+occt-approx2 = { path = "../occt-approx2" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
-occt-shapediff = { path = "../occt-shapediff" }
 
 [dev-dependencies]
 occt-bnd = { path = "../occt-bnd" }

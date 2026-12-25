@@ -9,9 +9,9 @@ use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
 use occt_brepbuilder::MakeFace;
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_extrema2::brep_extrema::DistShapeShape;
+use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
-use occt_extrema2::int_cs::curves_face::CurvesFaceIntersector;
+use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_geom::{HSurface, Plane, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Lin, Pnt};
 use occt_topo::{Face, Shape, ShapeEnum, State};
@@ -56,6 +56,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let formula = parse(&format!("({} {} {})", text(1)?, text(2)?, text(3)?)).and_then(|n| Body::new(&n));
             measure(&boolean(operation, vec![a, b])?, "", formula.ok().as_ref());
         }
+        "ds" => crate::ds::run(arguments)?,
         "gap" => {
             let gap = DistShapeShape::new(&shape(1)?, &shape(2)?, ExtFlag::MinMax, ExtAlgo::Grad, 1)?.value()?;
             say!("gap {gap:.9}");
@@ -76,7 +77,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             say!("value {:.9}", occt_io::read_stl(&std::fs::read(text(2)?)?)?.signed_volume().abs());
         }
         "breptext" => {
-            std::fs::write(text(2)?, occt_brepbuilder::brep_write::write(&shape(1)?))?;
+            std::fs::write(text(2)?, occt_topo::brep_tools::write(&shape(1)?))?;
             measure(&occt_shapediff::read_file(std::path::Path::new(text(2)?))?, "", known(1).ok().as_ref());
         }
         "section" => {
@@ -108,10 +109,8 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
             let (seen, hidden) = drawing::lengths(shape(1)?, Dir::new(number(2)?, number(3)?, number(4)?)?)?;
             say!("text {seen:.4}/{hidden:.4}");
         }
-        "tightbox" => {
-            say_box(&shape(1)?);
-            return Err("not ported: BRepBndLib::AddOptimal".into());
-        }
+        "tightbox" => say_box(&shape(1)?),
+        "ds" => crate::ds::run(arguments)?,
         "strip" => {
             say!("truth_area 615.677730"); // Its width times the length of its edge, added up from chords.
             let s = strip_of_issue_162()?;
