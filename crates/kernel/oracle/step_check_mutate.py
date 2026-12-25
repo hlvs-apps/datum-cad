@@ -394,7 +394,7 @@ def as_other_programs(rs):
 
 
 FLAG, FAR, PROGRAMS = [one_flag], [far_number], [as_other_programs]
-kinds = PROGRAMS if "--programs" in files else [rounded] if "--rounded" in files else FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
+kinds = PROGRAMS if "--programs" in files else [rounded] if "--rounded" in files else [without_pcurves] if "--bare" in files else FLAG if "--flag" in files else FAR if "--far" in files else SAME if "--same" in files else SLOPPY if "--sloppy" in files else ODD
 each = "--each" in files  # Every file once, NAME.stp becomes NAME.SEED.stp.
 files = [f for f in files if not f.startswith("--")]
 for i in range(len(files) if each else n):
