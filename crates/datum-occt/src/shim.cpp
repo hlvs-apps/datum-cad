@@ -1814,6 +1814,10 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
       if (sections > 64) sections = 64;
       BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
                                       /*ruled=*/Standard_True);
+      // The sections are copies, so each corner goes to its own image. OCCT's check would start each section at the
+      // corner nearest to the start of the one before: from a third of a tooth per section on that is another
+      // corner, and the teeth come out up to 1.5 % too large.
+      loft.CheckCompatibility(Standard_False);
       const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
       for (int i = 0; i <= sections; ++i) {
         const double f = static_cast<double>(i) / static_cast<double>(sections);
