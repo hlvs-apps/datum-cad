@@ -29,7 +29,7 @@ pub mod ext_ss;
 pub mod func_ps;
 pub mod gcpnts;
 #[doc(hidden)]
-pub mod gcpnts_td;
+pub use occt_brepadaptor::gcpnts as gcpnts_td;
 pub mod gen_ext_cc;
 pub mod gen_ext_ps;
 pub mod gen_ext_cs;

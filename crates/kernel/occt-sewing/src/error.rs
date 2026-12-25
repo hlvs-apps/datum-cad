@@ -48,6 +48,12 @@ from_err!(occt_classify::Error, Classify);
 from_err!(occt_approx2::Error, Approx2);
 from_err!(occt_brepbuilder2::Error, Builder);
 
+impl From<occt_brepbuilder2::gcpnts::Error> for Error {
+    fn from(e: occt_brepbuilder2::gcpnts::Error) -> Self {
+        Error::Builder(e.into())
+    }
+}
+
 impl Error {
     /// True for an error that stands for a part of OCCT not ported (here or in a crate below): such an error must
     /// surface, never be swallowed the way OCCT's try/catch blocks swallow its exceptions.

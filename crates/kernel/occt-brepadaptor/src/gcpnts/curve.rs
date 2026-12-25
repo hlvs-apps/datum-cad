@@ -8,7 +8,7 @@
 //!
 //! Evaluation can raise (offset curves: Geom_UndefinedDerivative), so everything returns `Result`.
 
-use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor};
+use crate::{Curve2dAdaptor, CurveAdaptor};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorCurve, GeomCurve, Shape};
 use occt_gp::{Pnt, Vec3, XYZ};

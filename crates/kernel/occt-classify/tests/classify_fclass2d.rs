@@ -85,3 +85,33 @@ fn classify_fclass2d() {
     agree.assert_within("classify_fclass2d", 0);
     assert_eq!(mism, 0);
 }
+
+/// Faces narrower than the first polygon follows them (oracle/classify_thin.cpp).
+#[test]
+fn thin_faces() {
+    let (mut points, mut bad) = (0, Vec::new());
+    for c in golden("classify_thin") {
+        let name = c["name"].as_str().unwrap();
+        let face = Face::from_shape_unchecked(occt_topo::brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape);
+        let fc = FClass2d::new(&face, 1e-7).unwrap();
+        if code(fc.perform_infinite_point()) != f(&c["inf"]) {
+            bad.push(format!("{name}: infinite point"));
+        }
+        for p in c["p"].as_array().unwrap() {
+            points += 1;
+            let q = fs(p);
+            let pt = Pnt2d::new(q[0], q[1]);
+            let r = [
+                code(fc.perform(&pt, false)),
+                code(fc.perform(&pt, true)),
+                code(fc.test_on_restriction(&pt, 1e-5, false)),
+            ];
+            if r[..] != q[2..] {
+                bad.push(format!("{name}: {r:?} at {:?}, OCCT {:?}", &q[..2], &q[2..]));
+            }
+        }
+    }
+    eprintln!("classify_thin: {points} points, {} different", bad.len());
+    bad.iter().take(20).for_each(|b| eprintln!("  {b}"));
+    assert!(points > 0 && bad.is_empty());
+}

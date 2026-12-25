@@ -52,8 +52,8 @@ pub(crate) fn tshape_key(s: &Shape) -> usize {
 /// Wraps a `BRepAdaptorCurve` so it implements `occt_brepbuilder2::gcpnts::curve::GcCurve`.
 pub(crate) struct GcBRepCurve(pub(crate) BRepAdaptorCurve);
 
-fn b2_err(e: impl std::fmt::Display) -> occt_brepbuilder2::Error {
-    occt_brepbuilder2::Error::Failure(Box::leak(e.to_string().into_boxed_str()))
+fn b2_err(e: impl std::fmt::Display) -> occt_brepadaptor::Error {
+    occt_brepadaptor::Error::Failure(Box::leak(e.to_string().into_boxed_str()))
 }
 
 impl GcCurve for GcBRepCurve {
@@ -70,57 +70,57 @@ impl GcCurve for GcBRepCurve {
     fn get_type(&self) -> CurveType {
         self.0.get_type()
     }
-    fn nb_intervals(&self, s: GeomShape) -> occt_brepbuilder2::Result<i32> {
+    fn nb_intervals(&self, s: GeomShape) -> occt_brepadaptor::Result<i32> {
         self.0.nb_intervals(s).map_err(b2_err)
     }
-    fn intervals(&self, s: GeomShape) -> occt_brepbuilder2::Result<Vec<f64>> {
+    fn intervals(&self, s: GeomShape) -> occt_brepadaptor::Result<Vec<f64>> {
         self.0.intervals(s).map_err(b2_err)
     }
-    fn resolution(&self, r: f64) -> occt_brepbuilder2::Result<f64> {
+    fn resolution(&self, r: f64) -> occt_brepadaptor::Result<f64> {
         self.0.resolution(r).map_err(b2_err)
     }
-    fn is_periodic(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_periodic(&self) -> occt_brepadaptor::Result<bool> {
         self.0.is_periodic().map_err(b2_err)
     }
-    fn is_rational(&self) -> occt_brepbuilder2::Result<bool> {
+    fn is_rational(&self) -> occt_brepadaptor::Result<bool> {
         if self.0.is_3d_curve() {
             GcCurve::is_rational(self.0.curve())
         } else {
             Ok(false)
         }
     }
-    fn degree(&self) -> occt_brepbuilder2::Result<i32> {
+    fn degree(&self) -> occt_brepadaptor::Result<i32> {
         if self.0.is_3d_curve() {
             GcCurve::degree(self.0.curve())
         } else {
             self.0.degree().map_err(b2_err)
         }
     }
-    fn nb_poles(&self) -> occt_brepbuilder2::Result<i32> {
+    fn nb_poles(&self) -> occt_brepadaptor::Result<i32> {
         if self.0.is_3d_curve() {
             GcCurve::nb_poles(self.0.curve())
         } else {
             self.0.nb_poles().map_err(b2_err)
         }
     }
-    fn circle_radius(&self) -> occt_brepbuilder2::Result<f64> {
+    fn circle_radius(&self) -> occt_brepadaptor::Result<f64> {
         self.0.circle().map(|c| c.radius()).map_err(b2_err)
     }
-    fn d0(&self, u: f64) -> occt_brepbuilder2::Result<Pnt> {
+    fn d0(&self, u: f64) -> occt_brepadaptor::Result<Pnt> {
         self.0.d0(u).map_err(b2_err)
     }
-    fn d1(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3)> {
+    fn d1(&self, u: f64) -> occt_brepadaptor::Result<(Pnt, Vec3)> {
         let d = self.0.d1(u).map_err(b2_err)?;
         Ok((d.p, d.d1))
     }
-    fn d2(&self, u: f64) -> occt_brepbuilder2::Result<(Pnt, Vec3, Vec3)> {
+    fn d2(&self, u: f64) -> occt_brepadaptor::Result<(Pnt, Vec3, Vec3)> {
         let d = self.0.d2(u).map_err(b2_err)?;
         Ok((d.p, d.d1, d.d2))
     }
-    fn dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn dn(&self, u: f64, n: i32) -> occt_brepadaptor::Result<Vec3> {
         self.0.dn(u, n).map_err(b2_err)
     }
-    fn bezier_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bezier_facts(&self) -> occt_brepadaptor::Result<PolyFacts> {
         if self.0.is_3d_curve() {
             GcCurve::bezier_facts(self.0.curve())
         } else {
@@ -133,7 +133,7 @@ impl GcCurve for GcBRepCurve {
             })
         }
     }
-    fn bspline_facts(&self) -> occt_brepbuilder2::Result<PolyFacts> {
+    fn bspline_facts(&self) -> occt_brepadaptor::Result<PolyFacts> {
         if self.0.is_3d_curve() {
             GcCurve::bspline_facts(self.0.curve())
         } else {
@@ -146,7 +146,7 @@ impl GcCurve for GcBRepCurve {
             })
         }
     }
-    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bezier_dn(&self, u: f64, n: i32) -> occt_brepadaptor::Result<Vec3> {
         if self.0.is_3d_curve() {
             GcCurve::bezier_dn(self.0.curve(), u, n)
         } else {
@@ -154,7 +154,7 @@ impl GcCurve for GcBRepCurve {
             bz.dn(u, n).map_err(b2_err)
         }
     }
-    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepbuilder2::Result<Vec3> {
+    fn bspline_dn(&self, u: f64, n: i32) -> occt_brepadaptor::Result<Vec3> {
         if self.0.is_3d_curve() {
             GcCurve::bspline_dn(self.0.curve(), u, n)
         } else {

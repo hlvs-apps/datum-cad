@@ -17,3 +17,6 @@ pub use curve::{GcCurve, PolyFacts};
 pub use deflection::{CPntsUniformDeflection, QuasiUniformDeflection, UniformDeflection};
 pub use tangential::TangentialDeflection;
 pub use uniform_abscissa::{QuasiUniformAbscissa, UniformAbscissa};
+
+/// GCPnts fails with the errors of the adaptors.
+pub use crate::{Error, Result};

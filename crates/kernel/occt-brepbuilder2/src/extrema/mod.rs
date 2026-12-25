@@ -12,7 +12,7 @@ use occt_geom::{CurveType, GeomCurve, Shape};
 use occt_gp::{Pnt, Vec3};
 
 use crate::gcpnts::{GcCurve, PolyFacts};
-use crate::{Error, Result};
+use occt_brepadaptor::{Error, Result};
 
 /// An Extrema_CurveTool as a GCPnts curve.
 pub struct ToolCurve<'a, C: CurveTool + ?Sized>(pub &'a C);

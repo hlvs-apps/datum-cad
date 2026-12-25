@@ -18,14 +18,20 @@ pub enum Error {
     Construction(&'static str),
     /// Standard_Failure.
     Failure(&'static str),
+    /// StdFail_NotDone: the result of an algorithm that did not succeed.
+    NotDone(&'static str),
     /// An exception from Geom / GeomAdaptor.
     Geom(occt_geom::Error),
     /// An exception from gp.
     Gp(occt_gp::Error),
+    /// An exception from math.
+    Math(occt_math::Error),
     /// An exception from TopoDS / BRep.
     Topo(occt_topo::Error),
     /// An exception from Bnd / BRepTools::UVBounds.
     Bnd(occt_bnd::Error),
+    /// An exception from Extrema.
+    Extrema(occt_extrema::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -43,6 +49,16 @@ impl From<occt_geom::Error> for Error {
 impl From<occt_gp::Error> for Error {
     fn from(e: occt_gp::Error) -> Self {
         Error::Gp(e)
+    }
+}
+impl From<occt_math::Error> for Error {
+    fn from(e: occt_math::Error) -> Self {
+        Error::Math(e)
+    }
+}
+impl From<occt_extrema::Error> for Error {
+    fn from(e: occt_extrema::Error) -> Self {
+        Error::Extrema(e)
     }
 }
 impl From<occt_topo::Error> for Error {
