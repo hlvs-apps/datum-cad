@@ -53,7 +53,7 @@ fn hole(w: Wire) -> Wire {
 #[test]
 fn faces_with_round_holes() {
     let only = std::env::var("CASE").ok();
-    let sq = |r: f64| ngon(4, r, 0.0, 0.0, 0.78539816339744831);
+    let sq = |r: f64| ngon(4, r, 0.0, 0.0, std::f64::consts::FRAC_PI_4);
     let cases: Vec<(&str, Face, Vec<f64>)> = vec![
         ("circle", face(&circle(7.0, 1.0, 2.0, true), &[]), vec![1.0, -1.0, -6.0]),
         ("clockwise circle", face(&hole(circle(7.0, 1.0, 2.0, false)), &[]), vec![1.0, -1.0]),
