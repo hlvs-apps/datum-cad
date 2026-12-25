@@ -22,12 +22,13 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# They draw without a window.
+datum-render = { path = "../datum-render", features = ["offscreen"] }
 # The tests make the scenes they show.
 datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 # The example opens a window; the app's own native features are the packaging's business.
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
-pollster = "1"
 png = "0.18"
 # The version ewebsock uses natively.
 tungstenite = "0.24"

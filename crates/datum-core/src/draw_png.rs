@@ -68,7 +68,7 @@ fn to_px(mm: f64, dim: u32) -> i64 {
 ///  - **Any raster:** 8-bit **RGB** (PNG color_type 2, 3 bytes/px) — each shaded view's
 ///    raster is BLITTED (nearest-neighbour) into its placed sheet rect, then the labels +
 ///    border + title block are drawn in BLACK on top. A shaded view draws NO wireframe
-///    (the raster already carries shaded surfaces + black edges from OCCT).
+///    (the raster already carries shaded surfaces + black edges).
 ///
 /// The raster is `w = round(sheet_w * PX_PER_MM) × h = round(sheet_h * PX_PER_MM)` px,
 /// initialised white. Every [`LineP`]/[`RectP`] edge is black via integer Bresenham; every

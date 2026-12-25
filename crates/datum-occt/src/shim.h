@@ -433,26 +433,6 @@ struct OcctCtx {
   // complex to offset). Any failure throws (-> a Rust Err), never a crash.
   std::size_t offset_shape(std::size_t h, double dist);
 
-  // OFFSCREEN SHADED RENDER of solid `h` along the view direction `(dx, dy, dz)`,
-  // page-up `(ux, uy, uz)`, into a `w` x `hgt` RGB raster (`w*hgt*3` bytes, ROW-MAJOR
-  // top-down, exactly R,G,B per pixel). The `--color` path of `datum draw`: OCCT's REAL
-  // renderer (V3d_View::ToPixMap over an OpenGl_GraphicDriver), so holes, shading, and
-  // hidden-surface removal are all correct in ONE pass — replacing the broken
-  // painter's-fill `project_faces`. Each SOLID (TopExp_Explorer; the shape itself when it
-  // has none) is displayed as its own AIS_Shape in AIS_Shaded with a soft palette color
-  // (indexed by solid order, so a 2-gear compound shows 2 colors) and crisp BLACK
-  // face-boundary edges; the camera is orthographic on a WHITE background, framed by
-  // FitAll. Pixels are read format-agnostically via Image_PixMap::PixelColor (RGB vs
-  // RGBA is handled transparently) and emitted as RGB. GL / V3d is NOT thread-safe, so
-  // the whole body runs under a process-wide mutex (cargo test runs in parallel). Guards:
-  // finite non-zero direction; w > 0 && hgt > 0; a non-null solid. Any GL/OCCT failure
-  // throws (-> a Rust Err), never a crash. Determinism caveat: a GPU render is
-  // per-machine reproducible, NOT byte-identical across drivers — the SAME category the
-  // OCCT measurements already accept (tests assert structure, never cross-platform bytes).
-  rust::Vec<std::uint8_t> render_shaded(std::size_t h, double dx, double dy,
-                                        double dz, double ux, double uy, double uz,
-                                        std::size_t w, std::size_t hgt, rust::Str display);
-
   // HOLLOW solid `h` to a uniform wall `thickness` (mm), removing the faces named by
   // `open_faces` so the cavity opens. `open_faces` is interleaved
   // [px,py,pz, nx,ny,nz, …] — each a centroid + outward normal RESOLVED by
@@ -947,15 +927,9 @@ double spline_outside(rust::Slice<const double> poles, std::size_t columns,
 // TESTS: how many shapes the operand facts (`SolidFacts`) last dropped on this thread held.
 std::uint64_t last_facts_shapes();
 rust::String occt_version();
-// Whether `render_shaded` draws through X11 / GLX (`DATUM_RENDER_XW`: Linux, FreeBSD) and so
-// needs an X display; false where OCCT's GL driver uses the platform's own (macOS: Cocoa).
-bool render_uses_x11();
 // The XCAF documents open in the process-wide application session (the tests' leak check:
 // every STEP read / named or assembly write closes its document, also when it throws).
 std::size_t xcaf_open_documents();
-// The MIT-MAGIC-COOKIE-1 every later X connection of the process presents (Xlib's
-// XSetAuthorization): datum's private Xvfb requires it (`display.rs`). A no-op without Xlib.
-void set_x_authorization(rust::Slice<const std::uint8_t> cookie);
 
 // Import readers (Pillar 5) — FREE functions (see the note in `OcctCtx`). Read a
 // foreign B-rep from `path` into `ctx`'s arena, returning {handle, content_hash}:

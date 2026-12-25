@@ -104,7 +104,7 @@
 These extend the M11 `datum draw` slice (deterministic 4 HLR views + title block). **Phase 2a
 shipped:** `datum draw -o out.{svg|pdf|png}` — PDF + PNG (image) export alongside SVG (one shared
 `SheetLayout`, all three byte-deterministic). **Phase 2 (cont.) shipped:** **hidden (dashed) lines**
-and an opt-in **OCCT shaded `--color` render** (real holes / shading / HSR). **Remaining Phase-2:** fit/GD&T callouts, the
+and an opt-in **shaded `--color` render** (real holes / shading / HSR). **Remaining Phase-2:** fit/GD&T callouts, the
 `drawing { view … }` grammar, per-feature dimension lines, and section/detail views. Each is derived
 from the drawings spec §7 (`.context/m11-drawings-spec.md`).
 
@@ -134,26 +134,11 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1 wk → CC a session (front-end-only, no IR-geometry change; mirrors the M9 grammar work)._  
   _Source: M11 drawings spec §7(a)._
 
-- **[P3] `--color` shaded-render hardening (pre-landing review follow-ups)**  
-  **Priority:** P3  
-  Non-blocking findings from the `/ship` adversarial review of the `render_shaded` (`--color`) path
-  (the default line drawing is clean). All on the GPU-render path:  
-  • **Honor `Image_PixMap::IsTopDown()`** — `render_shaded` reads `PixelColor(x,y)` top-down; if a
-  future OCCT hands back a bottom-up buffer the shaded view flips silently (visually upright today).
-  Assert/flip on the flag. _(viewer_render.cpp, the pixel readback.)_  
-  • **GL-context lifecycle** — a driver/viewer/view/context is created per view per call (relying on
-  `Handle` destruction). Fine for the CLI one-shot; confirm no leak / reuse the context if `draw
-  --color` is ever called in a long-lived/loop process. _(viewer_render.cpp `render_shaded`.)_  
-  • **Dimension cap** — `render_shaded(w,hgt)` accepts arbitrary `u32`; `w*hgt*3` has no overflow
-  guard (the CLI only passes bounded A4 sizes). Reject sizes above a sane max. _(viewer_render.cpp / the
-  OcctBackend wrapper.)_  
-  _Source: M11 `/ship` pre-landing review (Claude + Codex)._
-
 - **[P3] The no-OCCT CLI prints uncoded errors**  
   **Priority:** P3  
   `datum draw` (and the other kernel commands) of a `--no-default-features` build prints an **uncoded**
-  "built without OCCT" error + exit 1, so the documented stub codes `E0414`/`E0416` are unreachable
-  via the CLI (they only fire when datum-core's StubBackend is driven directly). Align the docs or
+  "built without OCCT" error + exit 1, so the documented stub code `E0414` is unreachable
+  via the CLI (it only fires when datum-core's StubBackend is driven directly). Align the docs or
   surface the code from the CLI no-OCCT path.  
   _Source: M11 `/ship` pre-landing review (Codex)._
 

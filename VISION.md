@@ -69,8 +69,8 @@ seeds of tolerance semantics: ISO fit classes (`H7/g6`, `fit.rs`), dimensioned
 quantities, `obligation(...)` predicates measured against real geometry, and
 norm-part interfaces. The sheet now also draws **hidden (dashed) lines** (an
 occluded bore shows dashed in its edge-on views, via the `HCompound` channel of
-`project_hlr`) and an opt-in **`--color`** mode that is a real **OpenCascade shaded
-render** (offscreen `V3d_View::ToPixMap`): correct shading, hidden-surface removal,
+`project_hlr`) and an opt-in **`--color`** mode that is a real **shaded render**
+by the viewer's own renderer: correct shading, hidden-surface removal,
 and **real holes** (a bore is an actual hole, not a black edge over a fill), each
 solid in its own per-part color — embedded as a raster in all three formats. (It is
 a GPU render, deterministic per-machine but not cross-platform byte-stable; the

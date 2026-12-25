@@ -226,7 +226,7 @@ jobs:
       PACKAGES: >-
         acl libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
         libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
-        libgmsh4.14 xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers
+        libgmsh4.14 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
       matrix:

@@ -15,6 +15,8 @@ pub mod flag {
     pub const MARKED: u8 = 8;
     pub const SMOOTH: u8 = 16;
     pub const MOVING: u8 = 32;
+    /// Only for edges: drawn in full, however little room there is around it.
+    pub const OUTLINE: u8 = 64;
 }
 
 /// Colour and marks of every face and edge.

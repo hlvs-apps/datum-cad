@@ -18,6 +18,8 @@ datum-param = { path = "../datum-param" }
 # The wire types of the viewer (src/display/, src/serve/, src/mcp/).
 datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 datum-occt = { path = "../datum-occt", optional = true }
+# The pictures: shaded drawings, and those whose colours a legend names.
+datum-render = { path = "../datum-render", features = ["pictures"], optional = true }
 serde_json.workspace = true
 serde.workspace = true
 # Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
@@ -63,13 +65,15 @@ wasm-bindgen-cli-support = "=0.2.130"
 # get a CLI that still compiles and `check`s on a machine without OCCT (the
 # `build` subcommand then exits with a clear "built without OCCT" message).
 default = ["occt"]
-occt = ["dep:datum-occt"]
+occt = ["dep:datum-occt", "dep:datum-render"]
 
 # Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
 # snapshot per `datum check` case; console strips ariadne's ANSI styling for the
 # readable section; sha2 fingerprints the raw bytes so the contract stays byte-exact.
 [dev-dependencies]
 insta = "1"
+# The viewer's camera and what it sees, to hold the pictures and the exact answers against.
+datum-render = { path = "../datum-render" }
 console = "0.16"
 sha2 = "0.10"
 # The browser's end of the viewer socket, in the server's tests.

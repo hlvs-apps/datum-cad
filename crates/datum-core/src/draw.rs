@@ -24,11 +24,33 @@ use crate::geom::{EdgeKind, GeometryBackend, GeometryError, GeometryResult, Hand
 use crate::ir::format_value;
 
 /// Pixels per millimetre for shaded raster renders — a fixed 4 px/mm, the same scale the
-/// PNG serializer ([`crate::draw_png`]) rasterises at, so a view's OCCT render is sized to
+/// PNG serializer ([`crate::draw_png`]) rasterises at, so a view's picture is sized to
 /// match its placed sheet slot. Kept here (not imported) so the no-default-features build
 /// of this module needs nothing from the renderers; the PNG module keeps its own private
 /// copy for its line raster.
 const PX_PER_MM: f64 = 4.0;
+
+/// The room (pixels) a shaded view has around the box of its lines, so that a line on its outline
+/// is not cut in half.
+const PICTURE_ROOM: f64 = 2.0;
+
+/// The shaded picture a sheet wants of one view: orthographic, on white, the eye on the
+/// [`ViewDir::dir`] side with [`ViewDir::up`] up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewPicture {
+    pub view: ViewDir,
+    /// The point (mm, in the part's frame) in the middle of the picture.
+    pub center: [f64; 3],
+    /// So much of the part (mm) is between the lower and the upper edge.
+    pub height: f64,
+    /// Pixels.
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Draws a [`ViewPicture`] of a shape as `w * h * 3` RGB bytes, row by row from the top
+/// (`datum-render`; the compiler has no renderer of its own).
+pub type Shade<'a, B> = &'a mut dyn FnMut(&mut B, Handle, &ViewPicture) -> GeometryResult<Vec<u8>>;
 
 /// A standard orthographic / pictorial view direction. Fixed set for Phase 1.
 ///
@@ -226,7 +248,7 @@ pub fn parse_section_spec(spec: &str) -> Result<SectionSpec, String> {
     Ok(SectionSpec { axis, offset })
 }
 
-/// A raw RGB raster image — the bytes of a shaded OCCT render (M11 — `datum draw
+/// A raw RGB raster image — the bytes of a shaded picture (M11 — `datum draw
 /// --color`). `rgb` is `w * h * 3` bytes, row-major, top-down (one byte each for R, G, B
 /// per pixel). The renderers blit/embed it into the view's placed sheet rect.
 #[derive(Clone, Debug, PartialEq)]
@@ -438,34 +460,33 @@ pub fn project_drawing(
 ) -> GeometryResult<(Drawing, Vec<String>)> {
     // The wireframe-only path: no shaded render (so existing callers / the no-`--color`
     // CLI path are byte-for-byte unchanged).
-    project_drawing_with(backend, root, title, version, false)
+    project_drawing_with(backend, root, title, version, None)
 }
 
 /// Project the four Phase-1 views of `root` like [`project_drawing`], OPTIONALLY also
 /// rendering each view as a SHADED raster (M11 — `datum draw --color`).
 ///
 /// The HLR edge projection ALWAYS runs (the line geometry sizes the layout slots and is
-/// the default render mode). When `shaded` is true, each view ALSO calls
-/// [`render_shaded`](GeometryBackend::render_shaded) at the pixel size of its placed sheet
-/// slot (`slot_mm × PX_PER_MM`), and the resulting raster is stored on
-/// [`ProjectedView::shaded`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
+/// the default render mode). With `shade`, each view is ALSO drawn by it at the pixel size and
+/// at the scale of its placed sheet slot, so that the picture lies where the lines would and
+/// what is drawn on top fits it; the raster is stored on [`ProjectedView::shaded`]. Like the edge projection it is PER-VIEW RESILIENT: an `Err`
 /// (e.g. the stub / no-kernel path, or a single view that fails) leaves `shaded = None`
-/// for that view plus a `note:` warning — never a hard failure. When `shaded` is false
+/// for that view plus a `note:` warning — never a hard failure. Without `shade`
 /// (the default [`project_drawing`] path), no render runs and every view's `shaded` is
 /// `None`, so the output is identical to the wireframe-only drawing. In shaded mode the
 /// renderers draw the RASTER (not the lines).
 ///
-/// But if `shaded` was requested and EVERY view fails to render (no kernel / no GL in a
-/// headless run) so not one raster is produced, that is the hard error **E0471** — never a
+/// But if `shade` was given and EVERY view fails to render (no graphics device) so not one
+/// raster is produced, that is the hard error **E0471** — never a
 /// silent degrade to a grayscale line drawing claiming `--color` succeeded. The first
 /// shaded-render warning is carried into the message so the user sees why. A PARTIAL
 /// failure (≥1 view rendered) stays `Ok` (resilient, warnings surfaced as notes).
-pub fn project_drawing_with(
-    backend: &mut impl GeometryBackend,
+pub fn project_drawing_with<B: GeometryBackend>(
+    backend: &mut B,
     root: Handle,
     title: String,
     version: String,
-    shaded: bool,
+    shade: Option<Shade<'_, B>>,
 ) -> GeometryResult<(Drawing, Vec<String>)> {
     let mut views: Vec<ProjectedView> = Vec::with_capacity(PHASE1_VIEWS.len());
     let mut warnings: Vec<String> = Vec::new();
@@ -509,11 +530,11 @@ pub fn project_drawing_with(
 
     // Shaded second pass (M11 `--color`): the line geometry now sizes each view's placed
     // slot, so render each view at that slot's PIXEL size. We lay out a provisional drawing
-    // (with no rasters yet) to read each view's placed sheet rect, then render to that
-    // aspect. Per-view resilient: an Err leaves `shaded = None` + a warning, mirroring the
+    // (with no rasters yet) to read each view's placed sheet rect, then render what the sheet
+    // shows there. Per-view resilient: an Err leaves `shaded = None` + a warning, mirroring the
     // edge pass. The HLR edges still exist, so a shaded view carries BOTH the raster and
     // the line bbox (the layout sizes slots from the lines).
-    if shaded {
+    if let Some(shade) = shade {
         // Remember how many warnings predate the shaded pass, so the all-fail guard below
         // can report the FIRST shaded-render warning (the reason colour rendering failed),
         // not an earlier edge-projection note.
@@ -534,23 +555,15 @@ pub fn project_drawing_with(
         };
         let provisional_layout = provisional.layout();
         for view in views.iter_mut() {
-            // The placed slot rect (mm) for this view, from the provisional layout.
-            let Some((_x, _y, w_mm, h_mm)) = provisional_layout
-                .sections
-                .iter()
-                .find(|s| s.kind == SectionKind::View(view.dir))
-                .and_then(|s| s.placed)
+            let section = (provisional_layout.sections.iter())
+                .find(|s| s.kind == SectionKind::View(view.dir));
+            let Some(picture) = section.and_then(|s| picture_of(view, s, provisional_layout.scale))
             else {
                 // An empty view (no placed geometry) gets no raster — just its label.
                 continue;
             };
-            // Target pixel size from the slot's mm size × PX_PER_MM, at least 1 px so a
-            // sliver view never asks the kernel for a zero-size buffer.
-            let w_px = ((w_mm * PX_PER_MM).round() as i64).max(1) as u32;
-            let h_px = ((h_mm * PX_PER_MM).round() as i64).max(1) as u32;
-            let (dx, dy, dz) = view.dir.dir();
-            let (ux, uy, uz) = view.dir.up();
-            match backend.render_shaded(root, dx, dy, dz, ux, uy, uz, w_px, h_px) {
+            let (w_px, h_px) = (picture.w, picture.h);
+            match shade(backend, root, &picture) {
                 Ok(rgb) if rgb.len() == (w_px as usize) * (h_px as usize) * 3 => {
                     view.shaded = Some(RasterImage {
                         w: w_px,
@@ -579,7 +592,7 @@ pub fn project_drawing_with(
         }
 
         // ALL-SHADED-FAIL guard (the no-silent-failure invariant): `--color` was requested
-        // but NOT ONE view produced a raster (e.g. no kernel / no GL in a headless run).
+        // but NOT ONE view produced a raster (e.g. no graphics device).
         // Returning Ok here would ship a grayscale line drawing while the CLI prints
         // "(colored)" and exits 0 — a wrong artifact claiming success. So this is a hard
         // error, with the FIRST shaded-render warning carried into the message so the user
@@ -593,7 +606,7 @@ pub fn project_drawing_with(
                 .map(String::as_str)
                 .unwrap_or("no view produced a shaded raster");
             return Err(GeometryError::new(format!(
-                "--color shaded render failed for every view (no kernel/GL available): {first}"
+                "--color shaded render failed for every view: {first}"
             ))
             .with_code("E0471"));
         }
@@ -621,6 +634,24 @@ pub fn project_drawing_with(
         sections: Vec::new(),
     };
     Ok((drawing, warnings))
+}
+
+/// The picture that belongs at the place of `view` on the sheet, where it is `placed` at `scale`.
+fn picture_of(view: &ProjectedView, placed: &LayoutSection, scale: f64) -> Option<ViewPicture> {
+    let (x, y, w, h) = placed.placed?;
+    // One corner that is known in both: the lines of a view are in the order of its segments.
+    let (on_part, on_sheet) = (view.segments.first()?.a, placed.lines.first()?);
+    let page_x = on_part.0 + (x + 0.5 * w - on_sheet.x1) / scale;
+    let page_y = on_part.1 - (y + 0.5 * h - on_sheet.y1) / scale;
+    let [right, up] = page_axes(view.dir.dir(), view.dir.up());
+    let px = |mm: f64| ((mm * PX_PER_MM).round() as i64).max(1) as u32;
+    Some(ViewPicture {
+        view: view.dir,
+        center: std::array::from_fn(|k| page_x * right[k] + page_y * up[k]),
+        height: h / scale,
+        w: px(w),
+        h: px(h),
+    })
 }
 
 /// The overall extents along X/Y/Z from the TIGHT box (a reported dimension: the
@@ -1224,10 +1255,15 @@ fn project_to_page(view: ViewDir, p: [f64; 3]) -> (f64, f64) {
 /// the shared math behind [`project_to_page`] and the section views (the HLR projector's
 /// `gp_Ax2(origin, dir, up × dir)` frame). Total: a degenerate frame yields `(0, 0)`.
 fn frame_project(dir: (f64, f64, f64), up: (f64, f64, f64), p: [f64; 3]) -> (f64, f64) {
+    let [x, y] = page_axes(dir, up);
+    (dot3(p, x), dot3(p, y))
+}
+
+/// Page-X and page-Y of that frame.
+fn page_axes(dir: (f64, f64, f64), up: (f64, f64, f64)) -> [[f64; 3]; 2] {
     let d = normalize3([dir.0, dir.1, dir.2]);
     let x = normalize3(cross3([up.0, up.1, up.2], d));
-    let y = cross3(d, x); // unit: d ⊥ x, both unit
-    (dot3(p, x), dot3(p, y))
+    [x, cross3(d, x)] // unit: d ⊥ x, both unit
 }
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1705,14 +1741,11 @@ impl Drawing {
 
             // The placed sheet rect (mm, top-left origin, Y-down) of this view — where the
             // shaded raster goes. Derived from the placed line bbox; `None` for an empty
-            // view. Quantized like every other coordinate so the layout stays deterministic.
+            // view. On whole pixels, so that a PNG takes the raster over as it is.
             let placed = placed_bbox.map(|(lx, ly, hx, hy)| {
-                (
-                    crate::geom::quantize(lx),
-                    crate::geom::quantize(ly),
-                    crate::geom::quantize(hx - lx),
-                    crate::geom::quantize(hy - ly),
-                )
+                let from = |mm: f64| ((mm * PX_PER_MM).floor() - PICTURE_ROOM) / PX_PER_MM;
+                let to = |mm: f64| ((mm * PX_PER_MM).ceil() + PICTURE_ROOM) / PX_PER_MM;
+                (from(lx), from(ly), to(hx) - from(lx), to(hy) - from(ly))
             });
 
             // The view label, centered horizontally on the view's PLACED bbox center-x,
@@ -2023,15 +2056,16 @@ mod tests {
         /// `Some(ext)` ⇒ `bounding_extent` returns `Ok(ext)`; `None` ⇒ it errors (the
         /// overall=None path).
         extent: Option<f64>,
-        /// `true` ⇒ `render_shaded` returns a known FIXED RGB buffer of the requested size
-        /// (the recognizable mock pattern); `false` ⇒ it returns an `Err` (the no-render
-        /// path). Used by the `--color` (shaded) tests. The render is a deterministic
-        /// function of `(w, hgt)`, so the renderer logic is tested deterministically.
-        render: bool,
     }
 
     /// The single mock-render fill color (so a sheet pixel can be checked against it).
     const MOCK_RENDER_RGB: (u8, u8, u8) = (0x11, 0x88, 0xCC);
+
+    /// A renderer that fills the picture with it.
+    fn mock_shade(_: &mut MockBackend, _: Handle, p: &ViewPicture) -> GeometryResult<Vec<u8>> {
+        let (r, g, b) = MOCK_RENDER_RGB;
+        Ok([r, g, b].repeat((p.w as usize) * (p.h as usize)))
+    }
 
     impl MockBackend {
         fn new(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
@@ -2039,18 +2073,6 @@ mod tests {
                 per_view,
                 next: 0,
                 extent,
-                render: false,
-            }
-        }
-
-        /// Build a mock whose `render_shaded` returns a known solid-color RGB buffer of the
-        /// requested size (the shaded-mode tests).
-        fn with_render(per_view: Vec<GeometryResult<Vec<Segment2D>>>, extent: Option<f64>) -> Self {
-            MockBackend {
-                per_view,
-                next: 0,
-                extent,
-                render: true,
             }
         }
     }
@@ -2140,30 +2162,6 @@ mod tests {
                 .get(i)
                 .cloned()
                 .unwrap_or_else(|| Ok(Vec::new()))
-        }
-        // The shaded-render primitive (M11 `--color`): return a known FIXED solid-color RGB
-        // buffer of the requested size, or an Err when rendering is off (the no-render
-        // path). The direction/up vectors are ignored by the mock; the signature is
-        // threaded to match the trait. Because the bytes are a deterministic function of
-        // (w, hgt), the renderer logic is tested deterministically.
-        #[allow(clippy::too_many_arguments)]
-        fn render_shaded(
-            &mut self,
-            _h: Handle,
-            _dx: f64,
-            _dy: f64,
-            _dz: f64,
-            _ux: f64,
-            _uy: f64,
-            _uz: f64,
-            w: u32,
-            hgt: u32,
-        ) -> GeometryResult<Vec<u8>> {
-            if !self.render {
-                return Err(GeometryError::new("mock: rendering disabled"));
-            }
-            let (r, g, b) = MOCK_RENDER_RGB;
-            Ok([r, g, b].repeat((w as usize) * (hgt as usize)))
         }
     }
 
@@ -2596,7 +2594,7 @@ mod tests {
 
     #[test]
     fn project_drawing_with_shaded_builds_rasters_and_placed_rects() {
-        // The `--color` happy path: a mock whose render_shaded returns a known buffer ⇒
+        // The `--color` happy path: a renderer that returns a known buffer ⇒
         // every view carries a shaded raster + a placed rect, and the layout's view sections
         // carry the raster + placed.
         let segs = square_segments(20.0);
@@ -2606,13 +2604,13 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "shaded".to_string(),
             "0.7.3.0".to_string(),
-            true,
+            Some(&mut mock_shade),
         )
         .expect("projection succeeds");
 
@@ -2645,9 +2643,9 @@ mod tests {
     }
 
     #[test]
-    fn project_drawing_with_false_leaves_shaded_none() {
-        // `shaded = false` (the default project_drawing path) ⇒ no render_shaded call ⇒
-        // every view's shaded is None ⇒ no raster in the layout (wireframe-only, unchanged).
+    fn project_drawing_without_a_renderer_leaves_shaded_none() {
+        // No renderer (the default project_drawing path) ⇒ every view's shaded is None ⇒ no
+        // raster in the layout (wireframe-only, unchanged).
         let segs = square_segments(20.0);
         let per_view = vec![
             Ok(segs.clone()),
@@ -2655,19 +2653,18 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        // Even though the mock COULD render, shaded=false must not call it.
-        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "plain".to_string(),
             "0.7.3.0".to_string(),
-            false,
+            None,
         )
         .expect("projection succeeds");
         assert!(
             drawing.views.iter().all(|v| v.shaded.is_none()),
-            "no raster when shaded=false"
+            "no raster without a renderer"
         );
         let layout = drawing.layout();
         assert!(
@@ -2678,7 +2675,7 @@ mod tests {
 
     #[test]
     fn shaded_all_views_fail_is_the_e0471_hard_error() {
-        // `--color` requested but render_shaded ALWAYS errs (no kernel/GL): not one view
+        // `--color` requested but the renderer ALWAYS errs (no graphics device): not one view
         // produces a raster ⇒ the hard error E0471, never a grayscale line drawing claiming
         // success (the no-silent-failure invariant). The message carries the first
         // shaded-render warning so the user sees WHY.
@@ -2689,14 +2686,16 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        // `new` ⇒ render disabled ⇒ render_shaded is always Err, while project_hlr succeeds.
         let mut backend = MockBackend::new(per_view, Some(20.0));
+        let mut no_device = |_: &mut MockBackend, _: Handle, _: &ViewPicture| {
+            Err(GeometryError::new("mock: no graphics device"))
+        };
         let err = project_drawing_with(
             &mut backend,
             Handle(0),
             "no-gl".to_string(),
             "0.7.3.0".to_string(),
-            true,
+            Some(&mut no_device),
         )
         .expect_err("an all-shaded-fail --color render is a hard error");
         assert_eq!(err.code.as_deref(), Some("E0471"));
@@ -2706,7 +2705,7 @@ mod tests {
             err.message,
         );
 
-        // The non-shaded (shaded=false) path is UNAFFECTED: the same backend renders a plain
+        // The non-shaded path is UNAFFECTED: the same backend renders a plain
         // wireframe drawing with no error.
         let segs = square_segments(20.0);
         let per_view = vec![
@@ -2721,7 +2720,7 @@ mod tests {
             Handle(0),
             "no-gl".to_string(),
             "0.7.3.0".to_string(),
-            false,
+            None,
         )
         .expect("the no-color path is unaffected by the all-shaded-fail guard");
         assert!(drawing.views.iter().all(|v| v.shaded.is_none()));
@@ -2737,13 +2736,13 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "shaded".to_string(),
             "0.7.3.0".to_string(),
-            true,
+            Some(&mut mock_shade),
         )
         .expect("projection succeeds");
         let svg = drawing.render_svg();
@@ -2865,13 +2864,13 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "shaded".to_string(),
             "0.7.3.0".to_string(),
-            true,
+            Some(&mut mock_shade),
         )
         .expect("projection succeeds");
         let png = drawing.render_png();
@@ -2913,13 +2912,13 @@ mod tests {
             Ok(segs.clone()),
             Ok(segs),
         ];
-        let mut backend = MockBackend::with_render(per_view, Some(20.0));
+        let mut backend = MockBackend::new(per_view, Some(20.0));
         let (drawing, _w) = project_drawing_with(
             &mut backend,
             Handle(0),
             "shaded".to_string(),
             "0.7.3.0".to_string(),
-            true,
+            Some(&mut mock_shade),
         )
         .expect("projection succeeds");
         let pdf = drawing.render_pdf();

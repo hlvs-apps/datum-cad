@@ -28,6 +28,7 @@ struct Frame {
     marked: vec4<f32>,
     hovered: vec4<f32>,
     moving: vec4<f32>,
+    // w: how much the light is spread, up to 1, where all sides are lit alike.
     top: vec4<f32>,
     bottom: vec4<f32>,
     // The axes of the grid. w: where its origin is along them, relative to origin.
@@ -64,6 +65,8 @@ const HOVERED: u32 = 4u;
 const MARKED: u32 = 8u;
 const SMOOTH: u32 = 16u;
 const MOVING: u32 = 32u;
+// Only for edges.
+const OUTLINE: u32 = 64u;
 const NO_BODY: u32 = 0xffffffffu;
 // Only for caps, which are never hidden.
 const FLIP: u32 = 1u;
@@ -213,7 +216,11 @@ fn shade(normal: vec3<f32>) -> f32 {
     ));
     let key = max(dot(n, vec3<f32>(-0.438, 0.613, 0.657)), 0.0);
     let fill = max(dot(n, vec3<f32>(0.838, 0.157, 0.524)), 0.0);
-    return 0.50 + 0.45 * key + 0.14 * fill;
+    let light = 0.50 + 0.45 * key + 0.14 * fill;
+    if frame.top.w == 0.0 {
+        return light;
+    }
+    return mix(light, 1.0, frame.top.w);
 }
 
 fn tint(color: vec3<f32>, marks: vec4<f32>) -> vec3<f32> {
@@ -239,6 +246,20 @@ fn fs_face(in: FaceOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     // What exceeds the colour itself goes towards white, so tops look lit, not flat.
     let over = max(light - 0.94, 0.0);
     return vec4<f32>(base * min(light, 1.0) + vec3<f32>(over), 1.0);
+}
+
+// The colour as it is, for a picture whose pixels are looked up in a list. Its texture holds whole
+// numbers, so nothing is rounded.
+@fragment
+fn fs_face_flat(in: FaceOut) -> @location(0) vec4<u32> {
+    if cut_away(in.rel, normalize(in.normal)) {
+        discard;
+    }
+    return whole(in.color);
+}
+
+fn whole(color: vec3<f32>) -> vec4<u32> {
+    return vec4<u32>(vec3<u32>(round(color * 255.0)), 255u);
 }
 
 @fragment
@@ -370,8 +391,10 @@ fn vs_edge(
         mm = frame.back.w * max(depth_of(0.5 * (a + b) - frame.origin.xyz), 0.0);
     }
     let points = room / max(mm * frame.size.z, 1e-9);
-    let clear = mix(0.3, 1.0, smoothstep(2.0, 7.0, points));
-    if (state.a & SMOOTH) != 0u {
+    var clear = mix(0.3, 1.0, smoothstep(2.0, 7.0, points));
+    if (state.a & OUTLINE) != 0u {
+        clear = 1.0;
+    } else if (state.a & SMOOTH) != 0u {
         // See-through and without round ends, which would show as dots where they overlap.
         return line(vertex, a, b, 1.0, vec4<f32>(frame.edge.rgb, 0.22 * clear), false);
     }
@@ -548,6 +571,11 @@ fn fs_cap(in: CapOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color * mix(0.86, 0.56, hatch), 1.0);
 }
 
+@fragment
+fn fs_cap_flat(in: CapOut) -> @location(0) vec4<u32> {
+    return whole(in.color);
+}
+
 // ---------------------------------------------------------------------------
 // The grid: for every pixel where the line of sight meets the plane
 // ---------------------------------------------------------------------------
@@ -648,6 +676,9 @@ fn fs_compose(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // A fixed pattern of less than one step of 8 bits, so the gradient shows no bands.
     let noise = fract(52.9829189 * fract(dot(at.xy, vec2<f32>(0.06711056, 0.00583715))));
     c += vec3<f32>((noise - 0.5) / 255.0);
+    if all(frame.top.rgb == frame.bottom.rgb) {
+        c = frame.top.rgb;
+    }
     c = scene.rgb + c * (1.0 - scene.a);
     if frame.size.w > 0.0 {
         let inside = mask_at(p);

@@ -1,36 +1,19 @@
-//! The pictures of what the user saw, against the viewer's own code: its camera and its picking
-//! are compiled in here from `datum-view`, so a pixel of a picture can be asked what a click
+//! The pictures of what the user saw, against the viewer's own code: its camera, and its picking,
+//! which is compiled in here from `datum-view`, so a pixel of a picture can be asked what a click
 //! there would have hit.
 
-#[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/bvh.rs"]
-mod bvh;
-#[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/camera.rs"]
-mod camera;
 #[path = "../../../datum-view/examples/viewport/demo.rs"]
 mod demo;
 #[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/exact.rs"]
-mod exact;
-#[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/math.rs"]
-mod math;
-#[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/model.rs"]
-mod model;
-#[allow(dead_code)]
 #[path = "../../../datum-view/src/viewport/pick.rs"]
 mod pick;
-#[allow(dead_code)]
-#[path = "../../../datum-view/src/viewport/section.rs"]
-mod section;
 
 mod apart;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use datum_render::{camera, math, model, render, section};
 use datum_view_proto::{
     NodeRole, PickContext, PickScope, Scene, SectionPlane, ViewState, ViewerMessage,
 };
