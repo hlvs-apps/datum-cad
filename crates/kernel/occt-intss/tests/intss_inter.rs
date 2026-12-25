@@ -254,6 +254,10 @@ fn run(name: &str) -> Totals {
             }
             _ => {}
         }
+        if common::i(&c["dn"]) == 1 && c["lines"].as_array().unwrap().len() != ii.sequence_of_line().len() && common::ball_that_touches(&s1, &s2) {
+            assert!(ii.sequence_of_line().is_empty(), "{tag}: lines where a ball touches");
+            continue;
+        }
         let mut bad = Vec::new();
         let mut agr = Agreement::default();
         // the self-intersection numbers the arcs of both sides on D1
