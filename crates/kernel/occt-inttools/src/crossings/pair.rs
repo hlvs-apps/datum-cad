@@ -12,8 +12,9 @@ pub(super) enum Verdict {
     Contact,
     /// They cross in one line at most, which begins and ends at the borders of the pieces.
     Single,
-    /// Not known: cut the pieces.
-    Open,
+    /// Not known: cut the pieces. If that can be told, which cut says the most: whether of the first, and across which
+    /// parameter.
+    Open(Option<(bool, usize)>),
 }
 
 /// How far the second derivatives of a piece are off those of its middle: for the piece, and for its first derivatives.
@@ -102,7 +103,7 @@ pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict
     if is_thread(a.0, tol) || is_thread(b.0, tol) {
         return Verdict::Contact;
     }
-    let (Some((m, wide_m)), Some((n, wide_n))) = (normals(a.0, a.1), normals(b.0, b.1)) else { return Verdict::Open };
+    let (Some((m, wide_m)), Some((n, wide_n))) = (normals(a.0, a.1), normals(b.0, b.1)) else { return Verdict::Open(None) };
     let sine = length(cross(m, n));
     // sin(x + y) for the two cones.
     let cones = wide_m * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide_m * wide_m).sqrt();
@@ -111,15 +112,27 @@ pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict
         return Verdict::Single;
     }
     if sine > 0.7 || wide_m > 0.7 || wide_n > 0.7 {
-        return Verdict::Open;
+        return Verdict::Open(None);
     }
-    let small_first = if a.0.reach <= b.0.reach { side_by_side(a, b, tol) } else { side_by_side(b, a, tol) };
-    small_first.unwrap_or(Verdict::Open)
+    if a.0.reach <= b.0.reach {
+        side_by_side(a, b, tol)
+    } else {
+        match side_by_side(b, a, tol) {
+            Verdict::Open(Some((first, across))) => Verdict::Open(Some((!first, across))),
+            verdict => verdict,
+        }
+    }
+}
+
+/// The largest of the parts of `a` and `b` by their parameters: which to cut.
+fn largest(a: [f64; 2], b: [f64; 2]) -> Verdict {
+    let all = [(a[0], (true, 0)), (a[1], (true, 1)), (b[0], (false, 0)), (b[1], (false, 1))];
+    Verdict::Open(all.into_iter().filter(|x| x.0 > 0.0).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1))
 }
 
 /// Two pieces that run nearly side by side: how far the points of `a` are from `b`, along the normal of the middle of `b`,
 /// is a function of the parameters of `a`, known up to its second derivatives and with a bound for the rest.
-fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Option<Verdict> {
+fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let ([a0, a1, _], [b0, b1, _]) = (a.0.axes, b.0.axes);
     let n = cross(b0, b1);
     let n = times(n, 1.0 / length(n));
@@ -133,8 +146,11 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Option<Verd
     let sizes = dual.map(length);
     let off = a.0.off + b.0.off;
     let shift = sizes.map(|d| d * off);
+    // What each parameter does to how far a piece is from flat.
+    let by = |[uu, uv, vv]: [f64; 3]| [0.5 * (uu + uv), 0.5 * (vv + uv)];
+    let (off_a, off_b) = (by(a.1.bend.most), by(b.1.bend.most));
     if shift.iter().any(|s| *s > 1.0) {
-        return None;
+        return largest(off_a, off_b);
     }
     let (rest_a, rest_b) = (Rest::of(a.1), Rest::of(b.1));
     let [ka, kb] = [a.1.second.map(|x| dot(n, x)), b.1.second.map(|x| dot(n, x))];
@@ -151,7 +167,7 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Option<Verd
     let error = rest_a.all + rest_b.all + (0..2).map(|k| steep[k] * (1.0 + shift[k]) * shift[k]).sum::<f64>();
     let (low, high) = range_of(q, g, h);
     if low - error > 0.0 || high + error < 0.0 {
-        return Some(Verdict::Apart);
+        return Verdict::Apart;
     }
     // How far the way of `t` with `s` is from straight.
     let turns = [b.1.bend.turn(0), b.1.bend.turn(1)];
@@ -173,8 +189,21 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Option<Verd
         // Along the slope of the middle it goes one way everywhere.
         let falls = (h[0] * g[0] + h[1] * g[1]).abs() + (h[1] * g[0] + h[2] * g[1]).abs();
         if g[0] * g[0] + g[1] * g[1] > falls + g[0].abs() * wrong[0] + g[1].abs() * wrong[1] {
-            return Some(Verdict::Single);
+            return Verdict::Single;
         }
     }
-    (low - error > -tol || high + error < tol).then_some(Verdict::Contact)
+    if low - error > -tol || high + error < tol {
+        return Verdict::Contact;
+    }
+    // Either what is not known of the distance is the largest, or how it changes along `a`.
+    let bent = steep[0].max(steep[1]) * sizes[0].max(sizes[1]) * (1.0 + shift[0].max(shift[1]));
+    let unknown = |rest: [f64; 3], off: [f64; 2]| {
+        let rest = by(rest);
+        [0, 1].map(|i| 4.0 * (rest[i] + bent * off[i]))
+    };
+    let mut own = unknown(a.1.bend.change, off_a);
+    for i in 0..2 {
+        own[i] = own[i].max(g[i].abs() + 0.5 * h[2 * i].abs() + 0.5 * h[1].abs());
+    }
+    largest(own, unknown(b.1.bend.change, off_b))
 }

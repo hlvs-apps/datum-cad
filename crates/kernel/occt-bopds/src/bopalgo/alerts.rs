@@ -71,6 +71,8 @@ alerts! {
 pub struct Alert {
     pub kind: AlertKind,
     pub shape: Option<Shape>,
+    /// More about it, in words. Not in OCCT.
+    pub why: Option<String>,
 }
 
 /// Report storing error and warning alerts (mirroring `Message_Report`).
@@ -107,24 +109,26 @@ impl Report {
     }
 
     pub fn add_error(&mut self, kind: AlertKind) {
-        self.errors.push(Alert { kind, shape: None });
+        self.errors.push(Alert { kind, shape: None, why: None });
     }
 
     pub fn add_error_with_shape(&mut self, kind: AlertKind, shape: Shape) {
         self.errors.push(Alert {
             kind,
             shape: Some(shape),
+            why: None,
         });
     }
 
     pub fn add_warning(&mut self, kind: AlertKind) {
-        self.warnings.push(Alert { kind, shape: None });
+        self.warnings.push(Alert { kind, shape: None, why: None });
     }
 
     pub fn add_warning_with_shape(&mut self, kind: AlertKind, shape: Shape) {
         self.warnings.push(Alert {
             kind,
             shape: Some(shape),
+            why: None,
         });
     }
 
@@ -133,8 +137,8 @@ impl Report {
         self.add_warning_with_shape(kind, together(shapes));
     }
 
-    pub fn add_error_with_shapes(&mut self, kind: AlertKind, shapes: &[&Shape]) {
-        self.add_error_with_shape(kind, together(shapes));
+    pub fn add_error_with_shapes(&mut self, kind: AlertKind, shapes: &[&Shape], why: String) {
+        self.errors.push(Alert { kind, shape: Some(together(shapes)), why: Some(why) });
     }
 
     pub fn has_errors(&self) -> bool {

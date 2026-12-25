@@ -393,7 +393,7 @@ impl PaveFiller {
     pub(crate) fn fail_at_pair(&mut self, n1: i32, n2: i32, why: &Error) {
         if let Some(ds) = &self.ds {
             let kind = AlertKind::IntersectionOfPairOfShapesFailed;
-            self.options.report_mut().add_error_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)]);
+            self.options.report_mut().add_error_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)], why.to_string());
             self.failure.get_or_insert_with(|| format!("shapes {n1} and {n2}: {why}"));
         }
     }

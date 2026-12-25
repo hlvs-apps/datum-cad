@@ -27,7 +27,7 @@ pub(crate) use fit::{curve_on, curve_through, off};
 use pair::{apart, judge, Verdict};
 
 /// So many pairs of pieces are looked at. Faces that nearly touch along all of a face have no end of them.
-const MOST_PAIRS: usize = 40_000;
+const MOST_PAIRS: usize = 200_000;
 /// So many points stand for a known curve, at least.
 const POINTS: usize = 40;
 
@@ -94,6 +94,14 @@ impl<'a> Search<'a> {
             let (a, b) = (p1.d0(t)?, p2.d0(t)?);
             at.push(self.home([a.x(), a.y(), b.x(), b.y()]));
         }
+        // An end on a seam lies on that side of it from which the curve comes.
+        for (end, beside) in [(0, 1), (count, count - 1)] {
+            for i in 0..4 {
+                if let Some(period) = self.period[i] {
+                    at[end][i] -= ((at[end][i] - at[beside][i]) / period).round() * period;
+                }
+            }
+        }
         self.tracks.push(Track(at));
         Ok(())
     }
@@ -140,20 +148,26 @@ impl<'a> Search<'a> {
             match judge((p, pp), (q, qq), self.tol) {
                 Verdict::Apart | Verdict::Contact => {}
                 Verdict::Single if self.look((p, pp), (q, qq)) || small => {}
-                Verdict::Open if small => self.lost.specks += 1,
-                Verdict::Single | Verdict::Open => {
-                    // The one that is bent more, unless it is much smaller already.
-                    let first = if p.reach > 4.0 * q.reach {
-                        p.off > 0.0 || q.off == 0.0
-                    } else if q.reach > 4.0 * p.reach {
-                        !(q.off > 0.0 || p.off == 0.0)
-                    } else {
-                        p.off >= q.off
+                Verdict::Open(_) if small => self.lost.specks += 1,
+                verdict => {
+                    let (first, across) = match verdict {
+                        Verdict::Open(Some(cut)) => cut,
+                        // The one that is bent more, unless it is much smaller already.
+                        _ => {
+                            let first = if p.reach > 4.0 * q.reach {
+                                p.off > 0.0 || q.off == 0.0
+                            } else if q.reach > 4.0 * p.reach {
+                                !(q.off > 0.0 || p.off == 0.0)
+                            } else {
+                                p.off >= q.off
+                            };
+                            (first, if first { across(p, pp) } else { across(q, qq) })
+                        }
                     };
                     if first {
-                        queue.extend(a.below(p, across(p, pp))?.iter().map(|x| (x, q)));
+                        queue.extend(a.below(p, across)?.iter().map(|x| (x, q)));
                     } else {
-                        queue.extend(b.below(q, across(q, qq))?.iter().map(|x| (p, x)));
+                        queue.extend(b.below(q, across)?.iter().map(|x| (p, x)));
                     }
                 }
             }
