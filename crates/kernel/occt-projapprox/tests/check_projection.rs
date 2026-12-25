@@ -116,10 +116,9 @@ fn compare(name: &str) {
 }
 
 /// Projections with numbers at their ends: curves whose parameters lie far from 0, small and null tolerances, surfaces cut
-/// so that the projection stops half way. Each has to end. DichExactBound halves an interval until it is shorter than a
-/// tolerance that can be smaller than the distance between two numbers there; OCCT does not end either.
+/// so that the projection stops half way. Each has to end, with an answer or an error. OCCT does not end where a step or a
+/// tolerance is smaller than the distance between two numbers, and where a tolerance is larger than the parts it finds.
 #[test]
-#[ignore = "fault: the halving in dich_exact_bound has no limit"]
 fn wild_ranges() {
     use occt_geom::{BSplineCurve, ConicalSurface, Curve, CylindricalSurface, HCurve, HSurface, Plane, SphericalSurface, Surface, ToroidalSurface};
     use occt_gp::{Ax3, Dir, Pnt};
@@ -131,7 +130,7 @@ fn wild_ranges() {
     };
     let ax = Ax3::new(Pnt::new(0., 0., 0.), Dir::new(0., 0., 1.).unwrap(), Dir::new(1., 0., 0.).unwrap()).unwrap();
     let mut bad = vec![];
-    for k in 0..300 {
+    for k in 0..2500 {
         let (s, u, v): (Surface, [f64; 2], [f64; 2]) = match k % 5 {
             0 => (Surface::Plane(Plane::new(ax)), [-1., 0.3], [-1., 0.4]),
             1 => (Surface::Cylinder(CylindricalSurface::new(ax, 1.).unwrap()), [0.3, uniform(1., 6.5)], [-1., 0.2]),

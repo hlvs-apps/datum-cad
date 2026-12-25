@@ -204,6 +204,8 @@ fn exact_bound(
     Ok(false)
 }
 
+/// DichExactBound: halves the way from `sol` to a parameter without a place on the surface, until it is shorter than `tol`.
+/// Where the numbers lie further apart than `tol` it ends when nothing lies between the two; OCCT does not end there.
 fn dich_exact_bound(
     sol: &mut Pnt,
     not_sol: f64,
@@ -219,7 +221,8 @@ fn dich_exact_bound(
     let sup = Pnt2d::new(surface.last_u_parameter(), surface.last_v_parameter());
     let tol2d = Pnt2d::new(tol_u, tol_v);
     let mut a_not_sol = not_sol;
-    while (sol.x() - a_not_sol).abs() > tol {
+    let mut way = (sol.x() - a_not_sol).abs();
+    while way > tol {
         let t = (sol.x() + a_not_sol) / 2.0;
         prj.perform(t, u0, v0, tol2d, inf, sup, FUNC_TOL, true)?;
         if prj.is_done() {
@@ -229,6 +232,10 @@ fn dich_exact_bound(
             v0 = sol.z();
         } else {
             a_not_sol = t;
+        }
+        let before = std::mem::replace(&mut way, (sol.x() - a_not_sol).abs());
+        if way >= before {
+            break;
         }
     }
     Ok(())
@@ -399,6 +406,16 @@ impl SplitSearch<'_> {
         }
         Ok(())
     }
+}
+
+/// The largest number of parts that begin at or before one that was there already. With a tolerance larger than the parts
+/// the bounds of a part are found behind it, and OCCT finds the same parts for ever.
+const MAX_REPEATS: usize = 100;
+
+/// The parameter a step further, at least the next number. Far from 0 a step can be smaller than the distance between two
+/// numbers; OCCT then stays where it is and does not end.
+fn further(t: f64, step: f64) -> f64 {
+    cmax(t + step, t.next_up())
 }
 
 /// ProjLib_CompProjectedCurve.
@@ -680,6 +697,9 @@ impl CompProjectedCurve {
         let max_step = 0.1 * (last_u - first_u);
         let search_step = 10.0 * min_step;
         let mut step = search_step;
+        // Two steps to the end that differ by less are one. OCCT takes PConfusion, which rounding exceeds far from 0; it then
+        // tries the end again and again.
+        let same_step = cmax(precision::p_confusion(), 2.0 * (last_u.next_up() - last_u));
 
         let low = Pnt2d::new(self.surface.first_u_parameter(), self.surface.first_v_parameter());
         let upp = Pnt2d::new(self.surface.last_u_parameter(), self.surface.last_v_parameter());
@@ -703,6 +723,7 @@ impl CompProjectedCurve {
         let mut off_seam = [false; 2];
         let mut seams_searched = [false; 2];
         let mut split_index = 0;
+        let (mut furthest_start, mut repeats) = (f64::NEG_INFINITY, 0);
 
         while t <= last_u {
             let mut new_part = false;
@@ -798,7 +819,7 @@ impl CompProjectedCurve {
                     if t == last_u {
                         break;
                     }
-                    t += step;
+                    t = further(t, step);
                     if t > last_u {
                         step = step + last_u - t;
                         t = last_u;
@@ -809,6 +830,14 @@ impl CompProjectedCurve {
                 break;
             }
 
+            if triple.x() > furthest_start {
+                furthest_start = triple.x();
+            } else {
+                repeats += 1;
+                if repeats > MAX_REPEATS {
+                    return Err(Error::Failure("ProjLib_CompProjectedCurve: the parts of the projection repeat"));
+                }
+            }
             self.sequence.push(vec![triple]);
             off_seam = left(off_seam, &triple);
             self.nb_curves += 1;
@@ -826,7 +855,7 @@ impl CompProjectedCurve {
                 cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
             };
             step = walk_step;
-            t = triple.x() + step;
+            t = further(triple.x(), step);
             if t > last_u {
                 t = last_u;
             }
@@ -861,7 +890,7 @@ impl CompProjectedCurve {
                                 break;
                             }
                             step = search_step;
-                            t = triple.x() + step;
+                            t = further(triple.x(), step);
                             if t > (last_u - min_step / 2.0) {
                                 step = step + last_u - t;
                                 t = last_u;
@@ -870,10 +899,10 @@ impl CompProjectedCurve {
                         } else {
                             let save_step = step;
                             step /= 2.0;
-                            t = triple.x() + step;
+                            t = further(triple.x(), step);
                             if t > (last_u - min_step / 4.0) {
                                 step = step + last_u - t;
-                                if (step - save_step).abs() <= precision::p_confusion() {
+                                if (step - save_step).abs() <= same_step {
                                     step = global_min_step;
                                 }
                                 t = last_u;
@@ -924,7 +953,7 @@ impl CompProjectedCurve {
                             cmin(max_step, cmax(min_step, 0.1 * magn_d1 / magn_d2))
                         };
                         step = walk_step;
-                        t += step;
+                        t = further(t, step);
                         if t > (last_u - min_step / 2.0) {
                             step = step + last_u - t;
                             t = last_u;
