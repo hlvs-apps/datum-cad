@@ -57,12 +57,10 @@ impl Made {
     }
 }
 
-#[test]
-#[ignore = "needs OCCT_GOLDENS"]
-fn history_of_the_api() {
+fn compare(golden_name: &str) {
     let mut t = Tally::default();
     let mut other_order = 0;
-    for c in golden("offset3d_api") {
+    for c in golden(golden_name) {
         for r in c["runs"].as_array().unwrap() {
             let what = format!("{} o{} t{} c{}", c["name"], r["o"], r["t"], r["c"]);
             if r["s"] == "crash" {
@@ -106,4 +104,17 @@ fn history_of_the_api() {
     }
     println!("{other_order} results in another order");
     t.finish("history of the API");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn history_of_the_api() {
+    compare("offset3d_api");
+}
+
+/// The bodies of `oracle/offset3d_check.cpp`.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn history_of_other_bodies() {
+    compare("offset3d_check_api");
 }

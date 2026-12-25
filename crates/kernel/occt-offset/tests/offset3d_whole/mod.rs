@@ -8,6 +8,7 @@
 //! crashes or takes long.
 
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use occt_offset::{JoinType, MakeOffset, OffsetMode, Result};
 use occt_testkit::golden;
@@ -24,11 +25,24 @@ const ON_PURPOSE: &[(&str, &str, &[usize])] = &[
     ("offset3d_bodies_all", "b579", &[24]),
 ];
 
+/// Runs that differ. Most are tests of their own in `offset3d_check.rs`; `k5_252` has another sign of a zero, `k15_10089`
+/// other last digits, and the tolerances in `k7_137` change from run to run in OCCT.
+const DIFFERENT: &[(&str, &str, &[usize])] = &[
+    ("offset3d_check", "k2_223", &[0]),
+    ("offset3d_check", "k5_252", &[6]),
+    ("offset3d_check", "k7_137", &[7]),
+    ("offset3d_check", "k9_243", &[8]),
+    ("offset3d_check", "k11_219", &[5]),
+    ("offset3d_check_poles", "k15_10089", &[3, 4]),
+    ("offset3d_check_poles", "k17_10035", &[7]),
+    ("offset3d_check_poles", "k19_10142", &[8]),
+];
+
 fn is_in(list: &[(&str, &str, &[usize])], golden: &str, body: &str, run: usize) -> bool {
     list.iter().any(|(g, n, runs)| *g == golden && *n == body && runs.contains(&run))
 }
 
-fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
+pub fn run(s: &Shape, r: &Value) -> Result<MakeOffset> {
     let fs = map(s, ShapeEnum::Face);
     let face = |v: &Value| topods::face(&fs[v.as_u64().unwrap() as usize]).unwrap();
     let join = [JoinType::Arc, JoinType::Tangent, JoinType::Intersection][r["j"].as_u64().unwrap() as usize];
@@ -68,7 +82,7 @@ pub fn compare(golden_name: &str) {
     let one: Option<usize> = std::env::var("OFFSET_RUN").ok().and_then(|x| x.parse().ok());
     let with_crashes = std::env::var_os("OFFSET_CRASHES").is_some();
     let mut t = Tally::default();
-    let (mut results, mut crashes, mut on_purpose, mut no_direction) = (0, [0; 3], 0, 0);
+    let (mut results, mut crashes, mut on_purpose, mut no_direction, mut different) = (0, [0; 3], 0, 0, 0);
     let mut errors = BTreeMap::<String, usize>::new();
     for c in golden(golden_name) {
         let name = c["name"].as_str().unwrap();
@@ -86,12 +100,20 @@ pub fn compare(golden_name: &str) {
                 crashes[2] += 1;
                 continue;
             }
+            if is_in(DIFFERENT, golden_name, name, k) && one.is_none() {
+                different += 1;
+                continue;
+            }
             let s = read(&c["in"]);
             let start = std::time::Instant::now();
-            let port = run(&s, r);
+            let port = catch_unwind(AssertUnwindSafe(|| run(&s, r)));
             if start.elapsed().as_secs() > 2 {
                 println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
             }
+            let Ok(port) = port else {
+                t.check(format!("{what}: panic"), &json!("panic"), &r["e"]);
+                continue;
+            };
             if crash {
                 crashes[usize::from(port.is_ok())] += 1;
                 continue;
@@ -148,6 +170,7 @@ pub fn compare(golden_name: &str) {
     }
     println!("{golden_name}: {results} results");
     println!("where OCCT crashes the port has {} errors and {} results, {} not run", crashes[0], crashes[1], crashes[2]);
+    println!("{different} runs that are known to differ");
     println!("{on_purpose} runs with another result on purpose, {no_direction} with an error where OCCT's directions are no numbers");
     for (e, n) in errors {
         println!("  {n} errors as in OCCT: {e}");

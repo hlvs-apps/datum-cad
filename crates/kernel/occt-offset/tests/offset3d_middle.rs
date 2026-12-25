@@ -70,3 +70,10 @@ fn some_middle_paths() {
 fn middle_path_as_occt() {
     compare("offset3d_middle");
 }
+
+/// The bodies of `oracle/offset3d_check.cpp`.
+#[test]
+#[ignore = "fault: three bodies in which the search of the sections has no end and takes all memory, as in OCCT"]
+fn other_bodies_as_occt() {
+    compare("offset3d_check_middle");
+}
