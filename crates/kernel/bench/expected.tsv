@@ -21,6 +21,8 @@ issues	223-fuse	hang	came to: nothing
 issues	225-fuse	WRONG	1 of 300 points on the wrong side
 issues	228-common	WRONG	no solid
 issues	228-cut	WRONG	volume 199244.8 for 99623.93, open
+issues	64-ellipse	refused	unsupported STEP entity: curve type Geom_OffsetCurve not supported in STEP writer
+issues	64-spline	refused	unsupported STEP entity: curve type Geom_OffsetCurve not supported in STEP writer
 issues	66-ball-post-common	WRONG	no solid
 issues	66-ball-post-cut	WRONG	volume 8.3843e-05 for 276.3871, 144 of 300 points on the wrong side
 issues	66-ball-post-fuse	WRONG	volume 785.3982 for 1061.785, 54 of 300 points on the wrong side
