@@ -114,7 +114,6 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         let n = line.nb_pnts();
         app.set_parameters(tol, tol / speed, 4, 8, 0, 30, true, define_par_type(&line, 1, n, true, true, true));
         if app.perform(surfaces[0], surfaces[1], &line, true, true, true, 1, n).is_err() || !app.is_done() {
-            if std::env::var_os("SAY").is_some() { eprintln!("  APP fails with {n} points"); }
             return Ok(None);
         }
         let made = app.value(1);
@@ -138,7 +137,6 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
                 wide.extend(near.saturating_sub(3)..(near + 3).min(all.len() - 1));
             }
         }
-        if std::env::var_os("SAY").is_some() { eprintln!("  ROUND points {} poles {} worst {worst:.2e} wide {}", all.len(), made.nb_poles(), wide.len()); }
         if worst <= tol {
             curve.set_tolerance(worst);
             return Ok(Some(curve));

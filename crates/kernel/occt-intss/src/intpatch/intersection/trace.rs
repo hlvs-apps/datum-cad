@@ -124,7 +124,13 @@ impl<'a> Two<'a> {
                     None => h *= 0.5,
                 }
             };
-            let Some(next) = next else { return self.end_at_touch(out, &now, 100.0 * self.tol) };
+            let Some(next) = next else {
+                if let Some(end) = self.end_at_fold(&now, &rate) {
+                    out.push(end);
+                    return (out, End::Border);
+                }
+                return self.end_at_touch(out, &now, 100.0 * self.tol);
+            };
             // Back at the start: it lies between here and the next point.
             let to = sub(from.p, now.p);
             let ahead = dot(to, now.t);
@@ -260,6 +266,15 @@ impl<'a> Two<'a> {
         }
         let g = self.ders(&x)?;
         (norm(sub(g.p, g.q)) < self.tol).then_some(x)
+    }
+
+    /// The end on a border that is no farther than the tolerance. Where a surface folds along its border, a parameter runs
+    /// there ever faster, and no step gets there.
+    fn end_at_fold(&self, now: &Stand, rate: &Uv) -> Option<Uv> {
+        (0..4).filter(|&i| rate[i] != 0.0).find_map(|i| {
+            let x = self.solve(now.x, &Fix::Param(i, if rate[i] > 0.0 { self.hi[i] } else { self.lo[i] }))?;
+            (norm(sub(self.ders(&x)?.p, now.p)) < self.tol).then_some(x)
+        })
     }
 
     /// The point where the surfaces touch, no farther than `reach` from here.

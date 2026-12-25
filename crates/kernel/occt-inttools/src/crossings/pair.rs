@@ -98,6 +98,27 @@ fn is_thread(n: &Node, tol: f64) -> bool {
     length(cross(a, b)) + n.off * n.reach < 1e-3 * tol * length(a).max(length(b))
 }
 
+/// Where a surface is drawn nearly along its own border it folds there: its normal turns, and only thin pieces show what it is.
+/// `b` is such a piece. Contact if both are one line but for the tolerance.
+fn at_fold(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
+    let [u, v, _] = b.0.axes;
+    let (long, wide) = if dot(u, u) > dot(v, v) { (u, v) } else { (v, u) };
+    let size = length(long);
+    let aside = |d: V| length(cross(d, long)) / size;
+    let width = a.0.axes[..a.0.count].iter().map(|d| aside(*d)).sum::<f64>() + a.0.off;
+    if aside(sub(a.0.centre, b.0.centre)) + width + aside(wide) + b.0.off < tol {
+        return Verdict::Contact;
+    }
+    // (Beside the pole of a ball the normal turns too, but the two ways are square to each other.)
+    if length(cross(u, v)) > 0.1 * length(u) * length(v) {
+        return Verdict::Open(None);
+    }
+    // Across the way that is bent, of the one that is farther from a line.
+    let first = a.0.count > 1 && width > aside(wide) + b.0.off;
+    let [uu, _, vv] = if first { a.1 } else { b.1 }.bend.most;
+    Verdict::Open((uu.max(vv) > 0.0).then_some((first, usize::from(vv > uu))))
+}
+
 pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     if apart(a.0, b.0) {
         return Verdict::Apart;
@@ -105,23 +126,36 @@ pub(super) fn judge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict
     if is_thread(a.0, tol) || is_thread(b.0, tol) {
         return Verdict::Contact;
     }
-    let (Some((m, wide_m)), Some((n, wide_n))) = (normals(a.0, a.1), normals(b.0, b.1)) else { return Verdict::Open(None) };
+    let flipped = |verdict: Verdict| {
+        let flip = |cut: Option<Cut>| cut.map(|(first, across)| (!first, across));
+        match verdict {
+            Verdict::Open(cut) => Verdict::Open(flip(cut)),
+            Verdict::Single(cut) => Verdict::Single(flip(cut)),
+            verdict => verdict,
+        }
+    };
+    let (m, n) = (normals(a.0, a.1), normals(b.0, b.1));
+    let folds = [m, n].map(|n| n.is_none_or(|(_, wide)| wide > 0.7));
+    let (Some((m, wide_m)), Some((n, wide_n)), false) = (m, n, folds[0] || folds[1]) else {
+        // (A normal that turns says nothing of the other one's.)
+        return match folds {
+            [true, false] => side_by_side(a, b, tol),
+            [false, true] => flipped(side_by_side(b, a, tol)),
+            _ => at_fold(a, b, tol),
+        };
+    };
     let sine = length(cross(m, n));
     // sin(x + y) for the two cones.
     let cones = wide_m * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide_m * wide_m).sqrt();
     let narrow = wide_m * wide_m + wide_n * wide_n < 1.0;
     let once = narrow && sine > cones;
-    if sine > 0.7 || wide_m > 0.7 || wide_n > 0.7 {
+    if sine > 0.7 {
         return if once { Verdict::Single(None) } else { Verdict::Open(None) };
     }
     let verdict = if a.0.reach <= b.0.reach {
         side_by_side(a, b, tol)
     } else {
-        match side_by_side(b, a, tol) {
-            Verdict::Open(cut) => Verdict::Open(cut.map(|(first, across)| (!first, across))),
-            Verdict::Single(cut) => Verdict::Single(cut.map(|(first, across)| (!first, across))),
-            verdict => verdict,
-        }
+        flipped(side_by_side(b, a, tol))
     };
     // (Two neighbours on two surfaces that lie nearly in one place have their common border alone.)
     match verdict {
@@ -144,13 +178,16 @@ pub(super) fn judge_edge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Ve
     if turn >= 0.7 * size {
         return Verdict::Open(Some((true, 0)));
     }
-    let Some((n, wide_n)) = normals(b.0, b.1) else { return Verdict::Open(None) };
+    let Some((n, wide_n)) = normals(b.0, b.1) else { return at_fold(a, b, tol) };
     let (sine, wide) = (dot(along, n).abs() / size, turn / size);
     let cones = wide * (1.0 - wide_n * wide_n).sqrt() + wide_n * (1.0 - wide * wide).sqrt();
     if wide * wide + wide_n * wide_n < 1.0 && sine > cones {
         return Verdict::Single(None);
     }
-    if sine > 0.7 || wide_n > 0.7 {
+    if wide_n > 0.7 {
+        return at_fold(a, b, tol);
+    }
+    if sine > 0.7 {
         return Verdict::Open(None);
     }
     if a.0.reach > b.0.reach {
