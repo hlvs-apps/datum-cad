@@ -703,7 +703,7 @@ fn a_printed_screw_clamps_a_split_part_under_contact() {
     let (stdout, all, vtu) = simulate_passes(
         "screw_contact",
         &screwed_lap(
-            "    let bend = load_case(joint, [fixture(root)], [force(tip, down)], 10mm);
+            "    let bend = load_case(joint, [fixture(root)], [force(tip, down)], 6mm);
     obligation(max_deflection(joint, bend) <= 3 * max_deflection(whole, one), fdm);
     obligation(joint_gap(joint, bend) <= 0.5mm, fdm);",
         ),

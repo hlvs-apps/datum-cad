@@ -503,7 +503,7 @@ pub const CONTACT_DISTANCE_FLOOR: f64 = 0.05;
 pub const THREAD_FILL_MARGIN: f64 = 0.02;
 
 /// A printed screw's threads modelled as CYLINDERS for FEM: the screw's thread region
-/// filled to `r_screw` (the grooves closed) over its thread length, the hole's grooves
+/// replaced by a cylinder of `r_screw` over its thread length, the hole's grooves
 /// filled to `r_hole_out` and bored smooth to `r_screw` — only where the receiver has
 /// material round the hole (sampled along the axis), so a through hole's exit gets no
 /// fill outside the part. Both surfaces then coincide: the thread zone ties them. `frame`
@@ -528,8 +528,17 @@ fn smooth_threads(
             &frame.compose(&Transform::translation(0.0, 0.0, z0)),
         )
     };
+    // (Everything of the thread goes first. Filled up instead, its crests would lie in the new cylinder and leave their
+    // edges on it: the mesh would follow a helix that is no longer there.)
+    let clear = cyl(backend, r_hole_out, 0.0, thread_length)?;
+    let bare = backend.cut(screw, clear)?;
     let fill = cyl(backend, r_screw, 0.0, thread_length)?;
-    let screw = backend.fuse(screw, fill)?;
+    // (A screw without a head is nothing but its thread.)
+    let screw = if backend.volume(bare)? > 0.0 {
+        backend.fuse(bare, fill)?
+    } else {
+        fill
+    };
     // How deep the receiver's material reaches round the hole (4 directions, steps of
     // half a pitch): the fill stops where any direction leaves the part.
     let probe_r = r_hole_out + 0.5;
