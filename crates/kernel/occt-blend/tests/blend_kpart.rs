@@ -143,6 +143,53 @@ fn edge_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) ->
     Ok(dump(&ds, &d, ok))
 }
 
+/// A case with chance numbers (`blend_nasty kfree`), and the 2D points of a sphere.
+fn free_case(faces: &IndexedMapOfShape, edges: &IndexedMapOfShape, v: &Value) -> Result<(Vec<f64>, Vec<f64>)> {
+    let surf = |i: usize| {
+        let f = Face::try_from(faces.find_key(v["faces"][i].as_u64().unwrap() as usize).clone()).unwrap();
+        BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
+    };
+    let e = edges
+        .find_key(v["edge"].as_u64().unwrap() as usize)
+        .oriented(turn(v["reversed"].as_bool().unwrap()));
+    let e = Edge::try_from(e).unwrap();
+    let (n, o) = (fs(&v["num"]), fs(&v["turned"]));
+    let o = |i: usize| turn(o[i] != 0.0);
+    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (mut fil, mut chamf) = (ChFiDSFilSpine::new(), ChFiDSChamfSpine::new());
+    let what = v["what"].as_u64().unwrap();
+    let sp = if what < 4 {
+        fil.spine.set_edges(e);
+        fil.spine.load()?;
+        fil.set_radius_const(n[0])?;
+        ComputeSpine::Fillet(&mut fil)
+    } else {
+        chamf.spine.set_edges(e);
+        chamf.spine.load()?;
+        match what {
+            4 => chamf.set_dist(n[0]),
+            5 => chamf.set_dists(n[0], n[1]),
+            6 => chamf.set_dist_angle(n[0], n[2]),
+            _ => {
+                chamf.set_dist(n[0]);
+                chamf.set_mode(ChamfMode::ConstThroatChamfer);
+            }
+        }
+        ComputeSpine::Chamfer(&mut chamf)
+    };
+    let ok = compute(&mut ds, &mut d, &surf(0), &surf(1), o(2), o(3), o(0), o(1), sp, 1)?;
+    let mut points = Vec::new();
+    if ok {
+        for first in [true, false] {
+            for on in 1..=2 {
+                let p = d.get_2d_point(first, on);
+                points.extend([p.x(), p.y()]);
+            }
+        }
+    }
+    Ok((dump(&ds, &d, ok), points))
+}
+
 fn corner_case(v: &Value) -> Result<Vec<f64>> {
     let x = fs(&v["in"]);
     let ax = |i: usize| {
@@ -212,6 +259,43 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
     Ok(dump(&ds, &d, ok))
 }
 
+/// A corner between a plane face and any other face (`blend_nasty kfree`).
+fn free_corner(faces: &IndexedMapOfShape, v: &Value) -> Result<Vec<f64>> {
+    let surf = |i: usize| {
+        let f = faces.find_key(v["faces"][i].as_u64().unwrap() as usize);
+        let f = Face::try_from(f.oriented(Orientation::Forward)).unwrap();
+        BRepAdaptorSurface::new(&f, true).unwrap().to_surface()
+    };
+    let bits = v["bits"].as_u64().unwrap();
+    let ori = |b: u64| turn(bits >> b & 1 != 0);
+    let (n, q) = (fs(&v["num"]), fs(&v["uv"]));
+    let p = |k: usize| Pnt2d::new(q[2 * k], q[2 * k + 1]);
+    let (o0, o1, o2, o3) = (ori(0), ori(1), ori(2), ori(3));
+    let (mut ds, mut d) = (ChFiKPartDS::new(), ChFiDSSurfData::new());
+    let (s1, s2) = (surf(0), surf(1));
+    let ok = match v["what"].as_u64().unwrap() {
+        0 => compute_corner_torus(
+            &mut ds,
+            &mut d,
+            &s1,
+            &s2,
+            o0,
+            o1,
+            o2,
+            o3,
+            n[0],
+            n[1],
+            p(0),
+            p(1),
+            p(2),
+            p(3),
+        )?,
+        1 => compute_corner_sphere(&mut ds, &mut d, &s1, &s2, o0, o1, o2, o3, n[0], p(0), p(2), p(3))?,
+        _ => compute_corner_rotule(&mut ds, &mut d, &s1, &surf(2), &surf(3), o0, o1, o2, o3, n[0])?,
+    };
+    Ok(dump(&ds, &d, ok))
+}
+
 fn run(file: &str) {
     let mut ag = Agreement::default();
     let mut solids = BTreeMap::new();
@@ -226,7 +310,35 @@ fn run(file: &str) {
             continue;
         }
         n += 1;
-        let (r, name) = if v["kind"] == "edge" {
+        let (r, name) = if v["kind"] == "free" {
+            let name = v["solid"].as_str().unwrap();
+            let (faces, edges) = &solids[name];
+            let one = || {
+                let (r, points) = free_case(faces, edges, v)?;
+                if v["points"].is_array() {
+                    ag.check_all(name, &points, &fs(&v["points"]));
+                    if points != fs(&v["points"]) {
+                        return Err(occt_blend::Error::Failure("other 2D points"));
+                    }
+                }
+                Ok(r)
+            };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(one));
+            (
+                r.unwrap_or(Err(occt_blend::Error::Failure("panic"))),
+                format!(
+                    "#{i} {name} edge {} what {} {} turned {}",
+                    v["edge"], v["what"], v["num"], v["turned"]
+                ),
+            )
+        } else if v["kind"] == "corner_free" {
+            let name = v["solid"].as_str().unwrap();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free_corner(&solids[name].0, v)));
+            (
+                r.unwrap_or(Err(occt_blend::Error::Failure("panic"))),
+                format!("#{i} {name} corner {} faces {} {}", v["what"], v["faces"], v["num"]),
+            )
+        } else if v["kind"] == "edge" {
             let name = v["solid"].as_str().unwrap();
             let (faces, edges) = &solids[name];
             (
@@ -278,4 +390,35 @@ fn known_parts_and_corners() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn many_known_parts_and_corners() {
     run("blend_kpart_all");
+}
+
+#[test]
+fn known_parts_with_chance_numbers() {
+    run("blend_kfree");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn many_known_parts_with_chance_numbers() {
+    run("blend_kfree_all");
+}
+
+#[test]
+#[ignore = "fault: make_fillet_pln_con refuses the ball that just fits into a cone (its sphere needs a normal at radius 0)"]
+fn ball_that_fits_into_a_cone() {
+    run("blend_ball_in_cone");
+}
+
+#[test]
+#[ignore = "fault: a chamfer past the tip of a cone and a corner whose spine stands upright are errors, OCCT goes on"]
+fn parts_that_are_refused() {
+    run("blend_kpart_refused");
+}
+
+/// The files of `oracle/blend_nasty.cpp`: `BLEND_FILES` holds their paths without `.json`, separated by blanks.
+#[test]
+#[ignore = "needs BLEND_FILES"]
+fn files_like_occt() {
+    let files = std::env::var("BLEND_FILES").unwrap_or_default();
+    files.split_whitespace().for_each(run);
 }

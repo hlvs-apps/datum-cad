@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
   oracle::Out out;
   out.begin("blend_ways");
   int ncase = 0;
-  auto want = [&](int every) { ncase++; return !small || ncase % every == 0; };
+  auto want = [&](int every) { ncase++; return ncase % (small ? every : thin()) == 0; };
   for (auto& [name, built] : solids()) {
     if (small && name != "wedge" && name != "boss" && name != "tilted") continue;
     Written written = asWritten(built);
@@ -466,4 +466,5 @@ int main(int argc, char** argv) {
     }
   }
   out.end();
+  return 0;
 }

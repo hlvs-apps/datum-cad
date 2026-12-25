@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 
 //! The walkers of `BRepBlend` against `oracle/blend_walk.cpp` and `oracle/blend_ways.cpp`: every section, the ends with
-//! their transitions, and the surfaces through the sections.
+//! their transitions, and the surfaces through the sections. `oracle/blend_nasty.cpp` runs both on many other solids,
+//! `oracle/blend_free.cpp` with chance radii, laws, tolerances and steps, and asks every function at single points.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,10 +23,10 @@ use occt_brepadaptor::{
 use occt_fillet::brep_blend::*;
 use occt_geom::Shape as Cont;
 use occt_geomfill::app_blend::AppBlendApprox;
-use occt_geomfill::law::{LawFunc, LawLinear, LawS};
+use occt_geomfill::law::{LawComposite, LawConstant, LawFunc, LawInterpol, LawLinear, LawS};
 use occt_geomfill::sweep_approx::ApproxSweepFunction;
-use occt_gp::{Ax1, Circ, Dir, Lin, Pnt, Vec3};
-use occt_math::{FunctionSetRoot, Vector};
+use occt_gp::{Ax1, Circ, Dir, Lin, Pnt, Pnt2d, Vec2d, Vec3};
+use occt_math::{FunctionSet, FunctionSetRoot, FunctionSetWithDerivatives, Matrix, Vector};
 use occt_testkit::{f, fs, golden, Agreement};
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::map_shapes;
@@ -69,6 +70,11 @@ fn surface(f: &Face) -> SurfaceAdaptor {
     BRepAdaptorSurface::new(f, true).unwrap().to_surface()
 }
 
+/// The numbers of a list that may be missing or empty.
+fn v_list(v: &Value) -> Option<Vec<f64>> {
+    v.is_array().then(|| fs(v)).filter(|v| !v.is_empty())
+}
+
 #[allow(clippy::arc_with_non_send_sync)]
 fn setup(solid: &Solid, c: &Value) -> Setup {
     let (f1, f2) = (solid.face(&c["faces"][0]), solid.face(&c["faces"][1]));
@@ -94,6 +100,18 @@ fn setup(solid: &Solid, c: &Value) -> Setup {
             let r = el.d1(w).unwrap();
             el.add_vertex_with_tangent(Ax1::new(r.p, Dir::from_vec(r.d1).unwrap()));
         }
+    }
+    if let Some(v) = v_list(&c["verts"]) {
+        for a in v[..12].chunks(6) {
+            let d = Dir::new(a[3], a[4], a[5]).unwrap();
+            el.add_vertex_with_tangent(Ax1::new(Pnt::new(a[0], a[1], a[2]), d));
+        }
+        el.set_first_parameter(v[12]);
+        el.set_last_parameter(v[13]);
+        el.save_first_parameter();
+        el.save_last_parameter();
+        el.set_first_parameter(range[0]);
+        el.set_last_parameter(range[1]);
     }
     let guide = el.adaptor();
     let tolguide = el.resolution(TOL3D);
@@ -295,11 +313,22 @@ fn check_surface(c: &mut Cmp, s: Result<Option<Through>>, want: &Value) {
 }
 
 fn check_approx(c: &mut Cmp, func: &mut dyn ApproxSweepFunction, a: f64, b: f64, want: &Value) {
+    check_approx_with(c, func, (a, b), (TOL3D, TOL2D), (Cont::C2, 8, 30), want);
+}
+
+fn check_approx_with(
+    c: &mut Cmp,
+    func: &mut dyn ApproxSweepFunction,
+    (a, b): (f64, f64),
+    (tol3d, tol2d): (f64, f64),
+    (cont, degmax, segmax): (Cont, i32, i32),
+    want: &Value,
+) {
     if want.is_null() {
         return;
     }
     let mut through = || -> Result<Option<Through>> {
-        let s = AppSurface::new(func, a, b, TOL3D, TOL2D, 0.1, Cont::C2, 8, 30)?;
+        let s = AppSurface::new(func, a, b, tol3d, tol2d, 0.1, cont, degmax, segmax)?;
         if !s.is_done() {
             return Ok(None);
         }
@@ -531,6 +560,15 @@ type Four = (
     Box<dyn BlendSurfCurvFuncInv>,
 );
 
+/// The law of the radius and the form of the section: a free walk brings its own.
+fn law_and_shape(s: &Setup, v: &Value, r: f64) -> Result<(LawFunc, SectionShape)> {
+    Ok(if v["how"].is_null() {
+        (law("", s.first, r, s.last, 1.1 * r), SectionShape::Rational)
+    } else {
+        (free_law(v)?, How::new(v).evol_shape())
+    })
+}
+
 /// The functions of a blend from the first surface to the arc `pc2` of the surface `s2`.
 fn to_restriction(solid: &Solid, s: &Setup, v: &Value, s2: &SurfaceAdaptor, pc2: &HArc) -> Result<Four> {
     let r = f(&v["r"]);
@@ -541,7 +579,7 @@ fn to_restriction(solid: &Solid, s: &Setup, v: &Value, s2: &SurfaceAdaptor, pc2:
     let pcr = pcurve(&solid.edge(&v["ref"][1]), &fr);
     let hc = on(pc2, s2);
     let (s1, gd) = (|| s.s1.clone(), || s.guide.clone());
-    let lw = law("", s.first, r, s.last, 1.1 * r);
+    let (lw, shape) = law_and_shape(s, v, r)?;
     Ok(if !evol {
         let mut q = SurfRstConstRad::new(s1(), s2.clone(), pc2.curve().clone(), gd())?;
         let mut i = BlendFuncConstRadInv::new(s1(), sr.clone(), gd());
@@ -553,7 +591,7 @@ fn to_restriction(solid: &Solid, s: &Setup, v: &Value, s2: &SurfaceAdaptor, pc2:
         ic.set(r, petit);
         ip.set(r, petit);
         q.set(r, petit);
-        q.set_section_shape(SectionShape::Rational);
+        q.set_section_shape(shape);
         (Box::new(q), Box::new(i), Box::new(ip), Box::new(ic))
     } else {
         let mut q = SurfRstEvolRad::new(s1(), s2.clone(), pc2.curve().clone(), gd(), lw.clone())?;
@@ -566,7 +604,7 @@ fn to_restriction(solid: &Solid, s: &Setup, v: &Value, s2: &SurfaceAdaptor, pc2:
         ic.set_choix(petit);
         ip.set_choix(petit);
         q.set_choix(petit);
-        q.set_section_shape(SectionShape::Rational);
+        q.set_section_shape(shape);
         (Box::new(q), Box::new(i), Box::new(ip), Box::new(ic))
     })
 }
@@ -641,43 +679,44 @@ fn moved(
     Ok(Some((at, x)))
 }
 
-fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+type Three = (
+    Box<dyn BlendRstRstFunction>,
+    Box<dyn BlendSurfCurvFuncInv>,
+    Box<dyn BlendSurfCurvFuncInv>,
+);
+
+/// The functions of a blend from the arc `pc1` of `s1` to the arc `pc2` of `s2`.
+fn on_both(
+    solid: &Solid,
+    s: &Setup,
+    v: &Value,
+    s1: &SurfaceAdaptor,
+    s2: &SurfaceAdaptor,
+    pc1: &HArc,
+    pc2: &HArc,
+) -> Result<(Three, (CurvPointRadInv, CurvPointRadInv))> {
     let r = f(&v["r"]);
     let evol = v["evol"].as_bool().unwrap();
     let ch = [v["ch"][0].as_i64().unwrap() as i32, v["ch"][1].as_i64().unwrap() as i32];
-    let back = v["kind"] == "backs";
-    let (f1, f2) = if back {
-        (solid.face(&v["faces2"][0]), solid.face(&v["faces2"][1]))
-    } else {
-        (s.f1.clone(), s.f2.clone())
-    };
-    let (s1, s2) = (surface(&f1), surface(&f2));
-    let (d1, d2) = (Domain::from_face(&f1)?, Domain::from_face(&f2)?);
-    let (pc1, pc2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
     let (fr1, fr2) = (solid.face(&v["refs"][0]), solid.face(&v["refs"][2]));
     let (sr1, sr2) = (surface(&fr1), surface(&fr2));
     let (pcr1, pcr2) = (
         pcurve(&solid.edge(&v["refs"][1]), &fr1),
         pcurve(&solid.edge(&v["refs"][3]), &fr2),
     );
-    let (hc1, hc2) = (on(&pc1, &s1), on(&pc2, &s2));
+    let (hc1, hc2) = (on(pc1, s1), on(pc2, s2));
     let gd = || s.guide.clone();
-    let lw = law("", s.first, r, s.last, 1.1 * r);
+    let (lw, shape) = law_and_shape(s, v, r)?;
     let mut x1 = CurvPointRadInv::new(gd(), hc2.clone());
     let mut x2 = CurvPointRadInv::new(gd(), hc1.clone());
     x1.set_choix(s.choix);
     x2.set_choix(s.choix);
-    type Three = (
-        Box<dyn BlendRstRstFunction>,
-        Box<dyn BlendSurfCurvFuncInv>,
-        Box<dyn BlendSurfCurvFuncInv>,
-    );
     let (c1, c2) = (pc1.curve().clone(), pc2.curve().clone());
-    let (mut func, mut v1, mut v2): Three = if !evol {
+    let three: Three = if !evol {
         let mut q = RstRstConstRad::new(s1.clone(), c1, s2.clone(), c2, gd())?;
         q.set_restriction(&sr1, &pcr1, &sr2, &pcr2)?;
         q.set(r, s.choix);
-        q.set_section_shape(SectionShape::Rational);
+        q.set_section_shape(shape);
         let mut a = SurfCurvConstRadInv::new(sr1, hc2, gd());
         let mut b = SurfCurvConstRadInv::new(sr2, hc1, gd());
         a.set_curve(&pcr1)?;
@@ -689,7 +728,7 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
         let mut q = RstRstEvolRad::new(s1.clone(), c1, s2.clone(), c2, gd(), lw.clone())?;
         q.set_restriction(&sr1, &pcr1, &sr2, &pcr2)?;
         q.set_choix(s.choix);
-        q.set_section_shape(SectionShape::Rational);
+        q.set_section_shape(shape);
         let mut a = SurfCurvEvolRadInv::new(sr1, hc2, gd(), lw.clone());
         let mut b = SurfCurvEvolRadInv::new(sr2, hc1, gd(), lw);
         a.set_curve(&pcr1)?;
@@ -698,6 +737,21 @@ fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Res
         b.set_choix(ch[1]);
         (Box::new(q), Box::new(a), Box::new(b))
     };
+    Ok((three, (x1, x2)))
+}
+
+fn between_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let r = f(&v["r"]);
+    let back = v["kind"] == "backs";
+    let (f1, f2) = if back {
+        (solid.face(&v["faces2"][0]), solid.face(&v["faces2"][1]))
+    } else {
+        (s.f1.clone(), s.f2.clone())
+    };
+    let (s1, s2) = (surface(&f1), surface(&f2));
+    let (d1, d2) = (Domain::from_face(&f1)?, Domain::from_face(&f2)?);
+    let (pc1, pc2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
+    let ((mut func, mut v1, mut v2), (mut x1, mut x2)) = on_both(solid, s, v, &s1, &s2, &pc1, &pc2)?;
     let sol = solve(&mut *func, s.pdep, &vector(&fs(&v["start"])))?;
     c.nums("first solution", sol.as_slice(), &v["sol"]);
     let builder = || {
@@ -774,7 +828,9 @@ fn by_a_way(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         let mut known = Vec::new();
         for q in [0.2, 0.61] {
             let u = s.first + q * len;
-            let Ok(at) = solve(&mut *func, u, &start) else { continue };
+            let Ok(at) = solve(&mut *func, u, &start) else {
+                continue;
+            };
             let (p1, p2) = (func.point_on_s1(), func.point_on_s2());
             walk.add_singular_point(BlendPoint::new_ss(p1, p2, u, at[1], at[2], at[3], at[4]));
             known.push(u);
@@ -863,7 +919,11 @@ fn to_curve(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
         q.set(0.6, s.choix);
         Box::new(q)
     };
-    let sol = solve(&mut *func, s.pdep, &vector(&fs(&v["start"])))?;
+    let sol = match solve(&mut *func, s.pdep, &vector(&fs(&v["start"]))) {
+        Err(occt_blend::Error::Failure("no section at the start")) if v["ok"] == false => return Ok(()),
+        r => r?,
+    };
+    c.same("a section at the start", true, v["ok"] == true);
     c.nums("first solution", sol.as_slice(), &v["sol"]);
     let mut walk = CSWalking::new(curve(), s.s1.clone(), Domain::from_face(&s.f1)?);
     let step = (s.last - s.first) / 8.0;
@@ -878,7 +938,9 @@ fn to_curve(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
 type Ends<C> = Result<(f64, f64, C)>;
 
 fn circle(v: &mut Vec<f64>, r: Ends<Circ>) {
-    let Ok((a, b, c)) = r else { return v.push(f64::NAN) };
+    let Ok((a, b, c)) = r else {
+        return v.push(f64::NAN);
+    };
     v.extend([a, b]);
     push3(v, *c.location());
     for d in [*c.axis(), c.x_axis(), c.y_axis()] {
@@ -888,7 +950,9 @@ fn circle(v: &mut Vec<f64>, r: Ends<Circ>) {
 }
 
 fn line(v: &mut Vec<f64>, r: Ends<Lin>) {
-    let Ok((a, b, l)) = r else { return v.push(f64::NAN) };
+    let Ok((a, b, l)) = r else {
+        return v.push(f64::NAN);
+    };
     v.extend([a, b]);
     push3(v, *l.location());
     push_vec(v, Vec3::from_dir(l.direction()));
@@ -981,6 +1045,706 @@ fn sections(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
     Ok(())
 }
 
+/// The numbers of a free walk (`oracle/blend_free.cpp`).
+struct How {
+    tol3d: f64,
+    tol2d: f64,
+    step: f64,
+    fleche: f64,
+    pdep: f64,
+    appro: bool,
+    check2d: bool,
+    shape: SectionShape,
+    cont: Cont,
+    degmax: i32,
+    segmax: i32,
+}
+
+impl How {
+    /// Only `BlendFunc_ConstRad` sets its kind of conversion for a linear section, the others leave it undefined.
+    fn evol_shape(&self) -> SectionShape {
+        match self.shape {
+            SectionShape::Linear => SectionShape::Polynomial,
+            s => s,
+        }
+    }
+
+    fn new(v: &Value) -> How {
+        let h = fs(&v["how"]);
+        How {
+            tol3d: h[0],
+            tol2d: h[1],
+            step: h[2],
+            fleche: h[3],
+            pdep: h[4],
+            appro: h[5] != 0.0,
+            check2d: h[6] != 0.0,
+            shape: [
+                SectionShape::Rational,
+                SectionShape::QuasiAngular,
+                SectionShape::Polynomial,
+                SectionShape::Linear,
+            ][h[7] as usize],
+            // GeomAbs_Shape counts C0, G1, C1, G2, C2.
+            cont: [Cont::C0, Cont::G1, Cont::C1, Cont::G2, Cont::C2][h[8] as usize],
+            degmax: h[9] as i32,
+            segmax: h[10] as i32,
+        }
+    }
+}
+
+fn free_law(v: &Value) -> Result<LawFunc> {
+    let l = fs(&v["lawv"]);
+    Ok(match v["law"].as_i64().unwrap() {
+        0 | 1 => LawFunc::Linear(LawLinear::with_values(l[0], l[1], l[2], l[3])),
+        2 => LawFunc::BSpFunc(LawS::build(l[0], l[1], l[2], l[3])?),
+        4 => {
+            let (first, r1, m1, m2, r2, last) = (l[0], l[1], l[2], l[3], l[4], l[5]);
+            let mut c = LawComposite::with_bounds(first, last, 1e-9);
+            let parts = c.laws_mut();
+            parts.push(LawFunc::Constant(LawConstant::with_values(r1, first, m1)));
+            parts.push(LawFunc::BSpFunc(LawS::build(m1, r1, m2, r2)?));
+            parts.push(LawFunc::Constant(LawConstant::with_values(r2, m2, last)));
+            LawFunc::Composite(c)
+        }
+        _ => {
+            let p: Vec<Pnt2d> = l.chunks(2).map(|c| Pnt2d::new(c[0], c[1])).collect();
+            LawFunc::BSpFunc(LawInterpol::build(&p, false)?)
+        }
+    })
+}
+
+/// The numbers of one query, or NaN when it raises.
+fn tried(v: &mut Vec<f64>, f: impl FnOnce(&mut Vec<f64>) -> Result<()>) {
+    let n = v.len();
+    if f(v).is_err() {
+        v.truncate(n);
+        v.push(f64::NAN);
+    }
+}
+
+/// Everything that a blend function tells at a parameter of the guide, as `queries` of the oracle.
+fn queries<F: BlendAppFunction + ?Sized>(
+    f: &mut F,
+    w: f64,
+    x: &Vector,
+    tol: f64,
+    point: impl FnOnce(Pnt, Pnt) -> BlendPoint,
+) -> Vec<f64> {
+    let mut v = Vec::new();
+    let (n, m) = (f.nb_variables(), f.nb_equations());
+    let flag = |b: bool| f64::from(b as u8);
+    tried(&mut v, |v| {
+        f.set_param(w)?;
+        let (mut r, mut d) = (Vector::new(1, m), Matrix::new(1, m, 1, n));
+        v.push(flag(f.value(x, &mut r)));
+        (1..=m).for_each(|i| v.push(r[i]));
+        v.push(flag(f.derivatives(x, &mut d)));
+        (1..=m).for_each(|i| (1..=n).for_each(|j| v.push(d.value(i, j))));
+        v.push(flag(f.values(x, &mut r, &mut d)));
+        for i in 1..=m {
+            v.push(r[i]);
+            (1..=n).for_each(|j| v.push(d.value(i, j)));
+        }
+        occt_blend::blend::raised(f)
+    });
+    tried(&mut v, |v| {
+        v.push(flag(f.is_solution(x, tol)?));
+        push3(v, f.pnt1());
+        push3(v, f.pnt2());
+        v.push(flag(f.is_rational()));
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        v.push(f.get_minimal_distance()?);
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        v.push(f.get_section_size()?);
+        Ok(())
+    });
+    let mut shape = (0, 0, 0, 0);
+    tried(&mut v, |v| {
+        shape = f.get_shape()?;
+        v.extend([shape.0, shape.1, shape.2, shape.3].map(f64::from));
+        Ok(())
+    });
+    if shape.0 < 1 || shape.1 < 1 {
+        return v;
+    }
+    let (np, nk, n2) = (shape.0 as usize, shape.1 as usize, shape.3);
+    tried(&mut v, |v| {
+        let (mut k, mut u) = (vec![0.0; nk], vec![0; nk]);
+        f.knots(&mut k)?;
+        f.mults(&mut u)?;
+        v.extend(with_mults(&k, &u));
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        let mut k = vec![0.0; np];
+        f.get_minimal_weight(&mut k)?;
+        v.extend(k);
+        Ok(())
+    });
+    let pairs = |v: &mut Vec<f64>, a: &Vector, b: &Vector| {
+        (1..=a.length()).for_each(|i| v.extend([a[i], b[i]]));
+    };
+    tried(&mut v, |v| {
+        let (mut a, mut b) = (Vector::new(1, np as i32), Vector::new(1, np as i32));
+        f.get_tolerance_uv(1e-4, 1e-3, 0.01, &mut a, &mut b)?;
+        pairs(v, &a, &b);
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        let mut a = Vector::new(1, n);
+        f.get_tolerance(&mut a, 1e-3)?;
+        v.extend(a.as_slice());
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        let (mut a, mut b) = (Vector::new(1, n), Vector::new(1, n));
+        f.get_bounds(&mut a, &mut b)?;
+        pairs(v, &a, &b);
+        Ok(())
+    });
+    for s in [Cont::C0, Cont::C1, Cont::C2] {
+        tried(&mut v, |v| {
+            let k = f.nb_intervals(s)?;
+            let mut t = vec![0.0; k as usize + 1];
+            f.intervals(&mut t, s)?;
+            v.push(f64::from(k));
+            v.extend(t);
+            Ok(())
+        });
+    }
+    for i in 1..=n2 {
+        tried(&mut v, |v| {
+            let (a, b) = f.resolution(i, 1e-3)?;
+            v.extend([a, b]);
+            Ok(())
+        });
+    }
+    let at = point(f.pnt1(), f.pnt2());
+    let (mut p, mut q, mut g) = (vec![Pnt::default(); np], [Pnt2d::default(); 2], vec![0.0; np]);
+    let (mut dp, mut dq, mut dg) = (vec![Vec3::default(); np], [Vec2d::default(); 2], vec![0.0; np]);
+    let (mut d2p, mut d2q, mut d2g) = (vec![Vec3::default(); np], [Vec2d::default(); 2], vec![0.0; np]);
+    let n2 = n2 as usize;
+    tried(&mut v, |v| {
+        f.section_d0(&at, &mut p, &mut q, &mut g)?;
+        for i in 0..np {
+            push3(v, p[i]);
+            v.push(g[i]);
+        }
+        q.iter().take(n2).for_each(|q| v.extend([q.x(), q.y()]));
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        let ok = f.section_d1(&at, &mut p, &mut dp, &mut q, &mut dq, &mut g, &mut dg)?;
+        v.push(flag(ok));
+        if ok {
+            for i in 0..np {
+                push3(v, p[i]);
+                v.push(g[i]);
+                push_vec(v, dp[i]);
+                v.push(dg[i]);
+            }
+            (0..n2).for_each(|i| v.extend([q[i].x(), q[i].y(), dq[i].x(), dq[i].y()]));
+        }
+        Ok(())
+    });
+    tried(&mut v, |v| {
+        let ok = f.section_d2(
+            &at, &mut p, &mut dp, &mut d2p, &mut q, &mut dq, &mut d2q, &mut g, &mut dg, &mut d2g,
+        )?;
+        v.push(flag(ok));
+        if ok {
+            for i in 0..np {
+                push3(v, p[i]);
+                v.push(g[i]);
+                push_vec(v, dp[i]);
+                v.push(dg[i]);
+                push_vec(v, d2p[i]);
+                v.push(d2g[i]);
+            }
+            (0..n2).for_each(|i| v.extend([q[i].x(), q[i].y(), dq[i].x(), dq[i].y(), d2q[i].x(), d2q[i].y()]));
+        }
+        Ok(())
+    });
+    v
+}
+
+fn check_queries<F: BlendAppFunction + ?Sized>(
+    c: &mut Cmp,
+    f: &mut F,
+    v: &Value,
+    tol: f64,
+    point: fn(Pnt, Pnt, f64, &Vector) -> BlendPoint,
+) {
+    for (i, at) in v["at"].as_array().unwrap().iter().enumerate() {
+        let (w, x) = (occt_testkit::f(&at["w"]), vector(&fs(&at["x"])));
+        let n = queries(f, w, &x, tol, |a, b| point(a, b, w, &x));
+        c.nums(&format!("queries at {i}"), &n, &at["q"]);
+    }
+}
+
+/// Where a free walk goes first, and where it is completed to.
+fn ways(s: &Setup, v: &Value) -> (f64, f64) {
+    if v["back"] == true {
+        (s.first, s.last)
+    } else {
+        (s.last, s.first)
+    }
+}
+
+/// The section at a parameter by the solver alone, as `solveFree` of the oracle.
+fn solved<F: BlendAppFunction + ?Sized>(func: &mut F, w: f64, start: &Vector, tol3d: f64) -> Result<Option<Vector>> {
+    func.set_param(w)?;
+    let n = func.nb_variables();
+    let (mut tol, mut inf, mut sup) = (Vector::new(1, n), Vector::new(1, n), Vector::new(1, n));
+    func.get_tolerance(&mut tol, tol3d)?;
+    func.get_bounds(&mut inf, &mut sup)?;
+    let mut rs = FunctionSetRoot::with_tolerance(func, &tol, 30);
+    rs.perform_bounded(func, start, &inf, &sup, false);
+    occt_blend::blend::raised(func)?;
+    if !rs.is_done() {
+        return Ok(None);
+    }
+    let sol = rs.root()?.clone();
+    Ok(func.is_solution(&sol, tol3d)?.then_some(sol))
+}
+
+fn free_surfaces(s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let h = How::new(v);
+    let (r, r2, angle) = (f(&v["r"]), f(&v["r2"]), f(&v["angle"]));
+    let g = || (s.s1.clone(), s.s2.clone(), s.guide.clone());
+    let ((a, b, e), (a2, b2, e2)) = (g(), g());
+    let k = s.choix;
+    let (mut func, mut inv): (Box<dyn BlendFunction>, Box<dyn BlendFuncInv>) = match v["fn"].as_str().unwrap() {
+        "const_rad" => {
+            let (mut q, mut i) = (BlendFuncConstRad::new(a, b, e), BlendFuncConstRadInv::new(a2, b2, e2));
+            q.set(r, k);
+            q.set_section_shape(h.shape);
+            i.set(r, k);
+            (Box::new(q), Box::new(i))
+        }
+        "evol_rad" => {
+            let l = free_law(v)?;
+            let (mut q, mut i) = (
+                BlendFuncEvolRad::new(a, b, e, l.clone()),
+                BlendFuncEvolRadInv::new(a2, b2, e2, l),
+            );
+            q.set_choix(k);
+            q.set_section_shape(h.evol_shape());
+            i.set_choix(k);
+            (Box::new(q), Box::new(i))
+        }
+        "chamfer" => {
+            let (mut q, mut i) = (BlendFuncChamfer::new(a, b, e), BlendFuncChamfInv::new(a2, b2, e2));
+            q.set(r, r2, k);
+            i.set(r, r2, k);
+            (Box::new(q), Box::new(i))
+        }
+        "ch_asym" => {
+            let (mut q, mut i) = (BlendFuncChAsym::new(a, b, e), BlendFuncChAsymInv::new(a2, b2, e2));
+            q.set(r, angle, k);
+            i.set(r, angle, k);
+            (Box::new(q), Box::new(i))
+        }
+        "const_throat" => {
+            let (mut q, mut i) = (
+                BlendFuncConstThroat::new(a, b, e),
+                BlendFuncConstThroatInv::new(a2, b2, e2),
+            );
+            q.set(r, r, k);
+            i.set(r, r, k);
+            (Box::new(q), Box::new(i))
+        }
+        _ => {
+            let (mut q, mut i) = (
+                BlendFuncConstThroatWithPenetration::new(a, b, e),
+                BlendFuncConstThroatWithPenetrationInv::new(a2, b2, e2),
+            );
+            q.set(r, r2, k);
+            i.set(r, r2, k);
+            (Box::new(q), Box::new(i))
+        }
+    };
+    let tolguide = s.el.resolution(h.tol3d);
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let mut w = Walking::new(s.s1.clone(), s.s2.clone(), d1, d2, s.el.clone());
+    w.check2d(h.check2d);
+    if v["known"].is_array() {
+        let mut known = Vec::new();
+        for q in [0.15, 0.8, 0.5] {
+            let u = s.first + q * (s.last - s.first);
+            let Some(x) = solved(&mut *func, u, &vector(&fs(&v["start"])), h.tol3d)? else {
+                continue;
+            };
+            let (a, b) = (func.point_on_s1(), func.point_on_s2());
+            w.add_singular_point(BlendPoint::new_ss(a, b, u, x[1], x[2], x[3], x[4]));
+            known.push(u);
+        }
+        c.nums("known sections", &known, &v["known"]);
+    }
+    let mut sol = vector(&fs(&v["start"]));
+    let (mut p1, mut p2) = (State::Unknown, State::Unknown);
+    let mut ok = w.perform_first_section(&mut *func, h.pdep, &mut sol, h.tol3d, tolguide, &mut p1, &mut p2)?;
+    let first = [f64::from(ok as u8), p1 as i32 as f64, p2 as i32 as f64];
+    c.nums("first section", &first, &v["first"]);
+    c.nums("first solution", sol.as_slice(), &v["sol"]);
+    let (q, i) = (&mut *func, &mut *inv);
+    let mut from = h.pdep;
+    let (to, other) = ways(s, v);
+    let parts = v["parts"].as_i64().unwrap_or(0);
+    let (out1, out2) = (p1 == State::Out, p2 == State::Out);
+    if !ok && (out1 || out2) {
+        let (mut at, mut x) = (from, sol.clone());
+        ok = w.perform_first_section_on_rst(q, i, h.pdep, to, &sol, h.tol3d, tolguide, out1, out2, &mut at, &mut x)?;
+        if !c.same("start moved", ok, v["moved"] == true) {
+            return Ok(());
+        }
+        if ok {
+            c.nums("moved to", &[at], &Value::Array(vec![v["at0"].clone()]));
+            c.nums("moved solution", x.as_slice(), &v["in"]);
+            (from, sol) = (at, x);
+        }
+    }
+    if !ok {
+        return Ok(());
+    }
+    let part = if parts != 0 { from + 0.4 * (to - from) } else { to };
+    w.perform(q, i, from, part, h.step, h.tol3d, tolguide, &sol, h.fleche, h.appro)?;
+    if !c.same("done", w.is_done(), v["done"] == true) || !w.is_done() {
+        return Ok(());
+    }
+    if parts != 0 {
+        let more = if parts == 1 {
+            w.continu(q, i, to)?
+        } else {
+            w.continu_on(q, i, to, parts == 2)?
+        };
+        c.same("went on", more, v["more"] == true);
+        c.same("sections then", w.line()?.nb_points() as u64, v["n1"].as_u64().unwrap());
+    }
+    w.complete(q, i, other)?;
+    let mut line = w.line()?.clone();
+    check_line(c, &line, v);
+    if c.bad.is_some() {
+        return Ok(());
+    }
+    check_queries(c, q, v, h.tol3d, |a, b, w, x| {
+        BlendPoint::new_ss(a, b, w, x[1], x[2], x[3], x[4])
+    });
+    let ends = ends_of(&line);
+    let mut app = AppFunc::new(&mut line, q, h.tol3d, h.tol2d)?;
+    check_approx_with(
+        c,
+        &mut app,
+        ends,
+        (h.tol3d, h.tol2d),
+        (h.cont, h.degmax, h.segmax),
+        &v["app"],
+    );
+    Ok(())
+}
+
+/// Everything that an inverse function tells at one point, as `inverse` of the oracle. The traits of the inverse
+/// functions have the same four queries, but no trait in common.
+macro_rules! inverse {
+    ($v:expr, $f:expr, $x:expr, $tol:expr) => {{
+        let (f, x) = (&mut $f, vector(&$x));
+        let (n, m) = (f.nb_variables(), f.nb_equations());
+        let flag = |b: bool| f64::from(b as u8);
+        tried($v, |v| {
+            let mut r = Vector::new(1, m);
+            v.push(flag(FunctionSet::value(f, &x, &mut r)));
+            (1..=m).for_each(|i| v.push(r[i]));
+            occt_blend::blend::raised(f)
+        });
+        tried($v, |v| {
+            let mut d = Matrix::new(1, m, 1, n);
+            v.push(flag(FunctionSetWithDerivatives::derivatives(f, &x, &mut d)));
+            (1..=m).for_each(|i| (1..=n).for_each(|j| v.push(d.value(i, j))));
+            occt_blend::blend::raised(f)
+        });
+        tried($v, |v| {
+            let (mut r, mut d) = (Vector::new(1, m), Matrix::new(1, m, 1, n));
+            v.push(flag(FunctionSetWithDerivatives::values(f, &x, &mut r, &mut d)));
+            for i in 1..=m {
+                v.push(r[i]);
+                (1..=n).for_each(|j| v.push(d.value(i, j)));
+            }
+            occt_blend::blend::raised(f)
+        });
+        tried($v, |v| {
+            let (mut a, mut b, mut c) = (Vector::new(1, n), Vector::new(1, n), Vector::new(1, n));
+            f.get_tolerance(&mut a, $tol)?;
+            f.get_bounds(&mut b, &mut c)?;
+            (1..=n).for_each(|i| v.extend([a[i], b[i], c[i]]));
+            Ok(())
+        });
+        tried($v, |v| {
+            v.push(flag(f.is_solution(&x, $tol)?));
+            Ok(())
+        });
+    }};
+}
+
+/// Every function at one point, whether it is a solution or not: the point of the edge itself, or one beside it.
+fn probe(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let h = How::new(v);
+    let (r, r2, w, tol) = (f(&v["r"]), f(&v["r2"]), f(&v["w"]), h.tol3d);
+    let x = fs(&v["x"]);
+    let y = fs(&v["y"]);
+    let k = s.choix;
+    let law = || free_law(v);
+    let g = || (s.s1.clone(), s.s2.clone(), s.guide.clone());
+    macro_rules! four {
+        ($name:expr, $new:expr, $set:expr) => {{
+            let mut q = $new;
+            #[allow(clippy::redundant_closure_call)]
+            $set(&mut q);
+            let n = queries(&mut q, w, &vector(&x), tol, |a, b| {
+                BlendPoint::new_ss(a, b, w, x[0], x[1], x[2], x[3])
+            });
+            c.nums($name, &n, &v[$name]);
+        }};
+    }
+    let (a, b, e) = g();
+    four!(
+        "const_rad",
+        BlendFuncConstRad::new(a, b, e),
+        |q: &mut BlendFuncConstRad| {
+            q.set(r, k);
+            q.set_section_shape(h.shape);
+        }
+    );
+    let (a, b, e) = g();
+    four!(
+        "evol_rad",
+        BlendFuncEvolRad::new(a, b, e, law()?),
+        |q: &mut BlendFuncEvolRad| {
+            q.set_choix(k);
+            q.set_section_shape(h.evol_shape());
+        }
+    );
+    let (a, b, e) = g();
+    four!("chamfer", BlendFuncChamfer::new(a, b, e), |q: &mut BlendFuncChamfer| q
+        .set(r, r2, k));
+    let (a, b, e) = g();
+    four!("ch_asym", BlendFuncChAsym::new(a, b, e), |q: &mut BlendFuncChAsym| q
+        .set(r, 0.7, k));
+    let (a, b, e) = g();
+    four!(
+        "const_throat",
+        BlendFuncConstThroat::new(a, b, e),
+        |q: &mut BlendFuncConstThroat| q.set(r, r, k)
+    );
+    let (a, b, e) = g();
+    four!(
+        "const_throat_pen",
+        BlendFuncConstThroatWithPenetration::new(a, b, e),
+        |q: &mut BlendFuncConstThroatWithPenetration| q.set(r, r2, k)
+    );
+    let (a, b, e) = g();
+    four!("ruled", BlendFuncRuled::new(a, b, e), |_: &mut BlendFuncRuled| ());
+    let edge = || CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(&solid.edge(&v["edge"])).unwrap()));
+    let mut q = BlendFuncCSConstRad::new(s.s1.clone(), edge(), s.guide.clone());
+    q.set(r, k);
+    let at = |a, b| BlendPoint::new_sc(a, b, w, x[0], x[1], w);
+    let n = queries(&mut q, w, &vector(&[x[0], x[1], w]), tol, at);
+    c.nums("cs_const_rad", &n, &v["cs_const_rad"]);
+    let along = LawFunc::Linear(LawLinear::with_values(s.first, s.first, s.last, s.last));
+    let mut q = BlendFuncCSCircular::new(s.s1.clone(), edge(), s.guide.clone(), along);
+    q.set(r, k);
+    let n = queries(&mut q, w, &vector(&x[..2]), tol, at);
+    c.nums("cs_circular", &n, &v["cs_circular"]);
+    if v["arcs"].is_null() {
+        return Ok(());
+    }
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let (c1, c2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
+    for on in [false, true] {
+        let mut n = Vec::new();
+        let (a, z) = if on {
+            (c1.curve(), [y[0], w, x[2], x[3]])
+        } else {
+            (c2.curve(), [y[1], w, x[0], x[1]])
+        };
+        macro_rules! go {
+            ($new:ident ( $($more:expr),* ), $($set:ident ( $($arg:expr),* )),*) => {{
+                let (s1, s2, e) = g();
+                let mut q = $new::new(s1, s2, e $(, $more)*);
+                $(q.$set($($arg),*);)*
+                q.set_curve(on, a)?;
+                inverse!(&mut n, q, z, tol);
+            }};
+        }
+        go!(BlendFuncConstRadInv(), set(r, k));
+        go!(BlendFuncEvolRadInv(law()?), set_choix(k));
+        go!(BlendFuncChamfInv(), set(r, r2, k));
+        go!(BlendFuncChAsymInv(), set(r, 0.7, k));
+        go!(BlendFuncConstThroatInv(), set(r, r, k));
+        go!(BlendFuncConstThroatWithPenetrationInv(), set(r, r2, k));
+        go!(BlendFuncRuledInv(),);
+        let name = if on { "inv1" } else { "inv2" };
+        c.nums(name, &n, &v[name]);
+    }
+    let side = v["side"].as_i64().unwrap() as i32;
+    let p = s.el.d1(w)?.p;
+    let mut n = Vec::new();
+    let (s1, gd, hc2) = (|| s.s1.clone(), || s.guide.clone(), || on(&c2, &s.s2));
+    let mut q = SurfCurvConstRadInv::new(s1(), hc2(), gd());
+    q.set_curve(c1.curve())?;
+    q.set(r, side);
+    inverse!(&mut n, q, [w, y[1], y[0]], tol);
+    let mut q = SurfCurvEvolRadInv::new(s1(), hc2(), gd(), law()?);
+    q.set_curve(c1.curve())?;
+    q.set_choix(side);
+    inverse!(&mut n, q, [w, y[1], y[0]], tol);
+    let mut q = SurfPointConstRadInv::new(s1(), gd());
+    q.set(r, side);
+    q.set_point(p)?;
+    inverse!(&mut n, q, [w, x[0], x[1]], tol);
+    let mut q = SurfPointEvolRadInv::new(s1(), gd(), law()?);
+    q.set_choix(side);
+    q.set_point(p)?;
+    inverse!(&mut n, q, [w, x[0], x[1]], tol);
+    let mut q = CurvPointRadInv::new(gd(), hc2());
+    q.set_choix(side);
+    q.set_point(p)?;
+    inverse!(&mut n, q, [w, y[1]], tol);
+    c.nums("others", &n, &v["others"]);
+    let (p1, p2) = (|| c1.curve().clone(), || c2.curve().clone());
+    let three = vector(&[x[0], x[1], y[1]]);
+    let at = |a, b| BlendPoint::new_sc(a, b, w, x[0], x[1], y[1]);
+    let mut q = SurfRstConstRad::new(s1(), s.s2.clone(), p2(), gd())?;
+    q.set(r, side);
+    q.set_section_shape(h.evol_shape());
+    c.nums(
+        "surf_rst_const",
+        &queries(&mut q, w, &three, tol, at),
+        &v["surf_rst_const"],
+    );
+    let mut q = SurfRstEvolRad::new(s1(), s.s2.clone(), p2(), gd(), law()?)?;
+    q.set_choix(side);
+    q.set_section_shape(h.evol_shape());
+    c.nums(
+        "surf_rst_evol",
+        &queries(&mut q, w, &three, tol, at),
+        &v["surf_rst_evol"],
+    );
+    let two = vector(&y);
+    let at = |a, b| BlendPoint::new_cc(a, b, w, y[0], y[1]);
+    let mut q = RstRstConstRad::new(s1(), p1(), s.s2.clone(), p2(), gd())?;
+    q.set(r, k);
+    q.set_section_shape(h.evol_shape());
+    c.nums("rst_rst_const", &queries(&mut q, w, &two, tol, at), &v["rst_rst_const"]);
+    let mut q = RstRstEvolRad::new(s1(), p1(), s.s2.clone(), p2(), gd(), law()?)?;
+    q.set_choix(k);
+    q.set_section_shape(h.evol_shape());
+    c.nums("rst_rst_evol", &queries(&mut q, w, &two, tol, at), &v["rst_rst_evol"]);
+    Ok(())
+}
+
+/// The section at the start.
+fn free_start<F: BlendAppFunction + ?Sized>(c: &mut Cmp, func: &mut F, v: &Value, h: &How) -> Result<Option<Vector>> {
+    func.set_param(h.pdep)?;
+    let n = func.nb_variables();
+    let (mut tol, mut inf, mut sup) = (Vector::new(1, n), Vector::new(1, n), Vector::new(1, n));
+    func.get_tolerance(&mut tol, h.tol3d)?;
+    func.get_bounds(&mut inf, &mut sup)?;
+    let mut rs = FunctionSetRoot::with_tolerance(func, &tol, 30);
+    rs.perform_bounded(func, &vector(&fs(&v["start"])), &inf, &sup, false);
+    occt_blend::blend::raised(func)?;
+    let sol = if rs.is_done() { Some(rs.root()?.clone()) } else { None };
+    let ok = match &sol {
+        Some(x) => func.is_solution(x, h.tol3d)?,
+        None => false,
+    };
+    if v["ok"].is_null() || !c.same("a section at the start", ok, v["ok"] == true) || !ok {
+        return Ok(None);
+    }
+    let sol = sol.unwrap();
+    c.nums("first solution", sol.as_slice(), &v["sol"]);
+    Ok(Some(sol))
+}
+
+fn free_restriction(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let h = How::new(v);
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let pc2 = arc(&d2, &v["arc"]);
+    let (mut func, mut inv, mut invp, mut invc) = to_restriction(solid, s, v, &s.s2, &pc2)?;
+    let Some(sol) = free_start(c, &mut *func, v, &h)? else {
+        return Ok(());
+    };
+    let tolguide = s.el.resolution(h.tol3d);
+    let (to, other) = ways(s, v);
+    let mut w = SurfRstLineBuilder::new(s.s1.clone(), d1, s.s2.clone(), pc2, d2);
+    let (q, i, ip, ic) = (&mut *func, &mut *inv, &mut *invp, &mut *invc);
+    w.perform(
+        q, i, ip, ic, h.pdep, to, h.step, h.tol3d, h.tol2d, tolguide, &sol, h.fleche, h.appro,
+    )?;
+    if !c.same("done", w.is_done(), v["done"] == true) || !w.is_done() {
+        return Ok(());
+    }
+    w.complete(q, i, ip, ic, other)?;
+    let mut line = w.line()?.clone();
+    check_line(c, &line, v);
+    let lost = [w.decroch_start(), w.decroch_end()].map(|b| f64::from(b as u8));
+    c.nums("contact lost", &lost, &v["lost"]);
+    if c.bad.is_some() {
+        return Ok(());
+    }
+    check_queries(c, q, v, h.tol3d, |a, b, w, x| {
+        BlendPoint::new_sc(a, b, w, x[1], x[2], x[3])
+    });
+    let ends = ends_of(&line);
+    let mut app = AppFuncRst::new(&mut line, q, h.tol3d, h.tol2d)?;
+    let how = (h.cont, h.degmax, h.segmax);
+    check_approx_with(c, &mut app, ends, (h.tol3d, h.tol2d), how, &v["app"]);
+    Ok(())
+}
+
+fn free_restrictions(solid: &Solid, s: &Setup, v: &Value, c: &mut Cmp) -> Result<()> {
+    let h = How::new(v);
+    let (d1, d2) = (Domain::from_face(&s.f1)?, Domain::from_face(&s.f2)?);
+    let (pc1, pc2) = (arc(&d1, &v["arcs"][0]), arc(&d2, &v["arcs"][1]));
+    let ((mut func, mut v1, mut v2), (mut x1, mut x2)) = on_both(solid, s, v, &s.s1, &s.s2, &pc1, &pc2)?;
+    let Some(sol) = free_start(c, &mut *func, v, &h)? else {
+        return Ok(());
+    };
+    let tolguide = s.el.resolution(h.tol3d);
+    let (to, other) = ways(s, v);
+    let mut w = RstRstLineBuilder::new(s.s1.clone(), pc1, d1, s.s2.clone(), pc2, d2);
+    let (q, v1, v2) = (&mut *func, &mut *v1, &mut *v2);
+    w.perform(
+        q, v1, &mut x1, v2, &mut x2, h.pdep, to, h.step, h.tol3d, tolguide, &sol, h.fleche, h.appro,
+    )?;
+    if !c.same("done", w.is_done(), v["done"] == true) || !w.is_done() {
+        return Ok(());
+    }
+    w.complete(q, v1, &mut x1, v2, &mut x2, other)?;
+    let mut line = w.line()?.clone();
+    check_line(c, &line, v);
+    let lost = [
+        w.decroch1_start(),
+        w.decroch1_end(),
+        w.decroch2_start(),
+        w.decroch2_end(),
+    ];
+    c.nums("contact lost", &lost.map(|b| f64::from(b as u8)), &v["lost"]);
+    if c.bad.is_some() {
+        return Ok(());
+    }
+    check_queries(c, q, v, h.tol3d, |a, b, w, x| BlendPoint::new_cc(a, b, w, x[1], x[2]));
+    let ends = ends_of(&line);
+    let mut app = AppFuncRstRst::new(&mut line, q, h.tol3d, h.tol2d)?;
+    let how = (h.cont, h.degmax, h.segmax);
+    check_approx_with(c, &mut app, ends, (h.tol3d, h.tol2d), how, &v["app"]);
+    Ok(())
+}
+
 fn domain_numbers(f: &Face) -> Vec<f64> {
     let d = Domain::from_face(f).unwrap();
     let mut v = Vec::new();
@@ -1059,17 +1823,25 @@ fn run(file: &str) -> Report {
             ag: &mut rep.ag,
             bad: None,
         };
-        let r = match kind {
+        let one = std::panic::AssertUnwindSafe(|| match kind {
             "ss" => between_surfaces(&s, v, &mut c),
             "way" => by_a_way(&s, v, &mut c),
             "cs" => to_curve(solid, &s, v, &mut c),
             "section" => sections(solid, &s, v, &mut c),
             "sr" | "back" => on_restriction(solid, &s, v, &mut c),
+            "free" => free_surfaces(&s, v, &mut c),
+            "probe" => probe(solid, &s, v, &mut c),
+            "free_sr" => free_restriction(solid, &s, v, &mut c),
+            "free_rr" => free_restrictions(solid, &s, v, &mut c),
             _ => between_restrictions(solid, &s, v, &mut c),
-        };
+        });
+        let r = std::panic::catch_unwind(one).unwrap_or_else(|_| {
+            c.say("panic".into());
+            Ok(())
+        });
         match r {
             Err(e) if v["raised"] != true => c.say(format!("error: {e}")),
-            Ok(()) if v["raised"] == true => c.say("no exception, OCCT has one".into()),
+            Ok(()) if v["raised"] == true && c.bad.is_none() => c.say("no exception, OCCT has one".into()),
             _ => {}
         }
         match c.bad {
@@ -1115,4 +1887,46 @@ fn ways_of_a_fillet_like_occt() {
 fn walkers_like_occt() {
     let r = run("blend_walk_all");
     assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+/// Cases of `blend_free` on several solids, one of each kind and outcome.
+#[test]
+fn walks_with_chance_numbers() {
+    let r = run("blend_free");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn nasty_solids_like_occt() {
+    let r = run("blend_nasty_all");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+#[ignore = "fault: CSWalking::complete starts at zero instead of the first section (firstsol is missing)"]
+fn walks_to_a_curve_go_back_to_the_start() {
+    let r = run("blend_cs_back");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+#[test]
+#[ignore = "fault: a contact that ends at a pole of the face is an error (arc_transition wants a normal), OCCT finishes the walk"]
+fn walks_that_end_at_a_pole() {
+    let r = run("blend_walk_to_pole");
+    assert_eq!(r.good, r.cases, "{}", r.wrong.first().map_or("", |w| w));
+}
+
+/// The files of `oracle/blend_nasty.cpp` and `oracle/blend_free.cpp`: `BLEND_FILES` holds their paths without `.json`,
+/// separated by blanks.
+#[test]
+#[ignore = "needs BLEND_FILES"]
+fn files_like_occt() {
+    let files = std::env::var("BLEND_FILES").unwrap_or_default();
+    let mut wrong = Vec::new();
+    for file in files.split_whitespace() {
+        let r = run(file);
+        wrong.extend(r.wrong.iter().map(|w| format!("{file} {w}")));
+    }
+    assert!(wrong.is_empty(), "{} wrong, {}", wrong.len(), wrong[0]);
 }
