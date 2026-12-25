@@ -108,6 +108,10 @@ impl<'a> OffsetAdaptorCurve2d<'a> {
     pub fn with_bounds(curve: &'a dyn Adaptor2dCurve, offset: f64, first: f64, last: f64) -> OffsetAdaptorCurve2d<'a> {
         OffsetAdaptorCurve2d { curve, offset, first, last }
     }
+    /// Adaptor2d_OffsetCurve(C): the curve itself on the empty range [0, 0], until it is loaded.
+    pub fn unloaded(curve: &'a dyn Adaptor2dCurve) -> OffsetAdaptorCurve2d<'a> {
+        OffsetAdaptorCurve2d { curve, offset: 0.0, first: 0.0, last: 0.0 }
+    }
     /// Load(Offset): another distance on the whole range of the basis curve.
     pub fn load(&mut self, offset: f64) {
         *self = OffsetAdaptorCurve2d::new(self.curve, offset);

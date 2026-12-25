@@ -13,6 +13,7 @@ pub mod ana;
 mod bisec;
 mod ent;
 mod error;
+pub mod geom2d;
 mod util;
 
 pub use bisec::{Bisec, IType};

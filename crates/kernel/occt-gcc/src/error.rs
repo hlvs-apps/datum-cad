@@ -19,6 +19,8 @@ pub enum Error {
     NoSolution,
     /// Geom2dGcc_IsParallel.
     IsParallel,
+    /// Standard_Failure.
+    Failure,
     /// An exception from gp.
     Gp(occt_gp::Error),
     /// An exception from math.
@@ -44,6 +46,7 @@ impl std::fmt::Display for Error {
             Error::NotImplemented => write!(f, "Standard_NotImplemented"),
             Error::NoSolution => write!(f, "GccAna_NoSolution"),
             Error::IsParallel => write!(f, "Geom2dGcc_IsParallel"),
+            Error::Failure => write!(f, "Standard_Failure"),
             Error::Gp(e) => write!(f, "{e}"),
             Error::Math(e) => write!(f, "{e}"),
             Error::Geom(e) => write!(f, "{e}"),
