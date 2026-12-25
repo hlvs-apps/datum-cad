@@ -214,7 +214,7 @@ impl<'a> Search<'a> {
             if gap < near {
                 // A loop that does not quite close: its two ends would be two corners.
                 let inside = (0..4).all(|i| (at[0][i] - at[last][i]).abs() < 1e-3 * self.two.width(i));
-                if let Some(number) = self.known.get(k).filter(|_| gap > self.tol && inside) {
+                if let Some(number) = self.known.get(k).filter(|_| gap > 0.1 * self.tol && inside) {
                     let on = self.nearest(&at[0], &self.two.step(), &at[0]).and_then(|x| self.two.trace(&x));
                     if let Some(t) = on.filter(|t| t.ends == [End::Closed; 2]) {
                         loops.push((k, *number, t.at));
