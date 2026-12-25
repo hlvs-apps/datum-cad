@@ -862,7 +862,7 @@ impl CollisionMesh {
 
     /// How far (mm) the real surface swept from triangle `t` ([`FaceBand`]) can lie from it:
     /// its band's `normal + inplane + tol`, else the mesh-wide deviation.
-    fn reach(&self, t: u32) -> f64 {
+    pub(crate) fn reach(&self, t: u32) -> f64 {
         match self.bands.get(self.tri_band[t as usize] as usize) {
             Some(b) => b.normal + b.inplane + b.tol,
             None => self.deviation,

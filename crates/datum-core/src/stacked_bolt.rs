@@ -10,6 +10,7 @@
 mod cells;
 mod look;
 mod openings;
+mod proof;
 mod seen;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
@@ -24,6 +25,7 @@ use crate::mechanism::place;
 use cells::{near, near_each};
 pub(crate) use openings::Points;
 use openings::{End, OnTheAxis, Sought};
+pub(crate) use proof::{Proof, Step};
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.
@@ -230,7 +232,7 @@ pub(crate) struct Place {
     /// How high (mm) the face its head, or the washer under it, sits on is.
     pub seat: f64,
     /// Whether the lower part has a hole of the thread's width there.
-    threaded: bool,
+    pub threaded: bool,
     /// Which of the two parts is the upper and which the lower one there.
     pub order: Order,
     /// What is measured there of the upper and the lower part: near the line, where that says all.
@@ -246,6 +248,8 @@ pub(crate) struct Places {
     pub kinds: Vec<openings::Alike>,
     /// Why these may not be all there are. `None`: they are.
     pub unseen: Option<Unseen>,
+    /// Whether that is nothing but a limit of the search: then a [`Proof`] can tell that no other one matters.
+    pub limited: bool,
 }
 
 /// Why a bolt may have a place nobody looked at, in words.
@@ -264,13 +268,6 @@ const FEW_FACETS: Unseen =
     "a hole of the mesh below is a little too narrow for its core, and may be a round one of few facets";
 /// Of a mesh above ([`elsewhere`]).
 const ELSEWHERE: Unseen = "the part on top is a mesh, and the other one is open somewhere under it";
-
-impl Places {
-    /// Whether they are holes of the thread's width: then no other hole is one the bolt is in.
-    pub(crate) fn threaded(&self) -> bool {
-        self.all.iter().any(|p| p.threaded)
-    }
-}
 
 /// The first hole, below `below`, of a part that is round the line in these stretches: from which height (mm) on,
 /// and how high its floor is (`None`: it has none).
@@ -299,30 +296,51 @@ pub(crate) fn places(
 ) -> GeometryResult<Places> {
     let mut found = round_lines(backend, (parts, order), bolt)?;
     let mut all: Vec<Place> = Vec::new();
+    // (Whether one of these has a thread, and those that are none.)
+    let mut measure = |lines: Vec<Line>, backend: &mut _| -> GeometryResult<(bool, Vec<Line>)> {
+        let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
+        let mut near = |k: usize| near_each(backend, parts[k].solid, &at, bolt);
+        let [a, b] = [near(0)?, near(1)?];
+        let (mut threaded, mut refused) = (false, Vec::new());
+        for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
+            match place_on(design, conn, bolt, parts, (line, [a, b]), backend)? {
+                Some(place) => {
+                    threaded |= place.threaded;
+                    all.push(place);
+                }
+                None => refused.push(line),
+            }
+        }
+        Ok((threaded, refused))
+    };
+    let mut threaded = false;
     // (What is merely open counts only where there is no thread.)
     for sought in [None, Some(Sought::Threads), Some(Sought::Any)] {
-        if sought == Some(Sought::Any) && all.iter().any(|p| p.threaded) {
+        if sought == Some(Sought::Any) && threaded {
             break;
         }
         let lines = match sought {
             None => found.lines.clone(),
             Some(sought) => found.add(backend, (parts, order), bolt, (sought, None))?.0,
         };
-        let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
-        let mut near = |k: usize| near_each(backend, parts[k].solid, &at, bolt);
-        let [a, b] = [near(0)?, near(1)?];
-        for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
-            all.extend(place_on(
-                design,
-                conn,
-                bolt,
-                parts,
-                (line, [a, b]),
-                backend,
-            )?);
+        let known = lines.clone();
+        let (some, refused) = measure(lines, backend)?;
+        // (One that is none says nothing of the others of its kind.)
+        let mut others: Vec<Line> = Vec::new();
+        for line in refused.iter().filter(|_| sought.is_some()) {
+            if others.iter().any(|l| l.kind == line.kind) {
+                continue;
+            }
+            let of_kind = found.kinds.get(line.kind).into_iter().flatten();
+            let new = of_kind.filter(|at| !known.iter().any(|l| beside(&l.at, at, 1e-6)));
+            others.extend(new.map(|at| Line { at: *at, ..*line }));
         }
+        if others.len() > MAX_PLACES {
+            found.unseen = found.unseen.or(Some(TOO_MANY));
+            others.truncate(MAX_PLACES);
+        }
+        threaded |= some | measure(others, backend)?.0;
     }
-    let threaded = all.iter().any(|p| p.threaded);
     let mut unseen = found.unseen;
     // (Where that is all there is, it is as good as none.)
     if unseen.is_none() && found.unsure && !all.is_empty() {
@@ -336,8 +354,46 @@ pub(crate) fn places(
     Ok(Places {
         all,
         kinds: found.kinds,
+        limited: unseen.is_some_and(|why| [TOO_MANY, TOO_MUCH].contains(&why)),
         unseen,
     })
+}
+
+/// The [`Proof`] that no place of a bolt was missed. `threaded`: whether one has a thread.
+pub(crate) fn proof(
+    (parts, order): ([Level; 2], Order),
+    bolt: Shank,
+    threaded: bool,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Proof> {
+    let solids = parts.map(|p| p.solid);
+    let there = common(backend, solids)?;
+    let there = [there.min, there.max].map(|p| [p[0], p[1]]);
+    let orders = [order, [order[1], order[0]]];
+    let orders = &orders[..if apart(parts).is_some() { 1 } else { 2 }];
+    Proof::of(backend, (solids, orders), there, (bolt, threaded))
+}
+
+/// The [`Place`] at `at`, where the upper part is that of `over`. `kind`: a new one.
+pub(crate) fn place_at(
+    design: &Design,
+    conn: &Connector,
+    bolt: Shank,
+    (parts, order): ([Level; 2], Order),
+    (at, over, kind): ([f64; 2], Order, usize),
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Option<Place>> {
+    if orders(backend, parts, bolt, &[at], order)?.first() != Some(&over) {
+        return Ok(None);
+    }
+    let line = Line {
+        at,
+        kind,
+        order: over,
+        on_the_axis: false,
+    };
+    let here = [0, 1].map(|k| near(backend, parts[k].solid, at, bolt));
+    place_on(design, conn, bolt, parts, (line, here), backend)
 }
 
 /// Where both parts are, by their boxes: no bolt beside one of them is in a hole of it.
@@ -405,7 +461,11 @@ impl Lines {
             } else {
                 found.end
             };
-            for kind in found.kinds {
+            let mut kinds = found.kinds;
+            if apart && sought.1.is_none() {
+                only_the_least(&mut kinds);
+            }
+            for kind in kinds {
                 let orders = orders(backend, parts, bolt, &kind.ends, order)?;
                 let here = kind.ends.into_iter().zip(orders);
                 new.extend(here.filter(|(_, o)| o == over).map(|(at, order)| Line {
@@ -423,6 +483,22 @@ impl Lines {
         }
         self.lines.extend(&new);
         Ok((new, end))
+    }
+}
+
+/// Of the places where a bolt holds for sure the ones where it gets in the least say all, once for those with a thread
+/// and once for the others: only those are measured, and that it holds at the others, too, is for the [`Proof`].
+fn only_the_least(kinds: &mut Vec<openings::Kind>) {
+    for threaded in [true, false] {
+        let of = |kind: &openings::Kind| kind.holds.1.filter(|_| kind.holds.0 == threaded);
+        let Some(least) = kinds.iter().filter_map(of).reduce(f64::min) else {
+            continue;
+        };
+        let mut first = true;
+        kinds.retain(|kind| match of(kind) {
+            Some(gets) => gets <= least && std::mem::take(&mut first),
+            None => true,
+        });
     }
 }
 

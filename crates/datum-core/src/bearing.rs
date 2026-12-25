@@ -273,7 +273,7 @@ fn points_of_triangle(t: &[[f64; 3]; 3], [low, high]: [f64; 2], points: &mut Vec
 }
 
 /// The polygon's part at heights up to `limit` (`side` 1), or from it on (-1).
-fn clipped(polygon: &[[f64; 3]], limit: f64, side: f64) -> Vec<[f64; 3]> {
+pub(crate) fn clipped(polygon: &[[f64; 3]], limit: f64, side: f64) -> Vec<[f64; 3]> {
     let keeps = |p: [f64; 3]| side * (limit - p[2]) >= 0.0;
     let mut part = Vec::with_capacity(polygon.len() + 1);
     for (k, &p) in polygon.iter().enumerate() {
@@ -291,7 +291,7 @@ fn clipped(polygon: &[[f64; 3]], limit: f64, side: f64) -> Vec<[f64; 3]> {
 
 /// Where (0: at `p`, 1: at `q`) the line from `p` to `q`, seen along the axis, crosses the circle of
 /// this radius.
-fn crossings(p: [f64; 3], q: [f64; 3], radius: f64) -> [Option<f64>; 2] {
+pub(crate) fn crossings(p: [f64; 3], q: [f64; 3], radius: f64) -> [Option<f64>; 2] {
     let d = [q[0] - p[0], q[1] - p[1]];
     let (a, b) = (dot(d, d), dot([p[0], p[1]], d));
     let under_root = b * b - a * (dot([p[0], p[1]], [p[0], p[1]]) - radius * radius);

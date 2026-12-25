@@ -58,7 +58,7 @@ pub(super) fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// The outwards direction of `t` (its length: 1). `None`: it is no triangle.
-fn normal(t: &Triangle) -> Option<[f64; 3]> {
+pub(super) fn normal(t: &Triangle) -> Option<[f64; 3]> {
     let [u, v] = [1, 2].map(|k| -> [f64; 3] { std::array::from_fn(|i| t[k][i] - t[0][i]) });
     let out = [
         u[1] * v[2] - u[2] * v[1],

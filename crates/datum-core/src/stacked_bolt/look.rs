@@ -2,9 +2,9 @@
 //!
 //! Only some places are measured by the kernel, and those speak for the others. So a kind is no list of heights:
 //! it holds which way every comparison goes that [`crate::insertion`] makes for the reach of a bolt (its tip
-//! against each end of the thread, the depth of a hole over its floor, ...). Where one is too near to call
-//! ([`NEAR_MM`]), how near it is is kept, and of each kind the places at both ends of that are measured
-//! ([`super::openings`]).
+//! against each end of the thread, the depth of a hole over its floor, ...). How far the bolt gets in is kept beside
+//! that, and where a comparison is too near to call ([`NEAR_MM`]), how near it is: of each kind the places at both
+//! ends of that are measured ([`super::openings`]). That none is worse than those is for [`super::proof`] to show.
 
 use super::seen::{outwards, Seen, Triangle, Work};
 use super::{hole, under_the_head, Shank};
@@ -39,20 +39,15 @@ pub(super) struct Look {
     pub inside: bool,
     /// Which way each comparison goes.
     pub kind: Vec<i64>,
-    /// How near those are that are too near to call: as many as any other of its kind has.
-    pub near: Vec<f64>,
-    /// How far its tip is from where the thread, or the hole, begins.
-    pub far_in: f64,
+    /// How far the bolt gets into the thread (or the hole; less than 0: how far it is from there), and how near
+    /// those are that are too near to call: as many as any other of its kind has.
+    pub numbers: Vec<f64>,
 }
 
 impl Look {
     /// Whether it is of the same kind, and has the same in it.
     pub(super) fn is_like(&self, other: &Look) -> bool {
-        let of = |look: &Look| {
-            [look.seat, look.far_in]
-                .into_iter()
-                .chain(look.near.clone())
-        };
+        let of = |look: &Look| std::iter::once(look.seat).chain(look.numbers.clone());
         self.kind == other.kind && of(self).zip(of(other)).all(|(a, b)| (a - b).abs() < 1e-5)
     }
 
@@ -64,8 +59,7 @@ impl Look {
             floor: f64::NEG_INFINITY,
             inside: true,
             kind: Vec::new(),
-            near: Vec::new(),
-            far_in: 0.0,
+            numbers: Vec::new(),
         }
     }
 
@@ -73,7 +67,7 @@ impl Look {
     fn compare(&mut self, more: f64) {
         self.kind.push(match more {
             x if x.abs() < NEAR_MM => {
-                self.near.push(x);
+                self.numbers.push(x);
                 0
             }
             x if x > 0.0 => 1,
@@ -113,8 +107,8 @@ struct Around {
     parts: [Vec<Triangle>; 2],
     /// How far each of them is from the line.
     far: [Vec<f64>; 2],
-    /// Whether a wall counts that is only just within a width: once more, for a solid. (A round one may stand
-    /// outside of it where its chords do not.)
+    /// Whether a wall counts that is only just within a width, and only just not in the way of the core: once more,
+    /// for a solid. (A round one may stand outside of it where its chords do not.)
     all: [bool; 2],
 }
 
@@ -134,7 +128,9 @@ impl Around {
         let core = bolt.core();
         match self.all[part] {
             true => {
-                let [inner, outer] = [core - 2.0 * FACET_MM, outer + 2.0 * FACET_MM];
+                // (As narrow as the core is, and not as what is let through as such.)
+                let inner = core + 2.0 * (CHORD_MM + FACET_MM);
+                let outer = outer + 2.0 * FACET_MM;
                 ([&[], near], Footprint { inner, outer })
             }
             false => ([near, &[]], Footprint { inner: core, outer }),
@@ -272,7 +268,7 @@ impl Two {
             a.threaded |= b.threaded;
             a.inside &= b.inside;
             a.kind.extend(b.kind);
-            a.near.extend(b.near);
+            a.numbers.extend(b.numbers);
             a
         })?;
         both.sure = false;
@@ -354,9 +350,19 @@ impl Two {
         }
         found.compare_any(deep);
         found.compare_any(below_the_tip);
-        let begins = thread.iter().find(|s| s.round).map(|s| s.high);
         let wide = has(bolt.head);
-        let begins = begins.or_else(|| wide.iter().find(|s| s.round).map(|s| s.high));
+        let gets = [&thread, &wide].map(|stretches| {
+            let round = || stretches.iter().filter(|s| s.round);
+            let in_it: f64 = round().map(|s| (s.high - s.low.max(tip)).max(0.0)).sum();
+            Some(if in_it > 0.0 {
+                in_it
+            } else {
+                round().next()?.high - tip
+            })
+        });
+        found
+            .numbers
+            .push(gets.into_iter().flatten().next().unwrap_or(0.0));
         for stretches in [thread, wide] {
             found.kind.push(stretches.len() as i64);
             for s in stretches {
@@ -399,7 +405,6 @@ impl Two {
         if !self.apart {
             found.kind.push(self.order(at));
         }
-        found.far_in = begins.map_or(0.0, |z| (z - tip).abs());
         Some(found)
     }
 

@@ -18,10 +18,13 @@ use super::seen::{
 use super::{beside, Shank};
 use crate::bearing::in_triangles;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// A point on a wall every so many widths of the bolt: as close are the places along a slot.
+/// A point on a wall every so many widths of the bolt.
 const STEP: f64 = 0.15;
+
+/// So close (in widths of the bolt) are the places looked at along a slot. (Nearer than half a width they are one.)
+const PLACES: f64 = 0.4;
 
 /// Places nearer to each other than this (mm) are one.
 const SAME_MM: f64 = 0.02;
@@ -29,12 +32,14 @@ const SAME_MM: f64 = 0.02;
 /// Places where a bolt has the same.
 pub(super) type Alike = Vec<[f64; 2]>;
 
-/// Places where every comparison that decides on a bolt goes the same way.
+/// Places where every comparison that decides on a bolt goes the same way ([`Look`]).
 pub(super) struct Kind {
-    /// Those to measure: the one where the tip is the nearest to where the thread begins, and where a comparison is
-    /// too near to call, the ones at both ends of that. What holds for them holds for those between.
+    /// Those to measure: one, and the ones at both ends of what is not the same at all of them ([`Look::numbers`]).
     pub ends: Alike,
     pub all: Alike,
+    /// Whether the lower part may have a hole of the thread's width there, and how far (mm) the bolt gets in at least,
+    /// where the triangles say for sure that it holds at all of them.
+    pub holds: (bool, Option<f64>),
     /// Whether they are in the opening of the upper part that the stack's axis is in.
     pub on_the_axis: bool,
 }
@@ -124,10 +129,15 @@ impl Points {
     }
 
     pub(crate) fn has(&self, at: [f64; 2]) -> bool {
+        self.has_within(at, self.apart)
+    }
+
+    /// Whether there is one nearer than `by`, which is no more than that.
+    pub(crate) fn has_within(&self, at: [f64; 2], by: f64) -> bool {
         let mut near = cells_round(at, self.apart)
             .filter_map(|c| self.of.get(&c))
             .flatten();
-        near.any(|p| beside(p, &at, self.apart))
+        near.any(|p| beside(p, &at, by))
     }
 
     pub(crate) fn put(&mut self, at: [f64; 2]) {
@@ -161,6 +171,13 @@ struct Lane {
 impl Lane {
     fn point(&self, s: f64) -> [f64; 2] {
         on(self.at, self.along, s)
+    }
+
+    /// The two ends of it, the same for all that go from the one to the other.
+    fn line(&self) -> [i64; 4] {
+        let [a, b] = self.ends.map(|s| cell_of(self.point(s), SAME_MM));
+        let [a, b] = if b < a { [b, a] } else { [a, b] };
+        [a[0], a[1], b[0], b[1]]
     }
 
     /// Where on it is nearest to `p`.
@@ -275,7 +292,7 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
     } = *search;
     let [min, max] = [there.min, there.max].map(|p| [p[0], p[1]]);
     let around = [min.map(|x| x - most), max.map(|x| x + most)];
-    // (A hole is deeper than all there is of these.)
+    // (A hole with a floor is deeper than all there is of these.)
     let shallow = part.top - 2.0 * storey + NEAR_MM;
     // (One whose slope is so little is a face to stand on, but where it ends may be the wall of an opening.)
     let least_slope = if shadow { 0.02 } else { 0.3 };
@@ -290,9 +307,10 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
         let Some(out) = outwards(t) else { continue };
         let slope = out[0].hypot(out[1]);
         let out = out.map(|x| x / slope);
-        if slope <= least_slope || (!shadow && t.iter().all(|p| p[2] > shallow)) {
+        if slope <= least_slope {
             continue;
         }
+        let is_shallow = !shadow && t.iter().all(|p| p[2] > shallow);
         let Some((ends, height)) = foot(t, out, shadow) else {
             continue;
         };
@@ -333,20 +351,29 @@ fn lanes(part: &Seen, there: &BBox, search: &Search, work: &Work) -> Option<Vec<
             let up = if shadow { 0.0 } else { height / storey };
             let side = (up.floor() as i64, out[0] > 0.0, out[1] > 0.0);
             let feet = feet.entry(side).or_insert_with(|| Points::new(0.25 * step));
-            if !feet.add(foot) || known.has(level, (foot, out), off) {
+            if feet.has(foot) || known.has(level, (foot, out), off) {
                 continue;
             }
             if work.is_too_much() {
                 return None;
             }
             let from = on(foot, out, 1e-3);
-            // (Most of a curved face is over another piece of that.)
+            // (Most of a curved face is over another piece of that, and so is a wall over a step in it.)
             if part.far(above, from, 1e-9, work) < 1e-9 {
+                continue;
+            }
+            feet.put(foot);
+            if is_shallow && part.top_at(from, work).is_some_and(|floor| floor > shallow) {
                 continue;
             }
             let Some(Middle { at, far, along }) =
                 middle(&[(part, above)], from, (BOTH_SIDES, most), work)
             else {
+                // (Nor is it farther along, as far as nothing changes there.)
+                if to.min(long) - s > 4.0 * step {
+                    let [_, on_to] = part.alike((foot, line), 2.0 * most, work);
+                    s = s.max(along_the_wall + on_to);
+                }
                 continue;
             };
             let mut lane = Lane {
@@ -512,29 +539,36 @@ impl Found {
     /// `axis`: whether it is asked for that: then the ones where the head sits the highest and the lowest are
     /// measured, too.
     fn kind(self, on_the_axis: bool, axis: bool) -> Kind {
-        // Where the least and the most of it is.
-        let ends = |of: &dyn Fn(&Look) -> f64| {
+        let mut found: Alike = Vec::new();
+        found.extend(self.looked.first().map(|(at, _)| *at));
+        let mut both_ends = |of: &dyn Fn(&Look) -> f64| {
             let each = || self.looked.iter().map(|(at, look)| (of(look), *at));
             let least = each().min_by(|a, b| a.0.total_cmp(&b.0));
             let most = each().max_by(|a, b| a.0.total_cmp(&b.0));
-            least.zip(most)
-        };
-        let mut found: Alike = ends(&|l| l.far_in)
-            .map(|(least, _)| least.1)
-            .into_iter()
-            .collect();
-        let near = self.looked.first().map_or(0, |l| l.1.near.len());
-        let near = (0..near).filter_map(|k| ends(&|l| l.near.get(k).copied().unwrap_or(0.0)));
-        for (least, most) in near.chain(ends(&|l| l.seat).filter(|_| axis)) {
-            if most.0 - least.0 > 1e-5 {
+            if let Some((least, most)) = least.zip(most).filter(|(a, b)| b.0 - a.0 > 1e-5) {
                 found.extend([least.1, most.1]);
             }
+        };
+        for k in 0..self
+            .looked
+            .first()
+            .map_or(0, |(_, look)| look.numbers.len())
+        {
+            both_ends(&|look| look.numbers.get(k).copied().unwrap_or(0.0));
+        }
+        if axis {
+            both_ends(&|look| look.seat);
         }
         let mut once = Points::new(1e-6);
         found.retain(|at| once.add(*at));
+        let threaded = self.looked.iter().any(|(_, look)| look.threaded);
+        let gets = |look: &Look| look.numbers.first().copied().filter(|_| look.sure);
+        let gets: Option<Vec<f64>> = self.looked.iter().map(|(_, look)| gets(look)).collect();
+        let least = gets.and_then(|all| all.into_iter().reduce(f64::min));
         Kind {
             ends: found,
             all: self.all,
+            holds: (threaded, least.filter(|least| *least > NEAR_MM)),
             on_the_axis,
         }
     }
@@ -611,6 +645,10 @@ pub(super) fn openings(
     });
     let unsure = narrow.any(|at| two.holds(at) && !two.look(at).is_some_and(|l| l.threaded));
     of_lower.retain(|lane| lane.far >= two.least_room(1));
+    // (A round groove has the same middle at every height: one is enough, and that where it is the narrowest.)
+    of_lower.sort_by(|a, b| a.far.total_cmp(&b.far));
+    let mut lines: BTreeSet<[i64; 4]> = BTreeSet::new();
+    of_lower.retain(|lane| lines.insert(lane.line()));
 
     // (Most openings are straight. Round a bend it is gone from one piece of the middle to the next.)
     let mut round_the_bend: Option<Vec<Lane>> = None;
@@ -651,7 +689,7 @@ pub(super) fn openings(
             if two.work.is_too_much() {
                 return Ok(taken_too_long);
             }
-            let mut next = ((s + step).min(end), None);
+            let mut next = ((s + PLACES * bolt.nominal).min(end), None);
             if let Some((at, look_here)) = &here {
                 let mut alike = vec![*at];
                 // As far as nothing changes round it, it is all the same.
@@ -686,6 +724,7 @@ pub(super) fn openings(
                         let kind = Kind {
                             ends: vec![*at],
                             all: vec![*at],
+                            holds: (false, None),
                             on_the_axis,
                         };
                         return Ok(Openings {

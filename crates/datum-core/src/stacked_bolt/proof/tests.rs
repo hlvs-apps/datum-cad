@@ -1,0 +1,572 @@
+use super::*;
+use crate::bearing::Washer;
+
+/// A box between two corners.
+type Block = [[f64; 3]; 2];
+
+fn block(at: [f64; 2], wide: [f64; 2], [low, high]: [f64; 2]) -> Block {
+    let end = |k: usize, side: f64| at[k] + side * 0.5 * wide[k];
+    [
+        [end(0, -1.0), end(1, -1.0), low],
+        [end(0, 1.0), end(1, 1.0), high],
+    ]
+}
+
+fn square(at: [f64; 2], wide: f64, heights: [f64; 2]) -> Block {
+    block(at, [wide; 2], heights)
+}
+
+/// What is left of a block when others are taken away, in triangles.
+fn part(whole: Block, cuts: &[Block]) -> Part {
+    let planes = [0, 1, 2].map(|k| {
+        let all = cuts.iter().chain([&whole]).flat_map(|b| [b[0][k], b[1][k]]);
+        let mut all: Vec<f64> = all
+            .filter(|x| (whole[0][k]..=whole[1][k]).contains(x))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        all
+    });
+    let is_there = |cell: [i64; 3]| {
+        let mut middle = [0.0; 3];
+        for k in 0..3 {
+            let Some(low) = usize::try_from(cell[k]).ok().and_then(|i| planes[k].get(i)) else {
+                return false;
+            };
+            let Some(high) = planes[k].get(cell[k] as usize + 1) else {
+                return false;
+            };
+            middle[k] = 0.5 * (low + high);
+        }
+        let inside = |b: &Block| (0..3).all(|k| b[0][k] < middle[k] && middle[k] < b[1][k]);
+        !cuts.iter().any(inside)
+    };
+    let mut walls = Vec::new();
+    let cells = |k: usize| 0..planes[k].len() as i64 - 1;
+    for x in cells(0) {
+        for y in cells(1) {
+            for z in cells(2).filter(|z| is_there([x, y, *z])) {
+                for k in 0..3 {
+                    for side in [0, 1] {
+                        let mut beside = [x, y, z];
+                        beside[k] += 2 * side - 1;
+                        if is_there(beside) {
+                            continue;
+                        }
+                        let corner = |i: i64, j: i64| {
+                            let mut c = [x, y, z];
+                            c[k] += side;
+                            c[(k + 1) % 3] += i;
+                            c[(k + 2) % 3] += j;
+                            [0, 1, 2].map(|k| planes[k][c[k] as usize])
+                        };
+                        let [a, b, c, d] = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+                        let both = match side {
+                            1 => [[a, b, c], [a, c, d]],
+                            _ => [[a, c, b], [a, d, c]],
+                        };
+                        walls.extend(both.map(|t| Wall { t, off: 0.0 }));
+                    }
+                }
+            }
+        }
+    }
+    Part::from(walls, false)
+}
+
+/// An M3 so long.
+fn bolt(length: f64) -> Shank {
+    let ring = Footprint {
+        inner: 3.0,
+        outer: 5.5,
+    };
+    Shank {
+        length,
+        nominal: 3.0,
+        pitch: 0.5,
+        head: 5.5,
+        bears: 5.5,
+        washer: 0.0,
+        seats: Washer {
+            ring,
+            thick: 0.0,
+            head: Some(ring),
+            head_height: 3.0,
+            length: Some(length),
+        },
+    }
+}
+
+const LID: [f64; 2] = [0.0, 4.0];
+const BASE: [f64; 2] = [-20.0, 0.0];
+
+/// Of an M3x8 between a lid with these openings and a base with those, held at the places that are known.
+fn proof(lid: &[Block], base: &[Block], threaded: bool, held: &[[f64; 2]]) -> Proof {
+    let whole = |heights| block([0.0; 2], [60.0, 30.0], heights);
+    let parts = [part(whole(LID), lid), part(whole(BASE), base)];
+    let there = [[-30.0, -15.0], [30.0, 15.0]];
+    let mut proof = Proof::new(vec![(parts, [0, 1])], there, (bolt(8.0), threaded));
+    held.iter().for_each(|at| proof.holds_at(*at));
+    proof
+}
+
+/// Where the first point is that has to be measured. `None`: there is none, no place was missed.
+fn missed(mut proof: Proof) -> Option<[f64; 2]> {
+    match proof.next() {
+        Step::Proven => None,
+        Step::Measure(at, _) => Some(at),
+        Step::Open(why) => panic!("{why}"),
+    }
+}
+
+const A: [f64; 2] = [15.0, 0.0];
+const B: [f64; 2] = [-15.0, 0.0];
+const THROUGH: [f64; 2] = [-1.0, 5.0];
+
+// Value: protects=a place the search missed is never left out: the proof is told of the right hole alone and asks for
+// the other one, whatever that is like (a step in the lid's wall, two bars that cross, a thread in a lip, a hole out of
+// line, in the floor of a pit), and of a right design it is done without a word; fails_when=a square of the plane is
+// taken for done though the bolt may stand in it and fall short, or a plain hole is not; why_new=a search that says of
+// itself that it is complete was wrong four times; seam=what the search found is handed in here; no_claim=what the
+// kernel says of the points
+#[test]
+fn a_place_the_search_missed_is_found() {
+    let hole = |at, wide| square(at, wide, THROUGH);
+    let lid = [hole(A, 3.4), hole(B, 3.4)];
+    let thread = |at, from| square(at, 2.6, [-18.0, from]);
+    let pit = |deep: f64| block(B, [10.0, 16.0], [-deep, 1.0]);
+    let right = [thread(A, 1.0), thread(B, 1.0)];
+    assert_eq!(missed(proof(&lid, &right, true, &[A])), None);
+    assert_eq!(missed(proof(&lid, &right, true, &[])), None);
+    assert_eq!(
+        missed(proof(&lid, &[right[0], right[1], pit(3.9)], true, &[A])),
+        None
+    );
+    let bars = |wide: f64, heights| [[wide, 8.0], [8.0, wide]].map(|w| block(B, w, heights));
+    let [one, other] = bars(2.2, THROUGH);
+    let [low, across] = bars(2.0, [-18.0, 1.0]);
+    let clear = square(A, 3.4, [-21.0, 1.0]);
+    let open = [clear, square(B, 3.4, [-21.0, 1.0]), pit(10.0)];
+    let thread_in_pit = [right[0], right[1], pit(7.0)];
+    let step = square(B, 3.5, [3.0, 5.0]);
+    let lip = [
+        right[0],
+        pit(5.0),
+        square(B, 2.5, [-5.9, 0.0]),
+        square(B, 8.0, [-21.0, -5.9]),
+    ];
+    let beside = square([-15.7, 0.0], 3.0, [-18.0, 1.0]);
+    let cases: [(&str, &[Block], &[Block], bool); 7] = [
+        ("a pit", &lid, &thread_in_pit, true),
+        ("a step", &[lid[0], lid[1], step], &open, false),
+        ("bars that cross", &[lid[0], one, other], &open, false),
+        (
+            "grooves that cross",
+            &lid,
+            &[right[0], low, across, pit(7.0)],
+            true,
+        ),
+        ("a lip", &lid, &lip, true),
+        ("out of line", &lid, &[right[0], beside, pit(10.0)], true),
+        (
+            "a hair too deep",
+            &lid,
+            &[right[0], right[1], pit(4.005)],
+            true,
+        ),
+    ];
+    for (why, lid, base, threaded) in cases {
+        let at = missed(proof(lid, base, threaded, &[A]));
+        let near = |at: [f64; 2]| (at[0] - B[0]).hypot(at[1] - B[1]) < 1.6;
+        assert!(at.is_some_and(near), "{why}: {at:?}");
+    }
+}
+
+/// What it is, the openings of the lid and of the base, whether one has a thread, and where the bolt holds.
+type Case<'a> = (&'a str, &'a [Block], &'a [Block], bool, &'a [[f64; 2]]);
+
+// Value: protects=openings that hold no bolt, and holes that are merely open where there is a thread, are told from
+// places: a window the head falls through, also in its corners, a slot over a pocket, holes a hair wider than the
+// thread, a gap across a groove; fails_when=a right design is never proven (INDETERMINATE for plain machines);
+// why_new=the proof has to end for these; seam=none; no_claim=how long it takes
+#[test]
+fn what_is_no_place_is_proven_to_be_none() {
+    let clear = |at, wide| square(at, wide, [-21.0, 1.0]);
+    let window = square(B, 12.0, THROUGH);
+    let pocket = block(B, [20.0, 20.0], [-15.0, 1.0]);
+    let slot = block(B, [16.0, 3.4], THROUGH);
+    let hole = |at, wide| square(at, wide, THROUGH);
+    let thread = square(A, 2.6, [-18.0, 1.0]);
+    let deep = square(B, 8.0, [-12.0, 1.0]);
+    let groove = block([0.0; 2], [50.0, 2.6], [-16.0, 1.0]);
+    let gap = |x: f64| block([x, 0.0], [2.0, 12.0], [-10.0, 1.0]);
+    let along = block([0.0; 2], [40.0, 3.4], THROUGH);
+    let cases: [Case; 7] = [
+        (
+            "a window",
+            &[hole(A, 3.4), window],
+            &[clear(A, 3.4), pocket],
+            false,
+            &[A],
+        ),
+        (
+            "a slot",
+            &[hole(A, 3.4), slot],
+            &[thread, pocket],
+            true,
+            &[A],
+        ),
+        (
+            "3.08",
+            &[hole(A, 3.4), hole(B, 3.4)],
+            &[thread, clear(B, 3.08), deep],
+            true,
+            &[A],
+        ),
+        (
+            "no pocket",
+            &[hole(A, 3.4), slot],
+            &[clear(A, 3.4)],
+            false,
+            &[A],
+        ),
+        ("a groove", &[along], &[groove], true, &[]),
+        ("a gap", &[along], &[groove, gap(0.0)], true, &[]),
+        ("a gap elsewhere", &[along], &[groove, gap(7.13)], true, &[]),
+    ];
+    for (why, lid, base, threaded, held) in cases {
+        let at = missed(proof(lid, base, threaded, held));
+        assert_eq!(at, None, "{why}");
+    }
+}
+
+/// A block less others, asked point by point.
+struct Exact {
+    whole: Block,
+    cuts: Vec<Block>,
+}
+
+const TURNS: usize = 120;
+
+/// What a bolt has at a point, for sure and maybe: a few hundredths to either side.
+#[derive(Clone, Copy, Default)]
+struct At {
+    stands: [bool; 2],
+    threaded: [bool; 2],
+    holds: [bool; 2],
+    open: [bool; 2],
+    /// How far the upper part is from there.
+    room: f64,
+}
+
+impl Exact {
+    /// The middles of its layers, the highest first, and how high each ends.
+    fn layers(&self) -> Vec<[f64; 2]> {
+        let mut z: Vec<f64> = self.cuts.iter().flat_map(|b| [b[0][2], b[1][2]]).collect();
+        z.extend([self.whole[0][2], self.whole[1][2]]);
+        z.retain(|z| (self.whole[0][2]..=self.whole[1][2]).contains(z));
+        z.sort_by(f64::total_cmp);
+        z.dedup();
+        let layers = z.windows(2).rev().map(|w| [0.5 * (w[0] + w[1]), w[1]]);
+        layers.collect()
+    }
+
+    /// How far from `p` the first material is at the height `z` in each direction, from `start` on.
+    fn first(&self, p: [f64; 2], z: f64, start: f64) -> Vec<f64> {
+        let here = self.cuts.iter().filter(|b| b[0][2] < z && z < b[1][2]);
+        let here: Vec<&Block> = here.collect();
+        let end = |b: &Block, d: [f64; 2]| {
+            let far = |k: usize| match d[k] {
+                x if x > 0.0 => (b[1][k] - p[k]) / x,
+                x if x < 0.0 => (b[0][k] - p[k]) / x,
+                _ => f64::INFINITY,
+            };
+            far(0).min(far(1))
+        };
+        let each = (0..TURNS).map(|i| {
+            let (sin, cos) = ((i as f64 + 0.37) * TAU / TURNS as f64).sin_cos();
+            let mut far = start;
+            loop {
+                let q = [p[0] + (far + 1e-7) * cos, p[1] + (far + 1e-7) * sin];
+                let inside = |b: &Block| (0..2).all(|k| b[0][k] < q[k] && q[k] < b[1][k]);
+                if !inside(&self.whole) {
+                    return f64::INFINITY;
+                }
+                let ends = here.iter().filter(|b| inside(b));
+                match ends.map(|b| end(b, [cos, sin])).reduce(f64::max) {
+                    Some(on) => far = on,
+                    None => return far,
+                }
+            }
+        });
+        each.collect()
+    }
+}
+
+/// The widest gap of what is within `r`, and the two widest together (degrees).
+fn open(first: &[f64], r: f64) -> [f64; 2] {
+    let each = first.iter().enumerate().filter(|(_, far)| **far <= r);
+    let step = TAU / TURNS as f64;
+    let turns = each.map(|(i, _)| [i as f64 * step, (i as f64 + 1.0) * step]);
+    gaps(turns.collect()).map(f64::to_degrees)
+}
+
+/// The rules of the guide at one point: a lid over a base, an M3 so long.
+fn asked(lid: &Exact, base: &Exact, p: [f64; 2], length: f64) -> At {
+    let (core, thread, head) = (1.1675, 1.53, 2.75);
+    let near = |first: &[f64]| first.iter().copied().fold(f64::INFINITY, f64::min);
+    // (Both ways: `by` less than nothing makes it surer.)
+    let both = |by: [f64; 2], is: &dyn Fn(f64) -> bool| by.map(is);
+    let mut at = At {
+        room: f64::INFINITY,
+        ..At::default()
+    };
+    let mut seats = [None; 2];
+    let mut bears = [false; 2];
+    for [z, top] in lid.layers() {
+        let first = lid.first(p, z, 0.0);
+        at.room = at.room.min(near(&first));
+        let on = both([-0.03, 0.03], &|by| {
+            open(&first, head + by)[0] < 180.0 + 100.0 * by
+        });
+        let ring = both([-0.03, 0.03], &|by| {
+            let first = lid.first(p, z, 1.5 - by);
+            first.iter().any(|far| *far < head + by)
+        });
+        for k in 0..2 {
+            bears[k] |= on[k];
+            seats[k] = seats[k].or(ring[k].then_some(top));
+        }
+    }
+    at.stands = [
+        bears[0] && at.room > core + 0.03,
+        bears[1] && at.room > core - 0.03,
+    ];
+    let top = lid.whole[1][2];
+    let high = seats[1].unwrap_or(top);
+    let low = seats[0].unwrap_or(high).min(high);
+    let mut from = [None; 2];
+    let mut floor: [Option<f64>; 2] = [None; 2];
+    let mut blocked = [false; 2];
+    let mut wide = [false; 2];
+    let mut in_it = [false; 2];
+    for [z, top] in base.layers() {
+        let first = base.first(p, z, 0.0);
+        let top = top.min(low);
+        let [sure, maybe] = [open(&first, thread - 0.02), open(&first, thread + 0.02)];
+        let round = [
+            sure[0] < 177.0 && sure[1] < 264.0,
+            maybe[0] < 183.0 && maybe[1] < 276.0,
+        ];
+        let two = [sure[0] < 177.0, maybe[0] < 183.0];
+        let free = [near(&first) > core + 0.03, near(&first) > core - 0.03];
+        let of_head = [open(&first, head - 0.03), open(&first, head + 0.03)];
+        let of_head = [
+            of_head[0][0] < 177.0 && of_head[0][1] < 264.0,
+            of_head[1][0] < 183.0,
+        ];
+        let over = [top > high - length + 1e-3, top > low - length + 1e-5];
+        for k in 0..2 {
+            // (A floor that may be there makes a thread less sure.)
+            if round[k] && free[k] && floor[1 - k].is_none() && from[k].is_none() {
+                from[k] = Some(top);
+            }
+            in_it[k] |= round[k] && over[k];
+            wide[k] |= of_head[k] && over[k];
+            blocked[k] |= !free[1 - k] && over[k];
+            if two[k] && !free[1 - k] && floor[k].is_none() {
+                floor[k] = Some(top);
+            }
+        }
+    }
+    let deep = |from: Option<f64>, floor: Option<f64>| {
+        from.map_or(f64::NEG_INFINITY, |z| {
+            z - floor.unwrap_or(f64::NEG_INFINITY)
+        })
+    };
+    at.threaded = [
+        deep(from[0], floor[1]) > 0.78,
+        deep(from[1], floor[0]) > 0.72,
+    ];
+    let hole = |floor: Option<f64>| base.whole[1][2] - floor.unwrap_or(f64::NEG_INFINITY);
+    let inside =
+        |by: f64| (0..2).all(|k| base.whole[0][k] - by < p[k] && p[k] < base.whole[1][k] + by);
+    at.open = [
+        hole(floor[1]) > 0.78 && !blocked[1] && inside(-0.1),
+        hole(floor[0]) > 0.72 && inside(0.1),
+    ];
+    at.holds = match at.threaded[1] {
+        true => in_it,
+        false => [wide[0] && !blocked[1], wide[1] || in_it[1]],
+    };
+    at
+}
+
+/// A design at random: a plain right hole or none, and one or two openings of the lid over whatever the base has there.
+fn random_design(random: &mut impl FnMut(usize) -> usize) -> ([Vec<Block>; 2], f64) {
+    let mut lid = Vec::new();
+    let mut base = Vec::new();
+    let length = [8.0, 10.0, 12.0][random(3)];
+    let mut of = |all: &[f64]| all[random(all.len())];
+    let sites = [[15.0, 0.0], [-15.0, 0.0], [0.0, 1.0]];
+    let many = of(&[1.0, 2.0, 2.0, 3.0]) as usize;
+    for (k, &at) in sites.iter().take(many).enumerate() {
+        if k == 0 && of(&[0.0, 1.0, 1.0]) > 0.0 {
+            lid.push(square(at, 3.4, THROUGH));
+            base.push(square(at, of(&[2.5, 2.5, 3.4]), [-19.0, 1.0]));
+            continue;
+        }
+        let wide = of(&[3.4, 3.4, 3.4, 3.0, 2.6, 2.4]);
+        let long = of(&[3.4, 5.0, 8.0]);
+        let bar = of(&[2.0, 2.2, 2.5]);
+        match of(&[0.0, 0.0, 1.0, 2.0, 3.0]) as usize {
+            0 => lid.push(square(at, wide, THROUGH)),
+            1 => lid.push(block(at, [long, wide], THROUGH)),
+            2 => lid.extend([
+                block(at, [bar, 8.0], THROUGH),
+                block(at, [8.0, bar], THROUGH),
+            ]),
+            _ => lid.push(block(
+                at,
+                [of(&[4.0, 5.0, 5.6, 8.0]), of(&[5.0, 9.0])],
+                THROUGH,
+            )),
+        }
+        if of(&[0.0, 1.0]) > 0.0 {
+            let more = of(&[0.05, 0.1, 0.3, 2.8]);
+            lid.push(square(at, wide + more, [of(&[2.0, 3.0]), 5.0]));
+        }
+        let off = [of(&[0.0, 0.0, 0.3, 0.7, 1.5]), of(&[0.0, 0.0, 0.4])];
+        let to = [at[0] + off[0], at[1] + off[1]];
+        let pit = of(&[0.0, 0.0, 0.0, 3.0, 5.0, 7.9, 8.1, 11.0]);
+        let low = -pit - of(&[0.6, 3.0, 6.0]);
+        if pit > 0.0 {
+            base.push(block(to, [of(&[7.0, 10.0]), of(&[7.0, 14.0])], [-pit, 1.0]));
+        }
+        let hole = of(&[2.4, 2.5, 2.6, 3.0]);
+        match of(&[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0]) as usize {
+            0 => base.push(square(to, hole, [low, 1.0])),
+            1 => base.push(block(to, [9.0, hole], [low, 1.0])),
+            2 => base.extend([
+                block(to, [bar, 9.0], [low, 1.0]),
+                block(to, [9.0, bar], [low, 1.0]),
+            ]),
+            3 => {
+                // (Its thread is cut away in between, or only in a lip.)
+                base.push(square(to, 2.5, [-19.0, 1.0]));
+                let from = -pit - of(&[0.6, 0.9, 2.0]);
+                base.push(square(to, 8.0, [from - of(&[1.0, 4.0, 30.0]), from]));
+            }
+            4 => base.push(square(to, of(&[3.4, 4.5, 9.0]), [-21.0, 1.0])),
+            _ => {}
+        }
+    }
+    ([lid, base], length)
+}
+
+// Value: protects=against the rules of the guide asked at every tenth of a millimetre of random parts (steps, bars that
+// cross, pits, lips, threads cut away in between, holes out of line): where a bolt surely does not hold, and at no point
+// within half its width either, the proof never ends with "proven", whatever it was told and measured on its way;
+// fails_when=a bound that speaks for a whole square is wrong; why_new=the cases above are those that were thought of;
+// seam=the points stand in for the kernel; no_claim=walls that are round or lean, which the kernel's own tests have
+#[test]
+fn a_grid_of_points_finds_nothing_that_was_proven() {
+    let mut state = 0x51ab_70b0_17e5_u64;
+    let mut random = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % n
+    };
+    let mut met = [0; 4];
+    for case in 0..DESIGNS {
+        let ([lid, base], length) = random_design(&mut random);
+        let heights = |[low, high]: [f64; 2]| block([0.0; 2], [60.0, 30.0], [low, high]);
+        let wholes = [heights(LID), heights(BASE)];
+        let exact = [(wholes[0], &lid), (wholes[1], &base)].map(|(whole, cuts)| Exact {
+            whole,
+            cuts: cuts.clone(),
+        });
+        let mut points: Vec<([f64; 2], At)> = Vec::new();
+        for cut in &lid {
+            let steps = |k: usize| ((cut[1][k] - cut[0][k]) / GRID) as i32;
+            for i in 0..=steps(0) * steps(1) {
+                let n = [i % steps(0).max(1), i / steps(0).max(1)];
+                let p = [0, 1].map(|k| cut[0][k] + GRID * (f64::from(n[k]) + 0.31));
+                points.push((p, asked(&exact[0], &exact[1], p, length)));
+            }
+        }
+        let near = |a: [f64; 2], b: [f64; 2], by: f64| (a[0] - b[0]).hypot(a[1] - b[1]) < by;
+        let falls = |p: [f64; 2], room: f64, by: f64| {
+            points
+                .iter()
+                .any(|(q, at)| at.room > room && near(p, *q, by))
+        };
+        let sure = points.iter().any(|(_, at)| at.stands[0] && at.threaded[0]);
+        let maybe = points.iter().any(|(_, at)| at.stands[1] && at.threaded[1]);
+        if sure != maybe {
+            continue;
+        }
+        let counts =
+            |at: &At, k: usize| at.stands[k] && if sure { at.threaded[k] } else { at.open[k] };
+        let one = |p: [f64; 2], k: usize, by: f64| {
+            points
+                .iter()
+                .any(|(q, at)| counts(at, k) && at.holds[k] && near(p, *q, by))
+        };
+        let bad = points.iter().find(|(p, at)| {
+            counts(at, 0) && !at.holds[1] && !falls(*p, 2.70, 2.68) && !one(*p, 1, 1.6)
+        });
+        let right = points.iter().all(|(p, at)| {
+            !counts(at, 1) || at.holds[0] || falls(*p, 2.78, 2.40) || one(*p, 0, 1.4)
+        });
+        let mut parts = Vec::new();
+        for (whole, cuts) in [(wholes[0], &lid), (wholes[1], &base)] {
+            parts.push(part(whole, cuts));
+        }
+        let [Some(lower), Some(upper)] = [parts.pop(), parts.pop()] else {
+            unreachable!()
+        };
+        let there = [[-30.0, -15.0], [30.0, 15.0]];
+        let mut proof = Proof::new(vec![([upper, lower], [0, 1])], there, (bolt(length), sure));
+        let mut asked_for = 0;
+        let proven = loop {
+            match proof.next() {
+                Step::Proven => break true,
+                Step::Open(_) => break false,
+                Step::Measure(p, _) => {
+                    asked_for += 1;
+                    let at = asked(&exact[0], &exact[1], p, length);
+                    match counts(&at, 0) {
+                        true if at.holds[0] => proof.holds_at(p),
+                        true if !at.holds[1] => break false,
+                        _ => {}
+                    }
+                }
+            }
+        };
+        if let Some((p, _)) = bad {
+            assert!(
+                !proven,
+                "{case}: proven, but not at {p:?}: M3x{length}, {lid:?}, {base:?}"
+            );
+        }
+        met[match (bad, right, proven) {
+            (Some(_), _, _) => 0,
+            (_, true, true) => 1,
+            (_, true, false) => 2,
+            _ => 3,
+        }] += 1;
+        if right && !proven && bad.is_none() {
+            println!("{case}: not proven ({asked_for}): M3x{length}, {lid:?}, {base:?}");
+        }
+    }
+    println!("does not hold, proven, right but not proven, too close to say: {met:?}");
+    assert!(
+        met[0] > DESIGNS / 10 && met[1] > DESIGNS / 10 && met[2] * 20 < DESIGNS,
+        "{met:?}"
+    );
+}
+
+const DESIGNS: usize = 60;
+const GRID: f64 = 0.15;

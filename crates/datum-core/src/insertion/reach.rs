@@ -20,7 +20,8 @@ use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{
-    hole_from, places, upper_and_lower, Level, Order, Place, Points, Shank, Unseen,
+    hole_from, place_at, places, proof, upper_and_lower, Level, Order, Place, Points, Proof, Shank,
+    Step, Unseen,
 };
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -353,34 +354,96 @@ fn stacked(
             ..Default::default()
         }
     });
-    // (One that was not looked at may be the one it is in.)
-    let why = failed.unwrap_or_else(|| {
-        format!(
-            "not every hole of the two parts was looked at ({}), and it may not be long enough at \
-             another one",
-            found.unseen.unwrap_or_default()
-        )
-    });
-    let complete = found.unseen.is_none();
-    let known = match found.reach {
-        Some(reach) if complete || reach.kind().is_none() => reach,
-        reach => {
-            let anywhere = wherever_it_is(bolt, (upper, lower), backend);
-            let anywhere = anywhere.into(order[1]);
-            match (reach, anywhere.kind()) {
-                (None, _) if complete => anywhere,
-                (reach, Some(false)) => reach
-                    .filter(|r| r.kind() == Some(false))
-                    .unwrap_or(anywhere),
-                // (Any hole is one it may be in until one for its thread is found, also one that is wider
-                // than its head.)
-                (Some(reach), Some(true)) if found.threaded && reach.kind() == Some(true) => reach,
-                _ => not_known(&why),
-            }
-        }
+    let known = found.known(bolt, (upper, lower, order[1]), failed.as_deref(), backend);
+    // (Of parts whose holes could not be measured the design itself says all, where that is no guess.)
+    let known = match failed {
+        None => proven(design, conn, bolt, (parts, order), (found, known), backend),
+        Some(_) => known,
     };
     let _ = backend.arena_truncate(mark);
     known
+}
+
+/// `known` of a bolt at the holes that were `found`, when it is not long enough: that is told as it is. When it is, no
+/// place may have been missed where it is not ([`Proof`]). What that finds is judged with the others.
+fn proven(
+    design: &Design,
+    conn: &Connector,
+    bolt: Shank,
+    (parts, order): ([Level; 2], Order),
+    (mut found, mut known): (InHoles, Reach),
+    backend: &mut impl GeometryBackend,
+) -> Reach {
+    let lost = |e: crate::geom::GeometryError| {
+        not_known(&format!(
+            "whether it has another place could not be measured ({})",
+            e.message
+        ))
+    };
+    let mut of: Option<(bool, Proof)> = None;
+    loop {
+        let threaded = found.threaded();
+        if of.as_ref().is_none_or(|(of, _)| *of != threaded) {
+            // (A place that does not hold may be one with one that does.)
+            let differ = found.differ();
+            if known.kind() != Some(true) && !differ {
+                return known;
+            }
+            let mut new = match proof((parts, order), bolt, threaded, backend) {
+                Ok(new) => new,
+                Err(e) => return lost(e),
+            };
+            for (place, reach) in &found.all {
+                if reach.kind() == Some(true) && place.threaded == threaded {
+                    new.holds_at(place.at);
+                }
+            }
+            if differ {
+                found.all.retain(|(place, reach)| {
+                    reach.kind() == Some(true) || !new.is_one_with_a_place(place.at)
+                });
+            }
+            of = Some((threaded, new));
+        }
+        known = found.known(
+            bolt,
+            (parts[order[0]], parts[order[1]], order[1]),
+            None,
+            backend,
+        );
+        let Some((_, proof)) = of.as_mut().filter(|_| known.kind() == Some(true)) else {
+            return known;
+        };
+        match proof.next() {
+            Step::Proven => return known,
+            Step::Open(why) => {
+                return not_known(&format!(
+                    "it is long enough at every place that was found, but there may be another one: {why}"
+                ))
+            }
+            Step::Measure(at, over) => {
+                let line = (at, over, found.kinds.len());
+                let place = place_at(design, conn, bolt, (parts, order), line, backend);
+                let place = place.and_then(|place| {
+                    let Some(place) = place else { return Ok(None) };
+                    let reach = at_a_place(bolt, &place, backend)?;
+                    Ok(Some((place, reach)))
+                });
+                match place {
+                    Err(e) => return lost(e),
+                    Ok(Some((place, reach))) if place.threaded || !threaded => {
+                        if reach.kind() == Some(true) && place.threaded == threaded {
+                            proof.holds_at(place.at);
+                        }
+                        found.kinds.push(vec![place.at]);
+                        found.all.push((place, reach));
+                    }
+                    // (Nothing there that counts: then the squares round it have to say so.)
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
 }
 
 /// That the place of a bolt decides, and is not known.
@@ -390,17 +453,34 @@ fn not_known(why: &str) -> Reach {
     ))
 }
 
-/// What the holes that both parts have for a bolt say of it.
+/// The places a bolt can be at in the holes of both parts, and how far it reaches at each.
 #[derive(Default)]
 struct InHoles {
-    /// `None`: they have none.
-    reach: Option<Reach>,
-    /// [`crate::stacked_bolt::Places::unseen`] and [`crate::stacked_bolt::Places::threaded`].
+    all: Vec<(Place, Reach)>,
+    /// [`crate::stacked_bolt::Places::kinds`].
+    kinds: Vec<Vec<[f64; 2]>>,
+    /// [`crate::stacked_bolt::Places::unseen`] and [`crate::stacked_bolt::Places::limited`].
     unseen: Option<Unseen>,
-    threaded: bool,
+    limited: bool,
 }
 
-/// The [`Reach`] of a bolt at the holes that both `parts`, which as a whole have this [`Order`], have for it.
+/// The [`Reach`] of a bolt at a place.
+fn at_a_place(
+    bolt: Shank,
+    place: &Place,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<Reach> {
+    let w = Transform::translation(place.at[0], place.at[1], 0.0);
+    let tip = place.seat + bolt.washer - bolt.length;
+    let [upper, lower] = place.parts;
+    let reach = match engaged(&place.thread, tip) {
+        Some(reach) => reach,
+        None => measured(bolt, &w, tip, [lower, upper], backend)?,
+    };
+    Ok(reach.into(place.order[1]))
+}
+
+/// The [`InHoles`] of a bolt between both `parts`, which as a whole have this [`Order`].
 fn in_their_holes(
     design: &Design,
     conn: &Connector,
@@ -409,59 +489,126 @@ fn in_their_holes(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<InHoles> {
     let places = places(design, conn, bolt, parts, backend)?;
-    let mut found: Vec<(&Place, Reach)> = Vec::new();
-    for place in &places.all {
-        let w = Transform::translation(place.at[0], place.at[1], 0.0);
-        let tip = place.seat + bolt.washer - bolt.length;
-        let [upper, lower] = place.parts;
-        let reach = match engaged(&place.thread, tip) {
-            Some(reach) => reach,
-            None => measured(bolt, &w, tip, [lower, upper], backend)?,
-        };
-        found.push((place, reach.into(place.order[1])));
+    let mut all: Vec<(Place, Reach)> = Vec::new();
+    for place in places.all {
+        let reach = at_a_place(bolt, &place, backend)?;
+        all.push((place, reach));
     }
-    // (The bolt has play: right beside a place where it holds it is still in that hole. Of a kind it may hold at
-    // one end and not at the other: then nobody knows where between them it does.)
-    let holds = |reach: &Reach| reach.kind() == Some(true);
-    let nowhere = found.iter().filter(|(_, r)| !holds(r));
-    let nowhere: Vec<usize> = nowhere.map(|(place, _)| place.kind).collect();
-    let all_of = |kind: usize| places.kinds.get(kind).into_iter().flatten().copied();
-    let mut held = Points::new(0.5 * bolt.nominal);
-    let mut known: Vec<usize> = Vec::new();
-    for (place, _) in found.iter().filter(|(_, r)| holds(r)) {
-        held.put(place.at);
-        if !nowhere.contains(&place.kind) && !known.contains(&place.kind) {
-            known.push(place.kind);
-            all_of(place.kind).for_each(|at| held.put(at));
-        }
-    }
-    found.retain(|(place, r)| holds(r) || !all_of(place.kind).all(|at| held.has(at)));
-    let all: Vec<Reach> = found.into_iter().map(|(_, r)| r).collect();
-    let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));
-    let differ = all.iter().any(|r| r.kind() != all[0].kind());
-    let reach = match undecided {
-        Some(_) if differ => Some(not_known(
-            "it is not shown to be long enough at every hole both parts have for it",
-        )),
-        Some(why) => Some(why.clone()),
-        None if differ => Some(not_known(
-            "it is long enough at one of the holes both parts have, and not at another",
-        )),
-        // (Of several alike: the one it goes into the least, or that it misses by the least.)
-        None => {
-            let by = |r: &Reach| match r {
-                Reach::Engaged { deep, .. } => *deep,
-                Reach::Short { needed, .. } => needed.unwrap_or(f64::INFINITY),
-                _ => 0.0,
-            };
-            all.into_iter().min_by(|a, b| by(a).total_cmp(&by(b)))
-        }
-    };
     Ok(InHoles {
-        reach,
+        all,
+        kinds: places.kinds,
         unseen: places.unseen,
-        threaded: places.threaded(),
+        limited: places.limited,
     })
+}
+
+impl InHoles {
+    /// Whether some are holes of the thread's width: then no other hole is one the bolt is in.
+    fn threaded(&self) -> bool {
+        self.all.iter().any(|(place, _)| place.threaded)
+    }
+
+    /// Those that count.
+    fn counting(&self) -> Vec<&(Place, Reach)> {
+        let threaded = self.threaded();
+        let counts = self.all.iter().filter(|(p, _)| p.threaded || !threaded);
+        counts.collect()
+    }
+
+    /// Whether the bolt holds at one and not at another.
+    fn differ(&self) -> bool {
+        let all = self.counting();
+        let mut hold = all.iter().map(|(_, reach)| reach.kind() == Some(true));
+        let first = hold.next();
+        hold.any(|holds| Some(holds) != first)
+    }
+
+    /// What they say of the bolt, all of them together. `None`: there are none.
+    fn reach(&self, bolt: Shank) -> Option<Reach> {
+        let mut found = self.counting();
+        // (The bolt has play: right beside a place where it holds it is still in that hole. Of a kind it may hold at
+        // one end and not at the other: then nobody knows where between them it does.)
+        let holds = |reach: &Reach| reach.kind() == Some(true);
+        let nowhere = found.iter().filter(|(_, r)| !holds(r));
+        let nowhere: Vec<usize> = nowhere.map(|(place, _)| place.kind).collect();
+        let all_of = |kind: usize| self.kinds.get(kind).into_iter().flatten().copied();
+        let mut held = Points::new(0.5 * bolt.nominal);
+        let mut known: Vec<usize> = Vec::new();
+        for (place, _) in found.iter().filter(|(_, r)| holds(r)) {
+            held.put(place.at);
+            if !nowhere.contains(&place.kind) && !known.contains(&place.kind) {
+                known.push(place.kind);
+                all_of(place.kind).for_each(|at| held.put(at));
+            }
+        }
+        found.retain(|(place, r)| holds(r) || !all_of(place.kind).all(|at| held.has(at)));
+        let all: Vec<&Reach> = found.into_iter().map(|(_, r)| r).collect();
+        let first = all.first()?;
+        let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));
+        let differ = all.iter().any(|r| r.kind() != first.kind());
+        match undecided {
+            Some(_) if differ => Some(not_known(
+                "it is not shown to be long enough at every hole both parts have for it",
+            )),
+            Some(why) => Some((*why).clone()),
+            None if differ => Some(not_known(
+                "it is long enough at one of the holes both parts have, and not at another",
+            )),
+            // (Of several alike: the one it goes into the least, or that it misses by the least.)
+            None => {
+                let by = |r: &Reach| match r {
+                    Reach::Engaged { deep, .. } => *deep,
+                    Reach::Short { needed, .. } => needed.unwrap_or(f64::INFINITY),
+                    _ => 0.0,
+                };
+                let least = all.into_iter().min_by(|a, b| by(a).total_cmp(&by(b)));
+                least.cloned()
+            }
+        }
+    }
+
+    /// What is known of the bolt between these parts (the member that the lower one is), as far as these places
+    /// say. `failed`: why they could not be measured.
+    fn known(
+        &self,
+        bolt: Shank,
+        (upper, lower, to): (Level, Level, usize),
+        failed: Option<&str>,
+        backend: &mut impl GeometryBackend,
+    ) -> Reach {
+        // (One that was not looked at may be the one it is in.)
+        let why = || {
+            match failed {
+            Some(why) => why.to_string(),
+            None => format!(
+                "not every hole of the two parts was looked at ({}), and it may not be long enough at \
+                 another one",
+                self.unseen.unwrap_or_default()
+            ),
+        }
+        };
+        let reach = self.reach(bolt);
+        let holds = reach.as_ref().and_then(Reach::kind) == Some(true);
+        // (What a limit of the search left out is left to the proof.)
+        let complete = self.unseen.is_none() || (self.limited && holds);
+        match reach {
+            Some(reach) if complete || reach.kind().is_none() => reach,
+            reach => {
+                let anywhere = wherever_it_is(bolt, (upper, lower), backend);
+                let anywhere = anywhere.into(to);
+                match (reach, anywhere.kind()) {
+                    (None, _) if complete => anywhere,
+                    (reach, Some(false)) => reach
+                        .filter(|r| r.kind() == Some(false))
+                        .unwrap_or(anywhere),
+                    // (Any hole is one it may be in until one for its thread is found, also one that is wider
+                    // than its head.)
+                    (Some(reach), Some(true)) if self.threaded() && holds => reach,
+                    _ => not_known(&why()),
+                }
+            }
+        }
+    }
 }
 
 /// The [`Reach`] of a bolt that may be anywhere on the two parts: it has to get out of the upper one,
