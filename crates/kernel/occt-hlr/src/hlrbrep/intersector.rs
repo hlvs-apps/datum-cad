@@ -9,6 +9,7 @@ use crate::{Error, Result};
 use occt_extrema::curve_tool::CurveTool;
 use occt_extrema2::curve::Curve3;
 use occt_extrema2::int_cs::polygon::Polygon;
+use occt_extrema2::int_cs::intf::BoundSortBox;
 use occt_extrema2::int_cs::polyhedron::Polyhedron;
 use occt_extrema2::int_cs::{HInter, IntersectionPoint as CSPoint};
 use occt_geom::{BSplineCurve, BezierCurve, CurveType, Shape as Continuity, SurfaceType};
@@ -112,7 +113,8 @@ pub struct Intersector {
     /// The result of `simulate_one_point`; else that of the curves counts.
     single: Option<IntersectionPoint>,
     inter: GInter,
-    polyhedron: Option<Polyhedron>,
+    /// Of the surface that rays go through, with the grids of their triangles: OCCT's, and a fine one.
+    polyhedra: [Option<(Polyhedron, BoundSortBox)>; 2],
 }
 
 /// One end of an edge moved in by a multiple of `pdist`, or by a part of the edge where that is too far.
@@ -254,51 +256,48 @@ impl Intersector {
 
     /// Load(Surface): the next rays go through another surface.
     pub fn load(&mut self) {
-        self.polyhedron = None;
+        self.polyhedra = [None, None];
     }
 
-    /// Perform(L, P): the points of the line of sight on the surface; those behind the parameter P do not matter.
-    pub fn perform_ray(&mut self, l: &Lin, p: f64, s: &HlrSurface) -> Result<Vec<CSPoint>> {
+    /// Perform(L, P): the points of the line of sight on the surface; those behind the parameter P do not matter. When
+    /// `fine`, a surface without a simple form is cut into nine times as many triangles as in OCCT.
+    pub fn perform_ray(&mut self, l: &Lin, p: f64, s: &HlrSurface, fine: bool) -> Result<Vec<CSPoint>> {
         let line = LineOfSight(*l);
-        match s.get_type() {
-            SurfaceType::Plane if s.surface().get_type()? == SurfaceType::BezierSurface => ray_through_bilinear(&line, s),
-            SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus => {
-                Ok(HInter::perform(&line, s.surface())?.points)
-            }
-            _ => {
-                let ph = match &self.polyhedron {
-                    Some(ph) => ph,
-                    None => self.polyhedron.insert(polyhedron_of(s)?),
-                };
-                let (x0, y0, z0, x1, y1, z1) =
-                    ph.bounding().get().map_err(|_| Error::ConstructionError("Bnd_Box is void"))?;
-                let (mut pmin, mut pmax) = (f64::MAX, -f64::MAX);
-                for x in [x0, x1] {
-                    for y in [y0, y1] {
-                        for z in [z0, z1] {
-                            let q = elclib::parameter_lin(l, &Pnt::new(x, y, z));
-                            if pmin > q {
-                                pmin = q;
-                            }
-                            if pmax < q {
-                                pmax = q;
-                            }
-                        }
-                    }
-                }
-                pmin -= 0.000001;
-                pmax += 0.000001;
-                if pmin > p {
-                    // Out of the box, so that the boxes reject it.
-                    pmin = pmax + 1.0;
-                    pmax += 2.0;
-                } else if pmax > p {
-                    pmax = p + 0.0000001;
-                }
-                let polygon = Polygon::with_range(&line, pmin, pmax, 3)?;
-                Ok(HInter::perform_polygon_polyhedron(&line, &polygon, s.surface(), ph)?.points)
-            }
+        if let Some(points) = ray_through_simple(&line, s)? {
+            return Ok(points);
         }
+        let (ph, grid) = self.polyhedron_of(s, fine)?;
+        let polygon = polygon_of(&line, p, ph)?;
+        Ok(HInter::perform_polygon_polyhedron_on_grid(&line, &polygon, s.surface(), ph, grid)?.points)
+    }
+
+    /// Shows `wanted` the points of the line of sight on the surface before the parameter `before`, up to the first that it
+    /// takes, or all of a simple surface. `p` is that of `perform_ray`. See `HInter::any_point_on_grid`.
+    pub fn any_on_ray(&mut self, l: &Lin, p: f64, before: f64, s: &HlrSurface, mut wanted: impl FnMut(&CSPoint) -> Result<bool>) -> Result<()> {
+        let line = LineOfSight(*l);
+        if let Some(points) = ray_through_simple(&line, s)? {
+            return points.iter().try_for_each(|p| wanted(p).map(|_| ()));
+        }
+        let (ph, grid) = self.polyhedron_of(s, false)?;
+        let polygon = polygon_of(&line, p, ph)?;
+        let mut error = None;
+        let taken = |p: &CSPoint| wanted(p).unwrap_or_else(|e| {
+            error = Some(e);
+            true
+        });
+        HInter::any_point_on_grid(&line, &polygon, s.surface(), ph, grid, before, taken)?;
+        error.map_or(Ok(()), Err)
+    }
+
+    /// The triangles of the surface with their grid, made for the first ray after `load`.
+    fn polyhedron_of(&mut self, s: &HlrSurface, fine: bool) -> Result<&(Polyhedron, BoundSortBox)> {
+        let place = &mut self.polyhedra[fine as usize];
+        if place.is_none() {
+            let ph = polyhedron_of(s, if fine { 3 } else { 1 })?;
+            let grid = BoundSortBox::new(ph.bounding(), ph.components_bounding())?;
+            *place = Some((ph, grid));
+        }
+        place.as_ref().ok_or(Error::NoSuchObject("HLRBRep_Intersector: no polyhedron"))
     }
 
     pub fn is_done(&self) -> bool {
@@ -320,8 +319,48 @@ impl Intersector {
     }
 }
 
-/// HLRBRep_ThePolyhedronOfInterCSurf over the whole surface, with the samples of HLRBRep_SurfaceTool.
-fn polyhedron_of(s: &HlrSurface) -> Result<Polyhedron> {
+/// The points on a surface of a simple form; None for another one.
+fn ray_through_simple(line: &LineOfSight, s: &HlrSurface) -> Result<Option<Vec<CSPoint>>> {
+    Ok(match s.get_type() {
+        SurfaceType::Plane if s.surface().get_type()? == SurfaceType::BezierSurface => Some(ray_through_bilinear(line, s)?),
+        SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::Sphere | SurfaceType::Torus => {
+            Some(HInter::perform(line, s.surface())?.points)
+        }
+        _ => None,
+    })
+}
+
+/// The piece of the line of sight that is in the box of the triangles and not behind the parameter `p`.
+fn polygon_of(line: &LineOfSight, p: f64, ph: &Polyhedron) -> Result<Polygon> {
+    let (x0, y0, z0, x1, y1, z1) = ph.bounding().get().map_err(|_| Error::ConstructionError("Bnd_Box is void"))?;
+    let (mut pmin, mut pmax) = (f64::MAX, -f64::MAX);
+    for x in [x0, x1] {
+        for y in [y0, y1] {
+            for z in [z0, z1] {
+                let q = elclib::parameter_lin(&line.0, &Pnt::new(x, y, z));
+                if pmin > q {
+                    pmin = q;
+                }
+                if pmax < q {
+                    pmax = q;
+                }
+            }
+        }
+    }
+    pmin -= 0.000001;
+    pmax += 0.000001;
+    if pmin > p {
+        // Out of the box, so that the boxes reject it.
+        pmin = pmax + 1.0;
+        pmax += 2.0;
+    } else if pmax > p {
+        pmax = p + 0.0000001;
+    }
+    Ok(Polygon::with_range(line, pmin, pmax, 3)?)
+}
+
+/// HLRBRep_ThePolyhedronOfInterCSurf over the whole surface, with the samples of HLRBRep_SurfaceTool `times` as close.
+fn polyhedron_of(s: &HlrSurface, times: i32) -> Result<Polyhedron> {
     use occt_intss::adaptor::hsurface_tool::{nb_samples_u, nb_samples_v};
     let a = s.surface();
     // An extrusion or revolution counts as an OtherSurface.
@@ -331,7 +370,7 @@ fn polyhedron_of(s: &HlrSurface) -> Result<Polyhedron> {
     };
     let (u1, v1) = (a.first_u_parameter(), a.first_v_parameter());
     let (u2, v2) = (a.last_u_parameter(), a.last_v_parameter());
-    Ok(Polyhedron::new(a, nbsu, nbsv, u1, v1, u2, v2)?)
+    Ok(Polyhedron::new(a, nbsu * times, nbsv * times, u1, v1, u2, v2)?)
 }
 
 /// A bilinear Bezier surface counts as a plane, and OCCT takes the parameters on that plane for those on the surface.

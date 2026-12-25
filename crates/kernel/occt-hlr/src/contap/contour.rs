@@ -42,6 +42,9 @@ impl Contour {
     pub fn new(view: View) -> Self {
         Contour { view, done: false, slin: Vec::new() }
     }
+    pub fn view(&self) -> &View {
+        &self.view
+    }
     pub fn is_done(&self) -> bool {
         self.done
     }

@@ -255,8 +255,8 @@ fn check(c: &Value, n: &mut Count) -> Result<(), String> {
     Ok(())
 }
 
-/// Drawings that OCCT itself gets wrong at some points, and the port in the same way.
-const WRONG_IN_OCCT: [u32; 22] = [3, 7, 13, 19, 32, 35, 42, 63, 95, 106, 128, 201, 203, 222, 230, 236, 243, 254, 261, 291, 300, 305];
+/// Drawings that are wrong at some points here and in OCCT, which gets 27 more of these wrong.
+const STILL_WRONG: [u32; 3] = [128, 222, 291];
 
 /// Here the body is broken: the union of a cylinder and a box that touch in one line is a box turned inside out.
 const NO_BODY: u32 = 86;
@@ -327,13 +327,13 @@ fn the_seam_of_a_ball_from_above_and_below() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn seen_and_hidden_by_the_equations_of_the_bodies() {
-    drawings("hlr_known", |n| !WRONG_IN_OCCT.contains(&n) && n != NO_BODY);
+    drawings("hlr_known", |n| !STILL_WRONG.contains(&n) && n != NO_BODY);
 }
 
 #[test]
-#[ignore = "fault of OCCT too: some lines behind a body are drawn as seen; needs OCCT_GOLDENS"]
+#[ignore = "fault of OCCT too: some lines on narrow, sharply bent faces have the wrong state; needs OCCT_GOLDENS"]
 fn drawings_that_occt_gets_wrong_too() {
-    drawings("hlr_known", |n| WRONG_IN_OCCT.contains(&n));
+    drawings("hlr_known", |n| STILL_WRONG.contains(&n));
 }
 
 /// The lengths of the seen and of the hidden sharp lines of one body among others.
@@ -369,69 +369,205 @@ fn a_box_over_a_plate_hides_a_part_of_its_side() {
     }
 }
 
+/// A ring about the axis Z, its view, and its lines.
+struct RingView {
+    big: f64,
+    small: f64,
+    to_eye: V3,
+    axes: [V3; 2],
+    algo: Algo,
+}
+impl RingView {
+    /// Seen from the front, turned about its axis and from above by the two angles.
+    fn new(big: f64, small: f64, turn: f64, lean: f64) -> RingView {
+        let to_eye = [turn.sin() * lean.cos(), -turn.cos() * lean.cos(), lean.sin()];
+        let right = [turn.cos(), turn.sin(), 0.0];
+        let mut algo = Algo::new();
+        algo.add(&MakeOneAxis::torus(big, small).solid().unwrap().into_shape(), 0);
+        let dir = |v: V3| Dir::new(v[0], v[1], v[2]).unwrap();
+        algo.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), dir(to_eye), dir(right)).unwrap()));
+        algo.update().unwrap();
+        algo.hide().unwrap();
+        RingView { big, small, to_eye, axes: [right, cross(to_eye, right)], algo }
+    }
+    /// The seen lines of these kinds, in 100 pieces each.
+    fn seen(&mut self, kinds: &[Kind]) -> Vec<Vec<V3>> {
+        let lines: Vec<Shape> = kinds.iter().filter_map(|k| compound_of_edges(&mut self.algo, None, *k, true, true).unwrap()).collect();
+        let points = |c: BRepAdaptorCurve| {
+            let (first, last) = (c.first_parameter(), c.last_parameter());
+            (0..=100).map(|i| c.d0(first + (last - first) * i as f64 / 100.0).unwrap()).map(|p| [p.x(), p.y(), p.z()]).collect()
+        };
+        lines.iter().flat_map(edges).map(points).collect()
+    }
+    fn page(&self, p: V3) -> [f64; 2] {
+        self.axes.map(|a| dot(a, p))
+    }
+    /// Does the sight from `p` go deeper into the ring than `skin`?
+    fn covered(&self, p: V3, skin: f64) -> bool {
+        let mut t = 0.02 * self.small;
+        while t < 2.2 * (self.big + self.small) {
+            let q = at(p, self.to_eye, t);
+            let d = (q[0].hypot(q[1]) - self.big).hypot(q[2]) - self.small + skin;
+            if d < 0.0 {
+                return true;
+            }
+            t += d.max(2e-3 * self.small);
+        }
+        false
+    }
+    /// How long the lines are that are covered on all sides.
+    fn covered_length(&self, lines: &[Vec<V3>]) -> f64 {
+        let covered = |p: V3| {
+            let beside = |i: i32| {
+                let (s, c) = (i as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                at(at(p, self.axes[0], 0.02 * self.small * c), self.axes[1], 0.02 * self.small * s)
+            };
+            self.covered(p, 0.03 * self.small) && (0..8).all(|i| self.covered(beside(i), 0.03 * self.small))
+        };
+        let pieces = lines.iter().flat_map(|l| l.windows(3).step_by(2)).filter(|w| covered(w[1]));
+        pieces.map(|w| at(w[2], w[0], -1.0)).map(|d| dot(d, d).sqrt()).sum()
+    }
+    /// How far a place on the page is from the next of the lines.
+    fn beside(&self, q: [f64; 2], lines: &[Vec<V3>]) -> f64 {
+        let ends = lines.iter().flat_map(|l| l.windows(2)).map(|w| [self.page(w[0]), self.page(w[1])]);
+        ends.map(|[a, b]| {
+            let (v, r) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
+            let t = ((v[0] * r[0] + v[1] * r[1]) / (v[0] * v[0] + v[1] * v[1]).max(1e-300)).clamp(0.0, 1.0);
+            (r[0] - t * v[0]).hypot(r[1] - t * v[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+    }
+}
+
 /// A whole ring seen exactly from the side shows two half circles and a line above and below, from the front too, where
 /// the outline runs along its seam.
 #[test]
 fn a_ring_from_the_side() {
     for (big, small) in [(5.0, 2.0), (3.5, 2.483), (3.0, 1.0), (10.0, 1.0), (2.0, 1.5), (4.5, 1.0)] {
-        let ring = MakeOneAxis::torus(big, small).solid().unwrap().into_shape();
-        for view in [Dir::DX, Dir::DY, Dir::DX.reversed(), Dir::DY.reversed()] {
-            let mut a = Algo::new();
-            a.add(&ring, 0);
-            let right = Dir::DZ.crossed(&view).unwrap();
-            a.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), view, right).unwrap()));
-            a.update().unwrap();
-            a.hide().unwrap();
-            let mut seen = [0.0, 0.0];
+        for side in 0..4 {
+            let mut v = RingView::new(big, small, side as f64 * PI / 2.0, 0.0);
+            let at = format!("ring {big} {small} from side {side}");
             // The outline along the seam is an edge of the body, so it is among the sharp lines.
-            let lines = [Kind::OutLine, Kind::Sharp].map(|k| compound_of_edges(&mut a, None, k, true, false).unwrap());
-            for c in lines.iter().flatten().flat_map(edges) {
-                let at = |i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 1000.0).unwrap();
-                let end = at(500).y().abs() < small - 1e-3;
-                seen[end as usize] += (0..1000).map(|i| at(i).distance(&at(i + 1))).sum::<f64>();
+            let lines = v.seen(&[Kind::OutLine, Kind::Sharp]);
+            for q in lines.iter().flatten().map(|p| v.page(*p)) {
+                let far = (q[0].abs() - big).max(0.0).hypot(q[1]) - small;
+                assert!(far.abs() < 2e-3 * big, "{at}: a line at {q:?}, {far} off the border");
             }
-            let want = [4.0 * big, 2.0 * PI * small];
-            assert!((0..2).all(|k| (seen[k] - want[k]).abs() < 1e-2), "ring {big} {small} from {view:?}: {seen:?}, not {want:?}");
+            for i in 0..200 {
+                let (s, c) = (i as f64 * PI / 100.0).sin_cos();
+                for q in [[c.signum() * big + small * c, small * s], [big * c, small * s.signum()]] {
+                    let far = v.beside(q, &lines);
+                    assert!(far < 2e-3 * big, "{at}: no line at {q:?}, the next is {far} away");
+                }
+            }
         }
     }
 }
 
 /// Of a whole ring seen from the front, a hair turned about its axis and a hair from above, no line is drawn as seen that
-/// has the ring before it. OCCT draws these four right.
+/// has the ring before it, no outline is missing, and of the greatest circle, the seam, only the front half is seen. OCCT
+/// draws half of such rings wrong.
 #[test]
-#[ignore = "fault: the seam of a ring that lies a hair beside its outline is divided, and a quarter of it that is hidden is drawn as seen"]
 fn a_ring_seen_a_little_askew() {
     let mut wrong = Vec::new();
-    for (big, small, turn, lean) in
-        [(3.5, 1.25, 0.0, 1e-6), (3.5, 1.25, -1e-7, 1e-3), (3.5, 1.25, -1e-3, 4e-3), (10.0, 1.0, -1e-3, 2e-3)]
-    {
-        let (turn, lean): (f64, f64) = (turn, lean);
-        let ring = MakeOneAxis::torus(big, small).solid().unwrap().into_shape();
-        let to_eye = [turn.sin(), -turn.cos() * lean.cos(), lean.sin()];
-        let mut a = Algo::new();
-        a.add(&ring, 0);
-        let (view, right) = (Dir::new(to_eye[0], to_eye[1], to_eye[2]).unwrap(), Dir::new(turn.cos(), turn.sin(), 0.0).unwrap());
-        a.set_projector(Projector::from_ax2(&Ax2::new(Pnt::new(0.0, 0.0, 0.0), view, right).unwrap()));
-        a.update().unwrap();
-        a.hide().unwrap();
-        // Is the point covered by more than a thin skin of the ring?
-        let covered = |p: V3| {
-            (1..600).map(|i| at(p, to_eye, 2.0 * (big + small) * i as f64 / 600.0)).any(|q| (q[0].hypot(q[1]) - big).hypot(q[2]) < 0.97 * small)
-        };
-        let mut length = 0.0;
-        let lines = [Kind::OutLine, Kind::Sharp].map(|k| compound_of_edges(&mut a, None, k, true, true).unwrap());
-        for c in lines.iter().flatten().flat_map(edges) {
-            let point = |i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 200.0).map(|p| [p.x(), p.y(), p.z()]).unwrap();
-            for i in (1..200).step_by(2).filter(|i| covered(point(*i))) {
-                let d = at(point(i + 1), point(i - 1), -1.0);
-                length += dot(d, d).sqrt();
-            }
+    let mut check = |big: f64, small: f64, turn: f64, lean: f64| {
+        let mut v = RingView::new(big, small, turn, lean);
+        let at = format!("ring {big} {small} turned by {turn:e}, from {lean:e} above");
+        let lines = v.seen(&[Kind::OutLine, Kind::Sharp]);
+        let covered = v.covered_length(&lines);
+        if covered > 0.05 * small {
+            wrong.push(format!("{at}: {covered:.2} of the lines drawn as seen are hidden"));
         }
-        if length > 0.05 * small {
-            wrong.push(format!("ring {big} {small} turned by {turn:e}, from {lean:e} above: {length:.2} of the lines drawn as seen are hidden"));
+        let seams = v.seen(&[Kind::RgNLine]);
+        let back = v.covered_length(&seams);
+        if back > 0.05 * small {
+            wrong.push(format!("{at}: {back:.2} of the seams drawn as seen are hidden"));
+        }
+        // The normal is square to the sight on the outline, which is a border of the drawing where nothing is before a
+        // place just outside.
+        let missing = (0..200).filter(|i| {
+            let (s, c) = ((*i as f64 + 0.5) * PI / 50.0).sin_cos();
+            let across = c * v.to_eye[0] + s * v.to_eye[1];
+            let t = (-across).atan2(v.to_eye[2]) + if *i < 100 { 0.0 } else { PI };
+            let n = [t.cos() * c, t.cos() * s, t.sin()];
+            let p = crate::at([big * c, big * s, 0.0], n, small);
+            !v.covered(crate::at(p, n, 0.01 * small), 0.0) && v.beside(v.page(p), &lines) > 0.04 * small
+        });
+        let missing = missing.count();
+        if missing > 0 {
+            wrong.push(format!("{at}: no line at {missing} places of the outline"));
+        }
+    };
+    // OCCT draws these four right.
+    for (big, small, turn, lean) in [(3.5, 1.25, 0.0, 1e-6), (3.5, 1.25, -1e-7, 1e-3), (3.5, 1.25, -1e-3, 4e-3), (10.0, 1.0, -1e-3, 2e-3)] {
+        check(big, small, turn, lean);
+    }
+    // And of a ring that just closes in the middle all seams but one half.
+    check(2.0, 2.0, 0.0, 0.0);
+    let angles = [0.0, 1e-9, -1e-7, 1e-5, -3e-4, 2e-3, -3e-2];
+    for (i, turn) in angles.iter().enumerate() {
+        for (k, lean) in angles.iter().enumerate() {
+            let (big, small) = [(3.5, 1.25), (5.0, 2.0), (4.4, 3.9), (10.0, 1.0)][(i + k) % 4];
+            check(big, small, turn + (i * k % 4) as f64 * PI / 2.0, *lean);
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The outline of a ball is a circle, also when the eye is so near that it crosses no edge of the ball.
+#[test]
+fn a_ball_with_the_eye_near() {
+    let r = 5.0;
+    let ball = MakeOneAxis::sphere(r).solid().unwrap().into_shape();
+    for (view, d) in [((-1.0, 0.0, 0.0), 40.0), ((-1.0, 0.0, 0.01), 40.0), ((-1.0, 1e-4, 1e-4), 200.0), ((0.0, 1.0, 0.0), 20.0), ((1.0, 2.0, 3.0), 50.0)] {
+        let mut a = Algo::new();
+        a.add(&ball, 0);
+        let view = Dir::new(view.0, view.1, view.2).unwrap();
+        a.set_projector(Projector::from_ax2_perspective(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), view), d));
+        a.update().unwrap();
+        a.hide().unwrap();
+        let lines = [Kind::OutLine, Kind::Sharp].map(|k| compound_of_edges(&mut a, None, k, true, true).unwrap());
+        // From an eye at the distance d a ball shows the circle whose plane is r * r / d before its middle.
+        let height = r * r / d;
+        let mut length = 0.0;
+        for c in lines.iter().flatten().flat_map(edges) {
+            let p = |i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 1000.0).unwrap();
+            for i in 0..1000 {
+                let q = p(i);
+                let h = q.x() * view.x() + q.y() * view.y() + q.z() * view.z();
+                let far = (q.distance(&Pnt::new(0.0, 0.0, 0.0)) - r).hypot(h - height);
+                assert!(far < 1e-6, "eye {d} away at {view:?}: {q:?} is {far} from the outline");
+                length += q.distance(&p(i + 1));
+            }
+        }
+        let want = 2.0 * PI * (r * r - height * height).sqrt();
+        assert!((length - want).abs() < 1e-3, "eye {d} away at {view:?}: {length}, not {want}");
+    }
+}
+
+/// Two bodies that are the same and in the same place show what one of them shows. In OCCT each hides the other.
+#[test]
+fn a_body_twice() {
+    let ring = MakeOneAxis::torus(5.0, 2.0).solid().unwrap().into_shape();
+    let view = Projector::from_ax2(&Ax2::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::new(0.3, -0.8, 0.4).unwrap()));
+    let outline = |n: usize| -> Vec<Pnt> {
+        let mut a = Algo::new();
+        (0..n).for_each(|_| a.add(&occt_topo::brep_tools::read(&occt_topo::brep_tools::write(&ring)).unwrap().shape, 0));
+        a.set_projector(view.clone());
+        a.update().unwrap();
+        a.hide().unwrap();
+        let s = compound_of_edges(&mut a, None, Kind::OutLine, true, true).unwrap().unwrap();
+        let at = |c: &BRepAdaptorCurve, i: i32| c.d0(c.first_parameter() + (c.last_parameter() - c.first_parameter()) * i as f64 / 500.0).unwrap();
+        edges(&s).iter().flat_map(|c| (0..=500).map(|i| at(c, i)).collect::<Vec<_>>()).collect()
+    };
+    let (once, twice) = (outline(1), outline(2));
+    assert!(once.len() > 1000);
+    for (from, to, what) in [(&once, &twice, "is lost"), (&twice, &once, "is new")] {
+        for p in from {
+            let far = to.iter().map(|q| p.distance(q)).fold(f64::INFINITY, f64::min);
+            assert!(far < 0.1, "the outline at {p:?} {what} with two bodies, the next is {far} away");
+        }
+    }
 }
 
 /// A circle of radius 1 without vertices, beside, below and half below a box, seen from above.
