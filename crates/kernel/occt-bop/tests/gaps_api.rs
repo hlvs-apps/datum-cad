@@ -253,6 +253,7 @@ fn many_cells_are_joined_as_in_occt() {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn results_are_simplified_as_in_occt() {
     check("gaps_simplify", simplified);
 }

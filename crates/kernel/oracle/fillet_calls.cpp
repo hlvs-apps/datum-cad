@@ -1,4 +1,4 @@
-// Whole calls of BRepFilletAPI_MakeFillet and MakeChamfer, read from goldens/fillet_calls.txt: the text of the made shape
+// Whole calls of BRepFilletAPI_MakeFillet and MakeChamfer, read from the file named as its argument (fillet_calls.txt of OCCT_GOLDENS): the text of the made shape
 // as a hash, its volume and area, and Generated, Modified and IsDeleted of every shape of the body.
 //
 // The input holds for each call a line "== <name> <bytes>" and that many bytes: the number of edges that are added, for

@@ -325,6 +325,7 @@ fn run(name: &str, most: &[(&str, usize)]) {
 }
 
 #[test]
+#[ignore = "needs OCCT_GOLDENS"]
 fn chamfers_of_a_few_bodies() {
     run("chfi3d_chamfer_small", &[]);
 }
