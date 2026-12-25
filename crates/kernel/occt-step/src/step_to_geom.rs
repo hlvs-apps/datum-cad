@@ -13,7 +13,7 @@ use crate::entities::{EntityClass, Grid, Handle, Logical, Ref};
 use crate::error::{OrNull, Result, StepError};
 use crate::step_data::{MemberClass, SelectMember, StepFactors, StepModel};
 use occt_bspl::{bsplclib, epsilon};
-use occt_brepbuilder::MakeFace;
+use occt_brepbuilder2::make_face;
 use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{
     BSplineCurve2d, Circle2d, Curve2d, Ellipse2d, GeomCurve2d, Hyperbola2d, Line2d, Parabola2d, TrimmedCurve2d,
@@ -218,6 +218,13 @@ trait Spline: Sized {
     fn close(&mut self);
 }
 
+/// Whether the knots go far enough round for the degree. OCCT reads beyond the end of the knots if they do not.
+fn can_be_periodic(degree: i32, mults: &[i32]) -> bool {
+    let [first, inner @ .., last] = mults else { return false };
+    let ends = degree.min(*first.max(last));
+    ends + inner.iter().sum::<i32>() > degree - ends
+}
+
 impl Spline for BSplineCurve {
     type Point = Pnt;
     fn point(model: &StepModel, p: Handle<sg::CartesianPoint>, factors: &StepFactors) -> Result<Option<Pnt>> {
@@ -233,7 +240,8 @@ impl Spline for BSplineCurve {
         })
     }
     fn close(&mut self) {
-        if self.degree() > 1 && self.is_closed() {
+        let used = self.first_u_knot_index() as usize - 1..self.last_u_knot_index() as usize;
+        if self.degree() > 1 && self.is_closed() && can_be_periodic(self.degree(), &self.multiplicities()[used]) {
             self.set_periodic();
         }
     }
@@ -254,7 +262,8 @@ impl Spline for BSplineCurve2d {
         })
     }
     fn close(&mut self) {
-        if self.degree() > 1 && self.is_closed() {
+        let used = self.first_u_knot_index() as usize - 1..self.last_u_knot_index() as usize;
+        if self.degree() > 1 && self.is_closed() && can_be_periodic(self.degree(), &self.multiplicities()[used]) {
             self.set_periodic();
         }
     }
@@ -550,7 +559,8 @@ pub fn make_line2d(model: &StepModel, c: Ref<sg::Line>, factors: &StepFactors) -
     let c = &model[c];
     let Some(p) = make_point2d(model, c.pnt, factors)? else { return Ok(None) };
     let Some(d) = make_vector_with_magnitude2d(model, c.dir.or_null("the direction of a line")?)? else { return Ok(None) };
-    Ok(Some(Line2d::from_pnt_dir(p, Dir2d::from_vec(&d)?)))
+    // OCCT divides by zero if the vector has no length.
+    Ok(Dir2d::from_vec(&d).ok().map(|d| Line2d::from_pnt_dir(p, d)))
 }
 
 /// `StepToGeom::MakeParabola`.
@@ -703,11 +713,10 @@ pub fn make_bounded_surface(model: &StepModel, s: Ref<sg::BoundedSurface>, facto
     Ok(None)
 }
 
-/// Knots that lie on one another become one, their multiplicities are added.
+/// Knots that lie on one another become one, their multiplicities are added. There may be more knots than multiplicities.
 fn unique_knots(knots: &[f64], mults: &[i32]) -> Result<(Vec<f64>, Vec<i32>)> {
-    let short = || StepError::raised("NCollection_Array1::Value");
-    if knots.is_empty() || knots.len() > mults.len() {
-        return Err(short());
+    if mults.is_empty() || knots.len() < mults.len() {
+        return Err(StepError::raised("NCollection_Array1::Value"));
     }
     let mut last = knots[0];
     let (mut unique, mut unique_mults) = (vec![knots[0]], vec![mults[0]]);
@@ -719,6 +728,9 @@ fn unique_knots(knots: &[f64], mults: &[i32]) -> Result<(Vec<f64>, Vec<i32>)> {
         } else if let Some(u) = unique_mults.last_mut() {
             *u = u.saturating_add(m);
         }
+    }
+    if unique.len() < 2 {
+        return Err(StepError::raised("a B-spline surface with a single knot"));
     }
     Ok((unique, unique_mults))
 }
@@ -881,7 +893,7 @@ fn make_surface_of_class(model: &StepModel, s: Ref<sg::Surface>, factors: &StepF
         let mut basis = Arc::new(basis);
         let offset = o.distance * factors.length_factor;
         if basis.continuity() == Continuity::C0 {
-            let face = MakeFace::surface(&basis, precision::confusion())?;
+            let face = make_face::surface(&basis, precision::confusion())?;
             if face.is_done() {
                 let made = occt_shapeprocess::shape_algo::c0_shape_to_c1_shape(face.face_result()?.as_shape(), offset.abs())?;
                 if made.shape_type() == ShapeEnum::Face {

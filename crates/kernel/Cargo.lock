@@ -852,6 +852,7 @@ dependencies = [
  "occt-gp",
  "occt-mesh",
  "occt-shapeanalysis",
+ "occt-shapediff",
  "occt-shapefix",
  "occt-shapeprocess",
  "occt-testkit",
