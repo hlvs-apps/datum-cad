@@ -20,7 +20,9 @@ fn apply(m: &mut Builder, verts: &IndexedMapOfShape, op: &[f64]) -> Result<Optio
                 m.add_fillet(&v, op[2])?;
                 return Ok(Some(()));
             }
-            let Some((e1, e2)) = find_connected_edges(&m.result(), &v) else { return Ok(None) };
+            let Some((e1, e2)) = find_connected_edges(&m.result(), &v) else {
+                return Ok(None);
+            };
             if k == 1 {
                 m.add_chamfer(&e1, &e2, op[2], op[3])?;
             } else {
@@ -62,7 +64,13 @@ fn apply(m: &mut Builder, verts: &IndexedMapOfShape, op: &[f64]) -> Result<Optio
 
 /// The line with 0 for numbers too small to come from anything but memory that was never written.
 fn without_garbage(line: &str) -> String {
-    let word = |w: &str| if w.parse().is_ok_and(|x: f64| x != 0.0 && x.abs() < 1e-300) { "0".into() } else { w.into() };
+    let word = |w: &str| {
+        if w.parse().is_ok_and(|x: f64| x != 0.0 && x.abs() < 1e-300) {
+            "0".into()
+        } else {
+            w.into()
+        }
+    };
     line.split(' ').map(word).collect::<Vec<String>>().join(" ")
 }
 
@@ -115,7 +123,13 @@ fn check(n: usize, case: &Value) -> std::result::Result<bool, String> {
         }
     }
     // ComputePoint leaves the parameter unwritten where the line of a chamfer misses the other edge.
-    let want = case["result"].as_str().unwrap().lines().map(without_garbage).collect::<Vec<_>>().join("\n");
+    let want = case["result"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(without_garbage)
+        .collect::<Vec<_>>()
+        .join("\n");
     made.build();
     if made.is_done() != !want.is_empty() {
         return Err(format!("done {}, OCCT {}", made.is_done(), !want.is_empty()));
@@ -127,7 +141,11 @@ fn check(n: usize, case: &Value) -> std::result::Result<bool, String> {
     match got.lines().zip(want.lines()).position(|(a, b)| a != b) {
         None if got.lines().count() == want.lines().count() => Ok(true),
         None => Err("texts of another length".into()),
-        Some(i) => Err(format!("line {i} is {}, OCCT {}", got.lines().nth(i).unwrap(), want.lines().nth(i).unwrap())),
+        Some(i) => Err(format!(
+            "line {i} is {}, OCCT {}",
+            got.lines().nth(i).unwrap(),
+            want.lines().nth(i).unwrap()
+        )),
     }
 }
 
@@ -140,7 +158,11 @@ fn compare(golden: &str) {
             Err(e) => bad.push(format!("{n}: {e}")),
         }
     }
-    eprintln!("{golden}: {} cases, {faces} faces the same, {} cases differ", cases.len(), bad.len());
+    eprintln!(
+        "{golden}: {} cases, {faces} faces the same, {} cases differ",
+        cases.len(),
+        bad.len()
+    );
     assert!(bad.is_empty(), "\n{}", bad[..bad.len().min(25)].join("\n"));
 }
 

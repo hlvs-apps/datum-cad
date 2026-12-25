@@ -7,8 +7,9 @@ use crate::fillet_algo::{edges_of_wire, FilletAlgo};
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder2::make_edge::MakeEdgeP;
-use occt_geom::{Curve, CurveType, GeomCurve, HCurve, Line};
-use occt_gp::{precision, Dir, Pln, Pnt, Vec3};
+use occt_gce::gc::MakeLine;
+use occt_geom::{Curve, CurveType, GeomCurve, HCurve};
+use occt_gp::{precision, Pln, Pnt};
 use occt_topo::brep::tool;
 use occt_topo::topods::{Edge, Wire};
 use std::sync::Arc;
@@ -77,7 +78,11 @@ fn is_analytical(edge1: &Edge, edge2: &Edge) -> Result<bool> {
     }
     let ends = |c: &BRepAdaptorCurve| Ok::<_, Error>([c.d0(c.first_parameter())?, c.d0(c.last_parameter())?]);
     let (ends1, ends2) = (ends(&ac1)?, ends(&ac2)?);
-    Ok(ends1.iter().any(|p| ends2.iter().any(|q| p.square_distance(q) < precision::square_confusion())))
+    Ok(ends1.iter().any(|p| {
+        ends2
+            .iter()
+            .any(|q| p.square_distance(q) < precision::square_confusion())
+    }))
 }
 
 /// The curve of an edge, its range, and whether the corner is at its start.
@@ -105,7 +110,11 @@ impl ChamferAPI {
     }
     /// ChFi2d_ChamferAPI(Edge1, Edge2)
     pub fn from_edges(edge1: &Edge, edge2: &Edge) -> ChamferAPI {
-        ChamferAPI { edge1: edge1.clone(), edge2: edge2.clone(), sides: None }
+        ChamferAPI {
+            edge1: edge1.clone(),
+            edge2: edge2.clone(),
+            sides: None,
+        }
     }
 
     /// Perform(): finds the common end. OCCT always answers true.
@@ -116,7 +125,12 @@ impl ChamferAPI {
         let side = |e: &Edge| -> Result<Side> {
             let (curve, start, end) = tool::curve_transformed(e)?;
             let curve = curve.ok_or(Error::NullObject("ChFi2d_ChamferAPI: an edge without a 3D curve"))?;
-            Ok(Side { curve, start, end, common_start: true })
+            Ok(Side {
+                curve,
+                start,
+                end,
+                common_start: true,
+            })
         };
         let (mut s1, mut s2) = (side(&self.edge1)?, side(&self.edge2)?);
         let same = |u1: f64, u2: f64| -> Result<bool> {
@@ -145,15 +159,15 @@ impl ChamferAPI {
         }
         let common = |s: &Side, length: f64| {
             (if s.common_start { s.start } else { s.end })
-                + (if (s.start > s.end) != s.common_start { length } else { -length })
+                + (if (s.start > s.end) != s.common_start {
+                    length
+                } else {
+                    -length
+                })
         };
         let (common1, common2) = (common(s1, length1), common(s2, length2));
         let (p1, p2) = (s1.curve.d0(common1)?, s2.curve.d0(common2)?);
-        // GC_MakeLine(P1, P2)
-        if p1.distance(&p2) <= precision::REAL_SMALL {
-            return Err(Error::NotDone("GC_MakeLine::Value() - no result"));
-        }
-        let line = Arc::new(Curve::Line(Line::from_pnt_dir(p1, Dir::from_vec(Vec3::from_points(&p1, &p2))?)));
+        let line = Arc::new(Curve::Line(MakeLine::pnt_pnt(&p1, &p2)?));
         let chamfer = MakeEdgeP::curve_points(&line, &p1, &p2)?.edge()?.clone();
         let rest = |s: &Side, u: f64| -> Result<Edge> {
             let other = if s.common_start { s.end } else { s.start };

@@ -106,8 +106,16 @@ impl AnaFilletAlgo {
         };
         let first_reversed = is_equal(&common, &p11);
         let second_reversed = !first_reversed && is_equal(&common, &p22);
-        let e1 = if first_reversed { edge1.reversed() } else { edge1.clone() };
-        let e2 = if second_reversed { edge2.reversed() } else { edge2.clone() };
+        let e1 = if first_reversed {
+            edge1.reversed()
+        } else {
+            edge1.clone()
+        };
+        let e2 = if second_reversed {
+            edge2.reversed()
+        } else {
+            edge2.clone()
+        };
         let wire = MakeWire::from_edges(&[e1, e2])?;
         if !wire.is_done() {
             return Err(Error::Failure("Can't make a wire."));
@@ -139,7 +147,9 @@ impl AnaFilletAlgo {
 
         let ac1 = BRepAdaptorCurve::new(&self.side1.edge)?;
         let ac2 = BRepAdaptorCurve::new(&self.side2.edge)?;
-        let Some(mut arc) = self.solve(radius)? else { return Ok(false) };
+        let Some(mut arc) = self.solve(radius)? else {
+            return Ok(false);
+        };
         let mut circ = self.circle(&arc, radius)?;
 
         // A fillet makes an edge shorter, never longer.
@@ -151,7 +161,9 @@ impl AnaFilletAlgo {
             if !((arc.start - delta1).abs() < little || (arc.end - delta2).abs() < little) {
                 return Ok(false);
             }
-            let Some(smaller) = self.solve(radius - little)? else { return Ok(false) };
+            let Some(smaller) = self.solve(radius - little)? else {
+                return Ok(false);
+            };
             // As in OCCT the circle keeps the side it was turned to before.
             circ.set_location(elslib::value_pln(smaller.center.x(), smaller.center.y(), &self.plane));
             circ.set_radius(radius - little)?;
@@ -214,7 +226,10 @@ impl AnaFilletAlgo {
         let cw = arc.is_cw == position.direct();
         let center = elslib::value_pln(arc.center.x(), arc.center.y(), &self.plane);
         let normal = *position.direction();
-        Ok(Circ::new(Ax2::from_pnt_dir(center, if cw { normal.reversed() } else { normal }), radius)?)
+        Ok(Circ::new(
+            Ax2::from_pnt_dir(center, if cw { normal.reversed() } else { normal }),
+            radius,
+        )?)
     }
 
     /// SegmentFilletSegment
@@ -256,7 +271,18 @@ impl AnaFilletAlgo {
         let mut v2 = Vec2d::from_points(&p12, &pc2);
         // Tangent to the arc.
         v2.rotate(if self.side2.is_cw { FRAC_PI_2 } else { -FRAC_PI_2 });
-        let Some(c) = mixed(v1, v2, true, &p12, &p11, &pc2, self.side2.radius, radius, precision::confusion())? else {
+        let Some(c) = mixed(
+            v1,
+            v2,
+            true,
+            &p12,
+            &p11,
+            &pc2,
+            self.side2.radius,
+            radius,
+            precision::confusion(),
+        )?
+        else {
             return Ok(None);
         };
         Ok(Some(Arc2d {
@@ -279,7 +305,17 @@ impl AnaFilletAlgo {
         let v2 = Vec2d::from_points(&p12, &p22);
         // Tangent to the arc.
         v1.rotate(if self.side1.is_cw { -FRAC_PI_2 } else { FRAC_PI_2 });
-        let found = mixed(v1, v2, false, &p12, &p22, &pc1, self.side1.radius, radius, precision::square_confusion())?;
+        let found = mixed(
+            v1,
+            v2,
+            false,
+            &p12,
+            &p22,
+            &pc1,
+            self.side1.radius,
+            radius,
+            precision::square_confusion(),
+        )?;
         let Some(c) = found else { return Ok(None) };
         Ok(Some(Arc2d {
             center: c.center,
@@ -310,15 +346,16 @@ impl AnaFilletAlgo {
         let c2 = parallel_circle(&pc2, self.side2.radius, radius, &checkp)?;
         let intersector = AnaIntersection::circ_circ(&c1, &c2);
         // The crossing nearest to the point beside the corner.
-        let Some(pc) = nearest(&intersector, |p| checkp.square_distance(p)) else { return Ok(None) };
+        let Some(pc) = nearest(&intersector, |p| checkp.square_distance(p)) else {
+            return Ok(None);
+        };
         let angle = v1.angle(&v2)?;
         let is_cw = if angle.abs() < precision::angular() {
             Vec2d::from_points(&pc, &pc1).angle(&Vec2d::from_points(&pc, &pc2))? < 0.0
         } else {
             angle > 0.0
         };
-        let shrink =
-            |c: &Pnt2d| Ok::<_, Error>(Vec2d::from_points(c, &p12).angle(&Vec2d::from_points(c, &pc))?.abs());
+        let shrink = |c: &Pnt2d| Ok::<_, Error>(Vec2d::from_points(c, &p12).angle(&Vec2d::from_points(c, &pc))?.abs());
         Ok(Some(Arc2d {
             center: pc,
             is_cw,
@@ -334,7 +371,9 @@ impl AnaFilletAlgo {
         let no_curve = Error::NullObject("ChFi2d_AnaFilletAlgo: an edge without a 3D curve");
         let (c1, f1, l1) = tool::curve_transformed(&self.side1.edge)?;
         let (c2, f2, l2) = tool::curve_transformed(&self.side2.edge)?;
-        let (Some(c1), Some(c2)) = (c1, c2) else { return Err(no_curve) };
+        let (Some(c1), Some(c2)) = (c1, c2) else {
+            return Err(no_curve);
+        };
         let extrema = ExtremaCurveCurve::with_ranges(&c1, &c2, f1, l1, f2, l2)?;
         for i in 1..=extrema.nb_extrema() {
             if extrema.distance(i)? >= precision::confusion() {
@@ -426,9 +465,19 @@ fn mixed(
     if !intersector.is_done() || intersector.points().is_empty() {
         return Ok(None);
     }
-    let meets_arc =
-        intersector.points().iter().map(|p| *p.value()).find(|p| (p.square_distance(&center) - rf2).abs() < tol);
-    Ok(Some(Mixed { center, on_segment, on_arc, meets_arc, v1, v2 }))
+    let meets_arc = intersector
+        .points()
+        .iter()
+        .map(|p| *p.value())
+        .find(|p| (p.square_distance(&center) - rf2).abs() < tol);
+    Ok(Some(Mixed {
+        center,
+        on_segment,
+        on_arc,
+        meets_arc,
+        v1,
+        v2,
+    }))
 }
 
 /// The circle at the distance of the fillet radius from an arc, on the side of the point.
@@ -505,7 +554,10 @@ fn is_cw(ac: &BRepAdaptorCurve) -> Result<bool> {
     let center = *circ.location();
     let axis = Vec3::from_dir(circ.position().direction());
     // OCCT takes the middle from the curve without the location of the edge.
-    let curve = ac.geom_curve().curve().ok_or(Error::NullObject("ChFi2d_AnaFilletAlgo: no circle"))?;
+    let curve = ac
+        .geom_curve()
+        .curve()
+        .ok_or(Error::NullObject("ChFi2d_AnaFilletAlgo: no circle"))?;
     let m = curve.d0(0.5 * (f + l))?;
     let startv = Vec3::from_points(&center, &ac.d0(f)?);
     let angle_to = |p: &Pnt| -> Result<f64> {
@@ -520,9 +572,16 @@ fn is_cw(ac: &BRepAdaptorCurve) -> Result<bool> {
 
 /// The edge on the curve between two points, or a null edge.
 fn shrinked(ac: &BRepAdaptorCurve, p1: &Pnt, p2: &Pnt) -> Result<Edge> {
-    let curve = ac.geom_curve().curve().ok_or(Error::NullObject("ChFi2d_AnaFilletAlgo: no curve"))?;
+    let curve = ac
+        .geom_curve()
+        .curve()
+        .ok_or(Error::NullObject("ChFi2d_AnaFilletAlgo: no curve"))?;
     let made = MakeEdgeP::curve_points(curve, p1, p2)?;
-    Ok(if made.is_done() { made.edge()?.clone() } else { Edge::default() })
+    Ok(if made.is_done() {
+        made.edge()?.clone()
+    } else {
+        Edge::default()
+    })
 }
 
 /// IsEqual

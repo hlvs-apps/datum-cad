@@ -29,6 +29,7 @@ pub enum Error {
     Int2d(occt_int2d::Error),
     ProjApprox(occt_projapprox::Error),
     Gcc(occt_gcc::Error),
+    Gce(occt_gce::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +54,7 @@ impl std::fmt::Display for Error {
             Error::Int2d(e) => write!(f, "{e}"),
             Error::ProjApprox(e) => write!(f, "{e}"),
             Error::Gcc(e) => write!(f, "{e}"),
+            Error::Gce(e) => write!(f, "{e}"),
         }
     }
 }
@@ -80,7 +82,8 @@ from!(
     IntAna: occt_intana::Error,
     Int2d: occt_int2d::Error,
     ProjApprox: occt_projapprox::Error,
-    Gcc: occt_gcc::Error
+    Gcc: occt_gcc::Error,
+    Gce: occt_gce::Error
 );
 
 pub type Result<T> = std::result::Result<T, Error>;

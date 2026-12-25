@@ -38,7 +38,9 @@ struct Side {
 
 impl Side {
     fn curve(&self) -> Result<&HCurve2d> {
-        self.curve.as_ref().ok_or(Error::NullObject("ChFi2d_FilletAlgo: a curve that has no projection"))
+        self.curve
+            .as_ref()
+            .ok_or(Error::NullObject("ChFi2d_FilletAlgo: a curve that has no projection"))
     }
 }
 
@@ -74,7 +76,9 @@ impl FilletAlgo {
     pub fn init_wire(&mut self, wire: &Wire, plane: &Pln) -> Result<()> {
         let (e1, e2) = edges_of_wire(wire)?;
         if e1.is_null() || e2.is_null() {
-            return Err(Error::Construction("The fillet algorithms expects a wire consisting of two edges."));
+            return Err(Error::Construction(
+                "The fillet algorithms expects a wire consisting of two edges.",
+            ));
         }
         self.init_edges(&e1, &e2, plane)
     }
@@ -89,7 +93,11 @@ impl FilletAlgo {
         let type1 = BRepAdaptorCurve::new(edge1)?.get_type() as i32;
         let type2 = BRepAdaptorCurve::new(edge2)?.get_type() as i32;
         self.edges_exchanged = type1 < type2;
-        let (e1, e2) = if self.edges_exchanged { (edge2, edge1) } else { (edge1, edge2) };
+        let (e1, e2) = if self.edges_exchanged {
+            (edge2, edge1)
+        } else {
+            (edge1, edge2)
+        };
         self.side1 = projected(e1, plane)?;
         self.side2 = projected(e2, plane)?;
         if type1 == type2 && self.side2.end - self.side2.start < self.side1.end - self.side1.start {
@@ -240,7 +248,11 @@ impl FilletAlgo {
         };
         let left1 = divide(&self.side1, nearest.param, param1, is_out)?;
         let left2 = divide(&self.side2, nearest.param2, param2, !is_out)?;
-        Ok(Some(if self.edges_exchanged { (fillet, left2, left1) } else { (fillet, left1, left2) }))
+        Ok(Some(if self.edges_exchanged {
+            (fillet, left2, left1)
+        } else {
+            (fillet, left1, left2)
+        }))
     }
 
     /// FillPoint: the values of the function at the parameter of the point, or at the first one after it, towards the
@@ -285,8 +297,7 @@ impl FilletAlgo {
             if on_curve.square_distance(&p) < precision::confusion() {
                 continue;
             }
-            let valid2 = valid
-                && !is_radius_intersected(curve1, self.side1.start, self.side1.end, &center, &p, false)?;
+            let valid2 = valid && !is_radius_intersected(curve1, self.side1.start, self.side1.end, &center, &p, false)?;
             let mut param_proj = proj.parameter(a)?;
             while curve2.is_periodic() && param_proj < self.side2.start {
                 param_proj += curve2.last_parameter() - curve2.first_parameter();
@@ -419,7 +430,12 @@ fn projected(e: &Edge, plane: &Pln) -> Result<Side> {
             end += period;
         }
     }
-    Ok(Side { edge: e.clone(), curve: Some(c2d), start, end })
+    Ok(Side {
+        edge: e.clone(),
+        curve: Some(c2d),
+        start,
+        end,
+    })
 }
 
 /// IsRadiusIntersected: whether the segment from one end of the fillet's radius to the other meets the curve.
@@ -505,7 +521,11 @@ impl FilletPoint {
 
     /// Copy: the values without what they are near to, and without the centre.
     fn copy(&self) -> FilletPoint {
-        FilletPoint { values: self.values.clone(), has_diffs: self.has_diffs, ..FilletPoint::new(self.param) }
+        FilletPoint {
+            values: self.values.clone(),
+            has_diffs: self.has_diffs,
+            ..FilletPoint::new(self.param)
+        }
     }
 
     fn append_value(&mut self, v: f64, valid: bool) {

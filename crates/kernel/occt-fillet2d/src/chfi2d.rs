@@ -40,7 +40,9 @@ pub enum ConstructionError {
 pub fn common_vertex(e1: &Edge, e2: &Edge) -> Option<Vertex> {
     let (first1, last1) = top_exp::vertices(e1, false);
     let (first2, last2) = top_exp::vertices(e2, false);
-    [first1, last1].into_iter().find(|v| v.is_same(&first2) || v.is_same(&last2))
+    [first1, last1]
+        .into_iter()
+        .find(|v| v.is_same(&first2) || v.is_same(&last2))
 }
 
 /// ChFi2d::FindConnectedEdges: the two edges of the face at the vertex, or `None` (ConnexionError) when there are not
@@ -49,7 +51,10 @@ pub fn find_connected_edges(f: &Face, v: &Vertex) -> Option<(Edge, Edge)> {
     let mut vertex_map = IndexedDataMapOfShapeListOfShape::new();
     top_exp::map_shapes_and_ancestors(f.as_shape(), ShapeEnum::Vertex, ShapeEnum::Edge, &mut vertex_map);
     match vertex_map.seek(v.as_shape())?.as_slice() {
-        [e1, e2] => Some((Edge::from_shape_unchecked(e1.clone()), Edge::from_shape_unchecked(e2.clone()))),
+        [e1, e2] => Some((
+            Edge::from_shape_unchecked(e1.clone()),
+            Edge::from_shape_unchecked(e2.clone()),
+        )),
         _ => None,
     }
 }

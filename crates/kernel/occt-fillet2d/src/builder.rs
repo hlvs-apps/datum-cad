@@ -127,7 +127,9 @@ impl Builder {
 
     /// AddFillet: rounds the corner at the vertex. Returns the fillet.
     pub fn add_fillet(&mut self, v: &Vertex, radius: f64) -> Result<Edge> {
-        let Some((adj1, adj2)) = self.connected(v) else { return Ok(Edge::default()) };
+        let Some((adj1, adj2)) = self.connected(v) else {
+            return Ok(Edge::default());
+        };
         if !self.is_authorized(&adj1, &adj2)? {
             return Ok(Edge::default());
         }
@@ -151,12 +153,16 @@ impl Builder {
         if e1.is_null() || e2.is_null() {
             return Err(Error::NullObject("ChFi2d_Builder::AddChamfer: an edge"));
         }
-        let Some(v) = common_vertex(e1, e2) else { return Ok(Edge::default()) };
+        let Some(v) = common_vertex(e1, e2) else {
+            return Ok(Edge::default());
+        };
         if !self.is_authorized(e1, e2)? {
             return Ok(Edge::default());
         }
         // The edges as the face has them, the first one first.
-        let Some((mut ee1, mut ee2)) = self.connected(&v) else { return Ok(Edge::default()) };
+        let Some((mut ee1, mut ee2)) = self.connected(&v) else {
+            return Ok(Edge::default());
+        };
         if ee1.is_same(e2) {
             let orient = ee1.orientation();
             ee1 = ee2;
@@ -169,7 +175,9 @@ impl Builder {
     /// AddChamfer(E, V, D, Ang): cuts the corner at the vertex from the distance `d` on the edge `e`, at an angle in
     /// radians to that edge.
     pub fn add_chamfer_angle(&mut self, e: &Edge, v: &Vertex, d: f64, ang: f64) -> Result<Edge> {
-        let Some((mut adj1, mut adj2)) = self.connected(v) else { return Ok(Edge::default()) };
+        let Some((mut adj1, mut adj2)) = self.connected(v) else {
+            return Ok(Edge::default());
+        };
         if adj2.is_same(e) {
             let orient = adj2.orientation();
             adj2 = adj1;
@@ -185,7 +193,9 @@ impl Builder {
     /// ModifyChamfer(Chamfer, E1, E2, D1, D2): gives the chamfer other distances.
     pub fn modify_chamfer(&mut self, chamfer: &Edge, _e1: &Edge, e2: &Edge, d1: f64, d2: f64) -> Result<Edge> {
         let v = self.remove_chamfer(chamfer)?;
-        let Some((mut adj1, mut adj2)) = self.connected(&v) else { return Ok(Edge::default()) };
+        let Some((mut adj1, mut adj2)) = self.connected(&v) else {
+            return Ok(Edge::default());
+        };
         if adj1.is_same(e2) {
             let orient = adj1.orientation();
             adj1 = adj2;
@@ -197,7 +207,9 @@ impl Builder {
     /// ModifyChamfer(Chamfer, E, D, Ang): gives the chamfer another distance and angle.
     pub fn modify_chamfer_angle(&mut self, chamfer: &Edge, e: &Edge, d: f64, ang: f64) -> Result<Edge> {
         let v = self.remove_chamfer(chamfer)?;
-        let Some((adj1, adj2)) = self.connected(&v) else { return Ok(Edge::default()) };
+        let Some((adj1, adj2)) = self.connected(&v) else {
+            return Ok(Edge::default());
+        };
         let adj = if adj1.is_same(e) { adj1 } else { adj2 };
         self.add_chamfer_angle(&adj, &v, d, ang)
     }
@@ -233,7 +245,11 @@ impl Builder {
     }
     /// BasisEdge(): the edge of the first face that `e` is left of, or `e` itself.
     pub fn basis_edge(&self, e: &Edge) -> Edge {
-        self.history.iter().find(|(_, d)| d.is_same(e)).map_or(e, |(k, _)| k).clone()
+        self.history
+            .iter()
+            .find(|(_, d)| d.is_same(e))
+            .map_or(e, |(k, _)| k)
+            .clone()
     }
     /// Status()
     pub fn status(&self) -> ConstructionError {
@@ -243,17 +259,19 @@ impl Builder {
     /// Sets the status by ChFi2d::FindConnectedEdges on the new face and returns the edges.
     fn connected(&mut self, v: &Vertex) -> Option<(Edge, Edge)> {
         let r = find_connected_edges(&self.new_face, v);
-        self.status = if r.is_some() { Status::IsDone } else { Status::ConnexionError };
+        self.status = if r.is_some() {
+            Status::IsDone
+        } else {
+            Status::ConnexionError
+        };
         r
     }
 
     /// Whether the corner between the edges may get a fillet or a chamfer; NotAuthorized if not.
     fn is_authorized(&mut self, e1: &Edge, e2: &Edge) -> Result<bool> {
         let used = |e: &Edge| self.fillets.iter().chain(&self.chamfers).any(|f| f.is_same(e));
-        let ok = !used(e1)
-            && !used(e2)
-            && is_line_or_circle(e1, &self.new_face)?
-            && is_line_or_circle(e2, &self.new_face)?;
+        let ok =
+            !used(e1) && !used(e2) && is_line_or_circle(e1, &self.new_face)? && is_line_or_circle(e2, &self.new_face)?;
         if !ok {
             self.status = Status::NotAuthorized;
         }
@@ -316,16 +334,26 @@ impl Builder {
     /// RemoveFillet and RemoveChamfer. They differ in where a rebuilt edge takes its orientation and location from:
     /// a fillet from the trimmed edge, a chamfer from the edge of the first face.
     fn remove(&mut self, kind: Kind, removed: &Edge) -> Result<Vertex> {
-        let list = if kind == Kind::Fillet { &mut self.fillets } else { &mut self.chamfers };
-        let Some(i) = list.iter().position(|e| e.is_same(removed)) else { return Ok(Vertex::default()) };
+        let list = if kind == Kind::Fillet {
+            &mut self.fillets
+        } else {
+            &mut self.chamfers
+        };
+        let Some(i) = list.iter().position(|e| e.is_same(removed)) else {
+            return Ok(Vertex::default());
+        };
         list.remove(i);
 
         // The edges on both sides and the edges of the first face they come from.
         let (first, last) = top_exp::vertices(removed, false);
-        let Some((adj1, adj2)) = self.connected(&first) else { return Ok(Vertex::default()) };
+        let Some((adj1, adj2)) = self.connected(&first) else {
+            return Ok(Vertex::default());
+        };
         let e1 = if adj1.is_same(removed) { adj2 } else { adj1 };
         let basis1 = self.basis_edge(&e1);
-        let Some((adj1, adj2)) = self.connected(&last) else { return Ok(Vertex::default()) };
+        let Some((adj1, adj2)) = self.connected(&last) else {
+            return Ok(Vertex::default());
+        };
         let e2 = if adj1.is_same(removed) { adj2 } else { adj1 };
         let basis2 = self.basis_edge(&e2);
         let Some(common) = common_vertex(&basis1, &basis2) else {
@@ -456,7 +484,13 @@ impl Builder {
         }
 
         // The side of each curve on which the fillet lies.
-        let side = |inside: bool, sens: bool| if inside == sens { Position::Enclosed } else { Position::Outside };
+        let side = |inside: bool, sens: bool| {
+            if inside == sens {
+                Position::Enclosed
+            } else {
+                Position::Outside
+            }
+        };
         let (qual1, qual2) = if cross < 0.0 {
             (side(param3 > param4, sens1), side(param1 <= param2, sens2))
         } else {
@@ -465,8 +499,12 @@ impl Builder {
 
         let tol = precision::confusion();
         let (a1, a2) = (Geom2dAdaptorCurve::new(&basis1)?, Geom2dAdaptorCurve::new(&basis2)?);
-        let fillet =
-            Circ2d2TanRad::curve_curve(&QualifiedCurve::new(&a1, qual1), &QualifiedCurve::new(&a2, qual2), radius, tol)?;
+        let fillet = Circ2d2TanRad::curve_curve(
+            &QualifiedCurve::new(&a1, qual1),
+            &QualifiedCurve::new(&a2, qual2),
+            radius,
+            tol,
+        )?;
         if !fillet.is_done() || fillet.nb_solutions()? == 0 {
             self.status = Status::ComputationError;
             return Ok(none());
@@ -625,7 +663,11 @@ impl Builder {
             at = c.d1(c.last_parameter())?;
         }
         let (v1, v2) = top_exp::vertices(adj2, false);
-        let orient = if v1.is_same(v) { v1.orientation() } else { v2.orientation() };
+        let orient = if v1.is_same(v) {
+            v1.orientation()
+        } else {
+            v2.orientation()
+        };
         let mut tan = at.d1;
         if orient == Orientation::Reversed {
             tan.multiply(-1.0);
@@ -664,7 +706,11 @@ impl Builder {
         let as_the_corner = |extr: &Vertex, adj: &Edge| {
             let v1 = top_exp::first_vertex(adj, false);
             let v2 = top_exp::last_vertex(adj, false);
-            extr.oriented(if v1.is_same(v) { v1.orientation() } else { v2.orientation() })
+            extr.oriented(if v1.is_same(v) {
+                v1.orientation()
+            } else {
+                v2.orientation()
+            })
         };
         let extr1 = as_the_corner(&extr1, adj1);
         let extr2 = as_the_corner(&extr2, adj2);
@@ -711,7 +757,11 @@ fn issued_from(e: &Edge, map: &IndexedMapOfShape) -> Option<Edge> {
 /// The curve of the edge on the face with its range.
 fn pcurve(e: &Edge, f: &Face) -> Result<(HCurve2d, f64, f64)> {
     let (c, first, last, _) = tool::curve_on_surface(e, f);
-    Ok((c.ok_or(Error::NullObject("ChFi2d_Builder: an edge without a curve on the face"))?, first, last))
+    Ok((
+        c.ok_or(Error::NullObject("ChFi2d_Builder: an edge without a curve on the face"))?,
+        first,
+        last,
+    ))
 }
 
 /// The curve, or what a Geom2d_TrimmedCurve is cut from.
@@ -727,7 +777,10 @@ fn is_line_or_circle(e: &Edge, f: &Face) -> Result<bool> {
     if e.is_null() {
         return Err(Error::NullObject("ChFi2d_Builder: an edge"));
     }
-    Ok(matches!(&*basis_curve(&pcurve(e, f)?.0), Curve2d::Circle(_) | Curve2d::Line(_)))
+    Ok(matches!(
+        &*basis_curve(&pcurve(e, f)?.0),
+        Curve2d::Circle(_) | Curve2d::Line(_)
+    ))
 }
 
 /// The point and the tangent of a line or circle at a parameter, and whether its left side is its inside.
@@ -764,11 +817,16 @@ fn inside_over_origin(u: f64, a: f64, b: f64) -> bool {
 fn build_new_edge(e1: &Edge, old_extr: &Vertex, new_extr: &Vertex) -> Result<(Edge, bool)> {
     let (first_vertex, last_vertex) = top_exp::vertices(e1, false);
     let pnew = tool::pnt(new_extr);
-    let curve = tool::curve_transformed(e1)?.0.ok_or(Error::NullObject("ChFi2d_Builder: an edge without a 3D curve"))?;
+    let curve = tool::curve_transformed(e1)?
+        .0
+        .ok_or(Error::NullObject("ChFi2d_Builder: an edge without a 3D curve"))?;
     let (made, other) = if first_vertex.is_same(old_extr) {
         (MakeEdgeP::curve_vertices(&curve, new_extr, &last_vertex)?, last_vertex)
     } else {
-        (MakeEdgeP::curve_vertices(&curve, &first_vertex, new_extr)?, first_vertex)
+        (
+            MakeEdgeP::curve_vertices(&curve, &first_vertex, new_extr)?,
+            first_vertex,
+        )
     };
     let punctual = pnew.distance(&tool::pnt(&other)) < precision::confusion();
     if made.error() == EdgeError::LineThroughIdenticPoints || punctual {
@@ -793,10 +851,15 @@ fn rebuilt_edge(kind: Kind, e: &Edge, basis: &Edge, common: &Vertex, connection:
     } else {
         return Ok(Edge::default());
     };
-    let curve = tool::curve(e).0.ok_or(Error::NullObject("ChFi2d_Builder: an edge without a 3D curve"))?;
+    let curve = tool::curve(e)
+        .0
+        .ok_or(Error::NullObject("ChFi2d_Builder: an edge without a 3D curve"))?;
     let made = MakeEdgeP::curve_vertices(&curve, a, b)?;
     let like = if kind == Kind::Fillet { e } else { basis };
-    Ok(made.edge()?.oriented(like.orientation()).located(like.location().clone()))
+    Ok(made
+        .edge()?
+        .oriented(like.orientation())
+        .located(like.location().clone()))
 }
 
 /// ComputePoint(V, E, D, Param): the point at the distance `d` from the vertex along the edge, and its parameter.
@@ -826,13 +889,21 @@ fn point_at_distance(v: &Vertex, e: &Edge, d: f64) -> Result<(Pnt, f64)> {
                 (tool::parameter(&v2, e)?, tool::parameter(&v1, e)?)
             };
             let delta_alpha = d / radius;
-            let param = if param1 > param2 { param1 - delta_alpha } else { param1 + delta_alpha };
+            let param = if param1 > param2 {
+                param1 - delta_alpha
+            } else {
+                param1 + delta_alpha
+            };
             Ok((c.d0(param)?, param))
         }
         _ => {
             let p = tool::pnt(if v.is_same(&v1) { &v1 } else { &v2 });
             let (first, last) = (c.first_parameter(), c.last_parameter());
-            let from = if p.distance(&c.d0(first)?) <= precision::confusion() { first } else { last };
+            let from = if p.distance(&c.d0(first)?) <= precision::confusion() {
+                first
+            } else {
+                last
+            };
             // OCCT measures on the curve without the location of the edge.
             let cc = c.geom_curve();
             let param = AbscissaPoint::new(cc, d, from)?.parameter()?;
@@ -851,7 +922,12 @@ fn point_on_line(f: &Face, l: &Line, e: &Edge) -> Result<(Pnt, f64)> {
     let (c2d, ..) = pcurve(e, f)?;
     let (adaptor_l, adaptor_c) = (Geom2dAdaptorCurve::new(&lin2d)?, Geom2dAdaptorCurve::new(&c2d)?);
     let mut intersection = GInter::new();
-    intersection.perform(&adaptor_l, &adaptor_c, precision::p_intersection(), precision::p_intersection())?;
+    intersection.perform(
+        &adaptor_l,
+        &adaptor_c,
+        precision::p_intersection(),
+        precision::p_intersection(),
+    )?;
     let (mut param_on_line, mut p2d, mut param) = (1.0e300, Pnt2d::default(), 0.0);
     if intersection.is_done() {
         for ip in intersection.points() {
@@ -869,8 +945,16 @@ fn point_on_line(f: &Face, l: &Line, e: &Edge) -> Result<(Pnt, f64)> {
 fn oriented_chamfer(chamfer: &Edge, e: &Edge, v: &Vertex) -> Edge {
     let orient = e.orientation();
     let (v1, v2) = top_exp::vertices(e, false);
-    let v_orient = if v1.is_same(v) { v2.orientation() } else { v1.orientation() };
+    let v_orient = if v1.is_same(v) {
+        v2.orientation()
+    } else {
+        v1.orientation()
+    };
     let forward = (orient == Orientation::Forward && v_orient == Orientation::Forward)
         || (orient == Orientation::Reversed && v_orient == Orientation::Reversed);
-    chamfer.oriented(if forward { Orientation::Forward } else { Orientation::Reversed })
+    chamfer.oriented(if forward {
+        Orientation::Forward
+    } else {
+        Orientation::Reversed
+    })
 }

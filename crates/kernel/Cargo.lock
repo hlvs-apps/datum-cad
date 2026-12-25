@@ -365,6 +365,7 @@ dependencies = [
  "occt-extrema",
  "occt-extrema2",
  "occt-gcc",
+ "occt-gce",
  "occt-geom",
  "occt-gp",
  "occt-gprop",
@@ -388,6 +389,19 @@ dependencies = [
  "occt-int2d",
  "occt-intana",
  "occt-math",
+ "occt-testkit",
+ "serde_json",
+]
+
+[[package]]
+name = "occt-gce"
+version = "0.1.0"
+dependencies = [
+ "occt-extrema",
+ "occt-extrema2",
+ "occt-geom",
+ "occt-gp",
+ "occt-intana",
  "occt-testkit",
  "serde_json",
 ]

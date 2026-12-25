@@ -18,7 +18,12 @@ fn run(case: &Value) -> Result<Found> {
     let wire = case["wire"].as_bool().unwrap().then(|| topods::wire(&both).unwrap());
     let p = fs(&case["plane"]);
     let unit = |i: usize| Dir::from_xyz_unchecked(XYZ::new(p[i], p[i + 1], p[i + 2]));
-    let plane = Pln::new(Ax3::from_parts_unchecked(Pnt::new(p[0], p[1], p[2]), unit(3), unit(6), unit(9)));
+    let plane = Pln::new(Ax3::from_parts_unchecked(
+        Pnt::new(p[0], p[1], p[2]),
+        unit(3),
+        unit(6),
+        unit(9),
+    ));
     let [radius, length] = fa::<2>(&case["r"]);
     let [x, y, z] = fa::<3>(&case["p"]);
     let p = Pnt::new(x, y, z);
@@ -85,7 +90,11 @@ fn check(case: &Value) -> std::result::Result<bool, String> {
         let want = want.as_str().unwrap();
         if got != want {
             let line = got.lines().zip(want.lines()).find(|(a, b)| a != b);
-            return Err(format!("edge {i}: {} and {} characters, {line:?}", got.len(), want.len()));
+            return Err(format!(
+                "edge {i}: {} and {} characters, {line:?}",
+                got.len(),
+                want.len()
+            ));
         }
     }
     Ok(ok)
@@ -100,7 +109,11 @@ fn compare(golden: &str) {
             Err(e) => bad.push(format!("{n} algorithm {}: {e}", case["algo"])),
         }
     }
-    eprintln!("{golden}: {} cases, {fillets} fillets and chamfers the same, {} differ", cases.len(), bad.len());
+    eprintln!(
+        "{golden}: {} cases, {fillets} fillets and chamfers the same, {} differ",
+        cases.len(),
+        bad.len()
+    );
     assert!(bad.is_empty(), "\n{}", bad[..bad.len().min(25)].join("\n"));
 }
 

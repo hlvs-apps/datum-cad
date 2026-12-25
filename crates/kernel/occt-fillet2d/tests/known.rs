@@ -27,10 +27,18 @@ fn curve(c: Curve, a: Pnt, b: Pnt) -> Edge {
 }
 fn face(edges: &[Edge]) -> Face {
     let wire = MakeWire::from_edges(edges).unwrap();
-    MakeFace::surface_wire(&plane(&Pln::default()), wire.wire().unwrap(), true).unwrap().face_result().unwrap().clone()
+    MakeFace::surface_wire(&plane(&Pln::default()), wire.wire().unwrap(), true)
+        .unwrap()
+        .face_result()
+        .unwrap()
+        .clone()
 }
 fn polygon(p: &[Pnt]) -> Face {
-    face(&(0..p.len()).map(|i| line(p[i], p[(i + 1) % p.len()])).collect::<Vec<_>>())
+    face(
+        &(0..p.len())
+            .map(|i| line(p[i], p[(i + 1) % p.len()]))
+            .collect::<Vec<_>>(),
+    )
 }
 fn corners(f: &Face) -> Vec<Vertex> {
     let mut m = IndexedMapOfShape::new();
@@ -59,8 +67,14 @@ fn round(f: &Face, radius: f64) -> (Status, MakeFillet2d) {
 fn regular_polygons() {
     for n in 3..9 {
         let angle = PI / n as f64;
-        let p: Vec<Pnt> =
-            (0..n).map(|i| at(5.0 * (2.0 * angle * i as f64).cos(), 5.0 * (2.0 * angle * i as f64).sin())).collect();
+        let p: Vec<Pnt> = (0..n)
+            .map(|i| {
+                at(
+                    5.0 * (2.0 * angle * i as f64).cos(),
+                    5.0 * (2.0 * angle * i as f64).sin(),
+                )
+            })
+            .collect();
         let full = n as f64 * 25.0 * angle.sin() * angle.cos();
         // Up to just below the radius of the inscribed circle, which leaves nothing of the edges.
         for r in [0.01, 0.5, 2.0, 5.0 * angle.cos() - 1e-3] {
@@ -77,8 +91,13 @@ fn regular_polygons() {
 #[test]
 fn between_a_line_and_an_arc() {
     // The upper half of a circle of radius 5 over its diameter, with both corners rounded by 1.
-    let circle = MakeEdge::circle(&Circ::new(Ax2::from_pnt_dir(at(0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()), 5.0).unwrap());
-    let arc = MakeEdgeP::curve_points(&circle, &at(5.0, 0.0), &at(-5.0, 0.0)).unwrap().edge().unwrap().clone();
+    let circle =
+        MakeEdge::circle(&Circ::new(Ax2::from_pnt_dir(at(0.0, 0.0), Dir::new(0.0, 0.0, 1.0).unwrap()), 5.0).unwrap());
+    let arc = MakeEdgeP::curve_points(&circle, &at(5.0, 0.0), &at(-5.0, 0.0))
+        .unwrap()
+        .edge()
+        .unwrap()
+        .clone();
     let (status, mut m) = round(&face(&[line(at(-5.0, 0.0), at(5.0, 0.0)), arc]), 1.0);
     assert_eq!(status, Status::IsDone);
     // The fillets have their centres at height 1 and 4 from the middle. Beyond them lies what they cut away: the
@@ -106,7 +125,11 @@ fn what_does_not_fit_is_refused() {
     // A corner at a spline.
     let poles = vec![at(10.0, 0.0), at(8.0, 6.0), at(0.0, 6.0)];
     let spline = Curve::BSpline(BSplineCurve::new(poles, vec![0.0, 1.0], vec![3, 3], 2, false).unwrap());
-    let f = face(&[line(at(0.0, 0.0), at(10.0, 0.0)), curve(spline, at(10.0, 0.0), at(0.0, 6.0)), line(at(0.0, 6.0), at(0.0, 0.0))]);
+    let f = face(&[
+        line(at(0.0, 0.0), at(10.0, 0.0)),
+        curve(spline, at(10.0, 0.0), at(0.0, 6.0)),
+        line(at(0.0, 6.0), at(0.0, 0.0)),
+    ]);
     let statuses: Vec<Status> = corners(&f)
         .iter()
         .map(|v| {
@@ -121,7 +144,10 @@ fn what_does_not_fit_is_refused() {
     // Two edges in line have no corner, and a vertex of another face is none of this one's.
     let f = polygon(&[at(0.0, 0.0), at(5.0, 0.0), at(10.0, 0.0), at(10.0, 10.0)]);
     let mut m = MakeFillet2d::new(&f).unwrap();
-    let mid = corners(&f).into_iter().find(|v| occt_topo::brep::tool::pnt(v).x() == 5.0).unwrap();
+    let mid = corners(&f)
+        .into_iter()
+        .find(|v| occt_topo::brep::tool::pnt(v).x() == 5.0)
+        .unwrap();
     m.add_fillet(&mid, 1.0).unwrap();
     assert_eq!(m.status(), Status::TangencyError);
     m.add_fillet(&corners(&square)[0], 1.0).unwrap();
