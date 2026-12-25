@@ -225,7 +225,15 @@ impl StepModel {
     pub fn fill_shared(&self, r: Ref<Any>, list: &mut Vec<Ref<Any>>) {
         let class = self.class_of(r);
         if class == ClassId::UNDEFINED_ENTITY || class.info().is_some_and(|i| i.written) {
+            let before = list.len();
             self.entity(r).fill_shared(list);
+            // `RWStepGeom_RWTrimmedCurve` and `RWStepVisual_RWPointStyle` leave out what is no entity.
+            let is_value = |r: Ref<Any>| matches!(self.class_of(r), ClassId::TRIMMING_MEMBER | ClassId::MARKER_MEMBER);
+            let mut at = 0;
+            list.retain(|&r| {
+                at += 1;
+                at <= before || !is_value(r)
+            });
         }
     }
 

@@ -10,7 +10,7 @@ use crate::entities::step_basic::*;
 use crate::entities::step_repr::PropertyDefinitionRepresentation;
 use crate::entities::step_repr::{CharacterizedDefinition, ProductDefinitionShape, PropertyDefinition, RepresentedDefinition};
 use crate::entities::step_shape::{ShapeDefinitionRepresentation, ShapeRepresentation};
-use crate::entities::{text, Handle, Ref, Text, ToAny};
+use crate::entities::{text, Handle, Text, ToAny};
 use crate::step_data::StepModel;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,8 +22,13 @@ pub struct Part {
 }
 
 impl Part {
-    /// Makes the product that has the shape `sr`. Its id is its name.
-    pub fn make_sdr(model: &mut StepModel, sr: Ref<ShapeRepresentation>, name: Text, ac: Handle<ApplicationContext>) -> Self {
+    /// Makes the product that has the shape `sr`, which may come later. Its id is its name.
+    pub fn make_sdr(
+        model: &mut StepModel,
+        sr: impl Into<Handle<ShapeRepresentation>>,
+        name: Text,
+        ac: Handle<ApplicationContext>,
+    ) -> Self {
         let schema = model.parameters.write_schema;
         let element = |name: &str| ApplicationContextElement { name: text(name), frame_of_reference: ac };
 
@@ -60,7 +65,7 @@ impl Part {
         let sdr = model.make(ShapeDefinitionRepresentation {
             base: PropertyDefinitionRepresentation {
                 definition: RepresentedDefinition(pds.to_any()),
-                used_representation: Some(sr.into()),
+                used_representation: sr.into().map(Into::into),
             },
         });
 

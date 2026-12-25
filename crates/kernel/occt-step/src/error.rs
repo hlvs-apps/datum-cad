@@ -65,7 +65,7 @@ macro_rules! from_kernel {
 }
 from_kernel!(
     occt_gp occt_geom occt_topo occt_approx2 occt_bnd occt_brepadaptor occt_brepbuilder occt_brepbuilder2 occt_check
-    occt_geomfill occt_gprop occt_shapeanalysis occt_shapefix occt_shapeprocess
+    occt_classify occt_geomfill occt_gprop occt_shapeanalysis occt_shapefix occt_shapeprocess occt_shapeupgrade
 );
 
 /// Follows a handle, or says what is missing.

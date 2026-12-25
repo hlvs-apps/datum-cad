@@ -31,8 +31,23 @@ pub enum BinderResult {
     TransientList(Vec<Ref<Any>>),
 }
 
+/// Whether they stand for the same thing.
+impl PartialEq for BinderResult {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shape(a), Self::Shape(b)) => a.is_equal(b),
+            (Self::Transient(a), Self::Transient(b)) => a == b,
+            (Self::Curve(a), Self::Curve(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Self::TransientList(a), Self::TransientList(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// The results of a transfer, and its messages. In C++ a binder has one result and a handle to the next binder
 /// (`AddResult`, `NextResult`); here the results stand in a list. A binder without a result is a `Transfer_VoidBinder`.
+/// One that got messages first and then results begins with such a binder in C++, and so it counts as one without a result
+/// ([`Binder::void_first`]): what it stands for is transferred again, and the next result takes its place.
 ///
 /// Binders are shared in C++, here they are copied: what is found in a [`Process`](super::Process) is the one that counts.
 #[derive(Clone, Default)]
@@ -42,6 +57,8 @@ pub struct Binder {
     pub check: Check,
     /// `SetAlreadyUsed`: somebody works with the result, so no other one may take its place.
     pub used: bool,
+    /// The first binder of the C++ has messages, but no result.
+    pub void_first: bool,
 }
 
 impl Binder {
@@ -57,8 +74,13 @@ impl Binder {
         Self { results: vec![BinderResult::Curve(curve)], exec: StatusExec::Done, ..Self::default() }
     }
 
+    /// `HasResult`: whether the first binder has one.
     pub fn has_result(&self) -> bool {
-        !self.results.is_empty()
+        self.first().is_some()
+    }
+
+    fn first(&self) -> Option<&BinderResult> {
+        self.results.first().filter(|_| !self.void_first)
     }
 
     /// `AddFail`.
@@ -69,7 +91,7 @@ impl Binder {
 
     /// The shape, if that is the first result (`Handle(TransferBRep_ShapeBinder)::DownCast(binder)->Result()`).
     pub fn own_shape(&self) -> Option<&Shape> {
-        match self.results.first() {
+        match self.first() {
             Some(BinderResult::Shape(s)) => Some(s),
             _ => None,
         }
@@ -88,11 +110,9 @@ impl Binder {
         Ok(())
     }
 
-    /// `AddResult`: puts the results of `next` behind those that are there. A binder that had none becomes `next`.
+    /// `AddResult`: puts the results of `next` behind those that are there.
     pub fn add_result(&mut self, next: Self) {
-        if !self.has_result() {
-            self.exec = next.exec;
-        }
+        self.void_first |= self.results.is_empty();
         self.results.extend(next.results);
         self.check.get_messages(&next.check);
     }
@@ -110,7 +130,7 @@ impl Binder {
 
     /// The curve, if that is the first result.
     pub fn curve_result(&self) -> Option<&HCurve> {
-        match self.results.first() {
+        match self.first() {
             Some(BinderResult::Curve(c)) => Some(c),
             _ => None,
         }
@@ -118,7 +138,7 @@ impl Binder {
 
     /// The entity, if that is the first result (`FindTransient`).
     pub fn transient_result(&self) -> Handle<Any> {
-        match self.results.first() {
+        match self.first() {
             Some(BinderResult::Transient(r)) => Some(*r),
             _ => None,
         }

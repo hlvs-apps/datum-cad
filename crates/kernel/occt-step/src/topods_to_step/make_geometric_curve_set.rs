@@ -1,20 +1,25 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `TopoDSToStep_MakeGeometricCurveSet`.
-#![allow(unused_variables, dead_code)] // Until the functions are ported.
 
-use crate::entities::step_shape as ss;
-use crate::entities::Ref;
-use crate::error::{Result, StepError};
+use super::wireframe_builder::build_wireframe;
+use crate::entities::step_shape::{GeometricCurveSet, GeometricSet, GeometricSetSelect};
+use crate::entities::{Handle, Ref};
+use crate::error::Result;
+use crate::geom_to_step::item;
 use crate::step_data::{StepFactors, StepModel};
-use crate::transfer::FinderProcess;
 use occt_topo::Shape;
 
-/// `TopoDSToStep_MakeGeometricCurveSet`.
-pub fn make_geometric_curve_set(
-    model: &mut StepModel,
-    s: &Shape,
-    fp: &mut FinderProcess,
-    factors: &StepFactors,
-) -> Result<Option<Ref<ss::GeometricCurveSet>>> {
-    Err(StepError::NotImplemented("TopoDSToStep_MakeGeometricCurveSet"))
+pub(crate) fn curve_set(model: &mut StepModel, elements: Vec<GeometricSetSelect>) -> Ref<GeometricCurveSet> {
+    model.make(GeometricCurveSet { base: GeometricSet { base: item(), elements } })
+}
+
+/// `TopoDSToStep_MakeGeometricCurveSet`. `None`: the shape has no edges that can be written. What became of the single edges
+/// is not noted, as in OCCT.
+pub fn make_geometric_curve_set(model: &mut StepModel, s: &Shape, factors: &StepFactors) -> Result<Handle<GeometricCurveSet>> {
+    let list = build_wireframe(model, s, factors)?;
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let elements = list.into_iter().map(|curve| GeometricSetSelect(Some(curve.into()))).collect();
+    Ok(Some(curve_set(model, elements)))
 }
