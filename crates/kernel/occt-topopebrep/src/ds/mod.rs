@@ -84,7 +84,7 @@ pub use face_edge_interference::FaceEdgeInterference;
 pub use face_interference_tool::{fun_compute_geom_data, fun_compute_normal, fun_parameters, FaceInterferenceTool};
 pub use filter::Filter;
 pub use fir::{
-    fun_find_pon_f, fun_gmap_s, fun_is_pon_f, fun_reduce_edg_egeometry, fun_reduce_edg_egeometry1, fun_stateedgeface,
+    fun_find_pon_f, fun_gmap_s, fun_is_pon_f, fun_reduce_edge_geometry, fun_reduce_edge_geometry1, fun_stateedgeface,
     Fir,
 };
 pub use funk::fun_unk_fstasta;
