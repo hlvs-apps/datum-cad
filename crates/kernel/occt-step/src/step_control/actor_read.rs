@@ -1232,7 +1232,7 @@ fn get_sdr(
 }
 
 /// `OfShape` of a shape aspect, also of those that are not read. `None`: it is none, or belongs to nothing.
-fn shape_of_aspect(model: &StepModel, entity: Ref<Any>) -> Handle<ProductDefinitionShape> {
+pub(super) fn shape_of_aspect(model: &StepModel, entity: Ref<Any>) -> Handle<ProductDefinitionShape> {
     if let Some(aspect) = model.get::<ShapeAspect>(entity) {
         return aspect.of_shape;
     }

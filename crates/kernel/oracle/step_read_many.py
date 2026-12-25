@@ -10,7 +10,9 @@ OPTIONS = [
     "raw=1", "nonmanifold=1", "ideas=1 nonmanifold=1", "all_shapes=1", "tessellated=0", "tessellated=2", "product_mode=0",
     "assembly_level=2", "assembly_level=3", "assembly_level=4", "shape_repr=2", "shape_repr=3", "shape_repr=4", "shape_repr=5",
     "shape_repr=6", "shape_repr=7", "relationship=0", "shape_aspect=0", "constr=1", "root_trsf=0", "surfacecurve=2",
-    "surfacecurve=-2", "surfacecurve=3", "surfacecurve=-3", "max_forced=1 max_precision=0.01", "precision=0.001",
+    "surfacecurve=-2", "surfacecurve=3", "surfacecurve=-3", "max_forced=1 max_precision=0.01", "precision=0.001", "angle=1",
+    "angle=2", "context=2", "context=3", "unit=25.4", "each=1 product_mode=0", "each=2", "each=3", "each=4", "each=5", "each=6",
+    "each=7", "each=8", "each=9",
 ]
 
 
