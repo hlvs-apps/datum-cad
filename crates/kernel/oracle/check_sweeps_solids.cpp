@@ -3,6 +3,7 @@
 //   check_sweeps_solids pipeshell|loft|pipe|draft|evolved|ruled|support|corner <seed> <count> [first]
 //   check_sweeps_solids turned-pipeshell|turned-pipe|turned-loft ...: round paths and sections of lines and arcs, whose
 // walls are cylinders, cones, balls and rings
+//   check_sweeps_solids pointed-pipeshell ...: the same with a section that shrinks to a point at an end, or inside
 #define CHECK_SWEEPS_TAKEN_IN
 #include "check_sweeps.cpp"
 
@@ -743,8 +744,29 @@ static void turned_loft(const string& name, Pick& r) {
   lofts::run(c);
 }
 
+static void to_a_point(shells::Pipe& c) {
+  c.sections.resize(1);
+  uint64_t seed = 0;
+  for (char q : c.name) seed = seed * 131 + q;
+  Pick r(seed);
+  const double k = r.u(0.4, 1.6);
+  switch (r.below(6)) {
+    case 0: c.law = {0, 0, 1, 1, 0}; break;
+    case 1: c.law = {0, 0, 0, 1, 1}; break;
+    case 2: c.law = {0, 0, k, 1, 0}; break;
+    case 3: c.law = {1, 0, 1, 1, 0}; break;
+    case 4: c.law = {2, 0, 0, 0, 0.4, k, 1, 0}; break;
+    default: c.law = {0, 0, 1, 1, -k};
+  }
+}
+
 int main(int argc, char** argv) {
   string what = argc > 1 ? argv[1] : "";
+  if (what == "pointed-pipeshell") {
+    shells::change = to_a_point;
+    argv[1] += 8;
+    return every(argc, argv, turned_pipeshell);
+  }
   if (what.rfind("turned-", 0) == 0) {
     what = what.substr(7);
     argv[1] += 7;

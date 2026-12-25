@@ -213,6 +213,14 @@ fn walls_that_have_a_name() {
     of_parts("turned_loft", "loft", &[]);
 }
 
+/// The same paths and sections, with a law that takes the section to a point at an end or inside.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn sections_that_become_points() {
+    // OCCT's answer changes from run to run.
+    of_parts("pointed_pipeshell", "pipeshell", &["pipeshell-1-60-whole", "pipeshell-1-74-whole"]);
+}
+
 // ---- what was wrong once, one test for each kind ---------------------------------------------------------------------
 
 fn faults(kind: &str) -> Vec<Value> {
