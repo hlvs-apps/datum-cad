@@ -86,8 +86,28 @@ pub fn tol_of(v: &Vertex) -> crate::Result<f64> {
 
 /// BRep_Tool::CurveOnSurface(E, F, First, Last).
 pub fn pcurve(e: &Edge, f: &Face) -> (Option<HCurve2d>, f64, f64) {
-    let (c, a, b, _) = bt::curve_on_surface(e, f);
+    let (c, a, b, _) = curve_on_surface(e, f);
     (c, a, b)
+}
+
+/// BRep_Tool::CurveOnSurface(E, F, First, Last, IsStored). A plane needs no stored curve: the edge is projected, and
+/// approximated where that gives no line, conic or spline, which occt-topo cannot do.
+pub fn curve_on_surface(e: &Edge, f: &Face) -> (Option<HCurve2d>, f64, f64, bool) {
+    let (s, l) = bt::surface(f);
+    let e = if f.orientation() == Orientation::Reversed { e.reversed() } else { e.clone() };
+    curve_on_surface_sl(&e, s.as_ref(), &l)
+}
+
+/// The same on a surface with a location.
+pub fn curve_on_surface_sl(e: &Edge, s: Option<&HSurface>, l: &Location) -> (Option<HCurve2d>, f64, f64, bool) {
+    let found = bt::curve_on_surface_sl(e, s, l);
+    match s {
+        Some(s) if found.0.is_none() => {
+            let (c, first, last) = occt_projapprox::brep_tool::curve_on_plane(e, s, l).unwrap_or((None, 0., 0.));
+            (c, first, last, false)
+        }
+        _ => found,
+    }
 }
 
 /// BRep_Tool::Surface(F): the surface with the location applied.

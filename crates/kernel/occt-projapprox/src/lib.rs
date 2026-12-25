@@ -27,6 +27,7 @@ pub mod compute_approx;
 pub mod projected_curve;
 pub mod project_on_plane;
 pub mod geom_api;
+pub mod brep_tool;
 pub mod geom_proj_lib;
 pub mod polar;
 pub mod prj_resolve;

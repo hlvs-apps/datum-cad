@@ -1,7 +1,9 @@
 //! Errors of the bridge, and the one place where the kernel is caught.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Once;
 
 /// A failed call. [`Exception::what`] is its message, as with `cxx::Exception`.
 #[derive(Clone, Debug)]
@@ -27,6 +29,9 @@ pub(crate) enum Failure {
     /// The same with the code datum shows for it (`E0483`). (No function has one yet.)
     #[allow(dead_code)]
     Coded(&'static str, String),
+    /// All of the message, with its code if it has one, without the operation: what a file or a shape holds is
+    /// the same for whoever asks. Made by `fail!(whole ...)`.
+    Whole(String),
     /// In the kernel's words: an error it returned, or its panic.
     Kernel(String),
 }
@@ -41,18 +46,23 @@ impl<E: std::error::Error> From<E> for Failure {
 
 impl Failure {
     /// The message of a failure of `op`. The code comes first: `datum-occt` looks for it there.
-    fn told(self, op: &str) -> String {
+    pub(crate) fn told(self, op: &str) -> String {
         match self {
             Failure::Said(what) => format!("{op}: {what}"),
             Failure::Coded(code, what) => format!("{code}: {op}: {what}"),
+            Failure::Whole(what) => what,
             Failure::Kernel(what) => format!("the kernel, {op}: {what}"),
         }
     }
 }
 
 /// Returns a [`Failure::Said`]: `fail!("the radius must be positive")`, or a [`Failure::Coded`]:
-/// `fail!(code "E0483", "no edge lies in the region")`.
+/// `fail!(code "E0483", "no edge lies in the region")`, or a [`Failure::Whole`]:
+/// `fail!(whole "E0511: an edge has no 3D curve")`.
 macro_rules! fail {
+    (whole $($what:tt)+) => {
+        return Err($crate::error::Failure::Whole(format!($($what)+)))
+    };
     (code $code:literal, $($what:tt)+) => {
         return Err($crate::error::Failure::Coded($code, format!($($what)+)))
     };
@@ -76,9 +86,43 @@ pub(crate) fn message<T>(
     op: &str,
     work: impl FnOnce() -> Answer<T>,
 ) -> std::result::Result<T, String> {
-    catch_unwind(AssertUnwindSafe(work))
+    quietly(|| catch_unwind(AssertUnwindSafe(work)))
         .unwrap_or_else(|panic| Err(Failure::Kernel(said_by(panic.as_ref()))))
         .map_err(|failure| failure.told(op))
+}
+
+thread_local! {
+    /// Set while the thread works for a function of the bridge.
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `work`, whose panics are caught, without Rust's own message about them on stderr.
+///
+/// Whatever hook the process has for panics stays in place behind this one, and gets every other panic as before: those
+/// of other threads, and those of this thread outside of the kernel.
+fn quietly<T>(work: impl FnOnce() -> T) -> T {
+    static HOOK: Once = Once::new();
+    // (Nobody may change the hook while the thread is panicking.)
+    if !std::thread::panicking() {
+        HOOK.call_once(|| {
+            let others = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |panic| {
+                // (Gone when the thread is about to end: then nothing of the kernel runs in it.)
+                let inside = INSIDE.try_with(Cell::get).unwrap_or(false);
+                if !inside && !occt_parallel::is_running_items() {
+                    others(panic);
+                }
+            }));
+        });
+    }
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            INSIDE.set(self.0);
+        }
+    }
+    let _back = Back(INSIDE.replace(true));
+    work()
 }
 
 fn said_by(panic: &(dyn Any + Send)) -> String {
@@ -104,6 +148,7 @@ mod tests {
         let what = |work: fn() -> Answer<()>| called("cut", work).unwrap_err().what().to_string();
         assert_eq!(what(|| fail!("no {}", "tool")), "cut: no tool");
         assert_eq!(what(|| fail!(code "E0417", "wrong")), "E0417: cut: wrong");
+        assert_eq!(what(|| fail!(whole "E0511: no curve")), "E0511: no curve");
         let kernel = what(|| Err(std::io::Error::other("lost").into()));
         assert_eq!(kernel, "the kernel, cut: lost");
     }

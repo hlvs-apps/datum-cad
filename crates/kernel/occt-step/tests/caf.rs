@@ -253,7 +253,8 @@ fn write(case: &Value, doc: &Document, labels: &[Label]) -> Result<(String, BTre
 
 /// `only_last`: the last root of the file only.
 fn read(name: &str, text: Vec<u8>, names: bool, only_last: bool) -> Result<Value> {
-    let mut reader = Reader { shuo_mode: true, ..Reader::default() };
+    let mut reader = Reader::default();
+    reader.shuo_mode = true;
     reader.read(name, text, Parameters { read_subshape_names: names, ..Parameters::from_static() })?;
     let mut doc = Document::default();
     if only_last {

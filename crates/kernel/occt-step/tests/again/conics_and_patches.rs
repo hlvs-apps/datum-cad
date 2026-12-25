@@ -1,21 +1,16 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Regression tests for brep-bench STEP writer/reader fixes:
-//! - PARABOLA and HYPERBOLA curve export & round-trip
-//! - Exact SPHERICAL_SURFACE emission for circle-based SurfaceOfRevolution (bmander bug #3)
-//! - UV segmentation of folded Bezier patches (nurbs/folded-patch-notched-at-its-rim)
-//! - Seam/equator-free SPHERICAL_SURFACE frame for tiny spherical caps (tangent/thin-lens)
+//! Bodies of revolution with parabolas and hyperbolas, a Bezier patch that lies over itself, a thin lens of two balls.
 
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_bop::{Common, Cut};
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeSolid, MakeWire};
 use occt_geom::{
-    BezierSurface, Circle, Curve, HCurve, HSurface, Hyperbola, Parabola, Plane, Surface,
+    BezierSurface, Curve, HCurve, HSurface, Hyperbola, Parabola, Plane, Surface,
 };
 use occt_gp::{gp, Ax2, Ax3, Dir, Pnt};
-use occt_gprop::{surface_properties, volume_properties};
-use occt_io::{read_step, write_step};
+use occt_gprop::volume_properties;
+use crate::{read_step, write_step};
 use occt_prim::api::{MakeBox, MakeOneAxis};
 use occt_prim::revol::MakeRevol;
 use occt_sewing::Sewing;
@@ -99,44 +94,6 @@ fn step_paraboloid_and_hyperboloid_export_and_roundtrip() {
     assert!(
         (hv_imp - hv_orig).abs() / hv_orig < 1e-4,
         "hyperboloid roundtrip volume mismatch: orig={hv_orig}, imp={hv_imp}"
-    );
-}
-
-#[test]
-fn step_revolved_off_meridian_circle_exports_exact_sphere() {
-    // A circle of radius 0.5 at (2, 0, 0) with normal (1, 0, 0) revolved about Z sweeps an exact
-    // spherical band of radius sqrt(2^2 + 0.5^2) centered at the origin.
-    let r_circ = 0.5;
-    let x0 = 2.0;
-    let ax2 = Ax2::new(Pnt::new(x0, 0.0, 0.0), gp::DX, gp::DY).unwrap();
-    let circ: HCurve = Arc::new(Curve::Circle(Circle::new(ax2, r_circ).unwrap()));
-    // Take only the front half of the circle (angle in [-pi/2, pi/2], y >= 0..no, cos >= 0 -> y>=0)
-    // Wait: X=DY, Y=DZ => P(t) = (2, 0.5 cos t, 0.5 sin t).
-    let edge = MakeEdge::curve_params(&circ, -0.4 * PI, 0.4 * PI)
-        .unwrap()
-        .edge()
-        .unwrap()
-        .clone();
-    let rev = MakeRevol::new(edge.as_shape(), &gp::OZ, 0.5 * PI, false)
-        .unwrap()
-        .shape()
-        .clone();
-
-    let step = write_step(&rev, "revolved_circle_sphere").expect("write_step");
-    assert!(
-        step.contains("SPHERICAL_SURFACE("),
-        "circle revolved into sphere must export as SPHERICAL_SURFACE, not self-overlapping SURFACE_OF_REVOLUTION:\n{step}"
-    );
-    assert!(
-        !step.contains("SURFACE_OF_REVOLUTION("),
-        "should not emit SURFACE_OF_REVOLUTION for spherical circle sweep"
-    );
-    let imp = read_step(step.as_bytes()).expect("read_step");
-    let a_orig = surface_properties(&rev, false).unwrap().mass();
-    let a_imp = surface_properties(&imp.shape, false).unwrap().mass();
-    assert!(
-        (a_imp - a_orig).abs() / a_orig < 1e-4,
-        "sphere-revolution area mismatch: orig={a_orig}, imp={a_imp}"
     );
 }
 

@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! `TopoDSToStep_WireframeBuilder`: the edges of a shape as trimmed curves.
 
+use super::curve_on_surface;
 use super::make_step_edge::polyline;
 use crate::entities::step_geom as sg;
 use crate::entities::{Handle, Ref, ToAny};
@@ -132,7 +133,7 @@ fn is_line_on_plane(e: &Edge, f: &Face) -> Result<bool> {
         return Ok(false);
     }
     let surface = bt::surface(f).0.or_null("the surface of a face")?;
-    let curve = bt::curve_on_surface(e, f).0;
+    let curve = curve_on_surface(e, f)?.0;
     Ok(matches!(&*surface, Surface::Plane(_)) && matches!(curve.as_deref(), Some(Curve2d::Line(_))))
 }
 
