@@ -2,10 +2,12 @@
 """ordered_offset.py <OCCT source folder> <folder>: writes BRepOffset with maps that keep their order into the folder.
 
 The 3D offset of OCCT goes through maps in the order of the addresses of the shapes, so its result changes from run to
-run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx."""
+run. In the copy NCollection_DataMap and NCollection_Map of shapes are the classes of ordered_maps.hxx. BRepAlgo_Image
+gives a shape without an image a list with that shape alone, and not what it was asked for before (DEPARTURES.md)."""
 import pathlib, re, sys
 
-source, out = pathlib.Path(sys.argv[1]) / "src/ModelingAlgorithms/TKOffset/BRepOffset", pathlib.Path(sys.argv[2])
+toolkits, out = pathlib.Path(sys.argv[1]) / "src/ModelingAlgorithms", pathlib.Path(sys.argv[2])
+source = toolkits / "TKOffset/BRepOffset"
 DATA_MAP = re.compile(r"NCollection_DataMap\s*<\s*TopoDS_Shape,\s*")
 SET = re.compile(r"NCollection_Map<\s*TopoDS_Shape,\s*TopTools_ShapeMapHasher>")
 # Maps that BOPAlgo gives out stay what they are.
@@ -36,3 +38,9 @@ for f in sorted(source.glob("BRepOffset*.[ch]xx")):
     s = OF_BOP.sub(LISTS.replace(">>&", ">>::Base&") + r"\1", s)
     s = s.replace("#include", '#include "ordered_maps.hxx"\n#include', 1)
     (out / f.name).write_text(s)
+image = (toolkits / "TKBool/BRepAlgo/BRepAlgo_Image.cxx").read_text()
+kept = "    static NCollection_List<TopoDS_Shape> L;\n    L.Append(S);\n    return L;"
+assert kept in image
+image = image.replace(kept, "    static std::list<NCollection_List<TopoDS_Shape>> l;\n    l.emplace_back();\n"
+                      "    l.back().Append(S);\n    return l.back();")
+(out / "BRepAlgo_Image.cxx").write_text("#include <list>\n" + image)
