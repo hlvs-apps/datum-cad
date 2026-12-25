@@ -9,7 +9,7 @@
 
 use std::f64::consts::PI;
 
-use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, HCurve2d};
+use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{CurveType, Geom2dAdaptorCurve, Shape};
 use occt_gp::{elclib, precision, Circ2d, Dir2d, Elips2d, Hypr2d, Lin2d, Parab2d, Pnt2d, Vec2d};
 use occt_math::{DirectPolynomialRoots, TrigonometricFunctionRoots};
@@ -359,7 +359,7 @@ impl ExtPElC2d {
     }
 }
 
-/// Geom2dAPI_ProjectPointOnCurve (Init(P, Curve, Umin, Usup)).
+/// Geom2dAPI_ProjectPointOnCurve.
 #[derive(Clone, Debug, Default)]
 pub struct ProjectPointOnCurve2d {
     is_done: bool,
@@ -370,6 +370,11 @@ pub struct ProjectPointOnCurve2d {
 }
 
 impl ProjectPointOnCurve2d {
+    /// Init(P, Curve): on the whole curve.
+    pub fn new(p: &Pnt2d, curve: &HCurve2d) -> Result<Self> {
+        Self::init(p, curve, curve.first_parameter(), curve.last_parameter())
+    }
+
     /// Init(P, Curve, Umin, Usup)
     pub fn init(p: &Pnt2d, curve: &HCurve2d, umin: f64, usup: f64) -> Result<Self> {
         let c = Geom2dAdaptorCurve::with_bounds(curve, umin, usup)?;
@@ -410,6 +415,12 @@ impl ProjectPointOnCurve2d {
             return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::NearestPoint"));
         }
         Ok(self.points[self.index as usize - 1].value())
+    }
+    pub fn lower_distance_parameter(&self) -> Result<f64> {
+        if self.index < 1 {
+            return Err(Error::OutOfRange("Geom2dAPI_ProjectPointOnCurve::LowerDistanceParameter"));
+        }
+        Ok(self.points[self.index as usize - 1].parameter())
     }
     pub fn lower_distance(&self) -> Result<f64> {
         if self.index < 1 {

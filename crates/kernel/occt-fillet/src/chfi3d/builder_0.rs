@@ -74,12 +74,12 @@ use crate::error::{Error, Result};
 use crate::geom_fill::{Boundary, HBoundary};
 
 /// A handle that the C++ uses without a look whether it is null.
-fn there<T>(h: Option<T>, what: &'static str) -> Result<T> {
+pub(crate) fn there<T>(h: Option<T>, what: &'static str) -> Result<T> {
     h.ok_or(Error::NoSuchObject(what))
 }
 
 /// `BRep_Tool::Pnt(V)`.
-fn vertex_pnt(v: &Vertex) -> Result<Pnt> {
+pub(crate) fn vertex_pnt(v: &Vertex) -> Result<Pnt> {
     if v.is_null() {
         return Err(Error::NoSuchObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
     }
@@ -1708,7 +1708,7 @@ pub(crate) fn find_index_point(dstr: &DataStructure, fd: &HSurfData, on_s: i32, 
 }
 
 /// How a vertex lies in an edge oriented forward: `Forward` when it is not in the edge.
-fn orientation_in_edge(v: &Vertex, e: &Edge) -> Orientation {
+pub(crate) fn orientation_in_edge(v: &Vertex, e: &Edge) -> Orientation {
     let mut ex = Explorer::find(&e.oriented(Orientation::Forward), ShapeEnum::Vertex);
     while ex.more() {
         if v.is_same(ex.current()) {
@@ -2226,7 +2226,7 @@ pub fn fil_ds(
 }
 
 /// `IsEqual(Value1, Value2)` of `Standard_Real.hxx`.
-fn is_equal(a: f64, b: f64) -> bool {
+pub(crate) fn is_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < precision::REAL_SMALL
 }
 
