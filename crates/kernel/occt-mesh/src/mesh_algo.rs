@@ -39,6 +39,25 @@ pub struct PCurveNodes {
     pub nodes: Vec<usize>,
 }
 
+/// What the meshing of a face gives, to be stored when its turn has come. Faces of one shape that is placed several times
+/// share their triangulation: stored while others are meshed, it would be the one of whichever face ended last.
+pub struct Meshed {
+    pcurve_nodes: Vec<PCurveNodes>,
+    triangulation: Option<Triangulation>,
+}
+
+impl Meshed {
+    /// Puts the triangulation on the face, and the nodes of the pcurves into the edges. In the order of the faces.
+    pub fn store(self, face: &mut FaceData, edges: &mut [EdgeData]) {
+        if let Some(t) = self.triangulation {
+            if add_in_face(&face.face, t).is_err() && !crate::as_occt() {
+                face.set_status(STATUS_FAILURE);
+            }
+        }
+        PCurveNodes::store(self.pcurve_nodes, edges);
+    }
+}
+
 impl PCurveNodes {
     /// Puts the nodes into the pcurves they were found for. (A face can be meshed while others that share its edges are,
     /// so it does not do that itself.)
@@ -132,19 +151,20 @@ impl MeshAlgo {
             splitter: None,
             classifier: Classifier::new(),
             pcurve_nodes: Vec::new(),
+            triangulation: None,
         }
     }
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
     /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
-    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Vec<PCurveNodes> {
+    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Meshed {
         let mut m = self.mesher(face_idx, edges, params);
         match m.perform(face) {
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
             _ => {}
         }
-        m.pcurve_nodes
+        Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation }
     }
 }
 
@@ -213,6 +233,7 @@ struct Mesher<'a> {
     splitter: Option<RangeSplitter>,
     classifier: Classifier,
     pcurve_nodes: Vec<PCurveNodes>,
+    triangulation: Option<Triangulation>,
 }
 
 impl Mesher<'_> {
@@ -650,7 +671,8 @@ impl Mesher<'_> {
             t.uv_nodes[to] = self.splitter.as_ref().map_or(uv, |s| s.scale(&uv, false));
         }
         // (BRepLib::UpdateDeflection measures it once the polygons are there.)
-        add_in_face(&face.face, t)
+        self.triangulation = Some(t);
+        Ok(())
     }
 }
 

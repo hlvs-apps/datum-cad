@@ -15,6 +15,7 @@ use occt_topo::topods::{Edge, Face, Shape};
 use occt_topo::{Builder, Location};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
+use occt_topo::poly::HTriangulation;
 use std::sync::Arc;
 
 /// PolygonCommitter::collectPolygon
@@ -58,6 +59,13 @@ fn commit_polygons(edge: &EdgeData, faces: &[FaceData]) -> Result<()> {
 /// BRepLib::UpdateDeflection: sets the deflection of each triangulation to the greatest distance of its triangles and inner
 /// sides, at their middles, from the surface.
 pub fn update_deflection(shape: &Shape) -> Result<()> {
+    deflections(shape)?.into_iter().for_each(|(t, deflection)| t.write().deflection = deflection);
+    Ok(())
+}
+
+/// What `update_deflection` writes, computed without writing.
+fn deflections(shape: &Shape) -> Result<Vec<(HTriangulation, f64)>> {
+    let mut found = Vec::new();
     for f in Explorer::new(shape, ShapeEnum::Face, ShapeEnum::Shape) {
         let f = Face::from_shape_unchecked(f);
         let (Some(handle), l) = bt::triangulation(&f) else { continue };
@@ -101,9 +109,9 @@ pub fn update_deflection(shape: &Shape) -> Result<()> {
             }
         }
         drop(t);
-        handle.write().deflection = sq_deflection.sqrt();
+        found.push((handle, sq_deflection.sqrt()));
     }
-    Ok(())
+    Ok(found)
 }
 
 /// BRepMesh_ModelPostProcessor::performInternal
@@ -115,16 +123,19 @@ pub fn post_process_model(model: &mut ModelData, params: &Parameters) -> Result<
     // DeflectionEstimator: when both the triangulations and the polygons are there.
     let parameters =
         Arc::new(TriangulationParameters { deflection: params.deflection, angle: params.angle, min_size: params.min_size });
-    let done = occt_parallel::map_mut(params.in_parallel, false, faces, &mut (), || (), |_, _, face| -> Result<()> {
-        if !face.is_set(STATUS_FAILURE | STATUS_REUSED) {
-            update_deflection(&face.face)?;
-            if let (Some(t), _) = bt::triangulation(&face.face) {
-                t.write().parameters = Some(parameters.clone());
-            }
-        }
-        Ok(())
+    // Stored in the order of the faces: those of one shape that is placed several times share their triangulation, and each
+    // of the places has a deflection that differs in the last digits.
+    let done = occt_parallel::map_mut(params.in_parallel, false, faces, &mut (), || (), |_, _, face| {
+        let meshed = !face.is_set(STATUS_FAILURE | STATUS_REUSED);
+        meshed.then(|| deflections(&face.face))
     });
-    done.into_iter().collect::<Result<()>>()?;
+    for (face, found) in faces.iter().zip(done) {
+        let Some(found) = found else { continue };
+        found?.into_iter().for_each(|(t, deflection)| t.write().deflection = deflection);
+        if let (Some(t), _) = bt::triangulation(&face.face) {
+            t.write().parameters = Some(parameters.clone());
+        }
+    }
     Ok(true)
 }
 
