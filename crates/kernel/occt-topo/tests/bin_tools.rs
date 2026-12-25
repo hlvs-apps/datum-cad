@@ -25,11 +25,8 @@ fn compare(name: &str) {
             let b = bin_tools::write(&s, mesh, mesh, v);
             assert_eq!(b.len() as u64, g[0].as_u64().unwrap(), "{what} {v:?}: the number of bytes");
             assert_eq!(hash(&b), g[1].as_str().unwrap(), "{what} {v:?}: the bytes");
-            // What is read is what OCCT reads. The faces of the first version need BRepTools::Update.
-            match bin_tools::read(&b) {
-                Err(occt_topo::Error::NotImplemented(_)) if v == FormatVersion::V1 => {}
-                r => assert_eq!(text(&r.unwrap()), g[2].as_str().unwrap(), "{what} {v:?}: read"),
-            }
+            // What is read is what OCCT reads.
+            assert_eq!(text(&bin_tools::read(&b).unwrap()), g[2].as_str().unwrap(), "{what} {v:?}: read");
             // A file that ends too early is an error, wherever it ends.
             for end in (0..b.len()).step_by(b.len() / 40 + 1) {
                 assert!(bin_tools::read(&b[..end]).is_err(), "{what} {v:?}: cut at {end}");

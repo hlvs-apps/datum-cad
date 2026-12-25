@@ -3,7 +3,7 @@
 
 use crate::measure::{measure, measure_mesh, say_box, TEST_POINTS};
 use crate::shape_text::parse;
-use crate::shapes::{boolean, build, distinct, strip_of_issue_162};
+use crate::shapes::{boolean, distinct, strip_of_issue_162};
 use crate::truth::{overlap, Body};
 use crate::{drawing, say, Outcome};
 use occt_bop::Operation;
@@ -20,7 +20,7 @@ pub fn run(arguments: &[String]) -> Outcome<()> {
     let text = |i: usize| arguments.get(i).map(String::as_str).ok_or(format!("argument {i} is missing"));
     let number = |i: usize| Outcome::Ok(text(i)?.parse::<f64>()?);
     let numbers = |from: usize| arguments[from..].iter().map(|a| Ok(a.parse()?)).collect::<Outcome<Vec<f64>>>();
-    let shape = |i: usize| build(&parse(text(i)?)?);
+    let shape = |i: usize| crate::ds::operand(text(i)?);
     let known = |i: usize| Body::new(&parse(text(i)?)?);
     match text(0)? {
         what @ ("body" | "step" | "mesh") => {

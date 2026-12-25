@@ -13,7 +13,7 @@ use occt_topo::{Shape, ShapeEnum};
 use crate::bopalgo::algo::{Algo, PISteps};
 use crate::bopalgo::alerts::{AlertKind, Report};
 use crate::bopalgo::options::Options;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::bopds::{Iterator as BOPDSIterator, Pair, DS};
 
 /// Gluing mode (`BOPAlgo_GlueEnum`).
@@ -391,6 +391,15 @@ impl PaveFiller {
     /// `AddIntersectionFailedWarning`.
     pub(crate) fn add_intersection_failed_warning(&mut self, s1: &Shape, s2: &Shape) {
         self.options.report_mut().add_warning_with_shapes(AlertKind::IntersectionOfPairOfShapesFailed, &[s1, s2]);
+    }
+
+    /// Not in OCCT: whether two shapes of the DS cross is not known, so there is no right result.
+    pub(crate) fn fail_at_pair(&mut self, n1: i32, n2: i32, why: &Error) {
+        if let Some(ds) = &self.ds {
+            let kind = AlertKind::IntersectionOfPairOfShapesFailed;
+            self.options.report_mut().add_error_with_shapes(kind, &[ds.shape(n1), ds.shape(n2)], why.to_string());
+            self.failure.get_or_insert_with(|| format!("shapes {n1} and {n2}: {why}"));
+        }
     }
 
     /// A warning about two shapes of the DS.

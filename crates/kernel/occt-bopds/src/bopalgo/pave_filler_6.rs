@@ -247,12 +247,14 @@ impl PaveFiller {
         for (task, res) in tasks.iter().zip(results) {
             let mut ff = InterfFF::default();
             ff.set_indices(task.nf1, task.nf2);
-            let Ok(res) = res else {
-                self.ds_mut().change_interf_ff().push(ff);
-                let shape = |n: i32| self.ds().shape(n).clone();
-                let (f1, f2) = (shape(task.nf1), shape(task.nf2));
-                self.add_intersection_failed_warning(&f1, &f2);
-                continue;
+            let res = match res {
+                Ok(res) => res,
+                // (OCCT warns and goes on, as if the two faces did not cross.)
+                Err(e) => {
+                    self.ds_mut().change_interf_ff().push(ff);
+                    self.fail_at_pair(task.nf1, task.nf2, &e);
+                    continue;
+                }
             };
             if res.nb_curves > 0 || !res.points.is_empty() {
                 self.ds_mut().add_interf(task.nf1, task.nf2);

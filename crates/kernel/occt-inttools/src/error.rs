@@ -12,6 +12,8 @@ pub enum Error {
     NoSuchObject(&'static str),
     NotImplemented(&'static str),
     Failure(String),
+    /// Whether two faces cross here is not known. Not in OCCT, which goes on without a word.
+    Undecided(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -26,6 +28,7 @@ impl fmt::Display for Error {
             Error::NoSuchObject(s) => write!(f, "NoSuchObject: {s}"),
             Error::NotImplemented(s) => write!(f, "NotImplemented: {s}"),
             Error::Failure(s) => write!(f, "Failure: {s}"),
+            Error::Undecided(s) => write!(f, "undecided: {s}"),
         }
     }
 }

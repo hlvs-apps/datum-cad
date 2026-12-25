@@ -679,6 +679,12 @@ impl<'a, C: Curve2dTool + ?Sized> ExtPC2d<'a, C> {
             let n = (self.sample * (last_used - first_used) + 1) as usize;
             let mut val = vec![0.0; n];
             let mut param = vec![0.0; n];
+            // Whether the curve goes away from the point, as in `ExtPC`.
+            let mut away = vec![0.0; n];
+            let sample = |t: f64| -> Result<(f64, f64)> {
+                let (q, d) = c.d1(t)?;
+                Ok((q.square_distance(p), Vec2d::from_points(p, &q).dot(&d)))
+            };
             let mut vi = 0usize;
             for idx in first_used..last_used {
                 let mut af = k(idx) + period_jump;
@@ -692,25 +698,33 @@ impl<'a, C: Curve2dTool + ?Sized> ExtPC2d<'a, C> {
                 let step = (al - af) / self.sample as f64;
                 for pi in 0..self.sample {
                     let cur = af + step * pi as f64;
-                    val[vi] = c.value(cur)?.square_distance(p);
+                    (val[vi], away[vi]) = sample(cur)?;
                     param[vi] = cur;
                     vi += 1;
                 }
             }
-            val[vi] = c.value(self.usup)?.square_distance(p);
+            (val[vi], away[vi]) = sample(self.usup)?;
             param[vi] = self.usup;
 
             self.ext_pc.initialize_curve(c)?;
 
+            let turns = |i: usize| {
+                (val[i] >= val[i + 1] && val[i] >= val[i - 1]) || (val[i] <= val[i + 1] && val[i] <= val[i - 1])
+            };
+            for idx in 1..n - 2 {
+                if away[idx] * away[idx + 1] < 0.0 && !turns(idx) && !turns(idx + 1) {
+                    self.intuinf = param[idx];
+                    self.intusup = param[idx + 1];
+                    self.interval_perform(p)?;
+                }
+            }
             for idx in 1..n - 1 {
                 if val[idx] <= precision::square_confusion() {
                     self.sq_dist.push(val[idx]);
                     self.is_min.push(true);
                     self.point.push(POnCurv2d::new(param[idx], c.value(param[idx])?));
                 }
-                if (val[idx] >= val[idx + 1] && val[idx] >= val[idx - 1])
-                    || (val[idx] <= val[idx + 1] && val[idx] <= val[idx - 1])
-                {
+                if turns(idx) {
                     self.intuinf = param[idx - 1];
                     self.intusup = param[idx + 1];
                     self.interval_perform(p)?;

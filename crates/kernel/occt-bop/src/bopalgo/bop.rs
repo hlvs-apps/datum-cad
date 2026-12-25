@@ -15,6 +15,7 @@ use occt_topo::{Builder as BRepBuilder, Explorer, Orientation, Shape, ShapeEnum}
 use crate::bopalgo::builder::Builder;
 use crate::bopalgo::builder_solid::BuilderSolid;
 use crate::bopalgo::operation::Operation;
+use crate::bopalgo::proof;
 use crate::bopalgo::tools_provider::ToolsProvider;
 use crate::error::{BopAlertKind, BopReport};
 use crate::history::History;
@@ -740,7 +741,7 @@ impl Bop {
         let rc = tools::make_container(ShapeEnum::Compound);
         if !sfs.is_empty() {
             let mut bs = BuilderSolid::new();
-            bs.set_shapes(sfs);
+            bs.set_shapes(sfs.clone());
             bs.set_avoid_internal_shapes(true);
             bs.set_context(std::mem::take(&mut self.tp.builder.context));
             bs.perform();
@@ -755,6 +756,10 @@ impl Bop {
                 return;
             }
             self.tp.builder.report.merge(bs.report());
+            if let Some(f) = proof::faults(&sfs, bs.areas(), ShapeEnum::Face).over {
+                self.tp.builder.fail_at("the faces of the result are not the bounds of solids", &f);
+                return;
+            }
             for sr in bs.areas() {
                 let _ = bb.add(&rc, sr);
             }

@@ -160,3 +160,20 @@ fn two_rooms_a_hair_apart_share_their_wall() {
     m.perform();
     assert_eq!(counts(m.builder.shape()), [2, 11, 20]);
 }
+
+/// A patch of a ring over both of its seams lies in four faces. OCCT joins none of them: it takes the curves of the
+/// place before the first of the two moves.
+#[test]
+fn a_patch_over_both_seams_of_a_ring_becomes_one_face() {
+    let ring = occt_prim::api::MakeOneAxis::torus(5., 2.).solid().unwrap();
+    let corner = occt_prim::api::MakeBox::from_corners(&Pnt::new(5., -1., -1.), &Pnt::new(9., 1., 1.)).solid().unwrap();
+    let mut b = occt_bop::Common::new(ring.as_shape().clone(), corner.as_shape().clone());
+    assert_eq!(counts(b.shape()), [1, 9, 20]);
+    let volume = |s: &Shape| occt_gprop::volume_properties_eps(s, 1e-9, false, false).unwrap().0.mass();
+    let before = volume(b.shape());
+    b.simplify_result(true, true, 1e-12).unwrap();
+    assert_eq!(counts(b.shape()), [1, 6, 12]);
+    let after = volume(b.shape());
+    assert!((after - before).abs() < 1e-7, "{before} became {after}");
+    assert!(occt_check::Analyzer::new(b.shape(), true).unwrap().is_valid(b.shape()).unwrap());
+}

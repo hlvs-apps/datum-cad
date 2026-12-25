@@ -173,9 +173,13 @@ impl PaveFiller {
             |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.pb_range, fuzz, t.quick),
         );
         for ((task, pb), result) in tasks.into_iter().zip(blocks).zip(results) {
-            let Ok((cprts, min_d)) = result else {
-                self.add_intersection_failed_warning(task.e.as_shape(), task.f.as_shape());
-                continue;
+            let (cprts, min_d) = match result {
+                Ok(found) => found,
+                // (OCCT warns and goes on, as if the two did not cross.)
+                Err(e) => {
+                    self.fail_at_pair(task.ne, task.nf, &e);
+                    continue;
+                }
             };
             let tol_e = bt::tolerance_edge(&task.e);
             let tol_f = bt::tolerance_face(&task.f);
