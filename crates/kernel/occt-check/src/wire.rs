@@ -417,7 +417,7 @@ impl WireCheck {
                 };
                 if ind == 0 {
                     // myMapVE(0): Standard_OutOfRange, compiled out in release; OCCT reads out of bounds.
-                    return Err(Error::NotImplemented("undefined behaviour in OCCT: BRepCheck_Wire::Orientation index 0"));
+                    return Err(Error::Failure("undefined in OCCT: BRepCheck_Wire::Orientation index 0"));
                 }
                 let edges = self.map_ve.find_from_index(ind).clone();
                 for edg in &edges {
@@ -526,9 +526,7 @@ impl WireCheck {
                     ledge.clear();
                     let ind = self.map_ve.find_index(&v_ref);
                     if ind == 0 {
-                        return Err(Error::NotImplemented(
-                            "undefined behaviour in OCCT: BRepCheck_Wire::Orientation index 0",
-                        ));
+                        return Err(Error::Failure("undefined in OCCT: BRepCheck_Wire::Orientation index 0"));
                     }
                     let edges = self.map_ve.find_from_index(ind).clone();
                     for edg in &edges {

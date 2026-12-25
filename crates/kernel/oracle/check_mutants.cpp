@@ -3,11 +3,12 @@
 // turned, left out or added twice. The bodies come from primitives, booleans, lofts, fillets, revolutions and faces
 // with free-form outlines, some of which cross themselves.
 //
-// Usage: check_mutants <mutants per body> [exact]. Each mutant runs in a process of its own, because OCCT reads
+// Usage: check_mutants <mutants per body> [exact]; with less than 10, of every other body. Each mutant runs in a process of its own, because OCCT reads
 // null pointers on some of them.
 // Case: {"base": .brep text} for a body, before its mutants; {"name", "from", "to", "text": the lines from..to of
 //       the body's text are replaced by these, "exact": 1 with SetExactMethod, then the answers
-//       (check_common.hxx)} or "crash": the signal that ended OCCT.
+//       (check_common.hxx)}, or "crash": the signal that ended OCCT, or "random": 1 where OCCT's answers depend on
+//       the addresses of the shapes in memory (each case is asked with several layouts).
 #include "check_common.hxx"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -49,6 +50,7 @@
 #include <TopoDS_Wire.hxx>
 #include <functional>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -278,13 +280,19 @@ static std::string difference(const std::vector<std::string> &a, const std::vect
   for (size_t i = f; i < b.size() - e; ++i) t += b[i] + "\n";
   return "\"from\":" + std::to_string(f) + ",\"to\":" + std::to_string(a.size() - e) + ",\"text\":" + check::jstr(t);
 }
+// Leaves holes of random sizes in the heap, so that the shapes get other addresses.
+static void shuffle_heap(uint64_t seed) {
+  Rng r(seed); std::vector<void *> v;
+  for (int i = 0; i < 4000; ++i) v.push_back(malloc(32 + 16 * (r.next() % 30)));
+  for (void *p : v) if (r.next() % 2) free(p);
+}
 // What `f` returns, from a process of its own; "crash" and the signal when OCCT ends it.
 static std::string apart(const std::function<std::string()> &f) {
   int p[2]; if (pipe(p)) return "";
   std::fflush(stdout);
   pid_t pid = fork();
   if (pid == 0) {
-    close(p[0]); alarm(20);
+    close(p[0]); alarm(20); prctl(PR_SET_DUMPABLE, 0);
     std::string s = f(); size_t at = 0;
     while (at < s.size()) { ssize_t n = write(p[1], s.data() + at, s.size() - at); if (n <= 0) break; at += (size_t)n; }
     _exit(0);
@@ -298,6 +306,14 @@ static std::string apart(const std::function<std::string()> &f) {
   return s;
 }
 
+static std::string often(const std::function<std::string()> &f) {
+  std::string first = apart(f);
+  if (first.find("\"crash\"") != std::string::npos) return first;
+  for (int i = 1; i < 6; ++i)
+    if (apart([&] { shuffle_heap(i); return f(); }) != first) return ",\"random\":1}";
+  return first;
+}
+
 int main(int argc, char **argv) {
   int count = argc > 1 ? std::atoi(argv[1]) : 40;
   bool exact = argc > 2;
@@ -305,6 +321,7 @@ int main(int argc, char **argv) {
   int b = 0;
   for (auto &body : bodies()) {
     Rng r(9000 + 17 * (uint64_t)b++ + (exact ? 5 : 0));
+    if (count < 10 && b % 2) continue;
     std::string text;
     try { text = check::brep_text(check::brep_read(check::brep_text(body.second(r)))); }
     catch (Standard_Failure &e) { std::fprintf(stderr, "no %s: %s\n", body.first.c_str(), e.ExceptionType()); continue; }
@@ -322,7 +339,7 @@ int main(int argc, char **argv) {
         if (name.empty()) continue;
       } else { name = "unchanged"; t2 = text; }
       out.case_("{\"name\":" + check::jstr(body.first + ": " + name) + "," + difference(base, lines(t2)) + (exact ? ",\"exact\":1" : "") +
-                apart([&] { return check::analyze_text(t2, exact); }));
+                often([&] { return check::analyze_text(t2, exact); }));
     }
   }
   out.end();

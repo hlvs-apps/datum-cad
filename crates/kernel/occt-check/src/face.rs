@@ -397,9 +397,7 @@ impl FaceCheck {
                 _ => {
                     let Some(i) = self.imb_find(&wir) else {
                         // itm.Key() on an exhausted iterator.
-                        return Err(Error::NotImplemented(
-                            "undefined behaviour in OCCT: BRepCheck_Face::OrientationOfWires wire not in map",
-                        ));
+                        return Err(Error::Failure("undefined in OCCT: BRepCheck_Face::OrientationOfWires wire not in map"));
                     };
                     if self.map_imb[i].0.orientation() == wir.orientation() {
                         self.orires = Status::BadOrientationOfSubshape;
@@ -601,7 +599,7 @@ fn is_inside(w: &Shape, bien_oriente: bool, fclass: &FClass2d, f: &Face) -> Resu
             parameter = first + 1.;
         }
         let Some(c2d) = c2d else {
-            return Err(Error::NotImplemented("undefined behaviour in OCCT: BRepCheck_Face IsInside without pcurve"));
+            return Err(Error::Failure("undefined in OCCT: BRepCheck_Face IsInside without pcurve"));
         };
         let p2d = c2d.d0(parameter)?;
         let state = fclass.perform(&p2d, false)?;

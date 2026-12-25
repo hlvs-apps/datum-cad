@@ -108,7 +108,7 @@ impl Analyzer {
         Self::with_options(s, geom_controls, false)
     }
 
-    /// With SetExactMethod (the exact method is not ported: an edge check that needs it is `NotImplemented`).
+    /// With SetExactMethod: the largest distance between the curves of an edge is looked for, not sampled.
     pub fn with_options(s: &Shape, geom_controls: bool, is_exact: bool) -> Result<Analyzer> {
         if s.is_null() {
             return Err(Error::Failure("Standard_NullObject: BRepCheck_Analyzer::Init() - NULL shape"));
@@ -199,7 +199,7 @@ impl Analyzer {
 
     fn idx(&self, s: &Shape) -> Result<usize> {
         match self.find_index(s) {
-            0 => Err(Error::NotImplemented("undefined behaviour in OCCT: FindFromKey on a shape not in the map")),
+            0 => Err(Error::Failure("undefined in OCCT: FindFromKey on a shape not in the map")),
             i => Ok(i - 1),
         }
     }
@@ -207,7 +207,7 @@ impl Analyzer {
     fn res(&mut self, i: usize) -> Result<&mut CheckResult> {
         self.results[i]
             .as_mut()
-            .ok_or(Error::NotImplemented("undefined behaviour in OCCT: null result in the analyzer"))
+            .ok_or(Error::Failure("undefined in OCCT: null result in the analyzer"))
     }
 
     fn perform(&mut self) -> Result<()> {
@@ -353,9 +353,7 @@ impl Analyzer {
     pub fn is_valid(&self, s: &Shape) -> Result<bool> {
         let i = self.idx(s)?;
         if let Some(r) = &self.results[i] {
-            let first = r.status().first().copied().ok_or(Error::NotImplemented(
-                "undefined behaviour in OCCT: IsValid on an empty status list",
-            ))?;
+            let first = r.status().first().copied().ok_or(Error::Failure("undefined in OCCT: IsValid on an empty status list"))?;
             if first != Status::NoError {
                 return Ok(false);
             }
@@ -392,7 +390,7 @@ impl Analyzer {
             let i = self.idx(exp.current())?;
             let r = self.results[i]
                 .as_ref()
-                .ok_or(Error::NotImplemented("undefined behaviour in OCCT: ValidSub on a null result"))?;
+                .ok_or(Error::Failure("undefined in OCCT: ValidSub on a null result"))?;
             let ctx = r.base().contexts().find(|(k, _)| k.is_same(s));
             let Some((_, l)) = ctx else { break };
             if l.iter().any(|st| *st != Status::NoError) {

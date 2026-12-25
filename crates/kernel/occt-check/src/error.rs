@@ -6,6 +6,7 @@
 //! escape. The port keeps the two apart:
 //!
 //! - [`Error::Failure`] is an OCCT exception: inside the analyzer it becomes `CheckFail`, exactly where OCCT catches.
+//!   Where OCCT reads memory that is not there, the port fails in the same way, so that the shape is not valid.
 //! - [`Error::NotImplemented`] is a path of OCCT that this port (or a crate below it) does not cover. It is never
 //!   turned into a status: the whole analysis stops with it, so a result that cannot follow OCCT is never reported.
 

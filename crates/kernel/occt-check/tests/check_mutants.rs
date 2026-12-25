@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepCheck_Analyzer on bodies broken at random (oracle/check_mutants.cpp): every status list, IsValid, Tolerance()
-//! and edge deviation against OCCT, with the approximate and the exact method. Where OCCT itself crashes, the port
-//! must not call the body valid.
+//! and edge deviation against OCCT, with the approximate and the exact method. Where OCCT itself crashes or answers
+//! by the addresses of the shapes in memory, the port must not call the body valid.
 mod common;
 use occt_check::Analyzer;
 use occt_testkit::golden;
@@ -27,12 +27,12 @@ fn run(name: &str) {
         }
         let lines: Vec<&str> = base.lines().collect();
         let text = mutant(&lines, &c);
-        if c.get("crash").is_some() {
+        if c.get("crash").is_some() || c.get("random").is_some() {
             crashes += 1;
             let shape = occt_topo::brep_tools::read(&text).expect("read .brep").shape;
             let v = Analyzer::with_options(&shape, true, c.get("exact").is_some()).and_then(|a| a.is_valid_shape());
             if v != Ok(false) {
-                wrong.push(format!("{}: OCCT crashes, the port says {v:?}", c["name"]));
+                wrong.push(format!("{}: OCCT crashes or guesses, the port says {v:?}", c["name"]));
             }
             continue;
         }
@@ -40,7 +40,7 @@ fn run(name: &str) {
         common::compare_case(&c, &mut st);
     }
     common::report(name, &st);
-    eprintln!("{name}: {crashes} cases crash OCCT, {} of them not called invalid", wrong.len());
+    eprintln!("{name}: {crashes} cases crash OCCT or make it guess, {} of them not called invalid", wrong.len());
     wrong.iter().take(20).for_each(|w| eprintln!("  {w}"));
     assert!(st.mismatches.is_empty(), "{name}: {} mismatches", st.mismatches.len());
     assert!(st.skipped.is_empty() && wrong.is_empty(), "{name}: refused or not called invalid");

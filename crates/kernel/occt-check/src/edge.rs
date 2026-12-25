@@ -454,12 +454,11 @@ impl EdgeCheck {
                         let ph = transformed_surface(&ph, floc.multiplied(&tfloc).transformation())?;
                         let Surface::Plane(pp) = &*ph else { unreachable!() };
                         let gahs = GeomAdaptorSurface::new(&ph)?;
+                        // Without a 3D curve to project, OCCT reads a null handle (a curve on another surface cast to
+                        // GeomAdaptor_Curve).
                         let CurveAdaptor::Geom(gac) = hcurve else {
-                            // OCCT down-casts myHCurve (an Adaptor3d_CurveOnSurface here) to GeomAdaptor_Curve and
-                            // dereferences the null result.
-                            return Err(Error::NotImplemented(
-                                "undefined behaviour in OCCT: BRepCheck_Edge projects a curve-on-surface reference",
-                            ));
+                            add(lst, Status::NoCurveOnSurface);
+                            return Ok(false);
                         };
                         let c3d = gac.curve().expect("GeomAdaptor_Curve::Curve").clone();
                         let trimmed: HCurve = Arc::new(occt_geom::TrimmedCurve::new(c3d, first, last, true, true)?.into());
