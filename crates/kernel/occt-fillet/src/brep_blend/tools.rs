@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use occt_blend::error::Result;
+use occt_blend::error::{Error, Result};
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor};
 use occt_extrema2::ext_pc2d::GenExtPC2d;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, Line2d};
@@ -85,6 +85,7 @@ pub(crate) fn as_geom2d(c: &Curve2dAdaptor) -> Result<Geom2dAdaptorCurve> {
             let line = Arc::new(Curve2d::Line(Line2d::from_lin2d(&l.line())));
             Geom2dAdaptorCurve::with_bounds(&line, l.first_parameter(), l.last_parameter())?
         }
+        Curve2dAdaptor::Other(_) => return Err(Error::DomainError("BRepBlend: an arc that is no Geom2dAdaptor_Curve")),
     })
 }
 

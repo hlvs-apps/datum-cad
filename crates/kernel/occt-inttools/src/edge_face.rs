@@ -13,7 +13,7 @@ use crate::bean_face::BeanFaceIntersector;
 use crate::common_prt::CommonPrt;
 use crate::context::Context;
 use crate::error::Result;
-use crate::helpers::cmax;
+use occt_gp::cmax;
 use crate::range::Range;
 use crate::tools::Tools;
 
@@ -333,7 +333,7 @@ impl EdgeFace {
                         self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                     }
                 } else if t == ShapeEnum::Vertex {
-                    if let Some(tx) = self.check_touch_vertex(&cp, ctx)? {
+                    if let Some(tx) = self.check_touch_vertex(&cp)? {
                         self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                     }
                 }
@@ -353,7 +353,7 @@ impl EdgeFace {
                             self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                         }
                     } else if t == ShapeEnum::Vertex {
-                        if let Some(tx) = self.check_touch_vertex(&cp, ctx)? {
+                        if let Some(tx) = self.check_touch_vertex(&cp)? {
                             self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                         }
                     }
@@ -418,10 +418,7 @@ impl EdgeFace {
             sa.first_v_parameter(),
             sa.last_v_parameter(),
         );
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouch: null surface"))?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
@@ -491,14 +488,12 @@ impl EdgeFace {
         Ok(None)
     }
 
-    fn check_touch_vertex(&mut self, cp: &CommonPrt, ctx: &mut Context) -> Result<Option<f64>> {
+    fn check_touch_vertex(&mut self, cp: &CommonPrt) -> Result<Option<f64>> {
         let (atf, atl) = cp.range1_bounds();
         let ca = CurveAdaptor::BRep(Box::new(self.my_c.as_ref().unwrap().clone()));
         let ct = ca.get_type();
         let eps_t = if ct == CurveType::Line { 9.0e-5 } else { 8.0e-5 };
         let atm = 0.5 * (atf + atl);
-        let d_mid = self.distance_function(atm, ctx)?;
-        let _d_mid2 = d_mid * d_mid;
         let tol = precision::p_confusion();
         let (c_opt, _, _) = bt::curve_transformed(self.my_edge.as_ref().unwrap())?;
         let Some(curve) = c_opt else {
@@ -507,10 +502,7 @@ impl EdgeFace {
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouchVertex: null surface"))?;
         let (u1f, u1l, v1f, v1l) = occt_geom::GeomSurface::bounds(surf_h.as_ref());
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
             &surf_h, u1f, u1l, v1f, v1l, 0.0, 0.0,
         )?);

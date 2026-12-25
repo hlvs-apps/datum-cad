@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! OCCT exceptions raised by the packages ported here, as a plain error enum.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
     /// StdFail_NotDone
     NotDone(&'static str),
@@ -30,7 +30,6 @@ pub enum Error {
     Adaptor(occt_brepadaptor::Error),
     Approx(occt_approx::Error),
     Approx2(occt_approx2::Error),
-    BRepBuilder2(occt_brepbuilder2::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -73,6 +72,5 @@ from_err!(occt_extrema2::Error, Extrema2);
 from_err!(occt_brepadaptor::Error, Adaptor);
 from_err!(occt_approx::Error, Approx);
 from_err!(occt_approx2::Error, Approx2);
-from_err!(occt_brepbuilder2::Error, BRepBuilder2);
 
 pub type Result<T> = std::result::Result<T, Error>;

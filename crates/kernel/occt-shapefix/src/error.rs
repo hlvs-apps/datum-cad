@@ -78,3 +78,10 @@ from_err!(occt_check::Error, Check);
 from_err!(occt_classify::Error, Classify);
 from_err!(occt_sewing::Error, Sewing);
 from_err!(occt_shapeanalysis::Error, ShapeAnalysis);
+
+/// Bnd_Box::Get of a void box throws Standard_ConstructionError.
+impl From<occt_bnd::bnd_box::VoidBox> for Error {
+    fn from(_: occt_bnd::bnd_box::VoidBox) -> Self {
+        Error::Construction("Bnd_Box::Get: the box is void")
+    }
+}

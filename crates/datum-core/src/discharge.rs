@@ -49,7 +49,7 @@ use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
     lower_with_placements, lower_with_placements_with_warnings, placement_of, FemBound,
     FemIndeterminate, FemInvalid, FemOutcome, FemRegionKind, FemReport, FemStressMode,
-    GeometryBackend, Handle, Placements, SolidOverlap,
+    GeometryBackend, GeometryError, GeometryResult, Handle, Placements, SolidOverlap,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate, ShapeId};
 use crate::span::Span;
@@ -1382,6 +1382,7 @@ impl Poses {
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
                     p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
+                    p.error = 0.0;
                 }
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
@@ -1488,7 +1489,7 @@ impl Poses {
             } else {
                 backend.compound(&hb).map_err(|e| e.message)?
             };
-            let mut v = measure(pred.metric, a, b, backend)?;
+            let mut v = measure(pred.metric, a, b, backend).map_err(|e| e.message)?;
             for (s_on_a, hk, inside) in pieces {
                 // Every part of the hole's side but the hole part itself.
                 let others: Vec<Handle> = if s_on_a { &hb } else { &ha }
@@ -1501,7 +1502,7 @@ impl Poses {
                     continue;
                 }
                 let o = backend.compound(&others).map_err(|e| e.message)?;
-                let w = measure(pred.metric, o, inside, backend)?;
+                let w = measure(pred.metric, o, inside, backend).map_err(|e| e.message)?;
                 v = if clearance { v.min(w) } else { v + w };
             }
             Ok((v, unproven))
@@ -1513,7 +1514,7 @@ impl Poses {
                     "{}; the screwed part of {} `screw` pair{} measured as its turn envelope \
                      outside the screw's thread {} (the engaged thread is the connector's own \
                      proof)",
-                    verdict_detail(status, v, pred),
+                    verdict_detail(status, [v; 2], pred),
                     pairs.len(),
                     if pairs.len() == 1 { "" } else { "s" },
                     if clearance { "zone" } else { "exemption" },
@@ -2250,7 +2251,7 @@ fn fem_deflection_despite_stress(
     };
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
-    let mut detail = verdict_detail(status, measured, pred);
+    let mut detail = verdict_detail(status, [measured; 2], pred);
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2550,7 +2551,7 @@ pub fn fem_obligation_result(
     };
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
-    let mut detail = verdict_detail(status, measured, pred);
+    let mut detail = verdict_detail(status, [measured; 2], pred);
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2661,9 +2662,9 @@ fn discharge_one(
 
     // (3) Measure with the metric's backend primitive.
     let measurement = measure(pred.metric, ha, hb, backend);
-    let measured = match measurement {
-        Ok(v) => v,
-        Err(message) => {
+    let (measured, status) = match decided(measurement, |v| evaluate_between(v, pred)) {
+        Ok(decided) => decided,
+        Err(GeometryError { message, .. }) => {
             // (3a) Backend error (incl. the no-OCCT stub): indeterminate.
             return ObligationResult {
                 status: Status::Indeterminate,
@@ -2683,7 +2684,7 @@ fn discharge_one(
         }
     };
 
-    measured_obligation(obligation, pred, measured)
+    decided_obligation(obligation, pred, measured, status)
 }
 
 /// Decide pass/fail/near-boundary for a pose or a kernel measurement.
@@ -2693,12 +2694,22 @@ fn measured_obligation(
     measured: f64,
 ) -> ObligationResult {
     let status = evaluate_predicate(measured, pred);
+    decided_obligation(obligation, pred, [measured; 2], status)
+}
+
+/// The result of an obligation that a value between two others decides.
+fn decided_obligation(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    measured: [f64; 2],
+    status: Status,
+) -> ObligationResult {
     let detail = verdict_detail(status, measured, pred);
     ObligationResult {
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured: Some(measured),
+        measured: Some(nearer_end(measured, pred.threshold.value)),
         threshold: Some(pred.threshold.value),
         metric: Some(pred.metric),
         detail,
@@ -2745,9 +2756,28 @@ fn within_result(
     tree: Option<&crate::step_names::NamedNode>,
     unproven: Option<&str>,
 ) -> ObligationResult {
-    let measured: f64 = pairs.iter().map(|p| p.volume).sum();
-    let mut status = evaluate_predicate(measured, pred);
+    let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+    let error: f64 = pairs.iter().map(|p| p.error).sum();
+    let measured @ [low, high] = match error > 0.0 {
+        true => [(volume - error).max(0.0), volume + error],
+        false => [volume; 2],
+    };
+    let mut status = evaluate_between(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
+    let one_number = trim(low) == trim(high);
+    if status == Status::Indeterminate && !one_number {
+        detail = format!(
+            "{} is only known to lie between {} and {}{unit}, on both sides of the required {} \
+             {}{unit}; left indeterminate, not silently passed",
+            pred.metric.name(),
+            trim(low),
+            trim(high),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+            unit = pred.metric.unit(),
+        );
+    }
+    let known = one_number || status != Status::Indeterminate;
     if !pairs.is_empty() {
         detail = format!("{detail}; {}", pairs_text(pairs, tree));
     }
@@ -2759,7 +2789,7 @@ fn within_result(
         status,
         description: obligation.description.clone(),
         target: obligation.target.clone(),
-        measured: Some(measured),
+        measured: known.then(|| nearer_end(measured, pred.threshold.value)),
         threshold: Some(pred.threshold.value),
         metric: Some(pred.metric),
         detail,
@@ -2823,42 +2853,112 @@ fn pairs_text(pairs: &[SolidOverlap], tree: Option<&crate::step_names::NamedNode
     )
 }
 
-/// Run the metric's backend measurement, mapping a [`crate::geom::GeometryError`]
-/// to its message (so the engine stays free of the backend error type in its
-/// public surface and a backend failure becomes an indeterminate result).
+/// The verdict on a value that is only known to lie between two others: `verdict`, where it says the same of
+/// both ends and of all between them. (Two ends that miss an `==` on either side do not: between them the
+/// threshold is met. Every other verdict changes at the threshold alone.)
+pub(crate) fn verdict_between(
+    [low, high]: [f64; 2],
+    threshold: f64,
+    verdict: impl Fn(f64) -> Status,
+) -> Status {
+    let (at_low, at_high) = (verdict(low), verdict(high));
+    let around = at_low == Status::Fail && low < threshold && threshold < high;
+    if at_low == at_high && !around {
+        at_low
+    } else {
+        Status::Indeterminate
+    }
+}
+
+/// [`evaluate_predicate`] of a value between two others.
+fn evaluate_between(measured: [f64; 2], pred: &ObligationPredicate) -> Status {
+    verdict_between(measured, pred.threshold.value, |v| {
+        evaluate_predicate(v, pred)
+    })
+}
+
+/// What was measured, as the two values it lies between (twice the one, where that is known), and the
+/// `verdict` on it. An error where that failed, unless what it could still tell decides
+/// ([`GeometryError::between`]).
+pub(crate) fn decided(
+    measured: GeometryResult<f64>,
+    verdict: impl Fn([f64; 2]) -> Status,
+) -> GeometryResult<([f64; 2], Status)> {
+    let (range, failed) = match measured {
+        Ok(v) => ([v; 2], None),
+        Err(e) => match e.between {
+            Some(range) => (range, Some(e)),
+            None => return Err(e),
+        },
+    };
+    match (verdict(range), failed) {
+        (Status::Indeterminate, Some(e)) => Err(e),
+        (status, _) => Ok((range, status)),
+    }
+}
+
+/// The end of a range that is nearer to the threshold: the one number that stands for it in a report. It
+/// was measured, as a bound. The middle never was.
+pub(crate) fn nearer_end([low, high]: [f64; 2], threshold: f64) -> f64 {
+    if (low - threshold).abs() <= (high - threshold).abs() {
+        low
+    } else {
+        high
+    }
+}
+
+/// A value between two others in words: one number, where both read the same.
+pub(crate) fn shown_between(measured: [f64; 2], show: impl Fn(f64) -> String) -> String {
+    let [low, high] = measured.map(show);
+    if low == high {
+        low
+    } else {
+        format!("between {low} and {high}")
+    }
+}
+
+/// Run the metric's backend measurement (a failure becomes an indeterminate result).
 fn measure(
     metric: Metric,
     a: Handle,
     b: Handle,
     backend: &mut impl GeometryBackend,
-) -> Result<f64, String> {
-    let result = match metric {
+) -> GeometryResult<f64> {
+    let refuse = |why: &str| Err(GeometryError::new(why));
+    match metric {
         // The SEPARATION, not the boundary distance: a body wholly inside the other has
         // no clearance (the boundary gap would read positive and pass the obligation).
         Metric::Clearance => backend.separation(a, b),
         Metric::Interference => backend.common_volume(a, b),
         // Measured pair by pair (with the pairs' names) by `discharge_within`.
-        Metric::InterferenceWithin => backend
-            .interference_within(a)
-            .map(|pairs| pairs.iter().map(|p| p.volume).sum()),
+        Metric::InterferenceWithin => {
+            let pairs = backend.interference_within(a)?;
+            let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+            let error: f64 = pairs.iter().map(|p| p.error).sum();
+            if error > 0.0 {
+                let why = "no boolean could tell how much is shared";
+                Err(GeometryError::new(why).with_between([volume - error, volume + error]))
+            } else {
+                Ok(volume)
+            }
+        }
         // FEM metrics never reach here: `discharge_with` routes them to the load-case
         // run. Defensive, never a number.
         Metric::SafetyFactor(_) | Metric::MaxDeflection(_) | Metric::JointGap(_) => {
-            return Err("a FEM metric is measured by its load case, not here".to_string())
+            refuse("a FEM metric is measured by its load case, not here")
         }
         Metric::SpringForce(_) | Metric::SpringTorque(_) => {
-            return Err("spring force requires a spring pose proof".to_owned())
+            refuse("spring force requires a spring pose proof")
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
-            return Err("this metric requires a settled statics proof".to_owned())
+            refuse("this metric requires a settled statics proof")
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
         Metric::Volume | Metric::Mass | Metric::Weight => {
-            return Err("a physical property is measured per part, not here".to_string())
+            refuse("a physical property is measured per part, not here")
         }
-    };
-    result.map_err(|e| e.message)
+    }
 }
 
 /// The RELATIVE determinism band of a physical-property measurement (B14): the exact
@@ -3726,15 +3826,8 @@ fn discharge_physical(
             None => (low, high),
         }
     };
-    // Decided where both ends agree. (Two ends that miss an `==` on either side do not.)
     let decide = |(low, high): (f64, f64)| {
-        let (at_low, at_high) = (evaluate_physical(low, pred), evaluate_physical(high, pred));
-        let around = at_low == Status::Fail && low < threshold && threshold < high;
-        if at_low == at_high && !around {
-            at_low
-        } else {
-            Status::Indeterminate
-        }
+        verdict_between([low, high], threshold, |v| evaluate_physical(v, pred))
     };
     let one_sided = sparse.is_some() && !matches!(pred.op, CompareOp::Le | CompareOp::Lt);
     // Only what lies between the two needs a look at what the members share.
@@ -3751,19 +3844,15 @@ fn discharge_physical(
     let (low, high) = of_solid(&solids);
     let (at_least, _) = of_made(&solids);
     let status = decide((at_least, high));
-    let nearer = if (low - threshold).abs() <= (high - threshold).abs() {
-        low
-    } else {
-        high
-    };
+    let nearer = nearer_end([low, high], threshold);
     let show = |v: f64| physical_display(pred.metric, v);
     let one_number = show(low) == show(high);
     let unit = physical_unit(pred.metric);
-    let m = if one_number {
-        format!("{}{unit}", show(low))
-    } else {
-        format!("between {} and {}{unit}{whatever}", show(low), show(high))
-    };
+    let m = format!(
+        "{}{unit}{}",
+        shown_between([low, high], show),
+        if one_number { "" } else { whatever }
+    );
     let t = show(threshold);
     let op = pred.op.symbol();
     // (Less is what a touching contact leaves.)
@@ -3965,17 +4054,13 @@ fn predicate_holds(measured: f64, threshold: f64, op: CompareOp) -> bool {
 
 /// A human-readable detail line for a decided obligation, e.g.
 /// "measured clearance 9mm satisfies required >= 0.2mm".
-fn verdict_detail(status: Status, measured: f64, pred: &ObligationPredicate) -> String {
+fn verdict_detail(status: Status, measured: [f64; 2], pred: &ObligationPredicate) -> String {
     let unit = pred.metric.unit();
     let metric = pred.metric.name();
-    let m = if matches!(
-        pred.metric,
-        Metric::SpringForce(_) | Metric::SpringTorque(_)
-    ) {
-        format!("{measured:.6}")
-    } else {
-        trim(measured)
-    };
+    let m = shown_between(measured, |v| match pred.metric {
+        Metric::SpringForce(_) | Metric::SpringTorque(_) => format!("{v:.6}"),
+        _ => trim(v),
+    });
     let t = trim(pred.threshold.value);
     let op = pred.op.symbol();
     match status {
@@ -4100,6 +4185,8 @@ mod tests {
         inner: StubBackend,
         distance: Option<f64>,
         common_volume: Option<f64>,
+        /// The two values it lies between, when no more is known of it.
+        common_between: Option<[f64; 2]>,
         /// A scripted `volume` (B14) and how often it was asked.
         volume: Option<f64>,
         volume_calls: usize,
@@ -4119,6 +4206,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: Some(distance),
                 common_volume: None,
+                common_between: None,
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -4133,6 +4221,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: Some(volume),
+                common_between: None,
                 volume: None,
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -4147,6 +4236,7 @@ mod tests {
                 inner: StubBackend::new(),
                 distance: None,
                 common_volume: None,
+                common_between: None,
                 volume: Some(volume),
                 volume_calls: 0,
                 volume_error: 0.0,
@@ -4202,6 +4292,9 @@ mod tests {
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            if let Some(between) = self.common_between {
+                return Err(GeometryError::new("no boolean tells").with_between(between));
+            }
             self.common_volume
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted common_volume"))
         }
@@ -4369,6 +4462,75 @@ mod tests {
         let report = discharge(&d, &mut b);
         assert_eq!(report.results[0].status, Status::Fail);
         assert!(report.has_hard_failure());
+    }
+
+    // Value: protects=an interference that is only known to lie between two values passes or fails only where
+    // both and all between them do, and the report names the two; fails_when=the middle of the two is taken
+    // for the measurement (0.992 to 1.004 mm³ passed an allowance of 1 mm³), or `==` is left open where the
+    // whole range meets it; why_new=no measurement had a range before; seam=verdict_between, decided,
+    // within_result; no_claim=how such a range is measured
+    #[test]
+    fn an_interference_between_two_values_decides_only_where_both_agree() {
+        for (allowed, between, want) in [
+            ("<= 1.0", [0.992, 1.004], Status::Indeterminate),
+            ("<= 1.0", [0.95, 0.97], Status::Pass),
+            ("<= 1.0", [1.2, 1.3], Status::Fail),
+            ("<= 0.0", [61.8, 61.94], Status::Fail),
+            ("< 1.0", [0.95, 0.97], Status::Pass),
+            ("< 1.0", [0.9, 1.1], Status::Indeterminate),
+            ("< 1.0", [1.2, 1.3], Status::Fail),
+            (">= 1.0", [1.2, 1.3], Status::Pass),
+            (">= 1.0", [0.9, 1.1], Status::Indeterminate),
+            (">= 1.0", [0.95, 0.97], Status::Fail),
+            ("> 1.0", [1.2, 1.3], Status::Pass),
+            ("> 1.0", [0.9, 1.1], Status::Indeterminate),
+            ("> 1.0", [0.95, 0.97], Status::Fail),
+            ("== 1.0", [0.99995, 1.00005], Status::Pass),
+            ("== 1.0", [0.99995, 1.1], Status::Indeterminate),
+            ("== 1.0", [0.9, 1.00005], Status::Indeterminate),
+            ("== 1.0", [0.9, 1.1], Status::Indeterminate),
+            ("== 1.0", [1.1, 1.2], Status::Fail),
+            ("== 1.0", [0.8, 0.9], Status::Fail),
+        ] {
+            let d = design_of(&two_gear_program(&format!(
+                "interference(g1, g2) {allowed}"
+            )));
+            let mut b = FakeBackend::with_common_volume(1.0);
+            b.common_between = Some(between);
+            let result = &discharge(&d, &mut b).results[0];
+            assert_eq!(
+                result.status, want,
+                "{between:?} {allowed}: {}",
+                result.detail
+            );
+            // The pairs of one body, one of them known only so.
+            let pred = result_predicate(&d);
+            let pair = SolidOverlap {
+                error: 0.5 * (between[1] - between[0]),
+                ..shares(0, 1, 0.5 * (between[0] + between[1]))
+            };
+            let within = within_result(&d.obligations[0], &pred, &[pair], None, None);
+            assert_eq!(
+                within.status, want,
+                "{between:?} {allowed}: {}",
+                within.detail
+            );
+            let both = format!("between {} and {}", trim(between[0]), trim(between[1]));
+            assert!(within.detail.contains(&both), "{}", within.detail);
+            for r in [result, &within] {
+                let told = want != Status::Indeterminate;
+                assert!(!told || r.detail.contains(&both), "{}", r.detail);
+                // (One of the two that were measured.)
+                let shown = r
+                    .measured
+                    .map(|m| between.map(|end| (m - end).abs() < 1e-12));
+                assert_eq!(shown.is_some_and(|[low, high]| low || high), told, "{r:?}");
+            }
+        }
+    }
+
+    fn result_predicate(d: &Design) -> ObligationPredicate {
+        d.obligations[0].predicate.clone().expect("a predicate")
     }
 
     #[test]

@@ -1,12 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Wave 3 regression tests for `occt-inttools`, `occt-bopds`, and `occt-bop`:
-//! 1. `drum_pushed_aslant_boundary_probes`: near-singular `SurfaceOfLinearExtrusion` pcurve
-//!    projection fallback (`AlgoTools2D::make_pcurve_on_face`) preventing 4 mm tolerance blowup
-//!    when `lean = 90 * (1 ± 1e-6)` degrees.
-//! 2. `trimmed_wline_validity_and_tangent_vertex_snap`: verifying `FaceFace` preserves long WLines
-//!    with out-of-domain clamped endpoints (trimmed by `LineConstructor`) while rejecting spurious
-//!    un-converged stubs, and snaps lone dangling interior tangent WLine endpoints to verified
-//!    boundary corner vertices on `S1 ∩ S2`.
+//! A drum that is pushed into a plate at a right angle and 0.0001 degrees beside it: the surface that its rim sweeps
+//! folds along the push, and the curves on it must still lie on it. The right volume and area come from the drawing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -164,7 +158,7 @@ fn drum_pushed_aslant_boundary_probes() {
             assert_eq!(*cnt, 2, "lean={lean_deg}: edge {eid} has usage {cnt} != 2");
         }
 
-        // No vertex tolerance blowup (was 4.0..7.5 mm before extrusion pcurve fallback).
+        // No vertex got a tolerance of millimetres.
         for vi in 1..=verts.extent() {
             let v = Vertex::from_shape_unchecked(verts.find_key(vi).clone());
             let tol = bt::tolerance_vertex(&v);

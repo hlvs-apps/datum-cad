@@ -3684,7 +3684,7 @@ disambiguation.
 | E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became an OCCT shaded render — the code is now unused |
 | E0416 | — | (stub) `render_shaded() is unrenderable without a real kernel` (the `datum draw --color` OCCT shaded-render op on a no-OCCT build) |
-| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, or a face that is missing or should not be there) |
+| E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, a face that is missing or should not be there, or a line in which two faces cross that was lost) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
 | E0421 | `a gear's helix angle must be at most 45°` | the same |
 | E0422 | `a box's x, y and z extents must all be positive` / `a cylinder's diameter and height must both be positive` / `a bore_hole's diameter must be positive` | the same |
@@ -4059,7 +4059,8 @@ disambiguation.
   separate their positions, or model the assembly so each member has a unique centroid/volume; a genuinely
   symmetric pair has no canonical "first", so the ambiguity is a real modeling decision, not a tool bug.
 - **`E0467` (geom): cut removed all material (empty result).** A `cut(base, tool)` whose `tool` **fully
-  contains** the `base` removes everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
+  contains** the `base`, or lies nearly in one place with an equal one (closer than about 0.001 mm), removes
+  everything, leaving a null/empty solid. `lower_cut` MEASURES the finished
   body with the real kernel and rejects a zero-volume result rather than emit a silent empty body (the
   no-silent-failures invariant — mirroring the shim's `BRepAlgoAPI_Cut` `IsDone()` guard). **Fix:** shrink
   the `tool`, or `move`/`rotate` it so it only overlaps the part of the `base` you mean to remove. (A `tool`
@@ -4341,15 +4342,29 @@ disambiguation.
     (a sheet in an imported STEP file) has no volume to compare; the faces of its solids are still checked.
   - **Faces.** The kernel splits the operands' faces where they meet and keeps or drops each piece. A piece
     outside the other operands has to bound a `fuse`, a piece inside them has to bound an `intersect`, and
-    so on. One point of every piece is compared with the other operands, unless it lies within 0.001 mm of
-    their surface.
+    so on. One point of every piece is compared with the other operands. Where it lies within 0.001 mm of
+    their surface, two points 0.005 mm beside the piece are looked up in the operands and in the result. At
+    an edge that the boolean made, the faces have to meet: a way from the one to the other that leads more
+    than 0.1 mm away from them is a gap.
+  - **Lines.** Where two faces cross, one line has to cut both, and of the pieces on either side of it one
+    bounds the result. The places are found without the kernel. What two faces hold between them beside a
+    lost line counts from 0.002 mm; a line may run up to 0.1 mm beside the place. Where faces come so close
+    in so many places that not all could be looked at, where a line runs along an edge of a face and points
+    beside it do not tell, and where edges were drawn (below), the volume of the result has to be the one that
+    the operands' surfaces give without a boolean.
+
   - **What the operands share**, where one of them is made of triangles (a tessellated STEP) or of as small
     plane faces (a gear). It is measured on the faces, without a boolean, and the volume of the result has to
     be what follows from it.
 
   A result that is an open surface is no solid either, unless an operand was one.
 
-  The message names the boolean and the volume, or the operand and a point on the face. It has four causes:
+  A boolean that fails one of the first three tests is made again with edges drawn across the faces
+  where they cross, up to 7 times (fewer where hundreds of faces come near each other). It is an error only
+  when none of them is right.
+
+  The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
+  It has four causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
     each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
     group returned without it. The message then says so and names the operand. **Fix:** weld the group with
@@ -4359,8 +4374,8 @@ disambiguation.
   - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose
     all that they share. The message gives both volumes. **Fix:** bring the part as a STEP file with surfaces.
   - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
-    coincide. **Fix:** change how the operands meet, so that their walls no longer run almost into each
-    other: let them overlap further, end one at the other's end face instead of a little inside it, or make
+    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands
+    meet, so that their walls no longer run almost into each other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
   A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`

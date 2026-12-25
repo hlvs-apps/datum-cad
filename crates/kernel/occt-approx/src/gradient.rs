@@ -14,6 +14,7 @@
 //! Bezier Gradient's per-point errors and average error are 0; the functions keep the gradient and value of the
 //! last successful least-squares fit when a later fit fails (BFGS then sees stale values, as in OCCT).
 
+pub(crate) use occt_gp::{cmax, cmin};
 use crate::app_par_curves::{Constraint, ConstraintCouple, MultiBSpCurve, MultiCurve};
 use crate::error::{Error, Result};
 use crate::least_square::LeastSquare;
@@ -23,24 +24,6 @@ use occt_math::{Bfgs, MultipleVarFunction, MultipleVarFunctionWithGradient, Vect
 
 /// RealEpsilon()
 const REAL_EPSILON: f64 = f64::EPSILON;
-
-/// std::max / std::min with their NaN behaviour (the first argument unless the comparison holds).
-#[inline]
-pub(crate) fn cmax(a: f64, b: f64) -> f64 {
-    if a < b {
-        b
-    } else {
-        a
-    }
-}
-#[inline]
-pub(crate) fn cmin(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
 
 /// AppParCurves_Function::FirstConstraint / LastConstraint: the constraint of the couple at `point`; when none
 /// matches, the constraint of the last couple (OCCT's loop leaves `Cons` at the last value read).

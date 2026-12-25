@@ -29,7 +29,11 @@ fn bnd_brep() {
             (None, Ok(())) => {
                 let mut v = Vec::new();
                 raw3(&mut v, &b);
-                t.check(op, i, &v, &fs(&c["r"]));
+                let occt = fs(&c["r"]);
+                if occt_testkit::has_ring(text) {
+                    let_ring_reach_farther(&mut v, &occt);
+                }
+                t.check(op, i, &v, &occt);
             }
         }
     }

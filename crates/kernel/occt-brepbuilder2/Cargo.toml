@@ -14,15 +14,17 @@ occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
 occt-bnd = { path = "../occt-bnd" }
 occt-extrema = { path = "../occt-extrema" }
+occt-extrema2 = { path = "../occt-extrema2" }
 occt-convert = { path = "../occt-convert" }
 occt-brepadaptor = { path = "../occt-brepadaptor" }
 occt-classify = { path = "../occt-classify" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
-occt-shapediff = { path = "../occt-shapediff" }
 occt-approx2 = { path = "../occt-approx2" }
 occt-check = { path = "../occt-check" }
+occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

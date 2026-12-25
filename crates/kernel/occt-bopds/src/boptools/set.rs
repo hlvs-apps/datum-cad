@@ -108,9 +108,7 @@ impl ShapeSet {
         }
 
         for sx in &self.shapes {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            sx.hash_same(&mut h);
-            let id = (h.finish() as usize) % self.upper + 1;
+            let id = (sx.hash_code() as usize) % self.upper + 1;
             self.sum = self.sum.wrapping_add(normalized_ids(id, self.nb_shapes));
         }
     }

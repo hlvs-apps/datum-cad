@@ -28,7 +28,6 @@ occt-check = { path = "../occt-check" }
 occt-classify = { path = "../occt-classify" }
 occt-sewing = { path = "../occt-sewing" }
 occt-shapeanalysis = { path = "../occt-shapeanalysis" }
-occt-shapediff = { path = "../occt-shapediff" }
 
 [dev-dependencies]
 occt-testkit = { path = "../occt-testkit" }

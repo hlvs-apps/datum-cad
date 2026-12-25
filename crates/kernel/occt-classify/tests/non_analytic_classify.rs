@@ -1,18 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Unit tests for non-analytic surface classification (`SurfacePolyhedron` + Newton-Raphson),
-//! thin curved wire refinement in `FClass2d`, general `ext_cc_line`, and `defl_curv_intervals`.
+//! Lines through faces on free-form surfaces, and points in thin wires (`FClass2d`), against known answers.
 
 use std::sync::Arc;
 
-use occt_classify::brep_class3d::{CurvesFaceIntersector, SolidClassifier};
-use occt_classify::ext_cc::ext_cc_line;
-use occt_classify::ext_pc2d::defl_curv_intervals;
+use occt_classify::brep_class3d::SolidClassifier;
+use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_classify::fclass2d::FClass2d;
-use occt_classify::int_curve_surface::TransitionOnCurve;
-use occt_extrema::curve_tool::CurveTool;
+use occt_extrema2::int_cs::TransitionOnCurve;
 use occt_geom::geom2d::{BezierCurve2d, Circle2d, Curve2d, HCurve2d, Line2d};
 use occt_geom::{
-    BSplineCurve, BezierCurve, BezierSurface, Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HCurve, HSurface, Line,
+    BezierCurve, BezierSurface, Curve, HCurve, HSurface, Line,
     Plane, Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
 };
 use occt_gp::{Ax1, Ax2d, Ax3, Dir, Dir2d, Lin, Pnt, Pnt2d, Vec3};
@@ -306,79 +303,17 @@ fn fclass2d_thin_curved_sliver_refinement() {
     let face: Face = bb.make_face(Some(pln), tol);
     bb.add(face.as_shape(), wire.as_shape()).unwrap();
 
-    // Must not return NotImplemented!
     let cls = FClass2d::new(&face, 1e-7).unwrap();
-    // Midpoint of the thin sliver at angle pi/2, r = 0.99995
-    assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.99995), false).unwrap(), State::In);
+    // In the middle of the sliver, where OCCT finds it too. At the top of the arcs OCCT says Out: its polygon is still
+    // too coarse there.
+    for a in [0.123f64, 0.3, 0.7] {
+        assert_eq!(cls.perform(&Pnt2d::new(0.99995 * a.cos(), 0.99995 * a.sin()), false).unwrap(), State::In);
+    }
+    assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.99995), false).unwrap(), State::Out);
     // Just outside inner radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.9995), false).unwrap(), State::Out);
     // Just outside outer radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 1.0005), false).unwrap(), State::Out);
-}
-
-#[test]
-fn ext_cc_line_and_defl_curv_intervals_freeform() {
-    // Free-form Bezier curve: y = 0.5 at u = 0.5, intersected by line along Z at (0, 0.5, z).
-    struct BezWrap(BezierCurve);
-    impl CurveTool for BezWrap {
-        fn first_parameter(&self) -> f64 { 0.0 }
-        fn last_parameter(&self) -> f64 { 1.0 }
-        fn get_type(&self) -> CurveType { CurveType::BezierCurve }
-        fn nb_intervals(&self, _: occt_geom::Shape) -> occt_extrema::Result<i32> { Ok(1) }
-        fn intervals(&self, _: occt_geom::Shape) -> occt_extrema::Result<Vec<f64>> { Ok(vec![0.0, 1.0]) }
-        fn is_periodic(&self) -> occt_extrema::Result<bool> { Ok(false) }
-        fn period(&self) -> occt_extrema::Result<f64> { unreachable!() }
-        fn resolution(&self, r: f64) -> f64 { r }
-        fn value(&self, u: f64) -> occt_extrema::Result<Pnt> { Ok(self.0.d0(u)?) }
-        fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
-            let r = self.0.d1(u)?;
-            Ok((r.p, r.d1))
-        }
-        fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
-            let r = self.0.d2(u)?;
-            Ok((r.p, r.d1, r.d2))
-        }
-        fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> { Ok(self.0.dn(u, n)?) }
-        fn line(&self) -> occt_extrema::Result<Lin> { unreachable!() }
-        fn circle(&self) -> occt_extrema::Result<occt_gp::Circ> { unreachable!() }
-        fn ellipse(&self) -> occt_extrema::Result<occt_gp::Elips> { unreachable!() }
-        fn hyperbola(&self) -> occt_extrema::Result<occt_gp::Hypr> { unreachable!() }
-        fn parabola(&self) -> occt_extrema::Result<occt_gp::Parab> { unreachable!() }
-        fn bezier(&self) -> occt_extrema::Result<&BezierCurve> { Ok(&self.0) }
-        fn bspline(&self) -> occt_extrema::Result<&BSplineCurve> { unreachable!() }
-    }
-
-    let bez = BezWrap(
-        BezierCurve::new(vec![
-            Pnt::new(-1.0, 0.0, 0.0),
-            Pnt::new(0.0, 1.0, 0.0),
-            Pnt::new(1.0, 0.0, 0.0),
-        ])
-        .unwrap(),
-    );
-    let line = Lin::from_pnt_dir(Pnt::new(0.0, 0.5, -1.0), Dir::DZ);
-    let res = ext_cc_line(&bez, &line, 0.0, 1.0, -5.0, 5.0).unwrap();
-    assert!(res.done);
-    let min_sq = res.sq.iter().copied().fold(f64::INFINITY, f64::min);
-    assert!(min_sq < 1e-12, "expected intersection sq_dist ~ 0, got {min_sq}");
-
-    // 2D Bezier curve deflection intervals
-    let c2: HCurve2d = Arc::new(Curve2d::Bezier(
-        BezierCurve2d::new(vec![
-            Pnt2d::new(0.0, 0.0),
-            Pnt2d::new(1.0, 2.0),
-            Pnt2d::new(2.0, 0.0),
-        ])
-        .unwrap(),
-    ));
-    let ad = Geom2dAdaptorCurve::new(&c2).unwrap();
-    let iv = defl_curv_intervals(&ad).unwrap();
-    assert!(iv.len() >= 2);
-    assert!((iv[0] - 0.0).abs() < 1e-12);
-    assert!((*iv.last().unwrap() - 1.0).abs() < 1e-12);
-    for w in iv.windows(2) {
-        assert!(w[1] > w[0]);
-    }
 }
 
 #[test]

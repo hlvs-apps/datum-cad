@@ -20,8 +20,11 @@ const PIPI: f64 = PI + PI;
 const NEGATIVE_RESOLUTION: f64 = -precision::REAL_EPSILON;
 const RESOLUTION: f64 = precision::REAL_SMALL;
 
-extern "C" {
-    fn sincos(x: f64, sin: *mut f64, cos: *mut f64);
+mod c {
+    extern "C" {
+        pub fn sincos(x: f64, sin: *mut f64, cos: *mut f64);
+        pub fn asinh(x: f64) -> f64;
+    }
 }
 
 /// glibc `sincos(x)` -> (sin x, cos x).
@@ -36,11 +39,10 @@ extern "C" {
 /// the two pointers, which point to live, aligned, exclusively borrowed locals.
 #[inline]
 pub fn sin_cos(x: f64) -> (f64, f64) {
-    let mut s = 0.0;
-    let mut c = 0.0;
+    let (mut sin, mut cos) = (0.0, 0.0);
     // SAFETY: see above.
-    unsafe { sincos(x, &mut s, &mut c) };
-    (s, c)
+    unsafe { c::sincos(x, &mut sin, &mut cos) };
+    (sin, cos)
 }
 
 /// `sin(x)` as a lone libm `sin` call, where OCCT's binary calls `sin` (not `sincos`). LLVM merges `sin(x)` and
@@ -95,38 +97,10 @@ pub(crate) fn epsilon(v: f64) -> f64 {
     }
 }
 
-/// glibc's `asinh` (sysdeps/ieee754/dbl-64/s_asinh.c, fdlibm). Rust's `f64::asinh` is computed differently, so the
-/// port reproduces the C library function OCCT calls, on top of `ln`/`ln_1p`/`sqrt`, which do call glibc.
+/// `asinh` of the C library, which OCCT calls. Rust's `f64::asinh` is computed differently.
 pub(crate) fn asinh(x: f64) -> f64 {
-    // fdlibm's ln2 = 6.93147180559945286227e-01, the same double as LN_2.
-    const LN2: f64 = std::f64::consts::LN_2;
-    const HUGE: f64 = 1.0e300;
-    let hx = (x.to_bits() >> 32) as u32;
-    let ix = hx & 0x7fff_ffff;
-    if ix < 0x3e30_0000 {
-        // |x| < 2**-28
-        if HUGE + x > 1.0 {
-            return x;
-        }
-    }
-    let w = if ix > 0x41b0_0000 {
-        // |x| > 2**28
-        if ix >= 0x7ff0_0000 {
-            return x + x;
-        }
-        x.abs().ln() + LN2
-    } else {
-        let xa = x.abs();
-        if ix > 0x4000_0000 {
-            // 2**28 > |x| > 2.0
-            (2.0 * xa + 1.0 / ((xa * xa + 1.0).sqrt() + xa)).ln()
-        } else {
-            // 2.0 > |x| > 2**-28
-            let t = xa * xa;
-            (xa + t / (1.0 + (1.0 + t).sqrt())).ln_1p()
-        }
-    };
-    w.copysign(x)
+    // SAFETY: a pure function of one number.
+    unsafe { c::asinh(x) }
 }
 
 /// ElCLib::InPeriod: U brought into [UFirst, UFirst + period).

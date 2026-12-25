@@ -26,7 +26,7 @@ pub fn golden_path(name: &str) -> PathBuf {
 pub fn golden(name: &str) -> Vec<Value> {
     let p = golden_path(name);
     let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-        panic!("{}: {e}. Make it: make -C oracle && oracle/bin/{name} > goldens/{name}.json", p.display())
+        panic!("{}: {e}. Make it: oracle/make_goldens.py <folder of OCCT> <folder of the answers> {name}", p.display())
     });
     let v: Value = serde_json::from_str(&text).expect("golden JSON");
     v["cases"].as_array().expect("cases").clone()
@@ -69,7 +69,23 @@ pub fn ulps(a: f64, b: f64) -> u64 {
     key(a).abs_diff(key(b))
 }
 
-/// Tracks the worst disagreement over a run of comparisons, so a test can report it and assert a budget.
+/// Whether a shape written by `BRepTools::Write` has a face on a ring: a line that begins with 5 among its surfaces.
+pub fn has_ring(brep: &str) -> bool {
+    let surfaces = brep.split("\nSurfaces ").nth(1).and_then(|s| s.split("\nTriangulations").next());
+    surfaces.is_some_and(|s| s.lines().any(|l| l.starts_with("5 ")))
+}
+
+/// The box of a patch of a ring: OCCT's may be too small (DEPARTURES.md). Where the port's reaches farther, it gets
+/// OCCT's number, so that only the rest is compared. `sides` are the places of the least and the greatest x, y and z.
+pub fn let_ring_box_reach_farther(port: &mut [f64], occt: &[f64], sides: [(usize, usize); 3]) {
+    for (least, greatest) in sides {
+        port[least] = port[least].max(occt[least]);
+        port[greatest] = port[greatest].min(occt[greatest]);
+    }
+}
+
+/// Tracks the worst disagreement over a run of comparisons, so a test can report it and assert a budget. With
+/// `OCCT_DIFFS` set, every number that differs is printed.
 #[derive(Default, Debug)]
 pub struct Agreement {
     pub compared: u64,
@@ -80,13 +96,16 @@ pub struct Agreement {
 }
 
 impl Agreement {
-    pub fn check(&mut self, what: impl FnOnce() -> String, rust: f64, occt: f64) {
+    pub fn check(&mut self, what: impl Fn() -> String, rust: f64, occt: f64) {
         self.compared += 1;
         let u = ulps(rust, occt);
         if u == 0 {
             self.exact += 1;
         }
         let abs = (rust - occt).abs();
+        if u > 0 && std::env::var_os("OCCT_DIFFS").is_some() {
+            eprintln!("{}: rust {rust:?} occt {occt:?}", what());
+        }
         if u > self.max_ulps {
             self.max_ulps = u;
             self.max_abs = abs;

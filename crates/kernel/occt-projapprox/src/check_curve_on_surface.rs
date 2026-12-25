@@ -246,7 +246,8 @@ struct SpanCache<const D: usize> {
 impl<const D: usize> SpanCache<D> {
     #[inline(always)]
     fn eval(&self, x: f64) -> Option<[f64; D]> {
-        if x >= self.lo_safe && x <= self.hi_safe {
+        // The adaptor takes the next span at the end of this one.
+        if x >= self.lo_safe && x <= self.hi_safe && self.cache.is_cache_valid(x) {
             let local = (x - self.span_start) / self.span_length;
             Some(self.cache.d0_local(local))
         } else {
@@ -438,16 +439,14 @@ impl<'a> TargetFunc<'a> {
         Some(-p1.square_distance(&p2))
     }
 
+    /// The value is that of `eval_value`, as in OCCT: points that come with derivatives differ in the last digits.
     fn eval_derive(&self, x: f64, want_d2: bool) -> Option<(f64, f64, Option<f64>)> {
-        if !self.check_param(x) {
-            return None;
-        }
+        let f = self.eval_value(x)?;
         if !want_d2 {
             let r1 = self.c1.d1(x).ok()?;
             let r2 = self.c2.d1(x).ok()?;
             let v1 = Vec3::from_points(&r1.p, &r2.p);
             let v2 = r2.d1 - r1.d1;
-            let f = -r1.p.square_distance(&r2.p);
             Some((f, -2.0 * v1.dot(&v2), None))
         } else {
             let r1 = self.c1.d2(x).ok()?;
@@ -455,7 +454,6 @@ impl<'a> TargetFunc<'a> {
             let v1 = Vec3::from_points(&r1.p, &r2.p);
             let v2 = r2.d1 - r1.d1;
             let v3 = r2.d2 - r1.d2;
-            let f = -r1.p.square_distance(&r2.p);
             let d1 = -2.0 * v1.dot(&v2);
             let d2 = -2.0 * (v2.square_magnitude() + v1.dot(&v3));
             Some((f, d1, Some(d2)))

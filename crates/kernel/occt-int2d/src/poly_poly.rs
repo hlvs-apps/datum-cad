@@ -1,13 +1,11 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! IntCurve_IntPolyPolyGen (two-curve path) as instantiated by Geom2dInt_GInter
-//! (Geom2dInt_TheIntPCurvePCurveOfGInter), with its helpers ported privately: IntCurve_Polygon2dGen,
+//! IntCurve_IntPolyPolyGen (Geom2dInt_TheIntPCurvePCurveOfGInter, HLRBRep_TheIntPCurvePCurveOfCInter), with its helpers ported privately: IntCurve_Polygon2dGen,
 //! IntCurve_DistBetweenPCurvesGen, IntCurve_ExactIntersectionPoint, Intf_InterferencePolygon2d,
-//! Intf_SectionPoint and Intf_TangentZone. The self-intersection path is not ported.
+//! Intf_SectionPoint and Intf_TangentZone.
 
-use crate::curve_tool::{proj_find_parameter, CurveTool};
+use crate::curve_tool::{proj_find_parameter, InterCurve};
 use crate::error::{Error, Result};
 use crate::intres2d::{Domain, Intersection, IntersectionPoint, IntersectionSegment, Position, Transition};
-use crate::pconic::ParCurve;
 use crate::tool::{determine_transition, determine_transition_tan};
 use occt_bnd::BndBox2d;
 use occt_gp::{precision, Dir2d, Lin2d, Pnt2d, Vec2d, XY};
@@ -62,7 +60,7 @@ fn calcul_region(x: f64, y: f64, x1: f64, x2: f64, y1: f64, y2: f64) -> i32 {
 }
 
 impl Polygon2d {
-    fn new(c: &CurveTool, t_nb_pts: i32, d: &Domain, tol: f64) -> Result<Self> {
+    fn new<C: InterCurve + ?Sized>(c: &C, t_nb_pts: i32, d: &Domain, tol: f64) -> Result<Self> {
         let size = if t_nb_pts < 3 { 6 } else { t_nb_pts + t_nb_pts } as usize;
         let nb_pts = if t_nb_pts < 3 { 3 } else { t_nb_pts };
         let mut p = Polygon2d {
@@ -131,7 +129,7 @@ impl Polygon2d {
         self.index[i as usize] as usize
     }
 
-    fn compute_with_box(&mut self, c: &CurveTool, other: &BndBox2d) -> Result<()> {
+    fn compute_with_box<C: InterCurve + ?Sized>(&mut self, c: &C, other: &BndBox2d) -> Result<()> {
         if self.bx.is_out(other) {
             self.nb_pnt_in = 2;
             self.bx.set_void();
@@ -289,6 +287,12 @@ impl Polygon2d {
             self.nb_pnt_in - 1
         }
     }
+    /// AutoIntersectionIsPossible()
+    fn auto_intersection_is_possible(&self) -> bool {
+        let edge = |i: i32| Vec2d::from_points(&self.pnts[self.idx(i - 1)], &self.pnts[self.idx(i)]);
+        let vref = edge(2);
+        (3..=self.nb_pnt_in).any(|i| edge(i).dot(&vref) < 0.0)
+    }
     #[inline]
     fn inf_parameter(&self) -> f64 {
         self.params[self.idx(1)]
@@ -425,17 +429,18 @@ impl TangentZone {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// Intf_InterferencePolygon2d (two polygons)
+// Intf_InterferencePolygon2d
 
 struct InterferencePolygon2d {
     spoins: Vec<SectionPoint>,
     tzones: Vec<TangentZone>,
     tolerance: f64,
+    self_intf: bool,
 }
 
 impl InterferencePolygon2d {
     fn new(o1: &Polygon2d, o2: &Polygon2d) -> Result<Self> {
-        let mut s = InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance: 0.0 };
+        let mut s = InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance: 0.0, self_intf: false };
         if !o1.bx.is_out(&o2.bx) {
             s.tolerance = o1.deflection_over_estimation() + o2.deflection_over_estimation();
             if s.tolerance == 0.0 {
@@ -445,6 +450,43 @@ impl InterferencePolygon2d {
             s.clean();
         }
         Ok(s)
+    }
+
+    /// Intf_InterferencePolygon2d(Obje): the polygon against itself.
+    fn new_self(o: &Polygon2d) -> Result<Self> {
+        let mut tolerance = o.deflection_over_estimation() * 2.0;
+        if tolerance == 0.0 {
+            tolerance = epsilon(1000.0);
+        }
+        let mut s = InterferencePolygon2d { spoins: Vec::new(), tzones: Vec::new(), tolerance, self_intf: true };
+        s.interference_self(o)?;
+        s.clean();
+        Ok(s)
+    }
+
+    fn interference_self(&mut self, o: &Polygon2d) -> Result<()> {
+        let n = o.nb_segments();
+        let d = o.deflection_over_estimation();
+        for i1 in 1..=n {
+            let mut bso = BndBox2d::default();
+            let (p1b, p1e) = o.segment(i1)?;
+            bso.add_pnt(&p1b);
+            bso.add_pnt(&p1e);
+            bso.enlarge(d);
+            if !o.bx.is_out(&bso) {
+                for i2 in i1 + 1..=n {
+                    let mut bst = BndBox2d::default();
+                    let (p2b, p2e) = o.segment(i2)?;
+                    bst.add_pnt(&p2b);
+                    bst.add_pnt(&p2e);
+                    bst.enlarge(d);
+                    if !bso.is_out(&bst) {
+                        self.intersect(i1, i2, &p1b, &p1e, &p2b, &p2e);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn interference(&mut self, o1: &Polygon2d, o2: &Polygon2d) -> Result<()> {
@@ -541,6 +583,9 @@ impl InterferencePolygon2d {
 
     #[allow(clippy::too_many_arguments)]
     fn intersect(&mut self, i_obje1: i32, i_obje2: i32, beg_o: &Pnt2d, end_o: &Pnt2d, beg_t: &Pnt2d, end_t: &Pnt2d) {
+        if self.self_intf && (i_obje1 - i_obje2).abs() <= 1 {
+            return;
+        }
         let tolerance = self.tolerance;
         let mut nbpi: usize = 0;
         // OCCT's arrays hold 8 doubles, indexed from 1; a little slack keeps the rare 8th entry in bounds.
@@ -816,8 +861,7 @@ impl InterferencePolygon2d {
                 // (OCCT also stores parOSP/parTSP in parO[1]/parT[1], never read afterwards.)
                 the_pi[0] = SectionPoint::new(pnt_at(par_osp), Edge, i_obje1, par_osp, Edge, i_obje2, par_tsp, sin_teta);
             }
-            let contains = self.spoins.iter().any(|s| the_pi[0].is_equal(s));
-            if !contains {
+            if self.self_intf || !self.spoins.iter().any(|s| the_pi[0].is_equal(s)) {
                 self.spoins.push(the_pi[0]);
             }
         } else if nbpi >= 2 {
@@ -884,13 +928,13 @@ impl InterferencePolygon2d {
 // ------------------------------------------------------------------------------------------------------------
 // IntCurve_DistBetweenPCurvesGen, IntCurve_ExactIntersectionPoint
 
-struct DistBetweenPCurves<'a> {
-    c1: &'a CurveTool<'a>,
-    c2: &'a CurveTool<'a>,
+struct DistBetweenPCurves<'a, C: InterCurve + ?Sized> {
+    c1: &'a C,
+    c2: &'a C,
     err: Option<Error>,
 }
 
-impl DistBetweenPCurves<'_> {
+impl<C: InterCurve + ?Sized> DistBetweenPCurves<'_, C> {
     fn keep<T: Default>(&mut self, r: Result<T>) -> T {
         match r {
             Ok(v) => v,
@@ -904,7 +948,7 @@ impl DistBetweenPCurves<'_> {
     }
 }
 
-impl FunctionSet for DistBetweenPCurves<'_> {
+impl<C: InterCurve + ?Sized> FunctionSet for DistBetweenPCurves<'_, C> {
     fn nb_variables(&self) -> i32 {
         2
     }
@@ -922,7 +966,7 @@ impl FunctionSet for DistBetweenPCurves<'_> {
     }
 }
 
-impl FunctionSetWithDerivatives for DistBetweenPCurves<'_> {
+impl<C: InterCurve + ?Sized> FunctionSetWithDerivatives for DistBetweenPCurves<'_, C> {
     fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> bool {
         let r = self.c1.d1(x[1]);
         let (_, t) = self.keep(r);
@@ -949,10 +993,10 @@ impl FunctionSetWithDerivatives for DistBetweenPCurves<'_> {
     }
 }
 
-struct ExactIntersectionPoint<'a> {
+struct ExactIntersectionPoint<'a, C: InterCurve + ?Sized> {
     nbroots: i32,
     my_tol: f64,
-    fct_dist: DistBetweenPCurves<'a>,
+    fct_dist: DistBetweenPCurves<'a, C>,
     tolerance_vector: Vector,
     binf: Vector,
     bsup: Vector,
@@ -961,8 +1005,8 @@ struct ExactIntersectionPoint<'a> {
     an_error_occurred: bool,
 }
 
-impl<'a> ExactIntersectionPoint<'a> {
-    fn new(c1: &'a CurveTool<'a>, c2: &'a CurveTool<'a>, tol: f64) -> Self {
+impl<'a, C: InterCurve + ?Sized> ExactIntersectionPoint<'a, C> {
+    fn new(c1: &'a C, c2: &'a C, tol: f64) -> Self {
         let mut tv = Vector::new(1, 2);
         tv[1] = c1.eps_x();
         tv[2] = c2.eps_x();
@@ -1152,12 +1196,12 @@ fn domain_position(p: &Pnt2d, d: &Domain) -> Result<Position> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn head_or_end_point(
+fn head_or_end_point<C: InterCurve + ?Sized>(
     d1: &Domain,
-    c1: &CurveTool,
+    c1: &C,
     tu: f64,
     d2: &Domain,
-    c2: &CurveTool,
+    c2: &C,
     tv: f64,
     tol_conf: f64,
     int_pt: &mut IntersectionPoint,
@@ -1263,17 +1307,54 @@ fn head_or_end_point(
     }
 }
 
+/// The parameter ranges a tangent zone covers on the two curves: (Inf, Sup) on each.
+fn zone_ranges(zone: &TangentZone, poly1: &Polygon2d, poly2: &Polygon2d) -> ((f64, f64), (f64, f64)) {
+    let param = |poly: &Polygon2d, mut seg: i32, mut pol: f64| {
+        if seg > poly.nb_segments() {
+            seg -= 1;
+            pol = 1.0;
+        }
+        if seg <= 0 {
+            seg = 1;
+            pol = 0.0;
+        }
+        poly.approx_param_on_curve(seg, pol)
+    };
+    let mut r = ((f64::MAX, -f64::MAX), (f64::MAX, -f64::MAX));
+    let widen = |r: &mut (f64, f64), x: f64| {
+        if r.0 > x {
+            r.0 = x;
+        }
+        if r.1 < x {
+            r.1 = x;
+        }
+    };
+    for p in &zone.result {
+        widen(&mut r.0, param(poly1, p.index_o2, p.param_obje));
+        widen(&mut r.1, param(poly2, p.index_t2, p.param_tool));
+    }
+    r
+}
+
+/// The ends of the zone on the second curve, first the one that lies by the zone's start on the first curve.
+fn zone_v_order<C: InterCurve + ?Sized>(c1: &C, c2: &C, inf1: f64, inf2: f64, sup2: f64) -> Result<(f64, f64)> {
+    let p1 = c1.value(inf1)?;
+    let distmemesens = p1.square_distance(&c2.value(inf2)?);
+    let distdiffsens = p1.square_distance(&c2.value(sup2)?);
+    Ok(if distmemesens > distdiffsens { (sup2, inf2) } else { (inf2, sup2) })
+}
+
 impl IntPolyPoly {
     pub(crate) fn new() -> Self {
         IntPolyPoly { base: Intersection::default(), dom1: Domain::default(), dom2: Domain::default(), min_pnt_nb: 20 }
     }
 
     /// Perform(C1, D1, C2, D2, TolConf, Tol)
-    pub(crate) fn perform(
+    pub(crate) fn perform<C: InterCurve + ?Sized>(
         &mut self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         the_tol_conf: f64,
         the_tol: f64,
@@ -1335,12 +1416,106 @@ impl IntPolyPoly {
         Ok(())
     }
 
+    /// SetMinNbSamples(theMinNbSamples)
+    pub(crate) fn set_min_nb_samples(&mut self, n: i32) {
+        self.min_pnt_nb = n;
+    }
+
+    /// Perform(C1, D1, TolConf, Tol): the curve against itself.
+    pub(crate) fn perform_self<C: InterCurve + ?Sized>(&mut self, c1: &C, d1: &Domain, the_tol_conf: f64, the_tol: f64) -> Result<()> {
+        self.base.reset_fields();
+        self.dom1 = *d1;
+        self.dom2 = *d1;
+        let tol = if the_tol < TOL_MINI { TOL_MINI } else { the_tol };
+        let tol_conf = if the_tol_conf < TOL_CONF_MINI { TOL_CONF_MINI } else { the_tol_conf };
+        self.base.done = false;
+        // Twice the points of the curve; OCCT calls this with NbIter = 0 only.
+        let nbsamples = c1.nb_samples(d1.first_parameter()?, d1.last_parameter()?)? * 2;
+        let mut poly1 = Polygon2d::new(c1, nbsamples, d1, tol)?;
+        if !poly1.auto_intersection_is_possible() {
+            self.base.done = true;
+            return Ok(());
+        }
+        if poly1.deflection_over_estimation() < tol_conf {
+            poly1.set_deflection_over_estimation(tol_conf);
+        }
+        let inter_pp = InterferencePolygon2d::new_self(&poly1)?;
+        let mut eip = ExactIntersectionPoint::new(c1, c1, tol_conf);
+        let sp = &inter_pp.spoins;
+        // OCCT bubble-sorts the indices by the two segments; equal ones keep their order.
+        let key = |i: usize| (sp[i].index_o2, sp[i].index_t2);
+        let mut tri: Vec<usize> = (0..sp.len()).collect();
+        tri.sort_by_key(|&i| key(i));
+        for (k, &i) in tri.iter().enumerate() {
+            if tri.get(k + 1).is_some_and(|&n| key(n) == key(i)) {
+                continue;
+            }
+            let spnt = &sp[i];
+            let (mut seg1, mut on1) = (spnt.index_o2, spnt.param_obje);
+            let (mut seg2, mut on2) = (spnt.index_t2, spnt.param_tool);
+            if (seg1 - seg2).abs() <= 1 {
+                continue;
+            }
+            eip.perform(&poly1, &poly1, &mut seg1, &mut seg2, &mut on1, &mut on2)?;
+            if eip.nbroots < 1 {
+                continue;
+            }
+            let (u, v) = (eip.root[1], eip.root[2]);
+            let (mut p1, mut tan1) = c1.d1(u)?;
+            let (p2, mut tan2) = c1.d1(v)?;
+            let mut dist = p1.distance(&p2);
+            let eps_x1 = 10.0 * c1.eps_x();
+            if (u - v).abs() <= eps_x1 {
+                dist = tol_conf + 1.0;
+            }
+            self.base.done = true;
+            if self
+                .base
+                .points()
+                .iter()
+                .any(|p| (u - p.param_on_first()).abs() <= eps_x1 && (v - p.param_on_second()).abs() <= eps_x1)
+            {
+                dist = tol_conf + 1.0;
+            }
+            if dist <= tol_conf {
+                let pos1 = domain_position(&p1, &self.dom1)?;
+                let pos2 = domain_position(&p2, &self.dom2)?;
+                let mut trans1 = Transition::default();
+                let mut trans2 = Transition::default();
+                if !determine_transition_tan(pos1, &tan1, &mut trans1, pos2, &tan2, &mut trans2) {
+                    let mut n1 = Vec2d::new(0.0, 0.0);
+                    let mut n2 = Vec2d::new(0.0, 0.0);
+                    (p1, tan1) = c1.d2(u, &mut n1)?;
+                    (_, tan2) = c1.d2(v, &mut n2)?;
+                    determine_transition(pos1, &mut tan1, &n1, &mut trans1, pos2, &mut tan2, &n2, &mut trans2);
+                }
+                self.base.insert(IntersectionPoint::new(p1, u, v, trans1, trans2, false));
+            }
+        }
+        for zone in &inter_pp.tzones {
+            let ((inf1, sup1), (inf2, sup2)) = zone_ranges(zone, &poly1, &poly1);
+            let (mut poly_u_inf, mut poly_u_sup) = (inf1, sup1);
+            let (mut poly_v_inf, mut poly_v_sup) = zone_v_order(c1, c1, inf1, inf2, sup2)?;
+            let (pt_seg1, _, _) = self.zone_end(c1, d1, c1, d1, &mut poly_u_inf, &mut poly_v_inf, inf1, sup1, inf2, sup2)?;
+            if (poly_u_inf - poly_u_sup).abs() <= c1.eps_x() || (poly_v_inf - poly_v_sup).abs() <= c1.eps_x() {
+                continue;
+            }
+            let (pt_seg2, tan1, tan2) =
+                self.zone_end(c1, d1, c1, d1, &mut poly_u_sup, &mut poly_v_sup, inf1, sup1, inf2, sup2)?;
+            let oppos = tan1.dot(&tan2) <= 0.0;
+            let seg = if inf1 > sup1 { (pt_seg2, pt_seg1) } else { (pt_seg1, pt_seg2) };
+            self.base.append_segment(IntersectionSegment::new(seg.0, seg.1, oppos, false));
+        }
+        self.base.done = true;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn perform_iter(
+    fn perform_iter<C: InterCurve + ?Sized>(
         &mut self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -1402,11 +1577,11 @@ impl IntPolyPoly {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn find_intersect(
+    fn find_intersect<C: InterCurve + ?Sized>(
         &mut self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         tol_conf: f64,
         tol: f64,
@@ -1478,58 +1653,9 @@ impl IntPolyPoly {
         }
 
         for zone in &inter_pp.tzones {
-            let mut sup2 = -f64::MAX;
-            let mut sup1 = -f64::MAX;
-            let mut inf2 = f64::MAX;
-            let mut inf1 = f64::MAX;
-            for spnt1 in &zone.result {
-                let mut seg = spnt1.index_o2;
-                let mut pol = spnt1.param_obje;
-                if seg > poly1.nb_segments() {
-                    seg -= 1;
-                    pol = 1.0;
-                }
-                if seg <= 0 {
-                    seg = 1;
-                    pol = 0.0;
-                }
-                let pu = poly1.approx_param_on_curve(seg, pol);
-                let mut seg = spnt1.index_t2;
-                let mut pol = spnt1.param_tool;
-                if seg > poly2.nb_segments() {
-                    seg -= 1;
-                    pol = 1.0;
-                }
-                if seg <= 0 {
-                    seg = 1;
-                    pol = 0.0;
-                }
-                let pv = poly2.approx_param_on_curve(seg, pol);
-                if inf1 > pu {
-                    inf1 = pu;
-                }
-                if inf2 > pv {
-                    inf2 = pv;
-                }
-                if sup1 < pu {
-                    sup1 = pu;
-                }
-                if sup2 < pv {
-                    sup2 = pv;
-                }
-            }
-            let mut poly_u_inf = inf1;
-            let mut poly_u_sup = sup1;
-            let mut poly_v_inf = inf2;
-            let mut poly_v_sup = sup2;
-            let p1 = c1.value(poly_u_inf)?;
-            let p2 = c2.value(poly_v_inf)?;
-            let distmemesens = p1.square_distance(&p2);
-            let p2 = c2.value(poly_v_sup)?;
-            let distdiffsens = p1.square_distance(&p2);
-            if distmemesens > distdiffsens {
-                std::mem::swap(&mut poly_v_inf, &mut poly_v_sup);
-            }
+            let ((inf1, sup1), (inf2, sup2)) = zone_ranges(zone, poly1, poly2);
+            let (mut poly_u_inf, mut poly_u_sup) = (inf1, sup1);
+            let (mut poly_v_inf, mut poly_v_sup) = zone_v_order(c1, c2, inf1, inf2, sup2)?;
             if ((poly1.deflection_over_estimation() > tol_conf) || (poly2.deflection_over_estimation() > tol_conf))
                 && (nb_iter < NBITER_MAX_POLYGON)
             {
@@ -1560,11 +1686,11 @@ impl IntPolyPoly {
     /// One end of a tangent zone: positions, projection of the free end, transitions. Returns the point and the
     /// tangents as left by the transition computation.
     #[allow(clippy::too_many_arguments)]
-    fn zone_end(
+    fn zone_end<C: InterCurve + ?Sized>(
         &self,
-        c1: &CurveTool,
+        c1: &C,
         d1: &Domain,
-        c2: &CurveTool,
+        c2: &C,
         d2: &Domain,
         pu: &mut f64,
         pv: &mut f64,
@@ -1578,11 +1704,11 @@ impl IntPolyPoly {
         let pos1 = domain_position(&p1, &self.dom1)?;
         let pos2 = domain_position(&p2, &self.dom2)?;
         if pos1 == Position::Middle && pos2 != Position::Middle {
-            *pu = proj_find_parameter(c1.0, &p2, d1.first_parameter()?, d1.last_parameter()?)?;
+            *pu = proj_find_parameter(c1, &p2, d1.first_parameter()?, d1.last_parameter()?)?;
         } else if (pos1 != Position::Middle && pos2 == Position::Middle) || (inf1 - sup1).abs() > (inf2 - sup2).abs() {
-            *pv = proj_find_parameter(c2.0, &p1, d2.first_parameter()?, d2.last_parameter()?)?;
+            *pv = proj_find_parameter(c2, &p1, d2.first_parameter()?, d2.last_parameter()?)?;
         } else {
-            *pu = proj_find_parameter(c1.0, &p2, d1.first_parameter()?, d1.last_parameter()?)?;
+            *pu = proj_find_parameter(c1, &p2, d1.first_parameter()?, d1.last_parameter()?)?;
         }
         let mut trans1 = Transition::default();
         let mut trans2 = Transition::default();
@@ -1599,11 +1725,11 @@ impl IntPolyPoly {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn get_intersection(
-    c1: &CurveTool,
+fn get_intersection<C: InterCurve + ?Sized>(
+    c1: &C,
     t1f: f64,
     t1l: f64,
-    c2: &CurveTool,
+    c2: &C,
     t2f: f64,
     t2l: f64,
     tol_conf: f64,

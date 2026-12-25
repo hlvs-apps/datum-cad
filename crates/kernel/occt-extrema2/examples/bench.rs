@@ -4,8 +4,6 @@
 //! of 5 runs. Also Extrema_ExtCS and Extrema_ExtSS on the first "cs" / "ss" record of every case of
 //! goldens/extrema2_cs.json / extrema2_ss.json (pair: `E2_BENCH=1 oracle/bin/extrema2_cs` / `extrema2_ss`, which
 //! print their timing on stderr). `cargo run --release -p occt-extrema2 --example bench`
-use occt_extrema2::brep_extrema::DistShapeShape;
-use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_extrema2::ext_cc::ExtCC;
 use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::ext_ss::ExtSS;
@@ -97,17 +95,6 @@ fn main() {
             Ok(e) if e.is_done() && e.nb_ext().unwrap() > 0 => e.square_distance(1).unwrap(),
             _ => 0.0,
         }
-    });
-
-    let mut dss = Vec::new();
-    for case in occt_testkit::golden("extrema2_dss").iter().take(60) {
-        let s1 = occt_topo::brep_tools::read(case["brep1"].as_str().unwrap()).unwrap().shape;
-        let s2 = occt_topo::brep_tools::read(case["brep2"].as_str().unwrap()).unwrap().shape;
-        dss.push((s1, s2));
-    }
-    bench_once("DistShapeShape (first 60)", &dss, |(s1, s2)| match DistShapeShape::new(s1, s2, ExtFlag::MinMax, ExtAlgo::Grad, 1) {
-        Ok(d) if d.is_done() => d.value().unwrap_or(0.0),
-        _ => 0.0,
     });
 
     let pole_spline = |e: &[f64]| -> Curve {

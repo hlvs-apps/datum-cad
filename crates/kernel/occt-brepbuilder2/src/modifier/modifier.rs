@@ -3,8 +3,7 @@
 //! gives, sharing what is not modified. Same traversal order as OCCT (TopExp maps for vertices, edges, faces;
 //! the recursive Rebuild over TopoDS_Iterator), so the new shape's sub-shapes and their order are OCCT's.
 //!
-//! Not ported: the mesh branches (no meshes in occt-topo), progress indicators (never interrupted here), and
-//! the mutable-input mode (BRepTools_Modifier(true), used by no API ported here).
+//! Not ported: progress indicators (never interrupted here), and the mutable-input mode (BRepTools_Modifier(true), used by no API ported here).
 
 use std::sync::Arc;
 
@@ -39,6 +38,8 @@ pub struct Modifier {
     has_new_geom: MapOfShape,
     non_upd_face: MapOfShape,
     done: bool,
+    /// SetMutableInput: vertices that get no new geometry stay the ones of the input.
+    pub mutable_input: bool,
 }
 
 fn set_shape_flags(inp: &Shape, out: &Shape) {
@@ -116,7 +117,9 @@ impl Modifier {
         self.create_new_vertices(&mve, m)?;
         self.fill_new_curve_info(&mef, m)?;
         self.fill_new_surface_info(m)?;
-        self.create_other_vertices(&mve, &mef, m)?;
+        if !self.mutable_input {
+            self.create_other_vertices(&mve, &mef, m)?;
+        }
         let shape = self.shape.clone();
         self.rebuild(&shape, m)?;
         let mut r = self.image(&shape);
@@ -292,6 +295,15 @@ impl Modifier {
                     }
                     b.natural_restriction(&face(&result), bt::natural_restriction(&face(s)))?;
                 }
+                if let Some(t) = m.new_triangulation(&face(s))? {
+                    if rebuild {
+                        b.update_face_triangulation(&face(&result), Some(t), true)?;
+                    } else {
+                        result = b.make_face_triangulation(Some(t)).into_shape();
+                        result.set_location(s.location().clone());
+                    }
+                    rebuild = true;
+                }
             }
             ShapeEnum::Edge => {
                 if let Some(nc) = self.nc_info.seek(s) {
@@ -310,6 +322,15 @@ impl Modifier {
                     result.set_location(s.location().clone());
                     b.same_parameter(&edge(&result), bt::same_parameter(&edge(s)))?;
                     b.same_range(&edge(&result), bt::same_range(&edge(s)))?;
+                }
+                if let Some(p) = m.new_polygon(&edge(s))? {
+                    if rebuild {
+                        b.update_edge_polygon3d(&edge(&result), Some(p), s.location())?;
+                    } else {
+                        result = b.make_edge_polygon3d(Some(p))?.into_shape();
+                        result.set_location(s.location().clone());
+                    }
+                    rebuild = true;
                 }
             }
             _ => {}
@@ -369,7 +390,7 @@ impl Modifier {
                     }
                     let mut lv = vertex(&self.image(v.as_shape()));
                     lv.set_orientation(vtxrelat);
-                    if !lv.is_same(v.as_shape()) {
+                    if self.mutable_input || !lv.is_same(v.as_shape()) {
                         b.update_vertex_on_edge(&lv, param, &edge(&result), tol)?;
                     }
                     ex.next();
@@ -483,6 +504,25 @@ impl Modifier {
                         b.update_vertex_on_edge(&lv, param, &edge(&self.image(e.as_shape())), tol)?;
                         ex2.next();
                     }
+                }
+            }
+            // The polygons on the triangulation, two of them for a seam.
+            let mut p1 = m.new_polygon_on_triangulation(&e, &fc)?;
+            let mut p2 = None;
+            if occt_brepbuilder::tools::is_really_closed(&e, &fc) {
+                p2 = m.new_polygon_on_triangulation(&edge(&e.as_shape().reversed()), &fc)?;
+                if p1.is_none() {
+                    p1 = p2.take();
+                }
+            }
+            if p1.is_some() {
+                let (t, loc) = bt::triangulation(&face(result));
+                if p2.is_none() {
+                    b.update_edge_polygon_on_triangulation(&new_e, p1, t.as_ref(), &loc)?;
+                } else if e.orientation() == Orientation::Forward {
+                    b.update_edge_polygons_on_triangulation(&new_e, p1, p2, t.as_ref(), &loc)?;
+                } else {
+                    b.update_edge_polygons_on_triangulation(&new_e, p2, p1, t.as_ref(), &loc)?;
                 }
             }
             ex.next();
