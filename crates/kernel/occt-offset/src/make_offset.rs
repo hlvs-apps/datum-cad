@@ -342,6 +342,9 @@ impl MakeOffset {
             sew.add(&self.offset_shape)?;
             sew.perform()?;
             self.offset_shape = sew.sewed_shape().clone();
+            if self.offset_shape.is_null() {
+                return Err(Error::NullObject("BRepOffset_MakeOffset::MakeOffsetShape"));
+            }
             // The shape is expected to be closed after sewing.
             self.offset_shape.set_closed(true);
             self.make_solid()?;

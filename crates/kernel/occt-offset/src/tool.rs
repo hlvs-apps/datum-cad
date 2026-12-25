@@ -174,6 +174,10 @@ pub fn put_in_bounds(f: &Face, e: &Edge, c2d: &mut HCurve2d) -> Result<()> {
     if periodic == [false, false] {
         return Ok(());
     }
+    // A face without edges has no bounds.
+    if !Explorer::find(f, ShapeEnum::Edge).more() {
+        return Ok(());
+    }
     let (umin, umax, vmin, vmax) = find_period(f)?;
     for (in_v, min, max) in [(false, umin, umax), (true, vmin, vmax)] {
         if !periodic[in_v as usize] {

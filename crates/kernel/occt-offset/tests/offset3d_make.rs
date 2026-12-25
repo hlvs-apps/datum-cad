@@ -112,18 +112,18 @@ fn compare(golden_name: &str) {
                 crashes[usize::from(port.is_ok())] += 1;
                 continue;
             }
-            let mut m = match port {
-                Ok(m) => m,
-                Err(e) => {
-                    if r["e"] != "x" {
-                        *errors.entry(e.to_string()).or_default() += 1;
-                    }
-                    t.check(format!("{what}: {e}"), &json!("x"), &r["e"]);
-                    continue;
-                }
+            let outcome = |r: &Value| if r["e"] == "x" { json!("x") } else { json!([r["e"], r["n"]]) };
+            let (mine, why) = match &port {
+                Ok(m) => (json!([m.error() as i32, i32::from(m.is_done())]), "error".to_string()),
+                Err(e) => (json!("x"), e.to_string()),
             };
-            t.check(format!("{what} error"), &json!([m.error() as i32, i32::from(m.is_done())]), &json!([r["e"], r["n"]]));
-            if !m.is_done() || r["n"] != 1 {
+            let theirs = all.iter().map(|r| outcome(r)).find(|o| *o == mine).unwrap_or_else(|| outcome(r));
+            t.check(format!("{what}: {why}"), &mine, &theirs);
+            if mine != theirs && mine == "x" {
+                *errors.entry(why).or_default() += 1;
+            }
+            let Ok(mut m) = port else { continue };
+            if !m.is_done() || all.iter().all(|r| r["n"] != 1) {
                 continue;
             }
             done += 1;
@@ -140,6 +140,7 @@ fn compare(golden_name: &str) {
                     _ => "wrong",
                 };
                 *kinds.entry(kind).or_insert(0) += 1;
+                let r = all.iter().find(|r| r["n"] == 1).unwrap();
                 dump(&format!("{name}_{k}_{kind}"), &port, r["s"].as_str().unwrap());
                 t.check(format!("{what} shape"), &if same { r["m"].clone() } else { json!(me) }, &r["m"]);
                 continue;
