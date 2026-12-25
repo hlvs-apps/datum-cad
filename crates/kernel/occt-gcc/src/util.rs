@@ -9,18 +9,29 @@ use occt_gp::{Ax22d, Ax2d, Circ2d, Dir2d, Elips2d, Hypr2d, Parab2d, Vec2d, XY};
 /// gp::Resolution()
 pub(crate) const RESOLUTION: f64 = REAL_SMALL;
 
+/// The most entries an [`Arr1`] grows to.
+const MOST: usize = 64;
+
 /// NCollection_Array1<T>(1, n). OCCT leaves the entries unwritten and does not check the index; here they start at
-/// their default and an index outside is an error.
+/// their default. OCCT writes past the end when there are more solutions than it made room for; here the array grows. A
+/// read outside is an error.
 #[derive(Clone, Debug)]
-pub(crate) struct Arr1<T>(Vec<T>);
+pub(crate) struct Arr1<T> {
+    entries: Vec<T>,
+    /// What an entry holds that was never written.
+    unwritten: T,
+}
 
 impl<T: Copy + Default> Arr1<T> {
     pub(crate) fn new(n: i32) -> Self {
-        Arr1(vec![T::default(); n.max(0) as usize])
+        Arr1 {
+            entries: vec![T::default(); n.max(0) as usize],
+            unwritten: T::default(),
+        }
     }
     #[inline]
     pub(crate) fn at(&self, i: i32) -> Result<T> {
-        self.0.get((i - 1) as usize).copied().ok_or(Error::OutOfRange)
+        self.entries.get((i - 1) as usize).copied().ok_or(Error::OutOfRange)
     }
     #[inline]
     pub(crate) fn set(&mut self, i: i32, v: T) -> Result<()> {
@@ -29,15 +40,20 @@ impl<T: Copy + Default> Arr1<T> {
     }
     #[inline]
     pub(crate) fn at_mut(&mut self, i: i32) -> Result<&mut T> {
-        self.0.get_mut((i - 1) as usize).ok_or(Error::OutOfRange)
+        let i = usize::try_from(i).unwrap_or(0);
+        if i > self.entries.len() && i <= MOST {
+            self.entries.resize(i, self.unwritten);
+        }
+        self.entries.get_mut(i.wrapping_sub(1)).ok_or(Error::OutOfRange)
     }
     /// Init(v)
     pub(crate) fn init(&mut self, v: T) {
-        self.0.fill(v);
+        self.entries.fill(v);
+        self.unwritten = v;
     }
     /// Upper()
     pub(crate) fn upper(&self) -> i32 {
-        self.0.len() as i32
+        self.entries.len() as i32
     }
 }
 

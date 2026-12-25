@@ -10,6 +10,7 @@ use occt_geom::Geom2dAdaptorCurve;
 use occt_gp::{Pnt2d, Vec2d};
 
 use super::Geometry;
+use crate::bisector::Rules;
 use crate::{Error, Result};
 
 /// MAT2d_Connexion: a segment from an item of one line to an item of another.
@@ -80,7 +81,7 @@ const NO_LINE: Error = Error::NoSuchObject("MAT2d_MiniPath: no connexion of the 
 
 impl MiniPath {
     /// Perform(Figure, IndStart, Sense): the tree from the line `ind_start` on.
-    pub fn new(figure: &[Vec<Geometry>], ind_start: i32, sense: bool) -> Result<MiniPath> {
+    pub fn new(figure: &[Vec<Geometry>], ind_start: i32, sense: bool, rules: Rules) -> Result<MiniPath> {
         let nb_lines = figure.len();
         let mut m = MiniPath {
             pool: Vec::new(),
@@ -114,7 +115,22 @@ impl MiniPath {
                     }
                 }
             }
-            let (j, c) = best.ok_or(Error::Failure("MAT2d_MiniPath: a line without a distance"))?;
+            let (mut j, mut c) = best.ok_or(Error::Failure("MAT2d_MiniPath: a line without a distance"))?;
+            if c.item_on_first == 0 && rules == Rules::Repaired {
+                // Nothing but parallel curves between the two sets. OCCT leaves these out, and goes on with an empty
+                // connection.
+                let mut nearest = f64::MAX;
+                for &line1 in &set1 {
+                    for (k, &line2) in set2.iter().enumerate() {
+                        if let Some(p) = parallel_l1_l2(figure, line1 as usize - 1, line2 as usize - 1)? {
+                            if p.distance < nearest {
+                                nearest = p.distance;
+                                (j, c) = (k, p);
+                            }
+                        }
+                    }
+                }
+            }
             set1.push(set2.remove(j));
             m.append(c);
         }
@@ -260,12 +276,6 @@ fn minimum_l1_l2(figure: &[Vec<Geometry>], il1: usize, il2: usize) -> Result<Con
         }
     }
     best.distance = dist.sqrt();
-    if best.item_on_first == 0 {
-        // OCCT leaves out curves that are parallel, and goes on with an empty connection when all are.
-        if let Some(c) = parallel_l1_l2(figure, il1, il2)? {
-            return Ok(c);
-        }
-    }
     Ok(best)
 }
 

@@ -1,8 +1,10 @@
 // gce and GC: every constructor on the same points, directions and numbers.
 // Case: {"a": four points, two directions, a vector, four numbers, three 2D points, two 2D directions, two numbers and a
-//        flag, "r": {"<class>.<arguments>": [0, value...] or [gce_ErrorType] or [-1] when OCCT throws}}.
+//        flag, "r": {"<class>.<arguments>": [0, value...] or [gce_ErrorType] or [-1] when OCCT throws or [-3] when it
+//        crashes}}.
 // A status that is no gce_ErrorType was never written.
-// Argument: number of cases (default 25).
+// Arguments: number of cases (default 25), seed, and the exponent of ten up to which sizes grow and shrink from case to
+// case; with one, points are also all but on a line or all but the same.
 #include "geom2d_common.hxx"
 #include <GC_MakeArcOfCircle.hxx>
 #include <GC_MakeArcOfCircle2d.hxx>
@@ -29,6 +31,9 @@
 #include <Geom_TrimmedCurve.hxx>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <gce_MakeCirc.hxx>
 #include <gce_MakeCirc2d.hxx>
 #include <gce_MakeCone.hxx>
@@ -89,6 +94,21 @@ struct Case {
   std::string s;
   template <class F> void operator()(const char *name, F f) {
     V r;
+    // Geom_RectangularTrimmedSurface::SetTrim calls itself without end on numbers that are none.
+    if (std::strstr(name, "MakeTrimmed")) {
+      std::fflush(stdout);
+      pid_t child = fork();
+      if (!child) {
+        try { f(r); } catch (Standard_Failure &) {}
+        _exit(0);
+      }
+      int end;
+      waitpid(child, &end, 0);
+      if (end) {
+        s += (s.empty() ? "\"" : ",\"") + std::string(name) + "\":[-3]";
+        return;
+      }
+    }
     try {
       f(r);
     } catch (Standard_Failure &) {
@@ -114,25 +134,33 @@ template <class M, class... A> void make(V &r, const A &...a) {
 
 int main(int argc, char **argv) {
   int n = argc > 1 ? std::atoi(argv[1]) : 25;
-  Rng g(20261229);
+  Rng g(argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 20261229);
+  int sizes = argc > 3 ? std::atoi(argv[3]) : 0;
+  double size = 1;
   oracle::Out out;
   out.begin("gce");
   auto whole = [&] { return (double)(g.next() % 9) - 4; };
-  auto num = [&] { return g.next() % 2 ? whole() : g.uniform(-5, 5); };
+  auto num = [&] { return size * (g.next() % 2 ? whole() : g.uniform(-5, 5)); };
   for (int c = 0; c < n; c++) {
+    if (sizes) size = std::pow(10., (double)(g.next() % (2 * sizes + 1)) - sizes);
     gp_Pnt P[4];
     for (auto &p : P) p = gp_Pnt(num(), num(), num());
     if (g.next() % 8 == 0) P[1] = P[0];
     if (g.next() % 8 == 0) P[2] = P[1];
     if (g.next() % 8 == 0) P[2] = gp_Pnt(0.5 * (P[0].XYZ() + P[1].XYZ()));
     if (g.next() % 8 == 0) P[3] = P[2];
+    if (sizes) {
+      static const double off[] = {1e-300, 1e-160, 1e-16, 1e-12, 1e-9, 1e-7, 1e-5};
+      double o = off[g.next() % 7];
+      for (int i = 1; i < 4; i++) if (g.next() % 6 == 0) P[i].Translate(gp_Vec(o, g.next() % 2 * o, 0));
+    }
     auto dir = [&]() -> gp_Dir {
       double x = whole(), y = whole(), z = whole();
       return x || y || z ? gp_Dir(x, y, z) : gp_Dir(g.uniform(0.1, 1), g.uniform(-1, 1), g.uniform(-1, 1));
     };
     gp_Dir D = dir(), X = dir();
     if (D.IsParallel(X, 1e-6)) X = std::abs(D.X()) < 0.5 ? gp_Dir(1, 0, 0) : gp_Dir(0, 1, 0);
-    gp_Vec T(num(), num(), g.uniform(0.1, 2));
+    gp_Vec T(num(), num(), size * g.uniform(0.1, 2));
     double r1 = g.next() % 6 ? std::abs(num()) : num(), r2 = g.next() % 6 ? std::abs(num()) : num(), ang = g.uniform(-0.2, 1.7), d = num();
     gp_Pnt2d p[3];
     for (auto &q : p) q = gp_Pnt2d(num(), num());
@@ -140,7 +168,8 @@ int main(int argc, char **argv) {
     if (g.next() % 8 == 0) p[2] = p[1];
     if (g.next() % 8 == 0) p[2] = p[0];
     if (g.next() % 8 == 0) p[2] = gp_Pnt2d(0.5 * (p[0].XY() + p[1].XY()));
-    gp_Dir2d e1(num() + 0.01, num()), e2(num() + 0.01, num());
+    auto plain = [&] { return g.next() % 2 ? whole() : g.uniform(-5, 5); };
+    gp_Dir2d e1(plain() + 0.01, plain()), e2(plain() + 0.01, plain());
     double u = num(), w = num();
     bool sense = g.next() % 2;
     V a;

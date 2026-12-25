@@ -159,10 +159,10 @@ impl Builder {
         if !self.is_authorized(e1, e2)? {
             return Ok(Edge::default());
         }
-        // The edges as the face has them, the first one first.
-        let Some((mut ee1, mut ee2)) = self.connected(&v) else {
-            return Ok(Edge::default());
-        };
+        // The edges as the face has them, the first one first. As in OCCT it does not matter whether more than two meet
+        // at the vertex: the corner between the first two is cut.
+        let (mut ee1, mut ee2);
+        (self.status, ee1, ee2) = find_connected_edges(&self.new_face, &v);
         if ee1.is_same(e2) {
             let orient = ee1.orientation();
             ee1 = ee2;
@@ -258,13 +258,9 @@ impl Builder {
 
     /// Sets the status by ChFi2d::FindConnectedEdges on the new face and returns the edges.
     fn connected(&mut self, v: &Vertex) -> Option<(Edge, Edge)> {
-        let r = find_connected_edges(&self.new_face, v);
-        self.status = if r.is_some() {
-            Status::IsDone
-        } else {
-            Status::ConnexionError
-        };
-        r
+        let (e1, e2);
+        (self.status, e1, e2) = find_connected_edges(&self.new_face, v);
+        (self.status == Status::IsDone).then_some((e1, e2))
     }
 
     /// Whether the corner between the edges may get a fillet or a chamfer; NotAuthorized if not.
@@ -365,8 +361,9 @@ impl Builder {
             return Ok(common);
         };
 
-        let new1 = rebuilt_edge(kind, &e1, &basis1, &common, &connection1)?;
-        let new2 = rebuilt_edge(kind, &e2, &basis2, &common, &connection2)?;
+        let mut made = None;
+        let new1 = rebuilt_edge(kind, &e1, &basis1, &common, &connection1, &mut made)?;
+        let new2 = rebuilt_edge(kind, &e2, &basis2, &common, &connection2, &mut made)?;
 
         let b = BRepBuilder;
         let new_wire = b.make_wire();
@@ -398,7 +395,8 @@ impl Builder {
         Ok(MakeFace::surface_wire(&plane(&p), w, true)?.face_result()?.clone())
     }
 
-    /// BuildNewWire: the outline with the new edge between what is left of its two edges.
+    /// BuildNewWire: the outline with the new edge between what is left of its two edges. As in OCCT all edges of the
+    /// face go into one wire, so a face with holes becomes an invalid one.
     #[allow(clippy::too_many_arguments)]
     fn build_new_wire(
         &mut self,
@@ -837,7 +835,17 @@ fn build_new_edge(e1: &Edge, old_extr: &Vertex, new_extr: &Vertex) -> Result<(Ed
 
 /// The edge `e` with its end at the removed fillet or chamfer back at the corner: the edge of the first face when the
 /// other end is that edge's too.
-fn rebuilt_edge(kind: Kind, e: &Edge, basis: &Edge, common: &Vertex, connection: &Vertex) -> Result<Edge> {
+///
+/// `made` is what OCCT's one BRepLib_MakeEdge holds: an edge that cannot be built leaves the one built before it there,
+/// and OCCT takes that. It happens on an outline of two edges, where the common vertex may be the wrong one.
+fn rebuilt_edge(
+    kind: Kind,
+    e: &Edge,
+    basis: &Edge,
+    common: &Vertex,
+    connection: &Vertex,
+    made: &mut Option<Edge>,
+) -> Result<Edge> {
     let (first_vertex, last_vertex) = top_exp::vertices(e, false);
     let (v1, v2) = top_exp::vertices(basis, false);
     let v = if v1.is_same(common) { v2 } else { v1 };
@@ -854,16 +862,21 @@ fn rebuilt_edge(kind: Kind, e: &Edge, basis: &Edge, common: &Vertex, connection:
     let curve = tool::curve(e)
         .0
         .ok_or(Error::NullObject("ChFi2d_Builder: an edge without a 3D curve"))?;
-    let made = MakeEdgeP::curve_vertices(&curve, a, b)?;
+    let make_edge = MakeEdgeP::curve_vertices(&curve, a, b)?;
+    let edge = match (make_edge.edge(), &*made) {
+        (Err(_), Some(before)) => before.clone(),
+        (edge, _) => edge?.clone(),
+    };
+    *made = Some(edge.clone());
     let like = if kind == Kind::Fillet { e } else { basis };
-    Ok(made
-        .edge()?
-        .oriented(like.orientation())
-        .located(like.location().clone()))
+    Ok(edge.oriented(like.orientation()).located(like.location().clone()))
 }
 
 /// ComputePoint(V, E, D, Param): the point at the distance `d` from the vertex along the edge, and its parameter.
 fn point_at_distance(v: &Vertex, e: &Edge, d: f64) -> Result<(Pnt, f64)> {
+    if e.is_null() {
+        return Err(Error::NullObject("ChFi2d_Builder: an edge that is not on the face"));
+    }
     let c = BRepAdaptorCurve::new(e)?;
     let (v1, v2) = top_exp::vertices(e, false);
     match c.get_type() {

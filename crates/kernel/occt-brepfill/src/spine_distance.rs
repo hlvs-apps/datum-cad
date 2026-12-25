@@ -1,0 +1,136 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+//! How far a point is from the spine of a parallel: the definition that the pieces of a parallel are held against.
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use occt_bnd::bnd_box2d::BndBox2d;
+use occt_bnd::geom_bnd_lib2d::{add_curve2d, add_curve2d_range};
+use occt_geom::geom2d::{HCurve2d, TrimmedCurve2d};
+use occt_geom::{CurveType, Geom2dAdaptorCurve};
+use occt_gp::{elclib, Dir2d, Pnt2d};
+use occt_mat2d::mat2d::Geometry;
+use occt_topo::{topods, Explorer, Face, Shape, ShapeEnum};
+
+use crate::offset_wire::curve_on_face;
+use crate::trim_edge_tool::distance_to;
+use crate::{Error, Result};
+
+const NO_BOX: Error = Error::Failure("BndLib_Add2dCurve");
+
+/// An edge of a planar face as a curve in the plane.
+pub(crate) struct SpineEdge {
+    pub edge: Shape,
+    pub curve: Geometry,
+    pub adaptor: Geom2dAdaptorCurve,
+    /// The corners of its box.
+    low: [f64; 2],
+    high: [f64; 2],
+}
+
+/// The edges of a planar face.
+pub(crate) struct SpineDistance {
+    pub edges: Vec<SpineEdge>,
+}
+
+impl SpineDistance {
+    pub fn new(spine: &Face) -> Result<SpineDistance> {
+        let mut curves = Vec::new();
+        for edge in Explorer::find(spine, ShapeEnum::Edge) {
+            let (c, f, l) = curve_on_face(&topods::edge(&edge)?, spine)?;
+            curves.push((edge, c, f, l));
+        }
+        Self::from_curves(curves)
+    }
+
+    /// Edges with their curves and the ranges on them.
+    pub fn from_curves(curves: Vec<(Shape, HCurve2d, f64, f64)>) -> Result<SpineDistance> {
+        let mut edges = Vec::with_capacity(curves.len());
+        for (edge, c, f, l) in curves {
+            let c: HCurve2d = Arc::new(TrimmedCurve2d::with_defaults(c, f, l)?.into());
+            let mut b = BndBox2d::default();
+            let adaptor = Geom2dAdaptorCurve::new(&c)?;
+            add_curve2d(&adaptor, 0., &mut b).map_err(|_| NO_BOX)?;
+            let (x1, y1, x2, y2) = b.get().map_err(|_| NO_BOX)?;
+            edges.push(SpineEdge { edge, curve: Geometry::Curve(c), adaptor, low: [x1, y1], high: [x2, y2] });
+        }
+        Ok(SpineDistance { edges })
+    }
+
+    /// The parameters of a curve where it may come nearer to the spine than at the parameters around: all of them if it is
+    /// a line or an arc and the spine too, else some more points stand in for the rest. The curve is about at the
+    /// distance `d` from the spine.
+    pub fn stations(&self, c: &Geom2dAdaptorCurve, f: f64, l: f64, d: f64) -> Result<Vec<f64>> {
+        let kind = c.get_type();
+        let is_simple = |k: CurveType| matches!(k, CurveType::Line | CurveType::Circle);
+        let mut b = BndBox2d::default();
+        add_curve2d_range(c, f, l, 0., &mut b).map_err(|_| NO_BOX)?;
+        let (x1, y1, x2, y2) = b.get().map_err(|_| NO_BOX)?;
+        let mut n = if is_simple(kind) { 3 } else { 16 };
+        let mut r = Vec::new();
+        for e in &self.edges {
+            if x2 < e.low[0] - d || x1 > e.high[0] + d || y2 < e.low[1] - d || y1 > e.high[1] + d {
+                continue;
+            }
+            if !is_simple(e.adaptor.get_type()) || !is_simple(kind) {
+                n = 16;
+                continue;
+            }
+            // The points nearest to the ends of an edge and to the centre of an arc, and those of a circle where it runs
+            // along a line.
+            let mut points = vec![e.adaptor.value(e.adaptor.first_parameter())?, e.adaptor.value(e.adaptor.last_parameter())?];
+            if e.adaptor.get_type() == CurveType::Circle {
+                points.push(*e.adaptor.circle()?.location());
+            }
+            if kind == CurveType::Line {
+                let line = c.line()?;
+                r.extend(points.iter().map(|p| elclib::parameter_lin2d(&line, p)));
+                continue;
+            }
+            let circle = c.circle()?;
+            let centre = *circle.location();
+            if e.adaptor.get_type() == CurveType::Line {
+                let along = *e.adaptor.line()?.direction();
+                points.push(Pnt2d::new(centre.x() - along.y(), centre.y() + along.x()));
+            }
+            for p in points {
+                let u = elclib::parameter_circ2d(&circle, &p);
+                r.extend([u, u + PI]);
+            }
+        }
+        if kind == CurveType::Circle {
+            for u in &mut r {
+                *u = f + (*u - f).rem_euclid(2. * PI);
+            }
+        }
+        r.retain(|u| *u > f && *u < l);
+        r.extend([f, l]);
+        r.extend((0..n).map(|i| f + (l - f) * (f64::from(i) + 0.5) / f64::from(n)));
+        Ok(r)
+    }
+
+    /// Whether the point at the distance `d` from the point `p` of the spine along `n` belongs to the parallel: no other
+    /// point of the spine is nearer to it, nor to a point a little farther. Where parallels lie on each other the second
+    /// does not hold, and nothing is left between them.
+    pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64, tolerance: f64) -> Result<bool> {
+        for at in [d, d + 4. * tolerance] {
+            let q = Pnt2d::new(p.x() + at * n.x(), p.y() + at * n.y());
+            if self.is_nearer(&q, at - tolerance)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a point of an edge is nearer than the distance.
+    pub fn is_nearer(&self, p: &Pnt2d, d: f64) -> Result<bool> {
+        let (x, y) = p.coord();
+        for e in &self.edges {
+            let is_out = x < e.low[0] - d || x > e.high[0] + d || y < e.low[1] - d || y > e.high[1] + d;
+            if !is_out && distance_to(p, &e.curve)? < d {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

@@ -422,6 +422,11 @@ fn compare(golden: &str) {
         for (name, want) in case["r"].as_object().unwrap() {
             let (got, e) = &got[name.as_str()];
             let want = fs(want);
+            // OCCT crashes, or throws on an arc of nothing that runs against its curve (`arc_of_nothing`).
+            let empty = |x: &Vec<f64>| x[0] == 0.0 && x.len() == 9 && (x[2] - x[1]).abs() < 1e-14;
+            if want[0] == -3.0 || want[0] == -1.0 && name.contains("2d.between") && empty(got) {
+                continue;
+            }
             made += (want[0] == 0.0) as usize;
             numbers += want.len();
             // A status that OCCT never wrote.
@@ -457,4 +462,19 @@ fn like_occt() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn like_occt_many() {
     compare("gce_many");
+}
+
+/// Sizes from 1e-4 to 1e4, and points that are all but the same or all but on a line.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn like_occt_other_sizes() {
+    compare("check_gce_many");
+}
+
+/// Two parameters a bit apart whose counterparts on the reversed circle are the same number: OCCT throws.
+#[test]
+fn arc_of_nothing() {
+    let c = Circ2d::new(&Ax2d::new(Pnt2d::new(0.0, 0.0), Dir2d::DX), 2.0, true).unwrap();
+    let arc = MakeArcOfCircle2d::between_parameters(&c, 2.219237056766959, 2.2192370567669593, false);
+    assert!(arc.is_err(), "{:?}", arc.map(|a| a.d0(a.first_parameter())));
 }

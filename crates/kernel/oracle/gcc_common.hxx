@@ -1,7 +1,8 @@
 // Inputs and answers of the Gcc oracles as flat lists of numbers.
 //
 // Case: {"f": "<class>.<arguments>", "a": inputs, "r": answer} or {"f", "a", "e": "<exception class>"},
-// with "crash" for a figure on which OCCT breaks its own memory.
+// with "crash" for a figure on which OCCT breaks its own memory. The goldens are written by unwritten.py, which puts
+// "u" for numbers OCCT never wrote and "uninitialised" for answers whose shape depends on such numbers.
 // Inputs are written in the order of the C++ arguments: a point is x y, a line x y dx dy, a circle x y dx dy sense r
 // (its X axis), a qualified one is followed by its GccEnt_Position, a number is itself.
 // An answer starts with the number of solutions; what an accessor writes follows for every solution, and an accessor
@@ -68,30 +69,31 @@ template <class S> void tangency(V &v, void (S::*g)(const int, double &, double 
 struct Gen {
   Rng r;
   explicit Gen(uint64_t seed) : r(seed) {}
+  virtual ~Gen() = default;
   int pick(int n) { return (int)(r.next() % n); }
-  double coord() {
+  virtual double coord() {
     switch (pick(4)) {
       case 0: return r.uniform(-10, 10);
       case 1: return pick(9) - 4.;
       default: return (pick(13) - 6) * 0.5;
     }
   }
-  double radius() { return pick(3) ? 0.5 * (1 + pick(8)) : r.uniform(0.1, 6); }
-  gp_Pnt2d pnt() { double x = coord(); return gp_Pnt2d(x, coord()); }
-  gp_Dir2d dir() {
+  virtual double radius() { return pick(3) ? 0.5 * (1 + pick(8)) : r.uniform(0.1, 6); }
+  virtual gp_Pnt2d pnt() { double x = coord(); return gp_Pnt2d(x, coord()); }
+  virtual gp_Dir2d dir() {
     switch (pick(3)) {
       case 0: { double a = r.uniform(-3.2, 3.2); return gp_Dir2d(std::cos(a), std::sin(a)); }
       case 1: { int k = pick(4); return gp_Dir2d(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0); }
       default: { int x = pick(7) - 3, y = pick(7) - 3; return x || y ? gp_Dir2d(x, y) : gp_Dir2d(3, 4); }
     }
   }
-  gp_Lin2d lin() { gp_Pnt2d p = pnt(); return gp_Lin2d(p, dir()); }
-  gp_Circ2d circ() { gp_Pnt2d p = pnt(); gp_Dir2d d = dir(); bool s = pick(4) != 0; return gp_Circ2d(gp_Ax2d(p, d), radius(), s); }
+  virtual gp_Lin2d lin() { gp_Pnt2d p = pnt(); return gp_Lin2d(p, dir()); }
+  virtual gp_Circ2d circ() { gp_Pnt2d p = pnt(); gp_Dir2d d = dir(); bool s = pick(4) != 0; return gp_Circ2d(gp_Ax2d(p, d), radius(), s); }
   /// Mostly unqualified (every branch), now and then one the class refuses.
   GccEnt_Position qual() { int k = pick(12); return (GccEnt_Position)(k < 5 ? 0 : k < 7 ? 1 : k < 9 ? 2 : k < 11 ? 3 : 4); }
   GccEnt_QualifiedCirc qcirc() { gp_Circ2d c = circ(); return GccEnt_QualifiedCirc(c, qual()); }
   GccEnt_QualifiedLin qlin() { gp_Lin2d l = lin(); return GccEnt_QualifiedLin(l, qual()); }
-  double tol() { return pick(4) ? 1e-7 : 1e-4; }
+  virtual double tol() { return pick(4) ? 1e-7 : 1e-4; }
 };
 inline void in(V &v, const gp_Circ2d &c) { put(v, c.Location()); put(v, c.XAxis().Direction()); put(v, c.IsDirect() ? 1. : 0.); put(v, c.Radius()); }
 inline void in(V &v, const gp_Lin2d &c) { put(v, c); }
@@ -101,14 +103,15 @@ inline void in(V &v, const GccEnt_QualifiedCirc &c) { in(v, c.Qualified()); put(
 inline void in(V &v, const GccEnt_QualifiedLin &c) { in(v, c.Qualified()); put(v, (double)c.Qualifier()); }
 
 inline oracle::Out out;
-/// What `f` returns, or "" when it crashes: it runs in a process of its own, for OCCT writes past its arrays on some
-/// figures.
+/// What `f` returns, or "" when it crashes or takes more than 20 s: it runs in a process of its own, for OCCT writes
+/// past its arrays on some figures.
 inline std::string apart(const std::function<std::string()> &f) {
   int fd[2];
   if (pipe(fd)) return "";
   std::fflush(stdout);
   pid_t child = fork();
   if (!child) {
+    alarm(20);
     std::string s = f() + "\n";
     for (size_t n = 0; n < s.size();) n += write(fd[1], s.data() + n, s.size() - n);
     _exit(0);
