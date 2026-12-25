@@ -11,7 +11,6 @@
 //! point minus the location) or to a plane (coefficients a, b, c, d of the plane through the location).
 //! Infinite bounds switch the additions and products to OCCT's AddInf / MultInf, as checkBounds does.
 
-use occt_geom::SurfaceType;
 use occt_gp::{precision, Mat, Pnt, Vec3, XYZ};
 use occt_math::integration::{gauss_points, gauss_points_max, gauss_weights};
 use occt_math::vector::Vector;
@@ -106,6 +105,26 @@ pub struct GaussResult {
 pub struct Gauss {
     typ: GaussType,
     inf: bool,
+}
+
+/// The Gauss points of one order in [-1, 1] and their weights.
+struct Points {
+    at: Vector,
+    weight: Vector,
+}
+
+impl Points {
+    fn new(order: i32) -> Points {
+        let mut p = Points { at: Vector::new(1, order), weight: Vector::new(1, order) };
+        gauss_points(order, &mut p.at);
+        gauss_weights(order, &mut p.weight);
+        p
+    }
+    fn set_order(&mut self, order: i32) {
+        if self.at.length() != order {
+            *self = Points::new(order);
+        }
+    }
 }
 
 impl Gauss {
@@ -382,10 +401,7 @@ impl Gauss {
         let nbu = s.u_integration_order().min(gpm());
         let nbv = s.v_integration_order().min(gpm());
         let nbg = nbu.max(nbv);
-        let mut spv = Vector::new(1, nbg);
-        let mut swv = Vector::new(1, nbg);
-        gauss_points(nbg, &mut spv);
-        gauss_weights(nbg, &mut swv);
+        let mut inner = Points::new(nbg);
         let mut inertia = Inertia::default();
         while d.more() {
             if !s.load_edge(&d.value())? {
@@ -395,36 +411,37 @@ impl Gauss {
                     ..Default::default()
                 });
             }
-            let nbc = s.integration_order().min(gpm()).max(nbg);
-            let mut cp = Vector::new(1, nbc);
-            let mut cw = Vector::new(1, nbc);
-            gauss_points(nbc, &mut cp);
-            gauss_weights(nbc, &mut cw);
-            let l1 = s.first_parameter();
-            let l2 = s.last_parameter();
-            let lm = 0.5 * (l2 + l1);
-            let lr = 0.5 * (l2 - l1);
-            let mut ci = Inertia::default();
-            for i in 1..=nbc {
-                let l = lm + lr * cp[i];
-                let (puv, vuv) = s.d12d(l)?;
-                let v = puv.y();
-                u2 = puv.x();
-                let dul = vuv.y() * cw[i];
-                let um = 0.5 * (u2 + u1);
-                let ur = 0.5 * (u2 - u1);
-                let mut li = Inertia::default();
-                for j in 1..=nbg {
-                    let u = self.add(um, self.mult(ur, spv[j]));
-                    let w = dul * swv[j];
-                    let (p, n) = s.normal(u, v)?;
-                    self.s_elementary(&p, &n, loc, w, &mut li);
+            let (pieces, nbc) = s.curve_rule(nbg);
+            let along = Points::new(nbc);
+            for (l1, l2) in pieces {
+                let lm = 0.5 * (l2 + l1);
+                let lr = 0.5 * (l2 - l1);
+                let mut ci = Inertia::default();
+                for i in 1..=nbc {
+                    let l = lm + lr * along.at[i];
+                    let (puv, vuv) = s.d12d(l)?;
+                    let v = puv.y();
+                    u2 = puv.x();
+                    let dul = vuv.y() * along.weight[i];
+                    let (spans, order) = s.u_rule(u1, u2, nbg);
+                    inner.set_order(order);
+                    for (a, b) in spans {
+                        let um = 0.5 * (b + a);
+                        let ur = 0.5 * (b - a);
+                        let mut li = Inertia::default();
+                        for j in 1..=order {
+                            let u = self.add(um, self.mult(ur, inner.at[j]));
+                            let w = dul * inner.weight[j];
+                            let (p, n) = s.normal(u, v)?;
+                            self.s_elementary(&p, &n, loc, w, &mut li);
+                        }
+                        self.mult_inertia(ur, &mut li);
+                        self.add_inertia(&li, &mut ci);
+                    }
                 }
-                self.mult_inertia(ur, &mut li);
-                self.add_inertia(&li, &mut ci);
+                self.mult_inertia(lr, &mut ci);
+                self.add_inertia(&ci, &mut inertia);
             }
-            self.mult_inertia(lr, &mut ci);
-            self.add_inertia(&ci, &mut inertia);
             d.next();
         }
         let _ = u2;
@@ -451,40 +468,43 @@ impl Gauss {
                     ..Default::default()
                 });
             }
-            // OCCT looks at the order in v only. The curve of an extruded face runs in u.
-            let along_curve = if s.surface().get_type() == SurfaceType::SurfaceOfExtrusion { s.u_integration_order() } else { 0 };
-            let nbg = s.integration_order().max(s.v_integration_order()).max(along_curve).min(gpm());
-            let mut gp = Vector::new(1, nbg);
-            let mut gw = Vector::new(1, nbg);
-            gauss_points(nbg, &mut gp);
-            gauss_weights(nbg, &mut gw);
-            let l1 = s.first_parameter();
-            let l2 = s.last_parameter();
-            let lm = 0.5 * (l2 + l1);
-            let lr = 0.5 * (l2 - l1);
-            let mut ci = Inertia::default();
-            for i in 1..=nbg {
-                let l = lm + lr * gp[i];
-                let (puv, vuv) = s.d12d(l)?;
-                // u2 = min(max(u1, u2), _u2) (OCC104)
-                let mut u2 = puv.x();
-                u2 = dmin(dmax(u1, u2), u2max);
-                let v = dmin(dmax(puv.y(), v1), v2);
-                let dul = vuv.y() * gw[i];
-                let um = 0.5 * (u2 + u1);
-                let ur = 0.5 * (u2 - u1);
-                let mut li = Inertia::default();
-                for j in 1..=nbg {
-                    let u = um + ur * gp[j];
-                    let w = dul * gw[j];
-                    let (p, n) = s.normal(u, v)?;
-                    Self::v_elementary(&p, &n, loc, w, c, by_point, &mut li);
+            // OCCT looks at the order in v only here. The curve of an extruded face runs in u.
+            let least = s.v_integration_order().max(s.order_along_extrusion()).min(gpm());
+            let (pieces, nbc) = s.curve_rule(least);
+            let nbg = if pieces.len() == 1 { nbc } else { least };
+            let along = Points::new(nbc);
+            let mut inner = Points::new(nbg);
+            for (l1, l2) in pieces {
+                let lm = 0.5 * (l2 + l1);
+                let lr = 0.5 * (l2 - l1);
+                let mut ci = Inertia::default();
+                for i in 1..=nbc {
+                    let l = lm + lr * along.at[i];
+                    let (puv, vuv) = s.d12d(l)?;
+                    // u2 = min(max(u1, u2), _u2) (OCC104)
+                    let mut u2 = puv.x();
+                    u2 = dmin(dmax(u1, u2), u2max);
+                    let v = dmin(dmax(puv.y(), v1), v2);
+                    let dul = vuv.y() * along.weight[i];
+                    let (spans, order) = s.u_rule(u1, u2, nbg);
+                    inner.set_order(order);
+                    for (a, b) in spans {
+                        let um = 0.5 * (b + a);
+                        let ur = 0.5 * (b - a);
+                        let mut li = Inertia::default();
+                        for j in 1..=order {
+                            let u = um + ur * inner.at[j];
+                            let w = dul * inner.weight[j];
+                            let (p, n) = s.normal(u, v)?;
+                            Self::v_elementary(&p, &n, loc, w, c, by_point, &mut li);
+                        }
+                        self.mult_inertia(ur, &mut li);
+                        self.add_inertia(&li, &mut ci);
+                    }
                 }
-                self.mult_inertia(ur, &mut li);
-                self.add_inertia(&li, &mut ci);
+                self.mult_inertia(lr, &mut ci);
+                self.add_inertia(&ci, &mut inertia);
             }
-            self.mult_inertia(lr, &mut ci);
-            self.add_inertia(&ci, &mut inertia);
             d.next();
         }
         Ok(Self::convert_v(&inertia, c, by_point))
