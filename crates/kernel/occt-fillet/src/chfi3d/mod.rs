@@ -78,3 +78,7 @@ mod walk_tests;
 #[cfg(test)]
 #[path = "../../tests/chfi3d_surf/unit.rs"]
 mod surf_tests;
+
+#[cfg(test)]
+#[path = "../../tests/chfi3d_corner/unit.rs"]
+mod corner_tests;
