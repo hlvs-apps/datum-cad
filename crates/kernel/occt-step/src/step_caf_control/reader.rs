@@ -75,17 +75,16 @@ impl Reader {
 
     /// `Transfer(doc)`: translates all roots of the file. `false`: there was nothing.
     pub fn transfer(&mut self, doc: &mut Document) -> Result<bool> {
-        Ok(self.transfer_root(None, doc)?.is_some())
+        Ok(self.transfer_root(None, doc, false)?.is_some())
     }
 
     /// `TransferOneRoot`: `num` from 1 on.
     pub fn transfer_one_root(&mut self, num: usize, doc: &mut Document) -> Result<bool> {
-        Ok(self.transfer_root(Some(num), doc)?.is_some())
+        Ok(self.transfer_root(Some(num), doc, false)?.is_some())
     }
 
-    /// The protected `Transfer`: one root or all. The labels of what was added. OCCT has all shapes as one for other files that
-    /// this one names; they are not opened here.
-    fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document) -> Result<Option<Vec<Label>>> {
+    /// The protected `Transfer`: one root or all. The labels of what was added. `as_one`: all shapes as one.
+    pub fn transfer_root(&mut self, num: Option<usize>, doc: &mut Document, as_one: bool) -> Result<Option<Vec<Label>>> {
         self.reader.clear_shapes();
         let mut factors = StepFactors::default();
         self.prepare_units(doc, &mut factors);
@@ -157,7 +156,7 @@ impl Reader {
             files.insert(pd, Some(path));
         }
 
-        let shapes = self.reader.shapes().to_vec();
+        let shapes = if as_one { vec![self.reader.one_shape()?] } else { self.reader.shapes().to_vec() };
         let mut labels = Vec::new();
         for shape in &shapes {
             labels.extend(self.add_shape(shape, doc, &new_shapes, &products, &files)?);

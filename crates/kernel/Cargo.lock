@@ -1012,6 +1012,7 @@ dependencies = [
  "occt-brepadaptor",
  "occt-brepbuilder",
  "occt-brepbuilder2",
+ "occt-check",
  "occt-convert",
  "occt-geom",
  "occt-geomint",

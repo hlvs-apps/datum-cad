@@ -2,6 +2,7 @@
 //! heal_run <operation> <folder of the answers> <in.brep> ...: runs an operation of `tests/ops` on each body and
 //! says where it differs from what `oracle/bin/heal_ops` wrote into the folder. With SAVE=<folder> it writes what it got.
 
+#[allow(dead_code, reason = "the tests take more of it")]
 #[path = "../tests/ops/mod.rs"]
 mod ops;
 

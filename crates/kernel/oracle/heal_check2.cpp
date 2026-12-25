@@ -293,6 +293,64 @@ static Patch pole(Rng &r) {
   return {f, area, "pole-" + name + "-" + KIND[kind] + (rest ? "-rest" : "") + (bare ? "-bare" : no_deg ? "-nodeg" : "")};
 }
 
+/// Outlines whose edges lie on each other for a while: a hole at the rim, two holes side by side, a wire that comes back on
+/// its own way. No area is known, for it is not said what they mean.
+static Patch overlap(Rng &r) {
+  On o = surface(r);
+  while (o.pole_lo == o.pole_lo || o.pole_hi == o.pole_hi) o = surface(r);
+  const double su = o.du * (chance(r, 0.7) ? 1 : -1), sv = o.dv * 0.5, cu = o.u0, cv = o.v0;
+  const double off = chance(r, 0.4) ? 0 : std::pow(10., r.uniform(-8, -2)) * (chance(r, 0.5) ? 1 : -1), tilt = chance(r, 0.6) ? 0 : std::pow(10., r.uniform(-8, -2));
+  auto at = [&](double x, double y) { return gp_Pnt2d(cu + su * x / 5, cv + sv * y / 5); };
+  auto line = [&](std::vector<std::pair<double, double>> p) { std::vector<gp_Pnt2d> q; for (auto &x : p) q.push_back(at(x.first, x.second)); if (su < 0) std::reverse(q.begin(), q.end()); std::rotate(q.begin(), q.begin() + r.next() % q.size(), q.end()); return q; };
+  TopoDS_Face f;
+  B.MakeFace(f, o.s, 1e-6);
+  const int k = pick(r, 6);
+  const double a = r.uniform(-4, 0), b = r.uniform(0.5, 4), h = r.uniform(1, 3);
+  std::vector<std::vector<gp_Pnt2d>> w;
+  if (k == 0) { w.push_back(line({{-5, -5}, {5, -5}, {5, 5}, {-5, 5}})); w.push_back(line({{a, -5 + off}, {a, -5 + h}, {b, -5 + h}, {b, -5 + off + tilt}})); }
+  if (k == 1) { w.push_back(line({{-5, -5}, {5, -5}, {5, 5}, {-5, 5}})); w.push_back(line({{0, a}, {-2, a}, {-2, b}, {0, b}})); double c = r.uniform(-4, 1), d = c + r.uniform(1, 3); w.push_back(line({{0 + off, c}, {0 + off + tilt, d}, {3, d}, {3, c}})); }
+  if (k == 2) w.push_back(line({{-5, -5}, {5, -5}, {b, -5 + off}, {b, 0}, {5, 0}, {5, 5}, {-5, 5}}));
+  if (k == 3) w.push_back(line({{-5, -5}, {5, -5}, {5, 5}, {1, 5}, {1, a}, {1 + off, 3}, {0, 3.5}, {0, 5}, {-5, 5}}));
+  if (k == 4) w.push_back(line({{-5, -5}, {5, -5}, {5, 5}, {2, 5}, {2, -5 + off}, {a, -5 + off + tilt}, {a, 5}, {-5, 5}}));
+  if (k == 5) { w.push_back(line({{-5, -5}, {5, -5}, {5, 5}, {-5, 5}})); w.push_back(line({{-5 + off, a}, {-5 + off, b}, {5 + tilt, b}, {5 + tilt, a}})); }
+  const bool wide = chance(r, 0.3);
+  for (const auto &l : w) {
+    TopoDS_Wire x = on_surface(o, l, true);
+    if (wide) for (const auto &v : all(x, TopAbs_VERTEX)) B.UpdateVertex(TopoDS::Vertex(v), std::pow(10., r.uniform(-5, -1.5)));
+    B.Add(f, x);
+  }
+  if (chance(r, 0.3)) f.Reverse();
+  return {f, NONE, std::string("overlap-") + o.name + "-" + std::to_string(k)};
+}
+/// Caps and rings of a ball that is a spline surface, without seam and without the edge at the pole.
+static Patch spline_ball(Rng &r) {
+  gp_Ax3 a(gp_Pnt(r.uniform(-5, 5), r.uniform(-5, 5), 0), any_dir(r), any_dir(r));
+  HS s = GeomConvert::SurfaceToBSplineSurface(new Geom_SphericalSurface(a, r.uniform(3, 8)));
+  if (chance(r, 0.4)) { auto b = occ::down_cast<Geom_BSplineSurface>(s); if (b->IsUPeriodic()) b->SetUNotPeriodic(); }
+  const bool swap = chance(r, 0.4);
+  if (swap) { s = occ::down_cast<Geom_Surface>(s->Copy()); occ::down_cast<Geom_BSplineSurface>(s)->ExchangeUV(); }
+  double u1, u2, v1, v2;
+  s->Bounds(u1, u2, v1, v2);
+  if (swap) { std::swap(u1, v1); std::swap(u2, v2); }
+  const double v = v1 + (v2 - v1) * r.uniform(0.2, 0.8), w = v1 + (v2 - v1) * r.uniform(0.1, 0.9);
+  const int n = chance(r, 0.5) ? 1 : 3;
+  auto round = [&](double y, bool back) {
+    std::vector<gp_Pnt2d> p;
+    for (int i = 0; i <= n; ++i) { double x = u1 + (u2 - u1) * i / n; p.push_back(swap ? gp_Pnt2d(y, x) : gp_Pnt2d(x, y)); }
+    if (back != swap) std::reverse(p.begin(), p.end());
+    return p;
+  };
+  On o{s, 0, 0, 1, 1, false, false, NONE, NONE, ""};
+  TopoDS_Face f;
+  B.MakeFace(f, s, 1e-6);
+  const bool both = chance(r, 0.3) && std::abs(v - w) > (v2 - v1) * 0.05, up = chance(r, 0.5);
+  auto between = [&](double x, double y) { return std::abs(area_left(o, swap ? std::vector<gp_Pnt2d>{{x, u1}, {y, u1}, {y, u2}, {x, u2}} : std::vector<gp_Pnt2d>{{u1, x}, {u2, x}, {u2, y}, {u1, y}})); };
+  double area;
+  if (both) { B.Add(f, on_surface(o, round(std::min(v, w), false), false)); B.Add(f, on_surface(o, round(std::max(v, w), true), false)); area = between(v, w); }
+  else { B.Add(f, on_surface(o, round(v, !up), false)); area = up ? between(v, v2) : between(v1, v); }
+  return {f, area, std::string("splineball-") + (both ? "ring" : "cap") + (swap ? "-turned" : "")};
+}
+
 // ---- designs ----
 
 static S mirrored(const S &s, const gp_Dir &d) { gp_Trsf t; t.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), d)); return BRepBuilderAPI_Transform(s, t, true).Shape(); }
@@ -783,10 +841,10 @@ int main(int argc, char **argv) {
   auto ms = moves();
   auto bs = breaks2(), old = breaks();
   // the single faces come first, several of each seed
-  for (size_t i = 0; i < fs.size() + 9; ++i)
+  for (size_t i = 0; i < fs.size() + 13; ++i)
     for (uint64_t k = from; k < from + n; ++k) {
-      const bool faces = i < 9;
-      const std::string family = faces ? (i < 3 ? "patch" : i < 6 ? "ring" : "pole") : fs[i - 9].first;
+      const bool faces = i < 13;
+      const std::string family = faces ? (i < 3 ? "patch" : i < 6 ? "ring" : i < 9 ? "pole" : i < 12 ? "overlap" : "splineball") : fs[i - 13].first;
       if (!only.empty() && !only.count(family)) continue;
       pid_t p = fork();
       if (p == 0) {
@@ -797,8 +855,8 @@ int main(int argc, char **argv) {
           S s;
           double v = NONE, area = NONE;
           std::string name = family;
-          if (faces) { Patch q = i < 3 ? patch(r) : i < 6 ? ring(r) : pole(r); s = q.s; area = q.area; name = q.name + "-" + std::to_string(i % 3); }
-          else { Design d = fs[i - 9].second(r); s = d.s; v = d.v; if (std::isnan(v) && std::getenv("MEASURED") && !s.IsNull() && !all(s, TopAbs_SOLID).empty()) v = volume(s); }
+          if (faces) { Patch q = i < 3 ? patch(r) : i < 6 ? ring(r) : i < 9 ? pole(r) : i < 12 ? overlap(r) : spline_ball(r); s = q.s; area = q.area; name = q.name + "-" + std::to_string(i % 3); }
+          else { Design d = fs[i - 13].second(r); s = d.s; v = d.v; if (std::isnan(v) && std::getenv("MEASURED") && !s.IsNull() && !all(s, TopAbs_SOLID).empty()) v = volume(s); }
           if (s.IsNull()) _exit(1);
           std::string plain = heal::text(s);
           const Move &m = ms[(k + i) % ms.size()];

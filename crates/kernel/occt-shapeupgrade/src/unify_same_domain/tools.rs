@@ -79,35 +79,6 @@ pub(super) fn unique_ancestors(shapes: &[Shape], ts: ShapeEnum, ta: ShapeEnum) -
     m
 }
 
-/// A map from shapes with their orientation to pcurves: NCollection_DataMap with the hasher of TopoDS_Shape.
-#[derive(Default)]
-pub(super) struct PCurveMap {
-    map: IndexedDataMapOfShape<Vec<(Orientation, HCurve2d)>>,
-    extent: usize,
-}
-
-impl PCurveMap {
-    pub fn bind(&mut self, k: &Shape, c: HCurve2d) {
-        let i = self.map.add(k, Vec::new());
-        let l = self.map.change_from_index(i);
-        match l.iter_mut().find(|x| x.0 == k.orientation()) {
-            Some(x) => x.1 = c,
-            None => {
-                l.push((k.orientation(), c));
-                self.extent += 1;
-            }
-        }
-    }
-    pub fn get(&self, k: &Shape) -> Result<&HCurve2d> {
-        let l = find(&self.map, k)?;
-        let x = l.iter().find(|x| x.0 == k.orientation());
-        Ok(&x.ok_or(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: no new pcurve"))?.1)
-    }
-    pub fn extent(&self) -> usize {
-        self.extent
-    }
-}
-
 /// IsUiso: does the pcurve begin more along V than along U?
 pub(super) fn is_uiso(e: &Edge, f: &Face) -> Result<bool> {
     let (c, a, _) = adapted_pcurve(e, f)?;
@@ -320,13 +291,6 @@ pub(super) fn find_coord_bounds(
     Ok(Some(CoordBounds { min: if pairs.len() == 2 { pairs[1].0 - period } else { first.0 }, max: first.1, intervals: pairs.len(), face_max }))
 }
 
-/// getCurveParams: begin and end of an edge on the face, as the edge runs.
-fn curve_ends(e: &Edge, f: &Face) -> Result<(Pnt2d, Pnt2d)> {
-    let (c, a, b) = adapted_pcurve(e, f)?;
-    let (a, b) = if is_forward(e) { (a, b) } else { (b, a) };
-    Ok((c.value(a)?, c.value(b)?))
-}
-
 fn trimmed2d(c: &HCurve2d, a: f64, b: f64) -> Result<HCurve2d> {
     Ok(Arc::new(Curve2d::Trimmed(TrimmedCurve2d::new(c.clone(), a, b, true, true)?)))
 }
@@ -335,89 +299,168 @@ pub(super) fn trimmed_pcurve(e: &Edge, f: &Face) -> Result<Option<(HCurve2d, f64
     Ok(Some((trimmed2d(&c, a, b)?, a, b)))
 }
 
-/// RelocatePCurvesToNewUorigin: moves the pcurves of edges that hang together with the first face by a period, so that
-/// they lie beside each other. `false` when an edge has no pcurve.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn relocate_pcurves(
-    edges: &[Shape],
-    first_face: &Shape,
-    ref_face: &Face,
-    coord_tol: f64,
-    ind: usize,
-    period: f64,
-    ve_map: &mut Lists,
-    new_pcurves: &mut PCurveMap,
-    used: &mut MapOfShape,
-) -> Result<bool> {
-    let mut of_first = MapOfShape::new();
-    top_exp::map_shapes_set(first_face, &mut of_first, true, true);
-    loop {
-        // Of the edges left, the one that begins lowest.
-        let mut start: Option<Edge> = None;
-        let mut fwd = true;
-        let mut lowest = precision::REAL_LAST;
-        for x in edges {
-            if used.contains(x) || !of_first.contains(x) {
-                continue;
-            }
-            let e = as_e(x);
-            let (a, b) = curve_ends(&e, ref_face)?;
-            let (a, b) = (coord(&a, ind), coord(&b, ind));
-            if start.is_none() {
-                (lowest, fwd) = if a < b { (a, true) } else { (b, false) };
-                start = Some(e);
-                continue;
-            }
-            if a < lowest {
-                (start, lowest, fwd) = (Some(e.clone()), a, true);
-            }
-            if b < lowest {
-                (start, lowest, fwd) = (Some(e), b, false);
+/// Puts pcurves on a face, a single one if both are the same.
+pub(super) fn put_pcurves(e: &Shape, [a, b]: [HCurve2d; 2], face: &Face) -> Result<()> {
+    let e = as_e(&e.oriented(Orientation::Forward));
+    if Arc::ptr_eq(&a, &b) {
+        Ok(Builder.update_edge_pcurve_face(&e, Some(a), face, 0.)?)
+    } else {
+        Ok(Builder.update_edge_pcurves_face(&e, Some(a), Some(b), face, 0.)?)
+    }
+}
+
+/// Where an edge lies in one of the faces, oriented as in the common face.
+struct Place {
+    face: usize,
+    edge: Edge,
+}
+
+/// Which of the faces have to be moved on a closed surface, by how many periods, so that neighbours lie beside each other.
+/// Where the faces go all the way round, there are edges left whose two faces lie apart: the seam.
+pub(super) struct Shifts {
+    places: IndexedDataMapOfShape<Vec<Place>>,
+    periods: [f64; 2],
+    of_face: Vec<[i32; 2]>,
+    /// Along which direction the faces go round.
+    pub round: [bool; 2],
+}
+
+impl Shifts {
+    pub fn new(faces: &[Shape], ref_face: &Face, periods: [f64; 2]) -> Result<Shifts> {
+        let common = as_f(&ref_face.oriented(Orientation::Forward));
+        let mut places: IndexedDataMapOfShape<Vec<Place>> = IndexedDataMapOfShape::new();
+        for (face, f) in faces.iter().enumerate() {
+            for x in Explorer::find(f, ShapeEnum::Edge) {
+                let edge = as_e(&if ref_face.orientation() == Orientation::Reversed { x.reversed() } else { x });
+                let i = places.add(&edge, Vec::new());
+                places.change_from_index(i).push(Place { face, edge });
             }
         }
-        let Some(mut current) = start else { return Ok(true) };
-        let Some((c, a, b)) = trimmed_pcurve(&current, ref_face)? else { return Ok(false) };
-        new_pcurves.bind(&current, c.clone());
-        let (a, b) = if current.orientation() == Orientation::Reversed { (b, a) } else { (a, b) };
-        let mut cur_point = c.value(if fwd { b } else { a })?;
-        let nb_used = used.extent();
-        while remove_edge_from_map(&current, ve_map) {
-            used.add(&current);
-            let vertex = if fwd { top_exp::last_vertex(&current, true) } else { top_exp::first_vertex(&current, true) };
-            for x in find(ve_map, &vertex)?.clone() {
-                let e = as_e(&x);
-                if e.is_same(&current) {
+        // From one face to the next over an edge: by how many periods its two pcurves lie apart.
+        let mut ways: Vec<Vec<(usize, [i32; 2])>> = faces.iter().map(|_| Vec::new()).collect();
+        let mut round = [false; 2];
+        if periods != [0.; 2] {
+            for (e, l) in places.iter() {
+                let [p, q] = &l[..] else { continue };
+                if bt::degenerated(&as_e(e)) {
                     continue;
                 }
-                let v = if fwd { top_exp::first_vertex(&e, true) } else { top_exp::last_vertex(&e, true) };
-                if !v.is_same(&vertex) {
-                    continue;
+                let (Some(c), a, b) = pcurve(&p.edge, &common) else { continue };
+                let Some(d) = pcurve(&q.edge, &common).0 else { continue };
+                let (u, v) = (c.value((a + b) / 2.)?, d.value((a + b) / 2.)?);
+                let apart = [0, 1].map(|i| if periods[i] == 0. { 0 } else { ((coord(&u, i) - coord(&v, i)) / periods[i]).round() as i32 });
+                if p.face == q.face {
+                    round = [0, 1].map(|i| round[i] || apart[i] != 0);
+                } else {
+                    ways[p.face].push((q.face, apart));
+                    ways[q.face].push((p.face, apart.map(|x| -x)));
                 }
-                let Some((mut c, a, b)) = trimmed_pcurve(&e, ref_face)? else { return Ok(false) };
-                let (a, b) = if e.orientation() == Orientation::Reversed { (b, a) } else { (a, b) };
-                let point = c.value(if fwd { a } else { b })?;
-                let mut offset = coord(&cur_point, ind) - coord(&point, ind);
-                if offset.abs() >= coord_tol && (offset.abs() - period).abs() >= coord_tol {
-                    continue;
-                }
-                if offset.abs() > period / 2. {
-                    offset = if offset > 0. { period } else { -period };
-                    let mut moved = (*c).clone();
-                    moved.translate(&if ind == 0 { Vec2d::new(offset, 0.) } else { Vec2d::new(0., offset) })?;
-                    c = Arc::new(moved);
-                }
-                new_pcurves.bind(&e, c.clone());
-                current = e;
-                let o = if fwd { Orientation::Forward } else { Orientation::Reversed }.compose(current.orientation());
-                cur_point = c.value(if o == Orientation::Forward { c.last_parameter() } else { c.first_parameter() })?;
-                break;
             }
         }
-        if used.extent() == nb_used {
-            // An edge that no vertex leads to would be taken again and again, as OCCT does.
-            return Err(Error::InvalidInput("ShapeUpgrade_UnifySameDomain: an edge without vertices"));
+        let mut of_face: Vec<Option<[i32; 2]>> = vec![None; faces.len()];
+        for start in 0..faces.len() {
+            // As far as the faces lie beside each other already, they stay so.
+            let mut beside = vec![(start, [0; 2])];
+            let mut apart = std::collections::VecDeque::new();
+            while let Some((f, at)) = beside.pop().or_else(|| apart.pop_front()) {
+                if of_face[f].is_some() {
+                    continue;
+                }
+                of_face[f] = Some(at);
+                for &(g, way) in &ways[f] {
+                    if way == [0; 2] {
+                        beside.push((g, at));
+                    } else {
+                        apart.push_back((g, [at[0] + way[0], at[1] + way[1]]));
+                    }
+                }
+            }
+        }
+        let of_face: Vec<[i32; 2]> = of_face.into_iter().map(Option::unwrap_or_default).collect();
+        for (f, l) in ways.iter().enumerate() {
+            for (g, way) in l {
+                round = [0, 1].map(|i| round[i] || of_face[*g][i] != of_face[f][i] + way[i]);
+            }
+        }
+        Ok(Shifts { places, periods, of_face, round })
+    }
+
+    /// Whether faces have to be moved along a direction.
+    pub fn moves(&self, ind: usize) -> bool {
+        self.of_face.iter().any(|x| x[ind] != self.of_face[0][ind])
+    }
+    pub fn edges(&self) -> &[Shape] {
+        self.places.keys()
+    }
+    /// Moves everything so that a face stays where it is.
+    pub fn keep_in_place(&mut self, face: usize, ind: usize) {
+        let by = self.of_face[face][ind];
+        self.of_face.iter_mut().for_each(|x| x[ind] -= by);
+    }
+
+    /// The pcurves of an edge in its place, as the common face has it forward and reversed.
+    pub fn pcurves(&self, e: &Shape, ref_face: &Face, moved: [bool; 2]) -> Result<Option<[HCurve2d; 2]>> {
+        let common = as_f(&ref_face.oriented(Orientation::Forward));
+        let mut new: [Option<HCurve2d>; 2] = [None, None];
+        for p in find(&self.places, e)? {
+            let Some((mut c, _, _)) = trimmed_pcurve(&p.edge, &common)? else { return Ok(None) };
+            let by = [0, 1].map(|i| if moved[i] { f64::from(self.of_face[p.face][i]) * self.periods[i] } else { 0. });
+            if by != [0.; 2] {
+                let mut n = (*c).clone();
+                n.translate(&Vec2d::new(by[0], by[1]))?;
+                c = Arc::new(n);
+            }
+            new[usize::from(!is_forward(&p.edge))] = Some(c);
+        }
+        Ok(match new {
+            [Some(a), Some(b)] => {
+                let t = (a.first_parameter() + a.last_parameter()) / 2.;
+                let (u, v) = (a.value(t)?, b.value(t)?);
+                let apart = (0..2).any(|i| self.periods[i] != 0. && (coord(&u, i) - coord(&v, i)).abs() > self.periods[i] / 2.);
+                Some(if apart { [a, b] } else { [a.clone(), a] })
+            }
+            [Some(a), None] | [None, Some(a)] => Some([a.clone(), a]),
+            [None, None] => None,
+        })
+    }
+}
+
+/// The repair of a face lays each wire for itself into the middle of a closed surface. Holes of an outline that begins
+/// elsewhere are then a period beside it, and are brought back.
+pub(super) fn lay_holes_into_outline(face: &Face) -> Result<()> {
+    let Some(surf) = surface_of(face).map(clear_rts) else { return Ok(()) };
+    let periods = [if surf.is_u_periodic() { surf.u_period()? } else { 0. }, if surf.is_v_periodic() { surf.v_period()? } else { 0. }];
+    let wires: Vec<Wire> = TIter::of(face).filter(|w| w.shape_type() == ShapeEnum::Wire).map(|w| as_w(&w)).collect();
+    if periods == [0.; 2] || wires.len() < 2 {
+        return Ok(());
+    }
+    let mut boxes = Vec::with_capacity(wires.len());
+    for w in &wires {
+        let (u1, u2, v1, v2) = occt_brepbuilder::tools::uv_bounds_wire(face, w)?;
+        boxes.push([(u1, u2), (v1, v2)]);
+    }
+    let size = |b: &[(f64, f64); 2]| (b[0].1 - b[0].0) * (b[1].1 - b[1].0);
+    let Some(outline) = boxes.iter().copied().max_by(|a, b| size(a).total_cmp(&size(b))) else { return Ok(()) };
+    for (w, b) in wires.iter().zip(&boxes) {
+        let by = [0, 1].map(|i| {
+            let ((lo, hi), (a, b), period) = (outline[i], b[i], periods[i]);
+            let within = |by: f64| a + by >= lo - P_CONFUSION && b + by <= hi + P_CONFUSION;
+            let by = if period == 0. { 0. } else { -period * (((a + b) / 2. - lo) / period).floor() };
+            if !within(0.) && within(by) { by } else { 0. }
+        });
+        if by == [0.; 2] || Explorer::find(w, ShapeEnum::Edge).any(|e| bt::is_closed_on_face(&as_e(&e), face)) {
+            continue;
+        }
+        let mut seen = MapOfShape::new();
+        for e in Explorer::find(w, ShapeEnum::Edge).filter(|e| seen.add(e)) {
+            let (Some(c), a, b) = pcurve(&as_e(&e), face) else { continue };
+            let mut n = (*c).clone();
+            n.translate(&Vec2d::new(by[0], by[1]))?;
+            Builder.update_edge_pcurve_face(&as_e(&e), Some(Arc::new(n)), face, 0.)?;
+            Builder.range_face(&as_e(&e), face, a, b)?;
         }
     }
+    Ok(())
 }
 
 /// InsertWiresIntoFaces: puts each wire into the face it lies in.
@@ -449,6 +492,18 @@ pub(super) fn reconstruct_missed_seam(
         let (c, a, b) = need_pcurve(e, ref_face)?;
         Ok(c.value(if is_forward(e) { a } else { b })?)
     };
+    // One that begins at the point as it is.
+    let near = |(du, dv): (f64, f64)| (uperiod == 0. || du < uperiod / 2.) && (vperiod == 0. || dv < vperiod / 2.);
+    let diff = |p: Pnt2d| ((p.x() - cur_point.x()).abs(), (p.y() - cur_point.y()).abs());
+    for x in removed.iter().filter(|x| !x.is_same(cur_edge) && bt::is_closed_on_face(&as_e(x), ref_face)) {
+        for e in [as_e(x), as_e(&x.reversed())] {
+            if top_exp::first_vertex(&e, true).is_same(cur_vertex) && near(diff(begin_of(&e)?)) {
+                let (c, a, b) = need_pcurve(&e, ref_face)?;
+                let next = c.value(if is_forward(&e) { b } else { a })?;
+                return Ok(Some((e, next)));
+            }
+        }
+    }
     for x in removed {
         let mut e = as_e(x);
         if e.is_same(cur_edge) || pcurve(&e, ref_face).0.is_none() {
@@ -458,7 +513,6 @@ pub(super) fn reconstruct_missed_seam(
         if !(first.is_same(cur_vertex) || last.is_same(cur_vertex)) || !bt::is_closed_on_face(&e, ref_face) {
             continue;
         }
-        let diff = |p: Pnt2d| ((p.x() - cur_point.x()).abs(), (p.y() - cur_point.y()).abs());
         let (mut du, mut dv) = diff(begin_of(&e)?);
         if (uperiod != 0. && du > uperiod / 2.) || (vperiod != 0. && dv > vperiod / 2.) {
             if last.is_same(cur_vertex) || (uperiod != 0. && vperiod != 0.) {
@@ -472,7 +526,7 @@ pub(super) fn reconstruct_missed_seam(
             }
             (du, dv) = diff(begin_of(&e)?);
         }
-        if (uperiod == 0. || du < uperiod / 2.) && (vperiod == 0. || dv < vperiod / 2.) && top_exp::first_vertex(&e, true).is_same(cur_vertex) {
+        if near((du, dv)) && top_exp::first_vertex(&e, true).is_same(cur_vertex) {
             let (c, a, b) = need_pcurve(&e, ref_face)?;
             let next = c.value(if is_forward(&e) { b } else { a })?;
             return Ok(Some((e, next)));
@@ -553,7 +607,8 @@ struct UvChange {
 }
 
 impl UvChange {
-    fn between(ax: &Ax3, ax_ref: &Ax3) -> Result<UvChange> {
+    /// `None` when no such change leads from one surface to the other: two equal balls whose axes point elsewhere.
+    fn between(surf: &Surface, ax: &Ax3, surf_ref: &Surface, ax_ref: &Ax3) -> Result<Option<UvChange>> {
         let mut c = UvChange::default();
         let par = elclib::line_parameter(ax.axis(), ax_ref.location());
         if par.abs() > P_CONFUSION {
@@ -570,9 +625,25 @@ impl UvChange {
             dir.reverse();
         }
         c.angle = x_ref.angle_with_ref(x, &dir);
+        if (c.x_reverse || c.y_reverse) && PI + c.angle < precision::angular() {
+            // Half a turn is the same to both sides.
+            c.angle = x_ref.angle(x);
+        }
+        match (surf, surf_ref) {
+            (Surface::Sphere(_), Surface::Sphere(_)) if !ax.direction().is_parallel(ax_ref.direction(), precision::angular()) => return Ok(None),
+            (Surface::Cone(s), Surface::Cone(r)) => {
+                // V runs along the slant. Behind the tip the same angle lies on the other side.
+                c.translation /= s.semi_angle().cos();
+                let same_side = (s.semi_angle() < 0.) == (r.semi_angle() < 0.);
+                if same_side == c.y_reverse {
+                    c.angle += if c.angle > 0. { -PI } else { PI };
+                }
+            }
+            _ => {}
+        }
         c.to_rotate = c.angle.abs() > P_CONFUSION;
         c.to_translate = c.translation.abs() > P_CONFUSION;
-        Ok(c)
+        Ok(Some(c))
     }
     fn is_change(&self) -> bool {
         self.to_translate || self.to_rotate || self.x_reverse || self.y_reverse
@@ -595,25 +666,53 @@ impl UvChange {
     }
 }
 
-/// TransformPCurves: gives the edges of a face pcurves on the common face.
-fn transform_pcurves(ref_face: &Face, face: &Face, with_temporary: &mut MapOfShape) -> Result<()> {
+/// The pcurves that edges had on the common surface before they got others there for a while.
+#[derive(Default)]
+pub(super) struct Temporary {
+    edges: MapOfShape,
+    before: Vec<(Edge, Option<[HCurve2d; 2]>)>,
+}
+
+impl Temporary {
+    /// To be called before an edge gets a pcurve on the common face.
+    fn note(&mut self, e: &Edge, ref_face: &Face) {
+        if self.edges.add(e) {
+            let e = as_e(&e.oriented(Orientation::Forward));
+            let old = pcurve(&e, ref_face).0.zip(pcurve(&as_e(&e.reversed()), ref_face).0);
+            self.before.push((e, old.map(|(a, b)| [a, b])));
+        }
+    }
+    /// The edges get back what they had on the common surface, except those that are still needed there.
+    pub fn take_back(&self, ref_face: &Face, needed: Option<&MapOfShape>) -> Result<()> {
+        for (e, old) in self.before.iter().filter(|(e, _)| !needed.is_some_and(|m| m.contains(e))) {
+            Builder.update_edge_pcurve_face(e, None, ref_face, 0.)?;
+            if let Some(c) = old {
+                put_pcurves(e, c.clone(), ref_face)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// TransformPCurves: gives the edges of a face pcurves on the common face. `turned`: the face is oriented against it.
+fn transform_pcurves(ref_face: &Face, face: &Face, turned: bool, temporary: &mut Temporary) -> Result<()> {
     let b = Builder;
     let ref_surf = base_surface(ref_face)?;
     let surf = base_surface(face)?;
-    let mut to_project = false;
-    let mut change = UvChange::default();
-    if let (Some(ax), Some(ax_ref)) = (elementary_position(&surf), elementary_position(&ref_surf)) {
-        change = UvChange::between(&ax, &ax_ref)?;
-    } else if !same_surf(&ref_surf, &surf)? {
-        to_project = true;
-    }
+    let change = match (elementary_position(&surf), elementary_position(&ref_surf)) {
+        (Some(ax), Some(ax_ref)) => UvChange::between(&surf, &ax, &ref_surf, &ax_ref)?,
+        _ if same_surf(&ref_surf, &surf)? => Some(UvChange::default()),
+        _ => None,
+    };
+    let to_project = change.is_none();
+    let change = change.unwrap_or_default();
     let mut seen = MapOfShape::new();
     for x in Explorer::find(face, ShapeEnum::Edge) {
         let mut e = as_e(&x);
         if (bt::degenerated(&e) && change.is_change()) || (to_project && bt::is_closed_on_face(&e, face)) || !seen.add(&e) {
             continue;
         }
-        let was_forward = is_forward(&e);
+        let forward = is_forward(&e) != turned;
         // On the common face already?
         let on_ref = pcurve(&e, ref_face).0;
         if let Some(c) = &on_ref {
@@ -643,8 +742,9 @@ fn transform_pcurves(ref_face: &Face, face: &Face, with_temporary: &mut MapOfSha
             new.push(Arc::new(n));
         }
         if let [c1, c2] = &new[..] {
+            let (c1, c2) = if turned { (c2, c1) } else { (c1, c2) };
+            temporary.note(&e, ref_face);
             b.update_edge_pcurves_face(&e, Some(c1.clone()), Some(c2.clone()), ref_face, 0.)?;
-            with_temporary.add(&e);
         } else {
             let c = new.remove(0);
             match &on_ref {
@@ -655,15 +755,15 @@ fn transform_pcurves(ref_face: &Face, face: &Face, with_temporary: &mut MapOfSha
                     let vperiod = if ref_surf.is_v_closed() { vmax - vmin } else { 0. };
                     let (p1, p2) = (old.value(fpar)?, c.value(fpar)?);
                     if (uperiod != 0. && (p1.x() - p2.x()).abs() > uperiod / 2.) || (vperiod != 0. && (p1.y() - p2.y()).abs() > vperiod / 2.) {
+                        temporary.note(&e, ref_face);
                         b.update_edge_pcurve_face(&e, None, ref_face, 0.)?;
-                        let (c1, c2) = if was_forward { (c, old.clone()) } else { (old.clone(), c) };
+                        let (c1, c2) = if forward { (c, old.clone()) } else { (old.clone(), c) };
                         b.update_edge_pcurves_face(&e, Some(c1), Some(c2), ref_face, 0.)?;
-                        with_temporary.add(&e);
                     }
                 }
                 _ => {
+                    temporary.note(&e, ref_face);
                     b.update_edge_pcurve_face(&e, Some(c), ref_face, 0.)?;
-                    with_temporary.add(&e);
                 }
             }
         }
@@ -673,15 +773,24 @@ fn transform_pcurves(ref_face: &Face, face: &Face, with_temporary: &mut MapOfSha
 }
 
 /// AddPCurves: pcurves on the common face for all edges of the faces. Planes need none.
-pub(super) fn add_pcurves(faces: &[Shape], ref_face: &Face, with_temporary: &mut MapOfShape) -> Result<()> {
+pub(super) fn add_pcurves(faces: &[Shape], ref_face: &Face, g_edge_faces: &Lists, temporary: &mut Temporary) -> Result<()> {
     if BRepAdaptorSurface::new(ref_face, false)?.get_type() == SurfaceType::Plane {
         return Ok(());
     }
-    for f in faces {
-        let f = as_f(&f.oriented(Orientation::Forward));
-        if !f.is_same(ref_face) {
-            transform_pcurves(ref_face, &f, with_temporary)?;
+    // Edges may still have pcurves there from a time when the same faces were joined before. Only those of faces that lie
+    // on the common surface itself count.
+    let common = as_f(&ref_face.oriented(Orientation::Forward));
+    let (surf, loc) = bt::surface(&common);
+    let is_common = |f: &Shape| matches!((bt::surface(&as_f(f)), &surf), ((Some(s), l), Some(t)) if Arc::ptr_eq(&s, t) && l == loc);
+    for x in faces.iter().flat_map(|f| Explorer::find(f, ShapeEnum::Edge)) {
+        let e = as_e(&x);
+        if pcurve(&e, &common).0.is_some() && !find(g_edge_faces, &e)?.iter().any(is_common) {
+            temporary.note(&e, &common);
+            Builder.update_edge_pcurve_face(&e, None, &common, 0.)?;
         }
+    }
+    for f in faces.iter().filter(|f| !f.is_same(ref_face)) {
+        transform_pcurves(&common, &as_f(&f.oriented(Orientation::Forward)), f.orientation() != ref_face.orientation(), temporary)?;
     }
     Ok(())
 }
