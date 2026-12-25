@@ -49,7 +49,7 @@ enum Truth {
     Occt,
     /// The numbers of OCCT but for their last digits.
     LastDigits,
-    /// OCCT's box leaves out a piece (DEPARTURES.md). The port's has to hold these points.
+    /// OCCT's box may leave out a piece (DEPARTURES.md). The port's is the same or holds these points.
     Points(Vec<Vec<f64>>),
 }
 
@@ -58,6 +58,14 @@ fn is_part_of_bezier(s: &Surface, u: &[f64]) -> bool {
     match s {
         Surface::Bezier(_) => !(u[0] == 0. && u[1] == 1. && u[2] == 0. && u[3] == 1.),
         Surface::Offset(o) => is_part_of_bezier(o.basis_surface(), u),
+        _ => false,
+    }
+}
+/// BndLib's box of a patch of a leaning ring is too small.
+fn is_ring(s: &Surface) -> bool {
+    match s {
+        Surface::Torus(_) => true,
+        Surface::Offset(o) => is_ring(o.basis_surface()),
         _ => false,
     }
 }
@@ -117,9 +125,9 @@ fn run(name: &str) {
             let right = match (&mine, &occt, truth) {
                 (Some(a), Some(b), Truth::Occt) => is_same(a, b),
                 (Some(a), Some(b), Truth::LastDigits) => a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-13 * x.abs().max(1.)),
-                (Some(a), Some(_), Truth::Points(points)) => {
-                    count.1 += 1;
-                    holds(a, &points)
+                (Some(a), Some(b), Truth::Points(points)) => {
+                    count.1 += usize::from(!is_same(a, b));
+                    is_same(a, b) || holds(a, &points)
                 }
                 (None, None, _) => true,
                 _ => false,
@@ -162,7 +170,7 @@ fn run(name: &str) {
                     let s = bt::surface(&Face::from_shape_unchecked(shape.clone())).0.unwrap();
                     let a = GeomAdaptorSurface::new(&s).unwrap();
                     let add = |b: &mut BndBox| add_surface_range(&a, u[0], u[1], u[2], u[3], u[4], b);
-                    let truth = if is_part_of_bezier(&s, &u) {
+                    let truth = if is_part_of_bezier(&s, &u) || is_ring(&s) {
                         let at = |p: Pnt| vec![p.x(), p.y(), p.z()];
                         Truth::Points(steps(u[0], u[1]).flat_map(|x| steps(u[2], u[3]).map(move |y| (x, y))).map(|(x, y)| at(a.d0(x, y).unwrap())).collect())
                     } else {

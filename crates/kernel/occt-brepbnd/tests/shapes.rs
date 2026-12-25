@@ -6,6 +6,7 @@ use occt_bnd::{BndBox, BndObb};
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbnd::{add, add_close, add_obb, add_optimal, Result};
 use occt_classify::fclass2d::FClass2d;
+use occt_geom::SurfaceType;
 use occt_gp::{Dir, Pnt, Pnt2d};
 use occt_testkit::{f, fs, golden, Agreement};
 use occt_topo::brep::tool as bt;
@@ -82,6 +83,15 @@ fn measure(s: &Shape, what: &str) -> Result<Vec<f64>> {
     Ok(raw(b))
 }
 
+fn has_ring(s: &Shape) -> bool {
+    let mut m = IndexedMapOfShape::new();
+    top_exp::map_shapes(s, ShapeEnum::Face, &mut m);
+    (1..=m.extent()).any(|i| {
+        let f = Face::from_shape_unchecked(m.find_key(i).clone());
+        BRepAdaptorSurface::new(&f, false).is_ok_and(|a| a.to_surface().get_type() == Ok(SurfaceType::Torus))
+    })
+}
+
 /// What a box has to be to OCCT's.
 #[derive(PartialEq)]
 enum Expected {
@@ -97,7 +107,11 @@ enum Expected {
 }
 
 impl Expected {
-    fn of(name: &str, what: &str) -> Expected {
+    fn of(s: &Shape, name: &str, what: &str) -> Expected {
+        // BndLib's box of a patch of a leaning ring is too small.
+        if has_ring(s) && ["add0", "obb000", "obb001", "obbadd"].contains(&what) {
+            return if what == "add0" { Expected::Holds } else { Expected::NotSmaller };
+        }
         let starts = |list: &[&str]| list.iter().any(|n| name.starts_with(n));
         let part_of_bezier = starts(&["part of a Bezier", "piece of a Bezier", "straight Bezier", "piece of an offset sheet"]);
         if part_of_bezier && what == "add0" {
@@ -200,7 +214,7 @@ fn run(name: &str) {
             match (measure(&s, what), row[1].is_string()) {
                 (Ok(mine), false) => {
                     let occt = fs(&row[1]);
-                    let expected = Expected::of(id, what);
+                    let expected = Expected::of(&s, id, what);
                     // OCCT's tight box may be too large, or too small, where the outline of a face leaves out what the surface
                     // reaches (DEPARTURES.md): then points on the shape decide.
                     if what.starts_with("opt0") && mine != occt {
