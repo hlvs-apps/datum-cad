@@ -107,5 +107,6 @@ fn eval(op: &str, i: &mut In) -> R {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn quad_quad_matches_occt() {
-    run("intana_qq", eval, |_| 0);
+    // Two cones with four curves in OCCT, two of them without length: the port leaves those out (DEPARTURES.md, #86).
+    run_except("intana_qq", eval, |_| 0, &[1682]);
 }

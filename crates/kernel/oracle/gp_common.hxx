@@ -89,6 +89,26 @@ inline double angle(Rng &r) {
   if (r.next() % 5 == 0) { double a = sc[r.next() % 8]; return r.next() % 2 ? a : 2 * a; }
   return r.uniform(-7, 7);
 }
+/// Angles where the C library's sincos differs from its sin or cos (0.13 % of all with glibc 2.35, none with 2.43): GCC
+/// turns sin(x) and cos(x) of one argument into sincos, so the port has to call sincos exactly there. Without such
+/// angles any will do.
+inline std::vector<double> sincosSensitive() {
+  std::vector<double> out, any;
+  Rng g(0x51C05u);
+  volatile double vx;
+  for (int tries = 0; out.size() < 64 && tries < 1000000; ++tries) {
+    vx = g.uniform(-10, 10);
+    double x = vx, s, c;
+    sincos(x, &s, &c);
+    vx = x;
+    double s1 = std::sin(vx);
+    vx = x;
+    double c1 = std::cos(vx);
+    if (s != s1 || c != c1) out.push_back(x);
+    if (any.size() < 64) any.push_back(x);
+  }
+  return out.size() < 64 ? any : out;
+}
 inline gp_Ax1 ax1(Rng &r) { return gp_Ax1(pnt(r), dir(r)); }
 inline gp_Ax2 ax2(Rng &r) {
   gp_Dir n = dir(r);

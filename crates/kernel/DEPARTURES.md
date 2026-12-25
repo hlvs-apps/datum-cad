@@ -16,6 +16,12 @@
 | `occt-brepbnd`, `optimal.rs`, `within` | A face whose outline goes beyond the bounds of its surface is boxed as far as the outline goes. | OCCT stops at the bounds. Faces of STEP files on the offset of an arc go on beyond it (#123). |
 | `occt-bop`, `build()` after `new()` | Does not run the boolean a second time. | OCCT does it again on arguments whose tolerances the first run raised. |
 | `occt-inttools`, `bean_face.rs` | Each edge's boxes are widened by that edge's own tolerance. | OCCT keeps the first edge's. |
+| `occt-bndbase`, `bndlib.rs`, `add_far_torus_points` | The box of a patch of a ring holds the patch, also when the ring leans. | OCCT's is too small by up to 8 % of the tube, and far more when the tube is thicker than the ring: a boolean of rounded pins then missed pairs of faces and lost the overlap without a word. |
+| `occt-gprop`, `face.rs` | A face swept from a curve with many spans gets as many points as they need, and the variant with a tolerance refines in both directions. | OCCT takes 18 points whatever the curve (OCCT #1675). |
+| `occt-extrema2`, `ext_elc.rs` | Circles about one axis in different planes are solved by their formula. | OCCT searches with 500,000 evaluations (OCCT #1859). |
+| `occt-approx2`, SameParameter | The tolerance is measured at both ends too, and a number that is none is an error. | OCCT #1843. |
+| `occt-geom`, trimmed curves | Bounds that are no numbers are an error. | OCCT #1872. |
+| `occt-classify`, `brep_class3d.rs`, `face_bbox` | A line that misses the box of a face is not tried on the face. | Speed; the result is the same as long as the box holds the face. |
 | `occt-mesh`, `range_splitter.rs` | The grid of a face of a torus is sized by its real distance from the axis. | A narrow patch beside the axis got 16 million steps. |
 | `occt-parallel` | Booleans and meshing run on all cores with the same result; `OCCT_THREADS` sets a limit. | |
 | `occt-gprop`, `gauss.rs`, `compute_adaptive` | The adaptive properties also split the face across its boundary curves, and their error counts it. | OCCT never does the splits (its test ends after the first round), so a sphere of splines had a volume wrong by 3e-6 while 5e-10 was reported (OCCT #1675). |
