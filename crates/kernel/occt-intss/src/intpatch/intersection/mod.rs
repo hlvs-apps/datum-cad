@@ -25,10 +25,16 @@ use crate::intpatch::wline_tool;
 use crate::intsurf::PntOn2S;
 use crate::{Error, Result};
 use engines::EngineOut;
+use infinite::ext_err;
 use occt_bnd::BndBox2d;
-use occt_geom::SurfaceType;
-use occt_gp::{precision, Ax1, Dir, Lin, Pln, Pnt};
+use occt_brepadaptor::CurveAdaptor;
+use occt_extrema::proj_lib::{project_on_plane::ProjectOnPlane, projected_curve::ProjectedCurve};
+use occt_geom::geom2d::Curve2d;
+use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomAdaptorSurface, HSurface, SurfaceType};
+use occt_gp::{precision, Ax1, Ax3, Dir, Lin, Pln, Pnt};
+use occt_int2d::GInter;
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 /// Which algorithm the last Perform ran (not in OCCT: for tests and statistics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -45,6 +51,37 @@ pub enum Path {
     Collinear,
     /// The self-intersection Perform.
     SelfInt,
+}
+
+/// Whether the basis curve of an extrusion crosses itself, projected along its direction. The two ends of a closed one
+/// meet in any case.
+fn outline_crosses_itself(s: &Surface) -> Result<bool> {
+    let plane = Ax3::from_pnt_dir(Pnt::default(), s.direction()?);
+    let CurveAdaptor::Geom(basis) = s.basis_curve()? else {
+        return Err(Error::NotImplemented("IntPatch_Intersection::Perform: an extrusion of no Geom curve"));
+    };
+    let seen = ProjectOnPlane::along_normal(&plane, &basis, precision::confusion(), true).map_err(ext_err)?;
+    let seen = seen.get_result().ok_or(Error::Failure("ProjLib_ProjectOnPlane: no result"))?;
+    let flat: HSurface = Arc::new(occt_geom::Plane::new(plane).into());
+    let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen).map_err(ext_err)?;
+    // ProjLib::MakePCurveOfType
+    if !matches!(
+        flat.get_type(),
+        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Parabola | CurveType::Hyperbola | CurveType::BSplineCurve
+    ) {
+        return Err(Error::Failure("Standard_NotImplemented: ProjLib::MakePCurveOfType"));
+    }
+    let pcurve = match &*flat.make_curve().map_err(ext_err)? {
+        Curve2d::Trimmed(t) => t.basis_curve().clone(),
+        c => Arc::new(c.clone()),
+    };
+    let ac = Geom2dAdaptorCurve::with_bounds(&pcurve, flat.first_parameter(), flat.last_parameter())?;
+    let mut inter = GInter::new();
+    inter
+        .perform_self(&ac, precision::confusion(), precision::confusion())
+        .map_err(|_| Error::Failure("Geom2dInt_GInter::Perform"))?;
+    let none = inter.points().is_empty() && inter.segments().is_empty();
+    Ok(!(inter.is_done() && (none || (ac.is_closed()? && inter.points().len() == 1))))
 }
 
 /// IntPatch_Intersection.
@@ -181,9 +218,8 @@ impl Intersection {
         self.oppo = false;
     }
 
-    /// Perform(S1, D1, TolArc, TolTang): self-intersection. Quadrics have none; an extrusion has none when its
-    /// projected basis curve does not cross itself (that test needs Geom2dInt_GInter on one curve, not in
-    /// occt-int2d: `Err(NotImplemented)`); the other kinds go to IntPatch_PrmPrmIntersection.
+    /// Perform(S1, D1, TolArc, TolTang): self-intersection. Quadrics have none, and an extrusion has none when its
+    /// basis curve, seen along its direction, does not cross itself. All others go to IntPatch_PrmPrmIntersection.
     pub fn perform_self(&mut self, s1: &Surface, d1: &mut TopolTool, tol_arc: f64, tol_tang: f64) -> Result<()> {
         self.my_tol_arc = tol_arc;
         self.my_tol_tang = tol_tang;
@@ -199,11 +235,7 @@ impl Intersection {
             SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Sphere | SurfaceType::Cone | SurfaceType::Torus => {
                 return Ok(())
             }
-            SurfaceType::SurfaceOfExtrusion => {
-                return Err(Error::NotImplemented(
-                    "Geom2dInt_GInter self-intersection (IntPatch_Intersection::Perform on an extrusion)",
-                ))
-            }
+            SurfaceType::SurfaceOfExtrusion if !outline_crosses_itself(s1)? => return Ok(()),
             _ => {}
         }
         let r = engines::prmprm_self(s1, d1, tol_tang, tol_arc, self.my_fleche, self.my_uv_max_step)?;

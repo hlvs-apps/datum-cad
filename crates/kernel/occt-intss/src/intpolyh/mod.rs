@@ -11,7 +11,7 @@
 //! IntPolyh_MaillageAffinage -> maillage.rs; IntPolyh_Intersection -> intersection.rs; GeomGridEval (private
 //! copy of occt-extrema2's) -> grid_eval.rs.
 
-mod grid_eval;
+pub(crate) mod grid_eval;
 pub mod intersection;
 pub mod maillage;
 pub mod tools;
