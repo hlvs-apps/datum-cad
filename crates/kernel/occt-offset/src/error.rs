@@ -103,6 +103,9 @@ pub enum Error {
     Check(occt_check::Error),
     BRepFill(occt_brepfill::Error),
     Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
 }
 
 impl fmt::Display for Error {
@@ -133,6 +136,9 @@ impl fmt::Display for Error {
             Error::Sewing(e) => write!(f, "sewing: {e}"),
             Error::Bnd(e) => write!(f, "bnd: {e}"),
             Error::BRepFill(e) => write!(f, "brepfill: {e}"),
+            Error::Int2d(e) => write!(f, "int2d: {e}"),
+            Error::Approx2(e) => write!(f, "approx2: {e}"),
+            Error::ProjApprox(e) => write!(f, "projapprox: {e}"),
         }
     }
 }
@@ -166,6 +172,9 @@ from!(
     Check(occt_check::Error),
     BRepFill(occt_brepfill::Error),
     Bnd(occt_bnd::Error),
+    Int2d(occt_int2d::Error),
+    Approx2(occt_approx2::Error),
+    ProjApprox(occt_projapprox::Error),
 );
 
 pub type Result<T> = std::result::Result<T, Error>;
