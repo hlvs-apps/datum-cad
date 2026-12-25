@@ -37,7 +37,7 @@ impl SpineEdge {
 
     /// Whether the boxes of two edges have a place in common.
     pub fn may_meet(&self, other: &SpineEdge) -> bool {
-        (0..2).all(|k| self.low[k] <= other.high[k] && other.low[k] <= self.high[k])
+        (0..2).all(|k| self.low[k] <= other.high[k] + CONF && other.low[k] <= self.high[k] + CONF)
     }
 }
 

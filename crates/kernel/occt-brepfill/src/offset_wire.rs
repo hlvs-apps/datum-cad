@@ -489,13 +489,17 @@ impl OffsetWire {
             let is_exact = self.is_right(&r, offset, TOL, true);
             let mut share = if is_exact { Some(TOL) } else { SHARES.into_iter().find(|s| self.is_right(&r, offset, s * offset, true)) };
             if share.is_some() {
+                // The edges end that far from their vertices.
+                let tolerances = Explorer::find(&self.shape, ShapeEnum::Vertex).map(|v| Ok(bt::tolerance_vertex(&topods::vertex(&v)?)));
+                let loose = tolerances.collect::<Result<Vec<f64>>>()?.into_iter().fold(0., f64::max);
                 match edges_meet(&self.shape)? {
-                    Meeting::No if is_exact => return r,
+                    Meeting::No if is_exact && loose <= 10. * TOL => return r,
                     Meeting::No => {}
                     // Where the map lacks a bisector a wire goes through one point twice and is not cut there.
                     Meeting::Touch => share = share.map(|s| s.max(0.002)),
                     Meeting::Crossing => share = None,
                 }
+                share = share.map(|s| s.max(loose / offset)).filter(|s| *s <= SHARES[3]);
             }
             if let Some(share) = share.filter(|s| near.as_ref().is_none_or(|n| *s < n.0)) {
                 near = Some((share, r.clone(), self.answer()));

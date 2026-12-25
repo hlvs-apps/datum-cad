@@ -243,6 +243,8 @@ impl TrimEdgeTool {
                 for p in list.iter() {
                     if self.bis.value(p.on_bisector)?.distance(&ac.value(p.on_first)?) < FAR {
                         near.push(*p);
+                    } else if let Some(touch) = self.touch_near(ac, p)? {
+                        near.push(touch);
                     }
                 }
                 *list = near;
@@ -304,6 +306,37 @@ impl TrimEdgeTool {
         self.settle(&ac1, &ac2, &mut params)?;
         self.refine(&ac1, &ac2, &mut params)?;
         Ok(params)
+    }
+
+    /// The place near a crossing where the bisector is nearest to the elements, if it lies on the parallel: there the two
+    /// touch, and the places that were found with a large tolerance may be far beside it.
+    fn touch_near(&self, ac: &Geom2dAdaptorCurve, p: &Crossing) -> Result<Option<Crossing>> {
+        const N: i32 = 20;
+        let half = 0.25 * self.offset.abs() / self.bis.d1(p.on_bisector)?.d1.magnitude();
+        let mut from = (p.on_bisector - half).max(self.bis.first_parameter());
+        let mut to = (p.on_bisector + half).min(self.bis.last_parameter());
+        let distance = |u: f64| self.distance(&self.bis.value(u)?);
+        let step = (to - from) / f64::from(N);
+        let mut best = (f64::MAX, from);
+        for i in 0..=N {
+            let u = from + step * f64::from(i);
+            let d = distance(u)?;
+            if d < best.0 {
+                best = (d, u);
+            }
+        }
+        (from, to) = (from.max(best.1 - step), to.min(best.1 + step));
+        for _ in 0..60 {
+            let (a, b) = (from + (to - from) / 3., to - (to - from) / 3.);
+            if distance(a)? < distance(b)? {
+                to = b;
+            } else {
+                from = a;
+            }
+        }
+        let on_bisector = (from + to) / 2.;
+        let on_first = param_at(&self.bis.value(on_bisector)?, ac, p.on_first)?;
+        Ok(on_first.map(|on_first| Crossing { on_bisector, on_first, on_second: 0. }))
     }
 
     /// Where a bisector only touches the parallels, the tolerance of the search lets each of the three places be up to 0.2
