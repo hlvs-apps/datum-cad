@@ -100,6 +100,13 @@ fn some_calls() {
     run("offset3d_offset_small", call);
 }
 
+/// Random faces (`oracle/offset3d_random.cpp`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn random_calls() {
+    run("offset3d_random_offset", call);
+}
+
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn all_calls() {

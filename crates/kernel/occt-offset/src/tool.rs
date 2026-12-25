@@ -83,9 +83,10 @@ pub(crate) fn surface_and_location(f: &Face) -> Result<(HSurface, Location)> {
 /// BRep_Tool::CurveOnSurface(E, F, First, Last). `occt-topo` gives none where the projection onto a plane fails; here
 /// that is an error.
 pub(crate) fn curve_on_surface(e: &Edge, f: &Face) -> Result<(Option<HCurve2d>, f64, f64)> {
-    let (c, first, last, _) = bt::curve_on_surface(e, f);
-    if c.is_some() {
-        return Ok((c, first, last));
+    let (c, first, last, stored) = bt::curve_on_surface(e, f);
+    if let Some(c) = c {
+        // A projection onto a plane is a new curve every time.
+        return Ok((Some(if stored { c } else { Arc::new(Arc::unwrap_or_clone(c)) }), first, last));
     }
     let (s, l) = bt::surface(f);
     Ok(bt::curve_on_plane(e, s.as_ref(), &l)?)
