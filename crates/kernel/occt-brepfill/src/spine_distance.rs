@@ -34,6 +34,11 @@ pub(crate) struct SpineDistance {
     pub edges: Vec<SpineEdge>,
 }
 
+/// A point twice the tolerance farther along `n`.
+fn step(p: &Pnt2d, n: &Dir2d) -> Pnt2d {
+    Pnt2d::new(p.x() + 2. * CONF * n.x(), p.y() + 2. * CONF * n.y())
+}
+
 impl SpineDistance {
     pub fn new(spine: &Face) -> Result<SpineDistance> {
         let mut curves = Vec::new();
@@ -56,6 +61,15 @@ impl SpineDistance {
             edges.push(SpineEdge { edge, curve: Geometry::Curve(c), adaptor, low: [x1, y1], high: [x2, y2] });
         }
         Ok(SpineDistance { edges })
+    }
+
+    /// The diagonal of the box of all edges.
+    pub fn size(&self) -> f64 {
+        let side = |k: usize| {
+            let low = self.edges.iter().map(|e| e.low[k]).fold(f64::MAX, f64::min);
+            self.edges.iter().map(|e| e.high[k]).fold(f64::MIN, f64::max) - low
+        };
+        side(0).hypot(side(1))
     }
 
     /// The parameters of a curve where it may come nearer to the spine than at the parameters around: all of them if it is
@@ -110,18 +124,18 @@ impl SpineDistance {
         Ok(r)
     }
 
-    /// Whether the point at the distance `d` from the point `p` of the spine along `n` belongs to the parallel: no other
-    /// point of the spine is nearer to it, also not one behind a thin wall, and something is left behind it.
+    /// Whether the point at the distance `d` from the point `p` of the spine along `n` surely belongs to the parallel: no
+    /// other point of the spine is nearer to it, also not one behind a thin wall, and a step farther all are farther.
     pub fn is_free(&self, p: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
         let q = Pnt2d::new(p.x() + d * n.x(), p.y() + d * n.y());
-        Ok(!self.is_nearer(&q, d - 2. * CONF)? && self.is_left(&q, n, d)?)
+        Ok(!self.is_nearer(&q, d - 2. * CONF)? && !self.is_nearer(&step(&q, n), d + 0.5 * CONF)?)
     }
 
-    /// Whether something is left beside a point of the parallel at the distance `d`, in the direction `n`: where two
-    /// parallels lie on each other, a step farther is nearer to the other side.
-    pub fn is_left(&self, q: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
-        const STEP: f64 = 2. * CONF;
-        Ok(!self.is_nearer(&Pnt2d::new(q.x() + STEP * n.x(), q.y() + STEP * n.y()), d + 0.5 * CONF)?)
+    /// Whether a point of a parallel at the distance `d`, with the normal `n`, surely lies on another parallel as well: a
+    /// step to either side is nearer to the spine. The two ends of a bisector count as on the parallels when they are
+    /// nearer to them than CONF, so parallels lie on each other when they are nearer than twice that.
+    pub fn is_on_two(&self, q: &Pnt2d, n: &Dir2d, d: f64) -> Result<bool> {
+        Ok(self.is_nearer(&step(q, n), d - 0.1 * CONF)? && self.is_nearer(&step(q, &n.reversed()), d - 0.1 * CONF)?)
     }
 
     /// Whether a point of an edge is nearer than the distance.

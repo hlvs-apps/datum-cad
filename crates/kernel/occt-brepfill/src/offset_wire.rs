@@ -1522,16 +1522,20 @@ impl OffsetWire {
 }
 
 /// Whether a piece of a parallel lies on another one, so that nothing is left on either side of it. At its ends a piece may
-/// leave another one at any small angle.
+/// leave another one without an angle: they are apart when they have gone on by about the root of the tolerance. Of a
+/// piece that is not longer nothing can be told.
 fn is_flat(spine: &SpineDistance, piece: &Geom2dAdaptorCurve, offset: f64) -> Result<bool> {
     const N: i32 = 8;
     let (f, l) = (piece.first_parameter(), piece.last_parameter());
+    let quarter = (l - f) / 4.;
+    let length: f64 = (0..4).map(|i| f + quarter * f64::from(i)).try_fold(0., |s, u| Ok::<_, Error>(s + piece.value(u)?.distance(&piece.value(u + quarter)?)))?;
+    if length < 12. * (CONF * spine.size()).sqrt() {
+        return Ok(false);
+    }
     let mut nb = 0;
     for i in 0..N {
         let d = piece.d1(f + (l - f) * (f64::from(i) + 0.5) / f64::from(N))?;
-        let n = Dir2d::new(-d.d1.y(), d.d1.x())?;
-        let is_on_other = !spine.is_left(&d.p, &n, offset)? && !spine.is_left(&d.p, &n.reversed(), offset)?;
-        nb = if is_on_other { nb + 1 } else { 0 };
+        nb = if spine.is_on_two(&d.p, &Dir2d::new(-d.d1.y(), d.d1.x())?, offset)? { nb + 1 } else { 0 };
         if nb == 2 {
             return Ok(true);
         }

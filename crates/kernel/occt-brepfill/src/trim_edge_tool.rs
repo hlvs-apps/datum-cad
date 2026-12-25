@@ -316,14 +316,22 @@ impl TrimEdgeTool {
         const TOL: f64 = 10. * precision::confusion();
         let (c1, f, l) = pcurve(edge1)?;
         let ac1 = Geom2dAdaptorCurve::with_bounds(&c1, f, l)?;
+        let (c2, f2, l2) = pcurve(edge2)?;
         let u_bis = if start { self.bis.first_parameter() } else { self.bis.last_parameter() };
         let p_bis = self.bis.value(u_bis)?;
-        if let Some(p) = if start { params.first() } else { params.last() } {
+        if let Some(p) = if start { params.first_mut() } else { params.last_mut() } {
             if p_bis.is_equal(&ac1.value(p.on_first)?, TOL) {
+                // A bisector that leaves the second parallel at no angle is found on it up to 1e-3 beside its end. OCCT
+                // does not look.
+                if !c2.d0(p.on_second)?.is_equal(&p_bis, TOL) {
+                    let projector = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
+                    if projector.nb_points() > 0 && projector.nearest_point()?.is_equal(&p_bis, TOL) {
+                        p.on_second = projector.lower_distance_parameter()?;
+                    }
+                }
                 return Ok(());
             }
         }
-        let (c2, f2, l2) = pcurve(edge2)?;
         let projector1 = ProjectPointOnCurve2d::init(&p_bis, &c1, f, l)?;
         let projector2 = ProjectPointOnCurve2d::init(&p_bis, &c2, f2, l2)?;
         for p in [&projector1, &projector2] {
