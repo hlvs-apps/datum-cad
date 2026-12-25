@@ -40,6 +40,8 @@ static void one(L &r, const Contour &c, const Index &ix, bool small) {
     rs.push_back({-.05, .8, false, GeomAbs_C3, false});
     rs.push_back({-.4, -.1, false, GeomAbs_C1, false});
     rs.push_back({1.05, 1.5, false, GeomAbs_C1, false});
+    rs.push_back({-.3, 0, false, GeomAbs_C1, false});
+    rs.push_back({1, 1.4, false, GeomAbs_C1, false});
   }
   if (small) rs.erase(rs.begin() + 1);
   for (auto &g : rs) {
