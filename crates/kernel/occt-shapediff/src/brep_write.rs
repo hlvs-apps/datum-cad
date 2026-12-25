@@ -189,6 +189,8 @@ impl ShapeSet {
                             }
                             self.locs.add(location2);
                         }
+                        // Written without triangles: no polygons either.
+                        _ => {}
                     }
                 }
             }
@@ -430,6 +432,7 @@ fn write_shape_geometry(set: &ShapeSet, s: &Shape, o: &mut String) {
                             set.locs.index_of(location2)
                         );
                     }
+                    _ => {}
                 }
             }
             o.push_str("0\n");
