@@ -221,7 +221,12 @@ impl Svd {
         Ok(())
     }
     fn zero_small(&mut self, eps: f64) {
-        let wmin = eps * self.diag[self.diag.max()];
+        // Max() is 0 when no value is a number; then none is below the limit either.
+        let largest = self.diag.max();
+        if largest == 0 {
+            return;
+        }
+        let wmin = eps * self.diag[largest];
         for x in self.diag.as_mut_slice() {
             if *x < wmin {
                 *x = 0.0;
