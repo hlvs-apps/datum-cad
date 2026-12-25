@@ -88,19 +88,21 @@ fn offset(input: &Shape, kind: i64, join: JoinType, open: bool, d: f64, alt: f64
 
 /// Whether the port may differ from OCCT: with round corners only if its own answer is right.
 fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool {
-    if name == "square-in-square" && join == JoinType::Intersection {
+    if name == "square-in-square" && join != JoinType::Arc {
         return true;
     }
     let face = topods::face(&brep_tools::read(face).unwrap().shape).unwrap();
     // Curves that bend more than the distance allows: segments in OCCT, the parallel itself here.
     let curved = ["ellipse", "ell", "spline", "bezier", "open-spline"].iter().any(|o| name.starts_with(o));
-    if curved && join == JoinType::Arc && matches!(kind, 0 | 1 | 4) {
+    if curved && matches!(kind, 0 | 1 | 4) {
         let mut spine = face.as_shape().clone();
         let mut sides = if name.starts_with("open") { vec![d, -d] } else { vec![d] };
         let mut m = MakeWireOffset::from_face(&face, join, false);
         m.perform(d, 0.0).unwrap();
         if kind != 4 {
-            return common::fault_shape(m.shape(), &spine, &sides, 1e-3).is_none();
+            // With sharp corners such curves are segments here too.
+            let tol = if join == JoinType::Arc { 1e-3 } else { 0.02 * d.abs() };
+            return common::fault_shape(m.shape(), &spine, &sides, tol).is_none();
         }
         spine = Explorer::find(m.shape(), ShapeEnum::Wire).current().clone();
         let mut m = MakeWireOffset::from_wire(&topods::wire(&spine).unwrap(), join, false);
@@ -112,7 +114,7 @@ fn may_differ(name: &str, face: &str, kind: i64, join: JoinType, d: f64) -> bool
             || common::fault_shape(m.shape(), &spine, &turned, tol).is_none();
     }
     OCCT_WRONG.contains(&name)
-        && (join == JoinType::Intersection || kind > 1 || common::fault(&face, d, 1e-3 + 0.01 * d.abs()).is_none())
+        && (join != JoinType::Arc || kind > 1 || common::fault(&face, d, 1e-3 + 0.01 * d.abs()).is_none())
 }
 
 fn run(name: &str) {
@@ -127,7 +129,11 @@ fn run(name: &str) {
         let alt = c["alt"].as_f64().unwrap();
         for r in c["r"].as_array().unwrap() {
             let (kind, d, open) = (r["kind"].as_i64().unwrap(), r["d"].as_f64().unwrap(), r["open"].as_bool().unwrap());
-            let join = if r["join"] == 0 { JoinType::Arc } else { JoinType::Intersection };
+            let join = match r["join"].as_i64() {
+                Some(0) => JoinType::Arc,
+                Some(1) => JoinType::Tangent,
+                _ => JoinType::Intersection,
+            };
             let label = format!("{name} kind={kind} {join:?} open={open} {d}");
             // Each call reads its input anew: the search for a plane changes the edges.
             let input = c[if kind & 1 == 1 { "wires" } else { "face" }].as_str().unwrap();
@@ -214,4 +220,10 @@ fn a_few_parallels() {
 #[ignore = "needs OCCT_GOLDENS"]
 fn parallels_of_wires_and_faces() {
     run("offset2d_make");
+}
+
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn parallels_with_tangent_corners() {
+    run("offset2d_make_tangent");
 }

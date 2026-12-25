@@ -1,7 +1,8 @@
 // Oracle for BRepOffsetAPI_MakeOffset: parallels of faces, of single wires and of several wires, on both sides, of the
 // contours as they are or turned into arcs and segments, and parallels of parallels. The results are texts of
 // BRepTools::Write.
-// goldens/offset2d_make_small.json is the output for the arguments "4 small".
+// goldens/offset2d_make_small.json is the output for the arguments "4 small", offset2d_make_tangent.json
+// (GeomAbs_Tangent) for "12 tangent".
 #include "offset2d_common.hxx"
 
 #include <BRepOffsetAPI_MakeOffset.hxx>
@@ -68,7 +69,7 @@ static TopoDS_Compound wires(const TopoDS_Shape &s) {
 
 int main(int argc, char **argv) {
   int random = argc > 1 ? atoi(argv[1]) : 6;
-  bool small = argc > 2;
+  bool tangent = argc > 2 && std::string(argv[2]) == "tangent", small = argc > 2 && !tangent;
   Out out;
   out.begin("offset2d_make");
   Rng g(11);
@@ -103,6 +104,13 @@ int main(int argc, char **argv) {
       std::string r = isolated([&] { return offset(kind & 1 ? w : f, kind, j, open, d, alt); }, 20);
       s += (r.empty() ? "\"crash\"" : r) + "}";
     };
+    if (tangent) {
+      for (double d : {a, -a, b, -b})
+        for (int kind = 0; kind < 2; ++kind)
+          for (int o = 0; o <= (c.open ? 1 : 0); ++o) put(kind, GeomAbs_Tangent, o, d);
+      out.case_(s + "]}");
+      continue;
+    }
     for (double d : small ? std::vector<double>{a, -a} : std::vector<double>{a, -a, b, -b}) {
       for (auto j : {GeomAbs_Arc, GeomAbs_Intersection})
         for (int kind = 0; kind < 2; ++kind) put(kind, j, false, d);
