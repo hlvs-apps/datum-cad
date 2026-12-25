@@ -6,8 +6,8 @@
 
 //! `TopOpeBRepBuild_Area1dBuilder.{hxx,cxx}`.
 
-use crate::build::{AreaBuilder, HLoop, LoopClassifier, Loops};
-use crate::error::{Error, Result};
+use crate::build::{AreaBuilder, LoopClassifier, Loops};
+use crate::error::Result;
 
 /// Areas on an edge, bounded by vertices.
 #[derive(Clone, Debug, Default)]
@@ -35,32 +35,13 @@ impl Area1dBuilder {
 }
 
 impl Area1dBuilder {
-    /// `TopOpeBRepBuild_Area1dBuilder::InitAreaBuilder`, TopOpeBRepBuild_Area1dBuilder.cxx line 67.
-    /// C++ defaults: `force_class = false`.
+    /// `InitAreaBuilder`, the same as the one of the base class. C++ default: `force_class` = false.
     pub fn init_area_builder(
         &mut self,
         ls: &mut dyn Loops,
         lc: &mut dyn LoopClassifier,
         force_class: bool,
     ) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area1dBuilder::InitAreaBuilder"))
-    }
-
-    /// `TopOpeBRepBuild_Area1dBuilder::ADD_Loop_TO_LISTOFLoop`, TopOpeBRepBuild_Area1dBuilder.cxx line 302.
-    /// C++ defaults: `s = nullptr`.
-    pub fn add_loop_to_list_of_loop(&self, l: &HLoop, lol: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area1dBuilder::ADD_Loop_TO_LISTOFLoop"))
-    }
-
-    /// `TopOpeBRepBuild_Area1dBuilder::REM_Loop_FROM_LISTOFLoop`, TopOpeBRepBuild_Area1dBuilder.cxx line 329.
-    /// C++ defaults: `s = nullptr`.
-    pub fn rem_loop_from_list_of_loop(&self, it: usize, a: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area1dBuilder::REM_Loop_FROM_LISTOFLoop"))
-    }
-
-    /// `TopOpeBRepBuild_Area1dBuilder::ADD_LISTOFLoop_TO_LISTOFLoop`, TopOpeBRepBuild_Area1dBuilder.cxx line 368.
-    /// C++ defaults: `s = nullptr`, `s1 = nullptr`, `s2 = nullptr`.
-    pub fn add_list_of_loop_to_list_of_loop(&self, a1: &mut Vec<HLoop>, a2: &mut Vec<HLoop>) -> Result<()> {
-        Err(Error::NotImplemented("TopOpeBRepBuild_Area1dBuilder::ADD_LISTOFLoop_TO_LISTOFLoop"))
+        self.base.init_area_builder(ls, lc, force_class)
     }
 }
