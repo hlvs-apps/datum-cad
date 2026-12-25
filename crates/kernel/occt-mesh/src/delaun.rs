@@ -96,6 +96,8 @@ struct Kill<'a> {
     vertices: Vec<usize>,
     is_vertex: Marks,
     survived: Marks,
+    /// Links that do not cross the polygon.
+    uncrossed: Marks,
     loop_edges: IntBoolMap,
 }
 
@@ -529,6 +531,11 @@ impl Delaun {
             return Ok(true);
         }
         let Some(mut polygon) = self.left_polygon(start_edge, is_forward, skipped.as_deref())? else { return Ok(false) };
+        // Other than OCCT (DEPARTURES.md): a row of links with its room on the right is no polygon to be filled. OCCT removes
+        // the triangles all round it, and puts none in their place.
+        if !crate::as_occt() && self.poly_area(&polygon, 0, polygon.len() - 1) < 0.0 {
+            return Ok(false);
+        }
         self.cleanup_polygon(&polygon)?;
         self.mesh_polygon(&mut polygon, skipped)?;
         Ok(true)
@@ -590,7 +597,9 @@ impl Delaun {
             let Some(at) = element.edges().iter().position(|&e| e == link) else { continue };
             let is_forward = !element.orientations[at];
             let Some(mut polygon) = self.left_polygon(link, is_forward, None)? else { continue };
-            if self.poly_area(&polygon, 0, polygon.len() - 1) > 0.0 {
+            // Not where the row of links leads past triangles, as it can where the outline crosses itself.
+            let is_hole = polygon.links.iter().all(|&info| self.inner_triangle(info).is_none());
+            if is_hole && self.poly_area(&polygon, 0, polygon.len() - 1) > 0.0 {
                 self.mesh_polygon(&mut polygon, None)?;
             }
         }
@@ -693,6 +702,13 @@ impl Delaun {
         }
         Ok(())
     }
+    /// The triangle on that side of a link of a polygon on which the polygon lies.
+    fn inner_triangle(&self, info: i32) -> Option<usize> {
+        self.mesh_data.elements_connected_to(id(info)).iter().find(|&t| {
+            let element = self.mesh_data.get_element(t);
+            element.edges().into_iter().zip(element.orientations).any(|(e, o)| e == id(info) && o == (info > 0))
+        })
+    }
     /// cleanupPolygon: removes the triangles inside of it.
     fn cleanup_polygon(&mut self, polygon: &Polygon) -> Result<()> {
         if polygon.len() < 3 {
@@ -704,18 +720,16 @@ impl Delaun {
             vertices: Vec::with_capacity(polygon.len() + 2),
             is_vertex: Marks::default(),
             survived: Marks::default(),
+            uncrossed: Marks::default(),
             loop_edges: IntBoolMap::new(),
         };
         kill.is_vertex.clear();
         kill.ignored.clear();
+        kill.uncrossed.clear();
         for (i, &info) in polygon.links.iter().enumerate() {
             let link = id(info);
             kill.ignored.add(link);
-            let inner = self.mesh_data.elements_connected_to(link).iter().find(|&t| {
-                let element = self.mesh_data.get_element(t);
-                element.edges().into_iter().zip(element.orientations).any(|(e, o)| e == link && o == (info > 0))
-            });
-            if let Some(t) = inner {
+            if let Some(t) = self.inner_triangle(info) {
                 self.delete_triangle(t, &mut kill.loop_edges);
             }
             // Every second link has two new vertices.
@@ -868,15 +882,18 @@ impl Delaun {
     }
     /// Whether the link, looked at for the first time, crosses the polygon. Then its triangles are gone.
     fn kill_if_intersecting(&mut self, link: usize, kill: &mut Kill) -> bool {
-        if kill.survived.contains(link) {
+        if kill.survived.contains(link) || kill.uncrossed.contains(link) {
             return false;
         }
-        let is_not_intersect = self.check_intersection(self.mesh_data.get_link(link), kill.polygon, false, false, false).0;
-        kill.survived.add(link);
-        if !is_not_intersect {
-            self.kill_link_triangles(link, kill);
+        if self.check_intersection(self.mesh_data.get_link(link), kill.polygon, false, false, false).0 {
+            // Other than OCCT (DEPARTURES.md), which takes the link for one that is dealt with: when it is between two corners
+            // of the polygon, and these are looked at later, its triangles have to go.
+            if crate::as_occt() { &mut kill.survived } else { &mut kill.uncrossed }.add(link);
+            return false;
         }
-        !is_not_intersect
+        kill.survived.add(link);
+        self.kill_link_triangles(link, kill);
+        true
     }
     /// killLinkTriangles
     fn kill_link_triangles(&mut self, link: usize, kill: &mut Kill) {

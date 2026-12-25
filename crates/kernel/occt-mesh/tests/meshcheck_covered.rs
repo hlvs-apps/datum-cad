@@ -101,16 +101,27 @@ fn right_as_occt_has_it(file: &str) {
 
 /// A bolt with a thread cut into it, from BRepAlgoAPI_Cut. BRepCheck does not accept the body, but OCCT covers its wall.
 #[test]
-#[ignore = "fault: the wall has no triangles, BRepMesh_PairOfIndex::Append raises"]
 fn the_wall_of_a_bolt_with_a_thread() {
     right_as_occt_has_it("thread-cut");
 }
 
 /// Delabella, on long teeth on a turned spline. OCCT has 2847 triangles and leaves out about three.
 #[test]
-#[ignore = "fault: no triangles, BRepMesh_PairOfIndex::Append raises"]
 fn teeth_on_a_turned_spline_with_delabella() {
     right_as_occt_has_it("rows-on-a-turned-spline");
+}
+
+/// A wrong body, made of two that lie in each other: the outlines of its faces run over each other. No face stays empty.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn faces_with_crossed_outlines_have_triangles() {
+    let file = occt_testkit::golden_path("mesh_corpus").with_extension("").join("single-222-fused.brep");
+    let text = std::fs::read_to_string(file).unwrap();
+    for d in [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0] {
+        let mut s = brep_tools::read(&text).unwrap().shape;
+        let status = check::run(&mut s, &format!("D{d}A0.5d{d}a0.5S"));
+        assert_eq!((status, check::measure(&s).bare), (0, 0), "deflection {d}");
+    }
 }
 
 /// Delabella, on a valid body of 0.02 mm. The triangles have 8 % more area than the body.

@@ -62,7 +62,6 @@ fn area(p: &Outline) -> f64 {
 
 /// A triangle of 20 by 10, one side of which has a kink of 0.003 mm that crosses itself.
 #[test]
-#[ignore = "fault: BRepMesh_PairOfIndex::Append raises, the face has no triangles; OCCT covers it"]
 fn a_kink_smaller_than_the_deflection() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let p =
@@ -105,7 +104,6 @@ fn outline(r: &mut Random) -> Outline {
 
 /// No face stays empty that has triangles by OCCT's rules.
 #[test]
-#[ignore = "fault: about 3 of 100 such faces have no triangles, by OCCT's rules 1 of 1000"]
 fn outlines_with_small_loops() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut r = Random(4711);
