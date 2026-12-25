@@ -19,6 +19,7 @@
 pub mod app_blend;
 pub mod bezier_curves;
 pub mod bspline_curves;
+pub mod coons;
 pub mod error;
 pub mod filling;
 pub mod geom_convert_approx;
