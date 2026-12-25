@@ -63,11 +63,8 @@ fn outline_crosses_itself(s: &Surface) -> Result<bool> {
     let seen = seen.get_result().ok_or(Error::Failure("ProjLib_ProjectOnPlane: no result"))?;
     let flat: HSurface = Arc::new(occt_geom::Plane::new(plane).into());
     let flat = ProjectedCurve::with_default_tolerance(&GeomAdaptorSurface::new(&flat)?, seen)?;
-    // ProjLib::MakePCurveOfType
-    if !matches!(
-        flat.get_type(),
-        CurveType::Line | CurveType::Circle | CurveType::Ellipse | CurveType::Parabola | CurveType::Hyperbola | CurveType::BSplineCurve
-    ) {
+    // ProjLib::MakePCurveOfType, which throws for a Bezier curve too, though it has one.
+    if matches!(flat.get_type(), CurveType::OffsetCurve | CurveType::OtherCurve) {
         return Err(Error::Failure("Standard_NotImplemented: ProjLib::MakePCurveOfType"));
     }
     let pcurve = match &*flat.make_curve()? {
