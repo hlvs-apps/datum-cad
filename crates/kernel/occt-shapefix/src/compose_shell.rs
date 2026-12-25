@@ -19,10 +19,9 @@ use occt_shapeanalysis::shape_analysis::{
     TransferParameters, TransferParametersProj, WireOrder,
 };
 use occt_shapeanalysis::shape_extend::CompositeSurface;
-use occt_topo::brep::CurveRepresentation as Cr;
 use occt_topo::State;
 
-use crate::edge::ShapeFixEdge;
+use crate::edge::{replace_shared_pcurve, ShapeFixEdge};
 use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::wire::ShapeFixWire;
@@ -341,28 +340,6 @@ fn is_same_patch(wire: &ShapeFixWireSegment, nu: i32, nv: i32, range: &mut [i32;
         *range = [iun, iux, ivn, ivx];
     }
     ok
-}
-
-/// The pcurve handle of an edge moved, as the C++ moves the shared curve itself.
-fn translate_shared_pcurve(e: &Edge, c: &HCurve2d, v: &Vec2d) -> Result<()> {
-    let mut n = (**c).clone();
-    n.translate(v)?;
-    let n = Arc::new(n);
-    if let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) {
-        for cr in &mut te.curves {
-            let handles = match cr {
-                Cr::CurveOnSurface { pcurve, .. } => [Some(pcurve), None],
-                Cr::CurveOnClosedSurface { pcurve, pcurve2, .. } => [Some(pcurve), Some(pcurve2)],
-                _ => continue,
-            };
-            for h in handles.into_iter().flatten() {
-                if Arc::ptr_eq(h, c) {
-                    *h = n.clone();
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn is_manifold(o: Orientation) -> bool {
@@ -2131,7 +2108,9 @@ impl ShapeFixComposeShell {
                         if self.v_closed && (pf2.y() - pl2.y()).abs() < P_CONFUSION {
                             shift.set_y(self.v_period);
                         }
-                        translate_shared_pcurve(&e, &c22, &shift)?;
+                        let mut moved = (*c22).clone();
+                        moved.translate(&shift)?;
+                        replace_shared_pcurve(&e, &c22, &Arc::new(moved));
                     }
                 }
             }

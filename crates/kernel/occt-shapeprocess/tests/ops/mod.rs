@@ -10,7 +10,7 @@ use occt_shapeanalysis::shape_construct::ProjectCurveOnSurface;
 use occt_shapeanalysis::shape_analysis::{CheckSmallFace, FreeBounds, ShapeAnalysisCurve, ShapeAnalysisSurface, ShapeAnalysisWire};
 
 use occt_shapefix::{
-    shapefix, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
+    shapefix, ShapeFixEdgeConnect, ShapeFixEdgeProjAux, ShapeFixFace, ShapeFixFixSmallFace, ShapeFixFixSmallSolid, ShapeFixFreeBounds, ShapeFixSplitCommonVertex, ShapeFixShape, ShapeFixShapeTolerance, ShapeFixShell, ShapeFixWire, ShapeFixWireframe};
 
 type R = Result<Shape, Box<dyn std::error::Error>>;
 
@@ -287,6 +287,30 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             f.root.set_context(Some(HReShape::new()));
             f.perform();
             Ok(f.shape())
+        }
+        "projaux" => {
+            for f in Explorer::find(s, ShapeEnum::Face) {
+                for e in Explorer::find(&f, ShapeEnum::Edge) {
+                    let mut q = ShapeFixEdgeProjAux::from_face_edge(&as_f(&f), &as_e(&e));
+                    q.compute(1e-5);
+                    write!(said, "{}{}{} ", i32::from(q.is_first_done()), i32::from(q.is_last_done()), arr(&[q.first_param(), q.last_param()]))?;
+                }
+            }
+            Ok(s.clone())
+        }
+        "connect" => {
+            let mut c = ShapeFixEdgeConnect::new();
+            c.add_shape(s);
+            c.build()?;
+            Ok(s.clone())
+        }
+        "tolerance" => {
+            let t = ShapeFixShapeTolerance::new();
+            for (a, b, k) in [(1e-6, 1e-4, ShapeEnum::Shape), (5e-6, 5e-5, ShapeEnum::Wire), (2e-6, 0., ShapeEnum::Face)] {
+                write!(said, "{}", i32::from(t.limit_tolerance(s, a, b, k)))?;
+            }
+            t.set_tolerance(s, 1e-3, ShapeEnum::Vertex);
+            Ok(s.clone())
         }
         "smallcheck" => small_check(s, said),
         "freebounds" | "freeboundssew" => {

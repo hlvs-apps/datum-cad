@@ -14,7 +14,10 @@
 #include <Geom2d_BSplineCurve.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <ShapeFix.hxx>
+#include <ShapeFix_EdgeConnect.hxx>
+#include <ShapeFix_EdgeProjAux.hxx>
 #include <ShapeFix_Face.hxx>
+#include <ShapeFix_ShapeTolerance.hxx>
 #include <ShapeFix_FixSmallFace.hxx>
 #include <ShapeFix_FixSmallSolid.hxx>
 #include <ShapeFix_FreeBounds.hxx>
@@ -135,6 +138,22 @@ static TopoDS_Shape run(const std::string &op, const TopoDS_Shape &s) {
         if (TopExp_Explorer(f, TopAbs_WIRE).More()) said << "pins " << q.CheckPinFace(f, pins, tol) << pins.Extent() << " ";
       }
     }
+    return s;
+  }
+  if (op == "projaux") {
+    for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next())
+      for (TopExp_Explorer k(e.Current(), TopAbs_EDGE); k.More(); k.Next()) {
+        occ::handle<ShapeFix_EdgeProjAux> q = new ShapeFix_EdgeProjAux(TopoDS::Face(e.Current()), TopoDS::Edge(k.Current()));
+        q->Compute(1e-5);
+        said << q->IsFirstDone() << q->IsLastDone() << oracle::arr({q->FirstParam(), q->LastParam()}) << " ";
+      }
+    return s;
+  }
+  if (op == "connect") { ShapeFix_EdgeConnect c; c.Add(s); c.Build(); return s; }
+  if (op == "tolerance") {
+    ShapeFix_ShapeTolerance t;
+    said << t.LimitTolerance(s, 1e-6, 1e-4) << t.LimitTolerance(s, 5e-6, 5e-5, TopAbs_WIRE) << t.LimitTolerance(s, 2e-6, 0, TopAbs_FACE);
+    t.SetTolerance(s, 1e-3, TopAbs_VERTEX);
     return s;
   }
   if (op == "freebounds" || op == "freeboundssew") {
