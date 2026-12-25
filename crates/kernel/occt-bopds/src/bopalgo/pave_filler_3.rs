@@ -3,26 +3,50 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
+use occt_topo::nc_map::IntSet;
 use crate::shape_ext::ShapeExt;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_extrema::geom_api::ProjectPointOnCurve;
-use occt_extrema2::brep_bnd;
 use occt_geom::CurveType;
-use occt_gp::{precision, Pnt};
+use occt_gp::precision;
 use occt_inttools::tools::Tools as IntTools;
-use occt_inttools::{EdgeEdge, Range, ShrunkRange};
+use occt_inttools::bnd_curve_helper::add_curve_adaptor_range;
+use occt_inttools::{CommonPrt, EdgeEdge, Range, ShrunkRange};
 use occt_topo::brep::tool as bt;
-use occt_topo::{Edge, ShapeEnum, Vertex};
+use occt_topo::{Edge, Location, ShapeEnum, Vertex};
 
-use crate::bopalgo::options::AlertKind;
+use crate::bopalgo::alerts::AlertKind;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::tools::{AlgoToolsBOP, OrderedPbMap};
 use crate::bopds::{CoupleOfPaveBlocks, InterfEE, InterfVE, Pave, PaveBlockHandle, ShapeInfo};
 use crate::boptools::parallel::is_simple_edge;
 use crate::boptools::AlgoTools;
+use crate::error::{Error, Result};
+
+/// `BOPAlgo_EdgeEdge::Perform`: the common parts of two edges. Edges far from the origin are intersected near it.
+fn edge_edge(e: [&Edge; 2], r: [(f64, f64); 2], boxes: &[BndBox; 2], fuzz: f64, quick: bool) -> Result<Vec<CommonPrt>> {
+    let trsf = AlgoToolsBOP::trsf_to_point(&boxes[0], &boxes[1]);
+    let place = trsf.as_ref().map(Location::new);
+    let [e1, e2] = e.map(|e| place.as_ref().map_or_else(|| e.clone(), |l| e.moved(l)));
+    let mut ee = EdgeEdge::from_edges_ranges(e1, r[0].0, r[0].1, e2, r[1].0, r[1].1);
+    ee.use_quick_coincidence_check(quick);
+    ee.set_fuzzy_value(fuzz);
+    ee.perform()?;
+    if !ee.is_done() {
+        return Err(Error::NotDone("IntTools_EdgeEdge"));
+    }
+    let mut parts: Vec<CommonPrt> = ee.common_parts().iter().map(|c| c.clone_full()).collect();
+    if trsf.is_some() {
+        parts.iter_mut().for_each(|c| {
+            c.set_edge1(e[0].clone());
+            c.set_edge2(e[1].clone());
+        });
+    }
+    Ok(parts)
+}
 
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::PerformEE`.
@@ -40,8 +64,6 @@ impl PaveFiller {
         }
 
         struct EeTask {
-            pb1: PaveBlockHandle,
-            pb2: PaveBlockHandle,
             e1: Edge,
             e2: Edge,
             t11: f64,
@@ -54,6 +76,7 @@ impl PaveFiller {
         }
 
         let mut tasks: Vec<EeTask> = Vec::new();
+        let mut blocks: Vec<(PaveBlockHandle, PaveBlockHandle)> = Vec::new();
         let mut pb_box_cache: HashMap<u64, BndBox> = HashMap::new();
         let fuzz = self.options.fuzzy_value();
 
@@ -90,9 +113,8 @@ impl PaveFiller {
                     }
                     let (nv21, nv22) = pb2.borrow().indices();
                     let quick = (nv11 == nv21 && nv12 == nv22) || (nv12 == nv21 && nv11 == nv22);
+                    blocks.push((pb1.clone(), pb2.clone()));
                     tasks.push(EeTask {
-                        pb1: pb1.clone(),
-                        pb2: pb2.clone(),
                         e1: e1.clone(),
                         e2: e2.clone(),
                         t11,
@@ -109,44 +131,22 @@ impl PaveFiller {
 
         let mut mpblpb: OrderedPbMap<Vec<PaveBlockHandle>> = OrderedPbMap::new();
         let mut mvcpb: Vec<(Vertex, CoupleOfPaveBlocks)> = Vec::new();
-        let mut m_edges: BTreeSet<i32> = BTreeSet::new();
+        let mut m_edges: IntSet = IntSet::new();
 
         // As in OCCT, intersect every pair first (they do not depend on each other), then treat the results in order.
-        let mut algos: Vec<EdgeEdge> = tasks
-            .iter()
-            .map(|task| {
-                let mut ee_algo = EdgeEdge::from_edges_ranges(
-                    task.e1.clone(),
-                    task.t11,
-                    task.t12,
-                    task.e2.clone(),
-                    task.t21,
-                    task.t22,
-                );
-                ee_algo.use_quick_coincidence_check(task.quick);
-                ee_algo.set_fuzzy_value(fuzz);
-                ee_algo
-            })
-            .collect();
-        let run_parallel = self.options.run_parallel();
         let long = !tasks.iter().all(|t| is_simple_edge(&t.e1) && is_simple_edge(&t.e2));
-        let done = occt_parallel::map_mut(run_parallel, long, &mut algos, &mut (), || (), |_, _, ee_algo| {
-            ee_algo.perform().is_ok() && ee_algo.is_done()
+        let done = occt_parallel::map_mut(self.options.run_parallel(), long, &mut tasks, &mut (), || (), |_, _, t| {
+            edge_edge([&t.e1, &t.e2], [(t.t11, t.t12), (t.t21, t.t22)], &[t.bb1, t.bb2], fuzz, t.quick)
         });
-
-        for ((task, ee_algo), done) in tasks.into_iter().zip(&algos).zip(done) {
-            let _ = AlgoToolsBOP::trsf_to_point(&task.bb1, &task.bb2, &Pnt::new(0.0, 0.0, 0.0), 1.0e-5);
-            if !done {
-                self.add_intersection_failed_warning();
+        for ((task, (pb1, pb2)), cprts) in tasks.into_iter().zip(blocks).zip(done) {
+            let Ok(cprts) = cprts else {
+                self.add_intersection_failed_warning(task.e1.as_shape(), task.e2.as_shape());
                 continue;
-            }
-            let cprts = ee_algo.common_parts();
+            };
             if cprts.is_empty() {
                 continue;
             }
 
-            let pb1 = task.pb1;
-            let pb2 = task.pb2;
             let ne1 = pb1.borrow().original_edge();
             let ne2 = pb2.borrow().original_edge();
             let (t11, t12) = pb1.borrow().range();
@@ -179,7 +179,7 @@ impl PaveFiller {
             };
 
             let nb_cprts = cprts.len();
-            for cp in cprts {
+            for cp in &cprts {
                 match cp.shape_type() {
                     ShapeEnum::Vertex => {
                         if !is_split1 || !is_split2 {
@@ -224,16 +224,18 @@ impl PaveFiller {
                             }
                         }
 
-                        let Ok(vnew) =
-                            AlgoTools::make_new_vertex_ee(&task.e1, at1, &task.e2, at2)
-                        else {
+                        // The intersection may have changed the order of the edges.
+                        let (Some(e1), Some(e2)) = (cp.edge1(), cp.edge2()) else {
+                            continue;
+                        };
+                        let Ok(vnew) = AlgoTools::make_new_vertex_ee(e1, at1, e2, at2) else {
                             continue;
                         };
                         let pnew = bt::pnt(&vnew);
 
                         if v_exists {
-                            let p1 = AlgoTools::point_on_edge(&task.e1, at1);
-                            let p2 = AlgoTools::point_on_edge(&task.e2, at2);
+                            let p1 = AlgoTools::point_on_edge(e1, at1);
+                            let p2 = AlgoTools::point_on_edge(e2, at2);
                             if let (Ok(p1), Ok(p2)) = (p1, p2) {
                                 if p1.distance(&p2) > precision::intersection() {
                                     continue;
@@ -255,7 +257,7 @@ impl PaveFiller {
 
                         let mut tol_vnew = bt::tolerance_vertex(&vnew);
                         if is_analytical {
-                            let is_line1 = BRepAdaptorCurve::new(&task.e1)
+                            let is_line1 = BRepAdaptorCurve::new(e1)
                                 .map(|b| b.get_type() == CurveType::Line)
                                 .unwrap_or(false);
                             let tol_min = if is_line1 {
@@ -431,21 +433,23 @@ impl PaveFiller {
             let (e_first, e_last) = sr.edge().map(bt::range).unwrap_or((0.0, 0.0));
             let (pb_first, pb_last) = pb.borrow().range();
             let whole_edge = pb_first <= e_first && pb_last >= e_last;
-            if !sr.is_done() {
-                if whole_edge {
-                    self.options.add_warning(AlertKind::TooSmallEdge);
-                } else {
-                    self.options.add_warning(AlertKind::BadPositioning);
-                }
-                let (ts1, ts2) = sr.shrunk_range();
-                pb.borrow_mut()
-                    .set_shrunk_data(ts1, ts2, BndBox::new(), false);
-                return;
+            let kind = match (sr.is_done(), whole_edge) {
+                (_, false) => AlertKind::BadPositioning,
+                (false, true) => AlertKind::TooSmallEdge,
+                (true, true) => AlertKind::NotSplittableEdge,
+            };
+            let edge = sr.edge().map(|e| e.as_shape().clone()).unwrap_or_default();
+            if whole_edge && pb.borrow().original_edge() >= 0 {
+                self.options.report_mut().add_warning_with_shape(kind, edge);
+            } else if let Some(ds) = &self.ds {
+                let (nv1, nv2) = pb.borrow().indices();
+                let shapes = [&edge, ds.shape(nv1), ds.shape(nv2)];
+                self.options.report_mut().add_warning_with_shapes(kind, &shapes);
             }
-            if whole_edge {
-                self.options.add_warning(AlertKind::NotSplittableEdge);
-            } else {
-                self.options.add_warning(AlertKind::BadPositioning);
+            if !sr.is_done() {
+                let (ts1, ts2) = sr.shrunk_range();
+                pb.borrow_mut().set_shrunk_data(ts1, ts2, BndBox::new(), false);
+                return;
             }
         }
         let (ts1, ts2) = sr.shrunk_range();
@@ -461,7 +465,7 @@ impl PaveFiller {
         &mut self,
         nv: i32,
         pb: &PaveBlockHandle,
-        m_edges: &mut BTreeSet<i32>,
+        m_edges: &mut IntSet,
     ) -> bool {
         let ne = pb.borrow().original_edge();
         {
@@ -503,7 +507,7 @@ impl PaveFiller {
 
             let rv = self.ds().rank(nv);
             if rv >= 0 && rv == self.ds().rank(ne) {
-                self.options.add_warning(AlertKind::SelfInterferingShape);
+                self.warn_of_pair(AlertKind::SelfInterferingShape, nvx, ne);
             }
             return true;
         }
@@ -583,8 +587,6 @@ impl PaveFiller {
         let fuzz = self.options.fuzzy_value();
 
         struct ForceEeTask {
-            pb1: PaveBlockHandle,
-            pb2: PaveBlockHandle,
             e1: Edge,
             e2: Edge,
             t11: f64,
@@ -592,8 +594,10 @@ impl PaveFiller {
             t21: f64,
             t22: f64,
             fuzz_use: f64,
+            boxes: [BndBox; 2],
         }
         let mut tasks: Vec<ForceEeTask> = Vec::new();
+        let mut blocks: Vec<(PaveBlockHandle, PaveBlockHandle)> = Vec::new();
 
         for (nv1, nv2) in pair_order {
             let lpb = pb_map.remove(&(nv1, nv2)).unwrap_or_default();
@@ -680,9 +684,8 @@ impl PaveFiller {
                             }
                         }
                     }
+                    blocks.push((pb1.clone(), pb2.clone()));
                     tasks.push(ForceEeTask {
-                        pb1: pb1.clone(),
-                        pb2: pb2.clone(),
                         e1: e1.clone(),
                         e2,
                         t11,
@@ -690,6 +693,7 @@ impl PaveFiller {
                         t21,
                         t22,
                         fuzz_use: if use_add { fuzz + tol_add } else { fuzz },
+                        boxes: [*self.ds().shape_info(ne1).bnd_box(), *self.ds().shape_info(ne2).bnd_box()],
                     });
                 }
             }
@@ -699,30 +703,23 @@ impl PaveFiller {
             return;
         }
 
+        let long = !tasks.iter().all(|t| is_simple_edge(&t.e1) && is_simple_edge(&t.e2));
+        let made = occt_parallel::map_mut(self.options.run_parallel(), long, &mut tasks, &mut (), || (), |_, _, t| {
+            edge_edge([&t.e1, &t.e2], [(t.t11, t.t12), (t.t21, t.t22)], &t.boxes, t.fuzz_use, true)
+        });
         let mut mpblpb: OrderedPbMap<Vec<PaveBlockHandle>> = OrderedPbMap::new();
-        for task in tasks {
-            let mut ee = EdgeEdge::from_edges_ranges(
-                task.e1,
-                task.t11,
-                task.t12,
-                task.e2,
-                task.t21,
-                task.t22,
-            );
-            ee.use_quick_coincidence_check(true);
-            ee.set_fuzzy_value(task.fuzz_use);
-            if ee.perform().is_err() || !ee.is_done() {
-                self.add_intersection_failed_warning();
+        for (((pb1, pb2), task), made) in blocks.into_iter().zip(&tasks).zip(made) {
+            let Ok(cparts) = made else {
+                self.add_intersection_failed_warning(task.e1.as_shape(), task.e2.as_shape());
                 continue;
-            }
-            let cparts = ee.common_parts();
+            };
             if cparts.len() != 1 || cparts[0].shape_type() != ShapeEnum::Edge {
                 continue;
             }
-            let ne1 = task.pb1.borrow().original_edge();
-            let ne2 = task.pb2.borrow().original_edge();
+            let ne1 = pb1.borrow().original_edge();
+            let ne2 = pb2.borrow().original_edge();
             if self.ds().rank(ne1) == self.ds().rank(ne2) {
-                self.options.add_warning(AlertKind::AcquiredSelfIntersection);
+                self.warn_of_pair(AlertKind::AcquiredSelfIntersection, ne1, ne2);
             }
             let mut interf = InterfEE::default();
             interf.set_indices(ne1, ne2);
@@ -730,14 +727,14 @@ impl PaveFiller {
             self.ds_mut().change_interf_ee().push(interf);
             self.ds_mut().add_interf(ne1, ne2);
 
-            for pb in [&task.pb1, &task.pb2] {
+            for pb in [&pb1, &pb2] {
                 if let Some(cb) = self.ds().common_block(pb) {
                     for pbcb in cb.borrow().pave_blocks() {
                         AlgoToolsBOP::fill_map_pb_pb(pb, pbcb, &mut mpblpb);
                     }
                 }
             }
-            AlgoToolsBOP::fill_map_pb_pb(&task.pb1, &task.pb2, &mut mpblpb);
+            AlgoToolsBOP::fill_map_pb_pb(&pb1, &pb2, &mut mpblpb);
         }
 
         if !mpblpb.is_empty() {
@@ -766,10 +763,9 @@ pub(crate) fn get_pb_box(
     let bx = if let Some(cached) = cache.get(&id) {
         *cached
     } else {
+        let tol = bt::tolerance_edge(e) + precision::confusion();
         let mut b = BndBox::new();
-        let _ = brep_bnd::add(e.as_shape(), &mut b);
-        let gap = b.get_gap();
-        b.set_gap(gap + bt::tolerance_edge(e) + precision::confusion());
+        add_curve_adaptor_range(&BRepAdaptorCurve::new(e).ok()?.into(), first, last, tol, &mut b).ok()?;
         cache.insert(id, b);
         b
     };

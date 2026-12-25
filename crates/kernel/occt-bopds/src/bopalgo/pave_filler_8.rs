@@ -4,8 +4,8 @@
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, following OCCT 8.0.2.
 
 use crate::shape_ext::ShapeExt;
-use occt_extrema::geom_api::ProjectPointOnCurve;
-use occt_brepadaptor::curve::CurveAdaptor;
+use occt_classify::extrema2d::ProjectPointOnCurve2d;
+use occt_geom::geom2d::GeomCurve2d;
 use occt_gp::precision;
 use occt_int2d::GInter;
 use occt_topo::brep::tool as bt;
@@ -92,10 +92,6 @@ impl PaveFiller {
 
         let pbs: Vec<PaveBlockHandle> = self.ds_mut().change_pave_blocks(n_de).to_vec();
         let nb_pb = pbs.len();
-        if nb_pb == 0 {
-            self.ds_mut().change_shape_info(n_de).set_reference(-1);
-            return;
-        }
         for pb in pbs {
             let (nv1, t1) = pb.borrow().pave1().contents();
             let (nv2, t2) = pb.borrow().pave2().contents();
@@ -184,19 +180,25 @@ impl PaveFiller {
                 continue;
             };
             let mut gi = GInter::new();
-            if gi.perform(&gac1, &gac2, tol_int, tol_int).is_ok() {
-                if gi.is_done() {
-                    let n_pts = gi.nb_points().unwrap_or(0);
-                    for i in 1..=n_pts {
-                        if let Ok(pt) = gi.point(i) {
-                            add_split_point(pbd, Pave::from(n_vd, pt.param_on_first()), tol_cmp);
-                        }
-                    }
-                    continue;
+            let met = gi.perform(&gac1, &gac2, tol_int, tol_int).is_ok() && gi.is_done();
+            let nb_points = if met { gi.nb_points().unwrap_or(0) } else { 0 };
+            for i in 1..=nb_points {
+                if let Ok(pt) = gi.point(i) {
+                    add_split_point(pbd, Pave::from(n_vd, pt.param_on_first()), tol_cmp);
                 }
             }
-            let _ = std::any::TypeId::of::<CurveAdaptor>();
-            let _ = std::any::TypeId::of::<ProjectPointOnCurve>();
+            if nb_points == 0 {
+                // The end of the edge, brought onto the degenerated edge.
+                let t = if n_vd == pb.borrow().pave1().index() {
+                    pb.borrow().pave1().parameter()
+                } else {
+                    pb.borrow().pave2().parameter()
+                };
+                let nearest = c2d.value(t).ok().and_then(|p| ProjectPointOnCurve2d::init(&p, &c2d_de, td1, td2).ok()?.lower_distance_parameter());
+                if let Some(t) = nearest {
+                    add_split_point(pbd, Pave::from(n_vd, t), tol_cmp);
+                }
+            }
         }
     }
 }

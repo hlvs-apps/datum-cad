@@ -20,13 +20,14 @@ pub struct TrimmedCurve {
 impl TrimmedCurve {
     /// Geom_TrimmedCurve(C, U1, U2, Sense = true, theAdjustPeriodic = true).
     ///
-    /// A trimmed basis is replaced by its own basis (OCCT "kills trimmed basis curves"). OCCT copies the basis
-    /// (`C->Copy()`); here the basis is shared immutably and copied on write.
+    /// A trimmed basis is replaced by its own basis (OCCT "kills trimmed basis curves"). The basis is a copy, as in
+    /// OCCT (`C->Copy()`): a curve taken back out of it is not the same handle as the curve that went in.
     pub fn new(c: Arc<Curve>, u1: f64, u2: f64, sense: bool, adjust_periodic: bool) -> Result<TrimmedCurve> {
         let basis = match &*c {
             Curve::Trimmed(t) => t.basis.clone(),
             _ => c,
         };
+        let basis = Arc::new(Arc::unwrap_or_clone(basis));
         let mut tc = TrimmedCurve { basis, u_trim1: u1, u_trim2: u2 };
         tc.set_trim(u1, u2, sense, adjust_periodic)?;
         Ok(tc)

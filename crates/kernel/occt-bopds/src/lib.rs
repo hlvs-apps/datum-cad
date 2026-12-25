@@ -25,7 +25,7 @@ pub mod boptools;
 pub mod error;
 pub(crate) mod shape_ext;
 
-pub use bopalgo::{Algo, AlertKind, GlueEnum, Options, PaveFiller, Report, SectionAttribute};
+pub use bopalgo::{Alert, AlertKind, Algo, GlueEnum, Options, PaveFiller, Report, SectionAttribute};
 pub use bopds::{
     CommonBlock, CommonBlockHandle, CoupleOfPaveBlocks, Curve, FaceInfo, IndexRange, InterfBase,
     InterfEE, InterfEF, InterfEZ, InterfFF, InterfFZ, InterfVE, InterfVF, InterfVV, InterfVZ,

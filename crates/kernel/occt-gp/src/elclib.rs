@@ -97,12 +97,10 @@ pub(crate) fn epsilon(v: f64) -> f64 {
     }
 }
 
-/// The C library's `asinh`, which ElCLib calls for the parameter on a hyperbola. Rust's `f64::asinh` is computed in
-/// another way, and the C library has changed its own way (glibc 2.43 answers differently from 2.35 in every eighth
-/// case), so the port calls the same function as OCCT.
-#[inline]
+/// The C library's `asinh`, which OCCT calls. Rust's `f64::asinh` is computed differently, and glibc has changed its own
+/// (it is correctly rounded since 2.41), so only the call itself gives the same bits.
 pub(crate) fn asinh(x: f64) -> f64 {
-    // SAFETY: a pure libm function of one number.
+    // SAFETY: a pure function of its argument.
     unsafe { c_asinh(x) }
 }
 

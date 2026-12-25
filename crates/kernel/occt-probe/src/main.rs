@@ -15,6 +15,7 @@ use occt_topo::{
     Builder, Edge, Face, IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum, Wire,
 };
 use std::{f64::consts::PI, io::Write, sync::Arc};
+mod ds;
 type R<T> = Result<T, String>;
 fn t<T, E: std::fmt::Display>(r: Result<T, E>) -> R<T> {
     r.map_err(|e| e.to_string())
@@ -421,7 +422,7 @@ fn build(n: &Node) -> R<Shape> {
                 }
             }
             let mut m = occt_offset::MakeThickSolid::new();
-            m.make_thick_solid_by_join(
+            t(m.make_thick_solid_by_join(
                 &s,
                 &[d(Face::try_from(top.1.unwrap()))?],
                 -x(0),
@@ -431,7 +432,7 @@ fn build(n: &Node) -> R<Shape> {
                 false,
                 occt_offset::JoinType::Arc,
                 false,
-            );
+            ))?;
             if !m.is_done() {
                 return Err("shell: not done".into());
             }
@@ -439,7 +440,7 @@ fn build(n: &Node) -> R<Shape> {
         }
         "skin" => {
             let mut m = occt_offset::MakeOffsetShape::new();
-            m.perform_by_join(
+            t(m.perform_by_join(
                 &kid(0)?,
                 x(0),
                 1e-3,
@@ -448,7 +449,7 @@ fn build(n: &Node) -> R<Shape> {
                 false,
                 occt_offset::JoinType::Arc,
                 false,
-            );
+            ))?;
             if !m.is_done() {
                 return Err("offset shape: not done".into());
             }
@@ -964,6 +965,7 @@ fn run(a: &[String]) -> R<()> {
                 len(&to.h_compound()) + len(&to.out_line_h_compound())
             );
         }
+        "ds" => return ds::run(a),
         "strip" => {
             // the sheet of issue 162: degree 5, 300 poles, pole 80 raised by 2 mm; its area added up from chords by cpp/probe.cpp
             let (p, n) = (5usize, 300usize);

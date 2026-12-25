@@ -6,7 +6,7 @@ use occt_approx::points_to_bspline;
 use occt_approx::points_to_bspline_surface::approximate;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_convert::ParameterisationType;
-use occt_extrema2::grid_eval::{curve_grid_geom, surface_grid_geom};
+use occt_geom::grid_eval::{curve_grid_geom, surface_grid_geom};
 use occt_geom::{BSplineCurve, BSplineSurface, Curve, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_gp::precision::{confusion, p_confusion};
 use occt_gp::Pnt;

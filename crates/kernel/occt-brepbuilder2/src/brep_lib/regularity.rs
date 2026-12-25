@@ -60,15 +60,15 @@ pub fn cslib_normal(d1u: &Vec3, d1v: &Vec3, sin_tol: f64) -> Result<Option<Dir>>
 }
 
 /// The curvature results of LProp_SurfaceUtils::ComputeSurfCurvatures.
-struct Curvatures {
-    min: f64,
-    max: f64,
-    dir_min: Dir,
-    dir_max: Dir,
+pub(crate) struct Curvatures {
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) dir_min: Dir,
+    pub(crate) dir_max: Dir,
 }
 
 /// LProp_SurfaceUtils::ComputeSurfCurvatures (the mean and Gaussian curvatures are not needed here).
-fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
+pub(crate) fn compute_curvatures(d1u: &Vec3, d1v: &Vec3, d2u: &Vec3, d2v: &Vec3, duv: &Vec3, normal: &Dir) -> Result<Option<Curvatures>> {
     let norm = Vec3(normal.xyz());
     let e = d1u.square_magnitude();
     let f = d1u.dot(d1v);
