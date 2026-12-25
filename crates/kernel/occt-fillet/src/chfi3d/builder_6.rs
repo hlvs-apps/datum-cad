@@ -81,15 +81,15 @@ pub(crate) fn update_line(line: &mut Option<Arc<Line>>, isfirst: bool) -> Result
 }
 
 impl Builder {
-    /// `ChFi3d_Builder::CompleteData`, ChFi3d_Builder_6.cxx line 395.
+    /// `ChFi3d_Builder::CompleteData`, ChFi3d_Builder_6.cxx line 395. A pcurve may be null: the side is a point.
     pub fn complete_data_of_surface(
         &mut self,
         data: &mut HSurfData,
         surfcoin: &HSurface,
         s1: &SurfaceAdaptor,
-        pc1: &HCurve2d,
+        pc1: Option<&HCurve2d>,
         s2: &SurfaceAdaptor,
-        pc2: &HCurve2d,
+        pc2: Option<&HCurve2d>,
         or: Orientation,
         on1: bool,
         gd1: bool,
