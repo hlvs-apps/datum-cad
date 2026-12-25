@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 use crate::reshape::ReShape;
 use occt_gp::cmax;
 use occt_projapprox::curvlin::CurvilinearParameter;
+use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_approx2::approx_same_parameter::SameParameter as ApproxSameParameter;
 use occt_approx2::geomlib;
 use occt_brepbuilder::brep_lib::{set_tolerance, tolerance_updates};
@@ -521,7 +522,8 @@ fn get_edge_tol(e: &Edge, f: &Face) -> Result<Option<f64>> {
         gp = transformed_surface(&gp, &lc)?;
     }
     let gas = GeomAdaptorSurface::new(&gp)?;
-    let proj = occt_projapprox::projected_curve::ProjectedCurve::with_default_tolerance(&SurfaceAdaptor::Geom(gas.clone()), &CurveAdaptor::Geom(hc.clone()))?;
+    let (plane, curve) = (SurfaceAdaptor::Geom(gas.clone()), CurveAdaptor::Geom(hc.clone()));
+    let proj = ProjectedCurve::with_default_tolerance(&plane, &curve)?;
     let pc = proj.make_curve()?;
     let pln = gas.plane()?;
     let mut d2: f64 = 0.;

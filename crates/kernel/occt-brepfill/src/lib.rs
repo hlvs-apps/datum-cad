@@ -1,6 +1,6 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of OCCT 8.0.2 `ModelingAlgorithms/TKBool/BRepFill` (sweeps & lofts) and
-//! `ModelingAlgorithms/TKOffset/BRepOffsetAPI/{MakePipe, MakePipeShell, ThruSections}`.
+//! `ModelingAlgorithms/TKOffset/BRepOffsetAPI/{MakePipe, MakePipeShell, ThruSections, MakeFilling}`.
 //!
 //! SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
 //!
@@ -29,6 +29,7 @@ pub mod draft;
 pub mod enums;
 pub mod error;
 pub mod evolved;
+pub mod filling;
 pub mod generator;
 pub(crate) mod helpers;
 pub mod location_law;

@@ -10,6 +10,9 @@ use crate::root::ShapeFixRoot;
 use crate::shell::ShapeFixShell;
 use crate::{Error, Result};
 
+const TURNED: &str = "FixAdvSolid.FixOrientation.MSG20";
+const OPEN_SHELL: &str = "FixAdvSolid.FixShell.MSG10";
+
 #[derive(Default)]
 pub struct ShapeFixSolid {
     pub root: ShapeFixRoot,
@@ -250,6 +253,10 @@ impl ShapeFixSolid {
     pub fn context(&self) -> Option<HReShape> {
         self.root.context().cloned()
     }
+    pub fn set_messages(&mut self, m: Option<HMessages>) {
+        self.root.messages = m.clone();
+        self.fix_shell.set_messages(m);
+    }
     pub fn set_precision(&mut self, preci: f64) {
         self.root.set_precision(preci);
         self.fix_shell.set_precision(preci);
@@ -314,6 +321,7 @@ impl ShapeFixSolid {
                 if let Some(sh) = first.filter(|x| x.shape_type() == ShapeEnum::Shell) {
                     let sol = self.solid_from_shell(&as_shell(&sh))?;
                     if self.status(Status::Done2) {
+                        self.root.warn(&self.shape, TURNED);
                         ctx.replace(&tmp, &sol);
                         tmp = sol.as_shape().clone();
                     }
@@ -325,22 +333,33 @@ impl ShapeFixSolid {
                 self.status |= encode_status(Status::Done3);
                 let sh = first_child(&tmp).ok_or(Error::NullObject("ShapeFix_Solid::Perform: no shell"))?;
                 ctx.replace(&tmp, &sh);
+                self.root.warn(&self.shape, OPEN_SHELL);
             }
         } else {
             let res = ctx.apply(&self.shape);
             let open_solids = res.shape_type() == ShapeEnum::Shell && self.create_open_solid_mode;
             let (done, solids) = create_solids(&res)?;
+            if done {
+                self.root.warn(&self.shape, TURNED);
+            }
             if done && solids.extent() == 1 {
                 let s = solids.find_key(1);
                 self.solid = if open_solids { solid_of(s)?.as_shape().clone() } else { s.clone() };
+                if !open_solids && self.solid.shape_type() == ShapeEnum::Shell {
+                    self.root.warn(&self.shape, OPEN_SHELL);
+                }
                 ctx.replace(&res, &self.solid);
             } else if done && solids.extent() > 1 {
+                self.root.warn(&self.shape, "FixAdvSolid.FixOrientation.MSG30");
                 let comp = b.make_compound();
                 for s in solids.iter() {
                     if open_solids {
                         s.set_closed(false);
                         b.add(&comp, solid_of(s)?.as_shape())?;
                     } else {
+                        if res.shape_type() == ShapeEnum::Shell {
+                            self.root.warn(&self.shape, OPEN_SHELL);
+                        }
                         b.add(&comp, s)?;
                     }
                 }

@@ -35,6 +35,7 @@ occt-check = { path = "../occt-check" }
 occt-prim = { path = "../occt-prim" }
 occt-classify = { path = "../occt-classify" }
 occt-geomfill = { path = "../occt-geomfill" }
+occt-geomplate = { path = "../occt-geomplate" }
 occt-int2d = { path = "../occt-int2d" }
 occt-mat2d = { path = "../occt-mat2d" }
 occt-intana = { path = "../occt-intana" }

@@ -13,7 +13,7 @@ use occt_brepadaptor::wire_explorer::WireExplorer;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder::make_edge::MakeEdge;
 use occt_brepbuilder::make_face::MakeFace;
-use occt_brepbuilder2::brep_lib::regularity::cslib_normal;
+use occt_geom::cslib;
 use occt_brepbuilder2::make_wire::MakeWire;
 use occt_brepextrema::DistShapeShape;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
@@ -466,7 +466,7 @@ impl Draft {
         for t in [(f + l) / 2.0, (3.0 * f + l) / 4.0, (f + 3.0 * l) / 4.0] {
             let uv = pcurve.d0(t)?;
             let d = surface.d1(uv.x(), uv.y())?;
-            if let Some(n) = cslib_normal(&d.d1u, &d.d1v, 1.0e-12)? {
+            if let (_, Some(n)) = cslib::normal(&d.d1u, &d.d1v, 1.0e-12) {
                 return Ok(self.dir.angle(&n) < PI / 2.0);
             }
         }

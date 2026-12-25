@@ -24,8 +24,8 @@ fn plane_of(face: &Face) -> Option<HSurface> {
 }
 
 /// ShapeFix::SameParameter: makes all pcurves run with the 3D curves. `false` when that failed for an edge.
-/// With `enforce` the flags of all edges are taken down first.
-pub fn same_parameter(shape: &Shape, enforce: bool, _preci: f64) -> Result<bool> {
+/// With `enforce` the flags of all edges are taken down first. The edges that were changed are told to `messages`.
+pub fn same_parameter(shape: &Shape, enforce: bool, _preci: f64, messages: Option<&HMessages>) -> Result<bool> {
     let b = Builder;
     let mut status = true;
     let mut map_ef = IndexedDataMapOfShapeListOfShape::new();
@@ -51,6 +51,8 @@ pub fn same_parameter(shape: &Shape, enforce: bool, _preci: f64) -> Result<bool>
             status = false;
             b.same_range(&e, false)?;
             b.same_parameter(&e, false)?;
+        } else if let (Some(m), false) = (messages, sfe.status(Status::Ok)) {
+            m.send(&e, "FixEdge.SameParameter.MSG0");
         }
     }
 

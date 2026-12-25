@@ -22,6 +22,7 @@ occt-int2d = { path = "../occt-int2d" }
 occt-bnd = { path = "../occt-bnd" }
 occt-gprop = { path = "../occt-gprop" }
 occt-convert = { path = "../occt-convert" }
+occt-check = { path = "../occt-check" }
 occt-classify = { path = "../occt-classify" }
 occt-approx = { path = "../occt-approx" }
 occt-approx2 = { path = "../occt-approx2" }

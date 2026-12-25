@@ -14,6 +14,7 @@ use occt_geom::Geom2dAdaptorCurve;
 use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, Plane, Surface};
 use occt_gp::{Ax3, Pnt, Pnt2d, precision, Vec2d, XYZ};
 use occt_gprop::{linear_properties, surface_properties};
+use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::ginter::GInter;
 use occt_int2d::intres2d::{Domain, IntersectionPoint, Position};
 use occt_topo::brep::tool as bt;
@@ -1078,7 +1079,7 @@ impl ShapeAnalysisWire {
             return Ok((false, pts2d, pts3d));
         };
         let mut inter = GInter::new();
-        if inter.perform_self(&ac, &domain, tolint, tolint).is_err() || !inter.is_done() {
+        if inter.perform_self_domain(&CurveTool(&ac), &domain, tolint, tolint).is_err() || !inter.is_done() {
             return Ok((false, pts2d, pts3d));
         }
         let v1 = sae.first_vertex(&edge);
@@ -1388,7 +1389,7 @@ impl ShapeAnalysisWire {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
-        let Ok(d1_1) = c2d1.d1(b1) else {
+        let Ok(d1_1) = Geom2dAdaptorCurve::new(&c2d1).and_then(|c| c.d1(b1)) else {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
@@ -1402,7 +1403,7 @@ impl ShapeAnalysisWire {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };
-        let Ok(d1_2) = c2d2.d1(a2) else {
+        let Ok(d1_2) = Geom2dAdaptorCurve::new(&c2d2).and_then(|c| c.d1(a2)) else {
             self.status |= encode_status(Status::Fail3);
             return Ok((false, p2d1, p2d2));
         };

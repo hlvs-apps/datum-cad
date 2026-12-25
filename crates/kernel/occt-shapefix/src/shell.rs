@@ -12,6 +12,8 @@ use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
 use crate::Result;
 
+const CLOSED_FLAG: &str = "FixAdvShell.FixClosedFlag.MSG0";
+
 #[derive(Default)]
 pub struct ShapeFixShell {
     pub root: ShapeFixRoot,
@@ -585,6 +587,10 @@ impl ShapeFixShell {
     pub fn context(&self) -> Option<HReShape> {
         self.root.context().cloned()
     }
+    pub fn set_messages(&mut self, m: Option<HMessages>) {
+        self.root.messages = m.clone();
+        self.fix_face.set_messages(m);
+    }
     pub fn set_precision(&mut self, preci: f64) {
         self.root.set_precision(preci);
         self.fix_face.set_precision(preci);
@@ -650,6 +656,7 @@ impl ShapeFixShell {
                 sas.check_oriented_shells(&sh, true, false);
                 if sas.has_free_edges() {
                     sh.set_closed(false);
+                    self.root.warn(&self.shape, CLOSED_FLAG);
                 }
                 sas.clear();
             }
@@ -697,6 +704,7 @@ impl ShapeFixShell {
         }
         if bt::is_closed(&self.shell) == free_boundaries {
             self.shell.set_closed(!free_boundaries);
+            self.root.warn(&self.shape, CLOSED_FLAG);
         }
 
         while !lface.is_empty() {
@@ -740,6 +748,7 @@ impl ShapeFixShell {
                 self.shape = comp.as_shape().clone();
             }
             self.status = encode_status(Status::Fail);
+            self.root.warn(&self.shape, "FixAdvShell.FixOrientation.MSG20");
             return Ok(true);
         }
 
@@ -778,6 +787,7 @@ impl ShapeFixShell {
             if let Some(ctx) = self.root.context() {
                 ctx.replace(shell, &self.shape);
             }
+            self.root.warn(&self.shape, if self.nb_shells == 1 { "FixAdvShell.FixOrientation.MSG0" } else { "FixAdvShell.FixOrientation.MSG30" });
         }
         Ok(done)
     }

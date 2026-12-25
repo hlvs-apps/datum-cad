@@ -386,6 +386,7 @@ impl ProjectCurveOnSurface {
                     Curve2d::Trimmed(t) => t.basis_curve().clone(),
                     _ => c.clone(),
                 }),
+                Err(occt_projapprox::Error::NullObject(_)) => None,
                 Err(_) => {
                     self.status = encode_status(Status::Fail3);
                     return None;
