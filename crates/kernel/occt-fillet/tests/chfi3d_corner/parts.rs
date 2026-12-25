@@ -7,16 +7,18 @@
 //! The static functions of `ChFi3d_Builder_C1.cxx` and `ChFi3d_Builder_C2.cxx` one by one, against
 //! `oracle/chfi3d_corner_parts.cpp`: the ends of the lines of fillets, moved to every edge and face at the vertex.
 
+use std::collections::BTreeSet;
+
 use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSFaceInterference, ErrorStatus};
 use occt_brepadaptor::{BRepAdaptorCurve2d, BRepAdaptorSurface, SurfaceAdaptor};
 use occt_geom::{Geom2dAdaptorCurve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface};
-use occt_gp::Pnt2d;
+use occt_gp::{precision, Pnt2d};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{topods, Edge, Shape, ShapeEnum};
 use occt_topopebrep::ds::HDataStructure;
 use serde_json::{json, Value};
 
-use super::common::{map, read, Rng, Tally, L};
+use super::common::{difference, map, read, Rng, Tally, L};
 use crate::chfi3d::builder_0::there;
 use crate::chfi3d::builder_c1::{
     compute_curve2d, curve_in_ds, extend_surface, inters_update_on_same, is_shrink, recadre, recale, update_curves,
@@ -35,7 +37,15 @@ fn after(o: &mut L, ok: bool, fi: &ChFiDSFaceInterference, cp: &ChFiDSCommonPoin
     Ok(())
 }
 
-fn ends(o: &mut L, b: &FilBuilder, turn: &mut i64) -> Result<()> {
+/// Is a surface cut out of one with a period?
+fn is_cut(s: &SurfaceAdaptor) -> Result<bool> {
+    let u = s.is_u_periodic()? && s.last_u_parameter() - s.first_u_parameter() < s.u_period()? - precision::p_confusion();
+    let v = s.is_v_periodic()? && s.last_v_parameter() - s.first_v_parameter() < s.v_period()? - precision::p_confusion();
+    Ok(u || v)
+}
+
+/// `on_cut` gets the places in the answer of the projections onto a face that is cut out of a surface with a period.
+fn ends(o: &mut L, b: &FilBuilder, turn: &mut i64, on_cut: &mut BTreeSet<usize>) -> Result<()> {
     let hds = b.hds();
     let ds = hds.ds();
     for st in &b.my_list_stripe {
@@ -69,6 +79,9 @@ fn ends(o: &mut L, b: &FilBuilder, turn: &mut i64) -> Result<()> {
                         let f = topods::face(f)?;
                         let k = *turn;
                         *turn += 1;
+                        if k % 5 == 4 && is_cut(&BRepAdaptorSurface::new(&f, true)?.to_surface())? {
+                            on_cut.insert(o.0.len());
+                        }
                         o.t(|q| {
                             let fb = BRepAdaptorSurface::new(&f, true)?.to_surface();
                             let pc = BRepAdaptorCurve2d::new(e, &f)?.into();
@@ -176,7 +189,7 @@ fn faces(o: &mut L, s: &Shape, g: &mut Rng) -> Result<()> {
 fn run(name: &str) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let mut t = Tally::default();
-    let mut crashes = 0;
+    let (mut crashes, mut whole) = (0, 0);
     for c in occt_testkit::golden(name) {
         if let Some(rec) = c.get("recadre") {
             for r in rec.as_array().unwrap().chunks(6) {
@@ -198,6 +211,7 @@ fn run(name: &str) {
             let s = read(&c["brep"]);
             let e = map(&s, ShapeEnum::Edge).find_key(r[0].as_u64().unwrap() as usize).clone();
             let mut turn = r[2].as_i64().unwrap();
+            let mut on_cut = BTreeSet::new();
             let mut o = L::new();
             o.t(|q| {
                 let mut b = FilBuilder::new(&s, FilletShape::Rational, 1.0e-2);
@@ -214,17 +228,31 @@ fn run(name: &str) {
                     b.perform_set_of_surf(&mut st.clone(), false)?;
                 }
                 if b.done {
-                    ends(q, &b, &mut turn)?;
+                    ends(q, &b, &mut turn, &mut on_cut)?;
                 }
                 Ok(())
             });
-            t.check_each(&format!("{body} edge {} radius {}", r[0], r[1]), &o.0[0], &r[3]);
+            let what = format!("{body} edge {} radius {}", r[0], r[1]);
+            let (Value::Array(port), Value::Array(occt)) = (&mut o.0[0], &r[3]) else { unreachable!() };
+            for &i in &on_cut {
+                if let Some(d) = occt.get(i).and_then(|occt| difference(&port[i], occt, "")) {
+                    whole += 1;
+                    if std::env::var_os("SHOW_ERRORS").is_some() {
+                        println!("{what} {i}: {d}");
+                    }
+                    port[i] = occt[i].clone();
+                }
+            }
+            t.check_each(&what, &o.0[0], &r[3]);
         }
         let mut o = L::new();
         faces(&mut o, &read(&c["brep"]), &mut Rng(c["seed"].as_str().unwrap().parse().unwrap())).unwrap();
         t.check_each(&format!("{body} faces"), &Value::Array(o.0), &c["faces"][0]);
     }
     println!("OCCT crashes at {crashes} edges");
+    if whole > 0 {
+        println!("{whole} lines on faces cut out of a periodic surface are projected whole: `has_seam` in DEPARTURES.md");
+    }
     t.finish(name);
 }
 

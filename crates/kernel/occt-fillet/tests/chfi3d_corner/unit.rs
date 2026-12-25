@@ -381,7 +381,7 @@ fn the_corners_of_a_few_bodies() {
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn the_corners_of_all_bodies() {
-    run("chfi3d_corner");
+    run("chfi3d_corner_all");
 }
 
 #[test]

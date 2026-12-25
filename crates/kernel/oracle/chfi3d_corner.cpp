@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
   static const std::map<std::string, int> FEW = {{"box", -1}, {"slot", -1}, {"boss", -1}, {"pyramid4", -1}, {"curved_loft", 23}, {"random_106", 13}, {"random_211", 103}};
   std::vector<Body> bs;
   auto more = [&](std::vector<Body> x) { bs.insert(bs.end(), x.begin(), x.end()); };
-  if (mode.empty() || small) more(allBodies(false));
+  if (mode.empty() || mode == "all" || small) more(allBodies(false));
   if (mode == "more" || small || prepare) more(cornerBodies());
   if (mode == "random" || prepare) more(randomBodies(prepare ? 60 : 240));
   if (mode == "round") more(roundBodies(240));
