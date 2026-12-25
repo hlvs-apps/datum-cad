@@ -96,7 +96,7 @@ inline TopoDS_Shape piece() {
     }
   }
 }
-constexpr int FAMILIES = 20;
+constexpr int FAMILIES = 24;
 inline Case make(int family, uint64_t seed) {
   rng = oracle::Rng(seed * 1000003 + family);
   for (int i = 0; i < 5; ++i) rng.next();
@@ -331,6 +331,74 @@ inline Case make(int family, uint64_t seed) {
         case 4: c.tools = {up({slab(0, d, 20, 14, r)}, whole(-1, 2), 6)}; break;
         default: c.tools = {torus(20 - r, r, 6, r + 2, 2 + d)}; break;
       }
+      break;
+    }
+    case 20: {  // Hollowed free bodies: their inner faces are offset surfaces.
+      c.family = "shelled";
+      const int kind = whole(0, 2);
+      TopoDS_Shape s;
+      if (kind == 0) s = up({blob(0, 0, 8, yes(0.5))}, 0, 8).s;
+      if (kind == 1) {
+        BRepOffsetAPI_ThruSections t(true, false);
+        t.AddWire(blob(0, 0, 8, true).w), t.AddWire(TopoDS::Wire(BRepBuilderAPI_Transform(blob(0, 0, 6, true).w, shift(0, 0, 9)).Shape()));
+        s = t.Shape();
+      }
+      if (kind == 2) s = turned(blob(12, 0, 4, true), 2.5).s;
+      NCollection_List<TopoDS_Shape> open;
+      for (TopExp_Explorer e(s, TopAbs_FACE); e.More() && open.IsEmpty(); e.Next())
+        if (occ::down_cast<Geom_Plane>(BRep_Tool::Surface(TopoDS::Face(e.Current())))) open.Append(e.Current());
+      BRepOffsetAPI_MakeThickSolid t;
+      t.MakeThickSolidByJoin(s, open, yes(0.7) ? -0.6 : 0.6, 1e-3);
+      if (!t.IsDone()) return Case();
+      c.a = {t.Shape(), F()};
+      switch (whole(0, 3)) {
+        case 0: c.tools = {cyl(whole(-8, 8), whole(-6, 6), -3, whole(1, 4), 20)}; break;
+        case 1: c.tools = {box(whole(-9, 9), whole(-9, 3), whole(-3, 3), 9, 9, 5)}; break;
+        case 2: c.tools = {moved(cyl(0, 0, -20, whole(1, 2), 40), shift(0, whole(-3, 6), whole(2, 5)) * turn(1, M_PI / 2), true)}; break;
+        default: c.tools = {sphere(whole(-8, 12), whole(-4, 4), whole(0, 6), whole(2, 4))}; break;
+      }
+      break;
+    }
+    case 21: {  // Tubes along a bend, ribbed or plain, with each other and with plates.
+      c.family = "tube";
+      const auto tube = [&](double r) {
+        NCollection_Array1<gp_Pnt> p(1, 4);
+        p(1) = gp_Pnt(0, 0, 0), p(2) = gp_Pnt(0, 0, real(4, 8)), p(3) = gp_Pnt(real(3, 8), real(-3, 3), 10), p(4) = gp_Pnt(12, real(-4, 4), 11);
+        BRepOffsetAPI_MakePipeShell m(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(p)).Edge()).Wire());
+        m.SetMode(whole(0, 1) == 1);
+        m.Add(whole(0, 1) ? BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(at(0, 0, 0), r)).Edge()).Wire() : slab(-r, -r, 2 * r, 2 * r, r / 2).w);
+        m.Build();
+        m.MakeSolid();
+        return Body{m.Shape(), F()};
+      };
+      c.a = tube(1.5);
+      const int k = whole(0, 3);
+      if (k == 0) c.tools = {tube(1)};
+      if (k == 1) c.tools = {box(-4, -4, whole(-1, 6), 18, 8, 2)};
+      if (k == 2) c.tools = {moved(tube(1), shift(whole(1, 6), 0, whole(-3, 3)) * turn(2, 1), true)};
+      if (k == 3) c.tools = {cyl(whole(0, 9), 0, -2, 1, 20)};
+      break;
+    }
+    case 22: {  // Some edges have no curve in space, only those on their faces.
+      c.family = "bare", c.any = true;
+      c.a = {BRepBuilderAPI_NurbsConvert(prim(whole(0, 9)).s, true).Shape(), F()};
+      if (yes(0.5)) c.a = {BRepBuilderAPI_Transform(prim(whole(1, 9)).s, gp_Trsf(), true).Shape(), F()};
+      int i = 0;
+      for (TopExp_Explorer e(c.a.s, TopAbs_EDGE); e.More(); e.Next(), ++i) {
+        const TopoDS_Edge& x = TopoDS::Edge(e.Current());
+        TopLoc_Location l;
+        double a, b;
+        if (whole(0, 1) && !BRep_Tool::Degenerated(x) && !BRep_Tool::Curve(x, l, a, b).IsNull()) BRep_Builder().UpdateEdge(x, occ::handle<Geom_Curve>(), l, BRep_Tool::Tolerance(x));
+      }
+      c.tools = {moved(prim(whole(0, 9)), shift(whole(-2, 2), whole(-1, 1), whole(-2, 2)), true)};
+      break;
+    }
+    case 23: {  // A drum, a bored block or a housing and a drum that leans a little against its axis.
+      c.family = "leaning";
+      const double r = whole(2, 5), lean = std::pow(10, real(-4, -1.7));
+      c.a = yes(0.5) ? cyl(0, 0, 0, r, 8) : yes(0.5) ? join('x', box(-8, -8, 0, 16, 16, 8), cyl(0, 0, -1, r, 10)) : up({slab(-r, -r, 14, 2 * r, r)}, 0, 8);
+      const double q = yes(0.5) ? r : r + real(-0.02, 0.02);
+      c.tools = {moved(cyl(0, 0, whole(-3, 2), q, whole(4, 12)), shift(yes(0.5) ? 0 : real(-0.02, 0.02), 0, 0) * turn(whole(0, 1), lean), true)};
       break;
     }
     default: {  // Two free outlines across each other, nearly tangent bores, small steps.

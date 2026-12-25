@@ -182,6 +182,24 @@ fn walls_a_hair_apart_keep_their_common_part() {
 }
 
 #[test]
+#[ignore = "fault: IntTools_EdgeEdge (occt-inttools edge_edge.rs, curve_deflection and the like) unwraps the curve in space of an edge that has only curves on its faces, where OCCT goes on"]
+fn edges_without_a_curve_in_space_do_not_stop_the_program() {
+    let bad = std::panic::catch_unwind(|| differences("gchk_booleans_bare", same_body)).unwrap_or_else(|_| vec!["panic".into()]);
+    assert!(bad.is_empty(), "{} differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The two ways of intersecting that are not OCCT's (DEPARTURES.md: near_parallel_starts, close_seam_gaps) must not make
+/// a result worse than OCCT's. Only what OCCT gets right is asked for here, and only the points.
+#[test]
+#[ignore = "fault: a drum and the same drum leaning by 0.0005 rad, a bored block and a ring leaning by 0.0004 rad: the crossing lines of the port's own (tolerance up to 3.9 mm) make a cut and a union with points on the wrong side, where OCCT's have none"]
+fn bodies_that_lean_a_little_are_no_worse_than_in_occt() {
+    let bad = differences("gchk_booleans_leaning", |ours, theirs| {
+        (ours.wrong > 0).then(|| format!("{} points wrong, valid {:?}; OCCT none, valid {:?}", ours.wrong, ours.valid, theirs.valid))
+    });
+    assert!(bad.is_empty(), "{} are worse:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
 #[ignore = "needs OCCT_GOLDENS"]
 fn designs_come_out_as_in_occt() {
     let bad = differences("gchk_booleans_many", same_body);
