@@ -345,6 +345,10 @@ faults! {
     // circles_that_meet of offset_wire.rs
     "fault: wrong wire, a bore cut in three": six_teeth_with_a_bore "six-teeth-with-bore" disc_with_a_notch_and_a_hole "disc-notch-and-hole";
     "fault: wrong wire with sharp corners, circles cut in three": sharp_disc_with_an_eccentric_bore "disc-eccentric-bore-sharp";
+    // parallel_l1_l2 of mat2d/mini_path.rs, where OCCT goes on without a connection
+    "fault: refused with tangent corners, openings that have only parallel sides": tangent_plate_with_openings "plate-with-openings-tangent";
+    // Tool2d::create_bisector asks for item 0. OCCT's release build does not check that and takes the first one.
+    "fault: refused with sharp corners, where OCCT reads out of range and is right": sharp_cover_with_seven_holes "cover-with-seven-holes-sharp";
     // Sector::by_reference of bisector/ana.rs
     "fault: wrong wires, a bisector runs the wrong way": disc_with_a_square_hole_and_a_bay "disc-square-hole-and-bay" disc_with_two_openings "disc-two-openings" disc_with_a_bay_and_a_step "disc-bay-and-step";
     // The constant FAR of trim_edge_tool.rs
