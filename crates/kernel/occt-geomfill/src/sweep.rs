@@ -719,7 +719,7 @@ impl<'a> Sweep<'a> {
         // (2) Circular trajectory
         let (is_rot, _) = self.my_loc.is_rotation();
         if is_rot {
-            let (is_const, _) = section.is_constant();
+            let (is_const, err_sec) = section.is_constant();
             if is_const {
                 let mut centre = self.my_loc.rotation_centre()?;
                 is_v_periodic = (self.last - self.first - 2.0 * PI).abs() < 1.0e-15;
@@ -843,7 +843,7 @@ impl<'a> Sweep<'a> {
                     l.transform(&tf2);
                     let dl = Vec3::from_dir(l.direction());
                     let levier = ac.first_parameter().abs().max(ac.last_parameter());
-                    self.s_error = err_or_zero(0.0) + levier * dl.dot(&dp).abs();
+                    self.s_error = err_sec + levier * dl.dot(&dp).abs();
                     if self.s_error <= tol {
                         let dn_dir = Dir::from_vec(dn)?;
                         let dir_lin = occt_gp::Lin::new(Ax1::new(centre, dn_dir));
@@ -862,7 +862,7 @@ impl<'a> Sweep<'a> {
                             }
                             surf = Some(Surface::Cylinder(CylindricalSurface::new(
                                 ax,
-                                dir_lin.distance(l.location()),
+                                l.distance(&centre_of_surf),
                             )?));
                             ok = true;
                             self.my_exch_uv = true;
@@ -1007,9 +1007,4 @@ impl<'a> Sweep<'a> {
         }
         Ok(self.c_error[index_of_trace as usize])
     }
-}
-
-#[inline]
-fn err_or_zero(x: f64) -> f64 {
-    x
 }

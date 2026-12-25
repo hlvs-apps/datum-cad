@@ -1332,7 +1332,7 @@ impl<'a> Sweep<'a> {
         self.my_v_edges = ShapeGrid::new(1, nb_path + 1);
 
         for ipath in 1..=nb_path {
-            let s_opt = {
+            let (surf, exch_uv, u_rev, err) = {
                 let loc_law = self.loc.law_mut(ipath)?;
                 let mut sw = GeomFillSweep::new(loc_law.as_mut(), self.kpart);
                 sw.set_tolerance(
@@ -1354,10 +1354,9 @@ impl<'a> Sweep<'a> {
                     return Ok(false);
                 }
                 let surf = sw.surface().cloned().ok_or(Error::Failure("Sweep: null surface"))?;
-                Some((surf, sw.exchange_uv(), sw.u_reversed(), sw.error_on_surface()))
+                (surf, sw.exchange_uv(), sw.u_reversed(), sw.error_on_surface())
             };
-            let (s_val, exch_uv, u_rev, err) = s_opt.unwrap();
-            let s: HSurface = Arc::new(s_val);
+            let s: HSurface = Arc::new(surf);
             let (u1, u2, v1, v2) = s.bounds();
             let (iso_curve, first, last) = if exch_uv {
                 let val = if u_rev { v2 } else { v1 };
@@ -1373,6 +1372,10 @@ impl<'a> Sweep<'a> {
                 self.my_v_edges.set(1, ipath + 1, v.into_shape());
             } else if vclose {
                 let v = topods::vertex(self.my_v_edges.get(1, 1))?;
+                if v.is_null() {
+                    // (One closed edge: its vertex is made after this.)
+                    return Err(Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt"));
+                }
                 self.my_v_edges.set(1, ipath + 1, v.as_shape().clone());
                 let p1 = iso.value(last)?;
                 let t = p1.distance(&tool::pnt(&v));
