@@ -505,11 +505,11 @@ impl ThruSections {
             } else {
                 shapes.extend(edges.iter().cloned());
             }
-            if shapes.len() > (i + 1) * nb_edges {
-                return Err(Error::OutOfRange("BRepOffsetAPI_ThruSections::CreateSmoothed: more edges than in the first section"));
-            }
         }
-        shapes.resize(nb_sects * nb_edges, Edge::default());
+        if shapes.len() != nb_sects * nb_edges {
+            // (OCCT fails later, on an index out of range or on an edge that is null.)
+            return Err(Error::OutOfRange("BRepOffsetAPI_ThruSections::CreateSmoothed: sections with other numbers of edges"));
+        }
 
         let Some(total) = self.total_surf(&shapes, nb_sects, nb_edges, w1_point, w2_point, v_closed)? else {
             self.my_status = ThruSectionErrorStatus::Failed;
