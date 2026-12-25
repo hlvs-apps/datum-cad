@@ -87,8 +87,9 @@ impl OcctCtx {
             let (du, dv) = ((cols - 1).min(3), (rows - 1).min(3));
             let ((u, u_counts), (v, v_counts)) = (clamped_knots(cols, du), clamped_knots(rows, dv));
             let (du, dv) = (du as i32, dv as i32);
-            let patch =
-                BSplineSurface::new(&net, rows, &u, &v, &u_counts, &v_counts, du, dv, false, false)?;
+            let patch = BSplineSurface::new(
+                &net, rows, &u, &v, &u_counts, &v_counts, du, dv, false, false,
+            )?;
             let patch: HSurface = Arc::new(Surface::BSpline(patch));
             let made = MakeFace::surface(&patch, confusion())?;
             let face = sound_face(made, "the control net produces an invalid face")?.into_shape();
@@ -112,8 +113,7 @@ impl OcctCtx {
             };
             let (a, b, c, d) = uv_bounds(&face)?;
             let (u, v) = (|t: f64| a + t * (b - a), |t: f64| c + t * (d - c));
-            let made =
-                MakeFace::surface_bounds(&whole, u(u0), u(u1), v(v0), v(v1), confusion())?;
+            let made = MakeFace::surface_bounds(&whole, u(u0), u(u1), v(v0), v(v1), confusion())?;
             let why = "could not construct a valid face within the requested surface bounds";
             let cut = sound_face(made, why)?.oriented(face.orientation());
             self.push(cut.into_shape(), FaceHist::Same(h))
@@ -130,23 +130,18 @@ impl OcctCtx {
             sewing.set_max_tolerance(SEAM);
             let mut patches = Vec::new();
             for &h in faces {
-                let patch = private_copy(&face_of(self.at(h)?)?)?;
+                let patch = private_copy(face_of(self.at(h)?)?.as_shape())?;
                 sewing.add(&patch)?;
                 patches.push((h, patch));
             }
             sewing.perform()?;
-            let left = [
-                sewing.nb_free_edges(),
-                sewing.nb_multiple_edges(),
-                sewing.nb_deleted_faces(),
-            ];
-            if let [free, several, deleted] = left {
-                if left != [0; 3] {
-                    fail!(
-                        "sewing left {free} free edges, {several} non-manifold edges and {deleted} \
-                         deleted faces"
-                    );
-                }
+            let (free, several) = (sewing.nb_free_edges(), sewing.nb_multiple_edges());
+            let deleted = sewing.nb_deleted_faces();
+            if (free, several, deleted) != (0, 0, 0) {
+                fail!(
+                    "sewing left {free} free edges, {several} non-manifold edges and {deleted} \
+                     deleted faces"
+                );
             }
             let sewn = sewing.sewed_shape().clone();
             if sewn.is_null() || sewn.shape_type() != ShapeEnum::Shell || !is_closed(&sewn) {
@@ -173,7 +168,7 @@ impl OcctCtx {
             if !distance.is_finite() || distance == 0.0 {
                 fail!("needs a finite offset that is not zero");
             }
-            let patch = private_copy(&face_of(self.at(face)?)?)?;
+            let patch = private_copy(face_of(self.at(face)?)?.as_shape())?;
             let mut thick = MakeThickSolid::new();
             thick.make_thick_solid_by_simple(&patch, distance)?;
             if !thick.is_done() {

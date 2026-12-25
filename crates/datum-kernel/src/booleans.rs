@@ -1,17 +1,25 @@
 //! Booleans and compounds.
 
-// Gone with the last function that is only declared.
-#![allow(unused_variables, clippy::ptr_arg)]
-
 use occt_bop::{BooleanOperation, Operation};
+use occt_brepbuilder::MakeSolid;
+use occt_brepbuilder2::brep_lib::orient_closed_solid;
+use occt_classify::brep_class3d::{outer_shell, SolidClassifier};
+use occt_gp::{Trsf, Vec3};
+use occt_prim::prism::MakePrism;
+use occt_topo::brep::tool::pnt;
+use occt_topo::top_exp::map_shapes;
 use occt_topo::topods::Iterator as Children;
-use occt_topo::{Builder, Explorer, Shape, ShapeEnum};
+use occt_topo::{Builder, Explorer, IndexedMapOfShape, Shape, ShapeEnum, Solid, State, Vertex};
 
 use crate::batch::side_by_side;
-use crate::context::OcctCtx;
-use crate::error::{called, fail, message, not_yet, Answer, Result};
-use crate::history::FaceHist;
-use crate::volumes::{area_of, volume_of};
+use crate::brep::is_valid;
+use crate::context::{private_copy, OcctCtx};
+use crate::error::{called, fail, message, Answer, Result};
+use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
+use crate::history::{faces_of, FaceHist};
+use crate::primitives::{finite, positive};
+use crate::transforms::transformed;
+use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
 
 /// The operation with this number at the bridge, and its name.
 fn operation(op: u8) -> Answer<(Operation, &'static str)> {
@@ -26,16 +34,13 @@ fn operation(op: u8) -> Answer<(Operation, &'static str)> {
 /// One boolean of the first of `operands` with the others, at once. It reads its operands and does not
 /// change them.
 ///
-/// The C++ side holds each result against its operands (volumes, points, crossings of its own) and draws
-/// lines into them where the kernel lost one. Here the kernel has to be right.
-pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<BooleanOperation> {
-    let [first, others @ ..] = operands else {
-        fail!("a boolean needs at least two parts");
-    };
-    if others.is_empty() {
-        fail!("a boolean needs at least two parts");
+/// The C++ side holds each result against its operands (points, crossings of its own) and draws lines into
+/// them where the kernel lost one. Here the kernel has to be right.
+pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
+    match operands {
+        [first, others @ ..] if !others.is_empty() => boolean_of_solids(kind, first, others),
+        _ => fail!("a boolean needs at least two parts"),
     }
-    boolean_of_groups(kind, vec![first.clone()], others.to_vec())
 }
 
 /// The boolean of all `objects` with all `tools`, at once.
@@ -62,23 +67,102 @@ pub(crate) fn boolean_of_groups(
     Ok(op)
 }
 
+/// How far the volume of a result may lie outside of what its operands allow, as a part of their volumes
+/// together.
+const VOLUME_OFF: f64 = 1e-6;
+
+/// The result of a boolean on its way into the arena.
+struct Boolean {
+    shape: Shape,
+    /// Where its faces come from.
+    hist: FaceHist,
+    /// `None`: a surface that is open, or a body whose volume cannot be measured.
+    volume: Option<f64>,
+}
+
 impl OcctCtx {
-    /// The boolean of the shapes `parts`, and where its faces come from. It pushes nothing, so batches run it
-    /// on several threads.
-    fn boolean_of(&self, kind: Operation, parts: &[usize]) -> Answer<(Shape, FaceHist)> {
+    /// The boolean of the shapes `parts`. It pushes nothing, so batches run it on several threads.
+    fn boolean_of(&self, kind: Operation, parts: &[usize]) -> Answer<Boolean> {
         let shapes = parts.iter().map(|&h| Ok(self.at(h)?.clone()));
         let shapes = shapes.collect::<Answer<Vec<Shape>>>()?;
         let op = boolean(kind, &shapes)?;
+        let shape = op.shape().clone();
+        let open = has_open_surface(&shape);
+        if open && !shapes.iter().any(has_open_surface) {
+            let of_mesh = |s: &Shape| Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more();
+            let remedy = if shapes.iter().any(of_mesh) {
+                ". An operand is the surface of a mesh (an STL has no solid), which the kernel cuts and \
+                 does not close: import that part as STEP"
+            } else {
+                ""
+            };
+            fail!(code "E0417", "the geometry kernel returned a wrong solid: an open surface{remedy}");
+        }
+        // (Whoever asks for a volume that cannot be measured gets the error.)
+        let volume = if open { None } else { volume_of(&shape).ok() };
+        if let Some(volume) = volume {
+            self.require_volume(kind, parts, &shapes, volume)?;
+        }
         let operands: Vec<(usize, Shape)> = parts.iter().copied().zip(shapes).collect();
-        let hist = FaceHist::of_builder(op.shape(), &operands, |face| op.modified(face).to_vec());
-        Ok((op.shape().clone(), hist))
+        let hist = FaceHist::of_builder(&shape, &operands, |face| op.modified(face));
+        Ok(Boolean {
+            shape,
+            hist,
+            volume,
+        })
+    }
+
+    /// An error when a result of this `volume` contradicts its operands: a cut has a - b to a, a fuse the
+    /// largest operand to their sum, an intersect at most the smallest. An operand whose volume is none of its
+    /// material allows everything.
+    fn require_volume(
+        &self,
+        kind: Operation,
+        parts: &[usize],
+        shapes: &[Shape],
+        volume: f64,
+    ) -> Answer<()> {
+        let mut volumes = Vec::with_capacity(parts.len());
+        for (&h, s) in parts.iter().zip(shapes) {
+            if has_open_surface(s) || may_overlap_itself(s)? {
+                return Ok(());
+            }
+            match self.measured_volume(h) {
+                Ok(volume) if volume > 0.0 => volumes.push(volume),
+                _ => return Ok(()),
+            }
+        }
+        let sum: f64 = volumes.iter().sum();
+        let largest = volumes.iter().copied().fold(0.0, f64::max);
+        let smallest = volumes.iter().copied().fold(f64::INFINITY, f64::min);
+        let (low, high) = match kind {
+            Operation::Cut => (f64::max(0.0, 2.0 * volumes[0] - sum), volumes[0]),
+            Operation::Fuse => (largest, sum),
+            _ => (0.0, smallest),
+        };
+        if f64::max(low - volume, volume - high) > VOLUME_OFF * sum {
+            fail!(
+                code "E0417",
+                "the geometry kernel returned a wrong solid: its volume is {volume:.3} mm^3, and the \
+                 operands allow only {low:.3} to {high:.3} mm^3"
+            );
+        }
+        Ok(())
+    }
+
+    fn push_made(&mut self, made: Boolean) -> Answer<usize> {
+        let h = self.push(made.shape, made.hist)?;
+        if let Some(volume) = made.volume {
+            self.volume_of_slot(h)?.get_or_init(|| volume);
+        }
+        Ok(h)
     }
 
     fn push_boolean(&mut self, op: u8, parts: &[usize]) -> Result<usize> {
         let name = operation(op).map_or("boolean", |(_, name)| name);
         called(name, || {
-            let (made, hist) = self.boolean_of(operation(op)?.0, parts)?;
-            self.push(made, hist)
+            let made = self.boolean_of(operation(op)?.0, parts)?;
+            self.push_made(made)
         })
     }
 
@@ -101,7 +185,7 @@ impl OcctCtx {
     }
 
     /// The first of `parts` with the others: `op` 0 cut, 1 intersect, 2 fuse. (The C++ side takes less trouble
-    /// over the volume of the result than in the functions above. Here nobody measures it.)
+    /// over the volume of the result than in the functions above.)
     pub fn construct(&mut self, op: u8, parts: &[usize]) -> Result<usize> {
         self.push_boolean(op, parts)
     }
@@ -141,8 +225,7 @@ impl OcctCtx {
                 message(name, || this.boolean_of(kind, &[a[k], b[k]]))
             });
             for one in made {
-                let pushed =
-                    one.and_then(|(shape, hist)| message("booleans", || self.push(shape, hist)));
+                let pushed = one.and_then(|made| message("booleans", || self.push_made(made)));
                 ok.push(u8::from(pushed.is_ok()));
                 match pushed {
                     Ok(h) => {
@@ -175,7 +258,8 @@ impl OcctCtx {
             let costs: Vec<usize> = a.iter().zip(b).map(|(&a, &b)| this.cost(&[a, b])).collect();
             let measured = side_by_side(&costs, threads, |k| {
                 let rest = message("cut", || this.boolean_of(Operation::Cut, &[a[k], b[k]]))?;
-                Ok::<_, String>(VolumeArea::of(|| Ok(&rest.0)))
+                let volume = || rest.volume.map_or_else(|| volume_of(&rest.shape), Ok);
+                Ok::<_, String>(VolumeArea::of(volume, || Ok(&rest.shape)))
             });
             for one in measured {
                 let (code, why, rest) = match one {
@@ -202,7 +286,10 @@ impl OcctCtx {
         called("shape_measures", || {
             let this = &*self;
             let costs: Vec<usize> = h.iter().map(|&h| this.cost(&[h])).collect();
-            for one in side_by_side(&costs, threads, |k| VolumeArea::of(|| this.at(h[k]))) {
+            let measured = side_by_side(&costs, threads, |k| {
+                VolumeArea::of(|| this.measured_volume(h[k]), || this.at(h[k]))
+            });
+            for one in measured {
                 VolumeArea::told(Some(one), codes, errors);
             }
             Ok(())
@@ -252,21 +339,111 @@ impl OcctCtx {
     }
 
     /// What solid `h` sweeps over as it moves by (`dx`, `dy`, `dz`): the union of itself at both
-    /// ends and of each of its faces drawn along.
+    /// ends and of each of its faces drawn along. (The kernel draws no solid.)
     pub fn prism_solid(&mut self, h: usize, dx: f64, dy: f64, dz: f64) -> Result<usize> {
-        not_yet("prism_solid")
+        called("prism_solid", || {
+            if !finite(&[dx, dy, dz]) {
+                fail!("the sweep vector must be finite");
+            }
+            let along = Vec3::new(dx, dy, dz);
+            if along.magnitude() < 1e-9 {
+                fail!("the sweep vector is degenerate (zero length sweeps nothing)");
+            }
+            let solid = private_copy(self.shape(h)?)?;
+            // Of a solid the faces outside: a cavity is not swept.
+            let mut boundary = solid.clone();
+            if solid.shape_type() == ShapeEnum::Solid {
+                if let Some(outer) = outer_shell(&Solid::from_shape_unchecked(solid.clone()))? {
+                    boundary = outer.into_shape();
+                }
+            }
+            let mut end = Trsf::default();
+            end.set_translation(&along);
+            let mut parts = vec![solid.clone(), transformed(&solid, &end)?];
+            for face in Explorer::find(&boundary, ShapeEnum::Face) {
+                let wall = MakePrism::new(&face, &along, false, true)?.shape;
+                // (Nothing, of a face without an area.)
+                if !wall.is_null() {
+                    parts.push(wall);
+                }
+            }
+            if parts.len() == 2 {
+                fail!("the solid has no boundary faces to sweep");
+            }
+            let swept = boolean(Operation::Fuse, &parts)?.shape().clone();
+            if !is_valid(&swept)? {
+                fail!("the swept solid is invalid (the insert may self-intersect along this axis)");
+            }
+            if !positive(&[signed_volume(&swept)?]) {
+                fail!("the swept solid has no positive volume");
+            }
+            self.push(swept, FaceHist::Unknown)
+        })
     }
 
     /// How many pieces of material `h` is: its solids fused, each outer shell once, and every shell
     /// or face outside of a solid.
     pub fn connected_pieces(&mut self, h: usize) -> Result<usize> {
-        not_yet("connected_pieces")
+        called("connected_pieces", || {
+            let whole = self.shape(h)?;
+            let sheets = Explorer::new(whole, ShapeEnum::Shell, ShapeEnum::Solid).count()
+                + Explorer::new(whole, ShapeEnum::Face, ShapeEnum::Shell).count();
+            let mut solids: Vec<Shape> = Explorer::find(whole, ShapeEnum::Solid).collect();
+            if solids.len() > 1 {
+                // Those that overlap or share a face are one piece.
+                let merged = boolean(Operation::Fuse, &solids)?;
+                solids = Explorer::find(merged.shape(), ShapeEnum::Solid).collect();
+            }
+            let pieces = solids.iter().map(lumps).sum::<Answer<usize>>()?;
+            Ok(sheets + pieces)
+        })
     }
 
     /// Whether shape `body` is one valid solid and nothing else.
     pub fn valid_single_solid(&mut self, body: usize) -> Result<bool> {
-        not_yet("valid_single_solid")
+        called("valid_single_solid", || {
+            let body = self.at(body)?;
+            if body.is_null() {
+                return Ok(false);
+            }
+            let mut solids = IndexedMapOfShape::new();
+            map_shapes(body, ShapeEnum::Solid, &mut solids);
+            let [solid] = solids.keys() else {
+                return Ok(false);
+            };
+            let alone = faces_of(body).extent() == faces_of(solid).extent();
+            Ok(alone && is_valid(body)? && signed_volume(solid)? > 0.0)
+        })
     }
+}
+
+/// How many separate bodies the shells of `solid` bound: one, and one more for each shell that is no cavity.
+fn lumps(solid: &Shape) -> Answer<usize> {
+    let shells: Vec<Shape> = Children::of(solid)
+        .filter(|s| s.shape_type() == ShapeEnum::Shell)
+        .collect();
+    if shells.len() < 2 {
+        return Ok(1);
+    }
+    let Some(outer) = outer_shell(&Solid::from_shape_unchecked(solid.clone()))? else {
+        fail!("a solid without an outer shell");
+    };
+    let mut filled = MakeSolid::from_shells(&[outer.clone()])?.solid().clone();
+    orient_closed_solid(&mut filled)?;
+    let mut place = SolidClassifier::new(&filled)?;
+    let mut bodies = 1;
+    for shell in shells.iter().filter(|s| !s.is_same(&outer)) {
+        let Some(corner) = Explorer::find(shell, ShapeEnum::Vertex)
+            .peekable()
+            .peek()
+            .cloned()
+        else {
+            continue;
+        };
+        place.perform(&pnt(&Vertex::from_shape_unchecked(corner)), 1e-6)?;
+        bodies += usize::from(place.state() == State::Out);
+    }
+    Ok(bodies)
 }
 
 /// A compound of these shapes.
@@ -287,9 +464,12 @@ const FAILED: f64 = 3.0;
 struct VolumeArea([std::result::Result<f64, String>; 2]);
 
 impl VolumeArea {
-    fn of<'a>(shape: impl Fn() -> Answer<&'a Shape>) -> VolumeArea {
+    fn of<'a>(
+        volume: impl FnOnce() -> Answer<f64>,
+        shape: impl FnOnce() -> Answer<&'a Shape>,
+    ) -> VolumeArea {
         VolumeArea([
-            message("volume", || volume_of(shape()?)),
+            message("volume", volume),
             message("surface_area", || area_of(shape()?)),
         ])
     }

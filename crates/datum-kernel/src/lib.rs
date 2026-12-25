@@ -38,6 +38,7 @@ mod contacts;
 mod context;
 mod drawings;
 mod error;
+mod groups;
 mod history;
 mod import;
 mod meshes;

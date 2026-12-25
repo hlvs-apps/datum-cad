@@ -323,21 +323,31 @@ fn the_batches_report_a_wrong_solid_with_the_same_code() {
     assert_eq!(measured[0].as_ref().err(), Some(&serial));
 }
 
-/// The kernel does not split the solids of ONE operand against each other: a fuse with a
-/// `union` of two overlapping boxes returned the other operand alone.
+/// OpenCASCADE does not split the solids of ONE operand against each other: a fuse with a
+/// `union` of two overlapping boxes returned the other operand alone. The Rust side gives it every
+/// solid by itself, and what they share counts once.
 #[test]
-fn an_operand_whose_parts_overlap_is_an_error_that_names_it() {
+fn an_operand_whose_parts_overlap_is_right_or_an_error_that_names_it() {
     const PARTS: &str = "fn a() -> Solid { return box(20mm, 20mm, 20mm); }
 fn b() -> Solid { return move(box(20mm, 20mm, 20mm), 10mm, 5mm, 5mm); }
 fn c() -> Solid { return move(box(20mm, 20mm, 20mm), 20mm, 0mm, 0mm); }
 fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10mm); }
 ";
-    for (expr, operand) in [
-        ("fuse(union(a(), b()), pin())", "Operand 1"),
-        ("fuse(pin(), union(a(), b()))", "Operand 2"),
-        ("cut(pin(), union(a(), b()))", "Operand 2"),
-        ("intersect(union(a(), b()), pin())", "Operand 1"),
+    let pin = 9.0 * std::f64::consts::PI;
+    let welded = 16000.0 - 10.0 * 15.0 * 15.0;
+    // The pin is 60 mm long, 25 mm of it in the boxes.
+    for (expr, operand, volume) in [
+        ("fuse(union(a(), b()), pin())", "Operand 1", welded + pin * 35.0),
+        ("fuse(pin(), union(a(), b()))", "Operand 2", welded + pin * 35.0),
+        ("cut(pin(), union(a(), b()))", "Operand 2", pin * 35.0),
+        ("intersect(union(a(), b()), pin())", "Operand 1", pin * 25.0),
     ] {
+        if cfg!(feature = "rust-kernel") {
+            let mut b = backend();
+            let h = build(&mut b, PARTS, expr);
+            close(b.volume(h).expect("volume"), volume, 1e-9, expr);
+            continue;
+        }
         let design = compile(&source(PARTS, expr));
         assert!(design.accepted(), "{:?}", design.diagnostics);
         let errors =
@@ -350,8 +360,6 @@ fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10m
         );
     }
     // Welded first, parts that only touch, and the same part twice are all fine.
-    let pin = 9.0 * std::f64::consts::PI;
-    let welded = 16000.0 - 10.0 * 15.0 * 15.0;
     for (expr, want) in [
         ("fuse(fuse(a(), b()), pin())", welded + pin * 35.0),
         ("fuse(union(a(), c()), pin())", 16000.0 + pin * 40.0),
