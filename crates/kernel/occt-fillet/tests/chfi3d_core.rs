@@ -12,3 +12,5 @@ mod common;
 mod topo;
 #[path = "chfi3d_core/spine.rs"]
 mod spine;
+#[path = "chfi3d_core/geom.rs"]
+mod geom;

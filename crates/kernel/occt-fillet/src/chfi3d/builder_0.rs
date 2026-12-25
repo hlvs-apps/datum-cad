@@ -53,7 +53,7 @@ use occt_int2d::GInter;
 use occt_intana::{QuadQuadGeo, ResultType};
 use occt_intss::intpatch::line::LineTrans;
 use occt_intss::intpatch::wline::WLine;
-use occt_intss::intsurf::TypeTrans;
+use occt_intss::intsurf::{LineOn2S, TypeTrans};
 use occt_intss::intwalk::pwalking::PWalking;
 use occt_projapprox::projected_curve::ProjectedCurve;
 use occt_topo::brep::tool as brep_tool;
@@ -2811,15 +2811,13 @@ pub fn compute_curves(
                 indd = nbp - indd + 1;
                 indf = nbp - indf + 1;
             }
-            for _ in 1..indd {
-                l2s.remove_point(1);
-                nbp -= 1;
-                indf -= 1;
+            // The C++ takes the points before and after out one by one. There can be hundreds of thousands of them.
+            let mut kept = LineOn2S::new();
+            for i in indd.max(1)..=indf {
+                kept.add(l2s.value(i));
             }
-            for _ in indf + 1..=nbp {
-                l2s.remove_point(indf + 1);
-            }
-            nbp = indf;
+            l2s = kept;
+            nbp = l2s.nb_points();
             if nbp <= 1 {
                 return Ok(false);
             }

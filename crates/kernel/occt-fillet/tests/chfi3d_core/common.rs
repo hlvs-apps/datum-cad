@@ -196,11 +196,15 @@ impl Tally {
             _ => self.check(|| what.to_string(), port, occt),
         }
     }
-    pub fn finish(&self, name: &str) {
-        println!("{name}: {} of {} agree", self.same, self.same + self.other.len());
+    pub fn report(&self) {
+        println!("{} of {} agree", self.same, self.same + self.other.len());
         for d in self.other.iter().take(40) {
             println!("  {d}");
         }
+    }
+    pub fn finish(&self, name: &str) {
+        println!("{name}");
+        self.report();
         assert!(self.other.is_empty(), "{name}: {} differ", self.other.len());
         assert!(self.same > 0);
     }
