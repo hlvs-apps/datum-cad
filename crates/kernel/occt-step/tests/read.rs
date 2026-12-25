@@ -146,15 +146,8 @@ fn read(text: Vec<u8>, options: &str) -> Outcome {
     Outcome { log, shapes, texts }
 }
 
-/// The text of a shape without the flag `Checked`, which `ShapeFix_Face` sets on faces and the port does not.
-fn without_checked(text: &str) -> String {
-    let is_flags = |l: &str| l.len() == 7 && l.bytes().all(|b| b == b'0' || b == b'1');
-    text.lines().map(|l| if is_flags(l) { format!("{}0{}\n", &l[..2], &l[3..]) } else { format!("{l}\n") }).collect()
-}
-
 /// How two texts of a shape differ. `None`: they are the same.
 fn difference(rust: &str, occt: &str) -> Option<String> {
-    let (rust, occt) = (&without_checked(rust), &without_checked(occt));
     if rust == occt {
         return None;
     }
